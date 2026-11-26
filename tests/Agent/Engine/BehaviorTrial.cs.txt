@@ -6967,18 +6967,24 @@ public sealed partial class BehaviorTrial : ModSystem
         var clock = Stopwatch.StartNew();
         var setup = await OnMain(() =>
         {
-            if (NPC.downedQueenBee || jungleSpawn?["found"]?.GetValue<bool>() != true || !HostedBot.Create())
+            bool resumed = HostedBot.Player != null;
+            if (NPC.downedQueenBee || jungleSpawn?["found"]?.GetValue<bool>() != true || !resumed && !HostedBot.Create())
                 throw new InvalidOperationException("fresh jungle world and a single hosted actor required");
             var human = Main.LocalPlayer;
             var bot = HostedBot.Player;
-            int x = jungleSpawn["x"].GetValue<int>(), y = jungleSpawn["y"].GetValue<int>() + 1;
-            var start = new Vector2(x * 16 + 8 - bot.width / 2f, y * 16 - bot.height);
-            if (Collision.SolidCollision(start, bot.width, bot.height))
-                throw new InvalidOperationException("jungle start obstructed");
-            bot.Teleport(start);
-            bot.fallStart = bot.fallStart2 = (int)(bot.position.Y / 16);
-            bot.inventory[3] = new Item(ItemID.Wood, 9999);
-            bot.inventory[4] = new Item(ItemID.ThrowingKnife, 200);
+            if (Main.player.Count(player => player.active) != 2)
+                throw new InvalidOperationException("hosted queen trial requires exactly one bot and one observing player");
+            if (!resumed)
+            {
+                int x = jungleSpawn["x"].GetValue<int>(), y = jungleSpawn["y"].GetValue<int>() + 1;
+                var start = new Vector2(x * 16 + 8 - bot.width / 2f, y * 16 - bot.height);
+                if (Collision.SolidCollision(start, bot.width, bot.height))
+                    throw new InvalidOperationException("jungle start obstructed");
+                bot.Teleport(start);
+                bot.fallStart = bot.fallStart2 = (int)(bot.position.Y / 16);
+                bot.inventory[3] = new Item(ItemID.Wood, 9999);
+                bot.inventory[4] = new Item(ItemID.ThrowingKnife, 200);
+            }
             Config.I.AgentEnabled = true;
             Config.I.AgentUseCodex = true;
             Config.I.AgentCodexModel = "gpt-6.2-sol";
@@ -6989,8 +6995,8 @@ public sealed partial class BehaviorTrial : ModSystem
             Concessions.Enabled = false;
             HostedBot.TogglePilot();
             bot.AddBuff(BuffID.Shine, 120, quiet: true);
-            Console.WriteLine($"HOSTED_QUEEN_START seed={Main.ActiveWorldFileData.SeedText} bot={bot.whoAmI} bot_start={bot.position} human={human.whoAmI} human_start={human.position} model={Config.I.AgentCodexModel}");
-            return (Bot: bot, Human: human, HumanStart: human.position);
+            Console.WriteLine($"HOSTED_QUEEN_START seed={Main.ActiveWorldFileData.SeedText} bot={bot.whoAmI} bot_start={bot.position} human={human.whoAmI} human_start={human.position} model={Config.I.AgentCodexModel} resumed={resumed}");
+            return (Bot: bot, Human: human, HumanStart: human.position, Resumed: resumed);
         });
         if (HostedQueenSetupCheck)
         {
@@ -7023,8 +7029,10 @@ public sealed partial class BehaviorTrial : ModSystem
             Console.WriteLine($"HOSTED_QUEEN_SETUP_PASS pilot=true bot_inventory=true shine=true human_inventory=false breath_hud_actor={setup.Bot.whoAmI} breath={displayedBotBreath}/{setup.Bot.breathMax}");
             return;
         }
-        await OnMain(() => { NativeAgent.Submit(objective); return true; });
-        using var journal = new StreamWriter(Path.Combine(Main.SavePath, "hosted-queen-samples.jsonl")) { AutoFlush = true };
+        await OnMain(() => { NativeAgent.Submit(setup.Resumed ? "resume" : objective); return true; });
+        using var journal = new StreamWriter(Path.Combine(Main.SavePath, "hosted-queen-samples.jsonl"), append: setup.Resumed) { AutoFlush = true };
+        TimeSpan nextCheckpoint = TimeSpan.FromMinutes(1);
+        Task checkpoint = Task.CompletedTask;
         try
         {
             while (true)
@@ -7061,10 +7069,17 @@ public sealed partial class BehaviorTrial : ModSystem
                     return;
                 }
                 if (report["status"].ToString() == "failed") throw new InvalidOperationException("agent failed before the boss kill");
+                if (clock.Elapsed >= nextCheckpoint && checkpoint.IsCompleted && !report["queen_alive"].GetValue<bool>())
+                {
+                    await checkpoint;
+                    nextCheckpoint = clock.Elapsed + TimeSpan.FromMinutes(1);
+                    checkpoint = Task.Run(() => WorldFile.SaveWorld(false));
+                }
             }
         }
         finally
         {
+            await checkpoint;
             await OnMain(() =>
             {
                 Player.SavePlayer(Main.ActivePlayerFileData);
