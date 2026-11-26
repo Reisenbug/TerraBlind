@@ -13,6 +13,7 @@ public sealed class AgentTaskPlan
     int _progress;
     int _revision;
     bool _dag;
+    bool _passingChestsOnly;
     string _beforeHardmode;
     Func<int, string[]> _bossNames;
     public int Cursor => _cursor;
@@ -55,14 +56,27 @@ public sealed class AgentTaskPlan
 
     internal void SetObjective(string objective, Func<int, string[]> bossNames)
     {
+        const string chestMention = @"箱|\bchests?\b";
+        const string passingChests = @"(?:^|[，。；、,.;!\r\n])\s*(?:顺路开箱|顺路搜刮附近箱子|loot chests along the way)\s*(?=$|[，。；、,.;!\r\n])";
+        var regexOptions = System.Text.RegularExpressions.RegexOptions.IgnoreCase;
+        _passingChestsOnly = objective != null
+            && System.Text.RegularExpressions.Regex.Matches(objective, chestMention, regexOptions).Count == 1
+            && System.Text.RegularExpressions.Regex.IsMatch(objective, passingChests, regexOptions);
         var milestone = System.Text.RegularExpressions.Regex.Match(objective ?? "",
-            @"肉山|血肉墙|Wall\s*of\s*Flesh|进入困难模式|enter(?:ing)?\s+hardmode", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            @"肉山|血肉墙|Wall\s*of\s*Flesh|进入困难模式|enter(?:ing)?\s+hardmode", regexOptions);
         _beforeHardmode = milestone.Success ? objective[..milestone.Index] : null;
         _bossNames = bossNames;
     }
 
     void ValidateProgression(List<JsonObject> steps)
     {
+        if (_passingChestsOnly)
+        {
+            var chestGate = steps.FirstOrDefault(step => step["conditions"].AsArray()
+                .Any(condition => condition["kind"].ToString() == "chests_looted"));
+            if (chestGate != null)
+                throw new InvalidOperationException($"opportunistic_chest_gate: Remove the chests_looted condition in {chestGate["id"]}. Use automatic in-reach chest looting along the primary route. Connect main steps to their actual prerequisites.");
+        }
         if (_beforeHardmode == null || _bossNames == null) return;
         var byId = steps.ToDictionary(step => step["id"].ToString());
         var gates = steps.Where(step => step["conditions"].AsArray().Any(condition =>
