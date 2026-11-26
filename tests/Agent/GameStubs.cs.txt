@@ -446,7 +446,7 @@ namespace Terraria.ID
     public static class ItemID
     {
         public const int MoltenFury = 120, SniperRifle = 1254, Uzi = 1265, VenusMagnum = 1255, DeathSickle = 1327;
-        public const int CopperCoin = 71, PlatinumCoin = 74;
+        public const int LifeCrystal = 29, CopperCoin = 71, PlatinumCoin = 74;
         public const int ObsidianSkinPotion = 288;
         public const int FixtureGoal = 191, Umbrella = 946, DeadMansChest = 3988, TragicUmbrella = 4707;
         public const int MagicMirror = 50, RecallPotion = 2350, CellPhone = 3124, IceMirror = 3199,
@@ -822,9 +822,10 @@ namespace TerraBlind
     {
         public static Dictionary<(int, int), int> Field;
         public static Dictionary<(int, int), int> PeekFieldOrNull(int x, int y) => Field;
+        internal static Func<IReadOnlyList<(int x, int y)>, int, Dictionary<(int x, int y), (int junction, int cost)>> ResourceApproachTest;
         internal static Dictionary<(int x, int y), (int junction, int cost)> OpenResourceApproaches(
             IReadOnlyList<(int x, int y)> spine, int budget)
-            => spine.Select((cell, index) => (cell, index)).DistinctBy(entry => entry.cell)
+            => ResourceApproachTest?.Invoke(spine, budget) ?? spine.Select((cell, index) => (cell, index)).DistinctBy(entry => entry.cell)
                 .ToDictionary(entry => entry.cell, entry => (entry.index, 0));
     }
     public static class StateSerializer { public static string ToJson(object snapshot) => snapshot is JsonObject json ? json.ToJsonString() : "{}"; }

@@ -661,7 +661,7 @@ public sealed partial class BehaviorTrial : ModSystem
             for (int i = 0; i < Main.maxNPCs; i++)
                 if (i != target || collectingStingers && Main.npc[i].type != NPCID.Hornet) Main.npc[i].active = false;
         var p = (HostedQueenRun ? HostedBot.Player : null) ?? Main.LocalPlayer;
-        if (HostedQueenRun && p == HostedBot.Player && !p.dead)
+        if (!p.dead)
             p.AddBuff(BuffID.Shine, 120, quiet: true);
         experienceMeter?.Observe(p);
         if (FullQueenRun)
@@ -773,11 +773,7 @@ public sealed partial class BehaviorTrial : ModSystem
             }
         }
         acceptance?.Observe(p);
-        if (FullCraftTrial)
-        {
-            p.AddBuff(BuffID.Gills, 3600);
-            p.AddBuff(BuffID.Shine, 3600);
-        }
+        if (FullCraftTrial) p.AddBuff(BuffID.Gills, 3600);
         if (samplingLanding)
         {
             var chosen = (Point)typeof(NavigationSurvival).GetField("webTarget", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic).GetValue(null);
@@ -820,6 +816,65 @@ public sealed partial class BehaviorTrial : ModSystem
             else if (ok || !FullQueenRun) Environment.Exit(ok ? 0 : 1);
         }
     }
+    async Task PassingCrystalTrial()
+    {
+        foreach (string scenario in new[] { "open", "wall", "mid-route" })
+        {
+            bool wall = scenario == "wall", midRoute = scenario == "mid-route";
+            var site = await OnMain(() =>
+            {
+                NativeAgent.Stop(); Halt.All(); Manual.On = false;
+                Config.I.AgentEnabled = true; Config.I.AiClient = false;
+                Combat.Enabled = Dodge.Enabled = false; Concessions.Enabled = false;
+                var p = Main.LocalPlayer;
+                foreach (var item in p.inventory) item.TurnToAir();
+                for (int i = 0; i < Main.maxItems; i++) Main.item[i].active = false;
+                p.inventory[0].SetDefaults(ItemID.CopperPickaxe);
+                p.selectedItem = 0; p.itemAnimation = p.itemTime = 0;
+                p.ConsumedLifeCrystals = 0;
+                p.statLife = p.statLifeMax = p.statLifeMax2 = 100;
+                int x = Main.spawnTileX, y = (int)Main.worldSurface + 50;
+                int crystalX = x + (midRoute ? 15 : 7);
+                for (int tx = x - 26; tx <= x + 34; tx++)
+                for (int ty = y - 9; ty <= y + 2; ty++)
+                {
+                    var tile = Main.tile[tx, ty]; tile.ClearEverything();
+                    if (ty > y || ty == y - 9 || tx == x - 26 || tx == x + 34 || wall && tx == x + 4)
+                    { tile.HasTile = true; tile.TileType = TileID.Stone; }
+                }
+                p.position = new Vector2(x * 16 + 8 - p.width / 2f, (y + 1) * 16 - p.height);
+                p.velocity = Vector2.Zero; p.releaseJump = true;
+                p.fallStart = p.fallStart2 = (int)(p.position.Y / 16);
+                Main.screenPosition = p.Center - new Vector2(Main.screenWidth, Main.screenHeight) / 2;
+                WorldGen.PlaceObject(crystalX, y, TileID.Heart);
+                if (!Main.tile[crystalX, y - 1].HasTile || Main.tile[crystalX, y - 1].TileType != TileID.Heart)
+                    throw new Exception("native crystal fixture could not place a Heart tile");
+                AgentTools.NewTask();
+                var plan = (AgentTaskPlan)typeof(AgentTools).GetField("Plan", HiddenStatic).GetValue(null);
+                plan.Reset();
+                return (Goal: x + (midRoute ? 24 : -17), Crystal: crystalX, Wall: x + 4, Y: y);
+            });
+            var planRequest = JsonNode.Parse("""
+                {"goal":"raise permanent health","mode":"dag","steps":[
+                 {"id":"travel","description":"walk along the cave","script":"", "conditions":[{"kind":"position","x":0,"y":0,"radius":2,"count":1}]},
+                 {"id":"health","description":"collect and use life crystals","depends_on":["travel"],"conditions":[{"kind":"permanent_health","count":300}],
+                  "script":"return skill('use_life_crystals',0,{target_health:300});"}]}
+                """).AsObject();
+            planRequest["steps"][0]["conditions"][0]["x"] = site.Goal;
+            planRequest["steps"][0]["conditions"][0]["y"] = site.Y;
+            planRequest["steps"][0]["script"] = $"return tool('nav_to',{{x:{site.Goal},y:{site.Y},mode:'stand'}});";
+            await Call("task_plan", planRequest);
+            long start = Stopwatch.GetTimestamp();
+            var travel = await Call("run_script", new JsonObject { ["task_node"] = "travel" });
+            var outcome = await OnMain(() => (Health: Main.LocalPlayer.statLifeMax, Shine: Main.LocalPlayer.HasBuff(BuffID.Shine),
+                Crystal: Main.tile[site.Crystal, site.Y - 1].HasTile, Wall: Main.tile[site.Wall, site.Y - 1].HasTile));
+            if (travel["value"]?["done"]?.GetValue<bool>() != true || outcome.Health != (wall ? 100 : 120)
+                || outcome.Crystal != wall || outcome.Wall != wall || !outcome.Shine)
+                throw new Exception($"passing crystal fixture {scenario}: {outcome}, result={travel}");
+            Console.WriteLine($"PASSING_CRYSTAL_NATIVE_PASS case={scenario} hp={outcome.Health} shine={outcome.Shine} elapsed_ms={Stopwatch.GetElapsedTime(start).TotalMilliseconds:0} model_calls=0");
+        }
+    }
+
     static async Task<JsonObject> Call(string tool, JsonObject args)
     {
         var result = JsonNode.Parse(await AgentTools.Execute(tool, args, default)).AsObject();
@@ -927,6 +982,7 @@ public sealed partial class BehaviorTrial : ModSystem
         if (Environment.GetEnvironmentVariable("TB_WORKSTATION_REPLAY") == "1") { await WorkstationReplay(); return; }
         if (Environment.GetEnvironmentVariable("TB_MINING_SPEED_TRIAL") == "1") { await MiningSpeedTrial(); return; }
         if (Environment.GetEnvironmentVariable("TB_ATOMIC_POLICY_TRIAL") == "1") { await AtomicPolicyTrial(); return; }
+        if (Environment.GetEnvironmentVariable("TB_PASSING_CRYSTAL_TRIAL") == "1") { await PassingCrystalTrial(); return; }
         if (HostedQueenRun) { await SoloHostedQueenTrial(); return; }
         if (Environment.GetEnvironmentVariable("TB_OPEN_ITEM_PROBE") == "1")
         {

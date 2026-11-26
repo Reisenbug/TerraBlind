@@ -89,6 +89,7 @@ static class ScriptTests
         GatherTests.MiningAttackTurns();
         await ActObservation();
         await ReactiveHostIntegration();
+        await PassingCrystalHandoff();
         await ReactiveHostIntegration(itemUse: true);
         await ReactiveHostIntegration(candidateMode: "ready");
         await ReactiveHostIntegration(candidateMode: "rejected");
@@ -5054,6 +5055,133 @@ static class ScriptTests
             lifetime.Cancel(); AgentTools.Stop(); AgentTools.ClearTaskPolicy(); AgentTools.Actions.Reset(); AgentTools.Plan.Reset();
             HttpServerSystem.Handler = http; CombatForecast.RefreshHandler = refresh; CombatForecast.PrepareHandler = prepare;
             Manual.On = manual; agent.Unload();
+        }
+    }
+
+    internal static async Task PassingCrystalHandoff()
+    {
+        foreach (string scenario in new[] { "open", "wall", "arrival" })
+        {
+            var agent = new NativeAgent(); agent.Load();
+            var p = Terraria.Main.LocalPlayer;
+            var saved = (p.position, p.velocity, p.statLifeMax, p.wet, p.dead, p.suffocating, p.inventory[0], p.inventory[1]);
+            var http = HttpServerSystem.Handler;
+            var line = Terraria.Collision.LineTest;
+            var search = MazeWand.ResourceApproachTest;
+            const int x = 107, y = 100;
+            var savedTile = Terraria.Main.tile[x, y];
+            var savedOrigin = (ActExecutor.TestOriginCx, ActExecutor.TestOriginCy);
+            int goalX = scenario == "arrival" ? x - 1 : 130;
+            int originalStarts = 0, stops = 0, detours = 0, mines = 0, uses = 0, queries = 0, targetX = 0;
+            bool sawCrystalWhileMoving = false;
+            string handle = null;
+            try
+            {
+                AgentTools.NewTask(); AgentTools.Plan.Reset();
+                MoveTo(100); p.velocity = default;
+                p.dead = p.suffocating = p.wet = false; p.statLifeMax = 100;
+                p.inventory[0] = new Terraria.Item { type = 3509, pick = 35, stack = 1 };
+                p.inventory[1] = new Terraria.Item();
+                Terraria.Main.tile[x, y] = default;
+                Terraria.Collision.LineTest = (_, _) => scenario != "wall";
+                MazeWand.ResourceApproachTest = (spine, _) =>
+                {
+                    sawCrystalWhileMoving |= RecedingNav.Active && stops == 0;
+                    return scenario == "wall" ? new() { [spine[0]] = (0, 0) } : new() { [(x - 1, y)] = (0, 18) };
+                };
+                var request = JsonNode.Parse("""
+                    {"goal":"raise maximum life","mode":"dag","steps":[
+                     {"id":"travel","description":"reach the far end of the cave","conditions":[{"kind":"position","x":130,"y":100,"count":1}],"script":"return tool('nav_to',{x:130,y:100,mode:'stand'});"},
+                     {"id":"health","description":"reach 300 life","depends_on":["travel"],"conditions":[{"kind":"permanent_health","count":300}],"script":"return skill('use_life_crystals',0,{target_health:300});"}]}
+                    """).AsObject();
+                request["steps"][0]["conditions"][0]["x"] = goalX;
+                request["steps"][0]["script"] = $"return tool('nav_to',{{x:{goalX},y:100,mode:'stand'}});";
+                AgentTools.Plan.Create(request, AgentTaskEvidence.Measure);
+                Reach.MineTest = (_, _, _) => p.position.X >= (x - 1) * 16;
+                void MoveTo(int cell)
+                {
+                    p.position = new(cell * 16, y * 16);
+                    (ActExecutor.TestOriginCx, ActExecutor.TestOriginCy) = (cell, y);
+                }
+                HttpServerSystem.Handler = (path, payload) =>
+                {
+                    var args = JsonNode.Parse(payload);
+                    if (path == "/nav_recede")
+                    {
+                        targetX = args["gx"].GetValue<int>();
+                        RecedingNav.Active = true;
+                        if (targetX == goalX)
+                        {
+                            originalStarts++;
+                            if (originalStarts == 1)
+                            {
+                                Terraria.Main.tile[x, y] = new Terraria.Tile { HasUnactuatedTile = true, TileType = Terraria.ID.TileID.Heart };
+                                Terraria.Main.GameUpdateCount += 15;
+                            }
+                        }
+                        else
+                        {
+                            Check(targetX == x - 1 && stops == 1, "detour failed to use the certified stand after releasing navigation");
+                            detours++;
+                            MoveTo(x - 1);
+                        }
+                    }
+                    if (path == "/nav_recede_stop") { stops++; RecedingNav.Active = false; }
+                    if (path == "/nav_recede_done")
+                    {
+                        handle ??= AgentTools.Actions.ActiveHandle;
+                        queries++;
+                        bool arrived = targetX != goalX || scenario == "arrival" || originalStarts > 1 || queries >= 3;
+                        if (arrived && targetX == goalX) MoveTo(goalX);
+                        return (200, arrived ? "{\"done\":true}" : "{\"done\":false}");
+                    }
+                    if (path == "/item_use")
+                    {
+                        Check(stops > 0, "crystal collection ran against live navigation input");
+                        if (args["slot"].GetValue<int>() == 0)
+                        {
+                            Check(args["target_wx"].GetValue<int>() == x && args["target_wy"].GetValue<int>() == y, "mined a different tile");
+                            mines++;
+                            Terraria.Main.tile[x, y] = default;
+                            p.inventory[1] = new Terraria.Item { type = Terraria.ID.ItemID.LifeCrystal, stack = 1 };
+                        }
+                        else
+                        {
+                            Check(p.inventory[1].stack == 1 && mines == 1, "consumed without a verified pickup");
+                            uses++;
+                            p.inventory[1] = new Terraria.Item();
+                            p.statLifeMax += 20;
+                        }
+                    }
+                    return (200, "{\"active\":false,\"outcome\":\"done\"}");
+                };
+                var task = AgentTools.Execute("run_script", new JsonObject { ["task_node"] = "travel" }, default);
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                while (!task.IsCompleted)
+                {
+                    Check(clock.Elapsed.TotalSeconds < 6, "passing crystal integration stalled: " + scenario);
+                    Terraria.Main.GameUpdateCount++;
+                    agent.PostUpdateEverything(); await Task.Delay(1);
+                }
+                var result = JsonNode.Parse(await task);
+                Check(result["ok"]?.GetValue<bool>() == true && result["value"]?["done"]?.GetValue<bool>() == true,
+                    "main navigation did not finish: " + result);
+                Check((scenario == "arrival" || sawCrystalWhileMoving) && handle != null, "proof was not built while the original action owned navigation");
+                bool collect = scenario != "wall";
+                Check(detours == (scenario == "open" ? 1 : 0) && mines == (collect ? 1 : 0) && uses == mines && p.statLifeMax == (collect ? 120 : 100)
+                    && originalStarts == (scenario == "open" ? 2 : 1) && (collect || stops == 0),
+                    $"{scenario}: starts={originalStarts} stops={stops} detours={detours} mines={mines} uses={uses} hp={p.statLifeMax}");
+                Console.WriteLine($"PASSING_CRYSTAL_PASS case={scenario} origin_starts={originalStarts} detours={detours} mines={mines} uses={uses} hp={p.statLifeMax} model_calls=0");
+            }
+            finally
+            {
+                AgentTools.Stop(); AgentTools.Actions.Reset(); AgentTools.Plan.Reset(); RecedingNav.Stop();
+                (p.position, p.velocity, p.statLifeMax, p.wet, p.dead, p.suffocating, p.inventory[0], p.inventory[1]) = saved;
+                Terraria.Main.tile[x, y] = savedTile; Reach.MineTest = null;
+                (ActExecutor.TestOriginCx, ActExecutor.TestOriginCy) = savedOrigin;
+                Terraria.Collision.LineTest = line; MazeWand.ResourceApproachTest = search; HttpServerSystem.Handler = http;
+                agent.Unload();
+            }
         }
     }
 

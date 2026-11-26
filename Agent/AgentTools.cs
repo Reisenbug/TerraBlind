@@ -4151,11 +4151,115 @@ public static partial class AgentTools
         return route;
     }
 
-    static async Task<JsonObject> NavigateTreasure(JsonObject args, CancellationToken token, Func<JsonObject> interruption = null)
+    sealed record PassingCrystal(int X, int Y, int StandX, int StandY, int Cost, int Slot);
+
+    static PassingCrystal FindPassingCrystal(Player player, string owner, HashSet<(int, int)> attempted, bool arrived, ref bool reportedBlocked)
     {
-        string rule = await NativeAgent.OnMain(() => Control.Deny(new[] { ControlBehavior.Mining }, ControlLifetime.Task,
+        if (player.dead || player.suffocating || Manual.On || ContactEscapeActive || player.wet
+            || player.velocity.Y != 0
+            || Main.netMode != NetmodeID.SinglePlayer || ControlSession.Tool != "nav_to"
+            || !ControlAllows(ControlBehavior.Mining, ControlChannels.ItemUse, delegated: true)) return null;
+        int goal = Plan.PassingHealthTarget(owner, AgentTaskEvidence.Measure);
+        if (goal <= player.statLifeMax || player.statLifeMax >= 400) return null;
+        int slot = Enumerable.Range(0, 50).Where(i => !player.inventory[i].IsAir && player.inventory[i].pick > 0)
+            .OrderByDescending(i => player.inventory[i].pick).FirstOrDefault(-1);
+        if (slot < 0) return null;
+
+        var origin = StateSpacePlanner.StandCell(player.position.X, player.position.Y);
+        const int radius = 12;
+        var targets = new List<(int X, int Y)>();
+        for (int x = Math.Max(4, origin.Item1 - radius); x <= Math.Min(Main.maxTilesX - 5, origin.Item1 + radius); x++)
+        for (int y = Math.Max(4, origin.Item2 - radius); y <= Math.Min(Main.maxTilesY - 5, origin.Item2 + radius); y++)
+        {
+            var tile = Main.tile[x, y];
+            if (tile.HasUnactuatedTile && tile.TileType == TileID.Heart && tile.TileFrameX % 36 == 0 && tile.TileFrameY % 36 == 0
+                && !attempted.Contains((x, y)) && !Control.ForbiddenAt(ControlBehavior.Mining, x, y)) targets.Add((x, y));
+        }
+        if (targets.Count == 0) return null;
+        var crystal = new Item(); crystal.SetDefaults(ItemID.LifeCrystal);
+        if (!player.ItemSpace(crystal).CanTakeItem) return null;
+
+        long started = Stopwatch.GetTimestamp();
+        var stands = arrived ? new Dictionary<(int x, int y), (int junction, int cost)> { [origin] = (0, 0) }
+            : MazeWand.OpenResourceApproaches(new[] { origin }, budget: 36);
+        var choice = (from target in targets
+                      from stand in stands
+                      let dx = target.X - stand.Key.x
+                      let dy = target.Y - stand.Key.y
+                      where dx is >= -2 and <= 2 && dy is >= -3 and <= 0
+                          && (!arrived || Reach.CanMine(player, target.X, target.Y, player.inventory[slot]))
+                          && CrystalSight(new Microsoft.Xna.Framework.Vector2(stand.Key.x * 16 + 8, stand.Key.y * 16 - 5), target.X, target.Y)
+                      orderby stand.Value.cost, Math.Abs(dx) + Math.Abs(dy)
+                      select new PassingCrystal(target.X, target.Y, stand.Key.x, stand.Key.y, stand.Value.cost, slot)).FirstOrDefault();
+        if (choice == null && !reportedBlocked)
+        {
+            reportedBlocked = true;
+            DiagLog.Write($"[passing-crystal] decision=continue reason=no_short_open_stand candidates={targets.Count} search_ms={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}");
+        }
+        else if (choice != null)
+            DiagLog.Write($"[passing-crystal] decision=collect target=({choice.X},{choice.Y}) stand=({choice.StandX},{choice.StandY}) path_cost={choice.Cost} search_ms={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}");
+        return choice;
+    }
+
+    static bool CrystalSight(Microsoft.Xna.Framework.Vector2 from, int x, int y) => Collision.CanHitLine(from, 1, 1,
+        new Microsoft.Xna.Framework.Vector2(x * 16 + 8, y * 16 + 8), 1, 1);
+
+    static async Task CollectPassingCrystal(PassingCrystal crystal, string owner, CancellationToken token)
+    {
+        int x = crystal.X, y = crystal.Y;
+        bool InReach()
+        {
+            var player = Main.LocalPlayer;
+            return !player.dead && !player.suffocating && Main.tile[x, y].HasUnactuatedTile && Main.tile[x, y].TileType == TileID.Heart
+                && !Control.ForbiddenAt(ControlBehavior.Mining, x, y) && player.inventory[crystal.Slot].pick > 0
+                && Reach.CanMine(player, x, y, player.inventory[crystal.Slot]) && CrystalSight(player.Center, x, y);
+        }
+        var restore = await NativeAgent.OnMain(ControlSession.SuspendPrimary, token);
+        try
+        {
+            if (!await NativeAgent.OnMain(InReach, token))
+            {
+                var approach = await NavigateTreasure(new JsonObject { ["x"] = crystal.StandX, ["y"] = crystal.StandY,
+                    ["mode"] = "stand", ["avoid_pressure_plates"] = true }, token, () => InReach()
+                        ? new JsonObject { ["outcome"] = "crystal_in_reach" } : null, local: true);
+                if (!await NativeAgent.OnMain(InReach, token))
+                {
+                    DiagLog.Write($"[passing-crystal] target=({x},{y}) outcome=approach_failed reason={approach["error"] ?? approach["outcome"]}");
+                    return;
+                }
+            }
+            var before = await NativeAgent.OnMain(() => (Health: Main.LocalPlayer.statLifeMax,
+                Count: Main.LocalPlayer.inventory.Where(item => item.type == ItemID.LifeCrystal).Sum(item => item.stack)), token);
+            var targets = new[] { new GatherTarget(ItemID.LifeCrystal, before.Count + 1, new[] { "Heart" }, Array.Empty<int>()) };
+            var area = new GatherArea(x, y, 2, 2);
+            var gathered = await Gather.Run(targets, 0, new GameGather(targets, area), token, area);
+            if (Text(gathered, "outcome") != "enough")
+            {
+                DiagLog.Write($"[passing-crystal] target=({x},{y}) outcome={gathered["outcome"]}");
+                return;
+            }
+            var use = await NativeAgent.OnMain(() =>
+            {
+                var player = Main.LocalPlayer;
+                int slot = Array.FindIndex(player.inventory, item => item.type == ItemID.LifeCrystal && !item.IsAir);
+                return slot < 0 || player.dead || player.statLifeMax >= Plan.PassingHealthTarget(owner, AgentTaskEvidence.Measure)
+                    ? null : new JsonObject { ["target_wx"] = (int)(player.Center.X / 16), ["target_wy"] = (int)(player.Center.Y / 16),
+                        ["slot"] = slot, ["duration_ticks"] = 30 };
+            }, token);
+            if (use != null && !Rejected(await Call("/item_use", use, token)))
+                await Wait("/item_use_status", "active", "/item_use_stop", 2, token);
+            int health = await NativeAgent.OnMain(() => Main.LocalPlayer.statLifeMax, token);
+            DiagLog.Write($"[passing-crystal] target=({x},{y}) outcome={(health > before.Health ? "used" : "collected")} health_before={before.Health} health_after={health}");
+        }
+        finally { await NativeAgent.OnMain(() => { restore(); return true; }, default); }
+    }
+
+    static async Task<JsonObject> NavigateTreasure(JsonObject args, CancellationToken token, Func<JsonObject> interruption = null, bool local = false)
+    {
+        var restrictions = local ? new[] { ControlBehavior.Mining, ControlBehavior.Placement } : new[] { ControlBehavior.Mining };
+        string rule = await NativeAgent.OnMain(() => Control.Deny(restrictions, ControlLifetime.Task,
             null, "Use open terrain to approach treasure", (0, 0, Main.maxTilesX, Main.maxTilesY)), token);
-        try { return await Navigate(args, token, interruption: interruption, openTreasureRoute: true); }
+        try { return await Navigate(args, token, seconds: local ? 3 : 0, interruption: interruption, openTreasureRoute: true); }
         finally { await NativeAgent.OnMain(() => { if (Control.Contains(rule)) Control.Release(rule); return true; }, default); }
     }
 
@@ -4236,6 +4340,25 @@ public static partial class AgentTools
         var clearances = new JsonArray();
         var clearedSites = new HashSet<string>();
         var clock = Stopwatch.StartNew();
+        string owner = ActionTasks.NodeContext.Value;
+        var crystalAttempts = new HashSet<(int, int)>();
+        ulong nextCrystalScan = 0;
+        bool reportedBlockedCrystal = false;
+        async Task<PassingCrystal> ProbeCrystal(bool arrived)
+        {
+            if (owner == null || openTreasureRoute || seconds > 0 || interruption != null || boost != null) return null;
+            return await NativeAgent.OnMain(() =>
+            {
+                var player = Main.LocalPlayer;
+                if (player.velocity.Y != 0 || !arrived && Main.GameUpdateCount < nextCrystalScan) return null;
+                nextCrystalScan = Main.GameUpdateCount + 15;
+                var crystal = FindPassingCrystal(player, owner, crystalAttempts, arrived, ref reportedBlockedCrystal);
+                if (crystal != null) crystalAttempts.Add((crystal.X, crystal.Y));
+                return crystal;
+            }, token);
+        }
+        var firstCrystal = await ProbeCrystal(arrived: false);
+        if (firstCrystal != null) await CollectPassingCrystal(firstCrystal, owner, token);
         JsonObject result;
         while (true)
         {
@@ -4268,24 +4391,37 @@ public static partial class AgentTools
             var progress = new NavigationProgress(requireApproach: true);
             var reactions = AgentScript.CurrentReactions.Value;
             bool? lastPlanning = null;
+            async Task PauseRoute(CancellationToken ct)
+            {
+                var stopped = await Call("/nav_recede_stop", null, ct);
+                if (Rejected(stopped)) throw new InvalidOperationException(stopped.ToJsonString());
+            }
+            async Task ResumeRoute(CancellationToken ct)
+            {
+                var restarted = await StartRoute(ct);
+                if (Rejected(restarted)) throw new InvalidOperationException(restarted.ToJsonString());
+                progress = new NavigationProgress(requireApproach: true);
+            }
+            async Task TryPassingCrystal(bool arrived)
+            {
+                var crystal = await ProbeCrystal(arrived);
+                if (crystal == null) return;
+                await PauseRoute(token);
+                try { await CollectPassingCrystal(crystal, owner, token); }
+                finally
+                {
+                    if (!arrived && !token.IsCancellationRequested && !await NativeAgent.OnMain(() => Main.LocalPlayer.dead, token))
+                        await ResumeRoute(token);
+                }
+            }
             int remaining = seconds <= 0 ? 0 : Math.Max(1, (int)Math.Ceiling(seconds - clock.Elapsed.TotalSeconds));
             result = await Wait("/nav_recede_done", "nav", "/nav_recede_stop", remaining, token,
             async elapsed =>
             {
                 long sampleStarted = Stopwatch.GetTimestamp();
                 var frozenAtSample = NativeAgent.FrozenTime();
-                await ReactAtBoundary(token,
-                        async ct =>
-                        {
-                            var stopped = await Call("/nav_recede_stop", null, ct);
-                            if (Rejected(stopped)) throw new InvalidOperationException(stopped.ToJsonString());
-                        },
-                        async ct =>
-                        {
-                            var restarted = await StartRoute(ct);
-                            if (Rejected(restarted)) throw new InvalidOperationException(restarted.ToJsonString());
-                            progress = new NavigationProgress(requireApproach: true);
-                        }, new JsonObject { ["tool"] = "nav_to", ["args"] = args.DeepClone() });
+                await ReactAtBoundary(token, PauseRoute, ResumeRoute, new JsonObject { ["tool"] = "nav_to", ["args"] = args.DeepClone() });
+                await TryPassingCrystal(arrived: false);
                 if (reactions?.NavigationConditionMet == true)
                     return new JsonObject { ["outcome"] = "condition_met", ["condition_met"] = true };
                 return await NativeAgent.OnMain(() =>
@@ -4333,7 +4469,7 @@ public static partial class AgentTools
                     StateSpacePlanner.StandCell(player.position.X, player.position.Y), out int cost) ? cost : null;
                 return progress.Observe(elapsed, player.position.X, player.position.Y, distance, terrain, planning, routeCost);
                 }, token);
-            });
+            }, onCompleted: receipt => Bool(receipt, "done") ? TryPassingCrystal(arrived: true) : Task.CompletedTask);
             bool escaped = await NativeAgent.OnMain(() => Text(result, "status") == "failed" && Text(result, "reason") == "stopped" && LastContactEscape != null
                 && !ReferenceEquals(escapeBefore, LastContactEscape), token);
             if (!escaped) break;

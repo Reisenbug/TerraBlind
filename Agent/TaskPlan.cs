@@ -20,6 +20,27 @@ public sealed class AgentTaskPlan
     internal string CurrentDescription => _cursor < _steps.Count ? _steps[_cursor]["description"]?.ToString() : null;
     public int Progress => _progress;
     internal int ExecutionRevision(string id) => (_steps.FirstOrDefault(step => step["id"]?.ToString() == id)?["revisions"] as JsonArray)?.Count ?? 0;
+    internal int PassingHealthTarget(string owner, Func<JsonObject, int> measure)
+    {
+        if (!_dag || owner == null) return 0;
+        var travel = _steps.FirstOrDefault(step => step["id"].ToString() == owner);
+        if (travel == null || !Ready(travel)) return 0;
+        var conditions = travel["conditions"].AsArray();
+        var health = conditions.FirstOrDefault(condition => condition["kind"].ToString() == "permanent_health");
+        if (health != null && BiomeMatches(conditions)) return health["count"].GetValue<int>();
+        if (conditions.Any(condition => condition["kind"].ToString() is not ("position" or "biome")) || !BiomeMatches(conditions)) return 0;
+
+        var complete = _steps.Where(step => step["status"].ToString() == "completed").Select(step => step["id"].ToString()).ToHashSet();
+        var next = _steps.FirstOrDefault(step => step != travel && step["status"].ToString() != "completed"
+            && step["depends_on"].AsArray().All(id => id.ToString() == owner || complete.Contains(id.ToString())));
+        if (next == null || !next["depends_on"].AsArray().Any(id => id.ToString() == owner)) return 0;
+        var nextConditions = next["conditions"].AsArray();
+        return BiomeMatches(nextConditions)
+            ? nextConditions.FirstOrDefault(condition => condition["kind"].ToString() == "permanent_health")?["count"].GetValue<int>() ?? 0 : 0;
+
+        bool BiomeMatches(JsonArray checks) => checks.Where(condition => condition["kind"].ToString() == "biome")
+            .All(condition => measure(condition.AsObject()) >= condition["count"].GetValue<int>());
+    }
     public bool RequiresNodeExecution => _dag && Incomplete;
     public bool Incomplete => _steps.Any(s => s["status"]?.ToString() != "completed");
     static bool NeedsPreparation(JsonObject step, Func<JsonObject, int> measure) => step?["preparation_only"]?.GetValue<bool>() == true
