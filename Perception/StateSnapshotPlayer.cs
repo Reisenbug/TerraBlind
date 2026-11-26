@@ -563,6 +563,7 @@ namespace TerraBlind
 			if (Player == Main.LocalPlayer && AgentNetwork.CanAutomate && !Manual.On
 				&& AgentTools.ContactEscapeActive && ItemUseCoordinator.IsActive)
 			{
+				Player.delayUseItem = Player.mouseInterface = false;
 				ItemUseCoordinator.ApplyControls();
 				return;
 			}

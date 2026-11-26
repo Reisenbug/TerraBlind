@@ -414,6 +414,7 @@ public class NativeAgent : ModSystem
     }
 
     public static void Stop() => HostedBot.RunAsActor(hostedActor, () => _instance?.Cancel());
+    internal static void RunAsTaskActor(Action action) => HostedBot.RunAsActor(hostedActor, action);
 
     void CloseCodex()
     {
@@ -433,7 +434,7 @@ public class NativeAgent : ModSystem
             SwitchHostedActor(next.Actor);
             HostedBot.RunAsActor(next.Actor, () => SubmitForActor(next.Text));
         }
-        HostedBot.RunAsActor(hostedActor, () => UpdateAgent(true));
+        RunAsTaskActor(() => UpdateAgent(true));
     }
 
     static readonly string[] proposalQueries = { "get_state", "game_catalog", "find_tiles", "find_descent", "early_descent", "inspect_terrain", "recipe", "npc_find" };

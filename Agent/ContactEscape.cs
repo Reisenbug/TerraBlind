@@ -84,6 +84,7 @@ public class AgentContactEscape : ModSystem
         AgentTools.ContactEscapeActive = true;
         AgentTools.LastContactEscape = new JsonObject { ["tick"] = (long)Main.GameUpdateCount, ["status"] = "using_emergency_item",
             ["reason"] = drowning ? "drowning" : suffocating ? "suffocation" : lava ? "unprotected_lava" : "burning_contact",
+            ["actor"] = player.whoAmI, ["breath"] = drowning ? player.breath : (int?)null,
             ["item_type"] = itemType, ["hp_start"] = player.statLife,
             ["start_pos"] = new JsonObject { ["x"] = player.position.X, ["y"] = player.position.Y } };
         DiagLog.Write((drowning ? "[agent_air_escape] " : "[agent_lava_escape] ") + AgentTools.LastContactEscape.ToJsonString());
@@ -203,6 +204,11 @@ public class AgentContactEscape : ModSystem
     public override void PostUpdateEverything()
     {
         if (Main.dedServ || Main.gameMenu) return;
+        NativeAgent.RunAsTaskActor(UpdateActor);
+    }
+
+    void UpdateActor()
+    {
         var player = Main.LocalPlayer;
         if (!Config.I.AgentEnabled || !AgentNetwork.CanAutomate || !AgentTools.Watches.Armed
             || !AgentPermissions.Dodge || !AgentTools.ControlAllows(ControlBehavior.Survival, ControlChannels.All)

@@ -588,6 +588,12 @@ public sealed partial class BehaviorTrial : ModSystem
     {
         if (!enabled || Main.gameMenu || Manual.On
             || FullQueenRun && Environment.GetEnvironmentVariable("TB_ISOLATE_PHYSICAL_INPUT") != "1") return;
+        if (Environment.GetEnvironmentVariable("TB_HOSTED_DROWNING_CHECK") == "blocked_input"
+            && ItemUseCoordinator.IsActive && HostedBot.Player is { } bot)
+        {
+            bot.delayUseItem = true;
+            bot.mouseInterface = true;
+        }
         if (Environment.GetEnvironmentVariable("TB_IDLE_INPUT_PROBE") == "1")
         {
             Terraria.GameInput.PlayerInput.Triggers.Current.MouseLeft = true;
@@ -7084,6 +7090,66 @@ public sealed partial class BehaviorTrial : ModSystem
                 File.WriteAllBytes(Path.Combine(Main.SavePath, "hosted-bot-oxygen.png"), Convert.FromBase64String(image[(image.IndexOf(',') + 1)..]));
             Console.WriteLine($"HOSTED_QUEEN_SETUP_PASS pilot=true bot_inventory=true shine=true human_inventory=false breath_hud_actor={setup.Bot.whoAmI} breath={displayedBotBreath}/{setup.Bot.breathMax}");
             return;
+        }
+        string drowningCheck = Environment.GetEnvironmentVariable("TB_HOSTED_DROWNING_CHECK");
+        if (drowningCheck is "1" or "blocked_input")
+        {
+            var before = await OnMain(() =>
+            {
+                var bot = setup.Bot;
+                if (!setup.Resumed)
+                {
+                    int x = Main.spawnTileX + 40, floor = (int)Main.worldSurface + 60;
+                    for (int tx = x - 4; tx <= x + 4; tx++)
+                    for (int y = floor - 11; y <= floor; y++)
+                    {
+                        var tile = Main.tile[tx, y];
+                        tile.ClearEverything();
+                        if (tx == x - 4 || tx == x + 4 || y == floor || y == floor - 11) tile.ResetToType(TileID.Stone);
+                        else { tile.LiquidType = LiquidID.Water; tile.LiquidAmount = byte.MaxValue; }
+                    }
+                    bot.position = new Vector2(x * 16 + 8 - bot.width / 2f, floor * 16 - bot.height);
+                    bot.velocity = Vector2.Zero;
+                    bot.fallStart = bot.fallStart2 = (int)(bot.position.Y / 16);
+                    bot.breath = 12;
+                    bot.breathCD = 0;
+                    bot.inventory[7] = new Item(ItemID.RecallPotion, 1);
+                }
+                int potions = bot.CountItem(ItemID.RecallPotion);
+                if (potions < 1 || bot.dead || !Collision.DrownCollision(bot.position, bot.width, bot.height, bot.gravDir))
+                    throw new Exception("hosted drowning check needs a living, submerged bot with a recall potion");
+                if (drowningCheck == "blocked_input") bot.breath = 12;
+                AgentTools.NewTask();
+                AgentPermissions.Reset();
+                return (Life: bot.statLife, Potions: potions);
+            });
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(setup.Resumed ? 45 : 8));
+            int observations = 0;
+            while (true)
+            {
+                var result = await OnMain(() =>
+                {
+                    var evidence = (JsonObject)typeof(AgentTools).GetField("LastContactEscape", HiddenStatic).GetValue(null);
+                    if (evidence?["reason"]?.ToString() != "drowning") return null;
+                    var bot = setup.Bot;
+                    string status = evidence["status"].ToString();
+                    if (observations++ < 5 || status != "using_emergency_item")
+                        Console.WriteLine($"HOSTED_DROWNING_INPUT tick={Main.GameUpdateCount} status={status} held={bot.HeldItem.type} selected={bot.selectedItem} use={bot.controlUseItem} release={bot.releaseUseItem} delay={bot.delayUseItem} interface={bot.mouseInterface} animation={bot.itemAnimation} item_time={bot.itemTime} coordinator={ItemUseCoordinator.Outcome}");
+                    if (status == "item_use_failed") throw new Exception("hosted drowning emergency item did not take effect: " + evidence);
+                    if (status != "recalled") return null;
+                    if (evidence["actor"]?.GetValue<int>() != bot.whoAmI || bot.dead || bot.statLife < before.Life
+                        || bot.CountItem(ItemID.RecallPotion) != before.Potions - 1
+                        || !bot.HasBuff(BuffID.Shine) || setup.Human.position != setup.HumanStart)
+                        throw new Exception("hosted drowning escape changed the wrong player or failed to consume the bot's potion: " + evidence);
+                    return evidence.DeepClone().AsObject();
+                });
+                if (result != null)
+                {
+                    Console.WriteLine($"HOSTED_DROWNING_PASS actor={setup.Bot.whoAmI} human={setup.Human.whoAmI} resumed={setup.Resumed} case={drowningCheck} model_calls=0 evidence={result}");
+                    return;
+                }
+                await Task.Delay(60, timeout.Token);
+            }
         }
         await OnMain(() => { NativeAgent.Submit(setup.Resumed ? "resume" : objective); return true; });
         using var journal = new StreamWriter(Path.Combine(Main.SavePath, "hosted-queen-samples.jsonl"), append: setup.Resumed) { AutoFlush = true };
