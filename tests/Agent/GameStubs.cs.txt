@@ -582,6 +582,13 @@ namespace Terraria.ModLoader
 }
 namespace TerraBlind
 {
+    public static class HostedBot
+    {
+        public static Terraria.Player Player => null;
+        internal static bool IsActor => false;
+        internal static string SessionId => null;
+        internal static void RunAsActor(Action action) => action();
+    }
     public static class JevCombat
     {
         public static bool HasKey => !string.IsNullOrEmpty(Key());

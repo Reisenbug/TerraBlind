@@ -3,6 +3,9 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -22,6 +25,7 @@ namespace Engine;
 public sealed class ControlTrial : ModSystem
 {
     readonly ConcurrentQueue<Action> queue = new();
+    bool hostedBotCheck, pilotLeft, pilotInventory;
     bool enabled, started, opened, finished;
     bool explorationPauseTrial, resumeExploration;
     string explorationObjective;
@@ -47,6 +51,8 @@ public sealed class ControlTrial : ModSystem
     public override void Load()
     {
         enabled = !Main.dedServ && Terraria.Program.LaunchParameters.ContainsKey("-agentcontrolcheck");
+        hostedBotCheck = enabled && Environment.GetEnvironmentVariable("TB_HOSTED_BOT_CHECK") == "1";
+        if (hostedBotCheck) On_PlayerInput.UpdateInput += ApplyPilotInput;
         explorationPauseTrial = enabled && Environment.GetEnvironmentVariable("TB_EXPLORATION_PAUSE_CHECK") == "1";
         if (explorationPauseTrial)
         {
@@ -67,6 +73,7 @@ public sealed class ControlTrial : ModSystem
     }
     public override void Unload()
     {
+        if (hostedBotCheck) On_PlayerInput.UpdateInput -= ApplyPilotInput;
         if (explorationPauseTrial && explorationObjective == null) On_PlayerInput.UpdateInput -= CheckExplorationPauseInput;
         if (enabled)
         {
@@ -74,6 +81,13 @@ public sealed class ControlTrial : ModSystem
             On_Main.Update -= OpenWorld;
             On_Player.PickTile -= ObservePick;
         }
+    }
+
+    void ApplyPilotInput(On_PlayerInput.orig_UpdateInput original)
+    {
+        original();
+        if (pilotLeft) PlayerInput.Triggers.Current.KeyStatus["Left"] = true;
+        if (pilotInventory) PlayerInput.Triggers.Current.KeyStatus["Inventory"] = true;
     }
 
     void CheckExplorationPauseInput(On_PlayerInput.orig_UpdateInput original)
@@ -305,6 +319,11 @@ public sealed class ControlTrial : ModSystem
 
     async Task Run()
     {
+        if (hostedBotCheck)
+        {
+            await CheckHostedBot();
+            return;
+        }
         if (Environment.GetEnvironmentVariable("TB_FEATHER_DESCENT_CHECK") == "1")
         {
             await PotionNavigationComparison(gravity: false);
@@ -2111,6 +2130,129 @@ public sealed class ControlTrial : ModSystem
                 .All(x => Main.tile[x, row].HasTile && Main.tile[x, row].TileType == TileID.Platforms)),
             "clearing the tree did not finish the continuous span");
         Console.WriteLine("BRIDGE_CLEARANCE_PASS model_calls=0 preserved_prefix=true continuous_span=true");
+    }
+
+    async Task CheckHostedBot()
+    {
+        var site = await OnMain(() =>
+        {
+            Config.I.AgentEnabled = true;
+            Config.I.AgentFreezeWhileThinking = false;
+            NativeAgent.Stop(); AgentTools.NewTask(); Halt.All(); Manual.On = false; Concessions.Enabled = false;
+            var human = Main.LocalPlayer;
+            int x = ActExecutor.OriginCx(human), floor = ActExecutor.OriginCy(human) + 5;
+            for (int tx = x - 10; tx <= x + 30; tx++)
+            for (int y = floor - 8; y <= floor + 2; y++)
+            {
+                var tile = Main.tile[tx, y];
+                tile.ClearEverything();
+                if (y >= floor) tile.ResetToType(TileID.Stone);
+            }
+            human.position = new Vector2(x * 16 + 8 - human.width / 2f, floor * 16 - human.height);
+            human.velocity = Vector2.Zero;
+            human.fallStart = human.fallStart2 = (int)human.position.Y / 16;
+            int chest = WorldGen.PlaceChest(x + 18, floor - 1, TileID.Containers);
+            Check(chest >= 0, "hosted bot chest fixture missing");
+            Main.chest[chest].item[0] = new Item(ItemID.GoldCoin, 5);
+            Check(HostedBot.Create(), "hosted bot creation rejected");
+            var bot = HostedBot.Player;
+            Check(bot != human && bot.whoAmI != human.whoAmI && Main.LocalPlayer == human, "human slot was replaced");
+            HostedBot.ToggleView();
+            Check(HostedBot.Following && Main.LocalPlayer == human, "following changed the local player");
+            return (Human: human, Bot: bot, A: human.position, B: bot.position, Chest: chest,
+                X: Main.chest[chest].x, Y: Main.chest[chest].y, Gold: human.CountItem(ItemID.GoldCoin));
+        });
+        await DelayFrames(3);
+        using var server = new HttpListener();
+        int port;
+        using (var socket = new TcpListener(IPAddress.Loopback, 0))
+        {
+            socket.Start();
+            port = ((IPEndPoint)socket.LocalEndpoint).Port;
+        }
+        string endpoint = $"http://127.0.0.1:{port}/";
+        server.Prefixes.Add(endpoint);
+        server.Start();
+        const string instruction = "Collect the coins from the chest in front of the bot.";
+        var args = new JsonObject { ["x"] = site.X, ["y"] = site.Y };
+        var scriptArgs = new JsonObject { ["code"] = "return tool('collect_treasure'," + args.ToJsonString() + ");" };
+        async Task<JsonArray> Reply(JsonObject message)
+        {
+            var request = await server.GetContextAsync().WaitAsync(TimeSpan.FromSeconds(25));
+            using var reader = new StreamReader(request.Request.InputStream);
+            var body = JsonNode.Parse(await reader.ReadToEndAsync());
+            var bytes = Encoding.UTF8.GetBytes(new JsonObject { ["choices"] = new JsonArray(new JsonObject { ["message"] = message }) }.ToJsonString());
+            request.Response.ContentType = "application/json";
+            await request.Response.OutputStream.WriteAsync(bytes);
+            request.Response.Close();
+            return body["messages"].AsArray();
+        }
+        var first = Reply(new JsonObject { ["role"] = "assistant", ["tool_calls"] = new JsonArray(new JsonObject
+        {
+            ["id"] = "test-loot", ["type"] = "function",
+            ["function"] = new JsonObject { ["name"] = "run_script", ["arguments"] = scriptArgs.ToJsonString() }
+        }) });
+        await OnMain(() =>
+        {
+            Config.I.AgentUseCodex = false;
+            Config.I.AgentBaseUrl = endpoint;
+            Config.I.AgentApiKey = "local-test";
+            Config.I.AgentModel = "hosted-bot-fixture";
+            new AgentChatCommand().Action(null, "/tb " + instruction, new[] { instruction });
+            return true;
+        });
+        Check((await first).Any(m => m["role"]?.ToString() == "user"
+            && m["content"]?.ToString().Contains(instruction, StringComparison.Ordinal) == true),
+            "mock backend did not receive the /tb instruction");
+        var loot = Reply(new JsonObject { ["role"] = "assistant", ["content"] = "Done." });
+        var seen = false;
+        for (int tick = 0; tick < 60 && !loot.IsCompleted && !seen; tick++)
+        {
+            await DelayFrames(2);
+            seen = await OnMain(() => site.Bot.position.X - site.B.X > 24);
+        }
+        Check(seen && !loot.IsCompleted, "bot did not begin moving to the chest");
+        await OnMain(() =>
+        {
+            HostedBot.TogglePilot();
+            Check(HostedBot.Piloting && HostedBot.Following && RecedingNav.Active, "piloting interrupted navigation");
+            pilotLeft = true;
+            return true;
+        });
+        await DelayFrames(2);
+        await OnMain(() => { pilotInventory = true; return true; });
+        await DelayFrames(8);
+        var inventory = await Call("boss_status", new JsonObject());
+        await OnMain(() =>
+        {
+            pilotLeft = pilotInventory = false;
+            Check(site.Bot.controlLeft && !site.Bot.controlRight && RecedingNav.Active && !loot.IsCompleted
+                && !site.Human.controlLeft, "manual input did not override only the bot's movement for the current frame");
+            Check(inventory["inventory_open"]?.GetValue<bool>() == true && !Main.playerInventory,
+                "inventory key did not open the bot's backpack independently");
+            return true;
+        });
+        float before = await OnMain(() =>
+        {
+            HostedBot.ToggleView();
+            Check(!HostedBot.Following && !HostedBot.Piloting && Main.LocalPlayer == site.Human, "returning camera changed the actor");
+            return site.Bot.position.X;
+        });
+        var messages = await loot;
+        var result = JsonNode.Parse(messages.Last(m => m["role"]?.ToString() == "tool")["content"].ToString())["value"];
+        for (int tick = 0; tick < 90 && NativeAgent.Status != "idle"; tick++) await DelayFrames(1);
+        await OnMain(() =>
+        {
+            var bot = site.Bot;
+            Check(result["new_chest_loot_verified"]?.GetValue<bool>() == true && Main.chest[site.Chest].item[0].IsAir
+                && bot.CountItem(ItemID.GoldCoin) == 5, "recorded loot was not in the bot's actual inventory: " + result);
+            Check(bot.position.X - before > 24 && Math.Abs(site.Human.position.X - site.A.X) < 1
+                && site.Human.CountItem(ItemID.GoldCoin) == site.Gold && Main.LocalPlayer == site.Human,
+                "switching view interrupted the run or controlled the human");
+            Console.WriteLine($"HOSTED_BOT_PASS travel_px={bot.position.X - site.B.X:F1} after_view_switch_px={bot.position.X - before:F1} bot_gold=5 human_gold_unchanged=true manual_input_during_navigation=true bot_inventory_open=true instruction_path=tb mocked_model=true");
+            Check(HostedBot.Remove() && !bot.active && Main.LocalPlayer == site.Human, "hosted bot failed to release the slot");
+            return true;
+        });
     }
 
     async Task CheckHuntDrops()

@@ -160,7 +160,7 @@ public sealed class AgentPanel : ModSystem
     {
         UIPanel window;
         UIText headline, status;
-        UITextPanel<string> binding, toggle;
+        UITextPanel<string> binding, toggle, view, remove, previous, next, pilot;
         UIList chat;
         DraftField draft;
         int selected = -1, shownBot = int.MinValue, shownVersion = -1;
@@ -190,10 +190,21 @@ public sealed class AgentPanel : ModSystem
             window.HAlign = window.VAlign = 1;
             headline = new UIText("", .86f);
             Place(headline, 0, 0, 330, 20); window.Append(headline);
-            Button(window, "‹", 0, 23, 28, () => Cycle(-1));
-            Button(window, "›", 32, 23, 28, () => Cycle(1));
+            previous = Button(window, "‹", 0, 23, 28, () => Cycle(-1));
+            next = Button(window, "›", 32, 23, 28, () => Cycle(1));
+            pilot = Button(window, T("Control", "切到 Bot"), 0, 23, 62, HostedBot.TogglePilot);
             binding = Button(window, T("Bind", "绑定"), 68, 23, 76, Bind);
-            Button(window, T("Refresh", "刷新"), 152, 23, 80, () => { if (Multiplayer) Refresh(); });
+            view = Button(window, T("Refresh", "刷新"), 152, 23, 80, () =>
+            {
+                if (Multiplayer) Refresh();
+                else HostedBot.ToggleView();
+            });
+            remove = Button(window, T("Remove", "移除"), 240, 23, 76, () =>
+            {
+                if (HostedBot.Player != null && !HostedBot.Remove())
+                    notice = T("Stop the bot's task before removing it.", "请先停止 Bot 的任务。");
+                else notice = "";
+            });
             status = new UIText("", .72f);
             Place(status, 0, 56, 330, 18); window.Append(status);
             chat = new UIList { ListPadding = 7, ManualSortMethod = _ => { } };
@@ -232,8 +243,19 @@ public sealed class AgentPanel : ModSystem
 
         void Bind()
         {
+            if (!Multiplayer)
+            {
+                if (HostedBot.Player == null)
+                    notice = HostedBot.Create() ? "" : T("Finish or stop the current task first.", "请先结束或停止当前任务。");
+                else
+                {
+                    NativeAgent.Stop();
+                    notice = "";
+                }
+                return;
+            }
             var bot = Current;
-            if (!Multiplayer || bot == null || bot.Owner >= 0 && bot.Owner != Main.myPlayer) return;
+            if (bot == null || bot.Owner >= 0 && bot.Owner != Main.myPlayer) return;
             if (AgentNetwork.Request(bot.Id, bot.Owner < 0 ? "bind" : "unbind", fromPanel: true))
                 notice = T("Waiting for server…", "等待服务器……");
         }
@@ -262,10 +284,19 @@ public sealed class AgentPanel : ModSystem
             unread = false; toggle.SetText("AI");
             if (Multiplayer && Current == null) selected = bots.FirstOrDefault()?.Id ?? -1;
             var bot = Multiplayer ? Current : null;
-            headline.SetText(!Multiplayer ? "TerraBlind" : bot == null ? T("Online AI", "在线 AI")
+            var hosted = Multiplayer ? null : HostedBot.Player;
+            headline.SetText(!Multiplayer ? hosted == null ? "TerraBlind" : hosted.name + $"  ·  {hosted.statLife}/{hosted.statLifeMax2} HP"
+                : bot == null ? T("Online AI", "在线 AI")
                 : bot.Name + "  #" + bot.Id + "  ·  " + (bot.Owner < 0 ? T("Unbound", "未绑定")
                     : bot.Owner == Main.myPlayer ? T("Bound to you", "已绑定给你") : T("Bound", "已绑定")));
-            binding.SetText(bot?.Owner == Main.myPlayer ? T("Unbind", "解绑") : T("Bind", "绑定"));
+            binding.SetText(Multiplayer ? bot?.Owner == Main.myPlayer ? T("Unbind", "解绑") : T("Bind", "绑定")
+                : hosted == null ? T("Add Bot", "创建 Bot") : T("Stop", "停止"));
+            view.SetText(Multiplayer ? T("Refresh", "刷新") : HostedBot.Following ? T("My View", "我的视角") : T("Follow", "跟随"));
+            pilot.SetText(HostedBot.Piloting ? T("Watch", "只跟随") : T("Control", "切到 Bot"));
+            SetVisible(previous, Multiplayer);
+            SetVisible(next, Multiplayer);
+            SetVisible(pilot, hosted != null);
+            SetVisible(remove, hosted != null);
             string current = !Multiplayer ? NativeAgent.Status : bot != null ? statuses.GetValueOrDefault(bot.Id, "") : "";
             string line = notice.Length != 0 ? notice : current;
             status.SetText(line.Length > 54 ? line[..54] + "…" : line);
@@ -282,6 +313,12 @@ public sealed class AgentPanel : ModSystem
             }
             chat.Recalculate();
             chat.ViewPosition = chat.GetTotalHeight();
+        }
+
+        void SetVisible(UIElement item, bool visible)
+        {
+            if (visible && item.Parent == null) window.Append(item);
+            else if (!visible && item.Parent != null) item.Remove();
         }
     }
 

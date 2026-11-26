@@ -30,7 +30,7 @@ namespace TerraBlind
 			ModContent.GetInstance<TerraBlind>().Logger.Info("[ai-net] " + text);
 		}
 		public static bool CanAutomate => !Main.dedServ
-			&& (Main.netMode == NetmodeID.SinglePlayer || Config.I.AiClient);
+			&& (Main.netMode == NetmodeID.SinglePlayer ? HostedBot.Player == null || HostedBot.IsActor : Config.I.AiClient);
 
 		static ModPacket Packet(Message type)
 		{

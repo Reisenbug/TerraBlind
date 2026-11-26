@@ -107,7 +107,9 @@ public class NativeAgent : ModSystem
         AgentScript.DescribePrograms(_schemas);
     }
 
-    public static void Submit(string text)
+    public static void Submit(string text) => HostedBot.RunAsActor(() => SubmitForActor(text));
+
+    static void SubmitForActor(string text)
     {
         if (!AgentNetwork.CanAutomate) { AgentChat.Say("Use /ai <player> task <instruction> to contact the AI player."); return; }
         if (!Config.I.AgentEnabled) { AgentChat.Say("The built-in agent is disabled."); return; }
@@ -172,7 +174,7 @@ public class NativeAgent : ModSystem
         if (Main.netMode != Terraria.ID.NetmodeID.SinglePlayer || string.IsNullOrEmpty(Main.ActivePlayerFileData?.Path)) return null;
         string world = Main.ActiveWorldFileData is { UniqueId: var id } && id != Guid.Empty ? id.ToString("N") : Main.worldID.ToString();
         string player = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
-            Encoding.UTF8.GetBytes(Main.ActivePlayerFileData.Path)));
+            Encoding.UTF8.GetBytes(Main.ActivePlayerFileData.Path + (HostedBot.SessionId ?? ""))));
         return Path.Combine(Main.SavePath, "TerraBlindAgent", "conversations", world, player);
     }
 
@@ -220,7 +222,7 @@ public class NativeAgent : ModSystem
         Status = "idle";
     }
 
-    public static void Stop() => _instance?.Cancel();
+    public static void Stop() => HostedBot.RunAsActor(() => _instance?.Cancel());
 
     void CloseCodex()
     {
@@ -231,7 +233,7 @@ public class NativeAgent : ModSystem
     }
 
     public override void PostUpdateEverything()
-        => UpdateAgent(true);
+        => HostedBot.RunAsActor(() => UpdateAgent(true));
 
     static readonly string[] proposalQueries = { "get_state", "game_catalog", "find_tiles", "find_descent", "early_descent", "inspect_terrain", "recipe", "npc_find" };
     const string SuccessorInventory = " For live inventory use tool('get_state',{fields:['inventory_counts','inventory_slots']}). "
@@ -713,7 +715,7 @@ public class NativeAgent : ModSystem
 
     public override void UpdateUI(Microsoft.Xna.Framework.GameTime gameTime)
     {
-        if (Main.gamePaused) UpdateAgent(false);
+        if (Main.gamePaused) HostedBot.RunAsActor(() => UpdateAgent(false));
     }
 
     void UpdateAgent(bool worldAdvanced)

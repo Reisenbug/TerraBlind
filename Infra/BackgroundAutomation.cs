@@ -45,6 +45,11 @@ public class BackgroundAutomation : ModSystem
 
     static bool Apply(bool focused, Player player)
     {
+        if (!focused && HostedBot.IsActor && player == HostedBot.Player)
+        {
+            player.GetModPlayer<StateSnapshotPlayer>().SetControls();
+            return false;
+        }
         bool background = !focused && !Main.gameMenu && AgentNetwork.CanAutomate && player == Main.LocalPlayer
             && (LocalNavigation || Main.netMode == NetmodeID.MultiplayerClient && Config.I.AiClient);
         if (background != wasBackground)
