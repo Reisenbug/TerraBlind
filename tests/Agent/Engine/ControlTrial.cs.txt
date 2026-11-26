@@ -22,6 +22,30 @@ using TerraBlind;
 
 namespace Engine;
 
+public sealed class HostedProjectileProbe : GlobalProjectile
+{
+    internal static bool Enabled => Environment.GetEnvironmentVariable("TB_HOSTED_PROJECTILES") == "1";
+    internal static int Target = -1, Type, LocalPlayer, Overlaps, Damage;
+
+    public override bool IsLoadingEnabled(Mod mod) => Enabled;
+
+    public override bool PreAI(Projectile projectile)
+    {
+        if (HostedBot.Player?.whoAmI == projectile.owner && projectile.type == Type && Target >= 0)
+        {
+            LocalPlayer = Main.myPlayer;
+            if (projectile.Hitbox.Intersects(Main.npc[Target].Hitbox)) Overlaps++;
+        }
+        return true;
+    }
+
+    public override void OnHitNPC(Projectile projectile, NPC target, NPC.HitInfo hit, int damageDone)
+    {
+        if (HostedBot.Player?.whoAmI == projectile.owner && projectile.type == Type && target.whoAmI == Target)
+            Damage += damageDone;
+    }
+}
+
 public sealed class HostedCheckAccessorySlot : ModAccessorySlot
 {
     public override bool IsLoadingEnabled(Mod mod) => Environment.GetEnvironmentVariable("TB_HOSTED_MULTI_CHECK") == "1"
@@ -349,11 +373,17 @@ public sealed class ControlTrial : ModSystem
             File.WriteAllText(Path.Combine(Main.SavePath, "agent-engine-result.json"),
                 new JsonObject { ["ok"] = !trial.IsFaulted, ["detail"] = trial.Exception?.GetBaseException().ToString() ?? "control takeover verified" }.ToJsonString());
             finished = true;
+            if (HostedProjectileProbe.Enabled) Main.instance.Exit();
         }
     }
 
     async Task Run()
     {
+        if (HostedProjectileProbe.Enabled)
+        {
+            await CheckHostedProjectileDamage();
+            return;
+        }
         if (Environment.GetEnvironmentVariable("TB_HOSTED_SAVE_CHECK") == "1")
         {
             await CheckHostedSave();
@@ -2314,6 +2344,62 @@ public sealed class ControlTrial : ModSystem
     static string RemoveHosted(Player player, bool dropItems) => (string)typeof(NativeAgent)
         .GetMethod("RemoveHostedBot", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)
         .Invoke(null, new object[] { player, dropItems });
+
+    async Task CheckHostedProjectileDamage()
+    {
+        var setup = await OnMain(() =>
+        {
+            var human = Main.LocalPlayer;
+            Config.I.AgentEnabled = true;
+            Manual.On = false;
+            int x = ActExecutor.OriginCx(human), floor = ActExecutor.OriginCy(human) + 5;
+            for (int tx = x - 5; tx <= x + 22; tx++)
+            for (int y = floor - 8; y <= floor + 2; y++)
+            {
+                var tile = Main.tile[tx, y];
+                tile.ClearEverything();
+                if (y >= floor) tile.ResetToType(TileID.Stone);
+            }
+            human.position = new Vector2(x * 16, floor * 16 - human.height);
+            Check(HostedBot.Create(), "hosted projectile fixture could not create bot");
+            var bot = HostedBot.Player;
+            bot.position = new Vector2((x + 7) * 16, floor * 16 - bot.height);
+            bot.fallStart = bot.fallStart2 = floor - 3;
+            bot.inventory[4] = new Item(ItemID.ThrowingKnife, 10);
+            bot.inventory[5] = new Item(ItemID.ThornChakram);
+            interactionNpc = NPC.NewNPC(new EntitySource_Misc("hosted projectile fixture"), (x + 12) * 16, floor * 16, NPCID.GreenSlime);
+            var enemy = Main.npc[interactionNpc];
+            enemy.aiStyle = -1;
+            enemy.damage = 0;
+            enemy.knockBackResist = 0;
+            enemy.life = enemy.lifeMax = 1000;
+            HostedProjectileProbe.Target = interactionNpc;
+            return (Bot: bot, Human: human, Enemy: enemy);
+        });
+        await DelayFrames(8);
+        bool passed = true;
+        foreach (var (slot, type) in new[] { (4, ProjectileID.ThrowingKnife), (5, ProjectileID.ThornChakram) })
+        {
+            var target = await OnMain(() =>
+            {
+                HostedProjectileProbe.Type = type;
+                HostedProjectileProbe.LocalPlayer = -1;
+                HostedProjectileProbe.Overlaps = HostedProjectileProbe.Damage = 0;
+                return setup.Enemy.Center.ToTileCoordinates();
+            });
+            var use = await Call("use_item", new JsonObject { ["slot"] = slot, ["x"] = target.X, ["y"] = target.Y, ["duration_ticks"] = 1 });
+            await DelayFrames(50);
+            await OnMain(() =>
+            {
+                Console.WriteLine($"HOSTED_PROJECTILE type={type} owner={setup.Bot.whoAmI} update_local={HostedProjectileProbe.LocalPlayer} human={setup.Human.whoAmI} overlaps={HostedProjectileProbe.Overlaps} damage={HostedProjectileProbe.Damage} npc_life={setup.Enemy.life} outcome={use["outcome"]}");
+                passed &= HostedProjectileProbe.Damage > 0 && setup.Enemy.life < setup.Enemy.lifeMax
+                    && HostedProjectileProbe.LocalPlayer == setup.Bot.whoAmI && Main.LocalPlayer == setup.Human;
+                return true;
+            });
+        }
+        Check(passed, "bot projectile missed vanilla NPC damage or ran under the wrong owner");
+        Console.WriteLine("HOSTED_PROJECTILE_PASS throwing_knife=true thorn_chakram=true");
+    }
 
     async Task CheckHostedSave()
     {

@@ -46,6 +46,7 @@ public sealed class HostedBot : ModSystem
     {
         if (Main.dedServ) return;
         On_Player.Update += UpdateBot;
+        On_Projectile.Update += UpdateProjectile;
         On_Main.Draw += DrawView;
         MonoModHooks.Add(typeof(SystemLoader).GetMethod(nameof(SystemLoader.UpdateUI)), (UpdateUiHook)UpdateUiAsBot);
     }
@@ -55,6 +56,7 @@ public sealed class HostedBot : ModSystem
         if (!Main.dedServ)
         {
             On_Player.Update -= UpdateBot;
+            On_Projectile.Update -= UpdateProjectile;
             On_Main.Draw -= DrawView;
         }
         Clear();
@@ -255,6 +257,14 @@ public sealed class HostedBot : ModSystem
             finally { Main.hasFocus = focus; }
         }
         else original(player, slot);
+    }
+
+    static void UpdateProjectile(On_Projectile.orig_Update original, Projectile projectile, int slot)
+    {
+        int owner = projectile.owner;
+        if (owner >= 0 && owner < Main.maxPlayers && Find(Main.player[owner]) is { } bot)
+            RunAsActor(bot, () => original(projectile, slot));
+        else original(projectile, slot);
     }
 
     static void DrawView(On_Main.orig_Draw original, Main game, GameTime time)
