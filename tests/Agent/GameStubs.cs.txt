@@ -589,6 +589,8 @@ namespace TerraBlind
         public static Terraria.Player ViewedPlayer => null;
         public static Terraria.Player Spawn() => null;
         public static Terraria.Player GetPlayer(int slot) => null;
+        public static Terraria.Player GetPlayer(string identity) => null;
+        public static string Identity(Terraria.Player player) => null;
         public static bool Remove(Terraria.Player player, bool dropItems) => false;
         internal static bool IsActor => false;
         internal static string SessionId => null;

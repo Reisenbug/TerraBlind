@@ -15,10 +15,10 @@ public sealed class HostedBot : ModSystem
     delegate void UpdateUi(GameTime time);
     delegate void UpdateUiHook(UpdateUi original, GameTime time);
 
-    sealed class Actor(Player player)
+    sealed class Actor(Player player, string sessionId)
     {
         public readonly Player Player = player;
-        public readonly string SessionId = Guid.NewGuid().ToString("N");
+        public readonly string SessionId = sessionId;
         public Item Cursor = new(), GuideItem = new(), ReforgeItem = new();
         public bool InventoryOpen;
         public int AimX, AimY, TargetX, TargetY;
@@ -36,7 +36,9 @@ public sealed class HostedBot : ModSystem
     public static bool Piloting => piloting && Following;
     internal static Player ViewedPlayer => viewer?.Player;
     internal static bool IsPiloted(Player player) => Piloting && ViewedPlayer == player;
-    internal static string SessionId => Find(Main.LocalPlayer)?.SessionId;
+    internal static string SessionId => Identity(Main.LocalPlayer);
+    internal static string Identity(Player player) => Find(player)?.SessionId;
+    internal static Player GetPlayer(string identity) => bots.Find(bot => bot.SessionId == identity)?.Player;
     internal static Player GetPlayer(int slot) => bots.Find(bot => bot.Player.whoAmI == slot)?.Player;
     static Actor Find(Player player) => bots.Find(bot => bot.Player == player);
 
@@ -86,18 +88,10 @@ public sealed class HostedBot : ModSystem
     internal static Player Spawn()
     {
         if (Main.netMode != NetmodeID.SinglePlayer || Main.gameMenu) return null;
-        int slot = -1;
-        for (int i = Main.maxPlayers - 1; i >= 0; i--)
-        {
-            if (i == Main.myPlayer || Main.player[i] is { active: true }) continue;
-            slot = i;
-            break;
-        }
-        if (slot < 0) return null;
         var human = Main.LocalPlayer;
         var bot = new Player
         {
-            whoAmI = slot, name = $"TerraBlind Bot {++nextName}", active = true,
+            name = $"TerraBlind Bot {nextName + 1}",
             position = human.position, direction = human.direction,
             statLife = 100, statLifeMax = 100, statLifeMax2 = 100,
             statMana = 20, statManaMax = 20, statManaMax2 = 20
@@ -106,9 +100,56 @@ public sealed class HostedBot : ModSystem
         bot.inventory[1].SetDefaults(ItemID.CopperPickaxe);
         bot.inventory[2].SetDefaults(ItemID.CopperAxe);
         bot.fallStart = bot.fallStart2 = (int)(bot.position.Y / 16);
-        bots.Add(new Actor(bot));
-        Main.player[slot] = bot;
+        if (!Register(new Actor(bot, Guid.NewGuid().ToString("N")))) return null;
+        nextName++;
         return bot;
+    }
+
+    static bool Register(Actor bot)
+    {
+        for (int slot = Main.maxPlayers - 1; slot >= 0; slot--)
+        {
+            if (slot == Main.myPlayer || Main.player[slot] is { active: true }) continue;
+            bot.Player.whoAmI = slot;
+            bot.Player.active = true;
+            Main.player[slot] = bot.Player;
+            bots.Add(bot);
+            return true;
+        }
+        return false;
+    }
+
+    internal static TagCompound SaveRoster()
+    {
+        var saved = new List<TagCompound>();
+        foreach (var bot in bots)
+        {
+            var data = new TagCompound();
+            RunAsActor(bot, () => HostedWorldStore.SavePlayer(bot.Player, data));
+            data["id"] = bot.SessionId;
+            saved.Add(data);
+        }
+        return new TagCompound { ["bots"] = saved, ["next_name"] = nextName };
+    }
+
+    internal static void RestoreRoster(TagCompound tag)
+    {
+        nextName = Math.Max(nextName, tag.GetInt("next_name"));
+        var deferred = new List<TagCompound>();
+        foreach (var entry in tag.GetList<TagCompound>("bots"))
+        {
+            string id = entry.GetString("id");
+            if (GetPlayer(id) != null) continue;
+            var player = HostedWorldStore.LoadPlayer(entry);
+            if (player == null || !Register(new Actor(player, id)
+            {
+                Cursor = ItemIO.Load(entry.GetCompound("cursor")),
+                GuideItem = ItemIO.Load(entry.GetCompound("guide")),
+                ReforgeItem = ItemIO.Load(entry.GetCompound("reforge")),
+                InventoryOpen = entry.GetCompound("cursor").Count != 0
+            })) deferred.Add(entry);
+        }
+        tag["bots"] = deferred;
     }
 
     public static bool Remove(Player player, bool dropItems)
@@ -144,7 +185,7 @@ public sealed class HostedBot : ModSystem
 
         RunAsActor(bot, () =>
         {
-            var source = player.GetSource_Death("TerraBlindBotRemoved");
+            var source = player.GetSource_Death(HostedWorldStore.RemovedDrop);
             foreach (var item in items) player.TryDroppingSingleItem(source, item);
             accessories.DropItems(source);
         });

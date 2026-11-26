@@ -18,14 +18,18 @@ public class NativeAgent : ModSystem
 {
     const int CleanupFreeSlots = 3;
     const int LavaProtectionNoticeTicks = 45 * 60;
+    const string HostedResumeNote = "\nResuming after re-entering the world. Verify current inventory and world state before repeating any action.";
     static readonly ConcurrentQueue<Action> MainQueue = new();
     static readonly ConcurrentQueue<Action> FrameQueue = new();
     static readonly ConcurrentQueue<Action> WorldFrameQueue = new();
     static NativeAgent _instance;
     static Player hostedActor;
+    sealed record HostedNote(string From, string Name, string Text);
     readonly Queue<(Player Actor, string Text)> hostedTasks = new();
     readonly Dictionary<Player, AgentConversation> hostedConversations = new();
-    readonly Dictionary<Player, Queue<(int From, string Name, string Text)>> hostedInboxes = new();
+    readonly Dictionary<string, Queue<HostedNote>> hostedInboxes = new();
+    readonly Dictionary<string, Queue<string>> pausedHostedTasks = new();
+    string hostedIntent;
     HttpClient _http;
     AgentConversation _conversation;
     CodexAgent _codex;
@@ -117,8 +121,13 @@ public class NativeAgent : ModSystem
 
     internal static bool CanControlHostedActor => HostedBot.Player == null || hostedActor == Main.LocalPlayer;
     internal static Player DefaultHostedTarget => HostedBot.Piloting ? HostedBot.ViewedPlayer : hostedActor ?? HostedBot.Player;
-    internal static string HostedStatus(Player player) => player == hostedActor ? Status
-        : _instance?.hostedTasks.Any(task => task.Actor == player) == true ? "queued" : "idle";
+    internal static string HostedStatus(Player player)
+    {
+        if (player == hostedActor && Status != "idle") return Status;
+        if (_instance?.hostedTasks.Any(task => task.Actor == player) == true) return "queued";
+        string id = HostedBot.Identity(player);
+        return id != null && _instance?.pausedHostedTasks.ContainsKey(id) == true ? "paused · /tb #" + player.whoAmI + " resume" : "idle";
+    }
 
     internal static Player CreateHostedBot()
     {
@@ -134,12 +143,14 @@ public class NativeAgent : ModSystem
         var self = _instance;
         if (self == null || HostedBot.GetPlayer(player.whoAmI) != player) return "missing";
         if (hostedActor == player && self.HostedLaneBusy) return "busy";
+        string id = HostedBot.Identity(player);
         string result = "drops_full";
         HostedBot.RunAsActor(player, () =>
         {
             if (!HostedBot.Remove(player, dropItems)) return;
             self.hostedConversations.Remove(player);
-            self.hostedInboxes.Remove(player);
+            self.hostedInboxes.Remove(id);
+            self.pausedHostedTasks.Remove(id);
             self.RemoveQueuedTasks(player);
             if (hostedActor == player) self.SwitchHostedActor(HostedBot.Player);
             result = "removed";
@@ -152,6 +163,7 @@ public class NativeAgent : ModSystem
         if (hostedActor == player) return;
         HostedBot.RunAsActor(hostedActor, () => { Cancel(); AgentTools.Stop(); CloseCodex(); });
         _goalOptions = null;
+        hostedIntent = null;
         if (player == null) _conversation = new AgentConversation(_http);
         else if (!hostedConversations.TryGetValue(player, out _conversation))
             hostedConversations.Add(player, _conversation = new AgentConversation(_http));
@@ -174,6 +186,20 @@ public class NativeAgent : ModSystem
         var self = _instance;
         if (self == null) return;
         if (player != null && HostedBot.GetPlayer(player.whoAmI) != player) return;
+        if (player != null && text.Trim() is "resume" or "继续")
+        {
+            string id = HostedBot.Identity(player);
+            if (!self.pausedHostedTasks.TryGetValue(id, out var paused))
+            {
+                AgentPanel.Record(player.whoAmI, false, "No saved instruction to resume.");
+                return;
+            }
+            if (!Config.I.AgentEnabled) return;
+            text = paused.Dequeue();
+            if (paused.Count == 0) self.pausedHostedTasks.Remove(id);
+            if (!text.StartsWith("/goal ", StringComparison.Ordinal) && !text.StartsWith("goal ", StringComparison.Ordinal)
+                && !text.EndsWith(HostedResumeNote, StringComparison.Ordinal)) text += HostedResumeNote;
+        }
         if (player != null && player != hostedActor)
         {
             if (text.Trim() is "stop" or "停止")
@@ -198,32 +224,75 @@ public class NativeAgent : ModSystem
         HostedBot.RunAsActor(player, () => SubmitForActor(text));
     }
 
-    internal static int HostedUnread(Player player) => _instance != null && _instance.hostedInboxes.TryGetValue(player, out var inbox)
+    internal static int HostedUnread(Player player) => HostedBot.Identity(player) is { } id
+        && _instance?.hostedInboxes.TryGetValue(id, out var inbox) == true
         ? inbox.Count : 0;
 
     internal static JsonObject HostedMessage(string operation, int target, string text)
     {
         var self = _instance;
         var sender = Main.LocalPlayer;
-        if (self == null || !HostedBot.IsActor) return new JsonObject { ["error"] = "hosted_bot_required" };
+        string senderId = HostedBot.Identity(sender);
+        if (self == null || senderId == null) return new JsonObject { ["error"] = "hosted_bot_required" };
         if (operation == "read")
         {
             var messages = new JsonArray();
-            if (self.hostedInboxes.Remove(sender, out var inbox))
+            if (self.hostedInboxes.Remove(senderId, out var inbox))
                 foreach (var entry in inbox)
-                    messages.Add(new JsonObject { ["from"] = entry.From, ["name"] = entry.Name, ["text"] = entry.Text });
+                    messages.Add(new JsonObject { ["from"] = HostedBot.GetPlayer(entry.From)?.whoAmI ?? -1,
+                        ["sender_id"] = entry.From, ["name"] = entry.Name, ["text"] = entry.Text });
             return new JsonObject { ["messages"] = messages };
         }
         if (operation != "send") return new JsonObject { ["error"] = "invalid_operation" };
         var recipient = HostedBot.GetPlayer(target);
         if (recipient == null || recipient == sender) return new JsonObject { ["error"] = "invalid_bot" };
         if (string.IsNullOrWhiteSpace(text) || text.Length > 1000) return new JsonObject { ["error"] = "invalid_message" };
-        if (!self.hostedInboxes.TryGetValue(recipient, out var pending))
-            self.hostedInboxes.Add(recipient, pending = new());
+        string recipientId = HostedBot.Identity(recipient);
+        if (!self.hostedInboxes.TryGetValue(recipientId, out var pending))
+            self.hostedInboxes.Add(recipientId, pending = new());
         if (pending.Count >= 32) return new JsonObject { ["error"] = "inbox_full" };
-        pending.Enqueue((sender.whoAmI, sender.name, text));
+        pending.Enqueue(new HostedNote(senderId, sender.name, text));
         AgentPanel.Record(target, false, sender.name + ": " + text);
         return new JsonObject { ["ok"] = true, ["to"] = target };
+    }
+
+    internal static string SaveHostedWork()
+    {
+        var self = _instance;
+        if (self == null) return "";
+        var work = new JsonObject();
+        foreach (string id in self.hostedInboxes.Keys.Concat(self.pausedHostedTasks.Keys)
+            .Concat(self.hostedTasks.Select(task => HostedBot.Identity(task.Actor)))
+            .Append(HostedBot.Identity(hostedActor)).Where(id => id != null).Distinct())
+        {
+            var notes = new JsonArray();
+            if (self.hostedInboxes.TryGetValue(id, out var inbox))
+                foreach (var note in inbox) notes.Add(new JsonObject { ["from"] = note.From, ["name"] = note.Name, ["text"] = note.Text });
+            var tasks = new JsonArray();
+            if (HostedBot.Identity(hostedActor) == id && self.hostedIntent != null && (self._pending != null
+                || self._running?.IsCompleted == false && self._cancel?.IsCancellationRequested == false
+                || AgentTools.Actions.HasActive || Status is "paused" or "needs_repair"))
+                tasks.Add(self._goalOptions != null && self._pending == null && self._codex != null ? "/goal resume" : self.hostedIntent);
+            foreach (var task in self.hostedTasks.Where(task => HostedBot.Identity(task.Actor) == id)) tasks.Add(task.Text);
+            if (self.pausedHostedTasks.TryGetValue(id, out var paused))
+                foreach (string task in paused) tasks.Add(task);
+            if (notes.Count != 0 || tasks.Count != 0) work[id] = new JsonObject { ["inbox"] = notes, ["tasks"] = tasks };
+        }
+        return work.ToJsonString();
+    }
+
+    internal static void RestoreHostedWork(string snapshot)
+    {
+        var self = _instance;
+        if (self == null || string.IsNullOrEmpty(snapshot)) return;
+        foreach (var pair in JsonNode.Parse(snapshot).AsObject())
+        {
+            var inbox = pair.Value["inbox"].AsArray();
+            var tasks = pair.Value["tasks"].AsArray();
+            if (inbox.Count != 0) self.hostedInboxes[pair.Key] = new(inbox.Select(note =>
+                new HostedNote(note["from"].ToString(), note["name"].ToString(), note["text"].ToString())));
+            if (tasks.Count != 0) self.pausedHostedTasks[pair.Key] = new(tasks.Select(task => task.ToString()));
+        }
     }
 
     static void SubmitForActor(string text)
@@ -233,7 +302,7 @@ public class NativeAgent : ModSystem
         var self = _instance;
         if (self == null) return;
         if (string.IsNullOrWhiteSpace(text)) { AgentChat.Say("Enter an instruction."); return; }
-        if (text.Trim() is "stop" or "停止") { self.Cancel(); AgentChat.Say("Stopped."); return; }
+        if (text.Trim() is "stop" or "停止") { self.Cancel(); self.hostedIntent = null; AgentChat.Say("Stopped."); return; }
         if (text.Trim() == "status") { AgentChat.Say(Status); return; }
         bool goalCommand = text.StartsWith("/goal ", StringComparison.Ordinal) || text.StartsWith("goal ", StringComparison.Ordinal);
         if (goalCommand)
@@ -251,6 +320,7 @@ public class NativeAgent : ModSystem
                 self.Cancel();
                 self._goalOptions["request"] = Guid.NewGuid().ToString("N");
                 self._goalOptions["resume_previous"] = true;
+                self.hostedIntent = text;
                 self._pending = self._goalOptions["objective"].ToString(); Status = "queued"; return;
             }
             long? budget = null;
@@ -265,6 +335,7 @@ public class NativeAgent : ModSystem
             self.Cancel();
             self._goalOptions = new JsonObject { ["objective"] = objective, ["request"] = Guid.NewGuid().ToString("N") };
             if (budget.HasValue) self._goalOptions["tokenBudget"] = budget.Value;
+            self.hostedIntent = text;
             self._pending = objective; Status = "queued";
             Progress("Goal accepted.", "queued"); return;
         }
@@ -281,6 +352,7 @@ public class NativeAgent : ModSystem
         }
         self.Cancel();
         self._goalOptions = null;
+        self.hostedIntent = text;
         self._pending = text;
         Status = "queued";
         Progress("Instruction accepted.", "queued");
@@ -288,10 +360,11 @@ public class NativeAgent : ModSystem
 
     static string SessionDirectory()
     {
-        if (Main.netMode != Terraria.ID.NetmodeID.SinglePlayer || string.IsNullOrEmpty(Main.ActivePlayerFileData?.Path)) return null;
+        string identity = HostedBot.SessionId ?? Main.ActivePlayerFileData?.Path;
+        if (Main.netMode != Terraria.ID.NetmodeID.SinglePlayer || string.IsNullOrEmpty(identity)) return null;
         string world = Main.ActiveWorldFileData is { UniqueId: var id } && id != Guid.Empty ? id.ToString("N") : Main.worldID.ToString();
         string player = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
-            Encoding.UTF8.GetBytes(Main.ActivePlayerFileData.Path + (HostedBot.SessionId ?? ""))));
+            Encoding.UTF8.GetBytes(identity)));
         return Path.Combine(Main.SavePath, "TerraBlindAgent", "conversations", world, player);
     }
 
@@ -351,7 +424,7 @@ public class NativeAgent : ModSystem
 
     public override void PostUpdateEverything()
     {
-        if (hostedActor == null && HostedBot.Player != null && !HostedLaneBusy)
+        if (hostedActor == null && HostedBot.Player != null)
             SwitchHostedActor(HostedBot.Player);
         if (hostedTasks.Count > 0 && !HostedLaneBusy && Config.I.AgentEnabled)
         {
@@ -1302,6 +1375,8 @@ public class NativeAgent : ModSystem
         hostedTasks.Clear();
         hostedInboxes.Clear();
         hostedConversations.Clear();
+        pausedHostedTasks.Clear();
+        hostedIntent = null;
         AgentTools.ClearTaskPolicy(true);
         AgentTools.Plan.Reset();
         AgentTools.Workflows.Clear();

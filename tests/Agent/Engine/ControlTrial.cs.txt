@@ -24,7 +24,8 @@ namespace Engine;
 
 public sealed class HostedCheckAccessorySlot : ModAccessorySlot
 {
-    public override bool IsLoadingEnabled(Mod mod) => Environment.GetEnvironmentVariable("TB_HOSTED_MULTI_CHECK") == "1";
+    public override bool IsLoadingEnabled(Mod mod) => Environment.GetEnvironmentVariable("TB_HOSTED_MULTI_CHECK") == "1"
+        || Environment.GetEnvironmentVariable("TB_HOSTED_SAVE_CHECK") == "1";
 }
 
 public sealed class ControlTrial : ModSystem
@@ -353,6 +354,11 @@ public sealed class ControlTrial : ModSystem
 
     async Task Run()
     {
+        if (Environment.GetEnvironmentVariable("TB_HOSTED_SAVE_CHECK") == "1")
+        {
+            await CheckHostedSave();
+            return;
+        }
         if (Environment.GetEnvironmentVariable("TB_HOSTED_MULTI_CHECK") == "1")
         {
             await CheckHostedGroup();
@@ -2306,6 +2312,166 @@ public sealed class ControlTrial : ModSystem
     static string RemoveHosted(Player player, bool dropItems) => (string)typeof(NativeAgent)
         .GetMethod("RemoveHostedBot", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)
         .Invoke(null, new object[] { player, dropItems });
+
+    async Task CheckHostedSave()
+    {
+        const System.Reflection.BindingFlags methods = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+        var asBot = typeof(HostedBot).GetMethod("RunAsActor", methods, null, new[] { typeof(Player), typeof(Action) }, null);
+        var identity = typeof(HostedBot).GetMethod("Identity", methods);
+        var message = typeof(NativeAgent).GetMethod("HostedMessage", methods);
+        string Id(Player p) => (string)identity.Invoke(null, new object[] { p });
+        JsonObject Message(string operation, int target = -1, string text = "") =>
+            (JsonObject)message.Invoke(null, new object[] { operation, target, text });
+        using var server = new HttpListener();
+        int port;
+        using (var socket = new TcpListener(IPAddress.Loopback, 0))
+        {
+            socket.Start();
+            port = ((IPEndPoint)socket.LocalEndpoint).Port;
+        }
+        string endpoint = $"http://127.0.0.1:{port}/";
+        server.Prefixes.Add(endpoint);
+        server.Start();
+
+        var setup = await OnMain(() =>
+        {
+            Config.I.AgentEnabled = true;
+            Config.I.AgentFreezeWhileThinking = false;
+            Config.I.AgentUseCodex = false;
+            Config.I.AgentBaseUrl = endpoint;
+            Config.I.AgentApiKey = "local-test";
+            Config.I.AgentModel = "save-fixture";
+            var human = Main.LocalPlayer;
+            int x = Main.spawnTileX, floor = Main.spawnTileY + 4;
+            for (int tx = x - 8; tx <= x + 76; tx++)
+            for (int y = floor - 7; y <= floor + 1; y++)
+            {
+                var tile = Main.tile[tx, y];
+                tile.ClearEverything();
+                if (y >= floor) tile.ResetToType(TileID.Stone);
+            }
+            Check(HostedBot.Create() && HostedBot.Create(), "two save fixture bots required");
+            var removed = HostedBot.Player;
+            string removedId = Id(removed);
+            var survivor = Main.player.Single(p => p.active && p != human && p != removed);
+            removed.position = new Vector2((x + 60) * 16, floor * 16 - removed.height);
+            survivor.position = new Vector2((x + 30) * 16, floor * 16 - survivor.height);
+            survivor.fallStart = survivor.fallStart2 = floor - 3;
+            survivor.ConsumedLifeCrystals = 3;
+            survivor.statLife = 127;
+            survivor.inventory[7] = new Item(ItemID.IronBroadsword);
+            survivor.inventory[7].Prefix(PrefixID.Keen);
+            survivor.selectedItem = 7;
+            survivor.trashItem = new Item(ItemID.Torch, 5);
+            survivor.bank.item[0] = new Item(ItemID.Topaz, 3);
+            survivor.bank2.item[0] = new Item(ItemID.Amethyst, 4);
+            survivor.bank3.item[0] = new Item(ItemID.Sapphire, 5);
+            survivor.bank4.item[0] = new Item(ItemID.Ruby, 6);
+            survivor.Loadouts[1].Armor[3] = new Item(ItemID.Aglet);
+            asBot.Invoke(null, new object[] { survivor, (Action)(() =>
+            {
+                ModContent.GetInstance<HostedCheckAccessorySlot>().FunctionalItem = new Item(ItemID.CloudinaBottle);
+            }) });
+            asBot.Invoke(null, new object[] { removed, (Action)(() =>
+                Check(Message("send", survivor.whoAmI, "Pick up only one stack.")["ok"].GetValue<bool>(), "message fixture failed")) });
+            foreach (var item in removed.inventory) item.TurnToAir();
+            removed.bank.item[0] = new Item(ItemID.Diamond, 7);
+            removed.bank4.item[0] = new Item(ItemID.Emerald, 9);
+            Check(RemoveHosted(removed, dropItems: true) == "removed", "drop fixture failed");
+
+            var picked = Main.item.Single(item => item.active && item.type == ItemID.Diamond);
+            picked.position = human.position;
+            picked.velocity = Vector2.Zero;
+            picked.noGrabDelay = 0;
+            Item.NewItem(new EntitySource_Misc("ordinary fixture"), removed.Hitbox, ItemID.CopperBar, 2);
+            return (PlayerPath: Main.ActivePlayerFileData.Path, WorldPath: Main.ActiveWorldFileData.Path,
+                Id: Id(survivor), RemovedId: removedId, survivor.position.X, Prefix: survivor.inventory[7].prefix);
+        });
+        await DelayFrames(8);
+        Check(await OnMain(() => Main.LocalPlayer.CountItem(ItemID.Diamond) == 7), "human did not pick up test drop");
+        await OnMain(() => { NativeAgent.Submit("Verify the saved bridge before continuing."); return true; });
+        var interrupted = await server.GetContextAsync().WaitAsync(TimeSpan.FromSeconds(20));
+        interrupted.Request.InputStream.Close();
+        var nextRequest = server.GetContextAsync();
+        await Task.Run(() => WorldFile.SaveWorld()).WaitAsync(TimeSpan.FromSeconds(20));
+        var snapshot = Terraria.ModLoader.IO.TagIO.FromFile(Path.ChangeExtension(setup.WorldPath, ".twld"))
+            .GetList<Terraria.ModLoader.IO.TagCompound>("modData")
+            .Single(entry => entry.GetString("name") == nameof(HostedWorldStore)).GetCompound("data").GetCompound("roster");
+        Check(snapshot.GetList<Terraria.ModLoader.IO.TagCompound>("bots").Single().GetString("id") == setup.Id
+            && snapshot.GetList<Terraria.ModLoader.IO.TagCompound>("drops").Count == 1, "background world save did not capture the live roster and remaining drop");
+        Console.WriteLine("HOSTED_SAVE_AUTOSAVE_PASS bots=1 remaining_drops=1");
+
+        for (int n = 1; n <= 2; n++)
+        {
+            var reopened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            await OnMain(() =>
+            {
+                HostedBot.TogglePilot();
+                WorldGen.SaveAndQuit(() => Main.QueueMainThreadAction(() =>
+                {
+                    try
+                    {
+                        Check(HostedBot.Player == null, "unload left a live bot");
+                        WorldGen.clearWorld();
+                        WorldFile.GetAllMetadata(setup.WorldPath, false).SetAsActive();
+                        Player.LoadPlayer(setup.PlayerPath, false).SetAsActive();
+                        WorldGen.playWorld();
+                        reopened.SetResult();
+                    }
+                    catch (Exception error) { reopened.SetException(error); }
+                }));
+                return true;
+            });
+            await reopened.Task.WaitAsync(TimeSpan.FromSeconds(25));
+            await DelayFrames(8);
+            var result = await OnMain(() =>
+            {
+                var bot = HostedBot.Player;
+                Check(bot != null && Id(bot) == setup.Id && Main.player.Count(p => p.active) == 2,
+                    "restored roster has a missing or duplicate bot");
+                Check(Math.Abs(bot.position.X - setup.X) < 2 && bot.statLife is >= 127 and < 133
+                    && bot.statLifeMax2 == 160 && bot.selectedItem == 7 && !HostedBot.Piloting && !HostedBot.Following,
+                    $"bad restored character x={bot.position.X} life={bot.statLife}/{bot.statLifeMax2} slot={bot.selectedItem}");
+                Check(bot.bank.item[0].stack == 3 && bot.bank2.item[0].stack == 4
+                    && bot.bank3.item[0].stack == 5 && bot.bank4.item[0].stack == 6
+                    && bot.inventory[7].prefix == setup.Prefix && bot.trashItem.stack == 5
+                    && bot.Loadouts[1].Armor[3].type == ItemID.Aglet, "restored inventory or loadout changed");
+                asBot.Invoke(null, new object[] { bot, (Action)(() =>
+                    Check(ModContent.GetInstance<HostedCheckAccessorySlot>().FunctionalItem.type == ItemID.CloudinaBottle, "mod accessory lost")) });
+                var ground = Main.item.Take(Main.maxItems).Where(item => item.active).ToArray();
+                Check(ground.Where(item => item.type == ItemID.Emerald).Sum(item => item.stack) == 9
+                    && !ground.Any(item => item.type is ItemID.Diamond or ItemID.CopperBar)
+                    && Main.LocalPlayer.CountItem(ItemID.Diamond) == 7, "picked, untouched, or ordinary items were restored incorrectly");
+                string status = (string)typeof(NativeAgent).GetMethod("HostedStatus", methods).Invoke(null, new object[] { bot });
+                Check(status.StartsWith("paused", StringComparison.Ordinal) && !nextRequest.IsCompleted, "task restarted on world load");
+                return bot;
+            });
+            Console.WriteLine($"HOSTED_SAVE_PASS reload={n} id={Id(result)} banks=4 saved_drops=9 picked_in_human_inventory=7 task=paused");
+        }
+        await OnMain(() =>
+        {
+            var bot = HostedBot.Player;
+            asBot.Invoke(null, new object[] { bot, (Action)(() =>
+            {
+                var saved = Message("read")["messages"].AsArray().Single();
+                Check(saved["sender_id"].ToString() == setup.RemovedId && saved["from"].GetValue<int>() == -1
+                    && saved["text"].ToString() == "Pick up only one stack.", "saved inbox used a reused slot or lost the message");
+            }) });
+            NativeAgent.Submit("resume");
+            return true;
+        });
+        var resumed = await nextRequest.WaitAsync(TimeSpan.FromSeconds(20));
+        using var body = new StreamReader(resumed.Request.InputStream);
+        string input = await body.ReadToEndAsync();
+        Check(input.Contains("Verify the saved bridge before continuing.", StringComparison.Ordinal)
+            && input.Contains("Verify current inventory and world state", StringComparison.Ordinal), "resume did not send the saved objective and recovery instruction");
+        var response = Encoding.UTF8.GetBytes("{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"Done.\"}}]}");
+        resumed.Response.ContentType = "application/json";
+        await resumed.Response.OutputStream.WriteAsync(response);
+        resumed.Response.Close();
+        await DelayFrames(6);
+        Console.WriteLine("HOSTED_SAVE_RESUME_PASS inbox_restored=true manual_resume=true");
+    }
 
     async Task CheckHostedGroup()
     {
