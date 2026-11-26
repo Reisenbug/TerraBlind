@@ -1720,18 +1720,21 @@ public static partial class AgentTools
             ["contact_escape_active"] = ContactEscapeActive,
             ["pvp_target"] = PvpDuel.Active ? PvpDuel.Target : PlayerCombat.Target
         };
+        if (HostedBot.IsActor) state["agent"]["bot_inbox_unread"] = NativeAgent.HostedUnread(healthPlayer);
         var players = new JsonArray();
         for (int id = 0; id < Main.maxPlayers; id++)
         {
             var other = Main.player[id];
             if (other == null || !other.active || id == Main.LocalPlayer.whoAmI) continue;
-            players.Add(new JsonObject
+            var entry = new JsonObject
             {
                 ["id"] = id, ["name"] = other.name, ["hp"] = other.statLife, ["dead"] = other.dead,
                 ["pvp"] = other.hostile, ["team"] = other.team,
                 ["pos"] = new JsonObject { ["x"] = other.position.X, ["y"] = other.position.Y },
                 ["pvp_block_reason"] = PlayerCombat.TargetReason(Main.LocalPlayer, id)
-            });
+            };
+            if (HostedBot.GetPlayer(id) != null) entry["hosted_bot"] = true;
+            players.Add(entry);
         }
         state["other_players"] = players;
         state["combat"] = PvpDuel.Report();
@@ -1972,6 +1975,9 @@ public static partial class AgentTools
 
     static async Task<string> ExecuteObserved(string name, JsonObject args, CancellationToken token)
     {
+        if (name == "bot_message")
+            return (await NativeAgent.OnMain(() => NativeAgent.HostedMessage(Text(args, "operation"),
+                Int(args, "player_id", -1), Text(args, "text")), token)).ToJsonString();
         if (name == "script_report") return AgentModelOutput.Read(Text(args, "id")).ToJsonString(ModelJson);
         string taskNode = ActionTasks.NodeContext.Value;
         if (name == "action_control" && Text(args, "command") == "resume")

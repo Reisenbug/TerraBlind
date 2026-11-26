@@ -585,11 +585,14 @@ namespace TerraBlind
     public static class HostedBot
     {
         public static Terraria.Player Player => null;
-        public static bool Create() => false;
-        public static bool Remove() => false;
+        public static bool Piloting => false;
+        public static Terraria.Player ViewedPlayer => null;
+        public static Terraria.Player Spawn() => null;
+        public static Terraria.Player GetPlayer(int slot) => null;
+        public static bool Remove(Terraria.Player player, bool dropItems) => false;
         internal static bool IsActor => false;
         internal static string SessionId => null;
-        internal static void RunAsActor(Action action) => action();
+        internal static void RunAsActor(Terraria.Player player, Action action) => action();
     }
     public static class JevCombat
     {

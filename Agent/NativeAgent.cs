@@ -22,6 +22,10 @@ public class NativeAgent : ModSystem
     static readonly ConcurrentQueue<Action> FrameQueue = new();
     static readonly ConcurrentQueue<Action> WorldFrameQueue = new();
     static NativeAgent _instance;
+    static Player hostedActor;
+    readonly Queue<(Player Actor, string Text)> hostedTasks = new();
+    readonly Dictionary<Player, AgentConversation> hostedConversations = new();
+    readonly Dictionary<Player, Queue<(int From, string Name, string Text)>> hostedInboxes = new();
     HttpClient _http;
     AgentConversation _conversation;
     CodexAgent _codex;
@@ -107,17 +111,120 @@ public class NativeAgent : ModSystem
         AgentScript.DescribePrograms(_schemas);
     }
 
-    internal static bool CreateHostedBot()
-        => !WorkPending && !AgentTools.Actions.HasActive && HostedBot.Create();
+    bool HostedLaneBusy => _pending != null || _running?.IsCompleted == false || !_idleReaction.IsCompleted
+        || !_dangerDelivery.IsCompleted || AgentTools.Actions.HasActive || AgentTools.ControlSession.Active
+        || RecedingNav.Active || PvpDuel.Active || !MainQueue.IsEmpty;
 
-    internal static bool RemoveHostedBot()
+    internal static bool CanControlHostedActor => HostedBot.Player == null || hostedActor == Main.LocalPlayer;
+    internal static Player DefaultHostedTarget => HostedBot.Piloting ? HostedBot.ViewedPlayer : hostedActor ?? HostedBot.Player;
+    internal static string HostedStatus(Player player) => player == hostedActor ? Status
+        : _instance?.hostedTasks.Any(task => task.Actor == player) == true ? "queued" : "idle";
+
+    internal static Player CreateHostedBot()
     {
-        if (HostedBot.Player == null || WorkPending || AgentTools.Actions.HasActive) return false;
-        HostedBot.RunAsActor(AgentTools.Stop);
-        return HostedBot.Remove();
+        var self = _instance;
+        if (self == null || HostedBot.Player == null && self.HostedLaneBusy) return null;
+        var player = HostedBot.Spawn();
+        if (player != null && hostedActor == null) self.SwitchHostedActor(player);
+        return player;
     }
 
-    public static void Submit(string text) => HostedBot.RunAsActor(() => SubmitForActor(text));
+    internal static string RemoveHostedBot(Player player, bool dropItems)
+    {
+        var self = _instance;
+        if (self == null || HostedBot.GetPlayer(player.whoAmI) != player) return "missing";
+        if (hostedActor == player && self.HostedLaneBusy) return "busy";
+        string result = "drops_full";
+        HostedBot.RunAsActor(player, () =>
+        {
+            if (!HostedBot.Remove(player, dropItems)) return;
+            self.hostedConversations.Remove(player);
+            self.hostedInboxes.Remove(player);
+            self.RemoveQueuedTasks(player);
+            if (hostedActor == player) self.SwitchHostedActor(HostedBot.Player);
+            result = "removed";
+        });
+        return result;
+    }
+
+    void SwitchHostedActor(Player player)
+    {
+        if (hostedActor == player) return;
+        HostedBot.RunAsActor(hostedActor, () => { Cancel(); AgentTools.Stop(); CloseCodex(); });
+        _goalOptions = null;
+        if (player == null) _conversation = new AgentConversation(_http);
+        else if (!hostedConversations.TryGetValue(player, out _conversation))
+            hostedConversations.Add(player, _conversation = new AgentConversation(_http));
+        hostedActor = player;
+    }
+
+    void RemoveQueuedTasks(Player player)
+    {
+        for (int i = hostedTasks.Count; i > 0; i--)
+        {
+            var task = hostedTasks.Dequeue();
+            if (task.Actor != player) hostedTasks.Enqueue(task);
+        }
+    }
+
+    public static void Submit(string text) => Submit(DefaultHostedTarget, text);
+
+    internal static void Submit(Player player, string text)
+    {
+        var self = _instance;
+        if (self == null) return;
+        if (player != null && HostedBot.GetPlayer(player.whoAmI) != player) return;
+        if (player != null && player != hostedActor)
+        {
+            if (text.Trim() is "stop" or "停止")
+            {
+                self.RemoveQueuedTasks(player);
+                AgentPanel.Record(player.whoAmI, false, "Stopped.");
+                return;
+            }
+            if (text.Trim() == "status")
+            {
+                AgentPanel.Record(player.whoAmI, false, HostedStatus(player));
+                return;
+            }
+            if (self.HostedLaneBusy || self.hostedTasks.Count > 0)
+            {
+                self.hostedTasks.Enqueue((player, text));
+                AgentPanel.Record(player.whoAmI, false, "Queued while another bot is working.");
+                return;
+            }
+            self.SwitchHostedActor(player);
+        }
+        HostedBot.RunAsActor(player, () => SubmitForActor(text));
+    }
+
+    internal static int HostedUnread(Player player) => _instance != null && _instance.hostedInboxes.TryGetValue(player, out var inbox)
+        ? inbox.Count : 0;
+
+    internal static JsonObject HostedMessage(string operation, int target, string text)
+    {
+        var self = _instance;
+        var sender = Main.LocalPlayer;
+        if (self == null || !HostedBot.IsActor) return new JsonObject { ["error"] = "hosted_bot_required" };
+        if (operation == "read")
+        {
+            var messages = new JsonArray();
+            if (self.hostedInboxes.Remove(sender, out var inbox))
+                foreach (var entry in inbox)
+                    messages.Add(new JsonObject { ["from"] = entry.From, ["name"] = entry.Name, ["text"] = entry.Text });
+            return new JsonObject { ["messages"] = messages };
+        }
+        if (operation != "send") return new JsonObject { ["error"] = "invalid_operation" };
+        var recipient = HostedBot.GetPlayer(target);
+        if (recipient == null || recipient == sender) return new JsonObject { ["error"] = "invalid_bot" };
+        if (string.IsNullOrWhiteSpace(text) || text.Length > 1000) return new JsonObject { ["error"] = "invalid_message" };
+        if (!self.hostedInboxes.TryGetValue(recipient, out var pending))
+            self.hostedInboxes.Add(recipient, pending = new());
+        if (pending.Count >= 32) return new JsonObject { ["error"] = "inbox_full" };
+        pending.Enqueue((sender.whoAmI, sender.name, text));
+        AgentPanel.Record(target, false, sender.name + ": " + text);
+        return new JsonObject { ["ok"] = true, ["to"] = target };
+    }
 
     static void SubmitForActor(string text)
     {
@@ -232,7 +339,7 @@ public class NativeAgent : ModSystem
         Status = "idle";
     }
 
-    public static void Stop() => HostedBot.RunAsActor(() => _instance?.Cancel());
+    public static void Stop() => HostedBot.RunAsActor(hostedActor, () => _instance?.Cancel());
 
     void CloseCodex()
     {
@@ -243,7 +350,17 @@ public class NativeAgent : ModSystem
     }
 
     public override void PostUpdateEverything()
-        => HostedBot.RunAsActor(() => UpdateAgent(true));
+    {
+        if (hostedActor == null && HostedBot.Player != null && !HostedLaneBusy)
+            SwitchHostedActor(HostedBot.Player);
+        if (hostedTasks.Count > 0 && !HostedLaneBusy && Config.I.AgentEnabled)
+        {
+            var next = hostedTasks.Dequeue();
+            SwitchHostedActor(next.Actor);
+            HostedBot.RunAsActor(next.Actor, () => SubmitForActor(next.Text));
+        }
+        HostedBot.RunAsActor(hostedActor, () => UpdateAgent(true));
+    }
 
     static readonly string[] proposalQueries = { "get_state", "game_catalog", "find_tiles", "find_descent", "early_descent", "inspect_terrain", "recipe", "npc_find" };
     const string SuccessorInventory = " For live inventory use tool('get_state',{fields:['inventory_counts','inventory_slots']}). "
@@ -725,7 +842,7 @@ public class NativeAgent : ModSystem
 
     public override void UpdateUI(Microsoft.Xna.Framework.GameTime gameTime)
     {
-        if (Main.gamePaused) HostedBot.RunAsActor(() => UpdateAgent(false));
+        if (Main.gamePaused) HostedBot.RunAsActor(hostedActor, () => UpdateAgent(false));
     }
 
     void UpdateAgent(bool worldAdvanced)
@@ -874,6 +991,8 @@ public class NativeAgent : ModSystem
             : "skill('safety_reactions',0,{allow_recall:false});";
         _lastDangerNotice = 0;
         string system = AgentScript.Instructions(_system + "\n回复语言风格：" + Config.I.AgentPersona, _schemas);
+        if (HostedBot.IsActor)
+            system += "\nother_players identifies hosted bots. Use bot_message to read your inbox or send a note to another bot. A note supplies context for its next task.";
         var entrySchemas = AgentScript.EntryTools(_schemas);
         Progress(useCodex ? "Connecting to Codex." : "Connecting to the model.", "waiting for model", visible: false);
         DiagLog.Write($"[agent] backend={(useCodex ? "codex" : "api")} model={(useCodex ? codexModel : model)} api_revision={AgentTools.ApiRevision} assembly={typeof(NativeAgent).Assembly.ManifestModule.ModuleVersionId}");
@@ -1179,6 +1298,10 @@ public class NativeAgent : ModSystem
     public override void OnWorldUnload()
     {
         Cancel();
+        hostedActor = null;
+        hostedTasks.Clear();
+        hostedInboxes.Clear();
+        hostedConversations.Clear();
         AgentTools.ClearTaskPolicy(true);
         AgentTools.Plan.Reset();
         AgentTools.Workflows.Clear();

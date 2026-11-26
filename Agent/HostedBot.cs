@@ -1,8 +1,12 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
 using Terraria.ModLoader;
+using Terraria.ModLoader.Default;
+using Terraria.ModLoader.IO;
 
 namespace TerraBlind;
 
@@ -11,19 +15,30 @@ public sealed class HostedBot : ModSystem
     delegate void UpdateUi(GameTime time);
     delegate void UpdateUiHook(UpdateUi original, GameTime time);
 
-    static Player bot;
-    static string sessionId;
-    static bool following, piloting;
-    static Item cursorItem;
-    static bool inventoryOpen;
-    static int aimX, aimY;
-    static int targetX, targetY;
+    sealed class Actor(Player player)
+    {
+        public readonly Player Player = player;
+        public readonly string SessionId = Guid.NewGuid().ToString("N");
+        public Item Cursor = new(), GuideItem = new(), ReforgeItem = new();
+        public bool InventoryOpen;
+        public int AimX, AimY, TargetX, TargetY;
+    }
 
-    public static Player Player => bot is { active: true } ? bot : null;
-    internal static bool IsActor => Player != null && Main.myPlayer == bot.whoAmI;
-    public static bool Following => following && Player != null;
-    public static bool Piloting => piloting && Player != null;
-    internal static string SessionId => IsActor ? sessionId : null;
+    static readonly List<Actor> bots = new();
+    static Actor viewer;
+    static bool piloting;
+    static int nextName;
+
+    public static Player Player => bots.Count == 0 ? null : bots[0].Player;
+    internal static IEnumerable<Player> Players => bots.Select(bot => bot.Player);
+    internal static bool IsActor => Find(Main.LocalPlayer) != null;
+    public static bool Following => viewer != null;
+    public static bool Piloting => piloting && Following;
+    internal static Player ViewedPlayer => viewer?.Player;
+    internal static bool IsPiloted(Player player) => Piloting && ViewedPlayer == player;
+    internal static string SessionId => Find(Main.LocalPlayer)?.SessionId;
+    internal static Player GetPlayer(int slot) => bots.Find(bot => bot.Player.whoAmI == slot)?.Player;
+    static Actor Find(Player player) => bots.Find(bot => bot.Player == player);
 
     public override void Load()
     {
@@ -47,21 +62,30 @@ public sealed class HostedBot : ModSystem
 
     public override void PostUpdateItems()
     {
-        if (Player is not { dead: false } actor) return;
+        if (bots.Count == 0) return;
         for (int i = 0; i < Main.maxItems; i++)
         {
             var item = Main.item[i];
             if (!item.active || item.noGrabDelay != 0 || item.instanced) continue;
-            var range = actor.Hitbox;
-            int reach = actor.GetItemGrabRange(item);
-            range.Inflate(reach, reach);
-            if (range.Intersects(item.Hitbox)) item.FindOwner(i);
+            foreach (var bot in bots)
+            {
+                var player = bot.Player;
+                if (player.dead) continue;
+                var range = player.Hitbox;
+                int reach = player.GetItemGrabRange(item);
+                range.Inflate(reach, reach);
+                if (!range.Intersects(item.Hitbox)) continue;
+                item.FindOwner(i);
+                break;
+            }
         }
     }
 
-    public static bool Create()
+    public static bool Create() => Spawn() != null;
+
+    internal static Player Spawn()
     {
-        if (Main.netMode != NetmodeID.SinglePlayer || Main.gameMenu || Player != null) return false;
+        if (Main.netMode != NetmodeID.SinglePlayer || Main.gameMenu) return null;
         int slot = -1;
         for (int i = Main.maxPlayers - 1; i >= 0; i--)
         {
@@ -69,11 +93,11 @@ public sealed class HostedBot : ModSystem
             slot = i;
             break;
         }
-        if (slot < 0) return false;
+        if (slot < 0) return null;
         var human = Main.LocalPlayer;
-        bot = new Player
+        var bot = new Player
         {
-            whoAmI = slot, name = "TerraBlind Bot", active = true,
+            whoAmI = slot, name = $"TerraBlind Bot {++nextName}", active = true,
             position = human.position, direction = human.direction,
             statLife = 100, statLifeMax = 100, statLifeMax2 = 100,
             statMana = 20, statManaMax = 20, statManaMax2 = 20
@@ -82,47 +106,82 @@ public sealed class HostedBot : ModSystem
         bot.inventory[1].SetDefaults(ItemID.CopperPickaxe);
         bot.inventory[2].SetDefaults(ItemID.CopperAxe);
         bot.fallStart = bot.fallStart2 = (int)(bot.position.Y / 16);
-        cursorItem = new Item();
-        sessionId = Guid.NewGuid().ToString("N");
+        bots.Add(new Actor(bot));
         Main.player[slot] = bot;
+        return bot;
+    }
+
+    public static bool Remove(Player player, bool dropItems)
+    {
+        var bot = Find(player);
+        if (bot == null) return false;
+        if (dropItems && !DropItems(bot)) return false;
+        if (viewer == bot) { viewer = null; piloting = false; }
+        player.active = false;
+        bots.Remove(bot);
         return true;
     }
 
-    public static bool Remove()
+    static bool DropItems(Actor bot)
     {
-        if (Player == null) return false;
-        Clear();
+        var player = bot.Player;
+        var items = player.inventory.Take(58)
+            .Concat(player.armor).Concat(player.dye).Concat(player.miscEquips).Concat(player.miscDyes)
+            .Concat(player.Loadouts.SelectMany(loadout => loadout.Armor.Concat(loadout.Dye)))
+            .Concat(player.bank.item).Concat(player.bank2.item).Concat(player.bank3.item).Concat(player.bank4.item)
+            .Append(player.trashItem).Append(Main.LocalPlayer == player ? Main.mouseItem : bot.Cursor)
+            .Append(Main.LocalPlayer == player ? Main.guideItem : bot.GuideItem)
+            .Append(Main.LocalPlayer == player ? Main.reforgeItem : bot.ReforgeItem)
+            .Where(item => !item.IsAir).Distinct().ToArray();
+        var accessories = player.GetModPlayer<ModAccessorySlotPlayer>();
+        var accessoryData = new TagCompound();
+        accessories.SaveData(accessoryData);
+        static int Occupied(TagCompound tag) => tag.GetList<TagCompound>("items").Count(item => item.Count != 0)
+            + tag.GetList<TagCompound>("dyes").Count(item => item.Count != 0);
+        int required = items.Length + Occupied(accessoryData);
+        for (int i = 0; i < player.Loadouts.Length; i++) required += Occupied(accessoryData.GetCompound($"loadout_{i}"));
+        if (Main.item.Take(Main.maxItems).Count(item => !item.active) < required) return false;
+
+        RunAsActor(bot, () =>
+        {
+            var source = player.GetSource_Death("TerraBlindBotRemoved");
+            foreach (var item in items) player.TryDroppingSingleItem(source, item);
+            accessories.DropItems(source);
+        });
         return true;
     }
 
     static void Clear()
     {
-        if (bot != null) bot.active = false;
-        bot = null;
-        sessionId = null;
-        piloting = following = inventoryOpen = false;
-        cursorItem = null;
-        aimX = aimY = targetX = targetY = 0;
-    }
-
-    public static void ToggleView()
-    {
-        if (Player == null) return;
+        foreach (var bot in bots) bot.Player.active = false;
+        bots.Clear();
+        viewer = null;
         piloting = false;
-        following = !following;
+        nextName = 0;
     }
 
-    public static void TogglePilot()
+    public static void ToggleView() => ToggleView(Player);
+    internal static void ToggleView(Player player)
     {
-        if (Player == null) return;
-        piloting = !piloting;
-        following = true;
+        var bot = Find(player);
+        if (bot == null) return;
+        piloting = false;
+        viewer = viewer == bot ? null : bot;
+    }
+
+    public static void TogglePilot() => TogglePilot(Player);
+    internal static void TogglePilot(Player player)
+    {
+        var bot = Find(player);
+        if (bot == null) return;
+        piloting = viewer != bot || !piloting;
+        viewer = bot;
     }
 
     public override void ModifyScreenPosition()
     {
         if (!Following || Main.gameMenu) return;
-        Main.screenPosition = CameraPosition(bot);
+        Main.screenPosition = CameraPosition(viewer.Player);
     }
 
     static Vector2 CameraPosition(Player player) => new(
@@ -131,7 +190,7 @@ public sealed class HostedBot : ModSystem
 
     static void UpdateBot(On_Player.orig_Update original, Player player, int slot)
     {
-        if (player == Player) RunAsActor(() => original(player, slot), Piloting);
+        if (Find(player) is { } bot) RunAsActor(bot, () => original(player, slot), IsPiloted(player));
         else if (Piloting && player == Main.LocalPlayer)
         {
             bool focus = Main.hasFocus;
@@ -144,49 +203,51 @@ public sealed class HostedBot : ModSystem
 
     static void DrawView(On_Main.orig_Draw original, Main game, GameTime time)
     {
-        if (Piloting && !Main.gameMenu) RunAsActor(() => original(game, time), nativeInput: true);
+        if (Piloting && !Main.gameMenu) RunAsActor(viewer, () => original(game, time), nativeInput: true);
         else original(game, time);
     }
 
     static void UpdateUiAsBot(UpdateUi original, GameTime time)
     {
-        if (Piloting && !Main.gameMenu) RunAsActor(() => original(time), nativeInput: true);
+        if (Piloting && !Main.gameMenu) RunAsActor(viewer, () => original(time), nativeInput: true);
         else original(time);
     }
 
-    internal static void RunAsActor(Action action, bool nativeInput = false)
+    internal static void RunAsActor(Player player, Action action) => RunAsActor(Find(player), action);
+
+    static void RunAsActor(Actor bot, Action action, bool nativeInput = false)
     {
-        if (Player == null || IsActor) { action(); return; }
+        if (bot == null || Main.LocalPlayer == bot.Player) { action(); return; }
 
         int human = Main.myPlayer;
         var camera = Main.screenPosition;
         var mouse = (Main.mouseX, Main.mouseY, Main.mouseLeft, Main.mouseRight);
-        var cursor = Main.mouseItem;
+        var (cursor, guide, reforge) = (Main.mouseItem, Main.guideItem, Main.reforgeItem);
         var focus = Main.hasFocus;
         var inventory = Main.playerInventory;
         var target = (Terraria.Player.tileTargetX, Terraria.Player.tileTargetY);
         var reach = (Terraria.Player.tileRangeX, Terraria.Player.tileRangeY);
-        Main.myPlayer = bot.whoAmI;
-        Main.screenPosition = CameraPosition(bot);
+        Main.myPlayer = bot.Player.whoAmI;
+        Main.screenPosition = CameraPosition(bot.Player);
         if (!nativeInput)
         {
-            (Main.mouseX, Main.mouseY) = (aimX, aimY);
+            (Main.mouseX, Main.mouseY) = (bot.AimX, bot.AimY);
             Main.mouseLeft = Main.mouseRight = Main.hasFocus = false;
         }
-        Main.mouseItem = cursorItem;
-        Main.playerInventory = inventoryOpen;
-        (Terraria.Player.tileTargetX, Terraria.Player.tileTargetY) = (targetX, targetY);
+        (Main.mouseItem, Main.guideItem, Main.reforgeItem) = (bot.Cursor, bot.GuideItem, bot.ReforgeItem);
+        Main.playerInventory = bot.InventoryOpen;
+        (Terraria.Player.tileTargetX, Terraria.Player.tileTargetY) = (bot.TargetX, bot.TargetY);
         try { action(); }
         finally
         {
-            (aimX, aimY) = (Main.mouseX, Main.mouseY);
-            (targetX, targetY) = (Terraria.Player.tileTargetX, Terraria.Player.tileTargetY);
-            cursorItem = Main.mouseItem;
-            inventoryOpen = Main.playerInventory;
+            (bot.AimX, bot.AimY) = (Main.mouseX, Main.mouseY);
+            (bot.TargetX, bot.TargetY) = (Terraria.Player.tileTargetX, Terraria.Player.tileTargetY);
+            (bot.Cursor, bot.GuideItem, bot.ReforgeItem) = (Main.mouseItem, Main.guideItem, Main.reforgeItem);
+            bot.InventoryOpen = Main.playerInventory;
             Main.myPlayer = human;
             Main.screenPosition = camera;
             (Main.mouseX, Main.mouseY, Main.mouseLeft, Main.mouseRight) = mouse;
-            Main.mouseItem = cursor;
+            (Main.mouseItem, Main.guideItem, Main.reforgeItem) = (cursor, guide, reforge);
             Main.hasFocus = focus;
             Main.playerInventory = inventory;
             (Terraria.Player.tileTargetX, Terraria.Player.tileTargetY) = target;

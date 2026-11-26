@@ -22,12 +22,18 @@ using TerraBlind;
 
 namespace Engine;
 
+public sealed class HostedCheckAccessorySlot : ModAccessorySlot
+{
+    public override bool IsLoadingEnabled(Mod mod) => Environment.GetEnvironmentVariable("TB_HOSTED_MULTI_CHECK") == "1";
+}
+
 public sealed class ControlTrial : ModSystem
 {
     readonly ConcurrentQueue<Action> queue = new();
     bool hostedBotCheck, pilotLeft, pilotInventory;
     string[] hostedKeys = Array.Empty<string>();
     Point? hostedUiPointer;
+    string hostedUiState = "UISpawnState";
     bool hostedUiPressed;
     int hostedUiPlayer = -1;
     bool enabled, started, opened, finished;
@@ -55,7 +61,8 @@ public sealed class ControlTrial : ModSystem
     public override void Load()
     {
         enabled = !Main.dedServ && Terraria.Program.LaunchParameters.ContainsKey("-agentcontrolcheck");
-        hostedBotCheck = enabled && Environment.GetEnvironmentVariable("TB_HOSTED_BOT_CHECK") == "1";
+        hostedBotCheck = enabled && (Environment.GetEnvironmentVariable("TB_HOSTED_BOT_CHECK") == "1"
+            || Environment.GetEnvironmentVariable("TB_HOSTED_MULTI_CHECK") == "1");
         if (hostedBotCheck)
         {
             On_PlayerInput.UpdateInput += ApplyPilotInput;
@@ -105,7 +112,7 @@ public sealed class ControlTrial : ModSystem
 
     void ApplyPilotClick(UiUpdate original, Terraria.UI.UserInterface ui, GameTime time)
     {
-        if (hostedUiPointer is not { } pointer || ui.CurrentState?.GetType().Name != "UISpawnState")
+        if (hostedUiPointer is not { } pointer || ui.CurrentState?.GetType().Name != hostedUiState)
         {
             original(ui, time);
             return;
@@ -346,6 +353,11 @@ public sealed class ControlTrial : ModSystem
 
     async Task Run()
     {
+        if (Environment.GetEnvironmentVariable("TB_HOSTED_MULTI_CHECK") == "1")
+        {
+            await CheckHostedGroup();
+            return;
+        }
         if (hostedBotCheck)
         {
             await CheckHostedBot();
@@ -2285,9 +2297,193 @@ public sealed class ControlTrial : ModSystem
             await CheckHostedMirror(site.Bot, site.Human, manual: mirror == "manual");
         await OnMain(() =>
         {
-            Check(HostedBot.Remove() && !site.Bot.active && Main.LocalPlayer == site.Human, "hosted bot failed to release the slot");
+            Check(RemoveHosted(site.Bot, dropItems: false) == "removed" && !site.Bot.active && Main.LocalPlayer == site.Human,
+                "hosted bot failed to release the slot");
             return true;
         });
+    }
+
+    static string RemoveHosted(Player player, bool dropItems) => (string)typeof(NativeAgent)
+        .GetMethod("RemoveHostedBot", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)
+        .Invoke(null, new object[] { player, dropItems });
+
+    async Task CheckHostedGroup()
+    {
+        using var server = new HttpListener();
+        int port;
+        using (var socket = new TcpListener(IPAddress.Loopback, 0))
+        {
+            socket.Start();
+            port = ((IPEndPoint)socket.LocalEndpoint).Port;
+        }
+        string endpoint = $"http://127.0.0.1:{port}/";
+        server.Prefixes.Add(endpoint);
+        server.Start();
+        var (a, b, human) = await OnMain(() =>
+        {
+            var owner = Main.LocalPlayer;
+            Config.I.AgentEnabled = true;
+            Config.I.AgentFreezeWhileThinking = false;
+            Config.I.AgentUseCodex = false;
+            Config.I.AgentBaseUrl = endpoint;
+            Config.I.AgentApiKey = "local-test";
+            Config.I.AgentModel = "hosted-group-fixture";
+            Check(HostedBot.Create() && HostedBot.Create(), "second bot could not join");
+            var first = HostedBot.Player;
+            var second = Main.player.Single(p => p.active && p != owner && p != first);
+            Check(first.whoAmI != second.whoAmI && first.name != second.name, "bot identities collide");
+            return (first, second, owner);
+        });
+        await DelayFrames(3);
+        Task<bool> Order(Player player, string text) => OnMain(() =>
+        {
+            string id = $"#{player.whoAmI}";
+            new AgentChatCommand().Action(null, "/tb " + id + " " + text, new[] { id, text });
+            return true;
+        });
+        async Task<(HttpListenerContext Request, JsonArray Messages)> Receive()
+        {
+            var request = await server.GetContextAsync().WaitAsync(TimeSpan.FromSeconds(20));
+            using var reader = new StreamReader(request.Request.InputStream);
+            return (request, JsonNode.Parse(await reader.ReadToEndAsync())["messages"].AsArray());
+        }
+        async Task Reply(HttpListenerContext request, string code = null)
+        {
+            var message = new JsonObject { ["role"] = "assistant" };
+            if (code == null) message["content"] = "Done.";
+            else message["tool_calls"] = new JsonArray(new JsonObject
+            {
+                ["id"] = Guid.NewGuid().ToString("N"), ["type"] = "function", ["function"] = new JsonObject
+                {
+                    ["name"] = "run_script", ["arguments"] = new JsonObject { ["code"] = code }.ToJsonString()
+                }
+            });
+            var bytes = Encoding.UTF8.GetBytes(new JsonObject { ["choices"] =
+                new JsonArray(new JsonObject { ["message"] = message }) }.ToJsonString());
+            request.Response.ContentType = "application/json";
+            await request.Response.OutputStream.WriteAsync(bytes);
+            request.Response.Close();
+        }
+        static string Input(JsonArray messages) => messages.Last(m => m["role"]?.ToString() == "user")["content"].ToString();
+        static JsonNode Receipt(JsonArray messages) => JsonNode.Parse(messages.Last(m => m["role"]?.ToString() == "tool")["content"].ToString())["value"];
+
+        await Order(a, "First bot, tell the second bot that the bridge is ready.");
+        var first = await Receive();
+        Check(Input(first.Messages).Contains("First bot") && Input(first.Messages).Contains(b.name), "first command or peer roster was missing");
+        await Order(b, "Second bot, read your inbox and reply.");
+        await Reply(first.Request, $"return tool('bot_message',{{operation:'send',player_id:{b.whoAmI},text:'Bridge is ready'}});");
+        var sent = await Receive();
+        Check(Receipt(sent.Messages)["ok"]?.GetValue<bool>() == true, "first bot could not send a message");
+        await Reply(sent.Request);
+        var second = await Receive();
+        Check(Input(second.Messages).Contains("Second bot"), "queued command did not switch to the second bot");
+        await Reply(second.Request, "const inbox=tool('bot_message',{operation:'read'});"
+            + $"const ack=tool('bot_message',{{operation:'send',player_id:{a.whoAmI},text:'Received'}}); return {{inbox,ack}};");
+        var response = await Receive();
+        var report = Receipt(response.Messages);
+        Check(report["inbox"]["messages"].AsArray().Single()["from"].GetValue<int>() == a.whoAmI
+            && report["inbox"]["messages"][0]["text"].ToString() == "Bridge is ready"
+            && report["ack"]["ok"].GetValue<bool>(), "second bot inbox or reply was wrong");
+        await Reply(response.Request);
+        await Order(a, "First bot, read the reply.");
+        var query = await Receive();
+        await Reply(query.Request, "return tool('bot_message',{operation:'read'});");
+        var result = await Receive();
+        Check(Receipt(result.Messages)["messages"].AsArray().Single()["from"].GetValue<int>() == b.whoAmI
+            && Receipt(result.Messages)["messages"][0]["text"].ToString() == "Received", "first bot did not receive the reply");
+        await Reply(result.Request);
+        await DelayFrames(12);
+        Console.WriteLine($"HOSTED_GROUP_MESSAGES_PASS first={a.whoAmI} second={b.whoAmI} queued_command=true round_trip=true");
+
+        await OnMain(() =>
+        {
+            var arms = typeof(HostedBot).GetMethod("RunAsActor", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic,
+                null, new[] { typeof(Player), typeof(Action) }, null);
+            a.inventory[4] = new Item(ItemID.IronBroadsword);
+            a.inventory[4].Prefix(PrefixID.Keen);
+            a.bank.item[0] = new Item(ItemID.Topaz, 3);
+            a.bank2.item[1] = new Item(ItemID.Amethyst, 4);
+            a.bank3.item[2] = new Item(ItemID.Sapphire, 5);
+            a.bank4.item[3] = new Item(ItemID.Ruby, 6);
+            a.trashItem = new Item(ItemID.Torch, 7);
+            a.armor[3] = new Item(ItemID.HermesBoots);
+            a.Loadouts[1].Armor[3] = new Item(ItemID.Aglet);
+            a.miscEquips[0] = new Item(ItemID.ShadowOrb);
+            arms.Invoke(null, new object[] { a, (Action)(() =>
+            {
+                Main.mouseItem = new Item(ItemID.Diamond, 8);
+                a.inventory[58] = Main.mouseItem.Clone();
+                ModContent.GetInstance<HostedCheckAccessorySlot>().FunctionalItem = new Item(ItemID.CloudinaBottle);
+            }) });
+            b.bank4.item[0] = new Item(ItemID.Emerald, 9);
+            human.bank.item[0] = new Item(ItemID.Emerald, 10);
+            var world = Main.item.Take(Main.maxItems).ToArray();
+            for (int i = 0; i < world.Length; i++) Main.item[i] = new Item(ItemID.DirtBlock) { active = true };
+            try
+            {
+                Check(RemoveHosted(a, dropItems: true) == "drops_full" && a.active && a.bank4.item[3].stack == 6,
+                    "full world caused a partial removal");
+            }
+            finally { Array.Copy(world, Main.item, world.Length); }
+            int prefix = a.inventory[4].prefix;
+            Check(RemoveHosted(a, dropItems: true) == "removed" && !a.active && b.active, "drop option removed the wrong actor");
+            var drops = Main.item.Take(Main.maxItems).Where(item => item.active && !world.Contains(item)).ToArray();
+            foreach (var (type, count) in new[] { (ItemID.CopperShortsword, 1), (ItemID.CopperPickaxe, 1), (ItemID.CopperAxe, 1),
+                (ItemID.IronBroadsword, 1), (ItemID.Topaz, 3), (ItemID.Amethyst, 4), (ItemID.Sapphire, 5), (ItemID.Ruby, 6),
+                (ItemID.Torch, 7), (ItemID.HermesBoots, 1), (ItemID.Aglet, 1), (ItemID.ShadowOrb, 1),
+                (ItemID.Diamond, 8), (ItemID.CloudinaBottle, 1) })
+                Check(drops.Where(item => item.type == type).Sum(item => item.stack) == count, $"wrong dropped count type={type}");
+            Check(prefix > 0 && drops.Single(item => item.type == ItemID.IronBroadsword).prefix == prefix, "drop lost the item prefix");
+            Check(RemoveHosted(b, dropItems: false) == "removed" && !b.active
+                && Main.item.Take(Main.maxItems).Count(item => item.active && !world.Contains(item)) == drops.Length,
+                "destroy option spawned new drops");
+            Check(Main.LocalPlayer == human && human.bank.item[0].stack == 10, "hosted removal affected the human's storage");
+            Console.WriteLine($"HOSTED_GROUP_REMOVAL_PASS dropped={drops.Length} banks=4 mod_accessory=true cursor_not_duplicated=true prefix={prefix} destroy_drops=0 capacity_checked=true");
+            return true;
+        });
+        await CheckHostedPanel();
+    }
+
+    async Task CheckHostedPanel()
+    {
+        const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        async Task Click(string button, int choice = -1)
+        {
+            await OnMain(() =>
+            {
+                var panel = ModContent.GetInstance<AgentPanel>();
+                var state = (Terraria.UI.UIState)typeof(AgentPanel).GetField("state", fields).GetValue(panel);
+                var control = (Terraria.UI.UIElement)state.GetType().GetField(button, fields).GetValue(state);
+                var element = choice < 0 ? control : control.Children.ElementAt(choice);
+                var bounds = element.GetDimensions().ToRectangle();
+                var hit = state.GetElementAt(bounds.Center.ToVector2());
+                Console.WriteLine($"HOSTED_PANEL_INPUT button={button} choice={choice} bounds={bounds} hit={hit?.GetType().Name} attached={element.Parent != null} players={Main.player.Count(p => p.active)}");
+                hostedUiState = "PanelState";
+                hostedUiPointer = bounds.Center;
+                hostedUiPressed = true;
+                return true;
+            });
+            await DelayFrames(1);
+            await OnMain(() => { hostedUiPressed = false; return true; });
+            await DelayFrames(1);
+            await OnMain(() => { hostedUiPointer = null; return true; });
+        }
+        await Click("toggle");
+        await Click("add");
+        await Click("add");
+        var first = await OnMain(() => HostedBot.Player);
+        await Click("previous");
+        await Click("remove");
+        Check(await OnMain(() => Main.player.Count(p => p.active)) == 3, "expected two bots before confirming removal");
+        await Click("removalConfirm", 3);
+        Check(await OnMain(() => Main.player.Count(p => p.active) == 3), "cancel removed a bot");
+        await Click("remove");
+        await Click("removalConfirm", 1);
+        Check(await OnMain(() => !first.active && Main.player.Count(p => p.active) == 2), "drop button removed the wrong bot");
+        await Click("remove");
+        await Click("removalConfirm", 2);
+        Check(await OnMain(() => HostedBot.Player == null && Main.player.Count(p => p.active) == 1), "destroy button failed");
+        Console.WriteLine("HOSTED_GROUP_PANEL_PASS add=true cycle=true cancel=true drop=true destroy=true");
     }
 
     async Task CheckHostedActions(Player bot, Player human)

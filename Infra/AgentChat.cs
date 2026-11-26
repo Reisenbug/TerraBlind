@@ -10,12 +10,19 @@ namespace TerraBlind
 		public override CommandType Type => CommandType.Chat;
 		public override string Command => "tb";
 		public override string Description => "Give the TerraBlind agent an instruction";
-		public override string Usage => "/tb <instruction>";
+		public override string Usage => "/tb [#bot_id] <instruction>";
 
 		public override void Action(CommandCaller caller, string input, string[] args)
 		{
+			if (args.Length > 1 && args[0].StartsWith('#') && int.TryParse(args[0][1..], out int slot))
+			{
+				var bot = HostedBot.GetPlayer(slot);
+				if (bot == null) { caller.Reply($"Bot #{slot} is unavailable."); return; }
+				AgentChat.SubmitLocal(string.Join(" ", args, 1, args.Length - 1), bot);
+				return;
+			}
 			string text = string.Join(" ", args);
-			if (string.IsNullOrWhiteSpace(text)) { caller.Reply("usage: /tb <instruction>"); return; }
+			if (string.IsNullOrWhiteSpace(text)) { caller.Reply(Usage); return; }
 			AgentChat.SubmitLocal(text);
 		}
 	}
@@ -23,18 +30,20 @@ namespace TerraBlind
 	public class AgentChat : ModSystem
 	{
 		public static readonly ConcurrentQueue<string> Instructions = new();
-		static readonly ConcurrentQueue<(string text, bool bot)> _say = new();
+		static readonly ConcurrentQueue<(string text, bool bot, int sender)> _say = new();
 
 		// bot=true 是脚本硬编的进度播报,false 是 LLM 自己写的话。颜色分开,不然分不清哪句是"想"出来的
-		public static void Say(string text, bool bot = false) => _say.Enqueue((text, bot));
+		public static void Say(string text, bool bot = false) => _say.Enqueue((text, bot, HostedBot.IsActor ? Main.myPlayer : -1));
 
-		internal static void SubmitLocal(string text)
+		internal static void SubmitLocal(string text) => SubmitLocal(text, NativeAgent.DefaultHostedTarget);
+
+		internal static void SubmitLocal(string text, Player target)
 		{
 			DiagLog.Write($"[agent] instruction: {text}");
 			if (Config.I.AgentEnabled)
 			{
-				AgentPanel.Record(-1, true, text);
-				NativeAgent.Submit(text);
+				AgentPanel.Record(target?.whoAmI ?? -1, true, text);
+				NativeAgent.Submit(target, text);
 				return;
 			}
 			Display($"<you → TB> {text}", 120, 200, 255);
@@ -55,7 +64,7 @@ namespace TerraBlind
 			while (_say.TryDequeue(out var t))
 			{
 				if (AgentNetwork.RelayAgentReply(t.text)) continue;
-				if (Config.I.AgentEnabled) AgentPanel.Record(-1, false, t.text);
+				if (Config.I.AgentEnabled) AgentPanel.Record(t.sender, false, t.text);
 				else if (t.bot) Display($"<TB> {t.text}", 140, 170, 200);
 				else Display($"<TB> {t.text}", 90, 230, 120);
 			}
