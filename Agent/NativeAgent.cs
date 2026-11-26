@@ -107,6 +107,16 @@ public class NativeAgent : ModSystem
         AgentScript.DescribePrograms(_schemas);
     }
 
+    internal static bool CreateHostedBot()
+        => !WorkPending && !AgentTools.Actions.HasActive && HostedBot.Create();
+
+    internal static bool RemoveHostedBot()
+    {
+        if (HostedBot.Player == null || WorkPending || AgentTools.Actions.HasActive) return false;
+        HostedBot.RunAsActor(AgentTools.Stop);
+        return HostedBot.Remove();
+    }
+
     public static void Submit(string text) => HostedBot.RunAsActor(() => SubmitForActor(text));
 
     static void SubmitForActor(string text)

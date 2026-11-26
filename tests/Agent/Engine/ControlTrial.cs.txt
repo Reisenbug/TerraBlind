@@ -26,6 +26,10 @@ public sealed class ControlTrial : ModSystem
 {
     readonly ConcurrentQueue<Action> queue = new();
     bool hostedBotCheck, pilotLeft, pilotInventory;
+    string[] hostedKeys = Array.Empty<string>();
+    Point? hostedUiPointer;
+    bool hostedUiPressed;
+    int hostedUiPlayer = -1;
     bool enabled, started, opened, finished;
     bool explorationPauseTrial, resumeExploration;
     string explorationObjective;
@@ -52,7 +56,12 @@ public sealed class ControlTrial : ModSystem
     {
         enabled = !Main.dedServ && Terraria.Program.LaunchParameters.ContainsKey("-agentcontrolcheck");
         hostedBotCheck = enabled && Environment.GetEnvironmentVariable("TB_HOSTED_BOT_CHECK") == "1";
-        if (hostedBotCheck) On_PlayerInput.UpdateInput += ApplyPilotInput;
+        if (hostedBotCheck)
+        {
+            On_PlayerInput.UpdateInput += ApplyPilotInput;
+            MonoModHooks.Add(typeof(Terraria.UI.UserInterface).GetMethod(nameof(Terraria.UI.UserInterface.Update)),
+                (UiUpdateHook)ApplyPilotClick);
+        }
         explorationPauseTrial = enabled && Environment.GetEnvironmentVariable("TB_EXPLORATION_PAUSE_CHECK") == "1";
         if (explorationPauseTrial)
         {
@@ -88,6 +97,24 @@ public sealed class ControlTrial : ModSystem
         original();
         if (pilotLeft) PlayerInput.Triggers.Current.KeyStatus["Left"] = true;
         if (pilotInventory) PlayerInput.Triggers.Current.KeyStatus["Inventory"] = true;
+        foreach (string key in hostedKeys) PlayerInput.Triggers.Current.KeyStatus[key] = true;
+    }
+
+    delegate void UiUpdate(Terraria.UI.UserInterface ui, GameTime time);
+    delegate void UiUpdateHook(UiUpdate original, Terraria.UI.UserInterface ui, GameTime time);
+
+    void ApplyPilotClick(UiUpdate original, Terraria.UI.UserInterface ui, GameTime time)
+    {
+        if (hostedUiPointer is not { } pointer || ui.CurrentState?.GetType().Name != "UISpawnState")
+        {
+            original(ui, time);
+            return;
+        }
+        hostedUiPlayer = Main.myPlayer;
+        var input = (Main.mouseX, Main.mouseY, Main.mouseLeft, Main.mouseLeftRelease);
+        (Main.mouseX, Main.mouseY, Main.mouseLeft, Main.mouseLeftRelease) = (pointer.X, pointer.Y, hostedUiPressed, hostedUiPressed);
+        try { original(ui, time); }
+        finally { (Main.mouseX, Main.mouseY, Main.mouseLeft, Main.mouseLeftRelease) = input; }
     }
 
     void CheckExplorationPauseInput(On_PlayerInput.orig_UpdateInput original)
@@ -2250,9 +2277,162 @@ public sealed class ControlTrial : ModSystem
                 && site.Human.CountItem(ItemID.GoldCoin) == site.Gold && Main.LocalPlayer == site.Human,
                 "switching view interrupted the run or controlled the human");
             Console.WriteLine($"HOSTED_BOT_PASS travel_px={bot.position.X - site.B.X:F1} after_view_switch_px={bot.position.X - before:F1} bot_gold=5 human_gold_unchanged=true manual_input_during_navigation=true bot_inventory_open=true instruction_path=tb mocked_model=true");
-            Check(HostedBot.Remove() && !bot.active && Main.LocalPlayer == site.Human, "hosted bot failed to release the slot");
             return true;
         });
+        await CheckHostedActions(site.Bot, site.Human);
+        string mirror = Environment.GetEnvironmentVariable("TB_HOSTED_BOT_MIRROR");
+        if (mirror is "agent" or "manual")
+            await CheckHostedMirror(site.Bot, site.Human, manual: mirror == "manual");
+        await OnMain(() =>
+        {
+            Check(HostedBot.Remove() && !site.Bot.active && Main.LocalPlayer == site.Human, "hosted bot failed to release the slot");
+            return true;
+        });
+    }
+
+    async Task CheckHostedActions(Player bot, Player human)
+    {
+        var setup = await OnMain(() =>
+        {
+            Vector2 from = human.position;
+            int crystal = bot.statLifeMax;
+            int count = bot.CountItem(ItemID.SilverCoin);
+            var drop = bot.Hitbox;
+            drop.Offset(-100, 0);
+            int who = Item.NewItem(new EntitySource_Misc("HostedBotCheck"), drop, ItemID.SilverCoin, 7);
+            Main.item[who].velocity = Vector2.Zero;
+            Main.item[who].noGrabDelay = 0;
+            HostedBot.TogglePilot();
+            return (From: from, X: bot.Center.X, Life: crystal, Silver: count, Drop: who, BotSlot: bot.whoAmI);
+        });
+        async Task Hold(int frames, params string[] keys)
+        {
+            await OnMain(() => { hostedKeys = keys; return true; });
+            await DelayFrames(frames);
+            await OnMain(() => { hostedKeys = Array.Empty<string>(); return true; });
+        }
+        var inventory = await Call("boss_status", new JsonObject());
+        if (inventory["inventory_open"]?.GetValue<bool>() == true) await Hold(3, "Inventory");
+        await DelayFrames(2);
+        for (int i = 0; i < 10; i++)
+        {
+            if (await OnMain(() => bot.Center.X < setup.X - 130 || bot.CountItem(ItemID.SilverCoin) == setup.Silver + 7)) break;
+            await Hold(5, "Left");
+        }
+        await OnMain(() =>
+        {
+            var drop = Main.item[setup.Drop];
+            Console.WriteLine($"HOSTED_PICKUP travel_px={setup.X - bot.Center.X:F1} silver={bot.CountItem(ItemID.SilverCoin) - setup.Silver} item_active={drop.active} item_owner={drop.playerIndexTheItemIsReservedFor} bot_slot={setup.BotSlot} human_slot={human.whoAmI}");
+            Check(bot.Center.X < setup.X - 60 && bot.CountItem(ItemID.SilverCoin) == setup.Silver + 7
+                && human.position.X == setup.From.X, "manual movement or native ground pickup affected the wrong player");
+            return true;
+        });
+        await DelayFrames(18);
+        float bottom = await OnMain(() => bot.Bottom.Y);
+        await Hold(8, "Jump");
+        Check(await OnMain(() => bot.Bottom.Y < bottom - 12 && human.position.X == setup.From.X), "native jump did not belong to the bot");
+        await OnMain(() =>
+        {
+            bot.inventory[0] = new Item(ItemID.LifeCrystal);
+            bot.selectedItem = 0;
+            return true;
+        });
+        await Hold(60, "MouseLeft");
+        Check(await OnMain(() => bot.statLifeMax == setup.Life + 20 && bot.inventory[0].IsAir && human.statLifeMax != bot.statLifeMax),
+            "native life crystal use did not change only the bot's permanent life");
+        await OnMain(() =>
+        {
+            HostedBot.ToggleView();
+            int drop = Item.NewItem(new EntitySource_Misc("HostedBotCheck"), bot.Hitbox, ItemID.SilverCoin, 3);
+            Main.item[drop].noGrabDelay = 0;
+            return true;
+        });
+        await Hold(16, "Left");
+        Check(await OnMain(() => human.position.X < setup.From.X - 8 && !HostedBot.Piloting
+            && bot.CountItem(ItemID.SilverCoin) == setup.Silver + 10), "human movement or bot pickup without piloting failed");
+        Console.WriteLine("HOSTED_ACTIONS_PASS native_walk=true native_jump=true ground_pickup=7 background_pickup=3 life_crystal=20 human_control_restored=true");
+    }
+
+    async Task CheckHostedMirror(Player bot, Player human, bool manual)
+    {
+        var start = await OnMain(() =>
+        {
+            Check(ModLoader.TryGetMod("PvPAdventure", out var mod), "PvPAdventure fixture missing");
+            Check(mod.TryFind<ModItem>("AdventureMirror", out var mirror), "Adventure Mirror fixture missing");
+            Check(mod.TryFind<ModSystem>("GameManager", out var game), "PvPAdventure game fixture missing");
+            game.GetType().GetMethod("StartGame").Invoke(game, new object[] { 3600, 0 });
+            if (!manual)
+            {
+                human.team = 1;
+                bot.team = 2;
+            }
+            int x = Main.spawnTileX + 80, y = Main.spawnTileY;
+            int humanX = Main.spawnTileX - 30;
+            foreach (int center in new[] { x, humanX })
+            for (int dx = -5; dx <= 5; dx++)
+            for (int dy = -5; dy <= 0; dy++)
+            {
+                var tile = Main.tile[center + dx, y + dy];
+                tile.ClearEverything();
+                if (dy == 0) tile.ResetToType(TileID.Stone);
+            }
+            bot.Teleport(new Vector2(x * 16, y * 16 - bot.height));
+            bot.velocity = Vector2.Zero;
+            human.position = new Vector2(humanX * 16, y * 16 - human.height);
+            human.velocity = Vector2.Zero;
+            human.fallStart = human.fallStart2 = (int)(human.position.Y / 16);
+            bot.inventory[0].SetDefaults(mirror.Type);
+            bot.selectedItem = 0;
+            HostedBot.TogglePilot();
+            return (X: x, Y: y, HumanX: human.Center.ToTileCoordinates().X, SpawnX: Main.spawnTileX);
+        });
+        await DelayFrames(18);
+        var use = await Call("use_item", new JsonObject { ["slot"] = 0, ["x"] = start.X, ["y"] = start.Y, ["duration_ticks"] = 1 });
+        var snapshot = await Call("ui_snapshot", new JsonObject());
+        var panel = snapshot["panels"]?.AsArray().SingleOrDefault(p => p["type"]?.ToString() == "UISpawnState");
+        var button = panel?["controls"]?.AsArray().SingleOrDefault(c => c["type"]?.ToString() == "UIWorldSpawnPanel");
+        Check(button != null, "bot mirror did not open the mod panel: " + use + " " + snapshot);
+        var bounds = button["bounds"].AsArray().Select(n => n.GetValue<int>()).ToArray();
+        var args = new JsonObject { ["snapshot_id"] = snapshot["snapshot_id"].DeepClone(), ["panel_id"] = panel["id"].DeepClone(),
+            ["x"] = bounds[0] + bounds[2] / 2, ["y"] = bounds[1] + bounds[3] / 2 };
+        if (manual)
+        {
+            await DelayFrames(18);
+            await OnMain(() =>
+            {
+                var buffer = Main.instance.GraphicsDevice.PresentationParameters;
+                hostedUiPointer = new Point((int)(args["x"].GetValue<int>() * buffer.BackBufferWidth / (snapshot["width"].GetValue<int>() * Main.UIScale)),
+                    (int)(args["y"].GetValue<int>() * buffer.BackBufferHeight / (snapshot["height"].GetValue<int>() * Main.UIScale)));
+                hostedUiPressed = true;
+                return true;
+            });
+            await DelayFrames(1);
+            await OnMain(() => { hostedUiPressed = false; return true; });
+            await DelayFrames(1);
+            await OnMain(() =>
+            {
+                hostedUiPointer = null;
+                Check(hostedUiPlayer == bot.whoAmI, "manual mod UI did not update as the bot");
+                return true;
+            });
+        }
+        else
+        {
+            var click = await Call("ui_click", args);
+            Check(click["outcome"]?.ToString() == "dispatched", "bot mirror click failed: " + click);
+        }
+        for (int tick = 0; tick < 450; tick += 6)
+        {
+            var positions = await OnMain(() => (Bot: bot.Center.ToTileCoordinates().X, Human: human.Center.ToTileCoordinates().X));
+            if (Math.Abs(positions.Bot - start.SpawnX) <= 2)
+            {
+                Check(positions.Human == start.HumanX, $"human moved during mod panel interaction: {start.HumanX} -> {positions.Human}");
+                Console.WriteLine($"HOSTED_MOD_UI_PASS input={(manual ? "mouse" : "agent")} item=AdventureMirror panel=UISpawnState control=UIWorldSpawnPanel bot={start.X}->{positions.Bot} human={positions.Human} spawn={start.SpawnX}");
+                return;
+            }
+            await DelayFrames(6);
+        }
+        throw new InvalidOperationException("mod button was clicked but did not teleport the bot");
     }
 
     async Task CheckHuntDrops()

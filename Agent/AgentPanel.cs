@@ -201,7 +201,7 @@ public sealed class AgentPanel : ModSystem
             });
             remove = Button(window, T("Remove", "移除"), 240, 23, 76, () =>
             {
-                if (HostedBot.Player != null && !HostedBot.Remove())
+                if (HostedBot.Player != null && !NativeAgent.RemoveHostedBot())
                     notice = T("Stop the bot's task before removing it.", "请先停止 Bot 的任务。");
                 else notice = "";
             });
@@ -246,7 +246,7 @@ public sealed class AgentPanel : ModSystem
             if (!Multiplayer)
             {
                 if (HostedBot.Player == null)
-                    notice = HostedBot.Create() ? "" : T("Finish or stop the current task first.", "请先结束或停止当前任务。");
+                    notice = NativeAgent.CreateHostedBot() ? "" : T("Finish or stop the current task first.", "请先结束或停止当前任务。");
                 else
                 {
                     NativeAgent.Stop();

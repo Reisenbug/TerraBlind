@@ -8,6 +8,9 @@ namespace TerraBlind;
 
 public sealed class HostedBot : ModSystem
 {
+    delegate void UpdateUi(GameTime time);
+    delegate void UpdateUiHook(UpdateUi original, GameTime time);
+
     static Player bot;
     static string sessionId;
     static bool following, piloting;
@@ -27,6 +30,7 @@ public sealed class HostedBot : ModSystem
         if (Main.dedServ) return;
         On_Player.Update += UpdateBot;
         On_Main.Draw += DrawView;
+        MonoModHooks.Add(typeof(SystemLoader).GetMethod(nameof(SystemLoader.UpdateUI)), (UpdateUiHook)UpdateUiAsBot);
     }
 
     public override void Unload()
@@ -41,10 +45,23 @@ public sealed class HostedBot : ModSystem
 
     public override void OnWorldUnload() => Clear();
 
+    public override void PostUpdateItems()
+    {
+        if (Player is not { dead: false } actor) return;
+        for (int i = 0; i < Main.maxItems; i++)
+        {
+            var item = Main.item[i];
+            if (!item.active || item.noGrabDelay != 0 || item.instanced) continue;
+            var range = actor.Hitbox;
+            int reach = actor.GetItemGrabRange(item);
+            range.Inflate(reach, reach);
+            if (range.Intersects(item.Hitbox)) item.FindOwner(i);
+        }
+    }
+
     public static bool Create()
     {
-        if (Main.netMode != NetmodeID.SinglePlayer || Main.gameMenu || Player != null
-            || NativeAgent.WorkPending || AgentTools.Actions.HasActive) return false;
+        if (Main.netMode != NetmodeID.SinglePlayer || Main.gameMenu || Player != null) return false;
         int slot = -1;
         for (int i = Main.maxPlayers - 1; i >= 0; i--)
         {
@@ -73,8 +90,7 @@ public sealed class HostedBot : ModSystem
 
     public static bool Remove()
     {
-        if (Player == null || NativeAgent.WorkPending || AgentTools.Actions.HasActive) return false;
-        RunAsActor(AgentTools.Stop);
+        if (Player == null) return false;
         Clear();
         return true;
     }
@@ -130,6 +146,12 @@ public sealed class HostedBot : ModSystem
     {
         if (Piloting && !Main.gameMenu) RunAsActor(() => original(game, time), nativeInput: true);
         else original(game, time);
+    }
+
+    static void UpdateUiAsBot(UpdateUi original, GameTime time)
+    {
+        if (Piloting && !Main.gameMenu) RunAsActor(() => original(time), nativeInput: true);
+        else original(time);
     }
 
     internal static void RunAsActor(Action action, bool nativeInput = false)
