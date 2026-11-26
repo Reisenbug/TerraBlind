@@ -135,6 +135,7 @@ public class NativeAgent : ModSystem
         if (self == null || HostedBot.Player == null && self.HostedLaneBusy) return null;
         var player = HostedBot.Spawn();
         if (player != null && hostedActor == null) self.SwitchHostedActor(player);
+        if (player != null) HostedBot.PilotByDefault(player);
         return player;
     }
 
@@ -1039,6 +1040,7 @@ public class NativeAgent : ModSystem
         if (!useCodex && (string.IsNullOrEmpty(key) || string.IsNullOrEmpty(model) ||
             !Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")))
         { Progress("Set the Agent API key, base URL, and model in mod settings.", "failed"); return; }
+        HostedBot.PilotByDefault(Main.LocalPlayer);
         if (!useCodex) CloseCodex();
         var codex = useCodex ? _codex ??= new CodexAgent() : null;
         if (codex != null)

@@ -595,6 +595,7 @@ namespace TerraBlind
         internal static bool IsActor => false;
         internal static string SessionId => null;
         internal static void RunAsActor(Terraria.Player player, Action action) => action();
+        internal static void PilotByDefault(Terraria.Player player) { }
     }
     public static class JevCombat
     {

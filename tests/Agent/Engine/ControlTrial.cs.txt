@@ -2265,6 +2265,8 @@ public sealed class ControlTrial : ModSystem
             return true;
         });
         await DelayFrames(2);
+        var initialInventory = await Call("boss_status", new JsonObject());
+        Check(initialInventory["inventory_open"]?.GetValue<bool>() == true, "piloting did not open the bot inventory");
         await OnMain(() => { pilotInventory = true; return true; });
         await DelayFrames(8);
         var inventory = await Call("boss_status", new JsonObject());
@@ -2273,8 +2275,8 @@ public sealed class ControlTrial : ModSystem
             pilotLeft = pilotInventory = false;
             Check(site.Bot.controlLeft && !site.Bot.controlRight && RecedingNav.Active && !loot.IsCompleted
                 && !site.Human.controlLeft, "manual input did not override only the bot's movement for the current frame");
-            Check(inventory["inventory_open"]?.GetValue<bool>() == true && !Main.playerInventory,
-                "inventory key did not open the bot's backpack independently");
+            Check(inventory["inventory_open"]?.GetValue<bool>() == false && !Main.playerInventory,
+                "inventory key did not close the bot's backpack independently");
             return true;
         });
         float before = await OnMain(() =>
@@ -2636,6 +2638,9 @@ public sealed class ControlTrial : ModSystem
         }
         await Click("toggle");
         await Click("add");
+        var inventory = await Call("boss_status", new JsonObject());
+        Check(await OnMain(() => HostedBot.Piloting && !Main.playerInventory)
+            && inventory["inventory_open"]?.GetValue<bool>() == true, "new bot did not start in control view with its own inventory");
         await Click("add");
         var first = await OnMain(() => HostedBot.Player);
         await Click("previous");

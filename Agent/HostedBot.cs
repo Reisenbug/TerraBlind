@@ -26,7 +26,7 @@ public sealed class HostedBot : ModSystem
 
     static readonly List<Actor> bots = new();
     static Actor viewer;
-    static bool piloting;
+    static bool piloting, viewChosen;
     static int nextName;
 
     public static Player Player => bots.Count == 0 ? null : bots[0].Player;
@@ -197,7 +197,7 @@ public sealed class HostedBot : ModSystem
         foreach (var bot in bots) bot.Player.active = false;
         bots.Clear();
         viewer = null;
-        piloting = false;
+        piloting = viewChosen = false;
         nextName = 0;
     }
 
@@ -206,6 +206,7 @@ public sealed class HostedBot : ModSystem
     {
         var bot = Find(player);
         if (bot == null) return;
+        viewChosen = true;
         piloting = false;
         viewer = viewer == bot ? null : bot;
     }
@@ -215,8 +216,22 @@ public sealed class HostedBot : ModSystem
     {
         var bot = Find(player);
         if (bot == null) return;
-        piloting = viewer != bot || !piloting;
+        viewChosen = true;
+        if (IsPiloted(player)) piloting = false;
+        else Pilot(bot);
+    }
+
+    internal static void PilotByDefault(Player player)
+    {
+        if (!viewChosen && !IsPiloted(player) && Find(player) is { } bot) Pilot(bot);
+    }
+
+    static void Pilot(Actor bot)
+    {
         viewer = bot;
+        piloting = true;
+        bot.InventoryOpen = true;
+        if (Main.LocalPlayer == bot.Player) Main.playerInventory = true;
     }
 
     public override void ModifyScreenPosition()

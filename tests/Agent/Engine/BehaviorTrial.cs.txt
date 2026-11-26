@@ -19,6 +19,36 @@ using TerraBlind;
 
 namespace Engine;
 
+public sealed class HostedQueenProof : GlobalNPC
+{
+    internal static int BotDamage, HumanDamage, ChakramDamage, Kills;
+
+    public override bool IsLoadingEnabled(Mod mod) => BehaviorTrial.HostedQueenRun;
+
+    public override void OnHitByProjectile(NPC npc, Projectile projectile, NPC.HitInfo hit, int damageDone)
+    {
+        if (npc.type != NPCID.QueenBee || projectile.owner < 0 || projectile.owner >= Main.maxPlayers) return;
+        if (Main.player[projectile.owner] == HostedBot.Player)
+        {
+            BotDamage += damageDone;
+            if (projectile.type == ProjectileID.ThornChakram) ChakramDamage += damageDone;
+        }
+        else HumanDamage += damageDone;
+    }
+
+    public override void OnHitByItem(NPC npc, Player player, Item item, NPC.HitInfo hit, int damageDone)
+    {
+        if (npc.type != NPCID.QueenBee) return;
+        if (player == HostedBot.Player) BotDamage += damageDone;
+        else HumanDamage += damageDone;
+    }
+
+    public override void OnKill(NPC npc)
+    {
+        if (npc.type == NPCID.QueenBee) Kills++;
+    }
+}
+
 public sealed partial class BehaviorTrial : ModSystem
 {
     readonly ConcurrentQueue<Action> queue = new();
@@ -70,6 +100,11 @@ public sealed partial class BehaviorTrial : ModSystem
     static bool ShortJungleTrial => Environment.GetEnvironmentVariable("TB_SHORT_JUNGLE_TRIAL") == "1";
     static bool ProgressionTrial => Environment.GetEnvironmentVariable("TB_PROGRESSION_TRIAL") == "1";
     static bool FullQueenRun => Environment.GetEnvironmentVariable("TB_QUEEN_FULL_RUN") == "1";
+    internal static bool HostedQueenRun => Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN") == "1";
+    static bool HostedQueenSetupCheck => HostedQueenRun && Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN_SETUP_CHECK") == "1";
+    delegate void BreathDraw();
+    delegate void BreathDrawHook(BreathDraw original);
+    int displayedBotBreath = -1;
     Stopwatch shortJungleClock;
     Stopwatch queenClock;
     bool queenPreviouslyDead;
@@ -353,6 +388,11 @@ public sealed partial class BehaviorTrial : ModSystem
     }
     public override void OnWorldLoad()
     {
+        if (enabled && HostedQueenRun)
+        {
+            jungleSpawn = BiomeSearch.Jungle(Main.spawnTileX);
+            return;
+        }
         if (!enabled || !ShortJungleTrial && !ProgressionTrial && Environment.GetEnvironmentVariable("TB_QUEEN_GOAL") != "1") return;
         if (FullQueenRun && !string.IsNullOrEmpty(QueenResumeRoot) && Environment.GetEnvironmentVariable("TB_DECISION_COMPARE") == null)
         {
@@ -383,6 +423,8 @@ public sealed partial class BehaviorTrial : ModSystem
         if (enabled)
         {
             On_Main.Update += Open; IL_Main.DoUpdate += Focus;
+            if (HostedQueenSetupCheck)
+                MonoModHooks.Add(typeof(Main).GetMethod("DrawInterface_Resources_Breath", HiddenStatic), (BreathDrawHook)ObserveBotBreath);
             if (Environment.GetEnvironmentVariable("TB_MINING_SPEED_TRIAL") == "1" || Environment.GetEnvironmentVariable("TB_QUEEN_MINING_REPLAY") == "1") On_Player.PickTile += MeasureMining;
             if (Environment.GetEnvironmentVariable("TB_QUEEN_GOAL") == "1") On_WorldGen.KillTile += TraceLarva;
         }
@@ -444,6 +486,14 @@ public sealed partial class BehaviorTrial : ModSystem
             };
             MonoModHooks.Add(typeof(RecedingNav).GetMethod("Start", new[] { typeof(int), typeof(int), typeof(RecedingNav.Mode) }), materialNavigationHook);
         }
+    }
+
+    void ObserveBotBreath(BreathDraw original)
+    {
+        original();
+        var player = Main.LocalPlayer;
+        if (player == HostedBot.Player && Main.playerInventory && player.wet && player.breath < player.breathMax)
+            displayedBotBreath = player.breath;
     }
     public override void Unload()
     {
@@ -552,7 +602,7 @@ public sealed partial class BehaviorTrial : ModSystem
         Main.soundVolume = Main.musicVolume = Main.ambientVolume = 0; Main.autoPause = false;
         while (queue.TryDequeue(out var work)) work();
         if (Main.gameMenu || !Main.LocalPlayer.active) return;
-        if (frames++ == 0) Main.playerInventory = true;
+        if (frames++ == 0) Main.playerInventory = !HostedQueenRun;
         if (Environment.GetEnvironmentVariable("TB_QUEEN_MINING_REPLAY") == "1" && frames % 60 == 0 && MineCoordinator.IsActive)
             Console.WriteLine($"MINING_REPLAY_INPUT tick={Main.GameUpdateCount} slot={Main.LocalPlayer.selectedItem} use={Main.LocalPlayer.controlUseItem} animation={Main.LocalPlayer.itemAnimation} time={Main.LocalPlayer.itemTime} delay={Main.LocalPlayer.delayUseItem} mouse={Main.LocalPlayer.mouseInterface} target={Player.tileTargetX},{Player.tileTargetY} state={MineCoordinator.StatusJson()}");
         if (Environment.GetEnvironmentVariable("TB_SKILL_LEARNING") == "1")
@@ -607,10 +657,12 @@ public sealed partial class BehaviorTrial : ModSystem
                 });
             }
         }
-        if (!NaturalEncounters)
+        if (!NaturalEncounters && !HostedQueenRun)
             for (int i = 0; i < Main.maxNPCs; i++)
                 if (i != target || collectingStingers && Main.npc[i].type != NPCID.Hornet) Main.npc[i].active = false;
-        var p = Main.LocalPlayer;
+        var p = (HostedQueenRun ? HostedBot.Player : null) ?? Main.LocalPlayer;
+        if (HostedQueenRun && p == HostedBot.Player && !p.dead)
+            p.AddBuff(BuffID.Shine, 120, quiet: true);
         experienceMeter?.Observe(p);
         if (FullQueenRun)
         {
@@ -756,7 +808,7 @@ public sealed partial class BehaviorTrial : ModSystem
                 + $" attack={p.controlUseItem} target_active={npc?.active} target_hp={npc?.life} target_pos={npc?.position}"
                 + $" clear_line={(npc != null && Collision.CanHitLine(p.Center, 4, 4, npc.Center, 4, 4))}");
         }
-        if (trial?.IsCompleted == true || !FullQueenRun && !JungleHealthTrial && !ShortJungleTrial && !ProgressionTrial && frames > FrameLimit)
+        if (trial?.IsCompleted == true || !HostedQueenRun && !FullQueenRun && !JungleHealthTrial && !ShortJungleTrial && !ProgressionTrial && frames > FrameLimit)
         {
             finished = true;
             bool ok = trial?.IsCompletedSuccessfully == true;
@@ -764,7 +816,8 @@ public sealed partial class BehaviorTrial : ModSystem
             Console.WriteLine(detail);
             File.WriteAllText(Path.Combine(Main.SavePath, "agent-engine-result.json"), new JsonObject { ["ok"] = ok, ["detail"] = detail }.ToJsonString());
             Console.Out.Flush();
-            if (ok || !FullQueenRun) Environment.Exit(ok ? 0 : 1);
+            if (HostedQueenRun) Main.instance.Exit();
+            else if (ok || !FullQueenRun) Environment.Exit(ok ? 0 : 1);
         }
     }
     static async Task<JsonObject> Call(string tool, JsonObject args)
@@ -874,6 +927,7 @@ public sealed partial class BehaviorTrial : ModSystem
         if (Environment.GetEnvironmentVariable("TB_WORKSTATION_REPLAY") == "1") { await WorkstationReplay(); return; }
         if (Environment.GetEnvironmentVariable("TB_MINING_SPEED_TRIAL") == "1") { await MiningSpeedTrial(); return; }
         if (Environment.GetEnvironmentVariable("TB_ATOMIC_POLICY_TRIAL") == "1") { await AtomicPolicyTrial(); return; }
+        if (HostedQueenRun) { await SoloHostedQueenTrial(); return; }
         if (Environment.GetEnvironmentVariable("TB_OPEN_ITEM_PROBE") == "1")
         {
             await Call("set_combat", new JsonObject { ["auto_dodge"] = false, ["auto_attack"] = false });
@@ -6904,6 +6958,120 @@ public sealed partial class BehaviorTrial : ModSystem
         {
             File.WriteAllText(Path.Combine(Main.SavePath, "frame-program-author.json"), new JsonObject {
                 ["elapsed_ms"] = timer.ElapsedMilliseconds, ["calls"] = calls, ["usage"] = author.TokenUsage }.ToJsonString());
+        }
+    }
+
+    async Task SoloHostedQueenTrial()
+    {
+        const string objective = "/goal 去丛林地下采集并使用生命水晶，把最大生命提高到300，顺路开箱。采集材料制作荆棘旋刃，找到天然蜂巢，在蜂巢里搭平台，召唤并使用荆棘旋刃击败蜂王。自己完成，主角色在出生点观察。";
+        var clock = Stopwatch.StartNew();
+        var setup = await OnMain(() =>
+        {
+            if (NPC.downedQueenBee || jungleSpawn?["found"]?.GetValue<bool>() != true || !HostedBot.Create())
+                throw new InvalidOperationException("fresh jungle world and a single hosted actor required");
+            var human = Main.LocalPlayer;
+            var bot = HostedBot.Player;
+            int x = jungleSpawn["x"].GetValue<int>(), y = jungleSpawn["y"].GetValue<int>() + 1;
+            var start = new Vector2(x * 16 + 8 - bot.width / 2f, y * 16 - bot.height);
+            if (Collision.SolidCollision(start, bot.width, bot.height))
+                throw new InvalidOperationException("jungle start obstructed");
+            bot.Teleport(start);
+            bot.fallStart = bot.fallStart2 = (int)(bot.position.Y / 16);
+            bot.inventory[3] = new Item(ItemID.Wood, 9999);
+            bot.inventory[4] = new Item(ItemID.ThrowingKnife, 200);
+            Config.I.AgentEnabled = true;
+            Config.I.AgentUseCodex = true;
+            Config.I.AgentCodexModel = "gpt-6.2-sol";
+            Config.I.AgentCodexPath = Environment.GetEnvironmentVariable("TB_HOSTED_CODEX") ?? "";
+            Config.I.AgentFreezeWhileThinking = false;
+            Manual.On = false;
+            Combat.Enabled = Dodge.Enabled = false;
+            Concessions.Enabled = false;
+            HostedBot.TogglePilot();
+            bot.AddBuff(BuffID.Shine, 120, quiet: true);
+            Console.WriteLine($"HOSTED_QUEEN_START seed={Main.ActiveWorldFileData.SeedText} bot={bot.whoAmI} bot_start={bot.position} human={human.whoAmI} human_start={human.position} model={Config.I.AgentCodexModel}");
+            return (Bot: bot, Human: human, HumanStart: human.position);
+        });
+        if (HostedQueenSetupCheck)
+        {
+            var status = await Call("boss_status", new JsonObject());
+            if (!await OnMain(() => HostedBot.Piloting && setup.Bot.HasBuff(BuffID.Shine) && !Main.playerInventory)
+                || status["inventory_open"]?.GetValue<bool>() != true)
+                throw new InvalidOperationException("hosted trial did not start piloted, lit, and showing the bot inventory");
+            await OnMain(() =>
+            {
+                var bot = setup.Bot;
+                int cx = (int)bot.Center.X / 16, baseY = (int)bot.Bottom.Y / 16 + 2;
+                for (int x = cx - 4; x <= cx + 4; x++)
+                for (int y = baseY - 7; y <= baseY; y++)
+                {
+                    var tile = Main.tile[x, y];
+                    tile.ClearEverything();
+                    if (x == cx - 4 || x == cx + 4 || y == baseY || y == baseY - 7) tile.ResetToType(TileID.Stone);
+                    else { tile.LiquidType = LiquidID.Water; tile.LiquidAmount = byte.MaxValue; }
+                }
+                bot.position = new Vector2(cx * 16 + 8 - bot.width / 2f, baseY * 16 - bot.height);
+                bot.velocity = Vector2.Zero;
+                return true;
+            });
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            while (await OnMain(() => displayedBotBreath) < 0) await Task.Delay(80, timeout.Token);
+            var snapshot = await Call("ui_snapshot", new JsonObject());
+            var take = typeof(NativeAgent).Assembly.GetType("TerraBlind.AgentImages").GetMethod("Take", HiddenStatic);
+            if (take.Invoke(null, new object[] { snapshot }) is string image)
+                File.WriteAllBytes(Path.Combine(Main.SavePath, "hosted-bot-oxygen.png"), Convert.FromBase64String(image[(image.IndexOf(',') + 1)..]));
+            Console.WriteLine($"HOSTED_QUEEN_SETUP_PASS pilot=true bot_inventory=true shine=true human_inventory=false breath_hud_actor={setup.Bot.whoAmI} breath={displayedBotBreath}/{setup.Bot.breathMax}");
+            return;
+        }
+        await OnMain(() => { NativeAgent.Submit(objective); return true; });
+        using var journal = new StreamWriter(Path.Combine(Main.SavePath, "hosted-queen-samples.jsonl")) { AutoFlush = true };
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(1000);
+                var state = await Call("get_state", new JsonObject
+                { ["fields"] = new JsonArray("agent", "task_plan", "execution_continuity") });
+                var report = await OnMain(() => new JsonObject
+                {
+                    ["ms"] = clock.ElapsedMilliseconds, ["actor"] = setup.Bot.whoAmI, ["human"] = setup.Human.whoAmI,
+                    ["observed_actor"] = state["agent"]?["player_id"]?.DeepClone(), ["status"] = NativeAgent.Status,
+                    ["x"] = setup.Bot.Center.X / 16f, ["y"] = setup.Bot.Center.Y / 16f,
+                    ["permanent_hp"] = 100 + setup.Bot.ConsumedLifeCrystals * 20,
+                    ["hp"] = setup.Bot.statLife, ["dead"] = setup.Bot.dead, ["deaths"] = setup.Bot.numberOfDeathsPVE,
+                    ["chakram"] = setup.Bot.CountItem(ItemID.ThornChakram),
+                    ["stingers"] = setup.Bot.CountItem(ItemID.Stinger), ["spores"] = setup.Bot.CountItem(ItemID.JungleSpores),
+                    ["human_move_px"] = Vector2.Distance(setup.Human.position, setup.HumanStart),
+                    ["queen_alive"] = NPC.AnyNPCs(NPCID.QueenBee), ["queen_defeated"] = NPC.downedQueenBee,
+                    ["native_queen_kills"] = HostedQueenProof.Kills, ["bot_damage"] = HostedQueenProof.BotDamage,
+                    ["human_damage"] = HostedQueenProof.HumanDamage, ["chakram_damage"] = HostedQueenProof.ChakramDamage,
+                    ["nav"] = RecedingNav.Active, ["nav_reason"] = RecedingNav.LastStop,
+                    ["plan"] = state["task_plan"]?["status"]?.DeepClone(),
+                    ["continuity"] = state["execution_continuity"]?.DeepClone()
+                });
+                journal.WriteLine(report.ToJsonString());
+                if (report["observed_actor"]?.GetValue<int>() != setup.Bot.whoAmI)
+                    throw new InvalidOperationException("agent state observed the wrong player");
+                if (report["queen_defeated"].GetValue<bool>() && HostedQueenProof.Kills > 0 && HostedQueenProof.BotDamage > 0
+                    && HostedQueenProof.HumanDamage == 0 && HostedQueenProof.ChakramDamage > 0
+                    && report["permanent_hp"].GetValue<int>() >= 300 && report["chakram"].GetValue<int>() > 0)
+                {
+                    File.WriteAllText(Path.Combine(Main.SavePath, "hosted-queen-result.json"), report.ToJsonString());
+                    Console.WriteLine("HOSTED_QUEEN_PASS " + report.ToJsonString());
+                    return;
+                }
+                if (report["status"].ToString() == "failed") throw new InvalidOperationException("agent failed before the boss kill");
+            }
+        }
+        finally
+        {
+            await OnMain(() =>
+            {
+                Player.SavePlayer(Main.ActivePlayerFileData);
+                WorldFile.SaveWorld(false);
+                NativeAgent.Stop();
+                return true;
+            });
         }
     }
 
