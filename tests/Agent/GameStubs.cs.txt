@@ -585,6 +585,8 @@ namespace TerraBlind
     public static class HostedBot
     {
         public static Terraria.Player Player => null;
+        public static bool Create() => false;
+        public static bool Remove() => false;
         internal static bool IsActor => false;
         internal static string SessionId => null;
         internal static void RunAsActor(Action action) => action();
