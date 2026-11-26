@@ -7091,6 +7091,12 @@ public sealed partial class BehaviorTrial : ModSystem
             Console.WriteLine($"HOSTED_QUEEN_SETUP_PASS pilot=true bot_inventory=true shine=true human_inventory=false breath_hud_actor={setup.Bot.whoAmI} breath={displayedBotBreath}/{setup.Bot.breathMax}");
             return;
         }
+        string airPocketRegions = Environment.GetEnvironmentVariable("TB_AIR_POCKET_REGIONS");
+        if (airPocketRegions is "1" or "inspect")
+        {
+            await AirPocketRegions(setup.Bot, airPocketRegions == "inspect");
+            return;
+        }
         string drowningCheck = Environment.GetEnvironmentVariable("TB_HOSTED_DROWNING_CHECK");
         if (drowningCheck is "1" or "blocked_input")
         {
@@ -7210,6 +7216,180 @@ public sealed partial class BehaviorTrial : ModSystem
                 return true;
             });
         }
+    }
+
+    async Task AirPocketRegions(Player bot, bool inspect)
+    {
+        var sites = await OnMain(() =>
+        {
+            var result = new List<(string Name, int X, int Floor)>();
+            void Find(string name, int fromX, int toX, int fromY, int toY, bool ocean = false)
+            {
+                for (int y = fromY; y < toY; y++)
+                for (int x = fromX; x < toX; x++)
+                {
+                    if (result.Any(site => Math.Abs(site.X - x) + Math.Abs(site.Floor - y) < 48)) continue;
+                    var bottom = Main.tile[x, y];
+                    if (!bottom.HasUnactuatedTile || !Main.tileSolid[bottom.TileType]
+                        || ocean && bottom.TileType != TileID.Sand) continue;
+                    bool water = true;
+                    for (int dx = 0; dx <= 1 && water; dx++)
+                    for (int dy = 1; dy <= 7; dy++)
+                    {
+                        var cell = Main.tile[x + dx, y - dy];
+                        if (cell.HasUnactuatedTile && Main.tileSolid[cell.TileType] || cell.LiquidType != LiquidID.Water
+                            || cell.LiquidAmount < 230) { water = false; break; }
+                    }
+                    var other = Main.tile[x + 1, y];
+                    if (!water || !other.HasUnactuatedTile || !Main.tileSolid[other.TileType]) continue;
+                    var position = new Vector2(x * 16 + (32 - bot.width) / 2f, y * 16 - bot.height);
+                    if (Collision.SolidCollision(position, bot.width, bot.height)
+                        || !Collision.DrownCollision(position, bot.width, bot.height)) continue;
+                    result.Add((name, x, y));
+                    return;
+                }
+                throw new Exception("no suitable natural water site for " + name);
+            }
+            int surface = (int)Main.worldSurface, cave = (int)Main.rockLayer, width = Main.maxTilesX;
+            Find("ocean_sand", 45, 225, surface - 50, surface + 100, ocean: true);
+            Find("underground_west", width / 8, width / 2, surface + 8, cave + 80);
+            Find("underground_east", width / 2, width * 7 / 8, surface + 8, cave + 80);
+            Find("deep_cavern", width / 5, width * 4 / 5, cave + 100, Main.maxTilesY - 200);
+            Find("unmineable_neighbor", width / 5, width * 4 / 5, cave + 30, Main.maxTilesY - 200);
+            return result;
+        });
+        var reports = new JsonArray();
+        foreach (var site in sites)
+        {
+            var before = await OnMain(() =>
+            {
+                Halt.All();
+                NavigationAirPocket.Reset(bot);
+                foreach (var item in bot.inventory) item.TurnToAir();
+                bot.inventory[0].SetDefaults(ItemID.CopperPickaxe);
+                bot.inventory[1] = new Item(ItemID.Wood, 999);
+                bot.selectedItem = 0;
+                if (bot.dead) bot.Spawn(PlayerSpawnContext.ReviveFromDeath);
+                bot.statLife = 100;
+                bot.position = new Vector2(site.X * 16 + (32 - bot.width) / 2f, site.Floor * 16 - bot.height);
+                bot.velocity = Vector2.Zero;
+                bot.fallStart = bot.fallStart2 = (int)(bot.position.Y / 16);
+                bot.breath = bot.breathMax; bot.breathCD = 0;
+                bot.AddBuff(BuffID.Shine, 120, quiet: true);
+                if (site.Name == "unmineable_neighbor")
+                {
+                    Main.tile[site.X + 2, site.Floor].ResetToType(TileID.LihzahrdBrick);
+                    if (DigTable.MineableWith(site.X + 2, site.Floor, bot.HeldItem.pick)) throw new Exception("fixture obstacle is mineable");
+                }
+                AgentTools.NewTask("不要回城");
+                return (bot.position, bot.breath, Recoveries: NavigationAirPocket.Recoveries, Tick: Main.GameUpdateCount,
+                    FloorType: Main.tile[site.X, site.Floor].TileType);
+            });
+            Console.WriteLine($"AIR_POCKET_SITE case={site.Name} x={site.X} floor={site.Floor} floor_tile={before.FloorType} breath={before.breath}");
+            if (inspect)
+            {
+                var geometry = await OnMain(() => AirPocketGeometry(bot, site.Name, site.X, site.Floor));
+                reports.Add(geometry);
+                Console.WriteLine("AIR_POCKET_GEOMETRY " + geometry.ToJsonString());
+                continue;
+            }
+            using var cancellation = new CancellationTokenSource();
+            var action = AgentTools.Execute("act", new JsonObject { ["timeout_frames"] = 2300,
+                ["steps"] = new JsonArray(new JsonObject { ["until"] = new JsonObject { ["frames"] = 2200 } }) }, cancellation.Token);
+            int dryFrames = 0;
+            int lowestBreath = before.breath;
+            JsonObject report;
+            while (true)
+            {
+                report = await OnMain(() =>
+                {
+                    var elapsed = (int)(Main.GameUpdateCount - before.Tick);
+                    bool submerged = Collision.DrownCollision(bot.position, bot.width, bot.height, bot.gravDir);
+                    dryFrames = !submerged && bot.breath == bot.breathMax ? dryFrames + 1 : 0;
+                    lowestBreath = Math.Min(lowestBreath, bot.breath);
+                    int recoveries = NavigationAirPocket.Recoveries - before.Recoveries;
+                    bool obstacleIntact = site.Name != "unmineable_neighbor" || Main.tile[site.X + 2, site.Floor].TileType == TileID.LihzahrdBrick
+                        && Main.tile[site.X + 2, site.Floor].HasUnactuatedTile;
+                    bool nearby = Vector2.DistanceSquared(before.position, bot.position) <= 96 * 96;
+                    bool passed = recoveries > 0 && dryFrames >= 30 && nearby && !bot.dead && obstacleIntact;
+                    if (!passed && !bot.dead && elapsed < 1750 && !action.IsCompleted) return null;
+                    return new JsonObject { ["case"] = site.Name, ["x"] = site.X, ["floor_y"] = site.Floor,
+                        ["ok"] = passed, ["frames"] = elapsed, ["initial_breath"] = before.breath, ["lowest_breath"] = lowestBreath,
+                        ["breath"] = bot.breath, ["dead"] = bot.dead, ["hp"] = bot.statLife, ["dry_frames"] = dryFrames,
+                        ["pockets"] = recoveries, ["nearby"] = nearby, ["unmineable_intact"] = obstacleIntact,
+                        ["wood_used"] = 999 - bot.inventory[1].stack, ["floor_type"] = before.FloorType,
+                        ["x_end"] = bot.position.X / 16f, ["y_end"] = bot.position.Y / 16f, ["model_calls"] = 0 };
+                });
+                if (report != null) break;
+            }
+            cancellation.Cancel();
+            try { await action; } catch (OperationCanceledException) { }
+            reports.Add(report);
+            File.WriteAllText(Path.Combine(Main.SavePath, "air-pocket-regions.json"), reports.ToJsonString());
+            Console.WriteLine("AIR_POCKET_RESULT " + report.ToJsonString());
+        }
+        if (inspect)
+            File.WriteAllText(Path.Combine(Main.SavePath, "air-pocket-geometry.json"), reports.ToJsonString());
+        else if (reports.Any(report => report["ok"]?.GetValue<bool>() != true))
+            throw new Exception("air pockets did not pass in all five water regions");
+    }
+
+    static JsonObject AirPocketGeometry(Player bot, string name, int left, int floor)
+    {
+        var owner = typeof(NavigationAirPocket);
+        var solid = owner.GetMethod("SolidSeal", HiddenStatic).CreateDelegate<Func<int, int, bool>>();
+        var canDig = owner.GetMethod("CanDig", HiddenStatic).CreateDelegate<Func<Player, int, int, bool>>();
+        owner.GetField("slot", HiddenStatic).SetValue(null, 0);
+        bool Plan(string field)
+        {
+            bool result = (bool)owner.GetMethod(field, HiddenStatic).Invoke(null, new object[] { bot });
+            NavigationAirPocket.Reset(bot);
+            return result;
+        }
+        JsonObject Cell(int x, int y) => new()
+        {
+            ["x"] = x, ["y"] = y, ["type"] = Main.tile[x, y].HasTile ? Main.tile[x, y].TileType : -1,
+            ["liquid"] = Main.tile[x, y].LiquidAmount, ["half"] = Main.tile[x, y].IsHalfBlock, ["slope"] = (int)Main.tile[x, y].Slope
+        };
+        var sections = new JsonArray();
+        foreach (int direction in new[] { -1, 1 })
+        {
+            int start = direction < 0 ? left - 3 : left + 2;
+            int back = direction < 0 ? start - 1 : start + 3;
+            var wall = new JsonArray();
+            for (int x = start; x < start + 3; x++)
+                for (int y = floor - 6; y <= floor; y++)
+                    if (!solid(x, y) || y > floor - 6 && y < floor && !canDig(bot, x, y)) wall.Add(Cell(x, y));
+            for (int y = floor - 5; y <= floor; y++)
+                if (!solid(back, y)) wall.Add(Cell(back, y));
+            sections.Add(new JsonObject { ["side"] = direction, ["blocked"] = wall });
+        }
+        var lower = new JsonArray();
+        for (int depth = 2; depth <= 4; depth++)
+        {
+            var shell = new JsonArray(); var digging = new JsonArray(); var reach = new JsonArray();
+            int water = 6 * 255;
+            for (int x = left - 1; x <= left + 2; x++)
+            for (int y = floor; y <= floor + depth; y++)
+            {
+                bool shellCell = x == left - 1 || x == left + 2 || y == floor + depth;
+                var tile = Main.tile[x, y];
+                if ((shellCell || tile.HasTile) && !solid(x, y)) shell.Add(Cell(x, y));
+                if (shellCell) continue;
+                water += tile.LiquidAmount;
+                if (tile.HasTile && !DigTable.MineableWith(x, y, bot.inventory[0].pick)) digging.Add(Cell(x, y));
+                if (tile.HasTile && !Reach.CanMine(bot, x, y, bot.inventory[0])) reach.Add(Cell(x, y));
+            }
+            lower.Add(new JsonObject { ["depth"] = depth, ["shell_gaps"] = shell, ["unmineable"] = digging,
+                ["out_of_reach"] = reach, ["water"] = water, ["capacity"] = ((3 + depth) * 2 - 3) * 255 });
+        }
+        var upper = new JsonArray();
+        for (int x = left - 1; x <= left + 2; x++)
+        for (int y = floor - 4; y < floor; y++)
+            if (Main.tile[x, y].HasTile && (x == left || x == left + 1 ? y != floor - 4 || !solid(x, y) : !solid(x, y))) upper.Add(Cell(x, y));
+        return new JsonObject { ["case"] = name, ["x"] = left, ["floor"] = floor, ["submerged"] = Collision.DrownCollision(bot.position, bot.width, bot.height),
+            ["foot_delta_px"] = bot.Bottom.Y - floor * 16, ["pick"] = bot.inventory[0].pick,
+            ["side_plan"] = Plan("FindPocket"), ["sealed_plan"] = Plan("FindSealedPocket"), ["sides"] = sections, ["lower"] = lower, ["upper"] = upper };
     }
 
     async Task QueenGoalTrial()
