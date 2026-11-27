@@ -249,13 +249,13 @@ namespace TerraBlind
             if (!_failureRecoveryTried)
             {
                 _failureRecoveryTried = true;
-                if (reason == "local_route_cycle")
+                if (reason == "local_route_cycle" || (reason == "unverified_lethal_drop" && cell.Item2 < _goalWy))
                 {
                     TrapEscape.Reset();
                     var descent = StateSpacePlanner.PlanPlatformDescent(player, _goalWx);
                     if (descent != null)
                     {
-                        DiagLog.Write($"[recede-platform-descent] from={cell} to=({descent.GoalWx},{descent.GoalWy})");
+                        DiagLog.Write($"[recede-platform-descent] from={cell} to=({descent.GoalWx},{descent.GoalWy}) reason={reason}");
                         StuckSentinel.Reset();
                         _descentSteps = 6;
                         DispatchLegacy(descent, cell);
@@ -966,9 +966,7 @@ namespace TerraBlind
             if (!res.NativeVerified && res.Steps.Count == 1 && res.Steps[0].Frames is { Count: > 0 } frames
                 && !FallSafety.Immune(player))
             {
-                int fallStart = player.velocity.Y * player.gravDir > 0 ? player.fallStart : (int)(player.position.Y / 16);
-                var last = frames[^1];
-                if (FallSafety.LandingDamage(player, new Vector2(last.Px, last.Py), fallStart) >= player.statLife)
+                if (LethalLanding(player, frames[^1]))
                 {
                     if (player.velocity == Vector2.Zero)
                     {
@@ -990,3 +988,9 @@ namespace TerraBlind
         }
     }
 }
+
+        internal static bool LethalLanding(Player player, PhysicsSimulator.ControlInput last)
+        {
+            int fallStart = player.velocity.Y * player.gravDir > 0 ? player.fallStart : (int)(player.position.Y / 16);
+            return FallSafety.LandingDamage(player, new Vector2(last.Px, last.Py), fallStart) >= player.statLife;
+        }

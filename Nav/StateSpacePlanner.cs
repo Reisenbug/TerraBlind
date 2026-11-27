@@ -3011,6 +3011,13 @@ namespace TerraBlind
                 if (!field.TryGetValue((ncx, ncy), out int nH)) continue;   // off the field → can't value it
                 if (RecedingNav.BlocksCycleEdge(p, (curCx, curCy), (ncx, ncy)))
                 { blockedByCycle = true; continue; }
+                if (!pillar && digTiles == null && frames is { Count: > LegacyNativePrediction.MaxReplayFrames }
+                    && !FallSafety.Immune(p) && RecedingNav.LethalLanding(p, frames[^1])
+                    && TrimFrozenTail(frames).Count > LegacyNativePrediction.MaxReplayFrames)
+                {
+                    DiagLog.Trc($"[recede-skip-lethal-drop] from=({curCx},{curCy}) to=({ncx},{ncy}) frames={frames.Count}");
+                    continue;
+                }
                 // g+h 两段同尺(帧):g=走这条边的帧数,h=落点场值。弃用 LookaheadH。它取周围 18 格最小 H,
                 // 望得见走不到:(2581,318)H1097 旁边 H1141 被望成 t862,来回八趟 200 帧。
                 bool isPlace = !pillar && digTiles == null && frames != null && frames.Exists(f => f.Place);

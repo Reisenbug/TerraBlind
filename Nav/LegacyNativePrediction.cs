@@ -10,6 +10,7 @@ namespace TerraBlind;
 
 internal static class LegacyNativePrediction
 {
+    internal const int MaxReplayFrames = 240;
     static Task<JsonObject> pending;
     internal static bool Computing => pending is { IsCompleted: false };
     static CancellationTokenSource cancellation;
@@ -62,7 +63,7 @@ internal static class LegacyNativePrediction
             && step.TargetCy < ActExecutor.OriginCy(player))
             return StartPillar(player, candidate, goalX, goalY, allowItemCooldown);
         var frames = step.Frames;
-        if (step.Dig || step.Pillar || step.Bridge || frames == null || frames.Count is < 1 or > 240) return false;
+        if (step.Dig || step.Pillar || step.Bridge || frames == null || frames.Count is < 1 or > MaxReplayFrames) return false;
         var placements = frames.Where(frame => frame.Place).Select(frame => new Point(frame.PlaceCx, frame.PlaceCy)).Distinct().ToArray();
         if (placements.Length > 1) return false;
         if (placements.Length == 1 && frames[0].Place) return false;
