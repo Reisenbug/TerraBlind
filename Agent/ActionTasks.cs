@@ -24,7 +24,7 @@ public sealed class ActionTasks
         public CancellationTokenSource Cancel;
         public Task Running;
         public CancellationToken Root;
-        public long ExecutionEnded, ExecutionStarted;
+        public long ExecutionEnded, ExecutionStarted, QueuedAt, DispatchedAt;
         public double? HandoffMs;
     }
 
@@ -90,6 +90,19 @@ public sealed class ActionTasks
             finished["script_invocation"] = entry.ScriptInvocation;
             return finished;
         }
+    }
+
+    internal (long Ready, long Dispatched, long Started) PrimaryTiming()
+    {
+        lock (gate) return active is { } entry
+            ? (entry.QueuedAt, entry.DispatchedAt, entry.ExecutionStarted) : default;
+    }
+
+    internal long LastPrimaryEnd()
+    {
+        lock (gate)
+            return entries.Values.Where(e => e.TaskSerial == taskSerial && e.Tool != "fight")
+                .Select(e => e.ExecutionEnded).DefaultIfEmpty().Max();
     }
 
     internal JsonObject LatestPrimary()
@@ -161,6 +174,8 @@ public sealed class ActionTasks
         entry.Observation = null;
         entry.StoppedObservation = null;
         entry.Status = "running"; entry.Requested = null; entry.Attempt++;
+        entry.ExecutionStarted = entry.ExecutionEnded = 0;
+        entry.DispatchedAt = System.Diagnostics.Stopwatch.GetTimestamp();
         entry.TaskSerial = taskSerial;
         entry.Root = root;
         entry.Cancel = CancellationTokenSource.CreateLinkedTokenSource(root);
@@ -184,7 +199,8 @@ public sealed class ActionTasks
                 throw new InvalidOperationException("前置已完成但输入已被其他动作占用。");
             var entry = new Entry { Id = Guid.NewGuid().ToString("N"), Tool = tool,
                 Args = (JsonObject)args.DeepClone(), Node = node, After = after, Root = root,
-                Status = "queued", TaskSerial = taskSerial, Running = Task.CompletedTask };
+                Status = "queued", TaskSerial = taskSerial, Running = Task.CompletedTask,
+                QueuedAt = System.Diagnostics.Stopwatch.GetTimestamp() };
             entries.Add(entry.Id, entry);
             if (previous.Status == "completed") Launch(entry, root);
             return Snapshot(entry);

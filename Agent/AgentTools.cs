@@ -351,7 +351,7 @@ public static partial class AgentTools
     static readonly AsyncLocal<bool> preparedDispatch = new();
     static string pendingNode;
     internal static JsonObject LastContinuation;
-    sealed record PreparedFollowup(string ActionKey, string Node, string Revision, string Code, string OnFailure);
+    sealed record PreparedFollowup(string ActionKey, string Node, string Revision, string Code, string OnFailure, long PublishedAt);
     static PreparedFollowup preparedFollowup;
     static (string Attempt, bool CleanHandoff, bool RecoverableFailure) lastInlineHandoff;
     static ulong nextIdleNodeScan;
@@ -363,6 +363,8 @@ public static partial class AgentTools
     static bool actionGapOverBudget;
     static int actionGapsOverOneSecond;
     static double longestActionGapMs;
+    static long gapPreviousEnd, gapNextReady, gapNextDispatch, gapNextStart;
+    static double totalLongActionGapMs;
     static readonly HashSet<(int, int)> routeChests = new();
     static readonly Dictionary<(int, int), long> routeChestRetries = new();
     static bool routeLootEnabled;
@@ -457,9 +459,27 @@ public static partial class AgentTools
         if (actionApplied || firstModelCall)
         {
             if (actionGapOverBudget && actionGapStartedAt is long gapStart)
-                DiagLog.Write($"[action_gap_end] tick={tick} elapsed_ms={Stopwatch.GetElapsedTime(gapStart, now).TotalMilliseconds:0}"
+            {
+                double duration = Stopwatch.GetElapsedTime(gapStart, now).TotalMilliseconds;
+                totalLongActionGapMs += duration;
+                RecordGapHandoff();
+                DiagLog.Write("[action_gap_handoff] " + new JsonObject
+                {
+                    ["tick"] = tick, ["elapsed_ms"] = Math.Round(duration),
+                    ["previous_action_end_at"] = TimePoint(gapPreviousEnd),
+                    ["successor_ready_at"] = TimePoint(gapNextReady),
+                    ["successor_dispatched_at"] = TimePoint(gapNextDispatch),
+                    ["successor_execution_started_at"] = TimePoint(gapNextStart),
+                    ["first_effect_at"] = actionApplied ? TimePoint(now) : null,
+                    ["clock_ticks_per_second"] = Stopwatch.Frequency,
+                    ["node"] = Plan.CurrentNodeId, ["handle"] = Actions.PrimaryHandle,
+                    ["outcome"] = actionApplied ? "action_applied" : "opening_model_call"
+                });
+                DiagLog.Write($"[action_gap_end] tick={tick} elapsed_ms={duration:0}"
                     + $" node={Plan.CurrentNodeId} handle={Actions.PrimaryHandle} status={NativeAgent.Status}");
+            }
             actionGapStartedAt = null;
+            gapPreviousEnd = gapNextReady = gapNextDispatch = gapNextStart = 0;
             actionGapOverBudget = false;
             consecutiveUncoveredActionFrames = 0;
             return;
@@ -467,16 +487,36 @@ public static partial class AgentTools
         actionGapStartedAt ??= now;
         uncoveredActionFrames++;
         if (++consecutiveUncoveredActionFrames == 1)
+        {
+            gapPreviousEnd = Actions.LastPrimaryEnd();
             DiagLog.Write($"[action_frame_gap] tick={tick} node={Plan.Snapshot()["current_step"]} "
                 + $"handle={Actions.PrimaryHandle} reason={ExecutionContinuity?["reason"] ?? ExecutionContinuity?["status"] ?? "no_executable_action"}"
                 + $" continuation={LastContinuation?["status"]} nav_stop={RecedingNav.LastStop} route_computing={computingRoute}");
+        }
+        RecordGapHandoff();
         longestUncoveredActionRun = Math.Max(longestUncoveredActionRun, consecutiveUncoveredActionFrames);
+    }
+
+    static JsonNode TimePoint(long timestamp) => timestamp > 0 ? JsonValue.Create(timestamp) : null;
+
+    static void RecordGapHandoff()
+    {
+        if (gapNextReady == 0 && LastContinuation?["selected_at"]?.GetValue<long>() is long selected
+            && selected >= gapPreviousEnd && LastContinuation["ready_at"]?.GetValue<long>() is long prepared)
+            gapNextReady = prepared;
+        var (ready, dispatched, started) = Actions.PrimaryTiming();
+        if (dispatched == 0 || dispatched < actionGapStartedAt
+            || gapNextDispatch != 0 && dispatched != gapNextDispatch) return;
+        gapNextDispatch = dispatched;
+        if (ready > 0) gapNextReady = ready;
+        if (started > 0) gapNextStart = started;
     }
 
     internal static JsonObject ActionFrameAudit() => new()
     {
         ["uncovered_frames"] = uncoveredActionFrames, ["longest_gap_frames"] = longestUncoveredActionRun,
-        ["gaps_over_1s"] = actionGapsOverOneSecond, ["longest_gap_ms"] = Math.Round(longestActionGapMs)
+        ["gaps_over_1s"] = actionGapsOverOneSecond, ["longest_gap_ms"] = Math.Round(longestActionGapMs),
+        ["closed_long_gaps_total_ms"] = Math.Round(totalLongActionGapMs)
     };
 
     internal static bool CanPrepareDuringAction()
@@ -519,7 +559,7 @@ public static partial class AgentTools
             return new JsonObject();
         if (step["script"]?.ToString().Trim() == code?.Trim()) code = null;
         if (code == null && onFailure == null) return new JsonObject();
-        preparedFollowup = new PreparedFollowup(actionKey, node, revision, code, onFailure);
+        preparedFollowup = new PreparedFollowup(actionKey, node, revision, code, onFailure, Stopwatch.GetTimestamp());
         return new JsonObject { ["prepared_followup"] = node, ["after_attempt"] = ActionAttempt(action),
             ["has_failure_branch"] = onFailure != null };
     }
@@ -702,7 +742,7 @@ public static partial class AgentTools
             {
                 continuedActions.Add(attempt);
                 Watches.AcknowledgeResult(action);
-                StartPreparedNode(owner, handle, token, nextAction.OnFailure, followup: true);
+                StartPreparedNode(owner, handle, token, nextAction.OnFailure, followup: true, preparedAt: nextAction.PublishedAt);
                 return;
             }
             if (compatible)
@@ -712,7 +752,7 @@ public static partial class AgentTools
                     { ["id"] = owner, ["script"] = nextAction.Code }) }, AgentTaskEvidence.Measure);
                 continuedActions.Add(execution + ":" + Plan.ExecutionRevision(owner));
                 Watches.AcknowledgeResult(action);
-                StartPreparedNode(owner, handle, token, followup: true);
+                StartPreparedNode(owner, handle, token, followup: true, preparedAt: nextAction.PublishedAt);
                 return;
             }
             if (continuedActions.Contains(attempt)) return;
@@ -1007,10 +1047,13 @@ public static partial class AgentTools
     }
 
     static void StartPreparedNode(string next, string handle, CancellationToken token, string recovery = null,
-        bool followup = false, bool background = false)
+        bool followup = false, bool background = false, long preparedAt = 0)
     {
+        long selectedAt = Stopwatch.GetTimestamp();
+        if (actionGapStartedAt != null && gapNextReady == 0) gapNextReady = preparedAt > 0 ? preparedAt : selectedAt;
         LastContinuation = new JsonObject { ["after_handle"] = handle, ["task_node"] = next,
-            ["status"] = "starting", ["tick"] = Main.GameUpdateCount };
+            ["status"] = "starting", ["tick"] = Main.GameUpdateCount,
+            ["ready_at"] = preparedAt > 0 ? preparedAt : selectedAt, ["selected_at"] = selectedAt };
         var report = LastContinuation;
         if (recovery != null) report["mode"] = "recovery";
         if (followup) report["mode"] = recovery == null ? "prepared_followup" : "prepared_failure";
@@ -1362,6 +1405,8 @@ public static partial class AgentTools
         actionGapOverBudget = false;
         actionGapsOverOneSecond = 0;
         longestActionGapMs = 0;
+        gapPreviousEnd = gapNextReady = gapNextDispatch = gapNextStart = 0;
+        totalLongActionGapMs = 0;
         uncoveredActionFrames = consecutiveUncoveredActionFrames = longestUncoveredActionRun = 0;
         emptyIdleGap = 0;
         idleWalks.Clear();

@@ -4536,7 +4536,8 @@ static class RuntimeTests
             Frame(9620, applied: true);
             var result = AgentTools.ActionFrameAudit();
             Check(result["uncovered_frames"].GetValue<int>() == 4 && result["longest_gap_frames"].GetValue<int>() == 3
-                && result["gaps_over_1s"].GetValue<int>() == 3 && result["longest_gap_ms"].GetValue<double>() == 2270,
+                && result["gaps_over_1s"].GetValue<int>() == 3 && result["longest_gap_ms"].GetValue<double>() == 2270
+                && result["closed_long_gaps_total_ms"].GetValue<double>() == 4470,
                 "audit missed a nav stall, an update stall, or the gap closing on the input frame: " + result);
             Console.WriteLine("ACTION_FRAME_AUDIT_PASS exemptions=opening_call nav_and_update_stalls_counted=true");
         }
