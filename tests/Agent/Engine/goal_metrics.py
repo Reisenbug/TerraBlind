@@ -2,23 +2,29 @@
 
 import argparse
 import csv
+from datetime import datetime
 import json
 from pathlib import Path
 import re
 
 
 def json_lines(path):
-    for line in path.read_text().splitlines():
-        try:
-            yield json.loads(line)
-        except json.JSONDecodeError:
-            continue
+    with path.open() as stream:
+        for line in stream:
+            try:
+                yield json.loads(line)
+            except json.JSONDecodeError:
+                continue
+
+
+def seconds(value):
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path)
-    parser.add_argument("rollout", type=Path)
+    parser.add_argument("rollout", type=Path, nargs="+")
     args = parser.parse_args()
     import tiktoken
 
@@ -59,11 +65,12 @@ def main():
     ]
     rows = []
     input_total = 0
-    previous = None
+    previous = {}
+    thread_total = {}
     seen = set()
-    for event in json_lines(args.rollout):
-        if event["type"] != "token_usage_record":
-            continue
+    records = (event for path in args.rollout for event in json_lines(path)
+               if event["type"] == "token_usage_record")
+    for event in sorted(records, key=lambda value: value["timestamp"]):
         payload = event["payload"]
         response = payload["response_id"]
         if response in seen:
@@ -72,15 +79,37 @@ def main():
         usage = payload["usage"]
         current = usage["input_tokens"]
         cached = usage["cached_input_tokens"]
+        thread = payload["thread_id"]
         input_total += current
+        thread_total[thread] = thread_total.get(thread, 0) + current
         rows.append(dict(round=len(rows) + 1, timestamp=event["timestamp"],
-                         turn=payload["turn_id"], response=response, input=current,
-                         delta=None if previous is None else current - previous,
+                         thread=thread, turn=payload["turn_id"], response=response, input=current,
+                         delta=None if thread not in previous else current - previous[thread],
+                         thread_cumulative_input=thread_total[thread],
                          cumulative_input=input_total, cached=cached, uncached=current - cached,
                          output=usage["output_tokens"]))
-        previous = current
+        previous[thread] = current
 
-    for name, records in (("rounds", rows), ("tools", tools)):
+    model_tools = []
+    for path in args.rollout:
+        calls = {}
+        for event in json_lines(path):
+            if event["type"] != "response_item":
+                continue
+            payload = event["payload"]
+            call = payload.get("call_id")
+            if payload["type"] in ("custom_tool_call", "function_call"):
+                calls[call] = event
+            elif payload["type"] in ("custom_tool_call_output", "function_call_output") and call in calls:
+                start = calls.pop(call)
+                request = start["payload"]
+                model_tools.append(dict(call=call, tool=request["name"],
+                                        start=start["timestamp"], end=event["timestamp"],
+                                        elapsed_ms=round(1000 * (seconds(event["timestamp"]) - seconds(start["timestamp"]))),
+                                        argument_tokens=tokens(request.get("input", request.get("arguments"))),
+                                        output_tokens=tokens(payload.get("output"))))
+
+    for name, records in (("rounds", rows), ("tools", tools), ("model-tools", model_tools)):
         if records:
             with (args.run / f"metrics-{name}.csv").open("w", newline="") as stream:
                 writer = csv.DictWriter(stream, fieldnames=records[0])
@@ -92,6 +121,7 @@ def main():
         rounds=len(rows), first_input=rows[0]["input"] if rows else None,
         peak_input=max((row["input"] for row in rows), default=None),
         cumulative_input=input_total, cached=sum(row["cached"] for row in rows),
+        thread_inputs=thread_total,
         output=sum(row["output"] for row in rows),
         observed_tool_calls=len(tools),
         first_payload_estimates={**{key: tokens(value) for key, value in first_setup.items()},
