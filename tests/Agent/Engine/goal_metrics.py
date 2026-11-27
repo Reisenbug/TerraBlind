@@ -1,6 +1,7 @@
 """Export one Codex goal's billed request usage and sampled game phases."""
 
 import argparse
+from bisect import bisect_right
 from collections import Counter
 import csv
 from datetime import datetime
@@ -53,9 +54,21 @@ def main():
     usage_notifications = {}
     compaction = set()
     decisions = set()
+    native_begins = {}
+    native_ends = {}
+    native_begin = re.compile(r"^(\d+) \[agent_tool_begin\] id=(\d+) name=(\S+) timestamp=(\d+) node=(.*)$")
+    native_end = re.compile(r"^(\d+) \[agent_tool_end\] id=(\d+) name=(\S+) elapsed_ms=([\d.]+)")
     for path in (args.run / "TerraBlindLogs").rglob("*.log"):
         with path.open() as stream:
             for line in stream:
+                begin = native_begin.match(line)
+                if begin:
+                    frame, call, name, timestamp, node = begin.groups()
+                    native_begins[call] = (int(frame), name, int(timestamp), node)
+                end = native_end.match(line)
+                if end:
+                    frame, call, _, duration = end.groups()
+                    native_ends[call] = (int(frame), float(duration))
                 if " [script_decision_" in line:
                     frame, details = line.split(" [script_decision_", 1)
                     kind, separator, payload = details.partition("] ")
@@ -83,6 +96,14 @@ def main():
                     except json.JSONDecodeError:
                         continue
     captures.sort(key=lambda capture: capture[0])
+    nodes = sorted((frame, node) for frame, _, _, node in native_begins.values() if node)
+    node_frames = [frame for frame, _ in nodes]
+    usage_frames = {}
+    for (frame, _), usage in usage_notifications.items():
+        last = usage["last"]
+        signature = (usage["total"]["inputTokens"], last["inputTokens"],
+                     last["cachedInputTokens"], last["outputTokens"])
+        usage_frames.setdefault(signature, set()).add(frame)
     first_setup = next((value for _, kind, value in captures if kind == "setup"), {})
     first_input = next((value for _, kind, value in captures if kind == "input"), "")
     tools = [
@@ -145,13 +166,18 @@ def main():
         interval, prior_tools, injected_tokens = timelines[response]
         input_total += current
         thread_total[thread] = thread_total.get(thread, 0) + current
+        candidates = usage_frames.get((thread_total[thread], current, cached, usage["output_tokens"]), ())
+        frame = next(iter(candidates)) if len(candidates) == 1 else None
+        node_index = bisect_right(node_frames, frame) - 1 if frame is not None else -1
+        node_frame, node = nodes[node_index] if node_index >= 0 else (None, None)
         rows.append(dict(round=len(rows) + 1, timestamp=event["timestamp"],
                          thread=thread, turn=payload["turn_id"], response=response, input=current,
                          delta=None if thread not in previous else current - previous[thread],
                          thread_cumulative_input=thread_total[thread],
                          cumulative_input=input_total, cached=cached, uncached=current - cached,
                          output=usage["output_tokens"], wall_interval_ms=interval,
-                         prior_tool_calls=" ".join(prior_tools), injected_user_text_estimate=injected_tokens))
+                         prior_tool_calls=" ".join(prior_tools), injected_user_text_estimate=injected_tokens,
+                         host_frame=frame, latest_dag_node=node, latest_dag_node_frame=node_frame))
         previous[thread] = current
 
     model_tools = []
@@ -173,7 +199,13 @@ def main():
                                         argument_tokens=tokens(request.get("input", request.get("arguments"))),
                                         output_tokens=tokens(payload.get("output"))))
 
-    for name, records in (("rounds", rows), ("tools", tools), ("model-tools", model_tools)):
+    native_tools = [
+        dict(call=call, tool=name, node=node, start_frame=frame, start_stopwatch_tick=timestamp,
+             end_frame=native_ends.get(call, (None, None))[0], duration_ms=native_ends.get(call, (None, None))[1])
+        for call, (frame, name, timestamp, node) in sorted(native_begins.items(), key=lambda pair: pair[1][2])
+    ]
+    for name, records in (("rounds", rows), ("tools", tools), ("model-tools", model_tools),
+                          ("native-tools", native_tools)):
         if records:
             with (args.run / f"metrics-{name}.csv").open("w", newline="") as stream:
                 writer = csv.DictWriter(stream, fieldnames=records[0])
@@ -270,6 +302,7 @@ def main():
                                           input=sum(usage["inputTokens"] for usage in unmatched_usage),
                                           cached=sum(usage["cachedInputTokens"] for usage in unmatched_usage)),
         observed_tool_calls=len(tools),
+        native_tool_counts=Counter(tool["tool"] for tool in native_tools),
         first_payload_estimates={**{key: tokens(value) for key, value in first_setup.items()},
                                  "turn_input": tokens(first_input), "task": tokens(task),
                                  "initial_state": tokens(state), "goal_notice": tokens(goal)}
