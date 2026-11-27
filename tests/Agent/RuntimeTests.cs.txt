@@ -5041,7 +5041,7 @@ static class RuntimeTests
             NativeAgent.Stop(); Game.chest[0] = null; HttpServerSystem.Handler = null;
             AgentTools.Actions.Reset(); AgentTools.Workflows.Clear(); field.SetValue(Agent, previous);
         }
-        Console.WriteLine("PASS: native passive wake automatic=" + automatic + " pauses input before model, retains handle and stops without more requests");
+        Console.WriteLine("PASS: native event wake retains the running handle through review until explicit replacement");
     }
 
     static async Task TestEventDelivery()
@@ -5144,13 +5144,13 @@ static class RuntimeTests
             AgentTools.Watches.Observe(firstObservation);
             var wake = JsonNode.Parse(await Execute(AgentTools.Execute("run_script", new JsonObject
                 { ["workflow"] = "delivery", ["code"] = "tool('say',{text:'must-not-run-before-event-delivery'});" }, default)));
-            Check(wake["value"]["wake"]["events"].AsArray().Count == 1 && !RecedingNav.Active
-                && !AgentTools.Watches.HasPending, "event delivery left input running or the same event queued");
+            Check(wake["value"]["wake"]["events"].AsArray().Count == 1 && RecedingNav.Active
+                && !AgentTools.Watches.HasPending, "event delivery stopped input or left the same event queued");
             var next = JsonNode.Parse(await Execute(AgentTools.Execute("run_script", new JsonObject
                 { ["workflow"] = "delivery", ["code"] = "tool('say',{text:'after-event-delivery'});" }, default)));
             Check(next["tool_calls"].GetValue<int>() == 1 && AgentChat.Messages.Contains("after-event-delivery")
                 && !AgentChat.Messages.Contains("must-not-run-before-event-delivery"), "same-turn follow-up was blocked by a delivered event");
-            string pausedHandle = AgentTools.Actions.Summary()[0]["handle"].ToString();
+            string pausedHandle = AgentTools.Actions.ActiveHandle;
             var pausedObservation = (await Execute(AgentTools.Actions.Query(pausedHandle, 0, default)))["observation"];
             var slots = pausedObservation["inventory_slots"].AsArray();
             Check(pausedObservation["inventory_empty_slots_omitted"].GetValue<bool>()
@@ -5158,8 +5158,6 @@ static class RuntimeTests
                 && slots.All(item => item["type"].GetValue<int>() > 0
                     && Game.LocalPlayer.inventory[item["slot"].GetValue<int>()].type == item["type"].GetValue<int>()),
                 "action handoff retained empty-slot noise or lost item slot identity");
-            await Execute(AgentTools.Actions.Control(pausedHandle, "resume", null, default));
-            await PumpUntil(() => RecedingNav.Active);
             var resumedObservation = JsonNode.Parse("{\"hp\":100,\"chests\":[{\"x\":3,\"y\":4}]}").AsObject();
             resumedObservation["actions"] = AgentTools.Actions.Snapshot();
             AgentTools.Watches.Observe(resumedObservation);
@@ -5168,9 +5166,9 @@ static class RuntimeTests
                 ["workflow"] = "local-delivery", ["event_delivery"] = "script",
                 ["code"] = "const event = tool('script_events',{wait_ms:0}); tool('say',{text:'handled-without-model'}); return event;"
             }, default)));
-            Check(local["value"]["events"].AsArray().Count == 1 && local["value"]["paused_action"].ToString() == pausedHandle
-                && !RecedingNav.Active && !AgentTools.Watches.HasPending && AgentChat.Messages.Contains("handled-without-model"),
-                "script-local event failed to pause old input or continue without a model turn");
+            Check(local["value"]["events"].AsArray().Count == 1 && local["value"]["paused_action"] == null
+                && RecedingNav.Active && !AgentTools.Watches.HasPending && AgentChat.Messages.Contains("handled-without-model"),
+                "script-local event paused input or failed to continue without a model turn");
             var review = JsonNode.Parse(await Execute(AgentTools.Execute("run_script", new JsonObject
             {
                 ["workflow"] = "local-delivery", ["event_delivery"] = "script",
@@ -5182,8 +5180,7 @@ static class RuntimeTests
                 && !review["value"]["wake"]["event"]["reported_evidence"]["candidates"][0]["shot_line"].GetValue<bool>()
                 && review["value"]["wake"]["events"].AsArray().Any(e => e["reported_evidence"]?["blocked"]?.GetValue<bool>() == true),
                 "decision handoff lost structured observations or replaced them with a success claim");
-            await Execute(AgentTools.Actions.Control(pausedHandle, "resume", null, default));
-            await PumpUntil(() => RecedingNav.Active);
+            Check(AgentTools.Actions.ActiveHandle == pausedHandle && RecedingNav.Active, "default review stopped the active action");
             var invalidReview = JsonNode.Parse(await Execute(AgentTools.Execute("decision_point", new JsonObject
                 { ["reason"] = "invalid delegation", ["continue_action"] = "not-the-owner" }, default)));
             Check(invalidReview["error"]?.ToString() == "continue_action_not_active"
@@ -5200,15 +5197,14 @@ static class RuntimeTests
             var conflict = JsonNode.Parse(await Execute(AgentTools.Execute("nav_to", new JsonObject { ["x"] = 200, ["y"] = 100 }, default)));
             Check(conflict["error"] != null && AgentTools.Actions.ActiveHandle == pausedHandle,
                 "review continuation allowed competing input ownership");
-            await Execute(AgentTools.Execute("run_script", new JsonObject { ["event_delivery"] = "script",
-                ["code"] = "tool('decision_point',{reason:'stop the delegated action for the next plan'});" }, default));
-            Check(!AgentTools.Actions.HasActive && !RecedingNav.Active, "default review no longer paused input");
+            await Execute(AgentTools.Actions.Control(pausedHandle, "pause", null, default));
+            Check(!AgentTools.Actions.HasActive && !RecedingNav.Active, "explicit pause did not stop input");
         }
         finally
         {
             NativeAgent.Stop(); AgentTools.Actions.Reset(); AgentTools.Workflows.Clear(); HttpServerSystem.Handler = null;
         }
-        Console.WriteLine("PASS: event delivery pauses inputs, local JS continues without a model turn, and explicit review still yields");
+        Console.WriteLine("PASS: event delivery and model review preserve movement; explicit pause stops it");
     }
 
     sealed class ContinuedReviewHandler(bool immediate = true) : HttpMessageHandler
@@ -5221,7 +5217,7 @@ static class RuntimeTests
             var message = new JsonObject { ["content"] = "审阅" };
             if (call % 2 == 0)
             {
-                if (call == 2) Check(AgentTools.Actions.HasActive == immediate, "review did not honor explicit review versus real event handoff");
+                if (call == 2) Check(AgentTools.Actions.HasActive && RecedingNav.Active, "review stopped the active action");
                 string code = call == 0
                     ? "const a=tool('action_start',{tool:'nav_to',args:{x:100,y:100}}); " + (immediate
                         ? "tool('decision_point',{reason:'review while moving',continue_action:a.handle});" : "return {status:'yield',handle:a.handle};")
@@ -5360,16 +5356,13 @@ static class RuntimeTests
             AgentTools.Watches.EnsureDefaults();
             AgentTools.Watches.Emit("suffocating", "separate-danger", new JsonObject { ["hp"] = 10 });
             var danger = JsonNode.Parse(await Execute(AgentTools.Execute("script_events", new JsonObject { ["wait_ms"] = 0 }, default)));
-            Check(danger["paused_action"].ToString() == original["handle"].ToString() && !RecedingNav.Active,
-                "informational low health suppressed a separate suffocation interruption");
-            Check(danger["action"]["handle"].ToString() == original["handle"].ToString()
-                && danger["action"]["status"].ToString() == "paused"
-                && danger["action"]["observation"]["hp"].GetValue<int>() == Terraria.Main.LocalPlayer.statLife
+            Check(danger["paused_action"] == null && RecedingNav.Active
+                && AgentTools.Actions.ActiveHandle == original["handle"].ToString()
                 && danger["events"][0]["evidence"]["hp"].GetValue<int>() == 10,
-                "event delivery lost post-pause observation or overwrote historical danger evidence");
+                "danger notification stopped movement or overwrote historical evidence");
         }
         finally { NativeAgent.Stop(); AgentTools.Actions.Reset(); HttpServerSystem.Handler = null; }
-        Console.WriteLine("PASS: passive discoveries retain evidence without stopping movement; independent danger still pauses the same action");
+        Console.WriteLine("PASS: discoveries and danger retain evidence without stopping movement");
     }
 
     static async Task TestUncoveredWaits()
@@ -5496,8 +5489,8 @@ static class RuntimeTests
             {
                 var body = JsonNode.Parse(await request.Content.ReadAsStringAsync(token));
                 string input = body["messages"].AsArray().Last(m => m["role"]?.ToString() == "user")["content"].ToString();
-                Check(input.Contains("nearby_chest") && input.Contains("paused") && !RecedingNav.Active,
-                    "model wake lacked actual event or input was not released first");
+                Check(input.Contains("nearby_chest") && RecedingNav.Active,
+                    "model wake lacked the event or stopped the old route before a replacement was issued");
             }
             if (call % 2 == 0)
             {
@@ -5506,7 +5499,7 @@ static class RuntimeTests
                         ? "tool('watch',{events:['nearby_chest'],passive_events:['nearby_chest']}); const a=tool('action_start',{tool:'nav_to',args:{x:100,y:100}}); for(let i=0;i<8;i++){const e=tool('script_events',{wait_ms:1000}).events.find(e=>e.kind==='nearby_chest'); if(e)tool('decision_point',{reason:'nearby_chest',evidence:e});} return a;"
                         : "return tool('action_start',{tool:'nav_to',args:{x:100,y:100}});"
                     : automatic
-                        ? "const s=tool('get_state'); const a=s.action_tasks.find(x=>x.status==='paused'); return tool('action_control',{handle:a.handle,command:'resume',args:{x:200,y:100}});"
+                        ? "const s=tool('get_state'); const a=s.action_tasks.find(x=>x.status==='running'); tool('action_control',{handle:a.handle,command:'pause'}); return tool('action_control',{handle:a.handle,command:'resume',args:{x:200,y:100}});"
                         : "const a=step('nav',()=>{throw new Error('must retain handle')}); return tool('action_control',{handle:a.handle,command:'resume',args:{x:200,y:100}});";
                 message["tool_calls"] = new JsonArray(new JsonObject { ["id"] = "wake-" + call, ["type"] = "function",
                     ["function"] = new JsonObject { ["name"] = "run_script", ["arguments"] = new JsonObject

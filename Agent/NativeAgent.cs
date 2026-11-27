@@ -1007,8 +1007,7 @@ public class NativeAgent : ModSystem
                         var request = await OnMain(() =>
                         {
                             var reviews = AgentTools.Watches.TakeScriptReviews();
-                            if (reviews.Count > 0) return new JsonObject { ["reviews"] = reviews,
-                                ["handle"] = AgentTools.Actions.ActiveHandle };
+                            if (reviews.Count > 0) return new JsonObject { ["reviews"] = reviews };
                             if (PvpDuel.Active)
                             {
                                 Status = "waiting for combat instructions";
@@ -1030,10 +1029,6 @@ public class NativeAgent : ModSystem
                         if (request["ended"] != null) input = null;
                         else if (request["reviews"] is JsonArray reviews)
                         {
-                            string handle = request["handle"]?.ToString();
-                            if (handle != null && reviews.Any(review => review["kind"]?.ToString() == "decision_point"
-                                && review["continue_action"]?.ToString() != handle))
-                                await AgentTools.Actions.Control(handle, "pause", null, token);
                             input = "脚本请求主 Agent 审阅。按脚本提供的原因和证据决定下一步。\n请求："
                                 + reviews.ToJsonString(AgentTools.ModelJson) + "\n现状：" + await Context();
                         }

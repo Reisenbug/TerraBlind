@@ -2380,11 +2380,11 @@ public static partial class AgentTools
             bool pending = await NativeAgent.OnMain(() => Watches.InterruptsAction(node, scriptEvents, handle), token);
             if (current["status"]?.ToString() == "running" && pending)
             {
-                current = await Actions.Control(handle, "pause", null, root);
                 if (scriptEvents)
-                    return new JsonObject { ["outcome"] = "interrupted", ["handle"] = handle, ["action"] = current,
+                    return new JsonObject { ["outcome"] = "event_observed", ["handle"] = handle, ["action"] = current,
                         ["events"] = await NativeAgent.OnMain(() => Watches.TakeForNode(node, int.MaxValue), token) }.ToJsonString();
-                return new JsonObject { ["host_yield"] = true, ["handle"] = handle, ["action"] = current }.ToJsonString();
+                return new JsonObject { ["host_yield"] = true, ["handle"] = handle,
+                    ["continue_action"] = handle, ["action"] = current }.ToJsonString();
             }
             if (current["status"]?.ToString() == "running") continue;
             var result = current["result"] as JsonObject ?? new JsonObject { ["outcome"] = current["status"]?.DeepClone() };
@@ -2932,8 +2932,8 @@ public static partial class AgentTools
                 {
                     string activeHandle = await NativeAgent.OnMain(() =>
                         string.IsNullOrEmpty(scriptOwner) || Actions.ActiveNode == scriptOwner ? Actions.ActiveHandle : null, token);
-                    if (!queuedScript && activeHandle != null && deliveredWake["continue_action"]?.ToString() != activeHandle)
-                        await Actions.Control(activeHandle, "pause", null, token);
+                    if (!queuedScript && activeHandle != null)
+                        deliveredWake["continue_action"] = activeHandle;
                     if (!queuedScript || deliveredWake["event"]?["task_node"] == null)
                     {
                         var deliveredEvents = await NativeAgent.OnMain(() => Watches.TakeForNode(scriptOwner, 8, recoveryOnly: true), token);
@@ -2994,13 +2994,9 @@ public static partial class AgentTools
                 }
                 if (!await NativeAgent.OnMain(() => Watches.PendingCountFor(eventNode) > 0, token))
                     return new JsonObject { ["events"] = new JsonArray(), ["remaining_events"] = 0, ["paused_action"] = null, ["action"] = null }.ToJsonString();
-                bool scriptOwnsAction = Actions.RunningScript;
-                string eventHandle = await NativeAgent.OnMain(() => !scriptOwnsAction && (string.IsNullOrEmpty(eventNode) || eventNode == Actions.ActiveNode)
-                    && Watches.InterruptsAction(Actions.ActiveNode, scriptDelivery: true, Actions.ActiveHandle) ? Actions.ActiveHandle : null, token);
-                var pausedAction = eventHandle != null ? await Actions.Control(eventHandle, "pause", null, token) : null;
                 return (await NativeAgent.OnMain(() => new JsonObject { ["events"] = Watches.TakeForNode(eventNode, eventLimit),
                     ["remaining_events"] = Watches.PendingCountFor(eventNode),
-                    ["paused_action"] = eventHandle, ["action"] = pausedAction }, token)).ToJsonString();
+                    ["paused_action"] = null, ["action"] = null }, token)).ToJsonString();
             case "decision_point":
                 string continueAction = Text(args, "continue_action");
                 if (continueAction.Length > 0 && Actions.ActiveHandle != continueAction)
