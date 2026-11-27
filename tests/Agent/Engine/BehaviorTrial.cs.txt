@@ -7242,6 +7242,72 @@ public sealed partial class BehaviorTrial : ModSystem
 
     async Task NavigationHazardCases(Player bot, string mode)
     {
+        if (mode == "close_reach")
+        {
+            var goal = await OnMain(() =>
+            {
+                Halt.All(); MazeWand.InvalidateField();
+                int x = Main.spawnTileX + 130, floor = Math.Max(30, Main.spawnTileY - 55);
+                for (int col = x - 2; col <= x + 3; col++)
+                for (int row = floor - 4; row <= floor; row++)
+                {
+                    var tile = Main.tile[col, row];
+                    tile.ClearEverything();
+                    if (row == floor) tile.ResetToType(TileID.Stone);
+                }
+                bot.position = new Vector2(x * 16 + 8 - bot.width / 2, floor * 16 - bot.height);
+                bot.velocity = Vector2.Zero;
+                Main.tile[x + 2, floor - 1].ResetToType(TileID.Stone);
+                if (!Reach.CanInteract(bot, x + 2, floor - 1))
+                    throw new InvalidOperationException("close navigation fixture is outside native reach");
+                return (X: x, Y: floor - 1);
+            });
+            foreach (var (modeName, targetX) in new[] { ("interact", goal.X + 2), ("stand", goal.X) })
+            {
+                var result = await Call("nav_to", new JsonObject { ["x"] = targetX, ["y"] = goal.Y, ["mode"] = modeName });
+                if (result["done"]?.GetValue<bool>() != true || RecedingNav.Active || (bool)FieldReadyProperty.GetValue(null))
+                    throw new InvalidOperationException("close navigation did not finish before building a field: " + result);
+            }
+            Console.WriteLine("NAV_CLOSE_ARRIVAL_PASS native_engine=true field_calculated=false");
+            return;
+        }
+        if (mode == "short_startup")
+        {
+            var start = await OnMain(() =>
+            {
+                Halt.All(); MazeWand.InvalidateField();
+                int x = Main.spawnTileX + 130, floor = Math.Max(30, Main.spawnTileY - 55);
+                for (int col = x - 3; col <= x + 8; col++)
+                for (int row = floor - 6; row <= floor; row++)
+                {
+                    var tile = Main.tile[col, row];
+                    tile.ClearEverything();
+                    if (row == floor || col == x + 4 && row >= floor - 3) tile.ResetToType(TileID.Stone);
+                }
+                bot.position = new Vector2(x * 16 + 8 - bot.width / 2, floor * 16 - bot.height);
+                bot.velocity = Vector2.Zero;
+                return (X: x, Y: floor - 1, bot.position, Tick: Main.GameUpdateCount);
+            });
+            using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            var navigation = AgentTools.Execute("nav_to", new JsonObject { ["x"] = start.X + 200, ["y"] = start.Y, ["mode"] = "stand" }, cancel.Token);
+            var limitedReplay = typeof(StateSpacePlanner.SSResult).GetField("RequireFrameReplay",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            (int Frames, bool UsedShortWalk, bool FieldPending) result;
+            do
+            {
+                result = await OnMain(() => (Frames: bot.position.X > start.position.X + 8 ? (int)(Main.GameUpdateCount - start.Tick) : -1,
+                    UsedShortWalk: StateSpacePlanner.LastExecResult is { } edge && (bool)limitedReplay.GetValue(edge),
+                    FieldPending: !(bool)FieldReadyProperty.GetValue(null)));
+                if (result.Frames < 0) await Task.Delay(10, cancel.Token);
+            } while (result.Frames < 0);
+            cancel.Cancel();
+            try { await navigation; }
+            catch (OperationCanceledException) { }
+            if (result.Frames >= 60 || !result.UsedShortWalk)
+                throw new InvalidOperationException("navigation did not execute the bounded startup walk: " + result);
+            Console.WriteLine($"NAV_SHORT_STARTUP_PASS native_engine=true move_frames={result.Frames} field_pending={result.FieldPending}");
+            return;
+        }
         if (mode == "recorded_cactus")
         {
             void DisableSpawns(On_NPC.orig_SpawnNPC original) { }

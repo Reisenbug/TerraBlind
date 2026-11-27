@@ -198,6 +198,11 @@ internal sealed class NavigationHazards
 
     bool PlanWalk(Player player, float stopAt, HashSet<Point> attempts, out StateSpacePlanner.SSResult result)
     {
+        return TryPlanShortWalk(player, stopAt, Known, out result) && attempts.Add(new Point(result.GoalWx, result.GoalWy));
+    }
+
+    internal static bool TryPlanShortWalk(Player player, float stopAt, Trap[] traps, out StateSpacePlanner.SSResult result)
+    {
         result = null;
         if (player.wet || player.velocity.Y != 0 || player.gravDir != 1 || player.mount.Active
             || player.grapCount > 0 || player.dashDelay < 0) return false;
@@ -216,7 +221,7 @@ internal sealed class NavigationHazards
             var next = PhysicsSimulator.Step(state, input, physics);
             var from = new Vector2(state.Px, state.Py);
             var to = new Vector2(next.Px, next.Py);
-            if (!BodySafe(Known, from, to, player.width, player.height)
+            if (!BodySafe(traps, from, to, player.width, player.height)
                 || !AgentTools.Control.BoundsAllowed(ControlBehavior.Navigation, to.X / 16, to.Y / 16, player.width / 16f, player.height / 16f)
                 || Math.Abs(to.Y - start.Y) > 4 || !VanillaContactRegion.Supported(to, player.width, player.height)) return false;
             input.Px = next.Px; input.Py = next.Py; input.Vx = next.Vx; input.Vy = next.Vy;
@@ -224,7 +229,6 @@ internal sealed class NavigationHazards
         }
         if ((state.Px - start.X) * direction < 12 || Math.Abs(state.Vx) > .2f) return false;
         var (x, y) = StateSpacePlanner.StandCell(state.Px, state.Py);
-        if (!attempts.Add(new Point(x, y))) return false;
         result = new StateSpacePlanner.SSResult { Found = true, StartPx = start.X, StartPy = start.Y, GoalWx = x, GoalWy = y, RequireFrameReplay = true };
         result.Steps.Add(new StateSpacePlanner.ExecStep { Frames = frames, TargetCx = x, TargetCy = y, LandPx = state.Px, LandPy = state.Py });
         return true;

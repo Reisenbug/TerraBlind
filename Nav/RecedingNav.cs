@@ -167,7 +167,7 @@ namespace TerraBlind
         static int _fieldGeneration;
         internal static bool FieldReady => _fieldReady;
         static long _startedAt;
-        static bool _startupWalkReported;
+        static bool _startupWalkReported, _startupShortWalkTried;
         static Vector2 _attemptStart;
         static int _attemptTerrain, _noProgressSteps;
         static bool _failureRecoveryPending, _failureRecoveryTried, _cycleEscapePending;
@@ -290,7 +290,7 @@ namespace TerraBlind
             ResetHazards();
             _startedAt = System.Diagnostics.Stopwatch.GetTimestamp();
             int latencyRequest = NavigationLatency.Begin(requestedAt, goalWx, goalWy);
-            _startupWalkReported = false;
+            _startupWalkReported = _startupShortWalkTried = false;
             _noProgressSteps = 0; _failureRecoveryPending = false; _failureRecoveryTried = false; _cycleEscapePending = false;
             LegacyNativePrediction.Reset();
             LegacyMovementLookahead.Reset();
@@ -312,6 +312,13 @@ namespace TerraBlind
             StateSpacePlanner.ResetLineProgress();
             _altered = 0;
             _fieldReady = false;
+            if (AlreadyAtDestination(Main.LocalPlayer))
+            {
+                LastStop = "done";
+                Stop();
+                DiagLog.Write($"[recede-arrival] goal=({_goalWx},{_goalWy}) mode={_mode} field_required=false");
+                return;
+            }
             int gx = goalWx, gy = goalWy;
             int fieldGeneration = ++_fieldGeneration;
             long queuedAt = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -340,6 +347,18 @@ namespace TerraBlind
         static bool CanReachGoal(Player player) => _toolReachBoost is int boost
             ? Reach.CanMine(player, _goalWx, _goalWy, boost)
             : Reach.CanInteract(player, _goalWx, _goalWy);
+
+        static bool AlreadyAtDestination(Player player)
+        {
+            if (player == null || !player.active || player.dead || !WorldGen.InWorld(_goalWx, _goalWy)) return false;
+            if (_mode == Mode.Mine) return !Predicates.IsSolid(_goalWx, _goalWy);
+            if (_mode == Mode.Reach)
+                return player.velocity.Y == 0 && System.MathF.Abs(player.velocity.X) <= SettleAt.VxDead && CanReachGoal(player);
+            float tolerance = _mode == Mode.Stand ? StandDistPx : GoalDistPx;
+            return (_mode != Mode.Stand || player.velocity.Y == 0)
+                && System.MathF.Abs(player.Center.X - (_goalWx * 16 + 8)) <= tolerance
+                && System.MathF.Abs(player.Bottom.Y - (_goalWy + 1) * 16) <= tolerance;
+        }
 
         public static void Stop()
         {
@@ -546,6 +565,8 @@ namespace TerraBlind
             }
             if (!_fieldReady)
             {
+                if (AlreadyAtDestination(p)) { LastStop = "done"; Stop(); return; }
+                if (StateSpacePlanner.ExecRunning) return;
                 var destination = new Vector2(_goalWx * 16 + 8 - p.width / 2f, (_goalWy + 1) * 16 - p.height);
                 if (_mode == Mode.Reach) destination.Y = p.position.Y;
                 if ((_mode == Mode.Snap || _mode == Mode.Stand || _mode == Mode.Reach && !CanReachGoal(p))
@@ -557,6 +578,19 @@ namespace TerraBlind
                     if (!_startupWalkReported)
                     {
                         DiagLog.Write($"[recede-first-input] source=local_walk field_pending=true elapsed_ms={System.Diagnostics.Stopwatch.GetElapsedTime(_startedAt).TotalMilliseconds:0.###}");
+                        _startupWalkReported = true;
+                    }
+                }
+                else if (!_startupShortWalkTried && hazards != null && p.velocity.Y == 0
+                    && System.MathF.Abs(destination.Y - p.position.Y) <= 16
+                    && (_mode is Mode.Stand or Mode.Snap || _mode == Mode.Reach && !CanReachGoal(p)))
+                {
+                    _startupShortWalkTried = true;
+                    if (NavigationHazards.TryPlanShortWalk(p, p.position.X + System.Math.Clamp(destination.X - p.position.X, -32, 32),
+                        hazards.Known, out var step))
+                    {
+                        StateSpacePlanner.DispatchRecedingEdge(step);
+                        DiagLog.Write($"[recede-first-input] source=verified_short_walk field_pending=true elapsed_ms={System.Diagnostics.Stopwatch.GetElapsedTime(_startedAt).TotalMilliseconds:0.###}");
                         _startupWalkReported = true;
                     }
                 }
@@ -618,9 +652,7 @@ namespace TerraBlind
                 }
                 // Stand 的契约是"脚踩着那一格开工",±24px 会让人站在隔壁列上就报到达。建房那边整套
                 // 局部坐标就全偏一格。收到半格,并且要求真落地。
-                float tol = _mode == Mode.Stand ? StandDistPx : GoalDistPx;
-                if (System.Math.Abs(cx - gx) <= tol && System.Math.Abs(fy - gy) <= tol
-                    && (_mode != Mode.Stand || p.velocity.Y == 0f))
+                if (AlreadyAtDestination(p))
                 {
                     DiagLog.Write($"[recede] reached goal mode={_mode} goal=({_goalWx},{_goalWy}) dx={cx - gx:0.#} dy={fy - gy:0.#} body=({ActExecutor.OriginCx(p)},{ActExecutor.OriginCy(p)})");
                     LastStop = "done"; Stop(); Chatter.Say("[TerraBlind] receding nav done"); return;
