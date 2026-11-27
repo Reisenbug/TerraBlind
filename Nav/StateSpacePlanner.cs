@@ -2770,12 +2770,16 @@ namespace TerraBlind
             || (pillar && planCx == realCx && realCy <= planCy + 1);
 
         public static void ReportEdge(int fromCx, int fromCy, int planCx, int planCy, int realCx, int realCy, bool pillar = false)
+            => ReportLanding(fromCx, fromCy, planCx, planCy, realCx, realCy,
+                Arrived(planCx, planCy, realCx, realCy, pillar));
+
+        internal static void ReportLanding(int fromCx, int fromCy, int planCx, int planCy, int realCx, int realCy, bool hit)
         {
             var key = (fromCx, fromCy, planCx, planCy);
             int miss = System.Math.Abs(realCx - planCx) + System.Math.Abs(realCy - planCy);
             // 差一行但踩着同一块砖 = 到了,只是两把尺子读数不同(StandCell 取整 vs 物理落点)。
             // 按格号判 miss 会把这种情况罚成失败,边被压价、下轮不选、换条边又是同样的偏差。(1998,196)→(1999,198) 13 次。
-            if (Arrived(planCx, planCy, realCx, realCy, pillar)) miss = 0;
+            if (hit) miss = 0;
             // 零位移地板:落回起点格是对边的承诺最彻底的违背。模拟说"这步能推进",现实说"你压根没动"。
             // 曼哈顿只给它 1-2 分,比"超了两格"还轻,于是有点微弱优势的斜坡边被反复重试。给它一个地板价。
             if (miss > 0 && realCx == fromCx && realCy == fromCy) miss = System.Math.Max(miss, NoMoveMissFloor);

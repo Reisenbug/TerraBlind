@@ -747,14 +747,21 @@ namespace TerraBlind
                 for (int c = bl; c <= br; c++)
                     if (Predicates.IsGround(c, feetRow)) under += $"{c}:{Main.tile[c, feetRow].TileType} ";
                 bool hit = StateSpacePlanner.Arrived(t.Item1, t.Item2, cell.Item1, cell.Item2, _lastPillar);
+                bool nearbyLanding = !hit && !_lastPillar && cell != f && _lastLandPx != 0f
+                    && p.gravDir == 1
+                    && System.MathF.Abs(p.position.X - _lastLandPx) <= 6f
+                    && System.MathF.Abs(p.position.Y - _lastLandPy) <= 4f
+                    && VanillaContactRegion.ConnectedSupport(p.position,
+                        new Vector2(_lastLandPx, p.position.Y), p.width, p.height);
+                hit |= nearbyLanding;
                 // MISS 才带规划落点:差一格是取整的结论,像素差才说明是仿真偏了还是执行飘了。vx 是残余速度
                 // 规划器用【空输入】沉降算落点,执行器走完不刹车,这两个假设不一样就会系统性差一行。
-                string gap = hit || _lastLandPx == 0f ? "" :
+                string gap = hit && !nearbyLanding || _lastLandPx == 0f ? "" :
                     $" plan={_lastLandPx:0.#},{_lastLandPy:0.#} d=({p.position.X - _lastLandPx:0.#},{p.position.Y - _lastLandPy:0.#}) vx={p.velocity.X:0.##}";
                 EventLog.W(Ev.Exec, $"({f.Item1},{f.Item2})→({t.Item1},{t.Item2}) actual=({cell.Item1},{cell.Item2}) "
-                    + $"{(hit ? "HIT" : $"MISS d=({dxc},{dyc})")}{(_lastPillar ? " pillar" : "")} "
+                    + $"{(nearbyLanding ? "HIT nearby support" : hit ? "HIT" : $"MISS d=({dxc},{dyc})")}{(_lastPillar ? " pillar" : "")} "
                     + $"px={p.position.X:0.#},{p.position.Y:0.#} cols[{bl}..{br}] feet={feetRow} under={(under == "" ? "空" : under.Trim())}{gap}");
-                StateSpacePlanner.ReportEdge(f.Item1, f.Item2, t.Item1, t.Item2, cell.Item1, cell.Item2, _lastPillar);
+                StateSpacePlanner.ReportLanding(f.Item1, f.Item2, t.Item1, t.Item2, cell.Item1, cell.Item2, hit);
                 if (cycle.Landed(f, t, cell, _lastEdgeContext))
                 {
                     DiagLog.Write($"[recede-cycle] from={f} planned={t} landed={cell}");
