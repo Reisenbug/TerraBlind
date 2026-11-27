@@ -2,14 +2,9 @@
 
 import argparse
 import csv
-from datetime import datetime
 import json
 from pathlib import Path
 import re
-
-
-def epoch(value):
-    return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
 
 
 def json_lines(path):
@@ -35,10 +30,17 @@ def main():
         return len(tokenizer.encode_ordinary(value))
 
     marks = re.compile(r"^(\d+) \[agent-measure-(setup|input|tool)\] (.*)$")
+    timing_mark = re.compile(r"^(\d+) \[agent-timing\] phase=tool_returned turn=(\S+) tool=(\S+) elapsed_ms=(\d+) tool_ms=(\d+)")
     captures = []
+    timings = {}
     for path in (args.run / "TerraBlindLogs").rglob("*.log"):
         with path.open() as stream:
             for line in stream:
+                timing = timing_mark.match(line)
+                if timing:
+                    frame, turn, name, end, duration = timing.groups()
+                    timings[int(frame), name] = dict(turn=turn, start_ms=int(end) - int(duration),
+                                                     end_ms=int(end), duration_ms=int(duration))
                 match = marks.match(line)
                 if match:
                     try:
@@ -50,7 +52,9 @@ def main():
     first_input = next((value for _, kind, value in captures if kind == "input"), "")
     tools = [
         dict(frame=frame, tool=value["tool"], argument_tokens=tokens(value["arguments"]),
-             output_tokens=tokens(value["output"]), image=value["has_image"])
+             output_tokens=tokens(value["output"]), image=value["has_image"],
+             **timings.get((frame, value["tool"]), dict(turn=None, start_ms=None,
+                                                      end_ms=None, duration_ms=None)))
         for frame, kind, value in captures if kind == "tool"
     ]
     rows = []
@@ -82,6 +86,8 @@ def main():
                 writer = csv.DictWriter(stream, fieldnames=records[0])
                 writer.writeheader()
                 writer.writerows(records)
+    task, _, state_and_goal = first_input.partition("\n现状：")
+    state, _, goal = state_and_goal.partition("\n宿主目标：")
     print(json.dumps(dict(
         rounds=len(rows), first_input=rows[0]["input"] if rows else None,
         peak_input=max((row["input"] for row in rows), default=None),
@@ -89,7 +95,8 @@ def main():
         output=sum(row["output"] for row in rows),
         observed_tool_calls=len(tools),
         first_payload_estimates={**{key: tokens(value) for key, value in first_setup.items()},
-                                 "turn_input": tokens(first_input)}
+                                 "turn_input": tokens(first_input), "task": tokens(task),
+                                 "initial_state": tokens(state), "goal_notice": tokens(goal)}
     ), ensure_ascii=False, indent=2))
 
 
