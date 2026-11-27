@@ -125,7 +125,9 @@ public sealed class ThinkingPause : ModSystem
         }
     }
 
-    public override void PostUpdateEverything()
+    public override void PostUpdateEverything() => NativeAgent.RunAsTaskActor(ObserveFrame);
+
+    void ObserveFrame()
     {
         worldFrames++;
         if (AgentTools.WorldFramesRequired > 0) AgentTools.WorldFramesRequired--;
