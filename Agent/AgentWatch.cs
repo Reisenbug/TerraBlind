@@ -23,7 +23,7 @@ public sealed class AgentWatch
     readonly HashSet<string> policyEvents = new();
     readonly HashSet<int> policyTiles = new();
     int radius = 25, policyRadius;
-    bool lootChests;
+    bool? lootChests;
     bool? policyLootChests;
     internal void SetPolicyWatch(JsonObject args)
     {
@@ -96,7 +96,7 @@ public sealed class AgentWatch
     JsonObject itemCounts;
     public int Radius { get => Math.Max(radius, policyRadius); private set => radius = value; }
     internal bool DefaultRouteLoot { get; set; }
-    public bool LootChestsInReach { get => configured ? lootChests : policyLootChests ?? DefaultRouteLoot; private set => lootChests = value; }
+    public bool LootChestsInReach => lootChests ?? policyLootChests ?? DefaultRouteLoot;
     int? healthOverride;
     int maxHealth = 100;
     public int HealthBelow => healthOverride ?? (int)Math.Ceiling(maxHealth * 0.3);
@@ -253,8 +253,8 @@ public sealed class AgentWatch
             throw new ArgumentException("background_events仅支持已订阅的nearby_tile/nearby_chest/nearby_drop/target_acquired。");
         passive.Clear(); passive.UnionWith(passiveEvents); passive.UnionWith(backgroundEvents);
         background.Clear(); background.UnionWith(backgroundEvents);
-        LootChestsInReach = requested.Contains("nearby_chest")
-            && (args["loot_chests_in_reach"]?.GetValue<bool>() ?? LootChestsInReach);
+        if (args["loot_chests_in_reach"] is JsonValue loot)
+            lootChests = requested.Contains("nearby_chest") && loot.GetValue<bool>();
         currentChestTarget = null;
         tileTypes.Clear(); tileTypes.UnionWith(types);
         events.Clear(); events.UnionWith(requested); Radius = radius; healthOverride = health;
@@ -642,6 +642,6 @@ public sealed class AgentWatch
     };
 
     public void Reset()
-    { SetPolicyWatch(null); events.Clear(); seen.Clear(); visibleDrops.Clear(); visibleBosses.Clear(); tileTypes.Clear(); passive.Clear(); background.Clear(); advised.Clear(); verifiedCompletions.Clear(); continuedAttempts.Clear(); pending.Clear(); scriptReviews.Clear(); history.Clear(); scriptReaders.Clear(); scriptHandlers.Clear(); issued = wakeCount = samples = 0; nextOpportunityReview = 0; configured = LocalDelivery = LootChestsInReach = DefaultRouteLoot = false; lastObservation = itemCounts = null; healthOverride = null; maxHealth = 100; currentChestTarget = ammoBand = null; navigation = null; honeySince = null; }
-    public void End() { events.Clear(); pending.Clear(); scriptReviews.Clear(); scriptHandlers.Clear(); SetPolicyWatch(null); LootChestsInReach = false; }
+    { SetPolicyWatch(null); events.Clear(); seen.Clear(); visibleDrops.Clear(); visibleBosses.Clear(); tileTypes.Clear(); passive.Clear(); background.Clear(); advised.Clear(); verifiedCompletions.Clear(); continuedAttempts.Clear(); pending.Clear(); scriptReviews.Clear(); history.Clear(); scriptReaders.Clear(); scriptHandlers.Clear(); issued = wakeCount = samples = 0; nextOpportunityReview = 0; configured = LocalDelivery = DefaultRouteLoot = false; lootChests = null; lastObservation = itemCounts = null; healthOverride = null; maxHealth = 100; currentChestTarget = ammoBand = null; navigation = null; honeySince = null; }
+    public void End() { events.Clear(); pending.Clear(); scriptReviews.Clear(); scriptHandlers.Clear(); SetPolicyWatch(null); lootChests = false; }
 }

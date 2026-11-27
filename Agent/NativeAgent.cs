@@ -934,7 +934,13 @@ public class NativeAgent : ModSystem
         _cancel?.Dispose();
         _cancel = new CancellationTokenSource();
         var token = _cancel.Token;
-        AgentTools.NewTask(goal);
+        bool lootAlongRoute = System.Text.RegularExpressions.Regex.IsMatch(goal ?? "",
+            @"(?:顺路|沿途)\s*(?:开箱|开箱子|搜刮箱子)|\b(?:loot|open) (?:nearby )?chests? (?:along the way|en route)\b",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant)
+            && !System.Text.RegularExpressions.Regex.IsMatch(goal ?? "",
+                @"(?:不要|禁止|不许|不得|不准)\s*(?:开箱|(?:顺路|沿途)\s*(?:开箱|搜刮箱子))|\b(?:do not|don't|never) (?:loot|open) (?:nearby )?chests?\b",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        AgentTools.NewTask(goal, allowPassingChestLoot: lootAlongRoute);
         openingModelCall = goalOptions?["resume_previous"]?.GetValue<bool>() != true;
         auditedPositionKnown = false;
         AgentTools.Plan.SetObjective(goalOptions?["objective"]?.ToString(), AgentCatalog.BossNames);
@@ -945,7 +951,7 @@ public class NativeAgent : ModSystem
         string system = AgentScript.Instructions(_system + "\n回复语言风格：" + Config.I.AgentPersona, _schemas);
         system += "\n只有脚本显式调用decision_point或返回agent_review才会再次请求主模型。"
             + "长动作使用event_delivery:'script'让脚本接收事件，自行处理或明确请求审阅。"
-            + "任务要求顺路开箱时，由脚本订阅箱子并决定是否调用开箱动作。";
+            + "顺路开箱开启时，行进中会直接搜刮原版交互范围内的合格箱子。需要短途接近时，由脚本判断并调用collect_treasure。";
         if (HostedBot.IsActor)
             system += "\nother_players identifies hosted bots. Use bot_message to read your inbox or send a note to another bot. A note supplies context for its next task.";
         var entrySchemas = AgentScript.EntryTools(_schemas);

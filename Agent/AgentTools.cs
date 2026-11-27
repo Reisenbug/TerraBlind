@@ -378,7 +378,8 @@ public static partial class AgentTools
         var p = Main.LocalPlayer;
         bool canLootWhileIdle = allowIdle && !ControlSession.PrimaryActive && !ActExecutor.IsActive && !RecedingNav.Active
             && !Watches.HasRecoveryBlocker && !Actions.CurrentNodeWork().Paused && p.itemAnimation == 0;
-        if (!(Actions.HasPrimaryControl || canLootWhileIdle) || !Plan.Incomplete || Main.netMode != Terraria.ID.NetmodeID.SinglePlayer
+        bool navigating = ControlSession.PrimaryActive && ControlSession.Tool == "nav_to";
+        if (!(Actions.HasPrimaryControl || navigating || canLootWhileIdle) || !Plan.Incomplete || Main.netMode != Terraria.ID.NetmodeID.SinglePlayer
             || p.dead || Manual.On || p.chest >= 0 || TreasureGrab.IsRunning || ContactEscapeActive
             || !ControlAllows(ControlBehavior.Workflow, ControlChannels.ItemUse, delegated: true)) return;
         foreach (var chest in Main.chest)
