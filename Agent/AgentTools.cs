@@ -1307,6 +1307,38 @@ public static partial class AgentTools
                 foreach (var ingredient in ingredients)
                     if (ingredient?["type"] is JsonValue type && type.TryGetValue<int>(out int id) && id > 0) items.Add(id);
     }
+    static JsonObject TaskLootNeeds(Player player)
+    {
+        var needs = new Dictionary<int, int>();
+        var held = player.inventory.Concat(player.bank4.item).Where(item => !item.IsAir)
+            .GroupBy(item => item.type).ToDictionary(group => group.Key, group => group.Sum(item => item.stack));
+        void Need(int type, int count)
+        {
+            if (type > 0 && count > held.GetValueOrDefault(type))
+                needs[type] = Math.Max(needs.GetValueOrDefault(type), count);
+        }
+        foreach (var step in Plan.Snapshot()["steps"].AsArray().OfType<JsonObject>())
+        {
+            if (step["status"]?.ToString() == "completed") continue;
+            foreach (var condition in step["conditions"].AsArray().OfType<JsonObject>())
+            {
+                if (Text(condition, "kind") != "item") continue;
+                int type = Int(condition, "type", 0), count = Int(condition, "count", 1);
+                int missing = count - held.GetValueOrDefault(type);
+                if (type <= 0 || missing <= 0) continue;
+                Need(type, count);
+                int Batches(Recipe recipe) => (missing + recipe.createItem.stack - 1) / recipe.createItem.stack;
+                var recipe = Main.recipe.Take(Recipe.numRecipes)
+                    .Where(candidate => candidate is { Disabled: false } && candidate.createItem.type == type && candidate.createItem.stack > 0)
+                    .OrderBy(candidate => candidate.requiredItem.Sum(item => Math.Max(0, item.stack * Batches(candidate) - held.GetValueOrDefault(item.type))))
+                    .FirstOrDefault();
+                if (recipe == null) continue;
+                foreach (var item in recipe.requiredItem) Need(item.type, item.stack * Batches(recipe));
+            }
+        }
+        return new JsonObject(needs.Select(pair => new KeyValuePair<string, JsonNode>(pair.Key.ToString(), JsonValue.Create(pair.Value))));
+    }
+
     static readonly HashSet<string> Discoveries = new();
     internal static int DiscoveryRevision => Discoveries.Count;
     static readonly HttpClient Wiki = new() { Timeout = TimeSpan.FromSeconds(20) };
@@ -1827,6 +1859,8 @@ public static partial class AgentTools
                 ["stack"] = entry.item.stack, ["base_heal_life"] = entry.item.healLife,
                 ["consumable"] = entry.item.consumable }).ToArray());
         state["task_plan"] = Plan.Summary();
+        if (selected?.Contains("task_loot_needs") == true)
+            state["task_loot_needs"] = TaskLootNeeds(healthPlayer);
         state["permanent_max_health"] = Main.LocalPlayer.statLifeMax;
         state["last_damage"] = LastDamage?.DeepClone();
         state["last_death"] = LastDeath?.DeepClone();

@@ -557,6 +557,7 @@ public sealed class ScriptLibrary
             let survivalRequest=null,movementRequest=null,movementIntent=null,movementProgram=null,idleDestination=null,loadoutRequest=null,loadoutProgram=null;
             let recalledAfterDamage=null;
             let lastRailAttempt=0;
+            let lastLootScan=0,lastLoot=null;
             const useMinecart=typeof input==='undefined'||input?.use_minecart!==false;
             const allowRecall=typeof input==='undefined'||input?.allow_recall!==false;
             const feedbackIdle=typeof input!=='undefined'&&input?.feedback_idle===true;
@@ -568,6 +569,27 @@ public sealed class ScriptLibrary
               const c=tool('combat_assess',{radius:15}),p=c.player;
               let agentReview=null;
               const handled=()=>({handled:true,agent_review:agentReview});
+              if(['nav_to','idle','fight'].includes(event.execution?.tool)&&!c.boss_present
+                  &&!c.projectiles?.length&&!c.targets?.some(n=>n.attackable&&n.contact_damage>0&&n.distance_tiles<=5)
+                  &&!p.dead&&!p.suffocating&&(c.fall_forecast?.damage??0)<=0&&Date.now()-lastLootScan>=1000){
+                lastLootScan=Date.now();
+                const drops=(tool('nearby_drops',{radius:8}).drops??[]).filter(d=>d.can_pickup&&!(d.liquid_type===1&&d.liquid_amount>0));
+                if(drops.length){
+                  const needs=tool('get_state',{fields:['task_loot_needs']}).task_loot_needs;
+                  for(const drop of drops.sort((a,b)=>a.distance_tiles-b.distance_tiles)){
+                    if(!needs?.[drop.item_type]||lastLoot?.generation===drop.generation&&Date.now()-lastLoot.at<12000)continue;
+                    const destination=event.execution.tool==='nav_to'?event.execution.args:null;
+                    const route=tool('opportunity_assess',{x:drop.x,y:drop.y,...(destination?{destination}:{})});
+                    if(!route.ok||route.approach_direct_distance>8
+                        ||route.hazards?.some(h=>h.on_direct_corridor&&['lava','falling_block','trap_tile'].includes(h.kind)))continue;
+                    lastLoot={generation:drop.generation,at:Date.now()};
+                    const target={item_type:drop.item_type,count:drop.inventory_count+1};
+                    const result=tool('gather',{targets:[target],source_area:{x:drop.x-2,y:drop.y-2,width:5,height:5}});
+                    print({opportunity:'task_drop',item_type:drop.item_type,outcome:result.outcome});
+                    return handled();
+                  }
+                }
+              }
               if(!c.boss_present&&c.targets?.some(n=>n.attackable&&n.contact_damage>0
                   &&n.weapons?.some(w=>w.slot>=10&&w.has_ammo&&w.mana_available))){
                 loadoutProgram??=tool('script_program',{operation:'get',name:'combat_loadout'});

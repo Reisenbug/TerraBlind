@@ -179,6 +179,9 @@ namespace Terraria
     }
     public class Recipe
     {
+        public static int numRecipes => Main.recipe.Length;
+        public bool Disabled;
+        public System.Collections.Generic.List<Item> requiredItem = new();
         public Item createItem = new();
         public static void FindRecipes() { }
     }
@@ -272,6 +275,7 @@ namespace Terraria
         public float MeleeAttackSpeed = 1;
         public float GetTotalAttackSpeed(Terraria.ModLoader.DamageClass damageClass) => MeleeAttackSpeed;
         public Item[] inventory = Enumerable.Range(0, 58).Select(_ => new Item()).ToArray();
+        public Chest bank4 = new();
         public void DropSelectedItem(int slot, ref Item item)
         {
             int index = Array.FindIndex(Main.item, value => !value.active);
