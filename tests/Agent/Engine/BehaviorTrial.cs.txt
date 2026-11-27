@@ -7178,6 +7178,7 @@ public sealed partial class BehaviorTrial : ModSystem
         }
         await OnMain(() => { NativeAgent.Submit(setup.Resumed ? "resume" : objective); return true; });
         using var journal = new StreamWriter(Path.Combine(Main.SavePath, "hosted-queen-samples.jsonl"), append: setup.Resumed) { AutoFlush = true };
+        bool requireContinuousAction = Environment.GetEnvironmentVariable("TB_ACTION_GAP_GATE") == "1";
         TimeSpan nextCheckpoint = TimeSpan.FromMinutes(1);
         Task checkpoint = Task.CompletedTask;
         try
@@ -7186,7 +7187,7 @@ public sealed partial class BehaviorTrial : ModSystem
             {
                 await Task.Delay(1000);
                 var state = await Call("get_state", new JsonObject
-                { ["fields"] = new JsonArray("agent", "task_plan", "execution_continuity") });
+                { ["fields"] = new JsonArray("agent", "task_plan", "execution_continuity", "action_frame_audit") });
                 var report = await OnMain(() => new JsonObject
                 {
                     ["ms"] = clock.ElapsedMilliseconds, ["actor"] = setup.Bot.whoAmI, ["human"] = setup.Human.whoAmI,
@@ -7202,9 +7203,11 @@ public sealed partial class BehaviorTrial : ModSystem
                     ["human_damage"] = HostedQueenProof.HumanDamage, ["chakram_damage"] = HostedQueenProof.ChakramDamage,
                     ["nav"] = RecedingNav.Active, ["nav_reason"] = RecedingNav.LastStop,
                     ["plan"] = state["task_plan"]?["status"]?.DeepClone(),
-                    ["continuity"] = state["execution_continuity"]?.DeepClone()
+                    ["continuity"] = state["execution_continuity"]?.DeepClone(), ["action_frame_audit"] = state["action_frame_audit"]?.DeepClone()
                 });
                 journal.WriteLine(report.ToJsonString());
+                if (requireContinuousAction && report["action_frame_audit"]?["gaps_over_1s"]?.GetValue<int>() != 0)
+                    throw new InvalidOperationException("continuity audit missing or action pause exceeded one second: " + report.ToJsonString());
                 if (report["observed_actor"]?.GetValue<int>() != setup.Bot.whoAmI)
                     throw new InvalidOperationException("agent state observed the wrong player");
                 if (report["queen_defeated"].GetValue<bool>() && HostedQueenProof.Kills > 0 && HostedQueenProof.BotDamage > 0

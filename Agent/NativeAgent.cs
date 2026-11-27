@@ -448,7 +448,8 @@ public class NativeAgent : ModSystem
         bool moved = auditedPositionKnown && dx * dx + dy * dy > .0025f;
         auditedPosition = (player.position.X, player.position.Y);
         auditedPositionKnown = true;
-        if (!goalRunning || _goalOptions == null || Manual.On || !player.active || Main.gamePaused) return;
+        if (!goalRunning && !AgentTools.Actions.HasActive && !AgentTools.ControlSession.Active
+            || Manual.On || !player.active || Main.gamePaused) return;
         bool ownsMotion = RecedingNav.Active || ActExecutor.IsActive || FrameProgram.Active
             || AgentTools.ContactEscapeActive || AgentTools.BossMovementHasControl || AgentTools.ControlSession.PrimaryActive;
         bool actionApplied = !player.dead && (moved && ownsMotion || player.itemAnimation > 0

@@ -4157,23 +4157,32 @@ static class RuntimeTests
         AgentTools.NewTask();
         try
         {
-            void Frame(bool applied = false, bool computing = false, bool opening = false)
+            long origin = System.Diagnostics.Stopwatch.GetTimestamp();
+            long frequency = System.Diagnostics.Stopwatch.Frequency;
+            void Frame(int ms, bool applied = false, bool computing = false, bool opening = false)
             {
                 Game.GameUpdateCount++;
-                AgentTools.AuditActionFrame(applied, computing, opening);
+                AgentTools.AuditActionFrame(applied, computing, opening, origin + ms * frequency / 1000);
             }
-            Frame(opening: true);
-            Frame(computing: true);
-            Frame(applied: true);
-            Frame(); // Dispatch or a pending reply has no input receipt.
+            Frame(0, opening: true);
+            Frame(5000, opening: true);
+            Frame(5020, applied: true);
+            Frame(5030, computing: true);
             AgentTools.AuditActionFrame(false, false, false);
-            Frame();
-            Frame(applied: true);
-            Frame();
+            Frame(6030, computing: true);
+            Check(AgentTools.ActionFrameAudit()["gaps_over_1s"].GetValue<int>() == 0,
+                "a gap of exactly one second exceeded the budget");
+            Frame(6050, computing: true);
+            Frame(7300, applied: true);
+            Frame(7410, applied: true);
+            Frame(8510, applied: true);
+            Frame(8520);
+            Frame(9620, applied: true);
             var result = AgentTools.ActionFrameAudit();
-            Check(result["uncovered_frames"].GetValue<int>() == 3 && result["longest_gap_frames"].GetValue<int>() == 2,
-                "audit counted a duplicate, exempted a blank frame, or failed to close a gap: " + result);
-            Console.WriteLine("ACTION_FRAME_AUDIT_PASS exemptions=opening_call,navigation_computation uncovered=3 longest=2");
+            Check(result["uncovered_frames"].GetValue<int>() == 4 && result["longest_gap_frames"].GetValue<int>() == 3
+                && result["gaps_over_1s"].GetValue<int>() == 3 && result["longest_gap_ms"].GetValue<double>() == 2270,
+                "audit missed a nav stall, an update stall, or the gap closing on the input frame: " + result);
+            Console.WriteLine("ACTION_FRAME_AUDIT_PASS exemptions=opening_call nav_and_update_stalls_counted=true");
         }
         finally
         {

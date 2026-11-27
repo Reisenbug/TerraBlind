@@ -355,6 +355,12 @@ public static partial class AgentTools
     static ulong nextIdleNodeScan;
     static int uncoveredActionFrames, consecutiveUncoveredActionFrames, longestUncoveredActionRun;
     static ulong? lastAuditedActionFrame;
+    static long? lastActionFrameAt;
+    static bool lastActionFrameOpening;
+    static long? actionGapStartedAt;
+    static bool actionGapOverBudget;
+    static int actionGapsOverOneSecond;
+    static double longestActionGapMs;
     static readonly HashSet<(int, int)> routeChests = new();
     static readonly Dictionary<(int, int), long> routeChestRetries = new();
     static bool routeLootEnabled;
@@ -426,27 +432,49 @@ public static partial class AgentTools
         ObserveContinuity();
     }
 
-    internal static void AuditActionFrame(bool actionApplied, bool computingRoute, bool firstModelCall)
+    internal static void AuditActionFrame(bool actionApplied, bool computingRoute, bool firstModelCall, long? timestamp = null)
     {
         ulong tick = Main.GameUpdateCount;
         if (lastAuditedActionFrame == tick) return;
         lastAuditedActionFrame = tick;
-        if (actionApplied || computingRoute || firstModelCall)
+        long now = timestamp ?? Stopwatch.GetTimestamp();
+        if (lastActionFrameAt is long previous && !lastActionFrameOpening && !firstModelCall
+            && Stopwatch.GetElapsedTime(previous, now).TotalMilliseconds > ExecutionGapLimitMs)
+            actionGapStartedAt ??= previous;
+        lastActionFrameAt = now;
+        lastActionFrameOpening = firstModelCall;
+        if (actionGapStartedAt is long started)
         {
+            double elapsed = Stopwatch.GetElapsedTime(started, now).TotalMilliseconds;
+            longestActionGapMs = Math.Max(longestActionGapMs, elapsed);
+            if (!actionGapOverBudget && elapsed > ExecutionGapLimitMs)
+            {
+                actionGapOverBudget = true;
+                actionGapsOverOneSecond++;
+                DiagLog.Write($"[action_gap_over_1s] tick={tick} elapsed_ms={elapsed:0} node={Plan.Snapshot()["current_step"]}"
+                    + $" handle={Actions.PrimaryHandle} route_computing={computingRoute} status={NativeAgent.Status}");
+            }
+        }
+        if (actionApplied || firstModelCall)
+        {
+            actionGapStartedAt = null;
+            actionGapOverBudget = false;
             consecutiveUncoveredActionFrames = 0;
             return;
         }
+        actionGapStartedAt ??= now;
         uncoveredActionFrames++;
         if (++consecutiveUncoveredActionFrames == 1)
             DiagLog.Write($"[action_frame_gap] tick={tick} node={Plan.Snapshot()["current_step"]} "
                 + $"handle={Actions.PrimaryHandle} reason={ExecutionContinuity?["reason"] ?? ExecutionContinuity?["status"] ?? "no_executable_action"}"
-                + $" continuation={LastContinuation?["status"]} nav_stop={RecedingNav.LastStop}");
+                + $" continuation={LastContinuation?["status"]} nav_stop={RecedingNav.LastStop} route_computing={computingRoute}");
         longestUncoveredActionRun = Math.Max(longestUncoveredActionRun, consecutiveUncoveredActionFrames);
     }
 
     internal static JsonObject ActionFrameAudit() => new()
     {
-        ["uncovered_frames"] = uncoveredActionFrames, ["longest_gap_frames"] = longestUncoveredActionRun
+        ["uncovered_frames"] = uncoveredActionFrames, ["longest_gap_frames"] = longestUncoveredActionRun,
+        ["gaps_over_1s"] = actionGapsOverOneSecond, ["longest_gap_ms"] = Math.Round(longestActionGapMs)
     };
 
     internal static bool CanPrepareDuringAction()
@@ -1299,6 +1327,12 @@ public static partial class AgentTools
         lastInlineHandoff = default;
         nextIdleNodeScan = 0;
         lastAuditedActionFrame = null;
+        lastActionFrameAt = null;
+        lastActionFrameOpening = false;
+        actionGapStartedAt = null;
+        actionGapOverBudget = false;
+        actionGapsOverOneSecond = 0;
+        longestActionGapMs = 0;
         uncoveredActionFrames = consecutiveUncoveredActionFrames = longestUncoveredActionRun = 0;
         emptyIdleGap = 0;
         idleWalks.Clear();
