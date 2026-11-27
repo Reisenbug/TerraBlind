@@ -2,6 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Microsoft.Xna.Framework;
+using Mono.Cecil;
+using Mono.Cecil.Cil;
+using MonoMod.Cil;
 using Terraria;
 using Terraria.ID;
 using Terraria.ModLoader;
@@ -44,6 +47,8 @@ public sealed class HostedBot : ModSystem
         if (Main.dedServ) return;
         On_Player.Update += UpdateBot;
         On_Projectile.Update += UpdateProjectile;
+        On_Projectile.Damage += RestoreProjectileActor;
+        IL_Projectile.Damage += IncludeHostedProjectileTargets;
         On_Dust.UpdateDust += UpdateViewedDust;
         On_Main.Draw += DrawView;
         On_Main.UpdateUIStates += UpdateUiAsBot;
@@ -56,6 +61,8 @@ public sealed class HostedBot : ModSystem
         {
             On_Player.Update -= UpdateBot;
             On_Projectile.Update -= UpdateProjectile;
+            On_Projectile.Damage -= RestoreProjectileActor;
+            IL_Projectile.Damage -= IncludeHostedProjectileTargets;
             On_Dust.UpdateDust -= UpdateViewedDust;
             On_Main.Draw -= DrawView;
             On_Main.UpdateUIStates -= UpdateUiAsBot;
@@ -267,6 +274,69 @@ public sealed class HostedBot : ModSystem
         if (owner >= 0 && owner < Main.maxPlayers && Find(Main.player[owner]) is { } bot)
             RunAsActor(bot, () => original(projectile, slot));
         else original(projectile, slot);
+    }
+
+    static void RestoreProjectileActor(On_Projectile.orig_Damage original, Projectile projectile)
+    {
+        int actor = Main.myPlayer;
+        try { original(projectile); }
+        finally { Main.myPlayer = actor; }
+    }
+
+    static void IncludeHostedProjectileTargets(ILContext il)
+    {
+        var cursor = new ILCursor(il);
+        if (!cursor.TryGotoNext(instruction => instruction.Operand is MethodReference method
+                && method.DeclaringType.FullName == "Terraria.ModLoader.CombinedHooks"
+                && method.Name == "CanBeHitByProjectile")
+            || !cursor.TryGotoPrev(instruction => instruction.MatchLdsfld<Main>("myPlayer")))
+            throw new InvalidOperationException("Hosted bot projectile collision entry was not found.");
+
+        var first = cursor.Next;
+        var exits = il.Instrs.Skip(cursor.Index).Where(instruction => instruction.OpCode == OpCodes.Ret).ToArray();
+        if (exits.Length != 3 || exits[^1] != il.Instrs[^1])
+            throw new InvalidOperationException("Hosted bot projectile collision exits changed.");
+        var actor = new VariableDefinition(il.Method.Module.TypeSystem.Int32);
+        il.Body.Variables.Add(actor);
+        first.OpCode = OpCodes.Nop;
+        first.Operand = null;
+        cursor.Goto(first, MoveType.After);
+        cursor.Emit(OpCodes.Ldsfld, typeof(Main).GetField(nameof(Main.myPlayer)));
+        cursor.Emit(OpCodes.Stloc, actor);
+        cursor.Emit(OpCodes.Ldsfld, typeof(Main).GetField(nameof(Main.myPlayer)));
+        var nextTarget = cursor.Prev;
+
+        var last = exits[^1];
+        foreach (var exit in exits.Take(exits.Length - 1))
+        {
+            exit.OpCode = OpCodes.Br;
+            exit.Operand = last;
+        }
+        last.OpCode = OpCodes.Nop;
+        cursor.Goto(last, MoveType.After);
+        cursor.EmitLdarg0();
+        cursor.Emit(OpCodes.Ldloc, actor);
+        cursor.EmitDelegate<Func<Projectile, int, bool>>(NextProjectileTarget);
+        cursor.Emit(OpCodes.Brtrue, nextTarget);
+        cursor.Emit(OpCodes.Ret);
+    }
+
+    static bool NextProjectileTarget(Projectile projectile, int original)
+    {
+        if (Main.netMode != NetmodeID.SinglePlayer || bots.Count == 0
+            || !projectile.active || projectile.damage <= 0 || projectile.penetrate == 0 || projectile.timeLeft <= 0)
+            return false;
+        int after = Main.myPlayer == original ? -1 : Main.myPlayer;
+        int next = Main.maxPlayers;
+        foreach (var bot in bots)
+        {
+            int slot = bot.Player.whoAmI;
+            if (slot != original && slot > after && slot < next && bot.Player.active && !bot.Player.dead)
+                next = slot;
+        }
+        if (next == Main.maxPlayers) return false;
+        Main.myPlayer = next;
+        return true;
     }
 
     static void UpdateViewedDust(On_Dust.orig_UpdateDust original)
