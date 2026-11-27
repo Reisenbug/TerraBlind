@@ -141,6 +141,7 @@ public sealed class CodexAgent : IDisposable
     }
     long GoalTokens => Math.Max(0, (_usage?["total"]?["totalTokens"]?.GetValue<long>() ?? 0) - _goalTokenBaseline);
     public JsonObject TokenUsage => (JsonObject)_usage?.DeepClone();
+    static bool MeasureGoal => Environment.GetEnvironmentVariable("TB_MEASURE_GOAL") == "1";
     public int UsageUpdates { get; private set; }
     public int TurnsStarted { get; private set; }
     public int ContextRevision { get; private set; }
@@ -411,6 +412,12 @@ public sealed class CodexAgent : IDisposable
                 ["dynamicTools"] = dynamicTools, ["config"] = overrides
             };
             if (!string.IsNullOrWhiteSpace(model)) args["model"] = model;
+            if (MeasureGoal)
+                DiagLog.Write("[agent-measure-setup] " + new JsonObject
+                {
+                    ["system"] = system, ["developer"] = args["developerInstructions"].DeepClone(),
+                    ["tools"] = dynamicTools.DeepClone()
+                }.ToJsonString());
             JsonObject thread;
             if (!string.IsNullOrEmpty(saved))
             {
@@ -475,6 +482,7 @@ public sealed class CodexAgent : IDisposable
                 if (_goal?["status"]?.ToString() != "active") throw new InvalidOperationException("Codex目标当前不是active：" + _goal?["status"]);
                 input += GoalNotice();
             }
+            if (MeasureGoal) DiagLog.Write("[agent-measure-input] " + JsonValue.Create(input).ToJsonString());
             var started = await _rpc.Request("turn/start", new JsonObject
             {
                 ["threadId"] = _thread, ["effort"] = goalOptions == null ? "low" : "medium",
@@ -641,6 +649,13 @@ public sealed class CodexAgent : IDisposable
         catch (OperationCanceledException) { throw; }
         catch (Exception ex) { success = false; output = new JsonObject { ["error"] = ex.Message }.ToJsonString(AgentTools.ModelJson); }
         DiagLog.Write($"[agent-model-output] tool={request["params"]?["tool"]} chars={output.Length} success={success}");
+        if (MeasureGoal)
+            DiagLog.Write("[agent-measure-tool] " + new JsonObject
+            {
+                ["tool"] = request["params"]?["tool"]?.DeepClone(),
+                ["arguments"] = request["params"]?["arguments"]?.DeepClone(),
+                ["output"] = output, ["has_image"] = image != null
+            }.ToJsonString());
         var content = new JsonArray(new JsonObject { ["type"] = "inputText", ["text"] = output });
         if (image != null) content.Add(new JsonObject { ["type"] = "inputImage", ["imageUrl"] = image });
         await _rpc.Send(new JsonObject { ["id"] = request["id"].DeepClone(), ["result"] = new JsonObject
