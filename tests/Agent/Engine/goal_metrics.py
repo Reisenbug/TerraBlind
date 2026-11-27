@@ -90,6 +90,7 @@ def main():
     seen = set()
     timelines = {}
     records = []
+    host_turns = {}
     for path in args.rollout:
         available_at = None
         returned = []
@@ -98,8 +99,14 @@ def main():
             payload = event["payload"]
             if event["type"] == "event_msg" and payload.get("type") == "task_started":
                 available_at = event["timestamp"]
+                host_turns[payload["turn_id"]] = dict(start=available_at, end=None, duration_ms=None)
                 returned = []
                 injected_tokens = 0
+            elif event["type"] == "event_msg" and payload.get("type") in ("task_complete", "turn_aborted"):
+                turn = host_turns.get(payload.get("turn_id"))
+                if turn is not None:
+                    turn["end"] = event["timestamp"]
+                    turn["duration_ms"] = round(1000 * (seconds(turn["end"]) - seconds(turn["start"])))
             elif event["type"] == "response_item" and payload.get("type") == "message" and payload.get("role") == "user":
                 injected_tokens += sum(tokens(item.get("text", "")) for item in payload.get("content", []))
             elif event["type"] == "response_item" and payload.get("type") in (
@@ -243,6 +250,7 @@ def main():
         compaction_events=len(compaction),
         script_decision_events=Counter(kind for _, kind, _ in decisions),
         sampled_status_ms=sampled_status_ms, milestones_ms=milestones,
+        host_turns=host_turns,
         longest_stationary=sorted(stationary, key=lambda item: item["duration_ms"], reverse=True)[:10],
         game_sample_elapsed_ms=last_sample["ms"] if last_sample else None,
         host_acceptance_report=(args.run / "hosted-queen-result.json").is_file(),
