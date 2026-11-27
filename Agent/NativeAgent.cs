@@ -1003,8 +1003,16 @@ public class NativeAgent : ModSystem
                             var reviews = AgentTools.Watches.TakeScriptReviews();
                             if (reviews.Count > 0) return new JsonObject { ["reviews"] = reviews,
                                 ["handle"] = AgentTools.Actions.ActiveHandle };
-                            if (PvpDuel.Active && CombatMessagesPending)
-                                return new JsonObject { ["player_messages"] = TakeCombatMessages(), ["combat"] = PvpDuel.Report() };
+                            if (PvpDuel.Active)
+                            {
+                                Status = "waiting for combat instructions";
+                                if (CombatMessagesPending)
+                                {
+                                    var report = PvpDuel.Report();
+                                    report["player_messages"] = TakeCombatMessages();
+                                    return report;
+                                }
+                            }
                             return AgentTools.HasRunningScriptOrAction || !_idleReaction.IsCompleted || PvpDuel.Active
                                 ? null : new JsonObject { ["ended"] = true };
                         }, token);
@@ -1023,7 +1031,7 @@ public class NativeAgent : ModSystem
                             input = "脚本请求主 Agent 审阅。按脚本提供的原因和证据决定下一步。\n请求："
                                 + reviews.ToJsonString(AgentTools.ModelJson) + "\n现状：" + await Context();
                         }
-                        else input = "玩家发送了新的 PvP 指令。\n" + request.ToJsonString(AgentTools.ModelJson);
+                        else input = "玩家发送了新的 PvP 指令。\n战况：" + request.ToJsonString(AgentTools.ModelJson);
                         break;
                     }
                     if (input == null) break;
