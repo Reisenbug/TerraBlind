@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Microsoft.Xna.Framework;
 using Terraria;
+using Terraria.ID;
 
 namespace TerraBlind
 {
@@ -1086,6 +1087,7 @@ namespace TerraBlind
                 bool anyAcross = false;
                 foreach (int hold in BuildHoldOptions())
                 {
+                    if (hold == 0) continue;
                     var jp = Prof("jplaceX", () => JumpPlaceAcross(ctx, cur, gdir, hold, ph, platformTile, curH));
                     if (jp.HasValue) { anyAcross = true; yield return (jp.Value.node, jp.Value.frames, jp.Value.frames.Count + JumpPlaceCost, false, null); }
                 }
@@ -1531,8 +1533,10 @@ namespace TerraBlind
         static (SSNode node, List<PhysicsSimulator.ControlInput> frames)? JumpPlaceAcross(
             PlanCtx ctx, SSNode cur, int dir, int hold, PhysicsSimulator.Params ph, int platformTile, int curH)
         {
-            if (hold == 0 || dir == 0) return null;
-            if (!AnyPlaceableInReach(cur, dir, ph)) { ctx.JpNoSpot++; return null; }   // O(1) skip: no drop spot in reach
+            if (dir == 0) return null;
+            bool drop = hold == 0;
+            int startFoot = (int)((cur.Py + PhysicsSimulator.PlayerH) / 16f);
+            if (!drop && !AnyPlaceableInReach(cur, dir, ph)) { ctx.JpNoSpot++; return null; }
 
             var s = new PhysicsSimulator.State
             {
@@ -1547,6 +1551,8 @@ namespace TerraBlind
                 if (s.Vy <= 0f) continue; // ascending/apex, a platform here can't catch the player
                 int fcx = (int)((s.Px + PhysicsSimulator.PlayerW / 2f) / 16f);
                 int fcy = (int)((s.Py + PhysicsSimulator.PlayerH + 1f) / 16f);
+                if (drop && fcy > startFoot + 5) break;
+                if (drop && fcy <= startFoot) continue;
                 if (!CanPlaceReal(fcx, fcy)) continue;
                 var seg = SimulateWithPlatform(cur, dir, hold, ph, fcx, fcy, platformTile);
                 if (!seg.HasValue || !seg.Value.node.Grounded) continue;
@@ -1559,13 +1565,15 @@ namespace TerraBlind
                 // 于是这条"放了但没接住"的边发得出来。执行时人一路掉回起点,下一轮又选中它,再掉。
                 // 现场:(1418,319)→(1420,317) 计划落 317 行,实际落 323 行,d=(8.1,96):横向只差 8px,
                 // 竖直差整整 6 行。正是穿过去的形状。这就是换了地方的"跳三下"。
-                if (F_LandOnPlat && lcy != fcy)
+                if (drop ? lcy != fcy - 1 : F_LandOnPlat && lcy != fcy)
                 {
                     if (ctx.JpFellThrough < 12)
                         DiagLog.Write($"[ss-ftx] place=({fcx},{fcy}) hold={hold} dir={dir} landFeetCy={lcy} → 穿过去了,不发这条边");
                     ctx.JpFellThrough++; continue;
                 }
-                if (!(ctx.DistField != null && ctx.DistField.TryGetValue((lcx, lcy), out int lh) && lh < curH)) return null;
+                if (drop && (seg.Value.node.Px >= (fcx + 1) * 16f
+                    || seg.Value.node.Px + PhysicsSimulator.PlayerW <= fcx * 16f)) continue;
+                if (!drop && !(ctx.DistField != null && ctx.DistField.TryGetValue((lcx, lcy), out int lh) && lh < curH)) return null;
                 if (!MarkPlaceFrame(seg.Value.frames, fcx, fcy)) continue; // unreachable placement → try a different landing
                 return seg.Value;
             }
@@ -2896,6 +2904,35 @@ namespace TerraBlind
 
         public static SSResult StepAlongField(int goalWx, int goalWy)
             => Main.LocalPlayer?.active == true ? StepAlongField(goalWx, goalWy, MazeWand.GetField(goalWx, goalWy)) : null;
+
+        internal static SSResult PlanPlatformDescent(Player player, int goalWx)
+        {
+            if (PreserveTerrain || player.gravDir != 1 || player.wet || player.mount.Active
+                || player.grapCount > 0 || player.velocity != Vector2.Zero) return null;
+            int slot = NavCoordinator.FindPlatformSlot(player);
+            if (slot < 0 || player.inventory[slot].createTile != TileID.Platforms) return null;
+            var start = player.position;
+            var from = StandCell(start.X, start.Y);
+            var cur = new SSNode { Px = start.X, Py = start.Y, Grounded = true };
+            var physics = PhysicsSimulator.Params.FromPlayer(player);
+            var traps = RecedingNav.HazardSnapshot;
+            var ctx = new PlanCtx { Hazards = traps };
+            int toward = goalWx >= from.cx ? 1 : -1;
+            foreach (int dir in new[] { toward, -toward })
+            {
+                var candidate = JumpPlaceAcross(ctx, cur, dir, 0, physics, TileID.Platforms, 0);
+                if (candidate is not { } drop) continue;
+                var to = StandCell(drop.node.Px, drop.node.Py);
+                if (to.cy <= from.cy || RecedingNav.BlocksCycleEdge(player, from, to)
+                    || !StartupTrajectorySafe(player, drop.frames, traps)
+                    || !FallSafety.SafeTrajectory(player, start, drop.frames)) continue;
+                var result = new SSResult { Found = true, GoalWx = to.cx, GoalWy = to.cy,
+                    StartPx = start.X, StartPy = start.Y, CostFrames = drop.frames.Count };
+                result.Steps = EdgeToSteps(cur, drop.node, drop.frames, false, null);
+                return result;
+            }
+            return null;
+        }
 
         internal static SSResult StepAlongField(int goalWx, int goalWy, Dictionary<(int, int), int> field)
         {

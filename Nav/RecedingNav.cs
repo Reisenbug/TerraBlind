@@ -248,6 +248,18 @@ namespace TerraBlind
             if (!_failureRecoveryTried)
             {
                 _failureRecoveryTried = true;
+                if (reason == "local_route_cycle")
+                {
+                    TrapEscape.Reset();
+                    var descent = StateSpacePlanner.PlanPlatformDescent(player, _goalWx);
+                    if (descent != null)
+                    {
+                        DiagLog.Write($"[recede-platform-descent] from={cell} to=({descent.GoalWx},{descent.GoalWy})");
+                        StuckSentinel.Reset();
+                        DispatchLegacy(descent, cell);
+                        return;
+                    }
+                }
                 var field = MazeWand.PeekFieldOrNull(_goalWx, _goalWy);
                 if (field != null)
                 {
