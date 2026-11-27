@@ -70,7 +70,7 @@ namespace TerraBlind
         public static bool SolidPublic(int wx, int wy) => Solid(wx, wy);
         public static bool PlatformPublic(int wx, int wy) => PhysicsSimulator.PreviewPlatform(wx, wy) || Platform(wx, wy);
         public static bool IsBlockPublic(int wx, int wy) => IsBlock(wx, wy);
-        public static bool IsFloorPublic(int wx, int wy) => PhysicsSimulator.PreviewPlatform(wx, wy) || IsFloor(wx, wy);
+        public static bool IsFloorPublic(int wx, int wy) => IsFloor(wx, wy);
         public static bool StandablePublic(int wx, int wy) => Standable(wx, wy);
         public static bool IsHalfBrickPublic(int wx, int wy) => IsHalfBrick(wx, wy);
 
@@ -137,7 +137,8 @@ namespace TerraBlind
             return Predicates.IsPlatform(wx, wy);
         }
 
-        private static bool IsFloor(int wx, int wy) => IsBlock(wx, wy) || Platform(wx, wy) || IsHalfBrick(wx, wy);
+        private static bool IsFloor(int wx, int wy)
+            => wx < 0 || wy < 0 || wx >= Main.maxTilesX || wy >= Main.maxTilesY || Predicates.IsGround(wx, wy);
 
         private static bool HasPlatformInInventory(Player p)
         {
