@@ -181,6 +181,28 @@ def main():
     task, _, state_and_goal = first_input.partition("\n现状：")
     state, _, goal = state_and_goal.partition("\n宿主目标：")
     deltas = [row["delta"] for row in rows if row["delta"] is not None]
+    sample_path = args.run / "hosted-queen-samples.jsonl"
+    sampled_status_ms = Counter()
+    milestones = {}
+    last_sample = None
+    if sample_path.exists():
+        for sample in json_lines(sample_path):
+            if last_sample is not None:
+                sampled_status_ms[last_sample["status"]] += sample["ms"] - last_sample["ms"]
+            last_sample = sample
+            for name, reached in (
+                ("first_crystal_used", sample["permanent_hp"] > 100),
+                ("permanent_health_300", sample["permanent_hp"] >= 300),
+                ("first_death", sample["deaths"] > 0),
+                ("chakram_obtained", sample["chakram"] > 0),
+                ("queen_seen", sample["queen_alive"]),
+                ("host_conditions_observed", sample["permanent_hp"] >= 300 and sample["chakram"] > 0
+                 and sample["queen_defeated"] and sample["native_queen_kills"] > 0
+                 and sample["bot_damage"] > 0 and sample["chakram_damage"] > 0
+                 and sample["human_damage"] == 0),
+            ):
+                if reached:
+                    milestones.setdefault(name, sample["ms"])
     print(json.dumps(dict(
         rounds=len(rows), first_input=rows[0]["input"] if rows else None,
         peak_input=max((row["input"] for row in rows), default=None),
@@ -191,6 +213,9 @@ def main():
         largest_context_growth=sorted((row for row in rows if row["delta"] is not None),
                                       key=lambda row: row["delta"], reverse=True)[:5],
         compaction_events=len(compaction),
+        sampled_status_ms=sampled_status_ms, milestones_ms=milestones,
+        game_sample_elapsed_ms=last_sample["ms"] if last_sample else None,
+        host_acceptance_report=(args.run / "hosted-queen-result.json").is_file(),
         unmatched_host_notifications=dict(count=len(unmatched_usage),
                                           input=sum(usage["inputTokens"] for usage in unmatched_usage),
                                           cached=sum(usage["cachedInputTokens"] for usage in unmatched_usage)),
