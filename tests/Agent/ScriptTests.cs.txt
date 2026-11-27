@@ -836,7 +836,13 @@ static class ScriptTests
                     if (name == "nav_to")
                     {
                         await AgentScript.CurrentReactions.Value.Dispatch(new JsonObject { ["kind"] = "tick" }, token);
-                        if (scenario == "recall") combat["recent_damage"]["tick"] = 81;
+                        if (scenario == "recall")
+                        {
+                            combat["player"]["hp"] = 100;
+                            await AgentScript.CurrentReactions.Value.Dispatch(new JsonObject { ["kind"] = "tick" }, token);
+                            combat["player"]["hp"] = 25;
+                            combat["recent_damage"]["tick"] = 81;
+                        }
                         return (await AgentScript.CurrentReactions.Value.Dispatch(new JsonObject { ["kind"] = "tick" }, token)).ToJsonString();
                     }
                     if (name == "combat_assess") return combat.ToJsonString();
@@ -849,7 +855,7 @@ static class ScriptTests
                         judgments++;
                         Check(args["state"]["player"]["potion_delay_ticks"].GetValue<int>() == 3500
                             && args["state"]["terrain"]["rows"].AsArray().Count == 2, "survival judgment lost cooldown or actual terrain");
-                        return new JsonObject { ["status"] = scenario == "pending" ? "pending" : "ready", ["request_id"] = 9,
+                        return new JsonObject { ["status"] = scenario == "pending" ? "pending" : "ready", ["request_id"] = 8 + judgments,
                             ["result"] = new JsonObject { ["elapsed_ms"] = 20, ["answers"] = new JsonObject {
                                 ["response"] = new JsonObject { ["choice"] = scenario == "continue" ? "continue" : "recall" } } } }.ToJsonString();
                     }
