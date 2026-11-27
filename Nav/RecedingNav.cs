@@ -41,6 +41,7 @@ namespace TerraBlind
         const string Owner = "recede";
         static string _waitOn = "";   // 上一次被谁挡的,变了才打日志
         static int _goalWx, _goalWy;
+        static int _descentSteps;
         // 三种目标语义:
         //   Snap。悬空目标掉到下面的地面,到达=人站在那格上。走路默认。
         //   Mine。不 snap,到达=目标格被挖空。挖矿:目标是岩石里的矿,身体(2x3)根本站不上去。
@@ -256,6 +257,7 @@ namespace TerraBlind
                     {
                         DiagLog.Write($"[recede-platform-descent] from={cell} to=({descent.GoalWx},{descent.GoalWy})");
                         StuckSentinel.Reset();
+                        _descentSteps = 6;
                         DispatchLegacy(descent, cell);
                         return;
                     }
@@ -332,6 +334,7 @@ namespace TerraBlind
             _braking = _standAlignmentTried = false;
             _goalWx = goalWx; _goalWy = goalWy; Active = true; LastStop = null; _haveLast = false; _lastTarget = null; _lastFrom = null;
             cycle.Reset();
+            _descentSteps = 0;
             StateSpacePlanner.ResetFloor();   // 换目标=换场,旧地板的 H 是另一把尺子上的数,留着会误判
             Commitment.Reset();               // 承诺和它的失败记录属于这一趟,别带进下一趟
             Trap.Reset();                     // 卡点记录也是按趟算的
@@ -815,6 +818,18 @@ namespace TerraBlind
             else if (cell == _offFieldCell) { _offFieldCell = (int.MinValue, int.MinValue); _offFieldTries = 0; }
             // 后台 A* 搜完了就在这儿派发(派发必须在主线程)。搜索本身在 Task 里跑,
             // 这一帧只是取结果。主线程一次展开都不做
+            if (_descentSteps > 0)
+            {
+                var descent = cell.Item2 < _goalWy ? StateSpacePlanner.PlanPlatformDescent(p, _goalWx) : null;
+                if (descent != null)
+                {
+                    _descentSteps--;
+                    DiagLog.Write($"[recede-platform-descent] from={cell} to=({descent.GoalWx},{descent.GoalWy}) continuation=true");
+                    DispatchLegacy(descent, cell);
+                    return;
+                }
+                _descentSteps = 0;
+            }
             if (TrapEscape.Poll()) { StuckSentinel.Reset(); _haveLast = false; return; }
             if (TrapEscape.WaitingAtAnchor(p)) { StuckSentinel.Reset(); return; }
 
