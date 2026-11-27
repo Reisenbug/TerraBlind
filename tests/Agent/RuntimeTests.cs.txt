@@ -5974,12 +5974,17 @@ static class RuntimeTests
     {
         var previous = HttpServerSystem.Handler;
         int oldHealth = Game.LocalPlayer.statLifeMax;
+        var oldVelocity = Game.LocalPlayer.velocity;
+        bool wasComputing = RecedingNav.ComputingRoute;
         try
         {
-            foreach (string scenario in new[] { "inline_tool_return", "inline_pending_handle", "inline_partial", "superseded", "prepared", "native_receipt", "receipt_done", "observed_outcome", "refused_wait", "late", "blocked", "stale", "verified", "inline", "inline_blocked", "chained", "failed", "inline_failed" })
+            foreach (string scenario in new[] { "stationary_prefetch", "inline_tool_return", "inline_pending_handle", "inline_partial", "superseded", "prepared", "native_receipt", "receipt_done", "observed_outcome", "refused_wait", "late", "blocked", "stale", "verified", "inline", "inline_blocked", "chained", "failed", "inline_failed" })
             {
                 AgentTools.Actions.Reset(); AgentTools.Plan.Reset(); AgentTools.NewTask(); AgentTools.Workflows.Clear();
                 Game.LocalPlayer.statLifeMax = 100;
+                bool stationary = scenario == "stationary_prefetch";
+                Game.LocalPlayer.velocity = stationary ? default : oldVelocity;
+                RecedingNav.ComputingRoute = stationary;
                 int starts = 0;
                 int finishThrough = 0;
                 bool failed = scenario is "failed" or "inline_failed";
@@ -6026,7 +6031,11 @@ static class RuntimeTests
                 var execution = AgentTools.Execute("run_script", new JsonObject { ["task_node"] = "prepare", ["background"] = !inline }, default);
                 if (!inline) await Execute(execution);
                 await PumpUntil(() => starts == 1);
-                var jobs = new ParallelAgentWork();
+                var preparationHost = stationary ? new NativeAgent() : null;
+                const BindingFlags privateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
+                var jobs = stationary
+                    ? (ParallelAgentWork)typeof(NativeAgent).GetField("_parallel", privateInstance).GetValue(preparationHost)
+                    : new ParallelAgentWork();
                 var pendingPlan = AgentTools.Plan.Snapshot();
                 CancellationToken firstWorker = default;
                 async Task<TaskCompletionSource<JsonObject>> BeginProposal(int expectedStarts, int downstream)
@@ -6034,21 +6043,30 @@ static class RuntimeTests
                     var workerStarted = new TaskCompletionSource<JsonObject>(TaskCreationOptions.RunContinuationsAsynchronously);
                     var output = new TaskCompletionSource<JsonObject>(TaskCreationOptions.RunContinuationsAsynchronously);
                     string predecessor = AgentTools.Actions.PrimaryHandle;
-                    NativeAgent.OfferActionFollowup(jobs, AgentTools.Plan.Snapshot(), JsonValue.Create("reach 200 health"), (role, facts, token) =>
+                    Task<JsonObject> Propose(string role, JsonObject facts, CancellationToken token)
                     {
                         Check(role == "action_followup", "wrong preparation role");
                         if (expectedStarts == 1) firstWorker = token;
                         workerStarted.SetResult(facts);
                         return output.Task;
-                    }, default);
+                    }
+                    if (stationary)
+                        typeof(NativeAgent).GetMethod("PrepareParallelWork", privateInstance).Invoke(preparationHost,
+                            new object[] { (ulong)Game.GameUpdateCount, (Func<string, JsonObject, CancellationToken, Task<JsonObject>>)Propose, CancellationToken.None });
+                    else NativeAgent.OfferActionFollowup(jobs, AgentTools.Plan.Snapshot(), JsonValue.Create("reach 200 health"), Propose, default);
                     JsonObject seen = await workerStarted.Task.WaitAsync(TimeSpan.FromSeconds(1));
+                    if (stationary) Check(RecedingNav.ComputingRoute && Game.LocalPlayer.velocity.X == 0 && Game.LocalPlayer.velocity.Y == 0
+                        && seen["active_action"]["route_computing"]?.GetValue<bool>() == true,
+                        "preparation relied on movement or ignored the still-pending route");
                     Check(starts == expectedStarts && AgentTools.Actions.HasPrimaryControl
                         && seen["active_action"]["handle"].ToString() == predecessor && seen["downstream"].AsArray().Count == downstream
                         && seen["world_phase"]?.ToString() == (Game.dayTime ? "day" : "night"),
                         "follow-up preparation did not overlap the live input action");
                     return output;
                 }
+                var firstOffer = System.Diagnostics.Stopwatch.StartNew();
                 var proposal = await BeginProposal(1, scenario == "chained" ? 1 : 0);
+                if (stationary) Console.WriteLine($"ACTION_FOLLOWUP_STATIONARY offered_ms={firstOffer.ElapsedMilliseconds} route_computing=true model_calls=0");
                 if (scenario == "stale")
                     AgentTools.Plan.Revise(new JsonObject { ["expected_revision"] = pendingPlan["revision"].DeepClone(),
                         ["reason"] = "user updated the plan", ["nodes"] = new JsonArray(new JsonObject
@@ -6106,6 +6124,7 @@ static class RuntimeTests
                     predecessorActions = 2;
                 }
                 finishThrough = predecessorActions;
+                RecedingNav.ComputingRoute = false;
                 await PumpUntil(() => !AgentTools.Actions.HasPrimaryControl);
                 if (inline)
                 {
@@ -6122,7 +6141,7 @@ static class RuntimeTests
                     timer.Restart();
                     AgentTools.ContinuePreparedNode(default);
                 }
-                if (scenario is "prepared" or "native_receipt" or "receipt_done" or "observed_outcome" or "refused_wait" or "late" or "inline" or "inline_tool_return" or "chained" or "failed" or "inline_failed")
+                if (scenario is "stationary_prefetch" or "prepared" or "native_receipt" or "receipt_done" or "observed_outcome" or "refused_wait" or "late" or "inline" or "inline_tool_return" or "chained" or "failed" or "inline_failed")
                 {
                     await PumpUntil(() => starts == predecessorActions + 1 && AgentTools.LastContinuation?["started_handle"] != null);
                     Check(AgentTools.LastContinuation?["mode"]?.ToString() == (failed ? "prepared_failure" : "prepared_followup")
@@ -6164,6 +6183,7 @@ static class RuntimeTests
         {
             AgentTools.Stop(); AgentTools.Actions.Reset(); AgentTools.Plan.Reset(); AgentTools.Workflows.Clear();
             HttpServerSystem.Handler = previous; Game.LocalPlayer.statLifeMax = oldHealth;
+            Game.LocalPlayer.velocity = oldVelocity; RecedingNav.ComputingRoute = wasComputing;
         }
     }
 

@@ -685,9 +685,10 @@ public class NativeAgent : ModSystem
 
     void PrepareParallelWork(ulong now, Func<string, JsonObject, CancellationToken, Task<JsonObject>> propose, CancellationToken token)
     {
-        if (!AgentTools.Plan.RequiresNodeExecution || !AgentTools.CanPrepareDuringAction()) return;
+        if (!AgentTools.Plan.RequiresNodeExecution || !AgentTools.Actions.HasPrimaryControl && !AgentTools.ControlSession.PrimaryActive) return;
         string attempt = AgentTools.Actions.ActiveAttempt;
         if (now < _preparationTick && attempt == preparingActionAttempt) return;
+        if (!AgentTools.ControlSession.PrimaryActive && AgentTools.Actions.RunningPrimary() == null) return;
         preparingActionAttempt = attempt;
         var player = Main.LocalPlayer;
         _preparationTick = now + 15;
@@ -736,6 +737,7 @@ public class NativeAgent : ModSystem
         AgentTools.Plan.Observe(AgentTaskEvidence.Measure);
         step = AgentTools.Plan.Snapshot()["steps"].AsArray().First(n => n["id"].ToString() == owner);
         running["live_tool"] = AgentTools.ControlSession.Tool;
+        if (RecedingNav.ComputingRoute) running["route_computing"] = true;
         var facts = new JsonObject { ["goal"] = graph["goal"]?.DeepClone(), ["objective"] = objective?.DeepClone(),
             ["node"] = step.DeepClone(), ["active_action"] = running, ["inventory"] = PvpInventory.Snapshot(),
             ["world_phase"] = Main.dayTime ? "day" : "night",
