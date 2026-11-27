@@ -32,6 +32,12 @@ public static class NearbyDrops
                 ["inventory_count"] = player.inventory.Where(held => !held.IsAir && held.type == item.type).Sum(held => held.stack),
                 ["can_pickup"] = player.ItemSpace(item).CanTakeItem,
                 ["route_safety_assessed"] = false };
+            if (item.defense > 0)
+            {
+                int slot = item.headSlot >= 0 ? 0 : item.bodySlot >= 0 ? 1 : item.legSlot >= 0 ? 2 : -1;
+                if (slot >= 0)
+                    drop["armor"] = new JsonObject { ["slot"] = slot, ["defense"] = item.defense, ["prefix"] = item.prefix };
+            }
             if (WorldGen.InWorld(x, y))
             {
                 var tile = Main.tile[x, y];

@@ -224,6 +224,68 @@ static class ScriptTests
         Console.WriteLine("PASS: task loot detour picks up a needed drop while navigating, ignores lava and unrelated loot");
     }
 
+    static async Task ArmorDropDetour()
+    {
+        foreach (string scenario in new[] { "empty", "equip", "skip", "blocked" })
+        {
+            int polls = 0, pickups = 0, swaps = 0;
+            int wornType = scenario == "empty" ? 0 : 101;
+            string setup = ScriptLibrary.Example("safety_reactions")["code"].ToString();
+            var result = await AgentScript.Run("let clock=100000; Date.now=()=>clock+=2000;"
+                + "(function(){" + setup + "})();return tool('nav_to');", 5, (_, _) => { }, async (name, args, token) =>
+            {
+                switch (name)
+                {
+                    case "nav_to":
+                        for (int i = 0; i < 2; i++)
+                        {
+                            await AgentScript.CurrentReactions.Value.Dispatch(JsonNode.Parse("""
+                                {"kind":"tick","execution":{"tool":"nav_to","args":{"x":30,"y":20}}}
+                                """).AsObject(), token);
+                            if (i == 0 && scenario != "empty")
+                                Check(pickups == 0 && swaps == 0, "armor detour interrupted navigation before the decision");
+                        }
+                        return "{}";
+                    case "combat_assess": return """{"player":{"hp":100},"targets":[],"projectiles":[]}""";
+                    case "nearby_drops": return """
+                        {"drops":[{"item_type":102,"name":"Dropped armor","generation":3,"can_pickup":true,
+                        "distance_tiles":4,"inventory_count":0,"x":12,"y":20,"armor":{"slot":2,"defense":5,"prefix":0}}]}
+                        """;
+                    case "get_state": return new JsonObject
+                    {
+                        ["task_loot_needs"] = new JsonObject(),
+                        ["codex_goal"] = null,
+                        ["equipment_slots"] = new JsonArray(new JsonObject { ["slot"] = 2, ["type"] = wornType, ["prefix"] = 0,
+                            ["stack"] = wornType == 0 ? 0 : 1, ["defense"] = 2, ["unlocked"] = true }),
+                        ["inventory_slots"] = new JsonArray(new JsonObject { ["slot"] = 10, ["type"] = 102, ["prefix"] = 0, ["stack"] = 1 },
+                            new JsonObject { ["slot"] = 11, ["type"] = pickups == 0 ? 0 : 102, ["prefix"] = 0, ["stack"] = pickups })
+                    }.ToJsonString();
+                    case "opportunity_assess":
+                        Check(args["y"].GetValue<int>() == 19, "armor approach checked the dropped item's center instead of standing height");
+                        return scenario == "blocked"
+                            ? """{"ok":true,"approach_direct_distance":4,"direct_corridor_solid_cells":[{"x":11,"y":20}],"hazards":[]}"""
+                            : """{"ok":true,"approach_direct_distance":4,"direct_corridor_solid_cells":[],"hazards":[]}""";
+                    case "jev_judge":
+                        Check(args["state"]["dropped"]["defense"].GetValue<int>() == 5
+                            && args["state"]["equipped"][0]["type"].GetValue<int>() == wornType, "armor facts missing from Jev input");
+                        if (++polls == 1) return """{"status":"pending"}""";
+                        return "{\"status\":\"ready\",\"result\":{\"answers\":{\"response\":{\"choice\":\"" + scenario + "\"}}}}";
+                    case "gather": pickups++; return """{"outcome":"enough"}""";
+                    case "equip_item":
+                        swaps++;
+                        Check(args["inventory_slot"].GetValue<int>() == 11 && args["equipment_slot"].GetValue<int>() == 2
+                            && args["expected_equipment"]["type"].GetValue<int>() == wornType, "armor swap used the wrong slot or stale guard");
+                        return """{"outcome":"equipped"}""";
+                    default: return "{}";
+                }
+            }, _ => Task.CompletedTask, default);
+            int expected = scenario is "empty" or "equip" ? 1 : 0;
+            Check(result["ok"].GetValue<bool>() && pickups == expected && swaps == expected
+                && polls == (scenario is "equip" or "skip" ? 2 : 0), $"armor detour {scenario}: {result}, {polls}/{pickups}/{swaps}");
+        }
+        Console.WriteLine("PASS: armor detours equip into empty slots, await Jev without interrupting travel, and skip rejected or blocked drops");
+    }
+
     static async Task SurvivalCombatPolicy(bool feedbackIdle = false, bool feedbackNavigation = false)
     {
         foreach (string scenario in new[] { "navigation", "idle", "idle_after_place", "gather_scan", "fight", "boss", "unchaseable_enemy", "projectile_only", "fall_only", "quiet", "equipment_review", "ranged_review", "progress_review", "progress_stale" })
@@ -3475,6 +3537,7 @@ static class ScriptTests
         await SurvivalDecisionPolicy();
         await TaskRecallRestriction();
         await TaskDropDetour();
+        await ArmorDropDetour();
         await SurvivalCombatPolicy();
         await BackpackLoadout();
         await TacticalReviews();

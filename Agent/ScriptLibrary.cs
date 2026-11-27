@@ -575,17 +575,55 @@ public sealed class ScriptLibrary
                 lastLootScan=Date.now();
                 const drops=(tool('nearby_drops',{radius:8}).drops??[]).filter(d=>d.can_pickup&&!(d.liquid_type===1&&d.liquid_amount>0));
                 if(drops.length){
-                  const needs=tool('get_state',{fields:['task_loot_needs']}).task_loot_needs;
-                  for(const drop of drops.sort((a,b)=>a.distance_tiles-b.distance_tiles)){
-                    if(!needs?.[drop.item_type]||lastLoot?.generation===drop.generation&&Date.now()-lastLoot.at<12000)continue;
+                  const s=tool('get_state',{fields:drops.some(d=>d.armor)
+                    ?['task_loot_needs','equipment_slots','codex_goal']:['task_loot_needs']});
+                  const needed=d=>Boolean(s.task_loot_needs?.[d.item_type]);
+                  for(const drop of drops.sort((a,b)=>Number(needed(b))-Number(needed(a))||a.distance_tiles-b.distance_tiles)){
+                    if((!needed(drop)&&!drop.armor)||lastLoot?.generation===drop.generation&&Date.now()-lastLoot.at<12000)continue;
                     const destination=event.execution.tool==='nav_to'?event.execution.args:null;
-                    const route=tool('opportunity_assess',{x:drop.x,y:drop.y,...(destination?{destination}:{})});
+                    const approachY=needed(drop)?drop.y:Math.max(1,drop.y-1);
+                    const route=tool('opportunity_assess',{x:drop.x,y:approachY,...(destination?{destination}:{})});
                     if(!route.ok||route.approach_direct_distance>8
                         ||route.hazards?.some(h=>h.on_direct_corridor&&['lava','falling_block','trap_tile'].includes(h.kind)))continue;
+                    let equip=null;
+                    if(!needed(drop)){
+                      const worn=s.equipment_slots?.find(i=>i.slot===drop.armor.slot);
+                      if(!worn?.unlocked||route.direct_corridor_solid_cells?.length
+                          ||route.hazards?.some(h=>h.on_direct_corridor&&['contact_damage','burning_contact'].includes(h.kind))
+                          ||worn.type===drop.item_type&&worn.prefix===drop.armor.prefix)continue;
+                      if(worn.type>0){
+                        const r=tool('jev_judge',{channel:'loot_equipment',
+                          context:[drop.generation,drop.item_type,drop.armor.prefix,worn.type,worn.prefix].join(':'),
+                          interval_ms:10000,max_age_ms:4000,
+                          state:{objective:s.codex_goal?.native?.objective??null,
+                            dropped:{name:drop.name,type:drop.item_type,...drop.armor},
+                            equipped:s.equipment_slots.filter(i=>i.slot<3),
+                            approach_tiles:route.approach_direct_distance,detour_tiles:route.route_relation?.extra_direct_distance??null},
+                          questions:{response:{type:'choice',instructions:'Is this nearby dropped armor worth a short detour and immediate equip? Compare defense and known effects, including any set bonus lost or gained. Use the current objective when available.',
+                            criteria:{equip:'Pick up and equip the armor as a worthwhile upgrade.',skip:'Keep the current armor and continue the task.'}}}});
+                        if(r.status==='pending')break;
+                        if(r.result?.answers?.response?.choice!=='equip'){
+                          lastLoot={generation:drop.generation,at:Date.now()};
+                          break;
+                        }
+                      }
+                      equip=worn;
+                    }
+                    const before=equip?tool('get_state',{fields:['inventory_slots']}).inventory_slots:null;
                     lastLoot={generation:drop.generation,at:Date.now()};
                     const target={item_type:drop.item_type,count:drop.inventory_count+1};
                     const result=tool('gather',{targets:[target],source_area:{x:drop.x-2,y:drop.y-2,width:5,height:5}});
-                    print({opportunity:'task_drop',item_type:drop.item_type,outcome:result.outcome});
+                    if(equip&&result.outcome==='enough'){
+                      const inventory=tool('get_state',{fields:['inventory_slots']}).inventory_slots;
+                      const picked=inventory.find(i=>i.slot<50&&i.type===drop.item_type&&i.prefix===drop.armor.prefix
+                        &&!before.some(slot=>slot.slot===i.slot&&slot.type===i.type&&slot.prefix===i.prefix&&slot.stack===i.stack));
+                      if(picked){
+                        const swap=tool('equip_item',{inventory_slot:picked.slot,equipment_slot:equip.slot,
+                          expected_inventory:{type:picked.type,prefix:picked.prefix,stack:picked.stack},
+                          expected_equipment:{type:equip.type,prefix:equip.prefix,stack:equip.stack}});
+                        print({opportunity:'armor_drop',item_type:drop.item_type,outcome:swap.outcome??swap.error});
+                      }
+                    }else print({opportunity:equip?'armor_drop':'task_drop',item_type:drop.item_type,outcome:result.outcome});
                     return handled();
                   }
                 }

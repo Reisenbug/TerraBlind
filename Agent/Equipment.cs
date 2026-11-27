@@ -17,7 +17,9 @@ public static class Equipment
     public static JsonArray Snapshot() => new(Enumerable.Range(0, GrappleSlot + 1).Select(slot =>
     {
         bool grapple = slot == GrappleSlot;
-        var item = ItemState(grapple ? Main.LocalPlayer.miscEquips[GrappleIndex] : Main.LocalPlayer.armor[slot]);
+        var equipped = grapple ? Main.LocalPlayer.miscEquips[GrappleIndex] : Main.LocalPlayer.armor[slot];
+        var item = ItemState(equipped);
+        if (slot < 3) item["defense"] = equipped.defense;
         item["slot"] = slot; item["unlocked"] = grapple || Main.LocalPlayer.IsItemSlotUnlockedAndUsable(slot);
         item["kind"] = slot switch { 0 => "head", 1 => "body", 2 => "legs", GrappleSlot => "grapple", _ => "accessory" };
         return (JsonNode)item;
