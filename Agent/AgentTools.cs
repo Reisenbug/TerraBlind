@@ -914,10 +914,20 @@ public static partial class AgentTools
 
     static IEnumerable<IdleOption> IdleWalkOptions(JsonObject plan, Player player)
     {
-        var navigation = Actions.LastFailedNavigation();
+        var navigation = Actions.LastFailedApproach();
         if (navigation?["args"] is not JsonObject args || navigation["task_node"]?.ToString() is not string node
             || Watches.BlocksRecoveryFor(node) || !plan["ready_steps"].AsArray().Any(step => step.ToString() == node)) yield break;
         var result = navigation["result"];
+        bool gathering = navigation["tool"].ToString() == "gather";
+        if (gathering)
+        {
+            if (result?["outcome"]?.ToString() != "navigation_no_progress"
+                || Actions.LatestPrimary()?["handle"]?.ToString() != navigation["handle"].ToString()) yield break;
+            var last = result["last_result"];
+            result = last?["result"]?["navigation"];
+            if ((result?["target"] ?? last?["candidate"]) is not JsonObject destination) yield break;
+            args = destination;
+        }
         string reason = result?["reason"]?.ToString();
         if (reason is not ("agent_region_forbidden" or "local_escape_search_budget" or "no_progress")
             && result?["outcome"]?.ToString() is not ("no_route" or "no_progress" or "navigation_no_progress")) yield break;
@@ -931,7 +941,7 @@ public static partial class AgentTools
         foreach (int tiles in new[] { heading * 4, heading * 2, -heading * 4, -heading * 2 })
         {
             int distance = Math.Abs(tiles);
-            bool progresses = Math.Sign(dx) == Math.Sign(tiles) && Math.Abs(dx) >= distance * 16;
+            bool progresses = !gathering && Math.Sign(dx) == Math.Sign(tiles) && Math.Abs(dx) >= distance * 16;
             string evidence = $"toward ({target.X},{target.Y})";
             if (field != null && field.TryGetValue(foot, out int before) && field.TryGetValue((foot.x + tiles, foot.y), out int after))
             {
@@ -948,6 +958,11 @@ public static partial class AgentTools
                 ct =>
                 {
                     idleWalks.Add(target);
+                    if (gathering)
+                    {
+                        continuation = WalkAndResumeGather(node, navigation, input, from, tiles, ct);
+                        return;
+                    }
                     var started = CallOnMain("/act", input, ct);
                     LastContinuation = new JsonObject { ["after_handle"] = navigation["handle"].DeepClone(),
                         ["task_node"] = node, ["status"] = Rejected(started) ? "rejected" : "dispatched",
@@ -977,6 +992,56 @@ public static partial class AgentTools
                 return true;
             }
         }
+    }
+
+    static async Task WalkAndResumeGather(string node, JsonObject failure, JsonObject input,
+        Microsoft.Xna.Framework.Vector2 start, int tiles, CancellationToken token)
+    {
+        string handle = failure["handle"].ToString();
+        int attempt = Int(failure, "attempt"), revision = Plan.ExecutionRevision(node);
+        var report = LastContinuation = new JsonObject { ["after_handle"] = handle, ["task_node"] = node,
+            ["status"] = "starting", ["mode"] = "gather_approach_recovery", ["tick"] = Main.GameUpdateCount };
+        string caller = ActionTasks.NodeContext.Value;
+        ActionTasks.NodeContext.Value = node;
+        try
+        {
+            var result = JsonNode.Parse(await Execute("act", input, token));
+            var retry = await NativeAgent.OnMain(() =>
+            {
+                var player = Main.LocalPlayer;
+                var current = Actions.LatestPrimary();
+                report["result"] = result;
+                float advanced = (player.position.X - start.X) * Math.Sign(tiles);
+                if (!ReferenceEquals(LastContinuation, report) || current?["handle"]?.ToString() != handle
+                    || current["status"]?.ToString() != "failed" || Int(current, "attempt") != attempt
+                    || Plan.ExecutionRevision(node) != revision || Actions.HasPrimaryControl || ControlSession.PrimaryActive)
+                { report["status"] = "superseded"; return null; }
+                if (result?["outcome"]?.ToString() != "done" || advanced <= (Math.Abs(tiles) - 1) * 16
+                    || Math.Abs(player.position.Y - start.Y) > 2 || player.dead || player.suffocating || Manual.On || Main.gamePaused
+                    || Watches.BlocksRecoveryFor(node) || !Plan.Snapshot()["ready_steps"].AsArray().Any(id => id?.ToString() == node))
+                { ReportExecutionGap(report, "gather_approach_not_verified"); return null; }
+                return Actions.Control(handle, "resume", null, token);
+            }, token);
+            if (retry == null) return;
+            var resumed = await retry;
+            await NativeAgent.OnMain(() =>
+            {
+                Watches.Resumed(handle, Int(resumed, "attempt"));
+                report["status"] = "resumed";
+                return true;
+            }, token);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error)
+        {
+            await NativeAgent.OnMain(() =>
+            {
+                report["error"] = error.Message;
+                if (ReferenceEquals(LastContinuation, report)) ReportExecutionGap(report, "gather_approach_recovery_failed");
+                return true;
+            }, default);
+        }
+        finally { ActionTasks.NodeContext.Value = caller; }
     }
 
     static bool FollowupCanRun(JsonObject action, ScriptProgress workflow)

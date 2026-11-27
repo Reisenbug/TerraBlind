@@ -103,13 +103,13 @@ public sealed class ActionTasks
         }
     }
 
-    internal JsonObject LastFailedNavigation()
+    internal JsonObject LastFailedApproach()
     {
         lock (gate)
         {
             var entry = entries.Values.Where(e => e.TaskSerial == taskSerial && e.Tool is not ("fight" or "run_script")
                 && e.ExecutionEnded > 0).OrderByDescending(e => e.ExecutionEnded).FirstOrDefault();
-            return entry is { Tool: "nav_to", Status: "failed" } ? Snapshot(entry) : null;
+            return entry is { Tool: "nav_to" or "gather", Status: "failed" } ? Snapshot(entry) : null;
         }
     }
 

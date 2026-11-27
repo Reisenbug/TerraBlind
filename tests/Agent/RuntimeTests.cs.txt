@@ -363,6 +363,7 @@ static class RuntimeTests
             finally { foreach (var (point, tile) in savedTiles) Game.tile[point.x, point.y] = tile; }
 
             await TestIdleAction();
+            await TestGatherIdleRecovery();
             TestActionFrameAudit();
 
             var originalHook = p.miscEquips[4];
@@ -4401,6 +4402,100 @@ static class RuntimeTests
             HttpServerSystem.Handler = oldHandler; p.position = oldPosition; p.velocity = oldVelocity;
         }
         Console.WriteLine("IDLE_ACTION_PASS forward detour takeover no_option hazard prepared_node first_update=true model_calls=0");
+    }
+
+    static async Task TestGatherIdleRecovery()
+    {
+        const int x = 30, y = 34, item = 700;
+        var p = Game.LocalPlayer;
+        var saved = (p.position, p.velocity, p.inventory[0], p.inventory[1], Game.tile[x, y],
+            HttpServerSystem.Handler, Reach.MineTest, VanillaContactRegion.Walkable, MazeWand.Field);
+        try
+        {
+            foreach (string scenario in new[] { "progress", "no_route_proof", "wrong_direction" })
+            {
+                AgentTools.Stop(); AgentTools.Actions.Reset(); AgentTools.Plan.Reset(); AgentTools.NewTask();
+                p.position = new(12 * 16, y * 16);
+                p.velocity = default;
+                p.inventory[0] = new Terraria.Item { type = item, stack = 2 };
+                p.inventory[1] = new Terraria.Item { type = 3509, stack = 1, pick = 40 };
+                Game.tile[x, y] = new Terraria.Tile { HasUnactuatedTile = true, TileType = TileID.FixtureSource };
+                Reach.MineTest = (player, _, _) => player.position.X >= 16 * 16;
+                VanillaContactRegion.Walkable = () => true;
+                MazeWand.Field = scenario == "no_route_proof" ? null : new() { [(12, y)] = 100, [(16, y)] = 80 };
+                int walks = 0, mining = 0;
+                HttpServerSystem.Handler = (path, _) =>
+                {
+                    if (path == "/find_tiles") return (200, Game.tile[x, y].HasTile
+                        ? "{\"tiles\":[{\"x\":30,\"y\":34,\"dist\":18}]}" : "{\"tiles\":[]}");
+                    if (path == "/nav_recede") RecedingNav.Active = true;
+                    if (path == "/nav_recede_done")
+                        return (200, "{\"done\":false,\"status\":\"failed\",\"outcome\":\"no_progress\",\"reason\":\"local_oscillation\"}");
+                    if (path == "/act")
+                    {
+                        walks++;
+                        p.position.X += scenario == "wrong_direction" ? -64 : 64;
+                    }
+                    if (path == "/act_status") return (200, "{\"active\":false,\"outcome\":\"done\"}");
+                    if (path == "/mine_reach") return (200, "{\"lx\":0,\"hx\":1000,\"ly\":0,\"hy\":1000}");
+                    if (path == "/item_use") { mining++; Game.tile[x, y].HasUnactuatedTile = false; p.inventory[0].stack++; }
+                    return (200, path == "/item_use_status" ? "{\"active\":false,\"outcome\":\"removed\"}" : "{\"accepted\":true}");
+                };
+                AgentTools.Plan.Create(JsonNode.Parse("""
+                    {"goal":"Gather ore","mode":"dag","steps":[{"id":"collect","description":"Gather three ore",
+                      "depends_on":[],"script":"return tool('gather',{targets:[{item_type:700,count:3,tile_names:['FixtureSource']}]});",
+                      "conditions":[{"kind":"item","type":700,"count":3}]}]}
+                    """).AsObject(), AgentTaskEvidence.Measure);
+                JsonObject start;
+                ActionTasks.NodeContext.Value = "collect";
+                try
+                {
+                    start = AgentTools.Actions.Start("gather", JsonNode.Parse("""
+                        {"targets":[{"item_type":700,"count":3,"tile_names":["FixtureSource"]}],
+                          "source_area":{"x":30,"y":34,"width":1,"height":1}}
+                        """).AsObject(), default);
+                }
+                finally { ActionTasks.NodeContext.Value = null; }
+                string handle = start["handle"].ToString();
+                await PumpUntil(() => !AgentTools.Actions.HasPrimaryControl);
+                var failed = await Execute(AgentTools.Actions.Query(handle, 0, default));
+                Check(failed["result"]?["outcome"]?.ToString() == "navigation_no_progress", "gather did not record a nested navigation failure: " + failed);
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                AgentTools.ContinueActionFrame(default, allowIdleAction: true);
+                if (scenario != "no_route_proof")
+                {
+                    await PumpUntil(() =>
+                    {
+                        Check(timer.ElapsedMilliseconds < 1000, "walk with valid route evidence was never dispatched: " + scenario);
+                        return walks > 0;
+                    });
+                }
+                if (scenario == "progress")
+                {
+                    long dispatch = timer.ElapsedMilliseconds;
+                    await PumpUntil(() => mining == 1 && !AgentTools.Actions.HasPrimaryControl);
+                    var resumed = await Execute(AgentTools.Actions.Query(handle, 0, default));
+                    Check(resumed["attempt"].GetValue<int>() == 2 && JsonNode.DeepEquals(resumed["args"], start["args"])
+                        && resumed["result"]?["outcome"]?.ToString() == "enough" && p.inventory[0].stack == 3 && walks == 1,
+                        "walking did not resume the exact gather and preserve its scope and inventory: " + resumed);
+                    Console.WriteLine($"GATHER_IDLE_RECOVERY_PASS dispatch_ms={dispatch} attempts=2 model_calls=0");
+                }
+                else
+                {
+                    if (scenario == "wrong_direction") await PumpUntil(() => AgentTools.LastContinuation?["status"]?.ToString() == "execution_gap");
+                    AgentTools.ContinueActionFrame(default, allowIdleAction: true);
+                    var blocked = await Execute(AgentTools.Actions.Query(handle, 0, default));
+                    Check(blocked["attempt"].GetValue<int>() == 1 && walks == (scenario == "wrong_direction" ? 1 : 0) && mining == 0,
+                        "recovery accepted missing route proof or displacement in the wrong direction");
+                }
+            }
+        }
+        finally
+        {
+            AgentTools.Stop(); AgentTools.Actions.Reset(); AgentTools.Plan.Reset(); AgentTools.NewTask();
+            (p.position, p.velocity, p.inventory[0], p.inventory[1], Game.tile[x, y], HttpServerSystem.Handler,
+                Reach.MineTest, VanillaContactRegion.Walkable, MazeWand.Field) = saved;
+        }
     }
 
     static void TestActionFrameAudit()
