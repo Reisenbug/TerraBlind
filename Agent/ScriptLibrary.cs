@@ -559,6 +559,7 @@ public sealed class ScriptLibrary
             let lastRailAttempt=0;
             let lastLootScan=0;
             const recentLoot=new Map();
+            const attemptedChests=new Set();
             const useMinecart=typeof input==='undefined'||input?.use_minecart!==false;
             const allowRecall=typeof input==='undefined'||input?.allow_recall!==false;
             const feedbackIdle=typeof input!=='undefined'&&input?.feedback_idle===true;
@@ -567,7 +568,8 @@ public sealed class ScriptLibrary
             let progressRequest=null,progressPollAt=0,lastProgressReview=null;
             const movementContext='survival-combat:'+Date.now();
             on('tick',event=>{
-              const c=tool('combat_assess',{radius:15}),p=c.player;
+              const traveling=event.execution?.tool==='nav_to';
+              const c=tool('combat_assess',{radius:15,...(traveling?{passing_chests:true}:{})}),p=c.player;
               let agentReview=null;
               const handled=()=>({handled:true,agent_review:agentReview});
               if(['nav_to','idle','fight'].includes(event.execution?.tool)&&!c.boss_present
@@ -575,6 +577,21 @@ public sealed class ScriptLibrary
                   &&!p.dead&&!p.suffocating&&(c.fall_forecast?.damage??0)<=0&&Date.now()-lastLootScan>=1000){
                 lastLootScan=Date.now();
                 for(const [generation,at] of recentLoot) if(lastLootScan-at>=12000) recentLoot.delete(generation);
+                if(traveling){
+                  for(const chest of c.passing_chests??[]){
+                    const key=chest.x+':'+chest.y;
+                    if(chest.in_reach||attemptedChests.has(key))continue;
+                    const route=tool('opportunity_assess',{x:chest.x,y:chest.y,destination:event.execution.args});
+                    if(!route.ok||route.direct_corridor_solid_cells?.length
+                        ||!route.route_relation||route.route_relation.extra_direct_distance>5
+                        ||route.hazards?.some(h=>h.on_direct_corridor))continue;
+                    attemptedChests.add(key);
+                    const result=tool('collect_treasure',{x:chest.x,y:chest.y});
+                    print({opportunity:'passing_chest',x:chest.x,y:chest.y,verified:result.new_chest_loot_verified===true,
+                      outcome:result.error??result.outcome});
+                    return handled();
+                  }
+                }
                 const drops=(tool('nearby_drops',{radius:8}).drops??[]).filter(d=>d.can_pickup&&!(d.liquid_type===1&&d.liquid_amount>0));
                 if(drops.length){
                   const needs=tool('get_state',{fields:['task_loot_needs']}).task_loot_needs;

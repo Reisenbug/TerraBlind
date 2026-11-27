@@ -370,6 +370,31 @@ public static partial class AgentTools
     static bool routeLootEnabled;
     internal static JsonObject LastRouteLoot;
 
+    static bool PassingChestEligible(Chest chest)
+        => chest != null && WorldGen.InWorld(chest.x, chest.y) && chest.item.Any(i => !i.IsAir)
+            && !ControlSession.TargetsChest(chest.x, chest.y) && !Control.InHousing(chest.x, chest.y)
+            && !Chest.IsLocked(chest.x, chest.y)
+            && Main.tile[chest.x, chest.y].TileType is not (TileID.FakeContainers or TileID.FakeContainers2);
+
+    static JsonArray PassingChestCandidates(Player player)
+    {
+        var result = new JsonArray();
+        if (!Watches.LootChestsInReach || player.dead || Manual.On
+            || Main.netMode != Terraria.ID.NetmodeID.SinglePlayer || player.chest >= 0) return result;
+        var center = player.Center / 16f;
+        foreach (var chest in Main.chest.Where(c => c != null)
+            .Select(c => (Chest: c, Distance: Microsoft.Xna.Framework.Vector2.DistanceSquared(center,
+                new Microsoft.Xna.Framework.Vector2(c.x + 1, c.y + 1))))
+            .Where(c => c.Distance <= 64).OrderBy(c => c.Distance))
+        {
+            var c = chest.Chest;
+            if (PassingChestEligible(c))
+                result.Add(new JsonObject { ["x"] = c.x, ["y"] = c.y,
+                    ["in_reach"] = Reach.CanInteract(player, c.x, c.y) });
+        }
+        return result;
+    }
+
     internal static void LootPassingChest(bool allowIdle = false)
     {
         if (!Watches.LootChestsInReach)
@@ -384,10 +409,8 @@ public static partial class AgentTools
             || !ControlAllows(ControlBehavior.Workflow, ControlChannels.ItemUse, delegated: true)) return;
         foreach (var chest in Main.chest)
         {
-            if (chest == null || !WorldGen.InWorld(chest.x, chest.y) || routeChests.Contains((chest.x, chest.y)) || !chest.item.Any(i => !i.IsAir)
-                || !Reach.CanInteract(p, chest.x, chest.y) || ControlSession.TargetsChest(chest.x, chest.y)
-                || Control.InHousing(chest.x, chest.y) || Chest.IsLocked(chest.x, chest.y)
-                || Main.tile[chest.x, chest.y].TileType is Terraria.ID.TileID.FakeContainers or Terraria.ID.TileID.FakeContainers2
+            if (chest == null || !Reach.CanInteract(p, chest.x, chest.y) || routeChests.Contains((chest.x, chest.y))
+                || !PassingChestEligible(chest)
                 || routeChestRetries.TryGetValue((chest.x, chest.y), out long retry) && Main.GameUpdateCount < retry) continue;
             routeChestRetries[(chest.x, chest.y)] = Main.GameUpdateCount + 120L;
             var before = AgentTaskEvidence.ObserveChest(chest.x, chest.y);
@@ -2596,6 +2619,7 @@ public static partial class AgentTools
                 return (await NativeAgent.OnMain(() =>
                 {
                     var scene = CombatAssessment(Int(args, "radius", 25));
+                    if (Bool(args, "passing_chests")) scene["passing_chests"] = PassingChestCandidates(Main.LocalPlayer);
                     if (args["terrain_radius"] != null) scene["terrain"] = TerrainInspection.Read(Int(args, "terrain_radius"));
                     if (Bool(args, "forecast")) scene["forecast"] = CombatForecast.Poll(args, scene);
                     return scene;
