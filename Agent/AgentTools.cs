@@ -457,6 +457,9 @@ public static partial class AgentTools
         }
         if (actionApplied || firstModelCall)
         {
+            if (actionGapOverBudget && actionGapStartedAt is long gapStart)
+                DiagLog.Write($"[action_gap_end] tick={tick} elapsed_ms={Stopwatch.GetElapsedTime(gapStart, now).TotalMilliseconds:0}"
+                    + $" node={Plan.CurrentNodeId} handle={Actions.PrimaryHandle} status={NativeAgent.Status}");
             actionGapStartedAt = null;
             actionGapOverBudget = false;
             consecutiveUncoveredActionFrames = 0;
