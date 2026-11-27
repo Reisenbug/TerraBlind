@@ -1350,7 +1350,7 @@ static class CodexTests
         Console.WriteLine("PLANNING_PROBE_COMPLETE game_actions=0 report=" + root + "/planning.json");
     }
 
-    public static async Task ScriptModel(bool fullTools = false, string selectedModel = "")
+    public static async Task ScriptModel(bool fullTools = false, string selectedModel = "", bool timed = false)
     {
         if (Environment.GetEnvironmentVariable("TB_SCRIPT_ENTRY_CHECK") == "1")
         { await RuntimeTests.EntryModel(); return; }
@@ -1366,13 +1366,14 @@ static class CodexTests
         var entryTools = fullTools ? AgentScript.EntryTools(tools) : tools;
         if (fullTools) system = AgentScript.Instructions(system, tools);
         Console.WriteLine($"SCRIPT_MODEL artifacts={output} mock_world=true full_tools={fullTools} model={model} effort=low");
-        foreach (bool perItem in new[] { false, true })
+        foreach (bool perItem in timed ? new[] { true } : new[] { false, true })
         {
             using var agent = new CodexAgent();
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
             int stock = 0, scripts = 0, actionsInScript = 0, depth = 0, turns = 0;
             var announcements = new List<int>();
             var events = new JsonArray();
+            var elapsed = new System.Diagnostics.Stopwatch();
             void Validate(string name, JsonObject args)
             {
                 var definition = tools.FirstOrDefault(t => t["function"]["name"].ToString() == name)?["function"];
@@ -1384,7 +1385,8 @@ static class CodexTests
             {
                 Validate(name, args);
                 if (++turns > 100) throw new InvalidOperationException("验收调用预算已耗尽");
-                var entry = new JsonObject { ["tool"] = name, ["args"] = args.DeepClone(), ["inside_script"] = depth > 0 };
+                var entry = new JsonObject { ["tool"] = name, ["args"] = args.DeepClone(), ["inside_script"] = depth > 0,
+                    ["elapsed_ms"] = elapsed.ElapsedMilliseconds };
                 events.Add(entry);
                 string result;
                 if (name == "run_script")
@@ -1426,6 +1428,7 @@ static class CodexTests
                 : "收集10颗生命水晶放在背包里，不要使用。";
             try
             {
+                elapsed.Start();
                 await agent.RunAsync(goal, "", root, model, system, entryTools, Execute,
                     reply => events.Add(new JsonObject { ["reply"] = reply }), timeout.Token);
                 Check(stock == 10, "model did not reach the requested inventory");
@@ -1433,9 +1436,13 @@ static class CodexTests
                 Check(!perItem || announcements.SequenceEqual(Enumerable.Range(1, 10)), "model lost per-item collection/behavior order");
                 Console.WriteLine($"PASS: model execution per_item={perItem} stock={stock} scripts={scripts} mock_world=true");
             }
-            finally { File.WriteAllText(Path.Combine(output, perItem ? "per-item.json" : "collect.json"), events.ToJsonString()); }
+            finally
+            {
+                File.WriteAllText(Path.Combine(output, perItem ? "per-item.json" : "collect.json"), events.ToJsonString());
+                if (timed) Console.WriteLine($"SCRIPT_MODEL_METRICS elapsed_ms={elapsed.ElapsedMilliseconds} usage={agent.TokenUsage?.ToJsonString()}");
+            }
         }
-        Console.WriteLine("SCRIPT_MODEL_COMPLETE checks=2 mock_world=true");
+        Console.WriteLine($"SCRIPT_MODEL_COMPLETE checks={(timed ? 1 : 2)} mock_world=true");
     }
 
     public static async Task Smoke()

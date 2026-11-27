@@ -79,6 +79,7 @@ static class Tests
         if (args.Contains("--routing-benchmark")) { await RoutingBenchmark.Run(args.Length > 1 ? args[1] : "gpt-6-astra", args.Length > 2 ? int.Parse(args[2]) : 2); return; }
         if (args.Contains("--codex-smoke")) { await CodexTests.Smoke(); return; }
         if (args.Contains("--script-model")) { await CodexTests.ScriptModel(); return; }
+        if (args.Contains("--script-model-timed")) { await CodexTests.ScriptModel(true, "gpt-6.2-sol", timed: true); return; }
         if (args.Contains("--script-model-full")) { await CodexTests.ScriptModel(true, args.Length > 1 ? args[1] : ""); return; }
         if (args.Contains("--script-replay")) { await ScriptTests.Replay(args.Last()); return; }
         if (args.Contains("--pvp-smoke")) { await PvpTests.Smoke(); return; }
