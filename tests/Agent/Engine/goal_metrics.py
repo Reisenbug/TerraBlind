@@ -23,6 +23,15 @@ def seconds(value):
     return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
 
 
+def covered_ms(intervals):
+    total = 0
+    covered_until = 0
+    for start, end in sorted(intervals):
+        total += max(0, end - max(start, covered_until))
+        covered_until = max(end, covered_until)
+    return round(total * 1000)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path)
@@ -251,6 +260,9 @@ def main():
         script_decision_events=Counter(kind for _, kind, _ in decisions),
         sampled_status_ms=sampled_status_ms, milestones_ms=milestones,
         host_turns=host_turns,
+        model_tool_wall_ms=covered_ms((seconds(tool["start"]), seconds(tool["end"])) for tool in model_tools),
+        recorded_turn_wall_ms=covered_ms((seconds(turn["start"]), seconds(turn["end"]))
+                                        for turn in host_turns.values() if turn["end"] is not None),
         longest_stationary=sorted(stationary, key=lambda item: item["duration_ms"], reverse=True)[:10],
         game_sample_elapsed_ms=last_sample["ms"] if last_sample else None,
         host_acceptance_report=(args.run / "hosted-queen-result.json").is_file(),
