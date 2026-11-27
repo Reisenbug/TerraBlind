@@ -713,6 +713,7 @@ public sealed class Driver : ModSystem
             if (Terraria.Program.LaunchParameters.ContainsKey("-vnavsurvivalcheck")) { SurvivalControl(); return; }
             if (Terraria.Program.LaunchParameters.ContainsKey("-vnavworkercheck")) { WorkerLifecycle(); return; }
             if (Terraria.Program.LaunchParameters.ContainsKey("-vnavshortrequests")) { ShortRequests(); return; }
+            if (Terraria.Program.LaunchParameters.ContainsKey("-vnavplatformdescentcheck")) { PlatformDescentCheck(); return; }
             if (descent) { Descent(); return; }
             if (!prepared) { Scene(); return; }
             if (warmup-- > 0) return;
@@ -1250,6 +1251,39 @@ public sealed class Driver : ModSystem
     Vector2 shortOrigin;
     readonly JsonArray shortResults = new();
     Vector2 shortFlat;
+
+    void PlatformDescentCheck()
+    {
+        var p = Main.LocalPlayer;
+        if (shortTick++ == 0)
+        {
+            p.inventory[0].SetDefaults(ItemID.CopperPickaxe);
+            p.inventory[5].SetDefaults(ItemID.WoodPlatform);
+            p.inventory[5].stack = 148;
+            p.selectedItem = 5;
+            foreach (var (x, y) in new[] { (3072, 286), (3070, 287), (3072, 287), (3071, 287) })
+                if (Main.tile[x, y].TileType == TileID.Platforms) Main.tile[x, y].ClearTile();
+            var ledge = Main.tile[3074, 285];
+            ledge.HasTile = true;
+            ledge.TileType = TileID.Platforms;
+            p.Teleport(new Vector2(49176.7f, 4518f));
+            p.velocity = Vector2.Zero;
+            p.fallStart = (int)(p.position.Y / 16);
+            return;
+        }
+        if (shortTick == 2)
+        {
+            Console.WriteLine($"PLATFORM_DESCENT_START frame={Main.GameUpdateCount} pos={p.position} hp={p.statLife}");
+            RecedingNav.Start(3074, 296, RecedingNav.Mode.Reach);
+        }
+        if (shortTick % 30 == 0)
+            Console.WriteLine($"PLATFORM_DESCENT_SAMPLE frame={Main.GameUpdateCount} pos={p.position} velocity={p.velocity} hp={p.statLife}");
+        if (RecedingNav.Active && !p.dead && shortTick < 1800) return;
+        Console.WriteLine($"PLATFORM_DESCENT_RESULT frame={Main.GameUpdateCount} pos={p.position} hp={p.statLife} stop={RecedingNav.LastStop}");
+        Console.WriteLine("VNAV_DEMO_COMPLETE");
+        enabled = false;
+        FinishProcess(0);
+    }
 
     void ShortRequests()
     {

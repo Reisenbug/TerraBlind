@@ -36,6 +36,9 @@ def main():
         source_world = Path("/tmp/terrablind-descent-world/Worlds/World.wld")
         if not source_world.exists():
             raise RuntimeError("Generate the fixed-seed world with tests/Demo/world.py first")
+    if "--platform-descent-world" in sys.argv:
+        source_world = Path(sys.argv[sys.argv.index("--platform-descent-world") + 1])
+        focused = True
     if not source_world.exists():
         raise RuntimeError(f"Prepare the test world before launching a client: {source_world}")
     shutil.copy2(source_world, root / "Worlds/Demo.wld")
@@ -66,6 +69,8 @@ def main():
         command.append("-vnavshow")
     if "--trace" in sys.argv:
         command.append("-vnavtrace")
+    if "--platform-descent-world" in sys.argv:
+        command.append("-vnavplatformdescentcheck")
     if "--keep-open" in sys.argv:
         command.append("-vnavkeepopen")
     if manual:
@@ -147,6 +152,9 @@ def main():
             time.sleep(.25)
         else:
             raise TimeoutError("Demo did not complete within 240 seconds")
+        if "--platform-descent-world" in sys.argv:
+            print("\n".join(line for line in output.splitlines() if "PLATFORM_DESCENT_" in line), flush=True)
+            return
         if "--short-requests" in sys.argv:
             assert "SHORT_REQUESTS_MEASURED" in output
             print((root / "short-requests.json").read_text(), flush=True)
