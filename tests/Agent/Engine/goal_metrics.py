@@ -43,9 +43,15 @@ def main():
     timings = {}
     usage_notifications = {}
     compaction = set()
+    decisions = set()
     for path in (args.run / "TerraBlindLogs").rglob("*.log"):
         with path.open() as stream:
             for line in stream:
+                if " [script_decision_" in line:
+                    frame, details = line.split(" [script_decision_", 1)
+                    kind, separator, payload = details.partition("] ")
+                    if frame.isdecimal() and separator and kind in ("request", "result"):
+                        decisions.add((int(frame), kind, payload.strip()))
                 if " [agent_context_compaction] " in line:
                     frame, details = line.split(" [agent_context_compaction] ", 1)
                     if frame.isdecimal():
@@ -178,6 +184,11 @@ def main():
         with (args.run / "metrics-compaction.jsonl").open("w") as stream:
             for frame, details in sorted(compaction):
                 stream.write(json.dumps(dict(frame=frame, details=details)) + "\n")
+    if decisions:
+        with (args.run / "metrics-decisions.csv").open("w", newline="") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(("frame", "kind", "payload_text_tokens_estimate"))
+            writer.writerows((frame, kind, tokens(payload)) for frame, kind, payload in sorted(decisions))
     task, _, state_and_goal = first_input.partition("\n现状：")
     state, _, goal = state_and_goal.partition("\n宿主目标：")
     deltas = [row["delta"] for row in rows if row["delta"] is not None]
@@ -230,6 +241,7 @@ def main():
         largest_context_growth=sorted((row for row in rows if row["delta"] is not None),
                                       key=lambda row: row["delta"], reverse=True)[:5],
         compaction_events=len(compaction),
+        script_decision_events=Counter(kind for _, kind, _ in decisions),
         sampled_status_ms=sampled_status_ms, milestones_ms=milestones,
         longest_stationary=sorted(stationary, key=lambda item: item["duration_ms"], reverse=True)[:10],
         game_sample_elapsed_ms=last_sample["ms"] if last_sample else None,
