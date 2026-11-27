@@ -100,6 +100,8 @@ public class AgentContactEscape : ModSystem
 
     static bool SafeAfterRemoval(Player player, int x, int y)
     {
+        ushort type = Main.tile[x, y].TileType;
+        if (TileID.Sets.Boulders[type] || type is TileID.Explosives or TileID.LandMine) return false;
         if (y * 16 < player.Bottom.Y - 1 || !Main.tileSolid[Main.tile[x, y].TileType]) return true;
         for (int floor = y + 1; floor < Main.maxTilesY - 1; floor++)
         {
@@ -235,6 +237,7 @@ public class AgentContactEscape : ModSystem
             var predicted = touching ? Collision.HurtTiles(player.position, player.width, player.height, player) : PredictedContact(player);
             if (predicted.type < 0) return;
             var damage = AgentTools.RecentContactDamage((long)Main.GameUpdateCount);
+            if (!touching && RecedingNav.TracksHazard(predicted.x, predicted.y, predicted.type)) return;
             if (touching && damage != null && damage["tick"].GetValue<long>() == attemptedDamageTick) return;
             if (damage != null) attemptedDamageTick = damage["tick"].GetValue<long>();
             clearing = !touching ? ClearTile(player, predicted.x, predicted.y) : null;

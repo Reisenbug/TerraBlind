@@ -17,6 +17,26 @@ namespace TerraBlind
         public static string LastStop;
         static bool AvoidPressurePlates;
         internal static JsonObject PressurePlateStop { get; private set; }
+        static NavigationHazards hazards;
+        static NavigationHazards.Trap? disarming;
+        static int disarmSlot, disarmPreviousSlot;
+        static uint disarmAt;
+        static bool retreating, approachingPlate, detourAfterMove, searchingAroundHazard;
+        static long hazardSearchStarted;
+        internal static bool HazardRecoveryActive => disarming.HasValue || retreating || searchingAroundHazard;
+        internal static NavigationHazards.Trap[] HazardSnapshot => hazards?.Known;
+        internal static bool TracksHazard(int x, int y, int type)
+        {
+            if (!Active || hazards == null) return false;
+            foreach (var trap in hazards.Known)
+                if (trap.X == x && trap.Y == y && trap.Type == type) return true;
+            return false;
+        }
+
+        internal static void TrackHazards(JsonArray accepted)
+        {
+            if (Active) hazards = new NavigationHazards(accepted);
+        }
         const string Owner = "recede";
         static string _waitOn = "";   // 上一次被谁挡的,变了才打日志
         static int _goalWx, _goalWy;
@@ -264,6 +284,7 @@ namespace TerraBlind
                 && _toolReachBoost == toolReachBoost) return;
             AvoidPressurePlates = avoidPressurePlates;
             PressurePlateStop = null;
+            ResetHazards();
             _startedAt = System.Diagnostics.Stopwatch.GetTimestamp();
             int latencyRequest = NavigationLatency.Begin(requestedAt, goalWx, goalWy);
             _startupWalkReported = false;
@@ -319,6 +340,7 @@ namespace TerraBlind
 
         public static void Stop()
         {
+            ResetHazards();
             ++_fieldGeneration;
             TrapEscape.Reset();
             LegacyNativePrediction.Reset();
@@ -352,6 +374,122 @@ namespace TerraBlind
             _noProgressSteps = 0; _failureRecoveryTried = false;
         }
 
+        static void ResetHazards()
+        {
+            if (disarming.HasValue && Main.LocalPlayer != null && Main.LocalPlayer.selectedItem == disarmSlot)
+                Main.LocalPlayer.selectedItem = disarmPreviousSlot;
+            hazards = null; disarming = null; retreating = approachingPlate = detourAfterMove = searchingAroundHazard = false;
+        }
+
+        static bool TickHazardRecovery(Player player)
+        {
+            if (disarming is { } plate)
+            {
+                bool present = hazards.StillPresent(plate);
+                bool allowed = AgentTools.ControlAllows(ControlBehavior.Mining, ControlChannels.ItemUse, delegated: true)
+                    && !AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, plate.X, plate.Y);
+                var pick = player.inventory[disarmSlot];
+                if (present && allowed && Main.GameUpdateCount - disarmAt < 60 && pick.pick > 0
+                    && Reach.CanMine(player, plate.X, plate.Y, pick))
+                {
+                    player.controlLeft = player.controlRight = player.controlJump = player.controlDown = false;
+                    player.selectedItem = disarmSlot;
+                    player.delayUseItem = player.mouseInterface = false;
+                    Main.SmartCursorWanted_Mouse = false;
+                    Cursor.AimTile(plate.X, plate.Y);
+                    player.controlUseItem = true;
+                    return true;
+                }
+                if (player.selectedItem == disarmSlot) player.selectedItem = disarmPreviousSlot;
+                disarming = null;
+                DiagLog.Write($"[nav-hazard] disarm_end removed={!present} tile=({plate.X},{plate.Y})");
+            }
+            if (retreating)
+            {
+                if (StateSpacePlanner.ExecRunning) return true;
+                retreating = false;
+                bool approached = approachingPlate;
+                bool needsDetour = detourAfterMove;
+                detourAfterMove = false;
+                approachingPlate = false;
+                DiagLog.Write($"[nav-hazard] {(approached ? "approach_plate_end" : "retreat_end")} pos={player.position} goal=({_goalWx},{_goalWy})");
+                if (approached && StartDisarm(player)) return true;
+                if (needsDetour && hazards.Nearby.Length > 0)
+                {
+                    if (!TryHazardDetour(player)) StopAtHazard("no_safe_local_exit");
+                    return true;
+                }
+            }
+            if (!searchingAroundHazard) return false;
+            if (TrapEscape.Poll())
+            {
+                searchingAroundHazard = false;
+                retreating = true;
+                return true;
+            }
+            if (TrapEscape.Busy)
+            {
+                if (System.Diagnostics.Stopwatch.GetElapsedTime(hazardSearchStarted).TotalSeconds < 1.5) return true;
+                StopAtHazard("local_detour_search_budget");
+                return true;
+            }
+            searchingAroundHazard = false;
+            if (hazards.Known.Length == 0) return false;
+            StopAtHazard("local_detour_not_found");
+            return true;
+        }
+
+        static void StopAtHazard(string reason)
+        {
+            PressurePlateStop = hazards.Blocked(reason);
+            LastStop = "hazard_route_blocked";
+            DiagLog.Write("[nav-hazard] blocked " + PressurePlateStop.ToJsonString());
+            Stop();
+        }
+
+        static bool StartDisarm(Player player)
+        {
+            if (!hazards.TryDisarm(player, out var plate, out disarmSlot)) return false;
+            disarming = plate;
+            disarmPreviousSlot = player.selectedItem;
+            disarmAt = Main.GameUpdateCount;
+            DiagLog.Write($"[nav-hazard] disarm tile=({plate.X},{plate.Y}) goal=({_goalWx},{_goalWy})");
+            return TickHazardRecovery(player);
+        }
+
+        static void RecoverHazard(Player player)
+        {
+            InterruptForRecovery();
+            retreating = approachingPlate = detourAfterMove = searchingAroundHazard = false;
+            if (StartDisarm(player)) return;
+            bool approach = hazards.TryApproachPlate(player, out var retreat);
+            if (approach || hazards.TryRetreat(player, out retreat))
+            {
+                retreating = true;
+                approachingPlate = approach;
+                detourAfterMove = true;
+                StateSpacePlanner.DispatchRecedingEdge(retreat);
+                DiagLog.Write($"[nav-hazard] {(approach ? "approach_plate" : "retreat")} target=({retreat.GoalWx},{retreat.GoalWy}) goal=({_goalWx},{_goalWy})");
+                return;
+            }
+            if (!TryHazardDetour(player)) StopAtHazard("no_safe_local_action");
+        }
+
+        static bool TryHazardDetour(Player player)
+        {
+            var field = MazeWand.PeekFieldOrNull(_goalWx, _goalWy);
+            var cell = StateSpacePlanner.StandCell(player.position.X, player.position.Y);
+            if (field != null && player.velocity.Y == 0 && field.TryGetValue(cell, out int cost))
+            {
+                bool dispatched = TrapEscape.TryHazardDetour(field, cell.Item1, cell.Item2, cost, _goalWx, _goalWy);
+                searchingAroundHazard = TrapEscape.Busy;
+                if (searchingAroundHazard) hazardSearchStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+                retreating = dispatched;
+                if (searchingAroundHazard || retreating) return true;
+            }
+            return false;
+        }
+
         // per-frame driver (called from SetControls). When the current window finishes (or none running), plan the
         // next window from the real position and dispatch it. The existing TickSteps/ApplyControls execute it.
         // 【异常不许静默】。SetControls 外层会把抛出来的东西吞掉,现象就是人每帧重试同一条边、
@@ -374,7 +512,7 @@ namespace TerraBlind
             if (!Active) return;
             var p = Main.LocalPlayer;
             if (p == null || !p.active) { Stop(); return; }
-            if (AvoidPressurePlates && TerrainInspection.NavigationHazard(pressureOnly: true) is { } plates)
+            if (hazards == null && AvoidPressurePlates && TerrainInspection.NavigationHazard(pressureOnly: true) is { } plates)
             {
                 PressurePlateStop = plates;
                 LastStop = "pressure_plate_guard";
@@ -396,12 +534,21 @@ namespace TerraBlind
                 return;
             }
             _waitOn = "";
+            if (hazards != null)
+            {
+                hazards.Observe(p);
+                if (hazards.Nearby.Length > 0 && !StateSpacePlanner.RemainingMotionSafe(p, hazards.Nearby))
+                { RecoverHazard(p); return; }
+                if (TickHazardRecovery(p)) return;
+            }
             if (!_fieldReady)
             {
                 var destination = new Vector2(_goalWx * 16 + 8 - p.width / 2f, (_goalWy + 1) * 16 - p.height);
                 if (_mode == Mode.Reach) destination.Y = p.position.Y;
                 if ((_mode == Mode.Snap || _mode == Mode.Stand || _mode == Mode.Reach && !CanReachGoal(p))
-                    && VanillaContactRegion.TryWalk(p, destination, out var input))
+                    && VanillaContactRegion.TryWalk(p, destination, out var input)
+                    && (hazards == null || NavigationHazards.EdgeSafe(hazards.Nearby, p.position,
+                        new Vector2(p.position.X + System.Math.Clamp(destination.X - p.position.X, -160, 160), p.position.Y), null, null)))
                 {
                     VanillaPrediction.ApplyInput(p, new VanillaPrediction.Input(input));
                     if (!_startupWalkReported)
@@ -492,6 +639,11 @@ namespace TerraBlind
 
             if (VanillaNavBridge.Enabled)
             {
+                if (hazards?.Nearby.Length > 0)
+                {
+                    StopAtHazard("native_bridge_hazard_prediction_unavailable");
+                    return;
+                }
                 VanillaNavBridge.Tick(p, _goalWx, _goalWy, _mode == Mode.Stand);
                 return;
             }
@@ -627,6 +779,8 @@ namespace TerraBlind
             long stepStarted = System.Diagnostics.Stopwatch.GetTimestamp();
             var res = StateSpacePlanner.StepAlongField(_goalWx, _goalWy);
             NavigationLatency.Search(System.Diagnostics.Stopwatch.GetElapsedTime(stepStarted).TotalMilliseconds, "first_segment");
+            if (res?.BlockedByHazard == true && hazards != null)
+            { RecoverHazard(p); return; }
             if (res?.BlockedByCycle == true)
             { RecoverNoProgress(p, cell, "local_route_cycle"); return; }
             // 贪心当场承认走不动(物理候选没一个降 H)。这是它的理论缺陷,补丁修不好。
@@ -710,6 +864,8 @@ namespace TerraBlind
         {
             var player = Main.LocalPlayer;
             var target = (res.GoalWx, res.GoalWy);
+            if (hazards?.Known.Length > 0 && res.Steps.Exists(step => !NavigationHazards.StepSafe(hazards.Known, player.position, step)))
+            { RecoverHazard(player); return; }
             if (BlocksCycleEdge(player, cell, target))
             { RecoverNoProgress(player, cell, "local_route_cycle"); return; }
             BeginAttempt(player);

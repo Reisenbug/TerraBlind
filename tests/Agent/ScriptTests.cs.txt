@@ -4767,7 +4767,7 @@ static class ScriptTests
                 int starts = 0;
                 HttpServerSystem.Handler = (path, payload) =>
                 {
-                    if (path == "/nav_recede") { starts++; RecedingNav.Active = true; }
+                    if (path == "/nav_recede") { starts++; RecedingNav.Active = true; RecedingNav.PressurePlateStop = null; }
                     if (path == "/nav_recede_done")
                     {
                         if (starts == 1 || scenario is "repeated" or "relocated_repeated")
@@ -4797,6 +4797,12 @@ static class ScriptTests
                             return (200, new JsonObject { ["done"] = false, ["status"] = "failed",
                                 ["reason"] = scenario == "different_failure" ? "engine_route_failed" : "stopped" }.ToJsonString());
                         }
+                        if (scenario == "remaining_trap")
+                        {
+                            RecedingNav.Active = false;
+                            RecedingNav.PressurePlateStop = TerrainInspection.NavigationHazard();
+                            return (200, "{\"done\":false,\"status\":\"failed\",\"reason\":\"hazard_route_blocked\"}");
+                        }
                         player.position = new System.Numerics.Vector2(320, 160); RecedingNav.Active = false;
                         return (200, "{\"done\":true,\"status\":\"done\"}");
                     }
@@ -4811,11 +4817,11 @@ static class ScriptTests
                 }
                 var result = await pending;
                 Check(scenario != "remaining_trap" || result["error"]?.ToString() == "navigation_near_trap"
-                    && result["trap_tiles"]?[0]?["x"]?.GetValue<int>() == 12 && result["contact_escape"] != null,
-                    "cleared contact masked the still-present trap and prevented the correct repair: " + result);
-                Check(starts == (scenario is "cleared" or "naturally_cleared" or "predicted_cleared" or "relocated" or "relocated_repeated" or "repeated" ? 2 : 1)
+                    && result["trap_tiles"]?[0]?["x"]?.GetValue<int>() == 12 && result["verified_clearances"]?.AsArray().Count == 1,
+                    "a blocked resumed route lost its trap or verified clearance evidence: " + result);
+                Check(starts == (scenario is "cleared" or "naturally_cleared" or "predicted_cleared" or "relocated" or "relocated_repeated" or "repeated" or "remaining_trap" ? 2 : 1)
                     && (result["done"]?.GetValue<bool>() == true) == (scenario is "cleared" or "naturally_cleared" or "predicted_cleared" or "relocated")
-                    && (result["verified_clearances"]?.AsArray().Count ?? 0) == (scenario is "cleared" or "naturally_cleared" or "predicted_cleared" or "relocated" or "relocated_repeated" or "repeated" ? 1 : 0),
+                    && (result["verified_clearances"]?.AsArray().Count ?? 0) == (scenario is "cleared" or "naturally_cleared" or "predicted_cleared" or "relocated" or "relocated_repeated" or "repeated" or "remaining_trap" ? 1 : 0),
                     "clearance continuation hid failure, replayed an unchanged site or discarded verified progress: " + scenario + " " + result);
             }
             Console.WriteLine("PASS: native controller clearance resumes the same navigation intent after verified world change; unresolved, repeated and unrelated failures retain evidence");
@@ -4826,6 +4832,7 @@ static class ScriptTests
             AgentTools.LastContactEscape = null; AgentTools.ContactEscapeActive = false;
             Terraria.Main.tile[30, 30] = savedTile; player.position = position; player.dead = dead; player.suffocating = suffocating;
             Terraria.Main.tile[12, 11] = savedTrap;
+            RecedingNav.PressurePlateStop = null;
             Terraria.Collision.HurtTest = hurtTest;
             HttpServerSystem.Handler = originalHttp; agent.Unload();
         }

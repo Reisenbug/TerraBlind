@@ -1598,7 +1598,10 @@ public static partial class AgentTools
     internal static bool Rejected(JsonObject result) => result != null && (result["error"] != null ||
         result["ok"]?.ToString() == "false" || result["accepted"]?.ToString() == "false");
 
-    internal static Task<JsonObject> Call(string path, JsonObject args, CancellationToken token) => NativeAgent.OnMain(() =>
+    internal static Task<JsonObject> Call(string path, JsonObject args, CancellationToken token)
+        => NativeAgent.OnMain(() => CallOnMain(path, args, token), token);
+
+    static JsonObject CallOnMain(string path, JsonObject args, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (path == "/act" && args?["combat_candidate"] != null)
@@ -1613,7 +1616,7 @@ public static partial class AgentTools
         if (response.Status < 400 && path is "/swap" or "/quick_heal")
             WorldFramesRequired = Math.Max(WorldFramesRequired, 2);
         return result;
-    }, token);
+    }
 
     internal static int WorldFramesRequired;
 
@@ -4288,11 +4291,7 @@ public static partial class AgentTools
         JsonObject escapeBefore = null;
         bool avoidPlates = Bool(args, "avoid_pressure_plates");
         var acceptedTraps = avoidPlates ? null : args["accepted_traps"]?.AsArray();
-        JsonObject NearbyHazard() => TerrainInspection.NavigationHazard(acceptedTraps, deferPressure: avoidPlates)
-            ?? (avoidPlates ? TerrainInspection.NavigationHazard(pressureOnly: true) : null);
-        var hazard = await NativeAgent.OnMain(() =>
-        { escapeBefore = LastContactEscape; return NearbyHazard(); }, token);
-        if (hazard != null) return hazard;
+        escapeBefore = await NativeAgent.OnMain(() => LastContactEscape, token);
         var request = await NativeAgent.OnMain(() =>
         {
             int x = Int(args, "x"), y = Int(args, "y");
@@ -4328,15 +4327,20 @@ public static partial class AgentTools
         int? boost = request["tool_reach_boost"]?.GetValue<int>();
         bool CanReach(Player player) => boost is int range
             ? Reach.CanMine(player, gx, gy, range) : Reach.CanInteract(player, gx, gy);
-        Task<JsonObject> StartRoute(CancellationToken ct) => boost is int range
-            ? NativeAgent.OnMain(() =>
+        Task<JsonObject> StartRoute(CancellationToken ct) => NativeAgent.OnMain(() =>
+        {
+            if (boost is int range)
             {
                 if (!ControlAllows(ControlBehavior.Navigation, ControlChannels.All, delegated: true))
                     return new JsonObject { ["error"] = "agent_navigation_forbidden" };
                 RecedingNav.Start(gx, gy, RecedingNav.Mode.Reach, avoidPlates, range);
+                RecedingNav.TrackHazards(acceptedTraps);
                 return new JsonObject { ["ok"] = true };
-            }, ct)
-            : Call("/nav_recede", request, ct);
+            }
+            var started = CallOnMain("/nav_recede", request, ct);
+            if (!Rejected(started)) RecedingNav.TrackHazards(acceptedTraps);
+            return started;
+        }, ct);
         var clearances = new JsonArray();
         var clearedSites = new HashSet<string>();
         var clock = Stopwatch.StartNew();
@@ -4420,8 +4424,11 @@ public static partial class AgentTools
             {
                 long sampleStarted = Stopwatch.GetTimestamp();
                 var frozenAtSample = NativeAgent.FrozenTime();
-                await ReactAtBoundary(token, PauseRoute, ResumeRoute, new JsonObject { ["tool"] = "nav_to", ["args"] = args.DeepClone() });
-                await TryPassingCrystal(arrived: false);
+                if (!await NativeAgent.OnMain(() => RecedingNav.HazardRecoveryActive, token))
+                {
+                    await ReactAtBoundary(token, PauseRoute, ResumeRoute, new JsonObject { ["tool"] = "nav_to", ["args"] = args.DeepClone() });
+                    await TryPassingCrystal(arrived: false);
+                }
                 if (reactions?.NavigationConditionMet == true)
                     return new JsonObject { ["outcome"] = "condition_met", ["condition_met"] = true };
                 return await NativeAgent.OnMain(() =>
@@ -4448,12 +4455,11 @@ public static partial class AgentTools
                             ["reason"] = "goal_has_no_traversable_neighbor", ["field_cells"] = field.Count,
                             ["target"] = new JsonObject { ["x"] = gx, ["y"] = gy }, ["elapsed_seconds"] = elapsed };
                 }
-                var trap = NearbyHazard();
-                if (trap != null) return trap;
                 if (player.suffocating)
                     return new JsonObject { ["error"] = "navigation_suffocating", ["outcome"] = "unsafe",
                         ["hp"] = player.statLife, ["pos"] = new JsonObject { ["x"] = player.position.X, ["y"] = player.position.Y },
                         ["detail"] = "原生人物已窒息；停止路线，先脱困再恢复。" };
+                if (RecedingNav.HazardRecoveryActive) return null;
                 int px = (int)player.Center.X / 16, py = (int)player.Center.Y / 16;
                 var terrain = new Dictionary<int, long>();
                 for (int x = px - 4; x <= px + 4; x++)
@@ -4475,15 +4481,13 @@ public static partial class AgentTools
             if (!escaped) break;
             while (await NativeAgent.OnMain(() => ContactEscapeActive && !Main.LocalPlayer.dead, token))
                 await NativeAgent.NextUpdate(token);
-            JsonObject remainingHazard = null;
             var clearance = await NativeAgent.OnMain(() =>
             {
                 var escape = LastContactEscape;
                 var player = Main.LocalPlayer;
                 if (!player.dead && !player.suffocating && player.gills && Text(escape, "status") == "air_protected")
                 {
-                    remainingHazard = NearbyHazard();
-                    if (remainingHazard != null || !clearedSites.Add("gills")) return null;
+                    if (!clearedSites.Add("gills")) return null;
                     escapeBefore = escape;
                     var air = (JsonObject)escape.DeepClone();
                     air["resume_reason"] = "gills_active";
@@ -4491,8 +4495,6 @@ public static partial class AgentTools
                 }
                 if (player.dead || player.suffocating || Text(escape, "status") != "controls_released"
                     || !Bool(escape, "contact_clear") || Collision.HurtTiles(player.position, player.width, player.height, player).type >= 0) return null;
-                remainingHazard = NearbyHazard();
-                if (remainingHazard != null) return null;
                 var hazards = (escape["hazard_tiles"] as JsonArray)?.OfType<JsonObject>().ToList() ?? new List<JsonObject>();
                 if (escape["predicted_tile"] is JsonObject predicted && !hazards.Any(tile =>
                     Int(tile, "x") == Int(predicted, "x") && Int(tile, "y") == Int(predicted, "y") && Int(tile, "type") == Int(predicted, "type")))
@@ -4516,7 +4518,6 @@ public static partial class AgentTools
             }, token);
             if (clearance == null || seconds > 0 && clock.Elapsed.TotalSeconds >= seconds)
             {
-                if (remainingHazard != null) result = remainingHazard;
                 break;
             }
             clearances.Add(clearance);
@@ -4526,8 +4527,8 @@ public static partial class AgentTools
         return await NativeAgent.OnMain(() =>
         {
             var p = Main.LocalPlayer;
-            if (avoidPlates && Text(result, "reason") == "pressure_plate_guard"
-                && RecedingNav.PressurePlateStop is JsonObject plateStop) return (JsonObject)plateStop.DeepClone();
+            if (Text(result, "reason") is "pressure_plate_guard" or "hazard_route_blocked"
+                && RecedingNav.PressurePlateStop is JsonObject plateStop) result = (JsonObject)plateStop.DeepClone();
             if (clearances.Count > 0) result["verified_clearances"] = clearances;
             if (!Bool(result, "done") && LastContactEscape != null && !ReferenceEquals(escapeBefore, LastContactEscape))
             {

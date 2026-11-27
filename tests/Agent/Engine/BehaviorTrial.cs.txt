@@ -7097,6 +7097,11 @@ public sealed partial class BehaviorTrial : ModSystem
             return;
         }
         string airPocketRegions = Environment.GetEnvironmentVariable("TB_AIR_POCKET_REGIONS");
+        if (Environment.GetEnvironmentVariable("TB_NAV_HAZARD_CASES") is { } hazardCases)
+        {
+            await NavigationHazardCases(setup.Bot, hazardCases);
+            return;
+        }
         if (airPocketRegions is "1" or "inspect" or "extended" or "all" or "inspect_all")
         {
             await AirPocketRegions(setup.Bot, airPocketRegions);
@@ -7221,6 +7226,219 @@ public sealed partial class BehaviorTrial : ModSystem
                 return true;
             });
         }
+    }
+
+    async Task NavigationHazardCases(Player bot, string mode)
+    {
+        if (mode == "recorded_cactus")
+        {
+            void DisableSpawns(On_NPC.orig_SpawnNPC original) { }
+            On_NPC.SpawnNPC += DisableSpawns;
+            try { await RecordedCactusNavigation(bot); }
+            finally { On_NPC.SpawnNPC -= DisableSpawns; }
+            return;
+        }
+        var reports = new JsonArray();
+        var starts = new[] { "plate_below_floor", "low_ceiling_plate", "cactus_gap", "overhead_boulder", "upper_detour" };
+        var plates = new HashSet<Point>();
+        int triggered = 0;
+        void ObserveTrigger(On_Wiring.orig_HitSwitch original, int x, int y)
+        {
+            if (plates.Contains(new Point(x, y))) triggered++;
+            original(x, y);
+        }
+        On_Wiring.HitSwitch += ObserveTrigger;
+        try
+        {
+            foreach (string scenario in mode == "all" ? starts : new[] { mode })
+            {
+                var setup = await OnMain(() =>
+                {
+                    Halt.All(); AgentTools.NewTask(); MazeWand.InvalidateField();
+                    int left = Main.spawnTileX + 130, floor = Math.Max(30, Main.spawnTileY - 55);
+                    for (int x = left - 8; x <= left + 34; x++)
+                    for (int y = floor - 14; y <= floor + 5; y++)
+                    {
+                        var tile = Main.tile[x, y];
+                        tile.ClearEverything();
+                        if (y == floor || x == left - 8 || x == left + 34) tile.ResetToType(TileID.Stone);
+                        else if (y == floor - 14 || y == floor + 5) tile.ResetToType(TileID.Stone);
+                    }
+                    int tx = left + 5, ty = floor - 1;
+                    int hx = tx, hy = ty;
+                    bool preserve = scenario is "plate_below_floor" or "cactus_gap" or "overhead_boulder" or "upper_detour";
+                    StateSpacePlanner.PreserveTerrain = preserve;
+                    if (scenario == "low_ceiling_plate")
+                        for (int x = left - 7; x < left + 34; x++) Main.tile[x, floor - 4].ResetToType(TileID.Stone);
+                    if (scenario == "plate_below_floor")
+                    {
+                        hy = floor + 2;
+                        Main.tile[tx, hy + 1].ResetToType(TileID.Stone);
+                    }
+                    if (scenario is "cactus_gap" or "overhead_boulder")
+                    {
+                        hy = scenario == "cactus_gap" ? floor - 2 : floor - 5;
+                        hx = left + 3;
+                        Main.tile[hx, hy].ResetToType(scenario == "cactus_gap" ? TileID.RollingCactus : TileID.Boulder);
+                        Main.tile[hx, hy + 1].ResetToType(scenario == "cactus_gap" ? TileID.RollingCactus : TileID.Stone);
+                        if (scenario == "cactus_gap")
+                            for (int dx = 0; dx < 2; dx++)
+                            for (int dy = 0; dy < 2; dy++)
+                            {
+                                var tile = Main.tile[hx + dx, hy + dy];
+                                tile.ResetToType(TileID.RollingCactus);
+                                tile.TileFrameX = (short)(dx * 18); tile.TileFrameY = (short)(dy * 18);
+                            }
+                        if (scenario == "cactus_gap")
+                            for (int dx = 0; dx < 2; dx++)
+                            {
+                                Main.tile[hx + dx, floor].ResetToType(TileID.Sand);
+                                Main.tile[hx + dx, floor + 1].ResetToType(TileID.Stone);
+                            }
+                        else
+                            for (int dx = 0; dx < 2; dx++)
+                            {
+                                for (int dy = 0; dy < 2; dy++)
+                                {
+                                    var tile = Main.tile[hx + dx, hy + dy];
+                                    tile.ResetToType(TileID.Boulder);
+                                    tile.TileFrameX = (short)(dx * 18); tile.TileFrameY = (short)(dy * 18);
+                                }
+                                Main.tile[hx + dx, hy + 2].ResetToType(TileID.Stone);
+                            }
+                    }
+                    else
+                    {
+                        Main.tile[hx, hy].ResetToType(TileID.PressurePlates);
+                        Main.tile[hx, hy].TileFrameY = 36;
+                        if (scenario == "upper_detour")
+                            for (int x = left - 3; x <= left + 12; x++)
+                                Main.tile[x, floor - 4].ResetToType(TileID.Stone);
+                    }
+                    for (int x = left - 8; x <= left + 33; x++)
+                    for (int y = floor - 13; y <= floor + 4; y++) WorldGen.TileFrame(x, y, false);
+                    ushort expected = Main.tile[hx, hy].TileType;
+                    if (!Main.tile[hx, hy].HasUnactuatedTile) throw new InvalidOperationException("fixture hazard not placed: " + scenario);
+                    plates.Clear(); triggered = 0;
+                    if (expected == TileID.PressurePlates) plates.Add(new Point(hx, hy));
+                    foreach (var item in bot.inventory) item.TurnToAir();
+                    bot.inventory[0].SetDefaults(ItemID.CopperPickaxe);
+                    bot.selectedItem = 0;
+                    bot.position = new Vector2(left * 16 + 8 - bot.width / 2, floor * 16 - bot.height);
+                    bot.velocity = Vector2.Zero; bot.statLife = 100;
+                    bot.fallStart = bot.fallStart2 = (int)(bot.position.Y / 16);
+                    bot.AddBuff(BuffID.Shine, 600, quiet: true);
+                    if (Environment.GetEnvironmentVariable("TB_NAV_HAZARD_FAST") == "1") fastAirPocketTrial = Main.superFast = true;
+                    return (X: left + (scenario == "overhead_boulder" ? -7 : 15), Y: ty, Hx: hx, Hy: hy, Type: expected,
+                        Start: bot.position, Tick: Main.GameUpdateCount);
+                });
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(18));
+                var travel = AgentTools.Execute("nav_to", new JsonObject { ["x"] = setup.X, ["y"] = setup.Y,
+                    ["mode"] = "travel", ["avoid_pressure_plates"] = true }, timeout.Token);
+                int? firstInput = null;
+                float highest = setup.Start.Y, leftmost = setup.Start.X, furthest = 0;
+                string error = null;
+                JsonObject outcome = null;
+                try
+                {
+                    while (!travel.IsCompleted)
+                    {
+                        var frame = await OnMain(() => (Tick: Main.GameUpdateCount, bot.position, bot.controlLeft, bot.controlRight,
+                            bot.controlJump, bot.controlUseItem, Dead: bot.dead));
+                        int elapsed = (int)(frame.Tick - setup.Tick);
+                        if (frame.controlLeft || frame.controlRight || frame.controlJump || frame.controlUseItem) firstInput ??= elapsed;
+                        highest = Math.Min(highest, frame.position.Y);
+                        leftmost = Math.Min(leftmost, frame.position.X);
+                        furthest = Math.Max(furthest, Vector2.Distance(frame.position, setup.Start));
+                        if (elapsed > 720 || frame.Dead) { timeout.Cancel(); break; }
+                    }
+                    outcome = JsonNode.Parse(await travel)!.AsObject();
+                }
+                catch (OperationCanceledException) { error = "timeout_or_dead"; }
+                var report = await OnMain(() =>
+                {
+                    bool removed = !Main.tile[setup.Hx, setup.Hy].HasUnactuatedTile || Main.tile[setup.Hx, setup.Hy].TileType != setup.Type;
+                    bool reached = outcome?["done"]?.GetValue<bool>() == true
+                        && (scenario == "overhead_boulder" ? bot.Center.X < setup.Start.X : bot.Center.X > (setup.Hx + 2) * 16);
+                    bool usedDetour = scenario != "upper_detour" || setup.Start.X - leftmost >= 48 && setup.Start.Y - highest >= 64;
+                    return new JsonObject { ["case"] = scenario, ["ok"] = reached && !bot.dead && bot.statLife == 100
+                        && triggered == 0 && firstInput is < 60 && usedDetour && (scenario == "low_ceiling_plate" || !removed),
+                        ["arrived"] = reached, ["switch_hits"] = triggered, ["removed"] = removed, ["hp"] = bot.statLife,
+                        ["first_input_frame"] = firstInput, ["frames"] = Main.GameUpdateCount - setup.Tick,
+                        ["highest_delta_px"] = setup.Start.Y - highest, ["backtrack_px"] = setup.Start.X - leftmost,
+                        ["furthest_px"] = furthest, ["end"] = bot.position.ToString(),
+                        ["error"] = error, ["result"] = outcome };
+                });
+                reports.Add(report);
+                Console.WriteLine("NAV_HAZARD_RESULT " + report.ToJsonString());
+                File.WriteAllText(Path.Combine(Main.SavePath, "navigation-hazards.json"), reports.ToJsonString());
+            }
+        }
+        finally { On_Wiring.HitSwitch -= ObserveTrigger; }
+        if (reports.Any(report => report?["ok"]?.GetValue<bool>() != true)) throw new Exception("navigation hazard fixture failed");
+    }
+
+    async Task RecordedCactusNavigation(Player bot)
+    {
+        const int x = 1553, trapX = 1558, trapY = 543;
+        var start = await OnMain(() =>
+        {
+            Halt.All(); AgentTools.NewTask(); MazeWand.InvalidateField();
+            foreach (var npc in Main.npc)
+                if (npc.active && !npc.friendly) npc.active = false;
+            if (!Main.tile[trapX, trapY].HasUnactuatedTile || Main.tile[trapX, trapY].TileType != TileID.RollingCactus)
+                throw new InvalidOperationException("recorded rolling cactus missing");
+            var recorded = new Vector2(x * 16 + 8 - bot.width / 2, 545 * 16 - bot.height);
+            var positions = from dx in Enumerable.Range(-12, 17)
+                            from dy in Enumerable.Range(-12, 25)
+                            let offset = new Vector2(dx * 4, dy * 4)
+                            orderby offset.LengthSquared()
+                            select recorded + offset;
+            bot.position = positions.First(pos => VanillaContactRegion.SafeBody(pos, bot.width, bot.height)
+                && Collision.TileCollision(pos, Vector2.UnitY, bot.width, bot.height).Y < 1);
+            bot.velocity = Vector2.Zero; bot.statLife = 100;
+            bot.fallStart = bot.fallStart2 = (int)(bot.position.Y / 16);
+            bot.inventory[1].SetDefaults(ItemID.CopperPickaxe);
+            bot.AddBuff(BuffID.Shine, 600, quiet: true);
+            if (Environment.GetEnvironmentVariable("TB_NAV_HAZARD_FAST") == "1") fastAirPocketTrial = Main.superFast = true;
+            return (Pos: bot.position, Tick: Main.GameUpdateCount);
+        });
+        using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(18));
+        var action = AgentTools.Execute("nav_to", new JsonObject { ["x"] = 1501, ["y"] = 736,
+            ["mode"] = "use", ["tool_slot"] = 1 }, cancel.Token);
+        int? firstInput = null;
+        float furthest = 0;
+        JsonObject report;
+        while (true)
+        {
+            report = await OnMain(() =>
+            {
+                int elapsed = (int)(Main.GameUpdateCount - start.Tick);
+                if (bot.controlLeft || bot.controlRight || bot.controlJump || bot.controlUseItem) firstInput ??= elapsed;
+                bool intact = Main.tile[trapX, trapY].HasUnactuatedTile && Main.tile[trapX, trapY].TileType == TileID.RollingCactus;
+                furthest = Math.Max(furthest, Vector2.Distance(start.Pos, bot.position));
+                bool passedCactus = bot.position.X > (trapX + 2) * 16 + 16;
+                if (!action.IsCompleted && !bot.dead && elapsed < 600 && !passedCactus) return null;
+                return new JsonObject { ["case"] = "recorded_cactus", ["passed_cactus"] = passedCactus,
+                    ["route_still_running"] = RecedingNav.Active && !action.IsCompleted, ["cactus_intact"] = intact,
+                    ["first_input_frame"] = firstInput, ["frames"] = elapsed, ["furthest_px"] = furthest, ["start"] = start.Pos.ToString(),
+                    ["end"] = bot.position.ToString(), ["hp"] = bot.statLife };
+            });
+            if (report != null) break;
+        }
+        bool ended = action.IsCompleted;
+        cancel.Cancel();
+        try { if (ended) report["result"] = JsonNode.Parse(await action); else await action; }
+        catch (OperationCanceledException) { }
+        bool safeFailure = report["result"] is JsonObject failed && failed["error"]?.ToString() == "navigation_near_trap"
+            && failed["trap_tiles"] is JsonArray traps && traps.Any(tile => tile?["x"]?.GetValue<int>() == trapX
+                && tile?["y"]?.GetValue<int>() == trapY);
+        report["ok"] = report["hp"].GetValue<int>() == 100 && report["cactus_intact"].GetValue<bool>()
+            && firstInput is < 120 && furthest >= 16
+            && (safeFailure || report["passed_cactus"].GetValue<bool>() && report["route_still_running"].GetValue<bool>());
+        Console.WriteLine("NAV_HAZARD_RESULT " + report.ToJsonString());
+        File.WriteAllText(Path.Combine(Main.SavePath, "navigation-hazards.json"), new JsonArray(report).ToJsonString());
+        if (report["ok"]?.GetValue<bool>() != true) throw new Exception("recorded cactus navigation failed");
     }
 
     async Task AirPocketRegions(Player bot, string mode)

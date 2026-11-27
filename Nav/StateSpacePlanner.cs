@@ -176,6 +176,8 @@ namespace TerraBlind
             public float BestPx, BestPy, BestDx, BestDy;
             public float StartPx, StartPy; // the player position this plan was computed from (for lookahead frame realignment)
             public bool Partial;           // true = this leg stops at the nearest grounded node, NOT the final goal (roll again from there)
+            internal bool BlockedByHazard;
+            internal bool RequireFrameReplay;
             public List<(float px, float py)> Explored = new();
             public int GoalWx, GoalWy; // goal after snapping to a standable cell
             public List<ExecStep> Steps = new(); // ordered edges for edge-by-edge execution (frame replay or pillar macro)
@@ -255,6 +257,8 @@ namespace TerraBlind
         // 改成显式传递后可重入:执行器跨帧持一个 ctx,后台 lookahead 用自己的。
         public class PlanCtx
         {
+            internal NavigationHazards.Trap[] Hazards;
+            internal bool HazardBlocked;
             public Dictionary<(int, int), int> DistField;
             public Dictionary<(int, int), int> BlockH;
             // 每个节点【走到这儿为止】铺出来的桥面。不记的话从桥头起跳的模拟会认为脚下没地,
@@ -275,7 +279,7 @@ namespace TerraBlind
         internal static SSResult PlanWithCancellation(System.Threading.CancellationToken cancellation, int goalWx, int goalWy, (float px, float py, float vx)? startOverride = null, int fieldGoalWx = -1, int fieldGoalWy = -1, int maxExp = MaxExpansions, int goalSnapCap = int.MaxValue, float fCutoffMul = 0f, bool coarseStates = false)
         {
             cancellation.ThrowIfCancellationRequested();
-            var ctx = new PlanCtx { Coarse = coarseStates };
+            var ctx = new PlanCtx { Coarse = coarseStates, Hazards = RecedingNav.HazardSnapshot };
             var sw = System.Diagnostics.Stopwatch.StartNew();
             var res = new SSResult();
             var p = Main.LocalPlayer;
@@ -751,6 +755,9 @@ namespace TerraBlind
                         && AgentTools.Control.ForbiddenAt(ControlBehavior.Placement, frame.PlaceCx, frame.PlaceCy)) == true)
                     continue;
                 if (Predicates.IsLava(ex, ey)) continue;                      // 落点本身就是岩浆
+                if (!NavigationHazards.EdgeSafe(ctx.Hazards, new Vector2(cur.Px, cur.Py), new Vector2(e.next.Px, e.next.Py),
+                    e.frames, e.digTiles, e.next.Vx))
+                { ctx.HazardBlocked = true; continue; }
                 if (e.frames != null && !FallSafety.SafeTrajectory(Main.LocalPlayer,
                     new Microsoft.Xna.Framework.Vector2(cur.Px, cur.Py), e.frames)) continue;
                 // 自造落脚点的边(pillar/长bridge)不受限,拦的是指望那儿本来就有地的 walk/jump/fall。
@@ -2296,6 +2303,28 @@ namespace TerraBlind
             return controls.ToArray();
         }
 
+        internal static bool RemainingMotionSafe(Player player, NavigationHazards.Trap[] traps)
+        {
+            if (_walkActive)
+                return NavigationHazards.EdgeSafe(traps, player.position,
+                    new Vector2(_walkTargetCx * 16 + 8 - player.width / 2f, player.position.Y), null, null);
+            if (_execFrames == null && ExecRunning && LastExecResult != null
+                && !LastExecResult.Steps.TrueForAll(step => NavigationHazards.StepSafe(traps, player.position, step))) return false;
+            if (_execFrames == null || _execIdx >= _execFrames.Count)
+                return NavigationHazards.CoastSafe(traps, player.position, player.velocity.X, player.width, player.height);
+            Vector2 predicted = _execIdx == 0 ? player.position : new Vector2(_execFrames[_execIdx - 1].Px, _execFrames[_execIdx - 1].Py);
+            Vector2 previous = player.position, drift = player.position - predicted;
+            for (int i = _execIdx; i < _execFrames.Count && i < _execIdx + 12; i++)
+            {
+                var frame = _execFrames[i];
+                Vector2 next = frame.Place && frame.Px == 0 && frame.Py == 0 ? previous : new Vector2(frame.Px, frame.Py) + drift;
+                if (!NavigationHazards.BodySafe(traps, previous, next, player.width, player.height)) return false;
+                previous = next;
+            }
+            return _execIdx + 12 < _execFrames.Count || NavigationHazards.CoastSafe(traps, previous,
+                _execFrames[^1].Vx, player.width, player.height);
+        }
+
         // 闭环走路:不开环重放计划帧(起点偏了会平移整条边),而是朝目标 X 按键、到位即止,自我纠正。
         // 到位【不】刹车:vx 要带进下一条边(跳跃需要助跑速度,别归零)。
         static bool _walkActive;
@@ -2521,7 +2550,7 @@ namespace TerraBlind
             }
             // 同列的边也排除:WalkTick 只比 x,目标列就是脚下这列时 dx=0,第一帧自称到达,那几行垂直位移一步没做。
             // 同列纵向边 271 条错 114 条(42%),是其他边的 2.3 倍。排除 Down 同理。闭环不会按下键。
-            else if (_lastExecResult?.NativeVerified != true
+            else if (_lastExecResult?.NativeVerified != true && _lastExecResult?.RequireFrameReplay != true
                      && st.Frames != null && st.Frames.Count > 0 && st.TargetCx != StandCell(p.position.X, p.position.Y).cx
                      && !st.Frames.Exists(fr => fr.Place || fr.Jump || fr.Down
                          || MathF.Abs(fr.Vy) > 0.01f || MathF.Abs(fr.Py - p.position.Y) > 1f))
@@ -2794,7 +2823,7 @@ namespace TerraBlind
             var p = Main.LocalPlayer;
             if (p == null || !p.active) return null;
             var field = MazeWand.GetField(goalWx, goalWy);
-            var ctx = new PlanCtx { DistField = field };
+            var ctx = new PlanCtx { DistField = field, Hazards = RecedingNav.HazardSnapshot };
             var ph = PhysicsSimulator.Params.FromPlayer(p);
             // 向日葵漂移取证:Happy! buff 的加速本该已经在实时读的 maxRun/accRun 里。若落点在向日葵附近漂,
             // 说明这些值没跟上 buff 或者 buff 在边执行中途翻转。只在变化时打。
@@ -2904,6 +2933,7 @@ namespace TerraBlind
                 { bestDropTotal = total; bestDropCell = (ncx, ncy); }
                 jigglePool.Add(((next, frames, cost, pillar, digTiles), (ncx, ncy), nH, total));
             }
+            if (ctx.HazardBlocked && bestDropTotal == float.MaxValue) return new SSResult { BlockedByHazard = true };
             if (blockedByCycle && bestDropTotal == float.MaxValue) return new SSResult { BlockedByCycle = true };
             // 风险只在【选边】这一层加价,势能场一分不动 -- 场仍然是纯帧数,cost 还是一套
             if (jigglePool.Count > 0 && best != null && RiskLayer.Enabled)

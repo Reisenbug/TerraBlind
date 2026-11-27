@@ -810,6 +810,9 @@ namespace TerraBlind
         public static bool FieldReady = true;
         public static string LastStop = "";
         internal static JsonObject PressurePlateStop;
+        internal static bool HazardRecoveryActive => false;
+        internal static JsonArray NavigationAcceptedTraps;
+        internal static void TrackHazards(JsonArray accepted) => NavigationAcceptedTraps = accepted;
         public static int Interrupts;
         internal static void InterruptForSurvival() => Interrupts++;
         public static int Starts;

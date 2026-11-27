@@ -109,8 +109,11 @@ namespace TerraBlind
         internal static bool TryLocalEscape(Dictionary<(int, int), int> field, int curCx, int curCy, int curH, int goalWx, int goalWy)
             => TryEscape(field, curCx, curCy, curH, goalWx, goalWy, preferLocalExit: true);
 
+        internal static bool TryHazardDetour(Dictionary<(int, int), int> field, int curCx, int curCy, int curH, int goalWx, int goalWy)
+            => TryEscape(field, curCx, curCy, curH, goalWx, goalWy, preferLocalExit: true, hazardDetour: true);
+
         static bool TryEscape(Dictionary<(int, int), int> field, int curCx, int curCy, int curH,
-                              int goalWx, int goalWy, bool preferLocalExit)
+                              int goalWx, int goalWy, bool preferLocalExit, bool hazardDetour = false)
         {
             int minDrop = preferLocalExit ? 1 : MinDrop;
             if (Busy || curH < minDrop) return false;
@@ -120,7 +123,11 @@ namespace TerraBlind
             if (_fails >= MaxFails) return false;
 
             // PickTarget 里已经打了具体原因(可达区多大、区内最低 H 多少),这儿不再重复
-            var t = PickTarget(field, curCx, curCy, curH, preferLocalExit, minDrop);
+            bool nearbyGoal = hazardDetour && System.Math.Max(System.Math.Abs(goalWx - curCx), System.Math.Abs(goalWy - curCy)) <= 24
+                && field.ContainsKey((goalWx, goalWy));
+            (int x, int y)? t = nearbyGoal ? (goalWx, goalWy) : hazardDetour
+                ? PickHazardExit(field, curCx, curCy)
+                : PickTarget(field, curCx, curCy, curH, preferLocalExit, minDrop);
             if (t == null) return false;
             var target = t.Value;
             int tH = field[(target.x, target.y)];
@@ -137,12 +144,36 @@ namespace TerraBlind
             var cancellation = _searchCancellation.Token;
             _search = System.Threading.Tasks.Task.Run(() =>
             {
-                try { return StateSpacePlanner.PlanWithCancellation(cancellation, tx, ty, start, maxExp: Budget, goalSnapCap: 0, coarseStates: true); }
+                try { return StateSpacePlanner.PlanWithCancellation(cancellation, tx, ty, start,
+                    fieldGoalWx: hazardDetour ? goalWx : -1, fieldGoalWy: hazardDetour ? goalWy : -1,
+                    maxExp: hazardDetour ? 3000 : Budget, goalSnapCap: 0, coarseStates: true); }
                 catch (System.OperationCanceledException) { throw; }
                 catch (System.Exception e) { DiagLog.Write($"[escape] A* EXC {e.Message}"); return new StateSpacePlanner.SSResult(); }
             }, cancellation);
             DiagLog.Write($"[escape] A* 后台开搜 ({curCx},{curCy})→({tx},{ty})");
             return false;   // 这一帧没有路可派;调用方走 Commitment 兜底
+        }
+
+        static (int, int)? PickHazardExit(Dictionary<(int, int), int> field, int cx, int cy)
+        {
+            var p = Main.LocalPlayer;
+            var traps = RecedingNav.HazardSnapshot;
+            var obstacle = System.Linq.Enumerable.MinBy(traps,
+                tile => System.Math.Abs(cx - tile.X) + System.Math.Abs(cy - tile.Y));
+            int direction = cx <= obstacle.X ? 1 : -1;
+            (int, int)? best = null;
+            int bestH = int.MaxValue;
+            const int radius = 12;
+            for (int x = cx - radius; x <= cx + radius; x++)
+            for (int y = cy - radius; y <= cy + radius; y++)
+            {
+                if ((x - obstacle.X) * direction < 2 || !field.TryGetValue((x, y), out int h) || h >= bestH) continue;
+                var pos = new Microsoft.Xna.Framework.Vector2(x * 16 + 8 - p.width / 2f, (y + 1) * 16 - p.height);
+                if (!NavigationHazards.BodySafe(traps, pos, pos, p.width, p.height, requireClear: true)
+                    || !VanillaContactRegion.Supported(pos, p.width, p.height)) continue;
+                best = (x, y); bestH = h;
+            }
+            return best;
         }
 
         // 目标不能用 H 挑。H 正是骗人的那个东西。死胡同里 H 一路降到底,岔路口在回头方向 H 更高,

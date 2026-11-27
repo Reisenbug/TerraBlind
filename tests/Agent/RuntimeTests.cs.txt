@@ -1728,6 +1728,11 @@ static class RuntimeTests
             {
                 if (path == "/nav_recede") starts++;
                 if (path == "/act") repairs++;
+                if (path == "/nav_recede_done" && fail && trapYield)
+                {
+                    RecedingNav.PressurePlateStop = TerrainInspection.NavigationHazard();
+                    return (200, "{\"done\":false,\"status\":\"failed\",\"reason\":\"hazard_route_blocked\"}");
+                }
                 return (200, path == "/nav_recede_done" ? fail && repairs == 0 && !trapYield
                     ? new JsonObject { ["done"] = false, ["status"] = "failed", ["reason"] = "fixture_blocked", ["detail"] = detail }.ToJsonString()
                     : "{\"done\":false}" : path == "/act_status" ? "{\"active\":false}" : "{\"accepted\":true}");
@@ -3066,11 +3071,8 @@ static class RuntimeTests
                 Check(traps.Any(t => t["x"].GetValue<int>() == 4 && t["y"].GetValue<int>() == 6 && t["red_wire"].GetValue<bool>()),
                     "trap inspection lost trigger coordinates or wiring");
                 int starts = 0;
-                HttpServerSystem.Handler = (_, _) => { starts++; return (200, "{}"); };
-                var blocked = await Execute(AgentTools.Navigate(new JsonObject { ["x"] = 10, ["y"] = 6 }, default));
-                Check(blocked["error"].ToString() == "navigation_near_trap" && starts == 0,
-                    "nearby trap allowed navigation to acquire movement controls");
-                var accepted = blocked["trap_tiles"].DeepClone().AsArray();
+                var observed = TerrainInspection.NavigationHazard();
+                var accepted = observed["trap_tiles"].DeepClone().AsArray();
                 Check(TerrainInspection.NavigationHazard(accepted) == null,
                     "agent acceptance could not release the observed nearby trap guard");
                 HttpServerSystem.Handler = (path, _) =>
@@ -3078,9 +3080,12 @@ static class RuntimeTests
                     if (path == "/nav_recede") starts++;
                     return (200, "{\"done\":true,\"nav\":false}");
                 };
+                await Execute(AgentTools.Navigate(new JsonObject { ["x"] = 10, ["y"] = 6 }, default));
+                Check(starts == 1 && RecedingNav.NavigationAcceptedTraps == null,
+                    "observing a nearby hazard stopped the route before the native safety check");
                 await Execute(AgentTools.Navigate(new JsonObject { ["x"] = 10, ["y"] = 6,
                     ["accepted_traps"] = accepted.DeepClone() }, default));
-                Check(starts == 1 && TerrainInspection.NavigationHazard() != null,
+                Check(starts == 2 && JsonNode.DeepEquals(RecedingNav.NavigationAcceptedTraps, accepted) && TerrainInspection.NavigationHazard() != null,
                     "explicit trap acceptance failed to start navigation or leaked into later calls");
                 Game.tile[4, 6] = new Terraria.Tile { HasUnactuatedTile = true,
                     TileType = Terraria.ID.TileID.PressurePlates, TileFrameX = 18 };
@@ -3101,7 +3106,7 @@ static class RuntimeTests
                 Game.LocalPlayer.position = savedPosition; Game.tile[4, 6] = oldPlate;
                 Terraria.ID.TileID.Sets.TouchDamageImmediate[Terraria.ID.TileID.RollingCactus] = 0;
             }
-            Console.WriteLine("PASS: nearby trap stops before navigation and removing the trigger clears the guard");
+            Console.WriteLine("PASS: navigation owns nearby hazard handling and trap acceptance is scoped to the current route");
 
             AgentTools.LastDeath = new JsonObject { ["kind"] = "death", ["projectile_type"] = 727,
                 ["pos_tiles"] = new JsonObject { ["x"] = 12, ["y"] = 34 } };
@@ -3403,8 +3408,15 @@ static class RuntimeTests
                 try
                 {
                     approachedForMining = false;
+                    HttpServerSystem.Handler = (path, _) =>
+                    {
+                        if (path == "/nav_recede") return (200, "{\"ok\":true}");
+                        RecedingNav.PressurePlateStop = TerrainInspection.NavigationHazard(RecedingNav.NavigationAcceptedTraps);
+                        return (200, "{\"done\":false,\"status\":\"failed\",\"reason\":\"hazard_route_blocked\"}");
+                    };
                     var otherTrigger = await Execute(AgentTools.CollectTarget(12, 34, default));
-                    Check(!approachedForMining && otherTrigger?["navigation"]?["error"]?.ToString() == "navigation_near_trap",
+                    Check(!approachedForMining && otherTrigger?["navigation"]?["error"]?.ToString() == "navigation_near_trap"
+                        && RecedingNav.PressurePlateStop?["trap_tiles"]?[0]?["x"]?.GetValue<int>() == 13,
                         "intended trigger removal also accepted an unrelated nearby trap");
                 }
                 finally { Game.tile[13, 34] = default; }
