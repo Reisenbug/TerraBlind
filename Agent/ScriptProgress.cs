@@ -37,11 +37,32 @@ public sealed class ScriptProgress
     static bool IsReview(JsonNode value) => value is JsonObject result
         && (result["wake"] is JsonObject || result["status"]?.ToString() == "needs_review");
 
-    internal bool HasRevisedReviewContinuation(string source)
+    internal static JsonObject DeferredPayload(JsonObject value) => value["blocked"] as JsonObject ?? value["collection"] as JsonObject ?? value;
+
+    internal static bool RepairableDeferral(string outcome) => ActionTasks.SourceExhausted(outcome) || outcome == "navigation_no_progress";
+
+    static bool TypedDeferral(JsonObject value) => value["wake"] == null && value["error"] == null
+        && RepairableDeferral(DeferredPayload(value)["outcome"]?.ToString());
+
+    bool Settled => !running && last?["error"] == null && steps.Values.All(step => step["status"]?.ToString() == "completed");
+
+    internal bool HasRevisedDeferredContinuation(string source)
     {
-        lock (gate) return !running && executedSource != null && source != executedSource
-            && last?["error"] == null && IsReview(last?["value"])
-            && steps.Values.All(step => step["status"]?.ToString() == "completed");
+        lock (gate) return Settled && executedSource != null && source != executedSource && last?["value"] is JsonObject value
+            && (IsReview(value) || TypedDeferral(value));
+    }
+
+    internal JsonObject DeferredRepairEvidence()
+    {
+        lock (gate)
+        {
+            if (!Settled || last?["value"] is not JsonObject value || !TypedDeferral(value)) return null;
+            var blocked = DeferredPayload(value);
+            string reason = (blocked["reason"] ?? value["reason"])?.ToString();
+            return new JsonObject { ["outcome"] = blocked["outcome"].DeepClone(),
+                ["reason"] = reason?[..Math.Min(reason.Length, 256)],
+                ["completed_steps"] = new JsonArray(steps.Keys.Take(16).Select(id => (JsonNode)JsonValue.Create(id)).ToArray()) };
+        }
     }
 
     internal static bool Failed(JsonObject result) => result["error"] != null || result["ok"]?.ToString() == "false"

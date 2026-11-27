@@ -781,7 +781,7 @@ public static partial class AgentTools
         if (previous["status"]?.ToString() != "completed" && !plan["ready_steps"].AsArray().Any(n => n?.ToString() == owner)) return;
         bool verified = previous["status"]?.ToString() == "completed"
             || Plan.Advance(owner, AgentTaskEvidence.Measure)["verified"]?.GetValue<bool>() == true;
-        if (!verified && (DeferredNode(previous) || workflow?.HasRevisedReviewContinuation(previous["script"].ToString()) == true))
+        if (!verified && (DeferredNode(previous) || workflow?.HasRevisedDeferredContinuation(previous["script"].ToString()) == true))
         {
             if (startReadyWhileIdle) StartUntriedReadyNode(token);
             return;
@@ -880,7 +880,7 @@ public static partial class AgentTools
                 || continuedActions.Contains("idle:" + id + ":" + StepVersion(step))) continue;
             Workflows.TryGetValue(workflowId, out var workflow);
             if ((actions.Started.Contains(id) || workflow != null)
-                && workflow?.HasRevisedReviewContinuation(step["script"].ToString()) != true) continue;
+                && workflow?.HasRevisedDeferredContinuation(step["script"].ToString()) != true) continue;
             yield return step;
         }
     }
@@ -997,9 +997,12 @@ public static partial class AgentTools
         string workflowId = node["workflow"].ToString();
         if (!deferredNodes.TryGetValue(workflowId, out int deferredRevision)) return false;
         if (Workflows.TryGetValue(workflowId, out var workflow) && workflow.AwaitingReview)
-            return !workflow.HasRevisedReviewContinuation(node["script"].ToString());
+            return !workflow.HasRevisedDeferredContinuation(node["script"].ToString());
         return deferredRevision == Plan.ExecutionRevision(node["id"].ToString());
     }
+
+    internal static JsonObject DeferredRepairEvidence(JsonObject node) => DeferredNode(node)
+        && Workflows.TryGetValue(node["workflow"].ToString(), out var workflow) ? workflow.DeferredRepairEvidence() : null;
 
     static string NextPreparedNode(JsonObject plan, bool allowPreparation = true)
     {
@@ -1014,7 +1017,7 @@ public static partial class AgentTools
             && !Plan.NeedsPreparation(node["id"].ToString(), AgentTaskEvidence.Measure) && !DeferredNode(node)
             && (!Workflows.TryGetValue(node["workflow"].ToString(), out var workflow)
                 || workflow.HasPreparedContinuation(node["script"].ToString())
-                || workflow.HasRevisedReviewContinuation(node["script"].ToString())))?["id"]?.ToString();
+                || workflow.HasRevisedDeferredContinuation(node["script"].ToString())))?["id"]?.ToString();
         return executable ?? (allowPreparation && !deferred ? current : null);
     }
 
@@ -1024,9 +1027,9 @@ public static partial class AgentTools
             || result is not JsonObject receipt || receipt["error"] != null) return null;
         var value = receipt["value"] as JsonObject ?? receipt;
         if (value["wake"] != null || value["error"] != null) return null;
-        var outcome = (value["blocked"] as JsonObject ?? value["collection"] as JsonObject ?? value)["outcome"]?.ToString();
+        var outcome = ScriptProgress.DeferredPayload(value)["outcome"]?.ToString();
         bool needsReview = outcome == null && value["status"]?.ToString() == "needs_review";
-        if (!needsReview && !ActionTasks.SourceExhausted(outcome) && outcome != "navigation_no_progress") return null;
+        if (!needsReview && !ScriptProgress.RepairableDeferral(outcome)) return null;
         var plan = Plan.Snapshot();
         var blocked = plan["steps"].AsArray().FirstOrDefault(step => step["id"]?.ToString() == node);
         if (blocked == null) return null;
@@ -2688,7 +2691,7 @@ public static partial class AgentTools
                         Plan.Select(nodeId);
                         string workflowId = script["workflow"].ToString();
                         if (!temporary && Workflows.TryGetValue(workflowId, out var reviewed)
-                            && reviewed.HasRevisedReviewContinuation(script["code"].ToString()))
+                            && reviewed.HasRevisedDeferredContinuation(script["code"].ToString()))
                             deferredNodes.Remove(workflowId);
                         Watches.AcknowledgeExecutionStart(nodeId, Main.LocalPlayer.dead, Main.LocalPlayer.suffocating, Actions.Summary());
                         if (transientWorkflow && queuedScript)

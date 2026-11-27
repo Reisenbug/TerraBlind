@@ -497,6 +497,8 @@ public class NativeAgent : ModSystem
         if (successor) instructions += " Prepare for the supplied world_phase. Recheck the phase when the script runs. When the primary action depends on a later phase, include concrete, useful preparations with their own movement that can start in the current phase. Return {} if you have no such verified action."
             + " The host runs synchronous JavaScript. tool() and skill() return directly. Write plain statements without await or async wrappers."
             + SuccessorInventory;
+        if (facts["deferred_result"] != null)
+            instructions += " The supplied node yielded because of deferred_result. Use read-only observations to choose a different reachable source or approach. Preserve named completed checkpoints and write the remaining work only.";
         JsonObject proposal = null;
         int queryCount = 0;
         using var worker = new CodexAgent();
@@ -693,27 +695,30 @@ public class NativeAgent : ModSystem
         var player = Main.LocalPlayer;
         _preparationTick = now + 15;
         string owner = AgentTools.Actions.ActiveNode;
-        var opportunities = AgentTools.Plan.PreparationNodes(owner, AgentTaskEvidence.Measure, prefetchFollowing: true);
-        if (opportunities.Count == 0 && owner == null) return;
+        var opportunities = AgentTools.Plan.PreparationNodes(owner, AgentTaskEvidence.Measure, prefetchFollowing: true)
+            .Select(node => node.ToString()).ToHashSet();
         var graph = AgentTools.Plan.Snapshot();
         var ready = graph["ready_steps"].AsArray().Select(step => step.ToString()).ToHashSet();
         OfferActionFollowup(_parallel, graph, _goalOptions?["objective"], propose, token);
-        foreach (var node in opportunities)
+        foreach (var step in graph["steps"].AsArray().OfType<JsonObject>())
         {
-            string id = node.GetValue<string>();
+            string id = step["id"].ToString();
             if (id == owner) continue;
-            var step = graph["steps"].AsArray().OfType<JsonObject>().First(s => s["id"].ToString() == id);
-            string stamp = step["workflow"] + ":" + AgentTools.Plan.ExecutionRevision(id);
             bool dependenciesVerified = ready.Contains(id);
-            string offer = stamp + (dependenciesVerified ? ":ready" : ":waiting_dependencies");
-            if (!_parallel.CanOffer("dag:" + id, offer)) continue;
+            var recovery = dependenciesVerified ? AgentTools.DeferredRepairEvidence(step) : null;
+            if (recovery == null && !opportunities.Contains(id)) continue;
+            string stamp = AgentTools.StepVersion(step), key = "dag:" + id;
+            string offer = stamp + (recovery != null ? ":repair" : dependenciesVerified ? ":ready" : ":waiting_dependencies");
+            if (recovery != null) _parallel.CancelSuperseded(key, offer);
+            if (!_parallel.CanOffer(key, offer)) continue;
             var facts = new JsonObject { ["goal"] = graph["goal"]?.DeepClone(), ["active_node"] = owner,
                 ["node"] = step.DeepClone(), ["inventory"] = PvpInventory.Snapshot(),
                 ["dependencies_verified"] = dependenciesVerified, ["world_phase"] = Main.dayTime ? "day" : "night",
                 ["position_tiles"] = new JsonArray(Main.LocalPlayer.Center.X / 16, Main.LocalPlayer.Center.Y / 16),
                 ["tools"] = "Use find_tiles and other read-only tools now. Scripts can use nav_to, gather, collect_treasure, build_house, craft_to_slot, equip_item, task_step and existing skills with verified arguments." };
-            _parallel.Offer("dag:" + id, offer, ct => propose("successor", facts, ct),
-                answer => ApplySuccessor(id, stamp, answer), token);
+            if (recovery != null) facts["deferred_result"] = recovery;
+            _parallel.Offer(key, offer, ct => propose("successor", facts, ct),
+                answer => ApplySuccessor(id, stamp, answer, repair: recovery != null), token);
             DiagLog.Write($"[decision_prefetch] role=successor node={id} tick={now} active_node={owner}" +
                 $" movement={(Math.Abs(player.velocity.X) + Math.Abs(player.velocity.Y)):0.00}");
         }
@@ -909,17 +914,20 @@ public class NativeAgent : ModSystem
         return removed.Count > 0 ? new JsonObject { ["trashed"] = removed, ["slots_freed"] = removed.Count } : new JsonObject();
     }
 
-    internal static JsonObject ApplySuccessor(string id, string stamp, JsonObject answer)
+    internal static JsonObject ApplySuccessor(string id, string stamp, JsonObject answer, bool repair = false)
     {
         if (answer?["script"] is not JsonValue value || !value.TryGetValue<string>(out var code)
             || string.IsNullOrWhiteSpace(code) || code.Length > 10000 || AgentScript.PreparationOnly(code)) return new JsonObject();
         var plan = AgentTools.Plan.Snapshot();
         var step = plan["steps"].AsArray().OfType<JsonObject>().FirstOrDefault(s => s["id"].ToString() == id);
-        if (step == null || step["status"]?.ToString() == "completed" || step["preparation_only"]?.GetValue<bool>() != true
-            || stamp != step["workflow"] + ":" + AgentTools.Plan.ExecutionRevision(id)) return new JsonObject();
+        if (step == null || step["status"]?.ToString() == "completed" || stamp != AgentTools.StepVersion(step)) return new JsonObject();
+        if (repair ? AgentTools.Actions.ActiveNode == id || AgentTools.DeferredRepairEvidence(step) == null
+                || code.Trim() == step["script"].ToString().Trim() || !plan["ready_steps"].AsArray().Any(node => node?.ToString() == id)
+            : step["preparation_only"]?.GetValue<bool>() != true) return new JsonObject();
         new Acornima.Parser().ParseScript("(function(){\n" + code + "\n});");
         AgentTools.Plan.Revise(new JsonObject { ["expected_revision"] = plan["revision"].DeepClone(),
-            ["reason"] = "Prepared by parallel game agent", ["nodes"] = new JsonArray(new JsonObject { ["id"] = id, ["script"] = code }) }, AgentTaskEvidence.Measure);
+            ["reason"] = repair ? "Prepared repair during independent work" : "Prepared by parallel game agent",
+            ["nodes"] = new JsonArray(new JsonObject { ["id"] = id, ["script"] = code }) }, AgentTaskEvidence.Measure);
         return new JsonObject { ["prepared_node"] = id };
     }
 

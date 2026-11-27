@@ -586,11 +586,11 @@ static class RuntimeTests
         try
         {
             var before = AgentTools.Plan.Snapshot();
-            string Stamp(int index) => before["steps"][index]["workflow"] + ":0";
+            var stamps = before["steps"].AsArray().Select(AgentTools.StepVersion).ToArray();
             var proposal = new JsonObject { ["script"] = "return tool('nav_to',{x:80,y:70});" };
-            var route = NativeAgent.ApplySuccessor("route", Stamp(0), proposal);
-            var building = NativeAgent.ApplySuccessor("build", Stamp(1), proposal);
-            var stale = NativeAgent.ApplySuccessor("route", Stamp(0), new JsonObject { ["script"] = "return tool('nav_to',{x:1,y:2});" });
+            var route = NativeAgent.ApplySuccessor("route", stamps[0], proposal);
+            var building = NativeAgent.ApplySuccessor("build", stamps[1], proposal);
+            var stale = NativeAgent.ApplySuccessor("route", stamps[0], new JsonObject { ["script"] = "return tool('nav_to',{x:1,y:2});" });
             Check(route["prepared_node"]?.ToString() == "route" && building["prepared_node"]?.ToString() == "build"
                 && stale.Count == 0 && AgentTools.Plan.Snapshot()["steps"][0]["script"].ToString() == proposal["script"].ToString(),
                 "independent proposals lost a valid sibling or overwrote a revised node");
@@ -1643,17 +1643,26 @@ static class RuntimeTests
     {
         var handler = HttpServerSystem.Handler;
         int health = Game.LocalPlayer.statLifeMax;
+        bool navWasActive = RecedingNav.Active;
         var retained = AgentTools.Workflows.Keys.ToHashSet();
         try
         {
-            foreach (string outcome in new[] { "source_unavailable", "navigation_no_progress", "no_available_trees", "needs_review", "unsafe", "unchanged" })
+            foreach (string outcome in new[] { "prefetch", "source_unavailable", "navigation_no_progress", "no_available_trees", "needs_review", "unsafe", "unchanged" })
             {
                 AgentTools.Stop(); AgentTools.Actions.Reset(); AgentTools.Plan.Reset(); AgentTools.NewTask();
                 Game.LocalPlayer.statLifeMax = 100;
                 int dispatches = 0;
+                bool prefetch = outcome == "prefetch", releaseSibling = false;
                 HttpServerSystem.Handler = (path, _) =>
                 {
-                    if (path == "/act" && ++dispatches == 2) Game.LocalPlayer.statLifeMax = 120;
+                    if (path == "/act" && ++dispatches == 2 && !prefetch) Game.LocalPlayer.statLifeMax = 120;
+                    if (prefetch && path == "/nav_recede") { dispatches++; RecedingNav.Active = true; }
+                    if (prefetch && path == "/nav_recede_done")
+                    {
+                        if (releaseSibling) Game.LocalPlayer.statLifeMax = 120;
+                        return (200, releaseSibling ? "{\"done\":true}" : "{\"done\":false}");
+                    }
+                    if (prefetch && dispatches == 3) Game.LocalPlayer.statLifeMax = 200;
                     return (200, "{\"outcome\":\"done\",\"active\":false}");
                 };
                 var plan = JsonNode.Parse("""
@@ -1677,10 +1686,55 @@ static class RuntimeTests
                     });
                 if (outcome == "navigation_no_progress")
                     plan["steps"][0]["on_failure"] = "return {status:'needs_review',reason:'uncovered_failure'};";
+                const string checkpoint = "step('seen',()=>tool('act',{steps:[{keys:['right'],until:{frames:1}}]}));";
+                if (prefetch)
+                {
+                    plan["steps"].AsArray().RemoveAt(2);
+                    plan["steps"][0]["script"] = checkpoint + "return {status:'yield',blocked:{outcome:'source_unavailable',reason:'vein_exhausted'}};";
+                    plan["steps"][1]["script"] = "return tool('nav_to',{x:24,y:34});";
+                }
                 AgentTools.Plan.Create(plan, _ => 0);
                 await Execute(AgentTools.Execute("run_script", new JsonObject { ["task_node"] = "resource", ["background"] = true }, default));
                 await PumpUntil(() => dispatches > 0 && !AgentTools.Actions.HasPrimaryControl);
                 AgentTools.ContinuePreparedNode(default);
+                if (prefetch)
+                {
+                    await PumpUntil(() => dispatches == 2);
+                    const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+                    var planner = new NativeAgent();
+                    var jobs = (ParallelAgentWork)typeof(NativeAgent).GetField("_parallel", flags).GetValue(planner);
+                    var worker = new TaskCompletionSource<JsonObject>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    var answer = new TaskCompletionSource<JsonObject>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    Func<string, JsonObject, CancellationToken, Task<JsonObject>> propose = (role, facts, _) =>
+                    {
+                        if (role != "successor" || facts["node"]?["id"]?.ToString() != "resource") return Task.FromResult(new JsonObject());
+                        worker.TrySetResult(facts);
+                        return answer.Task;
+                    };
+                    typeof(NativeAgent).GetMethod("PrepareParallelWork", flags).Invoke(planner,
+                        new object[] { (ulong)Game.GameUpdateCount, propose, CancellationToken.None });
+                    var evidence = await worker.Task.WaitAsync(TimeSpan.FromSeconds(1));
+                    Check(evidence["active_node"]?.ToString() == "equipment" && evidence["deferred_result"]?["outcome"]?.ToString() == "source_unavailable"
+                        && evidence["deferred_result"]?["reason"]?.ToString() == "vein_exhausted"
+                        && evidence["deferred_result"]["completed_steps"][0]?.ToString() == "seen" && dispatches == 2,
+                        "preparation lost the failed resource evidence or interrupted gear work");
+                    answer.SetResult(new JsonObject { ["script"] = checkpoint + "return tool('act',{steps:[{keys:['left'],until:{frames:1}}]});" });
+                    await PumpUntil(() => { jobs.Poll(default); return jobs.Receipts().Count > 0; });
+                    Check(dispatches == 2, "the prepared repair competed for reserved inputs");
+                    releaseSibling = true;
+                    await PumpUntil(() => !AgentTools.Actions.HasPrimaryControl && AgentTools.Plan.Snapshot()["steps"][1]["status"]?.ToString() == "completed");
+                    var gap = System.Diagnostics.Stopwatch.StartNew();
+                    await PumpUntil(() =>
+                    {
+                        AgentTools.ContinuePreparedNode(default);
+                        Check(gap.ElapsedMilliseconds < 1000, "the prepared repair did not run after gear work");
+                        return !AgentTools.Plan.Incomplete;
+                    });
+                    Check(dispatches == 3, "the original checkpoint was replayed");
+                    Console.WriteLine($"DEFERRED_REPAIR_PREFETCH_PASS handoff_ms={gap.ElapsedMilliseconds} model_calls=0");
+                    jobs.Reset();
+                    continue;
+                }
                 bool canDefer = outcome is not ("unsafe" or "unchanged");
                 if (canDefer)
                     await PumpUntil(() =>
@@ -1701,6 +1755,7 @@ static class RuntimeTests
             foreach (var workflow in AgentTools.Workflows.Keys.Where(id => !retained.Contains(id)).ToArray())
                 AgentTools.Workflows.Remove(workflow);
             Game.LocalPlayer.statLifeMax = health;
+            RecedingNav.Active = navWasActive;
             HttpServerSystem.Handler = handler;
         }
         Console.WriteLine("PASS: exhausted sources and unhandled route failures hand off to ready siblings, preserving unmet dependents and unsafe review");
@@ -1886,7 +1941,7 @@ static class RuntimeTests
             uncertain.Begin(recordedAction);
             uncertain.Enter("unconfirmed-transfer");
             uncertain.End(new JsonObject { ["value"] = new JsonObject { ["status"] = "needs_review" } });
-            Check(!uncertain.HasRevisedReviewContinuation("return tool('act',{});"),
+            Check(!uncertain.HasRevisedDeferredContinuation("return tool('act',{});"),
                 "a revised script automatically resumed with an uncertain effect");
             Console.WriteLine($"REVISED_DECISION_HANDOFF_PASS published_during_action={publishDuringAction} handoff_ms={handoffMs} completed_step_retained=true safety_review_respected=true");
         }
@@ -4538,7 +4593,7 @@ static class RuntimeTests
                         "handoff ran a placeholder before the worker supplied an action");
                     string id = mode == "late_sibling" ? "scout" : "collect";
                     var step = AgentTools.Plan.Snapshot()["steps"].AsArray().First(node => node["id"].ToString() == id);
-                    string stamp = step["workflow"] + ":" + AgentTools.Plan.ExecutionRevision(id);
+                    string stamp = AgentTools.StepVersion(step);
                     Check(NativeAgent.ApplySuccessor(id, stamp, new JsonObject
                         { ["script"] = "return tool('action_start',{tool:'nav_to',args:{x:16,y:34}});" })["prepared_node"] != null,
                         "late worker's actionable plan was rejected");
