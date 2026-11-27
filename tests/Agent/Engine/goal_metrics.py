@@ -1,6 +1,7 @@
 """Export one Codex goal's billed request usage and sampled game phases."""
 
 import argparse
+from collections import Counter
 import csv
 from datetime import datetime
 import json
@@ -160,6 +161,19 @@ def main():
         with (args.run / "metrics-usage-notifications.jsonl").open("w") as stream:
             for (frame, _), usage in sorted(usage_notifications.items()):
                 stream.write(json.dumps(dict(frame=frame, **usage)) + "\n")
+    rollout_usage = Counter(
+        (row["thread_cumulative_input"], row["input"], row["cached"], row["output"])
+        for row in rows
+    )
+    unmatched_usage = []
+    for usage in usage_notifications.values():
+        last = usage["last"]
+        signature = (usage["total"]["inputTokens"], last["inputTokens"],
+                     last["cachedInputTokens"], last["outputTokens"])
+        if rollout_usage[signature]:
+            rollout_usage[signature] -= 1
+        else:
+            unmatched_usage.append(last)
     if compaction:
         with (args.run / "metrics-compaction.jsonl").open("w") as stream:
             for frame, details in sorted(compaction):
@@ -177,6 +191,9 @@ def main():
         largest_context_growth=sorted((row for row in rows if row["delta"] is not None),
                                       key=lambda row: row["delta"], reverse=True)[:5],
         compaction_events=len(compaction),
+        unmatched_host_notifications=dict(count=len(unmatched_usage),
+                                          input=sum(usage["inputTokens"] for usage in unmatched_usage),
+                                          cached=sum(usage["cachedInputTokens"] for usage in unmatched_usage)),
         observed_tool_calls=len(tools),
         first_payload_estimates={**{key: tokens(value) for key, value in first_setup.items()},
                                  "turn_input": tokens(first_input), "task": tokens(task),
