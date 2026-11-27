@@ -224,11 +224,11 @@ static class ScriptTests
         Console.WriteLine("PASS: task loot detour picks up a needed drop while navigating, ignores lava and unrelated loot");
     }
 
-    static async Task ArmorDropDetour()
+    static async Task GeneralDropDetour()
     {
-        foreach (string scenario in new[] { "empty", "equip", "skip", "blocked" })
+        foreach (string scenario in new[] { "empty", "equip", "skip", "blocked", "use", "keep" })
         {
-            int polls = 0, pickups = 0, swaps = 0;
+            int polls = 0, pickups = 0, swaps = 0, uses = 0;
             int wornType = scenario == "empty" ? 0 : 101;
             string setup = ScriptLibrary.Example("safety_reactions")["code"].ToString();
             var result = await AgentScript.Run("let clock=100000; Date.now=()=>clock+=2000;"
@@ -247,14 +247,27 @@ static class ScriptTests
                         }
                         return "{}";
                     case "combat_assess": return """{"player":{"hp":100},"targets":[],"projectiles":[]}""";
-                    case "nearby_drops": return """
+                    case "nearby_drops": return scenario switch
+                    {
+                        "use" => """
+                            {"drops":[{"item_type":102,"name":"Coffee","prefix":0,"generation":3,"can_pickup":true,
+                            "distance_tiles":4,"inventory_count":0,"x":12,"y":20,"properties":{"consumable":true,"buff_type":206,"buff_time_ticks":36000}}]}
+                            """,
+                        "keep" => """
+                            {"drops":[{"item_type":102,"name":"Bow","prefix":0,"generation":3,"can_pickup":true,
+                            "distance_tiles":4,"inventory_count":0,"x":12,"y":20,"properties":{"damage":24,"ammo_type":1}}]}
+                            """,
+                        _ => """
                         {"drops":[{"item_type":102,"name":"Dropped armor","generation":3,"can_pickup":true,
                         "distance_tiles":4,"inventory_count":0,"x":12,"y":20,"armor":{"slot":2,"defense":5,"prefix":0}}]}
-                        """;
+                        """
+                    };
                     case "get_state": return new JsonObject
                     {
                         ["task_loot_needs"] = new JsonObject(),
                         ["codex_goal"] = null,
+                        ["buffs"] = new JsonArray(),
+                        ["player"] = JsonNode.Parse("""{"pos":{"x":160,"y":320}}"""),
                         ["equipment_slots"] = new JsonArray(new JsonObject { ["slot"] = 2, ["type"] = wornType, ["prefix"] = 0,
                             ["stack"] = wornType == 0 ? 0 : 1, ["defense"] = 2, ["unlocked"] = true }),
                         ["inventory_slots"] = new JsonArray(new JsonObject { ["slot"] = 10, ["type"] = 102, ["prefix"] = 0, ["stack"] = 1 },
@@ -266,11 +279,19 @@ static class ScriptTests
                             ? """{"ok":true,"approach_direct_distance":4,"direct_corridor_solid_cells":[{"x":11,"y":20}],"hazards":[]}"""
                             : """{"ok":true,"approach_direct_distance":4,"direct_corridor_solid_cells":[],"hazards":[]}""";
                     case "jev_judge":
-                        Check(args["state"]["dropped"]["defense"].GetValue<int>() == 5
+                        Check(args["state"]["dropped"]["type"].GetValue<int>() == 102
                             && args["state"]["equipped"][0]["type"].GetValue<int>() == wornType, "armor facts missing from Jev input");
+                        if (scenario == "use") Check(args["state"]["dropped"]["buff_type"].GetValue<int>() == 206
+                            && args["questions"]["response"]["criteria"]["use"] != null, "buff not offered to Jev");
+                        if (scenario == "keep") Check(args["state"]["dropped"]["damage"].GetValue<int>() == 24
+                            && args["questions"]["response"]["criteria"]["use"] == null, "weapon should be kept for combat");
                         if (++polls == 1) return """{"status":"pending"}""";
                         return "{\"status\":\"ready\",\"result\":{\"answers\":{\"response\":{\"choice\":\"" + scenario + "\"}}}}";
                     case "gather": pickups++; return """{"outcome":"enough"}""";
+                    case "use_item":
+                        uses++;
+                        Check(args["slot"].GetValue<int>() == 11, "consumable must use the freshly filled slot");
+                        return """{"outcome":"consumed"}""";
                     case "equip_item":
                         swaps++;
                         Check(args["inventory_slot"].GetValue<int>() == 11 && args["equipment_slot"].GetValue<int>() == 2
@@ -279,11 +300,12 @@ static class ScriptTests
                     default: return "{}";
                 }
             }, _ => Task.CompletedTask, default);
-            int expected = scenario is "empty" or "equip" ? 1 : 0;
-            Check(result["ok"].GetValue<bool>() && pickups == expected && swaps == expected
-                && polls == (scenario is "equip" or "skip" ? 2 : 0), $"armor detour {scenario}: {result}, {polls}/{pickups}/{swaps}");
+            int expected = scenario is "skip" or "blocked" ? 0 : 1;
+            Check(result["ok"].GetValue<bool>() && pickups == expected && swaps == (scenario is "empty" or "equip" ? 1 : 0)
+                && uses == (scenario == "use" ? 1 : 0) && polls == (scenario is "empty" or "blocked" ? 0 : 2),
+                $"drop detour {scenario}: {result}, {polls}/{pickups}/{swaps}/{uses}");
         }
-        Console.WriteLine("PASS: armor detours equip into empty slots, await Jev without interrupting travel, and skip rejected or blocked drops");
+        Console.WriteLine("PASS: drop detours cover armor, coffee and weapons, await Jev during travel and skip blocked drops");
     }
 
     static async Task SurvivalCombatPolicy(bool feedbackIdle = false, bool feedbackNavigation = false)
@@ -3537,7 +3559,7 @@ static class ScriptTests
         await SurvivalDecisionPolicy();
         await TaskRecallRestriction();
         await TaskDropDetour();
-        await ArmorDropDetour();
+        await GeneralDropDetour();
         await SurvivalCombatPolicy();
         await BackpackLoadout();
         await TacticalReviews();

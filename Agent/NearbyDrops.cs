@@ -27,11 +27,20 @@ public static class NearbyDrops
             int x = (int)(item.Center.X / 16), y = (int)(item.Center.Y / 16);
             var drop = new JsonObject { ["who"] = i, ["item_type"] = item.type, ["name"] = item.Name,
                 ["generation"] = identity.Generation,
-                ["stack"] = item.stack, ["x"] = x, ["y"] = y, ["distance_tiles"] = distance,
+                ["stack"] = item.stack, ["prefix"] = item.prefix, ["x"] = x, ["y"] = y, ["distance_tiles"] = distance,
                 ["velocity_x"] = item.velocity.X, ["velocity_y"] = item.velocity.Y,
                 ["inventory_count"] = player.inventory.Where(held => !held.IsAir && held.type == item.type).Sum(held => held.stack),
                 ["can_pickup"] = player.ItemSpace(item).CanTakeItem,
                 ["route_safety_assessed"] = false };
+            drop["properties"] = new JsonObject
+            {
+                ["damage"] = item.damage, ["use_time_ticks"] = item.useTime, ["use_animation_ticks"] = item.useAnimation,
+                ["projectile_type"] = item.shoot, ["shoot_speed"] = item.shootSpeed,
+                ["ammo_type"] = item.useAmmo, ["has_ammo"] = item.useAmmo <= 0 || player.HasAmmo(item), ["mana"] = item.mana,
+                ["consumable"] = item.consumable, ["buff_type"] = item.buffType, ["buff_time_ticks"] = item.buffTime,
+                ["heals_life"] = item.healLife, ["heals_mana"] = item.healMana, ["accessory"] = item.accessory,
+                ["material"] = item.material, ["pick"] = item.pick, ["axe"] = item.axe, ["hammer"] = item.hammer
+            };
             if (item.defense > 0)
             {
                 int slot = item.headSlot >= 0 ? 0 : item.bodySlot >= 0 ? 1 : item.legSlot >= 0 ? 2 : -1;

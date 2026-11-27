@@ -557,7 +557,8 @@ public sealed class ScriptLibrary
             let survivalRequest=null,movementRequest=null,movementIntent=null,movementProgram=null,idleDestination=null,loadoutRequest=null,loadoutProgram=null;
             let recalledAfterDamage=null;
             let lastRailAttempt=0;
-            let lastLootScan=0,lastLoot=null;
+            let lastLootScan=0;
+            const recentLoot=new Map();
             const useMinecart=typeof input==='undefined'||input?.use_minecart!==false;
             const allowRecall=typeof input==='undefined'||input?.allow_recall!==false;
             const feedbackIdle=typeof input!=='undefined'&&input?.feedback_idle===true;
@@ -573,57 +574,73 @@ public sealed class ScriptLibrary
                   &&!c.projectiles?.length&&!c.targets?.some(n=>n.attackable&&n.contact_damage>0&&n.distance_tiles<=5)
                   &&!p.dead&&!p.suffocating&&(c.fall_forecast?.damage??0)<=0&&Date.now()-lastLootScan>=1000){
                 lastLootScan=Date.now();
+                for(const [generation,at] of recentLoot) if(lastLootScan-at>=12000) recentLoot.delete(generation);
                 const drops=(tool('nearby_drops',{radius:8}).drops??[]).filter(d=>d.can_pickup&&!(d.liquid_type===1&&d.liquid_amount>0));
                 if(drops.length){
-                  const s=tool('get_state',{fields:drops.some(d=>d.armor)
-                    ?['task_loot_needs','equipment_slots','codex_goal']:['task_loot_needs']});
-                  const needed=d=>Boolean(s.task_loot_needs?.[d.item_type]);
+                  const needs=tool('get_state',{fields:['task_loot_needs']}).task_loot_needs;
+                  const needed=d=>Boolean(needs?.[d.item_type]);
+                  let s=null;
                   for(const drop of drops.sort((a,b)=>Number(needed(b))-Number(needed(a))||a.distance_tiles-b.distance_tiles)){
-                    if((!needed(drop)&&!drop.armor)||lastLoot?.generation===drop.generation&&Date.now()-lastLoot.at<12000)continue;
+                    if(recentLoot.has(drop.generation))continue;
                     const destination=event.execution.tool==='nav_to'?event.execution.args:null;
                     const approachY=needed(drop)?drop.y:Math.max(1,drop.y-1);
                     const route=tool('opportunity_assess',{x:drop.x,y:approachY,...(destination?{destination}:{})});
                     if(!route.ok||route.approach_direct_distance>8
                         ||route.hazards?.some(h=>h.on_direct_corridor&&['lava','falling_block','trap_tile'].includes(h.kind)))continue;
-                    let equip=null;
+                    let equip=null,use=false;
                     if(!needed(drop)){
-                      const worn=s.equipment_slots?.find(i=>i.slot===drop.armor.slot);
-                      if(!worn?.unlocked||route.direct_corridor_solid_cells?.length
-                          ||route.hazards?.some(h=>h.on_direct_corridor&&['contact_damage','burning_contact'].includes(h.kind))
-                          ||worn.type===drop.item_type&&worn.prefix===drop.armor.prefix)continue;
-                      if(worn.type>0){
+                      if(route.direct_corridor_solid_cells?.length
+                          ||route.hazards?.some(h=>h.on_direct_corridor&&['contact_damage','burning_contact'].includes(h.kind)))continue;
+                      s??=tool('get_state',{fields:['equipment_slots','inventory_slots','buffs','codex_goal']});
+                      const worn=drop.armor?s.equipment_slots.find(i=>i.slot===drop.armor.slot&&i.unlocked):null;
+                      const canEquip=Boolean(worn&&(worn.type!==drop.item_type||worn.prefix!==drop.armor.prefix));
+                      const canUse=Boolean(drop.properties?.consumable&&drop.properties.buff_type>0&&drop.properties.buff_time_ticks>0
+                        &&!(drop.properties.damage>0)&&!(drop.properties.projectile_type>0));
+                      if(canEquip&&worn.type===0) equip=worn;
+                      else{
                         const r=tool('jev_judge',{channel:'loot_equipment',
-                          context:[drop.generation,drop.item_type,drop.armor.prefix,worn.type,worn.prefix].join(':'),
+                          context:[drop.generation,drop.item_type,drop.prefix,worn?.type,worn?.prefix].join(':'),
                           interval_ms:10000,max_age_ms:4000,
                           state:{objective:s.codex_goal?.native?.objective??null,
-                            dropped:{name:drop.name,type:drop.item_type,...drop.armor},
+                            dropped:{name:drop.name,type:drop.item_type,stack:drop.stack,armor:drop.armor??null,...drop.properties},
+                            player:p,buffs:s.buffs,
+                            carried:s.inventory_slots.filter(i=>i.type>0).map(({name,type,stack})=>({name,type,stack})),
                             equipped:s.equipment_slots.filter(i=>i.slot<3),
                             approach_tiles:route.approach_direct_distance,detour_tiles:route.route_relation?.extra_direct_distance??null},
-                          questions:{response:{type:'choice',instructions:'Is this nearby dropped armor worth a short detour and immediate equip? Compare defense and known effects, including any set bonus lost or gained. Use the current objective when available.',
-                            criteria:{equip:'Pick up and equip the armor as a worthwhile upgrade.',skip:'Keep the current armor and continue the task.'}}}});
+                          questions:{response:{type:'choice',instructions:'Is this dropped item worth a short detour? Compare its actual uses with carried supplies, active buffs, equipment and the current objective. For weapons account for reach, speed and ammunition. Compare armor set effects when applicable.',
+                            criteria:{keep:'Pick up and keep for later use, crafting or combat.',
+                              skip:'Leave the drop and continue the task.',
+                              ...(canEquip?{equip:'Pick up and equip as a worthwhile armor upgrade.'}:{}),
+                              ...(canUse?{use:'Pick up and consume now because its buff helps and is not redundant.'}:{})}}}});
                         if(r.status==='pending')break;
-                        if(r.result?.answers?.response?.choice!=='equip'){
-                          lastLoot={generation:drop.generation,at:Date.now()};
+                        const choice=r.result?.answers?.response?.choice;
+                        if(choice==='equip'&&canEquip)equip=worn;
+                        else if(choice==='use'&&canUse)use=true;
+                        else if(choice!=='keep'){
+                          recentLoot.set(drop.generation,lastLootScan);
                           break;
                         }
                       }
-                      equip=worn;
                     }
-                    const before=equip?tool('get_state',{fields:['inventory_slots']}).inventory_slots:null;
-                    lastLoot={generation:drop.generation,at:Date.now()};
+                    const before=equip||use?s.inventory_slots:null;
+                    recentLoot.set(drop.generation,lastLootScan);
                     const target={item_type:drop.item_type,count:drop.inventory_count+1};
                     const result=tool('gather',{targets:[target],source_area:{x:drop.x-2,y:drop.y-2,width:5,height:5}});
-                    if(equip&&result.outcome==='enough'){
+                    if((equip||use)&&result.outcome==='enough'){
                       const inventory=tool('get_state',{fields:['inventory_slots']}).inventory_slots;
-                      const picked=inventory.find(i=>i.slot<50&&i.type===drop.item_type&&i.prefix===drop.armor.prefix
+                      const picked=inventory.find(i=>i.slot<50&&i.type===drop.item_type&&i.prefix===(drop.prefix??drop.armor?.prefix)
                         &&!before.some(slot=>slot.slot===i.slot&&slot.type===i.type&&slot.prefix===i.prefix&&slot.stack===i.stack));
-                      if(picked){
+                      if(picked&&equip){
                         const swap=tool('equip_item',{inventory_slot:picked.slot,equipment_slot:equip.slot,
                           expected_inventory:{type:picked.type,prefix:picked.prefix,stack:picked.stack},
                           expected_equipment:{type:equip.type,prefix:equip.prefix,stack:equip.stack}});
                         print({opportunity:'armor_drop',item_type:drop.item_type,outcome:swap.outcome??swap.error});
+                      }else if(picked&&use){
+                        const player=tool('get_state',{fields:['player']}).player;
+                        const consumed=tool('use_item',{slot:picked.slot,x:Math.floor(player.pos.x/16),y:Math.floor(player.pos.y/16),duration_ticks:30});
+                        print({opportunity:'buff_drop',item_type:drop.item_type,outcome:consumed.outcome??consumed.error});
                       }
-                    }else print({opportunity:equip?'armor_drop':'task_drop',item_type:drop.item_type,outcome:result.outcome});
+                    }else print({opportunity:needed(drop)?'task_drop':'loot_drop',item_type:drop.item_type,outcome:result.outcome});
                     return handled();
                   }
                 }
