@@ -319,6 +319,7 @@ public sealed class AgentPanel : ModSystem
             else AgentChat.SubmitLocal(instruction, CurrentHosted);
             notice = "";
             draft.SetText("");
+            draft.Unfocus();
         }
 
         public override void Update(GameTime time)
@@ -386,7 +387,13 @@ public sealed class AgentPanel : ModSystem
             Main.clrInput();
             focused = true;
         }
-        public void Unfocus() => focused = false;
+        public void Unfocus()
+        {
+            focused = false;
+            if (!ReferenceEquals(Main.CurrentInputTextTakerOverride, this)) return;
+            Main.CurrentInputTextTakerOverride = null;
+            PlayerInput.WritingText = false;
+        }
         public new void SetText(string value) => draft = value;
 
         public override void Update(GameTime time)

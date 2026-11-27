@@ -52,6 +52,16 @@ public sealed class HostedCheckAccessorySlot : ModAccessorySlot
         || Environment.GetEnvironmentVariable("TB_HOSTED_SAVE_CHECK") == "1";
 }
 
+sealed class HostedInputProbe : Terraria.UI.UIState
+{
+    public int Actor = -1;
+    public override void Update(GameTime gameTime)
+    {
+        Actor = Main.myPlayer;
+        base.Update(gameTime);
+    }
+}
+
 public sealed class ControlTrial : ModSystem
 {
     readonly ConcurrentQueue<Action> queue = new();
@@ -2323,6 +2333,46 @@ public sealed class ControlTrial : ModSystem
                 && !site.Human.controlLeft, "manual input did not override only the bot's movement for the current frame");
             Check(inventory["inventory_open"]?.GetValue<bool>() == false && !Main.playerInventory,
                 "inventory key did not close the bot's backpack independently");
+            return true;
+        });
+        var input = await OnMain(() =>
+        {
+            hostedKeys = new[] { "MapFull" };
+            return new HostedInputProbe();
+        });
+        await DelayFrames(2);
+        await OnMain(() =>
+        {
+            Check(Main.mapFullscreen && Main.LocalPlayer == site.Human, "native map input did not open while piloting");
+            hostedKeys = Array.Empty<string>();
+            return true;
+        });
+        await DelayFrames(2);
+        await OnMain(() => { hostedKeys = new[] { "MapFull" }; return true; });
+        await DelayFrames(2);
+        await OnMain(() =>
+        {
+            Check(!Main.mapFullscreen, "native map input did not close while piloting");
+            hostedKeys = Array.Empty<string>();
+            Main.InGameUI.SetState(input);
+            return true;
+        });
+        await DelayFrames(2);
+        await OnMain(() =>
+        {
+            Main.InGameUI.SetState(null);
+            Check(input.Actor == site.Bot.whoAmI, "native UI updates still received the observer as their player");
+            pilotInventory = true;
+            return true;
+        });
+        await DelayFrames(2);
+        var reopened = await Call("boss_status", new JsonObject());
+        await OnMain(() =>
+        {
+            pilotInventory = false;
+            Check(reopened["inventory_open"]?.GetValue<bool>() == true && !Main.playerInventory,
+                "native inventory input did not reopen the bot backpack");
+            Console.WriteLine("HOSTED_UI_PASS map_open_close=true inventory_close_open=true native_ui_actor=bot");
             return true;
         });
         float before = await OnMain(() =>

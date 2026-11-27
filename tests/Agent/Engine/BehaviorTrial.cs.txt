@@ -7133,6 +7133,7 @@ public sealed partial class BehaviorTrial : ModSystem
             Config.I.AgentCodexModel = "gpt-6.2-sol";
             Config.I.AgentCodexPath = Environment.GetEnvironmentVariable("TB_HOSTED_CODEX") ?? "";
             Config.I.AgentFreezeWhileThinking = false;
+            Main.FrameSkipMode = Terraria.Enums.FrameSkipMode.On;
             Manual.On = false;
             Combat.Enabled = Dodge.Enabled = false;
             Concessions.Enabled = false;

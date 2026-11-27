@@ -12,9 +12,6 @@ namespace TerraBlind;
 
 public sealed class HostedBot : ModSystem
 {
-    delegate void UpdateUi(GameTime time);
-    delegate void UpdateUiHook(UpdateUi original, GameTime time);
-
     sealed class Actor(Player player, string sessionId)
     {
         public readonly Player Player = player;
@@ -49,7 +46,8 @@ public sealed class HostedBot : ModSystem
         On_Projectile.Update += UpdateProjectile;
         On_Dust.UpdateDust += UpdateViewedDust;
         On_Main.Draw += DrawView;
-        MonoModHooks.Add(typeof(SystemLoader).GetMethod(nameof(SystemLoader.UpdateUI)), (UpdateUiHook)UpdateUiAsBot);
+        On_Main.UpdateUIStates += UpdateUiAsBot;
+        On_Main.DoUpdate_WhilePaused += UpdatePausedUiAsBot;
     }
 
     public override void Unload()
@@ -60,6 +58,8 @@ public sealed class HostedBot : ModSystem
             On_Projectile.Update -= UpdateProjectile;
             On_Dust.UpdateDust -= UpdateViewedDust;
             On_Main.Draw -= DrawView;
+            On_Main.UpdateUIStates -= UpdateUiAsBot;
+            On_Main.DoUpdate_WhilePaused -= UpdatePausedUiAsBot;
         }
         Clear();
     }
@@ -284,10 +284,16 @@ public sealed class HostedBot : ModSystem
         else original(game, time);
     }
 
-    static void UpdateUiAsBot(UpdateUi original, GameTime time)
+    static void UpdateUiAsBot(On_Main.orig_UpdateUIStates original, GameTime time)
     {
         if (Piloting && !Main.gameMenu) RunAsActor(viewer, () => original(time), nativeInput: true);
         else original(time);
+    }
+
+    static void UpdatePausedUiAsBot(On_Main.orig_DoUpdate_WhilePaused original)
+    {
+        if (Piloting && !Main.gameMenu) RunAsActor(viewer, () => original(), nativeInput: true);
+        else original();
     }
 
     internal static void RunAsActor(Player player, Action action) => RunAsActor(Find(player), action);
