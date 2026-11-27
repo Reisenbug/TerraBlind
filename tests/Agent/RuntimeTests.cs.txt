@@ -1646,7 +1646,7 @@ static class RuntimeTests
         var retained = AgentTools.Workflows.Keys.ToHashSet();
         try
         {
-            foreach (string outcome in new[] { "source_unavailable", "navigation_no_progress", "no_available_trees", "unsafe", "unchanged" })
+            foreach (string outcome in new[] { "source_unavailable", "navigation_no_progress", "no_available_trees", "needs_review", "unsafe", "unchanged" })
             {
                 AgentTools.Stop(); AgentTools.Actions.Reset(); AgentTools.Plan.Reset(); AgentTools.NewTask();
                 Game.LocalPlayer.statLifeMax = 100;
@@ -1672,6 +1672,7 @@ static class RuntimeTests
                     {
                         "no_available_trees" => "return {outcome:'no_available_trees',got:{}};",
                         "unchanged" => "return {suitable_rooms:3};",
+                        "needs_review" => "return {status:'needs_review',reason:'another passage needs review'};",
                         _ => "return {status:'yield',blocked:{outcome:'" + outcome + "'}};"
                     });
                 if (outcome == "navigation_no_progress")
@@ -1703,6 +1704,94 @@ static class RuntimeTests
             HttpServerSystem.Handler = handler;
         }
         Console.WriteLine("PASS: exhausted sources and unhandled route failures hand off to ready siblings, preserving unmet dependents and unsafe review");
+    }
+
+    static async Task TestScopedDecisionHandoff()
+    {
+        var watch = new AgentWatch();
+        watch.RequestForNode("Review the route while the current move continues", null, "route", "protected-handle");
+        Check(watch.HasModelInterrupting && !watch.InterruptsAction("route", false, "protected-handle")
+            && watch.InterruptsAction("route", false, "replacement-handle"),
+            "a review lost its explicit continue_action permission or applied it to a replacement handle");
+        watch.Request("Emergency review");
+        Check(watch.InterruptsAction("route", false, "protected-handle"),
+            "a separate global interruption was ignored during a retained action");
+        var old = HttpServerSystem.Handler;
+        int health = Game.LocalPlayer.statLifeMax;
+        try
+        {
+            foreach (string mode in new[] { "sibling", "dependent", "global" })
+            {
+                AgentTools.Stop(); AgentTools.Plan.Reset(); AgentTools.NewTask(); AgentTools.Workflows.Clear();
+                Game.LocalPlayer.statLifeMax = 100;
+                int first = 0, second = 0;
+                bool finishSibling = false;
+                HttpServerSystem.Handler = (path, payload) =>
+                {
+                    if (path == "/act")
+                    {
+                        if (JsonNode.Parse(payload)["steps"][0]["keys"][0].ToString() == "left") second++;
+                        else first++;
+                    }
+                    if (path == "/act_status" && second > 0)
+                    {
+                        if (!finishSibling) return (200, "{\"active\":true}");
+                        Game.LocalPlayer.statLifeMax = 120;
+                    }
+                    return (200, "{\"active\":false,\"outcome\":\"done\"}");
+                };
+                var plan = JsonNode.Parse("""
+                    {"goal":"continue useful work during a node review","mode":"dag","steps":[
+                      {"id":"route","description":"Inspect a blocked route","depends_on":[],
+                       "script":"tool('act',{steps:[{keys:['right'],until:{frames:1}}]});return tool('decision_point',{reason:'Route needs a new entrance'});",
+                       "conditions":[{"kind":"permanent_health","count":200}]},
+                      {"id":"gear","description":"Finish independent gear preparation","depends_on":[],
+                       "script":"return tool('act',{steps:[{keys:['left'],until:{frames:1}}]});",
+                       "conditions":[{"kind":"permanent_health","count":120}]}]}
+                    """).AsObject();
+                if (mode == "dependent") plan["steps"][1]["depends_on"] = new JsonArray("route");
+                AgentTools.Plan.Create(plan, AgentTaskEvidence.Measure);
+                await Execute(AgentTools.Execute("run_script", new JsonObject { ["task_node"] = "route", ["background"] = true }, default));
+                await PumpUntil(() => first == 1 && !AgentTools.Actions.HasPrimaryControl);
+                Check(AgentTools.Watches.BlocksRecoveryFor("route") && !AgentTools.Watches.BlocksRecoveryFor("gear"),
+                    "the explicit review was lost or treated as global");
+                if (mode == "global") AgentTools.Watches.Request("Unscoped safety review");
+                for (int tick = 0; tick < 12 && second == 0; tick++)
+                {
+                    AgentTools.ContinueActionFrame(default, allowIdleAction: true);
+                    Agent.PostUpdateEverything();
+                    await Task.Delay(4);
+                }
+                if (mode != "sibling")
+                {
+                    Check(second == 0 && first == 1, "an unavailable sibling started, or the blocked route replayed: " + mode);
+                    continue;
+                }
+                await PumpUntil(() => second == 1);
+                Check(AgentTools.Watches.HasModelInterrupting
+                    && !AgentTools.Watches.InterruptsAction("gear", scriptDelivery: false)
+                    && AgentTools.Watches.PendingForNode("gear", recoveryOnly: true)["events"].AsArray().Count == 0,
+                    "the model lost the review or the unrelated action was told to pause for it");
+                var delivered = AgentTools.Watches.TakeModelInterrupts(8);
+                Check(delivered.Any(notice => notice["task_node"]?.ToString() == "route"), "model did not receive the original scoped review");
+                finishSibling = true;
+                await PumpUntil(() =>
+                {
+                    AgentTools.ContinueActionFrame(default, allowIdleAction: true);
+                    return !AgentTools.Actions.HasPrimaryControl
+                        && AgentTools.Plan.Snapshot()["steps"][1]["status"]?.ToString() == "completed";
+                });
+                for (int tick = 0; tick < 6; tick++) AgentTools.ContinueActionFrame(default, allowIdleAction: true);
+                Check(first == 1 && AgentTools.Plan.Incomplete, "clearing the review replayed or completed the unresolved route");
+            }
+        }
+        finally
+        {
+            AgentTools.Stop(); AgentTools.Plan.Reset(); AgentTools.NewTask(); AgentTools.Workflows.Clear();
+            Game.LocalPlayer.statLifeMax = health;
+            HttpServerSystem.Handler = old;
+        }
+        Console.WriteLine("SCOPED_DECISION_HANDOFF_PASS independent_work=true dependencies_preserved=true global_review_blocks=true");
     }
 
     static async Task TestPreparedFailureRecovery()
@@ -2273,6 +2362,7 @@ static class RuntimeTests
         await TestInlinePauseResume();
         await TestPreparedFailureRecovery();
         await TestDeferredResourceNode();
+        await TestScopedDecisionHandoff();
         await TestNativePrimitiveTools();
         await TestScriptAfterRunningRecovery();
         await TestSkillRuntimeEvidence();

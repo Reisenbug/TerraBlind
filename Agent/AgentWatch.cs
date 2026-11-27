@@ -115,11 +115,20 @@ public sealed class AgentWatch
         return result;
     }
     public int PendingCount => pending.Count;
+    internal int PendingCountFor(string node) => pending.Count(e => AppliesToNode(e, node));
     public bool HasInterrupting => pending.Any(Interrupting);
     internal bool HasModelInterrupting => pending.Any(ModelInterrupting);
     bool ModelInterrupting(JsonObject e) => !HandledByScript(e) && Interrupting(e)
         && (!LocalDelivery || e["kind"]?.ToString() is not ("nearby_tile" or "nearby_chest" or "nearby_drop"));
     internal bool HasRecoveryBlocker => pending.Any(RecoveryBlocker);
+    internal bool BlocksRecoveryFor(string node) => pending.Any(e => AppliesToNode(e, node) && RecoveryBlocker(e));
+    internal bool InterruptsAction(string node, bool scriptDelivery, string activeHandle = null) =>
+        pending.Any(e => AppliesToNode(e, node) && (activeHandle == null || e["continue_action"]?.ToString() != activeHandle)
+            && (scriptDelivery ? Interrupting(e) : ModelInterrupting(e)));
+
+    static bool AppliesToNode(JsonObject notice, string node) => string.IsNullOrEmpty(node)
+        || notice["task_node"]?.ToString() is not string owner || owner == node;
+
     bool RecoveryBlocker(JsonObject e) => !HandledByScript(e) && e["kind"]?.ToString() != "execution_gap" && Interrupting(e);
     bool Interrupting(JsonObject e) => e["wake_deferred"]?.GetValue<bool>() != true
         && e["kind"]?.ToString() != "low_health"
@@ -410,6 +419,8 @@ public sealed class AgentWatch
     public JsonArray Take() => Take(int.MaxValue);
     public JsonArray Take(int maxEvents, bool recoveryOnly = false)
         => TakeMatching(maxEvents, recoveryOnly ? RecoveryBlocker : null);
+    internal JsonArray TakeForNode(string node, int maxEvents, bool recoveryOnly = false)
+        => TakeMatching(maxEvents, notice => AppliesToNode(notice, node) && (!recoveryOnly || RecoveryBlocker(notice)));
     internal JsonArray TakeModelInterrupts(int maxEvents) => TakeMatching(maxEvents, ModelInterrupting);
     JsonArray TakeMatching(int maxEvents, Func<JsonObject, bool> filter)
     {
@@ -448,9 +459,11 @@ public sealed class AgentWatch
     static int ReviewPriority(JsonObject item) => item["kind"]?.ToString() is "low_health" or "suffocating" or "player_died" or "boss_appeared" or "boss_warning" or "decision_point" or "execution_gap" or "honey_slowdown" or "lava_protection_expiring" or "ammo_low"
         || item["kind"]?.ToString() == "action_finished" && item["evidence"]?["status"]?.ToString() == "failed" ? 0 : 1;
 
-    public JsonObject Pending(bool recoveryOnly = false)
+    public JsonObject Pending(bool recoveryOnly = false) => PendingForNode(null, recoveryOnly);
+
+    internal JsonObject PendingForNode(string node, bool recoveryOnly)
     {
-        var selected = pending.Where(e => !recoveryOnly || RecoveryBlocker(e)).OrderBy(ReviewPriority).ToArray();
+        var selected = pending.Where(e => AppliesToNode(e, node) && (!recoveryOnly || RecoveryBlocker(e))).OrderBy(ReviewPriority).ToArray();
         return new JsonObject { ["events"] = new JsonArray(selected.Take(8).Select(x => x.DeepClone()).ToArray()),
             ["remaining_events"] = Math.Max(0, selected.Length - 8) };
     }
@@ -512,6 +525,9 @@ public sealed class AgentWatch
     }
 
     public JsonObject Request(string reason, JsonObject evidence = null)
+        => RequestForNode(reason, evidence, null);
+
+    internal JsonObject RequestForNode(string reason, JsonObject evidence, string node, string continueAction = null)
     {
         if (string.IsNullOrWhiteSpace(reason)) throw new ArgumentException("决策点需要原因。");
         if (evidence?.ToJsonString(AgentTools.ModelJson).Length > 32000)
@@ -519,6 +535,8 @@ public sealed class AgentWatch
         wakeCount++;
         var value = new JsonObject { ["id"] = ++issued, ["kind"] = "decision_point", ["reason"] = reason };
         if (evidence != null) value["reported_evidence"] = evidence.DeepClone();
+        if (!string.IsNullOrEmpty(node)) value["task_node"] = node;
+        if (!string.IsNullOrEmpty(continueAction)) value["continue_action"] = continueAction;
         pending.Enqueue(value); history.Add((JsonObject)value.DeepClone());
         return (JsonObject)value.DeepClone();
     }
@@ -556,17 +574,21 @@ public sealed class AgentWatch
 
     internal void ExecutionFault(JsonObject evidence)
     {
-        if (pending.Any(e => e["kind"]?.ToString() == "execution_gap" && e["wake_deferred"]?.GetValue<bool>() != true)) return;
+        string node = evidence["task_node"]?.ToString();
+        if (pending.Any(e => e["kind"]?.ToString() == "execution_gap" && e["task_node"]?.ToString() == node
+            && e["wake_deferred"]?.GetValue<bool>() != true)) return;
         var value = new JsonObject { ["id"] = ++issued, ["kind"] = "execution_gap",
             ["reported_evidence"] = evidence.DeepClone() };
+        if (node != null) value["task_node"] = node;
         pending.Enqueue(value);
         history.Add((JsonObject)value.DeepClone());
     }
 
-    internal void ResolveExecutionGap(string reason)
+    internal void ResolveExecutionGap(string reason, string executingNode)
     {
         foreach (var notice in pending)
-            if (notice["kind"]?.ToString() == "execution_gap" && notice["wake_deferred"]?.GetValue<bool>() != true)
+            if (notice["kind"]?.ToString() == "execution_gap" && notice["wake_deferred"]?.GetValue<bool>() != true
+                && (reason == "task_completed" || notice["task_node"] == null || notice["task_node"]?.ToString() == executingNode))
             {
                 notice["wake_deferred"] = true;
                 notice["deferred_reason"] = reason;

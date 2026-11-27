@@ -1181,6 +1181,8 @@ public sealed partial class BehaviorTrial : ModSystem
         if (Environment.GetEnvironmentVariable("TB_NATIVE_REJECTION_PROBE") == "1") { await NativeRejectionTrial(); return; }
         if (Environment.GetEnvironmentVariable("TB_REPLY_COVER_PROBE") == "1") { await ReplyCoverTrial(); return; }
         if (Environment.GetEnvironmentVariable("TB_PREPARED_HANDOFF_PROBE") == "1") { await PreparedHandoffTrial(); return; }
+        if (Environment.GetEnvironmentVariable("TB_SCOPED_REVIEW_PROBE") is ("1" or "auto") and var reviewMode)
+        { await ScopedReviewHandoffTrial(explicitReview: reviewMode == "1"); return; }
         if (DungeonTrial) { await DungeonGoalTrial(); return; }
         if (Environment.GetEnvironmentVariable("TB_EVASION_TERRAIN_PROBE") == "1")
         {
@@ -4804,6 +4806,71 @@ public sealed partial class BehaviorTrial : ModSystem
             || handoffs.Any(h => h["elapsed_ms"].GetValue<double>() > 100) || state["task_plan"]["status"]?.ToString() != "completed")
             throw new Exception("prepared handoff exceeded 100ms or skipped actual input: " + evidence);
         Console.WriteLine("PREPARED_HANDOFF_PASS native_engine=true model_calls=0 transitions=5 native_neutral_max_ms=" + neutralMax);
+    }
+
+    async Task ScopedReviewHandoffTrial(bool explicitReview)
+    {
+        var site = await OnMain(() =>
+        {
+            NativeAgent.Stop(); Halt.All(); AgentTools.NewTask(); Config.I.AgentEnabled = true; Config.I.AiClient = false;
+            Config.I.AgentFreezeWhileThinking = false;
+            Concessions.Enabled = false; Manual.On = false; AgentPermissions.Reset();
+            Combat.Enabled = Dodge.Enabled = false;
+            var p = Main.LocalPlayer;
+            int x = Main.spawnTileX, floor = Main.spawnTileY - 30;
+            for (int col = x - 48; col <= x + 24; col++)
+            for (int row = floor - 8; row <= floor; row++)
+            {
+                var tile = Main.tile[col, row];
+                tile.ClearEverything();
+                if (col == x - 48 || col == x + 24 || row == floor - 8 || row == floor) tile.ResetToType(TileID.Stone);
+            }
+            foreach (var npc in Main.npc)
+                if (npc.active && !npc.friendly) npc.active = false;
+            p.position = new Vector2(x * 16 + 8 - p.width / 2f, floor * 16 - p.height);
+            p.velocity = Vector2.Zero;
+            p.AddBuff(BuffID.Shine, 900, quiet: true);
+            evasionFrames.Clear(); handoffProbeTick = samplingEvasion = true;
+            return (X: x, Y: floor - 1);
+        });
+        string review = explicitReview ? "return tool('decision_point',{reason:'Current passage needs a new entrance'});"
+            : "return {status:'needs_review',reason:'Current passage needs a new entrance'};";
+        await Call("task_plan", new JsonObject { ["goal"] = "find an alternate route and reach the workshop", ["mode"] = "dag",
+            ["steps"] = new JsonArray(new JsonObject { ["id"] = "route", ["description"] = "scout the current passage",
+                ["depends_on"] = new JsonArray(), ["script"] = "tool('act',{steps:[{keys:['right'],until:{frames:20}}]});" + review,
+                ["conditions"] = new JsonArray(new JsonObject { ["kind"] = "position", ["x"] = site.X + 20,
+                    ["y"] = site.Y, ["radius"] = 2, ["count"] = 1 }) },
+                new JsonObject { ["id"] = "workshop", ["description"] = "head to the known workshop location",
+                    ["depends_on"] = new JsonArray(), ["script"] = "return tool('act',{steps:[{keys:['left'],until:{moved:{dx:-24,dy:0}}}]});",
+                    ["conditions"] = new JsonArray(new JsonObject { ["kind"] = "position", ["x"] = site.X - 21,
+                        ["y"] = site.Y, ["radius"] = 5, ["count"] = 1 }) }) });
+        await Call("run_script", new JsonObject { ["task_node"] = "route", ["background"] = true });
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        JsonObject state;
+        do
+        {
+            await Task.Delay(50, deadline.Token);
+            state = await Call("get_state", new JsonObject { ["fields"] = new JsonArray("task_plan", "watch") });
+        } while (state["task_plan"]["steps"][1]["status"]?.ToString() != "completed");
+        var frames = await OnMain(() =>
+        {
+            handoffProbeTick = samplingEvasion = false;
+            return evasionFrames.DeepClone().AsArray();
+        });
+        double At(JsonNode frame) => frame["time_ms"].GetValue<double>();
+        var lastRight = frames.Last(frame => frame["right"].GetValue<bool>());
+        var left = frames.Where(frame => At(frame) > At(lastRight) && frame["left"].GetValue<bool>()).ToArray();
+        double handoff = left.Length > 0 ? At(left[0]) - At(lastRight) : -1;
+        double independentWork = left.Length > 0 ? At(left[^1]) - At(left[0]) : 0;
+        bool reviewRetained = state["watch"]?["pending"]?.AsArray().Any(notice => notice["task_node"]?.ToString() == "route") == true;
+        var evidence = new JsonObject { ["handoff_ms"] = handoff, ["continued_without_reply_ms"] = independentWork,
+            ["review_retained"] = reviewRetained, ["explicit_review"] = explicitReview,
+            ["plan"] = state["task_plan"].DeepClone(), ["frames"] = frames };
+        File.WriteAllText(Path.Combine(Main.SavePath, "scoped-review-handoff.json"), evidence.ToJsonString());
+        if (handoff < 0 || handoff > 1000 || independentWork < 1000 || !reviewRetained
+            || state["task_plan"]["steps"][0]["status"]?.ToString() == "completed")
+            throw new InvalidOperationException("independent work did not continue during a pending review");
+        Console.WriteLine($"SCOPED_REVIEW_NATIVE_PASS handoff_ms={handoff:0} independent_work_ms={independentWork:0} model_calls=0");
     }
 
     async Task DungeonGoalTrial()

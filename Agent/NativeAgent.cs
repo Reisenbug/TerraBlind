@@ -1208,11 +1208,13 @@ public class NativeAgent : ModSystem
                     if (await OnMain(() => AgentTools.Watches.HasModelInterrupting, token))
                     {
                         if (AgentTools.Actions.NavigationArrivals > arrivalsBefore) noProgressContinuations = 0;
-                        string handle = AgentTools.Actions.ActiveHandle;
+                        string handle = await OnMain(() => AgentTools.Watches.InterruptsAction(AgentTools.Actions.ActiveNode, scriptDelivery: false, AgentTools.Actions.ActiveHandle)
+                            ? AgentTools.Actions.ActiveHandle : null, token);
                         if (handle != null) await AgentTools.Actions.Control(handle, "pause", null, token);
                         if (goalOptions == null && await OnMain(() => AgentTools.Recovery.Exhausted, token)) break;
                         var events = await OnMain(() => AgentTools.Watches.TakeModelInterrupts(8), token);
-                        input = "宿主事件已暂停原后台动作并释放输入。根据事件调整剩余代码；已完成step保留，uncertain先核对。"
+                        input = (handle != null ? "宿主事件已暂停相关后台动作并释放输入。" : "在后台处理事件，保留正在执行的独立动作。")
+                            + "根据事件调整剩余代码；已完成step保留，uncertain先核对。"
                             + "临时参数仅属于该动作，不能放宽玩家权限；需要继续时恢复同一handle。\n事件：" + events.ToJsonString()
                             + "\n现状：" + await Context();
                         continue;

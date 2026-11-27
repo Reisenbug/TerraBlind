@@ -679,7 +679,7 @@ public static partial class AgentTools
             if (!Main.LocalPlayer.dead && (gapStarted != null || LastContinuation?["status"]?.ToString() == "execution_gap"))
             {
                 string resolved = Plan.Incomplete ? "execution_resumed" : "task_completed";
-                Watches.ResolveExecutionGap(resolved);
+                Watches.ResolveExecutionGap(resolved, Actions.ActiveNode ?? (localRecoveryMoving ? LastContinuation?["task_node"]?.ToString() : null));
                 if (LastContinuation?["status"]?.ToString() == "execution_gap")
                 {
                     LastContinuation["status"] = resolved;
@@ -734,10 +734,10 @@ public static partial class AgentTools
             || !Plan.RequiresNodeExecution || Main.LocalPlayer.dead || ContactEscapeActive) return;
         if (pendingNode != null)
         {
-            if (Watches.HasRecoveryBlocker) return;
             var pendingPlan = Plan.Snapshot();
             string ready = pendingNode;
-            if (Plan.NeedsPreparation(ready, AgentTaskEvidence.Measure))
+            var pendingStep = pendingPlan["steps"].AsArray().FirstOrDefault(step => step["id"]?.ToString() == ready);
+            if (pendingStep == null || DeferredNode(pendingStep) || Watches.BlocksRecoveryFor(ready) || Plan.NeedsPreparation(ready, AgentTaskEvidence.Measure))
                 ready = NextPreparedNode(pendingPlan, allowPreparation: false);
             if (ready == null)
             {
@@ -767,6 +767,11 @@ public static partial class AgentTools
         if (previous["status"]?.ToString() != "completed" && !plan["ready_steps"].AsArray().Any(n => n?.ToString() == owner)) return;
         bool verified = previous["status"]?.ToString() == "completed"
             || Plan.Advance(owner, AgentTaskEvidence.Measure)["verified"]?.GetValue<bool>() == true;
+        if (!verified && DeferredNode(previous))
+        {
+            if (startReadyWhileIdle) StartUntriedReadyNode(token);
+            return;
+        }
         bool prepared = !verified && (workflow?.HasPreparedContinuation(previous["script"]?.ToString(), action) == true
             || action["result"]?["resume_saved_node"] is JsonValue resumeSaved && resumeSaved.TryGetValue<bool>(out bool resume) && resume);
         if (followupArrived)
@@ -778,7 +783,7 @@ public static partial class AgentTools
             bool recover = currentRevision && nextAction.OnFailure != null
                 && (action["tool"]?.ToString() == "run_script" || action["script_invocation"]?.GetValue<long>() is not > 0
                     ? RecoverableFollowupFailure(action["result"]) : lastInlineHandoff.RecoverableFailure);
-            if ((compatible || recover) && (Watches.HasRecoveryBlocker || Main.LocalPlayer.suffocating)) return;
+            if ((compatible || recover) && (Watches.BlocksRecoveryFor(owner) || Main.LocalPlayer.suffocating)) return;
             preparedFollowup = null;
             if (recover)
             {
@@ -803,7 +808,7 @@ public static partial class AgentTools
         if (!verified && action["status"]?.ToString() == "failed" && !string.IsNullOrWhiteSpace(recovery)
             && (!recoveredActions.TryGetValue(execution, out string recovered) || recovered != recovery))
         {
-            if (Watches.HasRecoveryBlocker || Main.LocalPlayer.suffocating) return;
+            if (Watches.BlocksRecoveryFor(owner) || Main.LocalPlayer.suffocating) return;
             recoveredActions[execution] = recovery;
             continuedActions.Add(attempt);
             StartPreparedNode(owner, handle, token, recovery);
@@ -824,7 +829,7 @@ public static partial class AgentTools
         string next = verified ? NextPreparedNode(plan) : owner;
         if (next == null || !plan["ready_steps"].AsArray().Any(n => n?.ToString() == next)) return;
         bool needsPreparation = Plan.NeedsPreparation(next, AgentTaskEvidence.Measure);
-        if (Watches.HasRecoveryBlocker || needsPreparation)
+        if (Watches.BlocksRecoveryFor(next) || needsPreparation)
         {
             pendingNode = next;
             LastContinuation = new JsonObject { ["after_handle"] = handle, ["task_node"] = next,
@@ -837,7 +842,7 @@ public static partial class AgentTools
     static bool StartUntriedReadyNode(CancellationToken token)
     {
         if (Main.GameUpdateCount < nextIdleNodeScan || Manual.On || Main.LocalPlayer.suffocating
-            || Volatile.Read(ref pendingPrimaryActions) > 0 || Watches.HasRecoveryBlocker) return false;
+            || Volatile.Read(ref pendingPrimaryActions) > 0) return false;
         nextIdleNodeScan = Main.GameUpdateCount + 15;
         var step = UntriedReadySteps(Plan.Snapshot()).FirstOrDefault();
         if (step == null) return false;
@@ -856,7 +861,7 @@ public static partial class AgentTools
         foreach (var step in plan["steps"].AsArray())
         {
             string id = step["id"].ToString(), workflowId = step["workflow"].ToString();
-            if (!ready.Contains(id) || Plan.NeedsPreparation(id, AgentTaskEvidence.Measure)
+            if (!ready.Contains(id) || Watches.BlocksRecoveryFor(id) || DeferredNode(step) || Plan.NeedsPreparation(id, AgentTaskEvidence.Measure)
                 || actions.Started.Contains(id) || Workflows.ContainsKey(workflowId)
                 || !AgentScript.ContainsInput(step["script"].ToString())
                 || continuedActions.Contains("idle:" + id + ":" + StepVersion(step))) continue;
@@ -870,7 +875,7 @@ public static partial class AgentTools
         if (token.IsCancellationRequested || !Plan.RequiresNodeExecution || !continuation.IsCompleted
             || Manual.On || !p.active || p.dead || p.suffocating || Main.gamePaused || PvpDuel.Active
             || Actions.HasPrimaryControl || ControlSession.PrimaryActive || Volatile.Read(ref pendingPrimaryActions) > 0
-            || Volatile.Read(ref actionScripts) > 0 || ContactEscapeActive || Watches.HasRecoveryBlocker
+            || Volatile.Read(ref actionScripts) > 0 || ContactEscapeActive
             || RecedingNav.Active || ActExecutor.IsActive || FrameProgram.Active || Actions.CurrentNodeWork().Paused
             || Main.npc.Any(n => n is { active: true, boss: true } && Math.Abs(n.Center.X - p.Center.X) < 3200
                 && Math.Abs(n.Center.Y - p.Center.Y) < 3200)) return;
@@ -895,7 +900,7 @@ public static partial class AgentTools
     {
         var navigation = Actions.LastFailedNavigation();
         if (navigation?["args"] is not JsonObject args || navigation["task_node"]?.ToString() is not string node
-            || !plan["ready_steps"].AsArray().Any(step => step.ToString() == node)) yield break;
+            || Watches.BlocksRecoveryFor(node) || !plan["ready_steps"].AsArray().Any(step => step.ToString() == node)) yield break;
         var result = navigation["result"];
         string reason = result?["reason"]?.ToString();
         if (reason is not ("agent_region_forbidden" or "local_escape_search_budget" or "no_progress")
@@ -974,18 +979,20 @@ public static partial class AgentTools
             && value?["handle"] == null && action["status"]?.ToString() == "completed";
     }
 
+    static bool DeferredNode(JsonNode node) => deferredNodes.Contains((node["workflow"].ToString(),
+        Plan.ExecutionRevision(node["id"].ToString())));
+
     static string NextPreparedNode(JsonObject plan, bool allowPreparation = true)
     {
-        bool Deferred(JsonNode node) => deferredNodes.Contains((node["workflow"].ToString(),
-            Plan.ExecutionRevision(node["id"].ToString())));
         string current = plan["current_step"]?.ToString();
         var steps = plan["steps"].AsArray();
         if (current == null) return null;
-        bool deferred = Deferred(steps.First(node => node["id"]?.ToString() == current));
-        if (!deferred && !Plan.NeedsPreparation(current, AgentTaskEvidence.Measure)) return current;
+        bool deferred = DeferredNode(steps.First(node => node["id"]?.ToString() == current));
+        if (!deferred && !Watches.BlocksRecoveryFor(current) && !Plan.NeedsPreparation(current, AgentTaskEvidence.Measure)) return current;
         var ready = plan["ready_steps"].AsArray().Select(node => node.ToString()).ToHashSet();
         string executable = steps.FirstOrDefault(node => ready.Contains(node["id"].ToString())
-            && !Plan.NeedsPreparation(node["id"].ToString(), AgentTaskEvidence.Measure) && !Deferred(node)
+            && !Watches.BlocksRecoveryFor(node["id"].ToString())
+            && !Plan.NeedsPreparation(node["id"].ToString(), AgentTaskEvidence.Measure) && !DeferredNode(node)
             && (!Workflows.TryGetValue(node["workflow"].ToString(), out var workflow)
                 || workflow.HasPreparedContinuation(node["script"].ToString())))?["id"]?.ToString();
         return executable ?? (allowPreparation && !deferred ? current : null);
@@ -993,16 +1000,19 @@ public static partial class AgentTools
 
     static string TryDeferNode(string node, JsonNode result)
     {
-        if (Main.LocalPlayer.dead || Main.LocalPlayer.suffocating || ContactEscapeActive || Watches.HasRecoveryBlocker
+        if (Main.LocalPlayer.dead || Main.LocalPlayer.suffocating || ContactEscapeActive || Watches.BlocksRecoveryFor(node)
             || result is not JsonObject receipt || receipt["error"] != null) return null;
         var value = receipt["value"] as JsonObject ?? receipt;
         if (value["wake"] != null || value["error"] != null) return null;
         var outcome = (value["blocked"] as JsonObject ?? value["collection"] as JsonObject ?? value)["outcome"]?.ToString();
-        if (!ActionTasks.SourceExhausted(outcome) && outcome != "navigation_no_progress") return null;
+        bool needsReview = outcome == null && value["status"]?.ToString() == "needs_review";
+        if (!needsReview && !ActionTasks.SourceExhausted(outcome) && outcome != "navigation_no_progress") return null;
         var plan = Plan.Snapshot();
         var blocked = plan["steps"].AsArray().FirstOrDefault(step => step["id"]?.ToString() == node);
         if (blocked == null) return null;
         deferredNodes.Add((blocked["workflow"].ToString(), Plan.ExecutionRevision(node)));
+        if (needsReview)
+            Watches.ExecutionFault(new JsonObject { ["task_node"] = node, ["reason"] = value["reason"]?.DeepClone() ?? JsonValue.Create("script_requires_review") });
         string next = NextPreparedNode(plan, allowPreparation: false);
         if (next != null && next != node)
             DiagLog.Write($"[dag-node-deferred] node={node} next={next} outcome={outcome}");
@@ -1071,7 +1081,7 @@ public static partial class AgentTools
                     if (followup && returned?["handle"]?.ToString() is string started)
                     {
                         report["started_handle"] = started;
-                        if (Actions.PrimaryHandle == started) Watches.ResolveExecutionGap("execution_resumed");
+                        if (Actions.PrimaryHandle == started) Watches.ResolveExecutionGap("execution_resumed", next);
                     }
                     if (recovery != null && returned?["value"] is JsonObject recoveryValue)
                         report["recovery_reason"] = recoveryValue["reason"]?.DeepClone();
@@ -2276,13 +2286,14 @@ public static partial class AgentTools
         while (true)
         {
             var current = await Actions.Query(handle, 250, token);
-            bool pending = await NativeAgent.OnMain(() => scriptEvents ? Watches.HasInterrupting : Watches.HasModelInterrupting, token);
+            string node = current["task_node"]?.ToString();
+            bool pending = await NativeAgent.OnMain(() => Watches.InterruptsAction(node, scriptEvents, handle), token);
             if (current["status"]?.ToString() == "running" && pending)
             {
                 current = await Actions.Control(handle, "pause", null, root);
                 if (scriptEvents)
                     return new JsonObject { ["outcome"] = "interrupted", ["handle"] = handle, ["action"] = current,
-                        ["events"] = await NativeAgent.OnMain(Watches.Take, token) }.ToJsonString();
+                        ["events"] = await NativeAgent.OnMain(() => Watches.TakeForNode(node, int.MaxValue), token) }.ToJsonString();
                 return new JsonObject { ["host_yield"] = true, ["handle"] = handle, ["action"] = current }.ToJsonString();
             }
             if (current["status"]?.ToString() == "running") continue;
@@ -2769,7 +2780,8 @@ public static partial class AgentTools
                             else Stop();
                             return true;
                         }, cleanupToken), token, workflow,
-                        localEvents ? null : checkToken => NativeAgent.OnMain(() => Watches.HasRecoveryBlocker ? Watches.Pending(recoveryOnly: true) : null, checkToken),
+                        localEvents ? null : checkToken => NativeAgent.OnMain(() => Watches.BlocksRecoveryFor(scriptOwner)
+                            ? Watches.PendingForNode(scriptOwner, recoveryOnly: true) : null, checkToken),
                         new ScriptLibrary(System.IO.Path.Combine(Main.SavePath, "TerraBlindAgent", "programs")).Callable(), RecordSkills,
                         kind =>
                         {
@@ -2823,11 +2835,15 @@ public static partial class AgentTools
                     }, token);
                 if (result["value"] is JsonObject returnedValue && returnedValue["wake"] is JsonObject deliveredWake)
                 {
-                    string activeHandle = Actions.ActiveHandle;
+                    string activeHandle = await NativeAgent.OnMain(() =>
+                        string.IsNullOrEmpty(scriptOwner) || Actions.ActiveNode == scriptOwner ? Actions.ActiveHandle : null, token);
                     if (!queuedScript && activeHandle != null && deliveredWake["continue_action"]?.ToString() != activeHandle)
                         await Actions.Control(activeHandle, "pause", null, token);
-                    var deliveredEvents = await NativeAgent.OnMain(() => Watches.Take(8, recoveryOnly: true), token);
-                    if (deliveredEvents.Count > 0) deliveredWake["events"] = deliveredEvents;
+                    if (!queuedScript || deliveredWake["event"]?["task_node"] == null)
+                    {
+                        var deliveredEvents = await NativeAgent.OnMain(() => Watches.TakeForNode(scriptOwner, 8, recoveryOnly: true), token);
+                        if (deliveredEvents.Count > 0) deliveredWake["events"] = deliveredEvents;
+                    }
                 }
                 if (mayAct)
                 {
@@ -2865,10 +2881,11 @@ public static partial class AgentTools
                 int eventLimit = Int(args, "max_events", 4);
                 if (eventLimit is < 1 or > 16) throw new ArgumentException("max_events需要1..16。");
                 if (eventWait < 0 || eventWait > 1000) throw new ArgumentException("wait_ms需要0..1000。");
+                string eventNode = ActionTasks.NodeContext.Value;
                 var eventClock = Stopwatch.StartNew();
                 while (eventClock.ElapsedMilliseconds < eventWait)
                 {
-                    var (pending, uncovered) = await NativeAgent.OnMain(() => (Watches.HasPending,
+                    var (pending, uncovered) = await NativeAgent.OnMain(() => (Watches.PendingCountFor(eventNode) > 0,
                         Plan.RequiresNodeExecution && Plan.Incomplete && !ControlSession.PrimaryActive
                         && !(Actions.HasPrimaryControl && Actions.PrimaryTool != "run_script")
                         && !BossMovementHasControl && !Main.LocalPlayer.sleeping.isSleeping), token);
@@ -2880,20 +2897,29 @@ public static partial class AgentTools
                             ["paused_action"] = null, ["action"] = null }.ToJsonString();
                     await Task.Delay((int)Math.Clamp(eventWait - eventClock.ElapsedMilliseconds, 1, 25), token);
                 }
-                if (!await NativeAgent.OnMain(() => Watches.HasPending, token))
+                if (!await NativeAgent.OnMain(() => Watches.PendingCountFor(eventNode) > 0, token))
                     return new JsonObject { ["events"] = new JsonArray(), ["remaining_events"] = 0, ["paused_action"] = null, ["action"] = null }.ToJsonString();
                 bool scriptOwnsAction = Actions.RunningScript;
-                string eventHandle = await NativeAgent.OnMain(() => !scriptOwnsAction && Watches.HasInterrupting ? Actions.ActiveHandle : null, token);
+                string eventHandle = await NativeAgent.OnMain(() => !scriptOwnsAction && (string.IsNullOrEmpty(eventNode) || eventNode == Actions.ActiveNode)
+                    && Watches.InterruptsAction(Actions.ActiveNode, scriptDelivery: true, Actions.ActiveHandle) ? Actions.ActiveHandle : null, token);
                 var pausedAction = eventHandle != null ? await Actions.Control(eventHandle, "pause", null, token) : null;
-                return (await NativeAgent.OnMain(() => new JsonObject { ["events"] = Watches.Take(eventLimit),
-                    ["remaining_events"] = Watches.PendingCount,
+                return (await NativeAgent.OnMain(() => new JsonObject { ["events"] = Watches.TakeForNode(eventNode, eventLimit),
+                    ["remaining_events"] = Watches.PendingCountFor(eventNode),
                     ["paused_action"] = eventHandle, ["action"] = pausedAction }, token)).ToJsonString();
             case "decision_point":
                 string continueAction = Text(args, "continue_action");
                 if (continueAction.Length > 0 && Actions.ActiveHandle != continueAction)
                     return new JsonObject { ["error"] = "continue_action_not_active", ["handle"] = continueAction }.ToJsonString();
+                string reviewNode = ActionTasks.NodeContext.Value;
                 return new JsonObject { ["status"] = "yield", ["continue_action"] = continueAction.Length > 0 ? continueAction : null,
-                    ["event"] = await NativeAgent.OnMain(() => Watches.Request(Text(args, "reason"), args["evidence"] as JsonObject), token) }.ToJsonString();
+                    ["event"] = await NativeAgent.OnMain(() =>
+                    {
+                        var review = Watches.RequestForNode(Text(args, "reason"), args["evidence"] as JsonObject, reviewNode, continueAction);
+                        if (!string.IsNullOrEmpty(reviewNode) && Plan.RequiresNodeExecution
+                            && Plan.Snapshot()["steps"].AsArray().FirstOrDefault(step => step["id"]?.ToString() == reviewNode) is JsonObject current)
+                            deferredNodes.Add((current["workflow"].ToString(), Plan.ExecutionRevision(reviewNode)));
+                        return review;
+                    }, token) }.ToJsonString();
             case "action_queue":
                 string queuedTool = Text(args, "tool");
                 var queuedArgs = args["args"] as JsonObject ?? throw new ArgumentException("需要动作args对象。");
