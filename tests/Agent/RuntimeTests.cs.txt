@@ -1794,6 +1794,111 @@ static class RuntimeTests
         Console.WriteLine("SCOPED_DECISION_HANDOFF_PASS independent_work=true dependencies_preserved=true global_review_blocks=true");
     }
 
+    static async Task TestRevisedDecisionHandoff(bool publishDuringAction)
+    {
+        var old = HttpServerSystem.Handler;
+        var tick = Game.GameUpdateCount;
+        int health = Game.LocalPlayer.statLifeMax;
+        try
+        {
+            AgentTools.Stop(); AgentTools.Plan.Reset(); AgentTools.NewTask(); AgentTools.Workflows.Clear();
+            Game.LocalPlayer.statLifeMax = 100;
+            int initial = 0, revised = 0;
+            bool finishInitial = !publishDuringAction;
+            var handoff = new System.Diagnostics.Stopwatch();
+            long handoffMs = -1;
+            HttpServerSystem.Handler = (path, payload) =>
+            {
+                if (path == "/act")
+                {
+                    if (JsonNode.Parse(payload)["steps"][0]["keys"][0].ToString() == "right") initial++;
+                    else { revised++; handoffMs = handoff.ElapsedMilliseconds; Game.LocalPlayer.statLifeMax = 120; }
+                }
+                if (path == "/act_status" && !finishInitial) return (200, "{\"active\":true}");
+                return (200, "{\"active\":false,\"outcome\":\"done\"}");
+            };
+            const string recordedAction = "step('crossed',()=>tool('act',{steps:[{keys:['right'],until:{frames:1}}]}));";
+            const string replacement = recordedAction + "return tool('act',{steps:[{keys:['left'],until:{frames:1}}]});";
+            var plan = JsonNode.Parse("""
+                {"goal":"reach 120 health","mode":"dag","steps":[{"id":"route","description":"Use a safe approach",
+                  "depends_on":[],"conditions":[{"kind":"permanent_health","count":120}]}]}
+                """).AsObject();
+            plan["steps"][0]["script"] = recordedAction + "return tool('decision_point',{reason:'Review the next approach'});";
+            AgentTools.Plan.Create(plan, AgentTaskEvidence.Measure);
+            await Execute(AgentTools.Execute("run_script", new JsonObject { ["task_node"] = "route", ["background"] = true }, default));
+            if (publishDuringAction)
+            {
+                await PumpUntil(() => initial == 1);
+                await Revise("script", replacement);
+                Check(AgentTools.Actions.HasPrimaryControl && revised == 0, "publishing a revision interrupted the current action");
+                finishInitial = true;
+            }
+            await PumpUntil(() => initial == 1 && !AgentTools.Actions.HasPrimaryControl);
+            Check(AgentTools.Watches.TakeModelInterrupts(8).Count > 0, "the model did not receive the scoped decision");
+
+            async Task Revise(string key, string source)
+            {
+                var result = JsonNode.Parse(await Execute(AgentTools.Execute("task_plan_patch", new JsonObject
+                {
+                    ["expected_revision"] = AgentTools.Plan.Snapshot()["revision"].DeepClone(),
+                    ["reason"] = "Prepare the next safe move", ["nodes"] = new JsonArray(new JsonObject { ["id"] = "route", [key] = source })
+                }, default)));
+                Check(result["error"] == null, "the route revision failed: " + result);
+            }
+
+            async Task DispatchFrames()
+            {
+                for (int i = 0; i < 25; i++)
+                {
+                    Game.GameUpdateCount++;
+                    AgentTools.ContinueActionFrame(default, allowIdleAction: true);
+                    Agent.PostUpdateEverything();
+                    await Task.Delay(4);
+                }
+            }
+
+            var workflow = AgentTools.Plan.Script("route")["workflow"].ToString();
+            if (!publishDuringAction)
+            {
+                await Revise("on_failure", "return tool('act',{steps:[{keys:['right'],until:{frames:1}}]});");
+                await DispatchFrames();
+                Check(initial == 1 && AgentTools.Workflows[workflow].Segment == 1, "editing recovery restarted the unrevised script");
+                await Revise("script", replacement);
+            }
+            AgentTools.Watches.Request("An independent global safety review");
+            await DispatchFrames();
+            Check(revised == 0, "a revised script bypassed an independent safety interruption");
+            AgentTools.Watches.TakeModelInterrupts(8);
+            handoff.Start();
+            await PumpUntil(() =>
+            {
+                if (handoff.ElapsedMilliseconds >= 1000)
+                    throw new Exception($"the reviewed node failed to continue within one second: initial={initial}, revised={revised}"
+                        + $", continuation={AgentTools.LastContinuation}, workflow={AgentTools.Workflows[workflow].Summary()}");
+                Game.GameUpdateCount++;
+                AgentTools.ContinueActionFrame(default, allowIdleAction: true);
+                return !AgentTools.Plan.Incomplete && !AgentTools.Actions.HasPrimaryControl;
+            });
+            Check(initial == 1 && revised == 1 && !AgentTools.Plan.Incomplete,
+                "the revised node did not resume automatically and retain its completed step");
+
+            var uncertain = new ScriptProgress();
+            uncertain.Begin(recordedAction);
+            uncertain.Enter("unconfirmed-transfer");
+            uncertain.End(new JsonObject { ["value"] = new JsonObject { ["status"] = "needs_review" } });
+            Check(!uncertain.HasRevisedReviewContinuation("return tool('act',{});"),
+                "a revised script automatically resumed with an uncertain effect");
+            Console.WriteLine($"REVISED_DECISION_HANDOFF_PASS published_during_action={publishDuringAction} handoff_ms={handoffMs} completed_step_retained=true safety_review_respected=true");
+        }
+        finally
+        {
+            AgentTools.Stop(); AgentTools.Plan.Reset(); AgentTools.NewTask(); AgentTools.Workflows.Clear();
+            Game.GameUpdateCount = tick;
+            Game.LocalPlayer.statLifeMax = health;
+            HttpServerSystem.Handler = old;
+        }
+    }
+
     static async Task TestPreparedFailureRecovery()
     {
         var previous = HttpServerSystem.Handler;
@@ -2363,6 +2468,8 @@ static class RuntimeTests
         await TestPreparedFailureRecovery();
         await TestDeferredResourceNode();
         await TestScopedDecisionHandoff();
+        await TestRevisedDecisionHandoff(publishDuringAction: false);
+        await TestRevisedDecisionHandoff(publishDuringAction: true);
         await TestNativePrimitiveTools();
         await TestScriptAfterRunningRecovery();
         await TestSkillRuntimeEvidence();

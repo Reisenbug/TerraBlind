@@ -341,7 +341,7 @@ public static partial class AgentTools
     internal static readonly Dictionary<string, ScriptProgress> Workflows = new();
     static readonly HashSet<string> continuedActions = new();
     static readonly Dictionary<string, string> recoveredActions = new();
-    static readonly HashSet<(string Workflow, int Revision)> deferredNodes = new();
+    static readonly Dictionary<string, int> deferredNodes = new();
     static Task continuation = Task.CompletedTask;
     static int executingScripts;
     static int actionScripts;
@@ -767,7 +767,7 @@ public static partial class AgentTools
         if (previous["status"]?.ToString() != "completed" && !plan["ready_steps"].AsArray().Any(n => n?.ToString() == owner)) return;
         bool verified = previous["status"]?.ToString() == "completed"
             || Plan.Advance(owner, AgentTaskEvidence.Measure)["verified"]?.GetValue<bool>() == true;
-        if (!verified && DeferredNode(previous))
+        if (!verified && (DeferredNode(previous) || workflow?.HasRevisedReviewContinuation(previous["script"].ToString()) == true))
         {
             if (startReadyWhileIdle) StartUntriedReadyNode(token);
             return;
@@ -862,9 +862,11 @@ public static partial class AgentTools
         {
             string id = step["id"].ToString(), workflowId = step["workflow"].ToString();
             if (!ready.Contains(id) || Watches.BlocksRecoveryFor(id) || DeferredNode(step) || Plan.NeedsPreparation(id, AgentTaskEvidence.Measure)
-                || actions.Started.Contains(id) || Workflows.ContainsKey(workflowId)
                 || !AgentScript.ContainsInput(step["script"].ToString())
                 || continuedActions.Contains("idle:" + id + ":" + StepVersion(step))) continue;
+            Workflows.TryGetValue(workflowId, out var workflow);
+            if ((actions.Started.Contains(id) || workflow != null)
+                && workflow?.HasRevisedReviewContinuation(step["script"].ToString()) != true) continue;
             yield return step;
         }
     }
@@ -979,8 +981,14 @@ public static partial class AgentTools
             && value?["handle"] == null && action["status"]?.ToString() == "completed";
     }
 
-    static bool DeferredNode(JsonNode node) => deferredNodes.Contains((node["workflow"].ToString(),
-        Plan.ExecutionRevision(node["id"].ToString())));
+    static bool DeferredNode(JsonNode node)
+    {
+        string workflowId = node["workflow"].ToString();
+        if (!deferredNodes.TryGetValue(workflowId, out int deferredRevision)) return false;
+        if (Workflows.TryGetValue(workflowId, out var workflow) && workflow.AwaitingReview)
+            return !workflow.HasRevisedReviewContinuation(node["script"].ToString());
+        return deferredRevision == Plan.ExecutionRevision(node["id"].ToString());
+    }
 
     static string NextPreparedNode(JsonObject plan, bool allowPreparation = true)
     {
@@ -994,7 +1002,8 @@ public static partial class AgentTools
             && !Watches.BlocksRecoveryFor(node["id"].ToString())
             && !Plan.NeedsPreparation(node["id"].ToString(), AgentTaskEvidence.Measure) && !DeferredNode(node)
             && (!Workflows.TryGetValue(node["workflow"].ToString(), out var workflow)
-                || workflow.HasPreparedContinuation(node["script"].ToString())))?["id"]?.ToString();
+                || workflow.HasPreparedContinuation(node["script"].ToString())
+                || workflow.HasRevisedReviewContinuation(node["script"].ToString())))?["id"]?.ToString();
         return executable ?? (allowPreparation && !deferred ? current : null);
     }
 
@@ -1010,7 +1019,7 @@ public static partial class AgentTools
         var plan = Plan.Snapshot();
         var blocked = plan["steps"].AsArray().FirstOrDefault(step => step["id"]?.ToString() == node);
         if (blocked == null) return null;
-        deferredNodes.Add((blocked["workflow"].ToString(), Plan.ExecutionRevision(node)));
+        deferredNodes[blocked["workflow"].ToString()] = Plan.ExecutionRevision(node);
         if (needsReview)
             Watches.ExecutionFault(new JsonObject { ["task_node"] = node, ["reason"] = value["reason"]?.DeepClone() ?? JsonValue.Create("script_requires_review") });
         string next = NextPreparedNode(plan, allowPreparation: false);
@@ -2666,6 +2675,10 @@ public static partial class AgentTools
                             && Actions.Summary().Any(a => a["tool"]?.ToString() != "fight" && a["status"]?.ToString() == "running"))
                             throw new InvalidOperationException("切换节点前须暂停原动作并保留句柄；独立防身攻击不阻止切换。");
                         Plan.Select(nodeId);
+                        string workflowId = script["workflow"].ToString();
+                        if (!temporary && Workflows.TryGetValue(workflowId, out var reviewed)
+                            && reviewed.HasRevisedReviewContinuation(script["code"].ToString()))
+                            deferredNodes.Remove(workflowId);
                         Watches.AcknowledgeExecutionStart(nodeId, Main.LocalPlayer.dead, Main.LocalPlayer.suffocating, Actions.Summary());
                         if (transientWorkflow && queuedScript)
                         {
@@ -2917,7 +2930,7 @@ public static partial class AgentTools
                         var review = Watches.RequestForNode(Text(args, "reason"), args["evidence"] as JsonObject, reviewNode, continueAction);
                         if (!string.IsNullOrEmpty(reviewNode) && Plan.RequiresNodeExecution
                             && Plan.Snapshot()["steps"].AsArray().FirstOrDefault(step => step["id"]?.ToString() == reviewNode) is JsonObject current)
-                            deferredNodes.Add((current["workflow"].ToString(), Plan.ExecutionRevision(reviewNode)));
+                            deferredNodes[current["workflow"].ToString()] = Plan.ExecutionRevision(reviewNode);
                         return review;
                     }, token) }.ToJsonString();
             case "action_queue":

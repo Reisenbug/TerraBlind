@@ -32,6 +32,17 @@ public sealed class ScriptProgress
     public int Segment { get { lock (gate) return segment; } }
     public bool Yielded { get { lock (gate) return !running && last?["value"] is JsonObject value && value["status"]?.ToString() is "yield" or "needs_review"; } }
     public bool ReviewRequested { get { lock (gate) return !running && last?["value"] is JsonObject value && value["wake"] is JsonObject; } }
+    internal bool AwaitingReview { get { lock (gate) return !running && IsReview(last?["value"]); } }
+
+    static bool IsReview(JsonNode value) => value is JsonObject result
+        && (result["wake"] is JsonObject || result["status"]?.ToString() == "needs_review");
+
+    internal bool HasRevisedReviewContinuation(string source)
+    {
+        lock (gate) return !running && executedSource != null && source != executedSource
+            && last?["error"] == null && IsReview(last?["value"])
+            && steps.Values.All(step => step["status"]?.ToString() == "completed");
+    }
 
     internal static bool Failed(JsonObject result) => result["error"] != null || result["ok"]?.ToString() == "false"
         || result["outcome"]?.ToString() is "interrupted" or "interrupted_by_death" or "no_progress";
