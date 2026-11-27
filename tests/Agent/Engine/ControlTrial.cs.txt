@@ -61,6 +61,7 @@ public sealed class ControlTrial : ModSystem
     string hostedUiState = "UISpawnState";
     bool hostedUiPressed;
     int hostedUiPlayer = -1;
+    int hostedSparkDustPeak;
     bool enabled, started, opened, finished;
     bool explorationPauseTrial, resumeExploration;
     string explorationObjective;
@@ -122,6 +123,21 @@ public sealed class ControlTrial : ModSystem
             On_Main.Update -= OpenWorld;
             On_Player.PickTile -= ObservePick;
         }
+    }
+
+    public override void PostUpdateDusts()
+    {
+        if (!HostedProjectileProbe.Enabled || HostedProjectileProbe.Type != ProjectileID.WandOfSparkingSpark
+            || HostedBot.Player is not { } bot) return;
+        int nearby = Main.dust.Count(dust => dust.active && dust.type == DustID.Torch && dust.noGravity
+            && Vector2.DistanceSquared(dust.position, bot.Center) < 200 * 200);
+        hostedSparkDustPeak = Math.Max(hostedSparkDustPeak, nearby);
+    }
+
+    public override void PostUpdateItems()
+    {
+        if (HostedProjectileProbe.Enabled && HostedProjectileProbe.Type == ProjectileID.WandOfSparkingSpark)
+            Main.screenPosition = Main.LocalPlayer.position - new Vector2(Main.screenWidth, Main.screenHeight) / 2;
     }
 
     void ApplyPilotInput(On_PlayerInput.orig_UpdateInput original)
@@ -2367,6 +2383,7 @@ public sealed class ControlTrial : ModSystem
             bot.fallStart = bot.fallStart2 = floor - 3;
             bot.inventory[4] = new Item(ItemID.ThrowingKnife, 10);
             bot.inventory[5] = new Item(ItemID.ThornChakram);
+            bot.inventory[6] = new Item(ItemID.WandofSparking);
             interactionNpc = NPC.NewNPC(new EntitySource_Misc("hosted projectile fixture"), (x + 12) * 16, floor * 16, NPCID.GreenSlime);
             var enemy = Main.npc[interactionNpc];
             enemy.aiStyle = -1;
@@ -2398,7 +2415,23 @@ public sealed class ControlTrial : ModSystem
             });
         }
         Check(passed, "bot projectile missed vanilla NPC damage or ran under the wrong owner");
-        Console.WriteLine("HOSTED_PROJECTILE_PASS throwing_knife=true thorn_chakram=true");
+        var sparkTarget = await OnMain(() =>
+        {
+            setup.Human.position = setup.Bot.position - Vector2.UnitY * (Main.screenHeight + 240);
+            setup.Enemy.Center = setup.Bot.Center + 70 * Vector2.UnitX;
+            setup.Enemy.velocity = Vector2.Zero;
+            HostedBot.TogglePilot();
+            HostedProjectileProbe.Type = ProjectileID.WandOfSparkingSpark;
+            HostedProjectileProbe.LocalPlayer = -1;
+            HostedProjectileProbe.Damage = 0;
+            return setup.Enemy.Center.ToTileCoordinates();
+        });
+        await Call("use_item", new JsonObject { ["slot"] = 6, ["x"] = sparkTarget.X, ["y"] = sparkTarget.Y, ["duration_ticks"] = 1 });
+        await DelayFrames(45);
+        Console.WriteLine($"HOSTED_SPARK dust_peak={hostedSparkDustPeak} damage={HostedProjectileProbe.Damage} projectile_actor={HostedProjectileProbe.LocalPlayer}");
+        Check(HostedProjectileProbe.LocalPlayer == setup.Bot.whoAmI && hostedSparkDustPeak > 0,
+            "piloted wand projectile or its visible dust was lost");
+        Console.WriteLine("HOSTED_PROJECTILE_PASS throwing_knife=true thorn_chakram=true wand_spark=true");
     }
 
     async Task CheckHostedSave()

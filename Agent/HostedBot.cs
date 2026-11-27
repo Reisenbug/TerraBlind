@@ -47,6 +47,7 @@ public sealed class HostedBot : ModSystem
         if (Main.dedServ) return;
         On_Player.Update += UpdateBot;
         On_Projectile.Update += UpdateProjectile;
+        On_Dust.UpdateDust += UpdateViewedDust;
         On_Main.Draw += DrawView;
         MonoModHooks.Add(typeof(SystemLoader).GetMethod(nameof(SystemLoader.UpdateUI)), (UpdateUiHook)UpdateUiAsBot);
     }
@@ -57,6 +58,7 @@ public sealed class HostedBot : ModSystem
         {
             On_Player.Update -= UpdateBot;
             On_Projectile.Update -= UpdateProjectile;
+            On_Dust.UpdateDust -= UpdateViewedDust;
             On_Main.Draw -= DrawView;
         }
         Clear();
@@ -265,6 +267,15 @@ public sealed class HostedBot : ModSystem
         if (owner >= 0 && owner < Main.maxPlayers && Find(Main.player[owner]) is { } bot)
             RunAsActor(bot, () => original(projectile, slot));
         else original(projectile, slot);
+    }
+
+    static void UpdateViewedDust(On_Dust.orig_UpdateDust original)
+    {
+        if (viewer == null || Main.gameMenu) { original(); return; }
+        var camera = Main.screenPosition;
+        Main.screenPosition = CameraPosition(viewer.Player);
+        try { original(); }
+        finally { Main.screenPosition = camera; }
     }
 
     static void DrawView(On_Main.orig_Draw original, Main game, GameTime time)
