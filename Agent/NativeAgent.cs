@@ -972,6 +972,7 @@ public class NativeAgent : ModSystem
             for (int i = 0; i < worldWaiters && WorldFrameQueue.TryDequeue(out var waiter); i++) waiter();
         }
         while (MainQueue.TryDequeue(out var action)) action();
+        CombatLoadout.ExpireNodePreference(AgentTools.Plan.CurrentNodeId);
         bool runtimeActive = _cancel?.IsCancellationRequested == false
             && Status is not ("needs_repair" or "budgetLimited" or "failed");
         if (!Main.gameMenu && runtimeActive)
@@ -1443,9 +1444,7 @@ public class NativeAgent : ModSystem
         AgentTools.ControlSession.Reset();
         AgentTools.LastDamage = AgentTools.LastDeath = AgentTools.LastContactEscape = AgentTools.LastAutomaticHeal = null;
         AgentTools.ContactEscapeActive = false;
-        CombatLoadout.PreferredType = 0;
-        CombatLoadout.AmmoFallbackType = 0;
-        CombatLoadout.ContextualPreference = false;
+        CombatLoadout.SetPreference(0, 0, false);
         AgentTaskEvidence.Reset();
         PlayerCombat.Stop();
         PvpDuel.Stop();

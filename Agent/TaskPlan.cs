@@ -17,6 +17,7 @@ public sealed class AgentTaskPlan
     string _beforeHardmode;
     Func<int, string[]> _bossNames;
     public int Cursor => _cursor;
+    internal string CurrentNodeId => _cursor < _steps.Count ? _steps[_cursor]["id"]?.ToString() : null;
     internal string CurrentDescription => _cursor < _steps.Count ? _steps[_cursor]["description"]?.ToString() : null;
     public int Progress => _progress;
     internal int ExecutionRevision(string id) => (_steps.FirstOrDefault(step => step["id"]?.ToString() == id)?["revisions"] as JsonArray)?.Count ?? 0;

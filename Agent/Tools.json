@@ -779,7 +779,7 @@
           "weapon_type": {
             "type": "integer",
             "minimum": 0,
-            "description": "指定防身和fight使用的武器物品type；0清除。若是随身战术建议，搭配contextual_weapon。"
+            "description": "指定防身和fight使用的武器物品type；0清除。DAG节点脚本内设置的武器在离开该节点时解除。Set the weapon for defense and fight; a node script's choice expires when leaving its DAG node."
           },
           "contextual_weapon": {
             "type": "boolean",

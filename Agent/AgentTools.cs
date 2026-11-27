@@ -3422,6 +3422,7 @@ public static partial class AgentTools
                 }, token);
                 break;
             case "set_combat":
+                string weaponNode = ActionTasks.NodeContext.Value;
                 result = await NativeAgent.OnMain(() =>
                 {
                     double? reserve = args["movement_reserve_scale"]?.GetValue<double>();
@@ -3444,9 +3445,9 @@ public static partial class AgentTools
                             return new JsonObject { ["error"] = "weapon_missing_ammo", ["requested_weapon_type"] = weaponType,
                                 ["use_ammo"] = weapon.useAmmo, ["weapon_type"] = CombatLoadout.PreferredType,
                                 ["detail"] = "未修改战斗设置；补充匹配弹药或选择当前可用武器。" };
-                        CombatLoadout.PreferredType = weaponType;
-                        CombatLoadout.AmmoFallbackType = fallbackType;
-                        if (args["weapon_type"] != null) CombatLoadout.ContextualPreference = Bool(args, "contextual_weapon");
+                        if (args["weapon_type"] != null)
+                            CombatLoadout.SetPreference(weaponType, fallbackType, Bool(args, "contextual_weapon"), weaponNode);
+                        else CombatLoadout.AmmoFallbackType = fallbackType;
                     }
                     if (args["boss_control"] != null)
                     {

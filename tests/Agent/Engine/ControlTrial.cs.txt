@@ -3013,6 +3013,35 @@ public sealed class ControlTrial : ModSystem
             return spent;
         });
         Check(arrowShots > 0, "native fight consumed no arrows");
+        await OnMain(() =>
+        {
+            Main.LocalPlayer.inventory[2].TurnToAir();
+            return true;
+        });
+        string lockScript = $"return tool('set_combat', {{weapon_type:{(int)ItemID.Shuriken}, contextual_weapon:false}});";
+        var plan = await Call("task_plan", new JsonObject { ["mode"] = "dag", ["goal"] = "Verify a node-scoped weapon choice",
+            ["steps"] = new JsonArray(
+                new JsonObject { ["id"] = "prepare", ["description"] = "Prepare weapon", ["script"] = lockScript, ["conditions"] = new JsonArray(
+                    new JsonObject { ["kind"] = "item", ["type"] = (int)ItemID.ThornChakram, ["count"] = 1 }) },
+                new JsonObject { ["id"] = "fight", ["description"] = "Fight after preparation", ["depends_on"] = new JsonArray("prepare"),
+                    ["conditions"] = new JsonArray(new JsonObject { ["kind"] = "item", ["type"] = (int)ItemID.GoldCoin, ["count"] = 99 }) }) });
+        Check(plan["error"] == null, "could not create the scoped weapon plan: " + plan);
+        await Call("run_script", new JsonObject { ["task_node"] = "prepare" });
+        Check(await Choose(150) == 1, "node script did not lock its tactical weapon");
+        await OnMain(() => { Main.LocalPlayer.inventory[17] = new Item(ItemID.ThornChakram); return true; });
+        var verified = await Call("task_step", new JsonObject { ["id"] = "prepare", ["action"] = "verify" });
+        Check(verified["verified"]?.GetValue<bool>() == true, "preparation was not verified: " + verified);
+        for (int i = 0; i < 80 && await OnMain(() => Main.LocalPlayer.itemAnimation > 0 || Main.LocalPlayer.itemTime > 0); i++)
+            await DelayFrames(1);
+        Check(await Choose(150) == 17, "previous node's lock masked the better weapon in the backpack");
+        var promoted = await OnMain(() =>
+        {
+            var player = Main.LocalPlayer;
+            int slot = CombatLoadout.ReadySlot(player, 17);
+            return slot is >= 0 and < 10 && player.inventory[slot].type == ItemID.ThornChakram;
+        });
+        Check(promoted, "the selected Chakram did not enter the hotbar");
+        Console.WriteLine("SCOPED_WEAPON_PASS stale_lock_cleared=true backpack_chakram_promoted=true");
         Console.WriteLine("CONTEXTUAL_WEAPON_PASS close=breaker_blade far=shuriken explicit_lock=shuriken model_calls=0");
         Console.WriteLine("ARMORED_WEAPON_PASS defense=28 dps=" + string.Join(",", estimates.Select(x => $"{x:F1}")));
         Console.WriteLine($"MOLTEN_FURY_FIRED arrows_spent={arrowShots} weaker_ammo_unchanged=true");

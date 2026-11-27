@@ -11,6 +11,25 @@ public static class CombatLoadout
     public static int PreferredType;
     public static int AmmoFallbackType;
     internal static bool ContextualPreference;
+    static string preferenceNode;
+    static (int Type, int Fallback, bool Contextual) preferenceBeforeNode;
+
+    internal static void SetPreference(int type, int fallback, bool contextual, string node = null)
+    {
+        ExpireNodePreference(node);
+        if (node != null && preferenceNode == null)
+            preferenceBeforeNode = (PreferredType, AmmoFallbackType, ContextualPreference);
+        preferenceNode = node;
+        (PreferredType, AmmoFallbackType, ContextualPreference) = (type, fallback, contextual);
+    }
+
+    internal static void ExpireNodePreference(string currentNode)
+    {
+        if (preferenceNode == null || preferenceNode == currentNode) return;
+        (PreferredType, AmmoFallbackType, ContextualPreference) = preferenceBeforeNode;
+        preferenceNode = null;
+    }
+
     public static bool Usable(Item item) => item != null && !item.IsAir && item.damage > 0 && item.ammo == 0
         && item.pick == 0 && item.axe == 0 && item.hammer == 0;
     public static bool CanUse(Player player, Item item) => Usable(item)
