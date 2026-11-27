@@ -185,10 +185,25 @@ def main():
     sampled_status_ms = Counter()
     milestones = {}
     last_sample = None
+    stationary_since = None
+    stationary = []
+
+    def record_stationary(last):
+        if stationary_since is not None and last["ms"] - stationary_since["ms"] >= 2000:
+            stationary.append(dict(start_ms=stationary_since["ms"], end_ms=last["ms"],
+                                   duration_ms=last["ms"] - stationary_since["ms"],
+                                   status=stationary_since["status"], x=last["x"], y=last["y"]))
+
     if sample_path.exists():
         for sample in json_lines(sample_path):
             if last_sample is not None:
                 sampled_status_ms[last_sample["status"]] += sample["ms"] - last_sample["ms"]
+                if all(last_sample[key] == sample[key] for key in ("status", "x", "y")):
+                    if stationary_since is None:
+                        stationary_since = last_sample
+                else:
+                    record_stationary(last_sample)
+                    stationary_since = None
             last_sample = sample
             for name, reached in (
                 ("first_crystal_used", sample["permanent_hp"] > 100),
@@ -203,6 +218,8 @@ def main():
             ):
                 if reached:
                     milestones.setdefault(name, sample["ms"])
+        if last_sample is not None:
+            record_stationary(last_sample)
     print(json.dumps(dict(
         rounds=len(rows), first_input=rows[0]["input"] if rows else None,
         peak_input=max((row["input"] for row in rows), default=None),
@@ -214,6 +231,7 @@ def main():
                                       key=lambda row: row["delta"], reverse=True)[:5],
         compaction_events=len(compaction),
         sampled_status_ms=sampled_status_ms, milestones_ms=milestones,
+        longest_stationary=sorted(stationary, key=lambda item: item["duration_ms"], reverse=True)[:10],
         game_sample_elapsed_ms=last_sample["ms"] if last_sample else None,
         host_acceptance_report=(args.run / "hosted-queen-result.json").is_file(),
         unmatched_host_notifications=dict(count=len(unmatched_usage),
