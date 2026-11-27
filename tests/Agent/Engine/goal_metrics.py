@@ -86,11 +86,15 @@ def main():
     for path in args.rollout:
         available_at = None
         returned = []
+        injected_tokens = 0
         for event in json_lines(path):
             payload = event["payload"]
             if event["type"] == "event_msg" and payload.get("type") == "task_started":
                 available_at = event["timestamp"]
                 returned = []
+                injected_tokens = 0
+            elif event["type"] == "response_item" and payload.get("type") == "message" and payload.get("role") == "user":
+                injected_tokens += sum(tokens(item.get("text", "")) for item in payload.get("content", []))
             elif event["type"] == "response_item" and payload.get("type") in (
                 "custom_tool_call_output", "function_call_output"
             ):
@@ -100,9 +104,10 @@ def main():
                 elapsed = None if available_at is None else round(
                     1000 * (seconds(event["timestamp"]) - seconds(available_at))
                 )
-                timelines[payload["response_id"]] = (elapsed, returned)
+                timelines[payload["response_id"]] = (elapsed, returned, injected_tokens)
                 available_at = event["timestamp"]
                 returned = []
+                injected_tokens = 0
                 records.append(event)
     for event in sorted(records, key=lambda value: value["timestamp"]):
         payload = event["payload"]
@@ -114,7 +119,7 @@ def main():
         current = usage["input_tokens"]
         cached = usage["cached_input_tokens"]
         thread = payload["thread_id"]
-        interval, prior_tools = timelines[response]
+        interval, prior_tools, injected_tokens = timelines[response]
         input_total += current
         thread_total[thread] = thread_total.get(thread, 0) + current
         rows.append(dict(round=len(rows) + 1, timestamp=event["timestamp"],
@@ -123,7 +128,7 @@ def main():
                          thread_cumulative_input=thread_total[thread],
                          cumulative_input=input_total, cached=cached, uncached=current - cached,
                          output=usage["output_tokens"], wall_interval_ms=interval,
-                         prior_tool_calls=" ".join(prior_tools)))
+                         prior_tool_calls=" ".join(prior_tools), injected_user_text_estimate=injected_tokens))
         previous[thread] = current
 
     model_tools = []
