@@ -7143,6 +7143,77 @@ public sealed partial class BehaviorTrial : ModSystem
             Console.WriteLine($"HOSTED_QUEEN_START seed={Main.ActiveWorldFileData.SeedText} bot={bot.whoAmI} bot_start={bot.position} human={human.whoAmI} human_start={human.position} model={Config.I.AgentCodexModel} resumed={resumed}");
             return (Bot: bot, Human: human, HumanStart: human.position, Resumed: resumed);
         });
+        if (Environment.GetEnvironmentVariable("TB_HOSTED_PROJECTILE_CHECK") == "1")
+        {
+            await OnMain(() =>
+            {
+                const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+                var panel = ModContent.GetInstance<AgentPanel>();
+                var state = (Terraria.UI.UIState)typeof(AgentPanel).GetField("state", fields).GetValue(panel);
+                var toggle = (Terraria.UI.UIElement)state.GetType().GetField("toggle", fields).GetValue(state);
+                state.Recalculate();
+                var point = toggle.GetDimensions().ToRectangle().Center;
+                var input = (Terraria.GameInput.PlayerInput.MouseX, Terraria.GameInput.PlayerInput.MouseY, Terraria.GameInput.PlayerInput.MouseInfo);
+                var mouse = (Main.mouseX, Main.mouseY, Main.mouseLeft, Main.hasFocus);
+                try
+                {
+                    Terraria.GameInput.PlayerInput.MouseX = (int)(point.X * Main.UIScale);
+                    Terraria.GameInput.PlayerInput.MouseY = (int)(point.Y * Main.UIScale);
+                    Main.mouseX = Main.mouseY = -1000;
+                    Main.mouseLeft = false;
+                    Main.hasFocus = true;
+                    void ClickFrame(Microsoft.Xna.Framework.Input.ButtonState left)
+                    {
+                        const Microsoft.Xna.Framework.Input.ButtonState released = Microsoft.Xna.Framework.Input.ButtonState.Released;
+                        Terraria.GameInput.PlayerInput.MouseInfo = new Microsoft.Xna.Framework.Input.MouseState(
+                            0, 0, 0, left, released, released, released, released);
+                        panel.UpdateUI(new GameTime(TimeSpan.FromSeconds(1), TimeSpan.FromMilliseconds(250)));
+                    }
+                    ClickFrame(Microsoft.Xna.Framework.Input.ButtonState.Pressed);
+                    ClickFrame(Microsoft.Xna.Framework.Input.ButtonState.Released);
+                    if (state.GetType().GetProperty("Open").GetValue(state) is not true || Main.mouseX != -1000 || Main.mouseY != -1000)
+                        throw new Exception("Agent panel did not use the physical pointer or failed to restore simulated aim.");
+                    Console.WriteLine("HOSTED_PANEL_POINTER_PASS opened=true simulated_aim_restored=true");
+                }
+                finally
+                {
+                    (Terraria.GameInput.PlayerInput.MouseX, Terraria.GameInput.PlayerInput.MouseY, Terraria.GameInput.PlayerInput.MouseInfo) = input;
+                    (Main.mouseX, Main.mouseY, Main.mouseLeft, Main.hasFocus) = mouse;
+                }
+                var bot = setup.Bot;
+                var human = setup.Human;
+                int originalActor = Main.myPlayer, botHealth = bot.statLife, humanHealth = human.statLife;
+                int id = Projectile.NewProjectile(new EntitySource_Misc("hostile-projectile-test"), bot.Center,
+                    Vector2.Zero, ProjectileID.Stinger, 20, 0, originalActor);
+                var shot = Main.projectile[id];
+                shot.hostile = true; shot.friendly = false;
+                shot.Center = bot.Center;
+                shot.Damage();
+                int after = bot.statLife;
+                shot.Damage();
+                if (after >= botHealth || bot.statLife != after || human.statLife != humanHealth || Main.myPlayer != originalActor)
+                    throw new Exception($"Hosted projectile hit failed: bot={botHealth}->{after}->{bot.statLife}, human={humanHealth}->{human.statLife}, actor={Main.myPlayer}/{originalActor}");
+                shot.Center = human.Center;
+                shot.Damage();
+                if (human.statLife >= humanHealth || bot.statLife != after || Main.myPlayer != originalActor)
+                    throw new Exception("The same type of hostile projectile could not hurt the observing player normally.");
+                shot.Kill();
+                Console.WriteLine($"HOSTED_PROJECTILE_PASS bot={botHealth}->{after} human={humanHealth}->{human.statLife} cooldown_preserved=true actor_restored=true");
+                return true;
+            });
+            await Call("task_plan", JsonNode.Parse($$"""
+                {"goal":"test future recipe materials","mode":"dag","steps":[
+                  {"id":"health","description":"increase health","script":"return tool('get_state');",
+                   "conditions":[{"kind":"permanent_health","count":300}]},
+                  {"id":"craft","description":"craft the weapon","depends_on":["health"],
+                   "conditions":[{"kind":"item","type":{{ItemID.ThornChakram}},"count":1}]}]}
+                """).AsObject());
+            var loot = await Call("get_state", new JsonObject { ["fields"] = new JsonArray("task_loot_needs") });
+            if (loot["task_loot_needs"]?[ItemID.Stinger.ToString()]?.GetValue<int>() != 9)
+                throw new Exception("Future recipe did not make stingers relevant during the health stage: " + loot);
+            Console.WriteLine("HOSTED_TASK_LOOT_PASS future_recipe_stingers=9 health_pending=true");
+            return;
+        }
         if (HostedQueenSetupCheck)
         {
             var status = await Call("boss_status", new JsonObject());
