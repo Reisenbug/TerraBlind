@@ -145,7 +145,7 @@ internal sealed class NavigationHazards
     internal bool TryDisarm(Player player, out Trap plate, out int slot)
     {
         plate = default; slot = -1;
-        if (StateSpacePlanner.PreserveTerrain || player.velocity.Y != 0 || Math.Abs(player.velocity.X) > .2f
+        if (StateSpacePlanner.PreserveTerrain
             || !AgentTools.ControlAllows(ControlBehavior.Mining, ControlChannels.ItemUse, delegated: true)) return false;
         foreach (var trap in Nearby)
         {
