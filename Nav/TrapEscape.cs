@@ -34,6 +34,7 @@ namespace TerraBlind
         static int _reqH, _reqTH;
 
         public static bool Busy => _search != null;
+        internal static bool Computing => _search?.Status == System.Threading.Tasks.TaskStatus.Running;
 
         public static void Reset()
         {

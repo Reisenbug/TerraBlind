@@ -737,7 +737,7 @@ public sealed partial class BehaviorTrial : ModSystem
             }
         }
         if (handoffProbeTick)
-            typeof(AgentTools).GetMethod("ContinuePreparedNode", HiddenStatic).Invoke(null, new object[] { CancellationToken.None });
+            typeof(AgentTools).GetMethod("ContinueActionFrame", HiddenStatic).Invoke(null, new object[] { CancellationToken.None, true });
         if (samplingEvasion)
             evasionFrames.Add(new JsonObject { ["tick"] = Main.GameUpdateCount, ["x"] = p.Center.X / 16,
                 ["time_ms"] = Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency,
@@ -1609,7 +1609,7 @@ public sealed partial class BehaviorTrial : ModSystem
             await OnMain(() =>
             {
                 typeof(AgentTools).GetMethod("ObserveContinuity", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)
-                    .Invoke(null, null);
+                    .Invoke(null, new object[] { null });
                 return true;
             });
             var before = await Call("get_state", new JsonObject());
@@ -4718,7 +4718,7 @@ public sealed partial class BehaviorTrial : ModSystem
             || state["script_workflows"][workflow]["running"]?.GetValue<bool>() == true) && clock.ElapsedMilliseconds < 12000);
         if (clock.ElapsedMilliseconds >= 12000) throw new Exception("native prepared segment did not continue: " + state["script_workflows"][workflow]);
         await Task.Delay(600);
-        await OnMain(() => { typeof(AgentTools).GetMethod("ObserveContinuity", HiddenStatic).Invoke(null, null); return true; });
+        await OnMain(() => { typeof(AgentTools).GetMethod("ObserveContinuity", HiddenStatic).Invoke(null, new object[] { null }); return true; });
         double published = Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency;
         await Patch(first + second + third);
         clock.Restart();
@@ -4775,20 +4775,29 @@ public sealed partial class BehaviorTrial : ModSystem
         await OnMain(() => { handoffProbeTick = samplingEvasion = false; return true; });
         var handoffs = new JsonArray();
         const string marker = "[agent_input_handoff] ";
-        foreach (string line in Directory.EnumerateFiles(Path.Combine(Main.SavePath, "TerraBlindLogs"), "*.log", SearchOption.AllDirectories).SelectMany(File.ReadLines))
+        var logDirectory = Path.Combine(Main.SavePath, "TerraBlindLogs", "latest");
+        foreach (string line in File.ReadLines(Path.Combine(logDirectory, "jump_trace.log")))
             if (line.Contains(marker)) handoffs.Add(JsonNode.Parse(line[(line.IndexOf(marker) + marker.Length)..]));
         double? released = null;
         double neutralMax = 0;
+        int neutralFrames = 0, longestNeutralFrames = 0;
         int lastDirection = 0, switches = 0;
         foreach (var frame in evasionFrames)
         {
             int direction = frame["right"].GetValue<bool>() ? 1 : frame["left"].GetValue<bool>() ? -1 : 0;
             double time = frame["time_ms"].GetValue<double>();
-            if (direction == 0) { if (switches > 0) released ??= time; continue; }
-            if (released != null) { neutralMax = Math.Max(neutralMax, time - released.Value); released = null; }
+            if (direction == 0) { if (switches > 0) { released ??= time; neutralFrames++; } continue; }
+            if (released != null)
+            {
+                neutralMax = Math.Max(neutralMax, time - released.Value);
+                longestNeutralFrames = Math.Max(longestNeutralFrames, neutralFrames);
+                released = null;
+                neutralFrames = 0;
+            }
             if (direction != lastDirection) { switches++; lastDirection = direction; }
         }
         var evidence = new JsonObject { ["handoffs"] = handoffs, ["native_neutral_max_ms"] = neutralMax,
+            ["native_longest_neutral_frames"] = longestNeutralFrames,
             ["native_direction_segments"] = switches, ["frames"] = evasionFrames.DeepClone(), ["plan"] = state["task_plan"].DeepClone() };
         File.WriteAllText(Path.Combine(Main.SavePath, "prepared-handoffs.json"), evidence.ToJsonString());
         if (handoffs.Count != 5 || switches != 6 || neutralMax > 100

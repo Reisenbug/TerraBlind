@@ -809,6 +809,7 @@ namespace TerraBlind
         public static bool Active;
         public static bool FieldReady = true;
         public static string LastStop = "";
+        internal static bool ComputingRoute;
         internal static JsonObject PressurePlateStop;
         internal static bool HazardRecoveryActive => false;
         internal static JsonArray NavigationAcceptedTraps;

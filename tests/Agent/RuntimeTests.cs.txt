@@ -363,6 +363,7 @@ static class RuntimeTests
             finally { foreach (var (point, tile) in savedTiles) Game.tile[point.x, point.y] = tile; }
 
             await TestIdleAction();
+            TestActionFrameAudit();
 
             var originalHook = p.miscEquips[4];
             try
@@ -4111,7 +4112,7 @@ static class RuntimeTests
                 await PumpUntil(() => !AgentTools.Actions.HasPrimaryControl);
                 Check((await Execute(AgentTools.Actions.Query(first["handle"].ToString(), 0, default)))["status"].ToString() == "failed",
                     "the idle fixture did not reproduce the protected route failure");
-                void Update() { AgentTools.ObserveContinuity(); AgentTools.ContinueIdleAction(default); }
+                void Update() => AgentTools.ContinueActionFrame(default, allowIdleAction: true);
                 if (scenario == "takeover")
                 {
                     finish = false; StartNav(42);
@@ -4129,7 +4130,8 @@ static class RuntimeTests
                         "the idle scheduler invented an action without supporting evidence");
                     continue;
                 }
-                Check(AgentTools.LastContinuation?["status"]?.ToString() == "starting",
+                Check(AgentTools.LastContinuation?["status"]?.ToString() == (scenario == "prepared_node" ? "starting" : "dispatched")
+                    && (scenario == "prepared_node" || moved != 0),
                     "an available fallback was not dispatched on the first update: " + scenario);
                 await PumpUntil(() => moved != 0 || destinations.Count > 1);
                 Check(scenario == "prepared_node" ? destinations.SequenceEqual(new[] { 30, 38 })
@@ -4147,6 +4149,37 @@ static class RuntimeTests
             HttpServerSystem.Handler = oldHandler; p.position = oldPosition; p.velocity = oldVelocity;
         }
         Console.WriteLine("IDLE_ACTION_PASS forward detour takeover no_option hazard prepared_node first_update=true model_calls=0");
+    }
+
+    static void TestActionFrameAudit()
+    {
+        var original = Game.GameUpdateCount;
+        AgentTools.NewTask();
+        try
+        {
+            void Frame(bool applied = false, bool computing = false, bool opening = false)
+            {
+                Game.GameUpdateCount++;
+                AgentTools.AuditActionFrame(applied, computing, opening);
+            }
+            Frame(opening: true);
+            Frame(computing: true);
+            Frame(applied: true);
+            Frame(); // Dispatch or a pending reply has no input receipt.
+            AgentTools.AuditActionFrame(false, false, false);
+            Frame();
+            Frame(applied: true);
+            Frame();
+            var result = AgentTools.ActionFrameAudit();
+            Check(result["uncovered_frames"].GetValue<int>() == 3 && result["longest_gap_frames"].GetValue<int>() == 2,
+                "audit counted a duplicate, exempted a blank frame, or failed to close a gap: " + result);
+            Console.WriteLine("ACTION_FRAME_AUDIT_PASS exemptions=opening_call,navigation_computation uncovered=3 longest=2");
+        }
+        finally
+        {
+            Game.GameUpdateCount = original;
+            AgentTools.NewTask();
+        }
     }
 
     static async Task TestAutomaticDagContinuation()

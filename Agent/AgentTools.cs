@@ -353,18 +353,22 @@ public static partial class AgentTools
     static PreparedFollowup preparedFollowup;
     static (string Attempt, bool CleanHandoff, bool RecoverableFailure) lastInlineHandoff;
     static ulong nextIdleNodeScan;
+    static int uncoveredActionFrames, consecutiveUncoveredActionFrames, longestUncoveredActionRun;
+    static ulong? lastAuditedActionFrame;
     static readonly HashSet<(int, int)> routeChests = new();
     static readonly Dictionary<(int, int), long> routeChestRetries = new();
     static bool routeLootEnabled;
     internal static JsonObject LastRouteLoot;
 
-    internal static void LootPassingChest()
+    internal static void LootPassingChest(bool allowIdle = false)
     {
         if (!Watches.LootChestsInReach)
         { routeLootEnabled = false; return; }
         if (!routeLootEnabled) { routeChests.Clear(); routeChestRetries.Clear(); routeLootEnabled = true; }
         var p = Main.LocalPlayer;
-        if (!Actions.HasPrimaryControl || !Plan.Incomplete || Main.netMode != Terraria.ID.NetmodeID.SinglePlayer
+        bool canLootWhileIdle = allowIdle && !ControlSession.PrimaryActive && !ActExecutor.IsActive && !RecedingNav.Active
+            && !Watches.HasRecoveryBlocker && !Actions.CurrentNodeWork().Paused && p.itemAnimation == 0;
+        if (!(Actions.HasPrimaryControl || canLootWhileIdle) || !Plan.Incomplete || Main.netMode != Terraria.ID.NetmodeID.SinglePlayer
             || p.dead || Manual.On || p.chest >= 0 || TreasureGrab.IsRunning || ContactEscapeActive
             || !ControlAllows(ControlBehavior.Workflow, ControlChannels.ItemUse, delegated: true)) return;
         foreach (var chest in Main.chest)
@@ -394,7 +398,7 @@ public static partial class AgentTools
                 Main.playerInventory = inventoryOpen;
             }
             LastRouteLoot = new JsonObject { ["x"] = chest.x, ["y"] = chest.y,
-                ["outcome"] = reason, ["verified_transfer"] = verified, ["tick"] = Main.GameUpdateCount,
+                ["outcome"] = reason, ["verified_transfer"] = verified, ["tick"] = (ulong)Main.GameUpdateCount,
                 ["route_handle"] = Actions.ActiveHandle };
             DiagLog.Write("[route_loot] " + LastRouteLoot.ToJsonString());
             if (verified && reason == "looted") routeChests.Add((chest.x, chest.y));
@@ -414,6 +418,44 @@ public static partial class AgentTools
     sealed record IdleOption(string Node, string Description, Action<CancellationToken> Start);
     static long emptyIdleGap;
     static readonly HashSet<(string Node, int X, int Y)> idleWalks = new();
+
+    internal static void ContinueActionFrame(CancellationToken token, bool allowIdleAction)
+    {
+        ContinuePreparedNode(token);
+        if (allowIdleAction) ContinueIdleAction(token);
+        ObserveContinuity();
+    }
+
+    internal static void AuditActionFrame(bool actionApplied, bool computingRoute, bool firstModelCall)
+    {
+        ulong tick = Main.GameUpdateCount;
+        if (lastAuditedActionFrame == tick) return;
+        lastAuditedActionFrame = tick;
+        if (actionApplied || computingRoute || firstModelCall)
+        {
+            consecutiveUncoveredActionFrames = 0;
+            return;
+        }
+        uncoveredActionFrames++;
+        if (++consecutiveUncoveredActionFrames == 1)
+            DiagLog.Write($"[action_frame_gap] tick={tick} node={Plan.Snapshot()["current_step"]} "
+                + $"handle={Actions.PrimaryHandle} reason={ExecutionContinuity?["reason"] ?? ExecutionContinuity?["status"] ?? "no_executable_action"}"
+                + $" continuation={LastContinuation?["status"]} nav_stop={RecedingNav.LastStop}");
+        longestUncoveredActionRun = Math.Max(longestUncoveredActionRun, consecutiveUncoveredActionFrames);
+    }
+
+    internal static JsonObject ActionFrameAudit() => new()
+    {
+        ["uncovered_frames"] = uncoveredActionFrames, ["longest_gap_frames"] = longestUncoveredActionRun
+    };
+
+    internal static bool CanPrepareDuringAction()
+    {
+        if (!ControlSession.PrimaryActive) return false;
+        if (!RecedingNav.Active && ControlSession.Tool != "nav_to") return true;
+        var velocity = Main.LocalPlayer.velocity;
+        return Math.Abs(velocity.X) + Math.Abs(velocity.Y) >= .15f;
+    }
 
     internal static string PreparationContext(string attempt, string node)
     {
@@ -535,12 +577,7 @@ public static partial class AgentTools
             action = Actions.LatestFinishedPrimary();
         }
         if (action == null) return Task.CompletedTask;
-        if (kind == "prepare_successor")
-        {
-            var p = Main.LocalPlayer;
-            if (!ControlSession.PrimaryActive || Math.Abs(p.velocity.X) + Math.Abs(p.velocity.Y) < .15f)
-                return Task.CompletedTask;
-        }
+        if (kind == "prepare_successor" && !CanPrepareDuringAction()) return Task.CompletedTask;
         string node = action["task_node"]?.ToString();
         string preparationContext = PreparationContext(action["handle"] + ":" + action["attempt"], node);
         string key = kind == "prepare_successor" ? kind + ":" + preparationContext
@@ -608,7 +645,8 @@ public static partial class AgentTools
         bool scriptOwnsInput = Actions.HasPrimaryControl && last["tool"]?.ToString() == "run_script";
         var p = Main.LocalPlayer;
         bool bossMoving = BossMovementHasControl && !Manual.On && Math.Abs(p.velocity.X) + Math.Abs(p.velocity.Y) > .15f;
-        if (ControlSession.PrimaryActive || Actions.HasPrimaryControl && !scriptOwnsInput || bossMoving || !Plan.Incomplete || p.dead)
+        bool localRecoveryMoving = ActExecutor.IsActive && !Manual.On && Math.Abs(p.velocity.X) + Math.Abs(p.velocity.Y) > .15f;
+        if (ControlSession.PrimaryActive || Actions.HasPrimaryControl && !scriptOwnsInput || bossMoving || localRecoveryMoving || !Plan.Incomplete || p.dead)
         {
             if (!Main.LocalPlayer.dead && (gapStarted != null || LastContinuation?["status"]?.ToString() == "execution_gap"))
             {
@@ -624,10 +662,11 @@ public static partial class AgentTools
                 DiagLog.Write($"[execution_gap_end] frames={Main.GameUpdateCount - began} elapsed_ms={Stopwatch.GetElapsedTime(gapTimestamp, now).TotalMilliseconds:0} handle={Actions.ActiveHandle}");
             gapStarted = null;
             gapReported = gapLimitExceeded = false;
-            primaryObserved |= ControlSession.PrimaryActive || Actions.HasPrimaryControl && !scriptOwnsInput || bossMoving;
+            primaryObserved |= ControlSession.PrimaryActive || Actions.HasPrimaryControl && !scriptOwnsInput || bossMoving || localRecoveryMoving;
             ExecutionContinuity = new JsonObject { ["status"] = Main.LocalPlayer.dead ? "waiting_respawn"
                 : !Plan.Incomplete ? "completed" : "executing", ["active_handle"] = Actions.ActiveHandle };
             if (bossMoving) ExecutionContinuity["movement_owner"] = "boss_dodge";
+            if (localRecoveryMoving && !bossMoving && !ControlSession.PrimaryActive) ExecutionContinuity["movement_owner"] = "native_act";
             return;
         }
         if (gapStarted == null)
@@ -663,7 +702,7 @@ public static partial class AgentTools
     }
     internal static void ContinuePreparedNode(CancellationToken token, bool startReadyWhileIdle = false)
     {
-        if (token.IsCancellationRequested || !continuation.IsCompleted || Actions.HasPrimaryControl || ControlSession.PrimaryActive || Volatile.Read(ref actionScripts) > 0
+        if (token.IsCancellationRequested || !continuation.IsCompleted || Actions.HasPrimaryControl || ControlSession.PrimaryActive || ActExecutor.IsActive || Volatile.Read(ref actionScripts) > 0
             || !Plan.RequiresNodeExecution || Main.LocalPlayer.dead || ContactEscapeActive) return;
         if (pendingNode != null)
         {
@@ -807,12 +846,12 @@ public static partial class AgentTools
             || RecedingNav.Active || ActExecutor.IsActive || FrameProgram.Active || Actions.CurrentNodeWork().Paused
             || Main.npc.Any(n => n is { active: true, boss: true } && Math.Abs(n.Center.X - p.Center.X) < 3200
                 && Math.Abs(n.Center.Y - p.Center.Y) < 3200)) return;
-        if (Main.GameUpdateCount < nextIdleNodeScan || StartUntriedReadyNode(token) || gapStarted == null) return;
+        if (StartUntriedReadyNode(token)) return;
         var plan = Plan.Snapshot();
         var option = IdleWalkOptions(plan, p).FirstOrDefault();
         if (option == null)
         {
-            if (emptyIdleGap != gapTimestamp)
+            if (gapStarted != null && emptyIdleGap != gapTimestamp)
             {
                 emptyIdleGap = gapTimestamp;
                 DiagLog.Write($"[idle_action] outcome=no_executable_option gap_tick={gapStarted} node={plan["current_step"]}"
@@ -852,15 +891,18 @@ public static partial class AgentTools
             }
             if (!progresses || !CanWalk()) continue;
             string direction = tiles < 0 ? "left" : "right";
-            string code = "return tool('act'," + new JsonObject { ["timeout_frames"] = 75,
+            var input = new JsonObject { ["timeout_frames"] = 75,
                 ["steps"] = new JsonArray(new JsonObject { ["keys"] = new JsonArray(direction),
                     ["invariant"] = new JsonObject { ["on_ground"] = true },
-                    ["until"] = new JsonObject { ["moved"] = new JsonObject { ["dx"] = tiles, ["dy"] = 0 } } }) }.ToJsonString() + ");";
+                    ["until"] = new JsonObject { ["moved"] = new JsonObject { ["dx"] = tiles, ["dy"] = 0 } } }) };
             yield return new IdleOption(node, $"Walk {distance} tiles {direction} on supported open ground {evidence} after {reason ?? "the blocked route"}.",
                 ct =>
                 {
                     idleWalks.Add(target);
-                    StartPreparedNode(node, navigation["handle"].ToString(), ct, code);
+                    var started = CallOnMain("/act", input, ct);
+                    LastContinuation = new JsonObject { ["after_handle"] = navigation["handle"].DeepClone(),
+                        ["task_node"] = node, ["status"] = Rejected(started) ? "rejected" : "dispatched",
+                        ["tick"] = Main.GameUpdateCount, ["result"] = started };
                 });
 
             bool CanWalk()
@@ -1256,6 +1298,8 @@ public static partial class AgentTools
         preparedFollowup = null;
         lastInlineHandoff = default;
         nextIdleNodeScan = 0;
+        lastAuditedActionFrame = null;
+        uncoveredActionFrames = consecutiveUncoveredActionFrames = longestUncoveredActionRun = 0;
         emptyIdleGap = 0;
         idleWalks.Clear();
         inventoryPreparationNotified = false; LastContinuation = ExecutionContinuity = LastRouteLoot = null;
@@ -1764,6 +1808,7 @@ public static partial class AgentTools
         state["dag_continuation"] = LastContinuation?.DeepClone();
         state["local_intents"] = AgentScript.IntentStatus;
         state["execution_continuity"] = ExecutionContinuity?.DeepClone();
+        state["action_frame_audit"] = ActionFrameAudit();
         state["parallel_agent_receipts"] = NativeAgent.ParallelReceipts;
         state["last_route_loot"] = LastRouteLoot?.DeepClone();
         state["control_overrides"] = Control.Snapshot();
@@ -1886,12 +1931,13 @@ public static partial class AgentTools
             while (seconds <= 0 || Elapsed() < seconds)
             {
                 await NativeAgent.NextUpdate(token);
-                if (await NativeAgent.OnMain(() => Main.LocalPlayer.dead, token))
+                var (dead, status) = await NativeAgent.OnMain(() => Main.LocalPlayer.dead
+                    ? (true, (JsonObject)null) : (false, CallOnMain(path, null, token)), token);
+                if (dead)
                 {
                     await StopAction();
                     return new JsonObject { ["outcome"] = "interrupted_by_death" };
                 }
-                var status = await Call(path, null, token);
                 if (Rejected(status)) throw new InvalidOperationException($"{path} 状态查询被拒绝：{status}");
                 if (active == "nav" ? Bool(status, "done") || Text(status, "status") == "failed" : !Bool(status, active))
                 {

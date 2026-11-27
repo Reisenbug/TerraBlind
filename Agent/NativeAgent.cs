@@ -34,6 +34,10 @@ public class NativeAgent : ModSystem
     AgentConversation _conversation;
     CodexAgent _codex;
     CancellationTokenSource _cancel;
+    volatile bool openingModelCall;
+    (float X, float Y) auditedPosition;
+    bool auditedPositionKnown;
+    string preparingActionAttempt;
     CancellationTokenSource _scriptWarmup;
     Task _running;
     TaskCompletionSource<string> _answer;
@@ -437,6 +441,22 @@ public class NativeAgent : ModSystem
         RunAsTaskActor(() => UpdateAgent(true));
     }
 
+    void RecordActionFrame(bool goalRunning)
+    {
+        var player = Main.LocalPlayer;
+        float dx = player.position.X - auditedPosition.X, dy = player.position.Y - auditedPosition.Y;
+        bool moved = auditedPositionKnown && dx * dx + dy * dy > .0025f;
+        auditedPosition = (player.position.X, player.position.Y);
+        auditedPositionKnown = true;
+        if (!goalRunning || _goalOptions == null || Manual.On || !player.active || Main.gamePaused) return;
+        bool ownsMotion = RecedingNav.Active || ActExecutor.IsActive || FrameProgram.Active
+            || AgentTools.ContactEscapeActive || AgentTools.BossMovementHasControl || AgentTools.ControlSession.PrimaryActive;
+        bool actionApplied = !player.dead && (moved && ownsMotion || player.itemAnimation > 0
+            || AgentTools.LastRouteLoot is JsonObject loot && loot["tick"]?.GetValue<ulong>() == Main.GameUpdateCount
+            && loot["verified_transfer"]?.GetValue<bool>() == true);
+        AgentTools.AuditActionFrame(actionApplied, RecedingNav.ComputingRoute, openingModelCall);
+    }
+
     static readonly string[] proposalQueries = { "get_state", "game_catalog", "find_tiles", "find_descent", "early_descent", "inspect_terrain", "recipe", "npc_find" };
     const string SuccessorInventory = " For live inventory use tool('get_state',{fields:['inventory_counts','inventory_slots']}). "
         + "Read item counts as state.inventory_counts[String(itemType)] ?? 0, including ammo slots, and main inventory slots from state.inventory_slots. "
@@ -664,9 +684,11 @@ public class NativeAgent : ModSystem
 
     void PrepareParallelWork(ulong now, Func<string, JsonObject, CancellationToken, Task<JsonObject>> propose, CancellationToken token)
     {
-        if (now < _preparationTick || !AgentTools.Plan.RequiresNodeExecution || !AgentTools.ControlSession.PrimaryActive) return;
+        if (!AgentTools.Plan.RequiresNodeExecution || !AgentTools.CanPrepareDuringAction()) return;
+        string attempt = AgentTools.Actions.ActiveAttempt;
+        if (now < _preparationTick && attempt == preparingActionAttempt) return;
+        preparingActionAttempt = attempt;
         var player = Main.LocalPlayer;
-        if (Math.Abs(player.velocity.X) + Math.Abs(player.velocity.Y) < .15f) return;
         _preparationTick = now + 15;
         string owner = AgentTools.Actions.ActiveNode;
         var opportunities = AgentTools.Plan.PreparationNodes(owner, AgentTaskEvidence.Measure, prefetchFollowing: true);
@@ -941,14 +963,13 @@ public class NativeAgent : ModSystem
             && Status is not ("needs_repair" or "budgetLimited" or "failed");
         if (!Main.gameMenu && runtimeActive)
         {
-            AgentTools.ContinuePreparedNode(_cancel.Token);
-            AgentTools.ObserveContinuity();
+            bool goalRunning = GoalState?["native"]?["status"]?.ToString() is string goalStatus ? goalStatus == "active" : Processing;
+            AgentTools.ContinueActionFrame(_cancel.Token, allowIdleAction: worldAdvanced && goalRunning);
             if (worldAdvanced)
             {
                 AgentTools.ObserveBossControl(Processing);
-                if (GoalState?["native"]?["status"]?.ToString() is string goalStatus ? goalStatus == "active" : Processing)
-                    AgentTools.ContinueIdleAction(_cancel.Token);
-                AgentTools.LootPassingChest();
+                AgentTools.LootPassingChest(allowIdle: goalRunning && !openingModelCall);
+                RecordActionFrame(goalRunning);
                 UpdateParallelWork();
             }
         }
@@ -1057,8 +1078,11 @@ public class NativeAgent : ModSystem
         _cancel = new CancellationTokenSource();
         var token = _cancel.Token;
         AgentTools.NewTask(goal, allowPassingChestLoot: goalOptions != null);
+        openingModelCall = goalOptions?["resume_previous"]?.GetValue<bool>() != true;
+        auditedPositionKnown = false;
         AgentTools.Plan.SetObjective(goalOptions?["objective"]?.ToString(), AgentCatalog.BossNames);
         _inventoryReviewTick = _chestReviewRevision = _potionReviewTick = _preparationTick = 0;
+        preparingActionAttempt = null;
         _lastAutomaticTrash = null;
         if (goalOptions != null && goalOptions["tokenBudget"] == null && useCodex)
             _propose = (role, facts, ct) => RequestProposal(role, facts, codexPath, cwd, codexModel, ct);
@@ -1101,7 +1125,20 @@ public class NativeAgent : ModSystem
                     return result;
                 }
                 string state = await Context();
-                void Say(string text) => MainQueue.Enqueue(() => { if (!token.IsCancellationRequested) AgentChat.Say(text); });
+                void ReceivedModelReply()
+                {
+                    if (!token.IsCancellationRequested) openingModelCall = false;
+                }
+                void Say(string text)
+                {
+                    ReceivedModelReply();
+                    MainQueue.Enqueue(() => { if (!token.IsCancellationRequested) AgentChat.Say(text); });
+                }
+                Task<string> ExecuteFromModel(string tool, JsonObject args, CancellationToken ct)
+                {
+                    ReceivedModelReply();
+                    return AgentTools.Execute(tool, args, ct);
+                }
                 string input = goal + (goalOptions?["resume_previous"]?.GetValue<bool>() == true
                     ? "\n已重新进入存档。先用当前游戏状态核对以前的进度，按实际缺口继续原目标。" : "")
                     + "\n现状：" + state;
@@ -1117,10 +1154,11 @@ public class NativeAgent : ModSystem
                     int discoveriesBefore = await OnMain(() => AgentTools.DiscoveryRevision, token);
                     var workflowBefore = await OnMain(() => AgentTools.Workflows.ToDictionary(w => w.Key, w => w.Value.Segment), token);
                     if (useCodex)
-                        await codex.RunAsync(input, codexPath, cwd, codexModel, system, entrySchemas, AgentTools.Execute, Say, token, goalOptions, Context,
+                        await codex.RunAsync(input, codexPath, cwd, codexModel, system, entrySchemas, ExecuteFromModel, Say, token, goalOptions, Context,
                             Covered, ReadyToCompact);
                     else
-                        await _conversation.RunAsync(input, url, key, model, system, entrySchemas, AgentTools.Execute, Say, token);
+                        await _conversation.RunAsync(input, url, key, model, system, entrySchemas, ExecuteFromModel, Say, token);
+                    ReceivedModelReply();
                     bool scriptYielded = await OnMain(() => AgentTools.Workflows.Any(w => w.Value.Yielded
                         && w.Value.Segment > (workflowBefore.TryGetValue(w.Key, out int previous) ? previous : 0)), token);
                     bool reviewRequested = await OnMain(() => AgentTools.Workflows.Any(w => w.Value.ReviewRequested

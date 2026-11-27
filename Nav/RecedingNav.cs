@@ -84,7 +84,7 @@ namespace TerraBlind
         {
             _fieldReady = false;
             DiagLog.Write($"[recede] field SWITCH ({why}) → ({gx},{gy})");
-            System.Threading.Tasks.Task.Run(() =>
+            fieldJob = System.Threading.Tasks.Task.Run(() =>
             {
                 try { MazeWand.GetField(gx, gy); RecedingVis.SetField(gx, gy); }
                 catch (System.Exception e) { DiagLog.Write($"[recede] switch EXC {e.Message}"); }
@@ -161,6 +161,9 @@ namespace TerraBlind
         }
 
         static volatile bool _fieldReady;
+        static System.Threading.Tasks.Task fieldJob;
+        internal static bool ComputingRoute => Active && (!_fieldReady && fieldJob?.Status == System.Threading.Tasks.TaskStatus.Running
+            || TrapEscape.Computing);
         static int _fieldGeneration;
         internal static bool FieldReady => _fieldReady;
         static long _startedAt;
@@ -312,7 +315,7 @@ namespace TerraBlind
             int gx = goalWx, gy = goalWy;
             int fieldGeneration = ++_fieldGeneration;
             long queuedAt = System.Diagnostics.Stopwatch.GetTimestamp();
-            System.Threading.Tasks.Task.Run(() =>
+            fieldJob = System.Threading.Tasks.Task.Run(() =>
             {
                 long fieldStartedAt = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
