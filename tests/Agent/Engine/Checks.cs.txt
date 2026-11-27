@@ -976,6 +976,9 @@ public sealed class FallExecutionProbe : ModSystem
             }
             else
             {
+                var placement = Main.tile[848, 314];
+                int? originalTile = placement.HasTile ? placement.TileType : null;
+                placement.ClearEverything();
                 player.position = new Vector2(848 * 16, 310 * 16);
                 player.velocity = new Vector2(0, 10); player.itemTime = 5; player.selectedItem = 4;
                 var frames = new List<PhysicsSimulator.ControlInput> { new() { Px = player.position.X, Py = player.position.Y,
@@ -1010,10 +1013,11 @@ public sealed class FallExecutionProbe : ModSystem
                 FightCoordinator.Start(40); FightCoordinator.Tick(player);
                 if (!player.controlUseItem || player.selectedItem != 5) throw new Exception("defense stole the retried placement input");
                 FightCoordinator.Stop();
-                var tile = Main.tile[848, 314]; tile.ResetToType(TileID.Platforms);
+                placement.ResetToType(TileID.Platforms);
                 StateSpacePlanner.ApplyControls();
                 if (StateSpacePlanner.IsActive) throw new Exception("verified placement did not release the exhausted replay");
                 report = new JsonObject { ["pending_survived"] = true, ["retried_after_cooldown"] = true,
+                    ["original_tile_type"] = originalTile,
                     ["verified_before_release"] = true, ["new_attack_withheld"] = true, ["unfinished_attack_preserved"] = true };
             }
             File.WriteAllText(Path.Combine(Main.SavePath, plan ? "fall-plan.json" : "fall-handoff.json"), report.ToJsonString());
