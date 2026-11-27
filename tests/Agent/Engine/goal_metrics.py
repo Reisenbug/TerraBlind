@@ -6,6 +6,7 @@ from datetime import datetime
 import json
 from pathlib import Path
 import re
+from statistics import median
 
 
 def json_lines(path):
@@ -40,9 +41,14 @@ def main():
     captures = []
     timings = {}
     usage_notifications = {}
+    compaction = set()
     for path in (args.run / "TerraBlindLogs").rglob("*.log"):
         with path.open() as stream:
             for line in stream:
+                if " [agent_context_compaction] " in line:
+                    frame, details = line.split(" [agent_context_compaction] ", 1)
+                    if frame.isdecimal():
+                        compaction.add((int(frame), details.strip()))
                 if " [agent-usage] " in line:
                     frame, payload = line.split(" [agent-usage] ", 1)
                     try:
@@ -75,8 +81,29 @@ def main():
     previous = {}
     thread_total = {}
     seen = set()
-    records = (event for path in args.rollout for event in json_lines(path)
-               if event["type"] == "token_usage_record")
+    timelines = {}
+    records = []
+    for path in args.rollout:
+        available_at = None
+        returned = []
+        for event in json_lines(path):
+            payload = event["payload"]
+            if event["type"] == "event_msg" and payload.get("type") == "task_started":
+                available_at = event["timestamp"]
+                returned = []
+            elif event["type"] == "response_item" and payload.get("type") in (
+                "custom_tool_call_output", "function_call_output"
+            ):
+                available_at = event["timestamp"]
+                returned.append(payload["call_id"])
+            elif event["type"] == "token_usage_record":
+                elapsed = None if available_at is None else round(
+                    1000 * (seconds(event["timestamp"]) - seconds(available_at))
+                )
+                timelines[payload["response_id"]] = (elapsed, returned)
+                available_at = event["timestamp"]
+                returned = []
+                records.append(event)
     for event in sorted(records, key=lambda value: value["timestamp"]):
         payload = event["payload"]
         response = payload["response_id"]
@@ -87,6 +114,7 @@ def main():
         current = usage["input_tokens"]
         cached = usage["cached_input_tokens"]
         thread = payload["thread_id"]
+        interval, prior_tools = timelines[response]
         input_total += current
         thread_total[thread] = thread_total.get(thread, 0) + current
         rows.append(dict(round=len(rows) + 1, timestamp=event["timestamp"],
@@ -94,7 +122,8 @@ def main():
                          delta=None if thread not in previous else current - previous[thread],
                          thread_cumulative_input=thread_total[thread],
                          cumulative_input=input_total, cached=cached, uncached=current - cached,
-                         output=usage["output_tokens"]))
+                         output=usage["output_tokens"], wall_interval_ms=interval,
+                         prior_tool_calls=" ".join(prior_tools)))
         previous[thread] = current
 
     model_tools = []
@@ -126,14 +155,23 @@ def main():
         with (args.run / "metrics-usage-notifications.jsonl").open("w") as stream:
             for (frame, _), usage in sorted(usage_notifications.items()):
                 stream.write(json.dumps(dict(frame=frame, **usage)) + "\n")
+    if compaction:
+        with (args.run / "metrics-compaction.jsonl").open("w") as stream:
+            for frame, details in sorted(compaction):
+                stream.write(json.dumps(dict(frame=frame, details=details)) + "\n")
     task, _, state_and_goal = first_input.partition("\n现状：")
     state, _, goal = state_and_goal.partition("\n宿主目标：")
+    deltas = [row["delta"] for row in rows if row["delta"] is not None]
     print(json.dumps(dict(
         rounds=len(rows), first_input=rows[0]["input"] if rows else None,
         peak_input=max((row["input"] for row in rows), default=None),
         cumulative_input=input_total, cached=sum(row["cached"] for row in rows),
         thread_inputs=thread_total,
         output=sum(row["output"] for row in rows),
+        median_context_delta=median(deltas) if deltas else None,
+        largest_context_growth=sorted((row for row in rows if row["delta"] is not None),
+                                      key=lambda row: row["delta"], reverse=True)[:5],
+        compaction_events=len(compaction),
         observed_tool_calls=len(tools),
         first_payload_estimates={**{key: tokens(value) for key, value in first_setup.items()},
                                  "turn_input": tokens(first_input), "task": tokens(task),
