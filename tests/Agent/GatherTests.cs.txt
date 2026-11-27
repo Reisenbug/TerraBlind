@@ -421,7 +421,7 @@ static class GatherTests
                 && !explosiveFact["line_or_reach_passed"].GetValue<bool>(), "combat decisions lost the native blast size or close-range rejection");
             Main.npc = npcs;
             target.position.X = 360;
-            Check(CombatLoadout.Select(p, target) == 3, "self-damaging explosive lost a distant firing opportunity");
+            Check(CombatLoadout.Select(p, target) != 3, "target distance alone made a bouncing explosive eligible");
             Terraria.ID.ProjectileID.Sets.RocketsSkipDamageForPlayers[1170] = true;
             target.position.X = 180;
             Check(CombatLoadout.Select(p, target) == 3, "native self-damage exemption was treated as an unsafe explosive");

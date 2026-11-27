@@ -392,8 +392,8 @@ public sealed class CombatForecast : ModSystem
     static JsonArray Plans(Forecast forecast, JsonArray movements)
     {
         var player = Main.LocalPlayer;
-        var weapons = player.inventory.Take(50).Where(CombatLoadout.Usable).Where(w =>
-            (w.useAmmo <= 0 || player.HasAmmo(w)) && w.mana * player.manaCost <= player.statMana).GroupBy(w => w.type).Select(g => g.First()).ToArray();
+        var weapons = player.inventory.Take(50).Where(w => CombatLoadout.CanUse(player, w))
+            .GroupBy(w => w.type).Select(g => g.First()).ToArray();
         var plans = new JsonArray();
         foreach (var movement in movements)
         {
@@ -474,7 +474,7 @@ public sealed class CombatForecast : ModSystem
             if (requestedContext == context && prepared?.Id == args["combat_candidate"]?["forecast_id"]?.GetValue<long>()) return false;
             var player = Main.LocalPlayer;
             bool weaponAnimation = (player.itemAnimation > 0 || player.itemTime > 0)
-                && CombatLoadout.Usable(player.HeldItem) && !ItemUseCoordinator.IsActive;
+                && CombatLoadout.CanUse(player, player.HeldItem) && !ItemUseCoordinator.IsActive;
             if (!(FightCoordinator.IsActive || FightCoordinator.IsIdleDefending || weaponAnimation)
                 || FightCoordinator.NavigationSnapshotPending) return false;
             FightCoordinator.NavigationSnapshotPending = true;
@@ -630,8 +630,7 @@ public sealed class CombatForecast : ModSystem
         var trajectory = movement["trajectory"].AsArray();
         var player = Main.LocalPlayer;
         int type = plan["weapon_type"].GetValue<int>();
-        if (type > 0 && !player.inventory.Take(50).Any(w => w.type == type && CombatLoadout.Usable(w)
-            && (w.useAmmo <= 0 || player.HasAmmo(w)) && w.mana * player.manaCost <= player.statMana))
+        if (type > 0 && !player.inventory.Take(50).Any(w => w.type == type && CombatLoadout.CanUse(player, w)))
             return new JsonObject { ["error"] = "combat_candidate_weapon_unavailable" };
         var steps = new JsonArray();
         foreach (int keys in movement["controls"].AsArray().Skip(offset).Select(k => k.GetValue<int>()))

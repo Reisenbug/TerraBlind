@@ -836,6 +836,7 @@ static class ScriptTests
                     if (name == "nav_to")
                     {
                         await AgentScript.CurrentReactions.Value.Dispatch(new JsonObject { ["kind"] = "tick" }, token);
+                        if (scenario == "recall") combat["recent_damage"]["tick"] = 81;
                         return (await AgentScript.CurrentReactions.Value.Dispatch(new JsonObject { ["kind"] = "tick" }, token)).ToJsonString();
                     }
                     if (name == "combat_assess") return combat.ToJsonString();
@@ -853,7 +854,7 @@ static class ScriptTests
                                 ["response"] = new JsonObject { ["choice"] = scenario == "continue" ? "continue" : "recall" } } } }.ToJsonString();
                     }
                     Check(name == "use_item" && args["slot"].GetValue<int>() == 4, "survival bypassed actual recall item input");
-                    uses++; return "{\"outcome\":\"time_elapsed\"}";
+                    uses++; return "{\"outcome\":\"consumed\",\"verified\":true}";
                 }, _ => Task.CompletedTask, default,
                 programs: new ScriptLibrary(Path.Combine(Path.GetTempPath(), "terrablind-direct-task-skills-" + Guid.NewGuid())).Callable());
             Check(result["ok"].GetValue<bool>() && uses == (scenario == "recall" ? 1 : 0)

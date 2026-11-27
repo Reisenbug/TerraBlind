@@ -32,8 +32,13 @@ public static class CombatLoadout
 
     public static bool Usable(Item item) => item != null && !item.IsAir && item.damage > 0 && item.ammo == 0
         && item.pick == 0 && item.axe == 0 && item.hammer == 0;
-    public static bool CanUse(Player player, Item item) => Usable(item)
-        && (item.useAmmo == 0 || player.HasAmmo(item)) && item.mana * player.manaCost <= player.statMana;
+    public static bool CanUse(Player player, Item item)
+    {
+        if (!Usable(item) || item.mana * player.manaCost > player.statMana) return false;
+        int shot = item.shoot;
+        if (item.useAmmo > 0 && !player.PickAmmo(item, out shot, out _, out _, out _, out _, dontConsume: true)) return false;
+        return FightCoordinator.SelfBlastSize(shot) == Microsoft.Xna.Framework.Vector2.Zero;
+    }
 
     static Item PreferredWeapon(Player player) => player.inventory.Take(50)
         .FirstOrDefault(item => Usable(item) && item.type == PreferredType);

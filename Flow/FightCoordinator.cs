@@ -66,9 +66,7 @@ namespace TerraBlind
                     && Collision.CanHitLine(source, 4, 4, target, 4, 4);
             int shotType = weapon.shoot;
             if (weapon.useAmmo > 0 && !player.PickAmmo(weapon, out shotType, out _, out _, out _, out _, true)) return false;
-            var blast = SelfBlastSize(shotType);
-            if (blast != Vector2.Zero && Math.Abs(source.X - target.X) <= (blast.X + player.width) / 2 + targetRadius
-                && Math.Abs(source.Y - target.Y) <= (blast.Y + player.height) / 2 + targetRadius) return false;
+            if (SelfBlastSize(shotType) != Vector2.Zero) return false;
             if (ContentSamples.ProjectilesByType.TryGetValue(shotType, out var shot))
             {
                 if (shot.aiStyle == ProjAIStyleID.ShortSword && Vector2.Distance(source, target)
