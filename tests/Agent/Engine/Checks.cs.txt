@@ -1067,6 +1067,9 @@ public sealed class NavigationStartupProbe : ModSystem
             if (field == null || !field.ContainsKey((2098, 242)) || !field.ContainsKey((816, 259)))
                 throw new Exception("bounded field failed to connect original start and goal");
             double fieldMs = timer.Elapsed.TotalMilliseconds;
+            string cells = string.Join("\n", field.OrderBy(entry => entry.Key)
+                .Select(entry => $"{entry.Key.Item1},{entry.Key.Item2}:{entry.Value}"));
+            string fieldHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(cells)));
             RecedingNav.Stop();
             for (int x = 2088; x <= 2102; x++)
             {
@@ -1084,7 +1087,7 @@ public sealed class NavigationStartupProbe : ModSystem
             File.WriteAllText(Path.Combine(Main.SavePath, "nav-startup.json"), new JsonObject
                 { ["seed"] = Main.ActiveWorldFileData.SeedText, ["original_local_walk"] = localWalk,
                     ["original_first_input_ms"] = originalInput ? JsonValue.Create(firstInput) : null,
-                    ["field_ms"] = fieldMs, ["field_cells"] = field.Count, ["flat_fixture_first_input_ms"] = flatInputMs,
+                    ["field_ms"] = fieldMs, ["field_cells"] = field.Count, ["field_sha256"] = fieldHash, ["flat_fixture_first_input_ms"] = flatInputMs,
                     ["start_cost"] = field[(2098, 242)],
                     ["start_connected"] = true, ["goal_connected"] = true }.ToJsonString());
             RecedingNav.Stop();
