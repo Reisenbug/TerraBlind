@@ -345,6 +345,8 @@ public static partial class AgentTools
     static Task continuation = Task.CompletedTask;
     static int executingScripts;
     static int actionScripts;
+    internal static bool HasRunningScriptOrAction => Actions.HasActive || ControlSession.PrimaryActive
+        || !continuation.IsCompleted || Volatile.Read(ref executingScripts) > 0;
     static readonly AsyncLocal<(string Id, ScriptProgress Progress)?> recoveryContext = new();
     static readonly AsyncLocal<bool> preparedDispatch = new();
     static string pendingNode;
@@ -412,9 +414,6 @@ public static partial class AgentTools
         }
     }
     internal static JsonObject ExecutionContinuity;
-    static string lastExecutionNotice;
-    static bool inventoryPreparationNotified;
-    internal static string PreparationNotifiedContext { get; private set; }
     static ulong? gapStarted;
     static long gapTimestamp;
     static bool gapReported, gapLimitExceeded, primaryObserved;
@@ -578,109 +577,6 @@ public static partial class AgentTools
     static bool UnblockedHandoff(JsonObject value) => value?["wake"] == null && value?["blocked"] == null && value?["error"] == null
         && (value?["reason"] == null || value["outcome"]?.ToString() == "done") && value?["continue_after"] == null && value?["handle"] == null;
 
-    internal static Task NotifyExecution(CodexAgent codex, CancellationToken token)
-    {
-        if (!codex.HasActiveTurn || token.IsCancellationRequested) return Task.CompletedTask;
-        var tactical = Watches.LocalDelivery ? new JsonArray() : Watches.TacticalAdvisories(acknowledge: false);
-        if (tactical.Count > 0)
-            return SendTactical();
-        async Task SendTactical()
-        {
-            string instruction = tactical.Any(notice => notice["kind"]?.ToString() == "boss_warning")
-                ? "收到原版自然生成预警。当前动作继续。按装备、任务和地表刷出条件决定是否进入地下避战、继续做事或准备接战。现场："
-                : "实时决策模型请求调整方案。当前动作继续，原目标与进度保留。根据现场证据核对装备或地形，准备具体修改，再按需要交接。现场：";
-            bool accepted = await codex.Steer(instruction
-                + tactical.ToJsonString(ModelJson), token);
-            if (accepted) await NativeAgent.OnMain(() => { Watches.AcknowledgeTacticalAdvisories(tactical); return true; }, token);
-            DiagLog.Write("[agent_tactical_review] accepted=" + accepted + " events=" + tactical.Count);
-        }
-        if (!Plan.Incomplete) return Task.CompletedTask;
-        var action = Actions.HasPrimaryControl ? Actions.Summary().FirstOrDefault(item => item["tool"]?.ToString() != "fight"
-            && item["status"]?.ToString() == "running") : null;
-        int freeSlots = Main.LocalPlayer.inventory.Take(50).Count(item => item.IsAir);
-        if (freeSlots > 3) inventoryPreparationNotified = false;
-        if (action is JsonObject running && freeSlots <= 3 && !inventoryPreparationNotified
-            && !Watches.LocalDelivery && taskPolicy?.Reactions?.Has("inventory_full") != true)
-            return SendInventoryPreparation(running, freeSlots);
-        async Task SendInventoryPreparation(JsonObject running, int slots)
-        {
-            inventoryPreparationNotified = true;
-            var evidence = new JsonObject { ["free_slots"] = slots,
-                ["handle"] = running["handle"]?.DeepClone(), ["task_node"] = running["task_node"]?.DeepClone() };
-            bool accepted = await codex.Steer(
-                "背包空间不足。保持当前动作运行，在后台用 inventory_review 核对库存，趁行进为 inventory_full 登记有明确保留和丢弃范围的处理逻辑。"
-                + "优先复用 inventory_space，保留任务物资、工具、装备和收藏品。已有合适规则时沿用。"
-                + evidence.ToJsonString(ModelJson), token);
-            DiagLog.Write($"[agent_inventory_preparation] accepted={accepted} free_slots={slots}");
-        }
-        string kind = action != null ? "prepare_successor" : "execution_gap";
-        if (action == null)
-        {
-            if (Watches.LocalDelivery || !gapReported
-                || ExecutionContinuity?["reason"]?.ToString() is not ("no_executable_action" or "event_review_without_action" or "awaiting_preparation"))
-                return Task.CompletedTask;
-            action = Actions.LatestFinishedPrimary();
-        }
-        if (action == null) return Task.CompletedTask;
-        if (kind == "prepare_successor" && !CanPrepareDuringAction()) return Task.CompletedTask;
-        string node = action["task_node"]?.ToString();
-        string preparationContext = PreparationContext(action["handle"] + ":" + action["attempt"], node);
-        string key = kind == "prepare_successor" ? kind + ":" + preparationContext
-            : kind + ":" + action["handle"] + ":" + action["attempt"] + ":" + Plan.ExecutionRevision(node);
-        if (kind == "prepare_successor" && PreparationNotifiedContext == preparationContext) return Task.CompletedTask;
-        if (lastExecutionNotice == key) return Task.CompletedTask;
-        lastExecutionNotice = key;
-        var notice = new JsonObject { ["kind"] = kind, ["handle"] = action["handle"]?.DeepClone(),
-            ["tool"] = action["tool"]?.DeepClone(), ["status"] = action["status"]?.DeepClone(), ["task_node"] = node,
-            ["plan_revision"] = Plan.Snapshot()["revision"]?.DeepClone() };
-        if (NativeAgent.GoalState?["host_wall_elapsed_seconds"] is JsonNode noticeElapsed)
-            notice["goal_elapsed_seconds"] = noticeElapsed.DeepClone();
-        int evidenceBudget = 1600;
-        JsonObject Brief(JsonObject source, int depth = 0)
-        {
-            var facts = new JsonObject();
-            foreach (string field in new[] { "error", "outcome", "reason", "status", "done", "tool", "x", "y", "type", "slot", "item_type", "count", "hp", "dist", "detail",
-                "args", "evidence", "failure", "navigation", "contact_escape", "predicted_tile", "state", "pos", "value", "blocked", "collection", "last_result", "result", "handoff", "active_handle" })
-            {
-                if (source[field] is JsonValue value)
-                {
-                    JsonNode copy = value.TryGetValue<string>(out string text) && text.Length > 192
-                        ? JsonValue.Create(text[..192] + "…") : value.DeepClone();
-                    int cost = field.Length + copy.ToJsonString(ModelJson).Length + 4;
-                    if (cost > evidenceBudget) continue;
-                    evidenceBudget -= cost; facts[field] = copy;
-                }
-                else if (depth < 6 && source[field] is JsonObject nested && evidenceBudget > field.Length + 8)
-                {
-                    evidenceBudget -= field.Length + 5;
-                    var child = Brief(nested, depth + 1);
-                    if (child.Count > 0) facts[field] = child;
-                }
-            }
-            return facts;
-        }
-        if (action["args"] is JsonObject args) notice["args"] = Brief(args);
-        if (action["result"] is JsonObject result) notice["result"] = Brief(result);
-        var preparationNodes = Plan.PreparationNodes(node, AgentTaskEvidence.Measure);
-        notice["task_policy"] = TaskPolicyStatus();
-        if (kind == "prepare_successor" && preparationNodes.Count > 0) notice["preparation_nodes"] = preparationNodes;
-        bool followupRunning = kind == "prepare_successor" && LastContinuation?["mode"]?.ToString() == "prepared_followup"
-            && LastContinuation["started_handle"]?.ToString() == action["handle"]?.ToString();
-        if (followupRunning) notice["handoff"] = LastContinuation.DeepClone();
-        string instruction = followupRunning
-            ? "上一段动作已结束，提前写好的后续脚本现在正在运行。并行核对上一段结果与当前行动。发现问题时再调整；合适则继续行动并准备再下一段。"
-            : kind == "prepare_successor"
-            ? "宿主执行变化：当前后台动作继续运行。task_policy未启用时先准备整趟反应并设置，使当前节点和后继节点同时受益。趁本轮准备已查证的后继script及适用的on_failure；preparation_nodes列出的节点目前只有准备代码，趁行进补齐行动。复用适用技能，结合runtime修订本轮可复用的逻辑。准备和只读查询保持当前动作运行。已有充分准备则沿用。"
-            : "宿主执行变化：当前动作已经结束且没有后续动作运行。结合最新句柄与现场优先恢复有效行动；保留已完成进度，修改后续script或准备恢复，随后执行。";
-        return Send();
-        async Task Send()
-        {
-            bool accepted = await codex.Steer(instruction + notice.ToJsonString(ModelJson), token);
-            if (accepted && kind == "prepare_successor") PreparationNotifiedContext = preparationContext;
-            if (!accepted && lastExecutionNotice == key) lastExecutionNotice = null;
-            DiagLog.Write($"[agent_execution_notice] kind={kind} handle={notice["handle"]} accepted={accepted}");
-        }
-    }
 
     internal static void ObserveContinuity(long? timestamp = null)
     {
@@ -1423,7 +1319,7 @@ public static partial class AgentTools
             @"(?:不要|不能|禁止|不许|不得)\s*回城|\b(?:no|never|don't|do not|must not)\s+recall\b",
             System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
         ClearTaskPolicy(true); AgentModelOutput.Clear(); Tracking.Clear(); PreparationMaterials.Clear(); Discoveries.Clear(); continuedActions.Clear();
-        recoveredActions.Clear(); deferredNodes.Clear(); pendingNode = lastExecutionNotice = PreparationNotifiedContext = null;
+        recoveredActions.Clear(); deferredNodes.Clear(); pendingNode = null;
         preparedFollowup = null;
         lastInlineHandoff = default;
         nextIdleNodeScan = 0;
@@ -1437,7 +1333,7 @@ public static partial class AgentTools
         uncoveredActionFrames = consecutiveUncoveredActionFrames = longestUncoveredActionRun = 0;
         emptyIdleGap = 0;
         idleWalks.Clear();
-        inventoryPreparationNotified = false; LastContinuation = ExecutionContinuity = LastRouteLoot = null;
+        LastContinuation = ExecutionContinuity = LastRouteLoot = null;
         routeChests.Clear(); routeChestRetries.Clear(); routeLootEnabled = false; gapStarted = null;
         gapReported = gapLimitExceeded = primaryObserved = false; Watches.Reset();
         Watches.DefaultRouteLoot = allowPassingChestLoot;
@@ -2553,7 +2449,7 @@ public static partial class AgentTools
             JsonObject review = null;
             if (decision?["agent_review"] is JsonObject request)
                 review = await NativeAgent.OnMain(() => Watches.RequestTacticalReview(Text(request, "key"),
-                    Text(request, "reason"), request["evidence"] as JsonObject), token);
+                    Text(request, "reason"), request["evidence"] as JsonObject, scriptReview: true), token);
             if (notice["kind"]?.ToString() != "action_failed" && decision?["handled"]?.GetValue<bool>() != true)
             {
                 reactions.Remove(notice["kind"].ToString());
@@ -3005,6 +2901,8 @@ public static partial class AgentTools
                 string continueAction = Text(args, "continue_action");
                 if (continueAction.Length > 0 && Actions.ActiveHandle != continueAction)
                     return new JsonObject { ["error"] = "continue_action_not_active", ["handle"] = continueAction }.ToJsonString();
+                if (scriptInvocation.Value == 0)
+                    return new JsonObject { ["error"] = "decision_point_requires_script" }.ToJsonString();
                 string reviewNode = ActionTasks.NodeContext.Value;
                 return new JsonObject { ["status"] = "yield", ["continue_action"] = continueAction.Length > 0 ? continueAction : null,
                     ["event"] = await NativeAgent.OnMain(() =>

@@ -37,7 +37,6 @@ public class NativeAgent : ModSystem
     volatile bool openingModelCall;
     (float X, float Y) auditedPosition;
     bool auditedPositionKnown;
-    string preparingActionAttempt;
     CancellationTokenSource _scriptWarmup;
     Task _running;
     TaskCompletionSource<string> _answer;
@@ -45,16 +44,14 @@ public class NativeAgent : ModSystem
     string _system;
     JsonObject _goalOptions;
     Task _goalStopping = Task.CompletedTask;
-    Task _dangerDelivery = Task.CompletedTask;
     Task _idleReaction = Task.CompletedTask;
     readonly ParallelAgentWork _parallel = new();
-    Func<string, JsonObject, CancellationToken, Task<JsonObject>> _propose;
-    ulong _inventoryReviewTick, _chestReviewRevision, _potionReviewTick, _preparationTick;
     JsonNode _lastAutomaticTrash;
+    ulong _preparationTick;
+    string preparingActionAttempt;
     Action _finishPotion;
     internal static JsonArray ParallelReceipts => _instance?._parallel.Receipts() ?? new JsonArray();
     internal static Task IdleReaction => _instance?._idleReaction ?? Task.CompletedTask;
-    int _lastDangerNotice;
     internal static JsonObject GoalState => _instance?._codex?.GoalState;
     DateTime _lastFeedback;
     DateTime _lastWatch;
@@ -120,7 +117,7 @@ public class NativeAgent : ModSystem
     }
 
     bool HostedLaneBusy => _pending != null || _running?.IsCompleted == false || !_idleReaction.IsCompleted
-        || !_dangerDelivery.IsCompleted || AgentTools.Actions.HasActive || AgentTools.ControlSession.Active
+        || AgentTools.Actions.HasActive || AgentTools.ControlSession.Active
         || RecedingNav.Active || PvpDuel.Active || !MainQueue.IsEmpty;
 
     internal static bool CanControlHostedActor => HostedBot.Player == null || hostedActor == Main.LocalPlayer;
@@ -400,7 +397,6 @@ public class NativeAgent : ModSystem
         _finishPotion?.Invoke();
         _finishPotion = null;
         _parallel.Reset();
-        _propose = null;
         if (_goalStopping.IsCompleted && _codex?.GoalState?["native"]?["status"]?.ToString() == "active")
         {
             var codex = _codex;
@@ -456,66 +452,6 @@ public class NativeAgent : ModSystem
             || AgentTools.LastRouteLoot is JsonObject loot && loot["tick"]?.GetValue<ulong>() == Main.GameUpdateCount
             && loot["verified_transfer"]?.GetValue<bool>() == true);
         AgentTools.AuditActionFrame(actionApplied, RecedingNav.ComputingRoute, openingModelCall);
-    }
-
-    static readonly string[] proposalQueries = { "get_state", "game_catalog", "find_tiles", "find_descent", "early_descent", "inspect_terrain", "recipe", "npc_find" };
-    const string SuccessorInventory = " For live inventory use tool('get_state',{fields:['inventory_counts','inventory_slots']}). "
-        + "Read item counts as state.inventory_counts[String(itemType)] ?? 0, including ammo slots, and main inventory slots from state.inventory_slots. "
-        + "Use the same field names in the generated script. Player positions from get_state are pixels; nav_to coordinates are tiles.";
-    static readonly JsonObject proposalTool = JsonNode.Parse("""
-        {"type":"function","function":{"name":"submit_proposal","description":"Return a proposal to the game host without executing it.",
-         "parameters":{"type":"object","properties":{"proposal":{"type":"object"}},"required":["proposal"]}}}
-        """).AsObject();
-
-    async Task<JsonObject> RequestProposal(string role, JsonObject facts, string executable, string cwd, string model, CancellationToken token)
-    {
-        var tools = new JsonArray(proposalTool.DeepClone());
-        bool successor = role is "successor" or "action_followup";
-        if (!successor)
-        {
-            using var fast = CancellationTokenSource.CreateLinkedTokenSource(token);
-            fast.CancelAfter(TimeSpan.FromSeconds(3));
-            try
-            {
-                var decision = await JudgeInventory(role, facts, async (request, ct) =>
-                    JsonNode.Parse(await AgentTools.Execute("jev_judge", request, ct)).AsObject(), fast.Token);
-                if (decision != null) return decision;
-            }
-            catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
-        }
-        if (successor)
-            foreach (var schema in _schemas.Where(s => proposalQueries.Contains(s["function"]?["name"]?.ToString())))
-                tools.Add(schema.DeepClone());
-        string instructions = role switch
-        {
-            "equip" => "Evaluate the carried equipment against the equipped gear, current goal and progress. Submit {inventory_slot,equipment_slot} for one clear upgrade, or {}. Use only the supplied slots. Prefer survivability and practical mobility.",
-            "cleanup" => "Review disposal candidates in the context of the current goal and inventory. Submit {trash_slots:[...]} with up to three stacks safe to discard entirely. Consider replacements, recipes, rarity and utility. Return an empty list when uncertain. Only use slots in candidates.",
-            "potions" => "Choose one carried potion to drink now or keep all. Consider the current activity, goal, health, mana, and active effects. Submit {potion_slot:number} or {}. Prefer potions that help with current or imminent work. Save short or scarce buffs for that work. Use special effects such as teleportation only when specifically useful for the objective.",
-            "action_followup" => "While this action runs, prepare the next useful actions for this DAG node. Submit {script:string,on_failure:string}. Either field may be omitted when the existing plan covers it. The success script runs after a clean handoff. The failure script receives the previous action as `failure` and runs for a blocked route or exhausted source. Check live state and choose a different reachable source, a safe retreat, or another useful part of the node. For an overhead boulder, inspect terrain before choosing an escape with clear footing. Preserve all user constraints and safety checks. Write executable TerraBlind JavaScript with direct tool calls. Use read-only tools during preparation.",
-            _ => "Prepare the supplied DAG node as an executable TerraBlind JavaScript script. The current action continues. Query only facts needed to prepare this node. Submit {script:string} or {} if the facts do not support an executable script. Use tool(name,args), verify actual node conditions with tool('task_step',{action:'verify'}), and return a concrete blocked reason when needed. Preserve the goal, dependencies and permissions. Do not change the plan or call tools that mutate the game."
-        };
-        if (successor) instructions += " Prepare for the supplied world_phase. Recheck the phase when the script runs. When the primary action depends on a later phase, include concrete, useful preparations with their own movement that can start in the current phase. Return {} if you have no such verified action."
-            + " The host runs synchronous JavaScript. tool() and skill() return directly. Write plain statements without await or async wrappers."
-            + SuccessorInventory;
-        if (facts["deferred_result"] != null)
-            instructions += " The supplied node yielded because of deferred_result. Use read-only observations to choose a different reachable source or approach. Preserve named completed checkpoints and write the remaining work only.";
-        JsonObject proposal = null;
-        int queryCount = 0;
-        using var worker = new CodexAgent();
-        await worker.RunAsync(facts.ToJsonString(AgentTools.ModelJson), executable, cwd, model, instructions, tools,
-            async (name, args, ct) =>
-            {
-                if (name == "submit_proposal" && args["proposal"] is JsonObject value && value.ToJsonString().Length <= 12000)
-                {
-                    if (successor && CheckProposalScript(value) is JsonObject error) return error.ToJsonString();
-                    proposal ??= (JsonObject)value.DeepClone();
-                    return "{\"received\":true}";
-                }
-                if (!successor || !proposalQueries.Contains(name) || ++queryCount > 6)
-                    return "{\"error\":\"proposal_query_unavailable\"}";
-                return await AgentTools.Execute(name, args, ct);
-            }, _ => { }, token, proposalAccepted: () => proposal != null);
-        return proposal;
     }
 
     internal static JsonObject CheckProposalScript(JsonObject proposal)
@@ -618,71 +554,6 @@ public class NativeAgent : ModSystem
         }
         return discarded.Count > 0 ? new JsonObject { ["trash_slots"] = discarded }
             : answers.Any(pair => Pick(pair.Value) == null) ? null : new JsonObject();
-    }
-
-    void UpdateParallelWork()
-    {
-        if (_propose == null || !Processing || Manual.On || !Config.I.AgentEnabled || !AgentNetwork.CanAutomate
-            || Main.LocalPlayer.dead || PvpDuel.Active || _codex?.HasActiveManagedGoal != true) return;
-        var token = _cancel.Token;
-        var propose = _propose;
-        _parallel.Poll(token);
-        ulong now = Main.GameUpdateCount;
-        PrepareParallelWork(now, propose, token);
-        if (now >= _potionReviewTick)
-        {
-            _potionReviewTick = now + 60;
-            var p = Main.LocalPlayer;
-            var potions = PotionCandidates(p);
-            if (potions.Count > 0)
-            {
-                string potionNode = AgentTools.Actions.ActiveNode;
-                string activity = AgentTools.ControlSession.Tool;
-                var facts = new JsonObject { ["objective"] = _goalOptions?["objective"]?.DeepClone(),
-                    ["step"] = AgentTools.Plan.CurrentDescription, ["activity"] = activity,
-                    ["hp"] = p.statLife, ["max_hp"] = p.statLifeMax2, ["mana"] = p.statMana, ["max_mana"] = p.statManaMax2,
-                    ["wet"] = p.wet, ["held_weapon"] = p.HeldItem.Name, ["held_mana_cost"] = p.HeldItem.mana,
-                    ["mining"] = MineCoordinator.IsActive || p.itemAnimation > 0 && p.HeldItem.pick > 0,
-                    ["placing"] = PlaceAnywhere.IsRunning || p.itemAnimation > 0 && p.HeldItem.createTile >= 0,
-                    ["buffs"] = new JsonArray(p.buffType.Select((type, i) => (Type: type, Time: p.buffTime[i]))
-                        .Where(buff => buff.Type > 0 && buff.Time > 0)
-                        .Select(buff => (JsonNode)new JsonObject { ["buff"] = Lang.GetBuffName(buff.Type), ["ticks"] = buff.Time }).ToArray()),
-                    ["potions"] = potions };
-                string revision = potionNode + ":" + activity + ":" + p.statLife * 4 / Math.Max(1, p.statLifeMax2)
-                    + ":" + p.statMana * 4 / Math.Max(1, p.statManaMax2) + ":" + p.wet + ":" + p.HeldItem.type + ":" + potions.ToJsonString();
-                _parallel.Offer("inventory:potions", revision, ct => propose("potions", facts, ct),
-                    DrinkPotion(potions, potionNode, activity, finish => _finishPotion = finish), token);
-            }
-        }
-        ulong chest = AgentTaskEvidence.ChestRevision;
-        int free = Main.LocalPlayer.inventory.Take(50).Count(i => i.IsAir);
-        if (chest != _chestReviewRevision || now >= _inventoryReviewTick)
-        {
-            _chestReviewRevision = chest;
-            _inventoryReviewTick = now + (free == 0 ? 120UL : 1800UL);
-            var bag = PvpInventory.Review();
-            string revision = bag.ToJsonString();
-            var items = bag["inventory"].AsArray().OfType<JsonObject>();
-            var equipment = bag["equipment"].AsArray().OfType<JsonObject>();
-            var scene = new JsonObject { ["objective"] = _goalOptions?["objective"]?.DeepClone(),
-                ["step"] = AgentTools.Plan.CurrentDescription, ["bag"] = bag,
-                ["hardmode"] = Main.hardMode, ["life"] = Main.LocalPlayer.statLifeMax2 };
-            if (items.Any(i => i["accessory"]?.GetValue<bool>() == true || i["armor_slot"] != null)
-                && equipment.Any(i => i["unlocked"]?.GetValue<bool>() == true))
-                _parallel.Offer("inventory:equip", revision, ct => propose("equip", scene, ct), answer => ApplyEquipment(bag, answer), token);
-            if (free <= CleanupFreeSlots)
-            {
-                var protectedTypes = ProtectedItems(AgentTools.Plan.Snapshot());
-                var candidates = items.Where(i => DiscardCandidate(i, protectedTypes)).ToArray();
-                if (candidates.Length > 0)
-                {
-                    var cleanup = (JsonObject)scene.DeepClone();
-                    cleanup["candidates"] = new JsonArray(candidates.Select(i => i["slot"].DeepClone()).ToArray());
-                    _parallel.Offer("inventory:cleanup", revision, ct => propose("cleanup", cleanup, ct),
-                        answer => ApplyCleanup(bag, candidates, answer), token);
-                }
-            }
-        }
     }
 
     void PrepareParallelWork(ulong now, Func<string, JsonObject, CancellationToken, Task<JsonObject>> propose, CancellationToken token)
@@ -982,9 +853,9 @@ public class NativeAgent : ModSystem
             if (worldAdvanced)
             {
                 AgentTools.ObserveBossControl(Processing);
-                AgentTools.LootPassingChest(allowIdle: goalRunning && !openingModelCall);
+                if (AgentTools.Watches.LootChestsInReach)
+                    AgentTools.LootPassingChest(allowIdle: goalRunning && !openingModelCall);
                 RecordActionFrame(goalRunning);
-                UpdateParallelWork();
             }
         }
         if (worldAdvanced && !Main.gameMenu && (AgentTools.Watches.LocalDelivery || AgentTools.Watches.HasScriptHandlers
@@ -994,10 +865,11 @@ public class NativeAgent : ModSystem
             _lastWatch = DateTime.UtcNow;
             var p = Main.LocalPlayer;
             var chests = new JsonArray();
-            foreach (var chest in Main.chest)
-                if (chest != null && chest.item.Any(i => !i.IsAir)
-                    && Math.Abs(chest.x - p.Center.X / 16) + Math.Abs(chest.y - p.Center.Y / 16) <= AgentTools.Watches.Radius)
-                    chests.Add(new JsonObject { ["x"] = chest.x, ["y"] = chest.y });
+            if (AgentTools.Watches.Subscribed("nearby_chest"))
+                foreach (var chest in Main.chest)
+                    if (chest != null && chest.item.Any(i => !i.IsAir)
+                        && Math.Abs(chest.x - p.Center.X / 16) + Math.Abs(chest.y - p.Center.Y / 16) <= AgentTools.Watches.Radius)
+                        chests.Add(new JsonObject { ["x"] = chest.x, ["y"] = chest.y });
             AgentTools.Watches.Observe(new JsonObject { ["hp"] = p.statLife, ["max_hp"] = p.statLifeMax2,
                 ["dead"] = p.dead, ["suffocating"] = p.suffocating,
                 ["invasion"] = AgentTools.InvasionStatus(targets: false),
@@ -1020,35 +892,6 @@ public class NativeAgent : ModSystem
                 ["actions"] = AgentTools.Actions.Summary() });
             if (AgentTools.Watches.Samples % 20 == 0)
                 DiagLog.Write("[agent_observe] " + AgentTools.Watches.LastObservation.ToJsonString());
-            if (_codex != null && Processing && _dangerDelivery.IsCompleted)
-            {
-                var danger = AgentTools.Watches.Pending()["events"].AsArray().LastOrDefault(e =>
-                    e["id"].GetValue<int>() > _lastDangerNotice
-                    && (e["kind"].ToString() is "low_health" or "honey_slowdown" or "invasion_started" or "lava_protection_expiring" or "ammo_low" || !AgentTools.Watches.LocalDelivery
-                        && e["kind"].ToString() is "suffocating" or "player_died" or "boss_appeared"));
-                if (danger != null)
-                {
-                    _lastDangerNotice = danger["id"].GetValue<int>();
-                    var observation = new JsonObject { ["event_id"] = _lastDangerNotice, ["kind"] = danger["kind"].DeepClone(),
-                        ["hp"] = p.statLife, ["max_hp"] = p.statLifeMax2, ["dead"] = p.dead,
-                        ["potion_delay_ticks"] = p.potionDelay, ["active_handle"] = AgentTools.Actions.ActiveHandle,
-                        ["last_damage"] = AgentTools.LastDamage?.DeepClone() };
-                    bool bossAppeared = danger["kind"].ToString() == "boss_appeared";
-                    bool lavaExpiring = danger["kind"].ToString() == "lava_protection_expiring";
-                    bool ammoLow = danger["kind"].ToString() == "ammo_low";
-                    if (bossAppeared) observation["boss"] = danger["evidence"]?.DeepClone();
-                    if (lavaExpiring) observation["lava_protection"] = danger["evidence"]?.DeepClone();
-                    if (ammoLow) observation["ammo_supply"] = danger["evidence"]?.DeepClone();
-                    if (danger["kind"].ToString() == "honey_slowdown") observation["honey_slowed"] = true;
-                    string instruction = bossAppeared
-                        ? "宿主观察到附近Boss，原目标及进度保留。依据任务、战斗许可与现场，决定交接战斗、调整路线或继续当前行动。调整前核对当前动作句柄。现场："
-                        : lavaExpiring ? "Obsidian Skin is expiring near lava. Reach dry footing or renew protection before it expires. Keep the goal and verified progress. Live evidence: "
-                        : ammoLow ? "Compatible ammunition is low. Keep the current action running. Prepare a craft or purchase with verified inputs and a reachable station or merchant, or use an approved backup. Live evidence: "
-                        : "宿主实时危险观察，原目标和进度保留。低血量仅通知，当前动作继续；不得单凭低血量暂停、取消、原地回血或等待审阅。仅任务明确约束死亡时按该约束处理。请在行动期间调整后续方案：";
-                    _dangerDelivery = _codex.Steer(instruction + observation.ToJsonString(AgentTools.ModelJson), _cancel.Token);
-                }
-                else _dangerDelivery = AgentTools.NotifyExecution(_codex, _cancel.Token);
-            }
         }
         if (!Main.gameMenu && runtimeActive && AgentTools.Watches.HasScriptHandlers && _idleReaction.IsCompleted)
             _idleReaction = AgentTools.ReactWhileIdle(_cancel.Token);
@@ -1091,20 +934,18 @@ public class NativeAgent : ModSystem
         _cancel?.Dispose();
         _cancel = new CancellationTokenSource();
         var token = _cancel.Token;
-        AgentTools.NewTask(goal, allowPassingChestLoot: goalOptions != null);
+        AgentTools.NewTask(goal);
         openingModelCall = goalOptions?["resume_previous"]?.GetValue<bool>() != true;
         auditedPositionKnown = false;
         AgentTools.Plan.SetObjective(goalOptions?["objective"]?.ToString(), AgentCatalog.BossNames);
-        _inventoryReviewTick = _chestReviewRevision = _potionReviewTick = _preparationTick = 0;
-        preparingActionAttempt = null;
         _lastAutomaticTrash = null;
-        if (goalOptions != null && goalOptions["tokenBudget"] == null && useCodex)
-            _propose = (role, facts, ct) => RequestProposal(role, facts, codexPath, cwd, codexModel, ct);
         string safetyPolicy = AgentTools.AllowTaskRecall
             ? "skill('safety_reactions',0);"
             : "skill('safety_reactions',0,{allow_recall:false});";
-        _lastDangerNotice = 0;
         string system = AgentScript.Instructions(_system + "\n回复语言风格：" + Config.I.AgentPersona, _schemas);
+        system += "\n只有脚本显式调用decision_point或返回agent_review才会再次请求主模型。"
+            + "长动作使用event_delivery:'script'让脚本接收事件，自行处理或明确请求审阅。"
+            + "任务要求顺路开箱时，由脚本订阅箱子并决定是否调用开箱动作。";
         if (HostedBot.IsActor)
             system += "\nother_players identifies hosted bots. Use bot_message to read your inbox or send a note to another bot. A note supplies context for its next task.";
         var entrySchemas = AgentScript.EntryTools(_schemas);
@@ -1119,24 +960,15 @@ public class NativeAgent : ModSystem
                     ["code"] = safetyPolicy }, token);
                 var modelContext = new AgentContext();
                 int contextRevision = 0;
-                bool ActionCoversCompaction() => (AgentTools.ControlSession.PrimaryActive || AgentTools.Actions.HasPrimaryControl)
-                    && !Main.LocalPlayer.dead && !AgentTools.Watches.HasModelInterrupting;
-                Task<bool> Covered() => OnMain(ActionCoversCompaction, token);
-                Task<bool> ReadyToCompact() => OnMain(() => ActionCoversCompaction()
-                    && AgentTools.Actions.HasQueuedSuccessor, token);
                 async Task<string> Context()
                 {
-                    if (useCodex)
-                    {
-                        bool executing = await ReadyToCompact();
-                        await codex.PrepareContext(codexPath, cwd, codexModel, system, entrySchemas, goalOptions != null, token,
-                            compact: executing, keepExecuting: Covered);
-                    }
                     if (useCodex && contextRevision != codex.ContextRevision)
-                    { modelContext.Reset(); contextRevision = codex.ContextRevision; }
-                    string result = modelContext.Capture(JsonNode.Parse(await AgentTools.State(token)).AsObject()).ToJsonString(AgentTools.ModelJson);
-                    DiagLog.Write($"[agent-context] chars={result.Length} revision={contextRevision}");
-                    return result;
+                    {
+                        modelContext.Reset();
+                        contextRevision = codex.ContextRevision;
+                    }
+                    return modelContext.Capture(JsonNode.Parse(await AgentTools.State(token)).AsObject())
+                        .ToJsonString(AgentTools.ModelJson);
                 }
                 string state = await Context();
                 void ReceivedModelReply()
@@ -1156,160 +988,45 @@ public class NativeAgent : ModSystem
                 string input = goal + (goalOptions?["resume_previous"]?.GetValue<bool>() == true
                     ? "\n已重新进入存档。先用当前游戏状态核对以前的进度，按实际缺口继续原目标。" : "")
                     + "\n现状：" + state;
-                long recoverySession = -1;
-                int noProgressContinuations = 0;
-                int preparationContinuations = 0;
-                string preparedAttempt = null;
-                bool preparedDuringRespawn = false;
                 while (true)
                 {
-                    int progressBefore = await OnMain(() => AgentTools.Plan.Progress, token);
-                    int arrivalsBefore = AgentTools.Actions.NavigationArrivals;
-                    int discoveriesBefore = await OnMain(() => AgentTools.DiscoveryRevision, token);
-                    var workflowBefore = await OnMain(() => AgentTools.Workflows.ToDictionary(w => w.Key, w => w.Value.Segment), token);
                     if (useCodex)
-                        await codex.RunAsync(input, codexPath, cwd, codexModel, system, entrySchemas, ExecuteFromModel, Say, token, goalOptions, Context,
-                            Covered, ReadyToCompact);
+                        await codex.RunAsync(input, codexPath, cwd, codexModel, system, entrySchemas, ExecuteFromModel, Say, token, goalOptions);
                     else
                         await _conversation.RunAsync(input, url, key, model, system, entrySchemas, ExecuteFromModel, Say, token);
                     ReceivedModelReply();
-                    bool scriptYielded = await OnMain(() => AgentTools.Workflows.Any(w => w.Value.Yielded
-                        && w.Value.Segment > (workflowBefore.TryGetValue(w.Key, out int previous) ? previous : 0)), token);
-                    bool reviewRequested = await OnMain(() => AgentTools.Workflows.Any(w => w.Value.ReviewRequested
-                        && w.Value.Segment > (workflowBefore.TryGetValue(w.Key, out int previous) ? previous : 0)), token);
-                    var backgroundReview = System.Diagnostics.Stopwatch.StartNew();
-                    bool historyChanged = useCodex && contextRevision != codex.ContextRevision;
-                    string preparingAttempt = await OnMain(() => AgentTools.PreparationContext(
-                        AgentTools.Actions.ActiveAttempt, AgentTools.Actions.ActiveNode), token);
-                    var preparation = await OnMain(() => (Delay: AgentTools.Plan.RequiresNodeExecution ? 0 : 15,
-                        Nodes: AgentTools.Plan.PreparationNodes(AgentTools.Actions.ActiveNode, AgentTaskEvidence.Measure)), token);
-                    bool prepareNext = historyChanged || preparingAttempt != null && preparingAttempt != preparedAttempt
-                        && (preparingAttempt != AgentTools.PreparationNotifiedContext || preparation.Nodes.Count > 0);
-                    double reviewDelay = preparation.Delay;
-                    while (!reviewRequested && (!prepareNext || backgroundReview.Elapsed.TotalSeconds < reviewDelay)
-                        && await OnMain(() => AgentTools.Actions.HasActive && (goalOptions != null || AgentTools.Watches.Armed)
-                        && !AgentTools.Watches.HasModelInterrupting && !AgentTools.Watches.HasHealthNotice && !AgentTools.Watches.HasAdvisories, token))
-                    {
-                        await Task.Delay(100, token);
-                        preparingAttempt = await OnMain(() => AgentTools.PreparationContext(
-                            AgentTools.Actions.ActiveAttempt, AgentTools.Actions.ActiveNode), token);
-                        prepareNext = historyChanged || preparingAttempt != null && preparingAttempt != preparedAttempt
-                            && (preparingAttempt != AgentTools.PreparationNotifiedContext || preparation.Nodes.Count > 0);
-                    }
-                    if (!reviewRequested && (prepareNext
-                        || await OnMain(() => AgentTools.Watches.HasHealthNotice || AgentTools.Watches.HasAdvisories, token))
-                        && await OnMain(() => AgentTools.Actions.HasActive && !AgentTools.Watches.HasModelInterrupting, token))
-                    {
-                        preparedAttempt = preparingAttempt;
-                        var healthNotices = await OnMain(AgentTools.Watches.TakeHealthNotices, token);
-                        var opportunities = await OnMain(AgentTools.Watches.Advisories, token);
-                        var handoff = await OnMain(() => AgentTools.LastContinuation?["mode"]?.ToString() == "prepared_followup"
-                            && AgentTools.LastContinuation["started_handle"]?.ToString() == AgentTools.Actions.PrimaryHandle
-                            ? AgentTools.LastContinuation.DeepClone() : null, token);
-                        input = (handoff != null
-                            ? "并行观察：上一段动作已结束，提前写好的后续脚本正在执行。核对上一段实际结果与当前行动，发现问题时再调整。交接：" + handoff.ToJsonString()
-                            : "并行观察：后台动作继续。补齐当前节点on_failure和后继script；独立动作的父脚本已退出时用action_queue衔接。")
-                            + "\n待补齐节点：" + preparation.Nodes.ToJsonString()
-                            + "\n健康通知：" + healthNotices.ToJsonString()
-                            + "\n沿途机会：" + opportunities.ToJsonString(AgentTools.ModelJson)
-                            + "\n现状：" + await Context();
-                        await OnMain(() => { DiagLog.Write("[agent] background_review active_handle=" + AgentTools.Actions.ActiveHandle
-                            + " prepare=" + prepareNext + " health=" + healthNotices.Count
-                            + " opportunities=" + string.Join(",", opportunities.Select(e => e["kind"]?.ToString()))); return true; }, token);
-                        continue;
-                    }
-                    if (await OnMain(() => AgentTools.Watches.HasModelInterrupting, token))
-                    {
-                        if (AgentTools.Actions.NavigationArrivals > arrivalsBefore) noProgressContinuations = 0;
-                        string handle = await OnMain(() => AgentTools.Watches.InterruptsAction(AgentTools.Actions.ActiveNode, scriptDelivery: false, AgentTools.Actions.ActiveHandle)
-                            ? AgentTools.Actions.ActiveHandle : null, token);
-                        if (handle != null) await AgentTools.Actions.Control(handle, "pause", null, token);
-                        if (goalOptions == null && await OnMain(() => AgentTools.Recovery.Exhausted, token)) break;
-                        var events = await OnMain(() => AgentTools.Watches.TakeModelInterrupts(8), token);
-                        input = (handle != null ? "宿主事件已暂停相关后台动作并释放输入。" : "在后台处理事件，保留正在执行的独立动作。")
-                            + "根据事件调整剩余代码；已完成step保留，uncertain先核对。"
-                            + "临时参数仅属于该动作，不能放宽玩家权限；需要继续时恢复同一handle。\n事件：" + events.ToJsonString()
-                            + "\n现状：" + await Context();
-                        continue;
-                    }
-                    bool died = await OnMain(() => Main.LocalPlayer.dead, token);
-                    if (died && !await OnMain(() => PvpDuel.Active, token))
-                    {
-                        if (preparedDuringRespawn)
-                            while (await OnMain(() => Main.LocalPlayer.dead, token)) await Task.Delay(250, token);
-                        preparedDuringRespawn = await OnMain(() => Main.LocalPlayer.dead, token);
-                        input = preparedDuringRespawn
-                            ? "继续原目标。角色正在等待复活，现在查询资源、配方和现场证据，修订未完成节点的script，准备恢复方案。实际动作在复活后核对新位置再执行。\n现状：" + await Context()
-                            : "继续原目标。刚才死亡，现已复活。依据实际现状执行已准备的恢复方案。\n现状：" + await Context();
-                        continue;
-                    }
-                    preparedDuringRespawn = false;
-                    bool canContinue = await OnMain(() => AgentTools.Plan.Incomplete
-                        && AgentTools.Plan.Snapshot()["status"]?.ToString() != "blocked"
-                        && !PvpDuel.Active, token);
-                    if (goalOptions != null && !await OnMain(() => AgentTools.Plan.VerifyFinal(AgentTaskEvidence.Measure)["verified"].GetValue<bool>(), token))
-                        canContinue = await OnMain(() => AgentTools.Plan.Snapshot()["status"]?.ToString() != "blocked", token);
-                    bool progressed = await OnMain(() => AgentTools.Plan.Progress > progressBefore, token)
-                        || AgentTools.Actions.NavigationArrivals > arrivalsBefore;
-                    if (AgentTools.Actions.NavigationArrivals > arrivalsBefore)
-                        await OnMain(() => { DiagLog.Write("[agent_progress] navigation_arrivals=" + AgentTools.Actions.NavigationArrivals); return true; }, token);
-                    if (scriptYielded)
-                    {
-                        canContinue = true;
-                    }
-                    if (progressed) { noProgressContinuations = 0; preparationContinuations = 0; }
-                    if (await OnMain(() => AgentTools.Recovery.Exhausted, token)) canContinue = false;
-                    if (canContinue && await OnMain(() => AgentTools.Recovery.Offer(), token))
-                    {
-                        input = "工具失败：按证据修正参数、来源或局部方案，继续原任务。"
-                            + "修复最多3轮，同一失败参数最多3次。\n失败证据："
-                            + (await OnMain(() => AgentTools.Recovery.Snapshot(), token)).ToJsonString(AgentTools.ModelJson) + "\n现状：" + await Context();
-                        continue;
-                    }
-                    bool discovered = await OnMain(() => AgentTools.DiscoveryRevision > discoveriesBefore, token);
-                    if (canContinue && (progressed || discovered && preparationContinuations++ < 4 || noProgressContinuations++ < 1))
-                    {
-                        input = "计划未完成或脚本yield：结合当前workflow续写并执行剩余步骤，uncertain先核对。"
-                            + (goalOptions == null ? "新查证资料仅允许最多4轮准备续接；没有新资料或实际进展时仅额外续接一次。"
-                                : "长期goal持续续接，不因普通指令的轮数限制结束；利用recovery.failure_history改变失败方案，不只查询和空yield。")
-                            + "请执行采集、移动或制作；缺少可执行办法时保留真实阻塞并调查替代方案。\n现状："
-                            + await Context();
-                        continue;
-                    }
-                    if (goalOptions != null && !await OnMain(() => AgentTools.Plan.VerifyFinal(AgentTaskEvidence.Measure)["verified"].GetValue<bool>(), token))
-                    {
-                        await OnMain(() => { Progress("Continuing the goal.", "continuing goal", visible: false); return true; }, token);
-                        input = "目标尚未通过宿主验收，按当前阻塞调整并继续原计划。"
-                            + "已有后台动作保持执行；失败按新证据换方案。"
-                            + "修复blocked节点并保留既有进度。"
-                            + "\n现状：" + await Context();
-                        continue;
-                    }
-                    JsonObject report;
+
                     while (true)
                     {
-                        report = await OnMain(() =>
+                        var request = await OnMain(() =>
                         {
-                            if (!PvpDuel.Active) return new JsonObject { ["ended"] = true };
-                            Status = "waiting for combat instructions";
-                            bool requested = CombatMessagesPending;
-                            bool loadoutReview = PvpDuel.TakeLoadoutReview();
-                            bool recovery = PvpDuel.RecoveryRequired && recoverySession != PvpDuel.Session;
-                            if (!requested && !recovery && !loadoutReview) return null;
-                            if (recovery) recoverySession = PvpDuel.Session;
-                            var current = PvpDuel.Report();
-                            current["review_loadout"] = loadoutReview;
-                            current["review_recovery"] = recovery;
-                            current["player_messages"] = TakeCombatMessages();
-                            return current;
+                            var reviews = AgentTools.Watches.TakeScriptReviews();
+                            if (reviews.Count > 0) return new JsonObject { ["reviews"] = reviews,
+                                ["handle"] = AgentTools.Actions.ActiveHandle };
+                            if (PvpDuel.Active && CombatMessagesPending)
+                                return new JsonObject { ["player_messages"] = TakeCombatMessages(), ["combat"] = PvpDuel.Report() };
+                            return AgentTools.HasRunningScriptOrAction || !_idleReaction.IsCompleted || PvpDuel.Active
+                                ? null : new JsonObject { ["ended"] = true };
                         }, token);
-                        if (report != null) break;
-                        await Task.Delay(250, token);
+                        if (request == null)
+                        {
+                            await Task.Delay(100, token);
+                            continue;
+                        }
+                        if (request["ended"] != null) input = null;
+                        else if (request["reviews"] is JsonArray reviews)
+                        {
+                            string handle = request["handle"]?.ToString();
+                            if (handle != null && reviews.Any(review => review["kind"]?.ToString() == "decision_point"
+                                && review["continue_action"]?.ToString() != handle))
+                                await AgentTools.Actions.Control(handle, "pause", null, token);
+                            input = "脚本请求主 Agent 审阅。按脚本提供的原因和证据决定下一步。\n请求："
+                                + reviews.ToJsonString(AgentTools.ModelJson) + "\n现状：" + await Context();
+                        }
+                        else input = "玩家发送了新的 PvP 指令。\n" + request.ToJsonString(AgentTools.ModelJson);
+                        break;
                     }
-                    if (report["ended"] != null) break;
-                    input = "PvP战术复核。先处理玩家新要求；review_loadout为true时，"
-                        + "根据loadout及当前地形，用run_script({tool:'combat_update',args:{session,expected_revision,instructions:{loadout:'打法'}}})给Jev补2–4条条件式打法。"
-                        + "review_recovery为true时处理当前受阻。Jev继续控制，完成更新后结束本轮。\n战况：" + report.ToJsonString();
+                    if (input == null) break;
                 }
                 JsonObject final = null;
                 if (goalOptions != null)
@@ -1320,13 +1037,6 @@ public class NativeAgent : ModSystem
                         if (AgentTools.Actions.HasActive) verified["verified"] = false;
                         return verified;
                     }, ct), token);
-                    if (final?["verified"]?.GetValue<bool>() != true)
-                    {
-                        string handle = AgentTools.Actions.ActiveHandle;
-                        if (handle != null) await AgentTools.Actions.Control(handle, "pause", null, token);
-                        if (await OnMain(() => AgentTools.Recovery.Exhausted || AgentTools.Plan.Snapshot()["status"]?.ToString() == "blocked", token))
-                            await codex.SuspendGoal("blocked", token);
-                    }
                 }
                 await OnMain(() =>
                 {

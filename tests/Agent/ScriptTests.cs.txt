@@ -4023,17 +4023,26 @@ static class ScriptTests
         defaults.EnsureDefaults();
         defaults.Observe(new JsonObject { ["hp"] = 100,
             ["chests"] = new JsonArray(new JsonObject { ["x"] = 10, ["y"] = 20 }) });
-        Check(defaults.HasPending && !defaults.HasInterrupting,
-            "default chest discovery interrupted policy preparation or lost the opportunity");
+        Check(!defaults.HasPending && !defaults.Subscribed("nearby_chest"),
+            "the host subscribed to a chest without a script request");
         defaults.Observe(new JsonObject { ["hp"] = 100, ["actions"] = new JsonArray(new JsonObject
             { ["handle"] = "travel", ["status"] = "running", ["attempt"] = 1 }) });
-        Check(!defaults.HasInterrupting && defaults.Take()[0]["kind"].ToString() == "nearby_chest",
-            "starting travel interrupted navigation or lost the deferred opportunity");
+        Check(!defaults.HasInterrupting && defaults.TakeScriptReviews().Count == 0,
+            "starting travel near a chest requested a model review");
         defaults.Configure(new JsonObject { ["events"] = new JsonArray("nearby_chest") });
         defaults.EnsureDefaults();
         defaults.Observe(new JsonObject { ["hp"] = 100,
             ["chests"] = new JsonArray(new JsonObject { ["x"] = 11, ["y"] = 20 }) });
         Check(defaults.HasInterrupting, "defaults overrode explicit opportunity interruption policy");
+        defaults.Request("host warning");
+        defaults.RequestTacticalReview("host", "host tactical observation", null);
+        Check(defaults.TakeScriptReviews().Count == 0, "ordinary host events requested the model");
+        defaults.RequestForNode("check whether to detour", null, "travel", "travel");
+        defaults.RequestTacticalReview("script", "script requested review", null, scriptReview: true);
+        var scriptReviews = defaults.TakeScriptReviews();
+        Check(scriptReviews.Count == 2 && scriptReviews[0]["continue_action"].ToString() == "travel"
+            && defaults.PendingCount == 3 && defaults.TakeScriptReviews().Count == 0,
+            "script reviews lost their action or consumed ordinary watch events");
         defaults.Take();
         defaults.Observe(new JsonObject { ["hp"] = 20 });
         Check(!defaults.HasInterrupting && defaults.HasHealthNotice && defaults.Take()[0]["kind"].ToString() == "low_health",
@@ -4090,12 +4099,12 @@ static class ScriptTests
             [{"handle":"open-chest","tool":"collect_treasure","status":"running","attempt":1,"args":{"x":10,"y":20}}]
             """);
         ownChest.Observe(chestScene);
-        Check(ownChest.HasPending && !ownChest.HasInterrupting,
+        Check(!ownChest.HasPending && !ownChest.HasInterrupting,
             "default discovery interrupted collection of its own target");
         chestScene["chests"].AsArray().Add(new JsonObject { ["x"] = 11, ["y"] = 20 });
         ownChest.Observe(chestScene);
-        Check(!ownChest.HasInterrupting && ownChest.Take().Count == 2,
-            "default chest notification interrupted collection or hid a different opportunity");
+        Check(!ownChest.HasInterrupting && ownChest.Take().Count == 0,
+            "default discovery notified the model about neighboring chests");
         ownChest.Reset(); ownChest.EnsureDefaults(); ownChest.Observe(chestScene);
         Check(ownChest.Snapshot()["wake_count"].GetValue<int>() == 0,
             "passive chest discovery consumed a model wake allowance");

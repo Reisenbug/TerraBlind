@@ -160,12 +160,6 @@ public sealed class AgentWatch
         events.Add("boss_warning");
         events.Add("lava_protection_expiring");
         events.Add("ammo_low");
-        if (!configured)
-        {
-            events.Add("nearby_chest");
-            passive.Add("nearby_chest");
-            background.Add("nearby_chest");
-        }
     }
 
     public void Resumed(string handle, int attempt)
@@ -422,6 +416,15 @@ public sealed class AgentWatch
     internal JsonArray TakeForNode(string node, int maxEvents, bool recoveryOnly = false)
         => TakeMatching(maxEvents, notice => AppliesToNode(notice, node) && (!recoveryOnly || RecoveryBlocker(notice)));
     internal JsonArray TakeModelInterrupts(int maxEvents) => TakeMatching(maxEvents, ModelInterrupting);
+    readonly Queue<JsonObject> scriptReviews = new();
+    internal JsonArray TakeScriptReviews()
+    {
+        var result = new JsonArray();
+        while (scriptReviews.TryDequeue(out var review)) result.Add(review);
+        if (result.Count > 0)
+            TakeMatching(int.MaxValue, notice => notice["script_review"]?.GetValue<bool>() == true);
+        return result;
+    }
     JsonArray TakeMatching(int maxEvents, Func<JsonObject, bool> filter)
     {
         var result = new JsonArray();
@@ -525,9 +528,10 @@ public sealed class AgentWatch
     }
 
     public JsonObject Request(string reason, JsonObject evidence = null)
-        => RequestForNode(reason, evidence, null);
+        => RequestForNode(reason, evidence, null, scriptReview: false);
 
-    internal JsonObject RequestForNode(string reason, JsonObject evidence, string node, string continueAction = null)
+    internal JsonObject RequestForNode(string reason, JsonObject evidence, string node, string continueAction = null,
+        bool scriptReview = true)
     {
         if (string.IsNullOrWhiteSpace(reason)) throw new ArgumentException("决策点需要原因。");
         if (evidence?.ToJsonString(AgentTools.ModelJson).Length > 32000)
@@ -537,11 +541,16 @@ public sealed class AgentWatch
         if (evidence != null) value["reported_evidence"] = evidence.DeepClone();
         if (!string.IsNullOrEmpty(node)) value["task_node"] = node;
         if (!string.IsNullOrEmpty(continueAction)) value["continue_action"] = continueAction;
+        if (scriptReview)
+        {
+            value["script_review"] = true;
+            scriptReviews.Enqueue((JsonObject)value.DeepClone());
+        }
         pending.Enqueue(value); history.Add((JsonObject)value.DeepClone());
         return (JsonObject)value.DeepClone();
     }
 
-    internal JsonObject RequestTacticalReview(string key, string reason, JsonObject evidence)
+    internal JsonObject RequestTacticalReview(string key, string reason, JsonObject evidence, bool scriptReview = false)
     {
         if (string.IsNullOrWhiteSpace(key) || key.Length > 500 || string.IsNullOrWhiteSpace(reason)
             || reason.Length > 500 || evidence?.ToJsonString(AgentTools.ModelJson).Length > 8000)
@@ -552,6 +561,11 @@ public sealed class AgentWatch
         var value = new JsonObject { ["id"] = ++issued, ["kind"] = "tactical_review", ["key"] = key,
             ["evidence"] = new JsonObject { ["reason"] = reason, ["observed"] = evidence?.DeepClone() },
             ["wake_deferred"] = deferred };
+        if (scriptReview && !deferred)
+        {
+            value["script_review"] = true;
+            scriptReviews.Enqueue((JsonObject)value.DeepClone());
+        }
         pending.Enqueue(value); history.Add((JsonObject)value.DeepClone());
         return new JsonObject { ["status"] = deferred ? "deferred" : "queued", ["event_id"] = issued };
     }
@@ -628,6 +642,6 @@ public sealed class AgentWatch
     };
 
     public void Reset()
-    { SetPolicyWatch(null); events.Clear(); seen.Clear(); visibleDrops.Clear(); visibleBosses.Clear(); tileTypes.Clear(); passive.Clear(); background.Clear(); advised.Clear(); verifiedCompletions.Clear(); continuedAttempts.Clear(); pending.Clear(); history.Clear(); scriptReaders.Clear(); scriptHandlers.Clear(); issued = wakeCount = samples = 0; nextOpportunityReview = 0; configured = LocalDelivery = LootChestsInReach = DefaultRouteLoot = false; lastObservation = itemCounts = null; healthOverride = null; maxHealth = 100; currentChestTarget = ammoBand = null; navigation = null; honeySince = null; }
-    public void End() { events.Clear(); pending.Clear(); scriptHandlers.Clear(); SetPolicyWatch(null); LootChestsInReach = false; }
+    { SetPolicyWatch(null); events.Clear(); seen.Clear(); visibleDrops.Clear(); visibleBosses.Clear(); tileTypes.Clear(); passive.Clear(); background.Clear(); advised.Clear(); verifiedCompletions.Clear(); continuedAttempts.Clear(); pending.Clear(); scriptReviews.Clear(); history.Clear(); scriptReaders.Clear(); scriptHandlers.Clear(); issued = wakeCount = samples = 0; nextOpportunityReview = 0; configured = LocalDelivery = LootChestsInReach = DefaultRouteLoot = false; lastObservation = itemCounts = null; healthOverride = null; maxHealth = 100; currentChestTarget = ammoBand = null; navigation = null; honeySince = null; }
+    public void End() { events.Clear(); pending.Clear(); scriptReviews.Clear(); scriptHandlers.Clear(); SetPolicyWatch(null); LootChestsInReach = false; }
 }

@@ -339,15 +339,15 @@ public static class AgentScript
             + "只有一个就绪DAG节点时，临时动作代码自动归属该节点，缺少workflow时分配独立名称并返回；原节点源码保留。多个就绪节点时显式指定。";
         var inventoryWatch = tools.First(t => t["function"]?["name"]?.ToString() == "watch")["function"];
         inventoryWatch["description"] = inventoryWatch["description"].ToString()
-            + "action_finished、target_acquired和inventory_full始终为状态通知，当前动作继续执行；失败和显式订阅的库存增长唤醒并行观察。普通沿途机会每15秒合并交付一批后台观察，JS可即时读取完整事件；危险和失败独立交付。JS处理工具结果后继续，切换控制用action_control或decision_point。";
+            + "动作、库存、危险与沿途机会都是脚本可读取的事件。附近箱子须由脚本主动订阅。宿主不发起模型审阅；脚本需要协助时显式调用decision_point或返回agent_review。";
         var plan = tools.First(t => t["function"]?["name"]?.ToString() == "task_plan")["function"];
         plan["description"] = plan["description"].ToString()
-            + "DAG根节点提供可执行script，省略depends_on等同于空数组；后继节点显式列出前置，可暂省script，宿主在前置行进时请求补齐。完成按真实conditions验收。"
+            + "DAG根节点提供可执行script，省略depends_on等同于空数组；后继节点显式列出前置，并准备好可执行script或由前置脚本显式请求补齐。完成按真实conditions验收。"
             + "按玩家原始目标保持阶段顺序。额外装备或支线只在解决现场证实的阻塞时成为必经步骤；推进肉山时，可选Boss应排在这条主线之外。"
-            + "节点可提供on_failure（JS函数体），在赶路时提前准备失败恢复；task_plan_patch nodes仅修改on_failure时保持当前动作运行，空串移除。动作失败后宿主直接执行一次已保存恢复，使用独立一次性上下文，不占持久workflow名额；failure是原动作的完整action_query结果（含handle/tool/args/attempt/result），原script与step进度保留。核验修复结果后在同段JS恢复failure.handle；未覆盖的失败返回{status:'needs_review',handle:failure.handle,reason:'具体原因'}交回模型。模型直接调用action_query读取完整失败。死亡、窒息和其他主动决策事件独立处理。"
+            + "节点可提供on_failure（JS函数体），在赶路时提前准备失败恢复；task_plan_patch nodes仅修改on_failure时保持当前动作运行，空串移除。动作失败后宿主直接执行一次已保存恢复，使用独立一次性上下文，不占持久workflow名额；failure是原动作的完整action_query结果（含handle/tool/args/attempt/result），原script与step进度保留。核验修复结果后在同段JS恢复failure.handle；未覆盖的失败可保留失败结果；需要主模型协助时调用decision_point并附证据。模型直接调用action_query读取完整失败。死亡、窒息和其他主动决策事件独立处理。"
             + "DAG后台动作成功结束后，宿主按真实条件验收所属节点，并自动运行current_step中下一个就绪节点的已保存script，无需模型再次run_script。"
             + "动作成功但节点条件尚未满足时，宿主自动续跑该节点原workflow；用step保存句柄，查询已完成动作后执行下一项，不重复启动。"
-            + "可在赶路时用task_plan_patch准备后续节点；显式action_queue优先。危险事件、暂停、取消或脚本明确要求审阅时交回模型。只有next提示的yield可以在条件已验收后自动交接。脚本返回后既无动作也未达成条件会报告execution_gap。";
+            + "可在赶路时准备后续节点；显式action_queue优先。只有脚本显式请求审阅才开下一模型轮。脚本返回后既无动作也未达成条件会记录execution_gap。";
         var queue = tools.First(t => t["function"]?["name"]?.ToString() == "action_queue")["function"];
         queue["parameters"]["properties"]["tool"]["enum"].AsArray().Add("run_script");
         queue["description"] = queue["description"].ToString()
@@ -407,7 +407,7 @@ public static class AgentScript
             ["description"] = "使用program时必填，必须匹配刚读取的源码版本。" };
         parameters["properties"]["event_delivery"] = new JsonObject { ["type"] = "string",
             ["enum"] = new JsonArray("agent", "script"),
-            ["description"] = "默认agent遇事件交回模型；script由代码调用script_events消费事件，长动作被事件暂停时返回handle/events供代码处理。显式decision_point仍交回模型。" };
+            ["description"] = "事件由脚本通过script_events读取。长动作被事件暂停时返回handle/events供代码处理。模型审阅须由脚本显式请求。" };
         parameters["required"] = new JsonArray();
     }
 
@@ -475,7 +475,7 @@ public static class AgentScript
         + "get_state.depth是原生高度层，与player.biome共同判环境。gather source_error.observations记录移除无增量证据，combat_obstructed/out_of_range的last_result.result给距离、射界、目标和伤害。"
         + "npc_combat_observe用candidate.who/npc_type，stance_cells可测其他落脚格；stance_probes的weapon_types按当前快捷栏武器许可、弹药/魔力、射程及射界测量，距离单位为格。combat_approach技能可选站位并导航，抵达后刷新身份和射界；路线安全由导航另行验证。clear_line不预测弹道。"
         + "\n整理与生存：查询和选择在行进中完成；需要交接时同段JS暂停、使用新鲜type/prefix/stack操作、核验、finally恢复。healing_items列直接治疗物，实际可用看potion_delay_ticks；last_automatic_heal是历史。"
-        + "低血量仅唤醒观察，当前动作继续。movement_capabilities.fall_forecast提供当前下坠的预计帧数、落点和摔伤，按assumption解释；landed:false是60帧边界，不是确认的落地。health_dynamics的regen_direction说明引擎当下趋势，raw不是每秒伤害；last_damage.tick区分新伤。hp_at_hook不保证扣血后血量，查当前player.hp。"
+        + "低血量是可读事件，当前动作继续。movement_capabilities.fall_forecast提供当前下坠的预计帧数、落点和摔伤，按assumption解释；landed:false是60帧边界，不是确认的落地。health_dynamics的regen_direction说明引擎当下趋势，raw不是每秒伤害；last_damage.tick区分新伤。hp_at_hook不保证扣血后血量，查当前player.hp。"
         + "contact_escape_active仅在auto_dodge许可下启用；survival_escape_reobserve表示原动作未执行且位置已变。navigation_contact_escape需结合contact_escape实际起终、落脚和危险修复局部路线，再续接原目标。"
         + "每次调用推进任务或解决未知；已知动作在JS连续执行，新事实需要模型时带证据交回。后台观察没有新决定可结束本轮，当前动作保持运行。"
         + "\n学习未知操作：act(observe:true)返回真实输入、弹射物轨迹、伤害归属及observation.id。比较短试验后用script_program保存可复用方法，结论引用实际试验ID，技能执行时读取现场参数并检验效果。";
@@ -916,7 +916,7 @@ public static class AgentScript
         {
             if (wake != null)
                 return Report(lastFailure == null ? null : "tool_failed",
-                    lastFailure == null ? "宿主事件或主动决策点交回模型；未完成step需核对。"
+                    lastFailure == null ? "当前脚本段已让出控制；未完成step需核对。"
                         : "交回模型时仍有未解决的工具失败；读取failure，不得把请求或脚本文字当作执行成功。", new JsonObject
                 { ["status"] = "yield", ["wake"] = wake.DeepClone() });
             string cleanup = null;

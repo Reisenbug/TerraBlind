@@ -1152,7 +1152,8 @@ static class RuntimeTests
         Check(watch.HasAdvisories && !watch.HasInterrupting, "explicit background opportunity review paused input or failed to wake the model");
         var automatic = new AgentWatch(); automatic.EnsureDefaults();
         automatic.Emit("nearby_chest", "3,4", new JsonObject { ["x"] = 3, ["y"] = 4 });
-        Check(automatic.HasAdvisories && !automatic.HasInterrupting, "default chest background observation was lost");
+        Check(!automatic.HasAdvisories && !automatic.HasInterrupting && automatic.PendingCount == 0,
+            "the host registered a chest opportunity without a script subscription");
         Console.WriteLine("PASS: record-only opportunities preserve evidence without model wakes, while explicit/default background review keeps input running");
     }
 
@@ -3373,7 +3374,9 @@ static class RuntimeTests
             AgentTools.NewTask();
             var deathState = JsonNode.Parse(await Execute(AgentTools.State(default)));
             Check(AgentTools.Watches.Armed && AgentTools.Watches.Subscribed("low_health")
-                && AgentTools.Watches.Subscribed("nearby_chest"), "task preparation started without default observations");
+                && !AgentTools.Watches.Subscribed("nearby_chest"), "task preparation registered nearby chests automatically");
+            AgentTools.Watches.Configure(new JsonObject { ["events"] = new JsonArray("nearby_chest") });
+            AgentTools.Watches.EnsureDefaults();
             AgentTools.Watches.Observe(new JsonObject { ["hp"] = 29, ["max_hp"] = 100, ["actions"] = new JsonArray(),
                 ["chests"] = new JsonArray(new JsonObject { ["x"] = 12, ["y"] = 34 }) });
             var preparingEvents = AgentTools.Watches.Take();
@@ -4111,7 +4114,7 @@ static class RuntimeTests
             var paused = JsonNode.Parse(await Execute(AgentTools.State(default)));
             Check(paused["task_plan"]["current_step"].ToString() == "health" && AgentTools.Plan.Incomplete,
                 "model final reply discarded unfinished task or marked it completed");
-            Check(pauseHandler.Calls == 2, "no-progress continuation did not stop after one extra turn");
+            Check(pauseHandler.Calls == 1, "no-progress task requested an unsolicited extra turn");
             conversationField.SetValue(Agent, originalConversation);
             AgentTools.NewTask();
             Check(AgentTools.Plan.Incomplete, "continuation cleared task cursor");
@@ -4143,7 +4146,7 @@ static class RuntimeTests
                     AgentTools.Plan.Reset();
                 }
             }
-            Console.WriteLine("PASS: verified progress resumes the next model turn and finishes both steps without another player message");
+            Console.WriteLine("PASS: an explicit script decision requests a turn after verified progress");
             foreach (bool emptyYield in new[] { false, true })
             {
                 var handler = new WorkflowHandler(emptyYield);
@@ -4156,7 +4159,7 @@ static class RuntimeTests
                 {
                     NativeAgent.Submit("分两段执行并保存步骤");
                     await PumpUntil(() => NativeAgent.Status == (emptyYield ? "paused" : "idle"));
-                    Check(handler.Calls == 4, "workflow continuation did not use exactly two model turns: calls=" + handler.Calls
+                    Check(handler.Calls == (emptyYield ? 2 : 4), "workflow used the wrong number of model requests: calls=" + handler.Calls
                         + "; empty_yield=" + emptyYield + "; hp=" + Game.LocalPlayer.statLife + "/" + Game.LocalPlayer.statLifeMax2
                         + "; status=" + NativeAgent.Status + "; pending=" + AgentTools.Watches.Pending());
                     if (!emptyYield) Check(AgentChat.Messages.Count(m => m == "workflow-first") == beforeFirst + 1
@@ -4169,7 +4172,7 @@ static class RuntimeTests
                 }
             }
             Console.WriteLine("PASS: yielded workflow resumes through host state without replaying completed effects");
-            Console.WriteLine("PASS: empty workflow yield receives only one extra turn and pauses instead of looping");
+            Console.WriteLine("PASS: empty workflow yield pauses without requesting an extra turn");
             await TestDagRepairDuringDefense();
             await TestQueuedDagActions();
             await TestAutomaticDagContinuation();
@@ -4729,6 +4732,9 @@ static class RuntimeTests
             Check(watches.HasInterrupting && watches.PendingCount == 1,
                 "execution fault was budget-limited or duplicated");
             watches.Reset(); watches.EnsureDefaults();
+            watches.Configure(new JsonObject { ["events"] = new JsonArray("nearby_chest"),
+                ["passive_events"] = new JsonArray("nearby_chest"), ["background_events"] = new JsonArray("nearby_chest") });
+            watches.EnsureDefaults();
             for (int i = 0; i < 30; i++) watches.Emit("nearby_chest", i.ToString(), new JsonObject { ["x"] = i, ["y"] = 1 });
             var advice = watches.Advisories();
             Check(watches.Advisories().Count == 0 && watches.PendingCount == 30,
@@ -5008,6 +5014,14 @@ static class RuntimeTests
             await PumpUntil(() => RecedingNav.Active);
             Game.chest[0] = new Terraria.Chest { x = (int)Game.LocalPlayer.Center.X / 16, y = (int)Game.LocalPlayer.Center.Y / 16 };
             Game.chest[0].item[0] = new Terraria.Item { type = 1, stack = 1 };
+            if (!automatic)
+            {
+                await PumpUntil(() => AgentTools.Watches.Samples > 1 && handler.Calls == 2);
+                Check(RecedingNav.Active && AgentTools.Watches.TakeScriptReviews().Count == 0
+                    && AgentTools.Watches.PendingCount == 0 && Game.chest[0].item[0].stack == 1,
+                    "the host acted on an unsubscribed chest");
+                return;
+            }
             await PumpUntil(() => handler.Calls == 4 && RecedingNav.Active && AgentTools.Actions.Snapshot()[0]["attempt"].GetValue<int>() == 2);
             var action = AgentTools.Actions.Snapshot()[0];
             Check(action["args"]["x"].GetValue<int>() == 200 && action["previous_attempt"]["status"].ToString() == "paused",
@@ -5274,7 +5288,12 @@ static class RuntimeTests
                 + "; status=" + NativeAgent.Status + "; actions=" + AgentTools.Actions.Snapshot().ToJsonString()
                 + "; messages=" + string.Join(" | ", AgentChat.Messages.TakeLast(5)));
             AgentTools.Watches.Request("new event requiring a changed plan");
-            await PumpUntil(() => handler.Calls == 4 && NativeAgent.Status == "idle");
+            var observeUntil = DateTime.UtcNow.AddMilliseconds(350);
+            await PumpUntil(() => DateTime.UtcNow >= observeUntil);
+            Check(handler.Calls == 2 && RecedingNav.Active, "host observation woke the model or released input");
+            await Execute(AgentTools.Execute("run_script", new JsonObject
+                { ["event_delivery"] = "script", ["code"] = "return tool('decision_point',{reason:'route needs review'});" }, default));
+            await PumpUntil(() => handler.Calls == 4 && NativeAgent.Status is "idle" or "paused");
             var action = await Execute(AgentTools.Actions.Query(handle, 0, default));
             Check(action["status"].ToString() == "cancelled" && action["attempt"].GetValue<int>() == 1,
                 "event handling replaced the original background handle");
@@ -5483,8 +5502,8 @@ static class RuntimeTests
             {
                 string code = call == 0
                     ? automatic
-                        ? "tool('watch',{events:['nearby_chest']}); step('nav',()=>tool('nav_to',{x:100,y:100})); tool('say',{text:'must-not-run-after-event'});"
-                        : "tool('watch',{events:['nearby_chest']}); const a=step('nav',()=>tool('action_start',{tool:'nav_to',args:{x:100,y:100}})); return a;"
+                        ? "tool('watch',{events:['nearby_chest'],passive_events:['nearby_chest']}); const a=tool('action_start',{tool:'nav_to',args:{x:100,y:100}}); for(let i=0;i<8;i++){const e=tool('script_events',{wait_ms:1000}).events.find(e=>e.kind==='nearby_chest'); if(e)tool('decision_point',{reason:'nearby_chest',evidence:e});} return a;"
+                        : "return tool('action_start',{tool:'nav_to',args:{x:100,y:100}});"
                     : automatic
                         ? "const s=tool('get_state'); const a=s.action_tasks.find(x=>x.status==='paused'); return tool('action_control',{handle:a.handle,command:'resume',args:{x:200,y:100}});"
                         : "const a=step('nav',()=>{throw new Error('must retain handle')}); return tool('action_control',{handle:a.handle,command:'resume',args:{x:200,y:100}});";
@@ -5547,7 +5566,7 @@ static class RuntimeTests
             if (call % 2 == 0)
             {
                 string code = call == 0
-                    ? "tool('task_plan',{goal:'repair',steps:[{id:'health',description:'verify existing health',conditions:[{kind:'permanent_health',count:100}]}]}); print(tool('find_tiles',{name:'repair target'}));"
+                    ? "tool('task_plan',{goal:'repair',steps:[{id:'health',description:'verify existing health',conditions:[{kind:'permanent_health',count:100}]}]}); const e=tool('find_tiles',{name:'repair target'}); return tool('decision_point',{reason:'ambiguous source',evidence:e});"
                     : "tool('find_tiles',{name:'FixtureSource'}); return tool('task_step',{id:'health',action:'verify'});";
                 message["tool_calls"] = new JsonArray(new JsonObject { ["id"] = "repair-" + call, ["type"] = "function",
                     ["function"] = new JsonObject { ["name"] = "run_script", ["arguments"] = new JsonObject { ["code"] = code }.ToJsonString() } });
@@ -6463,12 +6482,12 @@ static class RuntimeTests
                 };
                 NativeAgent.Submit("先查资料，再执行目标");
                 await PumpUntil(() => handler.Calls >= 2 && NativeAgent.Status is "paused" or "idle");
-                Check(handler.Calls == (explicitReview ? 4 : repeat ? 6 : 8) && Game.LocalPlayer.statLifeMax == (repeat ? 100 : 120),
+                Check(handler.Calls == (explicitReview ? 4 : 2) && Game.LocalPlayer.statLifeMax == 100,
                     $"preparation ended before acting or repeated queries renewed its budget: calls={handler.Calls}, explicit={explicitReview}");
-                if (explicitReview) Check(AgentTools.Workflows["observation-only"].Yielded && AgentTools.Plan.Incomplete
-                    && AgentTools.Workflows["observation-only"].Snapshot().ToJsonString().Contains("reobserve the same unchanged state"),
+                if (explicitReview) Check(AgentTools.Plan.Incomplete
+                    && AgentTools.Watches.Snapshot().ToJsonString().Contains("reobserve the same unchanged state"),
                     "repeated decision erased delivered evidence or completed the task");
-                if (recordOnly) Check(AgentTools.Workflows["observation-only"].Completed == 3 && AgentTools.Plan.Incomplete,
+                if (recordOnly) Check(AgentTools.Workflows["observation-only"].Completed == 1 && AgentTools.Plan.Incomplete,
                     "observation steps were erased or mistaken for task completion");
             }
             finally
@@ -6496,7 +6515,7 @@ static class RuntimeTests
                     : call == 4 ? "tool('find_biome',{name:'jungle'});"
                     : "tool('use_item',{x:0,y:0,slot:0}); tool('task_step',{id:'health',action:'verify'});";
                 if (recordOnly) code += $"step('observation-{call}',()=>({{observed:true}})); return {{status:'yield'}};";
-                if (explicitReview) code = "tool('decision_point',{reason:'reobserve the same unchanged state'});";
+                if (explicitReview) code = call == 0 ? "tool('decision_point',{reason:'reobserve the same unchanged state'});" : "return {};";
                 var args = new JsonObject { ["code"] = code };
                 if (recordOnly || explicitReview) args["workflow"] = "observation-only";
                 message["tool_calls"] = new JsonArray(new JsonObject { ["id"] = "prepare-" + call, ["type"] = "function",
@@ -6747,7 +6766,8 @@ static class RuntimeTests
                 {
                     ["id"] = "step-" + call, ["type"] = "function",
                     ["function"] = new JsonObject { ["name"] = "run_script",
-                        ["arguments"] = new JsonObject { ["code"] = "return tool('task_step'," + new JsonObject { ["id"] = id, ["action"] = "verify" }.ToJsonString() + ");" }.ToJsonString() }
+                        ["arguments"] = new JsonObject { ["code"] = "const r=tool('task_step'," + new JsonObject { ["id"] = id, ["action"] = "verify" }.ToJsonString()
+                            + (call == 0 ? "); return tool('decision_point',{reason:'first stage verified',evidence:r});" : "); return r;") }.ToJsonString() }
                 });
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             { Content = new StringContent(new JsonObject { ["choices"] = new JsonArray(new JsonObject
@@ -6766,7 +6786,9 @@ static class RuntimeTests
             if (call % 2 == 0)
             {
                 var calls = new JsonArray(new JsonObject { ["id"] = "use-" + call, ["type"] = "function",
-                    ["function"] = new JsonObject { ["name"] = "run_script", ["arguments"] = new JsonObject { ["code"] = "return tool('use_item',{x:0,y:0,slot:0});" }.ToJsonString() } });
+                    ["function"] = new JsonObject { ["name"] = "run_script", ["arguments"] = new JsonObject
+                    { ["code"] = call < 4 ? "const r=tool('use_item',{x:0,y:0,slot:0}); return tool('decision_point',{reason:'plan next crystal',evidence:r});"
+                        : "return tool('use_item',{x:0,y:0,slot:0});" }.ToJsonString() } });
                 if (call == 4) calls.Add(new JsonObject { ["id"] = "verify-final", ["type"] = "function",
                     ["function"] = new JsonObject { ["name"] = "run_script", ["arguments"] = new JsonObject { ["code"] = "return tool('task_step',{id:'health',action:'verify'});" }.ToJsonString() } });
                 message["tool_calls"] = calls;
@@ -6787,7 +6809,7 @@ static class RuntimeTests
             if (call % 2 == 0)
             {
                 string code = emptyYield ? "return {status:'yield'};" : call == 0
-                    ? "step('first',()=>tool('say',{text:'workflow-first'})); return {status:'yield',completed:1};"
+                    ? "step('first',()=>tool('say',{text:'workflow-first'})); return tool('decision_point',{reason:'choose the second step'});"
                     : "step('first',()=>tool('say',{text:'workflow-first'})); step('second',()=>tool('say',{text:'workflow-second'})); return {status:'done'};";
                 message["tool_calls"] = new JsonArray(new JsonObject { ["id"] = "workflow-" + call, ["type"] = "function",
                     ["function"] = new JsonObject { ["name"] = "run_script", ["arguments"] = new JsonObject

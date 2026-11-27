@@ -1625,7 +1625,8 @@ public sealed partial class BehaviorTrial : ModSystem
                 || after["task_plan"]?["status"]?.ToString() != "active"
                 || after["watch"]?["pending"].AsArray().Any(e => e["kind"]?.ToString() == "execution_gap") != true)
                 throw new Exception("gap observation failed or erased the unfinished task: " + read);
-            await Call("decision_point", new JsonObject { ["reason"] = "explicit review still takes precedence" });
+            await Call("run_script", new JsonObject
+                { ["code"] = "return tool('decision_point',{reason:'explicit review still takes precedence'});" });
             var interrupted = await Call("run_script", new JsonObject { ["code"] = "return tool('get_state');" });
             if (interrupted["tool_calls"]?.GetValue<int>() != 0
                 || interrupted["value"]?["wake"]?["events"].AsArray().Any(e => e["kind"]?.ToString() == "decision_point") != true)

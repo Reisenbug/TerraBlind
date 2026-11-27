@@ -485,7 +485,7 @@ static class ActionTests
             ["actions"] = new JsonArray(new JsonObject { ["handle"] = "moving", ["tool"] = "nav_to", ["status"] = "running",
                 ["args"] = new JsonObject { ["x"] = 100, ["y"] = 100 } }),
             ["chests"] = new JsonArray(new JsonObject { ["x"] = 10, ["y"] = 10 }) });
-        Check(watch.HasPending && !watch.HasInterrupting, "default chest discovery stopped navigation before agent selection");
+        Check(!watch.HasPending && !watch.HasInterrupting, "an unsubscribed chest notified or stopped navigation");
         watch.Reset();
         watch.Configure(new JsonObject { ["events"] = new JsonArray("nearby_chest") });
         watch.Observe(new JsonObject { ["hp"] = 100, ["chests"] = new JsonArray(new JsonObject { ["x"] = 10, ["y"] = 10 }) });

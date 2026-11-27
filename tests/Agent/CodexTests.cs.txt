@@ -352,7 +352,7 @@ static class CodexTests
         string prompt = AgentScript.Instructions(system, Tools);
         Check(prompt.Contains(system) && prompt.Contains("game_api") && prompt.Contains("on_failure")
             && prompt.Contains("action_queue") && prompt.Contains("uncertain") && prompt.Contains("script_report")
-            && prompt.Contains("低血量仅唤醒观察") && !prompt.Contains("\"parameters\":"),
+            && prompt.Contains("低血量是可读事件") && !prompt.Contains("\"parameters\":"),
             "prompt cleanup lost executable, recovery or lookup contracts");
         Console.WriteLine("PASS: prompts retain runtime contracts; goals are sent on first/change/compaction without repeated accounting");
     }
