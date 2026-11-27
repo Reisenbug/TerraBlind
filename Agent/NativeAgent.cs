@@ -55,6 +55,7 @@ public class NativeAgent : ModSystem
     internal static JsonObject GoalState => _instance?._codex?.GoalState;
     DateTime _lastFeedback;
     DateTime _lastWatch;
+    readonly HashSet<(int X, int Y)> tracedNearbyChests = new();
     JsonArray _schemas;
     readonly ConcurrentQueue<string> _combatMessages = new();
     internal static bool CombatMessagesPending => _instance?._combatMessages.IsEmpty == false;
@@ -858,19 +859,25 @@ public class NativeAgent : ModSystem
                 RecordActionFrame(goalRunning);
             }
         }
-        if (worldAdvanced && !Main.gameMenu && (AgentTools.Watches.LocalDelivery || AgentTools.Watches.HasScriptHandlers
-                || runtimeActive)
-            && AgentTools.Watches.Armed && DateTime.UtcNow - _lastWatch >= TimeSpan.FromMilliseconds(250))
+        if (worldAdvanced && !Main.gameMenu && (runtimeActive || AgentTools.Watches.Armed
+                && (AgentTools.Watches.LocalDelivery || AgentTools.Watches.HasScriptHandlers))
+            && DateTime.UtcNow - _lastWatch >= TimeSpan.FromMilliseconds(250))
         {
             _lastWatch = DateTime.UtcNow;
             var p = Main.LocalPlayer;
             var chests = new JsonArray();
-            if (AgentTools.Watches.Subscribed("nearby_chest"))
-                foreach (var chest in Main.chest)
-                    if (chest != null && chest.item.Any(i => !i.IsAir)
-                        && Math.Abs(chest.x - p.Center.X / 16) + Math.Abs(chest.y - p.Center.Y / 16) <= AgentTools.Watches.Radius)
-                        chests.Add(new JsonObject { ["x"] = chest.x, ["y"] = chest.y });
-            AgentTools.Watches.Observe(new JsonObject { ["hp"] = p.statLife, ["max_hp"] = p.statLifeMax2,
+            bool watchChests = AgentTools.Watches.Subscribed("nearby_chest");
+            foreach (var chest in Main.chest)
+            {
+                if (chest == null) continue;
+                float dx = chest.x - p.Center.X / 16, dy = chest.y - p.Center.Y / 16;
+                float distance = Math.Abs(dx) + Math.Abs(dy);
+                if (runtimeActive && dx * dx + dy * dy <= 20 * 20 && tracedNearbyChests.Add((chest.x, chest.y)))
+                    DiagLog.Write($"[chest-trace] nearby x={chest.x} y={chest.y} actor={p.whoAmI} distance={Math.Sqrt(dx * dx + dy * dy):0.0} watch_distance={distance:0.0} watch={watchChests} radius={AgentTools.Watches.Radius} in_reach={Reach.CanInteract(p, chest.x, chest.y)} auto_loot={AgentTools.Watches.LootChestsInReach} locked={Chest.IsLocked(chest.x, chest.y)} empty={!chest.item.Any(i => !i.IsAir)}");
+                if (watchChests && distance <= AgentTools.Watches.Radius && chest.item.Any(i => !i.IsAir))
+                    chests.Add(new JsonObject { ["x"] = chest.x, ["y"] = chest.y });
+            }
+            if (AgentTools.Watches.Armed) AgentTools.Watches.Observe(new JsonObject { ["hp"] = p.statLife, ["max_hp"] = p.statLifeMax2,
                 ["dead"] = p.dead, ["suffocating"] = p.suffocating,
                 ["invasion"] = AgentTools.InvasionStatus(targets: false),
                 ["upcoming_boss"] = UpcomingBoss(p),
@@ -890,7 +897,7 @@ public class NativeAgent : ModSystem
                 ["tiles"] = ObserveTiles(p),
                 ["drops"] = AgentTools.Watches.Subscribed("nearby_drop") ? NearbyDrops.Read(AgentTools.Watches.Radius) : null,
                 ["actions"] = AgentTools.Actions.Summary() });
-            if (AgentTools.Watches.Samples % 20 == 0)
+            if (AgentTools.Watches.Armed && AgentTools.Watches.Samples % 20 == 0)
                 DiagLog.Write("[agent_observe] " + AgentTools.Watches.LastObservation.ToJsonString());
         }
         if (!Main.gameMenu && runtimeActive && AgentTools.Watches.HasScriptHandlers && _idleReaction.IsCompleted)
@@ -1147,6 +1154,7 @@ public class NativeAgent : ModSystem
     public override void OnWorldUnload()
     {
         Cancel();
+        tracedNearbyChests.Clear();
         hostedActor = null;
         hostedTasks.Clear();
         hostedInboxes.Clear();

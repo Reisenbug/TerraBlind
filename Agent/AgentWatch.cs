@@ -408,6 +408,8 @@ public sealed class AgentWatch
         if (verified) value["deferred_reason"] = "completion_observed";
         if (continued) value["deferred_reason"] = "node_execution_continued";
         pending.Enqueue(value); history.Add((JsonObject)value.DeepClone());
+        if (kind == "nearby_chest")
+            DiagLog.Write($"[chest-trace] queued chest={key} id={issued} deferred={deferred} script_delivery={LocalDelivery}");
     }
 
     public JsonArray Take() => Take(int.MaxValue);
@@ -456,6 +458,8 @@ public sealed class AgentWatch
                 else item["assessment_deferred"] = true;
             }
             result.Add(item);
+            if (item["kind"]?.ToString() == "nearby_chest")
+                DiagLog.Write($"[chest-trace] dequeued chest={item["key"]} id={item["id"]} script_delivery={LocalDelivery} assessment={item["assessment"]}");
         }
         return result;
     }
