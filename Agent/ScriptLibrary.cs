@@ -1350,9 +1350,9 @@ public sealed class ScriptLibrary
             }
             if(!inArea(state))return {status:'needs_review',reason:'wrong_hunting_biome_or_depth',
               biome:state.player.biome_flags,depth:state.depth};
-            const result=tool('gather',{targets:[target],source_area});
+            const result=tool('gather',{targets:[target],source_area,approach_observed_enemies:true});
             const count=tool('get_state',{fields:['inventory_counts']}).inventory_counts[target.item_type]??0;
-            return {status:count>=target.count?'collected':'needs_review',count,needed:target.count,
+            return {status:count>=target.count?'collected':result.outcome==='source_unavailable'?'no_target':'needs_review',count,needed:target.count,
               reason:result.outcome==='source_unavailable'?'no_observed_enemy_or_drop':result.error??result.outcome,
               last_outcome:result.last_result?.result?.outcome,actions:result.actions};
             """);

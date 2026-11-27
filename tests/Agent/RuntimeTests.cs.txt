@@ -2696,6 +2696,12 @@ static class RuntimeTests
                 && rangeResult["blocked_sources"][0]["candidate"]["distance"].GetValue<float>() > 40
                 && rangeResult["blocked_sources"][0]["reason"]?.ToString() == "combat_out_of_range",
                 "out-of-range gathering retried blindly or lost reposition evidence");
+            var hunting = new GameGather(new[] { new GatherTarget(209, 9, Array.Empty<string>(), new[] { 42 }) },
+                approachObservedEnemies: true);
+            var huntingScene = await Execute(hunting.Observe(default));
+            Check(huntingScene["candidates"].AsArray().Any(c => c["kind"]?.ToString() == "npc"
+                && c["distance"].GetValue<float>() > 40 && c["blocked_reason"] == null),
+                "active hunting filtered an observed enemy before attempting to approach");
             Game.npc[0].position = nearbyPosition;
             bool clear = Terraria.Collision.Clear;
             try

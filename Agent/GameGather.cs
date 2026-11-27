@@ -12,11 +12,17 @@ public sealed class GameGather : IGatherWorld
 {
     readonly GatherTarget[] _targets;
     readonly GatherArea _area;
+    readonly bool _approachObservedEnemies;
     readonly Dictionary<int, (NPC Entity, int Generation)> observedNpcs = new();
     readonly Dictionary<int, (Item Entity, int Generation)> observedDrops = new();
     int dropGeneration;
     int npcGeneration;
-    public GameGather(GatherTarget[] targets, GatherArea area = null) { _targets = targets; _area = area; }
+    public GameGather(GatherTarget[] targets, GatherArea area = null, bool approachObservedEnemies = false)
+    {
+        _targets = targets;
+        _area = area;
+        _approachObservedEnemies = approachObservedEnemies;
+    }
 
     public Task<JsonObject> Observe(CancellationToken token) => Observe(token, reactive: true);
 
@@ -63,7 +69,7 @@ public sealed class GameGather : IGatherWorld
                         candidate["source_verified"] = false;
                         candidate["hp"] = npc.life;
                         candidate["clear_line"] = Collision.CanHitLine(p.Center, 4, 4, npc.Center, 4, 4);
-                        if (candidate["distance"].GetValue<float>() > 40)
+                        if (!_approachObservedEnemies && candidate["distance"].GetValue<float>() > 40)
                         {
                             candidate["blocked_reason"] = "combat_out_of_range";
                             candidate["combat_range_tiles"] = 40;
@@ -200,7 +206,7 @@ public sealed class GameGather : IGatherWorld
             var player = Main.LocalPlayer;
             var npc = Main.npc[who];
             float distance = Microsoft.Xna.Framework.Vector2.Distance(player.Center, npc.Center) / 16;
-            return distance <= 40 ? null : new JsonObject { ["outcome"] = "combat_out_of_range",
+            return distance <= (_approachObservedEnemies ? 80 : 40) ? null : new JsonObject { ["outcome"] = "combat_out_of_range",
                 ["npc"] = who, ["npc_type"] = npc.type, ["distance_tiles"] = distance, ["combat_range_tiles"] = 40,
                 ["target_x"] = npc.Center.X / 16, ["target_y"] = npc.Center.Y / 16,
                 ["player_x"] = player.Center.X / 16, ["player_y"] = player.Center.Y / 16,
@@ -237,6 +243,7 @@ public sealed class GameGather : IGatherWorld
                 return ReadyToAttack() ? new JsonObject { ["outcome"] = "attack_range_reached", ["condition_met"] = true } : null;
             }
             var approach = await AgentTools.Navigate(destination, token, 8, interruption: ReachedAttackRange);
+            if (!await NativeAgent.OnMain(Valid, token)) return new JsonObject { ["error"] = "target_changed" };
             if (!await NativeAgent.OnMain(ReadyToAttack, token)) return new JsonObject { ["outcome"] = "combat_obstructed",
                 ["reason"] = "attack_stance_unreached", ["npc"] = who, ["navigation"] = approach };
         }

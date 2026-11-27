@@ -3132,7 +3132,7 @@ public static partial class AgentTools
                 if (sourceArea != null && ((long)sourceArea.X + sourceArea.Width > Main.maxTilesX
                     || (long)sourceArea.Y + sourceArea.Height > Main.maxTilesY)) throw new ArgumentException("source_area超出世界边界。");
                 Gather.Validate(targets, sourceArea);
-                var gatherWorld = new GameGather(targets, sourceArea);
+                var gatherWorld = new GameGather(targets, sourceArea, Bool(args, "approach_observed_enemies"));
                 if (name == "gather_observe")
                 {
                     result = await gatherWorld.Observe(token, reactive: false);
