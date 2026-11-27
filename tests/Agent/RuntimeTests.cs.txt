@@ -2506,6 +2506,25 @@ static class RuntimeTests
 
     public static async Task Run()
     {
+        var executableNode = new JsonObject { ["id"] = "travel",
+            ["script"] = "return tool('nav_to',{x:30,y:40});",
+            ["on_failure"] = "return tool('nav_to',{x:25,y:40});" };
+        AgentTools.ValidateGoalActionNode(executableNode);
+        AgentTools.ValidateGoalActionNode(new JsonObject { ["id"] = "travel",
+            ["script"] = "return tool('nav_to',{x:32,y:40});" }, executableNode);
+        foreach (JsonObject incomplete in new[]
+        {
+            new JsonObject { ["id"] = "travel", ["on_failure"] = executableNode["on_failure"].DeepClone() },
+            new JsonObject { ["id"] = "travel", ["script"] = executableNode["script"].DeepClone() },
+            new JsonObject { ["id"] = "travel", ["script"] = executableNode["script"].DeepClone(), ["on_failure"] = "return {status:'blocked'};" }
+        })
+        {
+            bool rejected = false;
+            try { AgentTools.ValidateGoalActionNode(incomplete); }
+            catch (ArgumentException error) when (error.Message.StartsWith("action_handoff_required")) { rejected = true; }
+            Check(rejected, "goal accepted a missing or non-actionable script");
+        }
+        Console.WriteLine("PASS: continuous goal nodes must publish executable primary and fallback scripts");
         await ChestReceipts();
         await TestCombatReactionPreparation();
         await TestIdleReactionScheduling();

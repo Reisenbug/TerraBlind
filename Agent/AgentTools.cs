@@ -638,6 +638,17 @@ public static partial class AgentTools
             && value["done"]?.ToString() != "false" && value["ok"]?.ToString() != "false";
     }
 
+    static bool RequiresContinuousGoal => NativeAgent.GoalState?["native"]?["status"]?.ToString() == "active";
+
+    internal static void ValidateGoalActionNode(JsonObject node, JsonObject previous = null)
+    {
+        string script = (node["script"] ?? previous?["script"])?.ToString();
+        string fallback = (node["on_failure"] ?? previous?["on_failure"])?.ToString();
+        if (string.IsNullOrWhiteSpace(script) || !AgentScript.ContainsInput(script)
+            || string.IsNullOrWhiteSpace(fallback) || !AgentScript.ContainsInput(fallback))
+            throw new ArgumentException($"action_handoff_required: 节点 {node["id"]} 需要预写可执行的 script 和 on_failure。后者必须能依据实时状态发出另一项推进目标的动作。");
+    }
+
     static bool UnblockedHandoff(JsonObject value) => value?["wake"] == null && value?["blocked"] == null && value?["error"] == null
         && (value?["reason"] == null || value["outcome"]?.ToString() == "done") && value?["continue_after"] == null && value?["handle"] == null;
 
@@ -2950,6 +2961,22 @@ public static partial class AgentTools
                         bool hasFollowup = !queuedScript && active == null && RecordInlineHandoff(currentInvocation, result);
                         var value = result["value"] as JsonObject;
                         bool review = !Bool(result, "ok") || value?["wake"] is JsonObject || value?["status"]?.ToString() == "needs_review";
+                        if (RequiresContinuousGoal && !string.IsNullOrEmpty(scriptOwner) && !transientWorkflow && active == null
+                            && !hasFollowup && !Actions.HasQueuedSuccessor)
+                        {
+                            var plan = Plan.Snapshot();
+                            bool ready = plan["ready_steps"].AsArray().Any(id => id?.ToString() == scriptOwner);
+                            bool verified = plan["steps"].AsArray().Any(step => Text(step.AsObject(), "id") == scriptOwner
+                                && Text(step.AsObject(), "status") == "completed")
+                                || ready && Bool(Plan.Advance(scriptOwner, AgentTaskEvidence.Measure), "verified");
+                            if (!verified)
+                            {
+                                result["ok"] = false;
+                                result["error"] ??= JsonValue.Create("action_handoff_required");
+                                result["continuity_error"] = "节点未验收且没有运行中的动作或已排队接班动作，先执行已准备的 on_failure。";
+                                review = true;
+                            }
+                        }
                         var handoff = new JsonObject { ["status"] = active != null ? "action_running" : hasFollowup ? "prepared_handoff"
                             : review ? "review_requested"
                             : Text(args, "task_node") != "" ? "verify_and_continue" : "returned_to_caller",
@@ -3004,15 +3031,18 @@ public static partial class AgentTools
                 if (scriptInvocation.Value == 0)
                     return new JsonObject { ["error"] = "decision_point_requires_script" }.ToJsonString();
                 string reviewNode = ActionTasks.NodeContext.Value;
-                return new JsonObject { ["status"] = "yield", ["continue_action"] = continueAction.Length > 0 ? continueAction : null,
-                    ["event"] = await NativeAgent.OnMain(() =>
+                return (await NativeAgent.OnMain(() =>
                     {
+                        if (RequiresContinuousGoal && !string.IsNullOrEmpty(reviewNode)
+                            && (Actions.PrimaryHandle == null || Actions.RunningScript) && !Actions.HasQueuedSuccessor)
+                            return new JsonObject { ["error"] = "action_handoff_required" };
                         var review = Watches.RequestForNode(Text(args, "reason"), args["evidence"] as JsonObject, reviewNode, continueAction);
                         if (!string.IsNullOrEmpty(reviewNode) && Plan.RequiresNodeExecution
                             && Plan.Snapshot()["steps"].AsArray().FirstOrDefault(step => step["id"]?.ToString() == reviewNode) is JsonObject current)
                             deferredNodes[current["workflow"].ToString()] = Plan.ExecutionRevision(reviewNode);
-                        return review;
-                    }, token) }.ToJsonString();
+                        return new JsonObject { ["status"] = "yield",
+                            ["continue_action"] = continueAction.Length > 0 ? continueAction : null, ["event"] = review };
+                    }, token)).ToJsonString();
             case "action_queue":
                 string queuedTool = Text(args, "tool");
                 var queuedArgs = args["args"] as JsonObject ?? throw new ArgumentException("需要动作args对象。");
@@ -3109,6 +3139,15 @@ public static partial class AgentTools
                             && (a["status"]?.ToString() == "running" && dependencies.Contains(a["task_node"]?.ToString())
                                 || a["status"]?.ToString() == "queued" && edited.Contains(a["task_node"]?.ToString()))))
                             throw new InvalidOperationException("执行中节点的依赖修改须先暂停；已排队节点须先取消待执行句柄。script更新保留当前执行，从下次续接生效。");
+                        if (RequiresContinuousGoal)
+                        {
+                            foreach (var added in (args["add_nodes"] as JsonArray ?? new JsonArray()).OfType<JsonObject>())
+                                ValidateGoalActionNode(added);
+                            var existing = Plan.Snapshot()["steps"].AsArray();
+                            foreach (var change in (args["nodes"] as JsonArray ?? new JsonArray()).OfType<JsonObject>()
+                                .Where(n => n["script"] != null || n["on_failure"] != null))
+                                ValidateGoalActionNode(change, existing.OfType<JsonObject>().FirstOrDefault(n => Text(n, "id") == Text(change, "id")));
+                        }
                         Plan.Revise(AgentCatalog.ResolvePlanTypes(args), AgentTaskEvidence.Measure);
                         return Plan.Summary();
                     }, token);
@@ -3206,9 +3245,20 @@ public static partial class AgentTools
                 }, token);
                 break;
             case "task_plan":
-                result = await NativeAgent.OnMain(() => Plan.Create(AgentCatalog.ResolvePlanTypes(args), AgentTaskEvidence.Measure), token);
+                result = await NativeAgent.OnMain(() =>
+                {
+                    if (RequiresContinuousGoal)
+                    {
+                        if (Text(args, "mode") != "dag") throw new ArgumentException("active_goal_requires_dag");
+                        foreach (var node in (args["steps"] as JsonArray ?? new JsonArray()).OfType<JsonObject>())
+                            ValidateGoalActionNode(node);
+                    }
+                    return Plan.Create(AgentCatalog.ResolvePlanTypes(args), AgentTaskEvidence.Measure);
+                }, token);
                 break;
             case "task_step":
+                if (Text(args, "action") == "block" && RequiresContinuousGoal)
+                    throw new InvalidOperationException("action_handoff_required: 活动目标不能以 blocked 结束。继续执行已经准备好的备用动作。");
                 result = await NativeAgent.OnMain(() => Text(args, "action") switch
                 {
                     "verify" => Plan.Advance(Text(args, "id"), AgentTaskEvidence.Measure),
