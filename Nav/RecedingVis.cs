@@ -30,10 +30,11 @@ namespace TerraBlind
 
         static Texture2D _pixel;
 
-        public static void SetField(int gx, int gy)
+        public static void SetField(int gx, int gy) => SetField(gx, gy, MazeWand.GetField(gx, gy));
+
+        internal static void SetField(int gx, int gy, Dictionary<(int, int), int> field)
         {
-            var f = MazeWand.GetField(gx, gy);
-            lock (_lock) { _field = f; _goalWx = gx; _goalWy = gy; }
+            lock (_lock) { _field = field; _goalWx = gx; _goalWy = gy; }
         }
 
         public static void SetDecision(int curCx, int curCy, int curH, int gx, int gy,

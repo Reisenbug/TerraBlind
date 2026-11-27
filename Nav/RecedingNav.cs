@@ -80,16 +80,31 @@ namespace TerraBlind
         // 而 off-field 分支直接 return,人连安全逃逸步都跑不到。每 50 帧烧 420ms 建场,永不停。
         static (int, int) _offFieldCell = (int.MinValue, int.MinValue);
         static int _offFieldTries;
-        // 换目标=换场,建一次 ~500ms/70万格。GetField 会在主线程内联建 → 每周期一次可见卡顿,所以丢后台
-        static void SwitchFieldAsync(int gx, int gy, string why)
+        static void QueueField(int gx, int gy, int latencyRequest = 0)
         {
-            _fieldReady = false;
-            DiagLog.Write($"[recede] field SWITCH ({why}) → ({gx},{gy})");
+            int generation = ++_fieldGeneration;
+            long queuedAt = System.Diagnostics.Stopwatch.GetTimestamp();
             fieldJob = System.Threading.Tasks.Task.Run(() =>
             {
-                try { MazeWand.GetField(gx, gy); RecedingVis.SetField(gx, gy); }
-                catch (System.Exception e) { DiagLog.Write($"[recede] switch EXC {e.Message}"); }
-                finally { _fieldReady = true; }
+                long startedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    var field = MazeWand.GetField(gx, gy);
+                    if (generation == _fieldGeneration) RecedingVis.SetField(gx, gy, field);
+                    return true;
+                }
+                catch (Exception error)
+                {
+                    DiagLog.Write($"[recede] field build EXC {error.Message}");
+                    return false;
+                }
+                finally
+                {
+                    if (latencyRequest != 0)
+                        NavigationLatency.Field(latencyRequest,
+                            System.Diagnostics.Stopwatch.GetElapsedTime(queuedAt, startedAt).TotalMilliseconds,
+                            System.Diagnostics.Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds);
+                }
             });
         }
 
@@ -161,12 +176,10 @@ namespace TerraBlind
                 }
         }
 
-        static volatile bool _fieldReady;
-        static System.Threading.Tasks.Task fieldJob;
-        internal static bool ComputingRoute => Active && (!_fieldReady && fieldJob?.Status == System.Threading.Tasks.TaskStatus.Running
-            || TrapEscape.Computing);
+        static System.Threading.Tasks.Task<bool> fieldJob;
+        internal static bool ComputingRoute => Active && (fieldJob is { IsCompleted: false } || TrapEscape.Computing);
         static int _fieldGeneration;
-        internal static bool FieldReady => _fieldReady;
+        internal static bool FieldReady => fieldJob is { IsCompletedSuccessfully: true, Result: true };
         static long _startedAt;
         static bool _startupWalkReported, _startupSegment;
         static (Vector2 Position, Vector2 Velocity, int Terrain, int Mobility, long Policy)? _noStartupPath;
@@ -314,7 +327,7 @@ namespace TerraBlind
             StuckSentinel.Reset();
             StateSpacePlanner.ResetLineProgress();
             _altered = 0;
-            _fieldReady = false;
+            fieldJob = null;
             if (AlreadyAtDestination(Main.LocalPlayer))
             {
                 LastStop = "done";
@@ -322,27 +335,7 @@ namespace TerraBlind
                 DiagLog.Write($"[recede-arrival] goal=({_goalWx},{_goalWy}) mode={_mode} field_required=false");
                 return;
             }
-            int gx = goalWx, gy = goalWy;
-            int fieldGeneration = ++_fieldGeneration;
-            long queuedAt = System.Diagnostics.Stopwatch.GetTimestamp();
-            fieldJob = System.Threading.Tasks.Task.Run(() =>
-            {
-                long fieldStartedAt = System.Diagnostics.Stopwatch.GetTimestamp();
-                try
-                {
-                    MazeWand.GetField(gx, gy);
-                    if (fieldGeneration == _fieldGeneration)
-                    { RecedingVis.SetField(gx, gy); _fieldReady = true; }
-                }
-                catch (System.Exception e)
-                {
-                    DiagLog.Write($"[recede] field build EXC {e.Message}");
-                    if (fieldGeneration == _fieldGeneration) _fieldReady = true;
-                }
-                finally { NavigationLatency.Field(latencyRequest,
-                    System.Diagnostics.Stopwatch.GetElapsedTime(queuedAt, fieldStartedAt).TotalMilliseconds,
-                    System.Diagnostics.Stopwatch.GetElapsedTime(fieldStartedAt).TotalMilliseconds); }
-            });
+            QueueField(goalWx, goalWy, latencyRequest);
             EventLog.W(Ev.Goal, $"new goal ({goalWx},{goalWy}) — building field");
             Chatter.Say($"[TerraBlind] receding nav → ({goalWx},{goalWy}) (building field…)");
         }
@@ -367,6 +360,7 @@ namespace TerraBlind
         {
             ResetHazards();
             ++_fieldGeneration;
+            fieldJob = null;
             TrapEscape.Reset();
             LegacyNativePrediction.Reset();
             LegacyMovementLookahead.Reset();
@@ -574,10 +568,17 @@ namespace TerraBlind
                 _startupSegment = false;
             }
 
+            bool fieldReady = FieldReady;
+            var routeField = fieldReady ? MazeWand.PeekFieldOrNull(_goalWx, _goalWy) : null;
+            if (routeField == null && fieldReady)
+            {
+                DiagLog.Write($"[recede] field cache invalidated goal=({_goalWx},{_goalWy}); rebuilding in background");
+                QueueField(_goalWx, _goalWy);
+            }
             // 蜘蛛网压身体会把移动拖到爬(原版要 20-100 tick 才顶开),一镐就没,所以主动砸
-            if (_fieldReady && !VanillaNavigationDemo.Instance.NavigationOwned && !StateSpacePlanner.PreserveTerrain) SmashWeb(p);
+            if (routeField != null && !VanillaNavigationDemo.Instance.NavigationOwned && !StateSpacePlanner.PreserveTerrain) SmashWeb(p);
             // 抢同一帧的 controlUseItem,网优先(网拖慢移动,罐子晚一帧无所谓)
-            if (_fieldReady && !VanillaNavigationDemo.Instance.NavigationOwned && !StateSpacePlanner.PreserveTerrain && !p.controlUseItem) SmashPot(p);
+            if (routeField != null && !VanillaNavigationDemo.Instance.NavigationOwned && !StateSpacePlanner.PreserveTerrain && !p.controlUseItem) SmashPot(p);
 
             // EXACT (mining): the goal is a solid ore the body can't stand on, arrival is the tile being MINED OUT.
             // The field digs a shaft toward it; the moment that cell is no longer a block, we've reached (dug) it.
@@ -649,9 +650,14 @@ namespace TerraBlind
                 }
             }
 
-            if (!_fieldReady)
+            if (routeField == null)
             {
-                if (!StateSpacePlanner.ExecRunning) StartLocalSegment(p);
+                if (!StateSpacePlanner.ExecRunning && !StartLocalSegment(p)
+                    && fieldJob is { IsCompletedSuccessfully: true, Result: false })
+                {
+                    LastStop = "route_field_error";
+                    Stop();
+                }
                 return;
             }
 
@@ -775,7 +781,7 @@ namespace TerraBlind
             // letting StepAlongField run would fake a "walled_in" out of a coverage hole.
             if (MazeWand.FieldPickStale())
                 RebuildFieldAsync("pick change");
-            if (!MazeWand.GetField(_goalWx, _goalWy).ContainsKey(cell))
+            if (!routeField.ContainsKey(cell))
             {
                 if (cell != _offFieldCell) { _offFieldCell = cell; _offFieldTries = 0; }
                 if (++_offFieldTries <= 1)
@@ -795,7 +801,7 @@ namespace TerraBlind
 
             Trap.JustTrapped = false;
             long stepStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-            var res = StateSpacePlanner.StepAlongField(_goalWx, _goalWy);
+            var res = StateSpacePlanner.StepAlongField(_goalWx, _goalWy, routeField);
             NavigationLatency.Search(System.Diagnostics.Stopwatch.GetElapsedTime(stepStarted).TotalMilliseconds, "first_segment");
             if (res?.BlockedByHazard == true && hazards != null)
             { RecoverHazard(p); return; }
@@ -862,7 +868,7 @@ namespace TerraBlind
             if (!LegacyNativePrediction.Start(p, res, _goalWx, _goalWy)) DispatchLegacy(res, cell);
         }
 
-        static void StartLocalSegment(Player player)
+        static bool StartLocalSegment(Player player)
         {
             var destination = new Vector2(_goalWx * 16 + 8 - player.width / 2f, (_goalWy + 1) * 16 - player.height);
             float dx = destination.X - player.position.X;
@@ -879,22 +885,23 @@ namespace TerraBlind
                     DiagLog.Write($"[recede-first-input] source=local_walk field_pending=true elapsed_ms={System.Diagnostics.Stopwatch.GetElapsedTime(_startedAt).TotalMilliseconds:0.###}");
                     _startupWalkReported = true;
                 }
-                return;
+                return true;
             }
 
             int mobility = HashCode.Combine(player.releaseJump, player.wet, player.slowFall, player.mount.Active,
                 player.gravDir, player.grapCount, player.maxRunSpeed, player.jumpSpeedBoost);
             var stamp = (player.position, player.velocity, TerrainStamp(player), mobility, AgentTools.Control.Revision);
-            if (_noStartupPath == stamp) return;
+            if (_noStartupPath == stamp) return false;
             long started = System.Diagnostics.Stopwatch.GetTimestamp();
             var segment = StateSpacePlanner.PlanStartupSegment(player, destination, HazardSnapshot);
             NavigationLatency.Search(System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds, "startup_segment");
-            if (segment == null) { _noStartupPath = stamp; return; }
+            if (segment == null) { _noStartupPath = stamp; return false; }
             _noStartupPath = null;
             StateSpacePlanner.DispatchRecedingEdge(segment);
             _startupSegment = StateSpacePlanner.ExecRunning;
             if (_startupSegment)
                 DiagLog.Write($"[recede-local-segment] target=({segment.GoalWx},{segment.GoalWy}) frames={segment.CostFrames} field_pending=true");
+            return _startupSegment;
         }
 
         internal static bool UpgradeAfterMining(Player player, StateSpacePlanner.ExecStep step, float frames)

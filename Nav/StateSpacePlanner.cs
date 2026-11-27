@@ -2891,10 +2891,12 @@ namespace TerraBlind
         }
 
         public static SSResult StepAlongField(int goalWx, int goalWy)
+            => Main.LocalPlayer?.active == true ? StepAlongField(goalWx, goalWy, MazeWand.GetField(goalWx, goalWy)) : null;
+
+        internal static SSResult StepAlongField(int goalWx, int goalWy, Dictionary<(int, int), int> field)
         {
             var p = Main.LocalPlayer;
             if (p == null || !p.active) return null;
-            var field = MazeWand.GetField(goalWx, goalWy);
             var ctx = new PlanCtx { DistField = field, Hazards = RecedingNav.HazardSnapshot };
             var ph = PhysicsSimulator.Params.FromPlayer(p);
             // 向日葵漂移取证:Happy! buff 的加速本该已经在实时读的 maxRun/accRun 里。若落点在向日葵附近漂,

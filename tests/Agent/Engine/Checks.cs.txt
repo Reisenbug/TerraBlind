@@ -1125,6 +1125,20 @@ public sealed class NavigationStartupProbe : ModSystem
             }
             if ((bool)ready.GetValue(null) || !player.controlLeft || player.position.X >= 2096 * 16)
                 throw new Exception("short segment did not continue toward the long-route target after landing");
+            while (!(bool)ready.GetValue(null) && obstacleTimer.Elapsed.TotalSeconds < 15) Thread.Sleep(1);
+            if (!(bool)ready.GetValue(null)) throw new Exception("long route did not become ready before cache invalidation");
+            MazeWand.InvalidateField();
+            player.controlLeft = player.controlRight = player.controlJump = false;
+            var invalidationTimer = System.Diagnostics.Stopwatch.StartNew();
+            RecedingNav.Tick();
+            StateSpacePlanner.TickBlocks();
+            StateSpacePlanner.ApplyControls();
+            double invalidationTickMs = invalidationTimer.Elapsed.TotalMilliseconds;
+            if (invalidationTickMs > 300 || !player.controlLeft || RecedingNav.LastStop != null)
+                throw new Exception($"cache invalidation dropped movement or planned inline: {invalidationTickMs:0.###} ms, left={player.controlLeft}, stop={RecedingNav.LastStop}");
+            while (!(bool)ready.GetValue(null) && invalidationTimer.Elapsed.TotalSeconds < 15) Thread.Sleep(1);
+            if (!(bool)ready.GetValue(null) || MazeWand.PeekFieldOrNull(816, 242) is not { } rebuilt || !rebuilt.ContainsKey((816, 242)))
+                throw new Exception("background cache rebuild did not restore the long route");
             File.WriteAllText(Path.Combine(Main.SavePath, "nav-startup.json"), new JsonObject
                 { ["seed"] = Main.ActiveWorldFileData.SeedText, ["original_local_walk"] = localWalk,
                     ["original_first_input_ms"] = originalInput ? JsonValue.Create(firstInput) : null,
@@ -1132,6 +1146,8 @@ public sealed class NavigationStartupProbe : ModSystem
                     ["obstacle_first_input_ms"] = obstacleInputMs, ["obstacle_frames"] = hop.Count,
                     ["obstacle_landing"] = new JsonArray(motion.GoalWx, motion.GoalWy),
                     ["next_input_before_field"] = true,
+                    ["cache_invalidation_tick_ms"] = invalidationTickMs, ["input_during_cache_rebuild"] = true,
+                    ["cache_background_rebuild_ms"] = invalidationTimer.Elapsed.TotalMilliseconds,
                     ["start_cost"] = field[(2098, 242)],
                     ["start_connected"] = true, ["goal_connected"] = true }.ToJsonString());
             RecedingNav.Stop();
