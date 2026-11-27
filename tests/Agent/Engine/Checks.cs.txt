@@ -1041,7 +1041,8 @@ public sealed class NavigationStartupProbe : ModSystem
         {
             Main.myPlayer = 0;
             Main.player[0] = new Player { active = true, width = 20, height = 42,
-                position = new Vector2(33566, 3844), maxRunSpeed = 3, runSlowdown = .2f };
+                position = new Vector2(33566, 3844), maxRunSpeed = 3, accRunSpeed = 3, runAcceleration = .08f,
+                runSlowdown = .2f, releaseJump = true };
             var player = Main.player[0];
             player.position += Collision.TileCollision(player.position, new Vector2(0, 16), player.width, player.height);
             player.inventory[1].SetDefaults(ItemID.CopperPickaxe);
@@ -1088,10 +1089,49 @@ public sealed class NavigationStartupProbe : ModSystem
             RecedingNav.Tick();
             double flatInputMs = flatTimer.Elapsed.TotalMilliseconds;
             if (!player.controlLeft || player.controlRight) throw new Exception("supported flat Reach startup did not set left input");
+            RecedingNav.Stop();
+            for (int x = 2085; x <= 2102; x++)
+            for (int y = 229; y < 243; y++) Main.tile[x, y].ClearEverything();
+            for (int x = 2085; x <= 2102; x++) Main.tile[x, 243].ResetToType(TileID.Stone);
+            Main.tile[2096, 242].ResetToType(TileID.Stone);
+            Main.tile[2096, 241].ResetToType(TileID.Stone);
+            player.controlLeft = player.controlRight = player.controlJump = false;
+            MazeWand.InvalidateField();
+            var obstacleTimer = System.Diagnostics.Stopwatch.StartNew();
+            RecedingNav.Start(816, 242, RecedingNav.Mode.Reach);
+            RecedingNav.Tick();
+            StateSpacePlanner.TickBlocks();
+            StateSpacePlanner.ApplyControls();
+            double obstacleInputMs = obstacleTimer.Elapsed.TotalMilliseconds;
+            var motion = StateSpacePlanner.LastExecResult;
+            var hop = motion?.Steps.FirstOrDefault()?.Frames;
+            if ((bool)ready.GetValue(null) || !player.controlJump || !player.controlLeft
+                || hop == null || hop.Count < 2 || motion.GoalWx >= 2096)
+                throw new Exception("jump over the short obstacle did not start before the long route was available");
+            var physics = PhysicsSimulator.Params.FromPlayer(player);
+            var simulated = new PhysicsSimulator.State { Px = player.position.X, Py = player.position.Y,
+                Grounded = true, JumpFramesLeft = hop.TakeWhile(frame => frame.Jump).Count() };
+            foreach (var frame in hop)
+            {
+                if (player.controlLeft != frame.Left || player.controlRight != frame.Right || player.controlJump != frame.Jump)
+                    throw new Exception("short segment stopped emitting its controls");
+                simulated = PhysicsSimulator.Step(simulated, frame, physics);
+                player.position = new Vector2(simulated.Px, simulated.Py);
+                player.velocity = new Vector2(simulated.Vx, simulated.Vy);
+                player.controlLeft = player.controlRight = player.controlJump = false;
+                RecedingNav.Tick();
+                StateSpacePlanner.TickBlocks();
+                StateSpacePlanner.ApplyControls();
+            }
+            if ((bool)ready.GetValue(null) || !player.controlLeft || player.position.X >= 2096 * 16)
+                throw new Exception("short segment did not continue toward the long-route target after landing");
             File.WriteAllText(Path.Combine(Main.SavePath, "nav-startup.json"), new JsonObject
                 { ["seed"] = Main.ActiveWorldFileData.SeedText, ["original_local_walk"] = localWalk,
                     ["original_first_input_ms"] = originalInput ? JsonValue.Create(firstInput) : null,
                     ["field_ms"] = fieldMs, ["field_cells"] = field.Count, ["field_sha256"] = fieldHash, ["flat_fixture_first_input_ms"] = flatInputMs,
+                    ["obstacle_first_input_ms"] = obstacleInputMs, ["obstacle_frames"] = hop.Count,
+                    ["obstacle_landing"] = new JsonArray(motion.GoalWx, motion.GoalWy),
+                    ["next_input_before_field"] = true,
                     ["start_cost"] = field[(2098, 242)],
                     ["start_connected"] = true, ["goal_connected"] = true }.ToJsonString());
             RecedingNav.Stop();

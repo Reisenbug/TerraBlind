@@ -1,4 +1,5 @@
 using Microsoft.Xna.Framework;
+using System;
 using System.Text.Json.Nodes;
 using Terraria;
 
@@ -167,7 +168,8 @@ namespace TerraBlind
         static int _fieldGeneration;
         internal static bool FieldReady => _fieldReady;
         static long _startedAt;
-        static bool _startupWalkReported, _startupShortWalkTried;
+        static bool _startupWalkReported, _startupSegment;
+        static (Vector2 Position, Vector2 Velocity, int Terrain, int Mobility, long Policy)? _noStartupPath;
         static Vector2 _attemptStart;
         static int _attemptTerrain, _noProgressSteps;
         static bool _failureRecoveryPending, _failureRecoveryTried, _cycleEscapePending;
@@ -290,7 +292,8 @@ namespace TerraBlind
             ResetHazards();
             _startedAt = System.Diagnostics.Stopwatch.GetTimestamp();
             int latencyRequest = NavigationLatency.Begin(requestedAt, goalWx, goalWy);
-            _startupWalkReported = _startupShortWalkTried = false;
+            _startupWalkReported = _startupSegment = false;
+            _noStartupPath = null;
             _noProgressSteps = 0; _failureRecoveryPending = false; _failureRecoveryTried = false; _cycleEscapePending = false;
             LegacyNativePrediction.Reset();
             LegacyMovementLookahead.Reset();
@@ -563,44 +566,18 @@ namespace TerraBlind
                 { RecoverHazard(p); return; }
                 if (TickHazardRecovery(p)) return;
             }
-            if (!_fieldReady)
+            if (_startupSegment)
             {
-                if (AlreadyAtDestination(p)) { LastStop = "done"; Stop(); return; }
-                if (StateSpacePlanner.ExecRunning) return;
-                var destination = new Vector2(_goalWx * 16 + 8 - p.width / 2f, (_goalWy + 1) * 16 - p.height);
-                if (_mode == Mode.Reach) destination.Y = p.position.Y;
-                if ((_mode == Mode.Snap || _mode == Mode.Stand || _mode == Mode.Reach && !CanReachGoal(p))
-                    && VanillaContactRegion.TryWalk(p, destination, out var input)
-                    && (hazards == null || NavigationHazards.EdgeSafe(hazards.Nearby, p.position,
-                        new Vector2(p.position.X + System.Math.Clamp(destination.X - p.position.X, -160, 160), p.position.Y), null, null)))
-                {
-                    VanillaPrediction.ApplyInput(p, new VanillaPrediction.Input(input));
-                    if (!_startupWalkReported)
-                    {
-                        DiagLog.Write($"[recede-first-input] source=local_walk field_pending=true elapsed_ms={System.Diagnostics.Stopwatch.GetElapsedTime(_startedAt).TotalMilliseconds:0.###}");
-                        _startupWalkReported = true;
-                    }
-                }
-                else if (!_startupShortWalkTried && hazards != null && p.velocity.Y == 0
-                    && System.MathF.Abs(destination.Y - p.position.Y) <= 16
-                    && (_mode is Mode.Stand or Mode.Snap || _mode == Mode.Reach && !CanReachGoal(p)))
-                {
-                    _startupShortWalkTried = true;
-                    if (NavigationHazards.TryPlanShortWalk(p, p.position.X + System.Math.Clamp(destination.X - p.position.X, -32, 32),
-                        hazards.Known, out var step))
-                    {
-                        StateSpacePlanner.DispatchRecedingEdge(step);
-                        DiagLog.Write($"[recede-first-input] source=verified_short_walk field_pending=true elapsed_ms={System.Diagnostics.Stopwatch.GetElapsedTime(_startedAt).TotalMilliseconds:0.###}");
-                        _startupWalkReported = true;
-                    }
-                }
-                return;
+                if (StateSpacePlanner.ExecRunning && !(StateSpacePlanner.ReplayAtHandoff && p.velocity.Y == 0)) return;
+                StateSpacePlanner.StopExec();
+                StateSpacePlanner.StopSteps();
+                _startupSegment = false;
             }
 
             // 蜘蛛网压身体会把移动拖到爬(原版要 20-100 tick 才顶开),一镐就没,所以主动砸
-            if (!VanillaNavigationDemo.Instance.NavigationOwned && !StateSpacePlanner.PreserveTerrain) SmashWeb(p);
+            if (_fieldReady && !VanillaNavigationDemo.Instance.NavigationOwned && !StateSpacePlanner.PreserveTerrain) SmashWeb(p);
             // 抢同一帧的 controlUseItem,网优先(网拖慢移动,罐子晚一帧无所谓)
-            if (!VanillaNavigationDemo.Instance.NavigationOwned && !StateSpacePlanner.PreserveTerrain && !p.controlUseItem) SmashPot(p);
+            if (_fieldReady && !VanillaNavigationDemo.Instance.NavigationOwned && !StateSpacePlanner.PreserveTerrain && !p.controlUseItem) SmashPot(p);
 
             // EXACT (mining): the goal is a solid ore the body can't stand on, arrival is the tile being MINED OUT.
             // The field digs a shaft toward it; the moment that cell is no longer a block, we've reached (dug) it.
@@ -670,6 +647,12 @@ namespace TerraBlind
                     DiagLog.Write($"[recede] align with stand goal=({_goalWx},{_goalWy}) dx={cx - gx:0.##} dy={fy - gy:0.##}");
                     return;
                 }
+            }
+
+            if (!_fieldReady)
+            {
+                if (!StateSpacePlanner.ExecRunning) StartLocalSegment(p);
+                return;
             }
 
             if (VanillaNavBridge.Enabled)
@@ -877,6 +860,41 @@ namespace TerraBlind
 
             BeginAttempt(p);
             if (!LegacyNativePrediction.Start(p, res, _goalWx, _goalWy)) DispatchLegacy(res, cell);
+        }
+
+        static void StartLocalSegment(Player player)
+        {
+            var destination = new Vector2(_goalWx * 16 + 8 - player.width / 2f, (_goalWy + 1) * 16 - player.height);
+            float dx = destination.X - player.position.X;
+            var walkTarget = new Vector2(player.position.X + Math.Clamp(dx, -160, 160), player.position.Y);
+            var walkGoal = _mode == Mode.Reach && Math.Abs(dx) > 160 ? new Vector2(destination.X, player.position.Y) : destination;
+            if (VanillaContactRegion.TryWalk(player, walkGoal, out var keys)
+                && AgentTools.Control.BoundsAllowed(ControlBehavior.Navigation, Math.Min(player.position.X, walkTarget.X) / 16,
+                    player.position.Y / 16, (Math.Abs(walkTarget.X - player.position.X) + player.width) / 16, player.height / 16f)
+                && (hazards == null || NavigationHazards.EdgeSafe(hazards.Nearby, player.position, walkTarget, null, null)))
+            {
+                VanillaPrediction.ApplyInput(player, new VanillaPrediction.Input(keys));
+                if (!_startupWalkReported)
+                {
+                    DiagLog.Write($"[recede-first-input] source=local_walk field_pending=true elapsed_ms={System.Diagnostics.Stopwatch.GetElapsedTime(_startedAt).TotalMilliseconds:0.###}");
+                    _startupWalkReported = true;
+                }
+                return;
+            }
+
+            int mobility = HashCode.Combine(player.releaseJump, player.wet, player.slowFall, player.mount.Active,
+                player.gravDir, player.grapCount, player.maxRunSpeed, player.jumpSpeedBoost);
+            var stamp = (player.position, player.velocity, TerrainStamp(player), mobility, AgentTools.Control.Revision);
+            if (_noStartupPath == stamp) return;
+            long started = System.Diagnostics.Stopwatch.GetTimestamp();
+            var segment = StateSpacePlanner.PlanStartupSegment(player, destination, HazardSnapshot);
+            NavigationLatency.Search(System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds, "startup_segment");
+            if (segment == null) { _noStartupPath = stamp; return; }
+            _noStartupPath = null;
+            StateSpacePlanner.DispatchRecedingEdge(segment);
+            _startupSegment = StateSpacePlanner.ExecRunning;
+            if (_startupSegment)
+                DiagLog.Write($"[recede-local-segment] target=({segment.GoalWx},{segment.GoalWy}) frames={segment.CostFrames} field_pending=true");
         }
 
         internal static bool UpgradeAfterMining(Player player, StateSpacePlanner.ExecStep step, float frames)

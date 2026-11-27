@@ -178,6 +178,7 @@ namespace TerraBlind
             public bool Partial;           // true = this leg stops at the nearest grounded node, NOT the final goal (roll again from there)
             internal bool BlockedByHazard;
             internal bool RequireFrameReplay;
+            internal bool StartupSegment;
             public List<(float px, float py)> Explored = new();
             public int GoalWx, GoalWy; // goal after snapping to a standable cell
             public List<ExecStep> Steps = new(); // ordered edges for edge-by-edge execution (frame replay or pillar macro)
@@ -1900,7 +1901,8 @@ namespace TerraBlind
         // 不能走默认关着的 Trc。上一次 EXPAND-EMPTY 只留下一句"一条边都没生成",理由全被开关吞了。
         static void SegLog(string msg) { if (SegDiag) EventLog.W(Ev.Fail, msg); }
         static (SSNode node, List<PhysicsSimulator.ControlInput> frames)? SimulateSegment(
-            SSNode cur, int dir, int hold, PhysicsSimulator.Params ph, float? landingPx = null, float? walkStopPx = null)
+            SSNode cur, int dir, int hold, PhysicsSimulator.Params ph, float? landingPx = null, float? walkStopPx = null,
+            int frameLimit = MaxSegFrames)
         {
             var s = new PhysicsSimulator.State
             {
@@ -1910,7 +1912,7 @@ namespace TerraBlind
             var frames = new List<PhysicsSimulator.ControlInput>();
             bool everAirborne = false;
             float startPx = s.Px;
-            for (int f = 0; f < MaxSegFrames; f++)
+            for (int f = 0; f < frameLimit; f++)
             {
                 int steer = dir;
                 if (landingPx.HasValue)
@@ -1990,6 +1992,76 @@ namespace TerraBlind
             }
             SegLog($"[ss-seg] dir={dir} hold={hold} OK -> ({StandCell(node.Px,node.Py).Item1},{StandCell(node.Px,node.Py).Item2}) gnd={node.Grounded}");
             return (node, frames);
+        }
+
+        internal static SSResult PlanStartupSegment(Player player, Vector2 destination, NavigationHazards.Trap[] traps)
+        {
+            if (player.dead || player.width != PhysicsSimulator.PlayerW || player.height != PhysicsSimulator.PlayerH
+                || player.gravDir != 1 || player.wet || player.mount.Active || player.grapCount > 0
+                || player.dashDelay < 0 || player.slowFall || player.controlJump && player.jump > 0) return null;
+            var start = player.position;
+            int direction = Math.Sign(destination.X - start.X);
+            var origin = new SSNode { Px = start.X, Py = start.Y, Vx = player.velocity.X,
+                Vy = player.velocity.Y, Grounded = player.velocity.Y == 0 };
+            var physics = PhysicsSimulator.Params.FromPlayer(player);
+            var directions = Math.Abs(destination.X - start.X) < 8 ? new[] { 0, -1, 1 } : new[] { direction };
+            var holds = !origin.Grounded || !player.releaseJump ? new[] { 0 } : new[] { 0, 8, physics.JumpHeight };
+            float initialDistance = Vector2.Distance(start, destination);
+            float bestRate = 0;
+            SSResult result = null;
+            foreach (int steer in directions)
+            foreach (int hold in holds)
+            {
+                var segment = SimulateSegment(origin, steer, hold, physics, walkStopPx: destination.X, frameLimit: 80);
+                if (segment is not { } candidate || !candidate.node.Grounded || candidate.node.Vy != 0) continue;
+                var end = new Vector2(candidate.node.Px, candidate.node.Py);
+                float progress = initialDistance - Vector2.Distance(end, destination);
+                float rate = progress / candidate.frames.Count;
+                if (progress < 8 || rate <= bestRate || !StartupTrajectorySafe(player, candidate.frames, traps)
+                    || !FallSafety.SafeTrajectory(player, start, candidate.frames)) continue;
+                var stopped = AppendBrake(candidate.node, new List<PhysicsSimulator.ControlInput>(), physics);
+                if (stopped is not { } brake || !StartupTrajectorySafe(player, brake.frames, traps, end)) continue;
+                var (x, y) = StandCell(end.X, end.Y);
+                if (AgentTools.Control.ForbiddenAt(ControlBehavior.Navigation, x, y)) continue;
+                bestRate = rate;
+                result = new SSResult { Found = true, StartPx = start.X, StartPy = start.Y, GoalWx = x, GoalWy = y,
+                    CostFrames = candidate.frames.Count, RequireFrameReplay = true, StartupSegment = true };
+                result.Steps.Add(new ExecStep { Frames = candidate.frames, TargetCx = x, TargetCy = y,
+                    LandPx = end.X, LandPy = end.Y });
+            }
+            return result;
+        }
+
+        static bool StartupTrajectorySafe(Player player, List<PhysicsSimulator.ControlInput> frames,
+            NavigationHazards.Trap[] traps, Vector2? from = null)
+        {
+            Vector2 previous = from ?? player.position;
+            foreach (var frame in frames)
+            {
+                var next = new Vector2(frame.Px, frame.Py);
+                if (!StartupStepSafe(player, previous, next, traps)) return false;
+                previous = next;
+            }
+            return true;
+        }
+
+        static bool StartupStepSafe(Player player, Vector2 previous, Vector2 next, NavigationHazards.Trap[] traps)
+        {
+            if (!VanillaContactRegion.SafeBody(next, player.width, player.height)
+                || traps != null && !NavigationHazards.BodySafe(traps, previous, next, player.width, player.height)
+                || !AgentTools.Control.BoundsAllowed(ControlBehavior.Navigation,
+                    next.X / 16, next.Y / 16, player.width / 16f, player.height / 16f)) return false;
+            int bottom = (int)((next.Y + player.height) / 16f);
+            for (int x = (int)(next.X / 16); x <= (int)((next.X + player.width - .01f) / 16); x++)
+            for (int y = (int)(next.Y / 16); y <= bottom; y++)
+            {
+                var tile = Main.tile[x, y];
+                if (tile.LiquidAmount > 0 || tile.HasUnactuatedTile && tile.TileType is
+                    Terraria.ID.TileID.PressurePlates or Terraria.ID.TileID.WeightedPressurePlate
+                    or Terraria.ID.TileID.LandMine or Terraria.ID.TileID.RollingCactus
+                    or Terraria.ID.TileID.Cobweb or Terraria.ID.TileID.HoneyBlock) return false;
+            }
+            return true;
         }
 
         // 走下崖边顺着重力落到真地板。不挖,任意深度,全程按住 gdir(人下落时就是一直按着方向)。
@@ -2479,7 +2551,7 @@ namespace TerraBlind
                     _execDone = true; DiagLog.EndRun(); return;
                 }
             }
-            if (busy || p.velocity.Y != 0f) return; // start each step from rest on the ground
+            if (busy || p.velocity.Y != 0f && _lastExecResult?.StartupSegment != true) return;
 
             var st = _ssSteps[_ssStepIdx];
             if (_ssStepIdx > 0 && _ssStepIdx == _ssSteps.Count - 1 && _ssPrevStep?.Dig == true
@@ -3943,6 +4015,18 @@ namespace TerraBlind
                 return;
             }
             var f = _execFrames[_execIdx];
+            if (_lastExecResult?.StartupSegment == true)
+            {
+                var expected = _execIdx == 0 ? new Vector2(_lastExecResult.StartPx, _lastExecResult.StartPy)
+                    : new Vector2(_execFrames[_execIdx - 1].Px, _execFrames[_execIdx - 1].Py);
+                var offset = p.position - expected;
+                if (offset.LengthSquared() > 16f || !StartupStepSafe(p, p.position,
+                    new Vector2(f.Px, f.Py) + offset, RecedingNav.HazardSnapshot))
+                {
+                    DiagLog.Write($"[recede-local-invalidated] frame={_execIdx} drift={offset}");
+                    StopExec(); StopSteps(); return;
+                }
+            }
             float dxp = p.position.X - f.Px;
             float dyp = p.position.Y - f.Py;
             float drift = MathF.Sqrt(dxp * dxp + dyp * dyp);
