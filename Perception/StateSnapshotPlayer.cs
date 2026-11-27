@@ -587,7 +587,14 @@ namespace TerraBlind
 					_primaryWeaponTraceTick = Main.GameUpdateCount;
 					DiagLog.Write($"[agent_item_input] before_primary={beforePrimary} after_primary={Player.controlUseItem} mouse_left={Main.mouseLeft} focused={Main.hasFocus} fight_use_prev={FightCoordinator.OwnsUseInput} weapon={Player.HeldItem.type} owner={AgentTools.ControlSession.Tool} nav={RecedingNav.Active} act={ActExecutor.IsActive} mine={MineCoordinator.IsActive} use_item={ItemUseCoordinator.IsActive} snapshot={FightCoordinator.NavigationSnapshotPending}");
 				}
+				var beforeFight = (Player.controlLeft, Player.controlRight, Player.controlJump);
 				FightCoordinator.Tick(Player, AgentTools.AutonomyActive, Player.controlUseItem);
+				if (DiagLog.Trace && RecedingNav.Active)
+				{
+					var afterFight = (Player.controlLeft, Player.controlRight, Player.controlJump);
+					if (beforeFight != afterFight)
+						DiagLog.Trc($"[nav-fight-input] actor={Player.whoAmI} left/right/jump={beforeFight}->{afterFight}");
+				}
 				NavigationSurvival.ApplyLavaRedirect(Player);
 				AgentTools.ApplyRailBoost(Player);
 			}
@@ -1009,9 +1016,18 @@ namespace TerraBlind
 			BuildRecorder.Tick(Player);
 		}
 
+		public override void PreUpdateMovement()
+		{
+			if (!DiagLog.Trace || Player != Main.LocalPlayer || !RecedingNav.Active) return;
+			var p = Player;
+			DiagLog.Trc($"[nav-motion-input] actor={p.whoAmI} left={p.controlLeft} right={p.controlRight} jump={p.controlJump} down={p.controlDown} pos=({p.position.X:R},{p.position.Y:R}) vel=({p.velocity.X:R},{p.velocity.Y:R})");
+		}
+
 		public override void PostUpdate()
 		{
 			if (Player != Main.LocalPlayer || !AgentNetwork.CanAutomate) return;
+			if (DiagLog.Trace && RecedingNav.Active)
+				DiagLog.Trc($"[nav-motion-result] actor={Player.whoAmI} pos=({Player.position.X:R},{Player.position.Y:R}) vel=({Player.velocity.X:R},{Player.velocity.Y:R})");
 			// speed fields are baked (×moveSpeed) LATE in Player.Update, only here are they trustworthy for planning
 			PhysicsSimulator.CaptureBaked(Player);
 			PlatformStock.Tick();
