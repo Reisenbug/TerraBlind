@@ -23,7 +23,9 @@ public sealed class ScriptProgress
     internal void RecordIntents(JsonObject state)
     {
         lock (gate) intentMemory = new JsonObject { ["completed"] = state["completed"]?.DeepClone(),
-            ["blocked"] = state["blocked"]?.DeepClone(), ["verified_actions"] = state["verified_actions"]?.DeepClone() };
+            ["blocked"] = state["blocked"]?.DeepClone(), ["verified_actions"] = state["verified_actions"]?.DeepClone(),
+            ["prepared"] = state["prepared"]?.DeepClone(), ["prepared_at_ms"] = state["prepared_at_ms"]?.DeepClone(),
+            ["decision_context"] = state["decision_context"]?.DeepClone(), ["last_request"] = state["last_request"]?.DeepClone() };
     }
     int stepCalls;
     JsonObject navigationFailure, pendingNavigation;

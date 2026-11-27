@@ -25,14 +25,18 @@ public static class AgentScript
             throw new Error('intents needs observe, candidates and done callbacks');
           const limit=options.max_actions??8;
           if(!Number.isInteger(limit)||limit<1||limit>32) throw new Error('max_actions needs 1..32');
-          const context=options.context??'intents:'+Date.now();
+          const context=options.context??intentMemory.decision_context??'intents:'+Date.now();
+          const sameDecision=context===intentMemory.decision_context;
+          const maxAge=options.max_age_ms??1500;
           const blocked=new Map((intentMemory.blocked??[]).map(c=>[c.id,c]));
           const completed=new Map((intentMemory.completed??[]).map(c=>[c.id,c]));
-          let current=null,prepared=null,scene=null,pool=[],lastRequest=null,feedback=null,count=0,finished=false,terminal='continue';
+          let current=null,prepared=sameDecision?intentMemory.prepared??null:null,preparedAt=intentMemory.prepared_at_ms??0;
+          let scene=null,pool=[],lastRequest=sameDecision?intentMemory.last_request??null:null,feedback=null,count=0,finished=false,terminal='continue';
           let verifiedActions=intentMemory.verified_actions??0;
           const key=c=>stringify([c.id,c.version??0]);
           const describe=c=>c?{id:c.id,version:c.version??0,description:c.description}:null;
           const publish=status=>setIntent(stringify({status,current:describe(current),prepared:describe(prepared),
+            decision_context:context,last_request:lastRequest,prepared_at_ms:prepared?preparedAt:null,
             candidates:pool.map(describe),feedback,actions:count,verified_actions:verifiedActions,
             completed:[...completed.values()],blocked:[...blocked.values()]}),false);
           const read=fn=>{setIntent('',true);try{return fn();}finally{setIntent('',false);}};
@@ -49,22 +53,28 @@ public static class AgentScript
               ids.add(c.id);
             }
             pool=available.filter(c=>key(blocked.get(c.id)??{})!==key(c)&&key(completed.get(c.id)??{})!==key(c));
-            if(prepared) prepared=pool.find(c=>key(c)===key(prepared))??null;
+            if(prepared){
+              const age=Date.now()-preparedAt;
+              prepared=age>=0&&age<=maxAge?pool.find(c=>key(c)===key(prepared))??null:null;
+            }
           });
           const choose=()=>{
             if(finished||!pool.length){prepared=null;return;}
-            if(pool.length===1){prepared=pool[0];return;}
+            if(pool.length===1){prepared=pool[0];preparedAt=Date.now();return;}
             const r=tool('jev_judge',{channel:'local_intents',context,interval_ms:options.interval_ms??500,
-              max_age_ms:options.max_age_ms??1500,state:{instruction:options.instruction??'',scene,current:describe(current),feedback,
+              max_age_ms:maxAge,state:{instruction:options.instruction??'',scene,current:describe(current),feedback,
                 candidates:pool.map(c=>({...describe(c),evidence:c.evidence,detour:c.detour===true}))},
               questions:{response:{type:'choice',instructions:'Which available local intention best advances the instruction in this scene? Consider useful progress, threats, effort and the current intention. A detour returns to the current action.',
                 criteria:Object.fromEntries(pool.map(c=>[c.id,c.description]))}}});
             if(r.status==='pending'||r.request_id===lastRequest) return;
             lastRequest=r.request_id;
             if(r.status!=='ready'){feedback={error:r.result?.error??'decision_unavailable'};return;}
+            const age=r.request_age_ms??0;
+            if(!(age>=0&&age<=maxAge)) return;
             const id=r.result.answers.response.choice;
             const sampled=r.input_state.candidates.find(c=>c.id===id);
             prepared=sampled?pool.find(c=>key(c)===key(sampled))??null:null;
+            preparedAt=Date.now()-age;
           };
           const execute=c=>{
             const before=scene;
@@ -79,9 +89,9 @@ public static class AgentScript
           };
           intentLoopActive=true;
           on('tick',()=>{
-            if(!intentLoopActive||!current||count>=limit) return {handled:true};
+            if(!intentLoopActive||!current) return {handled:true};
             refresh();choose();publish('executing');
-            if(prepared?.detour&&key(prepared)!==key(current)){
+            if(count<limit&&prepared?.detour&&key(prepared)!==key(current)){
               const parent=current,detour=prepared;
               execute(detour);current=parent;publish('executing');
             }

@@ -2642,6 +2642,7 @@ static class ScriptTests
         Check(secondSegment["value"]["status"].ToString() == "completed" && blockedRuns == 1 && collectedRuns == 1,
             "intent segment lost the blocked-source cursor or failed to continue its prepared alternative");
         Check(!cursor.IntentContinuationReady(segmented), "completed intent script kept requesting continuation");
+        await PreparedIntentAcrossSegments();
         var counts = new Dictionary<int, int> { [101] = 0, [102] = 0 };
         int resourceRequests = 0, chestLoots = 0;
         bool arrived = false;
@@ -2680,6 +2681,64 @@ static class ScriptTests
             && counts[101] == 2 && counts[102] == 1 && chestLoots == 1 && arrived,
             "resource intention skill lost the detour, repeated chest loot or failed actual inventory verification: " + resources);
         Console.WriteLine("PASS: intents preselect successors during travel, execute resumable detours, retain failed evidence and enforce read-only observation");
+    }
+
+    static async Task PreparedIntentAcrossSegments()
+    {
+        const string code = """
+            const context=tool('get_state').context;
+            return intents({context,max_actions:1,observe:()=>tool('get_state'),done:s=>s.done,candidates:s=>[
+              ...(!s.travelled?[{id:'travel',description:'Follow the known approach',baseline:true,run:()=>tool('nav_to'),verify:r=>r.done}]:[]),
+              {id:'ordinary',description:'Collect the ordinary source',baseline:true,run:()=>tool('gather'),verify:r=>r.ok},
+              {id:'priority',version:s.version,description:'Collect the preferred observed source',detour:true,
+               run:()=>tool('collect_treasure'),verify:r=>r.ok}
+            ]});
+            """;
+        long handoffMs = -1;
+        foreach (string scenario in new[] { "fresh", "changed", "context_changed", "old" })
+        {
+            bool travelled = false, done = false, afterTravel = false;
+            int requests = 0, version = 1;
+            string context = "approach";
+            var actions = new List<string>();
+            var progress = new ScriptProgress();
+            var handoff = new System.Diagnostics.Stopwatch();
+            async Task<string> Tool(string name, JsonObject args, CancellationToken token)
+            {
+                if (name == "get_state") return new JsonObject { ["travelled"] = travelled, ["done"] = done, ["version"] = version, ["context"] = context }.ToJsonString();
+                if (name == "jev_judge")
+                {
+                    if (++requests != 2 || afterTravel) return "{\"status\":\"pending\"}";
+                    return new JsonObject { ["status"] = "ready", ["request_id"] = 1, ["request_age_ms"] = 20,
+                        ["input_state"] = args["state"].DeepClone(),
+                        ["result"] = new JsonObject { ["answers"] = new JsonObject { ["response"] = new JsonObject { ["choice"] = "priority" } } } }.ToJsonString();
+                }
+                actions.Add(name);
+                if (name == "nav_to")
+                {
+                    await AgentScript.CurrentReactions.Value.Dispatch(new JsonObject { ["kind"] = "tick" }, token);
+                    travelled = true; afterTravel = true;
+                    return "{\"done\":true}";
+                }
+                done = true;
+                if (scenario == "fresh") handoffMs = handoff.ElapsedMilliseconds;
+                return "{\"ok\":true}";
+            }
+            var first = await AgentScript.Run(code, 10, (_, _) => { }, Tool, _ => Task.CompletedTask, default, progress);
+            Check(first["value"]?["status"]?.ToString() == "continue" && actions.SequenceEqual(new[] { "nav_to" }),
+                "speculative choice interrupted the final action or exceeded the segment budget: " + first);
+            Check(requests == 2, "the final action in a segment stopped polling for Jev before handoff");
+            if (scenario == "changed") version++;
+            if (scenario == "context_changed") context = "different approach";
+            if (scenario == "old") await Task.Delay(1550);
+            handoff.Start();
+            var second = await AgentScript.Run(code, 10, (_, _) => { }, Tool, _ => Task.CompletedTask, default, progress);
+            Check(second["value"]?["status"]?.ToString() == "completed"
+                && actions.SequenceEqual(new[] { "nav_to", scenario == "fresh" ? "collect_treasure" : "gather" }),
+                "handoff lost the ready Jev choice, accepted a changed source or used an expired result: " + second);
+        }
+        Check(handoffMs is >= 0 and < 1000, "handoff waited for another model response");
+        Console.WriteLine($"INTENT_SEGMENT_JEV_PASS handoff_ms={handoffMs} changed_context_or_expired_uses_baseline=true");
     }
 
     static async Task TestDecisionChannels()
