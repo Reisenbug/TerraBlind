@@ -842,6 +842,10 @@ static class ScriptTests
                             await AgentScript.CurrentReactions.Value.Dispatch(new JsonObject { ["kind"] = "tick" }, token);
                             combat["player"]["hp"] = 25;
                             combat["recent_damage"]["tick"] = 81;
+                            await AgentScript.CurrentReactions.Value.Dispatch(new JsonObject { ["kind"] = "tick" }, token);
+                            combat["tick"] = 140;
+                            combat["recent_damage"]["tick"] = 130;
+                            await AgentScript.CurrentReactions.Value.Dispatch(new JsonObject { ["kind"] = "tick" }, token);
                         }
                         return (await AgentScript.CurrentReactions.Value.Dispatch(new JsonObject { ["kind"] = "tick" }, token)).ToJsonString();
                     }
@@ -856,6 +860,8 @@ static class ScriptTests
                         Check(args["state"]["player"]["potion_delay_ticks"].GetValue<int>() == 3500
                             && args["state"]["terrain"]["rows"].AsArray().Count == 2, "survival judgment lost cooldown or actual terrain");
                         return new JsonObject { ["status"] = scenario == "pending" ? "pending" : "ready", ["request_id"] = 8 + judgments,
+                            ["input_state"] = scenario == "recall" && judgments == 2
+                                ? JsonNode.Parse("{\"combat\":{\"recent_damage\":{\"tick\":80}}}") : args["state"].DeepClone(),
                             ["result"] = new JsonObject { ["elapsed_ms"] = 20, ["answers"] = new JsonObject {
                                 ["response"] = new JsonObject { ["choice"] = scenario == "continue" ? "continue" : "recall" } } } }.ToJsonString();
                     }
@@ -863,8 +869,8 @@ static class ScriptTests
                     uses++; return "{\"outcome\":\"consumed\",\"verified\":true}";
                 }, _ => Task.CompletedTask, default,
                 programs: new ScriptLibrary(Path.Combine(Path.GetTempPath(), "terrablind-direct-task-skills-" + Guid.NewGuid())).Callable());
-            Check(result["ok"].GetValue<bool>() && uses == (scenario == "recall" ? 1 : 0)
-                && judgments == (scenario == "recall" ? 1 : scenario is "continue" or "pending" ? 2 : 0),
+            Check(result["ok"].GetValue<bool>() && uses == (scenario == "recall" ? 2 : 0)
+                && judgments == (scenario == "recall" ? 3 : scenario is "continue" or "pending" ? 2 : 0),
                 "survival decision blocked, repeated a recall, or called the model without need: " + scenario
                     + " task_policy=" + taskPolicy + " " + result);
         }
