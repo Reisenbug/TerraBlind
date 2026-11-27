@@ -526,9 +526,10 @@ public static partial class AgentTools
     {
         var action = Actions.LatestFinishedPrimary(invocation);
         if (action == null) return false;
+        var value = receipt["value"] as JsonObject;
         lastInlineHandoff = (ActionAttempt(action), action["status"]?.ToString() == "completed"
             && Bool(receipt, "ok") && Bool(receipt, "input_effects") && receipt["failure"] == null
-            && PlainHandoff(receipt["value"] as JsonObject),
+            && (PlainHandoff(value) || ReturnedToolCompletion(value)),
             action["status"]?.ToString() == "failed" && RecoverableFollowupFailure(receipt));
         return preparedFollowup is { } staged && staged.ActionKey == FollowupKey(action)
             && (lastInlineHandoff.CleanHandoff && staged.Code != null
@@ -560,6 +561,19 @@ public static partial class AgentTools
         && value["reason"] == null && value["error"] == null
         && (value["outcome"] == null || value["outcome"]?.ToString() == "done")
         && value["ok"] == null && value["done"] == null && value["continue_after"] == null && value["handle"] == null;
+
+    static bool ReturnedToolCompletion(JsonObject value)
+    {
+        if (value == null || !UnblockedHandoff(value)) return false;
+        string outcome = value["outcome"]?.ToString();
+        bool done = value["done"] is JsonValue flag && flag.TryGetValue<bool>(out bool reached) && reached;
+        return (done || outcome == "done") && outcome is null or "done"
+            && value["status"]?.ToString() is null or "done" or "completed"
+            && value["done"]?.ToString() != "false" && value["ok"]?.ToString() != "false";
+    }
+
+    static bool UnblockedHandoff(JsonObject value) => value?["wake"] == null && value?["blocked"] == null && value?["error"] == null
+        && (value?["reason"] == null || value["outcome"]?.ToString() == "done") && value?["continue_after"] == null && value?["handle"] == null;
 
     internal static Task NotifyExecution(CodexAgent codex, CancellationToken token)
     {
@@ -975,10 +989,7 @@ public static partial class AgentTools
         var receipt = action["result"] as JsonObject;
         if (receipt == null || !Bool(receipt, "ok") || !Bool(receipt, "input_effects") || receipt["failure"] != null) return false;
         if (PlainHandoff(receipt["value"] as JsonObject)) return true;
-        var value = receipt["value"] as JsonObject;
-        return value?["wake"] == null && value?["blocked"] == null && value?["error"] == null
-            && (value?["reason"] == null || value["outcome"]?.ToString() == "done") && value?["continue_after"] == null
-            && value?["handle"] == null && action["status"]?.ToString() == "completed";
+        return UnblockedHandoff(receipt["value"] as JsonObject) && action["status"]?.ToString() == "completed";
     }
 
     static bool DeferredNode(JsonNode node)
