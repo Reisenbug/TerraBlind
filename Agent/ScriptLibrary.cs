@@ -11,8 +11,8 @@ public sealed class ScriptLibrary
     readonly string directory;
     public ScriptLibrary(string directory) => this.directory = directory;
     internal static string FunctionSource(string code) => "(function(input) {\n" + code + "\n});";
-    static readonly string[] Templates = { "navigate_observe", "collect_detour", "use_life_crystals", "sample_tile_variants", "observe_boss_control", "recover_pressure_plate", "recover_navigation", "safety_reactions", "combat_approach", "combat_loadout", "inventory_space", "gather_route", "hunt_drops", "reactive_travel", "task_reactions", "decision_travel", "decision_reactions", "joint_reactions", "joint_combat", "tactical_reactions", "travel_maneuver", "travel_intent", "resource_intents", "craft_batch", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations" };
-    static readonly string[] BuiltIns = { "recover_navigation", "inventory_space", "travel_intent", "joint_combat", "safety_reactions", "task_reactions", "combat_approach", "combat_loadout", "gather_route", "hunt_drops", "use_life_crystals", "resource_intents", "craft_batch", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations" };
+    static readonly string[] Templates = { "navigate_observe", "collect_detour", "passing_chest", "use_life_crystals", "sample_tile_variants", "observe_boss_control", "recover_pressure_plate", "recover_navigation", "safety_reactions", "combat_approach", "combat_loadout", "inventory_space", "gather_route", "hunt_drops", "reactive_travel", "task_reactions", "decision_travel", "decision_reactions", "joint_reactions", "joint_combat", "tactical_reactions", "travel_maneuver", "travel_intent", "resource_intents", "craft_batch", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations" };
+    static readonly string[] BuiltIns = { "recover_navigation", "inventory_space", "travel_intent", "joint_combat", "safety_reactions", "passing_chest", "task_reactions", "combat_approach", "combat_loadout", "gather_route", "hunt_drops", "use_life_crystals", "resource_intents", "craft_batch", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations" };
     internal static string BuiltinIndex => string.Join("\n", BuiltIns.Select(name =>
         name + "@0: " + Example(name)["detail"].ToString().Split('。')[0]));
 
@@ -551,6 +551,23 @@ public sealed class ScriptLibrary
             }
             return {status:'needs_review',reason:'no_observed_firing_position',npc:input.npc,npc_type:input.npc_type};
             """);
+        if (name == "passing_chest") return Template(name,
+            "Inspect a short chest detour and verify loot before continuing the route.",
+            """
+            for(const chest of input.chests){
+              const key=chest.x+':'+chest.y;
+              if(chest.in_reach||input.attempted.includes(key))continue;
+              const route=tool('opportunity_assess',{x:chest.x,y:chest.y,destination:input.destination});
+              if(!route.ok||route.direct_corridor_solid_cells?.length
+                  ||!route.route_relation||route.route_relation.extra_direct_distance>5
+                  ||route.hazards?.some(h=>h.on_direct_corridor))continue;
+              const result=tool('collect_treasure',{x:chest.x,y:chest.y});
+              print({opportunity:'passing_chest',x:chest.x,y:chest.y,verified:result.new_chest_loot_verified===true,
+                outcome:result.error??result.outcome});
+              return {key};
+            }
+            return {key:null};
+            """);
         if (name == "safety_reactions") return Template(name,
             "默认任务反应：近敌时用原生推演候选联合选择短程走位与武器，覆盖导航和等待模型期间。复核并拆除可达压力板与近身接触伤害物，验证后续接。近期受击且血量下降时，Jev结合当前任务、冷却、敌人与地形判断是否用已有回城道具脱险。遵守权限；可修改此JS并用task_policy替换。",
             """
@@ -577,20 +594,9 @@ public sealed class ScriptLibrary
                   &&!p.dead&&!p.suffocating&&(c.fall_forecast?.damage??0)<=0&&Date.now()-lastLootScan>=1000){
                 lastLootScan=Date.now();
                 for(const [generation,at] of recentLoot) if(lastLootScan-at>=12000) recentLoot.delete(generation);
-                if(traveling){
-                  for(const chest of c.passing_chests??[]){
-                    const key=chest.x+':'+chest.y;
-                    if(chest.in_reach||attemptedChests.has(key))continue;
-                    const route=tool('opportunity_assess',{x:chest.x,y:chest.y,destination:event.execution.args});
-                    if(!route.ok||route.direct_corridor_solid_cells?.length
-                        ||!route.route_relation||route.route_relation.extra_direct_distance>5
-                        ||route.hazards?.some(h=>h.on_direct_corridor))continue;
-                    attemptedChests.add(key);
-                    const result=tool('collect_treasure',{x:chest.x,y:chest.y});
-                    print({opportunity:'passing_chest',x:chest.x,y:chest.y,verified:result.new_chest_loot_verified===true,
-                      outcome:result.error??result.outcome});
-                    return handled();
-                  }
+                if(traveling&&c.passing_chests?.length){
+                  const result=skill('passing_chest',0,{chests:c.passing_chests,attempted:[...attemptedChests],destination:event.execution.args});
+                  if(result.key){attemptedChests.add(result.key);return handled();}
                 }
                 const drops=(tool('nearby_drops',{radius:8}).drops??[]).filter(d=>d.can_pickup&&!(d.liquid_type===1&&d.liquid_amount>0));
                 if(drops.length){
