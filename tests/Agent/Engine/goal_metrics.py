@@ -39,9 +39,16 @@ def main():
     timing_mark = re.compile(r"^(\d+) \[agent-timing\] phase=tool_returned turn=(\S+) tool=(\S+) elapsed_ms=(\d+) tool_ms=(\d+)")
     captures = []
     timings = {}
+    usage_notifications = {}
     for path in (args.run / "TerraBlindLogs").rglob("*.log"):
         with path.open() as stream:
             for line in stream:
+                if " [agent-usage] " in line:
+                    frame, payload = line.split(" [agent-usage] ", 1)
+                    try:
+                        usage_notifications[int(frame), payload] = json.loads(payload)
+                    except (ValueError, json.JSONDecodeError):
+                        continue
                 timing = timing_mark.match(line)
                 if timing:
                     frame, turn, name, end, duration = timing.groups()
@@ -115,6 +122,10 @@ def main():
                 writer = csv.DictWriter(stream, fieldnames=records[0])
                 writer.writeheader()
                 writer.writerows(records)
+    if usage_notifications:
+        with (args.run / "metrics-usage-notifications.jsonl").open("w") as stream:
+            for (frame, _), usage in sorted(usage_notifications.items()):
+                stream.write(json.dumps(dict(frame=frame, **usage)) + "\n")
     task, _, state_and_goal = first_input.partition("\n现状：")
     state, _, goal = state_and_goal.partition("\n宿主目标：")
     print(json.dumps(dict(
