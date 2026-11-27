@@ -85,7 +85,7 @@ public static class NavigationAirPocket
         dryFrames = submerged ? 0 : dryFrames + 1;
         if (dryFrames == 1)
             DiagLog.Write($"[survival-air] first_air frames={elapsed} breath={player.breath} dig={dig.Count} seal={seal.Count} pos={player.position}");
-        if (dryFrames >= 30 && player.breath >= player.breathMax)
+        if (!submerged && player.breath >= player.breathMax)
         {
             Recoveries++;
             DiagLog.Write($"[survival-air] recovered frames={elapsed} hp={player.statLife}");
