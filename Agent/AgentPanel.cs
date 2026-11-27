@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Input;
 using Terraria;
 using Terraria.GameContent.UI.Elements;
 using Terraria.GameInput;
@@ -54,7 +55,15 @@ public sealed class AgentPanel : ModSystem
             refreshAt = 0;
             Refresh();
         }
-        ui?.Update(time);
+        var mouse = (Main.mouseX, Main.mouseY, Main.mouseLeft);
+        try
+        {
+            Main.mouseX = (int)(PlayerInput.MouseX / Main.UIScale);
+            Main.mouseY = (int)(PlayerInput.MouseY / Main.UIScale);
+            Main.mouseLeft = PlayerInput.MouseInfo.LeftButton == ButtonState.Pressed;
+            ui?.Update(time);
+        }
+        finally { (Main.mouseX, Main.mouseY, Main.mouseLeft) = mouse; }
     }
 
     public override void ModifyInterfaceLayers(List<GameInterfaceLayer> layers)
