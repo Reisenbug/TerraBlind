@@ -729,8 +729,10 @@ public class NativeAgent : ModSystem
         var step = steps.FirstOrDefault(n => n["id"].ToString() == owner);
         if (step == null || step["status"]?.ToString() == "completed") return;
         string actionKey = AgentTools.FollowupKey(running), version = AgentTools.StepVersion(step);
+        string revision = actionKey + ":" + version;
         const string key = "dag:action_followup";
-        if (!jobs.CanOffer(key, actionKey + ":" + version)) return;
+        jobs.CancelSuperseded(key, revision);
+        if (!jobs.CanOffer(key, revision)) return;
         AgentTools.Plan.Observe(AgentTaskEvidence.Measure);
         step = AgentTools.Plan.Snapshot()["steps"].AsArray().First(n => n["id"].ToString() == owner);
         running["live_tool"] = AgentTools.ControlSession.Tool;
@@ -741,7 +743,7 @@ public class NativeAgent : ModSystem
                 .Select(n => new JsonObject { ["id"] = n["id"].DeepClone(), ["description"] = n["description"].DeepClone() }).ToArray<JsonNode>()),
             ["position_tiles"] = new JsonArray(Main.LocalPlayer.Center.X / 16, Main.LocalPlayer.Center.Y / 16),
             ["tools"] = "Use action_query and get_state inside the script to check current results. Scripts can use nav_to, gather, collect_treasure, build_house, craft_to_slot, equip_item, task_step and existing skills with verified arguments." };
-        jobs.Offer(key, actionKey + ":" + version, ct => propose("action_followup", facts, ct),
+        jobs.Offer(key, revision, ct => propose("action_followup", facts, ct),
             answer => AgentTools.StageActionFollowup(actionKey, owner, version, answer), token);
         var p = Main.LocalPlayer;
         DiagLog.Write($"[decision_prefetch] role=action_followup node={owner} tick={Main.GameUpdateCount} handle={running["handle"]}" +
@@ -1467,6 +1469,15 @@ internal sealed class ParallelAgentWork
     internal bool CanOffer(string key, string revision) => running.Count < Capacity
         && !running.Any(job => job.Key == key) && (!attempted.TryGetValue(key, out var previous) || previous != revision);
 
+    internal void CancelSuperseded(string key, string revision)
+    {
+        if (!attempted.TryGetValue(key, out var previous) || previous == revision) return;
+        var job = running.Find(work => work.Key == key);
+        if (job == null) return;
+        running.Remove(job);
+        Retire(job);
+    }
+
     internal void Offer(string key, string revision, Func<CancellationToken, Task<JsonObject>> propose,
         Func<JsonObject, JsonObject> apply, CancellationToken token)
     {
@@ -1511,13 +1522,15 @@ internal sealed class ParallelAgentWork
 
     internal JsonArray Receipts() => new(receipts.Select(r => r.DeepClone()).ToArray());
 
+    static void Retire(Work job)
+    {
+        _ = Task.WhenAll(job.Lifetime.CancelAsync(), job.Result)
+            .ContinueWith(task => { _ = task.Exception; job.Lifetime.Dispose(); }, TaskScheduler.Default);
+    }
+
     internal void Reset()
     {
-        foreach (var job in running)
-        {
-            job.Lifetime.Cancel();
-            _ = job.Result.ContinueWith(task => { _ = task.Exception; job.Lifetime.Dispose(); }, TaskScheduler.Default);
-        }
+        foreach (var job in running) Retire(job);
         running.Clear(); attempted.Clear(); receipts.Clear();
     }
 }

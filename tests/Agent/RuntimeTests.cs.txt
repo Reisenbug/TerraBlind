@@ -5976,7 +5976,7 @@ static class RuntimeTests
         int oldHealth = Game.LocalPlayer.statLifeMax;
         try
         {
-            foreach (string scenario in new[] { "prepared", "native_receipt", "receipt_done", "observed_outcome", "refused_wait", "late", "blocked", "stale", "verified", "inline", "inline_blocked", "chained", "failed", "inline_failed" })
+            foreach (string scenario in new[] { "superseded", "prepared", "native_receipt", "receipt_done", "observed_outcome", "refused_wait", "late", "blocked", "stale", "verified", "inline", "inline_blocked", "chained", "failed", "inline_failed" })
             {
                 AgentTools.Actions.Reset(); AgentTools.Plan.Reset(); AgentTools.NewTask(); AgentTools.Workflows.Clear();
                 Game.LocalPlayer.statLifeMax = 100;
@@ -6023,18 +6023,20 @@ static class RuntimeTests
                 await PumpUntil(() => starts == 1);
                 var jobs = new ParallelAgentWork();
                 var pendingPlan = AgentTools.Plan.Snapshot();
+                CancellationToken firstWorker = default;
                 async Task<TaskCompletionSource<JsonObject>> BeginProposal(int expectedStarts, int downstream)
                 {
                     var workerStarted = new TaskCompletionSource<JsonObject>(TaskCreationOptions.RunContinuationsAsynchronously);
                     var output = new TaskCompletionSource<JsonObject>(TaskCreationOptions.RunContinuationsAsynchronously);
                     string predecessor = AgentTools.Actions.PrimaryHandle;
-                    NativeAgent.OfferActionFollowup(jobs, AgentTools.Plan.Snapshot(), JsonValue.Create("reach 200 health"), (role, facts, _) =>
+                    NativeAgent.OfferActionFollowup(jobs, AgentTools.Plan.Snapshot(), JsonValue.Create("reach 200 health"), (role, facts, token) =>
                     {
                         Check(role == "action_followup", "wrong preparation role");
+                        if (expectedStarts == 1) firstWorker = token;
                         workerStarted.SetResult(facts);
                         return output.Task;
                     }, default);
-                    JsonObject seen = await workerStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    JsonObject seen = await workerStarted.Task.WaitAsync(TimeSpan.FromSeconds(1));
                     Check(starts == expectedStarts && AgentTools.Actions.HasPrimaryControl
                         && seen["active_action"]["handle"].ToString() == predecessor && seen["downstream"].AsArray().Count == downstream
                         && seen["world_phase"]?.ToString() == (Game.dayTime ? "day" : "night"),
@@ -6059,6 +6061,31 @@ static class RuntimeTests
                 }
                 string followup = scenario == "chained" ? "tool('nav_to',{x:16,y:34});return {status:'yield',next:'continue exploring'};"
                     : "return tool('nav_to',{x:16,y:34});";
+                if (scenario == "superseded")
+                {
+                    finishThrough = 1;
+                    await PumpUntil(() => !AgentTools.Actions.HasPrimaryControl);
+                    await Execute(AgentTools.Execute("run_script", new JsonObject { ["task_node"] = "prepare", ["background"] = true }, default));
+                    await PumpUntil(() => starts == 2);
+                    var overlap = System.Diagnostics.Stopwatch.StartNew();
+                    var newest = await BeginProposal(2, 0);
+                    long offeredMs = overlap.ElapsedMilliseconds;
+                    Check(firstWorker.IsCancellationRequested && !proposal.Task.IsCompleted,
+                        "preparing for the current action still depended on the obsolete result");
+                    proposal.SetResult(new JsonObject { ["script"] = "return tool('nav_to',{x:99,y:34});" });
+                    await Publish(newest, followup, 1);
+                    finishThrough = 2;
+                    await PumpUntil(() => !AgentTools.Actions.HasPrimaryControl);
+                    overlap.Restart();
+                    AgentTools.ContinuePreparedNode(default);
+                    await PumpUntil(() => starts == 3);
+                    Check(lastDestination == 16 && overlap.ElapsedMilliseconds < 1000,
+                        "the obsolete proposal ran or the valid follow-up did not take over");
+                    Console.WriteLine($"ACTION_FOLLOWUP_SUPERSEDED offered_ms={offeredMs} handoff_ms={overlap.ElapsedMilliseconds} model_calls=0");
+                    jobs.Reset();
+                    AgentTools.Stop(); await PumpUntil(() => !AgentTools.Actions.HasActive);
+                    continue;
+                }
                 if (scenario != "late") await Publish(proposal, followup, scenario == "stale" ? 0 : 1);
                 Check(starts == 1, "worker wrote into an active input channel");
                 if (scenario == "verified") Game.LocalPlayer.statLifeMax = 200;
