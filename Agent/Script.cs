@@ -448,7 +448,7 @@ public static class AgentScript
         + "主线暂时没有可执行动作时，默认继续发育。按当前装备、地形和最终目标选能立即推进的事，例如沿天然通道探索、拿顺路资源、提升血量和装备、补足弹药与补给。提前把合适的发育动作写进on_failure或独立节点，主线重新可执行时接回。所有动作遵守玩家的明确要求。"
         + "把并列工作分别接到它们真正依赖的节点上。例如准备战场和取得武器可独立进行，战斗依赖两者。准备采集失败分支时，为缺少可打目标的现场准备另一个实际动作（找另一处可达来源、取可见掉落、准备制作站或推进已经就绪的并列节点）。调用fight前确认目标可用，fight返回no_actionable_target后继续尝试准备好的下一项。"
         + "建战斗平台前先用inspect_terrain或block_region查看现场，按可用宽高、液面和角色移动力规划平台长度、层数和间距。空间允许时用多层并留出升降通道。蜂蜜场地把主要走位段放在液面之上，并从低处验证能回到干燥平台。观察后才提交具体铺设坐标，完工后核对方块、液面和至少一条实际走位路线。"
-        + "同一高度连续铺平台优先用一次build_bridge。需要精细走位时，把水平位移合在一个act步骤，例如keys:['right'],until:{moved:{dx:3}},invariant:{on_ground:true}。确认已抓住绳索后，可用keys:['up'],until:{moved:{dy:4}},invariant:{on_rope:true}。act回执自带player.origin_cell和on_rope，可直接核对落脚点。"
+        + "同一高度连续铺平台优先用一次build_bridge。抓绳时原版检查角色中心所在列与角色顶部上方8像素处的绳格。用act横移并按up对齐该列，按回执player.on_rope确认抓稳，随后用keys:['up'],until:{moved:{dy:4}},invariant:{on_rope:true}爬升。抓取失败时用回执所在格重新对齐或执行已准备的其他登高动作。"
         + "\n活跃/goal中，decision_point提交后台审阅，当前脚本继续执行，请接着运行已知的恢复或接班动作。外部脚本请求暂停运行中的节点时，pause_pending_replacement=true表示原动作仍运行。准备好接管代码后提交同节点的后台run_script，宿主释放旧输入后启动替代动作，旧句柄保留供恢复。"
         + "需要模型提前准备后续时，先用action_start启动耗时动作并取得handle，在同一短脚本里调用tool('decision_point',{reason:'准备当前动作结束后的接班动作',continue_action:handle,evidence:{...}})后立即返回。已知后续直接用tool('action_queue',{after_handle:handle,task_node:next,tool:'run_script',args:{task_node:next}})；当前动作失败时执行节点已保存的on_failure。审阅回复应保存后续脚本并排队，继续保留当前句柄。"
         + "中间路点随实际路线修正时，task_plan_patch changes提供expected_x/y和新的x/y，保留依赖及已完成进度；任务末端的位置要求保持原样。"
