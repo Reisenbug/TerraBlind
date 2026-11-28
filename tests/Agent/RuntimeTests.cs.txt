@@ -1532,6 +1532,14 @@ static class RuntimeTests
             "inventory advisory was lost or repeatedly requested review");
         watch.Observe(new JsonObject { ["hp"] = 100, ["dead"] = false, ["suffocating"] = true });
         Check(watch.HasInterrupting, "inventory advisory weakened actual suffocation handling");
+        watch.Observe(new JsonObject { ["hp"] = 0, ["dead"] = true });
+        watch.ResolveSurvivalNotices(dead: true, suffocating: false);
+        Check(watch.HasRecoveryBlocker, "death released execution before respawn");
+        watch.ResolveSurvivalNotices(dead: false, suffocating: true);
+        Check(watch.HasRecoveryBlocker, "respawn released a still-active suffocation event");
+        watch.ResolveSurvivalNotices(dead: false, suffocating: false);
+        Check(!watch.HasRecoveryBlocker && watch.Take().Any(e => e["kind"]?.ToString() == "player_died"
+            && e["wake_deferred"]?.GetValue<bool>() == true), "resolved death still blocked recovery or lost its evidence");
         Console.WriteLine("PASS: full inventory requests parallel review while movement and safety handling remain active");
     }
 

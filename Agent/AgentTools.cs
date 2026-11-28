@@ -454,6 +454,8 @@ public static partial class AgentTools
 
     internal static void ContinueActionFrame(CancellationToken token, bool allowIdleAction)
     {
+        var player = Main.LocalPlayer;
+        Watches.ResolveSurvivalNotices(player.dead, player.suffocating);
         ContinuePreparedNode(token);
         if (allowIdleAction) ContinueIdleAction(token);
         ObserveContinuity();

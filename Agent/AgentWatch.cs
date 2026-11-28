@@ -224,12 +224,20 @@ public sealed class AgentWatch
                 notice["wake_deferred"] = true;
                 notice["deferred_reason"] = "node_execution_restarted";
             }
-            else if (!dead && (notice["kind"]?.ToString() == "player_died"
-                || notice["kind"]?.ToString() == "suffocating" && !suffocating))
-            {
-                notice["wake_deferred"] = true;
-                notice["deferred_reason"] = "danger_resolved_before_execution";
-            }
+        }
+        ResolveSurvivalNotices(dead, suffocating);
+    }
+
+    internal void ResolveSurvivalNotices(bool dead, bool suffocating)
+    {
+        if (dead) return;
+        foreach (var notice in pending)
+        {
+            if (notice["wake_deferred"]?.GetValue<bool>() == true
+                || !(notice["kind"]?.ToString() == "player_died"
+                    || notice["kind"]?.ToString() == "suffocating" && !suffocating)) continue;
+            notice["wake_deferred"] = true;
+            notice["deferred_reason"] = "danger_resolved_before_execution";
         }
     }
 
