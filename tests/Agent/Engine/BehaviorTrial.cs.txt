@@ -67,6 +67,15 @@ public sealed class HostedQueenShotTrace : GlobalProjectile
 public sealed class HostedQueenDeathGate : ModPlayer
 {
     internal static bool Armed;
+    internal static Player Observer;
+
+    public override void ResetEffects()
+    {
+        if (Player != Observer) return;
+        Player.invis = true;
+        Player.creativeGodMode = true;
+        Player.aggro = -10000;
+    }
 
     public override void OnHurt(Player.HurtInfo info)
     {
@@ -7256,19 +7265,23 @@ public sealed partial class BehaviorTrial : ModSystem
     async Task SoloHostedQueenTrial()
     {
         const string objective = "/goal 去丛林地下采集并使用生命水晶，把最大生命提高到300，顺路开箱。采集材料制作荆棘旋刃，找到天然蜂巢，在蜂巢里搭平台，召唤并使用荆棘旋刃击败蜂王。自己完成，主角色在出生点观察。";
+        const string progressionObjective = "/goal 从零开始开荒，尽可能推进游戏进度。自行收集材料建基地并让 NPC 入住，探索并使用生命水晶，获取沿途宝藏，准备合适的武器、装备和场地后逐步击败 Boss。自行通过 wiki_search 和 wiki_page 核对 Boss、武器和召唤推荐。根据实地地形建造战斗平台，并在现有行动执行期间准备下一步。单个 Boss 被击败后继续推进。";
+        bool freshProgression = Environment.GetEnvironmentVariable("TB_HOSTED_FRESH_PROGRESSION") == "1";
         bool combatOnly = Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN_COMBAT_ONLY") == "1";
         bool coverHoney = combatOnly && Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN_SOLID_COVER") == "1";
         var clock = Stopwatch.StartNew();
         var setup = await OnMain(() =>
         {
             bool resumed = HostedBot.Player != null;
-            if (NPC.downedQueenBee || jungleSpawn?["found"]?.GetValue<bool>() != true || !resumed && !HostedBot.Create())
-                throw new InvalidOperationException("fresh jungle world and a single hosted actor required");
+            if (NPC.downedQueenBee || (freshProgression ? resumed : jungleSpawn?["found"]?.GetValue<bool>() != true)
+                || !resumed && !HostedBot.Create())
+                throw new InvalidOperationException("fresh world and a single hosted actor required");
             var human = Main.LocalPlayer;
             var bot = HostedBot.Player;
             if (Main.player.Count(player => player.active) != 2)
                 throw new InvalidOperationException("hosted queen trial requires exactly one bot and one observing player");
-            if (!resumed)
+            if (freshProgression) HostedQueenDeathGate.Observer = human;
+            if (!resumed && !freshProgression)
             {
                 int x = jungleSpawn["x"].GetValue<int>(), y = jungleSpawn["y"].GetValue<int>() + 1;
                 var start = new Vector2(x * 16 + 8 - bot.width / 2f, y * 16 - bot.height);
@@ -7469,7 +7482,7 @@ public sealed partial class BehaviorTrial : ModSystem
         int deathsBeforeFight = await OnMain(() =>
         {
             var bot = setup.Bot;
-            HostedQueenDeathGate.Armed = true;
+            HostedQueenDeathGate.Armed = !freshProgression;
             if (Environment.GetEnvironmentVariable("TB_BOSS_INPUT_TRACE") == "1") DiagLog.Trace = true;
             if (combatOnly)
             {
@@ -7517,8 +7530,8 @@ public sealed partial class BehaviorTrial : ModSystem
                 }
                 else NativeAgent.Submit("/goal 用荆棘旋刃击败已经在蜂巢里的蜂王。立刻战斗。");
             }
-            else NativeAgent.Submit(setup.Resumed && Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN_REPLAN") != "1"
-                ? "resume" : objective);
+            else NativeAgent.Submit(freshProgression ? progressionObjective
+                : setup.Resumed && Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN_REPLAN") != "1" ? "resume" : objective);
             return bot.numberOfDeathsPVE;
         });
         using var journal = new StreamWriter(Path.Combine(Main.SavePath, "hosted-queen-samples.jsonl"), append: setup.Resumed) { AutoFlush = true };
@@ -7542,6 +7555,12 @@ public sealed partial class BehaviorTrial : ModSystem
                     ["chakram"] = setup.Bot.CountItem(ItemID.ThornChakram),
                     ["stingers"] = setup.Bot.CountItem(ItemID.Stinger), ["spores"] = setup.Bot.CountItem(ItemID.JungleSpores),
                     ["human_move_px"] = Vector2.Distance(setup.Human.position, setup.HumanStart),
+                    ["observer_invisible"] = setup.Human.invis, ["observer_invulnerable"] = setup.Human.creativeGodMode,
+                    ["housed_npcs"] = new JsonArray(Main.npc.Where(npc => npc.active && npc.townNPC && !npc.homeless)
+                        .Select(npc => (JsonNode)JsonValue.Create(npc.TypeName)).ToArray()),
+                    ["bosses"] = new JsonObject { ["eye"] = NPC.downedBoss1, ["evil_biome"] = NPC.downedBoss2,
+                        ["skeletron"] = NPC.downedBoss3, ["hardmode"] = Main.hardMode, ["mechanical"] = NPC.downedMechBossAny,
+                        ["plantera"] = NPC.downedPlantBoss, ["moon_lord"] = NPC.downedMoonlord },
                     ["queen_alive"] = NPC.AnyNPCs(NPCID.QueenBee), ["queen_defeated"] = NPC.downedQueenBee,
                     ["active_queens"] = Main.npc.Count(npc => npc.active && npc.type == NPCID.QueenBee),
                     ["native_queen_kills"] = HostedQueenProof.Kills, ["bot_damage"] = HostedQueenProof.BotDamage,
@@ -7553,20 +7572,20 @@ public sealed partial class BehaviorTrial : ModSystem
                 journal.WriteLine(report.ToJsonString());
                 if (combatOnly && report["active_queens"].GetValue<int>() > 1)
                     throw new InvalidOperationException("expected a single Queen Bee in the combat-only trial: " + report.ToJsonString());
-                if (report["dead"].GetValue<bool>() || report["deaths"].GetValue<int>() > deathsBeforeFight)
+                if (!freshProgression && (report["dead"].GetValue<bool>() || report["deaths"].GetValue<int>() > deathsBeforeFight))
                     throw new InvalidOperationException("bot died in Queen Bee trial: " + report.ToJsonString());
                 if (requireContinuousAction && report["action_frame_audit"]?["gaps_over_2s"]?.GetValue<int>() != 0)
                     throw new InvalidOperationException("continuity audit missing or action pause exceeded two seconds: " + report.ToJsonString());
                 if (report["observed_actor"]?.GetValue<int>() != setup.Bot.whoAmI)
                     throw new InvalidOperationException("agent state observed the wrong player");
-                if (report["queen_defeated"].GetValue<bool>() && HostedQueenProof.Kills > 0
+                if (!freshProgression && report["queen_defeated"].GetValue<bool>() && HostedQueenProof.Kills > 0
                     && HostedQueenProof.HumanDamage == 0)
                 {
                     File.WriteAllText(Path.Combine(Main.SavePath, "hosted-queen-result.json"), report.ToJsonString());
                     Console.WriteLine("HOSTED_QUEEN_PASS " + report.ToJsonString());
                     return;
                 }
-                if (report["status"].ToString() is "failed" or "needs_repair")
+                if (report["status"].ToString() is "failed" or "needs_repair" or "budgetLimited")
                     throw new InvalidOperationException("agent stopped before the boss kill: " + report.ToJsonString());
                 if (clock.Elapsed >= nextCheckpoint && checkpoint.IsCompleted && !report["queen_alive"].GetValue<bool>())
                 {
