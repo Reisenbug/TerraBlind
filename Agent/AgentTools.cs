@@ -1531,6 +1531,10 @@ public static partial class AgentTools
     static bool? requestedBossControl;
     static (int Boss, int Weapon, ulong Since, bool Reported)? bossAttackBlocked;
     internal static bool HasBossControlOverride => bossBefore != null;
+    static NPC NearbyBoss(Player player) => Main.npc.FirstOrDefault(npc => npc is { active: true, boss: true, life: > 0 }
+        && Math.Abs(npc.Center.X - player.Center.X) + Math.Abs(npc.Center.Y - player.Center.Y) <= 200 * 16);
+    static bool PreserveActiveBoss() => RequiresContinuousGoal && Main.LocalPlayer is { active: true, dead: false } player
+        && NearbyBoss(player) != null;
     internal static void ObserveBossControl(bool processing)
     {
         var player = Main.LocalPlayer;
@@ -1538,8 +1542,7 @@ public static partial class AgentTools
             || requestedBossControl == false || PvpDuel.Active || PlayerCombat.Active
             || !AgentPermissions.CanAttack(delegated: true) && !AgentPermissions.CanDodge(delegated: true))
         { bossAttackBlocked = null; return; }
-        var boss = Main.npc.FirstOrDefault(npc => npc is { active: true, boss: true, life: > 0 }
-            && Math.Abs(npc.Center.X - player.Center.X) + Math.Abs(npc.Center.Y - player.Center.Y) <= 200 * 16);
+        var boss = NearbyBoss(player);
         if (boss == null || !Combat.Enabled || !AgentPermissions.Attack
             || Combat.Last is not ("no firing solution" or "flail out of reach" or "no usable boss weapon")) bossAttackBlocked = null;
         else
@@ -1576,7 +1579,7 @@ public static partial class AgentTools
             if (owns() && !ContactEscapeActive)
             {
                 if (tool == "fight") FightCoordinator.Stop();
-                else StopInputs(preserveAttack: Actions.HasAttack);
+                else StopInputs(preserveAttack: Actions.HasAttack, preserveBoss: PreserveActiveBoss());
             }
             return true;
         }, default),
@@ -1692,7 +1695,7 @@ public static partial class AgentTools
         StopInputs();
     }
 
-    internal static void StopInputs(bool preserveAttack = false, bool suspendHellConstruction = false)
+    internal static void StopInputs(bool preserveAttack = false, bool suspendHellConstruction = false, bool preserveBoss = false)
     {
         var interrupted = suspendHellConstruction && ControlSession.Tool == "hell_run"
             ? StateSnapshotPlayer.CaptureHellConstruction() : null;
@@ -1701,7 +1704,7 @@ public static partial class AgentTools
         if (interrupted != null) StateSnapshotPlayer.RetainHellConstruction(interrupted);
         if (!preserveAttack) FightCoordinator.Stop();
         ReplaySystem.Stop(); KeyPress.Clear();
-        Combat.Stop(); Dodge.Stop();
+        if (!preserveBoss) { Combat.Stop(); Dodge.Stop(); }
         PlayerCombat.Stop();
         PvpDuel.Stop();
         StateSpacePlanner.PreserveTerrain = false;
@@ -3151,7 +3154,7 @@ public static partial class AgentTools
                         async cleanupToken => await NativeAgent.OnMain(() =>
                         {
                             if (ContactEscapeActive) return true;
-                            if (queuedScript) StopInputs(preserveAttack: Actions.HasAttack);
+                            if (queuedScript) StopInputs(preserveAttack: Actions.HasAttack, preserveBoss: PreserveActiveBoss());
                             else Stop();
                             return true;
                         }, cleanupToken), token, workflow,
