@@ -7144,6 +7144,7 @@ public sealed partial class BehaviorTrial : ModSystem
     async Task SoloHostedQueenTrial()
     {
         const string objective = "/goal 去丛林地下采集并使用生命水晶，把最大生命提高到300，顺路开箱。采集材料制作荆棘旋刃，找到天然蜂巢，在蜂巢里搭平台，召唤并使用荆棘旋刃击败蜂王。自己完成，主角色在出生点观察。";
+        bool combatOnly = Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN_COMBAT_ONLY") == "1";
         var clock = Stopwatch.StartNew();
         var setup = await OnMain(() =>
         {
@@ -7352,7 +7353,22 @@ public sealed partial class BehaviorTrial : ModSystem
                 await Task.Delay(60, timeout.Token);
             }
         }
-        await OnMain(() => { NativeAgent.Submit(setup.Resumed ? "resume" : objective); return true; });
+        int deathsBeforeFight = await OnMain(() =>
+        {
+            var bot = setup.Bot;
+            if (combatOnly)
+            {
+                if (!setup.Resumed || bot.dead || bot.ConsumedLifeCrystals < 10 || bot.CountItem(ItemID.ThornChakram) == 0)
+                    throw new InvalidOperationException("combat-only trial requires the prepared hive checkpoint");
+                int index = NPC.NewNPC(new EntitySource_Misc("HostedQueenCombatOnly"),
+                    (int)bot.Center.X, (int)bot.Center.Y - 96, NPCID.QueenBee);
+                if (index >= Main.maxNPCs) throw new InvalidOperationException("Queen Bee spawn failed");
+                Main.npc[index].target = bot.whoAmI;
+                NativeAgent.Submit("/goal 用荆棘旋刃击败已经在蜂巢里的蜂王。立刻战斗。");
+            }
+            else NativeAgent.Submit(setup.Resumed ? "resume" : objective);
+            return bot.numberOfDeathsPVE;
+        });
         using var journal = new StreamWriter(Path.Combine(Main.SavePath, "hosted-queen-samples.jsonl"), append: setup.Resumed) { AutoFlush = true };
         bool requireContinuousAction = Environment.GetEnvironmentVariable("TB_ACTION_GAP_GATE") == "1";
         TimeSpan nextCheckpoint = TimeSpan.FromMinutes(1);
@@ -7382,6 +7398,9 @@ public sealed partial class BehaviorTrial : ModSystem
                     ["continuity"] = state["execution_continuity"]?.DeepClone(), ["action_frame_audit"] = state["action_frame_audit"]?.DeepClone()
                 });
                 journal.WriteLine(report.ToJsonString());
+                if ((combatOnly || report["queen_alive"]?.GetValue<bool>() == true)
+                    && report["deaths"].GetValue<int>() > deathsBeforeFight)
+                    throw new InvalidOperationException("bot died in Queen Bee trial: " + report.ToJsonString());
                 if (requireContinuousAction && report["action_frame_audit"]?["gaps_over_2s"]?.GetValue<int>() != 0)
                     throw new InvalidOperationException("continuity audit missing or action pause exceeded two seconds: " + report.ToJsonString());
                 if (report["observed_actor"]?.GetValue<int>() != setup.Bot.whoAmI)
