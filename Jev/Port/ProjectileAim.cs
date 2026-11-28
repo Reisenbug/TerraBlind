@@ -73,8 +73,9 @@ public sealed class ProjectileAim : IAttackDriver
                 || !FightCoordinator.CanHitTargetFrom(player, weapon, origin, target)) return false;
         }
         Cursor.AimPx(target.X, target.Y);
-        player.controlUseItem = true;
-        Status = "firing";
+        player.controlUseItem = type != ProjectileID.ThornChakram || player.releaseUseItem
+            && player.ownedProjectileCounts[type] == 0;
+        Status = player.controlUseItem ? "firing" : "waiting for chakram release";
         return true;
     }
 

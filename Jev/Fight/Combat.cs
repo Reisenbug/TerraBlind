@@ -327,7 +327,10 @@ namespace TerraBlind
 					+ $"release={p.releaseUseItem} delay={p.delayUseItem} time={p.itemTime} aim={aim}");
 			// 【看 itemAnimation 不看 itemTime】。itemTime 是整个使用周期(星怒要等星星落完),
 			// 拿它当条件就是挥一下等一轮。动画结束就能再挥,这才是连挥
-			if (p.itemAnimation == 0) p.controlUseItem = true;
+			if (p.HeldItem.shoot == ProjectileID.ThornChakram)
+				p.controlUseItem = p.itemAnimation == 0 && p.releaseUseItem
+					&& p.ownedProjectileCounts[ProjectileID.ThornChakram] == 0;
+			else if (p.itemAnimation == 0) p.controlUseItem = true;
 			// 【比的是上次记过的目标,不是 _target】。_target 在上面已经改成 n 了,拿它比永远相等
 			if (_loggedTarget != n || !_swinging)
 			{
