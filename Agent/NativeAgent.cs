@@ -1118,6 +1118,8 @@ public class NativeAgent : ModSystem
                 JsonObject final = null;
                 if (goalOptions != null)
                 {
+                    while (await OnMain(AgentTools.ContinueDelegatedBossFight, token))
+                        await Task.Delay(200, token);
                     final = await codex.CompleteGoal(ct => OnMain(() =>
                     {
                         var verified = AgentTools.Plan.VerifyFinal(AgentTaskEvidence.Measure);

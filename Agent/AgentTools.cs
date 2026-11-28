@@ -1557,6 +1557,26 @@ public static partial class AgentTools
         && Math.Abs(npc.Center.X - player.Center.X) + Math.Abs(npc.Center.Y - player.Center.Y) <= 200 * 16);
     static bool PreserveActiveBoss() => RequiresContinuousGoal && Main.LocalPlayer is { active: true, dead: false } player
         && NearbyBoss(player) != null;
+
+    internal static bool ContinueDelegatedBossFight()
+    {
+        if (Main.gameMenu || Manual.On || !Dodge.Enabled || !Combat.Enabled ||
+            !AgentPermissions.CanAttack(delegated: true) || Main.LocalPlayer is not { active: true, dead: false } player ||
+            Plan.CurrentNodeId is not string nodeId) return false;
+        var step = Plan.Snapshot()["steps"].AsArray().FirstOrDefault(node => Text(node.AsObject(), "id") == nodeId);
+        if (step?["conditions"] is not JsonArray conditions) return false;
+        var pendingKills = conditions.Where(condition => condition["kind"]?.ToString() == "npc_kills" &&
+            AgentTaskEvidence.Measure(condition.AsObject()) - condition["baseline"].GetValue<int>() < condition["count"].GetValue<int>())
+            .Select(condition => condition["type"].GetValue<int>()).ToArray();
+        if (pendingKills.Length == 0)
+        {
+            if (conditions.Any(condition => condition["kind"]?.ToString() == "npc_kills") && !Actions.HasActive)
+                Plan.Advance(nodeId, AgentTaskEvidence.Measure);
+            return false;
+        }
+        return Main.npc.Any(npc => npc is { active: true, boss: true, life: > 0 } && pendingKills.Contains(npc.type)
+            && Math.Abs(npc.Center.X - player.Center.X) + Math.Abs(npc.Center.Y - player.Center.Y) <= 200 * 16);
+    }
     internal static void ObserveBossControl(bool processing)
     {
         var player = Main.LocalPlayer;
