@@ -249,8 +249,11 @@ namespace TerraBlind
         {
             bool directed = VanillaNavBridge.RegionsEnabled || System.Math.Max(System.Math.Abs(gx - sx), System.Math.Abs(gy - sy)) > 120;
             var field = BuildField(gx, gy, sx, sy, false, directed, miningTool);
+            if (field.Count == 1 || field.ContainsKey((sx, sy))) return field;
+            if (System.Math.Abs(gx - sx) + System.Math.Abs(gy - sy) < 384)
+                field = BuildField(gx, gy, sx, sy, true, true, miningTool, 120);
             if (!field.ContainsKey((sx, sy)))
-                field = BuildField(gx, gy, sx, sy, true, directed, miningTool);
+                field = BuildField(gx, gy, sx, sy, true, true, miningTool);
             return field;
         }
 
@@ -290,13 +293,13 @@ namespace TerraBlind
             => BuildField(gx, gy, sx, sy, bigMargin, stopAtStart, ReadMiningTool());
 
         static Dictionary<(int, int), int> BuildField(int gx, int gy, int sx, int sy, bool bigMargin, bool stopAtStart,
-            (int power, float swingFrames) miningTool)
+            (int power, float swingFrames) miningTool, int maxMargin = FieldMargin)
         {
             // 只按【当前这把镐】给挖掘定价:一律按能挖算,线会直接穿过神庙(Picksaw 之前挖不动),
             // 边全被拒,只剩回头路,循环。
             // 边距按段长缩放:固定 120 时相隔 10 格的两个宝藏也要 flood 250x250,串起来就是好几秒。
             int span = System.Math.Abs(sx - gx) + System.Math.Abs(sy - gy);
-            int m = bigMargin ? FieldMargin : System.Math.Min(120, 24 + span / 4);
+            int m = bigMargin ? maxMargin : System.Math.Min(120, 24 + span / 4);
             int minX = System.Math.Max(0, System.Math.Min(sx, gx) - m), maxX = System.Math.Min(Main.maxTilesX - 1, System.Math.Max(sx, gx) + m);
             int minY = System.Math.Max(0, System.Math.Min(sy, gy) - m), maxY = System.Math.Min(Main.maxTilesY - 1, System.Math.Max(sy, gy) + m);
 
