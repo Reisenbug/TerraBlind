@@ -6419,7 +6419,7 @@ static class RuntimeTests
         bool wasComputing = RecedingNav.ComputingRoute;
         try
         {
-            foreach (string scenario in new[] { "stationary_prefetch", "saved_failure", "inline_tool_return", "inline_continue", "inline_pending_handle", "inline_partial", "superseded", "prepared", "native_receipt", "receipt_done", "observed_outcome", "refused_wait", "late", "blocked", "stale", "verified", "inline", "inline_blocked", "chained", "failed", "inline_failed" })
+            foreach (string scenario in new[] { "stationary_prefetch", "saved_failure", "scoped_review", "inline_tool_return", "inline_continue", "inline_pending_handle", "inline_partial", "superseded", "prepared", "native_receipt", "receipt_done", "observed_outcome", "refused_wait", "late", "blocked", "stale", "verified", "inline", "inline_blocked", "chained", "failed", "inline_failed" })
             {
                 AgentTools.Actions.Reset(); AgentTools.Plan.Reset(); AgentTools.NewTask(); AgentTools.Workflows.Clear();
                 Game.LocalPlayer.statLifeMax = 100;
@@ -6428,7 +6428,8 @@ static class RuntimeTests
                 RecedingNav.ComputingRoute = stationary;
                 int starts = 0;
                 int finishThrough = 0;
-                bool failed = scenario is "failed" or "inline_failed" or "saved_failure";
+                bool savedRecovery = scenario is "saved_failure" or "scoped_review";
+                bool failed = savedRecovery || scenario is "failed" or "inline_failed";
                 int lastDestination = 0;
                 HttpServerSystem.Handler = (path, body) =>
                 {
@@ -6453,7 +6454,7 @@ static class RuntimeTests
                 {
                     "inline_tool_return" => "return " + travel,
                     "inline_continue" => travel + "return {status:'continue',life:100,stingers:2};",
-                    "saved_failure" => travel + "return {status:'continue'};",
+                    "saved_failure" or "scoped_review" => travel + "return {status:'continue'};",
                     "inline_pending_handle" => travel + "return {done:true,handle:'pending'};",
                     "inline_partial" => travel + "return {done:true,outcome:'partial'};",
                     "native_receipt" => travel + "return {outcome:'done',reason:'looted'};",
@@ -6469,25 +6470,32 @@ static class RuntimeTests
                      "script":"return tool('action_start',{tool:'nav_to',args:{x:24,y:34}});",
                      "conditions":[{"kind":"permanent_health","count":220}]}
                     """));
-                if (scenario == "saved_failure")
+                if (savedRecovery)
                     plan["steps"][0]["on_failure"] = "if(failure.tool!=='nav_to'||failure.result.outcome!=='no_progress')throw Error('missing child failure');return tool('nav_to',{x:18,y:34});";
+                if (scenario == "scoped_review") plan["steps"].AsArray().Add(JsonNode.Parse("""
+                    {"id":"scout","description":"Check the other tunnel","depends_on":[],
+                     "script":"return tool('nav_to',{x:20,y:34});","conditions":[{"kind":"permanent_health","count":220}]}
+                    """));
                 AgentTools.Plan.Create(plan, AgentTaskEvidence.Measure);
                 bool inline = scenario.StartsWith("inline", StringComparison.Ordinal);
                 var execution = AgentTools.Execute("run_script", new JsonObject { ["task_node"] = "prepare", ["background"] = !inline }, default);
                 if (!inline) await Execute(execution);
                 await PumpUntil(() => starts == 1);
-                if (scenario == "saved_failure")
+                if (savedRecovery)
                 {
                     finishThrough = 1;
                     await PumpUntil(() => !AgentTools.Actions.HasPrimaryControl);
                     var receipt = AgentTools.Actions.LatestFinishedPrimary();
                     Check(receipt["status"].ToString() == "completed" && receipt["result"]["failure"] != null,
                         "the wrapper did not retain the concealed child failure: " + receipt);
+                    if (scenario == "scoped_review")
+                        AgentTools.Watches.RequestForNode("review the failed approach", null, "prepare");
                     AgentTools.ContinuePreparedNode(default);
                     await PumpUntil(() => starts == 2);
-                    Check(lastDestination == 18 && AgentTools.Plan.Incomplete, "saved recovery did not take over the unverified node");
+                    Check(lastDestination == (scenario == "scoped_review" ? 20 : 18) && AgentTools.Plan.Incomplete,
+                        "a failed action did not hand off to saved recovery or to the independent node");
                     AgentTools.Stop(); await PumpUntil(() => !AgentTools.Actions.HasActive);
-                    Console.WriteLine("PASS: saved recovery runs for a completed script with a recoverable child failure");
+                    Console.WriteLine($"PASS: failed child handoff dispatched without a model response ({scenario})");
                     continue;
                 }
                 var preparationHost = stationary ? new NativeAgent() : null;

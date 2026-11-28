@@ -786,7 +786,11 @@ public static partial class AgentTools
             bool recover = currentRevision && nextAction.OnFailure != null
                 && (action["tool"]?.ToString() == "run_script" || action["script_invocation"]?.GetValue<long>() is not > 0
                     ? RecoverableFollowupFailure(action["result"]) : lastInlineHandoff.RecoverableFailure);
-            if ((compatible || recover) && (Watches.BlocksRecoveryFor(owner) || Main.LocalPlayer.suffocating)) return;
+            if ((compatible || recover) && (Watches.BlocksRecoveryFor(owner) || Main.LocalPlayer.suffocating))
+            {
+                StartUntriedReadyNode(token);
+                return;
+            }
             preparedFollowup = null;
             if (recover)
             {
@@ -816,7 +820,11 @@ public static partial class AgentTools
         if (!verified && recoveryNeeded && !string.IsNullOrWhiteSpace(recovery)
             && (!recoveredActions.TryGetValue(recoveryKey, out string recovered) || recovered != recovery))
         {
-            if (Watches.BlocksRecoveryFor(owner) || Main.LocalPlayer.suffocating) return;
+            if (Watches.BlocksRecoveryFor(owner) || Main.LocalPlayer.suffocating)
+            {
+                StartUntriedReadyNode(token);
+                return;
+            }
             recoveredActions[recoveryKey] = recovery;
             continuedActions.Add(attempt);
             StartPreparedNode(owner, handle, token, recovery);
