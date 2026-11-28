@@ -7145,6 +7145,7 @@ public sealed partial class BehaviorTrial : ModSystem
     {
         const string objective = "/goal 去丛林地下采集并使用生命水晶，把最大生命提高到300，顺路开箱。采集材料制作荆棘旋刃，找到天然蜂巢，在蜂巢里搭平台，召唤并使用荆棘旋刃击败蜂王。自己完成，主角色在出生点观察。";
         bool combatOnly = Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN_COMBAT_ONLY") == "1";
+        bool coverHoney = combatOnly && Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN_SOLID_COVER") == "1";
         var clock = Stopwatch.StartNew();
         var setup = await OnMain(() =>
         {
@@ -7360,6 +7361,29 @@ public sealed partial class BehaviorTrial : ModSystem
             {
                 if (!setup.Resumed || bot.dead || bot.ConsumedLifeCrystals < 10 || bot.CountItem(ItemID.ThornChakram) == 0)
                     throw new InvalidOperationException("combat-only trial requires the prepared hive checkpoint");
+                if (coverHoney)
+                {
+                    int startX = (int)(bot.Center.X / 16f), startY = (int)(bot.Bottom.Y / 16f);
+                    int covered = 0;
+                    for (int x = startX - 48; x <= startX + 48; x++)
+                    for (int y = startY; y <= startY + 64; y++)
+                    {
+                        if (!WorldGen.InWorld(x, y, 4)) break;
+                        Tile tile = Main.tile[x, y];
+                        if (tile.HasTile && Main.tileSolid[tile.TileType] && !Main.tileSolidTop[tile.TileType]) break;
+                        if (tile.LiquidType != LiquidID.Honey || tile.LiquidAmount == 0) continue;
+                        if (!tile.HasTile)
+                        {
+                            tile.LiquidAmount = 0;
+                            tile.ResetToType(TileID.Stone);
+                            WorldGen.SquareTileFrame(x, y);
+                            covered++;
+                        }
+                        break;
+                    }
+                    if (covered == 0) throw new InvalidOperationException("no exposed honey to cover");
+                    Console.WriteLine($"HOSTED_QUEEN_SOLID_COVER tiles={covered}");
+                }
                 int index = NPC.NewNPC(new EntitySource_Misc("HostedQueenCombatOnly"),
                     (int)bot.Center.X, (int)bot.Center.Y - 96, NPCID.QueenBee);
                 if (index >= Main.maxNPCs) throw new InvalidOperationException("Queen Bee spawn failed");
