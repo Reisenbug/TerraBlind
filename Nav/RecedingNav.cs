@@ -803,6 +803,14 @@ namespace TerraBlind
                 }
                 if (!StateSpacePlanner.ExecRunning && !hit && StateSpacePlanner.RepeatedLanding(cell, f))
                 {
+                    if (!StateSpacePlanner.ExecRunning && !StateSpacePlanner.PreserveTerrain && cell.Item2 < _goalWy
+                        && StateSpacePlanner.PlanPlatformDescent(p, _goalWx) is { } descent)
+                    {
+                        DiagLog.Write($"[recede-platform-descent] from={cell} to=({descent.GoalWx},{descent.GoalWy}) reason=closed_cycle");
+                        StuckSentinel.Reset();
+                        DispatchLegacy(descent, cell);
+                        return;
+                    }
                     RecoverNoProgress(p, cell, "repeated_missed_landing");
                     return;
                 }
