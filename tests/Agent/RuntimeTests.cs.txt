@@ -1051,7 +1051,8 @@ static class RuntimeTests
         try
         {
             player.active = true; player.dead = false; player.statLifeMax = 100;
-            Game.npc[0] = new Terraria.NPC { active = true, boss = true, position = player.position };
+            Game.npc[0] = new Terraria.NPC { active = true, boss = true,
+                position = new Microsoft.Xna.Framework.Vector2(player.position.X, player.position.Y) };
             player.inventory[49] = new Terraria.Item();
             player.inventory[49].SetDefaults(Terraria.ID.ItemID.LifeCrystal);
             player.inventory[49].stack = 1;
