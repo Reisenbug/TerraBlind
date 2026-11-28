@@ -5122,6 +5122,7 @@ static class RuntimeTests
             foreach (bool verified in new[] { true, false })
             foreach (bool script in new[] { false, true })
             foreach (bool pause in verified && script ? new[] { false, true } : new[] { false })
+            foreach (bool independent in verified ? new[] { false } : new[] { false, true })
             {
                 AgentTools.Actions.Reset(); AgentTools.Plan.Reset(); AgentTools.Watches.Reset();
                 Game.LocalPlayer.statLifeMax = verified ? 100 : 80;
@@ -5137,13 +5138,15 @@ static class RuntimeTests
                     return (200, path == "/nav_recede_done" ? new JsonObject { ["done"] = arrived }.ToJsonString()
                         : "{\"accepted\":true}");
                 };
-                AgentTools.Plan.Create(JsonNode.Parse("""
+                var plan = JsonNode.Parse("""
                     {"goal":"prepared continuation","mode":"dag","steps":[
                       {"id":"travel","description":"travel","depends_on":[],"script":"return {};",
                        "conditions":[{"kind":"permanent_health","count":100}]},
                       {"id":"collect","description":"collect","depends_on":["travel"],"script":"const s=tool('get_state'); const a=tool('nav_to',{x:16,y:34}); if(!a.done) return a; return tool('nav_to',{x:17,y:34});",
                        "conditions":[{"kind":"item","type":191,"count":1}]}]}
-                    """).AsObject(), _ => 0);
+                    """).AsObject();
+                if (independent) plan["steps"][1]["depends_on"] = new JsonArray();
+                AgentTools.Plan.Create(plan, _ => 0);
                 ActionTasks.NodeContext.Value = "travel";
                 string first = AgentTools.Actions.Start("nav_to", new JsonObject { ["x"] = 12, ["y"] = 34 }, default)["handle"].ToString();
                 ActionTasks.NodeContext.Value = null;
@@ -5157,6 +5160,7 @@ static class RuntimeTests
                 }, default)));
                 string next = queued["value"]?["handle"]?.ToString();
                 Check(next != null && starts == 1 && RecedingNav.Active, "queue submission failed or interrupted navigation: " + queued);
+                Check(!AgentTools.Actions.CurrentNodeWork().Started.Contains("collect"), "a queued node was counted as started");
                 arrived = true;
                 if (pause)
                 {
@@ -5170,13 +5174,15 @@ static class RuntimeTests
                     && a["status"]?.ToString() is not ("running" or "queued")));
                 var result = await Execute(AgentTools.Actions.Query(next, 0, default));
                 var travel = AgentTools.Plan.Snapshot()["steps"][0];
-                if (verified)
-                    Check(starts == (pause ? 4 : script ? 3 : 2) && result["status"].ToString() == "completed" && travel["status"].ToString() == "completed"
+                if (verified || independent)
+                    Check(starts == (pause ? 4 : script ? 3 : 2) && result["status"].ToString() == "completed" && (travel["status"].ToString() == "completed") == verified
                         && result["task_node"].ToString() == "collect", "queued action did not verify and transfer DAG ownership: " + result);
                 else
                     Check(starts == 1 && result["status"].ToString() == "failed" && travel["status"].ToString() != "completed",
                         "action completion bypassed unmet DAG condition: " + result);
-                Console.WriteLine($"DAG_QUEUE verified={verified} script={script} pause={pause} starts={starts} handoff_ms={result["handoff_ms"]}");
+                Check(AgentTools.Actions.CurrentNodeWork().Started.Contains("collect") == (verified || independent),
+                    "a rejected queued node was counted as executed, or running work was missed");
+                Console.WriteLine($"DAG_QUEUE verified={verified} independent={independent} script={script} pause={pause} starts={starts} handoff_ms={result["handoff_ms"]}");
             }
         }
         finally

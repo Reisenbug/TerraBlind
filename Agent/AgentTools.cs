@@ -1579,7 +1579,8 @@ public static partial class AgentTools
             {
                 var predecessor = Plan.Snapshot()["steps"].AsArray().First(s => s["id"]?.ToString() == previous);
                 if (predecessor["status"]?.ToString() != "completed"
-                    && Plan.Advance(previous, AgentTaskEvidence.Measure)["verified"]?.GetValue<bool>() != true)
+                    && Plan.Advance(previous, AgentTaskEvidence.Measure)["verified"]?.GetValue<bool>() != true
+                    && !Plan.Snapshot()["ready_steps"].AsArray().Any(id => id?.ToString() == next))
                     throw new InvalidOperationException("前置动作结束，但DAG节点的实际完成条件尚未满足。");
             }
             Plan.Script(next);

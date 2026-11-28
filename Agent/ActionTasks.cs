@@ -144,7 +144,7 @@ public sealed class ActionTasks
         lock (gate)
         {
             var primary = entries.Values.Where(e => e.TaskSerial == taskSerial && e.Tool != "fight").ToArray();
-            return (primary.Select(e => e.Node).OfType<string>().ToHashSet(),
+            return (primary.Where(e => e.ExecutionStarted > 0).Select(e => e.Node).OfType<string>().ToHashSet(),
                 primary.Any(e => !e.ParkedByReplacement && e.Status is "paused" or "pausing"));
         }
     }
