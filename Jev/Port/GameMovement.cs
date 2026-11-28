@@ -150,6 +150,22 @@ public sealed class GameMovement : IMovementDriver
     private ulong _mountStartTick;
     private ulong _upMountSequence;
 
+    internal static void PreventHoneyPlatformDrop(Player player)
+    {
+        if (!player.controlDown || player.honeyWet || player.ignoreWater || player.gravDir != 1
+            || player.waterWalk || player.waterWalk2 || !GameSensor.HoneyBelow(player).HasValue) return;
+        bool up = Collision.up, down = Collision.down;
+        try
+        {
+            var step = new Vector2(player.velocity.X, Math.Max(1, player.velocity.Y + player.gravity));
+            float catchY = Collision.TileCollision(player.position, step, player.width, player.height, false, false).Y;
+            if (catchY < step.Y && Collision.TileCollision(player.position, step,
+                player.width, player.height, true, true).Y > catchY)
+                player.controlDown = false;
+        }
+        finally { Collision.up = up; Collision.down = down; }
+    }
+
     internal static void PreventHoneyEdgeDrop(Player player)
     {
         if (player.ignoreWater || player.honeyWet || player.waterWalk || player.waterWalk2

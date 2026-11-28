@@ -72,6 +72,18 @@ class Program
         }
         GameMovement.PreventHoneyEdgeDrop(edge);
         Check(edge.controlLeft && !edge.controlRight, "Lateral momentum was not braked before the honey edge");
+        Game.tileSolid[TileID.Platforms] = Game.tileSolidTop[TileID.Platforms] = true;
+        var platform = Game.tile[102, 150];
+        platform.HasTile = true; platform.TileType = TileID.Platforms;
+        edge.position.X = 102 * 16 + 8 - edge.width / 2f;
+        edge.velocity = Vector2.Zero;
+        edge.controlDown = true;
+        GameMovement.PreventHoneyPlatformDrop(edge);
+        Check(!edge.controlDown, "Scripted down input fell through a platform above honey");
+        for (int x = 101; x <= 103; x++) { var liquid = Game.tile[x, 155]; liquid.LiquidAmount = 0; }
+        edge.controlDown = true;
+        GameMovement.PreventHoneyPlatformDrop(edge);
+        Check(edge.controlDown, "Normal platform descent was suppressed");
         for (int y = 124; y <= 130; y++)
         {
             var tile = Game.tile[132, y];

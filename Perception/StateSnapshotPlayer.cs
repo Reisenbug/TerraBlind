@@ -590,6 +590,8 @@ namespace TerraBlind
 				}
 				var beforeFight = (Player.controlLeft, Player.controlRight, Player.controlJump);
 				FightCoordinator.Tick(Player, AgentTools.AutonomyActive, Player.controlUseItem);
+				if (Dodge.Enabled && Dodge.Snapshot != null && AgentTools.AutonomyActive && !Manual.On)
+					JevariaCombat.GameMovement.PreventHoneyPlatformDrop(Player);
 				if (Dodge.OwnsMovement && !Manual.On)
 					JevariaCombat.GameMovement.PreventHoneyEdgeDrop(Player);
 				if (DiagLog.Trace && RecedingNav.Active)
