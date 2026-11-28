@@ -273,7 +273,7 @@ public static class FrameProgram
             frames++; if (keys.Length == 0 && !p.controlUseItem) idleFrames++;
             totalMilliseconds += clock.Elapsed.TotalMilliseconds;
             maxMilliseconds = Math.Max(maxMilliseconds, clock.Elapsed.TotalMilliseconds);
-            return true;
+            return keys.Length > 0 || p.controlUseItem || output["hold_position"]?.GetValue<bool>() == true;
         }
         catch (Exception failure)
         {

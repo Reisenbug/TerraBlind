@@ -1539,7 +1539,7 @@ public static partial class AgentTools
     }
     static (bool Attack, bool Dodge, float Reserve)? bossBefore;
     static bool? requestedBossControl;
-    static (long Invocation, bool? Requested, bool Attack, bool Dodge, bool AutoDodge)? scriptBossOverride;
+    static (long Invocation, bool? Requested, bool Attack, bool Dodge, bool AutoDodge, bool AutoAttack)? scriptBossOverride;
 
     static void RestoreScriptBossControl(long invocation)
     {
@@ -1549,6 +1549,7 @@ public static partial class AgentTools
         Combat.Enabled = saved.Attack;
         Dodge.Enabled = saved.Dodge;
         AgentPermissions.Dodge = saved.AutoDodge;
+        AgentPermissions.Attack = saved.AutoAttack;
     }
     static (int Boss, int Weapon, ulong Since, bool Reported)? bossAttackBlocked;
     internal static bool HasBossControlOverride => bossBefore != null;
@@ -3803,13 +3804,15 @@ public static partial class AgentTools
                             CombatLoadout.SetPreference(weaponType, fallbackType, Bool(args, "contextual_weapon"), weaponNode);
                         else CombatLoadout.AmmoFallbackType = fallbackType;
                     }
-                    if (args["boss_control"] != null || args["auto_dodge"] != null)
+                    if (args["boss_control"] != null || args["auto_dodge"] != null || args["auto_attack"] != null)
                     {
                         if (scriptBossOverride is { } scoped && scoped.Invocation != combatScript)
                             RestoreScriptBossControl(scoped.Invocation);
                         if (scriptBossOverride == null && combatScript != 0 && RequiresContinuousGoal
-                            && (args["boss_control"]?.GetValue<bool>() == false || args["auto_dodge"]?.GetValue<bool>() == false))
-                            scriptBossOverride = (combatScript, requestedBossControl, Combat.Enabled, Dodge.Enabled, AgentPermissions.Dodge);
+                            && (args["boss_control"]?.GetValue<bool>() == false || args["auto_dodge"]?.GetValue<bool>() == false
+                                || args["auto_attack"]?.GetValue<bool>() == false))
+                            scriptBossOverride = (combatScript, requestedBossControl, Combat.Enabled, Dodge.Enabled,
+                                AgentPermissions.Dodge, AgentPermissions.Attack);
                     }
                     if (args["boss_control"] != null)
                     {
