@@ -1499,6 +1499,31 @@ public sealed partial class BehaviorTrial : ModSystem
             Console.WriteLine("STATELESS_RECOVERY_PASS calls=40 persistent_checkpoints=1 native_engine=true model_calls=0");
             return;
         }
+        if (Environment.GetEnvironmentVariable("TB_HONEY_DROP_PROBE") == "1")
+        {
+            await OnMain(() =>
+            {
+                var player = Main.LocalPlayer;
+                int x = Main.spawnTileX, y = (int)Main.worldSurface + 100;
+                for (int col = x - 1; col <= x + 1; col++)
+                for (int row = y; row <= y + 24; row++) Main.tile[col, row].ClearEverything();
+                player.position = new Vector2(x * 16, y * 16 - player.height);
+                player.ignoreWater = false;
+                for (int col = x; col <= x + 1; col++)
+                    Main.tile[col, y].ResetToType(TileID.Platforms);
+                var honey = Main.tile[x, y + 24];
+                honey.LiquidType = LiquidID.Honey;
+                honey.LiquidAmount = byte.MaxValue;
+                float? detected = TerraBlind.JevariaCombat.GameSensor.HoneyBelow(player);
+                if (detected != 24 * 16) throw new Exception($"Deep honey was missed: {detected}");
+                Main.tile[x, y + 12].ResetToType(TileID.Stone);
+                if (TerraBlind.JevariaCombat.GameSensor.HoneyBelow(player) != null)
+                    throw new Exception("Solid footing above honey must stop the scan.");
+                Console.WriteLine($"HONEY_DROP_PASS depth_pixels={detected} model_calls=0");
+                return true;
+            });
+            return;
+        }
         if (Environment.GetEnvironmentVariable("TB_FALL_SAFETY_PROBE") == "1")
         {
             await OnMain(() =>
