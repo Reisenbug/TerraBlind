@@ -748,7 +748,7 @@ public static partial class AgentTools
             string ready = pendingNode;
             var pendingStep = pendingPlan["steps"].AsArray().FirstOrDefault(step => step["id"]?.ToString() == ready);
             if (pendingStep == null || !CanRunPreparedNode(pendingStep) || DeferredNode(pendingStep)
-                || Watches.BlocksRecoveryFor(ready) || Plan.NeedsPreparation(ready, AgentTaskEvidence.Measure))
+                || Watches.BlocksPreparedHandoffFor(ready) || Plan.NeedsPreparation(ready, AgentTaskEvidence.Measure))
                 ready = NextPreparedNode(pendingPlan, allowPreparation: false);
             if (ready == null)
             {
@@ -794,7 +794,7 @@ public static partial class AgentTools
             bool recover = currentRevision && nextAction.OnFailure != null
                 && (action["tool"]?.ToString() == "run_script" || action["script_invocation"]?.GetValue<long>() is not > 0
                     ? RecoverableFollowupFailure(action["result"]) : lastInlineHandoff.RecoverableFailure);
-            if ((compatible || recover) && (Watches.BlocksRecoveryFor(owner) || Main.LocalPlayer.suffocating))
+            if ((compatible || recover) && (Watches.BlocksPreparedHandoffFor(owner) || Main.LocalPlayer.suffocating))
             {
                 StartUntriedReadyNode(token);
                 return;
@@ -828,7 +828,7 @@ public static partial class AgentTools
         if (!verified && recoveryNeeded && !string.IsNullOrWhiteSpace(recovery)
             && (!recoveredActions.TryGetValue(recoveryKey, out string recovered) || recovered != recovery))
         {
-            if (Watches.BlocksRecoveryFor(owner) || Main.LocalPlayer.suffocating)
+            if (Watches.BlocksPreparedHandoffFor(owner) || Main.LocalPlayer.suffocating)
             {
                 StartUntriedReadyNode(token);
                 return;
@@ -855,7 +855,7 @@ public static partial class AgentTools
         string next = verified ? NextPreparedNode(plan) : owner;
         if (next == null || !plan["ready_steps"].AsArray().Any(n => n?.ToString() == next)) return;
         bool needsPreparation = Plan.NeedsPreparation(next, AgentTaskEvidence.Measure);
-        if (Watches.BlocksRecoveryFor(next) || needsPreparation)
+        if (Watches.BlocksPreparedHandoffFor(next) || needsPreparation)
         {
             pendingNode = next;
             LastContinuation = new JsonObject { ["after_handle"] = handle, ["task_node"] = next,
@@ -897,7 +897,7 @@ public static partial class AgentTools
         foreach (var step in plan["steps"].AsArray())
         {
             string id = step["id"].ToString(), workflowId = step["workflow"].ToString();
-            if (!ready.Contains(id) || Watches.BlocksRecoveryFor(id) || DeferredNode(step) || Plan.NeedsPreparation(id, AgentTaskEvidence.Measure)
+            if (!ready.Contains(id) || Watches.BlocksPreparedHandoffFor(id) || DeferredNode(step) || Plan.NeedsPreparation(id, AgentTaskEvidence.Measure)
                 || !AgentScript.ContainsInput(step["script"].ToString())
                 || continuedActions.Contains("idle:" + id + ":" + StepVersion(step))) continue;
             Workflows.TryGetValue(workflowId, out var workflow);
@@ -951,7 +951,7 @@ public static partial class AgentTools
 
     static IdleOption IdleHealthOption(string node, Player player)
     {
-        if (Watches.BlocksRecoveryFor(node)) return null;
+        if (Watches.BlocksPreparedHandoffFor(node)) return null;
         int goal = Plan.PassingHealthTarget(node, AgentTaskEvidence.Measure);
         if (goal <= player.statLifeMax || goal > 400) return null;
         int inBag = player.inventory.Take(50).Where(i => !i.IsAir && i.type == ItemID.LifeCrystal).Sum(i => i.stack);
@@ -1004,7 +1004,7 @@ public static partial class AgentTools
     {
         var navigation = Actions.LastFailedApproach();
         if (navigation?["args"] is not JsonObject args || navigation["task_node"]?.ToString() is not string node
-            || Watches.BlocksRecoveryFor(node) || !plan["ready_steps"].AsArray().Any(step => step.ToString() == node)) yield break;
+            || Watches.BlocksPreparedHandoffFor(node) || !plan["ready_steps"].AsArray().Any(step => step.ToString() == node)) yield break;
         var result = navigation["result"];
         bool gathering = navigation["tool"].ToString() == "gather";
         if (gathering)
@@ -1106,7 +1106,7 @@ public static partial class AgentTools
                 { report["status"] = "superseded"; return null; }
                 if (result?["outcome"]?.ToString() != "done" || advanced <= (Math.Abs(tiles) - 1) * 16
                     || Math.Abs(player.position.Y - start.Y) > 2 || player.dead || player.suffocating || Manual.On || Main.gamePaused
-                    || Watches.BlocksRecoveryFor(node) || !Plan.Snapshot()["ready_steps"].AsArray().Any(id => id?.ToString() == node))
+                    || Watches.BlocksPreparedHandoffFor(node) || !Plan.Snapshot()["ready_steps"].AsArray().Any(id => id?.ToString() == node))
                 { ReportExecutionGap(report, "gather_approach_not_verified"); return null; }
                 return Actions.Control(handle, "resume", null, token);
             }, token);
@@ -1167,11 +1167,11 @@ public static partial class AgentTools
         if (current == null) return null;
         var currentStep = steps.First(node => node["id"]?.ToString() == current);
         bool deferred = DeferredNode(currentStep);
-        if (!deferred && !Watches.BlocksRecoveryFor(current) && !Plan.NeedsPreparation(current, AgentTaskEvidence.Measure)
+        if (!deferred && !Watches.BlocksPreparedHandoffFor(current) && !Plan.NeedsPreparation(current, AgentTaskEvidence.Measure)
             && CanRunPreparedNode(currentStep)) return current;
         var ready = plan["ready_steps"].AsArray().Select(node => node.ToString()).ToHashSet();
         string executable = steps.FirstOrDefault(node => ready.Contains(node["id"].ToString())
-            && !Watches.BlocksRecoveryFor(node["id"].ToString())
+            && !Watches.BlocksPreparedHandoffFor(node["id"].ToString())
             && !Plan.NeedsPreparation(node["id"].ToString(), AgentTaskEvidence.Measure) && !DeferredNode(node)
             && CanRunPreparedNode(node)
             && (!Workflows.TryGetValue(node["workflow"].ToString(), out var workflow)
@@ -1182,7 +1182,7 @@ public static partial class AgentTools
 
     static string TryDeferNode(string node, JsonNode result)
     {
-        if (Main.LocalPlayer.dead || Main.LocalPlayer.suffocating || ContactEscapeActive || Watches.BlocksRecoveryFor(node)
+        if (Main.LocalPlayer.dead || Main.LocalPlayer.suffocating || ContactEscapeActive || Watches.BlocksPreparedHandoffFor(node)
             || result is not JsonObject receipt) return null;
         var value = receipt["value"] as JsonObject ?? receipt;
         bool repeatedFailure = Text(value, "error") == "repeated_failure_blocked";
@@ -1334,7 +1334,7 @@ public static partial class AgentTools
                         if (recovery == null && returned?["error"]?.ToString() == "action_handoff_required"
                             && (PlainHandoff(value) || Text(value, "status") == "review_queued" && Bool(value, "continue_script"))
                             && !Actions.HasPrimaryControl && !Main.LocalPlayer.dead && !Main.LocalPlayer.suffocating
-                            && !Watches.BlocksRecoveryFor(next))
+                            && !Watches.BlocksPreparedHandoffFor(next))
                         {
                             var plan = Plan.Snapshot();
                             var step = plan["steps"].AsArray().FirstOrDefault(item => item["id"]?.ToString() == next);
@@ -1386,7 +1386,7 @@ public static partial class AgentTools
                         else if (recovery != null && Bool(returned, "ok") && Bool(returned, "input_effects")
                             && returned["failure"] == null && ReturnedToolCompletion(value)
                             && step?["script"] is JsonValue && !Main.LocalPlayer.dead && !Main.LocalPlayer.suffocating
-                            && !Watches.BlocksRecoveryFor(next)
+                            && !Watches.BlocksPreparedHandoffFor(next)
                             && (!Workflows.TryGetValue(step["workflow"].ToString(), out var saved)
                                 || !saved.Snapshot()["steps"].AsArray().Any(s => s["status"]?.ToString() == "uncertain")))
                         {
@@ -3201,8 +3201,9 @@ public static partial class AgentTools
                             else Stop();
                             return true;
                         }, cleanupToken), token, workflow,
-                        localEvents ? null : checkToken => NativeAgent.OnMain(() => Watches.BlocksRecoveryFor(scriptOwner)
-                            ? Watches.PendingForNode(scriptOwner, recoveryOnly: true) : null, checkToken),
+                        localEvents ? null : checkToken => NativeAgent.OnMain(() =>
+                            (queuedScript ? Watches.BlocksPreparedHandoffFor(scriptOwner) : Watches.BlocksRecoveryFor(scriptOwner))
+                                ? Watches.PendingForNode(scriptOwner, recoveryOnly: true, preparedHandoff: queuedScript) : null, checkToken),
                         new ScriptLibrary(System.IO.Path.Combine(Main.SavePath, "TerraBlindAgent", "programs")).Callable(), RecordSkills,
                         kind =>
                         {

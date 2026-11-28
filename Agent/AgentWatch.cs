@@ -122,6 +122,7 @@ public sealed class AgentWatch
         && (!LocalDelivery || e["kind"]?.ToString() is not ("nearby_tile" or "nearby_chest" or "nearby_drop"));
     internal bool HasRecoveryBlocker => pending.Any(RecoveryBlocker);
     internal bool BlocksRecoveryFor(string node) => pending.Any(e => AppliesToNode(e, node) && RecoveryBlocker(e));
+    internal bool BlocksPreparedHandoffFor(string node) => pending.Any(e => AppliesToNode(e, node) && HandoffBlocker(e));
     internal bool InterruptsAction(string node, bool scriptDelivery, string activeHandle = null) =>
         pending.Any(e => AppliesToNode(e, node) && (activeHandle == null || e["continue_action"]?.ToString() != activeHandle)
             && (scriptDelivery ? Interrupting(e) : ModelInterrupting(e)));
@@ -130,8 +131,9 @@ public sealed class AgentWatch
         || notice["task_node"]?.ToString() is not string owner || owner == node;
 
     bool RecoveryBlocker(JsonObject e) => !HandledByScript(e)
-        && e["kind"]?.ToString() is not ("execution_gap" or "nearby_drop" or "nearby_chest")
+        && e["kind"]?.ToString() is not ("execution_gap" or "nearby_drop")
         && Interrupting(e);
+    bool HandoffBlocker(JsonObject e) => RecoveryBlocker(e) && e["kind"]?.ToString() != "nearby_chest";
     bool Interrupting(JsonObject e) => e["wake_deferred"]?.GetValue<bool>() != true
         && e["background_review"]?.GetValue<bool>() != true
         && e["kind"]?.ToString() != "low_health"
@@ -479,9 +481,10 @@ public sealed class AgentWatch
 
     public JsonObject Pending(bool recoveryOnly = false) => PendingForNode(null, recoveryOnly);
 
-    internal JsonObject PendingForNode(string node, bool recoveryOnly)
+    internal JsonObject PendingForNode(string node, bool recoveryOnly, bool preparedHandoff = false)
     {
-        var selected = pending.Where(e => AppliesToNode(e, node) && (!recoveryOnly || RecoveryBlocker(e))).OrderBy(ReviewPriority).ToArray();
+        var selected = pending.Where(e => AppliesToNode(e, node)
+            && (!recoveryOnly || (preparedHandoff ? HandoffBlocker(e) : RecoveryBlocker(e)))).OrderBy(ReviewPriority).ToArray();
         return new JsonObject { ["events"] = new JsonArray(selected.Take(8).Select(x => x.DeepClone()).ToArray()),
             ["remaining_events"] = Math.Max(0, selected.Length - 8) };
     }

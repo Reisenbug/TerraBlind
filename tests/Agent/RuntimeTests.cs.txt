@@ -1937,7 +1937,7 @@ static class RuntimeTests
             var opportunity = new AgentWatch();
             opportunity.Configure(new JsonObject { ["events"] = new JsonArray(kind) });
             opportunity.Emit(kind, "nearby", new JsonObject { ["type"] = 9 });
-            Check(!opportunity.BlocksRecoveryFor("loot") && opportunity.Take().Any(e => e["kind"]?.ToString() == kind),
+            Check(!opportunity.BlocksPreparedHandoffFor("loot") && opportunity.Take().Any(e => e["kind"]?.ToString() == kind),
                 $"{kind} blocked a prepared successor or silently lost its notification");
         }
         var background = new AgentWatch();
