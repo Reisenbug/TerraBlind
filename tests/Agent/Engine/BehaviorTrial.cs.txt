@@ -53,6 +53,12 @@ public sealed class HostedQueenDeathGate : ModPlayer
 {
     internal static bool Armed;
 
+    public override void OnHurt(Player.HurtInfo info)
+    {
+        if (Armed && Player == HostedBot.Player)
+            HostedQueenContactScreenshots.OnContact(info.DamageSource);
+    }
+
     public override bool IsLoadingEnabled(Mod mod) => BehaviorTrial.HostedQueenRun;
 
     public override void Kill(double damage, int hitDirection, bool pvp, PlayerDeathReason source)
@@ -72,6 +78,44 @@ public sealed class HostedQueenDeathGate : ModPlayer
         Console.Out.Flush();
         try { File.WriteAllText(Path.Combine(Main.SavePath, "agent-engine-result.json"), result.ToJsonString()); }
         finally { Process.GetCurrentProcess().Kill(); }
+    }
+}
+
+public sealed class HostedQueenContactScreenshots : ModSystem
+{
+    static ulong lastCapture;
+    static int captured;
+    static (ulong Tick, int Npc)? pending;
+
+    public override bool IsLoadingEnabled(Mod mod) => BehaviorTrial.HostedQueenRun
+        && Environment.GetEnvironmentVariable("TB_QUEEN_CONTACT_SCREENSHOTS") == "1";
+
+    internal static void OnContact(PlayerDeathReason source)
+    {
+        int index = source.SourceNPCIndex;
+        if (Environment.GetEnvironmentVariable("TB_QUEEN_CONTACT_SCREENSHOTS") != "1" ||
+            index < 0 || index >= Main.maxNPCs || Main.npc[index].boss || captured >= 6 || pending.HasValue ||
+            captured > 0 && Main.GameUpdateCount - lastCapture < 45) return;
+        pending = (Main.GameUpdateCount, index);
+    }
+
+    public override void PostDrawInterface(Microsoft.Xna.Framework.Graphics.SpriteBatch batch)
+    {
+        if (Main.gameMenu || pending is not { } contact) return;
+        pending = null;
+        var device = Main.instance.GraphicsDevice;
+        int width = device.PresentationParameters.BackBufferWidth;
+        int height = device.PresentationParameters.BackBufferHeight;
+        var pixels = new Color[width * height];
+        device.GetBackBufferData(pixels);
+        using var texture = new Microsoft.Xna.Framework.Graphics.Texture2D(device, width, height);
+        texture.SetData(pixels);
+        string file = Path.Combine(Main.SavePath, $"contact-{contact.Tick}-npc-{contact.Npc}.png");
+        using var stream = File.Create(file);
+        texture.SaveAsPng(stream, width, height);
+        lastCapture = contact.Tick;
+        captured++;
+        Console.WriteLine($"HOSTED_QUEEN_CONTACT_SCREENSHOT hit_tick={contact.Tick} draw_tick={Main.GameUpdateCount} file={file}");
     }
 }
 
