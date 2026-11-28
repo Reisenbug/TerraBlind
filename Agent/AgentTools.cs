@@ -2324,8 +2324,7 @@ public static partial class AgentTools
             double Elapsed() => (timer.Elapsed - (NativeAgent.FrozenTime() - frozenAtStart)).TotalSeconds;
             while (seconds <= 0 || Elapsed() < seconds)
             {
-                await NativeAgent.NextUpdate(token);
-                var (dead, status) = await NativeAgent.OnMain(() => Main.LocalPlayer.dead
+                var (dead, status) = await NativeAgent.OnNextUpdate(() => Main.LocalPlayer.dead
                     ? (true, (JsonObject)null) : (false, CallOnMain(path, null, token)), token);
                 if (dead)
                 {

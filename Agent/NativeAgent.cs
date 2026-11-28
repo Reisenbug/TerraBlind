@@ -1163,10 +1163,16 @@ public class NativeAgent : ModSystem
     }
 
     internal static Task<T> OnMain<T>(Func<T> action, CancellationToken token)
+        => OnUpdateQueue(MainQueue, action, token);
+
+    internal static Task<T> OnNextUpdate<T>(Func<T> action, CancellationToken token)
+        => OnUpdateQueue(FrameQueue, action, token);
+
+    static Task<T> OnUpdateQueue<T>(ConcurrentQueue<Action> queue, Func<T> action, CancellationToken token)
     {
         var result = new TaskCompletionSource<T>();
         var registration = token.Register(() => result.TrySetCanceled(token));
-        MainQueue.Enqueue(() =>
+        queue.Enqueue(() =>
         {
             try
             {
