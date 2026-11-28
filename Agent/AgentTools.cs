@@ -803,8 +803,10 @@ public static partial class AgentTools
             if (continuedActions.Contains(attempt)) return;
         }
         string recovery = previous["on_failure"]?.ToString();
-        string recoveryKey = action["status"]?.ToString() == "failed" ? RecoveryKey(action, owner) : null;
-        if (!verified && action["status"]?.ToString() == "failed" && !string.IsNullOrWhiteSpace(recovery)
+        bool recoveryNeeded = Text(action, "status") == "failed"
+            || (action["result"]?["value"] as JsonObject)?["status"]?.ToString() == "review_queued";
+        string recoveryKey = recoveryNeeded ? RecoveryKey(action, owner) : null;
+        if (!verified && recoveryNeeded && !string.IsNullOrWhiteSpace(recovery)
             && (!recoveredActions.TryGetValue(recoveryKey, out string recovered) || recovered != recovery))
         {
             if (Watches.BlocksRecoveryFor(owner) || Main.LocalPlayer.suffocating) return;

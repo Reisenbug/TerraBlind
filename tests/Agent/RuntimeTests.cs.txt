@@ -2117,8 +2117,48 @@ static class RuntimeTests
         }
     }
 
+    static async Task TestQueuedReviewRecovery()
+    {
+        AgentTools.NewTask(); AgentTools.Plan.Reset(); AgentTools.Actions.Reset();
+        var previous = HttpServerSystem.Handler;
+        int actions = 0;
+        try
+        {
+            AgentTools.Plan.Create(JsonNode.Parse("""
+                {"goal":"continue work during review","mode":"dag","steps":[
+                  {"id":"work","description":"continue work","script":"return {status:'review_queued',continue_script:true};",
+                   "on_failure":"return tool('act',{steps:[{keys:['right'],until:{frames:1}}]});",
+                   "conditions":[{"kind":"item","type":191,"count":9999}]}]}
+                """).AsObject(), _ => 0);
+            HttpServerSystem.Handler = (path, _) =>
+            {
+                if (path == "/act") actions++;
+                return (200, "{\"active\":false,\"accepted\":true}");
+            };
+            ActionTasks.NodeContext.Value = "work";
+            AgentTools.Actions.Start("run_script", new JsonObject { ["task_node"] = "work" }, default);
+            ActionTasks.NodeContext.Value = null;
+            await PumpUntil(() => !AgentTools.Actions.HasPrimaryControl);
+            Check(AgentTools.Actions.LatestFinishedPrimary()?["status"]?.ToString() == "completed",
+                "fixture did not complete the wrapper without satisfying the goal");
+            AgentTools.ContinuePreparedNode(default);
+            await PumpUntil(() => actions > 0);
+            Check(actions == 1 && AgentTools.Plan.Incomplete, "the prepared recovery did not run or bypassed goal validation");
+        }
+        finally
+        {
+            ActionTasks.NodeContext.Value = null;
+            AgentTools.Stop();
+            await PumpUntil(() => !AgentTools.Actions.HasActive);
+            AgentTools.NewTask(); AgentTools.Plan.Reset(); AgentTools.Actions.Reset();
+            HttpServerSystem.Handler = previous;
+        }
+        Console.WriteLine("PASS: an unfinished goal executes prepared recovery while the completed script awaits review");
+    }
+
     static async Task TestPreparedFailureRecovery()
     {
+        await TestQueuedReviewRecovery();
         var previous = HttpServerSystem.Handler;
         foreach (string mode in new[] { "recovered", "wrapped", "same-failure", "unhandled", "danger", "disabled", "capacity", "busy", "typed-yield", "stale-yield", "queued-review" })
         {
