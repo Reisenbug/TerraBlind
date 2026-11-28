@@ -276,7 +276,8 @@ public static class FrameProgram
                 bool up = Collision.up, down = Collision.down;
                 try
                 {
-                    if (Collision.TileCollision(p.position, step, p.width, p.height, false, false).X == 0)
+                    var position = new Microsoft.Xna.Framework.Vector2(p.position.X, p.position.Y);
+                    if (Collision.TileCollision(position, step, p.width, p.height, false, false).X == 0)
                     {
                         p.controlLeft = p.controlRight = false;
                         blocked = "horizontal_input_hits_wall";
