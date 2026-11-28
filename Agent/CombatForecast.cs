@@ -52,6 +52,11 @@ public sealed class CombatForecast : ModSystem
 
     public override void PostUpdateEverything()
     {
+        if (deferredArgs != null || executing != null) NativeAgent.RunAsTaskActor(UpdateActor);
+    }
+
+    static void UpdateActor()
+    {
         if (deferredArgs != null && pending == null && Volatile.Read(ref refreshing) == 0 && !ActExecutor.IsActive
             && Main.LocalPlayer.itemAnimation == 0 && Main.LocalPlayer.itemTime == 0 && !Main.LocalPlayer.dead)
         {
