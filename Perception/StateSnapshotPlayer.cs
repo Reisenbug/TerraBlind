@@ -581,6 +581,9 @@ namespace TerraBlind
 			if (Player == Main.LocalPlayer && AgentNetwork.CanAutomate && !Manual.On)
 			{
 				if (!feedbackNavigation && !frameProgram) FeedbackControl.Apply(Player);
+				if (frameProgram && !Player.controlUseItem && Dodge.Enabled && Combat.Enabled
+					&& !PvpDuel.Active && !PlayerCombat.Active && AgentPermissions.CanAttack(delegated: true))
+					Combat.Tick();
 				if ((NativeAgent.Processing || FightCoordinator.IsActive) && (Player.controlUseItem || beforePrimary)
 					&& Player.itemAnimation == 0 && Player.itemTime == 0 && CombatLoadout.Usable(Player.HeldItem)
 					&& Main.GameUpdateCount - _primaryWeaponTraceTick >= 16)
