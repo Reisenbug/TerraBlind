@@ -1529,6 +1529,17 @@ public static partial class AgentTools
     }
     static (bool Attack, bool Dodge, float Reserve)? bossBefore;
     static bool? requestedBossControl;
+    static (long Invocation, bool? Requested, bool Attack, bool Dodge, bool AutoDodge)? scriptBossOverride;
+
+    static void RestoreScriptBossControl(long invocation)
+    {
+        if (scriptBossOverride is not { } saved || saved.Invocation != invocation) return;
+        scriptBossOverride = null;
+        requestedBossControl = saved.Requested;
+        Combat.Enabled = saved.Attack;
+        Dodge.Enabled = saved.Dodge;
+        AgentPermissions.Dodge = saved.AutoDodge;
+    }
     static (int Boss, int Weapon, ulong Since, bool Reported)? bossAttackBlocked;
     internal static bool HasBossControlOverride => bossBefore != null;
     static NPC NearbyBoss(Player player) => Main.npc.FirstOrDefault(npc => npc is { active: true, boss: true, life: > 0 }
@@ -1686,6 +1697,7 @@ public static partial class AgentTools
         Actions.CancelAll();
         Watches.Reset();
         RestoreTaskPolicyWatch();
+        if (scriptBossOverride is { } scoped) RestoreScriptBossControl(scoped.Invocation);
         if (bossBefore is { } previous)
         {
             Combat.Enabled = previous.Attack; Dodge.Enabled = previous.Dodge; Dodge.MovementReserveScale = previous.Reserve; bossBefore = null;
@@ -3172,7 +3184,12 @@ public static partial class AgentTools
                     if (scriptReactions != null) ClearCombatPreparation(scriptReactions);
                     Interlocked.Decrement(ref executingScripts);
                     if (mayAct) Interlocked.Decrement(ref actionScripts);
-                    await NativeAgent.OnMain(() => { Watches.EndHandlers(handlerReader); return true; }, default);
+                    await NativeAgent.OnMain(() =>
+                    {
+                        RestoreScriptBossControl(currentInvocation);
+                        Watches.EndHandlers(handlerReader);
+                        return true;
+                    }, default);
                     if (eventReader != Guid.Empty)
                         await NativeAgent.OnMain(() => { Watches.EndScriptDelivery(eventReader); return true; }, default);
                 }
@@ -3749,6 +3766,7 @@ public static partial class AgentTools
                 break;
             case "set_combat":
                 string weaponNode = ActionTasks.NodeContext.Value;
+                long combatScript = scriptInvocation.Value;
                 result = await NativeAgent.OnMain(() =>
                 {
                     double? reserve = args["movement_reserve_scale"]?.GetValue<double>();
@@ -3774,6 +3792,14 @@ public static partial class AgentTools
                         if (args["weapon_type"] != null)
                             CombatLoadout.SetPreference(weaponType, fallbackType, Bool(args, "contextual_weapon"), weaponNode);
                         else CombatLoadout.AmmoFallbackType = fallbackType;
+                    }
+                    if (args["boss_control"] != null || args["auto_dodge"] != null)
+                    {
+                        if (scriptBossOverride is { } scoped && scoped.Invocation != combatScript)
+                            RestoreScriptBossControl(scoped.Invocation);
+                        if (scriptBossOverride == null && combatScript != 0 && RequiresContinuousGoal
+                            && (args["boss_control"]?.GetValue<bool>() == false || args["auto_dodge"]?.GetValue<bool>() == false))
+                            scriptBossOverride = (combatScript, requestedBossControl, Combat.Enabled, Dodge.Enabled, AgentPermissions.Dodge);
                     }
                     if (args["boss_control"] != null)
                     {
