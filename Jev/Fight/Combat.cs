@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using Terraria;
+using Terraria.ID;
 
 namespace TerraBlind
 {
@@ -181,24 +182,30 @@ namespace TerraBlind
 			var p = Main.LocalPlayer;
 			if (p == null || !p.active || p.dead || Manual.On) { Release(); return; }
 			if (FightCoordinator.HoldingFallProtection(p)) { Last = "fall protection"; return; }
-			if (BossOnField())
+			bool bossFight = BossOnField();
+			if (bossFight)
 			{
 				if (Dodge.TryAttackBoss(p, out var bossAim))
+				{
 					AimTarget = bossAim;
+					Last = Dodge.AttackState;
+					return;
+				}
 				Last = Dodge.AttackState;
-				return;
+				if (Last != "no firing solution" || p.HeldItem.shoot <= ProjectileID.None) return;
 			}
-			Dodge.EndBossAttack(p);
+			else Dodge.EndBossAttack(p);
 
-			int slot = CombatLoadout.Select(p);
+			int slot = bossFight ? p.selectedItem : CombatLoadout.Select(p);
 			if (slot < 0) { Last = "no weapon"; Release(); return; }
-			int n = Worst(p, p.inventory[slot], out int tcx, out int tcy, out int dist);
-			if (n < 0) { Last = "no enemies"; _target = -1; Release(); return; }
+			int tcx, tcy, dist;
+			int n = bossFight ? Pick(p, p.inventory[slot], false, out tcx, out tcy, out dist)
+				: Worst(p, p.inventory[slot], out tcx, out tcy, out dist);
+			if (n < 0) { if (!bossFight) Last = "no enemies"; _target = -1; Release(); return; }
 
 			// 【有目标就打,不问 Jev】。问的是"要不要停下赶路",boss 战里它对探测器和手答了 36% 的 Ignore,
 			// 武器就那么松着。boss 在场时连放置也打断:全程开火
-			bool bossFight = BossOnField();
-			_call = new CombatCall { Act = CombatAct.Fight, InterruptWork = bossFight, Confidence = 1f, Why = bossFight ? "boss present, just fight" : "enemy in range" };
+			_call = new CombatCall { Act = CombatAct.Fight, InterruptWork = bossFight, Confidence = 1f, Why = bossFight ? "clear nearby threat while boss shot is blocked" : "enemy in range" };
 			string sig = "fight|" + n;
 			if (sig != _lastSig)
 			{
