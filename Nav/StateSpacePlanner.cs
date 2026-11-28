@@ -3252,7 +3252,8 @@ namespace TerraBlind
                         if (!CanReachTile(cur.Px, cur.Py, pcx, pcy)) continue;
                         // 站着不动放一格:一帧带 Place 就够,人不用位移。下一周期脚下有东西了,
                         // 场会重新定价,走跳自然长得出边来
-                        var pf = new PhysicsSimulator.ControlInput { Place = true, PlaceCx = pcx, PlaceCy = pcy };
+                        var pf = new PhysicsSimulator.ControlInput { Place = true, PlaceCx = pcx, PlaceCy = pcy,
+                            Px = cur.Px, Py = cur.Py, Vx = cur.Vx, Vy = cur.Vy };
                         var pframes = new List<PhysicsSimulator.ControlInput> { pf };
                         DiagLog.Write($"[recede] ESCAPE-PLACE ({pcx},{pcy}) 走跳都出不去,先垫一格");
                         var pres = new SSResult { Found = true, GoalWx = curCx, GoalWy = curCy, StartPx = cur.Px, StartPy = cur.Py, CostFrames = 1, CurH = curH, Altered = 1 };
