@@ -916,8 +916,7 @@ public static partial class AgentTools
             || Volatile.Read(ref idleInput) != null
             || Volatile.Read(ref actionScripts) > 0 || ContactEscapeActive
             || RecedingNav.Active || ActExecutor.IsActive || FrameProgram.Active || Actions.CurrentNodeWork().Paused
-            || Main.npc.Any(n => n is { active: true, boss: true } && Math.Abs(n.Center.X - p.Center.X) < 3200
-                && Math.Abs(n.Center.Y - p.Center.Y) < 3200)) return;
+            || BossMovementHasControl || Combat.Enabled && Combat.AimTarget != null) return;
         if (StartUntriedReadyNode(token)) return;
         var plan = Plan.Snapshot();
         var healthNodes = plan["ready_steps"].AsArray().Select(step => step.ToString());

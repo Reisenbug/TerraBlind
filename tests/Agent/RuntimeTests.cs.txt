@@ -1045,11 +1045,13 @@ static class RuntimeTests
         var handler = HttpServerSystem.Handler;
         var player = Game.LocalPlayer;
         var original = (player.active, player.dead, player.statLifeMax, player.inventory[49]);
+        var priorNpc = Game.npc[0];
         var workflows = AgentTools.Workflows.Keys.ToHashSet();
         int uses = 0;
         try
         {
             player.active = true; player.dead = false; player.statLifeMax = 100;
+            Game.npc[0] = new Terraria.NPC { active = true, boss = true, position = player.position };
             player.inventory[49] = new Terraria.Item();
             player.inventory[49].SetDefaults(Terraria.ID.ItemID.LifeCrystal);
             player.inventory[49].stack = 1;
@@ -1084,9 +1086,10 @@ static class RuntimeTests
             AgentTools.Actions.Reset(); AgentTools.Plan.Reset();
             foreach (string id in AgentTools.Workflows.Keys.Where(id => !workflows.Contains(id)).ToArray()) AgentTools.Workflows.Remove(id);
             (player.active, player.dead, player.statLifeMax, player.inventory[49]) = original;
+            Game.npc[0] = priorNpc;
             HttpServerSystem.Handler = handler;
         }
-        Console.WriteLine("PASS: idle scheduler applies available inventory to an independent ready goal");
+        Console.WriteLine("PASS: idle scheduler applies available inventory when a nearby boss owns no inputs");
     }
 
     static async Task IdleReadyNodeHandoff()
