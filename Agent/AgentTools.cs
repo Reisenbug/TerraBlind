@@ -1060,6 +1060,9 @@ public static partial class AgentTools
     internal static JsonObject DeferredRepairEvidence(JsonObject node) => DeferredNode(node)
         && Workflows.TryGetValue(node["workflow"].ToString(), out var workflow) ? workflow.DeferredRepairEvidence() : null;
 
+    static bool CanRunPreparedNode(JsonNode node) => AgentScript.ContainsInput(node["script"].ToString())
+        || AgentTaskPlan.ConditionsMet(node.AsObject(), AgentTaskEvidence.Measure);
+
     static string NextPreparedNode(JsonObject plan, bool allowPreparation = true)
     {
         string current = plan["current_step"]?.ToString();
@@ -1073,6 +1076,7 @@ public static partial class AgentTools
         string executable = steps.FirstOrDefault(node => ready.Contains(node["id"].ToString())
             && !Watches.BlocksRecoveryFor(node["id"].ToString())
             && !Plan.NeedsPreparation(node["id"].ToString(), AgentTaskEvidence.Measure) && !DeferredNode(node)
+            && CanRunPreparedNode(node)
             && (!Workflows.TryGetValue(node["workflow"].ToString(), out var workflow)
                 || workflow.HasPreparedContinuation(node["script"].ToString())
                 || workflow.HasRevisedDeferredContinuation(node["script"].ToString())))?["id"]?.ToString();
@@ -1109,9 +1113,6 @@ public static partial class AgentTools
             ["status"] = "starting", ["tick"] = Main.GameUpdateCount,
             ["ready_at"] = preparedAt > 0 ? preparedAt : selectedAt, ["selected_at"] = selectedAt };
         var report = LastContinuation;
-    static bool CanRunPreparedNode(JsonNode node) => AgentScript.ContainsInput(node["script"].ToString())
-        || AgentTaskPlan.ConditionsMet(node.AsObject(), AgentTaskEvidence.Measure);
-
         if (recovery != null) report["mode"] = "recovery";
         if (followup) report["mode"] = recovery == null ? "prepared_followup" : "prepared_failure";
         continuation = Task.Run(async () =>
@@ -1123,7 +1124,6 @@ public static partial class AgentTools
                 var args = new JsonObject { ["task_node"] = next };
                 if (followup || background) args["background"] = true;
                 JsonObject failedAction = null;
-            && CanRunPreparedNode(node)
                 if (recovery != null)
                 {
                     failedAction = await Actions.Query(handle, 0, token);
