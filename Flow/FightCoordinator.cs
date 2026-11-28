@@ -333,7 +333,8 @@ namespace TerraBlind
                 {
                     p.controlLeft = evade.Direction < 0;
                     p.controlRight = evade.Direction > 0;
-                    p.controlJump = evade.Jump;
+                    bool escapingHoney = Dodge.OwnsMovement && p.honeyWet && !p.ignoreWater && p.controlUp;
+                    p.controlJump = evade.Jump || escapingHoney && p.controlJump;
                     evading = true;
                     holdingJump = evade.Jump;
                 }
