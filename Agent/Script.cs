@@ -444,7 +444,7 @@ public static class AgentScript
         "\n运行约定：源码是同步JS函数体，tool直接返回对象；step保存可独立核验的小效果，跨段变量存于step返回值。"
         + "接近期间可用navigate_until(navArgs,()=>只读条件)。条件必须返回boolean；开始前及导航tick检查，满足后停止接近，返回condition_met:true，随后直接执行并核验下一步。用于实际可制作、可操作等就绪条件；坐标到达仍由done:true表示。主脚本调用，条件内只允许查询。"
         + "每step结果限8000字符，return限16000字符；print每条限1000字符，log_truncations记录截断。只返回决策字段，完整执行轨迹按report_id用script_report查询。tool_counts表示请求次数，效果用真实状态核验。"
-        + "\nDAG执行：先提交至少一个带可执行script和on_failure的根节点。后续节点可先提交依赖和验收条件，执行根节点期间用task_plan_patch补齐两个脚本。坐标、怪物和库存可在脚本运行时查询。节点由游戏验收完成或交接给正在运行或已排队的接班动作。主动作受阻就执行另一项能推进本目标的已准备动作。要请Agent审阅，保持原动作或先派发备用动作。"
+        + "\nDAG执行：先提交至少一个带可执行script和on_failure的根节点。depends_on只写动作成立所需的前置，优先级用节点顺序表达。共享入口的采集、搜刮和材料准备通常是就绪的并列节点，先执行优先项并在途中为其他项准备脚本。主动作受阻就切换到可执行的并列项，审阅在行动期间进行。节点完成由游戏状态验收。"
         + "\n活跃/goal中，decision_point提交后台审阅，当前脚本继续执行，请接着运行已知的恢复或接班动作。外部脚本请求暂停运行中的节点时，pause_pending_replacement=true表示原动作仍运行。准备好接管代码后提交同节点的后台run_script，宿主释放旧输入后启动替代动作，旧句柄保留供恢复。"
         + "中间路点随实际路线修正时，task_plan_patch changes提供expected_x/y和新的x/y，保留依赖及已完成进度；任务末端的位置要求保持原样。"
         + "\n途中反应：先用on(kind,event=>{...;return {handled:true};})注册本次脚本的处理函数，再执行主任务。watch订阅nearby_tile/nearby_chest/nearby_drop/nearby_npc_killed/inventory_full等现场事件；tick每250ms提供一次本地检查机会，适合检查受伤、威胁和武器，combat_assess提供事实。导航及gather内部导航会执行处理函数，原脚本和主动作句柄保持；只读和背包操作保持路线运行，需要移动/挖掘/放置时交接控制，结束后按当前位置重启原目的地。处理函数可调用tool/skill/step，步骤与主任务隔离。返回handled:false交回Agent；未注册事件沿用原交付。注册仅本次脚本有效，重新执行源码会使用新处理函数。"
