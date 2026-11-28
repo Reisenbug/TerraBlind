@@ -174,6 +174,7 @@ namespace TerraBlind
             public List<PathSeg> Segments = new();
             public List<PhysicsSimulator.ControlInput> ExecFrames = new();
             public bool NativeVerified;
+            public bool EscapeSegment;
             public float BestPx, BestPy, BestDx, BestDy;
             public float StartPx, StartPy; // the player position this plan was computed from (for lookahead frame realignment)
             public bool Partial;           // true = this leg stops at the nearest grounded node, NOT the final goal (roll again from there)
@@ -3242,7 +3243,7 @@ namespace TerraBlind
                         if (penalty >= escapePenalty) continue;
                         escapePenalty = penalty;
                         DiagLog.Write($"[recede] ESCAPE-STEP dir={edir} hold={ehold} -> ({ecx},{ecy})");
-                        var eres = new SSResult { Found = true, GoalWx = ecx, GoalWy = ecy, StartPx = cur.Px, StartPy = cur.Py, CostFrames = esc.Value.frames.Count, CurH = curH };
+                        var eres = new SSResult { Found = true, EscapeSegment = true, GoalWx = ecx, GoalWy = ecy, StartPx = cur.Px, StartPy = cur.Py, CostFrames = esc.Value.frames.Count, CurH = curH };
                         eres.Steps = EdgeToSteps(cur, esc.Value.node, esc.Value.frames, false, null);
                         foreach (var st in eres.Steps) if (st.Frames != null) eres.ExecFrames.AddRange(st.Frames);
                         if (penalty == 0) return eres;

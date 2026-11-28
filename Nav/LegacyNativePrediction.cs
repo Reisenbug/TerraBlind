@@ -86,7 +86,8 @@ internal static class LegacyNativePrediction
             plan = candidate;
             cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(2));
             var request = new JsonObject {
-                ["command"] = "replay", ["snapshot"] = snapshot.DeepClone(), ["detailed"] = false, ["stop_on_damage"] = true,
+                ["command"] = "replay", ["snapshot"] = snapshot.DeepClone(), ["detailed"] = false,
+                ["stop_on_damage"] = DamageBudget(candidate, player.statLife) == 0,
                 ["controls"] = new JsonArray(frames.Select(frame => JsonValue.Create(
                     (frame.Left ? 1 : 0) | (frame.Right ? 2 : 0) | (frame.Jump ? 4 : 0) | (frame.Down ? 16 : 0))).ToArray())
             };
@@ -317,10 +318,14 @@ internal static class LegacyNativePrediction
             var frames = plan.Steps[0].Frames;
             var last = samples.Count > 0 ? samples[^1] : null;
             string outcome = (result["outcome"] ?? result["status"])?.GetValue<string>();
+            int startingHealth = anchor["hp"].GetValue<int>();
+            int healthFloor = startingHealth - DamageBudget(plan, startingHealth);
             bool valid = outcome == "complete" && samples.Count == frames.Count
                 && (result["placed"] == null || result["placed"].GetValue<bool>() && result["supported"].GetValue<bool>())
-                && samples.All(frame => frame["hp"].GetValue<int>() >= anchor["hp"].GetValue<int>())
+                && samples.All(frame => frame["hp"].GetValue<int>() >= healthFloor)
                 && !last["dead"].GetValue<bool>()
+                && (samples.All(frame => frame["hp"].GetValue<int>() >= startingHealth)
+                    || last["grounded"]?.GetValue<bool>() == true)
                 && Math.Abs(last["x"].GetValue<float>() - frames[^1].Px) <= 16
                 && Math.Abs(last["y"].GetValue<float>() - frames[^1].Py) <= 16;
             if (!valid)
@@ -343,6 +348,8 @@ internal static class LegacyNativePrediction
             plan.NativeVerified = true;
             plan.Steps[0].LandPx = frames[^1].Px; plan.Steps[0].LandPy = frames[^1].Py;
             ready = plan;
+            if (last["hp"].GetValue<int>() < startingHealth)
+                DiagLog.Write($"[legacy-native-escape-health] hp={startingHealth}->{last["hp"]} floor={healthFloor} target=({plan.GoalWx},{plan.GoalWy})");
             DiagLog.Write($"[legacy-native-accepted] frames={frames.Count} compute_ms={result["elapsed_ms"]} queue_ms={result["queue_ms"]} write_ms={result["write_ms"]} response_wait_ms={result["response_wait_ms"]} total_ms={System.Diagnostics.Stopwatch.GetElapsedTime(requestedAt).TotalMilliseconds:0.###}");
         }
         catch (Exception error)
@@ -353,4 +360,6 @@ internal static class LegacyNativePrediction
         finally { Reset(); }
         return true;
     }
+
+    static int DamageBudget(StateSpacePlanner.SSResult candidate, int health) => candidate.EscapeSegment ? health / 100 : 0;
 }
