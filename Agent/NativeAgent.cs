@@ -1191,6 +1191,7 @@ public class NativeAgent : ModSystem
 
     public override void OnWorldUnload()
     {
+        SaveGoalDag();
         Cancel();
         tracedNearbyChests.Clear();
         hostedActor = null;
