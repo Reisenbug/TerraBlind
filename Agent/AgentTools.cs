@@ -529,12 +529,13 @@ public static partial class AgentTools
 
     static void RecordGapHandoff()
     {
-        if (gapNextReady == 0 && LastContinuation?["selected_at"]?.GetValue<long>() is long selected
-            && selected >= gapPreviousEnd && LastContinuation["ready_at"]?.GetValue<long>() is long prepared)
-            gapNextReady = prepared;
         var (ready, dispatched, started) = Actions.PrimaryTiming();
-        if (dispatched == 0 || dispatched < actionGapStartedAt
-            || gapNextDispatch != 0 && dispatched != gapNextDispatch) return;
+        if (dispatched == 0 || dispatched < actionGapStartedAt) return;
+        if (dispatched != gapNextDispatch)
+        {
+            gapNextReady = ready;
+            gapNextStart = 0;
+        }
         gapNextDispatch = dispatched;
         if (ready > 0) gapNextReady = ready;
         if (started > 0) gapNextStart = started;
@@ -1200,7 +1201,6 @@ public static partial class AgentTools
         bool followup = false, bool background = false, long preparedAt = 0, JsonObject recoveryReceipt = null)
     {
         long selectedAt = Stopwatch.GetTimestamp();
-        if (actionGapStartedAt != null && gapNextReady == 0) gapNextReady = preparedAt > 0 ? preparedAt : selectedAt;
         LastContinuation = new JsonObject { ["after_handle"] = handle, ["task_node"] = next,
             ["status"] = "starting", ["tick"] = Main.GameUpdateCount,
             ["ready_at"] = preparedAt > 0 ? preparedAt : selectedAt, ["selected_at"] = selectedAt };
