@@ -2127,7 +2127,7 @@ static class RuntimeTests
             AgentTools.Plan.Create(JsonNode.Parse("""
                 {"goal":"continue work during review","mode":"dag","steps":[
                   {"id":"work","description":"continue work","script":"return {status:'review_queued',continue_script:true};",
-                   "on_failure":"return tool('act',{steps:[{keys:['right'],until:{frames:1}}]});",
+                   "on_failure":"if('trace' in failure.result||failure.result.value.status!=='review_queued')throw Error('recovery receipt');return tool('act',{steps:[{keys:['right'],until:{frames:1}}]});",
                    "conditions":[{"kind":"item","type":191,"count":9999}]}]}
                 """).AsObject(), _ => 0);
             HttpServerSystem.Handler = (path, _) =>

@@ -1215,8 +1215,11 @@ public static partial class AgentTools
                     recoveryContext.Value = (recoveryWorkflow, recoveryProgress);
                     args["code"] = "const failure=(()=>{const action=tool('action_query',{handle:" + JsonValue.Create(handle).ToJsonString() + "});"
                         + "const child=action.tool==='run_script'?action.result?.failure:null;"
-                        + "return child?.evidence?.executed!==false&&child?.args&&child?.evidence"
-                        + "?{...action,tool:child.tool,args:child.args,result:child.evidence,script_action:action}:action;})();\n"
+                        + "if(child?.evidence?.executed!==false&&child?.args&&child?.evidence)"
+                        + "return {...action,tool:child.tool,args:child.args,result:child.evidence,script_action:action};"
+                        + "if(action.tool!=='run_script'||!action.result)return action;"
+                        + "const {trace,reactions,skill_calls,task_plan,...result}=action.result;"
+                        + "return {...action,result};})();\n"
                         + recovery;
                     args["workflow"] = recoveryWorkflow;
                 }
