@@ -54,7 +54,8 @@ public sealed class GameMovement : IMovementDriver
     public const int LowerReserveCells = 4;
 
     public static bool Blocked(int horizontal, int vertical, BoundaryDistances solid,
-        BoundaryDistances world, Vector2 velocity, float reserveScale = 1f, bool ordinaryHorizontal = false)
+        BoundaryDistances world, Vector2 velocity, float reserveScale = 1f, bool ordinaryHorizontal = false,
+        bool ordinaryUp = false)
     {
         float horizontalReserve = Math.Max(HorizontalReserveCells * 16f,
             Math.Abs(velocity.X) * 60f * 1.2f) +
@@ -65,11 +66,12 @@ public sealed class GameMovement : IMovementDriver
         horizontalReserve *= reserveScale;
         upperReserve *= reserveScale;
         float wallReserve = ordinaryHorizontal ? Math.Max(1f, horizontal * velocity.X + 1f) : horizontalReserve;
+        float ceilingReserve = ordinaryUp ? Math.Max(1f, 1f - velocity.Y) : upperReserve;
         return horizontal < 0 && (solid.Left <= wallReserve ||
                 world.Left <= horizontalReserve + GameSensor.WorldEdgeCells * 16f) ||
             horizontal > 0 && (solid.Right <= wallReserve ||
                 world.Right <= horizontalReserve + GameSensor.WorldEdgeCells * 16f) ||
-            vertical < 0 && (solid.Up <= upperReserve ||
+            vertical < 0 && (solid.Up <= ceilingReserve ||
                 world.Up <= upperReserve + GameSensor.WorldEdgeCells * 16f) ||
             vertical > 0 && (solid.Down <= LowerReserveCells * 16f * reserveScale ||
                 world.Down <= (LowerReserveCells + GameSensor.WorldEdgeCells) * 16f);
@@ -98,7 +100,8 @@ public sealed class GameMovement : IMovementDriver
         {
             if (x == 0 && y == 0) continue;
             if (y > 0 && (honey || honeyBelow)) continue;
-            if (Blocked(x, y, solid, world, player.velocity, reserveScale, horizontalSize == Magnitude.Small)) continue;
+            if (Blocked(x, y, solid, world, player.velocity, reserveScale, horizontalSize == Magnitude.Small,
+                verticalSize == Magnitude.Small)) continue;
             bool horizontalHook = horizontalSize == Magnitude.Medium;
             bool verticalHook = y < 0 && verticalSize >= Magnitude.Medium;
             bool upMount = y < 0 && verticalSize == Magnitude.Large;
@@ -243,7 +246,7 @@ public sealed class GameMovement : IMovementDriver
         if (Blocked(1, 0, solid, world, player.velocity, reserve, horizontalSize == Magnitude.Small))
             if (horizontal > 0) { horizontal = 0; reason = "right blocked"; }
 
-        if (Blocked(0, -1, solid, world, player.velocity, reserve))
+        if (Blocked(0, -1, solid, world, player.velocity, reserve, ordinaryUp: verticalSize == Magnitude.Small))
         {
             if (vertical < 0) { vertical = 0; reason = "upper boundary"; }
         }

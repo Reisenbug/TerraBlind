@@ -52,6 +52,10 @@ class Program
             "A wall outside the next step suppressed ordinary dodging");
         Check(GameMovement.Blocked(1, 0, solid with { Right = 5 }, world, new Vector2(5, 0), ordinaryHorizontal: true),
             "An ordinary dodge should reject a wall within the next step");
+        Check(!GameMovement.Blocked(0, -1, solid with { Up = 64 }, world, Vector2.Zero, ordinaryUp: true),
+            "A ceiling four tiles away suppressed a short jump");
+        Check(GameMovement.Blocked(0, -1, solid with { Up = 3 }, world, new Vector2(0, -3), ordinaryUp: true),
+            "A short jump ignored an imminent ceiling collision");
         Check(!GameMovement.Blocked(1, 0, solid, world, Vector2.Zero, snapshot.MovementReserveScale), "PvP retained the large Boss reserve");
         Check(GameMovement.Blocked(1, 0, solid with { Right = 10 }, world, Vector2.Zero, snapshot.MovementReserveScale), "PvP ignored a close wall");
         self.miscEquips[3].type = ItemID.SlimySaddle;
