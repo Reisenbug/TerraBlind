@@ -1181,7 +1181,7 @@ public static partial class AgentTools
     }
 
     static void StartPreparedNode(string next, string handle, CancellationToken token, string recovery = null,
-        bool followup = false, bool background = false, long preparedAt = 0)
+        bool followup = false, bool background = false, long preparedAt = 0, JsonObject recoveryReceipt = null)
     {
         long selectedAt = Stopwatch.GetTimestamp();
         if (actionGapStartedAt != null && gapNextReady == 0) gapNextReady = preparedAt > 0 ? preparedAt : selectedAt;
@@ -1220,6 +1220,12 @@ public static partial class AgentTools
                 if (recovery != null)
                 {
                     failedAction = await Actions.Query(handle, 0, token);
+                    if (recoveryReceipt != null)
+                    {
+                        failedAction["tool"] = "run_script";
+                        failedAction["status"] = "failed";
+                        failedAction["result"] = recoveryReceipt.DeepClone();
+                    }
                     string recoveryWorkflow = await NativeAgent.OnMain(() =>
                     {
                         string id = Plan.Script(next)["workflow"] + "-recovery";
@@ -1228,7 +1234,12 @@ public static partial class AgentTools
                     }, token);
                     recoveryProgress = new ScriptProgress();
                     recoveryContext.Value = (recoveryWorkflow, recoveryProgress);
-                    args["code"] = "const failure=(()=>{const action=tool('action_query',{handle:" + JsonValue.Create(handle).ToJsonString() + "});"
+                    string failureSource = recoveryReceipt == null
+                        ? "tool('action_query',{handle:" + JsonValue.Create(handle).ToJsonString() + "})"
+                        : new JsonObject { ["handle"] = handle, ["tool"] = "run_script", ["status"] = "failed",
+                            ["result"] = new JsonObject { ["error"] = recoveryReceipt["error"]?.DeepClone(),
+                                ["value"] = recoveryReceipt["value"]?.DeepClone() } }.ToJsonString();
+                    args["code"] = "const failure=(()=>{const action=" + failureSource + ";"
                         + "const child=action.tool==='run_script'?action.result?.failure:null;"
                         + "if(child?.evidence?.executed!==false&&child?.args&&child?.evidence)"
                         + "return {...action,tool:child.tool,args:child.args,result:child.evidence,script_action:action};"
@@ -1247,7 +1258,7 @@ public static partial class AgentTools
                         && review["handle"]?.ToString() == handle
                         && review["blocked"]?.ToString() is "combat_obstructed" or "combat_out_of_range" or "combat_no_progress" or "navigation_near_trap"))
                 {
-                    var failure = await Actions.Query(handle, 0, token);
+                        var failure = failedAction;
                     var fallback = await NativeAgent.OnMain(() =>
                     {
                         var source = PrepareLocalRecovery(failure, (review["reason"] ?? review["blocked"])?.ToString());
@@ -1293,6 +1304,26 @@ public static partial class AgentTools
                         report["status"] = "prepared_handoff";
                     else if (reviewRequired)
                     {
+                        if (recovery == null && returned?["error"]?.ToString() == "action_handoff_required"
+                            && PlainHandoff(value) && value["wake"] is JsonObject
+                            && !Actions.HasPrimaryControl && !Main.LocalPlayer.dead && !Main.LocalPlayer.suffocating
+                            && !Watches.BlocksRecoveryFor(next))
+                        {
+                            var plan = Plan.Snapshot();
+                            var step = plan["steps"].AsArray().FirstOrDefault(item => item["id"]?.ToString() == next);
+                            string fallback = step?["on_failure"]?.ToString();
+                            var predecessor = Actions.LatestFinishedPrimary();
+                            if (!string.IsNullOrWhiteSpace(fallback)
+                                && predecessor?["task_node"]?.ToString() == next
+                                && predecessor["handle"]?.ToString() is string failedHandle
+                                && plan["ready_steps"].AsArray().Any(id => id?.ToString() == next)
+                                && recoveredActions.TryAdd("idle_wait:" + next + ":" + StepVersion(step), fallback))
+                            {
+                                report["status"] = "dispatching_saved_recovery";
+                                StartPreparedNode(next, failedHandle, token, fallback, recoveryReceipt: returned);
+                                return true;
+                            }
+                        }
                         var localFailure = returned?["value"] is JsonObject uncovered && uncovered["reason"]?.ToString() == "uncovered_failure"
                             && uncovered["status"]?.ToString() == "needs_review" && uncovered["wake"] == null && uncovered["error"] == null
                             ? failedAction?["result"] : returned;
