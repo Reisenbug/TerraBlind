@@ -94,7 +94,7 @@ internal static class LegacyMovementLookahead
             var from = StateSpacePlanner.StandCell(player.position.X, player.position.Y);
             var cell = StateSpacePlanner.StandCell(last["x"].GetValue<float>(), last["y"].GetValue<float>());
             var field = MazeWand.PeekFieldOrNull(goalX, goalY);
-            if (field == null || MazeWand.FieldPickStale() || !field.TryGetValue(from, out int before)
+            if (field == null || MazeWand.FieldPickStale(field) || !field.TryGetValue(from, out int before)
                 || !field.TryGetValue(cell, out int after) || after >= before) return null;
             var frames = new List<PhysicsSimulator.ControlInput>();
             for (int i = 0; i < useful; i++)

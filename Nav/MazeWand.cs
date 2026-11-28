@@ -164,6 +164,10 @@ namespace TerraBlind
 
         static (int gx, int gy) _cachedGoal = (int.MinValue, int.MinValue);
         static Dictionary<(int, int), int> _cachedField;
+        sealed class CostField((int power, float swingFrames) miningTool) : Dictionary<(int, int), int>
+        {
+            internal readonly (int power, float swingFrames) MiningTool = miningTool;
+        }
 
         // 不重建就读活场。H 是唯一能解释路由决策的数,以前只有日志碰巧打印的地方看得见
         // "那个出口为什么不走"对人没站过的格子根本答不了。
@@ -201,8 +205,10 @@ namespace TerraBlind
             (int power, float swingFrames)? miningTool = null)
         {
             RefreshControlRevision();
-            if (_cachedField != null && _cachedGoal == (gx, gy)) return _cachedField;
-            if (_prevField != null && _prevGoal == (gx, gy))
+            bool Matches(Dictionary<(int, int), int> candidate) => candidate != null
+                && (miningTool == null || candidate is CostField priced && priced.MiningTool == miningTool.Value);
+            if (_cachedGoal == (gx, gy) && Matches(_cachedField)) return _cachedField;
+            if (_prevGoal == (gx, gy) && Matches(_prevField))
             {
                 // promote the other slot rather than rebuild, this is the whole point of keeping two
                 var f = _prevField; var g = _prevGoal;
@@ -250,11 +256,11 @@ namespace TerraBlind
 
         // the field priced digs with the pick power captured at build time, a pick upgrade mid-nav makes those
         // prices lies (walls it now chews through still priced near-impassable).
-        public static bool FieldPickStale()
-        {
-            if (_cachedField == null) return false;
-            return ReadMiningTool() != _fieldMiningTool;
-        }
+        internal static bool FieldPickStale(Dictionary<(int, int), int> field)
+            => field is CostField priced && ReadMiningTool() != priced.MiningTool;
+
+        static (int power, float swingFrames) MiningToolFor(Dictionary<(int, int), int> field)
+            => field is CostField priced ? priced.MiningTool : ReadMiningTool();
 
         // 无状态:每次调用从给定格现描,不缓存。所以摔一跤/被击退/传送之后,下次重规划的线
         // 已经是"从【现在这儿】出发的最优路",不是冻结在出发点的老线。
@@ -266,12 +272,13 @@ namespace TerraBlind
         public static (int dx, int dy) FieldDir(Dictionary<(int, int), int> field, int cx, int cy)
         {
             if (field == null) return (0, 0);
+            var miningTool = MiningToolFor(field);
             int bestTotal = int.MaxValue; var best = (dx: 0, dy: 0);
             foreach (var (dx, dy) in new[] { (1, 0), (-1, 0), (0, 1), (0, -1) })
             {
                 var n = (cx + dx, cy + dy);
                 if (!field.TryGetValue(n, out int dn)) continue;
-                int sc0 = StepCost(n.Item1, n.Item2, cx, cy);
+                int sc0 = StepCost(n.Item1, n.Item2, cx, cy, PrepareStepCost(n.Item1, n.Item2, miningTool));
                 if (sc0 == Impassable) continue;   // 同 DescendPath:相加会溢出
                 int total = sc0 + dn;
                 if (total < bestTotal) { bestTotal = total; best = (dx, dy); }
@@ -287,7 +294,6 @@ namespace TerraBlind
         {
             // 只按【当前这把镐】给挖掘定价:一律按能挖算,线会直接穿过神庙(Picksaw 之前挖不动),
             // 边全被拒,只剩回头路,循环。
-            _fieldMiningTool = miningTool;
             // 边距按段长缩放:固定 120 时相隔 10 格的两个宝藏也要 flood 250x250,串起来就是好几秒。
             int span = System.Math.Abs(sx - gx) + System.Math.Abs(sy - gy);
             int m = bigMargin ? FieldMargin : System.Math.Min(120, 24 + span / 4);
@@ -391,7 +397,7 @@ namespace TerraBlind
         {
             var miningTool = ReadMiningTool();
 
-            var dist = new Dictionary<(int, int), int>();
+            var dist = new CostField(miningTool);
             var closed = new HashSet<(int, int)>();
             var pq = new PriorityQueue<(int x, int y), (int cost, int x, int y)>();
             foreach (var (sx0, sy0) in sources) { dist[(sx0, sy0)] = 0; pq.Enqueue((sx0, sy0), (0, sx0, sy0)); }
@@ -429,7 +435,8 @@ namespace TerraBlind
 
         // exposed for /descent_route to price a traced detour path edge by edge in BOTH directions
         // (going down a chasm is cheap, climbing back out is not, a one-way field hides that).
-        public static int StepCostPublic(int cx, int cy, int nx, int ny) => StepCost(cx, cy, nx, ny);
+        public static int StepCostPublic(int cx, int cy, int nx, int ny)
+            => StepCost(cx, cy, nx, ny, PrepareStepCost(cx, cy, ReadMiningTool()));
         public static int StepCostPublic(int cx, int cy, int nx, int ny, int pickPower)
             => StepCost(cx, cy, nx, ny, PrepareStepCost(cx, cy, ReadMiningTool(pickPower)));
 
@@ -512,7 +519,6 @@ namespace TerraBlind
             }
         }
 
-        static (int power, float swingFrames) _fieldMiningTool;
         // 建场那一刻身上有没有方块。DropLands 是【逐格】调的(110万格),
         // 在里面扫 58 格背包会把建场从 1.5s 拖成几十秒。所以和 pickPower 一样,建场前取一次
 
@@ -537,9 +543,6 @@ namespace TerraBlind
             }
             return (power, swingFrames);
         }
-
-        static int StepCost(int cx, int cy, int nx, int ny)
-            => StepCost(cx, cy, nx, ny, PrepareStepCost(cx, cy, _fieldMiningTool));
 
         static (int fixedCost, int digFrames, int extraDigFrames) PrepareStepCost(
             int cx, int cy, (int power, float swingFrames) miningTool)
@@ -761,6 +764,7 @@ namespace TerraBlind
             int breaks = 0;
             var cur = (sx, sy);
             if (!field.ContainsKey(cur)) return (path, breaks);
+            var miningTool = MiningToolFor(field);
 
             var seen = new HashSet<(int, int)>();
             for (int step = 0; step < 20000; step++)
@@ -777,7 +781,7 @@ namespace TerraBlind
                 {
                     var n = (cur.Item1 + dx, cur.Item2 + dy);
                     if (!field.TryGetValue(n, out int dn)) continue;
-                    int sc0 = StepCost(n.Item1, n.Item2, cur.Item1, cur.Item2);
+                    int sc0 = StepCost(n.Item1, n.Item2, cur.Item1, cur.Item2, PrepareStepCost(n.Item1, n.Item2, miningTool));
                     if (sc0 == Impassable) continue;   // int.MaxValue + dn 会溢出成大负数,那一格反而变成"最优"
                     int total = sc0 + dn;
                     if (total < bestTotal) { bestTotal = total; best = n; }
@@ -797,7 +801,7 @@ namespace TerraBlind
                     bool wall = PathPlanner.IsBlockPublic(cxk, cyk);
                     bool down = cyk > py;
                     string dir = cxk != px ? (cxk > px ? "R" : "L") : (down ? "D" : "U");
-                    int sc = StepCost(cxk, cyk, px, py);
+                    int sc = StepCost(cxk, cyk, px, py, PrepareStepCost(cxk, cyk, miningTool));
                     int air = (!wall && !down) ? AirCost(cxk, cyk, cxk - px) : 0;
                     if (wall) dig++; else walk++;
                     DiagLog.Trc($"[maze-step] {i} {dir} ({cxk},{cyk}) {(wall ? "DIG" : "walk")} stepCost={sc} air={air} field={field[path[i]]}");

@@ -347,7 +347,7 @@ namespace TerraBlind
             else
             {
                 var cached = MazeWand.PeekFieldOrNull(goalWx, goalWy);
-                bool reusable = cached != null && cached.ContainsKey((spx, spy)) && !MazeWand.FieldPickStale();
+                bool reusable = cached != null && cached.ContainsKey((spx, spy)) && !MazeWand.FieldPickStale(cached);
                 ctx.DistField = reusable ? cached : MazeWand.BuildField(goalWx, goalWy, spx, spy);
                 DiagLog.Write($"[ss-field-reuse] reused={reusable} goal=({goalWx},{goalWy}) start=({spx},{spy})");
             }

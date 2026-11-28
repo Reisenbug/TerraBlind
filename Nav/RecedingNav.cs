@@ -820,7 +820,7 @@ namespace TerraBlind
             if (StateSpacePlanner.ExecRunning) return;
             // freshness triggers (see RebuildFieldAsync). Off-field must wait for the swap, no compass here, and
             // letting StepAlongField run would fake a "walled_in" out of a coverage hole.
-            if (MazeWand.FieldPickStale())
+            if (MazeWand.FieldPickStale(routeField))
                 RebuildFieldAsync("pick change");
             if (!routeField.ContainsKey(cell))
             {
