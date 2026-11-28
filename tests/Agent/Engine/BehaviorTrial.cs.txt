@@ -71,7 +71,7 @@ public sealed class HostedQueenDeathGate : ModPlayer
         Console.WriteLine("HOSTED_QUEEN_BOT_DEATH " + result.ToJsonString());
         Console.Out.Flush();
         try { File.WriteAllText(Path.Combine(Main.SavePath, "agent-engine-result.json"), result.ToJsonString()); }
-        finally { Environment.Exit(1); }
+        finally { Process.GetCurrentProcess().Kill(); }
     }
 }
 
