@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="$(TmlTargetsPath)" />
+  <PropertyGroup>
+    <AssemblyName>TerrariaInputLab</AssemblyName>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+</Project>
