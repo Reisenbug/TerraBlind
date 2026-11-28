@@ -835,6 +835,8 @@ public static partial class AgentTools
             && workflow is { Yielded: false, ReviewRequested: false };
         if (!verified && !prepared && !completedChild)
         {
+            if (ExplicitContinuation(action["result"]?["value"] as JsonObject) && StartUntriedReadyNode(token))
+                return;
             if (TryDeferNode(owner, action["result"]) is string sibling)
                 StartPreparedNode(sibling, handle, token);
             return;
