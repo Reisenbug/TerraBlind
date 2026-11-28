@@ -102,10 +102,20 @@ public sealed class AgentTaskPlan
     {
         if (_passingChestsOnly)
         {
-            var chestGate = steps.FirstOrDefault(step => step["conditions"].AsArray()
-                .Any(condition => condition["kind"].ToString() == "chests_looted"));
+            bool ChestCondition(JsonNode condition) => condition["kind"].ToString() == "chests_looted";
+            var chestGate = steps.FirstOrDefault(step => step["conditions"].AsArray().All(ChestCondition));
             if (chestGate != null)
                 throw new InvalidOperationException($"opportunistic_chest_gate: Remove the chests_looted condition in {chestGate["id"]}. Use automatic in-reach chest looting along the primary route. Connect main steps to their actual prerequisites.");
+            foreach (var step in steps)
+            {
+                var conditions = step["conditions"].AsArray();
+                for (int i = conditions.Count - 1; i >= 0; i--)
+                {
+                    if (!ChestCondition(conditions[i])) continue;
+                    conditions.RemoveAt(i);
+                    step["best_actual"].AsArray().RemoveAt(i);
+                }
+            }
         }
         if (_beforeHardmode == null || _bossNames == null) return;
         var byId = steps.ToDictionary(step => step["id"].ToString());

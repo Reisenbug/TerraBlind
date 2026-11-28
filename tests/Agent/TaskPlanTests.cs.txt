@@ -235,7 +235,11 @@ static class TaskPlanTests
         var primary = request.DeepClone().AsObject();
         primary["steps"].AsArray().RemoveAt(1);
         primary["steps"][1]["depends_on"] = new JsonArray("descent");
+        primary["steps"][1]["conditions"].AsArray().Insert(0, new JsonObject { ["kind"] = "chests_looted", ["count"] = 1 });
         var before = plan.Create(primary, Measure);
+        Check(before["steps"][1]["conditions"].AsArray().Single()["kind"].ToString() == "permanent_health"
+            && before["steps"][1]["best_actual"].AsArray().Single().GetValue<int>() == 100,
+            "a passing chest condition prevented dispatch or shifted the remaining progress evidence");
         var edit = new JsonObject { ["expected_revision"] = before["revision"].DeepClone(), ["reason"] = "verify a chest",
             ["add_nodes"] = new JsonArray(request["steps"][1].DeepClone()),
             ["nodes"] = new JsonArray(new JsonObject { ["id"] = "life", ["depends_on"] = new JsonArray("loot") }) };
