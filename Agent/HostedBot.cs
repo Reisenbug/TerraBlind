@@ -22,6 +22,7 @@ public sealed class HostedBot : ModSystem
         public Item Cursor = new(), GuideItem = new(), ReforgeItem = new();
         public bool InventoryOpen;
         public int AimX, AimY, TargetX, TargetY;
+        public (bool Mouse, bool Gamepad, bool Showing, int X, int Y) SmartCursor;
     }
 
     static readonly List<Actor> bots = new();
@@ -32,6 +33,7 @@ public sealed class HostedBot : ModSystem
     public static Player Player => bots.Count == 0 ? null : bots[0].Player;
     internal static IEnumerable<Player> Players => bots.Select(bot => bot.Player);
     internal static bool IsActor => Find(Main.LocalPlayer) != null;
+    internal static bool IsHosted(Player player) => Find(player) != null;
     public static bool Following => viewer != null;
     public static bool Piloting => piloting && Following;
     internal static Player ViewedPlayer => viewer?.Player;
@@ -380,7 +382,9 @@ public sealed class HostedBot : ModSystem
         var camera = Main.screenPosition;
         var mouse = (Main.mouseX, Main.mouseY, Main.mouseLeft, Main.mouseRight);
         bool labBot = bot.Player == InputLabWorld.Bot;
-        var mouseModes = (Main.mouseRightRelease, Main.SmartCursorWanted_Mouse);
+        var rightRelease = Main.mouseRightRelease;
+        var smartCursor = (Main.SmartCursorWanted_Mouse, Main.SmartCursorWanted_GamePad,
+            Main.SmartCursorShowing, Main.SmartCursorX, Main.SmartCursorY);
         var (cursor, guide, reforge) = (Main.mouseItem, Main.guideItem, Main.reforgeItem);
         var focus = Main.hasFocus;
         var inventory = Main.playerInventory;
@@ -396,6 +400,8 @@ public sealed class HostedBot : ModSystem
         (Main.mouseItem, Main.guideItem, Main.reforgeItem) = (bot.Cursor, bot.GuideItem, bot.ReforgeItem);
         Main.playerInventory = bot.InventoryOpen;
         (Terraria.Player.tileTargetX, Terraria.Player.tileTargetY) = (bot.TargetX, bot.TargetY);
+        (Main.SmartCursorWanted_Mouse, Main.SmartCursorWanted_GamePad,
+            Main.SmartCursorShowing, Main.SmartCursorX, Main.SmartCursorY) = bot.SmartCursor;
         try { action(); }
         finally
         {
@@ -403,10 +409,14 @@ public sealed class HostedBot : ModSystem
             (bot.TargetX, bot.TargetY) = (Terraria.Player.tileTargetX, Terraria.Player.tileTargetY);
             (bot.Cursor, bot.GuideItem, bot.ReforgeItem) = (Main.mouseItem, Main.guideItem, Main.reforgeItem);
             bot.InventoryOpen = Main.playerInventory;
+            bot.SmartCursor = (Main.SmartCursorWanted_Mouse, Main.SmartCursorWanted_GamePad,
+                Main.SmartCursorShowing, Main.SmartCursorX, Main.SmartCursorY);
             Main.myPlayer = human;
             Main.screenPosition = camera;
             (Main.mouseX, Main.mouseY, Main.mouseLeft, Main.mouseRight) = mouse;
-            if (labBot) (Main.mouseRightRelease, Main.SmartCursorWanted_Mouse) = mouseModes;
+            if (labBot) Main.mouseRightRelease = rightRelease;
+            (Main.SmartCursorWanted_Mouse, Main.SmartCursorWanted_GamePad,
+                Main.SmartCursorShowing, Main.SmartCursorX, Main.SmartCursorY) = smartCursor;
             (Main.mouseItem, Main.guideItem, Main.reforgeItem) = (cursor, guide, reforge);
             Main.hasFocus = focus;
             Main.playerInventory = inventory;
@@ -434,5 +444,14 @@ public sealed class HostedBot : ModSystem
             player.selectedItem = slot;
             (Main.mouseX, Main.mouseY, Terraria.Player.tileTargetX, Terraria.Player.tileTargetY) = aim;
         }
+    }
+}
+
+public sealed class HostedBotAudio : ModPlayer
+{
+    public override void ModifyHurt(ref Player.HurtModifiers modifiers)
+    {
+        if (HostedBot.IsHosted(Player) && !HostedBot.IsPiloted(Player))
+            modifiers.DisableSound();
     }
 }
