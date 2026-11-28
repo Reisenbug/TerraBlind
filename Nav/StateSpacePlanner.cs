@@ -3248,7 +3248,7 @@ namespace TerraBlind
                 if (platformTile >= 0)
                     foreach (var (pcx, pcy) in new[] { (curCx, curCy + 1), (curCx + 1, curCy + 1), (curCx - 1, curCy + 1) })
                     {
-                        if (!CanPlaceReal(pcx, pcy) || IsLavaCell(pcx, pcy)) continue;
+                        if (!CanPlaceReal(pcx, pcy) || TilePlaced(pcx, pcy) || IsLavaCell(pcx, pcy)) continue;
                         if (!CanReachTile(cur.Px, cur.Py, pcx, pcy)) continue;
                         // 站着不动放一格:一帧带 Place 就够,人不用位移。下一周期脚下有东西了,
                         // 场会重新定价,走跳自然长得出边来
