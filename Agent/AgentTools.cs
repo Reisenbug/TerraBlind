@@ -922,6 +922,19 @@ public static partial class AgentTools
                 emptyIdleGap = gapTimestamp;
                 DiagLog.Write($"[idle_action] outcome=no_executable_option gap_tick={gapStarted} node={plan["current_step"]}"
                     + $" last_tool={ExecutionContinuity?["last_tool"]} last_status={ExecutionContinuity?["last_status"]}");
+                var work = Actions.CurrentNodeWork();
+                foreach (var step in plan["steps"].AsArray().Where(step =>
+                    plan["ready_steps"].AsArray().Any(id => id?.ToString() == step["id"]?.ToString())))
+                {
+                    string id = step["id"].ToString(), workflow = step["workflow"].ToString();
+                    var blockers = Watches.PendingForNode(id, recoveryOnly: true)["events"].AsArray()
+                        .Select(notice => notice?["kind"]?.ToString());
+                    DiagLog.Write($"[idle_node] node={id} paused={work.Paused} started={work.Started.Contains(id)}"
+                        + $" workflow={Workflows.ContainsKey(workflow)} deferred={DeferredNode(step)}"
+                        + $" needs_preparation={Plan.NeedsPreparation(id, AgentTaskEvidence.Measure)}"
+                        + $" contains_input={AgentScript.ContainsInput(step["script"].ToString())}"
+                        + $" blockers={string.Join(",", blockers)}");
+                }
             }
             return;
         }
