@@ -385,7 +385,7 @@ namespace TerraBlind
             if (_mode == Mode.Reach)
                 return player.velocity.Y == 0 && System.MathF.Abs(player.velocity.X) <= SettleAt.VxDead && CanReachGoal(player);
             float tolerance = _mode == Mode.Stand ? StandDistPx : GoalDistPx;
-            return (_mode != Mode.Stand || player.velocity.Y == 0)
+            return (_mode != Mode.Stand || player.velocity.Y == 0 && ActExecutor.OriginCy(player) == _goalWy)
                 && System.MathF.Abs(player.Center.X - (_goalWx * 16 + 8)) <= tolerance
                 && System.MathF.Abs(player.Bottom.Y - (_goalWy + 1) * 16) <= tolerance;
         }
