@@ -7409,10 +7409,10 @@ public sealed partial class BehaviorTrial : ModSystem
                     if (covered == 0) throw new InvalidOperationException("no exposed honey to cover");
                     Console.WriteLine($"HOSTED_QUEEN_SOLID_COVER tiles={covered}");
                 }
-                int index = NPC.NewNPC(new EntitySource_Misc("HostedQueenCombatOnly"),
-                    (int)bot.Center.X, (int)bot.Center.Y - 96, NPCID.QueenBee);
-                if (index >= Main.maxNPCs) throw new InvalidOperationException("Queen Bee spawn failed");
-                Main.npc[index].target = bot.whoAmI;
+                NPC.SpawnOnPlayer(bot.whoAmI, NPCID.QueenBee);
+                int index = NPC.FindFirstNPC(NPCID.QueenBee);
+                if (index < 0) throw new InvalidOperationException("Queen Bee spawn failed");
+                Console.WriteLine($"HOSTED_QUEEN_NATIVE_SPAWN distance_px={Vector2.Distance(bot.Center, Main.npc[index].Center):0}");
                 NativeAgent.Submit("/goal 用荆棘旋刃击败已经在蜂巢里的蜂王。立刻战斗。");
             }
             else NativeAgent.Submit(setup.Resumed && Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN_REPLAN") != "1"
