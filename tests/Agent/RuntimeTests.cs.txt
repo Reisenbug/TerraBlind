@@ -2548,6 +2548,40 @@ static class RuntimeTests
             HttpServerSystem.Handler = previous;
         }
     }
+
+    static void TestBackgroundReviewAfterInput()
+    {
+        AgentTools.Plan.Reset(); AgentTools.Actions.Reset(); AgentTools.NewTask();
+        try
+        {
+            AgentTools.Plan.Create(JsonNode.Parse("""
+                {"goal":"explore two branches","mode":"dag","steps":[
+                    {"id":"north","description":"explore north","depends_on":[],
+                     "script":"return tool('nav_to',{x:12,y:34});",
+                     "conditions":[{"kind":"item","type":191,"count":9999}]},
+                    {"id":"south","description":"explore south","depends_on":[],
+                     "script":"return tool('nav_to',{x:12,y:44});",
+                     "conditions":[{"kind":"item","type":9,"count":9999}]}
+                ]}
+                """).AsObject(), _ => 0);
+            var defer = typeof(AgentTools).GetMethod("TryDeferNode", BindingFlags.NonPublic | BindingFlags.Static);
+            var receipt = JsonNode.Parse("""
+                {"ok":false,"error":"action_handoff_required","input_effects":true,
+                 "value":{"status":"review_queued","continue_script":true,"event":{"background_review":true}}}
+                """).AsObject();
+            receipt["value"]["event"]["background_review"] = false;
+            Check(defer.Invoke(null, new object[] { "north", receipt }) == null, "foreground review accepted as background");
+            receipt["value"]["event"]["background_review"] = true;
+            Check((string)defer.Invoke(null, new object[] { "north", receipt }) == "south",
+                "past inputs prevented selecting the ready branch during background review");
+            Console.WriteLine("PASS: a completed input followed by background review leaves the independent branch runnable");
+        }
+        finally
+        {
+            AgentTools.Actions.Reset(); AgentTools.Plan.Reset(); AgentTools.NewTask();
+        }
+    }
+
     static void Check(bool condition, string message)
     { if (!condition) throw new Exception(message); }
 
@@ -2802,6 +2836,7 @@ static class RuntimeTests
         await TestScriptAfterRunningRecovery();
         await TestSkillRuntimeEvidence();
         await TestPreparedScriptRevision();
+        TestBackgroundReviewAfterInput();
         var depthPlayer = Game.LocalPlayer;
         var oldDepth = (Game.worldSurface, Game.rockLayer, depthPlayer.ZoneSkyHeight, depthPlayer.ZoneOverworldHeight,
             depthPlayer.ZoneDirtLayerHeight, depthPlayer.ZoneRockLayerHeight, depthPlayer.ZoneUnderworldHeight);
