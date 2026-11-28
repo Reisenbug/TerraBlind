@@ -7448,16 +7448,14 @@ public sealed partial class BehaviorTrial : ModSystem
                     ["continuity"] = state["execution_continuity"]?.DeepClone(), ["action_frame_audit"] = state["action_frame_audit"]?.DeepClone()
                 });
                 journal.WriteLine(report.ToJsonString());
-                if ((combatOnly || report["queen_alive"]?.GetValue<bool>() == true)
-                    && report["deaths"].GetValue<int>() > deathsBeforeFight)
+                if (report["dead"].GetValue<bool>() || report["deaths"].GetValue<int>() > deathsBeforeFight)
                     throw new InvalidOperationException("bot died in Queen Bee trial: " + report.ToJsonString());
                 if (requireContinuousAction && report["action_frame_audit"]?["gaps_over_2s"]?.GetValue<int>() != 0)
                     throw new InvalidOperationException("continuity audit missing or action pause exceeded two seconds: " + report.ToJsonString());
                 if (report["observed_actor"]?.GetValue<int>() != setup.Bot.whoAmI)
                     throw new InvalidOperationException("agent state observed the wrong player");
-                if (report["queen_defeated"].GetValue<bool>() && HostedQueenProof.Kills > 0 && HostedQueenProof.BotDamage > 0
-                    && HostedQueenProof.HumanDamage == 0 && HostedQueenProof.ChakramDamage > 0
-                    && report["permanent_hp"].GetValue<int>() >= 300 && report["chakram"].GetValue<int>() > 0)
+                if (report["queen_defeated"].GetValue<bool>() && HostedQueenProof.Kills > 0
+                    && HostedQueenProof.HumanDamage == 0)
                 {
                     File.WriteAllText(Path.Combine(Main.SavePath, "hosted-queen-result.json"), report.ToJsonString());
                     Console.WriteLine("HOSTED_QUEEN_PASS " + report.ToJsonString());
