@@ -381,6 +381,21 @@ public class NativeAgent : ModSystem
         { DiagLog.Write("[agent] saved goal unreadable: " + error.Message); return null; }
     }
 
+    int savedPlanRevision;
+
+    void SaveGoalDag()
+    {
+        if (_pending != null || _goalOptions == null || _codex?.SessionDirectory is not string directory
+            || !AgentTools.Plan.HasDag || savedPlanRevision == AgentTools.Plan.Revision) return;
+        _goalOptions["dag"] = AgentTools.Plan.Snapshot();
+        try
+        {
+            CodexAgent.WriteSessionFile(Path.Combine(directory, "goal.json"), _goalOptions.ToJsonString());
+            savedPlanRevision = AgentTools.Plan.Revision;
+        }
+        catch (IOException error) { DiagLog.Write("[agent] could not save goal DAG: " + error.Message); }
+    }
+
     internal static void Progress(string text, string status, bool visible = true)
     {
         Status = status;
@@ -849,6 +864,7 @@ public class NativeAgent : ModSystem
             && Status is not ("needs_repair" or "budgetLimited" or "failed");
         if (!Main.gameMenu && runtimeActive)
         {
+            SaveGoalDag();
             bool goalRunning = GoalState?["native"]?["status"]?.ToString() is string goalStatus ? goalStatus == "active" : Processing;
             AgentTools.ContinueActionFrame(_cancel.Token, allowIdleAction: worldAdvanced && goalRunning);
             if (worldAdvanced)
@@ -951,6 +967,15 @@ public class NativeAgent : ModSystem
         openingModelCall = goalOptions?["resume_previous"]?.GetValue<bool>() != true;
         auditedPositionKnown = false;
         AgentTools.Plan.SetObjective(goalOptions?["objective"]?.ToString(), AgentCatalog.BossNames);
+        if (goalOptions?["resume_previous"]?.GetValue<bool>() == true && !AgentTools.Plan.Incomplete
+            && goalOptions["dag"] is JsonObject savedDag)
+        {
+            try { AgentTools.Plan.RestoreDag(savedDag, AgentTaskEvidence.Measure); }
+            catch (Exception error) when (error is InvalidOperationException or ArgumentException)
+            { DiagLog.Write("[agent] could not restore goal DAG: " + error.Message); }
+        }
+        goalOptions?.Remove("dag");
+        savedPlanRevision = AgentTools.Plan.Revision;
         _lastAutomaticTrash = null;
         string safetyPolicy = AgentTools.AllowTaskRecall
             ? "skill('safety_reactions',0);"
@@ -971,6 +996,12 @@ public class NativeAgent : ModSystem
                 await _goalStopping.WaitAsync(token);
                 await AgentTools.Execute("task_policy", new JsonObject { ["operation"] = "set", ["expected_revision"] = 0,
                     ["code"] = safetyPolicy }, token);
+                if (goalOptions?["resume_previous"]?.GetValue<bool>() == true)
+                    await OnMain(() =>
+                    {
+                        AgentTools.ContinueActionFrame(token, allowIdleAction: true);
+                        return true;
+                    }, token);
                 var modelContext = new AgentContext();
                 int contextRevision = 0;
                 async Task<string> Context()

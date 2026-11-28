@@ -18,6 +18,8 @@ public sealed class AgentTaskPlan
     string _beforeHardmode;
     Func<int, string[]> _bossNames;
     public int Cursor => _cursor;
+    internal int Revision => _revision;
+    internal bool HasDag => _dag;
     internal string CurrentNodeId => _cursor < _steps.Count ? _steps[_cursor]["id"]?.ToString() : null;
     internal string CurrentDescription => _cursor < _steps.Count ? _steps[_cursor]["description"]?.ToString() : null;
     public int Progress => _progress;
@@ -168,6 +170,31 @@ public sealed class AgentTaskPlan
         SelectReady();
         _revision++;
         return Snapshot();
+    }
+
+    internal void RestoreDag(JsonObject checkpoint, Func<JsonObject, int> measure)
+    {
+        var restored = new AgentTaskPlan();
+        restored.Create(checkpoint, measure);
+        foreach (var saved in checkpoint["steps"].AsArray())
+        {
+            if (saved["status"]?.ToString() != "completed" || saved["evidence"] is not JsonArray evidence
+                || evidence.Count != saved["conditions"].AsArray().Count
+                || evidence.Any(item => item?["met"]?.GetValue<bool>() != true)) continue;
+            var step = restored._steps.First(node => node["id"].ToString() == saved["id"].ToString());
+            step["status"] = "completed";
+            step["evidence"] = evidence.DeepClone();
+        }
+        foreach (var step in restored._steps.Where(step => step["status"]?.ToString() == "active"))
+            step["status"] = "pending";
+        _steps.Clear();
+        _steps.AddRange(restored._steps);
+        _goal = restored._goal;
+        _dag = _requireActionPolicy = true;
+        foreach (var step in _steps) step["preparation_only"] = PreparationOnly(step, true);
+        _progress = 0;
+        SelectReady();
+        _revision++;
     }
 
     static List<JsonObject> ParseSteps(JsonArray steps, bool dag, Func<JsonObject, int> measure, bool requireActionPolicy)

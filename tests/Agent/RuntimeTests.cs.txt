@@ -2760,6 +2760,15 @@ static class RuntimeTests
             ["reason"] = "prepare a fallback during travel", ["nodes"] = new JsonArray(new JsonObject
                 { ["id"] = "next", ["on_failure"] = executableNode["on_failure"].DeepClone() }) }, _ => 0);
         Check(!incrementalPlan.NeedsPreparation("next", _ => 0), "publishing the fallback did not activate the existing draft");
+        incrementalPlan.Advance("travel", _ => int.MaxValue);
+        var restoredPlan = new AgentTaskPlan();
+        restoredPlan.RestoreDag(incrementalPlan.Snapshot(), _ => 0);
+        var restored = restoredPlan.Snapshot();
+        Check(restored["steps"][0]["status"].ToString() == "completed"
+            && restored["current_step"].ToString() == "next"
+            && restored["steps"][1]["on_failure"]?.ToString() == executableNode["on_failure"].ToString()
+            && restored["steps"][1]["best_actual"][0].GetValue<int>() == 0,
+            "DAG restore lost verified progress or reused stale measurements for pending work");
         Console.WriteLine("PASS: an executable root starts with a draft successor and fallback publication seals the successor");
         await ChestReceipts();
         await TestCombatReactionPreparation();
