@@ -15,6 +15,7 @@ static class ActionTests
         await IsolatedNavigationGoal();
         await QueuedActions();
         await ResumeFromRecovery();
+        await ReplaceAfterDeferredPause();
         var history = new ActionTasks((_, args, _) => Task.FromResult(args.ToJsonString()),
             _ => Task.FromResult(new JsonObject()), _ => Task.CompletedTask);
         string firstHandle = null, historyHandle = null;
@@ -356,6 +357,41 @@ static class ActionTests
         }
         Check(allEnded == 2 && !all.HasActive, "global stop failed to release both action scopes");
         Console.WriteLine("PASS: global stop cancels paused originals and active insertions with scope cleanup");
+    }
+
+    static async Task ReplaceAfterDeferredPause()
+    {
+        var started = Signal(); var cleaning = Signal(); var released = Signal(); var replaced = Signal();
+        var actions = new ActionTasks(async (tool, _, ct) =>
+        {
+            if (tool == "run_script") { replaced.TrySetResult(true); return "{}"; }
+            started.TrySetResult(true);
+            await Task.Delay(Timeout.Infinite, ct);
+            return "{}";
+        }, _ => Task.FromResult(new JsonObject()), async _ =>
+        {
+            cleaning.TrySetResult(true); await released.Task;
+        });
+        ActionTasks.NodeContext.Value = "travel";
+        string handle;
+        try { handle = actions.Start("nav_to", new JsonObject(), default)["handle"].ToString(); }
+        finally { ActionTasks.NodeContext.Value = null; }
+        var limit = TimeSpan.FromSeconds(3);
+        await started.Task.WaitAsync(limit);
+        var pause = actions.DeferPause(handle);
+        Check(pause["status"].ToString() == "running" && !cleaning.Task.IsCompleted,
+            "pause released input before a replacement was available");
+        Check(actions.ReplaceForNode("unrelated", new JsonObject(), default) == null && actions.PrimaryHandle == handle,
+            "different node consumed the origin's replacement intent");
+        var replacement = actions.ReplaceForNode("travel", new JsonObject(), default);
+        await cleaning.Task.WaitAsync(limit);
+        Check(replacement["status"].ToString() == "queued" && actions.PrimaryHandle == handle && !replaced.Task.IsCompleted,
+            "replacement skipped cleanup or let its input ownership overlap");
+        released.TrySetResult(true);
+        await replaced.Task.WaitAsync(limit);
+        Check((await actions.Query(handle, 0, default))["status"].ToString() == "paused",
+            "atomic replacement discarded the original resumable handle");
+        Console.WriteLine("PASS: deferred pause retains input until a replacement is submitted and starts it at release");
     }
 
     static async Task ResumeFromRecovery()

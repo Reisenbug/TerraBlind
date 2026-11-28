@@ -2778,7 +2778,17 @@ public static partial class AgentTools
                     return (await NativeAgent.OnMain(() =>
                     {
                         Plan.Script(node);
-                        if (Actions.HasPrimaryControl) return BusyAction(Actions.PrimaryHandle);
+                        if (Actions.HasPrimaryControl)
+                        {
+                            if (RequiresContinuousGoal && args["code"] is JsonValue source
+                                && NativeAgent.CheckProposalScript(new JsonObject { ["script"] = source.DeepClone() }) == null)
+                            {
+                                var replacement = args.DeepClone().AsObject();
+                                replacement.Remove("background");
+                                if (Actions.ReplaceForNode(node, replacement, token) is JsonObject accepted) return accepted;
+                            }
+                            return BusyAction(Actions.PrimaryHandle);
+                        }
                         Plan.Select(node);
                         Watches.EnsureDefaults();
                         string previous = ActionTasks.NodeContext.Value;
@@ -3122,6 +3132,9 @@ public static partial class AgentTools
                 await NativeAgent.OnMain(() => { Watches.AcknowledgeCompletion(result); return true; }, token);
                 return result.ToJsonString();
             case "action_control":
+                if (Text(args, "command") == "pause" && RequiresContinuousGoal
+                    && Actions.DeferPause(Text(args, "handle")) is JsonObject retained)
+                    return retained.ToJsonString();
                 if (Text(args, "command") == "resume")
                 {
                     string ownerNode = Actions.Summary().FirstOrDefault(a => a["handle"]?.ToString() == Text(args, "handle"))?["task_node"]?.ToString();

@@ -939,7 +939,7 @@ static class RuntimeTests
                     : path is "/nav_recede_done" ? "{\"done\":false}" : "{}");
             };
             string attack = AgentTools.Actions.Start("fight", new JsonObject { ["seconds"] = 30d }, lifecycle.Token)["handle"].ToString();
-            string source = "on('tick',()=>{tool('action_query',{handle:" + JsonValue.Create(attack).ToJsonString()
+            string source = "on('tick',()=>{for(let i=0;i<4;i++)tool('action_query',{handle:" + JsonValue.Create(attack).ToJsonString()
                 + ",wait_ms:1000});tool('act',{steps:[{keys:['right'],until:{frames:1}}]});return {handled:true};});";
             await Execute(AgentTools.Execute("task_policy", new JsonObject
                 { ["operation"] = "set", ["expected_revision"] = 0, ["code"] = source }, lifecycle.Token));

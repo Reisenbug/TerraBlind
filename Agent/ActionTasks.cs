@@ -15,6 +15,8 @@ public sealed class ActionTasks
         public string Id, Tool, Status = "running", Requested, Node, After;
         public JsonObject Args, Observation, PreviousAttempt, StoppedObservation;
         public Entry ResumeAfter;
+        public Entry Replacement;
+        public bool YieldWhenReplaced;
         public JsonObject ResumeArgs;
         public JsonNode Result;
         public int Attempt;
@@ -174,6 +176,7 @@ public sealed class ActionTasks
         entry.Observation = null;
         entry.StoppedObservation = null;
         entry.Status = "running"; entry.Requested = null; entry.Attempt++;
+        entry.YieldWhenReplaced = false;
         entry.ExecutionStarted = entry.ExecutionEnded = 0;
         entry.DispatchedAt = System.Diagnostics.Stopwatch.GetTimestamp();
         entry.TaskSerial = taskSerial;
@@ -181,6 +184,41 @@ public sealed class ActionTasks
         entry.Cancel = CancellationTokenSource.CreateLinkedTokenSource(root);
         if (entry.Tool == "fight") attack = entry; else active = entry;
         entry.Running = Task.Run(() => Run(entry, entry.Attempt));
+    }
+
+    internal JsonObject DeferPause(string id)
+    {
+        lock (gate)
+        {
+            var entry = Find(id);
+            if (active != entry || entry.Status != "running" || entry.TaskSerial != taskSerial
+                || entry.Node == null || entry.Requested != null || caller.Value == id) return null;
+            entry.YieldWhenReplaced = true;
+            var snapshot = Snapshot(entry);
+            snapshot["pause_pending_replacement"] = true;
+            return snapshot;
+        }
+    }
+
+    internal JsonObject ReplaceForNode(string node, JsonObject args, CancellationToken root)
+    {
+        lock (gate)
+        {
+            root.ThrowIfCancellationRequested();
+            var previous = active;
+            if (handingOff || previous is not { YieldWhenReplaced: true, Requested: null }
+                || previous.Node != node || previous.TaskSerial != taskSerial) return null;
+            var next = new Entry { Id = Guid.NewGuid().ToString("N"), Tool = "run_script", Args = args.DeepClone().AsObject(),
+                Node = node, Root = root, TaskSerial = taskSerial, Status = "queued", Running = Task.CompletedTask,
+                QueuedAt = System.Diagnostics.Stopwatch.GetTimestamp() };
+            entries.Add(next.Id, next);
+            previous.Replacement = next;
+            previous.Requested = "paused";
+            previous.Cancel.Cancel();
+            var receipt = Snapshot(next);
+            receipt["replaces_handle"] = previous.Id;
+            return receipt;
+        }
     }
 
     public JsonObject Enqueue(string after, string tool, JsonObject args, string node, CancellationToken root)
@@ -316,6 +354,14 @@ public sealed class ActionTasks
                     bool normalYield = entry.Status == "failed" && result is JsonObject report
                         && report["ok"]?.ToString() == "true" && report["failure"] == null
                         && report["value"] is JsonObject value && value["status"]?.ToString() == "yield" && value["wake"] == null;
+                    if (entry.Replacement is { Status: "queued" } replacement)
+                    {
+                        if (entry.TaskSerial == taskSerial && !replacement.Root.IsCancellationRequested && !handingOff
+                            && entry.Result?["error"]?.ToString() != "action_cleanup_failed")
+                            Launch(replacement, replacement.Root);
+                        else replacement.Status = "cancelled";
+                    }
+                    entry.Replacement = null;
                     if (entry.ResumeAfter is { } resume && (entry.Status == "completed" || normalYield) && active == null
                         && !handingOff && !entry.Root.IsCancellationRequested && entry.TaskSerial == taskSerial
                         && resume.Status is "failed" or "paused")
