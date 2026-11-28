@@ -129,7 +129,8 @@ public sealed class AgentWatch
     static bool AppliesToNode(JsonObject notice, string node) => string.IsNullOrEmpty(node)
         || notice["task_node"]?.ToString() is not string owner || owner == node;
 
-    bool RecoveryBlocker(JsonObject e) => !HandledByScript(e) && e["kind"]?.ToString() != "execution_gap" && Interrupting(e);
+    bool RecoveryBlocker(JsonObject e) => !HandledByScript(e)
+        && e["kind"]?.ToString() is not ("execution_gap" or "nearby_drop") && Interrupting(e);
     bool Interrupting(JsonObject e) => e["wake_deferred"]?.GetValue<bool>() != true
         && e["background_review"]?.GetValue<bool>() != true
         && e["kind"]?.ToString() != "low_health"

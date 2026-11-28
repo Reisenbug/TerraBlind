@@ -1932,6 +1932,11 @@ static class RuntimeTests
 
     static async Task TestScopedDecisionHandoff()
     {
+        var drops = new AgentWatch();
+        drops.Configure(new JsonObject { ["events"] = new JsonArray("nearby_drop") });
+        drops.Emit("nearby_drop", "wood", new JsonObject { ["type"] = 9 });
+        Check(!drops.BlocksRecoveryFor("loot") && drops.Take().Any(e => e["kind"]?.ToString() == "nearby_drop"),
+            "nearby loot blocked a prepared successor or silently lost its notification");
         var background = new AgentWatch();
         background.RequestForNode("Review during recovery", null, "route", backgroundReview: true);
         Check(!background.BlocksRecoveryFor("route") && !background.InterruptsAction("route", false)
