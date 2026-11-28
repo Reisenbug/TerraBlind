@@ -6419,7 +6419,7 @@ static class RuntimeTests
         bool wasComputing = RecedingNav.ComputingRoute;
         try
         {
-            foreach (string scenario in new[] { "stationary_prefetch", "inline_tool_return", "inline_pending_handle", "inline_partial", "superseded", "prepared", "native_receipt", "receipt_done", "observed_outcome", "refused_wait", "late", "blocked", "stale", "verified", "inline", "inline_blocked", "chained", "failed", "inline_failed" })
+            foreach (string scenario in new[] { "stationary_prefetch", "inline_tool_return", "inline_continue", "inline_pending_handle", "inline_partial", "superseded", "prepared", "native_receipt", "receipt_done", "observed_outcome", "refused_wait", "late", "blocked", "stale", "verified", "inline", "inline_blocked", "chained", "failed", "inline_failed" })
             {
                 AgentTools.Actions.Reset(); AgentTools.Plan.Reset(); AgentTools.NewTask(); AgentTools.Workflows.Clear();
                 Game.LocalPlayer.statLifeMax = 100;
@@ -6452,6 +6452,7 @@ static class RuntimeTests
                 plan["steps"][0]["script"] = scenario switch
                 {
                     "inline_tool_return" => "return " + travel,
+                    "inline_continue" => travel + "return {status:'continue',life:100,stingers:2};",
                     "inline_pending_handle" => travel + "return {done:true,handle:'pending'};",
                     "inline_partial" => travel + "return {done:true,outcome:'partial'};",
                     "native_receipt" => travel + "return {outcome:'done',reason:'looted'};",
@@ -6570,7 +6571,7 @@ static class RuntimeTests
                 if (inline)
                 {
                     var result = JsonNode.Parse(await Execute(execution));
-                    if (scenario == "inline_tool_return") Check(result["handoff"]?["status"]?.ToString() == "prepared_handoff",
+                    if (scenario is "inline_tool_return" or "inline_continue") Check(result["handoff"]?["status"]?.ToString() == "prepared_handoff",
                         "a foreground script returning its successful native operation discarded the prepared continuation: " + result["handoff"]);
                 }
                 var timer = System.Diagnostics.Stopwatch.StartNew();
@@ -6582,7 +6583,7 @@ static class RuntimeTests
                     timer.Restart();
                     AgentTools.ContinuePreparedNode(default);
                 }
-                if (scenario is "stationary_prefetch" or "prepared" or "native_receipt" or "receipt_done" or "observed_outcome" or "refused_wait" or "late" or "inline" or "inline_tool_return" or "chained" or "failed" or "inline_failed")
+                if (scenario is "stationary_prefetch" or "prepared" or "native_receipt" or "receipt_done" or "observed_outcome" or "refused_wait" or "late" or "inline" or "inline_tool_return" or "inline_continue" or "chained" or "failed" or "inline_failed")
                 {
                     await PumpUntil(() => starts == predecessorActions + 1 && AgentTools.LastContinuation?["started_handle"] != null);
                     Check(AgentTools.LastContinuation?["mode"]?.ToString() == (failed ? "prepared_failure" : "prepared_followup")

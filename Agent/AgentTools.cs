@@ -599,7 +599,7 @@ public static partial class AgentTools
         var value = receipt["value"] as JsonObject;
         lastInlineHandoff = (ActionAttempt(action), action["status"]?.ToString() == "completed"
             && Bool(receipt, "ok") && Bool(receipt, "input_effects") && receipt["failure"] == null
-            && (PlainHandoff(value) || ReturnedToolCompletion(value)),
+            && (PlainHandoff(value) || ExplicitContinuation(value) || ReturnedToolCompletion(value)),
             action["status"]?.ToString() == "failed" && RecoverableFollowupFailure(receipt));
         return preparedFollowup is { } staged && staged.ActionKey == FollowupKey(action)
             && (lastInlineHandoff.CleanHandoff && staged.Code != null
@@ -641,6 +641,11 @@ public static partial class AgentTools
             && value["status"]?.ToString() is null or "done" or "completed"
             && value["done"]?.ToString() != "false" && value["ok"]?.ToString() != "false";
     }
+
+    static bool ExplicitContinuation(JsonObject value) => value?["status"]?.ToString() == "continue"
+        && UnblockedHandoff(value) && value["ok"]?.ToString() != "false"
+        && value["done"]?.ToString() != "false"
+        && value["outcome"]?.ToString() is null or "done";
 
     static bool RequiresContinuousGoal => NativeAgent.GoalState?["native"]?["status"]?.ToString() == "active";
 
