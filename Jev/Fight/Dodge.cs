@@ -211,6 +211,8 @@ namespace TerraBlind
 			action = DodgeAction.Idle;
 			float range = p.HeldItem.shoot == ProjectileID.ThornChakram
 				? p.HeldItem.shootSpeed * 30 : float.PositiveInfinity;
+			if (Vector2.DistanceSquared(p.MountedCenter, boss.Center) <= range * range
+				&& Collision.CanHitLine(p.MountedCenter, 1, 1, boss.Center, 1, 1)) return false;
 			int? left = Port.GameSensor.DryFiringStep(p, boss.Center, -1, range);
 			int? right = Port.GameSensor.DryFiringStep(p, boss.Center, 1, range);
 			if (!left.HasValue && !right.HasValue) return false;
