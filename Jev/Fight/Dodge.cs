@@ -111,7 +111,7 @@ namespace TerraBlind
 			return best;
 		}
 
-		public static void Tick()
+		public static void Tick(bool allowMovement = true)
 		{
 			OwnsMovement = false;
 			if (!Enabled || !AgentPermissions.Dodge) { Release(); return; }
@@ -127,7 +127,7 @@ namespace TerraBlind
 			var boss = Boss(p, out int dist);
 			if (boss == null) { FightEnd("boss 没了(击败或离场)"); Gate("no boss"); Release(); return; }
 			if (!_inFight) FightStart();
-			SelectWeapon(p);
+			if (allowMovement) SelectWeapon(p);
 			_sensor.Observe(p);
 
 			var done = _pending;
@@ -156,6 +156,12 @@ namespace TerraBlind
 				Fire(key, Body(facts, criteria), request);
 			}
 
+			if (!allowMovement)
+			{
+				AxisLock.Release(Owner);
+				Gate("movement already supplied");
+				return;
+			}
 			if (manualInput || _snapshot == null || _clock.ElapsedMilliseconds - _actAt > IntentTtlMs)
 			{
 				AxisLock.Release(Owner);

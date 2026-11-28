@@ -612,6 +612,7 @@ namespace TerraBlind
 				{
 					Player.delayUseItem = Player.mouseInterface = false;
 					ActExecutor.ApplyControls();
+					if (!PvpDuel.Active && !PlayerCombat.Active) Dodge.Tick(allowMovement: false);
 					return;
 				}
 			}
