@@ -2579,6 +2579,23 @@ static class RuntimeTests
             Check(rejected, "goal accepted a missing or non-actionable script");
         }
         Console.WriteLine("PASS: continuous goal nodes must publish executable primary and fallback scripts");
+        var incrementalPlan = new AgentTaskPlan();
+        var travelRoot = (JsonObject)executableNode.DeepClone();
+        travelRoot["description"] = "Start traveling now";
+        travelRoot["conditions"] = new JsonArray(new JsonObject { ["kind"] = "item", ["type"] = 1, ["count"] = 1 });
+        var next = new JsonObject { ["id"] = "next", ["description"] = "Prepare while underway",
+            ["depends_on"] = new JsonArray("travel"), ["script"] = executableNode["script"].DeepClone(),
+            ["conditions"] = new JsonArray(new JsonObject { ["kind"] = "item", ["type"] = 2, ["count"] = 1 }) };
+        var registered = incrementalPlan.Create(new JsonObject { ["goal"] = "incremental plan", ["mode"] = "dag",
+            ["steps"] = new JsonArray(travelRoot, next) }, _ => 0, requireActionPolicy: true);
+        Check(registered["ready_steps"].AsArray().Single().ToString() == "travel"
+            && incrementalPlan.PreparationNodes("travel", _ => 0).Single().ToString() == "next",
+            "an unfinished future policy delayed an executable root or was invisible to preparation");
+        incrementalPlan.Revise(new JsonObject { ["expected_revision"] = registered["revision"].DeepClone(),
+            ["reason"] = "prepare a fallback during travel", ["nodes"] = new JsonArray(new JsonObject
+                { ["id"] = "next", ["on_failure"] = executableNode["on_failure"].DeepClone() }) }, _ => 0);
+        Check(!incrementalPlan.NeedsPreparation("next", _ => 0), "publishing the fallback did not activate the existing draft");
+        Console.WriteLine("PASS: an executable root starts with a draft successor and fallback publication seals the successor");
         await ChestReceipts();
         await TestCombatReactionPreparation();
         await TestIdleReactionScheduling();

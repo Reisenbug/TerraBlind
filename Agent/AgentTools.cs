@@ -642,11 +642,16 @@ public static partial class AgentTools
 
     internal static void ValidateGoalActionNode(JsonObject node, JsonObject previous = null)
     {
+        if (!HasGoalActionPolicy(node, previous))
+            throw new ArgumentException($"action_handoff_required: 节点 {node["id"]} 需要预写可执行的 script 和 on_failure。后者必须能依据实时状态发出另一项推进目标的动作。");
+    }
+
+    internal static bool HasGoalActionPolicy(JsonObject node, JsonObject previous = null)
+    {
         string script = (node["script"] ?? previous?["script"])?.ToString();
         string fallback = (node["on_failure"] ?? previous?["on_failure"])?.ToString();
-        if (string.IsNullOrWhiteSpace(script) || !AgentScript.ContainsInput(script)
-            || string.IsNullOrWhiteSpace(fallback) || !AgentScript.ContainsInput(fallback))
-            throw new ArgumentException($"action_handoff_required: 节点 {node["id"]} 需要预写可执行的 script 和 on_failure。后者必须能依据实时状态发出另一项推进目标的动作。");
+        return !string.IsNullOrWhiteSpace(script) && AgentScript.ContainsInput(script)
+            && !string.IsNullOrWhiteSpace(fallback) && AgentScript.ContainsInput(fallback);
     }
 
     static bool UnblockedHandoff(JsonObject value) => value?["wake"] == null && value?["blocked"] == null && value?["error"] == null
@@ -2804,6 +2809,8 @@ public static partial class AgentTools
                     var nodeScript = await NativeAgent.OnMain(() =>
                     {
                         var script = Plan.Script(nodeId);
+                        if (!temporary && RequiresContinuousGoal && Plan.NeedsPreparation(nodeId, AgentTaskEvidence.Measure))
+                            throw new InvalidOperationException("node_awaiting_preparation: 先补齐节点 script 和 on_failure。");
                         if (temporary && Text(args, "workflow") == script["workflow"]?.ToString())
                             throw new ArgumentException("临时恢复workflow须与原节点workflow不同，保留原步骤进度。");
                         if (Plan.Snapshot()["current_step"]?.ToString() != nodeId
@@ -3289,13 +3296,9 @@ public static partial class AgentTools
             case "task_plan":
                 result = await NativeAgent.OnMain(() =>
                 {
-                    if (RequiresContinuousGoal)
-                    {
-                        if (Text(args, "mode") != "dag") throw new ArgumentException("active_goal_requires_dag");
-                        foreach (var node in (args["steps"] as JsonArray ?? new JsonArray()).OfType<JsonObject>())
-                            ValidateGoalActionNode(node);
-                    }
-                    return Plan.Create(AgentCatalog.ResolvePlanTypes(args), AgentTaskEvidence.Measure);
+                    bool continuous = RequiresContinuousGoal;
+                    if (continuous && Text(args, "mode") != "dag") throw new ArgumentException("active_goal_requires_dag");
+                    return Plan.Create(AgentCatalog.ResolvePlanTypes(args), AgentTaskEvidence.Measure, continuous);
                 }, token);
                 break;
             case "task_step":
