@@ -1345,6 +1345,13 @@ public static partial class AgentTools
                         if (plan["steps"].AsArray().Any(n => n["id"]?.ToString() == next && n["status"]?.ToString() == "completed"))
                             pendingNode = NextPreparedNode(plan);
                         else if (returned?["resume_saved_node"]?.GetValue<bool>() == true) pendingNode = next;
+                        else if (ExplicitContinuation(value) && !continuing
+                            && UntriedReadySteps(plan).FirstOrDefault(node => node["id"]?.ToString() != next) is JsonNode parallel)
+                        {
+                            pendingNode = parallel["id"].ToString();
+                            report["status"] = "yielded_to_ready_node";
+                            report["next_node"] = pendingNode;
+                        }
                         else if (recovery != null && Bool(returned, "ok") && Bool(returned, "input_effects")
                             && returned["failure"] == null && ReturnedToolCompletion(value)
                             && step?["script"] is JsonValue && !Main.LocalPlayer.dead && !Main.LocalPlayer.suffocating

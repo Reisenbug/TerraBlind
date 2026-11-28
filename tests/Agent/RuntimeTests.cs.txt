@@ -4819,7 +4819,7 @@ static class RuntimeTests
         int oldMax = Game.LocalPlayer.statLifeMax;
         try
         {
-            foreach (string mode in new[] { "ready", "unmet", "danger", "cancelled", "within_node", "instant", "background", "late", "sibling", "late_sibling", "verified_yield", "observation_sibling" })
+            foreach (string mode in new[] { "ready", "unmet", "danger", "cancelled", "within_node", "instant", "background", "late", "sibling", "late_sibling", "verified_yield", "observation_sibling", "continue_sibling" })
             {
                 AgentTools.Actions.Reset(); AgentTools.Plan.Reset(); AgentTools.NewTask();
                 Game.LocalPlayer.statLifeMax = mode == "unmet" ? 80 : 100;
@@ -4841,13 +4841,15 @@ static class RuntimeTests
                        "script":"return tool('action_start',{tool:'nav_to',args:{x:16,y:34}});",
                        "conditions":[{"kind":"item","type":191,"count":1}]}]}
                     """).AsObject(), _ => 0);
-                if (mode is "late" or "sibling" or "late_sibling" or "observation_sibling")
+                if (mode is "late" or "sibling" or "late_sibling" or "observation_sibling" or "continue_sibling")
                 {
                     var patch = new JsonObject { ["expected_revision"] = AgentTools.Plan.Snapshot()["revision"].DeepClone(),
                         ["reason"] = "Leave the first successor in preparation", ["nodes"] = new JsonArray(new JsonObject
                         { ["id"] = "collect", ["script"] = "return {status:'yield',next:'prepare_node_script'};" }) };
                     if (mode == "observation_sibling") patch["nodes"][0]["script"] = "return tool('get_state');";
-                    if (mode is "sibling" or "late_sibling" or "observation_sibling") patch["add_nodes"] = JsonNode.Parse("""
+                    if (mode == "continue_sibling")
+                        patch["nodes"][0]["script"] = "tool('nav_to',{x:16,y:34});return {status:'continue'};";
+                    if (mode is "sibling" or "late_sibling" or "observation_sibling" or "continue_sibling") patch["add_nodes"] = JsonNode.Parse("""
                         [{"id":"scout","description":"Scout","depends_on":["travel"],
                           "script":"return tool('action_start',{tool:'nav_to',args:{x:18,y:34}});",
                           "conditions":[{"kind":"item","type":192,"count":1}]}]
@@ -4972,7 +4974,19 @@ static class RuntimeTests
                     elapsed.Restart();
                     AgentTools.ContinuePreparedNode(cancel.Token);
                 }
-                if (mode is "ready" or "instant" or "late" or "sibling" or "late_sibling" or "verified_yield" or "observation_sibling")
+                if (mode == "continue_sibling")
+                {
+                    await PumpUntil(() =>
+                    {
+                        AgentTools.ContinuePreparedNode(default);
+                        return starts == 3;
+                    });
+                    Check(AgentTools.LastContinuation?["task_node"]?.ToString() == "scout"
+                        && AgentTools.Plan.Snapshot()["steps"][1]["status"].ToString() != "completed",
+                        "unfinished segment did not yield to ready independent work");
+                    Console.WriteLine($"DAG_CONTINUE_SIBLING handoff_ms={elapsed.ElapsedMilliseconds} model_calls=0");
+                }
+                else if (mode is "ready" or "instant" or "late" or "sibling" or "late_sibling" or "verified_yield" or "observation_sibling")
                 {
                     if (mode is "instant" or "verified_yield")
                         await PumpUntil(() => { AgentTools.ContinuePreparedNode(cancel.Token); return starts == 2; });
