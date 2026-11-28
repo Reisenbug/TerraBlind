@@ -1467,6 +1467,7 @@ public sealed class ScriptLibrary
             const result=tool('gather',{targets:[target],source_area,approach_observed_enemies:true});
             const count=tool('get_state',{fields:['inventory_counts']}).inventory_counts[target.item_type]??0;
             return {status:count>=target.count?'collected':result.outcome==='source_unavailable'?'no_target':'needs_review',count,needed:target.count,
+              outcome:result.outcome,
               reason:result.outcome==='source_unavailable'?'no_observed_enemy_or_drop':result.error??result.outcome,
               last_outcome:result.last_result?.result?.outcome,actions:result.actions};
             """);

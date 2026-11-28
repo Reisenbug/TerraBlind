@@ -41,7 +41,8 @@ public sealed class ScriptProgress
 
     internal static JsonObject DeferredPayload(JsonObject value) => value["blocked"] as JsonObject ?? value["collection"] as JsonObject ?? value;
 
-    internal static bool RepairableDeferral(string outcome) => ActionTasks.SourceExhausted(outcome) || outcome == "navigation_no_progress";
+    internal static bool RepairableDeferral(string outcome) => ActionTasks.SourceExhausted(outcome)
+        || outcome is "navigation_no_progress" or "no_actionable_target";
 
     static bool TypedDeferral(JsonObject value) => value["wake"] == null && value["error"] == null
         && RepairableDeferral(DeferredPayload(value)["outcome"]?.ToString());

@@ -1352,7 +1352,16 @@ public static partial class AgentTools
                             && (!Workflows.TryGetValue(step["workflow"].ToString(), out var saved)
                                 || !saved.Snapshot()["steps"].AsArray().Any(s => s["status"]?.ToString() == "uncertain")))
                             pendingNode = next;
-                        else if (!continuing) ReportExecutionGap(report, "script_returned_without_action_or_completion");
+                        else if (!continuing)
+                        {
+                            if (TryDeferNode(next, returned) is string sibling)
+                            {
+                                pendingNode = sibling;
+                                report["status"] = "deferred_to_ready_node";
+                                report["next_node"] = sibling;
+                            }
+                            else ReportExecutionGap(report, "script_returned_without_action_or_completion");
+                        }
                     }
                     DiagLog.Write($"[dag-continuation] after={handle} node={next} result={result}");
                     return true;

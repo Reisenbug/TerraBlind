@@ -1806,7 +1806,7 @@ static class RuntimeTests
         var retained = AgentTools.Workflows.Keys.ToHashSet();
         try
         {
-            foreach (string outcome in new[] { "prefetch", "source_unavailable", "navigation_no_progress", "no_available_trees", "needs_review", "unsafe", "unchanged" })
+            foreach (string outcome in new[] { "prefetch", "source_unavailable", "no_actionable_target", "navigation_no_progress", "no_available_trees", "needs_review", "unsafe", "unchanged" })
             {
                 AgentTools.Stop(); AgentTools.Actions.Reset(); AgentTools.Plan.Reset(); AgentTools.NewTask();
                 Game.LocalPlayer.statLifeMax = 100;
@@ -1839,6 +1839,7 @@ static class RuntimeTests
                     + (outcome switch
                     {
                         "no_available_trees" => "return {outcome:'no_available_trees',got:{}};",
+                        "no_actionable_target" => "return {outcome:'no_actionable_target'};",
                         "unchanged" => "return {suitable_rooms:3};",
                         "needs_review" => "return {status:'needs_review',reason:'another passage needs review'};",
                         _ => "return {status:'yield',blocked:{outcome:'" + outcome + "'}};"
