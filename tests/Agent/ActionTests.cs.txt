@@ -378,6 +378,21 @@ static class ActionTests
                 && approach["args"]["x"].GetValue<int>() == 20 && approach["result"]["outcome"].ToString() == "no_progress"
                 : approach == null, "idle recovery lost the nested failure or acted on a route that never ran");
         }
+        var reviewed = new ActionTasks((tool, _, _) => Task.FromResult(tool == "nav_to"
+                ? "{\"done\":false,\"outcome\":\"no_progress\"}"
+                : "{\"ok\":true,\"input_effects\":false,\"value\":{\"status\":\"review_queued\"}}"),
+            _ => Task.FromResult(new JsonObject()), _ => Task.CompletedTask);
+        ActionTasks.NodeContext.Value = "travel";
+        try
+        {
+            string failed = reviewed.Start("nav_to", new JsonObject { ["x"] = 20, ["y"] = 30 }, default)["handle"].ToString();
+            while ((await reviewed.Query(failed, 100, default))["status"].ToString() == "running") { }
+            string review = reviewed.Start("run_script", new JsonObject(), default)["handle"].ToString();
+            while ((await reviewed.Query(review, 100, default))["status"].ToString() == "running") { }
+            Check(reviewed.LastFailedApproach()?["handle"]?.ToString() == failed,
+                "an observation-only review hid the most recent failed route from local recovery");
+        }
+        finally { ActionTasks.NodeContext.Value = null; }
         Console.WriteLine("PASS: idle approach recovery uses executed navigation evidence from a failed script");
     }
 

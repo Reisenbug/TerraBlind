@@ -124,8 +124,17 @@ public sealed class ActionTasks
     {
         lock (gate)
         {
-            var entry = entries.Values.Where(e => e.TaskSerial == taskSerial && e.Tool != "fight"
-                && e.ExecutionEnded > 0).OrderByDescending(e => e.ExecutionEnded).FirstOrDefault();
+            var finished = entries.Values.Where(e => e.TaskSerial == taskSerial && e.Tool != "fight"
+                && e.ExecutionEnded > 0).OrderByDescending(e => e.ExecutionEnded);
+            var entry = finished.FirstOrDefault();
+            if (entry?.Node is string node)
+            {
+                entry = finished.FirstOrDefault(e => e.Node != node || e.Tool != "run_script"
+                    || e.Result is not JsonObject review || review["input_effects"]?.ToString() != "false"
+                    || review["failure"] != null || review["error"] != null
+                    || (review["value"] as JsonObject)?["status"]?.ToString() != "review_queued");
+                if (entry?.Node != node) return null;
+            }
             if (entry?.Status != "failed") return null;
             if (entry.Tool is "nav_to" or "gather") return Snapshot(entry);
             if (entry.Tool != "run_script" || entry.Result is not JsonObject receipt || receipt["failure"] is not JsonObject failure
