@@ -809,7 +809,9 @@ public static partial class AgentTools
         }
         string recovery = previous["on_failure"]?.ToString();
         bool recoveryNeeded = Text(action, "status") == "failed"
-            || (action["result"]?["value"] as JsonObject)?["status"]?.ToString() == "review_queued";
+            || (action["result"]?["value"] as JsonObject)?["status"]?.ToString() == "review_queued"
+            || Text(action, "tool") == "run_script" && action["result"]?["failure"] is JsonObject
+                && RecoverableFollowupFailure(action["result"]);
         string recoveryKey = recoveryNeeded ? RecoveryKey(action, owner) : null;
         if (!verified && recoveryNeeded && !string.IsNullOrWhiteSpace(recovery)
             && (!recoveredActions.TryGetValue(recoveryKey, out string recovered) || recovered != recovery))
