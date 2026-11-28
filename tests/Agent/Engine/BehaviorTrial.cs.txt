@@ -1181,6 +1181,7 @@ public sealed partial class BehaviorTrial : ModSystem
         if (Environment.GetEnvironmentVariable("TB_NATIVE_REJECTION_PROBE") == "1") { await NativeRejectionTrial(); return; }
         if (Environment.GetEnvironmentVariable("TB_REPLY_COVER_PROBE") == "1") { await ReplyCoverTrial(); return; }
         if (Environment.GetEnvironmentVariable("TB_PREPARED_HANDOFF_PROBE") == "1") { await PreparedHandoffTrial(); return; }
+        if (Environment.GetEnvironmentVariable("TB_ROPE_CLIMB_PROBE") == "1") { await RopeClimbTrial(); return; }
         if (Environment.GetEnvironmentVariable("TB_SCOPED_REVIEW_PROBE") is ("1" or "auto") and var reviewMode)
         { await ScopedReviewHandoffTrial(explicitReview: reviewMode == "1"); return; }
         if (DungeonTrial) { await DungeonGoalTrial(); return; }
@@ -4776,6 +4777,32 @@ public sealed partial class BehaviorTrial : ModSystem
             .Count(s => s["status"]?.ToString() == "completed") != 3)
             throw new Exception("native reply coverage did not continue after publication: " + evidence);
         Console.WriteLine("REPLY_COVER_PASS native_engine=true model_calls=0 segments=3 late_publish_to_input_ms=" + startDelay);
+    }
+
+    async Task RopeClimbTrial()
+    {
+        int column = await OnMain(() =>
+        {
+            NativeAgent.Stop(); Halt.All(); Manual.On = false; AgentPermissions.Reset();
+            Config.I.AgentEnabled = true; Config.I.AiClient = false;
+            var p = Main.LocalPlayer;
+            int x = Main.spawnTileX, floor = Main.spawnTileY + 2;
+            for (int col = x - 4; col <= x + 4; col++)
+            for (int y = floor - 12; y <= floor; y++)
+            {
+                var tile = Main.tile[col, y]; tile.ClearEverything();
+                if (y == floor) tile.ResetToType(TileID.Stone);
+                else if (col == x + 1) tile.ResetToType(TileID.Rope);
+            }
+            p.Teleport(new Vector2(x * 16 + 8 - p.width / 2f, floor * 16 - p.height));
+            p.velocity = Vector2.Zero;
+            return x + 1;
+        });
+        var result = await Call("run_script", new JsonObject
+        { ["code"] = "return skill('climb_existing_rope',0,{x:" + column + ",tiles:4});" });
+        if (result["value"]?["outcome"]?.ToString() != "done" || result["value"]?["climbed"]?.GetValue<int>() < 4)
+            throw new InvalidOperationException("Rope climb did not verify movement: " + result);
+        Console.WriteLine("NATIVE_ROPE_CLIMB_PASS model_calls=0 " + result["value"]);
     }
 
     async Task PreparedHandoffTrial()
