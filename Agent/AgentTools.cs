@@ -757,7 +757,7 @@ public static partial class AgentTools
             }
             pendingNode = null;
             if (pendingPlan["ready_steps"].AsArray().Any(n => n?.ToString() == ready))
-                StartPreparedNode(ready, LastContinuation?["after_handle"]?.ToString(), token);
+                StartPreparedNode(ready, LastContinuation?["after_handle"]?.ToString(), token, background: true);
             return;
         }
         var action = Actions.LatestFinishedPrimary();
@@ -846,7 +846,7 @@ public static partial class AgentTools
             if (ExplicitContinuation(action["result"]?["value"] as JsonObject) && StartUntriedReadyNode(token))
                 return;
             if (TryDeferNode(owner, action["result"]) is string sibling)
-                StartPreparedNode(sibling, handle, token);
+                StartPreparedNode(sibling, handle, token, background: true);
             return;
         }
         if (prepared) Watches.AcknowledgeExecutionStart(owner, Main.LocalPlayer.dead, Main.LocalPlayer.suffocating, Actions.Summary());
@@ -862,7 +862,7 @@ public static partial class AgentTools
                 ["status"] = needsPreparation ? "awaiting_preparation" : "waiting_event_review", ["tick"] = Main.GameUpdateCount };
             return;
         }
-        StartPreparedNode(next, handle, token);
+        StartPreparedNode(next, handle, token, background: next != owner);
     }
 
     static string RecoveryKey(JsonObject action, string node)
