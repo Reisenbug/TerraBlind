@@ -4261,6 +4261,9 @@ namespace TerraBlind
             if (TilePlaced(acx, acy))
             {
                 EventLog.W(Ev.Place, $"OK ({acx},{acy}) 空中第{_airPlaceTries}次");
+                DiagLog.Write($"[ss-air-place] tile=({acx},{acy}) frame={_execIdx}/{_execFrames?.Count}"
+                    + $" real=({p.position.X:0.#},{p.position.Y:0.#}) speed=({p.velocity.X:0.##},{p.velocity.Y:0.##})"
+                    + $" expected_end=({_execFrames?[^1].Px:0.#},{_execFrames?[^1].Py:0.#})");
                 _airPlace = null; return true;
             }
             if (feet <= acy * 16f)
