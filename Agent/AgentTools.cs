@@ -359,8 +359,9 @@ public static partial class AgentTools
     static long? lastActionFrameAt;
     static bool lastActionFrameOpening;
     static long? actionGapStartedAt;
+    static bool actionGapOverOneSecond;
     static bool actionGapOverBudget;
-    static int actionGapsOverTwoSeconds;
+    static int actionGapsOverOneSecond, actionGapsOverTwoSeconds;
     static double longestActionGapMs;
     static long gapPreviousEnd, gapNextReady, gapNextDispatch, gapNextStart;
     static double totalLongActionGapMs;
@@ -468,7 +469,7 @@ public static partial class AgentTools
         lastAuditedActionFrame = tick;
         long now = timestamp ?? Stopwatch.GetTimestamp();
         if (lastActionFrameAt is long previous && !lastActionFrameOpening && !firstModelCall
-            && Stopwatch.GetElapsedTime(previous, now).TotalMilliseconds > ExecutionGapLimitMs)
+            && Stopwatch.GetElapsedTime(previous, now).TotalMilliseconds > 1000)
             actionGapStartedAt ??= previous;
         lastActionFrameAt = now;
         lastActionFrameOpening = firstModelCall;
@@ -476,6 +477,11 @@ public static partial class AgentTools
         {
             double elapsed = Stopwatch.GetElapsedTime(started, now).TotalMilliseconds;
             longestActionGapMs = Math.Max(longestActionGapMs, elapsed);
+            if (!actionGapOverOneSecond && elapsed > 1000)
+            {
+                actionGapOverOneSecond = true;
+                actionGapsOverOneSecond++;
+            }
             if (!actionGapOverBudget && elapsed > ExecutionGapLimitMs)
             {
                 actionGapOverBudget = true;
@@ -508,7 +514,7 @@ public static partial class AgentTools
             }
             actionGapStartedAt = null;
             gapPreviousEnd = gapNextReady = gapNextDispatch = gapNextStart = 0;
-            actionGapOverBudget = false;
+            actionGapOverOneSecond = actionGapOverBudget = false;
             consecutiveUncoveredActionFrames = 0;
             return;
         }
@@ -544,7 +550,8 @@ public static partial class AgentTools
     internal static JsonObject ActionFrameAudit() => new()
     {
         ["uncovered_frames"] = uncoveredActionFrames, ["longest_gap_frames"] = longestUncoveredActionRun,
-        ["gaps_over_2s"] = actionGapsOverTwoSeconds, ["longest_gap_ms"] = Math.Round(longestActionGapMs),
+        ["gaps_over_1s"] = actionGapsOverOneSecond, ["gaps_over_2s"] = actionGapsOverTwoSeconds,
+        ["longest_gap_ms"] = Math.Round(longestActionGapMs),
         ["closed_long_gaps_total_ms"] = Math.Round(totalLongActionGapMs)
     };
 
@@ -1677,8 +1684,8 @@ public static partial class AgentTools
         lastActionFrameAt = null;
         lastActionFrameOpening = false;
         actionGapStartedAt = null;
-        actionGapOverBudget = false;
-        actionGapsOverTwoSeconds = 0;
+        actionGapOverOneSecond = actionGapOverBudget = false;
+        actionGapsOverOneSecond = actionGapsOverTwoSeconds = 0;
         longestActionGapMs = 0;
         gapPreviousEnd = gapNextReady = gapNextDispatch = gapNextStart = 0;
         totalLongActionGapMs = 0;
