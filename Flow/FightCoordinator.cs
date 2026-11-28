@@ -128,14 +128,15 @@ namespace TerraBlind
                 {
                     // Current velocity can miss a stationary enemy that the next input steers into.
                     var offset = npc.Center - p.Center;
+                    float margin = npc.boss ? 32 : 4;
                     bool imminent = !projectilesOnly
-                        || Math.Abs(offset.X) <= horizontalReach + (p.width + npc.width) / 2f + 4
-                            && Math.Abs(offset.Y) <= 64 + (p.height + npc.height) / 2f;
-                    for (int frame = 0; !imminent && frame <= 18; frame++)
+                        || Math.Abs(offset.X) <= horizontalReach + (p.width + npc.width) / 2f + margin
+                            && Math.Abs(offset.Y) <= 64 + (p.height + npc.height) / 2f + margin;
+                    for (int frame = 0; !imminent && frame <= 24; frame++)
                     {
                         var relative = offset + (npc.velocity - p.velocity) * frame;
-                        imminent = Math.Abs(relative.X) < (p.width + npc.width) / 2f + 4
-                            && Math.Abs(relative.Y) < (p.height + npc.height) / 2f + 4;
+                        imminent = Math.Abs(relative.X) < (p.width + npc.width) / 2f + margin
+                            && Math.Abs(relative.Y) < (p.height + npc.height) / 2f + margin;
                     }
                     if (imminent) enemies.Add(npc);
                 }
@@ -211,9 +212,12 @@ namespace TerraBlind
                     foreach (var npc in enemies)
                     {
                         Vector2 point = npc.Center + npc.velocity * frame;
-                        if (Math.Abs(point.X - position.X) < (p.width + npc.width) / 2f + 4
-                            && Math.Abs(point.Y - position.Y) < (p.height + npc.height) / 2f + 4)
-                            score += (25 - frame) * 100;
+                        float gap = Math.Max(Math.Abs(point.X - position.X) - (p.width + npc.width) / 2f,
+                            Math.Abs(point.Y - position.Y) - (p.height + npc.height) / 2f);
+                        if (gap < 4)
+                            score += (25 - frame) * (100 + npc.damage);
+                        else if (npc.boss && gap < 32)
+                            score += (25 - frame) * (32 - gap);
                     }
                 }
                 if (checkFall && velocity.Y * p.gravDir > 0
