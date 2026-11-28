@@ -1171,6 +1171,23 @@ public static partial class AgentTools
         var report = LastContinuation;
         if (recovery != null) report["mode"] = "recovery";
         if (followup) report["mode"] = recovery == null ? "prepared_followup" : "prepared_failure";
+        if (recovery == null && (followup || background) && !Actions.HasPrimaryControl)
+        {
+            try
+            {
+                var started = StartBackgroundNode(new JsonObject { ["task_node"] = next }, token);
+                report["status"] = "returned";
+                report["started_handle"] = started["handle"]?.DeepClone();
+                DiagLog.Write($"[dag-continuation] after={handle} node={next} result={started}");
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+            catch (InvalidOperationException error)
+            {
+                report["error"] = error.Message;
+                ReportExecutionGap(report, "prepared_action_could_not_start");
+            }
+            return;
+        }
         continuation = Task.Run(async () =>
         {
             preparedDispatch.Value = true;
@@ -1298,6 +1315,24 @@ public static partial class AgentTools
                 recoveryContext.Value = null;
             }
         }, token);
+    }
+
+    static JsonObject StartBackgroundNode(JsonObject args, CancellationToken token)
+    {
+        string node = Text(args, "task_node");
+        Plan.Select(node);
+        Watches.EnsureDefaults();
+        string previous = ActionTasks.NodeContext.Value;
+        ActionTasks.NodeContext.Value = node;
+        try
+        {
+            var scriptArgs = args.DeepClone().AsObject();
+            scriptArgs.Remove("background");
+            var started = Actions.Start("run_script", scriptArgs, token);
+            if (scriptArgs["workflow"] != null) started["workflow_id"] = scriptArgs["workflow"].DeepClone();
+            return started;
+        }
+        finally { ActionTasks.NodeContext.Value = previous; }
     }
 
     static string PrepareLocalRecovery(JsonObject failure, string reviewReason)
@@ -2862,20 +2897,9 @@ public static partial class AgentTools
                             }
                             return BusyAction(Actions.PrimaryHandle);
                         }
-                        Plan.Select(node);
-                        Watches.EnsureDefaults();
-                        string previous = ActionTasks.NodeContext.Value;
-                        ActionTasks.NodeContext.Value = node;
-                        try
-                        {
-                            var scriptArgs = (JsonObject)args.DeepClone();
-                            scriptArgs.Remove("background");
-                            var started = Actions.Start("run_script", scriptArgs, token);
-                            started["default_background"] = goalBackground;
-                            if (scriptArgs["workflow"] != null) started["workflow_id"] = scriptArgs["workflow"].DeepClone();
-                            return started;
-                        }
-                        finally { ActionTasks.NodeContext.Value = previous; }
+                        var started = StartBackgroundNode(args, token);
+                        started["default_background"] = goalBackground;
+                        return started;
                     }, token)).ToJsonString();
                 }
                 bool transientWorkflow = Text(args, "task_node") != "" && args["code"] != null;

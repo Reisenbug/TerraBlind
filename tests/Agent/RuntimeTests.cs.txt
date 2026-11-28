@@ -1116,12 +1116,22 @@ static class RuntimeTests
                 return (200, path == "/nav_recede_done" ? "{\"done\":true}" : "{\"accepted\":true}");
             };
             var timer = System.Diagnostics.Stopwatch.StartNew();
+            bool dispatchedInScheduler = false;
             await PumpUntil(() =>
             {
+                var previous = AgentTools.LastContinuation;
                 AgentTools.ContinuePreparedNode(default, startReadyWhileIdle: true);
+                if (!ReferenceEquals(previous, AgentTools.LastContinuation)
+                    && AgentTools.LastContinuation?["task_node"]?.ToString() == "first")
+                {
+                    Check(AgentTools.LastContinuation["started_handle"]?.ToString() is string handle
+                        && handle == AgentTools.Actions.PrimaryHandle,
+                        "a ready node did not acquire an action handle before the scheduler returned");
+                    dispatchedInScheduler = true;
+                }
                 return visited.Count >= 2;
             });
-            Check(visited.SequenceEqual(new[] { 12, 16 }) && timer.ElapsedMilliseconds < 2000,
+            Check(dispatchedInScheduler && visited.SequenceEqual(new[] { 12, 16 }) && timer.ElapsedMilliseconds < 2000,
                 "host idled, restarted the same route, or ran dependent work before verification: " + string.Join(",", visited));
             Console.WriteLine($"READY_NODE_HANDOFF starts={visited.Count} elapsed_ms={timer.ElapsedMilliseconds} model_calls=0");
         }
