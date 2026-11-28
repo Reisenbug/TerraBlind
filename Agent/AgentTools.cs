@@ -102,7 +102,8 @@ public static partial class AgentTools
         public readonly TaskCompletionSource<bool> Ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public string Code;
         public AgentScript.Reactions Reactions;
-        public JsonObject Watch, Report, LastReaction;
+        public JsonObject Watch, Report;
+        public volatile JsonObject LastReaction, LastTick, LastIdleAction;
         public Task Worker;
         int retired;
         public void Retire()
@@ -129,7 +130,8 @@ public static partial class AgentTools
         var policy = taskPolicy;
         var result = new JsonObject { ["revision"] = taskPolicyRevision, ["active"] = policy?.Reactions?.Active == true,
             ["events"] = new JsonArray((policy?.Reactions?.Kinds ?? Array.Empty<string>()).Select(k => (JsonNode)JsonValue.Create(k)).ToArray()),
-            ["watch"] = policy?.Watch?.DeepClone(), ["last_reaction"] = policy?.LastReaction?.DeepClone() };
+            ["watch"] = policy?.Watch?.DeepClone(), ["last_reaction"] = policy?.LastReaction?.DeepClone(),
+            ["last_tick"] = policy?.LastTick?.DeepClone(), ["last_idle_action"] = policy?.LastIdleAction?.DeepClone() };
         if (includeCode) result["code"] = policy?.Code;
         return result;
     }
@@ -2674,7 +2676,45 @@ public static partial class AgentTools
                 }
             }, token);
             if (claim == null) return "{\"outcome\":\"input_yielded_to_primary\"}";
-            try { return await Execute(name, args, token); }
+            var observer = taskPolicy;
+            if (!ReferenceEquals(observer?.Reactions, reactions)) observer = null;
+            long started = Stopwatch.GetTimestamp();
+            void ReportIdleAction(string phase, JsonNode receipt = null)
+            {
+                if (observer == null) return;
+                observer.LastIdleAction = new JsonObject
+                {
+                    ["tool"] = name, ["phase"] = phase, ["task_node"] = ActionTasks.NodeContext.Value,
+                    ["at_utc"] = DateTimeOffset.UtcNow.ToString("O"),
+                    ["elapsed_ms"] = Stopwatch.GetElapsedTime(started).TotalMilliseconds,
+                    ["outcome"] = receipt?["outcome"]?.DeepClone(), ["status"] = receipt?["status"]?.DeepClone(),
+                    ["done"] = receipt?["done"]?.DeepClone(), ["error"] = receipt?["error"]?.DeepClone(),
+                    ["handle"] = receipt?["handle"]?.DeepClone(), ["reason"] = receipt?["reason"]?.DeepClone()
+                };
+            }
+            try
+            {
+                ReportIdleAction("executing");
+                string result = await Execute(name, args, token);
+                JsonObject receipt = null;
+                if (observer != null)
+                {
+                    try { receipt = JsonNode.Parse(result) as JsonObject; }
+                    catch (JsonException) { }
+                }
+                ReportIdleAction("returned", receipt);
+                return result;
+            }
+            catch (OperationCanceledException)
+            {
+                ReportIdleAction("cancelled");
+                throw;
+            }
+            catch (Exception)
+            {
+                ReportIdleAction("faulted");
+                throw;
+            }
             finally
             {
                 lock (idleInputGate)
@@ -2903,12 +2943,18 @@ public static partial class AgentTools
             var record = new JsonObject { ["kind"] = notice["kind"]?.DeepClone(),
                 ["execution_tool"] = notice["execution"]?["tool"]?.DeepClone(),
                 ["execution_phase"] = notice["execution"]?["phase"]?.DeepClone(),
+                ["at_utc"] = DateTimeOffset.UtcNow.ToString("O"),
                 ["elapsed_ms"] = Stopwatch.GetElapsedTime(started).TotalMilliseconds, ["took_control"] = paused,
                 ["handled"] = decision?["handled"]?.DeepClone(), ["retry"] = decision?["retry"]?.DeepClone(),
                 ["outcome"] = decision?["outcome"]?.DeepClone(), ["reason"] = decision?["reason"]?.DeepClone(),
                 ["task_node"] = notice["task_node"]?.DeepClone() };
             if (review != null) record["agent_review"] = review;
-            if (ReferenceEquals(taskPolicy?.Reactions, reactions)) taskPolicy.LastReaction = record;
+            var observer = taskPolicy;
+            if (ReferenceEquals(observer?.Reactions, reactions))
+            {
+                observer.LastReaction = record;
+                if (Text(notice, "kind") == "tick") observer.LastTick = record;
+            }
             DiagLog.Write("[script-reaction] " + record);
             return decision;
         }

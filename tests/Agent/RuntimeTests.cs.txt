@@ -907,6 +907,15 @@ static class RuntimeTests
             await PumpUntil(() => starts >= 2);
             Check(released > 0 && resumed - released < 100,
                 "idle action continuation waited for the observation timer: " + (resumed - released) + "ms");
+            await PumpUntil(() =>
+            {
+                var policy = AgentTools.TaskPolicyStatus();
+                return policy["last_tick"]?["at_utc"] != null
+                    && policy["last_idle_action"]?["phase"]?.ToString() == "returned";
+            });
+            var receipt = AgentTools.TaskPolicyStatus()["last_idle_action"];
+            Check(receipt["tool"]?.ToString() == "act" && receipt["outcome"]?.ToString() == "done",
+                "idle policy did not expose the actual action receipt");
             Console.WriteLine($"IDLE_REACTION_HANDOFF gap_ms={resumed - released} model_calls=0");
         }
         finally
