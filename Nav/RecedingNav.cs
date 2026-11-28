@@ -187,6 +187,8 @@ namespace TerraBlind
         static Vector2 _attemptStart;
         static int _attemptTerrain, _noProgressSteps;
         static bool _failureRecoveryPending, _failureRecoveryTried, _cycleEscapePending;
+        static long _cycleEscapeStartedAt;
+        const double LocalRecoveryBudgetSeconds = 1.5;
         static long _failureRecoveryStartedAt;
 
         static int TerrainStamp(Player player)
@@ -243,7 +245,12 @@ namespace TerraBlind
             if (reason == "local_route_cycle")
             {
                 if (StateSpacePlanner.PreserveTerrain) { LastStop = "no_progress_preserving_terrain"; Stop(); return; }
-                if (player.velocity != Vector2.Zero) { _cycleEscapePending = true; return; }
+                if (player.velocity != Vector2.Zero)
+                {
+                    _cycleEscapePending = true;
+                    _cycleEscapeStartedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+                    return;
+                }
             }
             EventLog.W(Ev.Fail, $"NO-PROGRESS attempts={_noProgressSteps} at={cell} reason={reason} recovery_tried={_failureRecoveryTried}");
             if (!_failureRecoveryTried)
@@ -287,7 +294,7 @@ namespace TerraBlind
                 _failureRecoveryPending = false;
                 StuckSentinel.Reset(); return;
             }
-            if (TrapEscape.Busy && System.Diagnostics.Stopwatch.GetElapsedTime(_failureRecoveryStartedAt).TotalSeconds < 1.5) return;
+            if (TrapEscape.Busy && System.Diagnostics.Stopwatch.GetElapsedTime(_failureRecoveryStartedAt).TotalSeconds < LocalRecoveryBudgetSeconds) return;
             _failureRecoveryPending = false;
             LastStop = TrapEscape.Busy ? "local_escape_search_budget" : "repeated_action_failure";
             DiagLog.Write($"[recede] {LastStop} elapsed_ms={System.Diagnostics.Stopwatch.GetElapsedTime(_failureRecoveryStartedAt).TotalMilliseconds:0}");
@@ -705,7 +712,14 @@ namespace TerraBlind
             }
             if (_cycleEscapePending)
             {
-                if (p.velocity != Vector2.Zero) return;
+                if (p.velocity != Vector2.Zero)
+                {
+                    if (System.Diagnostics.Stopwatch.GetElapsedTime(_cycleEscapeStartedAt).TotalSeconds < LocalRecoveryBudgetSeconds) return;
+                    LastStop = "local_cycle_no_stable_start";
+                    DiagLog.Write($"[recede] {LastStop} velocity={p.velocity}");
+                    Stop();
+                    return;
+                }
                 _cycleEscapePending = false;
                 RecoverNoProgress(p, StateSpacePlanner.StandCell(p.position.X, p.position.Y), "local_route_cycle");
                 return;
