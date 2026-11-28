@@ -128,7 +128,7 @@ namespace TerraBlind
                 {
                     // Current velocity can miss a stationary enemy that the next input steers into.
                     var offset = npc.Center - p.Center;
-                    float margin = npc.boss ? 32 : 4;
+                    float margin = npc.boss ? 32 : 16;
                     bool imminent = !projectilesOnly
                         || Math.Abs(offset.X) <= horizontalReach + (p.width + npc.width) / 2f + margin
                             && Math.Abs(offset.Y) <= 64 + (p.height + npc.height) / 2f + margin;
@@ -166,7 +166,8 @@ namespace TerraBlind
                 {
                     if (frame > 24 && landed) break;
                     float desired = direction * Math.Max(p.maxRunSpeed, p.accRunSpeed);
-                    velocity.X += Math.Clamp(desired - velocity.X, -p.runAcceleration, p.runAcceleration);
+                    float acceleration = direction == 0 ? p.runSlowdown : p.runAcceleration;
+                    velocity.X += Math.Clamp(desired - velocity.X, -acceleration, acceleration);
                     if (hold > 0 && velocity.Y * p.gravDir < 0)
                     { velocity.Y = (-Player.jumpSpeed - p.jumpSpeedBoost) * p.gravDir; hold--; }
                     velocity.Y += p.gravity * p.gravDir;
@@ -216,8 +217,11 @@ namespace TerraBlind
                             Math.Abs(point.Y - position.Y) - (p.height + npc.height) / 2f);
                         if (gap < 4)
                             score += (25 - frame) * (100 + npc.damage);
-                        else if (npc.boss && gap < 32)
-                            score += (25 - frame) * (32 - gap);
+                        else
+                        {
+                            float margin = npc.boss ? 32 : 16;
+                            if (gap < margin) score += (25 - frame) * (margin - gap);
+                        }
                     }
                 }
                 if (checkFall && velocity.Y * p.gravDir > 0
