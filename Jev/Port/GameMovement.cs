@@ -100,6 +100,7 @@ public sealed class GameMovement : IMovementDriver
         {
             if (x == 0 && y == 0) continue;
             if (y > 0 && (honey || honeyBelow)) continue;
+            if (y < 0 && verticalSize == Magnitude.Small && !honey && !CanRiseWithJump(player)) continue;
             if (Blocked(x, y, solid, world, player.velocity, reserveScale, horizontalSize == Magnitude.Small,
                 verticalSize == Magnitude.Small)) continue;
             bool horizontalHook = horizontalSize == Magnitude.Medium;
@@ -129,6 +130,10 @@ public sealed class GameMovement : IMovementDriver
         }
         return options;
     }
+
+    private static bool CanRiseWithJump(Player player) =>
+        player.velocity.Y == 0f || player.jump > 0 && player.velocity.Y * player.gravDir < 0f
+        || player.AnyExtraJumpUsable() || player.wingTime > 0f;
 
     private ulong _hookSequence;
     private ulong _jumpSequence;
@@ -219,6 +224,12 @@ public sealed class GameMovement : IMovementDriver
         Magnitude horizontalSize = intent.HorizontalSize;
         Magnitude verticalSize = intent.VerticalSize;
         string reason = "";
+        if (vertical < 0 && verticalSize == Magnitude.Small && !honey && !CanRiseWithJump(player))
+        {
+            vertical = 0;
+            verticalSize = Magnitude.None;
+            reason = "jump unavailable in air";
+        }
         if (honey && vertical >= 0)
         {
             vertical = -1;
