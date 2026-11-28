@@ -7409,7 +7409,12 @@ public sealed partial class BehaviorTrial : ModSystem
                     if (covered == 0) throw new InvalidOperationException("no exposed honey to cover");
                     Console.WriteLine($"HOSTED_QUEEN_SOLID_COVER tiles={covered}");
                 }
-                NPC.SpawnOnPlayer(bot.whoAmI, NPCID.QueenBee);
+                int hiveX = (int)(bot.Center.X / 16f), hiveY = (int)(bot.Center.Y / 16f);
+                for (int x = Math.Max(4, hiveX - 120); x <= Math.Min(Main.maxTilesX - 5, hiveX + 120); x++)
+                for (int y = Math.Max(4, hiveY - 90); y <= Math.Min(Main.maxTilesY - 5, hiveY + 90); y++)
+                    if (Main.tile[x, y].HasTile && Main.tile[x, y].TileType == TileID.Larva)
+                        Main.tile[x, y].ClearTile();
+                if (!NPC.AnyNPCs(NPCID.QueenBee)) NPC.SpawnOnPlayer(bot.whoAmI, NPCID.QueenBee);
                 int index = NPC.FindFirstNPC(NPCID.QueenBee);
                 if (index < 0) throw new InvalidOperationException("Queen Bee spawn failed");
                 Console.WriteLine($"HOSTED_QUEEN_NATIVE_SPAWN distance_px={Vector2.Distance(bot.Center, Main.npc[index].Center):0}");
@@ -7441,6 +7446,7 @@ public sealed partial class BehaviorTrial : ModSystem
                     ["stingers"] = setup.Bot.CountItem(ItemID.Stinger), ["spores"] = setup.Bot.CountItem(ItemID.JungleSpores),
                     ["human_move_px"] = Vector2.Distance(setup.Human.position, setup.HumanStart),
                     ["queen_alive"] = NPC.AnyNPCs(NPCID.QueenBee), ["queen_defeated"] = NPC.downedQueenBee,
+                    ["active_queens"] = Main.npc.Count(npc => npc.active && npc.type == NPCID.QueenBee),
                     ["native_queen_kills"] = HostedQueenProof.Kills, ["bot_damage"] = HostedQueenProof.BotDamage,
                     ["human_damage"] = HostedQueenProof.HumanDamage, ["chakram_damage"] = HostedQueenProof.ChakramDamage,
                     ["nav"] = RecedingNav.Active, ["nav_reason"] = RecedingNav.LastStop,
@@ -7448,6 +7454,8 @@ public sealed partial class BehaviorTrial : ModSystem
                     ["continuity"] = state["execution_continuity"]?.DeepClone(), ["action_frame_audit"] = state["action_frame_audit"]?.DeepClone()
                 });
                 journal.WriteLine(report.ToJsonString());
+                if (combatOnly && report["active_queens"].GetValue<int>() > 1)
+                    throw new InvalidOperationException("expected a single Queen Bee in the combat-only trial: " + report.ToJsonString());
                 if (report["dead"].GetValue<bool>() || report["deaths"].GetValue<int>() > deathsBeforeFight)
                     throw new InvalidOperationException("bot died in Queen Bee trial: " + report.ToJsonString());
                 if (requireContinuousAction && report["action_frame_audit"]?["gaps_over_2s"]?.GetValue<int>() != 0)

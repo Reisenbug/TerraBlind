@@ -270,6 +270,21 @@ public static class FrameProgram
                 : p.HeldItem.createTile >= 0 ? ControlBehavior.Placement : CombatLoadout.Usable(p.HeldItem) ? ControlBehavior.Attack : ControlBehavior.Direct;
             if (!AgentTools.ControlAllows(behavior, ControlChannels.ItemUse)
                 || AgentTools.Control.ForbiddenAt(behavior, Player.tileTargetX, Player.tileTargetY)) p.controlUseItem = false;
+            if (!p.controlUseItem && keys.Length == 1 && keys[0] is "left" or "right")
+            {
+                var step = new Microsoft.Xna.Framework.Vector2(p.controlLeft ? -1 : 1, 0);
+                bool up = Collision.up, down = Collision.down;
+                try
+                {
+                    if (Collision.TileCollision(p.position, step, p.width, p.height, false, false).X == 0)
+                    {
+                        p.controlLeft = p.controlRight = false;
+                        blocked = "horizontal_input_hits_wall";
+                        keys = Array.Empty<string>();
+                    }
+                }
+                finally { Collision.up = up; Collision.down = down; }
+            }
             frames++; if (keys.Length == 0 && !p.controlUseItem) idleFrames++;
             totalMilliseconds += clock.Elapsed.TotalMilliseconds;
             maxMilliseconds = Math.Max(maxMilliseconds, clock.Elapsed.TotalMilliseconds);
