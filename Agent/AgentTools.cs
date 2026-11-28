@@ -1180,10 +1180,14 @@ public static partial class AgentTools
             || result is not JsonObject receipt) return null;
         var value = receipt["value"] as JsonObject ?? receipt;
         bool repeatedFailure = Text(value, "error") == "repeated_failure_blocked";
-        if (value["wake"] != null || !repeatedFailure && (receipt["error"] != null || value["error"] != null)) return null;
+        bool backgroundReview = Text(value, "status") == "review_queued" && Bool(value, "continue_script")
+            && value["event"]?["background_review"]?.GetValue<bool>() == true
+            && (receipt["error"] == null || Text(receipt, "error") == "action_handoff_required");
+        if (value["wake"] != null || !repeatedFailure
+            && (value["error"] != null || receipt["error"] != null && !backgroundReview)) return null;
         var outcome = ScriptProgress.DeferredPayload(value)["outcome"]?.ToString();
         bool needsReview = outcome == null && Text(value, "status") == "needs_review";
-        bool reviewQueued = Text(value, "status") == "review_queued" && !Bool(receipt, "input_effects");
+        bool reviewQueued = backgroundReview || Text(value, "status") == "review_queued" && !Bool(receipt, "input_effects");
         if (!repeatedFailure && !needsReview && !reviewQueued && !ScriptProgress.RepairableDeferral(outcome)) return null;
         var plan = Plan.Snapshot();
         var blocked = plan["steps"].AsArray().FirstOrDefault(step => step["id"]?.ToString() == node);
