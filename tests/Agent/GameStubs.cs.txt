@@ -586,6 +586,11 @@ namespace Terraria.ModLoader
 }
 namespace TerraBlind
 {
+    internal static class InputLabWorld
+    {
+        internal static bool Active => false;
+    }
+
     public static class HostedBot
     {
         public static Terraria.Player Player => null;

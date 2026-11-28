@@ -545,6 +545,7 @@ namespace TerraBlind
 		ulong _primaryWeaponTraceTick;
 		public override void SetControls()
 		{
+			if (InputLabWorld.Active) return;
 			if (HostedBot.IsPiloted(Player)) HostedBot.MergePilotInput(Player, ApplyAgentControls);
 			else ApplyAgentControls();
 		}

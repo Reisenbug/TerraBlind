@@ -29,7 +29,7 @@ namespace TerraBlind
 			DiagLog.Write("[ai-net] " + text);
 			ModContent.GetInstance<TerraBlind>().Logger.Info("[ai-net] " + text);
 		}
-		public static bool CanAutomate => !Main.dedServ
+		public static bool CanAutomate => !Main.dedServ && !InputLabWorld.Active
 			&& (Main.netMode == NetmodeID.SinglePlayer ? NativeAgent.CanControlHostedActor : Config.I.AiClient);
 
 		static ModPacket Packet(Message type)

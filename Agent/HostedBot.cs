@@ -135,6 +135,7 @@ public sealed class HostedBot : ModSystem
         var saved = new List<TagCompound>();
         foreach (var bot in bots)
         {
+            if (bot.Player == InputLabWorld.Bot) continue;
             var data = new TagCompound();
             RunAsActor(bot, () => HostedWorldStore.SavePlayer(bot.Player, data));
             data["id"] = bot.SessionId;
@@ -225,6 +226,7 @@ public sealed class HostedBot : ModSystem
     public static void TogglePilot() => TogglePilot(Player);
     internal static void TogglePilot(Player player)
     {
+        if (InputLabWorld.Active) return;
         var bot = Find(player);
         if (bot == null) return;
         viewChosen = true;
@@ -234,6 +236,7 @@ public sealed class HostedBot : ModSystem
 
     internal static void PilotByDefault(Player player)
     {
+        if (InputLabWorld.Active) return;
         if (!viewChosen && !IsPiloted(player) && Find(player) is { } bot) Pilot(bot);
     }
 
@@ -257,7 +260,8 @@ public sealed class HostedBot : ModSystem
 
     static void UpdateBot(On_Player.orig_Update original, Player player, int slot)
     {
-        if (Find(player) is { } bot) RunAsActor(bot, () => original(player, slot), IsPiloted(player));
+        if (Find(player) is { } bot)
+            RunAsActor(bot, () => original(player, slot), !InputLabWorld.Active && IsPiloted(player));
         else if (Piloting && player == Main.LocalPlayer)
         {
             bool focus = Main.hasFocus;
@@ -375,6 +379,8 @@ public sealed class HostedBot : ModSystem
         int human = Main.myPlayer;
         var camera = Main.screenPosition;
         var mouse = (Main.mouseX, Main.mouseY, Main.mouseLeft, Main.mouseRight);
+        bool labBot = bot.Player == InputLabWorld.Bot;
+        var mouseModes = (Main.mouseRightRelease, Main.SmartCursorWanted_Mouse);
         var (cursor, guide, reforge) = (Main.mouseItem, Main.guideItem, Main.reforgeItem);
         var focus = Main.hasFocus;
         var inventory = Main.playerInventory;
@@ -400,6 +406,7 @@ public sealed class HostedBot : ModSystem
             Main.myPlayer = human;
             Main.screenPosition = camera;
             (Main.mouseX, Main.mouseY, Main.mouseLeft, Main.mouseRight) = mouse;
+            if (labBot) (Main.mouseRightRelease, Main.SmartCursorWanted_Mouse) = mouseModes;
             (Main.mouseItem, Main.guideItem, Main.reforgeItem) = (cursor, guide, reforge);
             Main.hasFocus = focus;
             Main.playerInventory = inventory;

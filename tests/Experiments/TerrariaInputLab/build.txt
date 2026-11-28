@@ -1,5 +1,0 @@
-displayName = Terraria Input Lab
-author = TerraBlind
-version = 0.1
-side = Client
-buildIgnore = *.md, *.csproj, obj\*, bin\*

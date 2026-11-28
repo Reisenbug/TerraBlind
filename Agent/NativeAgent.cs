@@ -446,6 +446,7 @@ public class NativeAgent : ModSystem
 
     public override void PostUpdateEverything()
     {
+        if (InputLabWorld.Active) return;
         if (hostedActor == null && HostedBot.Player != null)
             SwitchHostedActor(HostedBot.Player);
         if (hostedTasks.Count > 0 && !HostedLaneBusy && Config.I.AgentEnabled)

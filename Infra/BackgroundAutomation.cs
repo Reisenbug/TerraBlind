@@ -45,6 +45,17 @@ public class BackgroundAutomation : ModSystem
 
     static bool Apply(bool focused, Player player)
     {
+        if (InputLabWorld.Active && player == Main.LocalPlayer)
+        {
+            if (player == InputLabWorld.Bot)
+            {
+                player.GetModPlayer<InputLabPlayer>().ApplyBotControls();
+                return false;
+            }
+            if (!focused && !HostedBot.IsActor)
+                player.GetModPlayer<InputLabPlayer>().CaptureHuman();
+            return focused;
+        }
         if (!focused && HostedBot.IsActor && AgentNetwork.CanAutomate && player == Main.LocalPlayer)
         {
             player.GetModPlayer<StateSnapshotPlayer>().SetControls();

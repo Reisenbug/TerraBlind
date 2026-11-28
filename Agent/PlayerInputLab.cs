@@ -1,3 +1,5 @@
+#nullable enable
+
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -7,9 +9,7 @@ using Terraria;
 using Terraria.ID;
 using Terraria.ModLoader;
 
-namespace TerrariaInputLab;
-
-public sealed class InputLab : Mod { }
+namespace TerraBlind;
 
 public sealed class InputLabPlayer : ModPlayer
 {
@@ -22,7 +22,7 @@ public sealed class InputLabPlayer : ModPlayer
     private readonly record struct Cell(bool Active, int Type, int FrameX, int FrameY, int Slope,
         bool HalfBlock, bool Actuated, int Wall, int Liquid, int LiquidType);
     private record View(int X, int Y, Cell[][] Rows);
-    private record Frame(ulong Tick, Input Input, State Before, State After, View View,
+    private record Frame(ulong Tick, int Actor, Input Input, State Before, State After, View View,
         int TargetX, int TargetY, object[] Changes);
 
     private string? root;
@@ -36,17 +36,11 @@ public sealed class InputLabPlayer : ModPlayer
     private State? requestStart;
     private readonly List<object> requestChanges = new();
 
-    public void Begin()
+    internal void Begin(string directory)
     {
-        root = Environment.GetEnvironmentVariable("TB_INPUT_LAB");
-        if (string.IsNullOrWhiteSpace(root) || Main.netMode != NetmodeID.SinglePlayer)
-        {
-            root = null;
-            return;
-        }
-        Directory.CreateDirectory(root);
-        Directory.CreateDirectory(Path.Combine(root, "demonstrations"));
-        Persist("observation.json", new { tick = Main.GameUpdateCount, state = Snapshot(), terrain = Terrain() });
+        root = directory;
+        if (Player == InputLabWorld.Bot)
+            PublishObservation();
     }
 
     public void End()
@@ -60,15 +54,22 @@ public sealed class InputLabPlayer : ModPlayer
         view = null;
         requestStart = null;
         requestChanges.Clear();
+        previousInteract = false;
     }
-
-    public override void OnEnterWorld() => Begin();
 
     public override void SetControls()
     {
         if (root == null || Player.whoAmI != Main.myPlayer)
             return;
+        if (Player == InputLabWorld.Bot)
+            return;
+        CaptureHuman();
+    }
 
+    internal void CaptureHuman()
+    {
+        if (root == null)
+            return;
         bool record = File.Exists(Path.Combine(root, "record-human"));
         if (record && recording == null)
         {
@@ -82,23 +83,37 @@ public sealed class InputLabPlayer : ModPlayer
             recording = null;
         }
 
-        if (record && request != null)
-        {
-            Persist("result.json", new { request.Id, status = "interrupted_by_human_recording" });
-            request = null;
-        }
-        if (!record && request == null)
-            ReadRequest();
-        if (!record && request == null)
+        if (recording == null)
             return;
+        CaptureBefore();
+        CaptureControls();
+    }
 
+    internal void ApplyBotControls()
+    {
+        if (root == null || Player != InputLabWorld.Bot)
+            return;
+        if (request == null)
+            ReadRequest();
+        if (request == null)
+        {
+            previousInteract = false;
+            return;
+        }
+        CaptureBefore();
+        requestStart ??= before;
+        Apply(request.Segments[segmentIndex].Input);
+        CaptureControls();
+    }
+
+    private void CaptureBefore()
+    {
         before = Snapshot();
         view = Terrain();
-        if (request != null)
-        {
-            requestStart ??= before;
-            Apply(request.Segments[segmentIndex].Input);
-        }
+    }
+
+    private void CaptureControls()
+    {
         applied = new(Player.controlLeft, Player.controlRight, Player.controlUp, Player.controlDown,
             Player.controlJump, Player.controlUseItem, Player.controlUseTile, Player.controlHook,
             Player.selectedItem, Main.MouseWorld.X, Main.MouseWorld.Y, Main.SmartCursorWanted_Mouse);
@@ -118,7 +133,7 @@ public sealed class InputLabPlayer : ModPlayer
                            where view.Rows[y][x] != final.Rows[y][x]
                            select (object)new { x = view.X + x, y = view.Y + y, before = view.Rows[y][x], after = final.Rows[y][x] })
                 .ToArray();
-            var frame = new Frame(Main.GameUpdateCount, applied, before, after, view,
+            var frame = new Frame(Main.GameUpdateCount, Player.whoAmI, applied, before, after, view,
                 Player.tileTargetX, Player.tileTargetY, changes);
             recording?.WriteLine(JsonSerializer.Serialize(frame));
             if (request != null && changes.Length > 0)
@@ -138,8 +153,8 @@ public sealed class InputLabPlayer : ModPlayer
         }
 
         applied = null;
-        if (request == null && Main.GameUpdateCount % 15 == 0)
-            Persist("observation.json", new { tick = Main.GameUpdateCount, state = Snapshot(), terrain = Terrain() });
+        if (Player == InputLabWorld.Bot && request == null && Main.GameUpdateCount % 15 == 0)
+            PublishObservation();
     }
 
     private void ReadRequest()
@@ -177,6 +192,8 @@ public sealed class InputLabPlayer : ModPlayer
         }
     }
 
+    private bool previousInteract;
+
     private void Apply(Input input)
     {
         Player.controlLeft = input.Left;
@@ -186,11 +203,12 @@ public sealed class InputLabPlayer : ModPlayer
         Player.controlJump = input.Jump;
         Player.controlUseItem = input.UseItem;
         Player.controlUseTile = input.Interact;
+        Main.mouseRightRelease = !previousInteract;
+        previousInteract = input.Interact;
         Player.controlHook = input.Grapple;
         if (input.Hotbar is int slot)
             Player.selectedItem = slot;
-        if (input.SmartCursor is bool smartCursor)
-            Main.SmartCursorWanted_Mouse = smartCursor;
+        Main.SmartCursorWanted_Mouse = input.SmartCursor ?? false;
         if (input.X is float x && input.Y is float y)
         {
             Main.mouseX = (int)(x - Main.screenPosition.X);
@@ -223,13 +241,45 @@ public sealed class InputLabPlayer : ModPlayer
         File.WriteAllText(path + ".tmp", JsonSerializer.Serialize(value));
         File.Move(path + ".tmp", path, true);
     }
+
+    private void PublishObservation() => Persist("observation.json",
+        new { actor = Player.whoAmI, Player.name, tick = Main.GameUpdateCount, state = Snapshot(), terrain = Terrain() });
 }
 
 public sealed class InputLabWorld : ModSystem
 {
+    internal static Player? Bot { get; private set; }
+    internal static bool Active => root != null;
+    private static Player? human;
+    private static string? root;
+
+    public override void PostUpdatePlayers()
+    {
+        if (Active || Main.netMode != NetmodeID.SinglePlayer || Main.gameMenu)
+            return;
+        string? directory = Environment.GetEnvironmentVariable("TB_INPUT_LAB");
+        if (string.IsNullOrWhiteSpace(directory) || !Path.IsPathFullyQualified(directory))
+            return;
+        var player = Main.LocalPlayer;
+        if (!player.active || player.dead)
+            return;
+
+        Directory.CreateDirectory(Path.Combine(directory, "demonstrations"));
+        var bot = HostedBot.Spawn();
+        if (bot == null)
+            return;
+        root = directory;
+        human = player;
+        Bot = bot;
+        human.GetModPlayer<InputLabPlayer>().Begin(directory);
+        bot.GetModPlayer<InputLabPlayer>().Begin(directory);
+    }
+
     public override void OnWorldUnload()
     {
-        if (!Main.dedServ && Main.myPlayer < Main.maxPlayers)
-            Main.LocalPlayer.GetModPlayer<InputLabPlayer>().End();
+        human?.GetModPlayer<InputLabPlayer>().End();
+        Bot?.GetModPlayer<InputLabPlayer>().End();
+        human = Bot = null;
+        root = null;
     }
 }
