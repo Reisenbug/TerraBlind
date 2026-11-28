@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
@@ -87,6 +88,19 @@ public sealed class GameSensor : ICombatSensor
         var opponent = Entity(target.whoAmI, target.name, target.Center, target.velocity, target.width, target.height, target.HeldItem.damage);
         return CaptureScene(player, sequence, previous, durationMs, opponent,
             new[] { opponent }, Array.Empty<BossMotion>(), Array.Empty<CombatEntity>(), true, .075f);
+    }
+
+    internal static (CombatEntity Entity, int Health)[] NearbyContactThreats(Player player, CombatSnapshot snapshot)
+    {
+        const float radius = 12f * 16f;
+        return Main.npc.Where(npc => npc.active && !npc.friendly && !npc.boss && npc.damage > 0 &&
+                Vector2.DistanceSquared(npc.Center, player.Center) <= radius * radius &&
+                !snapshot.Parts.Any(part => part.Id == npc.whoAmI))
+            .OrderBy(npc => Vector2.DistanceSquared(npc.Center, player.Center))
+            .Take(4)
+            .Select(npc => (Entity(npc.whoAmI, BossName(npc), npc.Center, npc.velocity,
+                npc.width, npc.height, npc.damage), npc.life))
+            .ToArray();
     }
 
     static CombatSnapshot CaptureScene(Player player, ulong sequence, DodgeIntent previous, long previousDurationMs,

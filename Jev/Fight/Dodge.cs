@@ -483,7 +483,8 @@ namespace TerraBlind
 					+ $"left {Describe(left)}; right {Describe(right)}. When escaping honey, steer toward a usable dry landing.";
 			}
 			return Port.DecisionFacts.State(_snapshot, notes, AgentTools.Control.Snapshot(),
-				Combat.Enabled && AgentPermissions.Attack ? AttackState : null);
+				Combat.Enabled && AgentPermissions.Attack ? AttackState : null,
+				Port.GameSensor.NearbyContactThreats(p, _snapshot));
 		}
 
 		static string ActionCriteria(Player p)
