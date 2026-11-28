@@ -813,7 +813,7 @@ static class ScriptTests
     static async Task SurvivalDecisionPolicy()
     {
         foreach (bool taskPolicy in new[] { false, true })
-        foreach (string scenario in new[] { "recall", "continue", "pending", "healthy", "healed", "near_spawn", "no_item", "boss", "recall_forbidden" })
+        foreach (string scenario in new[] { "recall", "same_landing", "continue", "pending", "healthy", "healed", "near_spawn", "no_item", "boss", "recall_forbidden" })
         {
             if (taskPolicy && scenario == "recall_forbidden") continue;
             int uses = 0, judgments = 0;
@@ -836,7 +836,7 @@ static class ScriptTests
                     if (name == "nav_to")
                     {
                         await AgentScript.CurrentReactions.Value.Dispatch(new JsonObject { ["kind"] = "tick" }, token);
-                        if (scenario == "recall")
+                        if (scenario is "recall" or "same_landing")
                         {
                             combat["player"]["hp"] = 100;
                             await AgentScript.CurrentReactions.Value.Dispatch(new JsonObject { ["kind"] = "tick" }, token);
@@ -866,11 +866,14 @@ static class ScriptTests
                                 ["response"] = new JsonObject { ["choice"] = scenario == "continue" ? "continue" : "recall" } } } }.ToJsonString();
                     }
                     Check(name == "use_item" && args["slot"].GetValue<int>() == 4, "survival bypassed actual recall item input");
-                    uses++; return "{\"outcome\":\"consumed\",\"verified\":true}";
+                    uses++;
+                    return scenario == "same_landing"
+                        ? "{\"outcome\":\"consumed\",\"verified\":true,\"state\":{\"pos\":{\"x\":10,\"y\":20}}}"
+                        : "{\"outcome\":\"consumed\",\"verified\":true}";
                 }, _ => Task.CompletedTask, default,
                 programs: new ScriptLibrary(Path.Combine(Path.GetTempPath(), "terrablind-direct-task-skills-" + Guid.NewGuid())).Callable());
-            Check(result["ok"].GetValue<bool>() && uses == (scenario == "recall" ? 2 : 0)
-                && judgments == (scenario == "recall" ? 3 : scenario is "continue" or "pending" ? 2 : 0),
+            Check(result["ok"].GetValue<bool>() && uses == (scenario == "recall" ? 2 : scenario == "same_landing" ? 1 : 0)
+                && judgments == (scenario == "recall" ? 3 : scenario is "continue" or "pending" ? 2 : scenario == "same_landing" ? 1 : 0),
                 "survival decision blocked, repeated a recall, or called the model without need: " + scenario
                     + " task_policy=" + taskPolicy + " " + result);
         }
