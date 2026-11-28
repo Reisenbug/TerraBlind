@@ -239,6 +239,13 @@ static class WatchTests
         Check(navigation.Observe(0, 0, 0, 1000, terrain) == null
             && navigation.Observe(7.9, 0, 0, 1000, terrain) == null, "execution grace interrupted");
         Check(navigation.Observe(8, 0, 0, 1000, terrain)?["reason"]?.ToString() == "stationary", "stationary execution retained the former thirty-second minimum");
+        navigation = new NavigationProgress(requireApproach: true);
+        navigation.Observe(0, 0, 0, 1000, terrain);
+        navigation.Observe(4, 0, 0, 1000, terrain);
+        navigation.Pause(4);
+        Check(navigation.Observe(24, 0, 0, 1000, terrain) == null
+            && navigation.Observe(28, 0, 0, 1000, terrain)?["reason"]?.ToString() == "stationary",
+            "same-target restart discarded accumulated stall time or counted the pause");
         navigation = new NavigationProgress();
         navigation.Observe(0, 0, 0, 1000, terrain);
         navigation.Observe(25, 100, 0, 900, terrain);

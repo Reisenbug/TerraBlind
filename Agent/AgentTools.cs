@@ -4822,6 +4822,10 @@ public static partial class AgentTools
         }
         var firstCrystal = await ProbeCrystal(arrived: false);
         if (firstCrystal != null) await CollectPassingCrystal(firstCrystal, owner, token);
+        var progress = new NavigationProgress(requireApproach: true);
+        var progressClock = Stopwatch.StartNew();
+        var progressFrozenAtStart = NativeAgent.FrozenTime();
+        double ProgressSeconds() => (progressClock.Elapsed - (NativeAgent.FrozenTime() - progressFrozenAtStart)).TotalSeconds;
         JsonObject result;
         while (true)
         {
@@ -4851,19 +4855,18 @@ public static partial class AgentTools
                 if (clearances.Count > 0) start["verified_clearances"] = clearances;
                 return start;
             }
-            var progress = new NavigationProgress(requireApproach: true);
             var reactions = AgentScript.CurrentReactions.Value;
             bool? lastPlanning = null;
             async Task PauseRoute(CancellationToken ct)
             {
                 var stopped = await Call("/nav_recede_stop", null, ct);
                 if (Rejected(stopped)) throw new InvalidOperationException(stopped.ToJsonString());
+                progress.Pause(ProgressSeconds());
             }
             async Task ResumeRoute(CancellationToken ct)
             {
                 var restarted = await StartRoute(ct);
                 if (Rejected(restarted)) throw new InvalidOperationException(restarted.ToJsonString());
-                progress = new NavigationProgress(requireApproach: true);
             }
             async Task TryPassingCrystal(bool arrived)
             {
@@ -4918,7 +4921,11 @@ public static partial class AgentTools
                     return new JsonObject { ["error"] = "navigation_suffocating", ["outcome"] = "unsafe",
                         ["hp"] = player.statLife, ["pos"] = new JsonObject { ["x"] = player.position.X, ["y"] = player.position.Y },
                         ["detail"] = "原生人物已窒息；停止路线，先脱困再恢复。" };
-                if (RecedingNav.HazardRecoveryActive) return null;
+                if (RecedingNav.HazardRecoveryActive)
+                {
+                    progress.Pause(ProgressSeconds());
+                    return null;
+                }
                 int px = (int)player.Center.X / 16, py = (int)player.Center.Y / 16;
                 var terrain = new Dictionary<int, long>();
                 for (int x = px - 4; x <= px + 4; x++)
@@ -4932,12 +4939,13 @@ public static partial class AgentTools
                 double distance = NavigationDistance(player, gx, gy, Bool(request, "stand"));
                 int? routeCost = field != null && field.TryGetValue(
                     StateSpacePlanner.StandCell(player.position.X, player.position.Y), out int cost) ? cost : null;
-                return progress.Observe(elapsed, player.position.X, player.position.Y, distance, terrain, planning, routeCost);
+                return progress.Observe(ProgressSeconds(), player.position.X, player.position.Y, distance, terrain, planning, routeCost);
                 }, token);
             }, onCompleted: receipt => Bool(receipt, "done") ? TryPassingCrystal(arrived: true) : Task.CompletedTask);
             bool escaped = await NativeAgent.OnMain(() => Text(result, "status") == "failed" && Text(result, "reason") == "stopped" && LastContactEscape != null
                 && !ReferenceEquals(escapeBefore, LastContactEscape), token);
             if (!escaped) break;
+            progress.Pause(ProgressSeconds());
             while (await NativeAgent.OnMain(() => ContactEscapeActive && !Main.LocalPlayer.dead, token))
                 await NativeAgent.NextUpdate(token);
             var clearance = await NativeAgent.OnMain(() =>

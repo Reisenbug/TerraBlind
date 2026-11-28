@@ -40,16 +40,35 @@ public sealed class NavigationProgress
     readonly Dictionary<int, long> tiles = new();
     readonly bool requireApproach;
     bool initialized;
+    double? pausedAt;
     double anchorX, anchorY, localX, localY, bestDistance;
     int? bestRouteCost;
     double lastMovement, lastLocalProgress, lastProgress;
 
     public NavigationProgress(bool requireApproach = false) => this.requireApproach = requireApproach;
 
+    internal void Pause(double seconds) => pausedAt ??= seconds;
+
     public JsonObject Observe(double seconds, double x, double y, double distance, IReadOnlyDictionary<int, long> terrain,
         bool planning = false, int? routeCost = null)
     {
-        if (planning) { initialized = false; return null; }
+        if (planning)
+        {
+            if (requireApproach) Pause(seconds);
+            else initialized = false;
+            return null;
+        }
+        if (pausedAt is double pause)
+        {
+            if (initialized)
+            {
+                double pausedSeconds = seconds - pause;
+                lastMovement += pausedSeconds;
+                lastLocalProgress += pausedSeconds;
+                lastProgress += pausedSeconds;
+            }
+            pausedAt = null;
+        }
         bool edited = false;
         foreach (var cell in terrain)
         {
