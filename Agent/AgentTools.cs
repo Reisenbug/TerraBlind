@@ -1254,7 +1254,8 @@ public static partial class AgentTools
                         ? "tool('action_query',{handle:" + JsonValue.Create(handle).ToJsonString() + "})"
                         : new JsonObject { ["handle"] = handle, ["tool"] = "run_script", ["status"] = "failed",
                             ["result"] = new JsonObject { ["error"] = recoveryReceipt["error"]?.DeepClone(),
-                                ["value"] = recoveryReceipt["value"]?.DeepClone() } }.ToJsonString();
+                                ["value"] = recoveryReceipt["value"]?.DeepClone(),
+                                ["failure"] = recoveryReceipt["failure"]?.DeepClone() } }.ToJsonString();
                     args["code"] = "const failure=(()=>{const action=" + failureSource + ";"
                         + "const child=action.tool==='run_script'?action.result?.failure:null;"
                         + "if(child?.evidence?.executed!==false&&child?.args&&child?.evidence)"
@@ -1321,7 +1322,7 @@ public static partial class AgentTools
                     else if (reviewRequired)
                     {
                         if (recovery == null && returned?["error"]?.ToString() == "action_handoff_required"
-                            && PlainHandoff(value) && value["wake"] is JsonObject
+                            && (PlainHandoff(value) || Text(value, "status") == "review_queued" && Bool(value, "continue_script"))
                             && !Actions.HasPrimaryControl && !Main.LocalPlayer.dead && !Main.LocalPlayer.suffocating
                             && !Watches.BlocksRecoveryFor(next))
                         {
