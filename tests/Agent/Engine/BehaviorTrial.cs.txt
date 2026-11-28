@@ -27,6 +27,9 @@ public sealed class HostedQueenProof : GlobalNPC
 
     public override void OnHitByProjectile(NPC npc, Projectile projectile, NPC.HitInfo hit, int damageDone)
     {
+        if (Environment.GetEnvironmentVariable("TB_QUEEN_CONTACT_SCREENSHOTS") == "1"
+            && HostedBot.Player is Player bot && projectile.owner == bot.whoAmI)
+            Console.WriteLine($"HOSTED_QUEEN_BOT_HIT tick={Main.GameUpdateCount} target={npc.whoAmI} type={npc.type} projectile={projectile.identity} damage={damageDone}");
         if (npc.type != NPCID.QueenBee || projectile.owner < 0 || projectile.owner >= Main.maxPlayers) return;
         if (Main.player[projectile.owner] == HostedBot.Player)
         {
