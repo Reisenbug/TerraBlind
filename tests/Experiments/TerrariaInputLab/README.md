@@ -42,6 +42,12 @@ The runner sends the task, bot state and recent effects to Codex. Codex can read
 
 启动器把任务、Bot 观测和近期变化交给 Codex。Codex 可读取示范文件，返回一批按键输入或一条回复。启动器下发按键并等待游戏结果，然后继续下一轮。每次提交最多 30 轮决策。
 
+## Mirrored slopes / 镜像斜坡
+
+`../InputLabProbe` is the isolated client fixture. Build it into a temporary save directory and enable it alongside TerraBlind. Put a copy of a world at `Worlds/Checks.wld`, set `TB_INPUT_LAB` to a fresh absolute path, and launch with `-inputlabprobe`. It writes `probe.json` with the actor IDs, travel distance, wood count, and the four ground/elevated placement results. The saved world retains both slopes and clears the test placements.
+
+将测试模组和 TerraBlind 放进同一个隔离存档目录，将测试世界副本命名为 `Worlds/Checks.wld`，设置 `TB_INPUT_LAB` 后加 `-inputlabprobe` 启动。结果在 `probe.json`。保存的地图保留两处斜坡并清除测试放下的木块，可供玩家演示。
+
 ## Reese study / Reese 调查
 
 本机 Reese 的 `Recorder.RecordSocket.AsyncSend` 按录制 tick 保存服务端发出的网络包，`ReplayTimelinePlayer` 补记加入、离开、死亡事件。可借鉴时间线和回放结构。教学轨还需要客户端按键、光标及对应的动作结果，因此本实验在客户端单独采集。第一版以走、跳、挪站位和放置为验收范围，覆盖的输入见上表。

@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="$(TmlTargetsPath)" />
+  <PropertyGroup><AssemblyName>InputLabProbe</AssemblyName></PropertyGroup>
+  <ItemGroup>
+    <Reference Include="TerraBlind"><HintPath>../../../bin/Debug/net8.0/TerraBlind.dll</HintPath></Reference>
+  </ItemGroup>
+</Project>
