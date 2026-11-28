@@ -442,6 +442,7 @@ public static class AgentScript
 
     public const string RuntimeInstructions =
         "\n运行约定：源码是同步JS函数体，tool直接返回对象；step保存可独立核验的小效果，跨段变量存于step返回值。"
+        + "return结束当前脚本；status、continue、queued等自定义返回字段只报告结果。返回前从工具回执确认宿主已有活动句柄、已接受的后继，或仍在生效的任务级处理器。需要在角色暂时不动时持续观察外部条件，可用task_policy注册on('tick',...)：它在任务运行期间也能从空闲状态检查并启动动作。以条件变化触发下一步；把观察结果写进return或只空等固定帧数都不会建立持续观察。"
         + "接近期间可用navigate_until(navArgs,()=>只读条件)。条件必须返回boolean；开始前及导航tick检查，满足后停止接近，返回condition_met:true，随后直接执行并核验下一步。用于实际可制作、可操作等就绪条件；坐标到达仍由done:true表示。主脚本调用，条件内只允许查询。"
         + "每step结果限8000字符，return限16000字符；print每条限1000字符，log_truncations记录截断。只返回决策字段，完整执行轨迹按report_id用script_report查询。tool_counts表示请求次数，效果用真实状态核验。"
         + "\nDAG执行：先提交至少一个带可执行script和on_failure的根节点。depends_on只写动作成立所需的前置，优先级用节点顺序表达。共享入口的采集、搜刮和材料准备通常是就绪的并列节点，先执行优先项并在途中为其他项准备脚本。主动作受阻就切换到可执行的并列项，审阅在行动期间进行。节点完成由游戏状态验收。"
