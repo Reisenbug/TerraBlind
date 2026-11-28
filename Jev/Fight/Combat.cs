@@ -194,6 +194,32 @@ namespace TerraBlind
 			return npc;
 		}
 
+		static NPC ImminentContactThreat(Player player)
+		{
+			if (!CombatLoadout.CanUse(player, player.HeldItem)) return null;
+			NPC best = null;
+			int earliest = 12;
+			for (int i = 0; i < Main.maxNPCs; i++)
+			{
+				var npc = Main.npc[i];
+				if (!Hostile(npc) || npc.damage <= 0 || npc.boss || BossPart(npc.type) || DestroyerSegment(npc.type)
+					|| DodgeOnlyPart(npc.type) || !FightCoordinator.TempleTargetAllowed(player, npc)) continue;
+				var offset = npc.Center - player.Center;
+				if (offset.LengthSquared() > 128 * 128) continue;
+				var velocity = npc.velocity - player.velocity;
+				for (int frame = 0; frame < earliest; frame++)
+				{
+					var relative = offset + velocity * frame;
+					if (System.Math.Abs(relative.X) > (player.width + npc.width) * .5f
+						|| System.Math.Abs(relative.Y) > (player.height + npc.height) * .5f) continue;
+					if (FightCoordinator.CanHitTarget(player, player.HeldItem, npc.Center))
+					{ best = npc; earliest = frame; }
+					break;
+				}
+			}
+			return best;
+		}
+
 		public static void Tick()
 		{
 			AimTarget = null;
@@ -202,7 +228,7 @@ namespace TerraBlind
 			if (p == null || !p.active || p.dead || Manual.On) { Release(); return; }
 			if (FightCoordinator.HoldingFallProtection(p)) { Last = "fall protection"; return; }
 			bool bossFight = BossOnField();
-			var contactThreat = bossFight ? RecentContactThreat(p) : null;
+			var contactThreat = bossFight ? RecentContactThreat(p) ?? ImminentContactThreat(p) : null;
 			if (bossFight && contactThreat == null)
 			{
 				if (Dodge.TryAttackBoss(p, out var bossAim))
