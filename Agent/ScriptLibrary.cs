@@ -1089,10 +1089,14 @@ public sealed class ScriptLibrary
             };
             const plans=f.status==='ready'?f.plans.filter(p=>p.movement==='follow_route'||usefulMove(p.movement)):[];
             const covers=input.allow_cover===false?[]:c.cover_candidates??[];
+            const baselineAction=f.prefix_source==='idle_inputs'
+              ?'No movement input in the sampled baseline. Selecting this only keeps or changes the weapon.'
+              :'Keep the movement input observed in the sampled baseline.';
             if(c.boss_present||plans.length+covers.length<1) return {status:f.status,reason:f.reason};
             if(!c.targets.some(n=>n.contact_damage>0)&&!c.projectiles.length&&(c.fall_forecast?.damage??0)<=0) return {status:'no_threat'};
-            const criteria={...(plans.length+covers.length<2||!plans.length?{keep_current:'Continue the current action while preparation runs.'}:{}),
-              ...Object.fromEntries(plans.map(p=>[p.id,{movement:p.movement,weapon_type:p.weapon_type}])),
+            const criteria={...(plans.length+covers.length<2||!plans.length?{keep_current:baselineAction}:{}),
+              ...Object.fromEntries(plans.map(p=>[p.id,{movement:p.movement,weapon_type:p.weapon_type,
+                ...(p.movement==='follow_route'?{effect:baselineAction}:{})}])),
               ...Object.fromEntries(covers.map(p=>[p.id,{build:p.action,side:p.side,cost:p.cost,item:p.item_name}]))};
             const weapons=[...new Map(c.targets.flatMap(n=>n.weapons).map(({line_or_reach_passed,...w})=>[w.type,w])).values()];
             const r=tool('jev_judge',{channel:'combat',context:input.context,interval_ms:input.interval_ms??750,
@@ -1106,7 +1110,7 @@ public sealed class ScriptLibrary
                 control_contract:{movement_intention_max_age_ms:input.max_age_ms??2000,fresh_physics_before_each_execution:true},
                 movements,plans,covers},
               questions:{response:{type:'choice',instructions:
-                'Which immediate movement, weapon or cover construction best prevents damage while advancing state.instruction? Compare measured movement and landing outcomes with the concrete wall cells, build time, material value and intercepted threats. Movement direction and weapon may continue within control_contract while awaiting an update, using fresh physics each time. Walls also obstruct your attacks and route; mobile enemies may go around them. fall_forecast uses its stated assumptions.',criteria},
+                'Which immediate movement, weapon or cover construction best prevents damage while advancing state.instruction? With an idle baseline, prefer a safe movement that reduces measured danger while preserving a usable attack. Compare measured movement and landing outcomes with the concrete wall cells, build time, material value and intercepted threats. Movement direction and weapon may continue within control_contract while awaiting an update, using fresh physics each time. Walls also obstruct your attacks and route; mobile enemies may go around them. fall_forecast uses its stated assumptions.',criteria},
                 attention:{type:'choice',instructions:
                   'Do the available controls suffice to make useful progress, or should the Agent revise equipment or terrain preparation? Current actions continue during review. Consider the task, incoming damage, weapon reach, ammo and the measured candidate outcomes.',
                   criteria:{continue:'Continue with current preparation and control.',

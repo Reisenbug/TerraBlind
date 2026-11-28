@@ -3030,7 +3030,8 @@ static class ScriptTests
                                 : args["state"]["weapons"][0]["type"].GetValue<int>() == 279),
                             "joint judgment lost coherent movement/weapon alternatives or source forecast");
                         if (scenario == "idle_no_gain")
-                            Check(args["questions"]["response"]["criteria"]["left_weapon_279"] == null,
+                            Check(args["questions"]["response"]["criteria"]["left_weapon_279"] == null
+                                && args["questions"]["response"]["criteria"]["follow_route_weapon_279"]["effect"].ToString().Contains("No movement input"),
                                 "a nearby enemy with equal forecast harm caused idle sidestepping");
                         result = new JsonObject { ["status"] = "ready", ["request_id"] = 1, ["request_age_ms"] = 200,
                             ["input_state"] = args["state"].DeepClone(), ["result"] = new JsonObject { ["elapsed_ms"] = 150,
