@@ -1477,7 +1477,8 @@ public sealed class ScriptLibrary
             };
             let args=config.gather_args;
             const visited=[];
-            for(let index=0;index<=config.waypoints.length;index++){
+            let index=0;
+            while(true){
               const current=counts();
               if(current.every(t=>t.actual>=t.wanted)) return {status:'collected',counts:current,visited};
               const result=tool('gather',args);
@@ -1488,16 +1489,23 @@ public sealed class ScriptLibrary
               }
               if(!['source_unavailable','source_area_exhausted','navigation_no_progress'].includes(result.outcome))
                 return {status:'needs_review',reason:'collection_blocked',result,visited};
-              const point=config.waypoints[index];
-              if(!point) return {status:'needs_review',reason:'prepared_sources_exhausted',result,visited};
-              if(Number.isInteger(point.x)&&Number.isInteger(point.y)){
-                const travel=tool('nav_to',{x:point.x,y:point.y,mode:point.mode??'travel'});
-                if(travel.done!==true) return {status:'needs_review',reason:'approach_blocked',travel,visited};
-                visited.push({x:point.x,y:point.y});
-              }else if(point.source_area){
-                visited.push({source_area:point.source_area});
-              }else throw new Error('waypoint needs coordinates or an observed source_area');
-              args={...config.gather_args,source_area:point.source_area};
+              while(true){
+                const point=config.waypoints[index++];
+                if(!point) return {status:'needs_review',reason:'prepared_sources_exhausted',result,visited};
+                if(Number.isInteger(point.x)&&Number.isInteger(point.y)){
+                  const travel=tool('nav_to',{x:point.x,y:point.y,mode:point.mode??'travel'});
+                  if(travel.error==='navigation_goal_isolated'){
+                    visited.push({x:point.x,y:point.y,error:travel.error});
+                    continue;
+                  }
+                  if(travel.done!==true) return {status:'needs_review',reason:'approach_blocked',travel,visited};
+                  visited.push({x:point.x,y:point.y});
+                }else if(point.source_area){
+                  visited.push({source_area:point.source_area});
+                }else throw new Error('waypoint needs coordinates or an observed source_area');
+                args={...config.gather_args,source_area:point.source_area};
+                break;
+              }
             }
             """);
         if (name == "recover_pressure_plate") return Template(name,
