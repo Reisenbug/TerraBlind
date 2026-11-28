@@ -391,6 +391,7 @@ static class ActionTests
         await replaced.Task.WaitAsync(limit);
         Check((await actions.Query(handle, 0, default))["status"].ToString() == "paused",
             "atomic replacement discarded the original resumable handle");
+        Check(!actions.CurrentNodeWork().Paused, "resumable replacement history froze the task scheduler");
         Console.WriteLine("PASS: deferred pause retains input until a replacement is submitted and starts it at release");
     }
 

@@ -1811,6 +1811,10 @@ static class RuntimeTests
 
     static async Task TestScopedDecisionHandoff()
     {
+        var background = new AgentWatch();
+        background.RequestForNode("Review during recovery", null, "route", backgroundReview: true);
+        Check(!background.BlocksRecoveryFor("route") && !background.InterruptsAction("route", false)
+            && background.TakeScriptReviews().Count == 1, "background review blocked recovery or lost its delivery");
         var watch = new AgentWatch();
         watch.RequestForNode("Review the route while the current move continues", null, "route", "protected-handle");
         Check(watch.HasModelInterrupting && !watch.InterruptsAction("route", false, "protected-handle")

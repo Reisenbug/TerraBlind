@@ -17,6 +17,7 @@ public sealed class ActionTasks
         public Entry ResumeAfter;
         public Entry Replacement;
         public bool YieldWhenReplaced;
+        public bool ParkedByReplacement;
         public JsonObject ResumeArgs;
         public JsonNode Result;
         public int Attempt;
@@ -134,7 +135,7 @@ public sealed class ActionTasks
         {
             var primary = entries.Values.Where(e => e.TaskSerial == taskSerial && e.Tool != "fight").ToArray();
             return (primary.Select(e => e.Node).OfType<string>().ToHashSet(),
-                primary.Any(e => e.Status is "paused" or "pausing"));
+                primary.Any(e => !e.ParkedByReplacement && e.Status is "paused" or "pausing"));
         }
     }
 
@@ -177,6 +178,7 @@ public sealed class ActionTasks
         entry.StoppedObservation = null;
         entry.Status = "running"; entry.Requested = null; entry.Attempt++;
         entry.YieldWhenReplaced = false;
+        entry.ParkedByReplacement = false;
         entry.ExecutionStarted = entry.ExecutionEnded = 0;
         entry.DispatchedAt = System.Diagnostics.Stopwatch.GetTimestamp();
         entry.TaskSerial = taskSerial;
@@ -358,7 +360,10 @@ public sealed class ActionTasks
                     {
                         if (entry.TaskSerial == taskSerial && !replacement.Root.IsCancellationRequested && !handingOff
                             && (entry.Result as JsonObject)?["error"]?.ToString() != "action_cleanup_failed")
+                        {
+                            entry.ParkedByReplacement = true;
                             Launch(replacement, replacement.Root);
+                        }
                         else replacement.Status = "cancelled";
                     }
                     entry.Replacement = null;

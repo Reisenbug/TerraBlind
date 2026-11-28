@@ -131,6 +131,7 @@ public sealed class AgentWatch
 
     bool RecoveryBlocker(JsonObject e) => !HandledByScript(e) && e["kind"]?.ToString() != "execution_gap" && Interrupting(e);
     bool Interrupting(JsonObject e) => e["wake_deferred"]?.GetValue<bool>() != true
+        && e["background_review"]?.GetValue<bool>() != true
         && e["kind"]?.ToString() != "low_health"
         && e["kind"]?.ToString() != "honey_slowdown"
         && e["kind"]?.ToString() != "inventory_full"
@@ -535,13 +536,14 @@ public sealed class AgentWatch
         => RequestForNode(reason, evidence, null, scriptReview: false);
 
     internal JsonObject RequestForNode(string reason, JsonObject evidence, string node, string continueAction = null,
-        bool scriptReview = true)
+        bool scriptReview = true, bool backgroundReview = false)
     {
         if (string.IsNullOrWhiteSpace(reason)) throw new ArgumentException("决策点需要原因。");
         if (evidence?.ToJsonString(AgentTools.ModelJson).Length > 32000)
             throw new ArgumentException("决策证据超过工具参数的32000字符上限，请保留关键实测字段和句柄。");
         wakeCount++;
         var value = new JsonObject { ["id"] = ++issued, ["kind"] = "decision_point", ["reason"] = reason };
+        if (backgroundReview) value["background_review"] = true;
         if (evidence != null) value["reported_evidence"] = evidence.DeepClone();
         if (!string.IsNullOrEmpty(node)) value["task_node"] = node;
         if (!string.IsNullOrEmpty(continueAction)) value["continue_action"] = continueAction;

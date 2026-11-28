@@ -3102,7 +3102,8 @@ public static partial class AgentTools
                 return (await NativeAgent.OnMain(() =>
                     {
                         bool backgroundReview = RequiresContinuousGoal && !string.IsNullOrEmpty(reviewNode);
-                        var review = Watches.RequestForNode(Text(args, "reason"), args["evidence"] as JsonObject, reviewNode, continueAction);
+                        var review = Watches.RequestForNode(Text(args, "reason"), args["evidence"] as JsonObject, reviewNode,
+                            continueAction, backgroundReview: backgroundReview);
                         if (backgroundReview)
                             return new JsonObject { ["status"] = "review_queued", ["continue_script"] = true, ["event"] = review };
                         if (!string.IsNullOrEmpty(reviewNode) && Plan.RequiresNodeExecution
