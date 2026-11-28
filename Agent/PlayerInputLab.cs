@@ -100,6 +100,20 @@ public sealed class InputLabPlayer : ModPlayer
         return true;
     }
 
+    internal string ToggleRecording()
+    {
+        if (root == null || Player == InputLabWorld.Bot)
+            return "Enter an Input Lab world first.";
+        string marker = Path.Combine(root, "record-human");
+        if (File.Exists(marker))
+        {
+            File.Delete(marker);
+            return "Input Lab recording stopped. Use /labnote to add an explanation.";
+        }
+        File.WriteAllText(marker, "");
+        return "Input Lab recording started. Use /labrecord again to stop.";
+    }
+
     internal void ApplyBotControls()
     {
         if (root == null || Player != InputLabWorld.Bot)
@@ -356,6 +370,17 @@ public sealed class InputLabCommand : ModCommand
         string task = string.Join(" ", args).Trim();
         caller.Reply(task.Length == 0 ? Usage : InputLabWorld.Submit(caller.Player, task));
     }
+}
+
+public sealed class InputLabRecordCommand : ModCommand
+{
+    public override CommandType Type => CommandType.Chat;
+    public override string Command => "labrecord";
+    public override string Usage => "/labrecord";
+    public override string Description => "Start or stop recording your Input Lab demonstration.";
+
+    public override void Action(CommandCaller caller, string input, string[] args)
+        => caller.Reply(caller.Player.GetModPlayer<InputLabPlayer>().ToggleRecording());
 }
 
 public sealed class InputLabNoteCommand : ModCommand
