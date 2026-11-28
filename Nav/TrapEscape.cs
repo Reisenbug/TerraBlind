@@ -76,7 +76,8 @@ namespace TerraBlind
             }
             var res = search.GetAwaiter().GetResult();
             var p = Main.LocalPlayer;
-            if (res.Found && (System.MathF.Abs(p.position.X - res.StartPx) > .01f
+            const float horizontalPositionTolerance = .125f;
+            if (res.Found && (System.MathF.Abs(p.position.X - res.StartPx) > horizontalPositionTolerance
                 || System.MathF.Abs(p.position.Y - res.StartPy) > .01f
                 || System.MathF.Abs(p.velocity.X - _startVx) > .01f || p.velocity.Y != 0f))
             {
