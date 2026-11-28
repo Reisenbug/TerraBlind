@@ -1058,7 +1058,18 @@ public class NativeAgent : ModSystem
                         var request = await OnMain(() =>
                         {
                             var reviews = AgentTools.Watches.TakeScriptReviews();
-                            if (reviews.Count > 0) return new JsonObject { ["reviews"] = reviews };
+                            if (reviews.Count > 0)
+                            {
+                                var review = new JsonObject { ["reviews"] = reviews };
+                                if (goalOptions != null && AgentTools.Plan.RequiresNodeExecution)
+                                {
+                                    string owner = AgentTools.Actions.ActiveNode ?? AgentTools.Plan.CurrentNodeId;
+                                    var drafts = AgentTools.Plan.PreparationNodes(owner, AgentTaskEvidence.Measure, prefetchFollowing: true);
+                                    if (drafts.Count > 0) review["unprepared_nodes"] = drafts;
+                                    if (AgentTools.Actions.PrimaryHandle is string handle) review["running_action"] = handle;
+                                }
+                                return review;
+                            }
                             if (PvpDuel.Active)
                             {
                                 Status = "waiting for combat instructions";
@@ -1088,7 +1099,12 @@ public class NativeAgent : ModSystem
                         else if (request["reviews"] is JsonArray reviews)
                         {
                             input = "脚本请求主 Agent 审阅。按脚本提供的原因和证据决定下一步。\n请求："
-                                + reviews.ToJsonString(AgentTools.ModelJson) + "\n现状：" + await Context();
+                                + reviews.ToJsonString(AgentTools.ModelJson);
+                            if (request["unprepared_nodes"] is JsonArray drafts)
+                                input += "\n待准备的节点：" + drafts.ToJsonString(AgentTools.ModelJson)
+                                    + "。用 task_plan_patch 提前保存可执行的后续动作及恢复逻辑。"
+                                    + (request["running_action"] is JsonValue handle ? " 当前动作仍在运行，句柄：" + handle : "");
+                            input += "\n现状：" + await Context();
                         }
                         else input = "玩家发送了新的 PvP 指令。\n战况：" + request.ToJsonString(AgentTools.ModelJson);
                         break;
