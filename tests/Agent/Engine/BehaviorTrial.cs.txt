@@ -7364,7 +7364,8 @@ public sealed partial class BehaviorTrial : ModSystem
                     Console.WriteLine("HOSTED_QUEEN_PASS " + report.ToJsonString());
                     return;
                 }
-                if (report["status"].ToString() == "failed") throw new InvalidOperationException("agent failed before the boss kill");
+                if (report["status"].ToString() is "failed" or "needs_repair")
+                    throw new InvalidOperationException("agent stopped before the boss kill: " + report.ToJsonString());
                 if (clock.Elapsed >= nextCheckpoint && checkpoint.IsCompleted && !report["queen_alive"].GetValue<bool>())
                 {
                     await checkpoint;
