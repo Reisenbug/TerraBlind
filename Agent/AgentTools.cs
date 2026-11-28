@@ -5446,14 +5446,19 @@ public static partial class AgentTools
         int from = Int(args, "from_x"), to = Int(args, "to_x"), row = Int(args, "y");
         while (true)
         {
-            var result = await NativeAgent.OnMain(() => StartBridgeSegment(segment, locateApproach: true), token);
-            if (result["approach"] is JsonObject entry)
+            var attemptedEntries = new HashSet<int>();
+            var result = await NativeAgent.OnMain(() => StartBridgeSegment(segment, attemptedEntries), token);
+            while (result["approach"] is JsonObject entry)
             {
+                attemptedEntries.Add(Int(entry, "x"));
                 var arrival = await NavigateTreasure(entry, token);
-                result = Bool(arrival, "done")
-                    ? await NativeAgent.OnMain(() => StartBridgeSegment(segment), token)
-                    : new JsonObject { ["error"] = "bridge_entry_not_reached", ["approach"] = entry.DeepClone(),
-                        ["navigation"] = arrival };
+                result = await NativeAgent.OnMain(() => StartBridgeSegment(segment, attemptedEntries,
+                    requireAnotherEntry: !Bool(arrival, "done")), token);
+                if (Text(result, "error") == "bridge_entry_not_reached")
+                {
+                    result["last_entry"] = entry.DeepClone();
+                    result["navigation"] = arrival;
+                }
             }
             if (Bool(result, "accepted")) result = await Wait("/bridge_status", "running", "/bridge_stop", 0, token);
             if (allowed == null || allowed.Count == 0) return result;
@@ -5503,7 +5508,7 @@ public static partial class AgentTools
         }
     }
 
-    static JsonObject StartBridgeSegment(JsonObject args, bool locateApproach = false)
+    static JsonObject StartBridgeSegment(JsonObject args, HashSet<int> attemptedEntries, bool requireAnotherEntry = false)
     {
         int from = Int(args, "from_x"), to = Int(args, "to_x"), row = Int(args, "y"), itemType = Int(args, "item_type");
         if (!WorldGen.InWorld(from, row, 1) || !WorldGen.InWorld(to, row, 1) || Math.Abs(to - from) >= 512)
@@ -5516,14 +5521,16 @@ public static partial class AgentTools
             || Terraria.ID.TileID.Sets.Falling[tile] || Main.tileFrameImportant[tile] && !Main.tileSolidTop[tile])
             return new JsonObject { ["error"] = "bridge_material_not_safe_support", ["item_type"] = itemType };
         var player = Main.LocalPlayer;
-        if (locateApproach && ActExecutor.OriginCy(player) != row - 1)
+        if (requireAnotherEntry || ActExecutor.OriginCy(player) != row - 1)
         {
             int? entry = Enumerable.Range(-3, 7).Select(dx => from + dx).Where(x =>
-                WorldGen.InWorld(x, row, 4) && Predicates.CanStand(x, row - 1)
+                !attemptedEntries.Contains(x) && WorldGen.InWorld(x, row, 4) && Predicates.CanStand(x, row - 1)
                 && !Predicates.IsLava(x, row) && Control.CheckAt(ControlBehavior.Navigation, x, row - 1) == null)
                 .OrderBy(x => Math.Abs(x - ActExecutor.OriginCx(player))).Select(x => (int?)x).FirstOrDefault();
             if (entry is int x)
                 return new JsonObject { ["approach"] = new JsonObject { ["x"] = x, ["y"] = row - 1, ["mode"] = "stand" } };
+            return new JsonObject { ["error"] = "bridge_entry_not_reached", ["required_stand_row"] = row - 1,
+                ["current_stand_row"] = ActExecutor.OriginCy(player), ["attempted_entries"] = attemptedEntries.Count };
         }
         bool started = BridgeBuilder.Start(itemType.ToString(), to < from ? "left" : "right", Math.Abs(to - from) + 1,
             from, row, out string reason, exactSegment: true);
