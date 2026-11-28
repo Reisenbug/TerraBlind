@@ -6471,7 +6471,7 @@ static class RuntimeTests
                         lastDestination = JsonNode.Parse(body)["gx"].GetValue<int>();
                     }
                     if (path == "/nav_recede_done" && failed && starts == 1 && finishThrough == 1)
-                        return (200, """{"done":false,"status":"failed","reason":"local_escape_search_budget"}""");
+                        return (200, """{"done":false,"status":"failed","reason":"walled_in"}""");
                     return (200, path == "/nav_recede_done"
                         ? new JsonObject { ["done"] = starts > 0 && starts <= finishThrough }.ToJsonString()
                         : "{\"accepted\":true}");

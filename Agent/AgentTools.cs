@@ -5082,7 +5082,7 @@ public static partial class AgentTools
                 result["contact_escape"] = LastContactEscape.DeepClone();
             }
             if (result["outcome"] == null && Text(result, "reason") is
-                "local_escape_search_budget" or "repeated_action_failure" or "local_cycle_no_stable_start")
+                "local_escape_search_budget" or "repeated_action_failure" or "local_cycle_no_stable_start" or "walled_in")
                 result["outcome"] = "no_progress";
             int distance = Math.Max(Math.Abs(ActExecutor.OriginCx(p) - Int(args, "x")), Math.Abs(ActExecutor.OriginCy(p) - Int(args, "y")));
             bool arrived = Bool(request, "reach") ? CanReach(p) : distance <= 6;
