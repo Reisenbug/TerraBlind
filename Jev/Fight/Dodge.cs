@@ -43,6 +43,11 @@ namespace TerraBlind
 		static string _movementReason = "";
 		public static string Last = "idle";
 		internal static bool OwnsMovement { get; private set; }
+		internal static void YieldMovement()
+		{
+			OwnsMovement = false;
+			AxisLock.Release(Owner);
+		}
 		public static DodgeAction Action = DodgeAction.Idle;
 		static Dictionary<string, DodgeAction> _availableActions = new();
 		static string _lastBlocked = "";

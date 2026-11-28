@@ -577,6 +577,7 @@ namespace TerraBlind
 			bool frameProgram = Player == Main.LocalPlayer && FrameProgram.Apply(Player);
 			bool feedbackNavigation = !frameProgram && Player == Main.LocalPlayer && AgentNetwork.CanAutomate && !Manual.On
 				&& FeedbackControl.ApplyNavigation(Player);
+			if (frameProgram || feedbackNavigation) Dodge.YieldMovement();
 			if (!feedbackNavigation && !frameProgram) ApplyPrimaryControls();
 			if (Player == Main.LocalPlayer && AgentNetwork.CanAutomate && !Manual.On)
 			{
@@ -605,6 +606,12 @@ namespace TerraBlind
 				}
 				NavigationSurvival.ApplyLavaRedirect(Player);
 				AgentTools.ApplyRailBoost(Player);
+				if (DiagLog.Trace && Dodge.Enabled && Player.statLife <= Player.statLifeMax2 / 3)
+					DiagLog.Trc($"[boss-motion-input] actor={Player.whoAmI} script={frameProgram} feedback_nav={feedbackNavigation} "
+						+ $"jev={Dodge.OwnsMovement}:{Dodge.Action.Direction} reflex={FightCoordinator.OwnsEvadeInput} "
+						+ $"left={Player.controlLeft} right={Player.controlRight} up={Player.controlUp} down={Player.controlDown} "
+						+ $"jump={Player.controlJump} release_jump={Player.releaseJump} jump_frames={Player.jump} "
+						+ $"pos={Player.position} velocity={Player.velocity}");
 			}
 		}
 

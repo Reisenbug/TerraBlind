@@ -7411,6 +7411,7 @@ public sealed partial class BehaviorTrial : ModSystem
         {
             var bot = setup.Bot;
             HostedQueenDeathGate.Armed = true;
+            if (Environment.GetEnvironmentVariable("TB_BOSS_INPUT_TRACE") == "1") DiagLog.Trace = true;
             if (combatOnly)
             {
                 if (!setup.Resumed || bot.dead || bot.ConsumedLifeCrystals < 10 || bot.CountItem(ItemID.ThornChakram) == 0)
