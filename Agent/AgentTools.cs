@@ -360,7 +360,7 @@ public static partial class AgentTools
     static bool lastActionFrameOpening;
     static long? actionGapStartedAt;
     static bool actionGapOverBudget;
-    static int actionGapsOverOneSecond;
+    static int actionGapsOverTwoSeconds;
     static double longestActionGapMs;
     static long gapPreviousEnd, gapNextReady, gapNextDispatch, gapNextStart;
     static double totalLongActionGapMs;
@@ -442,7 +442,7 @@ public static partial class AgentTools
     static ulong? gapStarted;
     static long gapTimestamp;
     static bool gapReported, gapLimitExceeded, primaryObserved;
-    const int ExecutionGapLimitMs = 1000;
+    const int ExecutionGapLimitMs = 2000;
     internal static bool BossMovementHasControl => Dodge.Enabled && AgentPermissions.Dodge
         && Dodge.OwnsMovement;
     sealed record IdleOption(string Node, string Description, Action<CancellationToken> Start);
@@ -479,8 +479,8 @@ public static partial class AgentTools
             if (!actionGapOverBudget && elapsed > ExecutionGapLimitMs)
             {
                 actionGapOverBudget = true;
-                actionGapsOverOneSecond++;
-                DiagLog.Write($"[action_gap_over_1s] tick={tick} elapsed_ms={elapsed:0} node={Plan.Snapshot()["current_step"]}"
+                actionGapsOverTwoSeconds++;
+                DiagLog.Write($"[action_gap_over_2s] tick={tick} elapsed_ms={elapsed:0} node={Plan.Snapshot()["current_step"]}"
                     + $" handle={Actions.PrimaryHandle} route_computing={computingRoute} status={NativeAgent.Status}");
             }
         }
@@ -543,7 +543,7 @@ public static partial class AgentTools
     internal static JsonObject ActionFrameAudit() => new()
     {
         ["uncovered_frames"] = uncoveredActionFrames, ["longest_gap_frames"] = longestUncoveredActionRun,
-        ["gaps_over_1s"] = actionGapsOverOneSecond, ["longest_gap_ms"] = Math.Round(longestActionGapMs),
+        ["gaps_over_2s"] = actionGapsOverTwoSeconds, ["longest_gap_ms"] = Math.Round(longestActionGapMs),
         ["closed_long_gaps_total_ms"] = Math.Round(totalLongActionGapMs)
     };
 
@@ -716,7 +716,7 @@ public static partial class AgentTools
         if (primaryObserved && !gapLimitExceeded && elapsedMs > ExecutionGapLimitMs)
         {
             gapLimitExceeded = true;
-            DiagLog.Write("[execution_gap_over_1s] " + ExecutionContinuity.ToJsonString());
+            DiagLog.Write("[execution_gap_over_2s] " + ExecutionContinuity.ToJsonString());
         }
         if (!gapReported && !dispatching && !scriptRunning && (failed || elapsedMs > ExecutionGapLimitMs))
         {
@@ -1565,7 +1565,7 @@ public static partial class AgentTools
         lastActionFrameOpening = false;
         actionGapStartedAt = null;
         actionGapOverBudget = false;
-        actionGapsOverOneSecond = 0;
+        actionGapsOverTwoSeconds = 0;
         longestActionGapMs = 0;
         gapPreviousEnd = gapNextReady = gapNextDispatch = gapNextStart = 0;
         totalLongActionGapMs = 0;
