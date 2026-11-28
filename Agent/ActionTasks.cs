@@ -417,7 +417,7 @@ public sealed class ActionTasks
     {
         string outcome = receipt["outcome"]?.ToString();
         return SourceExhausted(outcome)
-            || outcome is "timeout" or "no_progress" or "interrupted_by_death" or "failed" or "stopped" or "partial";
+            || outcome is "timeout" or "no_progress" or "invariant_broken" or "interrupted_by_death" or "failed" or "stopped" or "partial";
     }
 
     static bool Moved(JsonObject before, JsonObject after)

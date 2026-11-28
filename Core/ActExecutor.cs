@@ -156,6 +156,12 @@ namespace TerraBlind
 				}
 				_curWx = (int)x; _curWy = (int)y;
 			}
+			if (s.InvKind.Length > 0 && CheckInv(p, s.InvKind) != s.InvWant)
+			{
+				_why.Add("invariant_" + s.InvKind);
+				Finish("invariant_broken");
+				return;
+			}
 
 			// SLOT, selectedItem only holds 0-9, so a backpack slot must be swapped into the hotbar first (same trick
 			// as ItemUseCoordinator: prefer an empty hotbar slot, else displace slot 0).
@@ -198,16 +204,6 @@ namespace TerraBlind
 				if (p.itemAnimation == 0) _times++;
 			}
 			ActionObservation.RecordInput(p);
-
-			// INVARIANT, a declared fact that must hold for the step to make sense. Break it and stop AT ONCE with a
-			// full report, instead of flailing until the stall window expires. This is "stuck must be structurally
-			// impossible": the failure is detected by construction, not by waiting for a timeout.
-			if (s.InvKind.Length > 0 && CheckInv(p, s.InvKind) != s.InvWant)
-			{
-				_why.Add("invariant_" + s.InvKind);
-				Finish("invariant_broken");
-				return;
-			}
 
 			int prog = Progress(p, s);
 			if (Satisfied(p, s, prog)) { Advance(); return; }
@@ -315,19 +311,7 @@ namespace TerraBlind
 			}
 		}
 
-		// Main.tileRope covers every rope variant (Rope/Vine/Silk/Web/Chain), so this stays right without an ID list.
-		private static bool OnRope(Player p)
-		{
-			int cx = OriginCx(p), cy = OriginCy(p);
-			for (int dy = 0; dy <= 1; dy++)
-			{
-				int y = cy + dy;
-				if (!InBounds(cx, y)) continue;
-				var t = Main.tile[cx, y];
-				if (t.HasTile && Main.tileRope[t.TileType]) return true;
-			}
-			return false;
-		}
+		private static bool OnRope(Player p) => p.pulley;
 
 		// WHY, the executor's mechanical self-check when a step stalls. Every entry is a directly testable world fact,
 		// never a guess. The LLM reads these plus the raw scene below and works out the fix itself; that's the whole

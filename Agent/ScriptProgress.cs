@@ -69,7 +69,7 @@ public sealed class ScriptProgress
     }
 
     internal static bool Failed(JsonObject result) => result["error"] != null || result["ok"]?.ToString() == "false"
-        || result["outcome"]?.ToString() is "interrupted" or "interrupted_by_death" or "no_progress";
+        || result["outcome"]?.ToString() is "interrupted" or "interrupted_by_death" or "no_progress" or "invariant_broken";
 
     internal bool IntentContinuationReady(string source)
     {
