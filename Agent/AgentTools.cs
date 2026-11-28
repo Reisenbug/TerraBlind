@@ -354,7 +354,6 @@ public static partial class AgentTools
     sealed record PreparedFollowup(string ActionKey, string Node, string Revision, string Code, string OnFailure, long PublishedAt);
     static PreparedFollowup preparedFollowup;
     static (string Attempt, bool CleanHandoff, bool RecoverableFailure) lastInlineHandoff;
-    static ulong nextIdleNodeScan;
     static int uncoveredActionFrames, consecutiveUncoveredActionFrames, longestUncoveredActionRun;
     static ulong? lastAuditedActionFrame;
     static long? lastActionFrameAt;
@@ -846,9 +845,8 @@ public static partial class AgentTools
     }
     static bool StartUntriedReadyNode(CancellationToken token)
     {
-        if (Main.GameUpdateCount < nextIdleNodeScan || Manual.On || Main.LocalPlayer.suffocating
+        if (Manual.On || Main.LocalPlayer.suffocating
             || Volatile.Read(ref pendingPrimaryActions) > 0) return false;
-        nextIdleNodeScan = Main.GameUpdateCount + 15;
         var step = UntriedReadySteps(Plan.Snapshot()).FirstOrDefault();
         if (step == null) return false;
         string id = step["id"].ToString();
@@ -1454,7 +1452,6 @@ public static partial class AgentTools
         recoveredActions.Clear(); deferredNodes.Clear(); pendingNode = null;
         preparedFollowup = null;
         lastInlineHandoff = default;
-        nextIdleNodeScan = 0;
         lastAuditedActionFrame = null;
         lastActionFrameAt = null;
         lastActionFrameOpening = false;

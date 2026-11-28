@@ -1067,7 +1067,6 @@ static class RuntimeTests
             var timer = System.Diagnostics.Stopwatch.StartNew();
             await PumpUntil(() =>
             {
-                Game.GameUpdateCount++;
                 AgentTools.ContinuePreparedNode(default, startReadyWhileIdle: true);
                 return visited.Count >= 2;
             });
