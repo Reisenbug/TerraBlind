@@ -219,6 +219,16 @@ namespace TerraBlind
 				&& Collision.CanHitLine(p.MountedCenter, 1, 1, boss.Center, 1, 1)) return false;
 			int? left = Port.GameSensor.DryFiringStep(p, boss.Center, -1, range);
 			int? right = Port.GameSensor.DryFiringStep(p, boss.Center, 1, range);
+			if (!left.HasValue && !right.HasValue && p.HeldItem.shoot == ProjectileID.ThornChakram
+				&& Vector2.DistanceSquared(p.MountedCenter, boss.Center) > range * range)
+			{
+				int side = System.Math.Sign(boss.Center.X - p.MountedCenter.X);
+				if (side != 0 && Port.GameSensor.DryFiringStep(p, boss.Center, side, range, allowApproach: true).HasValue)
+				{
+					action = new DodgeAction(side < 0 ? Dir.Left : Dir.Right, Size.Small, Size.None);
+					return true;
+				}
+			}
 			if (!left.HasValue && !right.HasValue) return false;
 			action = new DodgeAction(left.HasValue && (!right.HasValue || left.Value <= right.Value) ? Dir.Left : Dir.Right,
 				Size.Small, Size.None);
