@@ -111,7 +111,7 @@ namespace TerraBlind
 			return best;
 		}
 
-		public static void Tick(bool allowMovement = true)
+		public static void Tick(bool allowMovement = true, bool scriptAttack = false)
 		{
 			OwnsMovement = false;
 			if (!Enabled || !AgentPermissions.Dodge) { Release(); return; }
@@ -123,11 +123,12 @@ namespace TerraBlind
 			if (Main.gameMenu || Main.playerInventory && !NativeAgent.Processing) { Gate("paused"); _movement.Release(p); return; }
 			bool manualInput = p.controlLeft || p.controlRight || p.controlUp || p.controlDown
 				|| p.controlJump || p.controlHook || p.controlMount;
+			if (scriptAttack) manualInput = false;
 
 			var boss = Boss(p, out int dist);
 			if (boss == null) { FightEnd("boss 没了(击败或离场)"); Gate("no boss"); Release(); return; }
 			if (!_inFight) FightStart();
-			if (allowMovement) SelectWeapon(p);
+			if (allowMovement && !scriptAttack) SelectWeapon(p);
 			_sensor.Observe(p);
 
 			var done = _pending;

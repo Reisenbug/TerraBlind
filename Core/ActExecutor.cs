@@ -58,6 +58,14 @@ namespace TerraBlind
 
 		public static string Outcome = "idle";           // idle running done no_progress timeout invariant_broken bad_request
 		public static bool IsActive => _steps != null;
+		internal static bool AllowsBossDodge(Player player)
+		{
+			if (_steps == null) return false;
+			var step = _steps[_i];
+			return step.UseItem && step.UntilKind == "frames" && !step.UseTile && !step.Throw
+				&& !step.Hook && !step.Mount && !step.AutoSelect && step.InvKind.Length == 0
+				&& CombatLoadout.Usable(player.HeldItem);
+		}
 		private static readonly List<string> _why = new();
 
 		public static void Start(List<ActStep> steps, int timeoutFrames)
