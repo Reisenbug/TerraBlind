@@ -383,10 +383,24 @@ static class ActionTests
 
     static async Task ReplaceAfterDeferredPause()
     {
+        await ReplaceAfterDeferredPause(reject: false);
+        await ReplaceAfterDeferredPause(reject: true);
+        Console.WriteLine("PASS: deferred pause starts replacement at release and restores input after a rejected replacement");
+    }
+
+    static async Task ReplaceAfterDeferredPause(bool reject)
+    {
         var started = Signal(); var cleaning = Signal(); var released = Signal(); var replaced = Signal();
+        var resumed = Signal();
+        int attempts = 0;
         var actions = new ActionTasks(async (tool, _, ct) =>
         {
-            if (tool == "run_script") { replaced.TrySetResult(true); return "{}"; }
+            if (tool == "run_script")
+            {
+                replaced.TrySetResult(true);
+                return reject ? "{\"error\":\"script_failed\",\"input_effects\":false}" : "{}";
+            }
+            if (Interlocked.Increment(ref attempts) == 2) { resumed.TrySetResult(true); return "{}"; }
             started.TrySetResult(true);
             await Task.Delay(Timeout.Infinite, ct);
             return "{}";
@@ -411,10 +425,16 @@ static class ActionTests
             "replacement skipped cleanup or let its input ownership overlap");
         released.TrySetResult(true);
         await replaced.Task.WaitAsync(limit);
-        Check((await actions.Query(handle, 0, default))["status"].ToString() == "paused",
-            "atomic replacement discarded the original resumable handle");
+        if (reject)
+        {
+            await resumed.Task.WaitAsync(limit);
+            Check((await actions.Query(handle, 0, default))["attempt"].GetValue<int>() == 2,
+                "failed replacement did not restore the original action");
+        }
+        else
+            Check((await actions.Query(handle, 0, default))["status"].ToString() == "paused",
+                "atomic replacement discarded the original resumable handle");
         Check(!actions.CurrentNodeWork().Paused, "resumable replacement history froze the task scheduler");
-        Console.WriteLine("PASS: deferred pause retains input until a replacement is submitted and starts it at release");
     }
 
     static async Task ResumeFromRecovery()

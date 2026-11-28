@@ -16,6 +16,7 @@ public sealed class ActionTasks
         public JsonObject Args, Observation, PreviousAttempt, StoppedObservation;
         public Entry ResumeAfter;
         public Entry Replacement;
+        public Entry ReplacedAction;
         public bool YieldWhenReplaced;
         public bool ParkedByReplacement;
         public JsonObject ResumeArgs;
@@ -221,7 +222,7 @@ public sealed class ActionTasks
                 || previous.Node != node || previous.TaskSerial != taskSerial) return null;
             var next = new Entry { Id = Guid.NewGuid().ToString("N"), Tool = "run_script", Args = args.DeepClone().AsObject(),
                 Node = node, Root = root, TaskSerial = taskSerial, Status = "queued", Running = Task.CompletedTask,
-                QueuedAt = System.Diagnostics.Stopwatch.GetTimestamp() };
+                QueuedAt = System.Diagnostics.Stopwatch.GetTimestamp(), ReplacedAction = previous };
             entries.Add(next.Id, next);
             previous.Replacement = next;
             previous.Requested = "paused";
@@ -376,6 +377,12 @@ public sealed class ActionTasks
                         else replacement.Status = "cancelled";
                     }
                     entry.Replacement = null;
+                    if (entry.ReplacedAction is { Status: "paused" } replaced && entry.Status == "failed"
+                        && result is JsonObject failed && failed["error"]?.ToString() == "script_failed"
+                        && failed["input_effects"] is JsonValue input && input.TryGetValue<bool>(out bool applied) && !applied
+                        && active == null && !handingOff && !entry.Root.IsCancellationRequested && entry.TaskSerial == taskSerial)
+                        Launch(replaced, entry.Root);
+                    entry.ReplacedAction = null;
                     if (entry.ResumeAfter is { } resume && (entry.Status == "completed" || normalYield) && active == null
                         && !handingOff && !entry.Root.IsCancellationRequested && entry.TaskSerial == taskSerial
                         && resume.Status is "failed" or "paused")
