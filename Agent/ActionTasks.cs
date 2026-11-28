@@ -123,9 +123,18 @@ public sealed class ActionTasks
     {
         lock (gate)
         {
-            var entry = entries.Values.Where(e => e.TaskSerial == taskSerial && e.Tool is not ("fight" or "run_script")
+            var entry = entries.Values.Where(e => e.TaskSerial == taskSerial && e.Tool != "fight"
                 && e.ExecutionEnded > 0).OrderByDescending(e => e.ExecutionEnded).FirstOrDefault();
-            return entry is { Tool: "nav_to" or "gather", Status: "failed" } ? Snapshot(entry) : null;
+            if (entry?.Status != "failed") return null;
+            if (entry.Tool is "nav_to" or "gather") return Snapshot(entry);
+            if (entry.Tool != "run_script" || entry.Result is not JsonObject receipt || receipt["failure"] is not JsonObject failure
+                || failure["tool"]?.ToString() != "nav_to" || failure["args"] is not JsonObject args
+                || failure["evidence"] is not JsonObject evidence || evidence["executed"]?.ToString() == "false") return null;
+            var approach = Snapshot(entry);
+            approach["tool"] = "nav_to";
+            approach["args"] = args.DeepClone();
+            approach["result"] = evidence.DeepClone();
+            return approach;
         }
     }
 

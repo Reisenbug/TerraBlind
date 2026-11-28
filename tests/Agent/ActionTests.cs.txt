@@ -16,6 +16,7 @@ static class ActionTests
         await QueuedActions();
         await ResumeFromRecovery();
         await ReplaceAfterDeferredPause();
+        await FindWrappedApproachFailure();
         var history = new ActionTasks((_, args, _) => Task.FromResult(args.ToJsonString()),
             _ => Task.FromResult(new JsonObject()), _ => Task.CompletedTask);
         string firstHandle = null, historyHandle = null;
@@ -357,6 +358,27 @@ static class ActionTests
         }
         Check(allEnded == 2 && !all.HasActive, "global stop failed to release both action scopes");
         Console.WriteLine("PASS: global stop cancels paused originals and active insertions with scope cleanup");
+    }
+
+    static async Task FindWrappedApproachFailure()
+    {
+        foreach (bool executed in new[] { true, false })
+        {
+            var result = new JsonObject { ["ok"] = false, ["failure"] = new JsonObject
+            {
+                ["tool"] = "nav_to", ["args"] = new JsonObject { ["x"] = 20, ["y"] = 30 },
+                ["evidence"] = new JsonObject { ["executed"] = executed, ["outcome"] = "no_progress" }
+            } };
+            var actions = new ActionTasks((_, _, _) => Task.FromResult(result.ToJsonString()),
+                _ => Task.FromResult(new JsonObject()), _ => Task.CompletedTask);
+            string handle = actions.Start("run_script", new JsonObject(), default)["handle"].ToString();
+            while ((await actions.Query(handle, 100, default))["status"].ToString() == "running") { }
+            var approach = actions.LastFailedApproach();
+            Check(executed ? approach?["handle"]?.ToString() == handle && approach["tool"].ToString() == "nav_to"
+                && approach["args"]["x"].GetValue<int>() == 20 && approach["result"]["outcome"].ToString() == "no_progress"
+                : approach == null, "idle recovery lost the nested failure or acted on a route that never ran");
+        }
+        Console.WriteLine("PASS: idle approach recovery uses executed navigation evidence from a failed script");
     }
 
     static async Task ReplaceAfterDeferredPause()
