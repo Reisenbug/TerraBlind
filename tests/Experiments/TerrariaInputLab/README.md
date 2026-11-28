@@ -8,13 +8,12 @@ Single-player TerraBlind experiment. The human demonstrates on their own charact
 
 ```sh
 python3 scripts/dev_client.py build --role agent
-lab_dir=$(mktemp -d /tmp/terraria-input-lab.XXXXXX)
-TB_INPUT_LAB="$lab_dir" python3 scripts/dev_client.py run --role agent
+python3 tests/Experiments/TerrariaInputLab/run.py
 ```
 
-进入专用单人测试世界后自动在你附近生成 Bot。实验 Bot 随本次进世界创建，示范文件留在 `lab_dir`。
+启动前登录 Codex CLI。进入专用单人测试世界后，聊天框输入 `/lab 向右走几步，然后停下`。实验 Bot 在你附近生成。启动器打印实验数据目录，示范和 `codex.log` 都保存在那里。
 
-Enter a dedicated single-player test world. A temporary bot spawns beside your character. Demonstrations remain in `lab_dir`.
+Sign in to the Codex CLI first. In the single-player test world, type `/lab Walk a few steps right, then stop`. A temporary bot spawns beside your character. The launcher prints the data directory for demonstrations and `codex.log`.
 
 ## Operator interface / 操作接口
 
@@ -37,11 +36,11 @@ Enter a dedicated single-player test world. A temporary bot spawns beside your c
 
 Controls / 控制: `left right up down jump useItem interact grapple hotbar x y smartCursor`. Omitted buttons release. Cursor coordinates are world pixels. The terrain contains 25×17 tiles including slopes, half blocks, wall IDs, and liquids. Capture covers the local player update and that window. Use consecutive recording rows to infer press and release edges.
 
-## Agent prompt / 提示词
+## Agent loop / 模型循环
 
-> Control the Terraria character using input segments. Read the current observation and any relevant human demonstration. After each sequence, inspect what changed and choose your next input.
+The runner sends the task, bot state and recent effects to Codex. Codex can read demonstration files and returns either one batch of player inputs or a message. The runner sends the inputs and waits for matching game results. Tasks are limited to 30 decisions per submission.
 
-> 用输入片段控制 Terraria 角色。先看现场和相关的人类示范。每段操作结束后，检查实际变化，再决定下一段输入。
+启动器把任务、Bot 观测和近期变化交给 Codex。Codex 可读取示范文件，返回一批按键输入或一条回复。启动器下发按键并等待游戏结果，然后继续下一轮。每次提交最多 30 轮决策。
 
 ## Reese study / Reese 调查
 

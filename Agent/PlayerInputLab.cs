@@ -16,7 +16,7 @@ public sealed class InputLabPlayer : ModPlayer
     private record Input(bool Left, bool Right, bool Up, bool Down, bool Jump,
         bool UseItem, bool Interact, bool Grapple, int? Hotbar, float? X, float? Y, bool? SmartCursor);
     private record Segment(int Ticks, Input Input);
-    private record Request(string Id, Segment[] Segments);
+    private record Request(string Id, Segment[] Segments, string? TaskId);
     private record State(float X, float Y, float Vx, float Vy, int Life, bool Dead,
         int Hotbar, int ItemAnimation, int ItemTime, int[][] Inventory);
     private readonly record struct Cell(bool Active, int Type, int FrameX, int FrameY, int Slope,
@@ -93,6 +93,8 @@ public sealed class InputLabPlayer : ModPlayer
     {
         if (root == null || Player != InputLabWorld.Bot)
             return;
+        if (request?.TaskId is string owner && owner != InputLabWorld.TaskId)
+            request = null;
         if (request == null)
             ReadRequest();
         if (request == null)
@@ -170,6 +172,8 @@ public sealed class InputLabPlayer : ModPlayer
             {
                 PropertyNameCaseInsensitive = true
             });
+            if (value != null && value.TaskId != InputLabWorld.TaskId)
+                return;
             if (value == null || string.IsNullOrWhiteSpace(value.Id) ||
                 value.Segments is not { Length: > 0 and <= 32 } ||
                 value.Segments.Any(s => s?.Input == null || s.Ticks is < 1 or > 120 ||
@@ -252,10 +256,33 @@ public sealed class InputLabWorld : ModSystem
     internal static bool Active => root != null;
     private static Player? human;
     private static string? root;
+    internal static string? TaskId { get; private set; }
+
+    internal static string Submit(Player player, string task)
+    {
+        if (root == null || player != human || Bot is not { active: true, dead: false })
+            return "Input Lab needs a live bot in this single-player world.";
+        if (!File.Exists(Path.Combine(root, "runner.ready")))
+            return "Input Lab task runner is offline. Launch the client with run.py.";
+        if (TaskId != null)
+            return "Input Lab is already working on a task.";
+
+        string id = Guid.NewGuid().ToString("N");
+        string path = Path.Combine(root, "task.json");
+        File.WriteAllText(path + ".tmp", JsonSerializer.Serialize(new { id, task }));
+        File.Move(path + ".tmp", path, true);
+        TaskId = id;
+        return "Input Lab task accepted.";
+    }
 
     public override void PostUpdatePlayers()
     {
-        if (Active || Main.netMode != NetmodeID.SinglePlayer || Main.gameMenu)
+        if (Active)
+        {
+            ReadReply();
+            return;
+        }
+        if (Main.netMode != NetmodeID.SinglePlayer || Main.gameMenu)
             return;
         string? directory = Environment.GetEnvironmentVariable("TB_INPUT_LAB");
         if (string.IsNullOrWhiteSpace(directory) || !Path.IsPathFullyQualified(directory))
@@ -275,11 +302,45 @@ public sealed class InputLabWorld : ModSystem
         bot.GetModPlayer<InputLabPlayer>().Begin(directory);
     }
 
+    private static void ReadReply()
+    {
+        if (TaskId == null)
+            return;
+        string path = Path.Combine(root!, "reply.json");
+        if (!File.Exists(path))
+            return;
+        using var document = JsonDocument.Parse(File.ReadAllText(path));
+        File.Delete(path);
+        var reply = document.RootElement;
+        if (reply.GetProperty("id").GetString() != TaskId)
+            return;
+        File.Delete(Path.Combine(root!, "task.json"));
+        TaskId = null;
+        Main.NewText("[Input Lab] " + reply.GetProperty("message").GetString());
+    }
+
     public override void OnWorldUnload()
     {
+        if (root != null && TaskId != null)
+            File.Delete(Path.Combine(root, "task.json"));
+        TaskId = null;
         human?.GetModPlayer<InputLabPlayer>().End();
         Bot?.GetModPlayer<InputLabPlayer>().End();
         human = Bot = null;
         root = null;
+    }
+}
+
+public sealed class InputLabCommand : ModCommand
+{
+    public override CommandType Type => CommandType.Chat;
+    public override string Command => "lab";
+    public override string Usage => "/lab <task>";
+    public override string Description => "Give the Input Lab bot a natural-language task.";
+
+    public override void Action(CommandCaller caller, string input, string[] args)
+    {
+        string task = string.Join(" ", args).Trim();
+        caller.Reply(task.Length == 0 ? Usage : InputLabWorld.Submit(caller.Player, task));
     }
 }
