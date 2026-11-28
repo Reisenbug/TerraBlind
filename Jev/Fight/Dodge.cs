@@ -186,7 +186,12 @@ namespace TerraBlind
 					: right.HasValue ? new DodgeAction(Dir.Right, Size.Small, Size.None) : DodgeAction.Idle;
 			}
 			else if (!localEscape) _localEscapeRefreshTick = 0;
-			if (manualInput || _snapshot == null || !fresh && !localEscape)
+			var action = localEscape ? _localEscapeAction : fresh ? Action : DodgeAction.Idle;
+			bool reposition = !manualInput && !localEscape && action.Direction == Dir.Stay
+				&& Combat.Enabled && AgentPermissions.CanAttack(delegated: true)
+				&& AttackState == "no firing solution"
+				&& TryDryFiringStep(p, boss, out action);
+			if (manualInput || _snapshot == null || !fresh && !localEscape && !reposition)
 			{
 				AxisLock.Release(Owner);
 				_movement.Release(p);
@@ -195,12 +200,6 @@ namespace TerraBlind
 				Gate(manualInput ? "movement already supplied" : "awaiting fresh dodge intent");
 				return;
 			}
-			var action = localEscape ? _localEscapeAction : Action;
-			bool reposition = !localEscape && action.Direction == Dir.Stay
-				&& Combat.Enabled && AgentPermissions.CanAttack(delegated: true)
-				&& AttackState == "no firing solution"
-				&& TryDryFiringStep(p, boss, out action);
-			if (!reposition) action = localEscape ? _localEscapeAction : Action;
 
 			// 羽落要按住 up,所以也拿 Vertical
 			if (!AxisLock.Take(Owner, Ax.Move | Ax.Jump | Ax.Vertical, () => Enabled))
