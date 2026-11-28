@@ -118,6 +118,7 @@ namespace TerraBlind
                 && !Collision.CanHitLine(p.Center, 4, 4, target.Center, 4, 4);
             var shots = new List<(Projectile Shot, Vector2[] Path)>();
             var enemies = new List<NPC>();
+            float horizontalReach = 24 * Math.Max(Math.Abs(p.velocity.X), Math.Max(p.maxRunSpeed, p.accRunSpeed));
             foreach (var shot in Main.projectile)
                 if (shot.active && shot.hostile && shot.damage > 0)
                     shots.Add((shot, shot.type == ProjectileID.Boulder ? BoulderPath(shot) : null));
@@ -125,10 +126,14 @@ namespace TerraBlind
                 if (npc.active && !npc.friendly && !npc.townNPC && npc.damage > 0
                     && Vector2.Distance(npc.Center, p.Center) < 600)
                 {
-                    bool imminent = !projectilesOnly;
+                    // Current velocity can miss a stationary enemy that the next input steers into.
+                    var offset = npc.Center - p.Center;
+                    bool imminent = !projectilesOnly
+                        || Math.Abs(offset.X) <= horizontalReach + (p.width + npc.width) / 2f + 4
+                            && Math.Abs(offset.Y) <= 64 + (p.height + npc.height) / 2f;
                     for (int frame = 0; !imminent && frame <= 18; frame++)
                     {
-                        var relative = npc.Center - p.Center + (npc.velocity - p.velocity) * frame;
+                        var relative = offset + (npc.velocity - p.velocity) * frame;
                         imminent = Math.Abs(relative.X) < (p.width + npc.width) / 2f + 4
                             && Math.Abs(relative.Y) < (p.height + npc.height) / 2f + 4;
                     }

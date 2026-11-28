@@ -917,6 +917,14 @@ static class GatherTests
             p.position = new(160, 160); p.velocity = default; p.gravity = 0; Manual.On = false;
             p.controlLeft = p.controlRight = p.controlJump = false;
             Main.npc = Array.Empty<NPC>();
+            Main.projectile = Array.Empty<Projectile>();
+            p.controlRight = true;
+            Main.npc = new[] { new NPC { active = true, damage = 20, width = 16, height = 16,
+                position = p.Center + new Microsoft.Xna.Framework.Vector2(28, -8) } };
+            Check(FightCoordinator.Evade(p, projectilesOnly: true) is { Apply: true, Direction: < 1 },
+                "boss reflex must brake before held movement reaches a nearby stationary enemy");
+            p.controlRight = false;
+            Main.npc = Array.Empty<NPC>();
             var shot = new Projectile { active = true, hostile = true, damage = 10,
                 Center = p.Center + new Microsoft.Xna.Framework.Vector2(0, -120), velocity = new(0, 5) };
             Main.projectile = new[] { shot };
