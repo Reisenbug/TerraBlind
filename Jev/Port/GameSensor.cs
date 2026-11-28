@@ -185,6 +185,29 @@ public sealed class GameSensor : ICombatSensor
         return best;
     }
 
+    internal static int? DryFiringStep(Player player, Vector2 target, int direction)
+    {
+        if (player.velocity.Y != 0 || player.honeyWet || player.lavaWet) return null;
+        int firstX = (int)(player.Center.X / 16f);
+        int y = (int)(player.Bottom.Y / 16f);
+        for (int step = 1; step <= 12; step++)
+        {
+            int x = firstX + step * direction;
+            if (!WorldGen.InWorld(x, y, 4)) return null;
+            Tile floor = Main.tile[x, y];
+            if (!floor.HasTile || floor.IsActuated || floor.LiquidAmount > 0
+                || !(Main.tileSolid[floor.TileType] || Main.tileSolidTop[floor.TileType])) return null;
+            var position = new Vector2(x * 16 + 8 - player.width / 2f, player.position.Y);
+            if (Collision.SolidCollision(position, player.width, player.height)) return null;
+            for (int tx = (int)position.X / 16; tx <= (int)(position.X + player.width - 1) / 16; tx++)
+            for (int ty = (int)position.Y / 16; ty < y; ty++)
+                if (Main.tile[tx, ty].LiquidAmount > 0) return null;
+            Vector2 origin = player.MountedCenter + (position - player.position);
+            if (Collision.CanHitLine(origin, 1, 1, target, 1, 1)) return step;
+        }
+        return null;
+    }
+
     private static CombatEntity Entity(int id, string name, Vector2 center,
         Vector2 velocity, int width, int height, int damage)
         => new(id, name, center, velocity, new Vector2(width, height), damage);

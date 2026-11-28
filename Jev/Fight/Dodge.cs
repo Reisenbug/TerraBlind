@@ -498,8 +498,12 @@ namespace TerraBlind
 					var action = FromIntent(option.Intent, option.HookTarget);
 					string name = ActionName(action);
 					options[name] = action;
+					string description = Port.DecisionFacts.Describe(option, _snapshot);
+					if (AttackState == "no firing solution" && action.Horizontal == Size.Small && action.Vertical == Size.None
+						&& Port.GameSensor.DryFiringStep(p, _snapshot.Boss.Center, Vec(action.Direction).X) is int tiles)
+						description += $" Dry continuous footing reaches a clear line to the boss's current position after {tiles} tiles.";
 					if (sb.Length > 0) sb.Append(',');
-					sb.Append(Quote(name)).Append(':').Append(Quote(Port.DecisionFacts.Describe(option, _snapshot)));
+					sb.Append(Quote(name)).Append(':').Append(Quote(description));
 				}
 			_availableActions = options;
 			_lastBlocked = "";
@@ -514,6 +518,7 @@ namespace TerraBlind
 			 + "Frames until contact assumes our current velocities stay constant; use enemy health to identify its phase. "
 			 + "Keep an escape route: do not run into a wall, floor or ceiling, or toward another threat. "
 			 + "When safe choices are similar, favor a usable firing distance or angle for the current weapon, using the last attack state as feedback. "
+			 + "If the weapon has no firing solution and a move has dry footing to an open firing angle, take it when the movement avoids imminent attacks. "
 			 + "Follow the boss notes. Each axis has its own magnitude. Small is ordinary movement, "
 			 + "horizontal or upward Medium uses a grapple, and vertical Large uses a mount. "
 			 + "Pick a tool only when its extra movement helps. "
