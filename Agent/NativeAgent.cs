@@ -1029,6 +1029,7 @@ public class NativeAgent : ModSystem
                                 return null;
                             if (goalOptions != null && codex.GoalState?["native"]?["status"]?.ToString() == "active")
                             {
+                                if (Main.LocalPlayer.dead && AgentTools.Plan.Incomplete) return null;
                                 AgentTools.ContinueActionFrame(token, allowIdleAction: true);
                                 if (AgentTools.HasRunningScriptOrAction) return null;
                             }
