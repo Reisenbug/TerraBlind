@@ -11,8 +11,8 @@ public sealed class ScriptLibrary
     readonly string directory;
     public ScriptLibrary(string directory) => this.directory = directory;
     internal static string FunctionSource(string code) => "(function(input) {\n" + code + "\n});";
-    static readonly string[] Templates = { "navigate_observe", "collect_detour", "passing_chest", "use_life_crystals", "sample_tile_variants", "observe_boss_control", "recover_pressure_plate", "recover_navigation", "safety_reactions", "combat_approach", "combat_loadout", "inventory_space", "gather_route", "hunt_drops", "reactive_travel", "task_reactions", "decision_travel", "decision_reactions", "joint_reactions", "joint_combat", "tactical_reactions", "travel_maneuver", "travel_intent", "resource_intents", "craft_batch", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations" };
-    static readonly string[] BuiltIns = { "recover_navigation", "inventory_space", "travel_intent", "joint_combat", "safety_reactions", "passing_chest", "task_reactions", "combat_approach", "combat_loadout", "gather_route", "hunt_drops", "use_life_crystals", "resource_intents", "craft_batch", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations" };
+    static readonly string[] Templates = { "navigate_observe", "collect_detour", "passing_chest", "use_life_crystals", "sample_tile_variants", "observe_boss_control", "recover_pressure_plate", "recover_navigation", "safety_reactions", "combat_approach", "combat_loadout", "inventory_space", "gather_route", "hunt_drops", "reactive_travel", "task_reactions", "decision_travel", "decision_reactions", "joint_reactions", "joint_combat", "tactical_reactions", "travel_maneuver", "travel_intent", "resource_intents", "craft_batch", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations", "climb_existing_rope" };
+    static readonly string[] BuiltIns = { "recover_navigation", "inventory_space", "travel_intent", "joint_combat", "safety_reactions", "passing_chest", "task_reactions", "combat_approach", "combat_loadout", "gather_route", "hunt_drops", "use_life_crystals", "resource_intents", "craft_batch", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations", "climb_existing_rope" };
     internal static string BuiltinIndex => string.Join("\n", BuiltIns.Select(name =>
         name + "@0: " + Example(name)["detail"].ToString().Split('。')[0]));
 
@@ -25,6 +25,29 @@ public sealed class ScriptLibrary
 
     public static JsonObject Example(string name)
     {
+        if (name == "climb_existing_rope") return Template(name,
+            "从相邻列抓住已存在的绳索并爬升，按实际抓绳和位移验收。传入x和tiles，可指定tile_name。Align with an existing rope, verify the latch and climb.",
+            """
+            const {x,tiles,tile_name='Rope'}=input??{};
+            if(!Number.isInteger(x)||!Number.isInteger(tiles)||tiles<1||tiles>12)
+              return {error:'invalid_rope_target'};
+            const p=tool('combat_assess',{radius:1}).player;
+            const column=Math.floor((p.pos.x+p.size_pixels.width/2)/16);
+            const head=Math.floor((p.pos.y-8)/16);
+            if(Math.abs(x-column)>1) return {error:'rope_requires_approach',x,head};
+            const source=tool('find_tiles',{name:tile_name,n:1,source_area:{x,y:head,width:1,height:1}});
+            if(source.error||!source.tiles?.some(t=>t.x===x&&t.y===head))
+              return {error:source.error??'rope_contact_tile_missing',x,head};
+            const steps=[];
+            if(x!==column)steps.push({keys:[x<column?'left':'right'],until:{moved:{dx:x-column}}});
+            steps.push({keys:['up'],until:{frames:2}});
+            const grip=tool('act',{steps,timeout_frames:90});
+            if(!grip.player?.on_rope)return {outcome:'no_progress',reason:'rope_latch_not_observed',player:grip.player};
+            const start=grip.player.origin_cell[1];
+            const climb=tool('act',{steps:[{keys:['up'],until:{moved:{dy:-tiles}},invariant:{on_rope:true}}],timeout_frames:180});
+            const climbed=start-(climb.player?.origin_cell?.[1]??start);
+            return {outcome:climb.outcome==='done'&&climbed>=tiles?'done':'no_progress',climbed,player:climb.player};
+            """);
         if (name == "pack_workstations") return Template(name,
             "收回自己临时放置的制作站。传入stations:[{item_type,tile_name,placement}]，placement为原place_at回执。离开前核验实际拾取。Reclaim verified temporary workstations before leaving.",
             """
