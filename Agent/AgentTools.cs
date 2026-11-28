@@ -1761,7 +1761,8 @@ public static partial class AgentTools
             if (player.mount.Active != mounted) return new JsonObject { ["error"] = "mount_state_unchanged" };
             return new JsonObject { ["ok"] = true, ["action"] = action, ["mounted"] = mounted, ["minecart"] = mounted && player.mount.Cart };
         }
-        if (player.itemAnimation != 0 || player.itemTime != 0)
+        if (action is not ("quick_heal" or "quick_mana" or "quick_buff")
+            && (player.itemAnimation != 0 || player.itemTime != 0))
             return new JsonObject { ["error"] = "player_input_busy" };
         int index = Int(args, "index", -1);
         int healthBefore = player.statLife, manaBefore = player.statMana;

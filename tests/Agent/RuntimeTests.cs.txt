@@ -6105,6 +6105,15 @@ static class RuntimeTests
                 JsonNode.Parse(await Execute(AgentTools.Execute(tool, JsonNode.Parse(args).AsObject(), default)));
             var hotbar = await Call("game_input", """{"action":"hotbar","index":7}""");
             Check(hotbar["selected_slot"]?.ToString() == "7", "shortcut did not select the requested hotbar slot");
+            player.itemAnimation = 8;
+            try
+            {
+                var quickBuff = await Call("game_input", """{"action":"quick_buff"}""");
+                Check(quickBuff["ok"]?.GetValue<bool>() == true, "weapon animation blocked native quick buff");
+                var swapWhileBusy = await Call("game_input", """{"action":"hotbar","index":1}""");
+                Check(swapWhileBusy["error"]?.ToString() == "player_input_busy", "busy hotbar swapped the active weapon");
+            }
+            finally { player.itemAnimation = 0; }
             var recipes = await Call("craft_recipes", """{"item_type":36}""");
             Check(recipes["recipes"][0]["index"]?.ToString() == "0", "native recipe index was not discoverable");
             var blocked = await Call("craft_recipe", """{"index":0,"expected_type":36}""");
