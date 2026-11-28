@@ -924,6 +924,18 @@ static class GatherTests
             Check(FightCoordinator.Evade(p, projectilesOnly: true) is { Apply: true, Direction: < 1 },
                 "boss reflex must brake before held movement reaches a nearby stationary enemy");
             p.controlRight = false;
+            p.velocity = new(0, 1);
+            bool oldExtraJump = p.ExtraJump;
+            try
+            {
+                p.ExtraJump = true;
+                Main.npc = new[] { new NPC { active = true, boss = true, damage = 30, width = 80, height = 40,
+                    position = p.Center + new Microsoft.Xna.Framework.Vector2(80, -20), velocity = new(-6, 0) } };
+                Check(FightCoordinator.Evade(p, projectilesOnly: true) is { Apply: true, Jump: true },
+                    "boss reflex did not consider an available extra jump during descent");
+            }
+            finally { p.ExtraJump = oldExtraJump; }
+            p.velocity = default;
             Main.npc = Array.Empty<NPC>();
             var shot = new Projectile { active = true, hostile = true, damage = 10,
                 Center = p.Center + new Microsoft.Xna.Framework.Vector2(0, -120), velocity = new(0, 5) };

@@ -140,7 +140,8 @@ namespace TerraBlind
                     if (imminent) enemies.Add(npc);
                 }
             int currentDirection = p.controlRight ? 1 : p.controlLeft ? -1 : 0;
-            bool canStartJump = p.velocity.Y == 0 && p.releaseJump;
+            bool canStartExtraJump = p.velocity.Y * p.gravDir > 0 && p.AnyExtraJumpUsable();
+            bool canStartJump = p.velocity.Y == 0 && p.releaseJump || canStartExtraJump;
             bool canHoldJump = p.jump > 0 && p.velocity.Y * p.gravDir < 0;
             bool holdEvade = _evadeJumpHeld && canHoldJump;
             bool currentJump = holdEvade || p.controlJump && (canStartJump || canHoldJump);
@@ -339,6 +340,8 @@ namespace TerraBlind
                     p.controlLeft = evade.Direction < 0;
                     p.controlRight = evade.Direction > 0;
                     bool escapingHoney = Dodge.OwnsMovement && p.honeyWet && !p.ignoreWater && p.controlUp;
+                    if (evade.Jump && p.velocity.Y * p.gravDir > 0 && p.AnyExtraJumpUsable())
+                        p.releaseJump = true;
                     p.controlJump = evade.Jump || escapingHoney && p.controlJump;
                     evading = true;
                     holdingJump = evade.Jump;
