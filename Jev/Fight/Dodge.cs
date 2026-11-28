@@ -280,7 +280,6 @@ namespace TerraBlind
 			target = p.Center;
 			AttackState = "attack paused";
 			if (Main.gameMenu || Main.playerInventory && !NativeAgent.Processing) return false;
-			if (p.statLife < p.statLifeMax2 * 0.5f || p.lavaWet) p.QuickHeal();
 			if (!SelectWeapon(p)) { AttackState = "no usable boss weapon"; return false; }
 			_sensor.Observe(p);
 			var live = _sensor.Capture(p, (ulong)_appliedSequence, ToIntent(_appliedAction), 0);

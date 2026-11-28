@@ -250,6 +250,8 @@ namespace TerraBlind
 			if (p == null || !p.active || p.dead || Manual.On) { Release(); return; }
 			if (FightCoordinator.HoldingFallProtection(p)) { Last = "fall protection"; return; }
 			bool bossFight = BossOnField();
+			if (bossFight && (!Main.playerInventory || NativeAgent.Processing)
+				&& (p.statLife < p.statLifeMax2 * 0.5f || p.lavaWet)) p.QuickHeal();
 			var contactThreat = bossFight ? RecentContactThreat(p) ?? ImminentContactThreat(p) ?? ApproachingContactThreat(p) : null;
 			if (bossFight && contactThreat == null)
 			{
