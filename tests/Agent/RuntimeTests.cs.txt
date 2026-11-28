@@ -2142,7 +2142,8 @@ static class RuntimeTests
             Check(AgentTools.Actions.LatestFinishedPrimary()?["status"]?.ToString() == "completed",
                 "fixture did not complete the wrapper without satisfying the goal");
             AgentTools.ContinuePreparedNode(default);
-            await PumpUntil(() => actions > 0);
+            await PumpUntil(() => actions > 0 && AgentTools.LastContinuation?["status"]?.ToString() != "starting"
+                && !AgentTools.ControlSession.PrimaryActive && !AgentTools.Actions.HasActive);
             Check(actions == 1 && AgentTools.Plan.Incomplete, "the prepared recovery did not run or bypassed goal validation");
         }
         finally
