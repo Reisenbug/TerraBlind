@@ -1000,11 +1000,11 @@ namespace TerraBlind
             if (StateSpacePlanner.ExecRunning)
                 LegacyMovementLookahead.Start(Main.LocalPlayer, res, _goalWx, _goalWy);
         }
-    }
-}
 
         internal static bool LethalLanding(Player player, PhysicsSimulator.ControlInput last)
         {
             int fallStart = player.velocity.Y * player.gravDir > 0 ? player.fallStart : (int)(player.position.Y / 16);
             return FallSafety.LandingDamage(player, new Vector2(last.Px, last.Py), fallStart) >= player.statLife;
         }
+    }
+}
