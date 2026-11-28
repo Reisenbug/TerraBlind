@@ -84,13 +84,17 @@ namespace TerraBlind
         static void QueueField(int gx, int gy, int latencyRequest = 0)
         {
             int generation = ++_fieldGeneration;
+            var player = Main.LocalPlayer;
+            int sx = player == null ? gx : (int)(player.Center.X / 16f);
+            int sy = player == null ? gy : (int)(player.Bottom.Y / 16f) - 1;
+            var miningTool = MazeWand.ReadMiningTool();
             long queuedAt = System.Diagnostics.Stopwatch.GetTimestamp();
             fieldJob = System.Threading.Tasks.Task.Run(() =>
             {
                 long startedAt = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
-                    var field = MazeWand.GetField(gx, gy);
+                    var field = MazeWand.GetField(gx, gy, sx, sy, miningTool);
                     if (generation == _fieldGeneration) RecedingVis.SetField(gx, gy, field);
                     return true;
                 }
@@ -120,10 +124,11 @@ namespace TerraBlind
             var p = Main.LocalPlayer;
             int sx = p != null ? (int)(p.Center.X / 16f) : gx;
             int sy = p != null ? (int)((p.position.Y + p.height) / 16f) - 1 : gy;
+            var miningTool = MazeWand.ReadMiningTool();
             DiagLog.Write($"[recede] field REBUILD ({why}) anchor=({sx},{sy})");
             System.Threading.Tasks.Task.Run(() =>
             {
-                try { MazeWand.Rebuild(gx, gy, sx, sy); }
+                try { MazeWand.Rebuild(gx, gy, sx, sy, miningTool); }
                 catch (System.Exception e) { DiagLog.Write($"[recede] rebuild EXC {e.Message}"); }
                 finally { _rebuilding = false; }
             });

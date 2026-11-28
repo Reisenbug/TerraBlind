@@ -191,10 +191,16 @@ namespace TerraBlind
 
         public static Dictionary<(int, int), int> GetField(int gx, int gy)
         {
-            RefreshControlRevision();
             var p = Main.LocalPlayer;
             int sx = p != null ? (int)(p.Center.X / 16f) : gx;
             int sy = p != null ? (int)((p.position.Y + p.height) / 16f) - 1 : gy;
+            return GetField(gx, gy, sx, sy);
+        }
+
+        internal static Dictionary<(int, int), int> GetField(int gx, int gy, int sx, int sy,
+            (int power, float swingFrames)? miningTool = null)
+        {
+            RefreshControlRevision();
             if (_cachedField != null && _cachedGoal == (gx, gy)) return _cachedField;
             if (_prevField != null && _prevGoal == (gx, gy))
             {
@@ -205,7 +211,7 @@ namespace TerraBlind
                 return _cachedField;
             }
             _prevField = _cachedField; _prevGoal = _cachedGoal;
-            _cachedField = BuildCachedField(gx, gy, sx, sy);
+            _cachedField = BuildCachedField(gx, gy, sx, sy, miningTool ?? ReadMiningTool());
             _cachedGoal = (gx, gy);
             return _cachedField;
         }
@@ -226,18 +232,19 @@ namespace TerraBlind
 
         // FRESHNESS swap-rebuild: build a NEW field for the same goal (call off the main thread) and swap the cache
         // reference when done, the old field keeps serving replans until the swap, never a null window.
-        public static void Rebuild(int gx, int gy, int sx, int sy)
+        internal static void Rebuild(int gx, int gy, int sx, int sy, (int power, float swingFrames) miningTool)
         {
-            var f = BuildCachedField(gx, gy, sx, sy);
+            var f = BuildCachedField(gx, gy, sx, sy, miningTool);
             _cachedField = f; _cachedGoal = (gx, gy);
         }
 
-        static Dictionary<(int, int), int> BuildCachedField(int gx, int gy, int sx, int sy)
+        static Dictionary<(int, int), int> BuildCachedField(int gx, int gy, int sx, int sy,
+            (int power, float swingFrames) miningTool)
         {
             bool directed = VanillaNavBridge.RegionsEnabled || System.Math.Max(System.Math.Abs(gx - sx), System.Math.Abs(gy - sy)) > 120;
-            var field = BuildField(gx, gy, sx, sy, stopAtStart: directed);
+            var field = BuildField(gx, gy, sx, sy, false, directed, miningTool);
             if (!field.ContainsKey((sx, sy)))
-                field = BuildField(gx, gy, sx, sy, bigMargin: true, stopAtStart: directed);
+                field = BuildField(gx, gy, sx, sy, true, directed, miningTool);
             return field;
         }
 
@@ -273,10 +280,13 @@ namespace TerraBlind
         }
 
         public static Dictionary<(int, int), int> BuildField(int gx, int gy, int sx, int sy, bool bigMargin = false, bool stopAtStart = false)
+            => BuildField(gx, gy, sx, sy, bigMargin, stopAtStart, ReadMiningTool());
+
+        static Dictionary<(int, int), int> BuildField(int gx, int gy, int sx, int sy, bool bigMargin, bool stopAtStart,
+            (int power, float swingFrames) miningTool)
         {
             // 只按【当前这把镐】给挖掘定价:一律按能挖算,线会直接穿过神庙(Picksaw 之前挖不动),
             // 边全被拒,只剩回头路,循环。
-            var miningTool = ReadMiningTool();
             _fieldMiningTool = miningTool;
             // 边距按段长缩放:固定 120 时相隔 10 格的两个宝藏也要 flood 250x250,串起来就是好几秒。
             int span = System.Math.Abs(sx - gx) + System.Math.Abs(sy - gy);
@@ -510,7 +520,7 @@ namespace TerraBlind
         // 所有要挖的格变 Impassable,Dijkstra 到不了地狱 = "没找到路线"
         public static int BestPickPower() => ReadMiningTool().power;
 
-        static (int power, float swingFrames) ReadMiningTool(int requiredPower = -1)
+        internal static (int power, float swingFrames) ReadMiningTool(int requiredPower = -1)
         {
             var pl = Main.LocalPlayer;
             if (pl == null) return default;
