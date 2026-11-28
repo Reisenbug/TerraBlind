@@ -175,6 +175,25 @@ namespace TerraBlind
 			return false;
 		}
 
+		static NPC RecentContactThreat(Player player)
+		{
+			var damage = AgentTools.LastDamage;
+			var attacker = damage?["attacker"];
+			if (attacker?["via"]?.ToString() != "contact"
+				|| (long)Main.GameUpdateCount - (damage["tick"]?.GetValue<long>() ?? -1000) > 40)
+				return null;
+			int index = attacker["npc_index"]?.GetValue<int>() ?? -1;
+			if (index < 0 || index >= Main.maxNPCs) return null;
+			var npc = Main.npc[index];
+			if (!Hostile(npc) || npc.boss || BossPart(npc.type) || DodgeOnlyPart(npc.type)
+				|| npc.type != attacker["npc_type"]?.GetValue<int>()
+				|| Microsoft.Xna.Framework.Vector2.DistanceSquared(npc.Center, player.Center) > 64 * 64
+				|| !CombatLoadout.CanUse(player, player.HeldItem)
+				|| !FightCoordinator.CanHitTarget(player, player.HeldItem, npc.Center))
+				return null;
+			return npc;
+		}
+
 		public static void Tick()
 		{
 			AimTarget = null;
@@ -183,7 +202,8 @@ namespace TerraBlind
 			if (p == null || !p.active || p.dead || Manual.On) { Release(); return; }
 			if (FightCoordinator.HoldingFallProtection(p)) { Last = "fall protection"; return; }
 			bool bossFight = BossOnField();
-			if (bossFight)
+			var contactThreat = bossFight ? RecentContactThreat(p) : null;
+			if (bossFight && contactThreat == null)
 			{
 				if (Dodge.TryAttackBoss(p, out var bossAim))
 				{
@@ -194,18 +214,26 @@ namespace TerraBlind
 				Last = Dodge.AttackState;
 				if (Last != "no firing solution" || p.HeldItem.shoot <= ProjectileID.None) return;
 			}
-			else Dodge.EndBossAttack(p);
+			else if (!bossFight) Dodge.EndBossAttack(p);
 
 			int slot = bossFight ? p.selectedItem : CombatLoadout.Select(p);
 			if (slot < 0) { Last = "no weapon"; Release(); return; }
 			int tcx, tcy, dist;
-			int n = bossFight ? Pick(p, p.inventory[slot], false, out tcx, out tcy, out dist)
+			int n;
+			if (contactThreat != null)
+			{
+				n = contactThreat.whoAmI;
+				tcx = (int)(contactThreat.Center.X / 16f); tcy = (int)(contactThreat.Center.Y / 16f);
+				dist = (int)(Microsoft.Xna.Framework.Vector2.Distance(p.Center, contactThreat.Center) / 16f);
+			}
+			else n = bossFight ? Pick(p, p.inventory[slot], false, out tcx, out tcy, out dist)
 				: Worst(p, p.inventory[slot], out tcx, out tcy, out dist);
 			if (n < 0) { if (!bossFight) Last = "no enemies"; _target = -1; Release(); return; }
 
 			// 【有目标就打,不问 Jev】。问的是"要不要停下赶路",boss 战里它对探测器和手答了 36% 的 Ignore,
 			// 武器就那么松着。boss 在场时连放置也打断:全程开火
-			_call = new CombatCall { Act = CombatAct.Fight, InterruptWork = bossFight, Confidence = 1f, Why = bossFight ? "clear nearby threat while boss shot is blocked" : "enemy in range" };
+			_call = new CombatCall { Act = CombatAct.Fight, InterruptWork = bossFight, Confidence = 1f,
+				Why = contactThreat != null ? "nearby contact attacker" : bossFight ? "clear nearby threat while boss shot is blocked" : "enemy in range" };
 			string sig = "fight|" + n;
 			if (sig != _lastSig)
 			{
