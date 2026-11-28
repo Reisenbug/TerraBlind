@@ -7446,7 +7446,15 @@ public sealed partial class BehaviorTrial : ModSystem
                 int index = NPC.FindFirstNPC(NPCID.QueenBee);
                 if (index < 0) throw new InvalidOperationException("Queen Bee spawn failed");
                 Console.WriteLine($"HOSTED_QUEEN_NATIVE_SPAWN distance_px={Vector2.Distance(bot.Center, Main.npc[index].Center):0}");
-                NativeAgent.Submit("/goal 用荆棘旋刃击败已经在蜂巢里的蜂王。立刻战斗。");
+                if (Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN_JEV_ONLY") == "1")
+                {
+                    Main.playerInventory = false;
+                    CombatLoadout.PreferredType = ItemID.ThornChakram;
+                    Dodge.MovementReserveScale = .25f;
+                    Dodge.Enabled = Combat.Enabled = true;
+                    Console.WriteLine("HOSTED_QUEEN_JEV_ONLY no_codex_goal=true");
+                }
+                else NativeAgent.Submit("/goal 用荆棘旋刃击败已经在蜂巢里的蜂王。立刻战斗。");
             }
             else NativeAgent.Submit(setup.Resumed && Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN_REPLAN") != "1"
                 ? "resume" : objective);
