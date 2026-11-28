@@ -1025,8 +1025,14 @@ public class NativeAgent : ModSystem
                                     return report;
                                 }
                             }
-                            return AgentTools.HasRunningScriptOrAction || !_idleReaction.IsCompleted || PvpDuel.Active
-                                ? null : new JsonObject { ["ended"] = true };
+                            if (AgentTools.HasRunningScriptOrAction || !_idleReaction.IsCompleted || PvpDuel.Active)
+                                return null;
+                            if (goalOptions != null && codex.GoalState?["native"]?["status"]?.ToString() == "active")
+                            {
+                                AgentTools.ContinueActionFrame(token, allowIdleAction: true);
+                                if (AgentTools.HasRunningScriptOrAction) return null;
+                            }
+                            return new JsonObject { ["ended"] = true };
                         }, token);
                         if (request == null)
                         {
