@@ -560,6 +560,7 @@ namespace TerraBlind
 				Player.controlUseTile &= !Player.mouseInterface && PlayerInput.Triggers.Current.MouseRight;
 				return;
 			}
+			if (Player == Main.LocalPlayer && AgentNetwork.CanAutomate && NavigationSurvival.Apply(Player)) return;
 			if (Player == Main.LocalPlayer && AgentNetwork.CanAutomate && !Manual.On
 				&& AgentTools.ContactEscapeActive && ItemUseCoordinator.IsActive)
 			{
@@ -603,7 +604,6 @@ namespace TerraBlind
 		void ApplyPrimaryControls()
 		{
 			MazeWand.MarkMainThread();
-			if (Player == Main.LocalPlayer && AgentNetwork.CanAutomate && NavigationSurvival.Apply(Player)) return;
 			if (Player == Main.LocalPlayer && AgentNetwork.CanAutomate && AgentTools.Control.HasClaims)
 			{
 				if (Manual.On) return;

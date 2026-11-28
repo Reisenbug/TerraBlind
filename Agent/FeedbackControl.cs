@@ -176,7 +176,6 @@ public static class FrameProgram
         try
         {
             blocked = null;
-            if (NavigationSurvival.Apply(p)) { frames++; return true; }
             int cx = (int)(p.Center.X / 16), cy = (int)((p.position.Y + p.height - 1) / 16);
             foreach (var entry in trackedDrops.ToArray())
                 if (!entry.Value.Item.active || !ReferenceEquals(Main.item[entry.Key], entry.Value.Item)) trackedDrops.Remove(entry.Key);

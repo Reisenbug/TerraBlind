@@ -179,29 +179,32 @@ public static class NavigationSurvival
             }
             Reset(player);
         }
-        if (TryPlatformCatch(player)) return true;
-        if (!DangerousLandingSoon(player, out var landing))
-        {
-            if (player.gravDir != 1 || player.velocity.Y <= 0 || player.AnyExtraJumpUsable()) return false;
-            int cobweb = FindCobweb(player);
-            if (cobweb < 0) return false;
-            var forecast = ProjectLanding(player, 36);
-            if (!forecast.Landed || forecast.Damage < player.statLife) return false;
-            for (int frame = 4; frame < forecast.Frames && frame <= 12; frame += 2)
-            {
-                var intercept = ProjectLanding(player, frame).Position;
-                if (TryPlaceCobweb(player, cobweb, intercept, early: true)) return true;
-            }
-            return false;
-        }
+        if (player.velocity.Y * player.gravDir <= 0) return false;
+        int umbrella = -1;
         for (int slot = 0; slot < 50; slot++)
+            if (player.inventory[slot].type is ItemID.Umbrella or ItemID.TragicUmbrella)
+            { umbrella = slot; break; }
+        if (umbrella >= 0 && DangerousLandingSoon(player, out _, horizon: 36))
         {
-            if (player.inventory[slot].type is not (ItemID.Umbrella or ItemID.TragicUmbrella)) continue;
-            HoldItem(player, slot);
+            HoldItem(player, umbrella);
             Interrupt(player, "umbrella");
             player.controlDown = player.gravDir > 0;
             player.controlUp = player.gravDir < 0;
             return true;
+        }
+        if (!DangerousLandingSoon(player, out var landing))
+        {
+            int cobweb = FindCobweb(player);
+            if (cobweb >= 0 && player.gravDir == 1 && player.velocity.Y > 0 && !player.AnyExtraJumpUsable())
+            {
+                var forecast = ProjectLanding(player, 36);
+                for (int frame = 4; forecast.Landed && forecast.Damage > 0 && frame < forecast.Frames && frame <= 12; frame += 2)
+                {
+                    var intercept = ProjectLanding(player, frame).Position;
+                    if (TryPlaceCobweb(player, cobweb, intercept, early: true)) return true;
+                }
+            }
+            return TryPlatformCatch(player);
         }
         if (!player.AnyExtraJumpUsable())
         {
@@ -223,7 +226,7 @@ public static class NavigationSurvival
             }
             if (player.gravDir != 1) return false;
             int cobweb = FindCobweb(player);
-            return cobweb >= 0 && TryPlaceCobweb(player, cobweb, landing, early: false);
+            return cobweb >= 0 && TryPlaceCobweb(player, cobweb, landing, early: false) || TryPlatformCatch(player);
         }
         bool press = player.releaseJump;
         Interrupt(player, press ? "extra_jump" : "release_jump");
@@ -253,6 +256,8 @@ public static class NavigationSurvival
 
     static bool TryPlaceCobweb(Player player, int slot, Vector2 position, bool early)
     {
+        if (StateSpacePlanner.PreserveTerrain
+            || !AgentTools.ControlAllows(ControlBehavior.Placement, ControlChannels.ItemUse, delegated: true)) return false;
         int center = (int)((position.X + player.width / 2f) / 16);
         int bottom = (int)((position.Y + player.height - 1) / 16);
         Point? placement = null;
@@ -408,5 +413,6 @@ public static class NavigationSurvival
     {
         player.controlLeft = player.controlRight = player.controlJump = false;
         player.controlUp = player.controlDown = player.controlUseItem = false;
+        player.controlUseTile = false;
     }
 }
