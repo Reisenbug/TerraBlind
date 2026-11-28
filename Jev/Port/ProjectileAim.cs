@@ -67,6 +67,8 @@ public sealed class ProjectileAim : IAttackDriver
         else
         {
             float lifetime = shot is { timeLeft: > 0 } ? shot.timeLeft / (float)(shot.extraUpdates + 1) : float.PositiveInfinity;
+            if (type == ProjectileID.ThornChakram)
+                lifetime = Math.Min(lifetime, 30f / ((shot?.extraUpdates ?? 0) + 1));
             if (!Intercept.TrySolve(origin, snapshot.Boss.Center, snapshot.Boss.Velocity, snapshot.ShotSpeed, out target, lifetime)
                 || !FightCoordinator.CanHitTargetFrom(player, weapon, origin, target)) return false;
         }

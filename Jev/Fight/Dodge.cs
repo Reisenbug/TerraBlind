@@ -515,7 +515,7 @@ namespace TerraBlind
 			=> "{\"model\":\"" + Model + "\",\"state\":" + Quote(state) + ",\"questions\":{"
 			 + "\"action\":{\"type\":\"choice\",\"instructions\":"
 			 + "\"Terraria boss fight. Choose one complete dodge action for the next reaction interval. "
-			 + "Look at every boss part and shot, where each is heading and how soon it reaches me, and how much room I have. "
+			 + "Check nearby contact enemies along with boss parts and shots. Avoid moving into a cluster of contact enemies, even when the boss is far away. "
 			 + "Frames until contact assumes our current velocities stay constant; use enemy health to identify its phase. "
 			 + "Keep an escape route: do not run into a wall, floor or ceiling, or toward another threat. "
 			 + "When safe choices are similar, favor a usable firing distance or angle for the current weapon, using the last attack state as feedback. "
