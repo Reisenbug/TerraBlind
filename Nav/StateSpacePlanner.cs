@@ -3224,6 +3224,8 @@ namespace TerraBlind
                 SegDiag = false;
                 // 安全逃逸步(硬规则:卡死必须在结构上不可能。选不出来就挪一格重选,绝不停在能站的姿势上)。
                 // 接受【任何】真实位移,不管场和 H(这不是进展,这是脱困):能走进来的身体就能走出去,下一周期由场的诚实定价接管。
+                SSResult escape = null;
+                float escapePenalty = float.PositiveInfinity;
                 foreach (int edir in new[] { -1, 1 })
                     foreach (int ehold in new[] { 0, 8 })
                     {
@@ -3236,12 +3238,17 @@ namespace TerraBlind
                         // (像素上动了几格不到一格),派发出去人原地抽搐,而且它排在放置前面,
                         // 垫一格那条永远轮不到。死循环就是这么来的
                         if (ecx == curCx && ecy == curCy) continue;
+                        float penalty = _miss.GetValueOrDefault((curCx, curCy, ecx, ecy));
+                        if (penalty >= escapePenalty) continue;
+                        escapePenalty = penalty;
                         DiagLog.Write($"[recede] ESCAPE-STEP dir={edir} hold={ehold} -> ({ecx},{ecy})");
                         var eres = new SSResult { Found = true, GoalWx = ecx, GoalWy = ecy, StartPx = cur.Px, StartPy = cur.Py, CostFrames = esc.Value.frames.Count, CurH = curH };
                         eres.Steps = EdgeToSteps(cur, esc.Value.node, esc.Value.frames, false, null);
                         foreach (var st in eres.Steps) if (st.Frames != null) eres.ExecFrames.AddRange(st.Frames);
-                        return eres;
+                        if (penalty == 0) return eres;
+                        escape = eres;
                     }
+                if (escape != null) return escape;
                 // 走和跳都出不去,但【手上有料】就还没到头:往脚下/身侧垫一格,下一周期就有落脚点。
                 // (2848,907) 那次 26 连 walled_in 就死在这儿:东边是空气但下面是岩浆,四种走跳全废,
                 // 而人身上带着平台。从来没人试过"放一块再说"。
