@@ -58,6 +58,9 @@ namespace TerraBlind
 		public const string Model = "jev-latest";
 		static readonly HttpClient _http = new() { Timeout = System.TimeSpan.FromSeconds(5) };
 		static volatile bool _busy;
+		static long _billingRetryAt;
+		static ulong _localEscapeRefreshTick;
+		static DodgeAction _localEscapeAction = DodgeAction.Idle;
 		static volatile Reply _pending;
 		// 发出去的那份现场,答案回来时一起记进日志。
 		sealed class RequestContext
@@ -139,7 +142,8 @@ namespace TerraBlind
 			}
 			string key = JevCombat.Key();
 			if (RandomBrain) RandomPick(boss.type);
-			else if (key != null && !_busy && _pending == null)
+			else if (key != null && !_busy && _pending == null
+				&& _clock.ElapsedMilliseconds >= System.Threading.Interlocked.Read(ref _billingRetryAt))
 			{
 				_snapshot = _sensor.Capture(p, (ulong)(_requestSequence + 1), ToIntent(_completedAction), _completedDurationMs);
 				if (_snapshot == null) { Release(); return; }
@@ -163,7 +167,21 @@ namespace TerraBlind
 				Gate("movement already supplied");
 				return;
 			}
-			if (manualInput || _snapshot == null || _clock.ElapsedMilliseconds - _actAt > IntentTtlMs)
+			bool fresh = _snapshot != null && _actAt > _releasedAtMs
+				&& _clock.ElapsedMilliseconds - _actAt <= IntentTtlMs;
+			bool localEscape = !manualInput && !fresh && p.honeyWet && !p.ignoreWater;
+			if (localEscape && (_snapshot == null || Main.GameUpdateCount >= _localEscapeRefreshTick))
+			{
+				_snapshot = _sensor.Capture(p, (ulong)_requestSequence, ToIntent(_completedAction), _completedDurationMs);
+				_localEscapeRefreshTick = Main.GameUpdateCount + 12;
+				var left = Port.GameSensor.DryLandingOffset(p, -1);
+				var right = Port.GameSensor.DryLandingOffset(p, 1);
+				bool steerLeft = left.HasValue && (!right.HasValue || left.Value.LengthSquared() <= right.Value.LengthSquared());
+				_localEscapeAction = steerLeft ? new DodgeAction(Dir.Left, Size.Small, Size.None)
+					: right.HasValue ? new DodgeAction(Dir.Right, Size.Small, Size.None) : DodgeAction.Idle;
+			}
+			else if (!localEscape) _localEscapeRefreshTick = 0;
+			if (manualInput || _snapshot == null || !fresh && !localEscape)
 			{
 				AxisLock.Release(Owner);
 				_movement.Release(p);
@@ -172,13 +190,13 @@ namespace TerraBlind
 				Gate(manualInput ? "movement already supplied" : "awaiting fresh dodge intent");
 				return;
 			}
-			var action = Action;
+			var action = localEscape ? _localEscapeAction : Action;
 
 			// 羽落要按住 up,所以也拿 Vertical
 			if (!AxisLock.Take(Owner, Ax.Move | Ax.Jump | Ax.Vertical, () => Enabled))
 			{ Gate("Move axis taken by " + AxisLock.Held(Ax.Move)); _movement.Release(p); _appliedAction = DodgeAction.Idle; _lastApplied = ""; return; }
 
-			Gate($"driving {boss.TypeName} {dist}格 act={action.Direction}/{action.Horizontal}/{action.Vertical}");
+			Gate(localEscape ? "local honey escape" : $"driving {boss.TypeName} {dist}格 act={action.Direction}/{action.Horizontal}/{action.Vertical}");
 			Drive(p, boss, dist, action);
 		}
 
@@ -524,7 +542,12 @@ namespace TerraBlind
 					var res = await _http.SendAsync(req);
 					string txt = await res.Content.ReadAsStringAsync();
 					if (res.IsSuccessStatusCode) _pending = new Reply { Request = request, Packed = sw.ElapsedMilliseconds + "\u001f" + txt };
-					else DiagLog.Write($"[dodge] HTTP #{request.Sequence} {(int)res.StatusCode} body={txt}");
+					else
+					{
+						if (res.StatusCode == System.Net.HttpStatusCode.PaymentRequired)
+							System.Threading.Interlocked.Exchange(ref _billingRetryAt, _clock.ElapsedMilliseconds + 60_000);
+						DiagLog.Write($"[dodge] HTTP #{request.Sequence} {(int)res.StatusCode} body={txt}");
+					}
 				}
 				catch (System.Exception e) { DiagLog.Write($"[dodge] 请求 #{request.Sequence} 炸了 {e.GetType().Name} {e.Message}"); }
 				finally { _busy = false; }
