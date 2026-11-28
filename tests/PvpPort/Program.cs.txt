@@ -58,6 +58,20 @@ class Program
         snapshot = sensor.CapturePlayer(self, target, 4, intent, 0);
         Check(snapshot.HasMount && snapshot.AvailableActions.Any(option => option.Intent.VerticalSize == Magnitude.Large), "Equipped mount was not offered");
         Game.tileSolid[TileID.Dirt] = true;
+        var edge = new Player { velocity = new Vector2(2, 0), runAcceleration = .2f, runSlowdown = .2f };
+        edge.position = new Vector2(1619 - edge.width / 2f, 2400 - edge.height);
+        var edgeFloor = Game.tile[100, 150];
+        edgeFloor.HasTile = true; edgeFloor.TileType = TileID.Dirt;
+        edge.controlRight = true;
+        GameMovement.PreventHoneyEdgeDrop(edge);
+        Check(edge.controlRight, "An ordinary dry ledge changed movement");
+        for (int x = 101; x <= 103; x++)
+        {
+            var liquid = Game.tile[x, 155];
+            liquid.LiquidAmount = 255; liquid.LiquidType = LiquidID.Honey;
+        }
+        GameMovement.PreventHoneyEdgeDrop(edge);
+        Check(edge.controlLeft && !edge.controlRight, "Lateral momentum was not braked before the honey edge");
         for (int y = 124; y <= 130; y++)
         {
             var tile = Game.tile[132, y];

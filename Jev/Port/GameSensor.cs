@@ -143,18 +143,20 @@ public sealed class GameSensor : ICombatSensor
                 HoneyWet = player.honeyWet && !player.ignoreWater, HoneyBelowPixels = HoneyBelow(player) };
     }
 
-    public static float? HoneyBelow(Player player)
+    public static float? HoneyBelow(Player player) => HoneyBelow(player, player.Hitbox);
+
+    internal static float? HoneyBelow(Player player, Rectangle footprint)
     {
         if (player.ignoreWater) return null;
         float? nearest = null;
-        int firstY = Math.Max(0, (int)(player.Bottom.Y / 16));
-        for (int x = Math.Max(0, player.Hitbox.Left / 16); x <= Math.Min(Main.maxTilesX - 1, (player.Hitbox.Right - 1) / 16); x++)
+        int firstY = Math.Max(0, footprint.Bottom / 16);
+        for (int x = Math.Max(0, footprint.Left / 16); x <= Math.Min(Main.maxTilesX - 1, (footprint.Right - 1) / 16); x++)
         for (int y = firstY; y < Main.maxTilesY; y++)
         {
             Tile tile = Main.tile[x, y];
             if (tile.HasTile && !tile.IsActuated && Main.tileSolid[tile.TileType] && !Main.tileSolidTop[tile.TileType]) break;
             if (tile.LiquidType != LiquidID.Honey || tile.LiquidAmount == 0) continue;
-            float distance = Math.Max(0, (y + 1) * 16 - tile.LiquidAmount * 16f / 255 - player.Bottom.Y);
+            float distance = Math.Max(0, (y + 1) * 16 - tile.LiquidAmount * 16f / 255 - footprint.Bottom);
             nearest = nearest.HasValue ? Math.Min(nearest.Value, distance) : distance;
             break;
         }

@@ -150,6 +150,44 @@ public sealed class GameMovement : IMovementDriver
     private ulong _mountStartTick;
     private ulong _upMountSequence;
 
+    internal static void PreventHoneyEdgeDrop(Player player)
+    {
+        if (player.ignoreWater || player.honeyWet || player.waterWalk || player.waterWalk2
+            || player.velocity.Y != 0 || player.gravDir != 1 || player.grapCount > 0 || player.mount.Active) return;
+        int input = (player.controlRight ? 1 : 0) - (player.controlLeft ? 1 : 0);
+        float speed = player.velocity.X;
+        float slowdown = player.runSlowdown;
+        if (input == 0 && speed == 0 || slowdown <= 0) return;
+        float projectedSpeed = speed + input * player.runAcceleration;
+        bool up = Collision.up, down = Collision.down;
+        try
+        {
+            bool Supported(float offset) => Collision.TileCollision(player.position + new Vector2(offset, 0),
+                Vector2.UnitY, player.width, player.height, false, false).Y < 1f;
+            bool UnsafeStop(float vx)
+            {
+                float travel = vx + vx * Math.Abs(vx) / (2 * slowdown);
+                for (float offset = Math.Min(8, Math.Abs(travel)); offset > 0; offset = Math.Min(offset + 8, Math.Abs(travel)))
+                {
+                    float dx = Math.Sign(vx) * offset;
+                    if (!Supported(dx))
+                    {
+                        var footprint = player.Hitbox;
+                        footprint.Offset((int)Math.Round(dx), 0);
+                        if (GameSensor.HoneyBelow(player, footprint).HasValue) return true;
+                    }
+                    if (offset == Math.Abs(travel)) break;
+                }
+                return false;
+            }
+            if (!Supported(0) || !UnsafeStop(projectedSpeed)) return;
+            bool brake = speed != 0 && UnsafeStop(speed);
+            player.controlLeft = brake && speed > 0;
+            player.controlRight = brake && speed < 0;
+        }
+        finally { Collision.up = up; Collision.down = down; }
+    }
+
     public ActionResult Apply(Player player, DodgeIntent intent, CombatSnapshot snapshot)
     {
         if (!intent.Valid) return new ActionResult(intent, DodgeIntent.Idle, "invalid intent");
