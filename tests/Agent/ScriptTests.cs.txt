@@ -4108,14 +4108,24 @@ static class ScriptTests
                 "skill invocation reset the parent tool budget");
             Console.WriteLine("PASS: parameterized saved skills share validation and budgets, isolate checkpoints and audit fresh inputs across worlds");
             library.Save("gather_route", ScriptLibrary.Example("gather_route")["code"].ToString(), 0);
-            foreach (string mode in new[] { "waypoint", "source_area", "isolated_waypoint" })
+            foreach (string mode in new[] { "waypoint", "source_area", "isolated_waypoint", "inventory_full" })
             {
                 int collectedCount = 0, gatherCalls = 0, recoveryMoves = 0;
                 bool sourceOnly = mode == "source_area";
                 bool isolatedWaypoint = mode == "isolated_waypoint";
+                bool full = mode == "inventory_full", freed = false;
                 Task<string> RouteGather(string name, JsonObject args, CancellationToken token)
                 {
                     if (name == "get_state") return Task.FromResult("{\"inventory_counts\":{\"42\":" + collectedCount + "}}");
+                    if (name == "inventory_review")
+                        return Task.FromResult(freed ? "{\"empty_slots\":[1]}"
+                            : "{\"empty_slots\":[],\"inventory\":[{\"type\":42,\"slot\":0},{\"type\":43,\"slot\":1}]}");
+                    if (name == "inventory_drop")
+                    {
+                        Check(full && args["slot"].GetValue<int>() == 1, "collection target was not protected");
+                        freed = true;
+                        return Task.FromResult("{}");
+                    }
                     if (name == "nav_to")
                     {
                         recoveryMoves++;
@@ -4124,6 +4134,13 @@ static class ScriptTests
                     }
                     Check(name == "gather", "source recovery dispatched an unrelated action");
                     gatherCalls++;
+                    if (full)
+                    {
+                        Check(args["source_area"]?["x"]?.GetValue<int>() == 10, "inventory recovery moved away from the source");
+                        if (!freed) return Task.FromResult("{\"ok\":false,\"outcome\":\"inventory_full\"}");
+                        collectedCount = 1;
+                        return Task.FromResult("{\"ok\":true,\"outcome\":\"enough\"}");
+                    }
                     if (gatherCalls == 1) return Task.FromResult(sourceOnly ? "{\"ok\":false,\"outcome\":\"navigation_no_progress\"}"
                         : "{\"ok\":false,\"outcome\":\"source_unavailable\"}");
                     Check(sourceOnly ? args["source_area"]?["x"]?.GetValue<int>() == 30 : args["source_area"] == null,
@@ -4133,10 +4150,12 @@ static class ScriptTests
                 }
                 string point = sourceOnly ? "{source_area:{x:30,y:40,width:3,height:3}}" : "{x:30,y:40}";
                 if (isolatedWaypoint) point = "{x:25,y:35}," + point;
-                var sourceRecovery = await AgentScript.Run("return skill('gather_route',1,{gather_args:{targets:[{item_type:42,count:1}],source_area:{x:10,y:10,width:10,height:10}},waypoints:[" + point + "]},'collect');",
+                var policy = full ? ",inventory_policy:{drop_types:[42,43]}" : "";
+                var sourceRecovery = await AgentScript.Run("return skill('gather_route',1,{gather_args:{targets:[{item_type:42,count:1}],source_area:{x:10,y:10,width:10,height:10}},waypoints:[" + point + "]" + policy + "},'collect');",
                     5, (_, _) => { }, RouteGather, _ => Task.CompletedTask, default, programs: library.Callable());
                 Check(sourceRecovery["ok"].GetValue<bool>() && sourceRecovery["value"]["status"].ToString() == "collected"
-                    && gatherCalls == 2 && recoveryMoves == (sourceOnly ? 0 : isolatedWaypoint ? 2 : 1)
+                    && gatherCalls == 2 && recoveryMoves == (sourceOnly || full ? 0 : isolatedWaypoint ? 2 : 1)
+                    && (!full || freed)
                     && sourceRecovery["value"]["counts"][0]["actual"].GetValue<int>() == 1,
                     "prepared source recovery waited for a model, ignored actual inventory or lost the selected waypoint");
             }

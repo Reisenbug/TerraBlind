@@ -1464,7 +1464,7 @@ public sealed class ScriptLibrary
               last_outcome:result.last_result?.result?.outcome,actions:result.actions};
             """);
         if (name == "gather_route") return Template(name,
-            "内置参数化采集技能，可直接调用revision=0。input含gather_args及最多8项已观察的waypoints。每项可以只给source_area，由gather接近目标，或给x/y及可选mode/source_area，先导航再采集。当前来源耗尽或无法到达时立即切换到下一项，按实际库存验收。",
+            "内置参数化采集技能，可直接调用revision=0。input含gather_args及最多8项已观察的waypoints。每项可以只给source_area，由gather接近目标，或给x/y及可选mode/source_area，先导航再采集。可传inventory_policy作为inventory_space的输入，背包满时腾位并重试当前来源。当前来源耗尽或无法到达时切换到下一项，按实际库存验收。",
             """
             const config=typeof input==='undefined'?null:input;
             if(!config?.gather_args?.targets||!Array.isArray(config.waypoints)||config.waypoints.length>8)
@@ -1481,7 +1481,11 @@ public sealed class ScriptLibrary
             while(true){
               const current=counts();
               if(current.every(t=>t.actual>=t.wanted)) return {status:'collected',counts:current,visited};
-              const result=tool('gather',args);
+              let result=tool('gather',args);
+              if(result.outcome==='inventory_full'&&config.inventory_policy
+                &&skill('inventory_space',0,{...config.inventory_policy,
+                  protected_types:[...(config.inventory_policy.protected_types??[]),...targets.map(t=>t.item_type)]}))
+                result=tool('gather',args);
               if(result.outcome==='enough'){
                 const actual=counts();
                 if(actual.every(t=>t.actual>=t.wanted)) return {status:'collected',counts:actual,visited};
