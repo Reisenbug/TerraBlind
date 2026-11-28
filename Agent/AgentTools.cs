@@ -647,7 +647,7 @@ public static partial class AgentTools
         && value["done"]?.ToString() != "false"
         && value["outcome"]?.ToString() is null or "done";
 
-    static bool RequiresContinuousGoal => NativeAgent.GoalState?["native"]?["status"]?.ToString() == "active";
+    static bool RequiresContinuousGoal => NativeAgent.ContinuousGoalActive;
 
     internal static void ValidateGoalActionNode(JsonObject node, JsonObject previous = null)
     {
@@ -2979,7 +2979,7 @@ public static partial class AgentTools
                     }
                 }
                 bool goalBackground = !Actions.RunningScript && !preparedDispatch.Value && !args.ContainsKey("background")
-                    && Text(args, "task_node") != "" && NativeAgent.GoalState?["native"]?["status"]?.ToString() == "active"
+                    && Text(args, "task_node") != "" && RequiresContinuousGoal
                     && (args["code"] == null || !AgentScript.PreparationOnly(Text(args, "code")));
                 if (Bool(args, "background") || goalBackground)
                 {
@@ -3247,7 +3247,7 @@ public static partial class AgentTools
                             : Text(args, "task_node") != "" ? "verify_and_continue" : "returned_to_caller",
                             ["active_handle"] = active };
                         if (active == null && !queuedScript && Plan.Incomplete && !hasFollowup
-                            && NativeAgent.GoalState?["native"]?["status"]?.ToString() == "active")
+                            && RequiresContinuousGoal)
                             Watches.ExecutionFault(new JsonObject { ["reason"] = "foreground_script_returned_without_action",
                                 ["task_node"] = result["task_node"]?.DeepClone(), ["handoff"] = handoff.DeepClone() });
                         return handoff;

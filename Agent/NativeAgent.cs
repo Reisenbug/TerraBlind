@@ -53,6 +53,9 @@ public class NativeAgent : ModSystem
     internal static JsonArray ParallelReceipts => _instance?._parallel.Receipts() ?? new JsonArray();
     internal static Task IdleReaction => _instance?._idleReaction ?? Task.CompletedTask;
     internal static JsonObject GoalState => _instance?._codex?.GoalState;
+    internal static bool ContinuousGoalActive => GoalState?["native"]?["status"]?.ToString() is string status
+        ? status == "active"
+        : Processing && _instance?._goalOptions?["resume_previous"]?.GetValue<bool>() == true;
     DateTime _lastFeedback;
     DateTime _lastWatch;
     readonly HashSet<(int X, int Y)> tracedNearbyChests = new();
