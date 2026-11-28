@@ -161,6 +161,30 @@ public sealed class GameSensor : ICombatSensor
         return nearest;
     }
 
+    internal static Vector2? DryLandingOffset(Player player, int direction)
+    {
+        int originX = (int)(player.Center.X / 16f), originY = (int)(player.Bottom.Y / 16f);
+        Vector2? best = null;
+        for (int distance = 1; distance <= 12; distance++)
+        for (int up = 0; up <= 12; up++)
+        {
+            int x = originX + distance * direction, y = originY - up;
+            if (!WorldGen.InWorld(x, y, 4)) continue;
+            Tile floor = Main.tile[x, y];
+            if (!floor.HasTile || floor.IsActuated || !(Main.tileSolid[floor.TileType] || Main.tileSolidTop[floor.TileType])) continue;
+            var offset = new Vector2(distance * direction, -up);
+            if (best.HasValue && best.Value.LengthSquared() <= offset.LengthSquared()) continue;
+            var position = new Vector2(x * 16 + 8 - player.width / 2f, y * 16 - player.height);
+            if (Collision.SolidCollision(position, player.width, player.height)) continue;
+            bool dry = true;
+            for (int tx = (int)position.X / 16; tx <= (int)(position.X + player.width - 1) / 16 && dry; tx++)
+            for (int ty = (int)position.Y / 16; ty < y; ty++)
+                if (Main.tile[tx, ty].LiquidAmount > 0) { dry = false; break; }
+            if (dry) best = offset;
+        }
+        return best;
+    }
+
     private static CombatEntity Entity(int id, string name, Vector2 center,
         Vector2 velocity, int width, int height, int damage)
         => new(id, name, center, velocity, new Vector2(width, height), damage);

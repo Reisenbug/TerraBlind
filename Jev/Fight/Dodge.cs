@@ -460,8 +460,20 @@ namespace TerraBlind
 			AxisLock.Release(Owner);
 		}
 
-		static string Facts(Player p, NPC boss) => Port.DecisionFacts.State(_snapshot, FieldBooks(boss), AgentTools.Control.Snapshot(),
-			Combat.Enabled && AgentPermissions.Attack ? AttackState : null);
+		static string Facts(Player p, NPC boss)
+		{
+			string notes = FieldBooks(boss);
+			if (_snapshot.HoneyWet || _snapshot.HoneyBelowPixels.HasValue)
+			{
+				var left = Port.GameSensor.DryLandingOffset(p, -1);
+				var right = Port.GameSensor.DryLandingOffset(p, 1);
+				string Describe(Vector2? offset) => offset is Vector2 o ? $"dx={o.X:0}, dy={o.Y:0}" : "none seen";
+				notes += $"\nNearby dry landings (tile offsets from feet, negative dy is up; reachability untested): "
+					+ $"left {Describe(left)}; right {Describe(right)}. When escaping honey, steer toward a usable dry landing.";
+			}
+			return Port.DecisionFacts.State(_snapshot, notes, AgentTools.Control.Snapshot(),
+				Combat.Enabled && AgentPermissions.Attack ? AttackState : null);
+		}
 
 		static string ActionCriteria(Player p)
 		{
