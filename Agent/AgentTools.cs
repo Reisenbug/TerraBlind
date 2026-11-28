@@ -1112,7 +1112,11 @@ public static partial class AgentTools
                     }, token);
                     recoveryProgress = new ScriptProgress();
                     recoveryContext.Value = (recoveryWorkflow, recoveryProgress);
-                    args["code"] = "const failure=tool('action_query',{handle:" + JsonValue.Create(handle).ToJsonString() + "});\n" + recovery;
+                    args["code"] = "const failure=(()=>{const action=tool('action_query',{handle:" + JsonValue.Create(handle).ToJsonString() + "});"
+                        + "const child=action.tool==='run_script'?action.result?.failure:null;"
+                        + "return child?.evidence?.executed!==false&&child?.args&&child?.evidence"
+                        + "?{...action,tool:child.tool,args:child.args,result:child.evidence,script_action:action}:action;})();\n"
+                        + recovery;
                     args["workflow"] = recoveryWorkflow;
                 }
                 string result = await Execute("run_script", args, token);
