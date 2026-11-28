@@ -1146,6 +1146,48 @@ static class RuntimeTests
         }
     }
 
+    static async Task TestNavigationReactionAnimationHandoff()
+    {
+        AgentTools.NewTask(); AgentTools.Plan.Reset();
+        var player = Game.LocalPlayer;
+        var handler = HttpServerSystem.Handler;
+        var previousAnimation = player.itemAnimation;
+        using var lifetime = new CancellationTokenSource();
+        int pauses = 0, resumes = 0, uses = 0;
+        try
+        {
+            HttpServerSystem.Handler = (path, _) =>
+            {
+                if (path == "/act") uses++;
+                return (200, "{\"active\":false,\"accepted\":true}");
+            };
+            await Execute(AgentTools.Execute("task_policy", new JsonObject
+            {
+                ["operation"] = "set", ["expected_revision"] = 0,
+                ["code"] = "on('tick',()=>{tool('say',{text:'navigation reaction ready'});tool('act',{steps:[{use:true,until:{frames:1}}]});return {handled:true};});"
+            }, lifetime.Token));
+            player.itemAnimation = 20;
+            var reaction = AgentTools.ReactAtBoundary(lifetime.Token,
+                _ => { pauses++; return Task.CompletedTask; },
+                _ => { resumes++; return Task.CompletedTask; },
+                new JsonObject { ["tool"] = "nav_to" });
+            await PumpUntil(() => AgentChat.Messages.Any(message => message.Contains("navigation reaction ready")) || reaction.IsCompleted);
+            for (int i = 0; i < 10; i++) { Agent.PostUpdateEverything(); await Task.Delay(5); }
+            Check(!reaction.IsCompleted && pauses == 0 && uses == 0, "navigation paused before the existing animation finished");
+            player.itemAnimation = 0;
+            await PumpUntil(() => reaction.IsCompleted);
+            await reaction;
+            Check(pauses == 1 && uses == 1 && resumes == 1, "reaction did not take over and resume navigation at the animation boundary");
+        }
+        finally
+        {
+            lifetime.Cancel(); AgentTools.NewTask();
+            player.itemAnimation = previousAnimation;
+            HttpServerSystem.Handler = handler;
+        }
+        Console.WriteLine("PASS: navigation keeps input while an item reaction waits for the previous animation");
+    }
+
     static async Task TestPlacementReaction()
     {
         Agent.Load(); AgentTools.NewTask(); AgentTools.Plan.Reset();
@@ -2676,6 +2718,7 @@ static class RuntimeTests
         await TestIdleReactionScheduling();
         await QueryHandoff();
         await TestPlacementReaction();
+        await TestNavigationReactionAnimationHandoff();
         TestHoneyNotice();
         TestRecoveryAfterSuccess();
         TestPassiveOpportunityWake();

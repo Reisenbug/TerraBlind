@@ -2695,6 +2695,7 @@ public static partial class AgentTools
         if (!reactions.TryEnter()) return null;
         bool paused = false;
         bool construction = false;
+        bool navigating = false;
         Action restore = null;
         var previous = reactions.BeforeAction;
         reactions.BeforeAction = async (name, args, ct) =>
@@ -2703,8 +2704,12 @@ public static partial class AgentTools
             bool changesRoute = name is "nav_to" or "gather" or "mine" or "mine_vein" or "chop_wood" or "use_item"
                 or "place_at" or "build_bridge" or "act" or "collect_treasure" or "build_house" or "hell_run" or "combat_reposition";
             changesRoute |= name == "interact" && Text(args, "track_mode") is "ride" or "boost";
+            bool needsItem = (AgentControlSession.RequiredChannels(name, args) & ControlChannels.ItemUse) != 0;
+            if (navigating && changesRoute && needsItem && !paused && pause != null)
+                while (await NativeAgent.OnMain(() => !Main.LocalPlayer.dead && Main.LocalPlayer.itemAnimation > 0, ct))
+                    await NativeAgent.NextUpdate(ct);
             if (changesRoute && !paused && pause != null) { await pause(ct); paused = true; }
-            if ((AgentControlSession.RequiredChannels(name, args) & ControlChannels.ItemUse) != 0 || construction && paused)
+            if (needsItem || construction && paused)
                 while (await NativeAgent.OnMain(() => !Main.LocalPlayer.dead
                     && (Main.LocalPlayer.itemAnimation > 0 || construction && paused && Main.LocalPlayer.itemTime > 0), ct)) await NativeAgent.NextUpdate(ct);
             if (restore == null) restore = await NativeAgent.OnMain(ControlSession.SuspendPrimary, ct);
@@ -2714,6 +2719,7 @@ public static partial class AgentTools
             var notice = await read();
             if (notice == null) return null;
             construction = notice["execution"]?["tool"]?.ToString() == "place_at";
+            navigating = notice["execution"]?["tool"]?.ToString() == "nav_to";
             if (NativeAgent.GoalState is JsonObject goal)
                 notice["goal"] = new JsonObject { ["status"] = goal["native"]?["status"]?.DeepClone(),
                     ["objective"] = goal["native"]?["objective"]?.DeepClone(),
