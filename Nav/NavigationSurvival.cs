@@ -231,6 +231,19 @@ public static class NavigationSurvival
         return true;
     }
 
+    internal static bool CanMitigateFall(Player player)
+    {
+        if (player.dead || player.stoned || Manual.On
+            || !AgentTools.ControlAllows(ControlBehavior.Survival, ControlChannels.All, delegated: true)) return false;
+        if (player.AnyExtraJumpUsable()
+            || (player.gravControl || player.gravControl2) && !player.mount.Active && player.forcedGravity == 0) return true;
+        for (int slot = 0; slot < 50; slot++)
+            if (!player.inventory[slot].IsAir && player.inventory[slot].type is
+                ItemID.Umbrella or ItemID.TragicUmbrella or ItemID.FeatherfallPotion) return true;
+        return player.gravDir == 1 && !StateSpacePlanner.PreserveTerrain && FindCobweb(player) >= 0
+            && AgentTools.ControlAllows(ControlBehavior.Placement, ControlChannels.ItemUse, delegated: true);
+    }
+
     static int FindCobweb(Player player)
     {
         for (int slot = 0; slot < 50; slot++)

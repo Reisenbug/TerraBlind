@@ -996,7 +996,7 @@ namespace TerraBlind
             if (!res.NativeVerified && res.Steps.Count == 1 && res.Steps[0].Frames is { Count: > 0 } frames
                 && !FallSafety.Immune(player))
             {
-                if (LethalLanding(player, frames[^1]))
+                if (LethalLanding(player, frames[^1]) && !NavigationSurvival.CanMitigateFall(player))
                 {
                     if (player.velocity == Vector2.Zero)
                     {

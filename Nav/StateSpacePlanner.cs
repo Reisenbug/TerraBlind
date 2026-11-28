@@ -86,14 +86,14 @@ namespace TerraBlind
             var s = new PhysicsSimulator.State { Px = n.Px, Py = n.Py, Vx = n.Vx, Vy = n.Vy, Grounded = n.Grounded };
             var idle = new PhysicsSimulator.ControlInput();
             var player = Main.LocalPlayer;
-            bool immune = FallSafety.Immune(player), followingFall = false;
+            bool protectedFall = FallSafety.Immune(player) || NavigationSurvival.CanMitigateFall(player), followingFall = false;
             int fallStart = 0;
             for (int f = 0; f < SettleMaxFrames; f++)
             {
                 s = PhysicsSimulator.Step(s, idle, ph);
                 if (BodyTouchesLava(s.Px, s.Py)) return null;
                 var position = new Vector2(s.Px, s.Py);
-                if (!immune && !followingFall && (!n.Grounded || !s.Grounded))
+                if (!protectedFall && !followingFall && (!n.Grounded || !s.Grounded))
                 {
                     if (!FallSafety.SafeTrajectory(player, new Vector2(origin.Px, origin.Py), frames, out fallStart))
                         return null;
@@ -762,7 +762,8 @@ namespace TerraBlind
                     e.frames, e.digTiles, e.next.Vx))
                 { ctx.HazardBlocked = true; continue; }
                 if (e.frames != null && !FallSafety.SafeTrajectory(Main.LocalPlayer,
-                    new Microsoft.Xna.Framework.Vector2(cur.Px, cur.Py), e.frames)) continue;
+                    new Microsoft.Xna.Framework.Vector2(cur.Px, cur.Py), e.frames)
+                    && !NavigationSurvival.CanMitigateFall(Main.LocalPlayer)) continue;
                 // 自造落脚点的边(pillar/长bridge)不受限,拦的是指望那儿本来就有地的 walk/jump/fall。
                 // 长 bridge 的标记是"没帧、不挖、不是柱"(EdgeToSteps 同一组合),别借 pillar 表示
                 bool selfBuilt = e.pillar || (e.frames == null && e.digTiles == null);
@@ -1250,7 +1251,7 @@ namespace TerraBlind
                 fallStart = FallSafety.ResetDistance(player,
                     new Microsoft.Xna.Framework.Vector2(px, (row + 1) * 16f - player.height), fallStart, 1, int.MaxValue);
             var landingPosition = new Microsoft.Xna.Framework.Vector2(px, (landing + 1) * 16f - player.height);
-            if (FallSafety.LandingDamage(player, landingPosition, fallStart) > 0)
+            if (FallSafety.LandingDamage(player, landingPosition, fallStart) > 0 && !NavigationSurvival.CanMitigateFall(player))
             { SegLog($"[ss-digdown] NULL: fall_damage landing=({ccx},{landing}) fall_start={fallStart}"); return null; }
             bool hasH = ctx.DistField.TryGetValue((ccx, landing), out int lh);
             if (!(hasH && lh < curH)) { if (SegDiag) DiagLog.Write($"[ss-digdown] NULL: landing H {(hasH ? lh.ToString() : "off-field")} !< {curH}"); return null; }
@@ -2027,7 +2028,7 @@ namespace TerraBlind
                 float progress = initialDistance - Vector2.Distance(end, destination);
                 float rate = progress / candidate.frames.Count;
                 if (progress < 8 || rate <= bestRate || !StartupTrajectorySafe(player, candidate.frames, traps)
-                    || !FallSafety.SafeTrajectory(player, start, candidate.frames)) continue;
+                    || !FallSafety.SafeTrajectory(player, start, candidate.frames) && !NavigationSurvival.CanMitigateFall(player)) continue;
                 var stopped = AppendBrake(candidate.node, new List<PhysicsSimulator.ControlInput>(), physics);
                 if (stopped is not { } brake || !StartupTrajectorySafe(player, brake.frames, traps, end)) continue;
                 var (x, y) = StandCell(end.X, end.Y);
@@ -2926,7 +2927,7 @@ namespace TerraBlind
                 var to = StandCell(drop.node.Px, drop.node.Py);
                 if (to.cy <= from.cy || RecedingNav.BlocksCycleEdge(player, from, to)
                     || !StartupTrajectorySafe(player, drop.frames, traps)
-                    || !FallSafety.SafeTrajectory(player, start, drop.frames)) continue;
+                    || !FallSafety.SafeTrajectory(player, start, drop.frames) && !NavigationSurvival.CanMitigateFall(player)) continue;
                 var result = new SSResult { Found = true, GoalWx = to.cx, GoalWy = to.cy,
                     StartPx = start.X, StartPy = start.Y, CostFrames = drop.frames.Count };
                 result.Steps = EdgeToSteps(cur, drop.node, drop.frames, false, null);
@@ -3013,7 +3014,7 @@ namespace TerraBlind
                 if (RecedingNav.BlocksCycleEdge(p, (curCx, curCy), (ncx, ncy)))
                 { blockedByCycle = true; continue; }
                 if (!pillar && digTiles == null && frames is { Count: > LegacyNativePrediction.MaxReplayFrames }
-                    && !FallSafety.Immune(p) && RecedingNav.LethalLanding(p, frames[^1])
+                    && !FallSafety.Immune(p) && RecedingNav.LethalLanding(p, frames[^1]) && !NavigationSurvival.CanMitigateFall(p)
                     && TrimFrozenTail(frames).Count > LegacyNativePrediction.MaxReplayFrames)
                 {
                     DiagLog.Trc($"[recede-skip-lethal-drop] from=({curCx},{curCy}) to=({ncx},{ncy}) frames={frames.Count}");

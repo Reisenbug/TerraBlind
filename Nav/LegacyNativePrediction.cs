@@ -64,6 +64,8 @@ internal static class LegacyNativePrediction
             return StartPillar(player, candidate, goalX, goalY, allowItemCooldown);
         var frames = step.Frames;
         if (step.Dig || step.Pillar || step.Bridge || frames == null || frames.Count is < 1 or > MaxReplayFrames) return false;
+        if (!FallSafety.SafeTrajectory(player, player.position, frames) && NavigationSurvival.CanMitigateFall(player))
+            return false;
         var placements = frames.Where(frame => frame.Place).Select(frame => new Point(frame.PlaceCx, frame.PlaceCy)).Distinct().ToArray();
         if (placements.Length > 1) return false;
         if (placements.Length == 1 && frames[0].Place) return false;
@@ -361,5 +363,5 @@ internal static class LegacyNativePrediction
         return true;
     }
 
-    static int DamageBudget(StateSpacePlanner.SSResult candidate, int health) => candidate.EscapeSegment ? health / 100 : 0;
+    static int DamageBudget(StateSpacePlanner.SSResult candidate, int health) => candidate.EscapeSegment ? health / 10 : 0;
 }

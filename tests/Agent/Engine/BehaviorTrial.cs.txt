@@ -1572,6 +1572,11 @@ public sealed partial class BehaviorTrial : ModSystem
                     return dig.Invoke(null, new object[] { new StateSpacePlanner.PlanCtx { DistField = field }, start.X, x, y, 100 });
                 }
                 Check(Dig(36) == null, "mining cannot release a lethal shaft");
+                var previousWebSlot = p.inventory[1].Clone();
+                p.inventory[1].SetDefaults(ItemID.Cobweb);
+                Check(Dig(36) != null, "carried cobweb admits the descent for live fall protection");
+                Check(!FallSafety.SafeTrajectory(p, start, trace), "carrying cobweb does not grant passive immunity");
+                p.inventory[1] = previousWebSlot;
                 p.noFallDmg = true;
                 var safeDig = Dig(36);
                 Check(safeDig != null, "immune mining remains available");
