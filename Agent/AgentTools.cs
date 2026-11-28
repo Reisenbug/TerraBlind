@@ -1298,6 +1298,7 @@ public static partial class AgentTools
                         if (plan["ready_steps"].AsArray().Any(n => n?.ToString() == next)) plan = Plan.Advance(next, AgentTaskEvidence.Measure);
                         if (plan["steps"].AsArray().Any(n => n["id"]?.ToString() == next && n["status"]?.ToString() == "completed"))
                             pendingNode = NextPreparedNode(plan);
+                        else if (returned?["resume_saved_node"]?.GetValue<bool>() == true) pendingNode = next;
                         else if (!continuing) ReportExecutionGap(report, "script_returned_without_action_or_completion");
                     }
                     DiagLog.Write($"[dag-continuation] after={handle} node={next} result={result}");
@@ -2947,7 +2948,7 @@ public static partial class AgentTools
                             && reviewed.HasRevisedDeferredContinuation(script["code"].ToString()))
                             deferredNodes.Remove(workflowId);
                         Watches.AcknowledgeExecutionStart(nodeId, Main.LocalPlayer.dead, Main.LocalPlayer.suffocating, Actions.Summary());
-                        if (transientWorkflow && queuedScript)
+                        if (!transientWorkflow || queuedScript)
                         {
                             Plan.Observe(AgentTaskEvidence.Measure);
                             recoveryBaseline = Plan.Snapshot()["steps"].AsArray().First(step => Text(step.AsObject(), "id") == nodeId)
@@ -3093,7 +3094,8 @@ public static partial class AgentTools
                     result["program"] = new JsonObject { ["name"] = program["name"].DeepClone(), ["revision"] = program["revision"].DeepClone() };
                 if (Text(args, "task_node") != "") result["task_node"] = args["task_node"].DeepClone();
                 if (recoveryBaseline != null && Bool(result, "ok") && Bool(result, "input_effects") && result["failure"] == null
-                    && result["value"] is JsonObject handoff && Text(handoff, "status") == "yield"
+                    && result["value"] is JsonObject handoff
+                    && (transientWorkflow ? Text(handoff, "status") == "yield" : Text(handoff, "status") == "continue")
                     && handoff["wake"] == null && handoff["blocked"] == null && handoff["error"] == null
                     && handoff["reason"] == null && handoff["outcome"] == null && handoff["ok"] == null && handoff["done"] == null
                     && handoff["continue_after"] == null && handoff["handle"] == null)
@@ -3107,7 +3109,7 @@ public static partial class AgentTools
                             || !step["conditions"].AsArray().Select(c => c.AsObject()).Where((condition, i) =>
                                 recoveryBaseline[i].GetValue<int>() < condition["count"].GetValue<int>()
                                 && AgentTaskEvidence.Measure(condition) - (condition["baseline"]?.GetValue<int>() ?? 0)
-                                    >= condition["count"].GetValue<int>()).Any()) return false;
+                                    >= (transientWorkflow ? condition["count"].GetValue<int>() : recoveryBaseline[i].GetValue<int>() + 1)).Any()) return false;
                         if (Workflows.TryGetValue(step["workflow"].ToString(), out var saved)
                             && saved.Snapshot()["steps"].AsArray().Any(s => s["status"]?.ToString() == "uncertain")) return false;
                         result["resume_saved_node"] = true;
@@ -3136,7 +3138,7 @@ public static partial class AgentTools
                         var value = result["value"] as JsonObject;
                         bool review = !Bool(result, "ok") || value?["wake"] is JsonObject || value?["status"]?.ToString() == "needs_review";
                         if (RequiresContinuousGoal && !string.IsNullOrEmpty(scriptOwner) && !transientWorkflow && active == null
-                            && !hasFollowup && !Actions.HasQueuedSuccessor)
+                            && !hasFollowup && !Actions.HasQueuedSuccessor && !Bool(result, "resume_saved_node"))
                         {
                             var plan = Plan.Snapshot();
                             bool ready = plan["ready_steps"].AsArray().Any(id => id?.ToString() == scriptOwner);
