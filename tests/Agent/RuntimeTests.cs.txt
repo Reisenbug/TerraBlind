@@ -1806,7 +1806,7 @@ static class RuntimeTests
         var retained = AgentTools.Workflows.Keys.ToHashSet();
         try
         {
-            foreach (string outcome in new[] { "prefetch", "source_unavailable", "no_actionable_target", "navigation_no_progress", "no_available_trees", "needs_review", "continue", "unsafe", "unchanged" })
+            foreach (string outcome in new[] { "prefetch", "source_unavailable", "no_actionable_target", "navigation_no_progress", "no_available_trees", "needs_review", "repeated_failure_blocked", "continue", "unsafe", "unchanged" })
             {
                 AgentTools.Stop(); AgentTools.Actions.Reset(); AgentTools.Plan.Reset(); AgentTools.NewTask();
                 Game.LocalPlayer.statLifeMax = 100;
@@ -1843,10 +1843,13 @@ static class RuntimeTests
                         "continue" => "return {status:'continue'};",
                         "unchanged" => "return {suitable_rooms:3};",
                         "needs_review" => "return {status:'needs_review',reason:'another passage needs review'};",
+                        "repeated_failure_blocked" => "return {status:'yield',blocked:{outcome:'navigation_no_progress'}};",
                         _ => "return {status:'yield',blocked:{outcome:'" + outcome + "'}};"
                     });
-                if (outcome == "navigation_no_progress")
-                    plan["steps"][0]["on_failure"] = "return {status:'needs_review',reason:'uncovered_failure'};";
+                if (outcome is "navigation_no_progress" or "repeated_failure_blocked")
+                    plan["steps"][0]["on_failure"] = outcome == "repeated_failure_blocked"
+                        ? "return {error:'repeated_failure_blocked'};"
+                        : "return {status:'needs_review',reason:'uncovered_failure'};";
                 const string checkpoint = "step('seen',()=>tool('act',{steps:[{keys:['right'],until:{frames:1}}]}));";
                 if (prefetch)
                 {
