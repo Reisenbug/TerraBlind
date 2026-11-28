@@ -11,7 +11,11 @@ internal sealed class NavigationCycleGuard
     readonly System.Collections.Generic.List<Traversal> path = new();
     readonly System.Collections.Generic.Dictionary<Edge, int> blocked = new();
 
-    internal void Reset() { path.Clear(); blocked.Clear(); }
+    internal void Reset(bool keepBlocked = false)
+    {
+        path.Clear();
+        if (!keepBlocked) blocked.Clear();
+    }
 
     internal bool TryGetBlockedContext((int, int) from, (int, int) target, out int context)
         => blocked.TryGetValue(new Edge(from, target), out context);
@@ -26,6 +30,12 @@ internal sealed class NavigationCycleGuard
         {
             for (int i = repeated; i < path.Count; i++) blocked[path[i].Edge] = path[i].Context;
             blocked[edge] = context;
+            while (blocked.Count > 512)
+            {
+                using var oldest = blocked.Keys.GetEnumerator();
+                oldest.MoveNext();
+                blocked.Remove(oldest.Current);
+            }
             path.RemoveRange(repeated, path.Count - repeated);
             return true;
         }

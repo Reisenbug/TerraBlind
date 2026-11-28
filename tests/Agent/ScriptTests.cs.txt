@@ -2356,6 +2356,9 @@ static class ScriptTests
             && cycle.TryGetBlockedContext(slope, low, out int last) && last == 43
             && !cycle.TryGetBlockedContext(low, exit, out _), "the cycle should block only traversed edges in their original context");
 
+        cycle.Reset(keepBlocked: true);
+        Check(cycle.TryGetBlockedContext(low, platform, out int retained) && retained == 41
+            && !cycle.TryGetBlockedContext(low, exit, out _), "a new route should retain failed edges and leave unused exits available");
         cycle.Reset();
         Check(!cycle.Landed(low, platform, platform, 41) && !cycle.TryGetBlockedContext(platform, low, out _)
             && cycle.Landed(platform, slope, low, 42) && cycle.TryGetBlockedContext(platform, slope, out _)

@@ -63,6 +63,8 @@ namespace TerraBlind
         static float _lastLandPx, _lastLandPy;   // 上条边【规划】的像素落点,MISS 时和真实落点比
 
         static readonly NavigationCycleGuard cycle = new();
+        static Terraria.IO.WorldFileData _cycleWorld;
+        static Player _cyclePlayer;
         static int _lastEdgeContext;
 
         public static void Toggle()
@@ -346,7 +348,11 @@ namespace TerraBlind
                 || ActExecutor.OriginCy(Main.LocalPlayer) >= Main.UnderworldLayer;
             _braking = _standAlignmentTried = false;
             _goalWx = goalWx; _goalWy = goalWy; Active = true; LastStop = null; _haveLast = false; _lastTarget = null; _lastFrom = null;
-            cycle.Reset();
+            var player = Main.LocalPlayer;
+            var world = Main.ActiveWorldFileData;
+            cycle.Reset(keepBlocked: world != null && ReferenceEquals(world, _cycleWorld) && ReferenceEquals(player, _cyclePlayer));
+            _cycleWorld = world;
+            _cyclePlayer = player;
             _descentSteps = 0;
             StateSpacePlanner.ResetFloor();   // 换目标=换场,旧地板的 H 是另一把尺子上的数,留着会误判
             Commitment.Reset();               // 承诺和它的失败记录属于这一趟,别带进下一趟
