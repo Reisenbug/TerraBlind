@@ -1932,10 +1932,10 @@ static class RuntimeTests
 
     static async Task TestScopedDecisionHandoff()
     {
-        foreach (string kind in new[] { "nearby_drop", "nearby_chest", "nearby_tile" })
+        foreach (string kind in new[] { "nearby_drop", "nearby_chest" })
         {
             var opportunity = new AgentWatch();
-            opportunity.Configure(new JsonObject { ["events"] = new JsonArray(kind), ["tile_types"] = new JsonArray(9) });
+            opportunity.Configure(new JsonObject { ["events"] = new JsonArray(kind) });
             opportunity.Emit(kind, "nearby", new JsonObject { ["type"] = 9 });
             Check(!opportunity.BlocksRecoveryFor("loot") && opportunity.Take().Any(e => e["kind"]?.ToString() == kind),
                 $"{kind} blocked a prepared successor or silently lost its notification");

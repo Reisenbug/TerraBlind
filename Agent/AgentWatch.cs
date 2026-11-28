@@ -130,7 +130,7 @@ public sealed class AgentWatch
         || notice["task_node"]?.ToString() is not string owner || owner == node;
 
     bool RecoveryBlocker(JsonObject e) => !HandledByScript(e)
-        && e["kind"]?.ToString() is not ("execution_gap" or "nearby_drop" or "nearby_chest" or "nearby_tile")
+        && e["kind"]?.ToString() is not ("execution_gap" or "nearby_drop" or "nearby_chest")
         && Interrupting(e);
     bool Interrupting(JsonObject e) => e["wake_deferred"]?.GetValue<bool>() != true
         && e["background_review"]?.GetValue<bool>() != true
