@@ -184,8 +184,10 @@ public static class NavigationSurvival
         for (int slot = 0; slot < 50; slot++)
             if (player.inventory[slot].type is ItemID.Umbrella or ItemID.TragicUmbrella)
             { umbrella = slot; break; }
-        if (umbrella >= 0 && DangerousLandingSoon(player, out _, horizon: 36))
+        var umbrellaLanding = umbrella >= 0 ? ProjectLanding(player, 60) : default;
+        if (umbrellaLanding.Landed && umbrellaLanding.Damage > 0)
         {
+            if (umbrellaLanding.Frames > 2) return false;
             HoldItem(player, umbrella);
             Interrupt(player, "umbrella");
             player.controlDown = player.gravDir > 0;
