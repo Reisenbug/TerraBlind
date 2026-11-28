@@ -156,16 +156,22 @@ namespace TerraBlind
 				Fire(key, Body(facts, criteria), request);
 			}
 
-			// 意图过期时原地、小幅
-			bool stale = _clock.ElapsedMilliseconds - _actAt > IntentTtlMs;
-			var action = stale ? DodgeAction.Idle : Action;
+			if (manualInput || _snapshot == null || _clock.ElapsedMilliseconds - _actAt > IntentTtlMs)
+			{
+				AxisLock.Release(Owner);
+				_movement.Release(p);
+				_movementReason = "";
+				_appliedAction = DodgeAction.Idle;
+				Gate(manualInput ? "movement already supplied" : "awaiting fresh dodge intent");
+				return;
+			}
+			var action = Action;
 
 			// 羽落要按住 up,所以也拿 Vertical
 			if (!AxisLock.Take(Owner, Ax.Move | Ax.Jump | Ax.Vertical, () => Enabled))
 			{ Gate("Move axis taken by " + AxisLock.Held(Ax.Move)); _movement.Release(p); _appliedAction = DodgeAction.Idle; _lastApplied = ""; return; }
 
 			Gate($"driving {boss.TypeName} {dist}格 act={action.Direction}/{action.Horizontal}/{action.Vertical}");
-			if (manualInput) { _movement.Release(p); _movementReason = ""; return; }
 			Drive(p, boss, dist, action);
 		}
 
