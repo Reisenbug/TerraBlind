@@ -54,7 +54,7 @@ public sealed class GameMovement : IMovementDriver
     public const int LowerReserveCells = 4;
 
     public static bool Blocked(int horizontal, int vertical, BoundaryDistances solid,
-        BoundaryDistances world, Vector2 velocity, float reserveScale = 1f)
+        BoundaryDistances world, Vector2 velocity, float reserveScale = 1f, bool ordinaryHorizontal = false)
     {
         float horizontalReserve = Math.Max(HorizontalReserveCells * 16f,
             Math.Abs(velocity.X) * 60f * 1.2f) +
@@ -64,9 +64,10 @@ public sealed class GameMovement : IMovementDriver
             5f * 16f + Math.Max(0f, -velocity.Y) * 18f;
         horizontalReserve *= reserveScale;
         upperReserve *= reserveScale;
-        return horizontal < 0 && (solid.Left <= horizontalReserve ||
+        float wallReserve = ordinaryHorizontal ? Math.Max(1f, horizontal * velocity.X + 1f) : horizontalReserve;
+        return horizontal < 0 && (solid.Left <= wallReserve ||
                 world.Left <= horizontalReserve + GameSensor.WorldEdgeCells * 16f) ||
-            horizontal > 0 && (solid.Right <= horizontalReserve ||
+            horizontal > 0 && (solid.Right <= wallReserve ||
                 world.Right <= horizontalReserve + GameSensor.WorldEdgeCells * 16f) ||
             vertical < 0 && (solid.Up <= upperReserve ||
                 world.Up <= upperReserve + GameSensor.WorldEdgeCells * 16f) ||
@@ -97,7 +98,7 @@ public sealed class GameMovement : IMovementDriver
         {
             if (x == 0 && y == 0) continue;
             if (y > 0 && (honey || honeyBelow)) continue;
-            if (Blocked(x, y, solid, world, player.velocity, reserveScale)) continue;
+            if (Blocked(x, y, solid, world, player.velocity, reserveScale, horizontalSize == Magnitude.Small)) continue;
             bool horizontalHook = horizontalSize == Magnitude.Medium;
             bool verticalHook = y < 0 && verticalSize >= Magnitude.Medium;
             bool upMount = y < 0 && verticalSize == Magnitude.Large;
@@ -183,9 +184,9 @@ public sealed class GameMovement : IMovementDriver
         BoundaryDistances world = new(box.Left, Main.maxTilesX * 16f - box.Right,
             box.Top, Main.maxTilesY * 16f - box.Bottom);
 
-        if (Blocked(-1, 0, solid, world, player.velocity, reserve))
+        if (Blocked(-1, 0, solid, world, player.velocity, reserve, horizontalSize == Magnitude.Small))
             if (horizontal < 0) { horizontal = 0; reason = "left blocked"; }
-        if (Blocked(1, 0, solid, world, player.velocity, reserve))
+        if (Blocked(1, 0, solid, world, player.velocity, reserve, horizontalSize == Magnitude.Small))
             if (horizontal > 0) { horizontal = 0; reason = "right blocked"; }
 
         if (Blocked(0, -1, solid, world, player.velocity, reserve))
