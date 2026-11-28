@@ -2078,7 +2078,7 @@ static class RuntimeTests
     static async Task TestPreparedFailureRecovery()
     {
         var previous = HttpServerSystem.Handler;
-        foreach (string mode in new[] { "recovered", "wrapped", "same-failure", "unhandled", "danger", "disabled", "capacity", "busy", "typed-yield", "stale-yield" })
+        foreach (string mode in new[] { "recovered", "wrapped", "same-failure", "unhandled", "danger", "disabled", "capacity", "busy", "typed-yield", "stale-yield", "queued-review" })
         {
             AgentTools.Plan.Reset(); AgentTools.Actions.Reset(); AgentTools.NewTask();
             var existingWorkflows = AgentTools.Workflows.Keys.ToHashSet();
@@ -2089,7 +2089,7 @@ static class RuntimeTests
             long busyTicket = 0;
             int starts = 0, repairs = 0;
             bool fail = false;
-            bool trapYield = mode is "typed-yield" or "stale-yield";
+            bool trapYield = mode is "typed-yield" or "stale-yield" or "queued-review";
             var inventory = Game.LocalPlayer.inventory;
             var position = Game.LocalPlayer.position;
             var oldPlate = Game.tile[4, 6];
@@ -2139,6 +2139,7 @@ static class RuntimeTests
                     + "tool('act',{steps:[{keys:['right'],until:{frames:1}}]});return {status:'needs_review'};";
                 if (trapYield) recovery = "return {status:'yield',blocked:'navigation_near_trap',handle:"
                     + (mode == "typed-yield" ? "failure.handle" : "'prior-handle'") + "};";
+                if (mode == "queued-review") recovery = "return {status:'review_queued',continue_script:true};";
                 var patch = JsonNode.Parse(await Execute(AgentTools.Execute("task_plan_patch", new JsonObject
                 {
                     ["expected_revision"] = plan["revision"].DeepClone(), ["reason"] = "prepare while the original route runs",
@@ -2194,8 +2195,8 @@ static class RuntimeTests
                     && AgentTools.LastContinuation?["recovery_execution"] != null,
                     "one-shot recovery left a stale workflow or discarded execution evidence");
                 if (trapYield)
-                    Check((AgentTools.LastContinuation["strategy"]?.ToString() == "local_recovery") == (mode == "typed-yield")
-                        && (AgentTools.LastContinuation["recovery_reason"]?.ToString() == "no_pickaxe") == (mode == "typed-yield"),
+                    Check((AgentTools.LastContinuation["strategy"]?.ToString() == "local_recovery") == (mode != "stale-yield")
+                        && (AgentTools.LastContinuation["recovery_reason"]?.ToString() == "no_pickaxe") == (mode != "stale-yield"),
                         "typed yield did not enter local recovery, or stale yield was allowed to recover: " + AgentTools.LastContinuation);
                 Check(AgentTools.Plan.Script("travel")["code"].ToString() == "return 42;" && AgentTools.Plan.Incomplete,
                     "temporary failure recovery overwrote the main script or completed the goal");

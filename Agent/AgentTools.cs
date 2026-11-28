@@ -1148,8 +1148,9 @@ public static partial class AgentTools
         var value = receipt["value"] as JsonObject ?? receipt;
         if (value["wake"] != null || value["error"] != null) return null;
         var outcome = ScriptProgress.DeferredPayload(value)["outcome"]?.ToString();
-        bool needsReview = outcome == null && value["status"]?.ToString() == "needs_review";
-        if (!needsReview && !ScriptProgress.RepairableDeferral(outcome)) return null;
+        bool needsReview = outcome == null && Text(value, "status") == "needs_review";
+        bool reviewQueued = Text(value, "status") == "review_queued" && !Bool(receipt, "input_effects");
+        if (!needsReview && !reviewQueued && !ScriptProgress.RepairableDeferral(outcome)) return null;
         var plan = Plan.Snapshot();
         var blocked = plan["steps"].AsArray().FirstOrDefault(step => step["id"]?.ToString() == node);
         if (blocked == null) return null;
@@ -1218,9 +1219,10 @@ public static partial class AgentTools
                     args["workflow"] = recoveryWorkflow;
                 }
                 string result = await Execute("run_script", args, token);
-                var returned = JsonNode.Parse(result);
+                var returned = JsonNode.Parse(result) as JsonObject;
                 if (recovery != null && returned?["value"] is JsonObject review
                     && (review["status"]?.ToString() == "needs_review"
+                        || Text(review, "status") == "review_queued" && !Bool(returned, "input_effects")
                         || review["status"]?.ToString() == "yield" && review["wake"] == null
                         && review["handle"]?.ToString() == handle
                         && review["blocked"]?.ToString() is "combat_obstructed" or "combat_out_of_range" or "combat_no_progress" or "navigation_near_trap"))
@@ -1238,7 +1240,7 @@ public static partial class AgentTools
                         recoveryContext.Value = (args["workflow"].ToString(), recoveryProgress);
                         args["code"] = fallback;
                         result = await Execute("run_script", args, token);
-                        returned = JsonNode.Parse(result);
+                        returned = JsonNode.Parse(result) as JsonObject;
                     }
                 }
                 await NativeAgent.OnMain(() =>
@@ -1254,7 +1256,8 @@ public static partial class AgentTools
                         report["recovery_reason"] = recoveryValue["reason"]?.DeepClone();
                     var value = returned?["value"] as JsonObject;
                     bool reviewRequired = returned?["ok"]?.ToString() == "false" || value != null
-                        && (value["status"]?.ToString() is "yield" or "needs_review" || value["wake"] != null || value["error"] != null);
+                        && (value["status"]?.ToString() is "yield" or "needs_review" || value["wake"] != null || value["error"] != null
+                            || Text(value, "status") == "review_queued" && !Bool(returned, "input_effects"));
                     if (reviewRequired && recovery == null && !Actions.HasPrimaryControl && !Watches.HasRecoveryBlocker
                         && returned?["ok"]?.ToString() == "true" && returned["failure"] == null
                         && value?["status"]?.ToString() == "yield" && value["wake"] == null
