@@ -2006,7 +2006,7 @@ static class RuntimeTests
     static async Task TestPreparedFailureRecovery()
     {
         var previous = HttpServerSystem.Handler;
-        foreach (string mode in new[] { "recovered", "wrapped", "unhandled", "danger", "disabled", "capacity", "busy", "typed-yield", "stale-yield" })
+        foreach (string mode in new[] { "recovered", "wrapped", "same-failure", "unhandled", "danger", "disabled", "capacity", "busy", "typed-yield", "stale-yield" })
         {
             AgentTools.Plan.Reset(); AgentTools.Actions.Reset(); AgentTools.NewTask();
             var existingWorkflows = AgentTools.Workflows.Keys.ToHashSet();
@@ -2061,6 +2061,7 @@ static class RuntimeTests
                             + "const resumed=tool('action_control',{handle:failure.handle,action:'resume'});"
                             + "return {handle:resumed.handle,status:resumed.status};");
                 if (mode == "disabled") recovery = "";
+                if (mode == "same-failure") recovery = "return tool('action_control',{handle:failure.handle,command:'resume'});";
                 if (wrapped) recovery = "if(failure.tool!=='nav_to'||failure.args.x!==12||failure.args.y!==34"
                     + "||failure.result.reason!=='fixture_blocked'||failure.script_action.handle!==failure.handle)throw Error('wrong failed action');"
                     + "tool('act',{steps:[{keys:['right'],until:{frames:1}}]});return {status:'needs_review'};";
@@ -2106,6 +2107,7 @@ static class RuntimeTests
                 {
                     AgentTools.ContinuePreparedNode(default);
                     Check(AgentTools.LastContinuation?["error"] == null, "prepared recovery failed: " + AgentTools.LastContinuation);
+                    if (mode == "same-failure") return starts >= 2 && !AgentTools.Actions.HasPrimaryControl;
                     return shouldRecover ? starts == 2 && AgentTools.LastContinuation?["status"]?.ToString() == "returned"
                         : AgentTools.LastContinuation?["status"]?.ToString() == "execution_gap";
                 });
@@ -2114,7 +2116,7 @@ static class RuntimeTests
                     + " elapsed_ms=" + handoffMs + " busy_held_ms=" + busyHeldMs
                     + " pump=" + lastPump + " evidence=" + AgentTools.LastContinuation);
                 for (int i = 0; i < 10; i++) { AgentTools.ContinuePreparedNode(default); Agent.PostUpdateEverything(); await Task.Delay(5); }
-                Check(repairs == (shouldRecover || wrapped ? 1 : 0) && starts == (shouldRecover ? 2 : 1),
+                Check(repairs == (shouldRecover || wrapped ? 1 : 0) && starts == (shouldRecover || mode == "same-failure" ? 2 : 1),
                     "unhandled failure retried itself or completed recovery replayed");
                 Check(AgentTools.Workflows.Keys.All(recoveryBaseKeys.Contains)
                     && AgentTools.LastContinuation?["recovery_execution"] != null,

@@ -357,7 +357,7 @@ public sealed class ActionTasks
                     if (entry.Replacement is { Status: "queued" } replacement)
                     {
                         if (entry.TaskSerial == taskSerial && !replacement.Root.IsCancellationRequested && !handingOff
-                            && entry.Result?["error"]?.ToString() != "action_cleanup_failed")
+                            && (entry.Result as JsonObject)?["error"]?.ToString() != "action_cleanup_failed")
                             Launch(replacement, replacement.Root);
                         else replacement.Status = "cancelled";
                     }

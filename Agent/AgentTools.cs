@@ -798,11 +798,12 @@ public static partial class AgentTools
             if (continuedActions.Contains(attempt)) return;
         }
         string recovery = previous["on_failure"]?.ToString();
+        string recoveryKey = action["status"]?.ToString() == "failed" ? RecoveryKey(action, owner) : null;
         if (!verified && action["status"]?.ToString() == "failed" && !string.IsNullOrWhiteSpace(recovery)
-            && (!recoveredActions.TryGetValue(execution, out string recovered) || recovered != recovery))
+            && (!recoveredActions.TryGetValue(recoveryKey, out string recovered) || recovered != recovery))
         {
             if (Watches.BlocksRecoveryFor(owner) || Main.LocalPlayer.suffocating) return;
-            recoveredActions[execution] = recovery;
+            recoveredActions[recoveryKey] = recovery;
             continuedActions.Add(attempt);
             StartPreparedNode(owner, handle, token, recovery);
             return;
@@ -832,6 +833,17 @@ public static partial class AgentTools
         StartPreparedNode(next, handle, token);
     }
 
+    static string RecoveryKey(JsonObject action, string node)
+    {
+        var result = action["result"] as JsonObject;
+        var child = result?["failure"] as JsonObject;
+        var failure = child?["evidence"] as JsonObject ?? result;
+        var player = Main.LocalPlayer;
+        return new JsonArray(JsonValue.Create(node), JsonValue.Create(Plan.Progress),
+            JsonValue.Create(ActExecutor.OriginCx(player)), JsonValue.Create(ActExecutor.OriginCy(player)),
+            (child?["tool"] ?? action["tool"])?.DeepClone(), (child?["args"] ?? action["args"])?.DeepClone(),
+            failure?["error"]?.DeepClone(), failure?["outcome"]?.DeepClone(), failure?["reason"]?.DeepClone()).ToJsonString();
+    }
     static bool StartUntriedReadyNode(CancellationToken token)
     {
         if (Main.GameUpdateCount < nextIdleNodeScan || Manual.On || Main.LocalPlayer.suffocating
