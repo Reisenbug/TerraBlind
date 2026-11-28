@@ -34,6 +34,10 @@ class Program
         var snapshot = sensor.CapturePlayer(self, target, 1, DodgeIntent.Idle, 0);
         var intent = new DodgeIntent(DodgeDirection.UpRight, Magnitude.Small, Magnitude.Small, false);
         Check(snapshot.AvailableActions.Any(option => option.Intent == intent), "Missing rising movement option");
+        self.velocity.Y = 2;
+        var falling = sensor.CapturePlayer(self, target, 1, DodgeIntent.Idle, 0);
+        Check(!falling.AvailableActions.Any(option => option.Intent == intent), "Unavailable midair jump was offered during descent");
+        self.velocity.Y = -2;
         var driver = new GameMovement();
         driver.Apply(self, intent, snapshot with { CanDoubleJump = true });
         Check(self.controlRight && self.controlJump, "Shared executor did not press right/jump");

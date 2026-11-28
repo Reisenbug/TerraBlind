@@ -132,7 +132,7 @@ public sealed class GameMovement : IMovementDriver
     }
 
     private static bool CanRiseWithJump(Player player) =>
-        player.velocity.Y == 0f || player.jump > 0 && player.velocity.Y * player.gravDir < 0f
+        player.velocity.Y * player.gravDir <= 0f
         || player.AnyExtraJumpUsable() || player.wingTime > 0f;
 
     private ulong _hookSequence;
