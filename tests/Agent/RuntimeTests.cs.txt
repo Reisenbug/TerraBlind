@@ -1767,11 +1767,11 @@ static class RuntimeTests
             long second = System.Diagnostics.Stopwatch.Frequency;
             AgentTools.ObserveContinuity(gapStart);
             Game.GameUpdateCount += 29;
-            AgentTools.ObserveContinuity(gapStart + 999 * second / 1000);
-            Check(!AgentTools.Watches.HasInterrupting, "a brief action handoff woke the model before one second");
+            AgentTools.ObserveContinuity(gapStart + 1999 * second / 1000);
+            Check(!AgentTools.Watches.HasInterrupting, "a brief action handoff woke the model before two seconds");
             Game.GameUpdateCount++;
-            AgentTools.ObserveContinuity(gapStart + 1001 * second / 1000);
-            Check(AgentTools.Watches.HasInterrupting, "a real execution gap over one second did not request recovery");
+            AgentTools.ObserveContinuity(gapStart + 2001 * second / 1000);
+            Check(AgentTools.Watches.HasInterrupting, "a real execution gap over two seconds did not request recovery");
             string originalScript = AgentTools.Plan.Script("travel")["code"].ToString();
             var single = JsonNode.Parse(await Execute(AgentTools.Execute("run_script", new JsonObject
             {
