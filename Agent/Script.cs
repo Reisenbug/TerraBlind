@@ -445,6 +445,7 @@ public static class AgentScript
         + "接近期间可用navigate_until(navArgs,()=>只读条件)。条件必须返回boolean；开始前及导航tick检查，满足后停止接近，返回condition_met:true，随后直接执行并核验下一步。用于实际可制作、可操作等就绪条件；坐标到达仍由done:true表示。主脚本调用，条件内只允许查询。"
         + "每step结果限8000字符，return限16000字符；print每条限1000字符，log_truncations记录截断。只返回决策字段，完整执行轨迹按report_id用script_report查询。tool_counts表示请求次数，效果用真实状态核验。"
         + "\nDAG执行：先提交至少一个带可执行script和on_failure的根节点。depends_on只写动作成立所需的前置，优先级用节点顺序表达。共享入口的采集、搜刮和材料准备通常是就绪的并列节点，先执行优先项并在途中为其他项准备脚本。主动作受阻就切换到可执行的并列项，审阅在行动期间进行。节点完成由游戏状态验收。"
+        + "把并列工作分别接到它们真正依赖的节点上。例如准备战场和取得武器可独立进行，战斗依赖两者。准备采集失败分支时，为缺少可打目标的现场准备另一个实际动作（找另一处可达来源、取可见掉落、准备制作站或推进已经就绪的并列节点）。调用fight前确认目标可用，fight返回no_actionable_target后继续尝试准备好的下一项。"
         + "\n活跃/goal中，decision_point提交后台审阅，当前脚本继续执行，请接着运行已知的恢复或接班动作。外部脚本请求暂停运行中的节点时，pause_pending_replacement=true表示原动作仍运行。准备好接管代码后提交同节点的后台run_script，宿主释放旧输入后启动替代动作，旧句柄保留供恢复。"
         + "需要模型提前准备后续时，先用action_start启动耗时动作并取得handle，在同一短脚本里调用tool('decision_point',{reason:'准备当前动作结束后的接班动作',continue_action:handle,evidence:{...}})后立即返回。已知后续直接用tool('action_queue',{after_handle:handle,task_node:next,tool:'run_script',args:{task_node:next}})；当前动作失败时执行节点已保存的on_failure。审阅回复应保存后续脚本并排队，继续保留当前句柄。"
         + "中间路点随实际路线修正时，task_plan_patch changes提供expected_x/y和新的x/y，保留依赖及已完成进度；任务末端的位置要求保持原样。"
