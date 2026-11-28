@@ -729,7 +729,8 @@ public static partial class AgentTools
             var pendingPlan = Plan.Snapshot();
             string ready = pendingNode;
             var pendingStep = pendingPlan["steps"].AsArray().FirstOrDefault(step => step["id"]?.ToString() == ready);
-            if (pendingStep == null || DeferredNode(pendingStep) || Watches.BlocksRecoveryFor(ready) || Plan.NeedsPreparation(ready, AgentTaskEvidence.Measure))
+            if (pendingStep == null || !CanRunPreparedNode(pendingStep) || DeferredNode(pendingStep)
+                || Watches.BlocksRecoveryFor(ready) || Plan.NeedsPreparation(ready, AgentTaskEvidence.Measure))
                 ready = NextPreparedNode(pendingPlan, allowPreparation: false);
             if (ready == null)
             {
@@ -1064,8 +1065,10 @@ public static partial class AgentTools
         string current = plan["current_step"]?.ToString();
         var steps = plan["steps"].AsArray();
         if (current == null) return null;
-        bool deferred = DeferredNode(steps.First(node => node["id"]?.ToString() == current));
-        if (!deferred && !Watches.BlocksRecoveryFor(current) && !Plan.NeedsPreparation(current, AgentTaskEvidence.Measure)) return current;
+        var currentStep = steps.First(node => node["id"]?.ToString() == current);
+        bool deferred = DeferredNode(currentStep);
+        if (!deferred && !Watches.BlocksRecoveryFor(current) && !Plan.NeedsPreparation(current, AgentTaskEvidence.Measure)
+            && CanRunPreparedNode(currentStep)) return current;
         var ready = plan["ready_steps"].AsArray().Select(node => node.ToString()).ToHashSet();
         string executable = steps.FirstOrDefault(node => ready.Contains(node["id"].ToString())
             && !Watches.BlocksRecoveryFor(node["id"].ToString())
@@ -1106,6 +1109,9 @@ public static partial class AgentTools
             ["status"] = "starting", ["tick"] = Main.GameUpdateCount,
             ["ready_at"] = preparedAt > 0 ? preparedAt : selectedAt, ["selected_at"] = selectedAt };
         var report = LastContinuation;
+    static bool CanRunPreparedNode(JsonNode node) => AgentScript.ContainsInput(node["script"].ToString())
+        || AgentTaskPlan.ConditionsMet(node.AsObject(), AgentTaskEvidence.Measure);
+
         if (recovery != null) report["mode"] = "recovery";
         if (followup) report["mode"] = recovery == null ? "prepared_followup" : "prepared_failure";
         continuation = Task.Run(async () =>
@@ -1117,6 +1123,7 @@ public static partial class AgentTools
                 var args = new JsonObject { ["task_node"] = next };
                 if (followup || background) args["background"] = true;
                 JsonObject failedAction = null;
+            && CanRunPreparedNode(node)
                 if (recovery != null)
                 {
                     failedAction = await Actions.Query(handle, 0, token);

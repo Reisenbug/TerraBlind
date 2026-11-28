@@ -46,11 +46,14 @@ public sealed class AgentTaskPlan
     public bool RequiresNodeExecution => _dag && Incomplete;
     public bool Incomplete => _steps.Any(s => s["status"]?.ToString() != "completed");
     static bool NeedsPreparation(JsonObject step, Func<JsonObject, int> measure) => step?["preparation_only"]?.GetValue<bool>() == true
-        && step["conditions"].AsArray().Any(node =>
+        && !ConditionsMet(step, measure);
+
+    internal static bool ConditionsMet(JsonObject step, Func<JsonObject, int> measure)
+        => step["conditions"].AsArray().All(node =>
         {
             var condition = node.AsObject();
             int baseline = condition["kind"]?.ToString() is "npc_kills" or "chests_looted" ? condition["baseline"].GetValue<int>() : 0;
-            return measure(condition) - baseline < condition["count"].GetValue<int>();
+            return measure(condition) - baseline >= condition["count"].GetValue<int>();
         });
 
     internal bool NeedsPreparation(string id, Func<JsonObject, int> measure)
