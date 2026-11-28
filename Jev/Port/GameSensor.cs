@@ -149,7 +149,7 @@ public sealed class GameSensor : ICombatSensor
         float? nearest = null;
         int firstY = Math.Max(0, (int)(player.Bottom.Y / 16));
         for (int x = Math.Max(0, player.Hitbox.Left / 16); x <= Math.Min(Main.maxTilesX - 1, (player.Hitbox.Right - 1) / 16); x++)
-        for (int y = firstY; y <= Math.Min(Main.maxTilesY - 1, firstY + 12); y++)
+        for (int y = firstY; y < Main.maxTilesY; y++)
         {
             Tile tile = Main.tile[x, y];
             if (tile.HasTile && !tile.IsActuated && Main.tileSolid[tile.TileType] && !Main.tileSolidTop[tile.TileType]) break;
