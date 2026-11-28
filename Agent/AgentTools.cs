@@ -448,6 +448,9 @@ public static partial class AgentTools
     sealed record IdleOption(string Node, string Description, Action<CancellationToken> Start);
     static long emptyIdleGap;
     static readonly HashSet<(string Node, int X, int Y)> idleWalks = new();
+    static readonly HashSet<(int X, int Y)> idleCrystalAttempts = new();
+    static readonly HashSet<(string Node, int Health, int Inventory)> idleCrystalUses = new();
+    static ulong nextIdleCrystalScan;
 
     internal static void ContinueActionFrame(CancellationToken token, bool allowIdleAction)
     {
@@ -888,7 +891,9 @@ public static partial class AgentTools
                 && Math.Abs(n.Center.Y - p.Center.Y) < 3200)) return;
         if (StartUntriedReadyNode(token)) return;
         var plan = Plan.Snapshot();
-        var option = IdleWalkOptions(plan, p).FirstOrDefault();
+        var healthNodes = plan["ready_steps"].AsArray().Select(step => step.ToString());
+        var option = healthNodes.Select(node => IdleHealthOption(node, p)).FirstOrDefault(candidate => candidate != null)
+            ?? IdleWalkOptions(plan, p).FirstOrDefault();
         if (option == null)
         {
             if (gapStarted != null && emptyIdleGap != gapTimestamp)
@@ -901,6 +906,57 @@ public static partial class AgentTools
         }
         DiagLog.Write($"[idle_action] outcome=dispatched node={option.Node} action={option.Description}");
         option.Start(token);
+    }
+
+    static IdleOption IdleHealthOption(string node, Player player)
+    {
+        if (Watches.BlocksRecoveryFor(node)) return null;
+        int goal = Plan.PassingHealthTarget(node, AgentTaskEvidence.Measure);
+        if (goal <= player.statLifeMax || goal > 400) return null;
+        int inBag = player.inventory.Take(50).Where(i => !i.IsAir && i.type == ItemID.LifeCrystal).Sum(i => i.stack);
+        var useKey = (node, player.statLifeMax, inBag);
+        PassingCrystal crystal = null;
+        if (inBag > 0)
+        {
+            if (idleCrystalUses.Contains(useKey)) return null;
+        }
+        else
+        {
+            if (Main.GameUpdateCount < nextIdleCrystalScan) return null;
+            nextIdleCrystalScan = Main.GameUpdateCount + 15;
+            bool blocked = false;
+            crystal = FindPassingCrystal(player, node, idleCrystalAttempts, arrived: false, ref blocked, idle: true);
+            if (crystal == null) return null;
+        }
+        var config = new JsonObject { ["target_health"] = crystal == null ? goal : Math.Min(goal, player.statLifeMax + 20) };
+        if (crystal != null)
+            config["gather_args"] = new JsonObject
+            {
+                ["targets"] = new JsonArray(new JsonObject { ["item_type"] = ItemID.LifeCrystal, ["count"] = 1,
+                    ["tile_names"] = new JsonArray("Heart") }),
+                ["source_area"] = new JsonObject { ["x"] = crystal.X, ["y"] = crystal.Y, ["width"] = 2, ["height"] = 2 }
+            };
+        return new IdleOption(node, crystal == null ? "use held life crystals" : $"collect reachable crystal at ({crystal.X},{crystal.Y})", ct =>
+        {
+            if (crystal == null) idleCrystalUses.Add(useKey);
+            else idleCrystalAttempts.Add((crystal.X, crystal.Y));
+            string previous = ActionTasks.NodeContext.Value;
+            ActionTasks.NodeContext.Value = node;
+            try
+            {
+                string code;
+                if (crystal == null)
+                {
+                    int slot = Array.FindIndex(player.inventory, 0, 50, item => !item.IsAir && item.type == ItemID.LifeCrystal);
+                    code = "return tool('use_item'," + new JsonObject { ["slot"] = slot, ["x"] = ActExecutor.OriginCx(player),
+                        ["y"] = ActExecutor.OriginCy(player) }.ToJsonString() + ");";
+                }
+                else code = "return skill('use_life_crystals',0," + config.ToJsonString() + ");";
+                Actions.Start("run_script", new JsonObject { ["task_node"] = node, ["workflow"] = "temporary-idle-health-" + Guid.NewGuid().ToString("N"),
+                    ["code"] = code }, ct);
+            }
+            finally { ActionTasks.NodeContext.Value = previous; }
+        });
     }
 
     static IEnumerable<IdleOption> IdleWalkOptions(JsonObject plan, Player player)
@@ -1471,6 +1527,7 @@ public static partial class AgentTools
         uncoveredActionFrames = consecutiveUncoveredActionFrames = longestUncoveredActionRun = 0;
         emptyIdleGap = 0;
         idleWalks.Clear();
+        idleCrystalAttempts.Clear(); idleCrystalUses.Clear(); nextIdleCrystalScan = 0;
         LastContinuation = ExecutionContinuity = LastRouteLoot = null;
         routeChests.Clear(); routeChestRetries.Clear(); routeLootEnabled = false; gapStarted = null;
         gapReported = gapLimitExceeded = primaryObserved = false; Watches.Reset();
@@ -2840,7 +2897,9 @@ public static partial class AgentTools
                         if (temporary && Text(args, "workflow") == script["workflow"]?.ToString())
                             throw new ArgumentException("临时恢复workflow须与原节点workflow不同，保留原步骤进度。");
                         if (Plan.Snapshot()["current_step"]?.ToString() != nodeId
-                            && Actions.Summary().Any(a => a["tool"]?.ToString() != "fight" && a["status"]?.ToString() == "running"))
+                            && Actions.Summary().Any(a => a["tool"]?.ToString() != "fight"
+                                && a["status"]?.ToString() == "running"
+                                && !(queuedScript && a["task_node"]?.ToString() == nodeId)))
                             throw new InvalidOperationException("切换节点前须暂停原动作并保留句柄；独立防身攻击不阻止切换。");
                         Plan.Select(nodeId);
                         string workflowId = script["workflow"].ToString();
@@ -4481,11 +4540,12 @@ public static partial class AgentTools
 
     sealed record PassingCrystal(int X, int Y, int StandX, int StandY, int Cost, int Slot);
 
-    static PassingCrystal FindPassingCrystal(Player player, string owner, HashSet<(int, int)> attempted, bool arrived, ref bool reportedBlocked)
+    static PassingCrystal FindPassingCrystal(Player player, string owner, HashSet<(int, int)> attempted, bool arrived,
+        ref bool reportedBlocked, bool idle = false)
     {
         if (player.dead || player.suffocating || Manual.On || ContactEscapeActive || player.wet
             || player.velocity.Y != 0
-            || Main.netMode != NetmodeID.SinglePlayer || ControlSession.Tool != "nav_to"
+            || Main.netMode != NetmodeID.SinglePlayer || !idle && ControlSession.Tool != "nav_to"
             || !ControlAllows(ControlBehavior.Mining, ControlChannels.ItemUse, delegated: true)) return null;
         int goal = Plan.PassingHealthTarget(owner, AgentTaskEvidence.Measure);
         if (goal <= player.statLifeMax || player.statLifeMax >= 400) return null;

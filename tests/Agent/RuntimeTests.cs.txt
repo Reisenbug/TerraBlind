@@ -1036,6 +1036,57 @@ static class RuntimeTests
         }
         Console.WriteLine("PASS: pending read-only scripts do not delay prepared actions; action-capable scripts retain their boundary");
         await IdleReadyNodeHandoff();
+        await IdleIndependentHealthAction();
+    }
+
+    static async Task IdleIndependentHealthAction()
+    {
+        AgentTools.NewTask(); AgentTools.Plan.Reset(); AgentTools.Actions.Reset();
+        var handler = HttpServerSystem.Handler;
+        var player = Game.LocalPlayer;
+        var original = (player.active, player.dead, player.statLifeMax, player.inventory[49]);
+        var workflows = AgentTools.Workflows.Keys.ToHashSet();
+        int uses = 0;
+        try
+        {
+            player.active = true; player.dead = false; player.statLifeMax = 100;
+            player.inventory[49] = new Terraria.Item();
+            player.inventory[49].SetDefaults(Terraria.ID.ItemID.LifeCrystal);
+            player.inventory[49].stack = 1;
+            AgentTools.Plan.Create(JsonNode.Parse("""
+                {"goal":"travel and increase health","mode":"dag","steps":[
+                  {"id":"travel","description":"travel","depends_on":[],"script":"return tool('get_state');",
+                   "conditions":[{"kind":"item","type":191,"count":9999}]},
+                  {"id":"health","description":"increase health","depends_on":[],"script":"return tool('get_state');",
+                   "conditions":[{"kind":"permanent_health","count":120}]}]}
+                """).AsObject(), _ => 0);
+            HttpServerSystem.Handler = (path, _) =>
+            {
+                if (path == "/item_use")
+                {
+                    uses++;
+                    player.statLifeMax += 20;
+                    player.inventory[49].TurnToAir();
+                }
+                return (200, path == "/item_use_status" ? "{\"active\":false,\"outcome\":\"consumed\"}" : "{\"accepted\":true}");
+            };
+            AgentTools.ContinueIdleAction(default);
+            await PumpUntil(() => !AgentTools.Actions.HasActive);
+            Check(uses == 1 && player.statLifeMax == 120
+                && AgentTools.Actions.Summary().Any(action => action["task_node"]?.ToString() == "health"),
+                "idle scheduler missed immediately usable inventory for an independent ready goal: "
+                + AgentTools.Actions.Summary().ToJsonString());
+        }
+        finally
+        {
+            AgentTools.Stop();
+            await PumpUntil(() => !AgentTools.Actions.HasActive);
+            AgentTools.Actions.Reset(); AgentTools.Plan.Reset();
+            foreach (string id in AgentTools.Workflows.Keys.Where(id => !workflows.Contains(id)).ToArray()) AgentTools.Workflows.Remove(id);
+            (player.active, player.dead, player.statLifeMax, player.inventory[49]) = original;
+            HttpServerSystem.Handler = handler;
+        }
+        Console.WriteLine("PASS: idle scheduler applies available inventory to an independent ready goal");
     }
 
     static async Task IdleReadyNodeHandoff()
