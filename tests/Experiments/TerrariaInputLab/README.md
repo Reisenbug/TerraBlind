@@ -25,6 +25,10 @@ Sign in to the Codex CLI first. In the single-player test world, type `/lab Walk
 | `record-human` | Create this empty file to begin a demonstration, remove it to stop. / 创建空文件开始录制，移除文件结束。 |
 | `demonstrations/*.jsonl` | One file per human demonstration. Rows contain the human actor slot, held controls and aim, state before and after, and local tile changes. / 每段人工示范独立保存，按 tick 记录玩家编号、按键、瞄准、前后状态和局部格子变化。 |
 
+Use `/labnote I climbed the slope to get within reach` to attach an explanation to your most recent demonstration. The next task receives the note with the recording filename.
+
+用 `/labnote 我上坡是为了够到那一格` 给最近一段示范加说明。下一次任务会收到这句话和录制文件名。
+
 ```json
 {"id":"example","segments":[
   {"ticks":6,"input":{"right":true}},

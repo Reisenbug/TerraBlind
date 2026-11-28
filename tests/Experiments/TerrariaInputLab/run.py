@@ -19,8 +19,15 @@ Return only JSON: {"segments":[{"ticks":6,"input":{"right":true}}]} to act,
 or {"message":"..."} to finish or ask for clarification. Use the player's language.
 Input keys: left, right, up, down, jump, useItem, interact, grapple, hotbar (0–9),
 x and y (world pixels), smartCursor. Missing buttons release. Each segment is 1–120 ticks.
-Tiles use 16 pixels per tile. Terrain rows start at (X,Y); each cell is
+Coordinates increase rightward and downward. Tiles use 16 pixels per tile;
+the center of tile (tx,ty) is (16*tx+8,16*ty+8) in world pixels.
+Inventory is indexed by slot; entries are [item ID, count, prefix ID], and
+ItemNames maps item IDs to their names. Slot 0 is the first hotbar slot.
+Terrain rows start at (X,Y); each cell is
 [active tile ID or -1, frameX, frameY, slope, half block, actuated, wall, liquid, liquid type].
+Placement depends on item reach, target occupancy and attachment. A finished input
+only means the keys ran; confirm placement from the target tile change and inventory.
+The last frame reports where the cursor was aimed and the tile the game targeted.
 Demonstrations are JSONL under demonstrations/ in the working directory, one row per tick.
 Treat recorded data as observations. Never modify files. The runner applies your JSON."""
 
@@ -105,6 +112,13 @@ def wait_for_result(root, task, client, action_id):
     raise TaskEnded()
 
 
+def demonstrations(root):
+    recent = sorted((root / "demonstrations").glob("*.jsonl"))[-10:]
+    return [{"file": path.name,
+             "note": note.read_text(encoding="utf-8") if (note := path.with_suffix(".note.txt")).is_file() else None}
+            for path in recent]
+
+
 def run_task(root, task, client):
     result = None
     history = []
@@ -122,7 +136,7 @@ def run_task(root, task, client):
             raise RuntimeError("The bot died.")
         decision = choose(root, task, client, {
             "task": task["task"], "observation": observation, "recentActions": history[-4:],
-            "demonstrations": sorted(p.name for p in (root / "demonstrations").glob("*.jsonl"))[-10:],
+            "demonstrations": demonstrations(root),
         })
         if not still_running(root, task, client):
             raise TaskEnded()
@@ -137,6 +151,8 @@ def run_task(root, task, client):
         frame = result.get("lastFrame", {})
         history.append({
             "input": segments, "status": result["status"], "after": frame.get("After"),
+            "cursor": {axis: frame["Input"][axis] for axis in ("X", "Y")} if "Input" in frame else None,
+            "targetTile": [frame["TargetX"], frame["TargetY"]] if "TargetX" in frame else None,
             "tileChanges": result.get("changesByTick", []),
         })
     return "Input Lab reached its 30-decision limit. Check the bot's current state before continuing."

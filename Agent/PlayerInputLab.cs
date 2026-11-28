@@ -18,7 +18,7 @@ public sealed class InputLabPlayer : ModPlayer
     private record Segment(int Ticks, Input Input);
     private record Request(string Id, Segment[] Segments, string? TaskId);
     private record State(float X, float Y, float Vx, float Vy, int Life, bool Dead,
-        int Hotbar, int ItemAnimation, int ItemTime, int[][] Inventory);
+        int Hotbar, int ItemAnimation, int ItemTime, int[][] Inventory, Dictionary<int, string> ItemNames);
     private readonly record struct Cell(bool Active, int Type, int FrameX, int FrameY, int Slope,
         bool HalfBlock, bool Actuated, int Wall, int Liquid, int LiquidType);
     private record View(int X, int Y, Cell[][] Rows);
@@ -27,6 +27,7 @@ public sealed class InputLabPlayer : ModPlayer
 
     private string? root;
     private StreamWriter? recording;
+    private string? demonstrationPath;
     private Request? request;
     private int segmentIndex;
     private int remaining;
@@ -47,6 +48,7 @@ public sealed class InputLabPlayer : ModPlayer
     {
         recording?.Dispose();
         recording = null;
+        demonstrationPath = null;
         request = null;
         root = null;
         applied = null;
@@ -74,7 +76,8 @@ public sealed class InputLabPlayer : ModPlayer
         if (record && recording == null)
         {
             var name = $"{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.jsonl";
-            recording = File.CreateText(Path.Combine(root, "demonstrations", name));
+            demonstrationPath = Path.Combine(root, "demonstrations", name);
+            recording = File.CreateText(demonstrationPath);
             recording.AutoFlush = true;
         }
         else if (!record && recording != null)
@@ -87,6 +90,14 @@ public sealed class InputLabPlayer : ModPlayer
             return;
         CaptureBefore();
         CaptureControls();
+    }
+
+    internal bool SaveNote(string note)
+    {
+        if (demonstrationPath == null)
+            return false;
+        File.WriteAllText(Path.ChangeExtension(demonstrationPath, ".note.txt"), note);
+        return true;
     }
 
     internal void ApplyBotControls()
@@ -224,7 +235,9 @@ public sealed class InputLabPlayer : ModPlayer
 
     private State Snapshot() => new(Player.position.X, Player.position.Y, Player.velocity.X,
         Player.velocity.Y, Player.statLife, Player.dead, Player.selectedItem, Player.itemAnimation,
-        Player.itemTime, Player.inventory.Select(item => new[] { item.type, item.stack, (int)item.prefix }).ToArray());
+        Player.itemTime, Player.inventory.Select(item => new[] { item.type, item.stack, (int)item.prefix }).ToArray(),
+        Player.inventory.Where(item => !item.IsAir).DistinctBy(item => item.type)
+            .ToDictionary(item => item.type, item => item.Name));
 
     private View Terrain() => Terrain((int)(Player.Center.X / 16) - 12, (int)(Player.Center.Y / 16) - 8);
 
@@ -342,5 +355,24 @@ public sealed class InputLabCommand : ModCommand
     {
         string task = string.Join(" ", args).Trim();
         caller.Reply(task.Length == 0 ? Usage : InputLabWorld.Submit(caller.Player, task));
+    }
+}
+
+public sealed class InputLabNoteCommand : ModCommand
+{
+    public override CommandType Type => CommandType.Chat;
+    public override string Command => "labnote";
+    public override string Usage => "/labnote <what the demonstration shows>";
+    public override string Description => "Annotate your latest Input Lab demonstration.";
+
+    public override void Action(CommandCaller caller, string input, string[] args)
+    {
+        string note = string.Join(" ", args).Trim();
+        if (note.Length == 0)
+            caller.Reply(Usage);
+        else if (caller.Player.GetModPlayer<InputLabPlayer>().SaveNote(note))
+            caller.Reply("Input Lab demonstration note saved.");
+        else
+            caller.Reply("Record an Input Lab demonstration first.");
     }
 }
