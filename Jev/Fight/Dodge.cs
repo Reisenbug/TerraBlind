@@ -243,13 +243,6 @@ namespace TerraBlind
 
 		static void Drive(Player p, NPC boss, int dist, DodgeAction action)
 		{
-			if (_snapshot == null || _clock.ElapsedMilliseconds - _actAt > IntentTtlMs)
-			{
-				_movement.Release(p);
-				_movementReason = "";
-				_appliedAction = DodgeAction.Idle;
-				return;
-			}
 			OwnsMovement = true;
 			var result = _movement.Apply(p, ToIntent(action),
 				_snapshot with { Sequence = (ulong)_appliedSequence });
