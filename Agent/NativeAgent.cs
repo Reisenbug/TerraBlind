@@ -461,6 +461,14 @@ public class NativeAgent : ModSystem
         var player = Main.LocalPlayer;
         float dx = player.position.X - auditedPosition.X, dy = player.position.Y - auditedPosition.Y;
         bool moved = auditedPositionKnown && dx * dx + dy * dy > .0025f;
+        if (auditedPositionKnown && goalRunning && !player.dead && dx * dx + dy * dy > 128f * 128f
+            && (Main.GameUpdateCount - lastLargeMotionTrace > 60 || lastLargeMotionTrace == 0))
+        {
+            lastLargeMotionTrace = Main.GameUpdateCount;
+            DiagLog.Write($"[agent-large-motion] actor={player.whoAmI} delta=({dx:0.##},{dy:0.##}) pos={player.position}"
+                + $" velocity={player.velocity} nav={RecedingNav.Active} tool={AgentTools.ControlSession.Tool} boss_dodge={AgentTools.BossMovementHasControl}"
+                + $" damage={AgentTools.LastDamage?.ToJsonString()}");
+        }
         auditedPosition = (player.position.X, player.position.Y);
         auditedPositionKnown = true;
         if (!goalRunning && !AgentTools.Actions.HasActive && !AgentTools.ControlSession.Active
@@ -472,6 +480,8 @@ public class NativeAgent : ModSystem
             && loot["verified_transfer"]?.GetValue<bool>() == true);
         AgentTools.AuditActionFrame(actionApplied, RecedingNav.ComputingRoute, openingModelCall);
     }
+
+    ulong lastLargeMotionTrace;
 
     internal static JsonObject CheckProposalScript(JsonObject proposal)
     {
