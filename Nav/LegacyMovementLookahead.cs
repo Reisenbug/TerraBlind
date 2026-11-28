@@ -120,12 +120,12 @@ internal static class LegacyMovementLookahead
     internal static int UsefulLength(JsonArray samples)
     {
         bool Settled(JsonNode frame) => frame["grounded"]?.GetValue<bool>() == true
-            && frame["vx"].GetValue<float>() == 0 && frame["vy"].GetValue<float>() == 0;
-        bool Same(JsonNode a, JsonNode b) => a["x"].GetValue<float>() == b["x"].GetValue<float>()
-            && a["y"].GetValue<float>() == b["y"].GetValue<float>();
+            && MathF.Abs(frame["vx"].GetValue<float>()) <= SettleAt.VxDead && frame["vy"].GetValue<float>() == 0;
+        bool Same(JsonNode a, JsonNode b) => a["y"].GetValue<float>() == b["y"].GetValue<float>()
+            && MathF.Abs(a["x"].GetValue<float>() - b["x"].GetValue<float>()) <= SettleAt.VxDead;
         int count = samples.Count;
         while (count > 2 && Settled(samples[count - 1]) && Settled(samples[count - 2]) && Settled(samples[count - 3])
-            && Same(samples[count - 1], samples[count - 2]) && Same(samples[count - 2], samples[count - 3])) count--;
+            && Same(samples[^1], samples[count - 2]) && Same(samples[^1], samples[count - 3])) count--;
         return count;
     }
 }

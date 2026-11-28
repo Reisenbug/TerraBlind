@@ -5237,6 +5237,12 @@ public sealed partial class BehaviorTrial : ModSystem
         for (int i = 0; i < 180; i++) suffix.Add(Frame(2, 0));
         int Useful(JsonArray frames) => (int)usefulLength.Invoke(null, new object[] { frames });
         if (Useful(suffix) != 4) throw new Exception("idle movement suffix was not trimmed to two confirmation frames");
+        var settledDrift = suffix.DeepClone().AsArray();
+        for (int i = 2; i < settledDrift.Count; i++) settledDrift[i] = Frame(2 + (i % 2) * .01f, .01f);
+        if (Useful(settledDrift) != 4) throw new Exception("settled subpixel drift retained an idle suffix");
+        var slowAdvance = suffix.DeepClone().AsArray();
+        for (int i = 2; i < slowAdvance.Count; i++) slowAdvance[i] = Frame(2 + i * .02f, .02f);
+        if (Useful(slowAdvance) < slowAdvance.Count - 2) throw new Exception("idle trimming removed cumulative movement");
         foreach (var tail in new[] { Frame(2, 1), Frame(2, 0, .1f), Frame(2, 0, 0, false), Frame(3, 0) })
         {
             var moving = (JsonArray)suffix.DeepClone(); moving[^1] = tail;
