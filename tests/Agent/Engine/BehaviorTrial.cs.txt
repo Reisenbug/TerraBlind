@@ -7415,7 +7415,8 @@ public sealed partial class BehaviorTrial : ModSystem
                 Main.npc[index].target = bot.whoAmI;
                 NativeAgent.Submit("/goal 用荆棘旋刃击败已经在蜂巢里的蜂王。立刻战斗。");
             }
-            else NativeAgent.Submit(setup.Resumed ? "resume" : objective);
+            else NativeAgent.Submit(setup.Resumed && Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN_REPLAN") != "1"
+                ? "resume" : objective);
             return bot.numberOfDeathsPVE;
         });
         using var journal = new StreamWriter(Path.Combine(Main.SavePath, "hosted-queen-samples.jsonl"), append: setup.Resumed) { AutoFlush = true };
