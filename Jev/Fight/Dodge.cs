@@ -169,7 +169,7 @@ namespace TerraBlind
 			}
 			bool fresh = _snapshot != null && _actAt > _releasedAtMs
 				&& _clock.ElapsedMilliseconds - _actAt <= IntentTtlMs;
-			bool localEscape = !manualInput && !fresh && p.honeyWet && !p.ignoreWater;
+			bool localEscape = !manualInput && (!fresh || Action.Direction == Dir.Stay) && p.honeyWet && !p.ignoreWater;
 			if (localEscape && (_snapshot == null || Main.GameUpdateCount >= _localEscapeRefreshTick))
 			{
 				_snapshot = _sensor.Capture(p, (ulong)_requestSequence, ToIntent(_completedAction), _completedDurationMs);
