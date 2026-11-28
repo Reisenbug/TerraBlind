@@ -21,7 +21,7 @@ namespace TerraBlind
 	{
 		private enum Ph
 		{
-			Idle, Clear, Lift, LiftStep, Floor,
+			Idle, Clear, Lift, LiftStep, FloorAnchor, Floor,
 			MainPillar, SettleBelow, HopTop, SettleTop, Roof, MoveOver, Drop,
 			SupportSettle, Support, BenchSettle, Bench, Craft, Tables, Chairs, WallSettle, WallHop, Walls, Torch,
 			FixStruct, FixCraft, Fix, Reclaim, Done
@@ -372,6 +372,14 @@ namespace TerraBlind
 					if (lcx == _x0 && lcy == _ay - 1)
 					{
 						_liftTries = 0;
+						if (!Predicates.IsGround(_x0 + _dir, _ay) && !ItemUseCoordinator.HasAnchor(_x0 + _dir, _ay))
+						{
+							if (!Predicates.Vacant(_x0, _ay) || !ItemUseCoordinator.HasAnchor(_x0, _ay))
+							{ Fail($"house_floor_anchor_missing: ({_x0},{_ay})"); return; }
+							Advance(Ph.FloorAnchor);
+							if (!Need(PlaceAnywhere.Start(Floor(), _x0, _ay, out string anchor), "地板支点", anchor)) return;
+							return;
+						}
 						Advance(Ph.Floor);
 						if (!Need(BridgeBuilder.Start(Floor(), _dir > 0 ? "right" : "left", Width, _x0 + _dir, _ay, out string wf), "铺地板", wf)) return;
 						return;
@@ -408,6 +416,13 @@ namespace TerraBlind
 					if (ActExecutor.OriginCy(p) >= _liftBefore)
 					{ Fail($"爬不动:还在 {ActExecutor.OriginCy(p)},要到 {_ay - 1}"); return; }
 					_ph = Ph.Lift; _waited = 0;
+					return;
+
+				case Ph.FloorAnchor:
+					if (PlaceAnywhere.IsRunning) return;
+					if (!ItemUseCoordinator.HasAnchor(_x0 + _dir, _ay))
+					{ Fail($"house_floor_anchor_missing: ({_x0},{_ay})"); return; }
+					Advance(Ph.Lift);
 					return;
 
 				case Ph.Floor:
