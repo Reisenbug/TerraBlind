@@ -37,6 +37,7 @@ public class NativeAgent : ModSystem
     volatile bool openingModelCall;
     (float X, float Y) auditedPosition;
     bool auditedPositionKnown;
+    bool auditedPlayerWasDead;
     CancellationTokenSource _scriptWarmup;
     Task _running;
     TaskCompletionSource<string> _answer;
@@ -460,8 +461,8 @@ public class NativeAgent : ModSystem
     {
         var player = Main.LocalPlayer;
         float dx = player.position.X - auditedPosition.X, dy = player.position.Y - auditedPosition.Y;
-        bool moved = auditedPositionKnown && dx * dx + dy * dy > .0025f;
-        if (auditedPositionKnown && goalRunning && !player.dead && dx * dx + dy * dy > 128f * 128f
+        bool moved = auditedPositionKnown && !auditedPlayerWasDead && dx * dx + dy * dy > .0025f;
+        if (moved && goalRunning && !player.dead && dx * dx + dy * dy > 128f * 128f
             && (Main.GameUpdateCount - lastLargeMotionTrace > 60 || lastLargeMotionTrace == 0))
         {
             lastLargeMotionTrace = Main.GameUpdateCount;
@@ -471,11 +472,14 @@ public class NativeAgent : ModSystem
         }
         auditedPosition = (player.position.X, player.position.Y);
         auditedPositionKnown = true;
+        auditedPlayerWasDead = player.dead;
         if (!goalRunning && !AgentTools.Actions.HasActive && !AgentTools.ControlSession.Active
             || Manual.On || !player.active || Main.gamePaused) return;
         bool ownsMotion = RecedingNav.Active || ActExecutor.IsActive || FrameProgram.Active
             || AgentTools.ContactEscapeActive || AgentTools.BossMovementHasControl || AgentTools.ControlSession.PrimaryActive;
-        bool actionApplied = !player.dead && (moved && ownsMotion || player.itemAnimation > 0
+        bool ownsItemUse = AgentTools.ControlSession.PrimaryActive || ItemUseCoordinator.IsActive
+            || FightCoordinator.OwnsUseInput || Combat.AimTarget != null;
+        bool actionApplied = !player.dead && (moved && ownsMotion || player.itemAnimation > 0 && ownsItemUse
             || AgentTools.LastRouteLoot is JsonObject loot && loot["tick"]?.GetValue<ulong>() == Main.GameUpdateCount
             && loot["verified_transfer"]?.GetValue<bool>() == true);
         AgentTools.AuditActionFrame(actionApplied, RecedingNav.ComputingRoute, openingModelCall);
