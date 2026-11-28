@@ -17,6 +17,13 @@ previous result, and relevant human demonstrations if available. Check actual ch
 before deciding the next input or reporting success.
 Return only JSON: {"segments":[{"ticks":6,"input":{"right":true}}]} to act,
 or {"message":"..."} to finish or ask for clarification. Use the player's language.
+For continuous movement or following a demonstrated route, prefer {"policy":"..."}.
+Write JavaScript function step(o) returning {input:{...}} or {done:true}.
+It runs locally every tick for at most 1800 ticks. Mutable JavaScript globals persist
+for the policy. o has tick (elapsed), width, height, state (X,Y,Vx,Vy,Life,Inventory),
+and terrain (X,Y,Rows with named cell fields Active, Type, Slope, HalfBlock, Actuated).
+Positions describe the top-left of the character. Aim for the demonstrated destination,
+using current terrain and measured motion to adjust direction and jump timing.
 Input keys: left, right, up, down, jump, useItem, interact, grapple, hotbar (0–9),
 x and y (world pixels), smartCursor. Missing buttons release. Each segment is 1–120 ticks.
 Coordinates increase rightward and downward. Tiles use 16 pixels per tile;
@@ -114,14 +121,35 @@ def wait_for_result(root, task, client, action_id):
 
 def demonstrations(root):
     recent = sorted((root / "demonstrations").glob("*.jsonl"))[-10:]
-    return [{"file": path.name,
-             "note": note.read_text(encoding="utf-8") if (note := path.with_suffix(".note.txt")).is_file() else None}
-            for path in recent]
+    context = []
+    for path in recent:
+        samples = []
+        count = 0
+        previous = None
+        with path.open(encoding="utf-8") as recording:
+            for line in recording:
+                try:
+                    frame = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                count += 1
+                keys = [k for k, held in frame["Input"].items() if held is True]
+                if keys != previous or count % 30 == 0:
+                    samples.append([frame["Tick"], frame["Before"]["X"], frame["Before"]["Y"], keys])
+                previous = keys
+        if not count:
+            continue
+        note = path.with_suffix(".note.txt")
+        context.append({"file": path.name, "note": note.read_text(encoding="utf-8") if note.is_file() else None,
+                        "ticks": count, "end": [frame["After"]["X"], frame["After"]["Y"]],
+                        "samples": samples[::max(1, (len(samples) + 79) // 80)]})
+    return context
 
 
 def run_task(root, task, client):
     result = None
     history = []
+    demos = demonstrations(root)
     for _ in range(30):
         if not still_running(root, task, client):
             raise TaskEnded()
@@ -136,19 +164,29 @@ def run_task(root, task, client):
             raise RuntimeError("The bot died.")
         decision = choose(root, task, client, {
             "task": task["task"], "observation": observation, "recentActions": history[-4:],
-            "demonstrations": demonstrations(root),
+            "demonstrations": demos,
         })
         if not still_running(root, task, client):
             raise TaskEnded()
         if isinstance(decision.get("message"), str) and decision["message"].strip():
             return decision["message"].strip()
         segments = decision.get("segments")
-        if not isinstance(segments, list) or not segments:
+        policy = decision.get("policy")
+        if not isinstance(policy, str) and (not isinstance(segments, list) or not segments):
             raise RuntimeError("Codex returned no input or reply.")
         action_id = uuid.uuid4().hex
-        publish(root / "input.json", {"id": action_id, "taskId": task["id"], "segments": segments})
+        action = {"policy": policy} if isinstance(policy, str) else {"segments": segments}
+        publish(root / "input.json", {"id": action_id, "taskId": task["id"], **action})
         result = wait_for_result(root, task, client, action_id)
         frame = result.get("lastFrame", {})
+        if isinstance(policy, str):
+            after = frame.get("After", {})
+            if not after:
+                return f"本地脚本未执行：{result['status']}。{result.get('detail', '')}"
+            return (f"本地脚本结束（{result['status']}）。"
+                    f"移动 {result['movementTicks']}/{result['policyTicks']} tick，"
+                    f"起跳输入 {result['jumpPresses']} 次，"
+                    f"终点像素 ({after['X']:.1f}, {after['Y']:.1f})。")
         history.append({
             "input": segments, "status": result["status"], "after": frame.get("After"),
             "cursor": {axis: frame["Input"][axis] for axis in ("X", "Y")} if "Input" in frame else None,

@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using Jint;
 using Terraria;
 using Terraria.ID;
 using Terraria.ModLoader;
@@ -16,7 +17,9 @@ public sealed class InputLabPlayer : ModPlayer
     private record Input(bool Left, bool Right, bool Up, bool Down, bool Jump,
         bool UseItem, bool Interact, bool Grapple, int? Hotbar, float? X, float? Y, bool? SmartCursor);
     private record Segment(int Ticks, Input Input);
-    private record Request(string Id, Segment[] Segments, string? TaskId);
+    private record Request(string Id, Segment[]? Segments, string? TaskId, string? Policy);
+    private record PolicyStep(Input? Input, bool Done);
+    private static readonly JsonSerializerOptions InputJson = new() { PropertyNameCaseInsensitive = true };
     private record State(float X, float Y, float Vx, float Vy, int Life, bool Dead,
         int Hotbar, int ItemAnimation, int ItemTime, int[][] Inventory, Dictionary<int, string> ItemNames);
     private readonly record struct Cell(bool Active, int Type, int FrameX, int FrameY, int Slope,
@@ -29,6 +32,13 @@ public sealed class InputLabPlayer : ModPlayer
     private StreamWriter? recording;
     private string? demonstrationPath;
     private Request? request;
+    private Engine? policy;
+    private string? policyStop;
+    private int policyTicks;
+    private int movementTicks;
+    private int jumpPresses;
+    private float? firstJumpX;
+    private bool previousJump;
     private int segmentIndex;
     private int remaining;
     private Input? applied;
@@ -49,7 +59,7 @@ public sealed class InputLabPlayer : ModPlayer
         recording?.Dispose();
         recording = null;
         demonstrationPath = null;
-        request = null;
+        ClearRequest();
         root = null;
         applied = null;
         before = null;
@@ -119,7 +129,7 @@ public sealed class InputLabPlayer : ModPlayer
         if (root == null || Player != InputLabWorld.Bot)
             return;
         if (request?.TaskId is string owner && owner != InputLabWorld.TaskId)
-            request = null;
+            ClearRequest();
         if (request == null)
             ReadRequest();
         if (request == null)
@@ -129,8 +139,37 @@ public sealed class InputLabPlayer : ModPlayer
         }
         CaptureBefore();
         requestStart ??= before;
-        Apply(request.Segments[segmentIndex].Input);
+        Apply(policy == null ? request.Segments![segmentIndex].Input : NextPolicyInput());
         CaptureControls();
+    }
+
+    private Input NextPolicyInput()
+    {
+        var observation = JsonSerializer.Serialize(new { tick = policyTicks, state = before, terrain = view,
+            width = Player.width, height = Player.height });
+        try
+        {
+            var step = JsonSerializer.Deserialize<PolicyStep>(policy!.Invoke("__labStep", observation).AsString(), InputJson);
+            if (step?.Done == true)
+                policyStop = "policy_done";
+            else if (step?.Input is { } input && ValidInput(input))
+                return input;
+            else
+                policyStop = "invalid_policy_input";
+        }
+        catch (Exception error)
+        {
+            policyStop = "policy_error";
+            Persist("policy-error.json", new { request!.Id, error = error.Message });
+        }
+        return new(false, false, false, false, false, false, false, false, null, null, null, null);
+    }
+
+    private void ClearRequest()
+    {
+        request = null;
+        policy?.Dispose();
+        policy = null;
     }
 
     private void CaptureBefore()
@@ -165,15 +204,24 @@ public sealed class InputLabPlayer : ModPlayer
             recording?.WriteLine(JsonSerializer.Serialize(frame));
             if (request != null && changes.Length > 0)
                 requestChanges.Add(new { frame.Tick, changes });
-            if (request != null && --remaining == 0)
+            if (request != null && policy != null)
+            {
+                policyTicks++;
+                if (after.X != before.X || after.Y != before.Y) movementTicks++;
+                if (applied.Jump && !previousJump)
+                {
+                    jumpPresses++;
+                    firstJumpX ??= before.X;
+                }
+                previousJump = applied.Jump;
+                if (policyStop != null || policyTicks >= 1800)
+                    Finish(frame, policyStop ?? "policy_tick_limit");
+            }
+            else if (request != null && --remaining == 0)
             {
                 segmentIndex++;
-                if (segmentIndex == request.Segments.Length)
-                {
-                    Persist("result.json", new { request.Id, status = "finished", start = requestStart,
-                        lastFrame = frame, changesByTick = requestChanges, terrain = Terrain() });
-                    request = null;
-                }
+                if (segmentIndex == request.Segments!.Length)
+                    Finish(frame, "finished");
                 else
                     remaining = request.Segments[segmentIndex].Ticks;
             }
@@ -182,6 +230,14 @@ public sealed class InputLabPlayer : ModPlayer
         applied = null;
         if (Player == InputLabWorld.Bot && request == null && Main.GameUpdateCount % 15 == 0)
             PublishObservation();
+    }
+
+    private void Finish(Frame frame, string status)
+    {
+        Persist("result.json", new { request!.Id, status, start = requestStart,
+            lastFrame = frame, changesByTick = requestChanges, terrain = Terrain(),
+            policyTicks, movementTicks, jumpPresses, firstJumpX });
+        ClearRequest();
     }
 
     private void ReadRequest()
@@ -193,25 +249,40 @@ public sealed class InputLabPlayer : ModPlayer
         File.Delete(path);
         try
         {
-            var value = JsonSerializer.Deserialize<Request>(json, new JsonSerializerOptions
-            {
-                PropertyNameCaseInsensitive = true
-            });
+            var value = JsonSerializer.Deserialize<Request>(json, InputJson);
             if (value != null && value.TaskId != InputLabWorld.TaskId)
                 return;
             if (value == null || string.IsNullOrWhiteSpace(value.Id) ||
-                value.Segments is not { Length: > 0 and <= 32 } ||
-                value.Segments.Any(s => s?.Input == null || s.Ticks is < 1 or > 120 ||
-                    s.Input.Hotbar is < 0 or > 9 || s.Input.X.HasValue != s.Input.Y.HasValue ||
-                    (s.Input.X is float x && (!float.IsFinite(x) || x < 0 || x >= Main.maxTilesX * 16)) ||
-                    (s.Input.Y is float y && (!float.IsFinite(y) || y < 0 || y >= Main.maxTilesY * 16))))
+                (value.Policy != null
+                    ? value.Policy.Length is < 1 or > 12000 || value.Segments != null
+                    : value.Segments is not { Length: > 0 and <= 32 } ||
+                      value.Segments.Any(s => s?.Input == null || s.Ticks is < 1 or > 120 || !ValidInput(s.Input))))
             {
                 Persist("result.json", new { id = value?.Id, status = "invalid_input" });
                 return;
             }
             request = value;
+            if (value.Policy != null)
+            {
+                try
+                {
+                    policy = new Engine(options => options.Strict().MaxStatements(4000).LimitMemory(8_000_000)
+                        .TimeoutInterval(TimeSpan.FromMilliseconds(20)));
+                    policy.Execute(value.Policy + "\nfunction __labStep(encoded) { return JSON.stringify(step(JSON.parse(encoded))); }");
+                }
+                catch (Exception error)
+                {
+                    Persist("result.json", new { value.Id, status = "invalid_policy", detail = error.Message });
+                    ClearRequest();
+                    return;
+                }
+            }
             segmentIndex = 0;
-            remaining = value.Segments[0].Ticks;
+            remaining = value.Segments?[0].Ticks ?? 0;
+            policyStop = null;
+            policyTicks = movementTicks = jumpPresses = 0;
+            firstJumpX = null;
+            previousJump = false;
             requestStart = null;
             requestChanges.Clear();
         }
@@ -220,6 +291,11 @@ public sealed class InputLabPlayer : ModPlayer
             Persist("result.json", new { status = "invalid_json" });
         }
     }
+
+    private static bool ValidInput(Input input) => input.Hotbar is not (< 0 or > 9)
+        && input.X.HasValue == input.Y.HasValue
+        && (input.X is not float x || float.IsFinite(x) && x >= 0 && x < Main.maxTilesX * 16)
+        && (input.Y is not float y || float.IsFinite(y) && y >= 0 && y < Main.maxTilesY * 16);
 
     private bool previousInteract;
 

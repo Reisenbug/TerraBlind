@@ -17,11 +17,14 @@ public sealed class Probe : ModSystem
     string root;
     object moveResult;
     readonly bool[] placement = new bool[4];
+    bool policyCheck;
+    int run;
 
     public override void Load()
     {
         root = Environment.GetEnvironmentVariable("TB_INPUT_LAB");
-        if (!string.IsNullOrEmpty(root) && Terraria.Program.LaunchParameters.ContainsKey("-inputlabprobe"))
+        policyCheck = Terraria.Program.LaunchParameters.ContainsKey("-inputlabpolicy");
+        if (!string.IsNullOrEmpty(root) && (policyCheck || Terraria.Program.LaunchParameters.ContainsKey("-inputlabprobe")))
             On_Main.Update += OpenWorld;
     }
 
@@ -43,6 +46,11 @@ public sealed class Probe : ModSystem
         if (!opened || Main.gameMenu || TerraBlind.HostedBot.Player is not { } bot) return;
         var human = Main.LocalPlayer;
         foreach (var npc in Main.npc) if (npc.active) npc.active = false;
+        if (policyCheck)
+        {
+            RunPolicyCheck(human, bot);
+            return;
+        }
         if (++tick == 1)
         {
             Main.autoPause = false;
@@ -149,6 +157,50 @@ public sealed class Probe : ModSystem
             WorldFile.SaveWorld();
             Main.instance.Exit();
         }
+    }
+
+    void RunPolicyCheck(Player human, Player bot)
+    {
+        string resultPath = Path.Combine(root, "result.json");
+        if (run > 0 && File.Exists(resultPath))
+        {
+            using var receipt = JsonDocument.Parse(File.ReadAllText(resultPath));
+            if (receipt.RootElement.GetProperty("Id").GetString() != "policy-" + run) return;
+            File.Copy(resultPath, Path.Combine(root, $"policy-{run}.json"), true);
+            Console.WriteLine($"INPUT_LAB_POLICY_RECEIPT run={run} end={bot.position}");
+            File.Delete(resultPath);
+            if (run == 2)
+            {
+                Main.instance.Exit();
+                return;
+            }
+            tick = 0;
+        }
+        if (++tick == 1)
+        {
+            Main.autoPause = false;
+            baseX = Main.spawnTileX - 22;
+            floor = Main.spawnTileY + 4;
+            for (int x = baseX; x <= baseX + 44; x++)
+                for (int y = floor - 10; y <= floor; y++)
+                {
+                    var tile = Main.tile[x, y];
+                    tile.ClearEverything();
+                    if (y != floor && y != floor - 10 && x != baseX && x != baseX + 44 &&
+                        (x != baseX + (run == 0 ? 12 : 18) || y != floor - 1)) continue;
+                    tile.HasTile = true;
+                    tile.TileType = TileID.Stone;
+                }
+            bot.position = new Vector2((baseX + 5) * 16, floor * 16 - bot.height);
+            human.position = new Vector2((baseX + 41) * 16, floor * 16 - human.height);
+            human.velocity = bot.velocity = Vector2.Zero;
+        }
+        if (tick < 25 || !File.Exists(Path.Combine(root, "policy.js"))) return;
+        if (run > 0 && tick > 25) return;
+
+        string code = "const goalX = " + ((baseX + 30) * 16) + ";\n" +
+            File.ReadAllText(Path.Combine(root, "policy.js"));
+        Send(new { id = "policy-" + ++run, policy = code });
     }
 
     void Send(object request)

@@ -46,11 +46,17 @@ The runner sends the task, bot state and recent effects to Codex. Codex can read
 
 启动器把任务、Bot 观测和近期变化交给 Codex。Codex 可读取示范文件，返回一批按键输入或一条回复。启动器下发按键并等待游戏结果，然后继续下一轮。每次提交最多 30 轮决策。
 
+Continuous movement can use a JavaScript policy instead of repeated model calls. The model returns `{"policy":"function step(o) { ... }"}`. The bot invokes it once per tick with its current position, velocity, dimensions and local tiles. The script returns `{input:{right:true}}` or `{done:true}`. The receipt reports the measured position, moving ticks, jump presses and the first jump position. A script can run for up to 1800 ticks per submission.
+
+连续行动可以由模型一次生成 JavaScript 控制脚本。脚本每 tick 读取 Bot 的位置、速度、尺寸和地形，输出基础输入。回执记录实际终点、移动 tick 数、跳跃输入次数和第一次起跳的位置。启动器每个任务只提取一次示范的按键变化和轨迹采样，原始逐 tick 记录仍可读取。
+
 ## Mirrored slopes / 镜像斜坡
 
 `../InputLabProbe` is the isolated client fixture. Build it into a temporary save directory and enable it alongside TerraBlind. Put a copy of a world at `Worlds/Checks.wld`, set `TB_INPUT_LAB` to a fresh absolute path, and launch with `-inputlabprobe`. It writes `probe.json` with the actor IDs, travel distance, wood count, and the four ground/elevated placement results. The saved world retains both slopes and clears the test placements.
 
 将测试模组和 TerraBlind 放进同一个隔离存档目录，将测试世界副本命名为 `Worlds/Checks.wld`，设置 `TB_INPUT_LAB` 后加 `-inputlabprobe` 启动。结果在 `probe.json`。保存的地图保留两处斜坡并清除测试放下的木块，可供玩家演示。
+
+For the continuous-input check, launch the same fixture with `-inputlabpolicy` instead. Place the generated JavaScript in `policy.js` inside the input directory. The fixture supplies `goalX` and runs the same script twice, moving the obstacle six tiles on the second run. Compare `policy-1.json` and `policy-2.json` for the actual endpoint and first jump position.
 
 ## Reese study / Reese 调查
 
