@@ -7448,7 +7448,9 @@ public sealed partial class BehaviorTrial : ModSystem
                 Console.WriteLine($"HOSTED_QUEEN_NATIVE_SPAWN distance_px={Vector2.Distance(bot.Center, Main.npc[index].Center):0}");
                 if (Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN_JEV_ONLY") == "1")
                 {
-                    Main.playerInventory = false;
+                    typeof(HostedBot).GetMethod("RunAsActor", HiddenStatic, null,
+                        new[] { typeof(Player), typeof(Action) }, null)
+                        .Invoke(null, new object[] { bot, (Action)(() => Main.playerInventory = false) });
                     CombatLoadout.PreferredType = ItemID.ThornChakram;
                     Dodge.MovementReserveScale = .25f;
                     Dodge.Enabled = Combat.Enabled = true;
