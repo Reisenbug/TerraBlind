@@ -144,6 +144,18 @@ namespace TerraBlind
 
 			_stepFrames++; _totalFrames++;
 			if (_totalFrames > _timeout) { Finish("timeout"); return; }
+			if (s.HasCursor)
+			{
+				long x = (long)(s.CursorFrozen ? _frozenCx : OriginCx(p)) + s.CurDx;
+				long y = (long)(s.CursorFrozen ? _frozenCy : OriginCy(p)) + s.CurDy;
+				if (x < 0 || x >= Main.maxTilesX || y < 0 || y >= Main.maxTilesY)
+				{
+					_why.Add($"cursor_out_of_world: ({x},{y}); at and rel are tile offsets from the player's origin");
+					Finish("no_progress");
+					return;
+				}
+				_curWx = (int)x; _curWy = (int)y;
+			}
 
 			// SLOT, selectedItem only holds 0-9, so a backpack slot must be swapped into the hotbar first (same trick
 			// as ItemUseCoordinator: prefer an empty hotbar slot, else displace slot 0).
@@ -165,13 +177,7 @@ namespace TerraBlind
 			// CURSOR, resolve the target cell and point the mouse at its centre. "rel" recomputes the origin every
 			// frame (the aim follows the player, e.g. always 4 above the feet while climbing); "at" uses the origin
 			// frozen at step start (the aim stays on one world cell while the player moves).
-			if (s.HasCursor)
-			{
-				int ox = s.CursorFrozen ? _frozenCx : OriginCx(p);
-				int oy = s.CursorFrozen ? _frozenCy : OriginCy(p);
-				_curWx = ox + s.CurDx; _curWy = oy + s.CurDy;
-				Cursor.AimTile(_curWx, _curWy);
-			}
+			if (s.HasCursor) Cursor.AimTile(_curWx, _curWy);
 
 			// KEYS, written raw into the vanilla control fields. controlDown here is the real platform fall-through
 			// (Player.cs `bool fallThrough = controlDown`), instant, no hold timer involved.
