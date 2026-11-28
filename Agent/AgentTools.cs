@@ -3094,11 +3094,12 @@ public static partial class AgentTools
                     result["program"] = new JsonObject { ["name"] = program["name"].DeepClone(), ["revision"] = program["revision"].DeepClone() };
                 if (Text(args, "task_node") != "") result["task_node"] = args["task_node"].DeepClone();
                 if (recoveryBaseline != null && Bool(result, "ok") && Bool(result, "input_effects") && result["failure"] == null
-                    && result["value"] is JsonObject handoff
-                    && (transientWorkflow ? Text(handoff, "status") == "yield" : Text(handoff, "status") == "continue")
-                    && handoff["wake"] == null && handoff["blocked"] == null && handoff["error"] == null
-                    && handoff["reason"] == null && handoff["outcome"] == null && handoff["ok"] == null && handoff["done"] == null
-                    && handoff["continue_after"] == null && handoff["handle"] == null)
+                    && (!transientWorkflow && result["value"] == null
+                        || result["value"] is JsonObject handoff
+                        && (transientWorkflow ? Text(handoff, "status") == "yield" : Text(handoff, "status") == "continue")
+                        && handoff["wake"] == null && handoff["blocked"] == null && handoff["error"] == null
+                        && handoff["reason"] == null && handoff["outcome"] == null && handoff["ok"] == null && handoff["done"] == null
+                        && handoff["continue_after"] == null && handoff["handle"] == null))
                     await NativeAgent.OnMain(() =>
                     {
                         string nodeId = Text(args, "task_node");

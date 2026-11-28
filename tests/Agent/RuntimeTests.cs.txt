@@ -6346,7 +6346,7 @@ static class RuntimeTests
         var previous = HttpServerSystem.Handler;
         try
         {
-            foreach (string scenario in new[] { "progress", "unchanged", "blocked", "main-progress", "main-unchanged" })
+            foreach (string scenario in new[] { "progress", "unchanged", "blocked", "main-progress", "main-unchanged", "main-implicit", "main-implicit-unchanged" })
             {
                 AgentTools.Actions.Reset(); AgentTools.Plan.Reset(); AgentTools.Workflows.Clear(); AgentTools.NewTask();
                 Game.LocalPlayer.statLifeMax = 100;
@@ -6368,7 +6368,8 @@ static class RuntimeTests
                 if (main)
                 {
                     request["steps"][0]["conditions"][0]["count"] = 140;
-                    request["steps"][0]["script"] = "tool('nav_to',{x:12,y:34}); return {status:'continue'};";
+                    request["steps"][0]["script"] = "tool('nav_to',{x:12,y:34});"
+                        + (scenario.StartsWith("main-implicit", StringComparison.Ordinal) ? "" : "return {status:'continue'};");
                 }
                 AgentTools.Plan.Create(request, AgentTaskEvidence.Measure);
                 var arguments = new JsonObject { ["task_node"] = "prepare", ["background"] = true };
@@ -6381,7 +6382,7 @@ static class RuntimeTests
                 var started = JsonNode.Parse(await Execute(AgentTools.Execute("run_script", arguments, default)));
                 await PumpUntil(() => !AgentTools.Actions.HasPrimaryControl);
                 var completed = await Execute(AgentTools.Actions.Query(started["handle"].ToString(), 0, default));
-                bool continueSaved = scenario is "progress" or "main-progress";
+                bool continueSaved = scenario is "progress" or "main-progress" or "main-implicit";
                 Check(completed["status"]?.ToString() == (continueSaved || main ? "completed" : "failed")
                     && (completed["result"]?["resume_saved_node"]?.GetValue<bool>() == true) == continueSaved,
                     "temporary yield was misclassified: " + completed);
