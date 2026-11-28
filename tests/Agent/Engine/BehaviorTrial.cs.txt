@@ -7370,16 +7370,14 @@ public sealed partial class BehaviorTrial : ModSystem
                     {
                         if (!WorldGen.InWorld(x, y, 4)) break;
                         Tile tile = Main.tile[x, y];
-                        if (tile.HasTile && Main.tileSolid[tile.TileType] && !Main.tileSolidTop[tile.TileType]) break;
-                        if (tile.LiquidType != LiquidID.Honey || tile.LiquidAmount == 0) continue;
-                        if (!tile.HasTile)
-                        {
-                            tile.LiquidAmount = 0;
-                            tile.ResetToType(TileID.Stone);
-                            WorldGen.SquareTileFrame(x, y);
-                            covered++;
-                        }
-                        break;
+                        Tile above = Main.tile[x, y - 1];
+                        if (tile.HasTile || tile.LiquidType != LiquidID.Honey || tile.LiquidAmount == 0
+                            || above.LiquidType == LiquidID.Honey && above.LiquidAmount > 0
+                            || above.HasTile && Main.tileSolid[above.TileType] && !Main.tileSolidTop[above.TileType]) continue;
+                        tile.LiquidAmount = 0;
+                        tile.ResetToType(TileID.Stone);
+                        WorldGen.SquareTileFrame(x, y);
+                        covered++;
                     }
                     if (covered == 0) throw new InvalidOperationException("no exposed honey to cover");
                     Console.WriteLine($"HOSTED_QUEEN_SOLID_COVER tiles={covered}");
