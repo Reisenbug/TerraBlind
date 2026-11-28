@@ -865,6 +865,7 @@ public static partial class AgentTools
         if (token.IsCancellationRequested || !Plan.RequiresNodeExecution || !continuation.IsCompleted
             || Manual.On || !p.active || p.dead || p.suffocating || Main.gamePaused || PvpDuel.Active
             || Actions.HasPrimaryControl || ControlSession.PrimaryActive || Volatile.Read(ref pendingPrimaryActions) > 0
+            || Volatile.Read(ref idleInput) != null
             || Volatile.Read(ref actionScripts) > 0 || ContactEscapeActive
             || RecedingNav.Active || ActExecutor.IsActive || FrameProgram.Active || Actions.CurrentNodeWork().Paused
             || Main.npc.Any(n => n is { active: true, boss: true } && Math.Abs(n.Center.X - p.Center.X) < 3200
@@ -2368,7 +2369,7 @@ public static partial class AgentTools
                 : await CombatForecast.Refresh(args, () => CombatAssessment(25), token);
             if (Text(args, "status") == "combat_preparing") return args.ToJsonString();
             if (Text(args, "error") == "combat_candidate_no_handoff_prefix"
-                && reactions?.Handling == true && reactions.BeforeAction != null)
+                && reactions?.Handling == true && reactions.BeforeAction != null && !idlePolicy.Value)
             {
                 await reactions.BeforeAction(name, requested, token);
                 DiagLog.Write("[combat_handoff_pause] " + requested["combat_candidate"].ToJsonString());
@@ -2376,9 +2377,35 @@ public static partial class AgentTools
             }
             if (Rejected(args)) return args.ToJsonString();
         }
-        if (reactions?.Handling == true && AgentControlSession.ActionTool(name) && reactions.BeforeAction != null)
-            await reactions.BeforeAction(name, args, token);
-        if (reactions?.Handling == true) return await Execute(name, args, token);
+        if (reactions?.Handling == true)
+        {
+            if (!AgentControlSession.ActionTool(name) || ReadsHousing(name, args)) return await Execute(name, args, token);
+            if (!idlePolicy.Value)
+            {
+                if (reactions.BeforeAction != null) await reactions.BeforeAction(name, args, token);
+                return await Execute(name, args, token);
+            }
+            var claim = await NativeAgent.OnMain(() =>
+            {
+                lock (idleInputGate)
+                {
+                    if (pendingPrimaryActions != 0 || idleInput != null || Main.LocalPlayer.dead
+                        || Manual.On || ContactEscapeActive || ControlSession.PrimaryActive || Actions.HasPrimaryControl
+                        || RecedingNav.Active || ActExecutor.IsActive || FrameProgram.Active) return null;
+                    return idleInput = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                }
+            }, token);
+            if (claim == null) return "{\"outcome\":\"input_yielded_to_primary\"}";
+            try { return await Execute(name, args, token); }
+            finally
+            {
+                lock (idleInputGate)
+                {
+                    idleInput = null;
+                    claim.TrySetResult(true);
+                }
+            }
+        }
         if (!ActionTasks.Supports(name))
             return await ExecuteWithTaskPolicy(name, args, name is "action_start" or "action_queue" || name == "action_control" && Text(args, "command") == "resume" ? root : token);
         if (name != "fight" && string.IsNullOrEmpty(ActionTasks.NodeContext.Value)
@@ -2420,15 +2447,25 @@ public static partial class AgentTools
         }
     }
 
+    static readonly object idleInputGate = new();
+    static readonly AsyncLocal<bool> idlePolicy = new();
+    static TaskCompletionSource<bool> idleInput;
     static int pendingPrimaryActions;
     static async Task<string> ExecuteWithTaskPolicy(string name, JsonObject args, CancellationToken token)
     {
-        bool primary = AgentControlSession.ActionTool(name) && AgentScript.CurrentReactions.Value?.Handling != true;
-        if (primary) Interlocked.Increment(ref pendingPrimaryActions);
+        bool primary = name != "fight" && AgentControlSession.ActionTool(name) && !ReadsHousing(name, args)
+            && AgentScript.CurrentReactions.Value?.Handling != true;
+        Task release = null;
+        if (primary)
+            lock (idleInputGate)
+            {
+                pendingPrimaryActions++;
+                release = idleInput?.Task;
+            }
         try
         {
-            if (primary) await NativeAgent.IdleReaction.WaitAsync(token);
-            if (primary && name != "gather")
+            if (release != null) await release.WaitAsync(token);
+            if (primary && name != "gather" && !RequiresContinuousGoal)
                 await ReactAtBoundary(token, context: new JsonObject { ["tool"] = name, ["args"] = args.DeepClone() });
             string output = await Execute(name, args, token);
             var local = AgentScript.CurrentReactions.Value;
@@ -2474,7 +2511,7 @@ public static partial class AgentTools
             }
             return output;
         }
-        finally { if (primary) Interlocked.Decrement(ref pendingPrimaryActions); }
+        finally { if (primary) lock (idleInputGate) pendingPrimaryActions--; }
     }
 
     internal static async Task ReactWhileIdle(CancellationToken token)
@@ -2491,8 +2528,9 @@ public static partial class AgentTools
             if (node == null) return;
             string previous = ActionTasks.NodeContext.Value;
             ActionTasks.NodeContext.Value = node;
+            idlePolicy.Value = true;
             try { await ReactAtBoundary(token, context: new JsonObject { ["tool"] = "idle" }); }
-            finally { ActionTasks.NodeContext.Value = previous; }
+            finally { idlePolicy.Value = false; ActionTasks.NodeContext.Value = previous; }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception error)

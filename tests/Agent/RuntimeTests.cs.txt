@@ -915,6 +915,53 @@ static class RuntimeTests
             HttpServerSystem.Handler = previousHandler; Manual.On = previousManual;
         }
         Console.WriteLine("PASS: idle action continuation runs independently of the observation timer");
+        await TestPrimaryStartsDuringIdleObservation();
+    }
+
+    static async Task TestPrimaryStartsDuringIdleObservation()
+    {
+        AgentTools.NewTask(); AgentTools.Actions.Reset(); AgentTools.Plan.Reset();
+        var previous = HttpServerSystem.Handler;
+        var idleField = typeof(NativeAgent).GetField("_idleReaction", BindingFlags.Instance | BindingFlags.NonPublic);
+        var previousIdle = idleField.GetValue(Agent);
+        bool manual = Manual.On;
+        using var lifecycle = new CancellationTokenSource();
+        Task observer = Task.CompletedTask;
+        int navigation = 0, reactionMoves = 0;
+        try
+        {
+            Manual.On = false;
+            HttpServerSystem.Handler = (path, _) =>
+            {
+                if (path == "/nav_recede") navigation++;
+                if (path == "/act") reactionMoves++;
+                return (200, path is "/fight_active" ? "{\"active\":true}"
+                    : path is "/nav_recede_done" ? "{\"done\":false}" : "{}");
+            };
+            string attack = AgentTools.Actions.Start("fight", new JsonObject { ["seconds"] = 30d }, lifecycle.Token)["handle"].ToString();
+            string source = "on('tick',()=>{tool('action_query',{handle:" + JsonValue.Create(attack).ToJsonString()
+                + ",wait_ms:1000});tool('act',{steps:[{keys:['right'],until:{frames:1}}]});return {handled:true};});";
+            await Execute(AgentTools.Execute("task_policy", new JsonObject
+                { ["operation"] = "set", ["expected_revision"] = 0, ["code"] = source }, lifecycle.Token));
+            observer = AgentTools.ReactWhileIdle(lifecycle.Token);
+            idleField.SetValue(Agent, observer);
+            await PumpUntil(() => AgentTools.QueriesInFlight > 0 || observer.IsCompleted);
+            Check(!observer.IsCompleted, "idle policy did not enter its pending observation");
+            AgentTools.Actions.Start("nav_to", new JsonObject { ["x"] = 12, ["y"] = 34 }, lifecycle.Token);
+            await PumpUntil(() => navigation > 0);
+            Check(!observer.IsCompleted, "primary navigation waited for read-only idle policy work");
+            await PumpUntil(() => observer.IsCompleted);
+            Check(reactionMoves == 0, "stale idle reaction took input from the newly started action");
+            Console.WriteLine("PASS: primary input starts while idle policy observes and rejects its stale takeover");
+        }
+        finally
+        {
+            lifecycle.Cancel(); AgentTools.Stop();
+            await PumpUntil(() => observer.IsCompleted && !AgentTools.Actions.HasActive);
+            AgentTools.Actions.Reset(); AgentTools.Plan.Reset();
+            idleField.SetValue(Agent, previousIdle);
+            HttpServerSystem.Handler = previous; Manual.On = manual;
+        }
     }
 
     public static async Task QueryHandoff()
