@@ -657,6 +657,20 @@ public static partial class AgentTools
 
     static bool RequiresContinuousGoal => NativeAgent.ContinuousGoalActive;
 
+    static JsonObject WithUpcomingPreparation(JsonObject plan)
+    {
+        if (!RequiresContinuousGoal || !Plan.RequiresNodeExecution) return plan;
+        var nodes = Plan.PreparationNodes(Actions.ActiveNode ?? Plan.CurrentNodeId,
+            AgentTaskEvidence.Measure, prefetchFollowing: true);
+        if (nodes.Count > 0)
+            plan["prepare_before_handoff"] = new JsonObject
+            {
+                ["nodes"] = nodes,
+                ["instruction"] = "Start or retain the current action, then use task_plan_patch to prepare script and on_failure for these nodes while it runs."
+            };
+        return plan;
+    }
+
     internal static void ValidateGoalActionNode(JsonObject node, JsonObject previous = null)
     {
         if (!HasGoalActionPolicy(node, previous))
@@ -3477,7 +3491,7 @@ public static partial class AgentTools
                                 ValidateGoalActionNode(change, existing.OfType<JsonObject>().FirstOrDefault(n => Text(n, "id") == Text(change, "id")));
                         }
                         Plan.Revise(AgentCatalog.ResolvePlanTypes(args), AgentTaskEvidence.Measure);
-                        return Plan.Summary();
+                        return WithUpcomingPreparation(Plan.Summary());
                     }, token);
                     break;
                 }
@@ -3577,7 +3591,7 @@ public static partial class AgentTools
                 {
                     bool continuous = RequiresContinuousGoal;
                     if (continuous && Text(args, "mode") != "dag") throw new ArgumentException("active_goal_requires_dag");
-                    return Plan.Create(AgentCatalog.ResolvePlanTypes(args), AgentTaskEvidence.Measure, continuous);
+                    return WithUpcomingPreparation(Plan.Create(AgentCatalog.ResolvePlanTypes(args), AgentTaskEvidence.Measure, continuous));
                 }, token);
                 break;
             case "task_step":
