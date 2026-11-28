@@ -201,7 +201,7 @@ public sealed class GameSensor : ICombatSensor
         return best;
     }
 
-    internal static int? DryFiringStep(Player player, Vector2 target, int direction)
+    internal static int? DryFiringStep(Player player, Vector2 target, int direction, float range = float.PositiveInfinity)
     {
         if (player.velocity.Y != 0 || player.honeyWet || player.lavaWet) return null;
         int firstX = (int)(player.Center.X / 16f);
@@ -219,7 +219,8 @@ public sealed class GameSensor : ICombatSensor
             for (int ty = (int)position.Y / 16; ty < y; ty++)
                 if (Main.tile[tx, ty].LiquidAmount > 0) return null;
             Vector2 origin = player.MountedCenter + (position - player.position);
-            if (Collision.CanHitLine(origin, 1, 1, target, 1, 1)) return step;
+            if (Vector2.DistanceSquared(origin, target) <= range * range &&
+                Collision.CanHitLine(origin, 1, 1, target, 1, 1)) return step;
         }
         return null;
     }

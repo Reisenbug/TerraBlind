@@ -191,13 +191,32 @@ namespace TerraBlind
 				return;
 			}
 			var action = localEscape ? _localEscapeAction : Action;
+			bool reposition = !localEscape && action.Direction == Dir.Stay
+				&& Combat.Enabled && AgentPermissions.CanAttack(delegated: true)
+				&& AttackState == "no firing solution"
+				&& TryDryFiringStep(p, boss, out action);
+			if (!reposition) action = localEscape ? _localEscapeAction : Action;
 
 			// 羽落要按住 up,所以也拿 Vertical
 			if (!AxisLock.Take(Owner, Ax.Move | Ax.Jump | Ax.Vertical, () => Enabled))
 			{ Gate("Move axis taken by " + AxisLock.Held(Ax.Move)); _movement.Release(p); _appliedAction = DodgeAction.Idle; _lastApplied = ""; return; }
 
-			Gate(localEscape ? "local honey escape" : $"driving {boss.TypeName} {dist}格 act={action.Direction}/{action.Horizontal}/{action.Vertical}");
+			Gate(localEscape ? "local honey escape" : reposition ? "local firing step"
+				: $"driving {boss.TypeName} {dist}格 act={action.Direction}/{action.Horizontal}/{action.Vertical}");
 			Drive(p, boss, dist, action);
+		}
+
+		static bool TryDryFiringStep(Player p, NPC boss, out DodgeAction action)
+		{
+			action = DodgeAction.Idle;
+			float range = p.HeldItem.shoot == ProjectileID.ThornChakram
+				? p.HeldItem.shootSpeed * 30 : float.PositiveInfinity;
+			int? left = Port.GameSensor.DryFiringStep(p, boss.Center, -1, range);
+			int? right = Port.GameSensor.DryFiringStep(p, boss.Center, 1, range);
+			if (!left.HasValue && !right.HasValue) return false;
+			action = new DodgeAction(left.HasValue && (!right.HasValue || left.Value <= right.Value) ? Dir.Left : Dir.Right,
+				Size.Small, Size.None);
+			return true;
 		}
 
 		// 写 HUD 状态,变了才进日志
