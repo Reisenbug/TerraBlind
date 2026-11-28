@@ -169,13 +169,13 @@ public sealed class ThinkingPause : ModSystem
         longestUncoveredRun = Math.Max(longestUncoveredRun, uncoveredRun);
         if (uncoveredRun == 7)
             DiagLog.Write($"[agent_uncovered_frames] tick={Main.GameUpdateCount} run={uncoveredRun} tool={AgentTools.ControlSession.Tool} nav={RecedingNav.Active} field_ready={RecedingNav.FieldReady} mine={MineCoordinator.IsActive} use_item={ItemUseCoordinator.IsActive} status={NativeAgent.Status}");
-        ObserveStationary(stationary && !Main.gameMenu && !Manual.On && player.active && !player.dead
+        ObserveStationary(player, stationary && !Main.gameMenu && !Manual.On && player.active && !player.dead
             && player.itemAnimation == 0 && player.itemTime == 0
             && (NativeAgent.WorkPending || AgentTools.Actions.HasActive || AgentTools.ControlSession.Active || RecedingNav.Active));
         previousPosition = player.position; positionKnown = true;
     }
 
-    static void ObserveStationary(bool waiting)
+    static void ObserveStationary(Player player, bool waiting)
     {
         if (!waiting)
         {
@@ -192,12 +192,15 @@ public sealed class ThinkingPause : ModSystem
             : "Waiting for the next prepared action";
         if (stationaryLogged || Stopwatch.GetElapsedTime(stationarySince).TotalSeconds < 2) return;
         stationaryLogged = true;
-        DiagLog.Write($"[agent_stationary] reason={stationaryReason} nav_goal={RecedingNav.DisplayGoal} status={NativeAgent.Status}");
+        var nav = RecedingNav.Active
+            ? $" nav_last_tick={RecedingNav.LastDrivenTick} tick={Main.GameUpdateCount} actor={player.whoAmI} position={player.position} velocity={player.velocity} axes={AxisLock.Dump()}"
+            : "";
+        DiagLog.Write($"[agent_stationary] reason={stationaryReason} nav_goal={RecedingNav.DisplayGoal} status={NativeAgent.Status}{nav}");
     }
 
     static string NavigationWait()
     {
-        if (!string.IsNullOrEmpty(RecedingNav.MovementWaitOwner)) return "Movement held by " + RecedingNav.MovementWaitOwner;
+        if (!string.IsNullOrEmpty(RecedingNav.MovementWaitOwner)) return "Waiting for navigation controls: " + RecedingNav.MovementWaitOwner;
         if (!RecedingNav.FieldReady) return "Building navigation field";
         if (LegacyNativePrediction.Computing) return "Simulating a movement segment";
         if (TrapEscape.Busy) return "Searching for a local escape";

@@ -186,6 +186,7 @@ namespace TerraBlind
         internal static bool ComputingRoute => Active && (fieldJob is { IsCompleted: false } || TrapEscape.Computing);
         static int _fieldGeneration;
         internal static bool FieldReady => fieldJob is { IsCompletedSuccessfully: true, Result: true };
+        internal static ulong LastDrivenTick { get; private set; }
         static long _startedAt;
         static bool _startupWalkReported, _startupSegment;
         static (Vector2 Position, Vector2 Velocity, int Terrain, int Mobility, long Policy)? _noStartupPath;
@@ -556,6 +557,7 @@ namespace TerraBlind
         static void TickInner()
         {
             if (!Active) return;
+            LastDrivenTick = Main.GameUpdateCount;
             var p = Main.LocalPlayer;
             if (p == null || !p.active) { Stop(); return; }
             if (hazards == null && AvoidPressurePlates && TerrainInspection.NavigationHazard(pressureOnly: true) is { } plates)
@@ -572,10 +574,11 @@ namespace TerraBlind
             if (!AxisLock.Take(Owner, Ax.Move | Ax.Jump | Ax.Vertical | Ax.Use, () => Active))
             {
                 LegacyMovementLookahead.Reset();
-                if (_waitOn != AxisLock.Held(Ax.Move))
+                string blocker = AxisLock.Dump();
+                if (_waitOn != blocker)
                 {
-                    _waitOn = AxisLock.Held(Ax.Move);
-                    DiagLog.Write($"[recede] 等 {_waitOn} 放开控制权 ({AxisLock.Dump()})");
+                    _waitOn = blocker;
+                    DiagLog.Write($"[recede] waiting for control axes: {_waitOn}");
                 }
                 return;
             }
