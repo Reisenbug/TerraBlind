@@ -49,6 +49,32 @@ public sealed class HostedQueenProof : GlobalNPC
     }
 }
 
+public sealed class HostedQueenDeathGate : ModPlayer
+{
+    internal static bool Armed;
+
+    public override bool IsLoadingEnabled(Mod mod) => BehaviorTrial.HostedQueenRun;
+
+    public override void Kill(double damage, int hitDirection, bool pvp, PlayerDeathReason source)
+    {
+        if (!Armed || Player != HostedBot.Player) return;
+        var result = new JsonObject
+        {
+            ["ok"] = false,
+            ["detail"] = "Bot died in Queen Bee trial; client exited in the death hook.",
+            ["tick"] = Main.GameUpdateCount,
+            ["bot"] = Player.whoAmI,
+            ["npc_index"] = source.SourceNPCIndex,
+            ["x"] = Player.Center.X / 16f,
+            ["y"] = Player.Center.Y / 16f
+        };
+        Console.WriteLine("HOSTED_QUEEN_BOT_DEATH " + result.ToJsonString());
+        Console.Out.Flush();
+        try { File.WriteAllText(Path.Combine(Main.SavePath, "agent-engine-result.json"), result.ToJsonString()); }
+        finally { Environment.Exit(1); }
+    }
+}
+
 public sealed partial class BehaviorTrial : ModSystem
 {
     readonly ConcurrentQueue<Action> queue = new();
@@ -7384,6 +7410,7 @@ public sealed partial class BehaviorTrial : ModSystem
         int deathsBeforeFight = await OnMain(() =>
         {
             var bot = setup.Bot;
+            HostedQueenDeathGate.Armed = true;
             if (combatOnly)
             {
                 if (!setup.Resumed || bot.dead || bot.ConsumedLifeCrystals < 10 || bot.CountItem(ItemID.ThornChakram) == 0)
