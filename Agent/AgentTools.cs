@@ -1361,7 +1361,11 @@ public static partial class AgentTools
                         if (plan["ready_steps"].AsArray().Any(n => n?.ToString() == next)) plan = Plan.Advance(next, AgentTaskEvidence.Measure);
                         if (plan["steps"].AsArray().Any(n => n["id"]?.ToString() == next && n["status"]?.ToString() == "completed"))
                             pendingNode = NextPreparedNode(plan);
-                        else if (returned?["resume_saved_node"]?.GetValue<bool>() == true) pendingNode = next;
+                        else if (Bool(returned, "resume_saved_node") && step?["workflow"] is JsonValue verifiedWorkflow)
+                        {
+                            deferredNodes.Remove(verifiedWorkflow.ToString());
+                            pendingNode = next;
+                        }
                         else if (ExplicitContinuation(value) && !continuing
                             && UntriedReadySteps(plan).FirstOrDefault(node => node["id"]?.ToString() != next) is JsonNode parallel)
                         {
@@ -1375,7 +1379,10 @@ public static partial class AgentTools
                             && !Watches.BlocksRecoveryFor(next)
                             && (!Workflows.TryGetValue(step["workflow"].ToString(), out var saved)
                                 || !saved.Snapshot()["steps"].AsArray().Any(s => s["status"]?.ToString() == "uncertain")))
+                        {
+                            deferredNodes.Remove(step["workflow"].ToString());
                             pendingNode = next;
+                        }
                         else if (!continuing)
                         {
                             if (TryDeferNode(next, returned) is string sibling)
