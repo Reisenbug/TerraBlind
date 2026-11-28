@@ -4272,6 +4272,24 @@ static class ScriptTests
         Console.WriteLine("PASS: compact API index retrieves exact full schemas on demand without mutating registration");
         Console.WriteLine($"API_CONTEXT instructions_chars={instructions.Length} full_schema_chars={definitions.ToJsonString(AgentTools.ModelJson).Length}");
         var activityProgress = new ScriptProgress();
+        var reviewTools = new List<string>();
+        var backgroundReview = await AgentScript.Run(
+            "tool('gather',{});tool('decision_point',{reason:'source unreachable'});return tool('nav_to',{x:12,y:34});",
+            5, (_, _) => { }, (name, _, _) =>
+            {
+                reviewTools.Add(name);
+                return Task.FromResult(name switch
+                {
+                    "gather" => "{\"outcome\":\"no_progress\"}",
+                    "decision_point" => "{\"status\":\"review_queued\",\"continue_script\":true}",
+                    _ => "{\"done\":true}"
+                });
+            }, _ => Task.CompletedTask, default);
+        Check(reviewTools.SequenceEqual(new[] { "gather", "decision_point", "nav_to" })
+            && backgroundReview["value"]?["done"]?.GetValue<bool>() == true
+            && backgroundReview["failure"]?["tool"]?.ToString() == "gather",
+            "background review stopped recovery or overwrote the actual failure");
+        Console.WriteLine("PASS: background decision review preserves the failed action and lets the script dispatch recovery");
         foreach (int recovery in new[] { 0, 1, 2 })
         {
             bool guardActive = true;

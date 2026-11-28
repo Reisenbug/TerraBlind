@@ -3104,10 +3104,10 @@ public static partial class AgentTools
                 string reviewNode = ActionTasks.NodeContext.Value;
                 return (await NativeAgent.OnMain(() =>
                     {
-                        if (RequiresContinuousGoal && !string.IsNullOrEmpty(reviewNode)
-                            && (Actions.PrimaryHandle == null || Actions.RunningScript) && !Actions.HasQueuedSuccessor)
-                            return new JsonObject { ["error"] = "action_handoff_required" };
+                        bool backgroundReview = RequiresContinuousGoal && !string.IsNullOrEmpty(reviewNode);
                         var review = Watches.RequestForNode(Text(args, "reason"), args["evidence"] as JsonObject, reviewNode, continueAction);
+                        if (backgroundReview)
+                            return new JsonObject { ["status"] = "review_queued", ["continue_script"] = true, ["event"] = review };
                         if (!string.IsNullOrEmpty(reviewNode) && Plan.RequiresNodeExecution
                             && Plan.Snapshot()["steps"].AsArray().FirstOrDefault(step => step["id"]?.ToString() == reviewNode) is JsonObject current)
                             deferredNodes[current["workflow"].ToString()] = Plan.ExecutionRevision(reviewNode);
