@@ -52,6 +52,18 @@ public sealed class HostedQueenProof : GlobalNPC
     }
 }
 
+public sealed class HostedQueenShotTrace : GlobalProjectile
+{
+    public override bool IsLoadingEnabled(Mod mod) => BehaviorTrial.HostedQueenRun
+        && Environment.GetEnvironmentVariable("TB_QUEEN_CONTACT_SCREENSHOTS") == "1";
+
+    public override void OnSpawn(Projectile projectile, IEntitySource source)
+    {
+        if (projectile.type == ProjectileID.ThornChakram && projectile.owner == HostedBot.Player?.whoAmI)
+            Console.WriteLine($"HOSTED_QUEEN_BOT_SHOT tick={Main.GameUpdateCount} id={projectile.identity} pos={projectile.Center} vel={projectile.velocity}");
+    }
+}
+
 public sealed class HostedQueenDeathGate : ModPlayer
 {
     internal static bool Armed;

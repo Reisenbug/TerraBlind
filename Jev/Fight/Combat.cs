@@ -322,6 +322,9 @@ namespace TerraBlind
 			var aim = Aim(p, Main.npc[n], p.inventory[slot]);
 			AimTarget = aim;
 			Cursor.AimPx(aim.X, aim.Y);
+			if (DiagLog.Trace && bossFight && p.HeldItem.shoot == ProjectileID.ThornChakram && p.itemAnimation == 0)
+				DiagLog.Trc($"[contact-shot] target={n} type={Main.npc[n].type} owned={p.ownedProjectileCounts[ProjectileID.ThornChakram]} "
+					+ $"release={p.releaseUseItem} delay={p.delayUseItem} time={p.itemTime} aim={aim}");
 			// 【看 itemAnimation 不看 itemTime】。itemTime 是整个使用周期(星怒要等星星落完),
 			// 拿它当条件就是挥一下等一轮。动画结束就能再挥,这才是连挥
 			if (p.itemAnimation == 0) p.controlUseItem = true;
