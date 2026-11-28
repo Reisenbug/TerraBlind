@@ -1299,6 +1299,13 @@ public static partial class AgentTools
                         if (plan["steps"].AsArray().Any(n => n["id"]?.ToString() == next && n["status"]?.ToString() == "completed"))
                             pendingNode = NextPreparedNode(plan);
                         else if (returned?["resume_saved_node"]?.GetValue<bool>() == true) pendingNode = next;
+                        else if (recovery != null && Bool(returned, "ok") && Bool(returned, "input_effects")
+                            && returned["failure"] == null && ReturnedToolCompletion(value)
+                            && step?["script"] is JsonValue && !Main.LocalPlayer.dead && !Main.LocalPlayer.suffocating
+                            && !Watches.BlocksRecoveryFor(next)
+                            && (!Workflows.TryGetValue(step["workflow"].ToString(), out var saved)
+                                || !saved.Snapshot()["steps"].AsArray().Any(s => s["status"]?.ToString() == "uncertain")))
+                            pendingNode = next;
                         else if (!continuing) ReportExecutionGap(report, "script_returned_without_action_or_completion");
                     }
                     DiagLog.Write($"[dag-continuation] after={handle} node={next} result={result}");

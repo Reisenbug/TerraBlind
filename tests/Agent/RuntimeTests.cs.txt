@@ -2161,7 +2161,7 @@ static class RuntimeTests
     {
         await TestQueuedReviewRecovery();
         var previous = HttpServerSystem.Handler;
-        foreach (string mode in new[] { "recovered", "wrapped", "same-failure", "unhandled", "danger", "disabled", "capacity", "busy", "typed-yield", "stale-yield", "queued-review" })
+        foreach (string mode in new[] { "recovered", "arrival", "wrapped", "same-failure", "unhandled", "danger", "disabled", "capacity", "busy", "typed-yield", "stale-yield", "queued-review" })
         {
             AgentTools.Plan.Reset(); AgentTools.Actions.Reset(); AgentTools.NewTask();
             var existingWorkflows = AgentTools.Workflows.Keys.ToHashSet();
@@ -2169,6 +2169,8 @@ static class RuntimeTests
                 for (int i = AgentTools.Workflows.Count; i < 32; i++) AgentTools.Workflows.Add("recovery-capacity-" + i, new ScriptProgress());
             var recoveryBaseKeys = AgentTools.Workflows.Keys.ToHashSet();
             bool shouldRecover = mode is "recovered" or "capacity" or "busy";
+            bool arrived = mode == "arrival";
+            string mainScript = arrived ? "return tool('act',{steps:[{keys:['right'],until:{frames:1}}]});" : "return 42;";
             long busyTicket = 0;
             int starts = 0, repairs = 0;
             bool fail = false;
@@ -2187,6 +2189,7 @@ static class RuntimeTests
                     RecedingNav.PressurePlateStop = TerrainInspection.NavigationHazard();
                     return (200, "{\"done\":false,\"status\":\"failed\",\"reason\":\"hazard_route_blocked\"}");
                 }
+                if (path == "/nav_recede_done" && arrived && starts >= 2) return (200, "{\"done\":true}");
                 return (200, path == "/nav_recede_done" ? fail && repairs == 0 && !trapYield
                     ? new JsonObject { ["done"] = false, ["status"] = "failed", ["reason"] = "fixture_blocked", ["detail"] = detail }.ToJsonString()
                     : "{\"done\":false}" : path == "/act_status" ? "{\"active\":false}" : "{\"accepted\":true}");
@@ -2197,7 +2200,7 @@ static class RuntimeTests
                     {"goal":"prepared local recovery","mode":"dag","steps":[{"id":"travel","description":"preserve original intention",
                     "depends_on":[],"script":"return 42;","on_failure":"return {status:'needs_review'};",
                     "conditions":[{"kind":"item","type":191,"count":9999}]}]}
-                    """).AsObject(), _ => 0);
+                    """.Replace("return 42;", mainScript)).AsObject(), _ => 0);
                 Check(plan["steps"][0]["on_failure"] != null, "DAG discarded its prepared failure policy");
                 var brief = AgentTools.Plan.Summary()["steps"][0];
                 Check(brief["on_failure"] == null && brief["on_failure_present"]?.GetValue<bool>() == true,
@@ -2216,6 +2219,7 @@ static class RuntimeTests
                             + "const resumed=tool('action_control',{handle:failure.handle,action:'resume'});"
                             + "return {handle:resumed.handle,status:resumed.status};");
                 if (mode == "disabled") recovery = "";
+                if (arrived) recovery = "return tool('nav_to',{x:19,y:34});";
                 if (mode == "same-failure") recovery = "return tool('action_control',{handle:failure.handle,command:'resume'});";
                 if (wrapped) recovery = "if(failure.tool!=='nav_to'||failure.args.x!==12||failure.args.y!==34"
                     + "||failure.result.reason!=='fixture_blocked'||failure.script_action.handle!==failure.handle)throw Error('wrong failed action');"
@@ -2263,6 +2267,7 @@ static class RuntimeTests
                 {
                     AgentTools.ContinuePreparedNode(default);
                     Check(AgentTools.LastContinuation?["error"] == null, "prepared recovery failed: " + AgentTools.LastContinuation);
+                    if (arrived) return repairs == 1 && !AgentTools.Actions.HasPrimaryControl;
                     if (mode == "same-failure") return starts >= 2 && !AgentTools.Actions.HasPrimaryControl;
                     return shouldRecover ? starts == 2 && AgentTools.LastContinuation?["status"]?.ToString() == "returned"
                         : AgentTools.LastContinuation?["status"]?.ToString() == "execution_gap";
@@ -2271,17 +2276,19 @@ static class RuntimeTests
                 Check(handoffMs < 1000, "prepared failure policy waited for a model turn mode=" + mode
                     + " elapsed_ms=" + handoffMs + " busy_held_ms=" + busyHeldMs
                     + " pump=" + lastPump + " evidence=" + AgentTools.LastContinuation);
-                for (int i = 0; i < 10; i++) { AgentTools.ContinuePreparedNode(default); Agent.PostUpdateEverything(); await Task.Delay(5); }
-                Check(repairs == (shouldRecover || wrapped ? 1 : 0) && starts == (shouldRecover || mode == "same-failure" ? 2 : 1),
-                    "unhandled failure retried itself or completed recovery replayed");
-                Check(AgentTools.Workflows.Keys.All(recoveryBaseKeys.Contains)
-                    && AgentTools.LastContinuation?["recovery_execution"] != null,
+                if (!arrived)
+                    for (int i = 0; i < 10; i++) { AgentTools.ContinuePreparedNode(default); Agent.PostUpdateEverything(); await Task.Delay(5); }
+                Check(repairs == (shouldRecover || wrapped || arrived ? 1 : 0) && starts == (arrived || shouldRecover || mode == "same-failure" ? 2 : 1),
+                    $"unhandled failure retried itself or completed recovery replayed: mode={mode} starts={starts} repairs={repairs}");
+                string resumedWorkflow = arrived ? AgentTools.Plan.Script("travel")["workflow"].ToString() : null;
+                Check(AgentTools.Workflows.Keys.All(key => recoveryBaseKeys.Contains(key) || key == resumedWorkflow)
+                    && (arrived || AgentTools.LastContinuation?["recovery_execution"] != null),
                     "one-shot recovery left a stale workflow or discarded execution evidence");
                 if (trapYield)
                     Check((AgentTools.LastContinuation["strategy"]?.ToString() == "local_recovery") == (mode != "stale-yield")
                         && (AgentTools.LastContinuation["recovery_reason"]?.ToString() == "no_pickaxe") == (mode != "stale-yield"),
                         "typed yield did not enter local recovery, or stale yield was allowed to recover: " + AgentTools.LastContinuation);
-                Check(AgentTools.Plan.Script("travel")["code"].ToString() == "return 42;" && AgentTools.Plan.Incomplete,
+                Check(AgentTools.Plan.Script("travel")["code"].ToString() == mainScript && AgentTools.Plan.Incomplete,
                     "temporary failure recovery overwrote the main script or completed the goal");
                 if (shouldRecover)
                     Check(AgentTools.Actions.ActiveHandle == handle, "recovery lost the original action handle");
