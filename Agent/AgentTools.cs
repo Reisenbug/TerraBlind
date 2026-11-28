@@ -5193,7 +5193,7 @@ public static partial class AgentTools
             if (AtSite(footing)) return null;
             if (!HouseBuilder.PrepareTorches(Int(args, "rooms", 4), out string why))
                 return new JsonObject { ["accepted"] = false, ["reason"] = why };
-            return new JsonObject { ["x"] = outside, ["y"] = footing, ["mode"] = "travel" };
+            return new JsonObject { ["x"] = outside, ["y"] = footing, ["mode"] = "stand" };
         }, token);
         if (approach != null)
         {

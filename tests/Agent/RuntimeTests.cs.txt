@@ -55,6 +55,8 @@ static class RuntimeTests
                         var requested = JsonNode.Parse(payload);
                         Check(requested["gx"].GetValue<int>() == 99 && requested["gy"].GetValue<int>() == 124,
                             "house approach aimed at the future floor rather than observed footing");
+                        Check(requested["stand"].GetValue<bool>() && !requested["reach"].GetValue<bool>(),
+                            "house approach accepted interaction range instead of reaching its footing");
                         if (arrived) p.position = new(99 * 16, 125 * 16 - p.height);
                     }
                     if (path == "/build_house") calls.Add("build");
