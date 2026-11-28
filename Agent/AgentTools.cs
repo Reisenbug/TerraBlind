@@ -3096,7 +3096,7 @@ public static partial class AgentTools
                 if (recoveryBaseline != null && Bool(result, "ok") && Bool(result, "input_effects") && result["failure"] == null
                     && (!transientWorkflow && result["value"] == null
                         || result["value"] is JsonObject handoff
-                        && (transientWorkflow ? Text(handoff, "status") == "yield" : Text(handoff, "status") == "continue")
+                        && (Text(handoff, "status") == "continue" || transientWorkflow && Text(handoff, "status") == "yield")
                         && handoff["wake"] == null && handoff["blocked"] == null && handoff["error"] == null
                         && handoff["reason"] == null && handoff["outcome"] == null && handoff["ok"] == null && handoff["done"] == null
                         && handoff["continue_after"] == null && handoff["handle"] == null))
@@ -3110,7 +3110,8 @@ public static partial class AgentTools
                             || !step["conditions"].AsArray().Select(c => c.AsObject()).Where((condition, i) =>
                                 recoveryBaseline[i].GetValue<int>() < condition["count"].GetValue<int>()
                                 && AgentTaskEvidence.Measure(condition) - (condition["baseline"]?.GetValue<int>() ?? 0)
-                                    >= (transientWorkflow ? condition["count"].GetValue<int>() : recoveryBaseline[i].GetValue<int>() + 1)).Any()) return false;
+                                    >= (transientWorkflow && (result["value"] as JsonObject)?["status"]?.ToString() == "yield"
+                                        ? condition["count"].GetValue<int>() : recoveryBaseline[i].GetValue<int>() + 1)).Any()) return false;
                         if (Workflows.TryGetValue(step["workflow"].ToString(), out var saved)
                             && saved.Snapshot()["steps"].AsArray().Any(s => s["status"]?.ToString() == "uncertain")) return false;
                         result["resume_saved_node"] = true;

@@ -6346,7 +6346,7 @@ static class RuntimeTests
         var previous = HttpServerSystem.Handler;
         try
         {
-            foreach (string scenario in new[] { "progress", "unchanged", "blocked", "main-progress", "main-unchanged", "main-implicit", "main-implicit-unchanged" })
+            foreach (string scenario in new[] { "progress", "unchanged", "blocked", "temporary-continue", "main-progress", "main-unchanged", "main-implicit", "main-implicit-unchanged" })
             {
                 AgentTools.Actions.Reset(); AgentTools.Plan.Reset(); AgentTools.Workflows.Clear(); AgentTools.NewTask();
                 Game.LocalPlayer.statLifeMax = 100;
@@ -6367,7 +6367,6 @@ static class RuntimeTests
                     """).AsObject();
                 if (main)
                 {
-                    request["steps"][0]["conditions"][0]["count"] = 140;
                     request["steps"][0]["script"] = "tool('nav_to',{x:12,y:34});"
                         + (scenario.StartsWith("main-implicit", StringComparison.Ordinal) ? "" : "return {status:'continue'};");
                 }
@@ -6376,13 +6375,14 @@ static class RuntimeTests
                 if (!main)
                 {
                     arguments["workflow"] = "temporary-collect";
-                    arguments["code"] = "tool('nav_to',{x:12,y:34}); return {status:'yield'"
-                        + (scenario == "blocked" ? ",blocked:'next_action_unsafe'" : ",next:'collect materials'") + "};";
+                    arguments["code"] = "tool('nav_to',{x:12,y:34}); return "
+                        + (temporaryContinue ? "{status:'continue'};"
+                            : "{status:'yield'" + (scenario == "blocked" ? ",blocked:'next_action_unsafe'" : ",next:'collect materials'") + "};");
                 }
                 var started = JsonNode.Parse(await Execute(AgentTools.Execute("run_script", arguments, default)));
                 await PumpUntil(() => !AgentTools.Actions.HasPrimaryControl);
                 var completed = await Execute(AgentTools.Actions.Query(started["handle"].ToString(), 0, default));
-                bool continueSaved = scenario is "progress" or "main-progress" or "main-implicit";
+                bool continueSaved = scenario is "progress" or "main-progress" or "main-implicit" || temporaryContinue;
                 Check(completed["status"]?.ToString() == (continueSaved || main ? "completed" : "failed")
                     && (completed["result"]?["resume_saved_node"]?.GetValue<bool>() == true) == continueSaved,
                     "temporary yield was misclassified: " + completed);
@@ -6390,6 +6390,7 @@ static class RuntimeTests
                 if (continueSaved || !main)
                     await PumpUntil(() => AgentTools.LastContinuation?["status"]?.ToString() is "returned" or "execution_gap");
                 Check(starts == (continueSaved ? 2 : 1) && AgentTools.Plan.Incomplete,
+                bool temporaryContinue = scenario == "temporary-continue";
                     "handoff skipped the saved script, bypassed review or incorrectly completed the node");
                 Console.WriteLine("TEMPORARY_PROGRESS_HANDOFF scenario=" + scenario + " starts=" + starts + " model_calls=0");
                 AgentTools.Stop(); await PumpUntil(() => !AgentTools.Actions.HasActive);
@@ -6404,6 +6405,7 @@ static class RuntimeTests
 
     static async Task TestParallelActionFollowup()
     {
+                if (main || temporaryContinue) request["steps"][0]["conditions"][0]["count"] = 140;
         var previous = HttpServerSystem.Handler;
         int oldHealth = Game.LocalPlayer.statLifeMax;
         var oldVelocity = Game.LocalPlayer.velocity;
