@@ -5,7 +5,9 @@ using Microsoft.Xna.Framework;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 using MonoMod.Cil;
+using ReLogic.Utilities;
 using Terraria;
+using Terraria.Audio;
 using Terraria.ID;
 using Terraria.ModLoader;
 using Terraria.ModLoader.Default;
@@ -52,6 +54,7 @@ public sealed class HostedBot : ModSystem
         On_Projectile.Damage += RestoreProjectileActor;
         IL_Projectile.Damage += IncludeHostedProjectileTargets;
         On_Dust.UpdateDust += UpdateViewedDust;
+        On_SoundPlayer.Play += PlayActorSound;
         On_Main.Draw += DrawView;
         On_Main.UpdateUIStates += UpdateUiAsBot;
         On_Main.DoUpdate_WhilePaused += UpdatePausedUiAsBot;
@@ -66,6 +69,7 @@ public sealed class HostedBot : ModSystem
             On_Projectile.Damage -= RestoreProjectileActor;
             IL_Projectile.Damage -= IncludeHostedProjectileTargets;
             On_Dust.UpdateDust -= UpdateViewedDust;
+            On_SoundPlayer.Play -= PlayActorSound;
             On_Main.Draw -= DrawView;
             On_Main.UpdateUIStates -= UpdateUiAsBot;
             On_Main.DoUpdate_WhilePaused -= UpdatePausedUiAsBot;
@@ -81,7 +85,19 @@ public sealed class HostedBot : ModSystem
         for (int i = 0; i < Main.maxItems; i++)
         {
             var item = Main.item[i];
-            if (!item.active || item.noGrabDelay != 0 || item.instanced) continue;
+            if (!item.active || item.noGrabDelay != 0 || item.instanced || item.keepTime > 0 || item.shimmerTime != 0) continue;
+            var human = Main.LocalPlayer;
+            bool humanTouches = !human.dead && human.Hitbox.Intersects(item.Hitbox) && CanPickUp(human, item);
+            if (!humanTouches)
+            {
+                Actor touching = bots.Find(bot => !bot.Player.dead && bot.Player.Hitbox.Intersects(item.Hitbox)
+                    && CanPickUp(bot.Player, item));
+                if (touching != null)
+                {
+                    item.playerIndexTheItemIsReservedFor = touching.Player.whoAmI;
+                    continue;
+                }
+            }
             foreach (var bot in bots)
             {
                 var player = bot.Player;
@@ -94,6 +110,17 @@ public sealed class HostedBot : ModSystem
                 break;
             }
         }
+    }
+
+    static bool CanPickUp(Player player, Item item) => player.whoAmI != item.ownIgnore
+        && ItemLoader.CanPickup(item, player) && player.CanPullItem(item, player.ItemSpace(item));
+
+    static SlotId PlayActorSound(On_SoundPlayer.orig_Play original, SoundPlayer player,
+        in SoundStyle style, Vector2? position, SoundUpdateCallback callback)
+    {
+        if (IsActor && !IsPiloted(Main.LocalPlayer)) return SlotId.Invalid;
+        SoundStyle sound = style;
+        return original(player, ref sound, position, callback);
     }
 
     public static bool Create() => Spawn() != null;

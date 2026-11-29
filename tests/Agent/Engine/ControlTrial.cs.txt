@@ -2979,6 +2979,34 @@ public sealed class ControlTrial : ModSystem
         Check(await OnMain(() => human.position.X < setup.From.X - 8 && !HostedBot.Piloting
             && bot.CountItem(ItemID.SilverCoin) == setup.Silver + 10), "human movement or bot pickup without piloting failed");
         Console.WriteLine("HOSTED_ACTIONS_PASS native_walk=true native_jump=true ground_pickup=7 background_pickup=3 life_crystal=20 human_control_restored=true");
+        var toss = await OnMain(() =>
+        {
+            const int slot = 49;
+            Item previous = human.inventory[slot];
+            human.inventory[slot] = new Item(ItemID.BorealWood, 13);
+            human.DropSelectedItem(slot, ref human.inventory[slot]);
+            human.inventory[slot] = previous;
+            int index = Array.FindIndex(Main.item, item => item.active && item.type == ItemID.BorealWood && item.stack == 13);
+            Check(index >= 0 && Main.item[index].noGrabDelay > 0, "native human throw was not observed");
+            return (Index: index, Human: human.position, Bot: bot.position);
+        });
+        int thrown = toss.Index;
+        for (int frame = 0; frame < 180 && Main.item[thrown].active; frame++)
+        {
+            await OnMain(() =>
+            {
+                bot.Center = Main.item[thrown].Center;
+                bot.velocity = Vector2.Zero;
+                human.Center = bot.Center - new Vector2(48, 0);
+                human.velocity = Vector2.Zero;
+                return true;
+            });
+            await DelayFrames(1);
+        }
+        Check(await OnMain(() => bot.CountItem(ItemID.BorealWood) == 13 && !Main.item[thrown].active),
+            "bot did not pick up the native human throw after its cooldown");
+        await OnMain(() => { (human.position, bot.position) = (toss.Human, toss.Bot); return true; });
+        Console.WriteLine("HOSTED_HUMAN_THROW_PASS bot_boreal_wood=13");
     }
 
     async Task CheckHostedMirror(Player bot, Player human, bool manual)
