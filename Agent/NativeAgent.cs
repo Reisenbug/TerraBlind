@@ -62,6 +62,7 @@ public class NativeAgent : ModSystem
     readonly HashSet<(int X, int Y)> tracedNearbyChests = new();
     JsonArray _schemas;
     readonly ConcurrentQueue<string> _combatMessages = new();
+    readonly ConcurrentQueue<string> _policyMessages = new();
     internal static bool CombatMessagesPending => _instance?._combatMessages.IsEmpty == false;
     internal static JsonArray TakeCombatMessages()
     {
@@ -357,6 +358,12 @@ public class NativeAgent : ModSystem
             Progress("Combat instruction queued. Use /tb stop to stop.", "combat instruction queued");
             return;
         }
+        if (AgentTools.TaskPolicyKeepsAlive && self._running?.IsCompleted == false)
+        {
+            self._policyMessages.Enqueue(text);
+            AgentChat.Say("Instruction received. The current behavior is still active.");
+            return;
+        }
         self.Cancel();
         self._goalOptions = null;
         self.hostedIntent = text;
@@ -429,6 +436,7 @@ public class NativeAgent : ModSystem
         }
         if (stopActions || PvpDuel.Active || AgentTools.Actions.HasActive || AgentTools.HasBossControlOverride) AgentTools.Stop();
         while (_combatMessages.TryDequeue(out _)) { }
+        while (_policyMessages.TryDequeue(out _)) { }
         _answer?.TrySetCanceled(); _answer = null;
         Status = "idle";
     }
@@ -447,6 +455,8 @@ public class NativeAgent : ModSystem
     public override void PostUpdateEverything()
     {
         if (InputLabWorld.Active) return;
+        if (!Main.gameMenu && Main.netMode == NetmodeID.SinglePlayer && HostedBot.Player != null)
+            AgentTools.ObserveTeammateTrail(Main.LocalPlayer);
         if (hostedActor == null && HostedBot.Player != null)
             SwitchHostedActor(HostedBot.Player);
         if (hostedTasks.Count > 0 && !HostedLaneBusy && Config.I.AgentEnabled)
@@ -1062,6 +1072,8 @@ public class NativeAgent : ModSystem
                     {
                         var request = await OnMain(() =>
                         {
+                            if (_policyMessages.TryDequeue(out string message))
+                                return new JsonObject { ["policy_instruction"] = message };
                             var reviews = AgentTools.Watches.TakeScriptReviews();
                             if (reviews.Count > 0)
                             {
@@ -1085,7 +1097,10 @@ public class NativeAgent : ModSystem
                                     return report;
                                 }
                             }
-                            if (AgentTools.HasRunningScriptOrAction || !_idleReaction.IsCompleted || PvpDuel.Active)
+                            if (AgentTools.TaskPolicyKeepsAlive && !AgentTools.HasRunningScriptOrAction)
+                                Status = "policy active";
+                            if (AgentTools.HasRunningScriptOrAction || !_idleReaction.IsCompleted || PvpDuel.Active
+                                || AgentTools.TaskPolicyKeepsAlive)
                                 return null;
                             if (goalOptions != null && codex.GoalState?["native"]?["status"]?.ToString() == "active")
                             {
@@ -1101,6 +1116,10 @@ public class NativeAgent : ModSystem
                             continue;
                         }
                         if (request["ended"] != null) input = null;
+                        else if (request["policy_instruction"] is JsonValue instruction)
+                            input = "玩家调整当前持续行为：" + instruction.GetValue<string>()
+                                + "\n保留已完成的工作。按指令调整task_policy以及需要改动的在途动作。"
+                                + "\n现状：" + await Context();
                         else if (request["reviews"] is JsonArray reviews)
                         {
                             input = "脚本请求主 Agent 审阅。按脚本提供的原因和证据决定下一步。\n请求："
@@ -1233,6 +1252,7 @@ public class NativeAgent : ModSystem
 
     public override void OnWorldUnload()
     {
+        AgentTools.ResetTeammateTrail();
         SaveGoalDag();
         Cancel();
         tracedNearbyChests.Clear();

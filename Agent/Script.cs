@@ -298,6 +298,7 @@ public static class AgentScript
             ["parameters"] = new JsonObject { ["type"] = "object", ["properties"] = new JsonObject
             {
                 ["operation"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("get", "set", "patch", "clear") },
+                ["keep_alive"] = new JsonObject { ["type"] = "boolean", ["description"] = "set时true让带tick处理器的持续行为跨动作空档继续运行。patch默认保留。结束条件满足时由Agent清除，玩家stop也会结束。" },
                 ["code"] = new JsonObject { ["type"] = "string", ["minLength"] = 1, ["maxLength"] = 15000 },
                 ["old_text"] = new JsonObject { ["type"] = "string", ["minLength"] = 1 },
                 ["new_text"] = new JsonObject { ["type"] = "string" },
@@ -444,6 +445,7 @@ public static class AgentScript
         "\n运行约定：源码是同步JS函数体，tool直接返回对象；step保存可独立核验的小效果，跨段变量存于step返回值。"
         + "return结束当前脚本；status、continue、queued等自定义返回字段只报告结果。返回前从工具回执确认宿主已有活动句柄、已接受的后继，或仍在生效的任务级处理器。需要在角色暂时不动时持续观察外部条件，可用task_policy注册on('tick',...)：它在任务运行期间也能从空闲状态检查并启动动作。以条件变化触发下一步；把观察结果写进return或只空等固定帧数都不会建立持续观察。"
         + "task_policy get的active和events确认处理器已注册；last_tick记录最近一次实际执行的tick；last_idle_action记录空闲处理器最近一次交给工具的动作及工具结果。没有动作的tick保留上一次动作回执。"
+        + "持续行为用task_policy set的keep_alive:true注册tick处理器，并在满足明确结束条件时请求审阅以清除策略。玩家新消息会交回当前Agent调整策略。当前导航或临时采集结束只更新各自结果。本地协作可用get_state的teammate_trail读取玩家已经走过的位置。临时离队完成或放弃时重新读取队友当前位置和轨迹再会合；优先使用最近可达的实际经过点，并在队友停下时继续观察。"
         + "接近期间可用navigate_until(navArgs,()=>只读条件)。条件必须返回boolean；开始前及导航tick检查，满足后停止接近，返回condition_met:true，随后直接执行并核验下一步。用于实际可制作、可操作等就绪条件；坐标到达仍由done:true表示。主脚本调用，条件内只允许查询。"
         + "每step结果限8000字符，return限16000字符；print每条限1000字符，log_truncations记录截断。只返回决策字段，完整执行轨迹按report_id用script_report查询。tool_counts表示请求次数，效果用真实状态核验。"
         + "\nDAG执行：先提交至少一个带可执行script和on_failure的根节点。depends_on只写动作成立所需的前置，优先级用节点顺序表达。共享入口的采集、搜刮和材料准备通常是就绪的并列节点，先执行优先项并在途中为其他项准备脚本。主动作受阻就切换到可执行的并列项，审阅在行动期间进行。节点完成由游戏状态验收。"

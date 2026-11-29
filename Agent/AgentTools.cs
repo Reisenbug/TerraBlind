@@ -103,6 +103,7 @@ public static partial class AgentTools
         public string Code;
         public AgentScript.Reactions Reactions;
         public JsonObject Watch, Report;
+        public bool KeepAlive;
         public volatile JsonObject LastReaction, LastTick, LastIdleAction;
         public Task Worker;
         int retired;
@@ -124,11 +125,14 @@ public static partial class AgentTools
     static long combatPreparationVersion;
     internal static readonly ScriptDecisionChannels DecisionChannels = new();
     static int taskPolicyRevision, taskPolicyEpoch;
+    internal static bool TaskPolicyKeepsAlive
+        => taskPolicy is { KeepAlive: true, Reactions: { Active: true } reactions } && reactions.Has("tick");
 
     internal static JsonObject TaskPolicyStatus(bool includeCode = false)
     {
         var policy = taskPolicy;
         var result = new JsonObject { ["revision"] = taskPolicyRevision, ["active"] = policy?.Reactions?.Active == true,
+            ["keep_alive"] = policy?.KeepAlive == true,
             ["events"] = new JsonArray((policy?.Reactions?.Kinds ?? Array.Empty<string>()).Select(k => (JsonNode)JsonValue.Create(k)).ToArray()),
             ["watch"] = policy?.Watch?.DeepClone(), ["last_reaction"] = policy?.LastReaction?.DeepClone(),
             ["last_tick"] = policy?.LastTick?.DeepClone(), ["last_idle_action"] = policy?.LastIdleAction?.DeepClone() };
@@ -289,6 +293,8 @@ public static partial class AgentTools
             ClearTaskPolicy(); return TaskPolicyStatus();
         }, token);
         if (operation is not ("set" or "patch")) throw new ArgumentException("operation需要get/set/patch/clear。");
+        bool keepAlive = args["keep_alive"]?.GetValue<bool>() ??
+            (operation == "patch" && await NativeAgent.OnMain(() => taskPolicy?.KeepAlive == true, token));
         string code = Text(args, "code");
         if (operation == "patch")
         {
@@ -311,11 +317,11 @@ public static partial class AgentTools
             if (expected != taskPolicyRevision || epoch != taskPolicyEpoch)
                 throw new InvalidOperationException("任务或策略版本已改变，请重新读取。");
             var current = taskPolicy;
-            if (current?.Code != code || current.Reactions?.Active != true) return null;
+            if (current?.Code != code || current.Reactions?.Active != true || current.KeepAlive != keepAlive) return null;
             var status = TaskPolicyStatus(); status["unchanged"] = true; return status;
         }, token);
         if (unchanged != null) return unchanged;
-        var candidate = new TaskPolicyInstance { Code = code };
+        var candidate = new TaskPolicyInstance { Code = code, KeepAlive = keepAlive };
         candidate.Worker = RunTaskPolicy(candidate);
         try
         {
@@ -329,6 +335,8 @@ public static partial class AgentTools
             {
                 if (expected != taskPolicyRevision || epoch != taskPolicyEpoch)
                     throw new InvalidOperationException("任务或策略版本已改变，候选策略未启用。");
+                if (keepAlive && !candidate.Reactions.Has("tick"))
+                    throw new InvalidOperationException("keep_alive需要注册tick处理器。");
                 var previous = taskPolicy;
                 if (previous != null) Watches.EndHandlers(previous.Id);
                 taskPolicy = candidate; taskPolicyRevision++;
@@ -2071,6 +2079,58 @@ public static partial class AgentTools
     internal static bool Rejected(JsonObject result) => result != null && (result["error"] != null ||
         result["ok"]?.ToString() == "false" || result["accepted"]?.ToString() == "false");
 
+    readonly record struct TrailPoint(ulong Tick, float X, float Y, float Vy);
+    static readonly Queue<TrailPoint> teammateTrail = new();
+    static Player trailPlayer;
+    static TrailPoint lastTrailObservation, lastTrailPoint;
+    static int trailRevision;
+
+    internal static void ResetTeammateTrail()
+    {
+        teammateTrail.Clear();
+        trailPlayer = null;
+        trailRevision++;
+    }
+
+    internal static void ObserveTeammateTrail(Player player)
+    {
+        if (player is not { active: true, dead: false })
+        {
+            if (trailPlayer != null) ResetTeammateTrail();
+            return;
+        }
+        var next = new TrailPoint(Main.GameUpdateCount, player.position.X, player.position.Y, player.velocity.Y);
+        if (trailPlayer == player && next.Tick == lastTrailObservation.Tick) return;
+        static float DistanceSquared(TrailPoint a, TrailPoint b)
+            => (a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y);
+        if (trailPlayer != player || next.Tick < lastTrailObservation.Tick
+            || DistanceSquared(next, lastTrailObservation) > 192 * 192)
+        {
+            ResetTeammateTrail();
+            trailPlayer = player;
+        }
+        bool sample = teammateTrail.Count == 0 || DistanceSquared(next, lastTrailPoint) >= 24 * 24
+            || (next.Vy == 0) != (lastTrailObservation.Vy == 0);
+        lastTrailObservation = next;
+        if (!sample) return;
+        teammateTrail.Enqueue(next);
+        lastTrailPoint = next;
+        if (teammateTrail.Count > 256) teammateTrail.Dequeue();
+    }
+
+    static JsonObject TeammateTrailState() => new()
+    {
+        ["player_id"] = trailPlayer == null ? null : JsonValue.Create(trailPlayer.whoAmI),
+        ["revision"] = trailRevision,
+        ["latest"] = trailPlayer == null ? null : SerializePoint(lastTrailObservation),
+        ["points"] = new JsonArray(teammateTrail.Select(point => (JsonNode)SerializePoint(point)).ToArray())
+    };
+
+    static JsonObject SerializePoint(TrailPoint point) => new()
+    {
+        ["tick"] = point.Tick, ["x"] = point.X, ["y"] = point.Y, ["vy"] = point.Vy
+    };
+
     internal static Task<JsonObject> Call(string path, JsonObject args, CancellationToken token)
         => NativeAgent.OnMain(() => CallOnMain(path, args, token), token);
 
@@ -2105,6 +2165,8 @@ public static partial class AgentTools
         Plan.Observe(AgentTaskEvidence.Measure);
         if (selected is ["codex_goal"])
             return new JsonObject { ["codex_goal"] = NativeAgent.GoalState, ["snapshot_tick"] = Main.GameUpdateCount }.ToJsonString(ModelJson);
+        if (selected is ["teammate_trail"])
+            return new JsonObject { ["teammate_trail"] = TeammateTrailState(), ["snapshot_tick"] = Main.GameUpdateCount }.ToJsonString(ModelJson);
         var state = JsonNode.Parse(StateSerializer.ToJson(HttpServerSystem.LatestSnapshot)) as JsonObject ?? new();
         if (!includeTiles && state["tiles"] is JsonObject tiles)
         {
@@ -2213,6 +2275,7 @@ public static partial class AgentTools
             players.Add(entry);
         }
         state["other_players"] = players;
+        if (selected?.Contains("teammate_trail") == true) state["teammate_trail"] = TeammateTrailState();
         state["combat"] = PvpDuel.Report();
         state["inventory_slots"] = PvpInventory.Snapshot();
         if (selected?.Contains("inventory_counts") == true)

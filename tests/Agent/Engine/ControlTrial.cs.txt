@@ -2274,9 +2274,34 @@ public sealed class ControlTrial : ModSystem
         string endpoint = $"http://127.0.0.1:{port}/";
         server.Prefixes.Add(endpoint);
         server.Start();
-        const string instruction = "Collect the coins from the chest in front of the bot.";
+        bool coop = Environment.GetEnvironmentVariable("TB_HOSTED_COOP_CHECK") == "1";
+        string instruction = coop ? "Follow me, pick up the chest loot, and come back to me." :
+            "Collect the coins from the chest in front of the bot.";
         var args = new JsonObject { ["x"] = site.X, ["y"] = site.Y };
-        var scriptArgs = new JsonObject { ["code"] = "return tool('collect_treasure'," + args.ToJsonString() + ");" };
+        string script = "return tool('collect_treasure'," + args.ToJsonString() + ");";
+        if (coop)
+        {
+            string policy = $$$"""
+                let detourFinished = false;
+                on('tick', () => {
+                    const s = tool('get_state', {fields:['player','teammate_trail']});
+                    const leader = s.teammate_trail.latest;
+                    if (!leader) return {handled:true};
+                    const dx = leader.x - s.player.pos.x;
+                    if (!detourFinished) {
+                        if (leader.x > {{{site.A.X.ToString(System.Globalization.CultureInfo.InvariantCulture)}}} + 32)
+                            detourFinished = tool('collect_treasure', {{{args.ToJsonString()}}}).new_chest_loot_verified === true;
+                    } else if (Math.abs(dx) > 48) {
+                        tool('act', {steps:[{keys:[dx > 0 ? 'right' : 'left'],until:{frames:18}}]});
+                    }
+                    return {handled:true};
+                }, {append:true});
+                """;
+            script = "const current=tool('task_policy',{operation:'get'}); const next="
+                + new JsonObject { ["operation"] = "set", ["keep_alive"] = true, ["code"] = policy }.ToJsonString()
+                + "; next.expected_revision=current.revision; next.code=(current.code||'')+'\\n'+next.code; return tool('task_policy',next);";
+        }
+        var scriptArgs = new JsonObject { ["code"] = script };
         async Task<JsonArray> Reply(JsonObject message)
         {
             var request = await server.GetContextAsync().WaitAsync(TimeSpan.FromSeconds(25));
@@ -2306,6 +2331,30 @@ public sealed class ControlTrial : ModSystem
             && m["content"]?.ToString().Contains(instruction, StringComparison.Ordinal) == true),
             "mock backend did not receive the /tb instruction");
         var loot = Reply(new JsonObject { ["role"] = "assistant", ["content"] = "Done." });
+        if (coop)
+        {
+            await loot;
+            for (int frame = 0; frame < 120 && NativeAgent.Status != "policy active"; frame++) await DelayFrames(1);
+            Check(NativeAgent.Status == "policy active", "persistent cooperation stopped when the model returned");
+            await OnMain(() => { site.Human.position.X += 64; return true; });
+            for (int frame = 0; frame < 480 && site.Bot.position.X - site.B.X < 32; frame++) await DelayFrames(1);
+            Check(site.Bot.position.X - site.B.X >= 32, "policy did not leave for the chest");
+            await OnMain(() => { site.Human.position.X -= 144; return true; });
+            for (int frame = 0; frame < 1500 &&
+                (site.Bot.CountItem(ItemID.GoldCoin) < 5 || Math.Abs(site.Bot.position.X - site.Human.position.X) > 54); frame++)
+                await DelayFrames(1);
+            Check(site.Bot.CountItem(ItemID.GoldCoin) == 5 && Math.Abs(site.Bot.position.X - site.Human.position.X) <= 54,
+                $"cooperation did not loot and rejoin: gold={site.Bot.CountItem(ItemID.GoldCoin)} distance={Math.Abs(site.Bot.position.X - site.Human.position.X)}");
+            const string steer = "Come back to me now.";
+            var steering = Reply(new JsonObject { ["role"] = "assistant", ["content"] = "Understood." });
+            await OnMain(() => { new AgentChatCommand().Action(null, "/tb " + steer, new[] { steer }); return true; });
+            Check((await steering).Any(message => message["role"]?.ToString() == "user" &&
+                message["content"]?.ToString().Contains("玩家调整当前持续行为：" + steer, StringComparison.Ordinal) == true),
+                "the new instruction replaced the behavior instead of steering it");
+            Console.WriteLine($"HOSTED_COOP_PASS bot_gold=5 leader_shift_px={site.Human.position.X - site.A.X:F1} rejoin_distance_px={Math.Abs(site.Bot.position.X - site.Human.position.X):F1}");
+            await OnMain(() => { NativeAgent.Stop(); return true; });
+            return;
+        }
         var seen = false;
         for (int tick = 0; tick < 60 && !loot.IsCompleted && !seen; tick++)
         {

@@ -900,7 +900,9 @@ static class RuntimeTests
                 return (200, new JsonObject { ["active"] = active, ["outcome"] = active ? "running" : "done" }.ToJsonString());
             };
             await Execute(AgentTools.Execute("task_policy", new JsonObject { ["operation"] = "set", ["expected_revision"] = 0,
+                ["keep_alive"] = true,
                 ["code"] = "on('tick',()=>{tool('act',{steps:[{keys:['right'],until:{frames:12}}]});return {handled:true};});" }, cancellation.Token));
+            Check(AgentTools.TaskPolicyKeepsAlive, "the live tick policy was not tracked as ongoing work");
             Manual.On = false;
             cancelField.SetValue(Agent, cancellation);
             watchField.SetValue(Agent, DateTime.UtcNow.AddMinutes(1));
@@ -927,6 +929,48 @@ static class RuntimeTests
         }
         Console.WriteLine("PASS: idle action continuation runs independently of the observation timer");
         await TestPrimaryStartsDuringIdleObservation();
+        await TestTeammateTrail();
+    }
+
+    static async Task TestTeammateTrail()
+    {
+        var player = new Terraria.Player { whoAmI = 2, position = new System.Numerics.Vector2(100, 100) };
+        var originalTick = Terraria.Main.GameUpdateCount;
+        AgentTools.ResetTeammateTrail();
+        async Task<JsonObject> ReadTrail()
+        {
+            var state = await Execute(AgentTools.State(CancellationToken.None, false, false, new JsonArray("teammate_trail")));
+            return JsonNode.Parse(state)["teammate_trail"].AsObject();
+        }
+        try
+        {
+            AgentTools.ObserveTeammateTrail(player);
+            Terraria.Main.GameUpdateCount++;
+            player.position.X += 16;
+            AgentTools.ObserveTeammateTrail(player);
+            var near = await ReadTrail();
+            Check(near["points"].AsArray().Count == 1 && near["latest"]["x"].GetValue<float>() == 116,
+                "the observation should track current position without repeating nearby waypoints");
+            Terraria.Main.GameUpdateCount++;
+            player.position.X += 16;
+            AgentTools.ObserveTeammateTrail(player);
+            var walked = await ReadTrail();
+            Check(walked["player_id"].GetValue<int>() == 2 && walked["points"].AsArray().Count == 2,
+                "teammate movement was not recorded in the state projection");
+            Terraria.Main.GameUpdateCount++;
+            player.position.X += 250;
+            AgentTools.ObserveTeammateTrail(player);
+            var teleported = await ReadTrail();
+            Check(teleported["revision"].GetValue<int>() != walked["revision"].GetValue<int>()
+                && teleported["points"].AsArray().Count == 1,
+                "the teammate path bridged a teleport");
+        }
+        finally
+        {
+            Terraria.Main.GameUpdateCount = originalTick;
+            AgentTools.ResetTeammateTrail();
+        }
+        Console.WriteLine("PASS: teammate trail tracks current location and separates teleports");
     }
 
     static async Task TestPrimaryStartsDuringIdleObservation()
