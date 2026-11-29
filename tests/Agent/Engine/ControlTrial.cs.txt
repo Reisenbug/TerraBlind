@@ -2367,6 +2367,35 @@ public sealed class ControlTrial : ModSystem
                 "the new instruction replaced the behavior instead of steering it");
             Console.WriteLine($"HOSTED_COOP_PASS bot_gold=5 leader_shift_px={site.Human.position.X - site.A.X:F1} rejoin_distance_px={Math.Abs(site.Bot.position.X - site.Human.position.X):F1}");
             await OnMain(() => { NativeAgent.Stop(); return true; });
+            var waypoint = await OnMain(() =>
+            {
+                site.Human.position = site.A + new Vector2(160, 0);
+                site.Human.velocity = Vector2.Zero;
+                site.Bot.position = site.A;
+                site.Bot.velocity = Vector2.Zero;
+                return (X: ActExecutor.OriginCx(site.Human), Y: ActExecutor.OriginCy(site.Human));
+            });
+            await DelayFrames(3);
+            const string follow = "Keep following the leader.";
+            var followArgs = new JsonObject { ["x"] = waypoint.X, ["y"] = waypoint.Y, ["follow_teammate"] = true };
+            var followCall = Reply(new JsonObject { ["role"] = "assistant", ["tool_calls"] = new JsonArray(new JsonObject
+            {
+                ["id"] = "test-follow", ["type"] = "function", ["function"] = new JsonObject
+                    { ["name"] = "run_script", ["arguments"] = new JsonObject
+                        { ["code"] = "return tool('nav_to'," + followArgs.ToJsonString() + ");" }.ToJsonString() }
+            }) });
+            await OnMain(() => { new AgentChatCommand().Action(null, "/tb " + follow, new[] { follow }); return true; });
+            await followCall;
+            var followReply = Reply(new JsonObject { ["role"] = "assistant", ["content"] = "Caught up." });
+            for (int frame = 0; frame < 180 && !(RecedingNav.Active && site.Bot.velocity.X > 1); frame++) await DelayFrames(1);
+            Check(RecedingNav.Active && site.Bot.velocity.X > 1, "follow route never started moving");
+            await OnMain(() => { site.Human.position.X += 112; return true; });
+            var followMessages = await followReply;
+            Check(followMessages.Last(m => m["role"]?.ToString() == "tool")["content"]?.ToString()?.Contains("\"done\":true") == true
+                && Math.Abs(site.Bot.position.X - site.Human.position.X) < 100,
+                $"single follow route did not reach updated waypoint: gap={Math.Abs(site.Bot.position.X - site.Human.position.X):F1}");
+            Console.WriteLine("HOSTED_FOLLOW_RETARGET_PASS nav_calls=1");
+            await OnMain(() => { NativeAgent.Stop(); return true; });
             return;
         }
         var seen = false;

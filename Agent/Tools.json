@@ -273,6 +273,10 @@
       "parameters": {
         "type": "object",
         "properties": {
+          "follow_teammate": {
+            "type": "boolean",
+            "description": "travel模式下用x/y指定第一个已观察的队友路点，随后在同一次导航中沿玩家轨迹更新目的地。队友停下并追上后返回。Use x/y for the initial observed waypoint, then follow the local teammate's trail within the same navigation action. Returns when caught up."
+          },
           "allow_underground_desert": {
             "type": "boolean",
             "description": "前期目标确实需要进入地下沙漠时设为true。Allow a pre-Hardmode destination inside the Underground Desert when the task requires it."

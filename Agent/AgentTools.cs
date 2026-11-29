@@ -2083,12 +2083,14 @@ public static partial class AgentTools
     static readonly Queue<TrailPoint> teammateTrail = new();
     static Player trailPlayer;
     static TrailPoint lastTrailObservation, lastTrailPoint;
+    static TrailPoint? lastGroundedTrailPoint;
     static int trailRevision;
 
     internal static void ResetTeammateTrail()
     {
         teammateTrail.Clear();
         trailPlayer = null;
+        lastGroundedTrailPoint = null;
         trailRevision++;
     }
 
@@ -2112,6 +2114,7 @@ public static partial class AgentTools
         bool sample = teammateTrail.Count == 0 || DistanceSquared(next, lastTrailPoint) >= 24 * 24
             || (next.Vy == 0) != (lastTrailObservation.Vy == 0);
         lastTrailObservation = next;
+        if (next.Vy == 0) lastGroundedTrailPoint = next;
         if (!sample) return;
         teammateTrail.Enqueue(next);
         lastTrailPoint = next;
@@ -5001,9 +5004,22 @@ public static partial class AgentTools
     internal static async Task<JsonObject> Navigate(JsonObject args, CancellationToken token, int seconds = 0,
         Func<JsonObject> interruption = null, bool openTreasureRoute = false)
     {
+        string owner = ActionTasks.NodeContext.Value;
+        bool followTeammate = Bool(args, "follow_teammate");
+        if (followTeammate && (Text(args, "mode") is not ("" or "travel") || Bool(args, "exact") || Bool(args, "stand")))
+            return new JsonObject { ["error"] = "follow_requires_travel" };
+        (int X, int Y)? FollowTarget()
+        {
+            if (trailPlayer is not { active: true, dead: false } leader || leader == Main.LocalPlayer
+                || lastGroundedTrailPoint is not { } point) return null;
+            int x = (int)((point.X + leader.width * 0.5f) / 16f);
+            int y = (int)((point.Y + leader.height) / 16f) - 1;
+            return WorldGen.InWorld(x, y) ? (x, y) : null;
+        }
         var region = await NativeAgent.OnMain(() =>
         {
             int x = Int(args, "x"), y = Int(args, "y");
+            if (followTeammate && FollowTarget() == null) return new JsonObject { ["error"] = "teammate_trail_unavailable" };
             var denied = Control.CheckAt(ControlBehavior.Navigation, x, y);
             if (denied != null) return denied;
             if (!Bool(args, "allow_underground_desert") && !Main.hardMode && y >= Main.worldSurface
@@ -5176,6 +5192,24 @@ public static partial class AgentTools
                 if (lastPlanning != planning)
                 {
                     lastPlanning = planning;
+                if (followTeammate)
+                {
+                    var next = FollowTarget();
+                    if (next == null) return new JsonObject { ["error"] = "teammate_trail_unavailable" };
+                    var (x, y) = next.Value;
+                    if (Math.Max(Math.Abs(x - gx), Math.Abs(y - gy)) >= 4
+                        && Control.CheckAt(ControlBehavior.Navigation, x, y) == null
+                        && (Bool(args, "allow_underground_desert") || Main.hardMode || y < Main.worldSurface || !TerrainInspection.UndergroundDesertWall(x, y))
+                        && (Bool(args, "allow_dense_falling_terrain") || Math.Max(Math.Abs(x - ActExecutor.OriginCx(player)), Math.Abs(y - ActExecutor.OriginCy(player))) <= 8
+                            || TerrainInspection.DestinationSandRisk(x, y) is not { } risk || !Bool(risk, "dense_falling_terrain"))
+                        && RecedingNav.RetargetFollow(x, y))
+                    {
+                        gx = x;
+                        gy = y;
+                        request["gx"] = x;
+                        request["gy"] = y;
+                    }
+                }
                     DiagLog.Write($"[agent_navigation_phase] phase={(planning ? "building_field" : "executing")} elapsed_seconds={elapsed:0.###}");
                 }
                 var field = planning ? null : MazeWand.PeekFieldOrNull(gx, gy);

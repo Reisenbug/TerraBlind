@@ -374,6 +374,23 @@ namespace TerraBlind
             Chatter.Say($"[TerraBlind] receding nav → ({goalWx},{goalWy}) (building field…)");
         }
 
+        internal static bool RetargetFollow(int x, int y)
+        {
+            if (!Active || _mode != Mode.Reach || _braking || HazardRecoveryActive || ComputingRoute
+                || _failureRecoveryPending || _cycleEscapePending) return false;
+            if (Math.Max(Math.Abs(x - _goalWx), Math.Abs(y - _goalWy)) < 4) return false;
+            _goalWx = x;
+            _goalWy = y;
+            StateSpacePlanner.ResetFloor();
+            Commitment.Reset();
+            Trap.Reset();
+            LegacyMovementLookahead.Reset();
+            LegacyNativePrediction.Reset();
+            QueueField(x, y);
+            DiagLog.Write($"[follow-retarget] goal=({x},{y}) executing={StateSpacePlanner.ExecRunning}");
+            return true;
+        }
+
         static bool CanReachGoal(Player player) => _toolReachBoost is int boost
             ? Reach.CanMine(player, _goalWx, _goalWy, boost)
             : Reach.CanInteract(player, _goalWx, _goalWy);
