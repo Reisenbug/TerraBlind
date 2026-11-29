@@ -2302,11 +2302,18 @@ public sealed class ControlTrial : ModSystem
                 + "; next.expected_revision=current.revision; next.code=(current.code||'')+'\\n'+next.code; return tool('task_policy',next);";
         }
         var scriptArgs = new JsonObject { ["code"] = script };
-        async Task<JsonArray> Reply(JsonObject message)
+        var followupReceived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resumeModel = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task<JsonArray> Reply(JsonObject message, bool hold = false)
         {
             var request = await server.GetContextAsync().WaitAsync(TimeSpan.FromSeconds(25));
             using var reader = new StreamReader(request.Request.InputStream);
             var body = JsonNode.Parse(await reader.ReadToEndAsync());
+            if (hold)
+            {
+                followupReceived.SetResult();
+                await resumeModel.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            }
             var bytes = Encoding.UTF8.GetBytes(new JsonObject { ["choices"] = new JsonArray(new JsonObject { ["message"] = message }) }.ToJsonString());
             request.Response.ContentType = "application/json";
             await request.Response.OutputStream.WriteAsync(bytes);
@@ -2330,12 +2337,11 @@ public sealed class ControlTrial : ModSystem
         Check((await first).Any(m => m["role"]?.ToString() == "user"
             && m["content"]?.ToString().Contains(instruction, StringComparison.Ordinal) == true),
             "mock backend did not receive the /tb instruction");
-        var loot = Reply(new JsonObject { ["role"] = "assistant", ["content"] = "Done." });
+        var loot = Reply(new JsonObject { ["role"] = "assistant", ["content"] = "Done." }, hold: coop);
         if (coop)
         {
-            await loot;
-            for (int frame = 0; frame < 120 && NativeAgent.Status != "policy active"; frame++) await DelayFrames(1);
-            Check(NativeAgent.Status == "policy active", "persistent cooperation stopped when the model returned");
+            await followupReceived.Task.WaitAsync(TimeSpan.FromSeconds(25));
+            var window = System.Diagnostics.Stopwatch.StartNew();
             await OnMain(() => { site.Human.position.X += 64; return true; });
             for (int frame = 0; frame < 480 && site.Bot.position.X - site.B.X < 32; frame++) await DelayFrames(1);
             Check(site.Bot.position.X - site.B.X >= 32, "policy did not leave for the chest");
@@ -2345,6 +2351,14 @@ public sealed class ControlTrial : ModSystem
                 await DelayFrames(1);
             Check(site.Bot.CountItem(ItemID.GoldCoin) == 5 && Math.Abs(site.Bot.position.X - site.Human.position.X) <= 54,
                 $"cooperation did not loot and rejoin: gold={site.Bot.CountItem(ItemID.GoldCoin)} distance={Math.Abs(site.Bot.position.X - site.Human.position.X)}");
+            Check(!loot.IsCompleted && window.Elapsed < TimeSpan.FromSeconds(15),
+                $"cooperation missed the 15s model wait window: {window.Elapsed.TotalSeconds:F2}s");
+            Console.WriteLine($"HOSTED_COOP_DURING_MODEL_WAIT elapsed_s={window.Elapsed.TotalSeconds:F2} bot_gold=5");
+            await Task.Delay(TimeSpan.FromSeconds(15) - window.Elapsed);
+            resumeModel.SetResult();
+            await loot;
+            for (int frame = 0; frame < 120 && NativeAgent.Status != "policy active"; frame++) await DelayFrames(1);
+            Check(NativeAgent.Status == "policy active", "persistent cooperation stopped when the model returned");
             const string steer = "Come back to me now.";
             var steering = Reply(new JsonObject { ["role"] = "assistant", ["content"] = "Understood." });
             await OnMain(() => { new AgentChatCommand().Action(null, "/tb " + steer, new[] { steer }); return true; });
