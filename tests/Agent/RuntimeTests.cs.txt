@@ -2937,7 +2937,10 @@ static class RuntimeTests
         Check(!AgentTools.FinishedActionNeedsContinuation(gathered), "a prior gather covered a failed action");
         foreach (var (tool, value) in new[] { ("craft_to_slot", """{"ok":true,"deposited":1}"""),
             ("craft_into_inventory", """{"ok":true,"crafted":1,"wanted":1}"""),
-            ("collect_treasure", """{"outcome":"done","reason":"looted","new_chest_loot_verified":true}""") })
+            ("collect_treasure", """{"outcome":"done","reason":"looted","new_chest_loot_verified":true}"""),
+            ("use_item", """{"outcome":"consumed","verified":true,"consumed":1}"""),
+            ("use_item", """{"outcome":"shaped","verified":true}"""),
+            ("mine", """{"outcome":"removed","mode_adjustment":"target_use_collect_tool"}""") })
         {
             var receipt = new JsonObject { ["input_effects"] = true, ["value"] = JsonNode.Parse(value),
                 ["tool_counts"] = new JsonObject { [tool] = 1 } };
@@ -2945,7 +2948,12 @@ static class RuntimeTests
             receipt["value"]["status"] = "needs_review";
             Check(!AgentTools.FinishedActionNeedsContinuation(receipt), tool + " overrode requested review");
         }
-        Console.WriteLine("PASS: successful gather receipts qualify for saved continuation while explicit review and failed actions retain control");
+        foreach (string value in new[] { """{"outcome":"consumed","verified":false,"consumed":0}""",
+            """{"outcome":"shaped"}""", """{"outcome":"time_elapsed"}""" })
+            Check(!AgentTools.FinishedActionNeedsContinuation(new JsonObject { ["input_effects"] = true,
+                ["value"] = JsonNode.Parse(value), ["tool_counts"] = new JsonObject { ["use_item"] = 1 } }),
+                "unverified item use triggered a continuation: " + value);
+        Console.WriteLine("PASS: verified tool receipts qualify for saved continuation while explicit review and failed actions retain control");
         await ChestReceipts();
         await TestCombatReactionPreparation();
         await TestIdleReactionScheduling();
@@ -6671,6 +6679,7 @@ static class RuntimeTests
     {
         var previous = HttpServerSystem.Handler;
         int oldHealth = Game.LocalPlayer.statLifeMax;
+        var oldItem = Game.LocalPlayer.inventory[20];
         const BindingFlags fields = BindingFlags.NonPublic | BindingFlags.Instance;
         var backendField = typeof(NativeAgent).GetField("_codex", fields);
         using var backend = new CodexAgent();
@@ -6678,8 +6687,8 @@ static class RuntimeTests
         backendField.SetValue(Agent, backend);
         try
         {
-            foreach (bool background in new[] { false, true })
-            foreach (bool verified in new[] { false, true })
+            foreach (var (background, verified, useItem) in new[] { (false, false, false), (false, true, false),
+                (true, false, false), (true, true, false), (false, false, true) })
             {
                 AgentTools.Actions.Reset(); AgentTools.Plan.Reset(); AgentTools.NewTask(); AgentTools.Workflows.Clear();
                 Game.LocalPlayer.statLifeMax = 100;
@@ -6687,6 +6696,8 @@ static class RuntimeTests
                 bool finishFirst = !background;
                 HttpServerSystem.Handler = (path, payload) =>
                 {
+                    if (path == "/item_use" && useItem) Game.LocalPlayer.inventory[20].stack--;
+                    if (path == "/item_use_status") return (200, """{"active":false,"outcome":"n/a"}""");
                     if (path == "/nav_recede") starts.Add(JsonNode.Parse(payload)["gx"].GetValue<int>());
                     if (path == "/nav_recede_done" && finishFirst && verified && starts.Count == 1) Game.LocalPlayer.statLifeMax = 120;
                     return (200, path == "/nav_recede_done"
@@ -6700,6 +6711,11 @@ static class RuntimeTests
                       "conditions":[{"kind":"item","type":9,"count":9999}]}]}
                     """).AsObject();
                 if (verified) plan["steps"][1]["depends_on"].AsArray().Add("travel");
+                if (useItem)
+                {
+                    Game.LocalPlayer.inventory[20] = new Terraria.Item { type = 28, stack = 2, consumable = true, healLife = 50 };
+                    plan["steps"][0]["script"] = "return tool('use_item',{slot:20,x:0,y:0});";
+                }
                 AgentTools.Plan.Create(plan, AgentTaskEvidence.Measure);
                 var result = JsonNode.Parse(await Execute(AgentTools.Execute("run_script", new JsonObject
                     { ["task_node"] = "travel", ["background"] = background }, default)));
@@ -6726,8 +6742,9 @@ static class RuntimeTests
                     && result["handoff"]["status"].ToString() == "prepared_handoff",
                     "a ready successor was reported as a model-dependent gap: " + result);
                 AgentTools.ContinuePreparedNode(default);
-                await PumpUntil(() => starts.Count == 2 && !AgentTools.Actions.HasPrimaryControl);
-                Check(starts.SequenceEqual(new[] { 12, 20 })
+                await PumpUntil(() => starts.Count == (useItem ? 1 : 2) && !AgentTools.Actions.HasPrimaryControl);
+                Check(starts.SequenceEqual(useItem ? new[] { 20 } : new[] { 12, 20 })
+                    && (!useItem || Game.LocalPlayer.inventory[20].stack == 1)
                     && (AgentTools.Plan.Snapshot()["steps"][0]["status"].ToString() == "completed") == verified,
                     "handoff replayed the first destination or falsely verified the node");
             }
@@ -6738,6 +6755,7 @@ static class RuntimeTests
             backendField.SetValue(Agent, null);
             AgentTools.Stop(); AgentTools.Actions.Reset(); AgentTools.Plan.Reset(); AgentTools.Workflows.Clear();
             HttpServerSystem.Handler = previous; Game.LocalPlayer.statLifeMax = oldHealth;
+            Game.LocalPlayer.inventory[20] = oldItem;
         }
     }
 

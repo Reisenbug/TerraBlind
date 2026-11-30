@@ -697,8 +697,12 @@ public static partial class AgentTools
         bool Called(string tool) => receipt["tool_counts"]?[tool]?.GetValue<int>() > 0;
         bool Positive(string field) => value[field] is JsonValue quantity
             && quantity.TryGetValue<int>(out int count) && count > 0;
+        string outcome = Text(value, "outcome");
+        if (outcome == "removed" && (Called("mine") || Called("use_item"))) return true;
+        if (Called("use_item") && Bool(value, "verified")
+            && (outcome == "shaped" || outcome == "consumed" && Positive("consumed"))) return true;
         if (value["ok"] is not JsonValue success || !success.TryGetValue<bool>(out bool ok) || !ok) return false;
-        return (Called("gather") && value["outcome"]?.ToString() == "enough")
+        return (Called("gather") && outcome == "enough")
             || (Called("craft_to_slot") && Positive("deposited"))
             || (Called("craft_into_inventory") && Positive("crafted"));
     }
