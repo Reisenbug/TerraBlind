@@ -3218,6 +3218,16 @@ public static partial class AgentTools
                 return (await NativeAgent.OnMain(() => TerrainInspection.Opportunity(Int(args, "x", -1), Int(args, "y", -1),
                     args["destination"] as JsonObject), token)).ToJsonString();
             case "run_script":
+                string singleToolSource = null;
+                if (Text(args, "tool") is { Length: > 0 } singleTool)
+                {
+                    if (args["code"] != null || args["program"] != null)
+                        throw new ArgumentException("tool与code/program不能同时提供。");
+                    if (args["args"] != null && args["args"] is not JsonObject)
+                        throw new ArgumentException("args必须为JSON对象。");
+                    singleToolSource = "return tool(" + JsonValue.Create(singleTool).ToJsonString()
+                        + "," + (args["args"] ?? new JsonObject()).ToJsonString() + ");";
+                }
                 if (Text(args, "task_node") == "" && args["code"] != null
                     && (Text(args, "workflow") != "" || AgentScript.ContainsInput(Text(args, "code"))))
                 {
@@ -3266,9 +3276,10 @@ public static partial class AgentTools
                         return joined.Report.ToJsonString();
                     }
                 }
+                bool singleToolObservation = singleToolSource != null && AgentScript.PreparationOnly(singleToolSource);
                 bool goalBackground = !Actions.RunningScript && !preparedDispatch.Value && !args.ContainsKey("background")
                     && Text(args, "task_node") != "" && RequiresContinuousGoal
-                    && (args["code"] == null || !AgentScript.PreparationOnly(Text(args, "code")));
+                    && !singleToolObservation && (args["code"] == null || !AgentScript.PreparationOnly(Text(args, "code")));
                 if (Bool(args, "background") || goalBackground)
                 {
                     string node = Text(args, "task_node");
@@ -3312,6 +3323,7 @@ public static partial class AgentTools
                             throw new InvalidOperationException("node_awaiting_preparation: 先补齐节点 script 和 on_failure。");
                         if (temporary && Text(args, "workflow") == script["workflow"]?.ToString())
                             throw new ArgumentException("临时恢复workflow须与原节点workflow不同，保留原步骤进度。");
+                        if (singleToolObservation) return script;
                         if (Plan.Snapshot()["current_step"]?.ToString() != nodeId
                             && Actions.Summary().Any(a => a["tool"]?.ToString() != "fight"
                                 && a["status"]?.ToString() == "running"
@@ -3342,16 +3354,7 @@ public static partial class AgentTools
                 string eventDelivery = Text(args, "event_delivery");
                 if (eventDelivery is not ("" or "agent" or "script")) throw new ArgumentException("event_delivery需要agent/script。");
                 bool localEvents = eventDelivery == "script";
-                string source = Text(args, "code");
-                if (Text(args, "tool") != "")
-                {
-                    if (args["code"] != null || args["program"] != null)
-                        throw new ArgumentException("tool与code/program不能同时提供。");
-                    if (args["args"] != null && args["args"] is not JsonObject)
-                        throw new ArgumentException("args必须为JSON对象。");
-                    source = "return tool(" + JsonValue.Create(Text(args, "tool")).ToJsonString()
-                        + "," + (args["args"] ?? new JsonObject()).ToJsonString() + ");";
-                }
+                string source = singleToolSource ?? Text(args, "code");
                 JsonObject program = null;
                 if (Text(args, "program") != "")
                 {
@@ -3404,7 +3407,7 @@ public static partial class AgentTools
                 }, token);
                 Guid eventReader = localEvents ? await NativeAgent.OnMain(Watches.BeginScriptDelivery, token) : Guid.Empty;
                 Guid handlerReader = Guid.NewGuid();
-                bool mayAct = !AgentScript.PreparationOnly(source);
+                bool mayAct = singleToolSource != null ? !singleToolObservation : !AgentScript.PreparationOnly(source);
                 Interlocked.Increment(ref executingScripts);
                 if (mayAct) Interlocked.Increment(ref actionScripts);
                 long currentInvocation = Interlocked.Increment(ref invocationSequence);
@@ -3431,12 +3434,12 @@ public static partial class AgentTools
                         },
                         async cleanupToken => await NativeAgent.OnMain(() =>
                         {
-                            if (ContactEscapeActive) return true;
+                            if (!mayAct || ContactEscapeActive) return true;
                             if (queuedScript) StopInputs(preserveAttack: Actions.HasAttack, preserveBoss: PreserveActiveBoss());
                             else Stop();
                             return true;
                         }, cleanupToken), token, workflow,
-                        localEvents ? null : checkToken => NativeAgent.OnMain(() =>
+                        localEvents || singleToolObservation ? null : checkToken => NativeAgent.OnMain(() =>
                             (queuedScript ? Watches.BlocksPreparedHandoffFor(scriptOwner) : Watches.BlocksRecoveryFor(scriptOwner))
                                 ? Watches.PendingForNode(scriptOwner, recoveryOnly: true, preparedHandoff: queuedScript) : null, checkToken),
                         new ScriptLibrary(System.IO.Path.Combine(Main.SavePath, "TerraBlindAgent", "programs")).Callable(), RecordSkills,

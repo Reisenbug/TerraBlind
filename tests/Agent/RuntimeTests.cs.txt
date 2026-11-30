@@ -6684,11 +6684,13 @@ static class RuntimeTests
                 AgentTools.Actions.Reset(); AgentTools.Plan.Reset(); AgentTools.NewTask(); AgentTools.Workflows.Clear();
                 Game.LocalPlayer.statLifeMax = 100;
                 var starts = new List<int>();
+                bool finishFirst = !background;
                 HttpServerSystem.Handler = (path, payload) =>
                 {
                     if (path == "/nav_recede") starts.Add(JsonNode.Parse(payload)["gx"].GetValue<int>());
-                    if (path == "/nav_recede_done" && verified && starts.Count == 1) Game.LocalPlayer.statLifeMax = 120;
-                    return (200, path == "/nav_recede_done" ? "{\"done\":true}" : "{\"accepted\":true}");
+                    if (path == "/nav_recede_done" && finishFirst && verified && starts.Count == 1) Game.LocalPlayer.statLifeMax = 120;
+                    return (200, path == "/nav_recede_done"
+                        ? new JsonObject { ["done"] = finishFirst }.ToJsonString() : "{\"accepted\":true}");
                 };
                 var plan = JsonNode.Parse("""
                     {"goal":"travel and collect","mode":"dag","steps":[
@@ -6703,6 +6705,20 @@ static class RuntimeTests
                     { ["task_node"] = "travel", ["background"] = background }, default)));
                 if (background)
                 {
+                    await PumpUntil(() => starts.Count == 1);
+                    foreach (string node in verified ? new[] { "travel" } : new[] { "travel", "collect" })
+                    {
+                        var read = JsonNode.Parse(await Execute(AgentTools.Execute("run_script", new JsonObject
+                        {
+                            ["task_node"] = node, ["tool"] = "task_policy",
+                            ["args"] = new JsonObject { ["operation"] = "get" }
+                        }, default)));
+                        Check(read["value"]?["revision"] != null && read["input_effects"]?.GetValue<bool>() == false
+                            && read["handoff"] == null && starts.Count == 1 && AgentTools.Actions.PrimaryHandle == result["handle"].ToString()
+                            && AgentTools.Plan.Snapshot()["current_step"]?.ToString() == "travel",
+                            "a node-scoped query interfered with active navigation: " + read);
+                    }
+                    finishFirst = true;
                     await PumpUntil(() => !AgentTools.Actions.HasPrimaryControl);
                     result = (await Execute(AgentTools.Actions.Query(result["handle"].ToString(), 0, default)))["result"];
                 }
