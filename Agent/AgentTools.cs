@@ -1774,6 +1774,7 @@ public static partial class AgentTools
     static readonly HashSet<string> Discoveries = new();
     internal static int DiscoveryRevision => Discoveries.Count;
     static readonly HttpClient Wiki = new() { Timeout = TimeSpan.FromSeconds(20) };
+    static readonly Dictionary<string, (long FetchedAt, string Text)> wikiResponses = new();
     static readonly HttpClient HarvestHttp = new() { Timeout = TimeSpan.FromSeconds(8) };
     public static void NewTask(string instruction = null) => NewTask(instruction, allowPassingChestLoot: false);
 
@@ -6081,19 +6082,37 @@ public static partial class AgentTools
         return gathered;
     }
 
-    static async Task<string> ReadWiki(string name, JsonObject args, CancellationToken token)
+    internal static async Task<string> ReadWiki(string name, JsonObject args, CancellationToken token, HttpClient client = null)
     {
-        string query = name == "wiki_search"
+        bool search = name == "wiki_search";
+        string query = search
             ? "action=query&list=search&srsearch=" + Uri.EscapeDataString(Text(args, "query")) + "&srlimit=5"
             : "action=parse&prop=text&disablelimitreport=1&redirects=1&page=" + Uri.EscapeDataString(Text(args, "title"));
-        using var request = new HttpRequestMessage(HttpMethod.Get, "https://terraria.wiki.gg/api.php?format=json&" + query);
-        request.Headers.UserAgent.ParseAdd("TerraBlind/1.0");
-        using var response = await Wiki.SendAsync(request, token);
-        response.EnsureSuccessStatusCode();
-        string text = await response.Content.ReadAsStringAsync(token);
+        token.ThrowIfCancellationRequested();
+        string text = null;
+        lock (wikiResponses)
+            if (wikiResponses.TryGetValue(query, out var cached) && Stopwatch.GetElapsedTime(cached.FetchedAt).TotalMinutes < 5)
+                text = cached.Text;
+        bool fetched = text == null;
+        if (fetched)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, "https://terraria.wiki.gg/api.php?format=json&" + query);
+            request.Headers.UserAgent.ParseAdd("TerraBlind/1.0");
+            using var response = await (client ?? Wiki).SendAsync(request, token);
+            response.EnsureSuccessStatusCode();
+            text = await response.Content.ReadAsStringAsync(token);
+        }
         var data = JsonNode.Parse(text);
-        if (name == "wiki_search") return (data?["query"]?["search"] ?? data).ToJsonString();
-        string html = data?["parse"]?["text"]?["*"]?.GetValue<string>();
+        string html = search ? null : data?["parse"]?["text"]?["*"]?.GetValue<string>();
+        var matches = search ? data?["query"]?["search"] : null;
+        if (fetched && text.Length <= 512_000 && (matches is JsonArray || html != null))
+            lock (wikiResponses)
+            {
+                if (wikiResponses.Count >= 32 && !wikiResponses.ContainsKey(query))
+                    wikiResponses.Remove(wikiResponses.MinBy(pair => pair.Value.FetchedAt).Key);
+                wikiResponses[query] = (Stopwatch.GetTimestamp(), text);
+            }
+        if (search) return (matches ?? data).ToJsonString();
         if (html == null) return new JsonObject { ["error"] = "wiki_not_found", ["title"] = Text(args, "title") }.ToJsonString();
         var page = WikiPage(Text(args, "title"), html);
         await ObserveWikiTiles(page, token);

@@ -4341,6 +4341,15 @@ static class RuntimeTests
                 Check(retained.Contains("非Wiki原文") && retained.Contains("(101,101)")
                     && retained.Contains("frame=(54,0)") && retained.Contains("0.8"),
                     "the observed text-only model projection still discarded native source evidence");
+                var transport = new WikiFixtureHandler();
+                using var wikiClient = new HttpClient(transport);
+                var wikiArgs = new JsonObject { ["title"] = "Fixture-" + Guid.NewGuid().ToString("N") };
+                var firstPage = JsonNode.Parse(await Execute(AgentTools.ReadWiki("wiki_page", wikiArgs, default, wikiClient)));
+                Game.tile[101, 101].TileFrameX = 72;
+                var secondPage = JsonNode.Parse(await Execute(AgentTools.ReadWiki("wiki_page", wikiArgs, default, wikiClient)));
+                Check(transport.Requests == 1 && firstPage["text"].ToString().Contains("frame=(54,0)")
+                    && secondPage["text"].ToString().Contains("frame=(72,0)"),
+                    "Wiki response was fetched again or live tile evidence was cached");
             }
             finally
             {
@@ -5752,6 +5761,19 @@ static class RuntimeTests
             NativeAgent.Stop(); AgentTools.Actions.Reset(); AgentTools.Workflows.Clear(); HttpServerSystem.Handler = null;
         }
         Console.WriteLine("PASS: event delivery and model review preserve movement; explicit pause stops it");
+    }
+
+    sealed class WikiFixtureHandler : HttpMessageHandler
+    {
+        internal int Requests;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            Requests++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"parse":{"text":{"*":"<li>Internal Tile ID: 1 (4)</li>"}}}""")
+            });
+        }
     }
 
     sealed class ContinuedReviewHandler(bool immediate = true) : HttpMessageHandler
