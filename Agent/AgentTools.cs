@@ -662,11 +662,18 @@ public static partial class AgentTools
 
     internal static bool FinishedActionNeedsContinuation(JsonObject receipt)
     {
-        var value = receipt["value"] as JsonObject;
-        if (!Bool(receipt, "input_effects") || receipt["failure"] != null || value == null) return false;
-        return ReturnedToolCompletion(value) || UnblockedHandoff(value)
-            && Bool(value, "ok") && Text(value, "outcome") == "enough"
-            && receipt["tool_counts"]?["gather"]?.GetValue<int>() > 0;
+        var value = receipt?["value"] as JsonObject;
+        if (value == null || !Bool(receipt, "input_effects") || receipt["failure"] != null) return false;
+        if (ReturnedToolCompletion(value)) return true;
+        if (!UnblockedHandoff(value) || value["status"]?.ToString() is not (null or "done" or "completed")
+            || value["ok"]?.ToString() == "false" || value["done"]?.ToString() == "false") return false;
+        bool Called(string tool) => receipt["tool_counts"]?[tool]?.GetValue<int>() > 0;
+        bool Positive(string field) => value[field] is JsonValue quantity
+            && quantity.TryGetValue<int>(out int count) && count > 0;
+        if (value["ok"] is not JsonValue success || !success.TryGetValue<bool>(out bool ok) || !ok) return false;
+        return (Called("gather") && value["outcome"]?.ToString() == "enough")
+            || (Called("craft_to_slot") && Positive("deposited"))
+            || (Called("craft_into_inventory") && Positive("crafted"));
     }
 
     static bool ExplicitContinuation(JsonObject value) => value?["status"]?.ToString() == "continue"
@@ -822,7 +829,8 @@ public static partial class AgentTools
         {
             var nextAction = preparedFollowup;
             if (!verified && !prepared && action["script_invocation"]?.GetValue<long>() > 0 && lastInlineHandoff.Attempt != execution) return;
-            bool currentRevision = !verified && !prepared && nextAction.Revision == StepVersion(previous);
+            bool currentRevision = !verified && (!prepared || FinishedActionNeedsContinuation(action["result"] as JsonObject))
+                && nextAction.Revision == StepVersion(previous);
             bool compatible = currentRevision && nextAction.Code != null && FollowupCanRun(action, workflow);
             bool recover = currentRevision && nextAction.OnFailure != null
                 && (action["tool"]?.ToString() == "run_script" || action["script_invocation"]?.GetValue<long>() is not > 0
@@ -3394,7 +3402,7 @@ public static partial class AgentTools
                     result["program"] = new JsonObject { ["name"] = program["name"].DeepClone(), ["revision"] = program["revision"].DeepClone() };
                 if (Text(args, "task_node") != "") result["task_node"] = args["task_node"].DeepClone();
                 if (recoveryBaseline != null && Bool(result, "ok") && Bool(result, "input_effects") && result["failure"] == null
-                    && (!transientWorkflow && result["value"] == null
+                    && (FinishedActionNeedsContinuation(result) || !transientWorkflow && result["value"] == null
                         || result["value"] is JsonObject handoff
                         && (Text(handoff, "status") == "continue" || transientWorkflow && Text(handoff, "status") == "yield")
                         && handoff["wake"] == null && handoff["blocked"] == null && handoff["error"] == null
@@ -5151,7 +5159,6 @@ public static partial class AgentTools
         var clearances = new JsonArray();
         var clearedSites = new HashSet<string>();
         var clock = Stopwatch.StartNew();
-        string owner = ActionTasks.NodeContext.Value;
         var crystalAttempts = new HashSet<(int, int)>();
         ulong nextCrystalScan = 0;
         bool reportedBlockedCrystal = false;
@@ -5247,10 +5254,6 @@ public static partial class AgentTools
                 var interrupted = interruption?.Invoke();
                 if (interrupted != null) return interrupted;
                 var player = Main.LocalPlayer;
-                bool planning = !RecedingNav.FieldReady;
-                if (lastPlanning != planning)
-                {
-                    lastPlanning = planning;
                 if (followTeammate)
                 {
                     var next = FollowTarget();
@@ -5269,6 +5272,10 @@ public static partial class AgentTools
                         request["gy"] = y;
                     }
                 }
+                bool planning = !RecedingNav.FieldReady;
+                if (lastPlanning != planning)
+                {
+                    lastPlanning = planning;
                     DiagLog.Write($"[agent_navigation_phase] phase={(planning ? "building_field" : "executing")} elapsed_seconds={elapsed:0.###}");
                 }
                 var field = planning ? null : MazeWand.PeekFieldOrNull(gx, gy);

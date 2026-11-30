@@ -2918,6 +2918,16 @@ static class RuntimeTests
         gathered["value"].AsObject().Remove("wake");
         gathered["failure"] = new JsonObject { ["tool"] = "use_item" };
         Check(!AgentTools.FinishedActionNeedsContinuation(gathered), "a prior gather covered a failed action");
+        foreach (var (tool, value) in new[] { ("craft_to_slot", """{"ok":true,"deposited":1}"""),
+            ("craft_into_inventory", """{"ok":true,"crafted":1,"wanted":1}"""),
+            ("collect_treasure", """{"outcome":"done","reason":"looted","new_chest_loot_verified":true}""") })
+        {
+            var receipt = new JsonObject { ["input_effects"] = true, ["value"] = JsonNode.Parse(value),
+                ["tool_counts"] = new JsonObject { [tool] = 1 } };
+            Check(AgentTools.FinishedActionNeedsContinuation(receipt), tool + " lost its verified continuation");
+            receipt["value"]["status"] = "needs_review";
+            Check(!AgentTools.FinishedActionNeedsContinuation(receipt), tool + " overrode requested review");
+        }
         Console.WriteLine("PASS: successful gather receipts qualify for saved continuation while explicit review and failed actions retain control");
         await ChestReceipts();
         await TestCombatReactionPreparation();
@@ -6545,11 +6555,12 @@ static class RuntimeTests
         var previous = HttpServerSystem.Handler;
         try
         {
-            foreach (string scenario in new[] { "progress", "unchanged", "blocked", "temporary-continue", "main-progress", "main-unchanged", "main-implicit", "main-implicit-unchanged" })
+            foreach (string scenario in new[] { "progress", "unchanged", "blocked", "temporary-continue", "main-progress", "main-unchanged", "main-implicit", "main-implicit-unchanged", "main-receipt", "main-receipt-unchanged" })
             {
                 AgentTools.Actions.Reset(); AgentTools.Plan.Reset(); AgentTools.Workflows.Clear(); AgentTools.NewTask();
                 Game.LocalPlayer.statLifeMax = 100;
                 bool main = scenario.StartsWith("main-", StringComparison.Ordinal);
+                bool temporaryContinue = scenario == "temporary-continue";
                 int starts = 0;
                 HttpServerSystem.Handler = (path, _) =>
                 {
@@ -6564,10 +6575,13 @@ static class RuntimeTests
                     "script":"return tool('action_start',{tool:'nav_to',args:{x:16,y:34}});",
                     "on_failure":"return {status:'needs_review',reason:'fallback'};"}]}
                     """).AsObject();
+                if (main || temporaryContinue) request["steps"][0]["conditions"][0]["count"] = 140;
                 if (main)
                 {
-                    request["steps"][0]["script"] = "tool('nav_to',{x:12,y:34});"
-                        + (scenario.StartsWith("main-implicit", StringComparison.Ordinal) ? "" : "return {status:'continue'};");
+                    request["steps"][0]["script"] = scenario.StartsWith("main-receipt", StringComparison.Ordinal)
+                        ? "return tool('nav_to',{x:12,y:34});"
+                        : "tool('nav_to',{x:12,y:34});"
+                            + (scenario.StartsWith("main-implicit", StringComparison.Ordinal) ? "" : "return {status:'continue'};");
                 }
                 AgentTools.Plan.Create(request, AgentTaskEvidence.Measure);
                 var arguments = new JsonObject { ["task_node"] = "prepare", ["background"] = true };
@@ -6581,7 +6595,7 @@ static class RuntimeTests
                 var started = JsonNode.Parse(await Execute(AgentTools.Execute("run_script", arguments, default)));
                 await PumpUntil(() => !AgentTools.Actions.HasPrimaryControl);
                 var completed = await Execute(AgentTools.Actions.Query(started["handle"].ToString(), 0, default));
-                bool continueSaved = scenario is "progress" or "main-progress" or "main-implicit" || temporaryContinue;
+                bool continueSaved = scenario is "progress" or "main-progress" or "main-implicit" or "main-receipt" || temporaryContinue;
                 Check(completed["status"]?.ToString() == (continueSaved || main ? "completed" : "failed")
                     && (completed["result"]?["resume_saved_node"]?.GetValue<bool>() == true) == continueSaved,
                     "temporary yield was misclassified: " + completed);
@@ -6589,7 +6603,6 @@ static class RuntimeTests
                 if (continueSaved || !main)
                     await PumpUntil(() => AgentTools.LastContinuation?["status"]?.ToString() is "returned" or "execution_gap");
                 Check(starts == (continueSaved ? 2 : 1) && AgentTools.Plan.Incomplete,
-                bool temporaryContinue = scenario == "temporary-continue";
                     "handoff skipped the saved script, bypassed review or incorrectly completed the node");
                 Console.WriteLine("TEMPORARY_PROGRESS_HANDOFF scenario=" + scenario + " starts=" + starts + " model_calls=0");
                 AgentTools.Stop(); await PumpUntil(() => !AgentTools.Actions.HasActive);
@@ -6604,7 +6617,6 @@ static class RuntimeTests
 
     static async Task TestParallelActionFollowup()
     {
-                if (main || temporaryContinue) request["steps"][0]["conditions"][0]["count"] = 140;
         var previous = HttpServerSystem.Handler;
         int oldHealth = Game.LocalPlayer.statLifeMax;
         var oldVelocity = Game.LocalPlayer.velocity;
@@ -6771,6 +6783,7 @@ static class RuntimeTests
                 if (scenario != "late") await Publish(proposal, followup, scenario == "stale" ? 0 : 1);
                 Check(starts == 1, "worker wrote into an active input channel");
                 if (scenario == "verified") Game.LocalPlayer.statLifeMax = 200;
+                if (scenario == "native_receipt") Game.LocalPlayer.statLifeMax = 120;
                 int predecessorActions = 1;
                 if (scenario == "inline")
                 {

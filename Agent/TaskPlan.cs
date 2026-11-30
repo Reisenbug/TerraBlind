@@ -47,6 +47,10 @@ public sealed class AgentTaskPlan
     }
     public bool RequiresNodeExecution => _dag && Incomplete;
     public bool Incomplete => _steps.Any(s => s["status"]?.ToString() != "completed");
+    static bool PreparationOnly(JsonObject step, bool requireActionPolicy)
+        => AgentScript.PreparationOnly(step["script"].ToString())
+            || requireActionPolicy && !AgentTools.HasGoalActionPolicy(step);
+
     static bool NeedsPreparation(JsonObject step, Func<JsonObject, int> measure) => step?["preparation_only"]?.GetValue<bool>() == true
         && !ConditionsMet(step, measure);
 
@@ -60,10 +64,6 @@ public sealed class AgentTaskPlan
 
     internal bool NeedsPreparation(string id, Func<JsonObject, int> measure)
         => NeedsPreparation(_steps.FirstOrDefault(step => step["id"]?.ToString() == id), measure);
-    static bool PreparationOnly(JsonObject step, bool requireActionPolicy)
-        => AgentScript.PreparationOnly(step["script"].ToString())
-            || requireActionPolicy && !AgentTools.HasGoalActionPolicy(step);
-
 
     internal JsonArray PreparationNodes(string owner, Func<JsonObject, int> measure, bool prefetchFollowing = false)
     {
@@ -152,6 +152,9 @@ public sealed class AgentTaskPlan
     }
 
     public JsonObject Create(JsonObject args, Func<JsonObject, int> measure)
+        => Create(args, measure, requireActionPolicy: false);
+
+    internal JsonObject Create(JsonObject args, Func<JsonObject, int> measure, bool requireActionPolicy)
     {
         if (Incomplete && args["replace"]?.GetValue<bool>() != true)
             throw new InvalidOperationException("已有未完成计划；继续当前步骤，或明确 replace=true。旧计划替换后不可恢复。");
@@ -162,11 +165,12 @@ public sealed class AgentTaskPlan
         var parsed = ParseSteps(steps, dag, measure, requireActionPolicy);
         ValidateDependencies(parsed);
         if (dag) ValidateProgression(parsed);
-        => Create(args, measure, requireActionPolicy: false);
-
-    internal JsonObject Create(JsonObject args, Func<JsonObject, int> measure, bool requireActionPolicy)
+        if (requireActionPolicy && !parsed.Any(step => step["depends_on"].AsArray().Count == 0
+            && step["preparation_only"]?.GetValue<bool>() == false))
+            throw new ArgumentException("action_handoff_required: 至少提交一个可立即执行的根节点及备用动作。");
         _steps.Clear(); _steps.AddRange(parsed); _goal = goal; _cursor = _progress = 0;
         _dag = dag;
+        _requireActionPolicy = requireActionPolicy;
         SelectReady();
         _revision++;
         return Snapshot();
@@ -200,12 +204,8 @@ public sealed class AgentTaskPlan
     static List<JsonObject> ParseSteps(JsonArray steps, bool dag, Func<JsonObject, int> measure, bool requireActionPolicy)
     {
         var parsed = new List<JsonObject>();
-        if (requireActionPolicy && !parsed.Any(step => step["depends_on"].AsArray().Count == 0
-            && step["preparation_only"]?.GetValue<bool>() == false))
-            throw new ArgumentException("action_handoff_required: 至少提交一个可立即执行的根节点及备用动作。");
         var ids = new HashSet<string>();
         foreach (var node in steps)
-        _requireActionPolicy = requireActionPolicy;
         {
             var step = node as JsonObject ?? throw new InvalidOperationException("步骤必须是对象。");
             string id = step["id"]?.GetValue<string>();
@@ -230,6 +230,7 @@ public sealed class AgentTaskPlan
             {
                 copy["script"] = script;
                 if (step["on_failure"] != null) copy["on_failure"] = step["on_failure"].GetValue<string>();
+                copy["preparation_only"] = PreparationOnly(copy, requireActionPolicy);
                 copy["workflow"] = "dag-" + Guid.NewGuid().ToString("N");
             }
             foreach (var condition in conditions)
@@ -240,7 +241,6 @@ public sealed class AgentTaskPlan
                     || kind is not ("permanent_health" or "position" or "biome" or "tiles" or "housing" or "chests_looted") && check["type"]?.GetValue<int>() is not > 0)
                     throw new InvalidOperationException("条件支持 permanent_health、position、biome、tiles、housing、item、equipped、npc_kills、npc_alive、chests_looted；count及物品/NPC的type必须为正数。");
                 var verified = new JsonObject { ["kind"] = kind, ["count"] = check["count"].DeepClone() };
-                copy["preparation_only"] = PreparationOnly(copy, requireActionPolicy);
                 if (kind == "chests_looted" && check["initially_locked"] != null)
                     verified["initially_locked"] = check["initially_locked"].GetValue<bool>();
                 if (kind is "position" or "housing")
@@ -368,6 +368,7 @@ public sealed class AgentTaskPlan
                 step["script"] = change["script"].DeepClone();
             }
             if (change["on_failure"] != null) step["on_failure"] = change["on_failure"].GetValue<string>();
+            step["preparation_only"] = PreparationOnly(step, _requireActionPolicy);
             if (change["depends_on"] != null)
                 step["depends_on"] = (change["depends_on"] as JsonArray ?? throw new ArgumentException("depends_on需要数组。")).DeepClone();
             var history = step["revisions"] as JsonArray;
@@ -378,7 +379,6 @@ public sealed class AgentTaskPlan
                 ["before_dependencies"] = _steps.First(s => s["id"]?.ToString() == id)["depends_on"].DeepClone() });
         }
         revised.AddRange(added);
-            step["preparation_only"] = PreparationOnly(step, _requireActionPolicy);
         ValidateDependencies(revised);
         ValidateProgression(revised);
         _steps.Clear(); _steps.AddRange(revised);

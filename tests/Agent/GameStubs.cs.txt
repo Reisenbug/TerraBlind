@@ -838,13 +838,13 @@ namespace TerraBlind
         public static void Start(int x, int y, Mode mode = Mode.Reach, bool avoidPressurePlates = false, int? toolReachBoost = null)
         { Active = true; Starts++; LastMode = mode; }
         public static void Stop() => Active = false;
+        internal static bool RetargetFollow(int x, int y) => Active;
     }
     public static class MazeWand
     {
         public static Dictionary<(int, int), int> Field;
         public static Dictionary<(int, int), int> PeekFieldOrNull(int x, int y) => Field;
         internal static Func<IReadOnlyList<(int x, int y)>, int, Dictionary<(int x, int y), (int junction, int cost)>> ResourceApproachTest;
-        internal static bool RetargetFollow(int x, int y) => Active;
         internal static Dictionary<(int x, int y), (int junction, int cost)> OpenResourceApproaches(
             IReadOnlyList<(int x, int y)> spine, int budget)
             => ResourceApproachTest?.Invoke(spine, budget) ?? spine.Select((cell, index) => (cell, index)).DistinctBy(entry => entry.cell)
