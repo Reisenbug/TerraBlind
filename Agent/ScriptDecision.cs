@@ -67,7 +67,8 @@ public sealed class ScriptDecisionChannels
 {
     sealed class Channel
     {
-        public string Context, Questions;
+        public string Context;
+        public JsonObject Questions;
         public long Started, AnswerStarted, CompletedAt, AnswerCompletedAt, Sequence;
         public CancellationTokenSource Lifetime = new();
         public Task<JsonObject> Pending;
@@ -116,15 +117,14 @@ public sealed class ScriptDecisionChannels
         int maxAge = args["max_age_ms"]?.GetValue<int>() ?? 2000;
         if (interval is < 100 or > 30000 || maxAge is < 100 or > 30000)
             throw new ArgumentException("interval_ms和max_age_ms需要100..30000。");
-        string shape = questions.ToJsonString();
         lock (gate)
         {
-            if (channels.TryGetValue(name, out var current) && (current.Context != context || current.Questions != shape))
+            if (channels.TryGetValue(name, out var current) && (current.Context != context || !JsonNode.DeepEquals(current.Questions, questions)))
             { Retire(current); channels.Remove(name); current = null; }
             if (current == null)
             {
                 if (channels.Count >= 8) throw new InvalidOperationException("整项任务最多8个后台决策通道。");
-                channels[name] = current = new Channel { Context = context, Questions = shape };
+                channels[name] = current = new Channel { Context = context, Questions = (JsonObject)questions.DeepClone() };
             }
             if (current.Pending?.IsCompleted == true)
             {

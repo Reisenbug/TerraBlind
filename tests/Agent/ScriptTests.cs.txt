@@ -69,6 +69,7 @@ static class ScriptTests
         await TaskRecallRestriction();
         await SurvivalCombatPolicy();
         await BackpackLoadout();
+        await TestLoadoutDecisionSurvivesSceneChanges();
         await TacticalReviews();
         await DefaultControlScope();
         await TaskPolicyPatch();
@@ -495,6 +496,46 @@ static class ScriptTests
             AgentTools.NewTask(); AgentTools.ControlSession.Reset(); RecedingNav.Active = active; agent.Unload();
         }
         Console.WriteLine("PASS: tactical reviews retain active navigation, deduplicate incidents and preserve unaccepted delivery within the wake budget");
+    }
+
+    static async Task TestLoadoutDecisionSurvivesSceneChanges()
+    {
+        var channels = new ScriptDecisionChannels();
+        var entered = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var answer = new TaskCompletionSource<JsonObject>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int requests = 0;
+        Task<JsonObject> Judge(JsonObject _, CancellationToken token)
+        {
+            Interlocked.Increment(ref requests);
+            entered.TrySetResult(token);
+            return answer.Task.WaitAsync(token);
+        }
+        Task<JsonObject> Poll(int dps) => AgentScript.Run(
+            "const input={combat:{targets:[{attackable:true,weapons:[{slot:29,type:5011,has_ammo:true,mana_available:true,"
+            + "line_or_reach_passed:true,projectile_type:1,estimated_damage_per_second:" + dps + "}]}]}};\n"
+            + ScriptLibrary.Example("combat_loadout")["code"], 5, (_, _) => { }, (name, args, _) =>
+            {
+                Check(name == "jev_judge", "a pending loadout decision tried to act");
+                args["interval_ms"] = 10000;
+                args["max_age_ms"] = 10000;
+                return Task.FromResult(channels.Poll(args, Judge).ToJsonString());
+            }, _ => Task.CompletedTask, default);
+        try
+        {
+            var first = await Poll(31);
+            Check(first["value"]?["status"]?.ToString() == "pending", "loadout waited for Jev");
+            var token = await entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            var updated = await Poll(19);
+            Check(updated["value"]?["status"]?.ToString() == "pending" && !token.IsCancellationRequested,
+                "a change in estimated damage discarded the in-flight loadout request");
+            answer.SetResult(JsonNode.Parse("""{"answers":{"response":{"choice":"keep"}}}""").AsObject());
+            for (int i = 0; i < 2000 && channels.CompletionVersion == 0; i++) await Task.Delay(1);
+            var finished = await Poll(19);
+            Check(finished["value"]?["status"]?.ToString() == "kept" && requests == 1,
+                "the original decision was lost or replaced by another request: " + finished);
+            Console.WriteLine("PASS: changing target defense keeps one loadout request in flight while actions can continue");
+        }
+        finally { channels.Reset(); }
     }
 
     static async Task BackpackLoadout()
@@ -2911,6 +2952,12 @@ static class ScriptTests
         var started = channels.Poll(first, Judge);
         Check(started["status"].ToString() == "pending" && started["in_flight"].GetValue<bool>(),
             "background decision waited for a response or invented an answer");
+        await WaitFor(1);
+        var reordered = first.DeepClone().AsObject();
+        reordered["questions"]["choice"]["criteria"] = new JsonObject
+            { ["retreat"] = "Retreat behind cover", ["continue"] = "Continue along the route" };
+        channels.Poll(reordered, Judge);
+        Check(!pending.ToArray()[0].Token.IsCancellationRequested, "reordered choices cancelled the same decision");
         channels.Poll(first, Judge);
         channels.Poll(Request("movement"), Judge);
         channels.Poll(Request("opportunity"), Judge);
@@ -3582,6 +3629,7 @@ static class ScriptTests
         await GeneralDropDetour();
         await SurvivalCombatPolicy();
         await BackpackLoadout();
+        await TestLoadoutDecisionSurvivesSceneChanges();
         await TacticalReviews();
         await DefaultControlScope();
         await TaskPolicyPatch();

@@ -511,13 +511,13 @@ public sealed class ScriptLibrary
                 Number(a.consumable)-Number(b.consumable)||a.slot-b.slot)[0];
               return [best(hitting.filter(w=>w.projectile_type<=0)),best(hitting.filter(w=>w.projectile_type>0))].filter(Boolean);
             });
-            const usable=[...new Map(recommend(c).map(w=>[w.slot,w])).values()];
+            const usable=[...new Map(recommend(c).map(w=>[w.slot,w])).values()].sort((a,b)=>a.slot-b.slot);
             if(!usable.some(w=>w.slot>=10)) return {status:'no_backpack_weapon'};
             const criteria={keep:'Keep the current loadout while continuing the task.',
-              ...Object.fromEntries(usable.map(w=>['slot_'+w.slot,{weapon:w,action:w.slot<10?'select hotbar weapon':'swap this backpack weapon into a hotbar weapon or empty slot, then select it'}]))};
+              ...Object.fromEntries(usable.map(w=>['slot_'+w.slot,w.slot<10?'Select the weapon in this hotbar slot.':'Swap the weapon in this backpack slot into the hotbar and select it.']))};
             const r=tool('jev_judge',{channel:'loadout',context:'task-loadout',interval_ms:1500,max_age_ms:1500,
               state:{instruction:input.instruction,combat:c,weapons:usable},questions:{response:{type:'choice',
-                instructions:'Which available weapon best supports the current task and nearby threats? Compare hit reach and estimated DPS after target defense and current ammunition. Use the current enemy and terrain. Moving a backpack weapon costs one inventory swap.',criteria}}});
+                instructions:'Which available weapon best supports the current task and nearby threats? Match each slot option to its weapon in state.weapons. Compare hit reach and estimated DPS after target defense and current ammunition. Use the current enemy and terrain. Moving a backpack weapon costs one inventory swap.',criteria}}});
             if(r.status==='pending'||r.request_id===input.last_request) return {status:r.status};
             if(r.status==='failed') return {request_id:r.request_id,error:r.result.error};
             const choice=r.result.answers.response.choice;
