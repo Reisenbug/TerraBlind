@@ -1277,8 +1277,8 @@ public sealed partial class BehaviorTrial : ModSystem
         if (Environment.GetEnvironmentVariable("TB_PREPARED_HANDOFF_PROBE") == "1") { await PreparedHandoffTrial(); return; }
         if (Environment.GetEnvironmentVariable("TB_RECOVERY_HANDOFF_PROBE") == "1") { await TemporaryRecoveryHandoffTrial(); return; }
         if (Environment.GetEnvironmentVariable("TB_ROPE_CLIMB_PROBE") == "1") { await RopeClimbTrial(); return; }
-        if (Environment.GetEnvironmentVariable("TB_SCOPED_REVIEW_PROBE") is ("1" or "auto") and var reviewMode)
-        { await ScopedReviewHandoffTrial(explicitReview: reviewMode == "1"); return; }
+        if (Environment.GetEnvironmentVariable("TB_SCOPED_REVIEW_PROBE") is ("1" or "auto" or "opportunity") and var reviewMode)
+        { await ScopedReviewHandoffTrial(explicitReview: reviewMode != "auto", pendingOpportunity: reviewMode == "opportunity"); return; }
         if (DungeonTrial) { await DungeonGoalTrial(); return; }
         if (Environment.GetEnvironmentVariable("TB_EVASION_TERRAIN_PROBE") == "1")
         {
@@ -5018,7 +5018,7 @@ public sealed partial class BehaviorTrial : ModSystem
         Console.WriteLine($"RECOVERY_HANDOFF_NATIVE_PASS submission_ms={submission} input_gap_ms={handoff:0} right_frames={right.Length} left_frames={left.Length} model_calls=0");
     }
 
-    async Task ScopedReviewHandoffTrial(bool explicitReview)
+    async Task ScopedReviewHandoffTrial(bool explicitReview, bool pendingOpportunity)
     {
         var site = await PrepareHandoffArena();
         string review = explicitReview ? "return tool('decision_point',{reason:'Current passage needs a new entrance'});"
@@ -5032,6 +5032,18 @@ public sealed partial class BehaviorTrial : ModSystem
                     ["depends_on"] = new JsonArray(), ["script"] = "return tool('act',{steps:[{keys:['left'],until:{moved:{dx:-24,dy:0}}}]});",
                     ["conditions"] = new JsonArray(new JsonObject { ["kind"] = "position", ["x"] = site.X - 21,
                         ["y"] = site.Y, ["radius"] = 5, ["count"] = 1 }) }) });
+        if (pendingOpportunity)
+        {
+            await Call("watch", new JsonObject { ["events"] = new JsonArray("nearby_tile"),
+                ["tile_types"] = new JsonArray((int)TileID.JunglePlants) });
+            await OnMain(() =>
+            {
+                var watch = (AgentWatch)typeof(AgentTools).GetField("Watches", HiddenStatic).GetValue(null);
+                watch.Emit("nearby_tile", "optional-tile", new JsonObject { ["tile_type"] = (int)TileID.JunglePlants,
+                    ["x"] = site.X + 3, ["y"] = site.Y });
+                return true;
+            });
+        }
         await Call("run_script", new JsonObject { ["task_node"] = "route", ["background"] = true });
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         JsonObject state;
@@ -5046,16 +5058,19 @@ public sealed partial class BehaviorTrial : ModSystem
             return evasionFrames.DeepClone().AsArray();
         });
         double At(JsonNode frame) => frame["time_ms"].GetValue<double>();
-        var lastRight = frames.Last(frame => frame["right"].GetValue<bool>());
-        var left = frames.Where(frame => At(frame) > At(lastRight) && frame["left"].GetValue<bool>()).ToArray();
+        var lastRight = frames.LastOrDefault(frame => frame["right"].GetValue<bool>());
+        var left = lastRight == null ? Array.Empty<JsonNode>()
+            : frames.Where(frame => At(frame) > At(lastRight) && frame["left"].GetValue<bool>()).ToArray();
         double handoff = left.Length > 0 ? At(left[0]) - At(lastRight) : -1;
         double independentWork = left.Length > 0 ? At(left[^1]) - At(left[0]) : 0;
-        bool reviewRetained = state["watch"]?["pending"]?.AsArray().Any(notice => notice["task_node"]?.ToString() == "route") == true;
+        var pending = state["watch"]?["pending"]?.AsArray();
+        bool reviewRetained = pending?.Any(notice => notice["task_node"]?.ToString() == "route") == true;
+        bool opportunityRetained = pending?.Any(notice => notice["key"]?.ToString() == "optional-tile") == true;
         var evidence = new JsonObject { ["handoff_ms"] = handoff, ["continued_without_reply_ms"] = independentWork,
-            ["review_retained"] = reviewRetained, ["explicit_review"] = explicitReview,
+            ["review_retained"] = reviewRetained, ["explicit_review"] = explicitReview, ["opportunity_retained"] = opportunityRetained,
             ["plan"] = state["task_plan"].DeepClone(), ["frames"] = frames };
         File.WriteAllText(Path.Combine(Main.SavePath, "scoped-review-handoff.json"), evidence.ToJsonString());
-        if (handoff < 0 || handoff > 1000 || independentWork < 1000 || !reviewRetained
+        if (handoff < 0 || handoff > 1000 || independentWork < 1000 || !reviewRetained || pendingOpportunity && !opportunityRetained
             || state["task_plan"]["steps"][0]["status"]?.ToString() == "completed")
             throw new InvalidOperationException("independent work did not continue during a pending review");
         Console.WriteLine($"SCOPED_REVIEW_NATIVE_PASS handoff_ms={handoff:0} independent_work_ms={independentWork:0} model_calls=0");

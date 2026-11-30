@@ -138,7 +138,8 @@ public sealed class AgentWatch
     public bool HasInterrupting => pending.Any(Interrupting);
     internal bool HasModelInterrupting => pending.Any(ModelInterrupting);
     bool ModelInterrupting(JsonObject e) => !HandledByScript(e) && Interrupting(e)
-        && (!LocalDelivery || e["kind"]?.ToString() is not ("nearby_tile" or "nearby_chest" or "nearby_drop"));
+        && (!LocalDelivery || !Opportunity(e));
+    static bool Opportunity(JsonObject e) => e["kind"]?.ToString() is "nearby_tile" or "nearby_chest" or "nearby_drop";
     internal bool HasRecoveryBlocker => pending.Any(RecoveryBlocker);
     internal bool BlocksRecoveryFor(string node) => pending.Any(e => AppliesToNode(e, node) && RecoveryBlocker(e));
     internal bool BlocksPreparedHandoffFor(string node) => pending.Any(e => AppliesToNode(e, node) && HandoffBlocker(e));
@@ -152,7 +153,7 @@ public sealed class AgentWatch
     bool RecoveryBlocker(JsonObject e) => !HandledByScript(e)
         && e["kind"]?.ToString() is not ("execution_gap" or "nearby_drop")
         && Interrupting(e);
-    bool HandoffBlocker(JsonObject e) => RecoveryBlocker(e) && e["kind"]?.ToString() != "nearby_chest";
+    bool HandoffBlocker(JsonObject e) => !Opportunity(e) && RecoveryBlocker(e);
     bool Interrupting(JsonObject e) => e["wake_deferred"]?.GetValue<bool>() != true
         && e["background_review"]?.GetValue<bool>() != true
         && e["kind"]?.ToString() != "low_health"

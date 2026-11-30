@@ -788,9 +788,10 @@ public static partial class AgentTools
         bool awaitingPreparation = pendingNode != null && Plan.NeedsPreparation(pendingNode, AgentTaskEvidence.Measure);
         bool dispatching = !continuation.IsCompleted || pendingNode != null && !awaitingPreparation;
         bool scriptRunning = Volatile.Read(ref executingScripts) > 0 || Workflows.Values.Any(w => w.Running);
+        bool reviewBlocks = Plan.RequiresNodeExecution ? Watches.BlocksPreparedHandoffFor(Plan.CurrentNodeId) : Watches.HasInterrupting;
         string reason = awaitingPreparation ? "awaiting_preparation"
             : dispatching ? "dispatching_prepared_script" : scriptRunning ? "script_running_without_background_action"
-            : Watches.HasInterrupting ? "event_review_without_action" : "no_executable_action";
+            : reviewBlocks ? "event_review_without_action" : "no_executable_action";
         ExecutionContinuity = new JsonObject { ["status"] = "execution_gap", ["reason"] = reason,
             ["started_tick"] = gapStarted.Value, ["gap_frames"] = Main.GameUpdateCount - gapStarted.Value,
             ["elapsed_ms"] = Math.Round(elapsedMs), ["before_first_action"] = !primaryObserved,
@@ -807,7 +808,7 @@ public static partial class AgentTools
         {
             gapReported = true;
             DiagLog.Write("[execution_gap] " + ExecutionContinuity.ToJsonString());
-            if (!Watches.HasInterrupting) Watches.ExecutionFault(ExecutionContinuity);
+            if (!reviewBlocks) Watches.ExecutionFault(ExecutionContinuity);
         }
     }
     internal static void ContinuePreparedNode(CancellationToken token, bool startReadyWhileIdle = false)
@@ -1441,7 +1442,7 @@ public static partial class AgentTools
                     bool reviewRequired = returned?["ok"]?.ToString() == "false" || value != null
                         && (value["status"]?.ToString() is "yield" or "needs_review" || value["wake"] != null || value["error"] != null
                             || Text(value, "status") == "review_queued" && !Bool(returned, "input_effects"));
-                    if (reviewRequired && recovery == null && !Actions.HasPrimaryControl && !Watches.HasRecoveryBlocker
+                    if (reviewRequired && recovery == null && !Actions.HasPrimaryControl && !Watches.BlocksPreparedHandoffFor(next)
                         && returned?["ok"]?.ToString() == "true" && returned["failure"] == null
                         && value?["status"]?.ToString() == "yield" && value["wake"] == null
                         && value["error"] == null && value["continue_after"] == null && value["blocked"] == null
@@ -1578,7 +1579,7 @@ public static partial class AgentTools
 
     static string PrepareLocalRecovery(JsonObject failure, string reviewReason)
     {
-        if (Main.LocalPlayer.dead || Main.LocalPlayer.suffocating || Watches.HasRecoveryBlocker
+        if (Main.LocalPlayer.dead || Main.LocalPlayer.suffocating || Watches.BlocksPreparedHandoffFor(failure?["task_node"]?.ToString())
             || Actions.HasPrimaryControl || ControlSession.PrimaryActive || ContactEscapeActive) return null;
         var root = failure["result"];
         var evidence = root?["failure"]?["evidence"] ?? root;
@@ -3486,7 +3487,8 @@ public static partial class AgentTools
                 string requestedWorkflow = Text(args, "workflow");
                 if (workflow == null && requestedWorkflow != "")
                     workflow = await NativeAgent.OnMain(() => ResolveWorkflow(requestedWorkflow), token);
-                Guid eventReader = localEvents ? await NativeAgent.OnMain(Watches.BeginScriptDelivery, token) : Guid.Empty;
+                bool managedNode = RequiresContinuousGoal && Text(args, "task_node") != "";
+                Guid eventReader = localEvents || managedNode ? await NativeAgent.OnMain(Watches.BeginScriptDelivery, token) : Guid.Empty;
                 Guid handlerReader = Guid.NewGuid();
                 bool referencesPrograms = false;
                 bool mayAct = singleToolSource != null ? !singleToolObservation
@@ -3524,7 +3526,7 @@ public static partial class AgentTools
                         }, cleanupToken), token, workflow,
                         localEvents || singleToolObservation ? null : checkToken => Watches.PendingKnownEmpty
                             ? Task.FromResult<JsonObject>(null)
-                            : NativeAgent.OnMain(() => Watches.ScriptBlocker(scriptOwner, queuedScript), checkToken),
+                            : NativeAgent.OnMain(() => Watches.ScriptBlocker(scriptOwner, queuedScript || managedNode), checkToken),
                         referencesPrograms ? new ScriptLibrary(System.IO.Path.Combine(Main.SavePath, "TerraBlindAgent", "programs")).Callable() : null,
                         RecordSkills,
                         kind =>

@@ -6838,13 +6838,15 @@ static class RuntimeTests
             foreach (var (background, verified, tail) in new[] { (false, false, ""), (false, true, ""),
                 (true, false, ""), (true, true, ""), (false, false, "use_item"), (false, false, "yield"),
                 (true, false, "yield"), (false, false, "refused_wait"), (true, true, "refused_wait"),
-                (false, false, "review"), (true, false, "review") })
+                (false, false, "review"), (true, false, "review"), (false, true, "opportunity"), (true, true, "opportunity"),
+                (false, true, "opportunity_flight") })
             {
                 bool useItem = tail == "use_item";
+                bool opportunity = tail is "opportunity" or "opportunity_flight", inFlight = tail == "opportunity_flight";
                 AgentTools.Actions.Reset(); AgentTools.Plan.Reset(); AgentTools.NewTask(); AgentTools.Workflows.Clear();
                 Game.LocalPlayer.statLifeMax = 100;
                 var starts = new List<int>();
-                bool finishFirst = !background;
+                bool finishFirst = !background && !inFlight;
                 HttpServerSystem.Handler = (path, payload) =>
                 {
                     if (path == "/item_use" && useItem) Game.LocalPlayer.inventory[20].stack--;
@@ -6874,8 +6876,25 @@ static class RuntimeTests
                     plan["steps"][0]["script"] = "return tool('use_item',{slot:20,x:0,y:0});";
                 }
                 AgentTools.Plan.Create(plan, AgentTaskEvidence.Measure);
-                var result = JsonNode.Parse(await Execute(AgentTools.Execute("run_script", new JsonObject
-                    { ["task_node"] = "travel", ["background"] = background }, default)));
+                if (opportunity)
+                    AgentTools.Watches.Configure(new JsonObject { ["events"] = new JsonArray("nearby_tile"), ["tile_types"] = new JsonArray(61) });
+                void EmitOpportunity() => AgentTools.Watches.Emit("nearby_tile", "adjacent-spore",
+                    new JsonObject { ["tile_type"] = 61, ["x"] = 14, ["y"] = 34 });
+                if (opportunity && !inFlight) EmitOpportunity();
+                var submitted = AgentTools.Execute("run_script", new JsonObject
+                    { ["task_node"] = "travel", ["background"] = background }, default);
+                if (inFlight)
+                {
+                    await PumpUntil(() => starts.Count == 1);
+                    EmitOpportunity();
+                    var hold = System.Diagnostics.Stopwatch.StartNew();
+                    while (!submitted.IsCompleted && hold.ElapsedMilliseconds < 350)
+                    { Agent.PostUpdateEverything(); await Task.Delay(5); }
+                    Check(!submitted.IsCompleted && AgentTools.Actions.HasPrimaryControl,
+                        "an opportunity interrupted in-flight navigation before any explicit review");
+                    finishFirst = true;
+                }
+                var result = JsonNode.Parse(await Execute(submitted));
                 if (background)
                 {
                     await PumpUntil(() => starts.Count == 1);
@@ -6904,6 +6923,13 @@ static class RuntimeTests
                     && (!useItem || Game.LocalPlayer.inventory[20].stack == 1)
                     && (AgentTools.Plan.Snapshot()["steps"][0]["status"].ToString() == "completed") == verified,
                     "handoff replayed the first destination or falsely verified the node");
+                if (opportunity)
+                {
+                    var notice = JsonNode.Parse(await Execute(AgentTools.Execute("script_events", new JsonObject { ["wait_ms"] = 0 }, default)));
+                    Check(notice["events"].AsArray().Any(e => e["kind"]?.ToString() == "nearby_tile")
+                        && !AgentTools.Watches.HasScriptReviews,
+                        "prepared navigation consumed or discarded the opportunity notification");
+                }
                 if (tail == "review")
                 {
                     var step = AgentTools.Plan.Snapshot()["steps"][0];
