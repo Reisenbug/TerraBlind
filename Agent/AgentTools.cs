@@ -1261,13 +1261,14 @@ public static partial class AgentTools
         bool repeatedFailure = Text(value, "error") == "repeated_failure_blocked";
         bool backgroundReview = ScriptProgress.BackgroundReview(value)
             && (receipt["error"] == null || Text(receipt, "error") == "action_handoff_required");
-        bool deferredHandoff = Text(receipt, "error") == "action_handoff_required" && ScriptProgress.TypedDeferral(value);
+        bool typed = ScriptProgress.TypedDeferral(value);
+        bool deferredHandoff = typed && (ReferenceEquals(receipt, value) || Text(receipt, "error") == "action_handoff_required");
         if (value["wake"] != null || !repeatedFailure
-            && (value["error"] != null || receipt["error"] != null && !backgroundReview && !deferredHandoff)) return null;
+            && (!typed && value["error"] != null || receipt["error"] != null && !backgroundReview && !deferredHandoff)) return null;
         var outcome = ScriptProgress.DeferredPayload(value)["outcome"]?.ToString();
         bool needsReview = outcome == null && Text(value, "status") == "needs_review";
         bool reviewQueued = backgroundReview || Text(value, "status") == "review_queued" && !Bool(receipt, "input_effects");
-        if (!repeatedFailure && !needsReview && !reviewQueued && !ScriptProgress.RepairableDeferral(outcome)) return null;
+        if (!repeatedFailure && !needsReview && !reviewQueued && !typed) return null;
         var plan = Plan.Snapshot();
         var blocked = plan["steps"].AsArray().FirstOrDefault(step => step["id"]?.ToString() == node);
         if (blocked == null) return null;
@@ -3543,7 +3544,7 @@ public static partial class AgentTools
                             {
                                 if (verified)
                                     readySuccessor = NextPreparedNode(Plan.Snapshot(), allowPreparation: false);
-                                else if (ready && ScriptProgress.BackgroundReview(value)
+                                else if (ready && (ScriptProgress.BackgroundReview(value) || ScriptProgress.TypedDeferral(value))
                                     && UntriedReadySteps(plan).Any(step => step["id"]?.ToString() != scriptOwner))
                                     readySuccessor = TryDeferNode(scriptOwner, result);
                                 else if (cleanYield || FinishedActionNeedsContinuation(result) || ExplicitContinuation(value))

@@ -55,8 +55,10 @@ public sealed class ScriptProgress
     internal static bool RepairableDeferral(string outcome) => ActionTasks.SourceExhausted(outcome)
         || outcome is "navigation_no_progress" or "no_route" or "no_actionable_target";
 
-    internal static bool TypedDeferral(JsonObject value) => value["wake"] == null && value["error"] == null
-        && RepairableDeferral(DeferredPayload(value)["outcome"]?.ToString());
+    internal static bool TypedDeferral(JsonObject value) => value != null && value["wake"] == null
+        && (value["error"] == null && RepairableDeferral(DeferredPayload(value)["outcome"]?.ToString())
+            || value["error"]?.ToString() == "navigation_incomplete"
+                && value["outcome"]?.ToString() is "no_progress" or "no_route" or "navigation_no_progress");
 
     bool Settled => !running && last?["error"] == null && steps.Values.All(step => step["status"]?.ToString() == "completed");
 

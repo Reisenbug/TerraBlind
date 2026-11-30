@@ -1870,7 +1870,7 @@ static class RuntimeTests
         try
         {
             foreach (string scenario in new[] { "prefetch", "source_unavailable", "no_actionable_target", "navigation_no_progress", "no_available_trees", "needs_review", "repeated_failure_blocked", "continue", "unsafe", "unchanged",
-                "goal_source_unavailable", "goal_navigation_no_progress", "goal_unsafe" })
+                "goal_source_unavailable", "goal_navigation_no_progress", "goal_unsafe", "goal_raw_nav" })
             {
                 AgentTools.Stop(); AgentTools.Actions.Reset(); AgentTools.Plan.Reset(); AgentTools.NewTask();
                 bool continuous = scenario.StartsWith("goal_", StringComparison.Ordinal);
@@ -1881,6 +1881,9 @@ static class RuntimeTests
                 bool prefetch = outcome == "prefetch", releaseSibling = false;
                 HttpServerSystem.Handler = (path, _) =>
                 {
+                    if (outcome == "raw_nav" && path == "/nav_recede") dispatches++;
+                    if (outcome == "raw_nav" && path == "/nav_recede_done")
+                        return (200, """{"done":false,"status":"failed","reason":"walled_in"}""");
                     if (path == "/act" && ++dispatches == 2 && !prefetch) Game.LocalPlayer.statLifeMax = 120;
                     if (prefetch && path == "/nav_recede") { dispatches++; RecedingNav.Active = true; }
                     if (prefetch && path == "/nav_recede_done")
@@ -1917,6 +1920,8 @@ static class RuntimeTests
                     plan["steps"][0]["on_failure"] = outcome == "repeated_failure_blocked"
                         ? "return {error:'repeated_failure_blocked'};"
                         : "return {status:'needs_review',reason:'uncovered_failure'};";
+                if (outcome == "raw_nav")
+                    plan["steps"][0]["script"] = "return tool('nav_to',{x:24,y:34});";
                 const string checkpoint = "step('seen',()=>tool('act',{steps:[{keys:['right'],until:{frames:1}}]}));";
                 if (prefetch)
                 {
@@ -1931,8 +1936,14 @@ static class RuntimeTests
                 if (continuous)
                 {
                     var finished = await Execute(AgentTools.Actions.Query(started["handle"].ToString(), 0, default));
-                    Check(finished["result"]?["error"]?.ToString() == "action_handoff_required",
-                        "the fixture did not exercise a typed result wrapped by the continuous goal: " + finished);
+                    var handoff = finished["result"]?["handoff"];
+                    Check(outcome == "unsafe" ? handoff?["status"]?.ToString() == "review_requested"
+                        : handoff?["status"]?.ToString() == "prepared_handoff" && handoff["next_node"]?.ToString() == "equipment",
+                        "the tool's outcome was routed to the wrong handoff: " + finished);
+                    if (outcome == "raw_nav")
+                        Check(finished["result"]?["value"]?["error"]?.ToString() == "navigation_incomplete"
+                            && finished["result"]["failure"]?["evidence"]?["reason"]?.ToString() == "walled_in",
+                            "handoff lost the underlying navigation failure");
                 }
                 AgentTools.ContinuePreparedNode(default);
                 if (prefetch)
