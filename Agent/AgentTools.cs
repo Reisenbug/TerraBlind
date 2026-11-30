@@ -1396,6 +1396,23 @@ public static partial class AgentTools
                     }
                     if (recovery != null && returned?["value"] is JsonObject recoveryValue)
                         report["recovery_reason"] = recoveryValue["reason"]?.DeepClone();
+                    if (recovery != null && Bool(report, "queued_replacement") && ReferenceEquals(LastContinuation, report))
+                    {
+                        var plan = Plan.Snapshot();
+                        var step = plan["steps"].AsArray().FirstOrDefault(item => item["id"]?.ToString() == next);
+                        if (!Manual.On && !Main.LocalPlayer.dead && !Main.LocalPlayer.suffocating
+                            && !Watches.BlocksPreparedHandoffFor(next) && !Actions.CurrentNodeWork().Paused
+                            && plan["ready_steps"].AsArray().Any(id => id?.ToString() == next)
+                            && !Plan.NeedsPreparation(next, AgentTaskEvidence.Measure) && CanRunPreparedNode(step)
+                            && (!Workflows.TryGetValue(step["workflow"].ToString(), out var savedWorkflow)
+                                || !savedWorkflow.Snapshot()["steps"].AsArray().Any(saved => saved["status"]?.ToString() == "uncertain")))
+                        {
+                            pendingNode = next;
+                            report["status"] = "replacement_ready";
+                            DiagLog.Write($"[dag-recovery-handoff] node={next} after={handle} revision={Plan.ExecutionRevision(next)}");
+                            return true;
+                        }
+                    }
                     var value = returned?["value"] as JsonObject;
                     bool reviewRequired = returned?["ok"]?.ToString() == "false" || value != null
                         && (value["status"]?.ToString() is "yield" or "needs_review" || value["wake"] != null || value["error"] != null
@@ -3275,8 +3292,14 @@ public static partial class AgentTools
                             string workflowId = Plan.Script(node)["workflow"].ToString();
                             bool dispatching = !continuation.IsCompleted && LastContinuation?["task_node"]?.ToString() == node
                                 && LastContinuation?["status"]?.ToString() == "starting";
-                            if (dispatching && LastContinuation?["mode"]?.ToString() == "recovery")
-                                return (Report: (JsonObject)null, Recovery: continuation);
+                            if (dispatching && Text(LastContinuation, "mode") is "recovery" or "prepared_failure")
+                            {
+                                bool runInBackground = args.ContainsKey("background") ? Bool(args, "background") : RequiresContinuousGoal;
+                                if (!runInBackground) return (Report: (JsonObject)null, Recovery: continuation);
+                                LastContinuation["queued_replacement"] = true;
+                                return (Report: new JsonObject { ["ok"] = true, ["input_effects"] = false,
+                                    ["task_node"] = node, ["workflow"] = workflowId, ["status"] = "queued_after_recovery" }, Recovery: (Task)null);
+                            }
                             bool running = Workflows.TryGetValue(workflowId, out var existing) && existing.Running;
                             var active = Actions.Summary().FirstOrDefault(action => action["task_node"]?.ToString() == node
                                 && action["tool"]?.ToString() != "fight" && action["status"]?.ToString() == "running");

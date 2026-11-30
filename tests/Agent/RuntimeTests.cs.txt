@@ -2590,18 +2590,20 @@ static class RuntimeTests
                 ["nodes"] = new JsonArray(new JsonObject { ["id"] = "travel",
                     ["script"] = "return tool('nav_to',{x:16,y:34});" })
             }, _ => 0);
-            var requested = AgentTools.Execute("run_script", new JsonObject { ["task_node"] = "travel", ["background"] = true }, default);
-            for (int i = 0; i < 10; i++) { Agent.PostUpdateEverything(); await Task.Delay(5); }
-            Check(!requested.IsCompleted && starts == 1,
-                "replacement request was reported as already running while only its recovery was running");
             var timer = System.Diagnostics.Stopwatch.StartNew();
-            hold = false;
+            var requested = AgentTools.Execute("run_script", new JsonObject { ["task_node"] = "travel", ["background"] = true }, default);
+            await PumpUntil(() => requested.IsCompleted || timer.ElapsedMilliseconds >= 500);
+            Check(requested.IsCompleted && starts == 1, "background submission blocked on in-flight recovery");
             var result = JsonNode.Parse(await Execute(requested));
-            await PumpUntil(() => starts == 2);
-            Check(result["already_running"]?.GetValue<bool>() != true && result["handle"] != null && repairs == 1,
-                "replacement script was lost or replayed recovery after the original recovery returned: " + result);
+            Check(result["status"]?.ToString() == "queued_after_recovery" && result["already_running"] == null,
+                "replacement was not queued separately from recovery: " + result);
+            long submissionMs = timer.ElapsedMilliseconds;
+            timer.Restart();
+            hold = false;
+            await PumpUntil(() => { AgentTools.ContinuePreparedNode(default); return starts == 2; });
+            Check(repairs == 1, "replacement script replayed the recovery");
             Check(timer.ElapsedMilliseconds < 1000, "prepared replacement waited for another model turn");
-            Console.WriteLine($"RECOVERY_HANDOFF handoff_ms={timer.ElapsedMilliseconds} model_calls=0 replacement_started=true");
+            Console.WriteLine($"RECOVERY_HANDOFF submission_ms={submissionMs} handoff_ms={timer.ElapsedMilliseconds} model_calls=0 replacement_started=true");
         }
         finally
         {
