@@ -597,7 +597,7 @@ public sealed class ScriptLibrary
             let survivalRequest=null,movementRequest=null,movementIntent=null,movementProgram=null,idleDestination=null,loadoutRequest=null,loadoutProgram=null;
             let recalledAfterDamage=null, recallCompletedAt=null, recallLanding=null;
             let lastRailAttempt=0;
-            let lastLootScan=0;
+            let lastLootScan=0,lootPending=false;
             const recentLoot=new Map();
             const attemptedChests=new Set();
             const useMinecart=typeof input==='undefined'||input?.use_minecart!==false;
@@ -605,7 +605,7 @@ public sealed class ScriptLibrary
             const feedbackIdle=typeof input!=='undefined'&&input?.feedback_idle===true;
             const feedbackNavigation=typeof input!=='undefined'&&input?.feedback_navigation===true;
             let movementProgramName=null;
-            let progressRequest=null,progressPollAt=0,lastProgressReview=null;
+            let progressRequest=null,progressPollAt=0,progressPending=false,lastProgressReview=null;
             const movementContext='survival-combat:'+Date.now();
             on('tick',event=>{
               const traveling=event.execution?.tool==='nav_to';
@@ -614,7 +614,8 @@ public sealed class ScriptLibrary
               const handled=()=>({handled:true,agent_review:agentReview});
               if(['nav_to','idle','fight'].includes(event.execution?.tool)&&!c.boss_present
                   &&!c.projectiles?.length&&!c.targets?.some(n=>n.attackable&&n.contact_damage>0&&n.distance_tiles<=5)
-                  &&!p.dead&&!p.suffocating&&(c.fall_forecast?.damage??0)<=0&&Date.now()-lastLootScan>=1000){
+                  &&!p.dead&&!p.suffocating&&(c.fall_forecast?.damage??0)<=0&&(lootPending||Date.now()-lastLootScan>=1000)){
+                lootPending=false;
                 lastLootScan=Date.now();
                 for(const [generation,at] of recentLoot) if(lastLootScan-at>=12000) recentLoot.delete(generation);
                 if(traveling&&c.passing_chests?.length){
@@ -653,12 +654,14 @@ public sealed class ScriptLibrary
                             carried:s.inventory_slots.filter(i=>i.type>0).map(({name,type,stack})=>({name,type,stack})),
                             equipped:s.equipment_slots.filter(i=>i.slot<3),
                             approach_tiles:route.approach_direct_distance,detour_tiles:route.route_relation?.extra_direct_distance??null},
-                          questions:{response:{type:'choice',instructions:'Is this dropped item worth a short detour? Compare its actual uses with carried supplies, active buffs, equipment and the current objective. For weapons account for reach, speed and ammunition. Compare armor set effects when applicable.',
-                            criteria:{keep:'Pick up and keep for later use, crafting or combat.',
-                              skip:'Leave the drop and continue the task.',
-                              ...(canEquip?{equip:'Pick up and equip as a worthwhile armor upgrade.'}:{}),
-                              ...(canUse?{use:'Pick up and consume now because its buff helps and is not redundant.'}:{})}}}});
-                        if(r.status==='pending')break;
+                          questions:{response:{type:'choice',instructions:'Is this item worth the detour? Compare its uses with the objective, supplies, active buffs and gear. Consider weapon reach, speed and ammo, or armor set effects.',
+                            criteria:{keep:'Keep for later use.',skip:'Leave the item.',
+                              ...(canEquip?{equip:'Equip this armor upgrade.'}:{}),
+                              ...(canUse?{use:'Consume now for a useful new buff.'}:{})}}}});
+                        if(r.status==='pending'){
+                          lootPending=r.in_flight??true;
+                          break;
+                        }
                         const choice=r.result?.answers?.response?.choice;
                         if(choice==='equip'&&canEquip)equip=worn;
                         else if(choice==='use'&&canUse)use=true;
@@ -743,7 +746,8 @@ public sealed class ScriptLibrary
                 movementIntent=intent.intent??null;
                 agentReview=intent.agent_review??null;
               }
-              if(!c.boss_present&&event.goal?.status==='active'&&Date.now()-progressPollAt>=1000){
+              if(!c.boss_present&&event.goal?.status==='active'&&(progressPending||Date.now()-progressPollAt>=1000)){
+                progressPending=false;
                 progressPollAt=Date.now();
                 const s=tool('get_state',{fields:['task_plan','inventory_slots','equipment_slots']}),plan=s.task_plan;
                 if(plan?.status==='active'){
@@ -755,8 +759,9 @@ public sealed class ScriptLibrary
                     equipment:s.equipment_slots.filter(i=>i.slot<10&&i.type>0).map(({type,name,slot})=>({type,name,slot}))};
                   const r=tool('jev_judge',{channel:'task_progress',context:'task-progress',interval_ms:10000,max_age_ms:30000,
                     state:facts,questions:{response:{type:'choice',instructions:
-                      'Does fresh evidence justify changing the current plan now? Weigh observed progress, usable equipment, remaining requirements and elapsed time. A review consumes another slow Agent reasoning step. Current execution and any previously requested review keep running; account for the time and plan changes since that request.',
-                      criteria:{continue:'Current execution or the existing review is adequate; let it proceed.',review:'Fresh evidence warrants another Agent planning step to change costly preparation or recovery.'}}}});
+                      'Should the Agent revise the plan? Weigh actual progress, gear, remaining requirements, elapsed time and changes since the last review. A new review costs a slow reasoning step while execution continues.',
+                      criteria:{continue:'Continue execution or the existing review.',review:'New evidence warrants a change in preparation or recovery.'}}}});
+                  progressPending=r.in_flight??(r.status==='pending');
                   if(r.status==='ready'&&r.request_id!==progressRequest){
                     progressRequest=r.request_id;
                     const choice=r.result.answers.response.choice;

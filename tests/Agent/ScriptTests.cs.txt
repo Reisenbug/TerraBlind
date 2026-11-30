@@ -232,7 +232,7 @@ static class ScriptTests
             int polls = 0, pickups = 0, swaps = 0, uses = 0;
             int wornType = scenario == "empty" ? 0 : 101;
             string setup = ScriptLibrary.Example("safety_reactions")["code"].ToString();
-            var result = await AgentScript.Run("let clock=100000; Date.now=()=>clock+=2000;"
+            var result = await AgentScript.Run("let clock=100000; Date.now=()=>clock+=100;"
                 + "(function(){" + setup + "})();return tool('nav_to');", 5, (_, _) => { }, async (name, args, token) =>
             {
                 switch (name)
@@ -311,7 +311,7 @@ static class ScriptTests
 
     static async Task SurvivalCombatPolicy(bool feedbackIdle = false, bool feedbackNavigation = false)
     {
-        foreach (string scenario in new[] { "navigation", "idle", "idle_after_place", "gather_scan", "fight", "boss", "unchaseable_enemy", "projectile_only", "fall_only", "quiet", "equipment_review", "ranged_review", "progress_review", "progress_stale" })
+        foreach (string scenario in new[] { "navigation", "idle", "idle_after_place", "gather_scan", "fight", "boss", "unchaseable_enemy", "projectile_only", "fall_only", "quiet", "equipment_review", "ranged_review", "progress_review", "progress_stale", "progress_pending" })
         {
             bool boss = scenario == "boss", idle = scenario is "idle" or "idle_after_place" or "fight" or "gather_scan";
             bool feedbackScope=(feedbackIdle&&idle&&scenario!="gather_scan" || feedbackNavigation&&!idle)
@@ -333,7 +333,7 @@ static class ScriptTests
             if (scenario is "projectile_only" or "fall_only" or "quiet" || progress) combat["targets"] = new JsonArray();
             if (scenario == "projectile_only") combat["projectiles"] = new JsonArray(new JsonObject { ["damage"] = 20 });
             if (scenario == "fall_only") combat["fall_forecast"] = new JsonObject { ["damage"] = 50, ["frames"] = 20 };
-            var result = await AgentScript.Run("let clock=100000;Date.now=()=>clock+=" + (progress ? "2000" : "0") + ";(function(input){" + ScriptLibrary.Example("safety_reactions")["code"]
+            var result = await AgentScript.Run("let clock=100000;Date.now=()=>clock+=" + (scenario == "progress_pending" ? "100" : progress ? "2000" : "0") + ";(function(input){" + ScriptLibrary.Example("safety_reactions")["code"]
                 + "})({feedback_idle:" + (feedbackIdle ? "true" : "false")
                 + ",feedback_navigation:" + (feedbackNavigation ? "true" : "false") + "});return tool('nav_to');", 5, (_, _) => { }, async (name, args, token) =>
                 {
@@ -391,6 +391,7 @@ static class ScriptTests
                                 Check(args["state"]["previous_review_request"]?.AsObject().Count == 3
                                     && args["state"]["previous_review_request"]["elapsed_seconds"].GetValue<int>() == 900,
                                     "progress review forgot its prior request or recursively retained old input");
+                            if (scenario == "progress_pending" && decisions == 1) return """{"status":"pending","in_flight":true}""";
                             var input = args["state"].DeepClone();
                             if (scenario == "progress_stale") input["plan_revision"] = 1;
                             return new JsonObject { ["status"] = "ready", ["request_id"] = 9, ["input_state"] = input,
@@ -415,8 +416,9 @@ static class ScriptTests
                 }, _ => Task.CompletedTask, default,
                 programs: new ScriptLibrary(Path.Combine(Path.GetTempPath(), "terrablind-empty-skills-" + Guid.NewGuid())).Callable());
             bool inactive = boss || scenario == "quiet";
-            Check(result["ok"].GetValue<bool>() && decisions == (inactive ? 0 : 3) && updates == (inactive || progress ? 0 : feedbackScope ? 3 : scenario == "idle_after_place" ? 1 : 2)
-                && reviews == (scenario is "equipment_review" or "ranged_review" or "progress_review" ? 1 : 0),
+            Check(result["ok"].GetValue<bool>() && decisions == (inactive ? 0 : scenario == "progress_pending" ? 2 : 3)
+                && updates == (inactive || progress ? 0 : feedbackScope ? 3 : scenario == "idle_after_place" ? 1 : 2)
+                && reviews == (scenario is "equipment_review" or "ranged_review" or "progress_review" or "progress_pending" ? 1 : 0),
                 "default combat policy blocked pending navigation, repeated a response or touched boss movement: "
                     + scenario + " feedback=" + feedbackIdle + "/" + feedbackNavigation + " decisions=" + decisions + " updates=" + updates + " " + result);
         }
