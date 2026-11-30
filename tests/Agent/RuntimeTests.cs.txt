@@ -2930,6 +2930,67 @@ static class RuntimeTests
         Console.WriteLine("ENTRY_MODEL_PASS actual_model=true production_dispatch=true mock_world=true");
     }
 
+    static async Task TestCollectReachRecovery()
+    {
+        var p = Game.LocalPlayer;
+        var handler = HttpServerSystem.Handler;
+        var maze = MazeWand.Field;
+        var oldTarget = Game.tile[100, 120];
+        var originalMineTest = Reach.MineTest;
+        var oldTool = p.inventory[49];
+        var oldPosition = p.position;
+        var oldOrigin = (ActExecutor.TestOriginCx, ActExecutor.TestOriginCy);
+        try
+        {
+            p.inventory[49] = new Terraria.Item { type = 3509, stack = 1, pick = 35 };
+            MazeWand.Field = new Dictionary<(int, int), int> { [(100, 120)] = 0 };
+            bool near = true;
+            Reach.MineTest = (_, _, _) => near;
+            foreach (bool replaced in new[] { false, true })
+            {
+                near = true;
+                Game.tile[100, 120] = new Terraria.Tile { HasUnactuatedTile = true, TileType = 1 };
+                var calls = new List<string>();
+                HttpServerSystem.Handler = (path, _) =>
+                {
+                    if (path == "/item_use") calls.Add("mine");
+                    if (path == "/item_use_status")
+                    {
+                        if (calls.Count == 1)
+                        {
+                            near = false;
+                            if (replaced) Game.tile[100, 120].TileType = 2;
+                            return (200, """{"active":false,"outcome":"no_progress","reason":"out_of_reach"}""");
+                        }
+                        Game.tile[100, 120] = default;
+                        return (200, """{"active":false,"outcome":"removed"}""");
+                    }
+                    if (path == "/nav_recede")
+                    {
+                        calls.Add("approach"); near = true; p.position = new(99 * 16, 119 * 16);
+                        (ActExecutor.TestOriginCx, ActExecutor.TestOriginCy) = (99, 120);
+                    }
+                    return (200, path == "/nav_recede_done" ? """{"done":true}""" : "{}");
+                };
+                var result = await Execute(AgentTools.CollectTarget(100, 120, default, nonSolidOnly: false));
+                Check(replaced ? calls.SequenceEqual(new[] { "mine" })
+                    : calls.SequenceEqual(new[] { "mine", "approach", "mine" }) && result["outcome"]?.ToString() == "removed",
+                    "collection did not reacquire the same target exactly once after losing reach: " + string.Join(",", calls) + " " + result);
+            }
+        }
+        finally
+        {
+            Game.tile[100, 120] = oldTarget;
+            Reach.MineTest = originalMineTest;
+            p.inventory[49] = oldTool;
+            p.position = oldPosition;
+            (ActExecutor.TestOriginCx, ActExecutor.TestOriginCy) = oldOrigin;
+            MazeWand.Field = maze;
+            HttpServerSystem.Handler = handler;
+        }
+        Console.WriteLine("PASS: collection reacquires its unchanged target after displaced item use");
+    }
+
     public static async Task Run()
     {
         TestActionFrameAudit();
@@ -2979,6 +3040,7 @@ static class RuntimeTests
             "DAG restore lost verified progress or reused stale measurements for pending work");
         Console.WriteLine("PASS: an executable root starts with a draft successor and fallback publication seals the successor");
         Agent.Load(); NativeAgent.Stop(); AgentTools.NewTask();
+        await TestCollectReachRecovery();
         const BindingFlags instanceFields = BindingFlags.Instance | BindingFlags.NonPublic;
         using (var backend = new CodexAgent())
         {

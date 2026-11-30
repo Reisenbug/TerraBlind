@@ -4871,9 +4871,17 @@ public static partial class AgentTools
         }, token);
     }
 
-    internal static async Task<JsonObject> CollectTarget(int x, int y, CancellationToken token, bool nonSolidOnly = true, int requestedSlot = -1,
-        Func<JsonObject> completion = null)
+    internal static Task<JsonObject> CollectTarget(int x, int y, CancellationToken token, bool nonSolidOnly = true, int requestedSlot = -1,
+        Func<JsonObject> completion = null) => CollectTargetAttempt(x, y, token, nonSolidOnly, requestedSlot, completion, expected: null);
+
+    static async Task<JsonObject> CollectTargetAttempt(int x, int y, CancellationToken token, bool nonSolidOnly, int requestedSlot,
+        Func<JsonObject> completion, (int Type, int FrameX, int FrameY)? expected)
     {
+        (int Type, int FrameX, int FrameY) Identity() =>
+            (Main.tile[x, y].TileType, Main.tile[x, y].TileFrameX, Main.tile[x, y].TileFrameY);
+        (int Type, int FrameX, int FrameY) original = default;
+        bool CanReacquire((int Type, int FrameX, int FrameY) identity) => !Main.LocalPlayer.dead && !Main.LocalPlayer.suffocating
+            && Main.tile[x, y].HasUnactuatedTile && Identity() == identity && Control.CheckAt(ControlBehavior.Mining, x, y) == null;
         bool InMiningRange(int slot)
         {
             var player = Main.LocalPlayer;
@@ -4901,8 +4909,10 @@ public static partial class AgentTools
         var target = await NativeAgent.OnMain(() =>
         {
             if (!WorldGen.InWorld(x, y)) return null;
+            if (expected is { } prior && !CanReacquire(prior)) return null;
             var tile = Main.tile[x, y];
             if (!tile.HasUnactuatedTile || nonSolidOnly && Main.tileSolid[tile.TileType] && !Main.tileSolidTop[tile.TileType]) return null;
+            original = Identity();
             int Power(Item item) => Main.tileAxe[tile.TileType] ? item.axe : Main.tileHammer[tile.TileType] ? item.hammer : item.pick;
             int slot = CollectSlot(tile.TileType);
             return new JsonObject { ["slot"] = slot, ["in_reach"] = slot >= 0 && InMiningRange(slot),
@@ -4928,9 +4938,9 @@ public static partial class AgentTools
             bool Arrived(JsonObject result) => Bool(result, "done") || Text(result, "outcome") == "collect_target_in_reach";
             JsonObject Approach(string mode) => new() { ["x"] = x, ["y"] = y, ["mode"] = mode,
                 ["accepted_traps"] = target["accepted_traps"]?.DeepClone() };
-            Task<JsonObject> ReachTarget(string mode) => Bool(target, "solid")
+            Task<JsonObject> ReachTarget(string mode) => Bool(target, "solid") && expected == null
                 ? Navigate(Approach(mode), token, interruption: ReadyToCollect)
-                : NavigateTreasure(Approach(mode), token, ReadyToCollect);
+                : NavigateTreasure(Approach(mode == "mine" ? "interact" : mode), token, ReadyToCollect);
             var approach = await ReachTarget(Bool(target, "solid") ? "mine" : "interact");
             var completed = completion == null ? null : await NativeAgent.OnMain(completion, token);
             if (completed != null) return completed;
@@ -4951,15 +4961,28 @@ public static partial class AgentTools
             if (!reachable) return new JsonObject { ["error"] = "collect_target_out_of_mining_range",
                 ["x"] = x, ["y"] = y, ["navigation"] = approach };
         }
-        collectSlot = await NativeAgent.OnMain(() => CollectSlot(Main.tile[x, y].TileType), token);
-        if (collectSlot < 0) return new JsonObject { ["error"] = "no_collect_tool" };
-        var result = await Call("/item_use", new JsonObject { ["target_wx"] = x, ["target_wy"] = y,
-            ["slot"] = collectSlot, ["strict"] = true }, token);
+        var result = await NativeAgent.OnMain(() =>
+        {
+            if (expected is { } prior && !CanReacquire(prior)) return new JsonObject { ["error"] = "collection_target_changed" };
+            collectSlot = CollectSlot(Main.tile[x, y].TileType);
+            if (collectSlot < 0) return new JsonObject { ["error"] = "no_collect_tool" };
+            return CallOnMain("/item_use", new JsonObject { ["target_wx"] = x, ["target_wy"] = y,
+                ["slot"] = collectSlot, ["strict"] = true }, token);
+        }, token);
         if (!Rejected(result)) result = await Wait("/item_use_status", "active", "/item_use_stop", 15, token,
             navigationProgress: completion == null ? null : _ => NativeAgent.OnMain(completion, token),
             reactionContext: new JsonObject { ["tool"] = "use_item", ["args"] = new JsonObject {
                 ["slot"] = collectSlot, ["x"] = x, ["y"] = y, ["strict"] = true } });
         result["mode_adjustment"] = "target_use_collect_tool";
+        if (expected == null && Text(result, "reason") == "out_of_reach")
+        {
+            var retried = await CollectTargetAttempt(x, y, token, nonSolidOnly, requestedSlot, completion, expected: original);
+            if (retried != null)
+            {
+                retried["range_recovery"] = result;
+                return retried;
+            }
+        }
         return result;
     }
 

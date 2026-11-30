@@ -1088,6 +1088,7 @@ public sealed partial class BehaviorTrial : ModSystem
         if (Environment.GetEnvironmentVariable("TB_MINING_SPEED_TRIAL") == "1") { await MiningSpeedTrial(); return; }
         if (Environment.GetEnvironmentVariable("TB_ATOMIC_POLICY_TRIAL") == "1") { await AtomicPolicyTrial(); return; }
         if (Environment.GetEnvironmentVariable("TB_PLACE_OVERLAP_TRIAL") == "1") { await PlaceOverlapTrial(); return; }
+        if (Environment.GetEnvironmentVariable("TB_COLLECT_REACH_TRIAL") == "1") { await CollectReachTrial(); return; }
         if (Environment.GetEnvironmentVariable("TB_PASSING_CRYSTAL_TRIAL") == "1") { await PassingCrystalTrial(); return; }
         if (HostedQueenRun) { await SoloHostedQueenTrial(); return; }
         if (Environment.GetEnvironmentVariable("TB_OPEN_ITEM_PROBE") == "1")
@@ -3985,6 +3986,51 @@ public sealed partial class BehaviorTrial : ModSystem
         if (pickup["outcome"]?.ToString() != "enough" || pickupReport["actual"].GetValue<int>() != 1)
             throw new Exception("native pickup failed to close the remaining distance: " + pickupReport);
         Console.WriteLine("DROP_PICKUP_NATIVE_PASS " + pickupReport.ToJsonString());
+    }
+
+    async Task CollectReachTrial()
+    {
+        int x = Main.spawnTileX + 32, ground = Main.spawnTileY + 8;
+        await OnMain(() =>
+        {
+            NativeAgent.Stop(); AgentTools.NewTask(); Halt.All(); Manual.On = false;
+            Combat.Enabled = Dodge.Enabled = false;
+            for (int tx = x - 20; tx <= x + 12; tx++)
+            for (int ty = ground - 24; ty <= ground + 2; ty++)
+            {
+                var tile = Main.tile[tx, ty]; tile.ClearEverything();
+                if (ty >= ground) { tile.HasTile = true; tile.TileType = TileID.Grass; }
+            }
+            if (!WorldGen.GrowTree(x, ground)) throw new Exception("Could not grow the test tree");
+            var p = Main.LocalPlayer;
+            p.inventory[2].SetDefaults(ItemID.CopperAxe);
+            p.position = new Vector2((x - 3) * 16 + 8 - p.width / 2f, ground * 16 - p.height);
+            p.velocity = Vector2.Zero;
+            p.fallStart = p.fallStart2 = (int)(p.position.Y / 16);
+            return true;
+        });
+        var action = Call("mine", new JsonObject { ["dir"] = "right", ["target_x"] = x, ["target_y"] = ground - 1 });
+        var timer = Stopwatch.StartNew();
+        bool displaced = false;
+        while (!action.IsCompleted && !displaced && timer.Elapsed.TotalSeconds < 5)
+        {
+            displaced = await OnMain(() =>
+            {
+                if (!ItemUseCoordinator.IsActive) return false;
+                var p = Main.LocalPlayer;
+                p.position.X -= 7 * 16;
+                p.velocity = Vector2.Zero;
+                return true;
+            });
+        }
+        var result = await action;
+        bool removed = await OnMain(() => !Main.tile[x, ground - 1].HasUnactuatedTile);
+        var proof = new JsonObject { ["displaced"] = displaced, ["removed"] = removed,
+            ["elapsed_ms"] = timer.ElapsedMilliseconds, ["result"] = result.DeepClone() };
+        File.WriteAllText(Path.Combine(Main.SavePath, "collect-reach.json"), proof.ToJsonString());
+        if (!displaced || !removed || result["range_recovery"]?["reason"]?.ToString() != "out_of_reach")
+            throw new Exception("Tree collection did not recover after displacement: " + proof);
+        Console.WriteLine("COLLECT_REACH_PASS " + proof.ToJsonString());
     }
 
     async Task PlaceOverlapTrial()
