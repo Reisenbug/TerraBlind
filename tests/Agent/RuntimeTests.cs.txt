@@ -2512,7 +2512,7 @@ static class RuntimeTests
             await Execute(AgentTools.Execute("run_script", new JsonObject
             { ["program"] = "observed", ["expected_revision"] = 1, ["workflow"] = "runtime-program-fixture" }, default));
             await Execute(AgentTools.Execute("run_script", new JsonObject
-            { ["code"] = "return skill('observed',1);" }, default));
+            { ["code"] = """const invoke = sk\u0069ll; return invoke('observed',1);""" }, default));
             var observed = JsonNode.Parse(await Execute(AgentTools.Execute("script_program", new JsonObject
             { ["operation"] = "get", ["name"] = "observed" }, default)));
             var evidence = observed["runtime"][0];

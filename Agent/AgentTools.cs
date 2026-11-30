@@ -3421,7 +3421,9 @@ public static partial class AgentTools
                 }, token);
                 Guid eventReader = localEvents ? await NativeAgent.OnMain(Watches.BeginScriptDelivery, token) : Guid.Empty;
                 Guid handlerReader = Guid.NewGuid();
-                bool mayAct = singleToolSource != null ? !singleToolObservation : !AgentScript.PreparationOnly(source);
+                bool referencesPrograms = false;
+                bool mayAct = singleToolSource != null ? !singleToolObservation
+                    : !AgentScript.PreparationOnly(source, out referencesPrograms);
                 Interlocked.Increment(ref executingScripts);
                 if (mayAct) Interlocked.Increment(ref actionScripts);
                 long currentInvocation = Interlocked.Increment(ref invocationSequence);
@@ -3456,7 +3458,8 @@ public static partial class AgentTools
                         localEvents || singleToolObservation ? null : checkToken => NativeAgent.OnMain(() =>
                             (queuedScript ? Watches.BlocksPreparedHandoffFor(scriptOwner) : Watches.BlocksRecoveryFor(scriptOwner))
                                 ? Watches.PendingForNode(scriptOwner, recoveryOnly: true, preparedHandoff: queuedScript) : null, checkToken),
-                        new ScriptLibrary(System.IO.Path.Combine(Main.SavePath, "TerraBlindAgent", "programs")).Callable(), RecordSkills,
+                        referencesPrograms ? new ScriptLibrary(System.IO.Path.Combine(Main.SavePath, "TerraBlindAgent", "programs")).Callable() : null,
+                        RecordSkills,
                         kind =>
                         {
                             scriptReactions = AgentScript.CurrentReactions.Value;

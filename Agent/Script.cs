@@ -235,18 +235,23 @@ public static class AgentScript
         catch { return false; }
     }
 
-    internal static bool PreparationOnly(string source)
+    internal static bool PreparationOnly(string source) => PreparationOnly(source, out _);
+
+    internal static bool PreparationOnly(string source, out bool referencesPrograms)
     {
+        referencesPrograms = true;
         try
         {
             var ast = new Acornima.Parser().ParseScript("(function(){\n" + source + "\n});");
             int references = 0, queries = 0;
             bool dynamicOrAction = false;
+            bool usesPrograms = false;
             void Visit(Acornima.Ast.Node node)
             {
                 if (node is Acornima.Ast.Identifier id)
                 {
                     if (id.Name == "tool") references++;
+                    if (id.Name is "skill" or "programs") usesPrograms = true;
                     if (id.Name is "skill" or "intents" or "navigate_until") dynamicOrAction = true;
                 }
                 if (node is Acornima.Ast.CallExpression call && call.Callee is Acornima.Ast.Identifier { Name: "tool" })
@@ -264,6 +269,7 @@ public static class AgentScript
                 foreach (var child in node.ChildNodes) Visit(child);
             }
             Visit(ast);
+            referencesPrograms = usesPrograms;
             return !dynamicOrAction && references == queries;
         }
         catch (Acornima.ParseErrorException) { return false; }
