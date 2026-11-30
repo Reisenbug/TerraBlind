@@ -2238,18 +2238,26 @@ public static partial class AgentTools
             return new JsonObject { ["codex_goal"] = NativeAgent.GoalState, ["snapshot_tick"] = Main.GameUpdateCount }.ToJsonString(ModelJson);
         if (selected is ["teammate_trail"])
             return new JsonObject { ["teammate_trail"] = TeammateTrailState(), ["snapshot_tick"] = Main.GameUpdateCount }.ToJsonString(ModelJson);
-        var state = JsonNode.Parse(StateSerializer.ToJson(HttpServerSystem.LatestSnapshot)) as JsonObject ?? new();
-        if (!includeTiles && state["tiles"] is JsonObject tiles)
+        bool Includes(string field) => selected == null || selected.Contains(field);
+        JsonObject snapshot = null;
+        JsonObject ReadSnapshot()
         {
-            tiles.Remove("rows");
-            tiles["deferred"] = true;
-            tiles["detail_request"] = new JsonObject { ["tool"] = "get_state", ["args"] = new JsonObject { ["include_tiles"] = true } };
+            if (snapshot != null) return snapshot;
+            snapshot = JsonNode.Parse(StateSerializer.ToJson(HttpServerSystem.LatestSnapshot)) as JsonObject ?? new();
+            if (!includeTiles && Includes("tiles") && snapshot["tiles"] is JsonObject tiles)
+            {
+                tiles.Remove("rows");
+                tiles["deferred"] = true;
+                tiles["detail_request"] = new JsonObject { ["tool"] = "get_state", ["args"] = new JsonObject { ["include_tiles"] = true } };
+            }
+            return snapshot;
         }
-        state["terrain"] = TerrainInspection.Read(6);
-        state["invasion"] = InvasionStatus();
+        var state = selected == null ? ReadSnapshot() : new JsonObject();
+        if (Includes("terrain")) state["terrain"] = TerrainInspection.Read(6);
+        if (Includes("invasion")) state["invasion"] = InvasionStatus();
         var healthPlayer = Main.LocalPlayer;
-        if (selected == null || selected.Contains("upcoming_boss")) state["upcoming_boss"] = NativeAgent.UpcomingBoss(healthPlayer);
-        if (state["enemies"] is JsonArray enemies)
+        if (Includes("upcoming_boss")) state["upcoming_boss"] = NativeAgent.UpcomingBoss(healthPlayer);
+        if (Includes("enemies") && ReadSnapshot()["enemies"] is JsonArray enemies)
             foreach (var enemy in enemies.OfType<JsonObject>())
             {
                 int who = Int(enemy, "who", -1);
@@ -2262,26 +2270,23 @@ public static partial class AgentTools
                 enemy["dont_take_damage"] = npc.dontTakeDamage;
                 enemy["immortal"] = npc.immortal;
             }
-        state["movement_capabilities"] = new JsonObject
+        if (Includes("movement_capabilities")) state["movement_capabilities"] = new JsonObject
         {
             ["no_fall_damage"] = healthPlayer.noFallDmg, ["fall_start_tile_y"] = healthPlayer.fallStart,
             ["extra_fall_tiles"] = healthPlayer.extraFall, ["extra_jump_usable"] = healthPlayer.AnyExtraJumpUsable(),
             ["wing_time_frames"] = healthPlayer.wingTime, ["water_walk"] = healthPlayer.waterWalk || healthPlayer.waterWalk2,
             ["featherfall"] = healthPlayer.slowFall, ["gravity_control"] = healthPlayer.gravControl || healthPlayer.gravControl2,
-            ["breath"] = healthPlayer.breath, ["max_breath"] = healthPlayer.breathMax
+            ["breath"] = healthPlayer.breath, ["max_breath"] = healthPlayer.breathMax,
+            ["fall_forecast"] = NavigationSurvival.AssessFall(healthPlayer),
+            ["grapple"] = JevariaCombat.GameMovement.GrappleState(healthPlayer, selected != null)
         };
-        if (selected == null || selected.Contains("movement_capabilities"))
-        {
-            state["movement_capabilities"]["fall_forecast"] = NavigationSurvival.AssessFall(healthPlayer);
-            state["movement_capabilities"]["grapple"] = JevariaCombat.GameMovement.GrappleState(healthPlayer, selected != null);
-        }
-        state["health_dynamics"] = new JsonObject
+        if (Includes("health_dynamics")) state["health_dynamics"] = new JsonObject
         {
             ["tick"] = Main.GameUpdateCount, ["hp"] = healthPlayer.statLife, ["dead"] = healthPlayer.dead,
             ["life_regen_raw"] = healthPlayer.lifeRegen, ["life_regen_count_raw"] = healthPlayer.lifeRegenCount,
             ["regen_direction"] = healthPlayer.lifeRegen < 0 ? "damage" : healthPlayer.lifeRegen > 0 ? "healing" : "neutral"
         };
-        if (state["player"] is JsonObject observedPlayer)
+        if (Includes("player") && ReadSnapshot()["player"] is JsonObject observedPlayer)
         {
             observedPlayer["tick"] = Main.GameUpdateCount;
             observedPlayer["hp"] = healthPlayer.statLife;
@@ -2309,7 +2314,7 @@ public static partial class AgentTools
                     ["type"] = Main.tile[x, groundY].HasTile ? (int)Main.tile[x, groundY].TileType : -1 });
             observedPlayer["ground_tiles"] = ground;
         }
-        state["depth"] = new JsonObject
+        if (Includes("depth")) state["depth"] = new JsonObject
         {
             ["tick"] = Main.GameUpdateCount, ["player_center_y_tiles"] = healthPlayer.Center.Y / 16,
             ["world_surface_y_tiles"] = Main.worldSurface, ["rock_layer_y_tiles"] = Main.rockLayer,
@@ -2317,7 +2322,7 @@ public static partial class AgentTools
             ["underground"] = healthPlayer.ZoneDirtLayerHeight, ["cavern"] = healthPlayer.ZoneRockLayerHeight,
             ["underworld"] = healthPlayer.ZoneUnderworldHeight
         };
-        state["agent"] = new JsonObject
+        if (Includes("agent")) state["agent"] = new JsonObject
         {
             ["status"] = NativeAgent.Status, ["auto_dodge"] = AgentPermissions.Dodge,
             ["auto_attack"] = AgentPermissions.Attack, ["player_id"] = Main.LocalPlayer.whoAmI,
@@ -2329,76 +2334,91 @@ public static partial class AgentTools
             ["contact_escape_active"] = ContactEscapeActive,
             ["pvp_target"] = PvpDuel.Active ? PvpDuel.Target : PlayerCombat.Target
         };
-        if (HostedBot.IsActor) state["agent"]["bot_inbox_unread"] = NativeAgent.HostedUnread(healthPlayer);
+        if (Includes("agent") && HostedBot.IsActor) state["agent"]["bot_inbox_unread"] = NativeAgent.HostedUnread(healthPlayer);
+        if (Includes("other_players")) state["other_players"] = OtherPlayers();
+        if (selected?.Contains("teammate") == true) state["teammate"] = TeammateState();
+        if (selected?.Contains("teammate_trail") == true) state["teammate_trail"] = TeammateTrailState();
+        if (Includes("combat")) state["combat"] = PvpDuel.Report();
+        if (Includes("inventory_slots")) state["inventory_slots"] = PvpInventory.Snapshot();
+        if (selected?.Contains("inventory_counts") == true)
+            state["inventory_counts"] = new JsonObject(healthPlayer.inventory.Take(58)
+                .Where((item, slot) => (slot < 50 || slot >= 54) && !item.IsAir && item.stack > 0)
+                .GroupBy(item => item.type).Select(group => new KeyValuePair<string, JsonNode>(group.Key.ToString(), JsonValue.Create(group.Sum(item => item.stack)))));
+        if (Includes("healing_items")) state["healing_items"] = new JsonArray(Main.LocalPlayer.inventory.Take(50)
+            .Select((item, slot) => (item, slot)).Where(entry => !entry.item.IsAir && entry.item.healLife > 0)
+            .Select(entry => (JsonNode)new JsonObject { ["slot"] = entry.slot, ["type"] = entry.item.type,
+                ["stack"] = entry.item.stack, ["base_heal_life"] = entry.item.healLife,
+                ["consumable"] = entry.item.consumable }).ToArray());
+        if (Includes("task_plan")) state["task_plan"] = Plan.Summary();
+        if (selected?.Contains("task_loot_needs") == true)
+            state["task_loot_needs"] = TaskLootNeeds(healthPlayer);
+        if (Includes("permanent_max_health")) state["permanent_max_health"] = healthPlayer.statLifeMax;
+        if (Includes("last_damage")) state["last_damage"] = LastDamage?.DeepClone();
+        if (Includes("last_death")) state["last_death"] = LastDeath?.DeepClone();
+        if (Includes("last_automatic_heal")) state["last_automatic_heal"] = LastAutomaticHeal?.DeepClone();
+        if (Includes("contact_escape")) state["contact_escape"] = LastContactEscape?.DeepClone();
+        if (Includes("script_workflows")) state["script_workflows"] = new JsonObject(Workflows.Select(workflow =>
+            KeyValuePair.Create(workflow.Key, (JsonNode)workflow.Value.Summary())));
+        if (Includes("action_tasks")) state["action_tasks"] = Actions.Summary();
+        if (Includes("dag_continuation")) state["dag_continuation"] = LastContinuation?.DeepClone();
+        if (Includes("local_intents")) state["local_intents"] = AgentScript.IntentStatus;
+        if (Includes("execution_continuity")) state["execution_continuity"] = ExecutionContinuity?.DeepClone();
+        if (Includes("action_frame_audit")) state["action_frame_audit"] = ActionFrameAudit();
+        if (Includes("parallel_agent_receipts")) state["parallel_agent_receipts"] = NativeAgent.ParallelReceipts;
+        if (Includes("last_route_loot")) state["last_route_loot"] = LastRouteLoot?.DeepClone();
+        if (Includes("control_overrides")) state["control_overrides"] = Control.Snapshot();
+        if (Includes("control_execution")) state["control_execution"] = ControlSession.Snapshot();
+        if (Includes("idle_defense_active")) state["idle_defense_active"] = FightCoordinator.IsIdleDefending;
+        if (Includes("ammo_supply")) state["ammo_supply"] = CombatLoadout.AmmoSupply(healthPlayer);
+        if (Includes("watch")) state["watch"] = includeWatchHistory ? Watches.Snapshot() : Watches.Summary();
+        if (Includes("task_policy")) state["task_policy"] = TaskPolicyStatus();
+        if (Includes("recovery")) state["recovery"] = Recovery.Snapshot();
+        if (Includes("codex_goal")) state["codex_goal"] = NativeAgent.GoalState;
+        if (Includes("goal_verification"))
+        {
+            var verification = Plan.VerifyFinal(AgentTaskEvidence.Measure);
+            verification.Remove("plan");
+            state["goal_verification"] = verification;
+        }
+        if (Includes("boss_control")) state["boss_control"] = BossStatus();
+        if (Includes("equipment_slots")) state["equipment_slots"] = Equipment.Snapshot();
+        if (selected != null)
+        {
+            var projected = new JsonObject();
+            var unknown = new List<string>();
+            foreach (string field in selected)
+            {
+                if (!state.TryGetPropertyValue(field, out var value) && !ReadSnapshot().TryGetPropertyValue(field, out value))
+                    unknown.Add(field);
+                else projected[field] = value?.DeepClone();
+            }
+            if (unknown.Count > 0) throw new ArgumentException("未知状态字段：" + string.Join(",", unknown));
+            state = projected;
+            state["snapshot_tick"] = Main.GameUpdateCount;
+        }
+        return state.ToJsonString(ModelJson);
+    }, token);
+
+    static JsonArray OtherPlayers()
+    {
         var players = new JsonArray();
+        var local = Main.LocalPlayer;
         for (int id = 0; id < Main.maxPlayers; id++)
         {
             var other = Main.player[id];
-            if (other == null || !other.active || id == Main.LocalPlayer.whoAmI) continue;
+            if (other == null || !other.active || id == local.whoAmI) continue;
             var entry = new JsonObject
             {
                 ["id"] = id, ["name"] = other.name, ["hp"] = other.statLife, ["dead"] = other.dead,
                 ["pvp"] = other.hostile, ["team"] = other.team,
                 ["pos"] = new JsonObject { ["x"] = other.position.X, ["y"] = other.position.Y },
-                ["pvp_block_reason"] = PlayerCombat.TargetReason(Main.LocalPlayer, id)
+                ["pvp_block_reason"] = PlayerCombat.TargetReason(local, id)
             };
             if (HostedBot.GetPlayer(id) != null) entry["hosted_bot"] = true;
             players.Add(entry);
         }
-        state["other_players"] = players;
-        if (selected?.Contains("teammate") == true) state["teammate"] = TeammateState();
-        if (selected?.Contains("teammate_trail") == true) state["teammate_trail"] = TeammateTrailState();
-        state["combat"] = PvpDuel.Report();
-        state["inventory_slots"] = PvpInventory.Snapshot();
-        if (selected?.Contains("inventory_counts") == true)
-            state["inventory_counts"] = new JsonObject(healthPlayer.inventory.Take(58)
-                .Where((item, slot) => (slot < 50 || slot >= 54) && !item.IsAir && item.stack > 0)
-                .GroupBy(item => item.type).Select(group => new KeyValuePair<string, JsonNode>(group.Key.ToString(), JsonValue.Create(group.Sum(item => item.stack)))));
-        state["healing_items"] = new JsonArray(Main.LocalPlayer.inventory.Take(50)
-            .Select((item, slot) => (item, slot)).Where(entry => !entry.item.IsAir && entry.item.healLife > 0)
-            .Select(entry => (JsonNode)new JsonObject { ["slot"] = entry.slot, ["type"] = entry.item.type,
-                ["stack"] = entry.item.stack, ["base_heal_life"] = entry.item.healLife,
-                ["consumable"] = entry.item.consumable }).ToArray());
-        state["task_plan"] = Plan.Summary();
-        if (selected?.Contains("task_loot_needs") == true)
-            state["task_loot_needs"] = TaskLootNeeds(healthPlayer);
-        state["permanent_max_health"] = Main.LocalPlayer.statLifeMax;
-        state["last_damage"] = LastDamage?.DeepClone();
-        state["last_death"] = LastDeath?.DeepClone();
-        state["last_automatic_heal"] = LastAutomaticHeal?.DeepClone();
-        state["contact_escape"] = LastContactEscape?.DeepClone();
-        var workflows = new JsonObject();
-        foreach (var workflow in Workflows) workflows[workflow.Key] = workflow.Value.Summary();
-        state["script_workflows"] = workflows;
-        state["action_tasks"] = Actions.Summary();
-        state["dag_continuation"] = LastContinuation?.DeepClone();
-        state["local_intents"] = AgentScript.IntentStatus;
-        state["execution_continuity"] = ExecutionContinuity?.DeepClone();
-        state["action_frame_audit"] = ActionFrameAudit();
-        state["parallel_agent_receipts"] = NativeAgent.ParallelReceipts;
-        state["last_route_loot"] = LastRouteLoot?.DeepClone();
-        state["control_overrides"] = Control.Snapshot();
-        state["control_execution"] = ControlSession.Snapshot();
-        state["idle_defense_active"] = FightCoordinator.IsIdleDefending;
-        state["ammo_supply"] = CombatLoadout.AmmoSupply(Main.LocalPlayer);
-        state["watch"] = includeWatchHistory ? Watches.Snapshot() : Watches.Summary();
-        state["task_policy"] = TaskPolicyStatus();
-        state["recovery"] = Recovery.Snapshot();
-        state["codex_goal"] = NativeAgent.GoalState;
-        var verification = Plan.VerifyFinal(AgentTaskEvidence.Measure);
-        verification.Remove("plan");
-        state["goal_verification"] = verification;
-        state["boss_control"] = BossStatus();
-        state["equipment_slots"] = Equipment.Snapshot();
-        if (selected != null)
-        {
-            string[] unknown = selected.Where(field => !state.ContainsKey(field)).ToArray();
-            if (unknown.Length > 0) throw new ArgumentException("未知状态字段：" + string.Join(",", unknown));
-            state = new JsonObject(selected.Select(field => new KeyValuePair<string, JsonNode>(field, state[field]?.DeepClone())));
-            state["snapshot_tick"] = Main.GameUpdateCount;
-        }
-        return state.ToJsonString(ModelJson);
-    }, token);
+        return players;
+    }
 
     static JsonObject BossStatus(bool fresh = false)
     {

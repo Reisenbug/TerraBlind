@@ -5153,6 +5153,28 @@ static class ScriptTests
             Check(counts.Count == 2 && counts["inventory_counts"].AsObject().Count == expectedCounts.Count
                 && expectedCounts.All(pair => counts["inventory_counts"][pair.Key]?.GetValue<int>() == pair.Value),
                 "inventory count projection disagrees with native bag slots");
+            var snapshotBeforeProjection = HttpServerSystem.LatestSnapshot;
+            try
+            {
+                HttpServerSystem.LatestSnapshot = JsonNode.Parse("""
+                    {"player":{"mana":17},"tiles":{"rows":["..."]},"buffs":[{"type":12}]}
+                    """);
+                var mixed = await Call("get_state", new JsonObject
+                    { ["fields"] = new JsonArray("player", "tiles", "buffs", "inventory_counts", "last_damage") });
+                Check(mixed.Count == 6 && mixed["player"]?["mana"]?.GetValue<int>() == 17
+                    && mixed["player"]?["hp"]?.GetValue<int>() == player.statLife && mixed["tiles"]?["rows"] == null
+                    && mixed["tiles"]?["deferred"]?.GetValue<bool>() == true && mixed["buffs"]?[0]?["type"]?.GetValue<int>() == 12
+                    && mixed.ContainsKey("last_damage") && JsonNode.DeepEquals(mixed["inventory_counts"], counts["inventory_counts"]),
+                    "mixed projection lost snapshot, live, or nullable fields: " + mixed);
+                const int batchSize = 100;
+                var fields = new JsonArray("inventory_counts");
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                var batch = Enumerable.Range(0, batchSize).Select(_ => AgentTools.State(default, false, false, fields)).ToArray();
+                agent.PostUpdateEverything();
+                await Task.WhenAll(batch);
+                Console.WriteLine($"INVENTORY_PROJECTION queries={batchSize} elapsed_ms={timer.Elapsed.TotalMilliseconds:F2}");
+            }
+            finally { HttpServerSystem.LatestSnapshot = snapshotBeforeProjection; }
             var optionalError = await Call("run_script", new JsonObject { ["code"] = """
                 const state = tool('get_state',{fields:['inventory_counts']});
                 if (state.error) throw new Error(JSON.stringify(state));
