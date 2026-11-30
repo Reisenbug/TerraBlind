@@ -374,6 +374,9 @@ public static partial class AgentTools
     static int actionGapsOverOneSecond, actionGapsOverTwoSeconds;
     static double longestActionGapMs;
     static long gapPreviousEnd, gapNextReady, gapNextDispatch, gapNextStart;
+    static bool previousFrameComputingRoute, previousFrameAwaitingModel;
+    static long gapModelTicks, gapRouteTicks, gapMissingFrameTicks;
+    static long closedGapModelTicks, closedGapRouteTicks, closedGapMissingFrameTicks;
     static double totalLongActionGapMs;
     static readonly HashSet<(int, int)> routeChests = new();
     static readonly Dictionary<(int, int), long> routeChestRetries = new();
@@ -472,7 +475,8 @@ public static partial class AgentTools
         ObserveContinuity();
     }
 
-    internal static void AuditActionFrame(bool actionApplied, bool computingRoute, bool firstModelCall, long? timestamp = null)
+    internal static void AuditActionFrame(bool actionApplied, bool computingRoute, bool firstModelCall, long? timestamp = null,
+        bool awaitingModel = false)
     {
         ulong tick = Main.GameUpdateCount;
         if (lastAuditedActionFrame == tick) return;
@@ -481,8 +485,17 @@ public static partial class AgentTools
         if (lastActionFrameAt is long previous && !lastActionFrameOpening && !firstModelCall
             && Stopwatch.GetElapsedTime(previous, now).TotalMilliseconds > 1000)
             actionGapStartedAt ??= previous;
+        if (actionGapStartedAt is long start && lastActionFrameAt is long last && now > last)
+        {
+            long span = now - Math.Max(start, last);
+            if (now - last > Stopwatch.Frequency) gapMissingFrameTicks += span;
+            else if (previousFrameComputingRoute) gapRouteTicks += span;
+            else if (previousFrameAwaitingModel) gapModelTicks += span;
+        }
         lastActionFrameAt = now;
         lastActionFrameOpening = firstModelCall;
+        previousFrameComputingRoute = computingRoute;
+        previousFrameAwaitingModel = awaitingModel;
         if (actionGapStartedAt is long started)
         {
             double elapsed = Stopwatch.GetElapsedTime(started, now).TotalMilliseconds;
@@ -506,10 +519,17 @@ public static partial class AgentTools
             {
                 double duration = Stopwatch.GetElapsedTime(gapStart, now).TotalMilliseconds;
                 totalLongActionGapMs += duration;
+                closedGapModelTicks += gapModelTicks;
+                closedGapRouteTicks += gapRouteTicks;
+                closedGapMissingFrameTicks += gapMissingFrameTicks;
                 RecordGapHandoff();
                 DiagLog.Write("[action_gap_handoff] " + new JsonObject
                 {
                     ["tick"] = tick, ["elapsed_ms"] = Math.Round(duration),
+                    ["awaiting_model_ms"] = Math.Round(GapMilliseconds(gapModelTicks)),
+                    ["computing_route_ms"] = Math.Round(GapMilliseconds(gapRouteTicks)),
+                    ["frame_sample_gap_ms"] = Math.Round(GapMilliseconds(gapMissingFrameTicks)),
+                    ["other_ms"] = Math.Round(Math.Max(0, duration - GapMilliseconds(gapModelTicks + gapRouteTicks + gapMissingFrameTicks))),
                     ["previous_action_end_at"] = TimePoint(gapPreviousEnd),
                     ["successor_ready_at"] = TimePoint(gapNextReady),
                     ["successor_dispatched_at"] = TimePoint(gapNextDispatch),
@@ -523,6 +543,7 @@ public static partial class AgentTools
                     + $" node={Plan.CurrentNodeId} handle={Actions.PrimaryHandle} status={NativeAgent.Status}");
             }
             actionGapStartedAt = null;
+            gapModelTicks = gapRouteTicks = gapMissingFrameTicks = 0;
             gapPreviousEnd = gapNextReady = gapNextDispatch = gapNextStart = 0;
             actionGapOverOneSecond = actionGapOverBudget = false;
             consecutiveUncoveredActionFrames = 0;
@@ -542,6 +563,7 @@ public static partial class AgentTools
     }
 
     static JsonNode TimePoint(long timestamp) => timestamp > 0 ? JsonValue.Create(timestamp) : null;
+    static double GapMilliseconds(long ticks) => 1000.0 * ticks / Stopwatch.Frequency;
 
     static void RecordGapHandoff()
     {
@@ -562,7 +584,12 @@ public static partial class AgentTools
         ["uncovered_frames"] = uncoveredActionFrames, ["longest_gap_frames"] = longestUncoveredActionRun,
         ["gaps_over_1s"] = actionGapsOverOneSecond, ["gaps_over_2s"] = actionGapsOverTwoSeconds,
         ["longest_gap_ms"] = Math.Round(longestActionGapMs),
-        ["closed_long_gaps_total_ms"] = Math.Round(totalLongActionGapMs)
+        ["closed_long_gaps_total_ms"] = Math.Round(totalLongActionGapMs),
+        ["closed_long_gaps_awaiting_model_ms"] = Math.Round(GapMilliseconds(closedGapModelTicks)),
+        ["closed_long_gaps_computing_route_ms"] = Math.Round(GapMilliseconds(closedGapRouteTicks)),
+        ["closed_long_gaps_frame_sample_gap_ms"] = Math.Round(GapMilliseconds(closedGapMissingFrameTicks)),
+        ["closed_long_gaps_other_ms"] = Math.Round(Math.Max(0, totalLongActionGapMs
+            - GapMilliseconds(closedGapModelTicks + closedGapRouteTicks + closedGapMissingFrameTicks)))
     };
 
     internal static bool CanPrepareDuringAction()
@@ -1747,6 +1774,9 @@ public static partial class AgentTools
         lastInlineHandoff = default;
         lastAuditedActionFrame = null;
         lastActionFrameAt = null;
+        previousFrameComputingRoute = previousFrameAwaitingModel = false;
+        gapModelTicks = gapRouteTicks = gapMissingFrameTicks = 0;
+        closedGapModelTicks = closedGapRouteTicks = closedGapMissingFrameTicks = 0;
         lastActionFrameOpening = false;
         actionGapStartedAt = null;
         actionGapOverOneSecond = actionGapOverBudget = false;

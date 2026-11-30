@@ -4958,10 +4958,10 @@ static class RuntimeTests
         {
             long origin = System.Diagnostics.Stopwatch.GetTimestamp();
             long frequency = System.Diagnostics.Stopwatch.Frequency;
-            void Frame(int ms, bool applied = false, bool computing = false, bool opening = false)
+            void Frame(int ms, bool applied = false, bool computing = false, bool opening = false, bool waiting = false)
             {
                 Game.GameUpdateCount++;
-                AgentTools.AuditActionFrame(applied, computing, opening, origin + ms * frequency / 1000);
+                AgentTools.AuditActionFrame(applied, computing, opening, origin + ms * frequency / 1000, waiting);
             }
             Frame(0, opening: true);
             Frame(5000, opening: true);
@@ -4984,6 +4984,22 @@ static class RuntimeTests
                 && result["longest_gap_ms"].GetValue<double>() == 2270
                 && result["closed_long_gaps_total_ms"].GetValue<double>() == 6470,
                 "audit missed a nav stall, an update stall, or the gap closing on the input frame: " + result);
+            AgentTools.NewTask();
+            Frame(0, applied: true);
+            Frame(100, waiting: true);
+            Frame(900, waiting: true);
+            Frame(1600, computing: true, waiting: true);
+            Frame(2000, computing: true);
+            Frame(2400);
+            Frame(2600, applied: true);
+            Frame(5100, applied: true);
+            result = AgentTools.ActionFrameAudit();
+            Check(result["closed_long_gaps_total_ms"].GetValue<double>() == 5000
+                && result["closed_long_gaps_awaiting_model_ms"].GetValue<double>() == 1500
+                && result["closed_long_gaps_computing_route_ms"].GetValue<double>() == 800
+                && result["closed_long_gaps_frame_sample_gap_ms"].GetValue<double>() == 2500
+                && result["closed_long_gaps_other_ms"].GetValue<double>() == 200,
+                "mixed idle phases were double-counted or attributed to the status when movement resumed: " + result);
             Console.WriteLine("ACTION_FRAME_AUDIT_PASS exemptions=opening_call nav_and_update_stalls_counted=true");
         }
         finally

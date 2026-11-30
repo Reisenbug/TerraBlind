@@ -512,7 +512,7 @@ public class NativeAgent : ModSystem
         bool actionApplied = !player.dead && (moved && ownsMotion || player.itemAnimation > 0 && ownsItemUse
             || AgentTools.LastRouteLoot is JsonObject loot && loot["tick"]?.GetValue<ulong>() == Main.GameUpdateCount
             && loot["verified_transfer"]?.GetValue<bool>() == true);
-        AgentTools.AuditActionFrame(actionApplied, RecedingNav.ComputingRoute, openingModelCall);
+        AgentTools.AuditActionFrame(actionApplied, RecedingNav.ComputingRoute, openingModelCall, awaitingModel: AwaitingDecision);
     }
 
     ulong lastLargeMotionTrace;
