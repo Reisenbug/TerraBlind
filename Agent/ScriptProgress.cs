@@ -18,6 +18,7 @@ public sealed class ScriptProgress
     JsonObject last;
     JsonObject watchPolicy;
     string executedSource;
+    string blockedReplayStep;
     JsonObject intentMemory;
     internal JsonObject IntentMemory { get { lock (gate) return intentMemory?.DeepClone().AsObject(); } }
     internal void RecordIntents(JsonObject state)
@@ -41,6 +42,11 @@ public sealed class ScriptProgress
     public bool Yielded { get { lock (gate) return !running && last?["value"] is JsonObject value && value["status"]?.ToString() is "yield" or "needs_review"; } }
     public bool ReviewRequested { get { lock (gate) return !running && last?["value"] is JsonObject value && value["wake"] is JsonObject; } }
     internal bool AwaitingReview { get { lock (gate) return !running && IsReview(last?["value"]); } }
+    internal bool RequiresReconciliationFor(string source)
+    {
+        lock (gate) return !running && executedSource == source && blockedReplayStep != null
+            && steps.TryGetValue(blockedReplayStep, out var step) && step["status"]?.ToString() == "uncertain";
+    }
 
     static bool IsReview(JsonNode value) => value is JsonObject result
         && (result["wake"] is JsonObject || result["status"]?.ToString() == "needs_review" || BackgroundReview(result));
@@ -123,7 +129,11 @@ public sealed class ScriptProgress
         lock (gate)
         {
             if (running) throw new InvalidOperationException("workflow正在执行，不能并发续接。");
-            if (executedSource != source) intentMemory = null;
+            if (executedSource != source)
+            {
+                intentMemory = null;
+                blockedReplayStep = null;
+            }
             executedSource = source;
             pendingNavigation = null;
             uncheckpointedInput = false;
@@ -147,7 +157,10 @@ public sealed class ScriptProgress
                     return new JsonObject { ["execute"] = true };
                 }
                 if (saved["status"].ToString() != "completed")
+                {
+                    blockedReplayStep = id;
                     throw new InvalidOperationException("step_requires_reconciliation: " + id);
+                }
                 return new JsonObject { ["execute"] = false, ["value"] = saved["value"]?.DeepClone() };
             }
             if (steps.Count >= 128) throw new InvalidOperationException("workflow最多128个步骤。");

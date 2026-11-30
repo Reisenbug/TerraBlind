@@ -1221,8 +1221,10 @@ public static partial class AgentTools
     static bool DeferredNode(JsonNode node)
     {
         string workflowId = node["workflow"].ToString();
+        Workflows.TryGetValue(workflowId, out var workflow);
+        if (workflow?.RequiresReconciliationFor(node["script"].ToString()) == true) return true;
         if (!deferredNodes.TryGetValue(workflowId, out int deferredRevision)) return false;
-        if (Workflows.TryGetValue(workflowId, out var workflow) && workflow.AwaitingReview)
+        if (workflow?.AwaitingReview == true)
             return !workflow.HasRevisedDeferredContinuation(node["script"].ToString());
         return deferredRevision == Plan.ExecutionRevision(node["id"].ToString());
     }
@@ -3540,14 +3542,14 @@ public static partial class AgentTools
                             bool verified = plan["steps"].AsArray().Any(step => Text(step.AsObject(), "id") == scriptOwner
                                 && Text(step.AsObject(), "status") == "completed")
                                 || ready && Bool(Plan.Advance(scriptOwner, AgentTaskEvidence.Measure), "verified");
-                            if (!review && !Manual.On && !Main.LocalPlayer.dead && !Main.LocalPlayer.suffocating)
+                            if (!Manual.On && !Main.LocalPlayer.dead && !Main.LocalPlayer.suffocating)
                             {
-                                if (verified)
+                                if (workflow?.RequiresReconciliationFor(source) == true || verified && !review)
                                     readySuccessor = NextPreparedNode(Plan.Snapshot(), allowPreparation: false);
-                                else if (ready && (ScriptProgress.BackgroundReview(value) || ScriptProgress.TypedDeferral(value))
+                                else if (!review && ready && (ScriptProgress.BackgroundReview(value) || ScriptProgress.TypedDeferral(value))
                                     && UntriedReadySteps(plan).Any(step => step["id"]?.ToString() != scriptOwner))
                                     readySuccessor = TryDeferNode(scriptOwner, result);
-                                else if (cleanYield || FinishedActionNeedsContinuation(result) || ExplicitContinuation(value))
+                                else if (!review && (cleanYield || FinishedActionNeedsContinuation(result) || ExplicitContinuation(value)))
                                     readySuccessor = UntriedReadySteps(plan).FirstOrDefault(step => step["id"]?.ToString() != scriptOwner)?["id"]?.ToString();
                                 if (readySuccessor != null)
                                 {
