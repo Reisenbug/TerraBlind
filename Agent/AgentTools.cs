@@ -2129,6 +2129,21 @@ public static partial class AgentTools
         ["points"] = new JsonArray(teammateTrail.Select(point => (JsonNode)SerializePoint(point)).ToArray())
     };
 
+    static JsonObject TeammateState()
+    {
+        var bot = Main.LocalPlayer;
+        if (!HostedBot.IsActor || trailPlayer is not { active: true } leader || leader == bot) return null;
+        var delta = leader.Center - bot.Center;
+        return new JsonObject
+        {
+            ["id"] = leader.whoAmI, ["name"] = leader.name,
+            ["hp"] = leader.statLife, ["max_hp"] = leader.statLifeMax2,
+            ["x"] = leader.position.X, ["y"] = leader.position.Y,
+            ["vx"] = leader.velocity.X, ["vy"] = leader.velocity.Y,
+            ["dx"] = delta.X, ["dy"] = delta.Y, ["trace_revision"] = trailRevision
+        };
+    }
+
     static JsonObject SerializePoint(TrailPoint point) => new()
     {
         ["tick"] = point.Tick, ["x"] = point.X, ["y"] = point.Y, ["vy"] = point.Vy
@@ -2165,6 +2180,8 @@ public static partial class AgentTools
         string[] selected = fields?.Select(field => field.GetValue<string>()).Distinct().ToArray();
         if (selected is { Length: 0 } || selected?.Any(string.IsNullOrWhiteSpace) == true)
             throw new ArgumentException("fields需要至少一个顶层状态字段名。");
+        if (selected is ["teammate"])
+            return new JsonObject { ["teammate"] = TeammateState(), ["snapshot_tick"] = Main.GameUpdateCount }.ToJsonString(ModelJson);
         Plan.Observe(AgentTaskEvidence.Measure);
         if (selected is ["codex_goal"])
             return new JsonObject { ["codex_goal"] = NativeAgent.GoalState, ["snapshot_tick"] = Main.GameUpdateCount }.ToJsonString(ModelJson);
@@ -2278,6 +2295,7 @@ public static partial class AgentTools
             players.Add(entry);
         }
         state["other_players"] = players;
+        if (selected?.Contains("teammate") == true) state["teammate"] = TeammateState();
         if (selected?.Contains("teammate_trail") == true) state["teammate_trail"] = TeammateTrailState();
         state["combat"] = PvpDuel.Report();
         state["inventory_slots"] = PvpInventory.Snapshot();

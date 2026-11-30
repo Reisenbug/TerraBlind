@@ -424,9 +424,8 @@ public static class AgentScript
         + RuntimeInstructions
         + "\n可直接调用的内置技能目录。编写节点时复用适用技能；script_program get读取入参、源码和限制，skill(name,0,input)执行。技能可以修改后保存为新版本，效果按现场核验。\n"
         + ScriptLibrary.BuiltinIndex
-        + "\n以下是API用途索引。首次使用前game_api({names:[所需工具名]})批量查询完整定义，已读定义可复用。\n"
-        + string.Join("\n", tools.Where(t => t["function"]?["name"]?.ToString() is not ("run_script" or "ask"))
-            .Select(t => t["function"]["name"] + ": " + t["function"]["description"]?.ToString().Split('。')[0]));
+        + "\n可通过脚本调用的 API。用 game_api({names:[所需工具名]}) 批量查询参数、用途和限制。\n"
+        + string.Join(", ", tools.Select(t => t["function"]?["name"]?.ToString()));
 
     public static JsonObject DescribeApi(JsonArray tools, JsonObject args)
     {
