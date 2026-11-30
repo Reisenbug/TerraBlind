@@ -1863,11 +1863,20 @@ static class RuntimeTests
         int health = Game.LocalPlayer.statLifeMax;
         bool navWasActive = RecedingNav.Active;
         var retained = AgentTools.Workflows.Keys.ToHashSet();
+        const BindingFlags fields = BindingFlags.NonPublic | BindingFlags.Instance;
+        var backendField = typeof(NativeAgent).GetField("_codex", fields);
+        var previousBackend = backendField.GetValue(Agent);
+        using var backend = new CodexAgent();
+        typeof(CodexAgent).GetField("_goal", fields).SetValue(backend, new JsonObject { ["status"] = "active" });
         try
         {
-            foreach (string outcome in new[] { "prefetch", "source_unavailable", "no_actionable_target", "navigation_no_progress", "no_available_trees", "needs_review", "repeated_failure_blocked", "continue", "unsafe", "unchanged" })
+            foreach (string scenario in new[] { "prefetch", "source_unavailable", "no_actionable_target", "navigation_no_progress", "no_available_trees", "needs_review", "repeated_failure_blocked", "continue", "unsafe", "unchanged",
+                "goal_source_unavailable", "goal_navigation_no_progress", "goal_unsafe" })
             {
                 AgentTools.Stop(); AgentTools.Actions.Reset(); AgentTools.Plan.Reset(); AgentTools.NewTask();
+                bool continuous = scenario.StartsWith("goal_", StringComparison.Ordinal);
+                string outcome = continuous ? scenario[5..] : scenario;
+                backendField.SetValue(Agent, continuous ? backend : previousBackend);
                 Game.LocalPlayer.statLifeMax = 100;
                 int dispatches = 0;
                 bool prefetch = outcome == "prefetch", releaseSibling = false;
@@ -1917,8 +1926,15 @@ static class RuntimeTests
                     plan["steps"][1]["script"] = "return tool('nav_to',{x:24,y:34});";
                 }
                 AgentTools.Plan.Create(plan, _ => 0);
-                await Execute(AgentTools.Execute("run_script", new JsonObject { ["task_node"] = "resource", ["background"] = true }, default));
+                var started = JsonNode.Parse(await Execute(AgentTools.Execute("run_script", new JsonObject
+                    { ["task_node"] = "resource", ["background"] = true }, default)));
                 await PumpUntil(() => dispatches > 0 && !AgentTools.Actions.HasPrimaryControl);
+                if (continuous)
+                {
+                    var finished = await Execute(AgentTools.Actions.Query(started["handle"].ToString(), 0, default));
+                    Check(finished["result"]?["error"]?.ToString() == "action_handoff_required",
+                        "the fixture did not exercise a typed result wrapped by the continuous goal: " + finished);
+                }
                 AgentTools.ContinuePreparedNode(default);
                 if (prefetch)
                 {
@@ -1970,11 +1986,12 @@ static class RuntimeTests
                 var steps = AgentTools.Plan.Snapshot()["steps"];
                 Check(dispatches == (canDefer ? 2 : 1)
                     && steps[0]["status"]?.ToString() != "completed" && steps[2]["status"]?.ToString() == "pending",
-                    "deferred resource was replayed, lost, or allowed an unverified dependent: " + outcome);
+                    "deferred resource was replayed, lost, or allowed an unverified dependent: " + scenario);
             }
         }
         finally
         {
+            backendField.SetValue(Agent, previousBackend);
             AgentTools.Stop(); AgentTools.Actions.Reset(); AgentTools.Plan.Reset(); AgentTools.NewTask();
             foreach (var workflow in AgentTools.Workflows.Keys.Where(id => !retained.Contains(id)).ToArray())
                 AgentTools.Workflows.Remove(workflow);

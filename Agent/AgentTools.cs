@@ -1231,8 +1231,9 @@ public static partial class AgentTools
         bool backgroundReview = Text(value, "status") == "review_queued" && Bool(value, "continue_script")
             && value["event"]?["background_review"]?.GetValue<bool>() == true
             && (receipt["error"] == null || Text(receipt, "error") == "action_handoff_required");
+        bool deferredHandoff = Text(receipt, "error") == "action_handoff_required" && ScriptProgress.TypedDeferral(value);
         if (value["wake"] != null || !repeatedFailure
-            && (value["error"] != null || receipt["error"] != null && !backgroundReview)) return null;
+            && (value["error"] != null || receipt["error"] != null && !backgroundReview && !deferredHandoff)) return null;
         var outcome = ScriptProgress.DeferredPayload(value)["outcome"]?.ToString();
         bool needsReview = outcome == null && Text(value, "status") == "needs_review";
         bool reviewQueued = backgroundReview || Text(value, "status") == "review_queued" && !Bool(receipt, "input_effects");
