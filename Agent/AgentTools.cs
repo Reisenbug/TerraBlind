@@ -1259,8 +1259,7 @@ public static partial class AgentTools
             || result is not JsonObject receipt) return null;
         var value = receipt["value"] as JsonObject ?? receipt;
         bool repeatedFailure = Text(value, "error") == "repeated_failure_blocked";
-        bool backgroundReview = Text(value, "status") == "review_queued" && Bool(value, "continue_script")
-            && value["event"]?["background_review"]?.GetValue<bool>() == true
+        bool backgroundReview = ScriptProgress.BackgroundReview(value)
             && (receipt["error"] == null || Text(receipt, "error") == "action_handoff_required");
         bool deferredHandoff = Text(receipt, "error") == "action_handoff_required" && ScriptProgress.TypedDeferral(value);
         if (value["wake"] != null || !repeatedFailure
@@ -3544,6 +3543,9 @@ public static partial class AgentTools
                             {
                                 if (verified)
                                     readySuccessor = NextPreparedNode(Plan.Snapshot(), allowPreparation: false);
+                                else if (ready && ScriptProgress.BackgroundReview(value)
+                                    && UntriedReadySteps(plan).Any(step => step["id"]?.ToString() != scriptOwner))
+                                    readySuccessor = TryDeferNode(scriptOwner, result);
                                 else if (cleanYield || FinishedActionNeedsContinuation(result) || ExplicitContinuation(value))
                                     readySuccessor = UntriedReadySteps(plan).FirstOrDefault(step => step["id"]?.ToString() != scriptOwner)?["id"]?.ToString();
                                 if (readySuccessor != null)

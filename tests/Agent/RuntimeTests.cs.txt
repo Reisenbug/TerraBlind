@@ -6689,7 +6689,8 @@ static class RuntimeTests
         {
             foreach (var (background, verified, tail) in new[] { (false, false, ""), (false, true, ""),
                 (true, false, ""), (true, true, ""), (false, false, "use_item"), (false, false, "yield"),
-                (true, false, "yield"), (false, false, "refused_wait"), (true, true, "refused_wait") })
+                (true, false, "yield"), (false, false, "refused_wait"), (true, true, "refused_wait"),
+                (false, false, "review"), (true, false, "review") })
             {
                 bool useItem = tail == "use_item";
                 AgentTools.Actions.Reset(); AgentTools.Plan.Reset(); AgentTools.NewTask(); AgentTools.Workflows.Clear();
@@ -6717,6 +6718,8 @@ static class RuntimeTests
                     plan["steps"][0]["script"] = "tool('nav_to',{x:12,y:34}); return {status:'yield',next:'collect'};";
                 if (tail == "refused_wait")
                     plan["steps"][0]["script"] = "tool('nav_to',{x:12,y:34}); return tool('act',{steps:[{keys:[],until:{frames:150}}]});";
+                if (tail == "review")
+                    plan["steps"][0]["script"] = "tool('nav_to',{x:12,y:34}); return tool('decision_point',{reason:'replan travel'});";
                 if (useItem)
                 {
                     Game.LocalPlayer.inventory[20] = new Terraria.Item { type = 28, stack = 2, consumable = true, healLife = 50 };
@@ -6753,6 +6756,17 @@ static class RuntimeTests
                     && (!useItem || Game.LocalPlayer.inventory[20].stack == 1)
                     && (AgentTools.Plan.Snapshot()["steps"][0]["status"].ToString() == "completed") == verified,
                     "handoff replayed the first destination or falsely verified the node");
+                if (tail == "review")
+                {
+                    var step = AgentTools.Plan.Snapshot()["steps"][0];
+                    var workflow = AgentTools.Workflows[step["workflow"].ToString()];
+                    Check(workflow.AwaitingReview && !workflow.HasRevisedDeferredContinuation(step["script"].ToString())
+                        && workflow.HasRevisedDeferredContinuation("return tool('nav_to',{x:16,y:34});"),
+                        "the deferred node would replay its old route or reject a revised script");
+                    Check(AgentTools.Watches.TakeScriptReviews().Any(review =>
+                        review["task_node"]?.ToString() == "travel" && review["reason"]?.ToString() == "replan travel"),
+                        "dispatching independent work lost the original background review");
+                }
             }
             Console.WriteLine("PASS: continuous foreground and background scripts reserve ready successors without a model response");
         }

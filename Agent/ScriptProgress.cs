@@ -43,7 +43,12 @@ public sealed class ScriptProgress
     internal bool AwaitingReview { get { lock (gate) return !running && IsReview(last?["value"]); } }
 
     static bool IsReview(JsonNode value) => value is JsonObject result
-        && (result["wake"] is JsonObject || result["status"]?.ToString() == "needs_review");
+        && (result["wake"] is JsonObject || result["status"]?.ToString() == "needs_review" || BackgroundReview(result));
+
+    internal static bool BackgroundReview(JsonObject value) => value?["status"]?.ToString() == "review_queued"
+        && value["continue_script"] is JsonValue proceed && proceed.TryGetValue<bool>(out bool continuing) && continuing
+        && value["event"] is JsonObject notice && notice["background_review"] is JsonValue background
+        && background.TryGetValue<bool>(out bool queued) && queued;
 
     internal static JsonObject DeferredPayload(JsonObject value) => value["blocked"] as JsonObject ?? value["collection"] as JsonObject ?? value;
 
