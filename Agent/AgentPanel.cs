@@ -2,8 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
 using Terraria;
+using Terraria.GameContent;
 using Terraria.GameContent.UI.Elements;
 using Terraria.GameInput;
 using Terraria.ID;
@@ -167,8 +169,12 @@ public sealed class AgentPanel : ModSystem
 
     sealed class PanelState : UIState
     {
+        static readonly Color Ink = new(17, 25, 43, 250);
+        static readonly Color Frame = new(84, 111, 156);
+        static readonly Color Accent = new(79, 168, 155);
         UIPanel window, removalConfirm;
-        UIText headline, status, removalTitle;
+        UIText headline, healthText, status, removalTitle;
+        HealthBar healthBar;
         UITextPanel<string> binding, toggle, view, remove, previous, next, pilot, add, teleport;
         UIList chat;
         DraftField draft;
@@ -183,13 +189,15 @@ public sealed class AgentPanel : ModSystem
             element.Left.Set(x, 0); element.Top.Set(y, 0); element.Width.Set(width, 0); element.Height.Set(height, 0);
         }
 
-        static UITextPanel<string> Button(UIElement parent, string label, float x, float y, float width, Action press)
+        static UITextPanel<string> Button(UIElement parent, string label, float x, float y, float width, Action press,
+            Color? fill = null)
         {
             var button = new UITextPanel<string>(label, .8f);
             Place(button, x, y, width, 27);
-            var normal = new Color(40, 57, 92);
+            var normal = fill ?? new Color(39, 55, 83);
             button.BackgroundColor = normal;
-            button.OnMouseOver += (_, _) => button.BackgroundColor = new Color(57, 80, 127);
+            button.BorderColor = Frame;
+            button.OnMouseOver += (_, _) => button.BackgroundColor = Color.Lerp(normal, Color.White, .17f);
             button.OnMouseOut += (_, _) => button.BackgroundColor = normal;
             button.OnLeftClick += (_, _) => press();
             parent.Append(button);
@@ -198,36 +206,40 @@ public sealed class AgentPanel : ModSystem
 
         public override void OnInitialize()
         {
-            toggle = Button(this, "AI", -12, -12, 42, Toggle);
+            toggle = Button(this, "AI", -12, -12, 46, Toggle, new Color(40, 100, 91));
             toggle.HAlign = toggle.VAlign = 1;
-            window = new UIPanel { BackgroundColor = new Color(17, 26, 49, 245), BorderColor = new Color(74, 102, 154) };
-            Place(window, -12, -46, 362, 365);
+            window = new UIPanel { BackgroundColor = Ink, BorderColor = Frame };
+            Place(window, -12, -46, 378, 393);
             window.HAlign = window.VAlign = 1;
-            headline = new UIText("", .86f);
-            Place(headline, 0, 0, 330, 20); window.Append(headline);
-            previous = Button(window, "‹", 0, 23, 28, () => Cycle(-1));
-            next = Button(window, "›", 32, 23, 28, () => Cycle(1));
-            pilot = Button(window, T("Control", "切到 Bot"), 64, 23, 62, () => HostedBot.TogglePilot(CurrentHosted));
-            binding = Button(window, T("Bind", "绑定"), 130, 23, 66, Bind);
-            view = Button(window, T("Refresh", "刷新"), 201, 23, 68, () =>
+            headline = new UIText("", .94f) { TextOriginX = 0, DynamicallyScaleDownToWidth = true };
+            Place(headline, 2, 2, 284, 20); window.Append(headline);
+            previous = Button(window, "‹", 294, 0, 27, () => Cycle(-1));
+            next = Button(window, "›", 326, 0, 27, () => Cycle(1));
+            healthBar = new HealthBar { IgnoresMouseInteraction = true };
+            Place(healthBar, 2, 33, 146, 8);
+            healthText = new UIText("", .72f) { TextOriginX = 0, TextColor = new Color(180, 210, 222), IgnoresMouseInteraction = true };
+            Place(healthText, 156, 28, 180, 18);
+            pilot = Button(window, T("Control", "切到 Bot"), 0, 53, 83, () => HostedBot.TogglePilot(CurrentHosted), new Color(40, 100, 91));
+            binding = Button(window, T("Bind", "绑定"), 90, 53, 83, Bind);
+            view = Button(window, T("Refresh", "刷新"), 180, 53, 83, () =>
             {
                 if (Multiplayer) Refresh();
                 else HostedBot.ToggleView(CurrentHosted);
             });
-            remove = Button(window, T("Remove", "移除"), 274, 23, 64, () =>
+            remove = Button(window, T("Remove", "移除"), 270, 53, 83, () =>
             {
                 if (CurrentHosted is not { } player) return;
                 removalTarget = player;
                 removalTitle.SetText(T($"Remove {player.name}?", $"移除 {player.name}？"));
                 if (removalConfirm.Parent == null) window.Append(removalConfirm);
                 removalConfirm.Recalculate();
-            });
-            teleport = Button(window, T("Teleport to Bot", "传送到 Bot"), 0, 54, 132, () =>
+            }, new Color(91, 52, 67));
+            teleport = Button(window, T("Teleport to Bot", "传送到 Bot"), 0, 86, 148, () =>
             {
                 if (!HostedBotMapLayer.TryTeleport(CurrentHosted))
                     notice = T("Teleport unavailable.", "当前无法传送。");
             });
-            add = Button(window, T("Add Bot", "创建 Bot"), 240, 54, 98, () =>
+            add = Button(window, T("Add Bot", "创建 Bot"), 252, 86, 101, () =>
             {
                 if (NativeAgent.CreateHostedBot() is { } player)
                 {
@@ -237,17 +249,21 @@ public sealed class AgentPanel : ModSystem
                 }
                 else notice = T("Could not create a bot.", "无法创建 Bot。");
             });
-            status = new UIText("", .72f) { IgnoresMouseInteraction = true };
-            Place(status, 0, 85, 330, 18); window.Append(status);
-            chat = new UIList { ListPadding = 7, ManualSortMethod = _ => { } };
-            Place(chat, 0, 106, 316, 194);
+            status = new UIText("", .72f) { TextOriginX = 0, TextColor = Accent, IgnoresMouseInteraction = true };
+            Place(status, 2, 119, 349, 18); window.Append(status);
+            var chatSurface = new UIPanel { BackgroundColor = new Color(10, 16, 31, 244), BorderColor = new Color(48, 64, 92) };
+            chatSurface.SetPadding(8);
+            Place(chatSurface, 0, 141, 353, 187);
+            window.Append(chatSurface);
+            chat = new UIList { ListPadding = 5, ManualSortMethod = _ => { } };
+            Place(chat, 0, 0, 318, 171);
             var scrollbar = new UIScrollbar();
-            Place(scrollbar, 322, 106, 15, 194);
+            Place(scrollbar, 321, 0, 15, 171);
             chat.SetScrollbar(scrollbar);
-            window.Append(chat); window.Append(scrollbar);
+            chatSurface.Append(chat); chatSurface.Append(scrollbar);
             draft = new DraftField(Send);
-            Place(draft, 0, 309, 254, 31); window.Append(draft);
-            Button(window, T("Send", "发送"), 261, 310, 75, Send);
+            Place(draft, 0, 337, 264, 31); window.Append(draft);
+            Button(window, T("Send", "发送"), 272, 339, 81, Send, new Color(40, 100, 91));
             removalConfirm = new UIPanel();
             Place(removalConfirm, 0, 93, 338, 105);
             removalTitle = new UIText("", .84f);
@@ -351,10 +367,14 @@ public sealed class AgentPanel : ModSystem
             var bot = Multiplayer ? Current : null;
             var hosted = Multiplayer ? null : CurrentHosted;
             if (hosted != null) selected = hosted.whoAmI;
-            headline.SetText(!Multiplayer ? hosted == null ? "TerraBlind" : hosted.name + $"  #{hosted.whoAmI}  ·  {hosted.statLife}/{hosted.statLifeMax2} HP"
-                : bot == null ? T("Online AI", "在线 AI")
-                : bot.Name + "  #" + bot.Id + "  ·  " + (bot.Owner < 0 ? T("Unbound", "未绑定")
-                    : bot.Owner == Main.myPlayer ? T("Bound to you", "已绑定给你") : T("Bound", "已绑定")));
+            headline.SetText(hosted?.name ?? bot?.Name ?? (Multiplayer ? T("Online AI", "在线 AI") : "TerraBlind"));
+            healthBar.Ratio = hosted == null ? 0f : Math.Clamp(hosted.statLife / (float)Math.Max(1, hosted.statLifeMax2), 0f, 1f);
+            healthText.Left.Set(hosted == null ? 2 : 156, 0);
+            healthText.SetText(hosted != null ? $"{hosted.statLife} / {hosted.statLifeMax2} HP" : bot == null ? ""
+                : bot.Owner < 0 ? T("Unbound", "未绑定")
+                : bot.Owner == Main.myPlayer ? T("Bound to you", "已绑定给你") : T("Bound", "已绑定"));
+            SetVisible(healthBar, hosted != null);
+            SetVisible(healthText, hosted != null || bot != null);
             binding.SetText(Multiplayer ? bot?.Owner == Main.myPlayer ? T("Unbind", "解绑") : T("Bind", "绑定")
                 : T("Stop", "停止"));
             view.SetText(Multiplayer ? T("Refresh", "刷新") : HostedBot.ViewedPlayer == hosted ? T("My View", "我的视角") : T("Camera", "看 Bot"));
@@ -375,17 +395,19 @@ public sealed class AgentPanel : ModSystem
             status.SetText(line.Length > max ? line[..max] + "…" : line);
             int conversation = Multiplayer ? bot?.Id ?? -2 : hosted?.whoAmI ?? -1;
             if (shownVersion == messageVersion && shownBot == conversation) return;
+            float scroll = chat.ViewPosition;
+            bool atBottom = shownBot != conversation || scroll >= chat.GetTotalHeight() - chat.GetInnerDimensions().Height - 8;
             shownVersion = messageVersion; shownBot = conversation;
             chat.Clear();
             foreach (var entry in messages.Where(message => message.Bot == conversation))
             {
                 var bubble = new UIText((entry.Sent ? T("You  ", "你  ") : "AI  ") + entry.Text, .78f)
-                { IsWrapped = true, TextColor = entry.Sent ? new Color(142, 211, 255) : new Color(228, 239, 228), IgnoresMouseInteraction = true };
+                { IsWrapped = true, TextOriginX = 0, TextColor = entry.Sent ? new Color(147, 220, 207) : new Color(225, 234, 246), IgnoresMouseInteraction = true };
                 bubble.Width.Set(0, 1);
                 chat.Add(bubble);
             }
             chat.Recalculate();
-            chat.ViewPosition = chat.GetTotalHeight();
+            chat.ViewPosition = atBottom ? chat.GetTotalHeight() : scroll;
         }
 
         void SetVisible(UIElement item, bool visible)
@@ -395,8 +417,27 @@ public sealed class AgentPanel : ModSystem
         }
     }
 
+    sealed class HealthBar : UIElement
+    {
+        public float Ratio;
+
+        protected override void DrawSelf(SpriteBatch batch)
+        {
+            var box = GetDimensions().ToRectangle();
+            batch.Draw(TextureAssets.MagicPixel.Value, box, new Color(53, 66, 89));
+            box.Inflate(-1, -1);
+            batch.Draw(TextureAssets.MagicPixel.Value, box, new Color(19, 26, 43));
+            box.Width = (int)(box.Width * Ratio);
+            if (box.Width > 0)
+                batch.Draw(TextureAssets.MagicPixel.Value, box, Color.Lerp(new Color(210, 89, 103), new Color(93, 191, 142), Ratio));
+        }
+    }
+
     sealed class DraftField(Action send) : UITextPanel<string>("", .83f)
     {
+        static readonly Color Field = new(11, 19, 33);
+        static readonly Color FieldBorder = new(62, 82, 118);
+        static readonly Color FocusBorder = new(112, 191, 170);
         bool focused;
         string draft = "";
         public new string Text => draft;
@@ -428,6 +469,9 @@ public sealed class AgentPanel : ModSystem
                 if (Main.inputTextEscape) { Main.inputTextEscape = false; Unfocus(); }
                 if (Main.inputTextEnter) { Main.inputTextEnter = false; send(); }
             }
+            BackgroundColor = Field;
+            BorderColor = focused ? FocusBorder : FieldBorder;
+            TextColor = draft.Length == 0 ? new Color(155, 177, 203) : Color.White;
             base.SetText(draft.Length == 0 ? T("Message…", "发消息……") : draft.Length > 28 ? "…" + draft[^28..] : draft);
             base.Update(time);
         }
