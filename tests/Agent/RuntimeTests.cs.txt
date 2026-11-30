@@ -366,7 +366,6 @@ static class RuntimeTests
 
             await TestIdleAction();
             await TestGatherIdleRecovery();
-            TestActionFrameAudit();
 
             var originalHook = p.miscEquips[4];
             try
@@ -2850,6 +2849,7 @@ static class RuntimeTests
 
     public static async Task Run()
     {
+        TestActionFrameAudit();
         var executableNode = new JsonObject { ["id"] = "travel",
             ["script"] = "return tool('nav_to',{x:30,y:40});",
             ["on_failure"] = "return tool('nav_to',{x:25,y:40});" };
