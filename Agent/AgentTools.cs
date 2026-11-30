@@ -4937,11 +4937,12 @@ public static partial class AgentTools
                     ? new JsonObject { ["outcome"] = "collect_target_in_reach", ["condition_met"] = true } : null);
             bool Arrived(JsonObject result) => Bool(result, "done") || Text(result, "outcome") == "collect_target_in_reach";
             JsonObject Approach(string mode) => new() { ["x"] = x, ["y"] = y, ["mode"] = mode,
+                ["tool_slot"] = mode == "use" ? JsonValue.Create(collectSlot) : null,
                 ["accepted_traps"] = target["accepted_traps"]?.DeepClone() };
             Task<JsonObject> ReachTarget(string mode) => Bool(target, "solid") && expected == null
                 ? Navigate(Approach(mode), token, interruption: ReadyToCollect)
-                : NavigateTreasure(Approach(mode == "mine" ? "interact" : mode), token, ReadyToCollect);
-            var approach = await ReachTarget(Bool(target, "solid") ? "mine" : "interact");
+                : NavigateTreasure(Approach(mode), token, ReadyToCollect);
+            var approach = await ReachTarget(expected != null ? "use" : Bool(target, "solid") ? "mine" : "interact");
             var completed = completion == null ? null : await NativeAgent.OnMain(completion, token);
             if (completed != null) return completed;
             if (!Arrived(approach))
@@ -4949,7 +4950,7 @@ public static partial class AgentTools
             if (await NativeAgent.OnMain(() => !Main.tile[x, y].HasUnactuatedTile, token))
                 return new JsonObject { ["outcome"] = "removed", ["mode_adjustment"] = "navigation_mined_target" };
             bool reachable = await NativeAgent.OnMain(CanReachCurrentTool, token);
-            if (!reachable && !Bool(target, "solid"))
+            if (!reachable && expected == null && !Bool(target, "solid"))
             {
                 approach = await ReachTarget("stand");
                 completed = completion == null ? null : await NativeAgent.OnMain(completion, token);

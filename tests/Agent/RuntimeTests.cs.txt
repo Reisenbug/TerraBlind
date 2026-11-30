@@ -2940,9 +2940,10 @@ static class RuntimeTests
         var oldTool = p.inventory[49];
         var oldPosition = p.position;
         var oldOrigin = (ActExecutor.TestOriginCx, ActExecutor.TestOriginCy);
+        var oldNavigation = (RecedingNav.Starts, RecedingNav.Active, RecedingNav.LastMode);
         try
         {
-            p.inventory[49] = new Terraria.Item { type = 3509, stack = 1, pick = 35 };
+            p.inventory[49] = new Terraria.Item { type = 3509, stack = 1, pick = 35, tileBoost = -1 };
             MazeWand.Field = new Dictionary<(int, int), int> { [(100, 120)] = 0 };
             bool near = true;
             Reach.MineTest = (_, _, _) => near;
@@ -2965,16 +2966,17 @@ static class RuntimeTests
                         Game.tile[100, 120] = default;
                         return (200, """{"active":false,"outcome":"removed"}""");
                     }
-                    if (path == "/nav_recede")
+                    if (path == "/nav_recede" || path == "/nav_recede_done" && !near && RecedingNav.Starts > oldNavigation.Starts)
                     {
-                        calls.Add("approach"); near = true; p.position = new(99 * 16, 119 * 16);
+                        calls.Add(path == "/nav_recede" ? "interaction_approach" : "tool_approach");
+                        near = true; p.position = new(99 * 16, 119 * 16);
                         (ActExecutor.TestOriginCx, ActExecutor.TestOriginCy) = (99, 120);
                     }
                     return (200, path == "/nav_recede_done" ? """{"done":true}""" : "{}");
                 };
                 var result = await Execute(AgentTools.CollectTarget(100, 120, default, nonSolidOnly: false));
                 Check(replaced ? calls.SequenceEqual(new[] { "mine" })
-                    : calls.SequenceEqual(new[] { "mine", "approach", "mine" }) && result["outcome"]?.ToString() == "removed",
+                    : calls.SequenceEqual(new[] { "mine", "tool_approach", "mine" }) && result["outcome"]?.ToString() == "removed",
                     "collection did not reacquire the same target exactly once after losing reach: " + string.Join(",", calls) + " " + result);
             }
         }
@@ -2985,6 +2987,7 @@ static class RuntimeTests
             p.inventory[49] = oldTool;
             p.position = oldPosition;
             (ActExecutor.TestOriginCx, ActExecutor.TestOriginCy) = oldOrigin;
+            (RecedingNav.Starts, RecedingNav.Active, RecedingNav.LastMode) = oldNavigation;
             MazeWand.Field = maze;
             HttpServerSystem.Handler = handler;
         }
