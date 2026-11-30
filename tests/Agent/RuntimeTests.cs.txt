@@ -1870,7 +1870,7 @@ static class RuntimeTests
         try
         {
             foreach (string scenario in new[] { "prefetch", "source_unavailable", "no_actionable_target", "navigation_no_progress", "no_available_trees", "needs_review", "repeated_failure_blocked", "continue", "unsafe", "unchanged",
-                "goal_source_unavailable", "goal_navigation_no_progress", "goal_unsafe", "goal_raw_nav", "goal_checkpoint" })
+                "goal_source_unavailable", "goal_navigation_no_progress", "goal_unsafe", "goal_raw_nav", "goal_checkpoint", "goal_checkpoint_resume" })
             {
                 AgentTools.Stop(); AgentTools.Actions.Reset(); AgentTools.Plan.Reset(); AgentTools.NewTask();
                 bool continuous = scenario.StartsWith("goal_", StringComparison.Ordinal);
@@ -1879,12 +1879,16 @@ static class RuntimeTests
                 Game.LocalPlayer.statLifeMax = 100;
                 int dispatches = 0;
                 bool prefetch = outcome == "prefetch", releaseSibling = false;
+                bool checkpointBlocked = outcome is "checkpoint" or "checkpoint_resume";
                 HttpServerSystem.Handler = (path, _) =>
                 {
                     if (outcome == "raw_nav" && path == "/nav_recede") dispatches++;
                     if (outcome == "raw_nav" && path == "/nav_recede_done")
                         return (200, """{"done":false,"status":"failed","reason":"walled_in"}""");
                     if (path == "/act" && ++dispatches == 2 && !prefetch) Game.LocalPlayer.statLifeMax = 120;
+                    if (checkpointBlocked && path == "/act_status" && dispatches == 2 && !releaseSibling)
+                        return (200, """{"active":true}""");
+                    if (outcome == "checkpoint_resume" && dispatches == 3) Game.LocalPlayer.statLifeMax = 200;
                     if (prefetch && path == "/nav_recede") { dispatches++; RecedingNav.Active = true; }
                     if (prefetch && path == "/nav_recede_done")
                     {
@@ -1931,8 +1935,13 @@ static class RuntimeTests
                 }
                 if (outcome == "checkpoint")
                     plan["steps"][0]["script"] = "tool('act',{steps:[{keys:['right'],until:{frames:1}}]});" + checkpoint;
+                if (outcome == "checkpoint_resume")
+                {
+                    plan["steps"].AsArray().RemoveAt(2);
+                    plan["steps"][0]["script"] = "step('prefix',()=>tool('act',{steps:[{keys:['right'],until:{frames:1}}]}));" + checkpoint;
+                }
                 AgentTools.Plan.Create(plan, _ => 0);
-                if (outcome == "checkpoint")
+                if (checkpointBlocked)
                 {
                     var node = AgentTools.Plan.Script("resource");
                     var progress = new ScriptProgress();
@@ -1955,12 +1964,31 @@ static class RuntimeTests
                         Check(finished["result"]?["value"]?["error"]?.ToString() == "navigation_incomplete"
                             && finished["result"]["failure"]?["evidence"]?["reason"]?.ToString() == "walled_in",
                             "handoff lost the underlying navigation failure");
-                    if (outcome == "checkpoint")
+                    if (checkpointBlocked)
                         Check(finished["result"]?["error"]?.ToString() == "script_failed"
-                            && finished["result"]["detail"]?.ToString().Contains("step_requires_reconciliation: seen") == true,
+                            && finished["result"]["reconciliation"]?["step"]?.ToString() == "seen",
                             "handoff lost the checkpoint needing reconciliation");
                 }
                 AgentTools.ContinuePreparedNode(default);
+                if (checkpointBlocked)
+                {
+                    await PumpUntil(() => dispatches == 2 && AgentTools.ControlSession.PrimaryActive);
+                    var node = AgentTools.Plan.Script("resource");
+                    string workflow = node["workflow"].ToString();
+                    await Execute(AgentTools.Execute("script_progress", new JsonObject
+                    {
+                        ["workflow"] = workflow, ["action"] = "retry", ["step"] = "seen",
+                        ["expected_revision"] = AgentTools.Workflows[workflow].Snapshot()["revision"].DeepClone()
+                    }, default));
+                    Check(AgentTools.ControlSession.PrimaryActive && dispatches == 2, "reconciliation interrupted independent work");
+                    releaseSibling = true;
+                    if (outcome == "checkpoint_resume")
+                    {
+                        await PumpUntil(() => { AgentTools.ContinueActionFrame(default, allowIdleAction: true); return !AgentTools.Plan.Incomplete; });
+                        Check(dispatches == 3, "reconciliation restarted the completed prefix");
+                        continue;
+                    }
+                }
                 if (prefetch)
                 {
                     await PumpUntil(() => dispatches == 2);

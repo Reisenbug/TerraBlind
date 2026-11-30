@@ -971,11 +971,13 @@ public static partial class AgentTools
         {
             string id = step["id"].ToString(), workflowId = step["workflow"].ToString();
             if (!ready.Contains(id) || Watches.BlocksPreparedHandoffFor(id) || DeferredNode(step) || Plan.NeedsPreparation(id, AgentTaskEvidence.Measure)
-                || !AgentScript.ContainsInput(step["script"].ToString())
-                || continuedActions.Contains("idle:" + id + ":" + StepVersion(step))) continue;
+                || !AgentScript.ContainsInput(step["script"].ToString())) continue;
             Workflows.TryGetValue(workflowId, out var workflow);
-            if ((actions.Started.Contains(id) || workflow != null)
-                && workflow?.HasRevisedDeferredContinuation(step["script"].ToString()) != true) continue;
+            string source = step["script"].ToString();
+            if (workflow?.CanResumeReconciledScript(source) != true
+                && (continuedActions.Contains("idle:" + id + ":" + StepVersion(step))
+                    || (actions.Started.Contains(id) || workflow != null)
+                        && workflow?.HasRevisedDeferredContinuation(source) != true)) continue;
             yield return step;
         }
     }
@@ -1222,7 +1224,7 @@ public static partial class AgentTools
     {
         string workflowId = node["workflow"].ToString();
         Workflows.TryGetValue(workflowId, out var workflow);
-        if (workflow?.RequiresReconciliationFor(node["script"].ToString()) == true) return true;
+        if (workflow?.BlocksAutomaticReplay(node["script"].ToString()) == true) return true;
         if (!deferredNodes.TryGetValue(workflowId, out int deferredRevision)) return false;
         if (workflow?.AwaitingReview == true)
             return !workflow.HasRevisedDeferredContinuation(node["script"].ToString());
@@ -1251,6 +1253,7 @@ public static partial class AgentTools
             && CanRunPreparedNode(node)
             && (!Workflows.TryGetValue(node["workflow"].ToString(), out var workflow)
                 || workflow.HasPreparedContinuation(node["script"].ToString())
+                || workflow.CanResumeReconciledScript(node["script"].ToString())
                 || workflow.HasRevisedDeferredContinuation(node["script"].ToString())))?["id"]?.ToString();
         return executable ?? (allowPreparation && !deferred ? current : null);
     }
@@ -3483,6 +3486,10 @@ public static partial class AgentTools
                 if (program != null)
                     result["program"] = new JsonObject { ["name"] = program["name"].DeepClone(), ["revision"] = program["revision"].DeepClone() };
                 if (Text(args, "task_node") != "") result["task_node"] = args["task_node"].DeepClone();
+                if (result["workflow"]?["blocked_checkpoint"] is JsonValue checkpoint)
+                    result["reconciliation"] = new JsonObject { ["workflow"] = Text(args, "workflow"),
+                        ["step"] = checkpoint.DeepClone(), ["expected_revision"] = result["workflow"]["revision"].DeepClone(),
+                        ["tool"] = "script_progress" };
                 if (recoveryBaseline != null && Bool(result, "ok") && Bool(result, "input_effects") && result["failure"] == null
                     && (FinishedActionNeedsContinuation(result) && (transientWorkflow || workflow?.CanResumeCompletedSegment == true)
                         || !transientWorkflow && result["value"] == null
@@ -3712,7 +3719,8 @@ public static partial class AgentTools
                 if (savedProgress == null) throw new ArgumentException("未知workflow，不能核对不存在的步骤。");
                 if (resolution is "retry" or "complete")
                 {
-                    var observed = JsonNode.Parse(await State(token)).AsObject();
+                    var observed = JsonNode.Parse(await State(token, false, false,
+                        new JsonArray("inventory_slots", "permanent_max_health"))).AsObject();
                     var evidence = new JsonObject { ["inventory_slots"] = observed["inventory_slots"]?.DeepClone(),
                         ["permanent_max_health"] = observed["permanent_max_health"]?.DeepClone() };
                     var resolved = savedProgress.Resolve(Text(args, "step"), Int(args, "expected_revision", -1), resolution == "complete",
@@ -6218,7 +6226,7 @@ internal sealed class AgentContext
             var brief = new JsonObject();
             foreach (var workflow in workflows)
             {
-                var item = Pick(workflow.Value, "revision", "segment", "running", "last_error");
+                var item = Pick(workflow.Value, "revision", "segment", "running", "last_error", "blocked_checkpoint");
                 item["steps"] = new JsonArray((workflow.Value?["steps"] as JsonArray ?? new JsonArray())
                     .Select(step => (JsonNode)Pick(step, "id", "status")).ToArray());
                 item["detail_tool"] = "script_progress";

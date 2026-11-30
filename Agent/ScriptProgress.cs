@@ -30,6 +30,7 @@ public sealed class ScriptProgress
     }
     int stepCalls;
     bool uncheckpointedInput;
+    bool sourceHasUncheckpointedInput;
     JsonObject navigationFailure, pendingNavigation;
     static readonly JsonSerializerOptions JsonOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     public int Completed { get { lock (gate) return steps.Values.Count(s => s["status"].ToString() == "completed"); } }
@@ -44,9 +45,25 @@ public sealed class ScriptProgress
     internal bool AwaitingReview { get { lock (gate) return !running && IsReview(last?["value"]); } }
     internal bool RequiresReconciliationFor(string source)
     {
-        lock (gate) return !running && executedSource == source && blockedReplayStep != null
-            && steps.TryGetValue(blockedReplayStep, out var step) && step["status"]?.ToString() == "uncertain";
+        lock (gate) return executedSource == source && BlockedCheckpoint;
     }
+
+    internal bool BlocksAutomaticReplay(string source)
+    {
+        lock (gate) return !running && executedSource == source && blockedReplayStep != null
+            && !ReplayCheckpointed;
+    }
+
+    bool BlockedCheckpoint => !running && blockedReplayStep != null
+        && steps.TryGetValue(blockedReplayStep, out var step) && step["status"]?.ToString() == "uncertain";
+
+    internal bool CanResumeReconciledScript(string source)
+    {
+        lock (gate) return !running && executedSource == source && blockedReplayStep != null
+            && ReplayCheckpointed;
+    }
+
+    bool ReplayCheckpointed => !sourceHasUncheckpointedInput && steps.Values.All(step => step["status"]?.ToString() == "completed");
 
     static bool IsReview(JsonNode value) => value is JsonObject result
         && (result["wake"] is JsonObject || result["status"]?.ToString() == "needs_review" || BackgroundReview(result));
@@ -133,7 +150,9 @@ public sealed class ScriptProgress
             {
                 intentMemory = null;
                 blockedReplayStep = null;
+                sourceHasUncheckpointedInput = false;
             }
+            else if (!BlockedCheckpoint) blockedReplayStep = null;
             executedSource = source;
             pendingNavigation = null;
             uncheckpointedInput = false;
@@ -192,7 +211,7 @@ public sealed class ScriptProgress
         {
             bool insideStep = steps.Values.Any(s => s["status"]?.ToString() == "running");
             if (!insideStep && (AgentControlSession.ActionTool(name) || name is "control" or "action_start" or "action_control" or "action_queue"))
-                uncheckpointedInput = true;
+                uncheckpointedInput = sourceHasUncheckpointedInput = true;
             pendingNavigation = name == "nav_to" && stepCalls == 0 && insideStep ? args.DeepClone().AsObject() : null;
         }
     }
@@ -301,6 +320,7 @@ public sealed class ScriptProgress
             }
             return new JsonObject { ["revision"] = revision, ["segment"] = segment, ["running"] = running,
                 ["steps"] = saved, ["last_error"] = last?["error"]?.DeepClone(),
+                ["blocked_checkpoint"] = BlockedCheckpoint ? JsonValue.Create(blockedReplayStep) : null,
                 ["last_execution"] = execution,
                 ["watch_policy"] = watchPolicy?.DeepClone(),
                 ["detail_tool"] = "script_progress" };
