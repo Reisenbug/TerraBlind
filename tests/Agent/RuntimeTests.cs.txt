@@ -4604,6 +4604,7 @@ static class RuntimeTests
             await TestParallelActionFollowup();
             await TestVerifiedNodeHandoff();
             await TestTemporaryProgressHandoff();
+            await TestReadySuccessorWithContinuousGoal();
             await TestBackgroundDescent();
             await TestObservedActionCompletion();
             await TestDagReturnValues();
@@ -6630,6 +6631,64 @@ static class RuntimeTests
         {
             AgentTools.Stop(); AgentTools.Actions.Reset(); AgentTools.Plan.Reset(); AgentTools.Workflows.Clear();
             Game.LocalPlayer.statLifeMax = oldHealth; HttpServerSystem.Handler = previous;
+        }
+    }
+
+    static async Task TestReadySuccessorWithContinuousGoal()
+    {
+        var previous = HttpServerSystem.Handler;
+        int oldHealth = Game.LocalPlayer.statLifeMax;
+        const BindingFlags fields = BindingFlags.NonPublic | BindingFlags.Instance;
+        var backendField = typeof(NativeAgent).GetField("_codex", fields);
+        using var backend = new CodexAgent();
+        typeof(CodexAgent).GetField("_goal", fields).SetValue(backend, new JsonObject { ["status"] = "active" });
+        backendField.SetValue(Agent, backend);
+        try
+        {
+            foreach (bool background in new[] { false, true })
+            foreach (bool verified in new[] { false, true })
+            {
+                AgentTools.Actions.Reset(); AgentTools.Plan.Reset(); AgentTools.NewTask(); AgentTools.Workflows.Clear();
+                Game.LocalPlayer.statLifeMax = 100;
+                var starts = new List<int>();
+                HttpServerSystem.Handler = (path, payload) =>
+                {
+                    if (path == "/nav_recede") starts.Add(JsonNode.Parse(payload)["gx"].GetValue<int>());
+                    if (path == "/nav_recede_done" && verified && starts.Count == 1) Game.LocalPlayer.statLifeMax = 120;
+                    return (200, path == "/nav_recede_done" ? "{\"done\":true}" : "{\"accepted\":true}");
+                };
+                var plan = JsonNode.Parse("""
+                    {"goal":"travel and collect","mode":"dag","steps":[
+                     {"id":"travel","description":"travel to the source","depends_on":[],"script":"return tool('nav_to',{x:12,y:34});",
+                      "conditions":[{"kind":"permanent_health","count":120}]},
+                     {"id":"collect","description":"reach another source","depends_on":[],"script":"return tool('nav_to',{x:20,y:34});",
+                      "conditions":[{"kind":"item","type":9,"count":9999}]}]}
+                    """).AsObject();
+                if (verified) plan["steps"][1]["depends_on"].AsArray().Add("travel");
+                AgentTools.Plan.Create(plan, AgentTaskEvidence.Measure);
+                var result = JsonNode.Parse(await Execute(AgentTools.Execute("run_script", new JsonObject
+                    { ["task_node"] = "travel", ["background"] = background }, default)));
+                if (background)
+                {
+                    await PumpUntil(() => !AgentTools.Actions.HasPrimaryControl);
+                    result = (await Execute(AgentTools.Actions.Query(result["handle"].ToString(), 0, default)))["result"];
+                }
+                Check(result["ok"]?.GetValue<bool>() == true && result["handoff"]?["next_node"]?.ToString() == "collect"
+                    && result["handoff"]["status"].ToString() == "prepared_handoff",
+                    "a ready successor was reported as a model-dependent gap: " + result);
+                AgentTools.ContinuePreparedNode(default);
+                await PumpUntil(() => starts.Count == 2 && !AgentTools.Actions.HasPrimaryControl);
+                Check(starts.SequenceEqual(new[] { 12, 20 })
+                    && (AgentTools.Plan.Snapshot()["steps"][0]["status"].ToString() == "completed") == verified,
+                    "handoff replayed the first destination or falsely verified the node");
+            }
+            Console.WriteLine("PASS: continuous foreground and background scripts reserve ready successors without a model response");
+        }
+        finally
+        {
+            backendField.SetValue(Agent, null);
+            AgentTools.Stop(); AgentTools.Actions.Reset(); AgentTools.Plan.Reset(); AgentTools.Workflows.Clear();
+            HttpServerSystem.Handler = previous; Game.LocalPlayer.statLifeMax = oldHealth;
         }
     }
 

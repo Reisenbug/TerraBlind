@@ -1369,7 +1369,8 @@ public static partial class AgentTools
                             plan = Plan.Advance(next, AgentTaskEvidence.Measure);
                         reviewRequired = !plan["steps"].AsArray().Any(n => n["id"]?.ToString() == next && n["status"]?.ToString() == "completed");
                     }
-                    if (reviewRequired && recovery == null && returned?["handoff"]?["status"]?.ToString() == "prepared_handoff")
+                    if (recovery == null && (returned?["handoff"]?["next_node"] != null
+                        || reviewRequired && returned?["handoff"]?["status"]?.ToString() == "prepared_handoff"))
                         report["status"] = "prepared_handoff";
                     else if (reviewRequired)
                     {
@@ -3447,17 +3448,31 @@ public static partial class AgentTools
                         string active = Actions.ActiveHandle;
                         if (active == scriptHandle) active = null;
                         bool hasFollowup = !queuedScript && active == null && RecordInlineHandoff(currentInvocation, result);
+                        bool scheduled = Actions.HasQueuedSuccessor || Bool(result, "resume_saved_node");
+                        string readySuccessor = null;
                         var value = result["value"] as JsonObject;
                         bool review = !Bool(result, "ok") || value?["wake"] is JsonObject || value?["status"]?.ToString() == "needs_review";
                         if (RequiresContinuousGoal && !string.IsNullOrEmpty(scriptOwner) && !transientWorkflow && active == null
-                            && !hasFollowup && !Actions.HasQueuedSuccessor && !Bool(result, "resume_saved_node"))
+                            && !hasFollowup && !scheduled)
                         {
                             var plan = Plan.Snapshot();
                             bool ready = plan["ready_steps"].AsArray().Any(id => id?.ToString() == scriptOwner);
                             bool verified = plan["steps"].AsArray().Any(step => Text(step.AsObject(), "id") == scriptOwner
                                 && Text(step.AsObject(), "status") == "completed")
                                 || ready && Bool(Plan.Advance(scriptOwner, AgentTaskEvidence.Measure), "verified");
-                            if (!verified)
+                            if (!review && !Manual.On && !Main.LocalPlayer.dead && !Main.LocalPlayer.suffocating)
+                            {
+                                if (verified)
+                                    readySuccessor = NextPreparedNode(Plan.Snapshot(), allowPreparation: false);
+                                else if (FinishedActionNeedsContinuation(result) || ExplicitContinuation(value))
+                                    readySuccessor = UntriedReadySteps(plan).FirstOrDefault(step => step["id"]?.ToString() != scriptOwner)?["id"]?.ToString();
+                                if (readySuccessor != null)
+                                {
+                                    pendingNode = readySuccessor;
+                                    scheduled = true;
+                                }
+                            }
+                            if (!verified && !scheduled)
                             {
                                 result["ok"] = false;
                                 result["error"] ??= JsonValue.Create("action_handoff_required");
@@ -3465,11 +3480,12 @@ public static partial class AgentTools
                                 review = true;
                             }
                         }
-                        var handoff = new JsonObject { ["status"] = active != null ? "action_running" : hasFollowup ? "prepared_handoff"
+                        var handoff = new JsonObject { ["status"] = active != null ? "action_running" : hasFollowup || scheduled ? "prepared_handoff"
                             : review ? "review_requested"
                             : Text(args, "task_node") != "" ? "verify_and_continue" : "returned_to_caller",
                             ["active_handle"] = active };
-                        if (active == null && !queuedScript && Plan.Incomplete && !hasFollowup
+                        if (readySuccessor != null) handoff["next_node"] = readySuccessor;
+                        if (active == null && !queuedScript && Plan.Incomplete && !hasFollowup && !scheduled
                             && RequiresContinuousGoal)
                             Watches.ExecutionFault(new JsonObject { ["reason"] = "foreground_script_returned_without_action",
                                 ["task_node"] = result["task_node"]?.DeepClone(), ["handoff"] = handoff.DeepClone() });
