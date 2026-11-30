@@ -252,11 +252,13 @@ public static class AgentScript
                 if (node is Acornima.Ast.CallExpression call && call.Callee is Acornima.Ast.Identifier { Name: "tool" })
                 {
                     if (call.Arguments.Count > 0 && call.Arguments[0] is Acornima.Ast.StringLiteral name
-                        && name.Value is "get_state" or "game_api" or "game_catalog" or "find_tiles" or "inspect_terrain" or "block_region" or "slot_state" or "craft_recipes" or "mod_input_list"
+                        && (name.Value is "get_state" or "game_api" or "game_catalog" or "find_tiles" or "inspect_terrain" or "block_region" or "slot_state" or "craft_recipes" or "mod_input_list"
                             or "terrain_map" or "opportunity_assess" or "nearby_drops" or "combat_assess" or "item_info" or "wiki_search" or "wiki_page"
                             or "recipe" or "script_program" or "jev_judge" or "gather_observe" or "find_biome" or "tile_names" or "find_descent" or "descent_route"
                             or "equipment_list" or "inventory_review" or "npc_find" or "npc_drop_sources" or "npc_combat_observe" or "pylon_list" or "fishing_status"
-                            or "script_progress" or "script_report" or "house_site" or "action_query" or "early_descent" or "invasion_status") queries++;
+                            or "script_progress" or "script_report" or "house_site" or "action_query" or "early_descent" or "invasion_status"
+                            or "boss_status" or "npc_dialogue_status" or "shop_list"
+                            || name.Value == "task_policy" && ReadsTaskPolicy(call))) queries++;
                     else dynamicOrAction = true;
                 }
                 foreach (var child in node.ChildNodes) Visit(child);
@@ -266,6 +268,11 @@ public static class AgentScript
         }
         catch (Acornima.ParseErrorException) { return false; }
     }
+
+    static bool ReadsTaskPolicy(Acornima.Ast.CallExpression call)
+        => call.Arguments.Count == 2 && call.Arguments[1] is Acornima.Ast.ObjectExpression { Properties.Count: 1 } args
+            && args.Properties[0] is Acornima.Ast.Property { Computed: false, Value: Acornima.Ast.StringLiteral { Value: "get" } } operation
+            && operation.Key is Acornima.Ast.Identifier { Name: "operation" } or Acornima.Ast.StringLiteral { Value: "operation" };
 
     public static void DescribePrograms(JsonArray tools)
     {

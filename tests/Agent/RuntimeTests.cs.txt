@@ -1055,7 +1055,7 @@ static class RuntimeTests
                         ["id"] = "travel", ["script"] = first + "step('second',()=>tool('nav_to',{x:16,y:34}));return {status:'yield'};" }) }, _ => 0);
                 string code = "for(let i=0;i<4;i++)tool('action_query',{handle:"
                     + JsonValue.Create(attack["handle"].ToString()).ToJsonString() + ",wait_ms:1000});"
-                    + (mayAct ? "return tool('act',{steps:[{keys:['right'],until:{frames:1}}]});" : "return {observed:true};");
+                    + (mayAct ? "return tool('act',{steps:[{keys:['right'],until:{frames:1}}]});" : "return tool('task_policy',{operation:'get'});");
                 observer = AgentTools.Execute("run_script", new JsonObject { ["code"] = code,
                     ["task_node"] = mayAct ? "travel" : null,
                     ["workflow"] = mayAct ? "handoff-observer-action" : null }, observerCancellation.Token);

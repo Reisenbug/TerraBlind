@@ -13,11 +13,15 @@ static class TaskPlanTests
     static void VerifyPreparation()
     {
         foreach (string code in new[] { "return tool('script_program',{operation:'get',name:'use_life_crystals'});",
-            "return {status:'yield'};", "// tool('nav_to',{})\nreturn 'nav_to';", "return tool('get_state');" })
+            "return {status:'yield'};", "// tool('nav_to',{})\nreturn 'nav_to';", "return tool('get_state');",
+            "return tool('task_policy',{operation:'get'});", "return tool('task_policy',{\"operation\":\"get\"});",
+            "return tool('boss_status');", "return tool('npc_dialogue_status');", "return tool('shop_list');" })
             Check(AgentScript.PreparationOnly(code), "known preparation-only code was considered actionable: " + code);
         foreach (string code in new[] { "return tool('nav_to',{x:1,y:2});", "return skill('saved',1);",
             "const call=tool;return call('nav_to',{x:1,y:2});", "return tool(input.name,input.args);",
-            "return tool('unknown_api');", "return {;" })
+            "return tool('unknown_api');", "return {;", "return tool('task_policy',{operation:'clear',expected_revision:1});",
+            "return tool('task_policy',{operation:input.operation});", "return tool('task_policy',{operation:'get',...input});",
+            "return tool('task_policy',{[operation]:'get'});" })
             Check(!AgentScript.PreparationOnly(code), "action or dynamic source was incorrectly declared preparation-only: " + code);
         var plan = new AgentTaskPlan();
         var request = Parse("""

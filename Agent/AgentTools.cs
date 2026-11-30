@@ -2580,17 +2580,19 @@ public static partial class AgentTools
     internal static int QueriesInFlight;
     static readonly AsyncLocal<long> scriptInvocation = new();
     static bool ReadsHousing(string name, JsonObject args) => name == "housing" && Text(args, "action") is "list" or "check";
-    static bool ObservationTool(string name) => name is "get_state" or "game_api" or "game_catalog" or "find_tiles" or "inspect_terrain" or "block_region"
-        or "pylon_list" or "fishing_status" or "shop_list"
+    static bool ObservationTool(string name, JsonObject args = null) => name is "get_state" or "game_api" or "game_catalog" or "find_tiles" or "inspect_terrain" or "block_region"
+        or "pylon_list" or "fishing_status" or "shop_list" or "npc_dialogue_status"
         or "find_descent" or "find_biome" or "find_pyramids" or "early_descent" or "invasion_status"
         or "terrain_map" or "ui_snapshot" or "opportunity_assess" or "nearby_drops" or "combat_assess" or "jev_judge" or "item_info" or "wiki_search" or "wiki_page"
         or "recipe" or "script_program" or "script_report" or "gather_observe" or "equipment_list" or "inventory_review" or "boss_status" or "action_query"
-        or "find_descent" or "descent_route" or "slot_state" or "craft_recipes" or "mod_input_list";
+        or "find_descent" or "descent_route" or "slot_state" or "craft_recipes" or "mod_input_list"
+        || name == "task_policy" && args?["operation"] is JsonValue operation
+            && operation.TryGetValue<string>(out string requested) && requested == "get";
     public static async Task<string> Execute(string name, JsonObject args, CancellationToken token)
     {
         long id = Interlocked.Increment(ref invocationSequence);
         long started = Stopwatch.GetTimestamp();
-        bool query = ObservationTool(name) || ReadsHousing(name, args);
+        bool query = ObservationTool(name, args) || ReadsHousing(name, args);
         if (query) Interlocked.Increment(ref QueriesInFlight);
         DiagLog.Write($"[agent_tool_begin] id={id} name={name} timestamp={started} node={ActionTasks.NodeContext.Value}");
         try { return await ExecuteObserved(name, args, token); }
@@ -2632,7 +2634,7 @@ public static partial class AgentTools
             }
         }
         bool readsHousing = ReadsHousing(name, args);
-        if (!ObservationTool(name) && !readsHousing && Recovery.Revision > 0
+        if (!ObservationTool(name, args) && !readsHousing && Recovery.Revision > 0
             && await NativeAgent.OnMain(() => Recovery.Denied(name, args), token))
             return new JsonObject { ["error"] = "repeated_failure_blocked", ["detail"] = "相同参数已失败3次，必须修正方案。",
                 ["recovery"] = await NativeAgent.OnMain(Recovery.Snapshot, token) }.ToJsonString();
@@ -3131,7 +3133,7 @@ public static partial class AgentTools
         var before = await NativeAgent.OnMain(() =>
         {
             DiagLog.Write($"[agent] tool {name} {args}");
-            if (!ObservationTool(name) && name is not ("say" or "ask" or "nav_intent")
+            if (!ObservationTool(name, args) && name is not ("say" or "ask" or "nav_intent")
                 && (name != "run_script" || !Actions.HasPrimaryControl))
                 NativeAgent.Progress("Starting " + name, "running " + name, visible: false);
             return name is "get_state" or "say" or "ask" or "wiki_search" or "wiki_page" ? null : Inventory();
@@ -3150,7 +3152,7 @@ public static partial class AgentTools
             case "game_api":
                 return NativeAgent.DescribeApi(args).ToJsonString(ModelJson);
             case "task_policy":
-                return await ToolFinished(name, (await ManageTaskPolicy(args, token)).ToJsonString(), token);
+                return await ToolFinished(name, (await ManageTaskPolicy(args, token)).ToJsonString(), token, args);
             case "nearby_drops":
                 return new JsonObject { ["drops"] = await NativeAgent.OnMain(() => NearbyDrops.Read(Int(args, "radius", 25)), token) }.ToJsonString();
             case "combat_assess":
@@ -4745,13 +4747,13 @@ public static partial class AgentTools
         return result;
     }
 
-    static async Task<string> ToolFinished(string name, string output, CancellationToken token)
+    static async Task<string> ToolFinished(string name, string output, CancellationToken token, JsonObject args = null)
     {
         bool localIntent = AgentScript.CurrentIntent.Value != null;
         return await NativeAgent.OnMain(() =>
         {
             DiagLog.Write($"[agent] result {name} {output}");
-            if (!ObservationTool(name))
+            if (!ObservationTool(name, args))
                 NativeAgent.Progress("Finished " + name, localIntent ? "continuing locally" : "waiting for decision", visible: false);
             return output;
         }, token);
