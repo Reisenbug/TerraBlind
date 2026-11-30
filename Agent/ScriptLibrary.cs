@@ -219,7 +219,8 @@ public sealed class ScriptLibrary
             if(deficit<=0)return {ok:true,outcome:'housing_available',verified_rooms:rooms.length};
             const building=deficit>1?4:1;
             const known=surface.filter(room=>!anchor||Math.abs(room.x-anchor.x)<=radius&&Math.abs(room.y-anchor.y)<=radius);
-            let site;
+            const baseQuery={rooms:building,max_ladder:4,...(anchor?{from_x:anchor.x,from_y:anchor.y}:{})};
+            let queries=[baseQuery];
             if(known.length){
               const right=Math.max(...known.map(room=>room.right??room.x+2))+3;
               const left=Math.min(...known.map(room=>room.left??room.x-2))-3;
@@ -227,16 +228,23 @@ public sealed class ScriptLibrary
               const west=left-building*5;
               const eastQuery={rooms:building,from_x:right,from_y:row,min_x:right,max_ladder:4};
               const westQuery={rooms:building,from_x:west,from_y:row,max_x:left,max_ladder:4,dir:-1};
-              const sides=Math.abs(right-anchor.x)<=Math.abs(west-anchor.x)?[eastQuery,westQuery]:[westQuery,eastQuery];
-              for(const query of sides){
-                site=tool('house_site',query);
-                if(site.found)break;
-              }
-            }else{
-              site=tool('house_site',{rooms:building,max_ladder:4,...(anchor?{from_x:anchor.x,from_y:anchor.y}:{})});
+              queries=Math.abs(right-anchor.x)<=Math.abs(west-anchor.x)?[eastQuery,westQuery]:[westQuery,eastQuery];
             }
-            if(!site.found)return {ok:false,outcome:'no_expansion_site',deficit,site};
-            let result=tool('build_house',site.build_args);
+            let site,result,lastScan;
+            for(const query of queries){
+              const candidate=lastScan=tool('house_site',query);
+              if(!candidate.found)continue;
+              site=candidate;
+              result=tool('build_house',site.build_args);
+              if(!['house_site_approach_failed','house_site_has_no_construction_footing'].includes(result.error))break;
+              if(query===baseQuery){
+                const [x]=site.at;
+                const [from_x,from_y]=site.from;
+                const origin={...baseQuery,from_x,from_y};
+                queries.push({...origin,min_x:x+1},{...origin,max_x:x-1});
+              }
+            }
+            if(!site)return {ok:false,outcome:'no_expansion_site',deficit,site:lastScan};
             const shortage=result.reason?.match(/^missing_torches: have (\d+), need (\d+)/);
             if(shortage){
               const recipes=tool('recipe',{name:'Torch'}).recipes??[];

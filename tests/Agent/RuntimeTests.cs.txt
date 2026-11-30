@@ -42,6 +42,7 @@ static class RuntimeTests
             finally { p.inventory[49] = originalMainSlot; p.inventory[54] = originalAmmoSlot; }
             var savedPosition = p.position;
             var savedVelocity = p.velocity;
+            var savedOrigin = (ActExecutor.TestOriginCx, ActExecutor.TestOriginCy);
             try
             {
                 var calls = new System.Collections.Generic.List<string>();
@@ -57,7 +58,11 @@ static class RuntimeTests
                             "house approach aimed at the future floor rather than observed footing");
                         Check(requested["stand"].GetValue<bool>() && !requested["reach"].GetValue<bool>(),
                             "house approach accepted interaction range instead of reaching its footing");
-                        if (arrived) p.position = new(99 * 16, 125 * 16 - p.height);
+                        if (arrived)
+                        {
+                            p.position = new(99 * 16, 125 * 16 - p.height);
+                            (ActExecutor.TestOriginCx, ActExecutor.TestOriginCy) = (99, 124);
+                        }
                     }
                     if (path == "/build_house") calls.Add("build");
                     return (200, path switch
@@ -80,7 +85,7 @@ static class RuntimeTests
                 calls.Clear(); arrived = true;
                 var built = await Call("build_house", args);
                 Check(calls.SequenceEqual(new[] { "approach", "build" }) && built["outcome"]?.ToString() == "done",
-                    "builder did not start after reaching the footing");
+                    "builder did not start after reaching the footing: " + built);
                 calls.Clear();
                 await Call("build_house", args);
                 Check(calls.SequenceEqual(new[] { "build" }), "a player already at the site navigated again");
@@ -88,6 +93,7 @@ static class RuntimeTests
             finally
             {
                 p.position = savedPosition; p.velocity = savedVelocity;
+                (ActExecutor.TestOriginCx, ActExecutor.TestOriginCy) = savedOrigin;
                 HouseBuilder.TestHasTorches = true; HttpServerSystem.Handler = handler;
             }
             var previousField = MazeWand.Field;
@@ -177,6 +183,31 @@ static class RuntimeTests
                     return Task.FromResult("{\"outcome\":\"done\"}");
                 }, _ => Task.CompletedTask, default);
             Check(expanded["value"]?["ok"]?.GetValue<bool>() == true && buildCalls == 1, "multi-room construction was not verified in one call");
+            foreach (bool hasBase in new[] { true, false })
+            {
+                int scans = 0, attempts = 0;
+                var before = hasBase ? singleReport : new JsonObject
+                    { ["ok"] = true, ["rooms"] = new JsonArray(), ["homeless"] = new JsonArray() };
+                var retried = await AgentScript.Run("const input={rooms:3};\n" + ScriptLibrary.Example("ensure_town_housing")["code"],
+                    5, (_, _) => { }, (name, args, _) =>
+                    {
+                        if (name == "housing") return Task.FromResult((attempts == 2 ? list : before).ToJsonString());
+                        if (name == "house_site")
+                        {
+                            if (++scans == 2)
+                                Check(hasBase ? args["max_x"] != null : args["min_x"]?.GetValue<int>() == 113
+                                    && args["from_x"]?.GetValue<int>() == 100, "alternate site scan reuses the first candidate");
+                            int x = scans == 1 ? 112 : hasBase ? 82 : 130;
+                            return Task.FromResult(new JsonObject { ["found"] = true, ["from"] = new JsonArray(100, 120),
+                                ["at"] = new JsonArray(x, 120), ["build_args"] = new JsonObject { ["x"] = x } }.ToJsonString());
+                        }
+                        Check(name == "build_house" && args["x"].GetValue<int>() == (attempts == 0 ? 112 : hasBase ? 82 : 130),
+                            "housing did not try the next observed site");
+                        return Task.FromResult(++attempts == 1 ? """{"error":"house_site_approach_failed"}""" : """{"outcome":"done"}""");
+                    }, _ => Task.CompletedTask, default);
+                Check(retried["value"]?["ok"]?.GetValue<bool>() == true && attempts == 2 && scans == 2,
+                    "a failed approach sent housing back for another model decision: " + retried);
+            }
             var supplyCalls = new System.Collections.Generic.List<string>();
             var relit = await AgentScript.Run("const input={rooms:4};\n" + ScriptLibrary.Example("ensure_town_housing")["code"],
                 5, (_, _) => { }, (name, args, _) =>
