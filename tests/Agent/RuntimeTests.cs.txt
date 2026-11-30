@@ -2877,6 +2877,36 @@ static class RuntimeTests
             && restored["steps"][1]["best_actual"][0].GetValue<int>() == 0,
             "DAG restore lost verified progress or reused stale measurements for pending work");
         Console.WriteLine("PASS: an executable root starts with a draft successor and fallback publication seals the successor");
+        Agent.Load(); NativeAgent.Stop(); AgentTools.NewTask();
+        const BindingFlags instanceFields = BindingFlags.Instance | BindingFlags.NonPublic;
+        using (var backend = new CodexAgent())
+        {
+            var backendField = typeof(NativeAgent).GetField("_codex", instanceFields);
+            typeof(CodexAgent).GetField("_goal", instanceFields).SetValue(backend, new JsonObject { ["status"] = "active" });
+            backendField.SetValue(Agent, backend);
+            try
+            {
+                var planReply = JsonNode.Parse(await Execute(AgentTools.Execute("task_plan", new JsonObject
+                {
+                    ["goal"] = "travel then collect", ["mode"] = "dag",
+                    ["steps"] = new JsonArray(travelRoot.DeepClone(), next.DeepClone())
+                }, default)));
+                Check(planReply["ready_steps"]?.AsArray().Single().ToString() == "travel"
+                    && planReply["prepare_before_handoff"]?["nodes"]?.AsArray().Single().ToString() == "next",
+                    "model-visible task plan lost the future draft before travel started: " + planReply);
+                var patched = JsonNode.Parse(await Execute(AgentTools.Execute("task_plan_patch", new JsonObject
+                {
+                    ["expected_revision"] = planReply["revision"].DeepClone(),
+                    ["reason"] = "prepare successor before arrival", ["nodes"] = new JsonArray(new JsonObject
+                        { ["id"] = "next", ["on_failure"] = executableNode["on_failure"].DeepClone() })
+                }, default)));
+                Check(patched["error"] == null && patched["prepare_before_handoff"] == null
+                    && !AgentTools.Plan.NeedsPreparation("next", _ => 0),
+                    "prepared successor remained in the model's draft list: " + patched);
+            }
+            finally { backendField.SetValue(Agent, null); AgentTools.Plan.Reset(); Agent.Unload(); }
+        }
+        Console.WriteLine("PASS: model tool replies expose draft successors before arrival and clear hints when prepared");
         await ChestReceipts();
         await TestCombatReactionPreparation();
         await TestIdleReactionScheduling();

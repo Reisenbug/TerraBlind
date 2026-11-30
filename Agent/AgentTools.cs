@@ -2633,7 +2633,7 @@ public static partial class AgentTools
                         foreach (var step in summary["steps"].AsArray().OfType<JsonObject>()) step.Remove("script");
                     foreach (string field in new[] { "verified", "corrected" })
                         if (result[field] != null) summary[field] = result[field].DeepClone();
-                    return summary.ToJsonString();
+                    return WithUpcomingPreparation(summary).ToJsonString();
                 }, token);
             if (name is "run_script" or "game_api" && !Actions.RunningScript)
                 output = await NativeAgent.OnMain(() =>
@@ -3628,7 +3628,7 @@ public static partial class AgentTools
                                 ValidateGoalActionNode(change, existing.OfType<JsonObject>().FirstOrDefault(n => Text(n, "id") == Text(change, "id")));
                         }
                         Plan.Revise(AgentCatalog.ResolvePlanTypes(args), AgentTaskEvidence.Measure);
-                        return WithUpcomingPreparation(Plan.Summary());
+                        return Plan.Summary();
                     }, token);
                     break;
                 }
@@ -3728,7 +3728,7 @@ public static partial class AgentTools
                 {
                     bool continuous = RequiresContinuousGoal;
                     if (continuous && Text(args, "mode") != "dag") throw new ArgumentException("active_goal_requires_dag");
-                    return WithUpcomingPreparation(Plan.Create(AgentCatalog.ResolvePlanTypes(args), AgentTaskEvidence.Measure, continuous));
+                    return Plan.Create(AgentCatalog.ResolvePlanTypes(args), AgentTaskEvidence.Measure, continuous);
                 }, token);
                 break;
             case "task_step":
