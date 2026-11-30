@@ -4115,11 +4115,13 @@ static class ScriptTests
                 "skill invocation reset the parent tool budget");
             Console.WriteLine("PASS: parameterized saved skills share validation and budgets, isolate checkpoints and audit fresh inputs across worlds");
             library.Save("gather_route", ScriptLibrary.Example("gather_route")["code"].ToString(), 0);
-            foreach (string mode in new[] { "waypoint", "source_area", "isolated_waypoint", "inventory_full" })
+            foreach (string mode in new[] { "waypoint", "source_area", "isolated_waypoint", "stalled_waypoint", "unsafe_waypoint", "inventory_full" })
             {
                 int collectedCount = 0, gatherCalls = 0, recoveryMoves = 0;
                 bool sourceOnly = mode == "source_area";
                 bool isolatedWaypoint = mode == "isolated_waypoint";
+                bool stalledWaypoint = mode == "stalled_waypoint";
+                bool unsafeWaypoint = mode == "unsafe_waypoint";
                 bool full = mode == "inventory_full", freed = false;
                 Task<string> RouteGather(string name, JsonObject args, CancellationToken token)
                 {
@@ -4136,8 +4138,13 @@ static class ScriptTests
                     if (name == "nav_to")
                     {
                         recoveryMoves++;
-                        return Task.FromResult(isolatedWaypoint && recoveryMoves == 1
-                            ? "{\"error\":\"navigation_goal_isolated\"}" : "{\"done\":true}");
+                        if (recoveryMoves == 1)
+                        {
+                            if (isolatedWaypoint) return Task.FromResult("{\"error\":\"navigation_goal_isolated\"}");
+                            if (stalledWaypoint) return Task.FromResult("{\"error\":\"navigation_incomplete\",\"outcome\":\"no_progress\",\"reason\":\"walled_in\"}");
+                            if (unsafeWaypoint) return Task.FromResult("{\"error\":\"navigation_suffocating\",\"outcome\":\"unsafe\"}");
+                        }
+                        return Task.FromResult("{\"done\":true}");
                     }
                     Check(name == "gather", "source recovery dispatched an unrelated action");
                     gatherCalls++;
@@ -4156,15 +4163,25 @@ static class ScriptTests
                     return Task.FromResult("{\"ok\":true,\"outcome\":\"enough\"}");
                 }
                 string point = sourceOnly ? "{source_area:{x:30,y:40,width:3,height:3}}" : "{x:30,y:40}";
-                if (isolatedWaypoint) point = "{x:25,y:35}," + point;
+                if (isolatedWaypoint || stalledWaypoint || unsafeWaypoint) point = "{x:25,y:35}," + point;
                 var policy = full ? ",inventory_policy:{drop_types:[42,43]}" : "";
                 var sourceRecovery = await AgentScript.Run("return skill('gather_route',1,{gather_args:{targets:[{item_type:42,count:1}],source_area:{x:10,y:10,width:10,height:10}},waypoints:[" + point + "]" + policy + "},'collect');",
                     5, (_, _) => { }, RouteGather, _ => Task.CompletedTask, default, programs: library.Callable());
+                if (unsafeWaypoint)
+                {
+                    Check(sourceRecovery["value"]?["reason"]?.ToString() == "approach_blocked"
+                        && gatherCalls == 1 && recoveryMoves == 1,
+                        "an unsafe approach silently triggered the next route");
+                    continue;
+                }
                 Check(sourceRecovery["ok"].GetValue<bool>() && sourceRecovery["value"]["status"].ToString() == "collected"
-                    && gatherCalls == 2 && recoveryMoves == (sourceOnly || full ? 0 : isolatedWaypoint ? 2 : 1)
+                    && gatherCalls == 2 && recoveryMoves == (sourceOnly || full ? 0 : isolatedWaypoint || stalledWaypoint ? 2 : 1)
                     && (!full || freed)
                     && sourceRecovery["value"]["counts"][0]["actual"].GetValue<int>() == 1,
                     "prepared source recovery waited for a model, ignored actual inventory or lost the selected waypoint");
+                if (stalledWaypoint)
+                    Check(sourceRecovery["value"]["visited"][0]["reason"].ToString() == "walled_in",
+                        "the stalled waypoint lost its navigation evidence");
             }
             Console.WriteLine("PASS: prepared source recovery moves and resumes collection in the same script using real returned inventory counts");
             bool escaped = false;

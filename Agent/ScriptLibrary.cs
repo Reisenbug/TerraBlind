@@ -1529,8 +1529,9 @@ public sealed class ScriptLibrary
                 if(!point) return {status:'needs_review',reason:'prepared_sources_exhausted',result,visited};
                 if(Number.isInteger(point.x)&&Number.isInteger(point.y)){
                   const travel=tool('nav_to',{x:point.x,y:point.y,mode:point.mode??'travel'});
-                  if(travel.error==='navigation_goal_isolated'){
-                    visited.push({x:point.x,y:point.y,error:travel.error});
+                  if(travel.error==='navigation_goal_isolated'||travel.error==='navigation_incomplete'
+                    &&['no_progress','no_route'].includes(travel.outcome)){
+                    visited.push({x:point.x,y:point.y,error:travel.error,outcome:travel.outcome,reason:travel.reason});
                     continue;
                   }
                   if(travel.done!==true) return {status:'needs_review',reason:'approach_blocked',travel,visited};
