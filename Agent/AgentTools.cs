@@ -884,7 +884,8 @@ public static partial class AgentTools
             && workflow is { Yielded: false, ReviewRequested: false };
         if (!verified && !prepared && !completedChild)
         {
-            if (ExplicitContinuation(action["result"]?["value"] as JsonObject) && StartUntriedReadyNode(token))
+            if ((ExplicitContinuation(action["result"]?["value"] as JsonObject)
+                    || FinishedActionNeedsContinuation(action["result"] as JsonObject)) && StartUntriedReadyNode(token))
                 return;
             if (TryDeferNode(owner, action["result"]) is string sibling)
                 StartPreparedNode(sibling, handle, token);
@@ -3402,7 +3403,8 @@ public static partial class AgentTools
                     result["program"] = new JsonObject { ["name"] = program["name"].DeepClone(), ["revision"] = program["revision"].DeepClone() };
                 if (Text(args, "task_node") != "") result["task_node"] = args["task_node"].DeepClone();
                 if (recoveryBaseline != null && Bool(result, "ok") && Bool(result, "input_effects") && result["failure"] == null
-                    && (FinishedActionNeedsContinuation(result) || !transientWorkflow && result["value"] == null
+                    && (FinishedActionNeedsContinuation(result) && (transientWorkflow || workflow?.CanResumeCompletedSegment == true)
+                        || !transientWorkflow && result["value"] == null
                         || result["value"] is JsonObject handoff
                         && (Text(handoff, "status") == "continue" || transientWorkflow && Text(handoff, "status") == "yield")
                         && handoff["wake"] == null && handoff["blocked"] == null && handoff["error"] == null

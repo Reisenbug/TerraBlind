@@ -6555,16 +6555,21 @@ static class RuntimeTests
         var previous = HttpServerSystem.Handler;
         try
         {
-            foreach (string scenario in new[] { "progress", "unchanged", "blocked", "temporary-continue", "main-progress", "main-unchanged", "main-implicit", "main-implicit-unchanged", "main-receipt", "main-receipt-unchanged" })
+            foreach (string scenario in new[] { "progress", "unchanged", "blocked", "temporary-continue", "main-progress", "main-unchanged", "main-implicit", "main-implicit-unchanged", "main-receipt", "main-receipt-unchanged", "main-receipt-sibling", "main-receipt-mixed" })
             {
                 AgentTools.Actions.Reset(); AgentTools.Plan.Reset(); AgentTools.Workflows.Clear(); AgentTools.NewTask();
                 Game.LocalPlayer.statLifeMax = 100;
                 bool main = scenario.StartsWith("main-", StringComparison.Ordinal);
                 bool temporaryContinue = scenario == "temporary-continue";
-                int starts = 0;
-                HttpServerSystem.Handler = (path, _) =>
+                bool runSibling = scenario is "main-receipt-sibling" or "main-receipt-mixed";
+                int starts = 0, lastDestination = 0;
+                HttpServerSystem.Handler = (path, payload) =>
                 {
-                    if (path == "/nav_recede") starts++;
+                    if (path == "/nav_recede")
+                    {
+                        starts++;
+                        lastDestination = JsonNode.Parse(payload)["gx"].GetValue<int>();
+                    }
                     if (path == "/nav_recede_done" && starts == 1 && !scenario.EndsWith("unchanged", StringComparison.Ordinal))
                         Game.LocalPlayer.statLifeMax = 120;
                     return (200, path == "/nav_recede_done" ? "{\"done\":true}" : "{\"accepted\":true}");
@@ -6578,11 +6583,22 @@ static class RuntimeTests
                 if (main || temporaryContinue) request["steps"][0]["conditions"][0]["count"] = 140;
                 if (main)
                 {
-                    request["steps"][0]["script"] = scenario.StartsWith("main-receipt", StringComparison.Ordinal)
-                        ? "return tool('nav_to',{x:12,y:34});"
-                        : "tool('nav_to',{x:12,y:34});"
-                            + (scenario.StartsWith("main-implicit", StringComparison.Ordinal) ? "" : "return {status:'continue'};");
+                    request["steps"][0]["script"] = scenario switch
+                    {
+                        "main-receipt" or "main-receipt-unchanged" =>
+                            "const continuing=tool('get_state',{fields:['permanent_max_health']}).permanent_max_health>=120;"
+                            + "const first=step('first',()=>tool('nav_to',{x:12,y:34}));"
+                            + "return continuing ? tool('nav_to',{x:16,y:34}) : first;",
+                        "main-receipt-mixed" => "step('checkpoint',()=>({saved:true})); return tool('nav_to',{x:12,y:34});",
+                        "main-receipt-sibling" => "return tool('nav_to',{x:12,y:34});",
+                        _ => "tool('nav_to',{x:12,y:34});"
+                            + (scenario.StartsWith("main-implicit", StringComparison.Ordinal) ? "" : "return {status:'continue'};")
+                    };
                 }
+                if (runSibling) request["steps"].AsArray().Add(JsonNode.Parse("""
+                    {"id":"sibling","description":"independent work","depends_on":[],"conditions":[{"kind":"item","type":9,"count":9999}],
+                     "script":"return tool('nav_to',{x:20,y:34});"}
+                    """));
                 AgentTools.Plan.Create(request, AgentTaskEvidence.Measure);
                 var arguments = new JsonObject { ["task_node"] = "prepare", ["background"] = true };
                 if (!main)
@@ -6600,9 +6616,11 @@ static class RuntimeTests
                     && (completed["result"]?["resume_saved_node"]?.GetValue<bool>() == true) == continueSaved,
                     "temporary yield was misclassified: " + completed);
                 AgentTools.ContinuePreparedNode(default);
-                if (continueSaved || !main)
+                if (continueSaved || !main || runSibling)
                     await PumpUntil(() => AgentTools.LastContinuation?["status"]?.ToString() is "returned" or "execution_gap");
-                Check(starts == (continueSaved ? 2 : 1) && AgentTools.Plan.Incomplete,
+                if (runSibling) await PumpUntil(() => starts == 2);
+                Check(starts == (continueSaved || runSibling ? 2 : 1) && AgentTools.Plan.Incomplete
+                    && (!runSibling || lastDestination == 20) && (scenario != "main-receipt" || lastDestination == 16),
                     "handoff skipped the saved script, bypassed review or incorrectly completed the node");
                 Console.WriteLine("TEMPORARY_PROGRESS_HANDOFF scenario=" + scenario + " starts=" + starts + " model_calls=0");
                 AgentTools.Stop(); await PumpUntil(() => !AgentTools.Actions.HasActive);
