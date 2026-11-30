@@ -631,11 +631,18 @@ namespace TerraBlind
     public class TerraBlind : Terraria.ModLoader.Mod { }
     public class Config
     {
+        public class AgentApiProfile
+        {
+            public string BaseUrl = "", ApiKey = "", Model = "";
+        }
+
         public static readonly Config I = new();
         public bool AiClient, AgentEnabled = true;
         public bool AgentUseCodex;
         public string AgentCodexPath = "", AgentCodexModel = "";
         public string AgentApiKey = "test-key", AgentModel = "test-model", AgentBaseUrl = "http://localhost/v1", AgentPersona = "test", TypeSafeKey = "test-jev-key";
+        public List<AgentApiProfile> AgentApiProfiles = new();
+        public int AgentApiProfileIndex;
     }
     public static class AgentChat
     {

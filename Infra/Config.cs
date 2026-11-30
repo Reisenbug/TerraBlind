@@ -5,6 +5,16 @@ using Terraria.ModLoader.Config;
 
 namespace TerraBlind
 {
+	public class AgentApiProfile
+	{
+		public string Name = "";
+		public string BaseUrl = "https://api.openai.com/v1";
+		public string ApiKey = "";
+		public string Model = "";
+
+		public override string ToString() => string.IsNullOrWhiteSpace(Name) ? Model : Name;
+	}
+
 	// 一个 boss 一条,开局自动铺满,文本默认就是代码里那段
 	public class BossOverride
 	{
@@ -58,15 +68,17 @@ namespace TerraBlind
 		[DefaultValue("")]
 		public string AgentModel = "";
 
+		public List<AgentApiProfile> AgentApiProfiles = new();
+
+		[DefaultValue(0)]
+		public int AgentApiProfileIndex;
+
 		[DefaultValue("说中文，简短自然，像一起玩游戏的队友。不要客服腔，不要反复确认已经明确的要求。")]
 		public string AgentPersona = "说中文，简短自然，像一起玩游戏的队友。不要客服腔，不要反复确认已经明确的要求。";
 
 		[Header("Assist")]
 		[DefaultValue(false)]
 		public bool AlwaysGillsAndShine;
-
-		[DefaultValue(true)]
-		public bool FastMining = true;
 
 		[Header("Nav")]
 		// 默认关:它改的是调了几个月的选边热路径

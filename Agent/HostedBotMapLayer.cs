@@ -9,6 +9,19 @@ namespace TerraBlind;
 
 public sealed class HostedBotMapLayer : ModMapLayer
 {
+    static bool CanTeleport(Player player, Player bot) => Main.netMode == NetmodeID.SinglePlayer
+        && !HostedBot.IsActor && player is { active: true, dead: false, ghost: false }
+        && bot is { active: true, dead: false, ghost: false } && HostedBot.IsHosted(bot);
+
+    internal static bool TryTeleport(Player bot)
+    {
+        var player = Main.LocalPlayer;
+        if (!CanTeleport(player, bot)) return false;
+        Main.mapFullscreen = false;
+        player.UnityTeleport(bot.Bottom - new Vector2(player.width * .5f, player.height));
+        return true;
+    }
+
     public override void Draw(ref MapOverlayDrawContext context, ref string text)
     {
         var player = Main.LocalPlayer;
@@ -21,8 +34,7 @@ public sealed class HostedBotMapLayer : ModMapLayer
         float distance = float.PositiveInfinity;
         foreach (var bot in HostedBot.Players)
         {
-            if (!bot.active || bot.dead || bot.ghost ||
-                (player.hostile || bot.hostile) && (player.team == 0 || player.team != bot.team))
+            if (!CanTeleport(player, bot))
                 continue;
 
             Vector2 tile = new Vector2(bot.Center.X, bot.Center.Y + bot.gfxOffY) / 16f;
@@ -43,7 +55,7 @@ public sealed class HostedBotMapLayer : ModMapLayer
             distance = squared;
         }
 
-        if (target == null || !player.HasUnityPotion())
+        if (target == null)
             return;
         text = Language.GetTextValue("Game.TeleportTo", target.name);
         player.mouseInterface = true;
@@ -51,8 +63,6 @@ public sealed class HostedBotMapLayer : ModMapLayer
             return;
 
         Main.mouseLeftRelease = false;
-        Main.mapFullscreen = false;
-        player.UnityTeleport(target.position);
-        player.TakeUnityPotion();
+        TryTeleport(target);
     }
 }

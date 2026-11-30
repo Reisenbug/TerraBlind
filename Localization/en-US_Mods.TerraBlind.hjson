@@ -78,6 +78,17 @@ Configs: {
 			Label: Agent 模型名
 			Tooltip: 填写服务商提供的模型 ID，模型必须支持 Chat Completions 工具调用。
 		}
+
+		AgentApiProfiles: {
+			Label: API Profiles
+			Tooltip: Save OpenAI-compatible endpoints, credentials, and models for the built-in agent.
+		}
+
+		AgentApiProfileIndex: {
+			Label: Active API Profile
+			Tooltip: Use 0 for the original settings, or 1 for the first profile in the list. Applies to the next instruction.
+		}
+
 		AgentPersona: {
 			Label: 回复语言风格
 			Tooltip: 只描述你希望角色怎样说话，任务执行规则由内置提示词提供。
@@ -86,11 +97,6 @@ Configs: {
 		FreezeLavaUnderFeet: {
 			Label: Freeze lava underfoot
 			Tooltip: Turns the lava surface you are about to land on into a block, spending one from your inventory. Off by default, since it changes your world without being asked.
-		}
-
-		FastMining: {
-			Label: 加速挖掘
-			Tooltip: 将本机角色镐子的挖掘间隔和挥动动画缩短为六分之一。默认开启，实时生效。
 		}
 
 		AlwaysGillsAndShine: {

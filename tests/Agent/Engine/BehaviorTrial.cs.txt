@@ -3945,17 +3945,15 @@ public sealed partial class BehaviorTrial : ModSystem
             return true;
         });
         var samples = new JsonArray();
-        foreach (bool fast in new[] { false, true })
         for (int i = 0; i < 5; i++)
         {
             int x = cx + 2, y = ground - 2;
             await OnMain(() =>
             {
-                Config.I.FastMining = fast;
                 Main.LocalPlayer.itemAnimation = Main.LocalPlayer.itemTime = 0;
                 Main.LocalPlayer.hitTile.ClearThisTile(x, y);
                 Main.tile[x, y].ResetToType(TileID.Stone);
-                miningMeasurement = new JsonObject { ["fast_mining"] = fast, ["sample"] = i,
+                miningMeasurement = new JsonObject { ["sample"] = i,
                     ["x"] = x, ["y"] = y, ["pick_type"] = Main.LocalPlayer.inventory[0].type, ["tile_type"] = (int)TileID.Stone };
                 return true;
             });
@@ -3967,17 +3965,12 @@ public sealed partial class BehaviorTrial : ModSystem
                 throw new Exception("native mining speed sample failed: " + result + " " + sample);
             samples.Add(sample);
         }
-        await OnMain(() => { miningMeasurement = null; Config.I.FastMining = true; return true; });
-        var averages = new JsonObject();
-        foreach (bool fast in new[] { false, true })
-            averages[fast ? "on" : "off"] = samples.Where(sample => sample["fast_mining"].GetValue<bool>() == fast)
-                .Average(sample => sample["mining_frames"].GetValue<long>());
-        var report = new JsonObject { ["samples"] = samples, ["mean_mining_frames"] = averages, ["model_calls"] = 0,
+        await OnMain(() => { miningMeasurement = null; return true; });
+        double average = samples.Average(sample => sample["mining_frames"].GetValue<long>());
+        var report = new JsonObject { ["samples"] = samples, ["mean_mining_frames"] = average, ["model_calls"] = 0,
             ["fixture_terrain"] = true, ["native_pick_tile"] = true };
         File.WriteAllText(Path.Combine(Main.SavePath, "mining-speed-native.json"), report.ToJsonString());
-        if (averages["on"].GetValue<double>() >= averages["off"].GetValue<double>())
-            throw new Exception("native mining speed did not improve: " + report);
-        Console.WriteLine("MINING_SPEED_NATIVE_PASS " + averages.ToJsonString());
+        Console.WriteLine($"MINING_SPEED_NATIVE_PASS mean_frames={average:F1}");
         int drop = await OnMain(() => Item.NewItem(new EntitySource_Misc("pickup-range-trial"), (cx + 6) * 16,
             (ground - 2) * 16, 16, 16, ItemID.Stinger));
         var pickupClock = Stopwatch.StartNew();
@@ -6027,7 +6020,7 @@ public sealed partial class BehaviorTrial : ModSystem
             ["prompt"] = prompt, ["spawn"] = jungleSpawn.DeepClone(), ["before"] = before,
             ["world_seed"] = Main.ActiveWorldFileData.SeedText, ["model"] = "gpt-6.1-sol", ["effort"] = "low",
             ["natural_encounters"] = NaturalEncounters, ["stage"] = stage, ["terrain_edits"] = 0,
-            ["mining_speed_multiplier"] = Config.I.FastMining ? ConcessionSpeed.MiningSpeedMultiplier : 1,
+            ["mining_speed_multiplier"] = 1,
             ["resumed_from"] = QueenResumeRoot,
             ["package_sha256"] = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
                 File.ReadAllBytes(Path.Combine(Main.SavePath, "Mods", "TerraBlind.tmod"))))
@@ -6760,7 +6753,7 @@ public sealed partial class BehaviorTrial : ModSystem
         File.WriteAllText(Path.Combine(Main.SavePath, "local-intent-start.json"), new JsonObject {
             ["prompt"] = prompt, ["model"] = model, ["seed"] = Main.ActiveWorldFileData.SeedText,
             ["before"] = before.DeepClone(), ["natural_encounters"] = NaturalEncounters,
-            ["mining_speed_multiplier"] = Config.I.FastMining ? ConcessionSpeed.MiningSpeedMultiplier : 1 }.ToJsonString());
+            ["mining_speed_multiplier"] = 1 }.ToJsonString());
         string handle = null; long started = 0; int deaths = 0; bool deadBefore = false;
         JsonObject latest = null;
         using var journal = new StreamWriter(Path.Combine(Main.SavePath, "local-intent-samples.jsonl")) { AutoFlush = true };
@@ -8406,7 +8399,7 @@ public sealed partial class BehaviorTrial : ModSystem
         }
         File.WriteAllText(Path.Combine(Main.SavePath, "queen-start.json"), new JsonObject
         { ["prompt"] = prompt, ["before"] = before.DeepClone(), ["spawn"] = jungleSpawn?.DeepClone(), ["model"] = trialModel, ["effort"] = "medium",
-            ["mining_speed_multiplier"] = Config.I.FastMining ? ConcessionSpeed.MiningSpeedMultiplier : 1,
+            ["mining_speed_multiplier"] = 1,
             ["world_seed"] = Main.ActiveWorldFileData.SeedText, ["natural_encounters"] = NaturalEncounters,
             ["resumed_from"] = QueenResumeRoot }.ToJsonString());
         using var journal = new StreamWriter(Path.Combine(Main.SavePath, "queen-samples.jsonl")) { AutoFlush = true };

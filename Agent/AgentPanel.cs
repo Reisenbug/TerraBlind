@@ -169,7 +169,7 @@ public sealed class AgentPanel : ModSystem
     {
         UIPanel window, removalConfirm;
         UIText headline, status, removalTitle;
-        UITextPanel<string> binding, toggle, view, remove, previous, next, pilot, add;
+        UITextPanel<string> binding, toggle, view, remove, previous, next, pilot, add, teleport;
         UIList chat;
         DraftField draft;
         Player removalTarget;
@@ -187,6 +187,10 @@ public sealed class AgentPanel : ModSystem
         {
             var button = new UITextPanel<string>(label, .8f);
             Place(button, x, y, width, 27);
+            var normal = new Color(40, 57, 92);
+            button.BackgroundColor = normal;
+            button.OnMouseOver += (_, _) => button.BackgroundColor = new Color(57, 80, 127);
+            button.OnMouseOut += (_, _) => button.BackgroundColor = normal;
             button.OnLeftClick += (_, _) => press();
             parent.Append(button);
             return button;
@@ -196,8 +200,8 @@ public sealed class AgentPanel : ModSystem
         {
             toggle = Button(this, "AI", -12, -12, 42, Toggle);
             toggle.HAlign = toggle.VAlign = 1;
-            window = new UIPanel();
-            Place(window, -12, -46, 362, 326);
+            window = new UIPanel { BackgroundColor = new Color(17, 26, 49, 245), BorderColor = new Color(74, 102, 154) };
+            Place(window, -12, -46, 362, 365);
             window.HAlign = window.VAlign = 1;
             headline = new UIText("", .86f);
             Place(headline, 0, 0, 330, 20); window.Append(headline);
@@ -218,6 +222,11 @@ public sealed class AgentPanel : ModSystem
                 if (removalConfirm.Parent == null) window.Append(removalConfirm);
                 removalConfirm.Recalculate();
             });
+            teleport = Button(window, T("Teleport to Bot", "传送到 Bot"), 0, 54, 132, () =>
+            {
+                if (!HostedBotMapLayer.TryTeleport(CurrentHosted))
+                    notice = T("Teleport unavailable.", "当前无法传送。");
+            });
             add = Button(window, T("Add Bot", "创建 Bot"), 240, 54, 98, () =>
             {
                 if (NativeAgent.CreateHostedBot() is { } player)
@@ -229,16 +238,16 @@ public sealed class AgentPanel : ModSystem
                 else notice = T("Could not create a bot.", "无法创建 Bot。");
             });
             status = new UIText("", .72f) { IgnoresMouseInteraction = true };
-            Place(status, 0, 56, 330, 18); window.Append(status);
+            Place(status, 0, 85, 330, 18); window.Append(status);
             chat = new UIList { ListPadding = 7, ManualSortMethod = _ => { } };
-            Place(chat, 0, 78, 316, 183);
+            Place(chat, 0, 106, 316, 194);
             var scrollbar = new UIScrollbar();
-            Place(scrollbar, 322, 78, 15, 183);
+            Place(scrollbar, 322, 106, 15, 194);
             chat.SetScrollbar(scrollbar);
             window.Append(chat); window.Append(scrollbar);
             draft = new DraftField(Send);
-            Place(draft, 0, 270, 254, 31); window.Append(draft);
-            Button(window, T("Send", "发送"), 261, 271, 75, Send);
+            Place(draft, 0, 309, 254, 31); window.Append(draft);
+            Button(window, T("Send", "发送"), 261, 310, 75, Send);
             removalConfirm = new UIPanel();
             Place(removalConfirm, 0, 93, 338, 105);
             removalTitle = new UIText("", .84f);
@@ -348,7 +357,7 @@ public sealed class AgentPanel : ModSystem
                     : bot.Owner == Main.myPlayer ? T("Bound to you", "已绑定给你") : T("Bound", "已绑定")));
             binding.SetText(Multiplayer ? bot?.Owner == Main.myPlayer ? T("Unbind", "解绑") : T("Bind", "绑定")
                 : T("Stop", "停止"));
-            view.SetText(Multiplayer ? T("Refresh", "刷新") : HostedBot.ViewedPlayer == hosted ? T("My View", "我的视角") : T("Follow", "跟随"));
+            view.SetText(Multiplayer ? T("Refresh", "刷新") : HostedBot.ViewedPlayer == hosted ? T("My View", "我的视角") : T("Camera", "看 Bot"));
             pilot.SetText(HostedBot.IsPiloted(hosted) ? T("Watch", "只跟随") : T("Control", "切到 Bot"));
             bool multiple = Multiplayer || HostedBot.Players.Skip(1).Any();
             SetVisible(previous, multiple);
@@ -356,6 +365,7 @@ public sealed class AgentPanel : ModSystem
             SetVisible(binding, Multiplayer || hosted != null);
             SetVisible(view, Multiplayer || hosted != null);
             SetVisible(add, !Multiplayer);
+            SetVisible(teleport, hosted != null && !HostedBot.Piloting);
             SetVisible(pilot, hosted != null);
             SetVisible(remove, hosted != null);
             string current = !Multiplayer ? hosted == null ? NativeAgent.Status : NativeAgent.HostedStatus(hosted)

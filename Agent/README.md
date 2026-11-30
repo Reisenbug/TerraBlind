@@ -14,6 +14,12 @@ TerraBlind 在模组内运行游戏 Agent。模型调查世界、规划目标并
 | OpenAI 兼容 API | 关闭「使用 Codex 后端」，填写 API Key、Base URL 和模型名。模型须支持 Chat Completions 工具调用。 |
 | Jev | 需要独立的 TypeSafe API Key。在模组配置中填写，按需开启战斗功能。 |
 
+多套 API 可以保存在「API Profiles」。每套填写名称、Base URL、Key 和模型。在「Active API Profile」选 0 使用旧配置，选 1 使用列表里的第一套，以此类推。切换对下一条任务生效，旧后端的对话历史不会发送给新后端。
+
+Save multiple OpenAI-compatible backends under **API Profiles**. Set **Active API Profile** to 0 for the original settings or 1 for the first profile. Switching applies to the next task and starts a fresh API conversation.
+
+在单人世界，可以通过 Bot 面板的「传送到 Bot」或点击地图上的 Bot 头像免费传送。In single-player, use **Teleport to Bot** in the panel or click its map icon. No Wormhole Potion is required.
+
 Agent 的本机 API 配置保存在客户端。多人模式下，由 AI 客户端启用 `AiClient`，绑定后由所有者发送指令。
 
 ~~~text

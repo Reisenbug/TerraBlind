@@ -14,6 +14,7 @@ public sealed class AgentConversation
 {
     readonly HttpClient _http;
     readonly List<JsonObject> _history = new();
+    (string Url, string Key, string Model) _backend;
     static readonly HashSet<string> Bulky = new() { "get_state", "terrain_map", "find_tiles", "wiki_page", "item_info", "combat_observe", "combat_start", "duel_player", "combat_update" };
 
     public AgentConversation(HttpClient http) => _http = http;
@@ -24,6 +25,9 @@ public sealed class AgentConversation
         string system, JsonArray tools, Func<string, JsonObject, CancellationToken, Task<string>> execute,
         Action<string> say, CancellationToken token)
     {
+        var backend = (baseUrl.TrimEnd('/'), apiKey, model);
+        if (_backend != backend) Reset();
+        _backend = backend;
         _history.Add(new JsonObject { ["role"] = "user", ["content"] = input });
         try
         {

@@ -958,10 +958,16 @@ public class NativeAgent : ModSystem
         if (_pending == null || _running != null && !_running.IsCompleted) return;
         if (Main.gameMenu || !Main.LocalPlayer.active) return;
         string goal = _pending; _pending = null;
-        string key = Config.I.AgentApiKey?.Trim();
-        string model = Config.I.AgentModel?.Trim();
-        string url = Config.I.AgentBaseUrl?.Trim();
         bool useCodex = Config.I.AgentUseCodex;
+        int profileIndex = Config.I.AgentApiProfileIndex;
+        var profiles = Config.I.AgentApiProfiles;
+        var profile = !useCodex && profileIndex > 0 && profileIndex <= (profiles?.Count ?? 0)
+            ? profiles[profileIndex - 1] : null;
+        if (!useCodex && profileIndex != 0 && profile == null)
+        { Progress("Select an existing Agent API profile, or use 0 for the default API settings.", "failed"); return; }
+        string key = (profile == null ? Config.I.AgentApiKey : profile.ApiKey)?.Trim();
+        string model = (profile == null ? Config.I.AgentModel : profile.Model)?.Trim();
+        string url = (profile == null ? Config.I.AgentBaseUrl : profile.BaseUrl)?.Trim();
         string codexPath = Config.I.AgentCodexPath;
         string codexModel = Config.I.AgentCodexModel?.Trim();
         if (string.IsNullOrEmpty(codexModel)) codexModel = "gpt-6-luna";
