@@ -1275,6 +1275,7 @@ public sealed partial class BehaviorTrial : ModSystem
         if (Environment.GetEnvironmentVariable("TB_NATIVE_REJECTION_PROBE") == "1") { await NativeRejectionTrial(); return; }
         if (Environment.GetEnvironmentVariable("TB_REPLY_COVER_PROBE") == "1") { await ReplyCoverTrial(); return; }
         if (Environment.GetEnvironmentVariable("TB_PREPARED_HANDOFF_PROBE") == "1") { await PreparedHandoffTrial(); return; }
+        if (Environment.GetEnvironmentVariable("TB_RECOVERY_HANDOFF_PROBE") == "1") { await TemporaryRecoveryHandoffTrial(); return; }
         if (Environment.GetEnvironmentVariable("TB_ROPE_CLIMB_PROBE") == "1") { await RopeClimbTrial(); return; }
         if (Environment.GetEnvironmentVariable("TB_SCOPED_REVIEW_PROBE") is ("1" or "auto") and var reviewMode)
         { await ScopedReviewHandoffTrial(explicitReview: reviewMode == "1"); return; }
@@ -4953,9 +4954,8 @@ public sealed partial class BehaviorTrial : ModSystem
         Console.WriteLine("PREPARED_HANDOFF_PASS native_engine=true model_calls=0 transitions=5 native_neutral_max_ms=" + neutralMax);
     }
 
-    async Task ScopedReviewHandoffTrial(bool explicitReview)
-    {
-        var site = await OnMain(() =>
+    Task<(int X, int Y)> PrepareHandoffArena() =>
+        OnMain(() =>
         {
             NativeAgent.Stop(); Halt.All(); AgentTools.NewTask(); Config.I.AgentEnabled = true; Config.I.AiClient = false;
             Config.I.AgentFreezeWhileThinking = false;
@@ -4978,6 +4978,49 @@ public sealed partial class BehaviorTrial : ModSystem
             evasionFrames.Clear(); handoffProbeTick = samplingEvasion = true;
             return (X: x, Y: floor - 1);
         });
+
+    async Task TemporaryRecoveryHandoffTrial()
+    {
+        var site = await PrepareHandoffArena();
+        await Call("task_plan", new JsonObject { ["goal"] = "reach the alternate approach", ["mode"] = "dag",
+            ["steps"] = new JsonArray(new JsonObject { ["id"] = "route", ["description"] = "repair an obstructed approach",
+                ["depends_on"] = new JsonArray(),
+                ["script"] = "tool('act',{steps:[{keys:['down'],until:{frames:3}}]});return {status:'needs_review',reason:'approach_obstructed'};",
+                ["on_failure"] = "tool('act',{steps:[{keys:['right'],until:{frames:45}}]});return {status:'needs_review',reason:'use the alternate approach'};",
+                ["conditions"] = new JsonArray(new JsonObject { ["kind"] = "position", ["x"] = site.X - 20,
+                    ["y"] = site.Y, ["radius"] = 2, ["count"] = 1 }) }) });
+        await Call("run_script", new JsonObject { ["task_node"] = "route", ["background"] = true });
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (await OnMain(() => evasionFrames.Count(frame => frame["right"].GetValue<bool>())) < 6)
+            await Task.Delay(10, deadline.Token);
+        var timer = Stopwatch.StartNew();
+        var receipt = await Call("run_script", new JsonObject { ["task_node"] = "route", ["background"] = true,
+            ["code"] = "return tool('act',{steps:[{keys:['left'],until:{frames:24}}]});" });
+        long submission = timer.ElapsedMilliseconds;
+        var state = await Call("get_state", new JsonObject { ["fields"] = new JsonArray("player") });
+        if (receipt["status"]?.ToString() == "queued_after_recovery")
+            while (await OnMain(() => evasionFrames.Count(frame => frame["left"].GetValue<bool>())) < 20)
+                await Task.Delay(10, deadline.Token);
+        var frames = await OnMain(() =>
+        {
+            handoffProbeTick = samplingEvasion = false;
+            return evasionFrames.DeepClone().AsArray();
+        });
+        var right = frames.Where(frame => frame["right"].GetValue<bool>()).ToArray();
+        var left = frames.Where(frame => frame["left"].GetValue<bool>()).ToArray();
+        double handoff = left.Length == 0 ? -1 : left[0]["time_ms"].GetValue<double>() - right[^1]["time_ms"].GetValue<double>();
+        var evidence = new JsonObject { ["submission"] = receipt.DeepClone(), ["submission_ms"] = submission,
+            ["right_frames"] = right.Length, ["left_frames"] = left.Length, ["handoff_ms"] = handoff, ["frames"] = frames };
+        File.WriteAllText(Path.Combine(Main.SavePath, "recovery-handoff.json"), evidence.ToJsonString());
+        if (receipt["status"]?.ToString() != "queued_after_recovery" || state["player"] == null || right.Length < 43
+            || left.Length < 20 || handoff < 0 || handoff > 1000)
+            throw new InvalidOperationException("temporary recovery handoff failed: " + evidence["submission"]);
+        Console.WriteLine($"RECOVERY_HANDOFF_NATIVE_PASS submission_ms={submission} input_gap_ms={handoff:0} right_frames={right.Length} left_frames={left.Length} model_calls=0");
+    }
+
+    async Task ScopedReviewHandoffTrial(bool explicitReview)
+    {
+        var site = await PrepareHandoffArena();
         string review = explicitReview ? "return tool('decision_point',{reason:'Current passage needs a new entrance'});"
             : "return {status:'needs_review',reason:'Current passage needs a new entrance'};";
         await Call("task_plan", new JsonObject { ["goal"] = "find an alternate route and reach the workshop", ["mode"] = "dag",
