@@ -617,7 +617,7 @@ public static partial class AgentTools
         var value = receipt["value"] as JsonObject;
         lastInlineHandoff = (ActionAttempt(action), action["status"]?.ToString() == "completed"
             && Bool(receipt, "ok") && Bool(receipt, "input_effects") && receipt["failure"] == null
-            && (PlainHandoff(value) || ExplicitContinuation(value) || ReturnedToolCompletion(value)),
+            && (PlainHandoff(value) || ExplicitContinuation(value) || FinishedActionNeedsContinuation(receipt)),
             action["status"]?.ToString() == "failed" && RecoverableFollowupFailure(receipt));
         return preparedFollowup is { } staged && staged.ActionKey == FollowupKey(action)
             && (lastInlineHandoff.CleanHandoff && staged.Code != null
@@ -658,6 +658,15 @@ public static partial class AgentTools
         return (done || outcome == "done") && outcome is null or "done"
             && value["status"]?.ToString() is null or "done" or "completed"
             && value["done"]?.ToString() != "false" && value["ok"]?.ToString() != "false";
+    }
+
+    internal static bool FinishedActionNeedsContinuation(JsonObject receipt)
+    {
+        var value = receipt["value"] as JsonObject;
+        if (!Bool(receipt, "input_effects") || receipt["failure"] != null || value == null) return false;
+        return ReturnedToolCompletion(value) || UnblockedHandoff(value)
+            && Bool(value, "ok") && Text(value, "outcome") == "enough"
+            && receipt["tool_counts"]?["gather"]?.GetValue<int>() > 0;
     }
 
     static bool ExplicitContinuation(JsonObject value) => value?["status"]?.ToString() == "continue"
@@ -1356,7 +1365,8 @@ public static partial class AgentTools
                     else if (reviewRequired)
                     {
                         if (recovery == null && returned?["error"]?.ToString() == "action_handoff_required"
-                            && (PlainHandoff(value) || Text(value, "status") == "review_queued" && Bool(value, "continue_script"))
+                            && (PlainHandoff(value) || FinishedActionNeedsContinuation(returned)
+                                || Text(value, "status") == "review_queued" && Bool(value, "continue_script"))
                             && !Actions.HasPrimaryControl && !Main.LocalPlayer.dead && !Main.LocalPlayer.suffocating
                             && !Watches.BlocksPreparedHandoffFor(next))
                         {
@@ -1408,7 +1418,7 @@ public static partial class AgentTools
                             report["next_node"] = pendingNode;
                         }
                         else if (recovery != null && Bool(returned, "ok") && Bool(returned, "input_effects")
-                            && returned["failure"] == null && ReturnedToolCompletion(value)
+                            && FinishedActionNeedsContinuation(returned)
                             && step?["script"] is JsonValue && !Main.LocalPlayer.dead && !Main.LocalPlayer.suffocating
                             && !Watches.BlocksPreparedHandoffFor(next)
                             && (!Workflows.TryGetValue(step["workflow"].ToString(), out var saved)

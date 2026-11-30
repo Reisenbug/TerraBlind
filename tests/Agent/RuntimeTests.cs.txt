@@ -2907,6 +2907,17 @@ static class RuntimeTests
             finally { backendField.SetValue(Agent, null); AgentTools.Plan.Reset(); Agent.Unload(); }
         }
         Console.WriteLine("PASS: model tool replies expose draft successors before arrival and clear hints when prepared");
+        var gathered = JsonNode.Parse("""
+            {"ok":false,"error":"action_handoff_required","input_effects":true,
+             "tool_counts":{"gather":1},"value":{"ok":true,"outcome":"enough"}}
+            """).AsObject();
+        Check(AgentTools.FinishedActionNeedsContinuation(gathered), "a successful gather cannot reach its saved continuation");
+        gathered["value"]["wake"] = new JsonObject { ["reason"] = "needs player review" };
+        Check(!AgentTools.FinishedActionNeedsContinuation(gathered), "successful gather suppressed a later explicit yield");
+        gathered["value"].AsObject().Remove("wake");
+        gathered["failure"] = new JsonObject { ["tool"] = "use_item" };
+        Check(!AgentTools.FinishedActionNeedsContinuation(gathered), "a prior gather covered a failed action");
+        Console.WriteLine("PASS: successful gather receipts qualify for saved continuation while explicit review and failed actions retain control");
         await ChestReceipts();
         await TestCombatReactionPreparation();
         await TestIdleReactionScheduling();
