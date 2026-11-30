@@ -421,7 +421,7 @@ public sealed class ScriptLibrary
                 agent_review:agentReview,evidence:result.movement_intent};
             """);
         if (name == "craft_batch") return Template(name,
-            "连续制作并核验库存。input.items为1..8项{item_type,count}，count是期望随身库存总数；可选station:{x,y}为Agent选定的实际制作站坐标。先检查原生可制作状态，需要时到站后刷新，接着连续制作；已有数量跳过，部分成果保留。站位、材料或制作结果受阻时返回needs_review和证据。仍执行整趟安全策略。",
+            "连续制作并核验库存。input.items为1..8项{item_type,count}，count是期望随身库存总数。可传已观察的station:{x,y}，或在材料和条件齐备、制作站类型明确时自动搜索附近已放置的站。到原版判定可制作即停下制作；保留部分成果和失败证据。",
             """
             if(!Array.isArray(input.items)||!input.items.length||input.items.length>8
               ||input.items.some(i=>!Number.isInteger(i.item_type)||i.item_type<=0||!Number.isInteger(i.count)||i.count<=0))
@@ -444,11 +444,23 @@ public sealed class ScriptLibrary
               let approach;
               let available=query();
               if(available.error)return {status:'needs_review',error:available.error,item,completed,evidence:available};
-              if(!available.recipes?.some(r=>r.can_craft_now===true)&&input.station){
-                const arrival=navigate_until({...input.station,mode:'stand'},()=>query().recipes?.some(r=>r.can_craft_now===true)===true);
-                if(arrival.done!==true&&arrival.condition_met!==true)return {status:'needs_review',error:'station_approach_failed',item,completed,evidence:arrival};
-                approach={condition_met:arrival.condition_met===true,arrived:arrival.done===true};
-                available=query();
+              if(!available.recipes?.some(r=>r.can_craft_now===true)){
+                let station=input.station;
+                if(!station){
+                  const types=new Set(available.recipes?.filter(r=>r.stations?.length===1&&r.stations[0].tile
+                    &&Array.isArray(r.ingredients)&&r.ingredients.every(i=>i.have>=i.need)
+                    &&(r.conditions??[]).every(c=>c.met===true)).map(r=>r.stations[0].tile));
+                  if(types.size===1){
+                    const found=tool('find_tiles',{name:[...types][0],n:1,max_dist:64});
+                    station=found.tiles?.[0];
+                  }
+                }
+                if(station){
+                  const arrival=navigate_until({x:station.x,y:station.y,mode:'stand'},()=>query().recipes?.some(r=>r.can_craft_now===true)===true);
+                  if(arrival.done!==true&&arrival.condition_met!==true)return {status:'needs_review',error:'station_approach_failed',item,completed,evidence:arrival};
+                  approach={condition_met:arrival.condition_met===true,arrived:arrival.done===true};
+                  available=query();
+                }
               }
               if(!available.recipes?.some(r=>r.can_craft_now===true))
                 return {status:'needs_review',error:'recipe_not_available',item,completed,evidence:available};

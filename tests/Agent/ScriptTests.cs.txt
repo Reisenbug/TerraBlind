@@ -2528,7 +2528,7 @@ static class ScriptTests
 
     static async Task CraftBatchContracts()
     {
-        foreach (string scenario in new[] { "ready", "approach", "unavailable", "failed_nav", "false_success", "partial", "already" })
+        foreach (string scenario in new[] { "ready", "approach", "discover", "missing_ingredients", "condition_unmet", "unavailable", "failed_nav", "false_success", "partial", "already" })
         {
             var stock = new Dictionary<string, int> { ["39"] = scenario == "already" ? 1 : 0, ["40"] = scenario == "already" ? 10 : 0 };
             int moves = 0, crafts = 0, bows = 0;
@@ -2544,7 +2544,16 @@ static class ScriptTests
                 {
                     Check(args["name"]?.ToString() is "WoodenBow" or "WoodenArrow", "recipe lookup received a numeric item ID instead of its resolved name");
                     result = new JsonObject { ["recipes"] = new JsonArray(new JsonObject {
-                    ["can_craft_now"] = atStation && scenario != "unavailable", ["stations"] = new JsonArray("observed station") }) };
+                        ["can_craft_now"] = atStation && scenario != "unavailable",
+                        ["stations"] = new JsonArray(new JsonObject { ["tile"] = "WorkBenches" }),
+                        ["ingredients"] = new JsonArray(new JsonObject { ["have"] = scenario == "missing_ingredients" ? 0 : 10, ["need"] = 1 }),
+                        ["conditions"] = new JsonArray(new JsonObject { ["met"] = scenario != "condition_unmet" }) }) };
+                }
+                else if (name == "find_tiles")
+                {
+                    Check(scenario == "discover" && args["name"]?.ToString() == "WorkBenches",
+                        "craft batch searched for an unrelated station or searched without the ingredients and conditions");
+                    result = new JsonObject { ["tiles"] = new JsonArray(new JsonObject { ["x"] = 10, ["y"] = 20 }) };
                 }
                 else if (name == "nav_to")
                 {
@@ -2565,15 +2574,17 @@ static class ScriptTests
                 }
                 return Task.FromResult(result.ToJsonString());
             }
-            const string code = "return skill('craft_batch',0,{station:{x:10,y:20},items:[{item_type:39,count:1},{item_type:40,count:10}]});";
+            string code = "return skill('craft_batch',0,{"
+                + (scenario is "discover" or "missing_ingredients" or "condition_unmet" ? "" : "station:{x:10,y:20},")
+                + "items:[{item_type:39,count:1},{item_type:40,count:10}]});";
             Task<JsonObject> Run() => AgentScript.Run(code, 5, (_, _) => { }, Execute, _ => Task.CompletedTask, default,
                 programs: new JsonArray(ScriptLibrary.Example("craft_batch")));
             var report = await Run(); var value = report["value"];
-            bool success = scenario is "ready" or "approach" or "already";
+            bool success = scenario is "ready" or "approach" or "discover" or "already";
             Check(report["ok"]?.GetValue<bool>() == true && (value?["status"]?.ToString() == "completed") == success,
                 "craft batch hid unavailability or trusted reported crafting without inventory changes: " + scenario + " " + report);
-            Check(moves == (scenario is "approach" or "unavailable" or "failed_nav" ? 1 : 0)
-                && crafts == (scenario is "unavailable" or "failed_nav" or "already" ? 0 : scenario == "false_success" ? 1 : 2),
+            Check(moves == (scenario is "approach" or "discover" or "unavailable" or "failed_nav" ? 1 : 0)
+                && crafts == (scenario is "unavailable" or "failed_nav" or "already" or "missing_ingredients" or "condition_unmet" ? 0 : scenario == "false_success" ? 1 : 2),
                 "craft batch waited for a model, retried a failed station or repeated owned items: " + scenario);
             if (scenario == "partial")
             {

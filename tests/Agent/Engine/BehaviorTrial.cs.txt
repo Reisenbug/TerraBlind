@@ -4195,7 +4195,8 @@ public sealed partial class BehaviorTrial : ModSystem
             tool('act',{steps:[{keys:['left'],until:{frames:48}}]});
             const away=tool('recipe',{name:'WoodenBow'}).recipes.some(r=>r.can_craft_now);
             if(away)throw new Error('probe must begin outside crafting range');
-            const first=skill('craft_batch',0,input),second=skill('craft_batch',0,input);
+            const batch={items:input.items};
+            const first=skill('craft_batch',0,batch),second=skill('craft_batch',0,batch);
             return {first,second,counts:tool('gather_observe',{targets:input.items}).counts};
             """;
         var clock = Stopwatch.StartNew();
