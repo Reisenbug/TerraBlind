@@ -3553,15 +3553,19 @@ public static partial class AgentTools
                         bool cleanYield = Bool(result, "input_effects") && result["failure"] == null && PlainHandoff(value);
                         bool review = !Bool(result, "ok") || !cleanYield && value?["wake"] is JsonObject
                             || value?["status"]?.ToString() == "needs_review";
-                        if (RequiresContinuousGoal && !string.IsNullOrEmpty(scriptOwner) && !transientWorkflow && active == null
-                            && !hasFollowup && !scheduled)
+                        bool verifyQueuedYield = queuedScript && cleanYield && !review && Actions.HasQueuedSuccessor
+                            && Plan.RequiresNodeExecution && !Manual.On && !Main.LocalPlayer.dead && !Main.LocalPlayer.suffocating
+                            && workflow?.RequiresReconciliationFor(source) != true && !Watches.BlocksPreparedHandoffFor(scriptOwner);
+                        bool chooseSuccessor = RequiresContinuousGoal && !transientWorkflow && !hasFollowup && !scheduled;
+                        if (!string.IsNullOrEmpty(scriptOwner) && active == null && (verifyQueuedYield || chooseSuccessor))
                         {
                             var plan = Plan.Snapshot();
                             bool ready = plan["ready_steps"].AsArray().Any(id => id?.ToString() == scriptOwner);
                             bool verified = plan["steps"].AsArray().Any(step => Text(step.AsObject(), "id") == scriptOwner
                                 && Text(step.AsObject(), "status") == "completed")
                                 || ready && Bool(Plan.Advance(scriptOwner, AgentTaskEvidence.Measure), "verified");
-                            if (!Manual.On && !Main.LocalPlayer.dead && !Main.LocalPlayer.suffocating)
+                            if (verifyQueuedYield) result["verified_yield"] = verified;
+                            if (chooseSuccessor && !Manual.On && !Main.LocalPlayer.dead && !Main.LocalPlayer.suffocating)
                             {
                                 if (workflow?.RequiresReconciliationFor(source) == true || verified && !review)
                                     readySuccessor = NextPreparedNode(Plan.Snapshot(), allowPreparation: false);

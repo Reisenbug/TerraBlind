@@ -5451,6 +5451,47 @@ static class RuntimeTests
                     "a rejected queued node was counted as executed, or running work was missed");
                 Console.WriteLine($"DAG_QUEUE verified={verified} independent={independent} script={script} pause={pause} starts={starts} handoff_ms={result["handoff_ms"]}");
             }
+            foreach (string mode in new[] { "verified", "unverified", "review" })
+            {
+                AgentTools.Actions.Reset(); AgentTools.Plan.Reset(); AgentTools.Watches.Reset(); AgentTools.Workflows.Clear();
+                Game.LocalPlayer.statLifeMax = 80;
+                bool arrived = false;
+                int starts = 0;
+                HttpServerSystem.Handler = (path, _) =>
+                {
+                    if (path == "/nav_recede") { starts++; RecedingNav.Active = true; }
+                    if (path == "/nav_recede_done" && arrived && mode != "unverified") Game.LocalPlayer.statLifeMax = 100;
+                    return (200, path == "/nav_recede_done" ? new JsonObject { ["done"] = arrived }.ToJsonString()
+                        : "{\"accepted\":true}");
+                };
+                var plan = JsonNode.Parse("""
+                    {"goal":"prepared script handoff","mode":"dag","steps":[
+                      {"id":"travel","description":"travel","depends_on":[],
+                       "script":"tool('nav_to',{x:12,y:34}); return {status:'yield'};",
+                       "conditions":[{"kind":"permanent_health","count":100}]},
+                      {"id":"collect","description":"collect","depends_on":["travel"],
+                       "script":"return tool('nav_to',{x:16,y:34});","conditions":[{"kind":"item","type":191,"count":1}]}]}
+                    """).AsObject();
+                if (mode == "review") plan["steps"][0]["script"] = "tool('nav_to',{x:12,y:34}); return {status:'needs_review',reason:'check danger'};";
+                AgentTools.Plan.Create(plan, AgentTaskEvidence.Measure);
+                var first = JsonNode.Parse(await Execute(AgentTools.Execute("run_script", new JsonObject
+                    { ["task_node"] = "travel", ["background"] = true }, default)))["handle"].ToString();
+                await PumpUntil(() => starts == 1);
+                var queued = JsonNode.Parse(await Execute(AgentTools.Execute("action_queue", new JsonObject
+                {
+                    ["after_handle"] = first, ["task_node"] = "collect", ["tool"] = "run_script",
+                    ["args"] = new JsonObject { ["task_node"] = "collect" }
+                }, default)));
+                string next = queued["handle"].ToString();
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                arrived = true;
+                await PumpUntil(() => !AgentTools.Actions.HasPrimaryControl);
+                var result = await Execute(AgentTools.Actions.Query(next, 0, default));
+                Check(starts == (mode == "verified" ? 2 : 1)
+                    && result["status"].ToString() == (mode == "verified" ? "completed" : "blocked"),
+                    "queued successor did not respect the verified clean yield: " + mode + " " + result);
+                Console.WriteLine($"DAG_QUEUED_YIELD mode={mode} starts={starts} fixture_ms={timer.ElapsedMilliseconds}");
+            }
         }
         finally
         {

@@ -324,6 +324,7 @@ public sealed class ActionTasks
             status = result is JsonObject value && (value["error"] != null || value["ok"]?.ToString() == "false"
                 || entry.Tool == "run_script" && value["value"] is JsonObject returned
                     && ((returned["status"]?.ToString() == "yield"
+                            && value["verified_yield"]?.GetValue<bool>() != true
                             && (value["resume_saved_node"] is not JsonValue continuation
                                 || !continuation.TryGetValue<bool>(out bool resume) || !resume))
                         || returned["status"]?.ToString() is "needs_review" or "failed" or "stopped_short"
