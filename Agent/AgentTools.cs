@@ -585,6 +585,9 @@ public static partial class AgentTools
         ["uncovered_frames"] = uncoveredActionFrames, ["longest_gap_frames"] = longestUncoveredActionRun,
         ["gaps_over_1s"] = actionGapsOverOneSecond, ["gaps_over_2s"] = actionGapsOverTwoSeconds,
         ["longest_gap_ms"] = Math.Round(longestActionGapMs),
+        ["long_gaps_total_ms"] = Math.Round(totalLongActionGapMs
+            + (actionGapOverBudget && actionGapStartedAt is long start && lastActionFrameAt is long end
+                ? GapMilliseconds(end - start) : 0)),
         ["closed_long_gaps_total_ms"] = Math.Round(totalLongActionGapMs),
         ["closed_long_gaps_awaiting_model_ms"] = Math.Round(GapMilliseconds(closedGapModelTicks)),
         ["closed_long_gaps_computing_route_ms"] = Math.Round(GapMilliseconds(closedGapRouteTicks)),

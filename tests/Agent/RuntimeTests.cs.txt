@@ -5256,9 +5256,14 @@ static class RuntimeTests
             Frame(5030, computing: true);
             AgentTools.AuditActionFrame(false, false, false);
             Frame(7030, computing: true);
-            Check(AgentTools.ActionFrameAudit()["gaps_over_2s"].GetValue<int>() == 0,
+            Check(AgentTools.ActionFrameAudit()["gaps_over_2s"].GetValue<int>() == 0
+                && AgentTools.ActionFrameAudit()["long_gaps_total_ms"].GetValue<double>() == 0,
                 "a gap of exactly two seconds exceeded the budget");
             Frame(7050, computing: true);
+            var openGap = AgentTools.ActionFrameAudit();
+            Check(openGap["long_gaps_total_ms"].GetValue<double>() == 2020
+                && openGap["closed_long_gaps_total_ms"].GetValue<double>() == 0,
+                "an open long gap escaped the cumulative budget");
             Frame(7300, applied: true);
             Frame(7410, applied: true);
             Frame(9510, applied: true);
@@ -5269,6 +5274,7 @@ static class RuntimeTests
             Check(result["uncovered_frames"].GetValue<int>() == 4 && result["longest_gap_frames"].GetValue<int>() == 3
                 && result["gaps_over_1s"].GetValue<int>() == 4 && result["gaps_over_2s"].GetValue<int>() == 3
                 && result["longest_gap_ms"].GetValue<double>() == 2270
+                && result["long_gaps_total_ms"].GetValue<double>() == 6470
                 && result["closed_long_gaps_total_ms"].GetValue<double>() == 6470,
                 "audit missed a nav stall, an update stall, or the gap closing on the input frame: " + result);
             AgentTools.NewTask();

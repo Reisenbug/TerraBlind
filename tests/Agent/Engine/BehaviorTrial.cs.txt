@@ -7462,6 +7462,10 @@ public sealed partial class BehaviorTrial : ModSystem
 
     async Task SoloHostedQueenTrial()
     {
+        string gapBudget = Environment.GetEnvironmentVariable("TB_ACTION_GAP_BUDGET_MS");
+        int maximumLongGapMs = -1;
+        if (gapBudget != null && (!int.TryParse(gapBudget, out maximumLongGapMs) || maximumLongGapMs < 0))
+            throw new InvalidOperationException("TB_ACTION_GAP_BUDGET_MS must be a non-negative integer.");
         const string objective = "/goal 去丛林地下采集并使用生命水晶，把最大生命提高到300，顺路开箱。采集材料制作荆棘旋刃，找到天然蜂巢，在蜂巢里搭平台，召唤并使用荆棘旋刃击败蜂王。自己完成，主角色在出生点观察。";
         const string progressionObjective = "/goal 从零开始开荒，尽可能推进游戏进度。自行收集材料建基地并让 NPC 入住，探索并使用生命水晶，获取沿途宝藏，准备合适的武器、装备和场地后逐步击败 Boss。自行通过 wiki_search 和 wiki_page 核对 Boss、武器和召唤推荐。根据实地地形建造战斗平台，并在现有行动执行期间准备下一步。单个 Boss 被击败后继续推进。";
         bool freshProgression = Environment.GetEnvironmentVariable("TB_HOSTED_FRESH_PROGRESSION") == "1";
@@ -7774,6 +7778,10 @@ public sealed partial class BehaviorTrial : ModSystem
                     throw new InvalidOperationException("bot died in Queen Bee trial: " + report.ToJsonString());
                 if (requireContinuousAction && report["action_frame_audit"]?["gaps_over_2s"]?.GetValue<int>() != 0)
                     throw new InvalidOperationException("continuity audit missing or action pause exceeded two seconds: " + report.ToJsonString());
+                if (maximumLongGapMs >= 0 && report["action_frame_audit"]?["long_gaps_total_ms"] is not JsonValue)
+                    throw new InvalidOperationException("cumulative long-gap audit missing: " + report.ToJsonString());
+                if (maximumLongGapMs >= 0 && report["action_frame_audit"]["long_gaps_total_ms"].GetValue<double>() > maximumLongGapMs)
+                    throw new InvalidOperationException($"cumulative long-gap budget exceeded ({maximumLongGapMs} ms): " + report.ToJsonString());
                 if (report["observed_actor"]?.GetValue<int>() != setup.Bot.whoAmI)
                     throw new InvalidOperationException("agent state observed the wrong player");
                 if (!freshProgression && report["queen_defeated"].GetValue<bool>() && HostedQueenProof.Kills > 0
