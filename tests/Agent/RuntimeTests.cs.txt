@@ -6839,9 +6839,10 @@ static class RuntimeTests
                 (true, false, ""), (true, true, ""), (false, false, "use_item"), (false, false, "yield"),
                 (true, false, "yield"), (false, false, "refused_wait"), (true, true, "refused_wait"),
                 (false, false, "review"), (true, false, "review"), (false, true, "opportunity"), (true, true, "opportunity"),
-                (false, true, "opportunity_flight") })
+                (false, true, "opportunity_flight"), (false, true, "intent_segment"), (true, true, "intent_segment") })
             {
                 bool useItem = tail == "use_item";
+                bool intentSegment = tail == "intent_segment";
                 bool opportunity = tail is "opportunity" or "opportunity_flight", inFlight = tail == "opportunity_flight";
                 AgentTools.Actions.Reset(); AgentTools.Plan.Reset(); AgentTools.NewTask(); AgentTools.Workflows.Clear();
                 Game.LocalPlayer.statLifeMax = 100;
@@ -6852,7 +6853,10 @@ static class RuntimeTests
                     if (path == "/item_use" && useItem) Game.LocalPlayer.inventory[20].stack--;
                     if (path == "/item_use_status") return (200, """{"active":false,"outcome":"n/a"}""");
                     if (path == "/nav_recede") starts.Add(JsonNode.Parse(payload)["gx"].GetValue<int>());
-                    if (path == "/nav_recede_done" && finishFirst && verified && starts.Count == 1) Game.LocalPlayer.statLifeMax = 120;
+                    if (path == "/nav_recede_done" && finishFirst && verified && starts.Count == 1)
+                        Game.LocalPlayer.statLifeMax = intentSegment ? 110 : 120;
+                    if (path == "/nav_recede_done" && finishFirst && intentSegment && starts.Count == 2)
+                        Game.LocalPlayer.statLifeMax = 120;
                     return (200, path == "/nav_recede_done"
                         ? new JsonObject { ["done"] = finishFirst }.ToJsonString() : "{\"accepted\":true}");
                 };
@@ -6870,6 +6874,15 @@ static class RuntimeTests
                     plan["steps"][0]["script"] = "tool('nav_to',{x:12,y:34}); return tool('act',{steps:[{keys:[],until:{frames:150}}]});";
                 if (tail == "review")
                     plan["steps"][0]["script"] = "tool('nav_to',{x:12,y:34}); return tool('decision_point',{reason:'replan travel'});";
+                if (intentSegment)
+                    plan["steps"][0]["script"] = """
+                        return intents({max_actions:1,observe:()=>tool('get_state',{fields:['permanent_max_health']}),
+                          done:s=>s.permanent_max_health>=120,candidates:s=>{
+                            const x=s.permanent_max_health<110?12:16;
+                            return [{id:'route-'+x,description:'Follow prepared route',baseline:true,
+                              run:()=>tool('nav_to',{x,y:34}),verify:r=>r.done===true}];
+                          }});
+                        """;
                 if (useItem)
                 {
                     Game.LocalPlayer.inventory[20] = new Terraria.Item { type = 28, stack = 2, consumable = true, healLife = 50 };
@@ -6913,6 +6926,30 @@ static class RuntimeTests
                     finishFirst = true;
                     await PumpUntil(() => !AgentTools.Actions.HasPrimaryControl);
                     result = (await Execute(AgentTools.Actions.Query(result["handle"].ToString(), 0, default)))["result"];
+                }
+                if (intentSegment)
+                {
+                    Check(result["ok"]?.GetValue<bool>() == true && result["value"]?["reason"]?.ToString() == "intent_segment_complete"
+                        && result["handoff"]?["status"]?.ToString() == "prepared_handoff"
+                        && result["handoff"]?["next_node"]?.ToString() == "travel",
+                        $"ready intent continuation was reported as needing the model (background={background}): " + result);
+                    var handoff = System.Diagnostics.Stopwatch.StartNew();
+                    await PumpUntil(() =>
+                    {
+                        AgentTools.ContinuePreparedNode(default);
+                        return starts.Count >= 2;
+                    });
+                    long handoffMs = handoff.ElapsedMilliseconds;
+                    await PumpUntil(() =>
+                    {
+                        AgentTools.ContinuePreparedNode(default);
+                        return starts.Count >= 3 && !AgentTools.Actions.HasPrimaryControl;
+                    });
+                    Check(starts.SequenceEqual(new[] { 12, 16, 20 }) && handoffMs < 1000
+                        && AgentTools.Watches.TakeScriptReviews().Count == 0,
+                        "intent continuation replayed a route, stalled, or asked for review");
+                    Console.WriteLine($"INTENT_SEGMENT_HANDOFF background={background} elapsed_ms={handoffMs} model_calls=0");
+                    continue;
                 }
                 Check(result["ok"]?.GetValue<bool>() == true && result["handoff"]?["next_node"]?.ToString() == "collect"
                     && result["handoff"]["status"].ToString() == "prepared_handoff",

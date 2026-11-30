@@ -3638,6 +3638,9 @@ public static partial class AgentTools
                             {
                                 if (workflow?.RequiresReconciliationFor(source) == true || verified && !review)
                                     readySuccessor = NextPreparedNode(Plan.Snapshot(), allowPreparation: false);
+                                else if (!review && ready && workflow?.IntentContinuationReady(source) == true
+                                    && Plan.ExecutionRevision(scriptOwner) == recoveryRevision && !Watches.BlocksPreparedHandoffFor(scriptOwner))
+                                    readySuccessor = scriptOwner;
                                 else if (!review && ready && (ScriptProgress.BackgroundReview(value) || ScriptProgress.TypedDeferral(value))
                                     && UntriedReadySteps(plan).Any(step => step["id"]?.ToString() != scriptOwner))
                                     readySuccessor = TryDeferNode(scriptOwner, result);
