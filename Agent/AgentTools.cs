@@ -3458,9 +3458,9 @@ public static partial class AgentTools
                             else Stop();
                             return true;
                         }, cleanupToken), token, workflow,
-                        localEvents || singleToolObservation ? null : checkToken => NativeAgent.OnMain(() =>
-                            (queuedScript ? Watches.BlocksPreparedHandoffFor(scriptOwner) : Watches.BlocksRecoveryFor(scriptOwner))
-                                ? Watches.PendingForNode(scriptOwner, recoveryOnly: true, preparedHandoff: queuedScript) : null, checkToken),
+                        localEvents || singleToolObservation ? null : checkToken => Watches.PendingKnownEmpty
+                            ? Task.FromResult<JsonObject>(null)
+                            : NativeAgent.OnMain(() => Watches.ScriptBlocker(scriptOwner, queuedScript), checkToken),
                         referencesPrograms ? new ScriptLibrary(System.IO.Path.Combine(Main.SavePath, "TerraBlindAgent", "programs")).Callable() : null,
                         RecordSkills,
                         kind =>

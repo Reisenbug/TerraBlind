@@ -40,6 +40,25 @@ public sealed class AgentWatch
     readonly HashSet<string> verifiedCompletions = new();
     readonly HashSet<string> continuedAttempts = new();
     readonly Queue<JsonObject> pending = new();
+    volatile bool pendingKnownEmpty = true;
+    internal bool PendingKnownEmpty => pendingKnownEmpty;
+
+    void EnqueueNotice(JsonObject notice)
+    {
+        pendingKnownEmpty = false;
+        pending.Enqueue(notice);
+    }
+
+    internal JsonObject ScriptBlocker(string node, bool preparedHandoff)
+    {
+        if (pending.Count == 0)
+        {
+            pendingKnownEmpty = true;
+            return null;
+        }
+        return (preparedHandoff ? BlocksPreparedHandoffFor(node) : BlocksRecoveryFor(node))
+            ? PendingForNode(node, recoveryOnly: true, preparedHandoff: preparedHandoff) : null;
+    }
     readonly List<JsonObject> history = new();
     int issued, wakeCount;
     bool localDelivery;
@@ -64,7 +83,7 @@ public sealed class AgentWatch
             notice["wake_deferred"] = false;
             nextOpportunityReview = clock();
         }
-        pending.Enqueue((JsonObject)notice.DeepClone());
+        EnqueueNotice((JsonObject)notice.DeepClone());
     }
     public Guid BeginScriptDelivery()
     {
@@ -420,7 +439,7 @@ public sealed class AgentWatch
         if (deferred) value["wake_deferred"] = true;
         if (verified) value["deferred_reason"] = "completion_observed";
         if (continued) value["deferred_reason"] = "node_execution_continued";
-        pending.Enqueue(value); history.Add((JsonObject)value.DeepClone());
+        EnqueueNotice(value); history.Add((JsonObject)value.DeepClone());
         if (kind == "nearby_chest")
             DiagLog.Write($"[chest-trace] queued chest={key} id={issued} deferred={deferred} script_delivery={LocalDelivery}");
     }
@@ -475,6 +494,7 @@ public sealed class AgentWatch
             if (item["kind"]?.ToString() == "nearby_chest")
                 DiagLog.Write($"[chest-trace] dequeued chest={item["key"]} id={item["id"]} script_delivery={LocalDelivery} assessment={item["assessment"]}");
         }
+        pendingKnownEmpty = pending.Count == 0;
         return result;
     }
     static int ReviewPriority(JsonObject item) => item["kind"]?.ToString() is "low_health" or "suffocating" or "player_died" or "boss_appeared" or "boss_warning" or "decision_point" or "execution_gap" or "honey_slowdown" or "lava_protection_expiring" or "ammo_low"
@@ -566,7 +586,7 @@ public sealed class AgentWatch
             value["script_review"] = true;
             scriptReviews.Enqueue((JsonObject)value.DeepClone());
         }
-        pending.Enqueue(value); history.Add((JsonObject)value.DeepClone());
+        EnqueueNotice(value); history.Add((JsonObject)value.DeepClone());
         return (JsonObject)value.DeepClone();
     }
 
@@ -586,7 +606,7 @@ public sealed class AgentWatch
             value["script_review"] = true;
             scriptReviews.Enqueue((JsonObject)value.DeepClone());
         }
-        pending.Enqueue(value); history.Add((JsonObject)value.DeepClone());
+        EnqueueNotice(value); history.Add((JsonObject)value.DeepClone());
         return new JsonObject { ["status"] = deferred ? "deferred" : "queued", ["event_id"] = issued };
     }
 
@@ -614,7 +634,7 @@ public sealed class AgentWatch
         var value = new JsonObject { ["id"] = ++issued, ["kind"] = "execution_gap",
             ["reported_evidence"] = evidence.DeepClone() };
         if (node != null) value["task_node"] = node;
-        pending.Enqueue(value);
+        EnqueueNotice(value);
         history.Add((JsonObject)value.DeepClone());
     }
 

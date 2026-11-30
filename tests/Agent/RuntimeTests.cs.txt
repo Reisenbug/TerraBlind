@@ -1625,13 +1625,15 @@ static class RuntimeTests
     static void TestInventoryNotice()
     {
         var watch = new AgentWatch(); watch.EnsureDefaults();
+        Check(watch.PendingKnownEmpty, "empty watcher required a script boundary round trip");
         watch.Observe(new JsonObject { ["hp"] = 100, ["dead"] = false, ["inventory_full"] = true });
         Check(watch.HasPending && !watch.HasInterrupting && watch.HasAdvisories,
             "full inventory stopped movement instead of requesting parallel review");
         Check(watch.Advisories().Any(e => e["kind"]?.ToString() == "inventory_full") && !watch.HasAdvisories,
             "inventory advisory was lost or repeatedly requested review");
         watch.Observe(new JsonObject { ["hp"] = 100, ["dead"] = false, ["suffocating"] = true });
-        Check(watch.HasInterrupting, "inventory advisory weakened actual suffocation handling");
+        Check(watch.HasInterrupting && !watch.PendingKnownEmpty && watch.ScriptBlocker("travel", preparedHandoff: true) != null,
+            "inventory advisory weakened actual suffocation handling");
         watch.Observe(new JsonObject { ["hp"] = 0, ["dead"] = true });
         watch.ResolveSurvivalNotices(dead: true, suffocating: false);
         Check(watch.HasRecoveryBlocker, "death released execution before respawn");
@@ -1640,6 +1642,7 @@ static class RuntimeTests
         watch.ResolveSurvivalNotices(dead: false, suffocating: false);
         Check(!watch.HasRecoveryBlocker && watch.Take().Any(e => e["kind"]?.ToString() == "player_died"
             && e["wake_deferred"]?.GetValue<bool>() == true), "resolved death still blocked recovery or lost its evidence");
+        Check(watch.PendingKnownEmpty, "drained watcher kept the script boundary on the main thread");
         Console.WriteLine("PASS: full inventory requests parallel review while movement and safety handling remain active");
     }
 
