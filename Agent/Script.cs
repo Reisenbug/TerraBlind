@@ -311,6 +311,9 @@ public static class AgentScript
             ["description"] = "只读观察附近普通敌怪、弹幕和快捷栏武器检查。forecast:true配合context和destination后台推演候选。所有移动在同一comparison_frames内比较伤害、直线目标距离变化、匀速威胁相交和射界；follow_route只预测已知控制段，之后导航标记未知。safe_landing另检查换位动作的完整落地过程。act携combat_candidate引用表达移动与武器意图；宿主保持原动作运行，同时从当前位置重算该动作，通过校验后交接并逐帧检测偏离。follow_route组合用set_combat更新武器。",
             ["parameters"] = new JsonObject { ["type"] = "object", ["properties"] = new JsonObject
                 { ["radius"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1, ["maximum"] = 60 },
+                  ["fields"] = new JsonObject { ["type"] = "array", ["minItems"] = 1,
+                    ["items"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("tick", "player", "cover_candidates") },
+                    ["description"] = "仅需角色、当前tick或掩体候选时可单独查询。推演使用完整战斗观察。" },
                   ["forecast"] = new JsonObject { ["type"] = "boolean" }, ["context"] = new JsonObject { ["type"] = "string" },
                   ["destination"] = new JsonObject { ["type"] = "object", ["properties"] = new JsonObject {
                     ["x"] = new JsonObject { ["type"] = "integer" }, ["y"] = new JsonObject { ["type"] = "integer" } }, ["required"] = new JsonArray("x", "y") } } }

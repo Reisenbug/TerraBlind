@@ -5133,6 +5133,15 @@ static class ScriptTests
                 return JsonNode.Parse(await pending).AsObject();
             }
             var fullState = await Call("get_state", new JsonObject());
+            var fullCombat = await Call("combat_assess", new JsonObject { ["radius"] = 25 });
+            var focusedCombat = await Call("combat_assess", new JsonObject
+                { ["radius"] = 25, ["fields"] = new JsonArray("player", "cover_candidates") });
+            Check(focusedCombat.Count == 2 && JsonNode.DeepEquals(focusedCombat["player"], fullCombat["player"])
+                && JsonNode.DeepEquals(focusedCombat["cover_candidates"], fullCombat["cover_candidates"]),
+                "focused combat changed the player record or cover proof: " + focusedCombat);
+            var tickOnly = await Call("combat_assess", new JsonObject { ["fields"] = new JsonArray("tick") });
+            Check(tickOnly.Count == 1 && tickOnly["tick"]?.GetValue<ulong>() == Terraria.Main.GameUpdateCount,
+                "current tick query returned a full battle scene or stale time: " + tickOnly);
             var focused = await Call("get_state", new JsonObject { ["fields"] = new JsonArray("agent", "inventory_slots", "permanent_max_health") });
             Check(focused.Count == 4 && focused["snapshot_tick"] != null
                 && JsonNode.DeepEquals(focused["inventory_slots"], fullState["inventory_slots"])

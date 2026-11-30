@@ -31,7 +31,7 @@ public sealed class ScriptLibrary
             const {x,tiles,tile_name='Rope'}=input??{};
             if(!Number.isInteger(x)||!Number.isInteger(tiles)||tiles<1||tiles>12)
               return {error:'invalid_rope_target'};
-            const p=tool('combat_assess',{radius:1}).player;
+            const p=tool('combat_assess',{fields:['player']}).player;
             const column=Math.floor((p.pos.x+p.size_pixels.width/2)/16);
             const head=Math.floor((p.pos.y-8)/16);
             if(Math.abs(x-column)>1) return {error:'rope_requires_approach',x,head};
@@ -793,7 +793,7 @@ public sealed class ScriptLibrary
                 const used=tool('use_item',{slot:recall.slot,x,y,duration_ticks:120});
                 const after=used.state?.pos;
                 if(used.verified===true||!!after&&Math.hypot(after.x-x,after.y-y)>16){
-                  recallCompletedAt=tool('combat_assess',{radius:1}).tick??c.tick;
+                  recallCompletedAt=tool('combat_assess',{fields:['tick']}).tick??c.tick;
                   recallLanding=after??null;
                 }
               }
@@ -1175,7 +1175,7 @@ public sealed class ScriptLibrary
                 selected_plan:plan,model_ms:r.result.elapsed_ms}}:null;
             let applied;
             if(cover){
-              const fresh=tool('combat_assess',{radius:25}).cover_candidates?.find(p=>p.id===cover.id);
+              const fresh=tool('combat_assess',{radius:25,fields:['cover_candidates']}).cover_candidates?.find(p=>p.id===cover.id);
               if(!fresh) applied={error:'cover_candidate_changed'};
               else{
                 const built=tool('place_at',fresh.action);

@@ -3156,6 +3156,24 @@ public static partial class AgentTools
             case "combat_assess":
                 return (await NativeAgent.OnMain(() =>
                 {
+                    if (args["fields"] is JsonArray fields)
+                    {
+                        if (fields.Count == 0 || Bool(args, "forecast") || Bool(args, "passing_chests") || args["terrain_radius"] != null)
+                            throw new ArgumentException("combat_assess fields不能与forecast、passing_chests或terrain_radius一起使用。");
+                        int radius = Int(args, "radius", 25);
+                        if (radius is < 1 or > 60) throw new ArgumentException("radius需要1..60格。");
+                        var player = Main.LocalPlayer;
+                        var observation = new JsonObject();
+                        foreach (string field in fields.Select(field => field.GetValue<string>()).Distinct())
+                            observation[field] = field switch
+                            {
+                                "tick" => JsonValue.Create(Main.GameUpdateCount),
+                                "player" => CombatPlayer(player),
+                                "cover_candidates" => CoverCandidates(player, radius),
+                                _ => throw new ArgumentException("未知combat_assess字段：" + field)
+                            };
+                        return observation;
+                    }
                     var scene = CombatAssessment(Int(args, "radius", 25));
                     if (Bool(args, "passing_chests")) scene["passing_chests"] = PassingChestCandidates(Main.LocalPlayer);
                     if (args["terrain_radius"] != null) scene["terrain"] = TerrainInspection.Read(Int(args, "terrain_radius"));
@@ -5617,6 +5635,18 @@ public static partial class AgentTools
         return new JsonObject { ["error"] = "fishing_input_not_confirmed", ["state"] = await NativeAgent.OnMain(FishingStatus, token) };
     }
 
+    static JsonObject CombatPlayer(Player p) => new()
+    {
+        ["hp"] = p.statLife, ["max_hp"] = p.statLifeMax2,
+        ["near_recall_destination"] = NearRecallDestination(p),
+        ["life_regen_raw"] = p.lifeRegen, ["suffocating"] = p.suffocating,
+        ["pos"] = new JsonObject { ["x"] = p.position.X, ["y"] = p.position.Y },
+        ["velocity"] = new JsonObject { ["x"] = p.velocity.X, ["y"] = p.velocity.Y },
+        ["size_pixels"] = new JsonObject { ["width"] = p.width, ["height"] = p.height },
+        ["controls"] = new JsonObject { ["left"] = p.controlLeft, ["right"] = p.controlRight, ["jump"] = p.controlJump },
+        ["extra_jump_available"] = p.AnyExtraJumpUsable(), ["wing_time"] = p.wingTime
+    };
+
     internal static JsonObject CombatAssessment(int radius)
     {
         if (radius is < 1 or > 60) throw new ArgumentException("radius需要1..60格。");
@@ -5647,15 +5677,7 @@ public static partial class AgentTools
             ["navigation_options"] = AgentNavigationIntent.Options(),
             ["boss_present"] = Main.npc.Any(n => n != null && n.active && n.boss
                 && Microsoft.Xna.Framework.Vector2.Distance(n.Center, p.Center) < 3200),
-            ["player"] = new JsonObject { ["hp"] = p.statLife,
-                ["max_hp"] = p.statLifeMax2,
-                ["near_recall_destination"] = NearRecallDestination(p),
-                ["life_regen_raw"] = p.lifeRegen, ["suffocating"] = p.suffocating,
-                ["pos"] = new JsonObject { ["x"] = p.position.X, ["y"] = p.position.Y },
-                ["velocity"] = new JsonObject { ["x"] = p.velocity.X, ["y"] = p.velocity.Y },
-                ["size_pixels"] = new JsonObject { ["width"] = p.width, ["height"] = p.height },
-                ["controls"] = new JsonObject { ["left"] = p.controlLeft, ["right"] = p.controlRight, ["jump"] = p.controlJump },
-                ["extra_jump_available"] = p.AnyExtraJumpUsable(), ["wing_time"] = p.wingTime },
+            ["player"] = CombatPlayer(p),
             ["projectiles"] = new JsonArray(Main.projectile.Where(shot => shot != null && shot.active && shot.hostile && shot.damage > 0
                 && Microsoft.Xna.Framework.Vector2.Distance(shot.Center, p.Center) <= radius * 16)
                 .OrderBy(shot => Microsoft.Xna.Framework.Vector2.Distance(shot.Center, p.Center)).Take(12)
