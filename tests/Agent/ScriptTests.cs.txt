@@ -4287,10 +4287,11 @@ static class ScriptTests
         Check(entries.Count == 11 && entries.All(t => t["function"]["name"].ToString() is "run_script" or "task_plan" or "get_state" or "say" or "ask" or "game_api" or "terrain_map" or "ui_snapshot" or "ui_click" or "action_query" or "script_program")
             && definitions.Any(t => t["function"]["name"].ToString() == "gather"), "script entry selection mutated or leaked game tools");
         string instructions = AgentScript.Instructions("original-system", definitions);
-        Check(instructions.Contains("original-system") && instructions.Contains("\ngather: ")
+        string index = string.Join(", ", definitions.Select(t => t["function"]["name"].ToString()));
+        Check(instructions.Contains("original-system") && instructions.EndsWith(index, StringComparison.Ordinal)
             && !instructions.Contains("\"parameters\":"), "script API index omitted names or still embeds all schemas");
         var description = definitions.First(t => t["function"]["name"].ToString() == "gather")["function"]["description"].ToString();
-        Check(instructions.Contains(description.Split('。')[0]), "model API index expanded Chinese into escape text");
+        Check(!instructions.Contains(description.Split('。')[0]), "script API index repeated API documentation");
         var requestedApi = AgentScript.DescribeApi(definitions, JsonNode.Parse("{\"names\":[\"gather\",\"action_control\"]}").AsObject());
         Check(requestedApi["tools"].AsArray().Count == 2 && JsonNode.DeepEquals(requestedApi["tools"][0],
             definitions.First(t => t["function"]["name"].ToString() == "gather")["function"]), "API lookup lost full constraints or parameters");
