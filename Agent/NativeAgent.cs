@@ -35,6 +35,7 @@ public class NativeAgent : ModSystem
     CodexAgent _codex;
     CancellationTokenSource _cancel;
     volatile bool openingModelCall;
+    volatile string modelPhase;
     (float X, float Y) auditedPosition;
     bool auditedPositionKnown;
     bool auditedPlayerWasDead;
@@ -85,7 +86,8 @@ public class NativeAgent : ModSystem
     internal static bool Processing => _instance?._running?.IsCompleted == false
         && _instance._cancel?.IsCancellationRequested == false && _instance._answer == null;
     internal static bool WorkPending => _instance?._pending != null || Processing;
-    internal static bool AwaitingDecision => Processing && status is "waiting for model" or "waiting for decision" or "continuing goal" or "running script_events";
+    internal static string ModelPhase => _instance?.modelPhase ?? "local";
+    internal static bool AwaitingDecision => Processing && ModelPhase == "awaiting_model";
     internal static Func<TimeSpan> FrozenTime = () => TimeSpan.Zero;
     internal static int WorldWaiters;
     internal static JsonArray ObserveTiles(Player player)
@@ -1058,20 +1060,27 @@ public class NativeAgent : ModSystem
                     ReceivedModelReply();
                     MainQueue.Enqueue(() => { if (!token.IsCancellationRequested) AgentChat.Say(text); });
                 }
-                Task<string> ExecuteFromModel(string tool, JsonObject args, CancellationToken ct)
+                async Task<string> ExecuteFromModel(string tool, JsonObject args, CancellationToken ct)
                 {
                     ReceivedModelReply();
-                    return AgentTools.Execute(tool, args, ct);
+                    modelPhase = "tool:" + tool;
+                    try { return await AgentTools.Execute(tool, args, ct); }
+                    finally { modelPhase = "awaiting_model"; }
                 }
                 string input = goal + (goalOptions?["resume_previous"]?.GetValue<bool>() == true
                     ? "\n已重新进入存档。先用当前游戏状态核对以前的进度，按实际缺口继续原目标。" : "")
                     + "\n现状：" + state;
                 while (true)
                 {
-                    if (useCodex)
-                        await codex.RunAsync(input, codexPath, cwd, codexModel, system, entrySchemas, ExecuteFromModel, Say, token, goalOptions);
-                    else
-                        await _conversation.RunAsync(input, url, key, model, system, entrySchemas, ExecuteFromModel, Say, token);
+                    modelPhase = "awaiting_model";
+                    try
+                    {
+                        if (useCodex)
+                            await codex.RunAsync(input, codexPath, cwd, codexModel, system, entrySchemas, ExecuteFromModel, Say, token, goalOptions);
+                        else
+                            await _conversation.RunAsync(input, url, key, model, system, entrySchemas, ExecuteFromModel, Say, token);
+                    }
+                    finally { modelPhase = null; }
                     ReceivedModelReply();
 
                     while (true)

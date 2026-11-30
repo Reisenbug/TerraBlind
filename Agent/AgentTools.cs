@@ -497,7 +497,7 @@ public static partial class AgentTools
                 actionGapOverBudget = true;
                 actionGapsOverTwoSeconds++;
                 DiagLog.Write($"[action_gap_over_2s] tick={tick} elapsed_ms={elapsed:0} node={Plan.Snapshot()["current_step"]}"
-                    + $" handle={Actions.PrimaryHandle} route_computing={computingRoute} status={NativeAgent.Status}");
+                    + $" handle={Actions.PrimaryHandle} route_computing={computingRoute} status={NativeAgent.Status} model_phase={NativeAgent.ModelPhase}");
             }
         }
         if (actionApplied || firstModelCall)
