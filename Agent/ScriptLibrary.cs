@@ -1147,22 +1147,23 @@ public sealed class ScriptLibrary
                     terrain:'Ask the Agent to change local terrain or the approach plan to make progress.'}}}});
             const move=(plan,forecast)=>tool('act',{steps:[{keys:['right'],until:{frames:1}}],combat_candidate:{
               context:input.context,forecast_id:forecast,plan_id:plan.id}});
-            if(r.status==='pending'||r.status==='ready'&&r.request_id===input.last_request){
+            const failed=r.status==='failed';
+            if(failed&&r.request_id!==input.last_request)
+              print({decision:'combat',request:r.request_id,error:r.result.error,model_ms:r.result.elapsed_ms});
+            if(failed||r.status==='pending'||r.status==='ready'&&r.request_id===input.last_request){
+              const request=failed?r.request_id:input.last_request;
               const prior=input.intent;
               const continued=prior?.context===input.context&&Date.now()<prior.expires
                 ?plans.find(p=>p.id===prior.choice&&p.movement!=='follow_route'&&p.movement_available):null;
-              if(!continued)return {status:r.status,intent:null};
+              if(!continued)return {status:r.status,intent:null,...(failed?{request_id:request,error:r.result.error}:{})};
               const applied=move(continued,f.id);
-              if(applied.status==='combat_preparing')return {status:applied.status,request_id:input.last_request,intent:prior,applied:false};
-              print({decision:'combat',request:input.last_request,choice:continued.id,retained:true,status:r.status,
+              if(applied.status==='combat_preparing')return {status:applied.status,request_id:request,intent:prior,applied:false};
+              print({decision:'combat',request,choice:continued.id,retained:true,status:r.status,
                 action:applied.error??applied.outcome,execution_forecast_id:applied.execution_forecast_id});
-              return {status:r.status,request_id:input.last_request,choice:continued.id,retained:true,
+              return {status:r.status,request_id:request,choice:continued.id,retained:true,
                 applied:!applied.error,error:applied.error??null,intent:applied.error?null:prior};
             }
             const record={decision:'combat',request:r.request_id,request_age_ms:r.request_age_ms,ready_wait_ms:r.ready_wait_ms,model_ms:r.result.elapsed_ms};
-            if(r.status==='failed'){
-              print({...record,error:r.result.error});return {request_id:r.request_id,error:r.result.error};
-            }
             const choice=r.result.answers.response.choice;
             const cover=r.input_state.covers?.find(p=>p.id===choice);
             const plan=r.input_state.plans.find(p=>p.id===choice);

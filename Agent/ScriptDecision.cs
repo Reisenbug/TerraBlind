@@ -131,14 +131,16 @@ public sealed class ScriptDecisionChannels
                 JsonObject answer;
                 try { answer = current.Pending.GetAwaiter().GetResult(); }
                 catch (Exception error) { answer = new JsonObject { ["error"] = "jev_request_failed", ["detail"] = error.GetBaseException().Message }; }
+                double requestAge = Stopwatch.GetElapsedTime(current.Started).TotalMilliseconds;
                 current.Answer = new JsonObject { ["request_id"] = current.Sequence,
-                    ["request_age_ms"] = Stopwatch.GetElapsedTime(current.Started).TotalMilliseconds,
+                    ["request_age_ms"] = requestAge,
                     ["input_state"] = current.Input.DeepClone(), ["result"] = answer.DeepClone() };
                 current.AnswerStarted = current.Started;
                 current.AnswerCompletedAt = current.CompletedAt;
                 DiagLog.Write("[script_decision_channel] " + new JsonObject { ["channel"] = name, ["context"] = context,
                     ["request_id"] = current.Sequence, ["request_age_ms"] = current.Answer["request_age_ms"].DeepClone(),
                     ["ready_wait_ms"] = current.CompletedAt == 0 ? null : Stopwatch.GetElapsedTime(current.CompletedAt).TotalMilliseconds,
+                    ["delivery"] = requestAge > maxAge ? "expired" : answer["error"] == null ? "ready" : "failed",
                     ["result"] = answer.DeepClone() }.ToJsonString());
                 current.Pending = null;
             }
@@ -146,7 +148,7 @@ public sealed class ScriptDecisionChannels
             if (current.Answer != null)
             {
                 double age = Stopwatch.GetElapsedTime(current.AnswerStarted).TotalMilliseconds;
-                if (age <= maxAge || current.Answer["result"]?["error"] != null)
+                if (age <= maxAge)
                 {
                     result = (JsonObject)current.Answer.DeepClone(); result["request_age_ms"] = age;
                     result["ready_wait_ms"] = current.AnswerCompletedAt == 0 ? null : Stopwatch.GetElapsedTime(current.AnswerCompletedAt).TotalMilliseconds;
