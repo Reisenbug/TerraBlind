@@ -1087,6 +1087,7 @@ public sealed partial class BehaviorTrial : ModSystem
         if (Environment.GetEnvironmentVariable("TB_WORKSTATION_REPLAY") == "1") { await WorkstationReplay(); return; }
         if (Environment.GetEnvironmentVariable("TB_MINING_SPEED_TRIAL") == "1") { await MiningSpeedTrial(); return; }
         if (Environment.GetEnvironmentVariable("TB_ATOMIC_POLICY_TRIAL") == "1") { await AtomicPolicyTrial(); return; }
+        if (Environment.GetEnvironmentVariable("TB_PLACE_OVERLAP_TRIAL") == "1") { await PlaceOverlapTrial(); return; }
         if (Environment.GetEnvironmentVariable("TB_PASSING_CRYSTAL_TRIAL") == "1") { await PassingCrystalTrial(); return; }
         if (HostedQueenRun) { await SoloHostedQueenTrial(); return; }
         if (Environment.GetEnvironmentVariable("TB_OPEN_ITEM_PROBE") == "1")
@@ -3984,6 +3985,49 @@ public sealed partial class BehaviorTrial : ModSystem
         if (pickup["outcome"]?.ToString() != "enough" || pickupReport["actual"].GetValue<int>() != 1)
             throw new Exception("native pickup failed to close the remaining distance: " + pickupReport);
         Console.WriteLine("DROP_PICKUP_NATIVE_PASS " + pickupReport.ToJsonString());
+    }
+
+    async Task PlaceOverlapTrial()
+    {
+        int x = Main.spawnTileX + 30, ground = Main.spawnTileY + 5;
+        await OnMain(() =>
+        {
+            NativeAgent.Stop(); AgentTools.NewTask();
+            Manual.On = false;
+            Combat.Enabled = Dodge.Enabled = false;
+            for (int tx = x - 8; tx <= x + 8; tx++)
+            for (int ty = ground - 6; ty <= ground; ty++)
+            {
+                var tile = Main.tile[tx, ty]; tile.ClearEverything();
+                if (ty == ground) { tile.HasTile = true; tile.TileType = TileID.Stone; }
+            }
+            var p = Main.LocalPlayer;
+            p.inventory[2].SetDefaults(ItemID.DirtBlock); p.inventory[2].stack = 20;
+            p.position = new Vector2(x * 16 + 2, ground * 16 - p.height);
+            p.velocity = Vector2.Zero;
+            p.fallStart = p.fallStart2 = (int)(p.position.Y / 16);
+            return true;
+        });
+        var start = await OnMain(() => Main.GameUpdateCount);
+        var result = await Call("run_script", new JsonObject { ["code"] = $$$"""
+            const place={x:{{{x}}},y:{{{ground - 1}}},item:"{{{ItemID.DirtBlock}}}",local:true};
+            const first=tool('place_at',place);
+            const afterFirst=tool('get_state',{fields:['player']}).snapshot_tick;
+            if(first.cells?.[0]?.reason!=='player_overlap'&&first.cells?.[0]?.reason!=='rejected')
+              return {first,afterFirst};
+            const move=tool('act',{steps:[{keys:['left'],until:{moved:{dx:-2,dy:0} } }]});
+            const retry=tool('place_at',place);
+            return {first,afterFirst,move,retry};
+            """ });
+        var value = result["value"] as JsonObject;
+        var proof = new JsonObject { ["start_tick"] = start, ["result"] = result.DeepClone() };
+        File.WriteAllText(Path.Combine(Main.SavePath, "place-overlap.json"), proof.ToJsonString());
+        if (value?["first"]?["cells"]?[0]?["reason"]?.ToString() != "player_overlap"
+            || value["afterFirst"].GetValue<uint>() - start > 12
+            || value["retry"]?["cells"]?[0]?["verified"]?.GetValue<bool>() != true
+            || !await OnMain(() => Main.tile[x, ground - 1].HasTile && Main.tile[x, ground - 1].TileType == TileID.Dirt))
+            throw new Exception("Overlapping placement did not return early and recover on the original cell: " + value);
+        Console.WriteLine("PLACE_OVERLAP_PASS frames=" + (value["afterFirst"].GetValue<uint>() - start));
     }
 
     async Task AtomicPolicyTrial()

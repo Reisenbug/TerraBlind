@@ -678,6 +678,7 @@ namespace TerraBlind
     public static class PlaceAction
     {
         public static bool IsRunning;
+        internal static bool BlockedByStationaryActor(string item, int x, int y) => false;
         public static int FindSlotById(int type) => Array.FindIndex(Terraria.Main.LocalPlayer.inventory, item => !item.IsAir && item.type == type);
     }
     public static class BridgeBuilder

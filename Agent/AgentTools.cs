@@ -6047,7 +6047,15 @@ public static partial class AgentTools
             var payload = new JsonObject { ["item"] = Text(args, "item") };
             if (args["x"] != null && args["y"] != null)
                 payload["world"] = new JsonArray(Int(args, "x") + i * Int(args, "step_x"), Int(args, "y") + i * Int(args, "step_y"));
-            var result = await Call(local ? "/place_at" : "/place_anywhere", payload, token);
+            var result = await NativeAgent.OnMain(() =>
+            {
+                if (local && payload["world"] is JsonArray target
+                    && PlaceAction.BlockedByStationaryActor(Text(payload, "item"), target[0].GetValue<int>(), target[1].GetValue<int>()))
+                    return new JsonObject { ["error"] = "placement_player_overlap", ["outcome"] = "blocked", ["reason"] = "player_overlap",
+                        ["world"] = target.DeepClone(), ["stopped_at"] = target.DeepClone(), ["verified"] = false,
+                        ["detail"] = "The stationary player overlaps the target. Move clear and retry the same cell." };
+                return CallOnMain(local ? "/place_at" : "/place_anywhere", payload, token);
+            }, token);
             var placement = (JsonObject)result.DeepClone();
             var progress = new NavigationProgress();
             if (!Rejected(result)) result = await Wait(local ? "/place_at_status" : "/place_anywhere_status", "running",
