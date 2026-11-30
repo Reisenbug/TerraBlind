@@ -18,6 +18,7 @@ public sealed class GameGather : IGatherWorld
     readonly Dictionary<int, (Item Entity, int Generation)> observedDrops = new();
     int dropGeneration;
     int npcGeneration;
+    bool observedSources;
     public GameGather(GatherTarget[] targets, GatherArea area = null, bool approachObservedEnemies = false)
     {
         _targets = targets;
@@ -27,17 +28,22 @@ public sealed class GameGather : IGatherWorld
 
     public Task<JsonObject> Observe(CancellationToken token) => Observe(token, reactive: true);
 
+    static int InventoryCount(Player player, int itemType) =>
+        player.inventory.Where(i => !i.IsAir && i.type == itemType).Sum(i => i.stack);
+
     internal async Task<JsonObject> Observe(CancellationToken token, bool reactive)
     {
         if (reactive) await AgentTools.ReactAtBoundary(token, context: new JsonObject {
-            ["tool"] = "gather", ["phase"] = "observe_sources" });
+            ["tool"] = "gather", ["phase"] = "observe_sources" },
+            stillRelevant: () => !observedSources || _targets.Any(t => InventoryCount(Main.LocalPlayer, t.ItemType) < t.Count));
+        observedSources |= reactive;
         var scene = await NativeAgent.OnMain(() =>
         {
             var p = Main.LocalPlayer;
             var counts = new JsonObject(); var candidates = new JsonArray(); var itemSpace = new JsonObject();
             foreach (var target in _targets)
             {
-                counts[target.ItemType.ToString()] = p.inventory.Where(i => !i.IsAir && i.type == target.ItemType).Sum(i => i.stack);
+                counts[target.ItemType.ToString()] = InventoryCount(p, target.ItemType);
                 var sample = new Item(); sample.SetDefaults(target.ItemType);
                 itemSpace[target.ItemType.ToString()] = p.ItemSpace(sample).CanTakeItem;
                 for (int i = 0; i < Main.maxItems; i++)

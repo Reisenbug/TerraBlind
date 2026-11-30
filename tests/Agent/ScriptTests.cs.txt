@@ -662,7 +662,11 @@ static class ScriptTests
             }
             var configured = JsonNode.Parse(await Pump(AgentTools.Execute("task_policy", new JsonObject {
                 ["operation"] = "set", ["expected_revision"] = 0, ["code"] =
-                "on('tick',e=>{if(e.execution?.tool==='fight')tool('say',{text:'gather-combat-tick'});return {handled:true};});" }, default)));
+                """
+                on('tick',e=>{if(e.execution?.tool==='fight')tool('say',{text:'gather-combat-tick'});return {handled:true};});
+                on('nearby_drop',e=>{if(e.execution?.phase==='observe_sources')tool('say',{text:'gather-drop-reaction'});return {handled:true};});
+                tool('watch',{events:['nearby_drop']});
+                """ }, default)));
             Check(configured["active"]?.GetValue<bool>() == true, "gather reaction policy was not installed: " + configured);
             var world = new GameGather(new[] { new GatherTarget(209, 1, Array.Empty<string>(), new[] { 42 }) });
             var observed = await Pump(world.Observe(default));
@@ -677,6 +681,18 @@ static class ScriptTests
                 Check(terminal.IsRunning && terminal.ElapsedMilliseconds < 150,
                     "gather held completed combat until the next fixed sample: " + terminal.ElapsedMilliseconds + "ms");
                 Console.WriteLine($"GATHER_COMBAT_HANDOFF terminal_to_return_ms={terminal.ElapsedMilliseconds} model_calls=0");
+                player.inventory[0] = new Terraria.Item { type = 209, stack = 1 };
+                AgentTools.Watches.Emit("nearby_drop", "gather-terminal-drop", new JsonObject());
+                var complete = await Pump(world.Observe(default));
+                Check(complete["counts"]["209"].GetValue<int>() == 1
+                    && !AgentChat.Messages.Skip(messages).Contains("gather-drop-reaction"),
+                    "gather ran a source reaction after the inventory met the target");
+                player.inventory[0].stack = 0;
+                var incomplete = await Pump(world.Observe(default));
+                Check(incomplete["counts"]["209"].GetValue<int>() == 0
+                    && AgentChat.Messages.Skip(messages).Contains("gather-drop-reaction"),
+                    "gather lost the pending reaction before source observation resumed");
+                Console.WriteLine("PASS: gather returns satisfied inventory before delivering pending source reactions");
             }
         }
         finally

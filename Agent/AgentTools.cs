@@ -3078,7 +3078,8 @@ public static partial class AgentTools
     }
 
     internal static async Task ReactAtBoundary(CancellationToken token,
-        Func<CancellationToken, Task> pause = null, Func<CancellationToken, Task> resume = null, JsonObject context = null)
+        Func<CancellationToken, Task> pause = null, Func<CancellationToken, Task> resume = null,
+        JsonObject context = null, Func<bool> stillRelevant = null)
     {
         var local = AgentScript.CurrentReactions.Value;
         if (local?.Handling == true) return;
@@ -3092,7 +3093,9 @@ public static partial class AgentTools
             string[] kinds = reactions.Kinds.Except(ReferenceEquals(reactions, global) ? local?.PolicyOverrides ?? Array.Empty<string>() : Array.Empty<string>()).ToArray();
             await ServiceReaction(reactions, async () =>
             {
-                var notices = await NativeAgent.OnMain(() => Watches.TakeForScript(kinds), token);
+                var notices = await NativeAgent.OnMain(() => stillRelevant?.Invoke() == false
+                    ? null : Watches.TakeForScript(kinds), token);
+                if (notices == null) return null;
                 JsonObject notice = notices.FirstOrDefault()?.AsObject();
                 if (notice == null && kinds.Contains("tick") && reactions.TickDue(DecisionChannels.CompletionVersion
                     + CombatForecast.CompletionVersion + Interlocked.Read(ref combatPreparationVersion))) notice = new JsonObject { ["kind"] = "tick" };
