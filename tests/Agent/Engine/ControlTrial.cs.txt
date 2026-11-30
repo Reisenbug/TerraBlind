@@ -2959,15 +2959,19 @@ public sealed class ControlTrial : ModSystem
         float bottom = await OnMain(() => bot.Bottom.Y);
         await Hold(8, "Jump");
         Check(await OnMain(() => bot.Bottom.Y < bottom - 12 && human.position.X == setup.From.X), "native jump did not belong to the bot");
-        await OnMain(() =>
+        int humanLife = await OnMain(() =>
         {
             bot.inventory[0] = new Item(ItemID.LifeCrystal);
             bot.selectedItem = 0;
-            return true;
+            return human.statLifeMax;
         });
         await Hold(60, "MouseLeft");
-        Check(await OnMain(() => bot.statLifeMax == setup.Life + 20 && bot.inventory[0].IsAir && human.statLifeMax != bot.statLifeMax),
-            "native life crystal use did not change only the bot's permanent life");
+        await OnMain(() =>
+        {
+            Check(bot.statLifeMax == setup.Life + 20 && bot.inventory[0].IsAir && human.statLifeMax == humanLife,
+                $"native life crystal: bot life {setup.Life}->{bot.statLifeMax}, slot 0 {bot.inventory[0].type}, human life {humanLife}->{human.statLifeMax}");
+            return true;
+        });
         await OnMain(() =>
         {
             HostedBot.ToggleView();
@@ -3007,6 +3011,18 @@ public sealed class ControlTrial : ModSystem
             "bot did not pick up the native human throw after its cooldown");
         await OnMain(() => { (human.position, bot.position) = (toss.Human, toss.Bot); return true; });
         Console.WriteLine("HOSTED_HUMAN_THROW_PASS bot_boreal_wood=13");
+        await OnMain(() =>
+        {
+            int potions = human.CountItem(ItemID.WormholePotion);
+            Vector2 from = human.position;
+            var teleport = typeof(HostedBotMapLayer).GetMethod("TryTeleport",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            Check(teleport?.Invoke(null, new object[] { bot }) is true && Vector2.Distance(human.Bottom, bot.Bottom) <= 1
+                && human.CountItem(ItemID.WormholePotion) == potions, "host could not teleport to its bot for free");
+            human.position = from;
+            return true;
+        });
+        Console.WriteLine("HOSTED_FREE_TELEPORT_PASS");
     }
 
     async Task CheckHostedMirror(Player bot, Player human, bool manual)
