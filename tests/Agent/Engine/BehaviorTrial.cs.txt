@@ -1276,6 +1276,7 @@ public sealed partial class BehaviorTrial : ModSystem
         if (Environment.GetEnvironmentVariable("TB_REPLY_COVER_PROBE") == "1") { await ReplyCoverTrial(); return; }
         if (Environment.GetEnvironmentVariable("TB_PREPARED_HANDOFF_PROBE") == "1") { await PreparedHandoffTrial(); return; }
         if (Environment.GetEnvironmentVariable("TB_RECOVERY_HANDOFF_PROBE") == "1") { await TemporaryRecoveryHandoffTrial(); return; }
+        if (Environment.GetEnvironmentVariable("TB_GATHER_KILL_HANDOFF_PROBE") == "1") { await GatherKillHandoffTrial(); return; }
         if (Environment.GetEnvironmentVariable("TB_ROPE_CLIMB_PROBE") == "1") { await RopeClimbTrial(); return; }
         if (Environment.GetEnvironmentVariable("TB_SCOPED_REVIEW_PROBE") is ("1" or "auto" or "opportunity") and var reviewMode)
         { await ScopedReviewHandoffTrial(explicitReview: reviewMode != "auto", pendingOpportunity: reviewMode == "opportunity"); return; }
@@ -5016,6 +5017,61 @@ public sealed partial class BehaviorTrial : ModSystem
             || left.Length < 20 || handoff < 0 || handoff > 1000)
             throw new InvalidOperationException("temporary recovery handoff failed: " + evidence["submission"]);
         Console.WriteLine($"RECOVERY_HANDOFF_NATIVE_PASS submission_ms={submission} input_gap_ms={handoff:0} right_frames={right.Length} left_frames={left.Length} model_calls=0");
+    }
+
+    async Task GatherKillHandoffTrial()
+    {
+        var site = await PrepareHandoffArena();
+        int index = await OnMain(() =>
+        {
+            var player = Main.LocalPlayer;
+            AgentPermissions.Attack = true;
+            foreach (var item in player.inventory) item.TurnToAir();
+            for (int i = 0; i < Main.maxItems; i++) Main.item[i].active = false;
+            player.inventory[0].SetDefaults(ItemID.WoodenBow);
+            player.inventory[54].SetDefaults(ItemID.WoodenArrow);
+            player.inventory[54].stack = 30;
+            player.selectedItem = 0;
+            int who = NPC.NewNPC(new EntitySource_Misc("GatherKillHandoffTrial"), (site.X + 7) * 16 + 8,
+                (site.Y + 1) * 16, NPCID.BlueSlime);
+            if (who >= Main.maxNPCs) throw new InvalidOperationException("native slime could not spawn");
+            target = who;
+            Main.npc[who].life = 1;
+            return who;
+        });
+        var gathering = Call("gather", new JsonObject { ["targets"] = new JsonArray(new JsonObject
+            { ["item_type"] = (int)ItemID.Gel, ["count"] = 1, ["npc_types"] = new JsonArray((int)NPCID.BlueSlime) }) });
+        long? defeated = null;
+        double? resumed = null;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        while (!gathering.IsCompleted)
+        {
+            await OnMain(() =>
+            {
+                if (Main.npc[index].active || defeated.HasValue) return true;
+                defeated = Stopwatch.GetTimestamp();
+                return true;
+            });
+            await Task.Delay(8, deadline.Token);
+        }
+        var receipt = await gathering;
+        await OnMain(() =>
+        {
+            handoffProbeTick = samplingEvasion = false;
+            if (!defeated.HasValue) return true;
+            double defeatedMs = defeated.Value * 1000.0 / Stopwatch.Frequency;
+            var first = evasionFrames.FirstOrDefault(frame => frame["time_ms"].GetValue<double>() >= defeatedMs
+                && (frame["left"].GetValue<bool>() || frame["right"].GetValue<bool>()));
+            if (first != null) resumed = first["time_ms"].GetValue<double>() - defeatedMs;
+            return true;
+        });
+        var evidence = new JsonObject { ["pickup_input_after_defeat_ms"] = resumed, ["defeat_observed"] = defeated.HasValue,
+            ["receipt"] = receipt.DeepClone(), ["frames"] = evasionFrames.DeepClone() };
+        File.WriteAllText(Path.Combine(Main.SavePath, "gather-kill-handoff.json"), evidence.ToJsonString());
+        if (!defeated.HasValue || receipt["outcome"]?.ToString() != "enough"
+            || receipt["targets"]?[0]?["actual"] is not JsonValue actual || actual.GetValue<int>() < 1)
+            throw new InvalidOperationException("gather did not verify the dropped gel: " + receipt);
+        Console.WriteLine($"GATHER_KILL_NATIVE_PASS pickup_input_after_defeat_ms={resumed:0} item=gel model_calls=0");
     }
 
     async Task ScopedReviewHandoffTrial(bool explicitReview, bool pendingOpportunity)

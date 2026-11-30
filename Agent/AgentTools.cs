@@ -2563,7 +2563,8 @@ public static partial class AgentTools
         Func<double, Task<JsonObject>> navigationProgress = null, JsonObject reactionContext = null,
         Func<JsonObject, Task> onCompleted = null, Func<CancellationToken, Task> restart = null)
     {
-        var stopArgs = stop == "/fight" ? new JsonObject { ["active"] = false } : null;
+        bool fighting = stop == "/fight";
+        var stopArgs = fighting ? new JsonObject { ["active"] = false } : null;
         async Task StopAction()
         {
             var result = await Call(stop, stopArgs, token);
@@ -2587,10 +2588,10 @@ public static partial class AgentTools
                 if (active == "nav" ? Bool(status, "done") || Text(status, "status") == "failed" : !Bool(status, active))
                 {
                     if (onCompleted != null) await onCompleted(status);
-                    if (reactionContext != null) await ReactAtBoundary(token, context: reactionContext);
+                    if (reactionContext != null && !fighting) await ReactAtBoundary(token, context: reactionContext);
                     return status;
                 }
-                if (reactionContext != null && stop == "/fight")
+                if (reactionContext != null && fighting)
                     await ReactAtBoundary(token, context: reactionContext);
                 else if (reactionContext != null)
                 {

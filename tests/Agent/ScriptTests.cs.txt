@@ -3669,6 +3669,7 @@ static class ScriptTests
         await ReactiveFightIntegration();
         await ReactiveGatherFightIntegration();
         await ReactiveGatherFightIntegration(quickEnd: true);
+        await ReactiveFightIntegration(terminalNotice: true);
         await AtomicActionPolicy();
         await PendingCombatNavigation();
         await PendingCombatNavigation(rejected: true);
@@ -5707,7 +5708,7 @@ static class ScriptTests
         }
     }
 
-    static async Task ReactiveFightIntegration()
+    static async Task ReactiveFightIntegration(bool terminalNotice = false)
     {
         var agent = new NativeAgent(); agent.Load();
         var http = HttpServerSystem.Handler;
@@ -5722,7 +5723,7 @@ static class ScriptTests
                 if (path == "/fight_active")
                 {
                     polls++;
-                    if (polls == 2) AgentTools.Watches.Emit("nearby_chest", "fight-event", new JsonObject());
+                    if (polls == (terminalNotice ? 8 : 2)) AgentTools.Watches.Emit("nearby_chest", "fight-event", new JsonObject());
                     return (200, new JsonObject { ["active"] = polls < 8 }.ToJsonString());
                 }
                 if (path == "/act")
@@ -5750,9 +5751,15 @@ static class ScriptTests
                 agent.PostUpdateEverything(); await Task.Delay(1);
             }
             var result = JsonNode.Parse(await task);
-            Check(result["ok"].GetValue<bool>() && moves == 1 && stops == 1 && !AgentTools.ControlSession.Active,
+            Check(result["ok"].GetValue<bool>() && moves == (terminalNotice ? 0 : 1) && stops == 1 && !AgentTools.ControlSession.Active,
                 "fight reaction lost the attack action or leaked controls: " + result);
-            Console.WriteLine("PASS: fight dispatches reactive movement before completion while retaining its attack action");
+            if (terminalNotice)
+            {
+                Check(AgentTools.Watches.Take().Any(e => e["key"]?.ToString() == "fight-event"),
+                    "fight completion consumed the notice instead of passing it to the caller");
+                Console.WriteLine("FIGHT_TERMINAL_HANDOFF_PASS stale_reactions=0 notice_retained=true model_calls=0");
+            }
+            else Console.WriteLine("PASS: fight dispatches reactive movement before completion while retaining its attack action");
         }
         finally
         {
