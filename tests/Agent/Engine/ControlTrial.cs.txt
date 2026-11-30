@@ -2396,6 +2396,37 @@ public sealed class ControlTrial : ModSystem
                 $"single follow route did not reach updated waypoint: gap={Math.Abs(site.Bot.position.X - site.Human.position.X):F1}");
             Console.WriteLine("HOSTED_FOLLOW_RETARGET_PASS nav_calls=1");
             await OnMain(() => { NativeAgent.Stop(); return true; });
+            await OnMain(() =>
+            {
+                site.Human.position = site.Bot.position = site.A;
+                site.Human.velocity = site.Bot.velocity = Vector2.Zero;
+                return true;
+            });
+            await DelayFrames(3);
+            const string direct = "跟我。";
+            var startDirect = Reply(new JsonObject { ["role"] = "assistant", ["tool_calls"] = new JsonArray(new JsonObject
+            {
+                ["id"] = "test-persistent-follow", ["type"] = "function", ["function"] = new JsonObject
+                    { ["name"] = "follow_teammate", ["arguments"] = "{}" }
+            }) });
+            await OnMain(() => { new AgentChatCommand().Action(null, "/tb " + direct, new[] { direct }); return true; });
+            await startDirect;
+            var directReply = await Reply(new JsonObject { ["role"] = "assistant", ["content"] = "Following." });
+            Check(directReply.Any(message => message["role"]?.ToString() == "tool"
+                && message["content"]?.ToString().Contains("\"handle\"") == true), "direct follow returned no action handle");
+            await DelayFrames(20);
+            for (int leg = 1; leg <= 2; leg++)
+            {
+                float leaderX = site.A.X + leg * 112;
+                await OnMain(() => { site.Human.position.X = leaderX; return true; });
+                for (int frame = 0; frame < 360 && leaderX - site.Bot.position.X > 68; frame++) await DelayFrames(1);
+                Check(leaderX - site.Bot.position.X <= 68, "persistent follow did not catch up after the player moved");
+                for (int frame = 0; frame < 120 && RecedingNav.Active; frame++) await DelayFrames(1);
+                Check(!RecedingNav.Active, "persistent follow did not settle near the waiting player");
+            }
+            await OnMain(() => { NativeAgent.Stop(); return true; });
+            Check(!RecedingNav.Active, "stop left persistent navigation running");
+            Console.WriteLine("HOSTED_DIRECT_FOLLOW_PASS tool_calls=1 resumptions=2");
             return;
         }
         var seen = false;

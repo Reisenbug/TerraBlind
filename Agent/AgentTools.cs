@@ -2582,7 +2582,7 @@ public static partial class AgentTools
             or "slot_click" or "container_action" or "game_input" or "craft_recipe" or "mod_input" or "ui_click"
             or "pylon_use" or "reforge" or "fish" or "container_transfer" or "craft_to_slot" or "shop_buy" or "shop_sell" || name == "housing" && !readsHousing;
         bool action = external || name is "fight" or "fight_player";
-        bool startsPrimary = name == "action_start" && Text(args, "tool") != "fight";
+        bool startsPrimary = name == "follow_teammate" || name == "action_start" && Text(args, "tool") != "fight";
         if ((external || startsPrimary) && string.IsNullOrEmpty(taskNode)
             && await NativeAgent.OnMain(() => Plan.RequiresNodeExecution, token))
             return new JsonObject { ["error"] = "dag_node_required",
@@ -2598,7 +2598,7 @@ public static partial class AgentTools
         string requestedTool = name == "action_start" ? Text(args, "tool")
             : name == "action_control" && Text(args, "command") == "resume"
                 ? Actions.Summary().FirstOrDefault(a => a["handle"]?.ToString() == Text(args, "handle"))?["tool"]?.ToString() : name;
-        if ((action || name is "action_start" or "combat_start" or "combat_reposition"
+        if ((action || name is "action_start" or "follow_teammate" or "combat_start" or "combat_reposition"
             || name == "action_control" && Text(args, "command") == "resume"
             || name == "set_combat" && Bool(args, "boss_control")) && Actions.ConflictsWith(requestedTool))
             return BusyAction(Actions.ActiveHandle).ToJsonString();
@@ -3528,6 +3528,13 @@ public static partial class AgentTools
                     Watches.EnsureDefaults();
                     return Actions.Enqueue(Text(args, "after_handle"), queuedTool, queuedArgs, node, token);
                 }, token)).ToJsonString();
+            case "follow_teammate":
+                if (Actions.RunningScript)
+                    return "{\"error\":\"background_action_already_owned\"}";
+                if (!await NativeAgent.OnMain(() => HostedBot.IsActor && trailPlayer != Main.LocalPlayer
+                    && Main.netMode == NetmodeID.SinglePlayer, token))
+                    return "{\"error\":\"follow_requires_local_hosted_bot\"}";
+                return Actions.Start("nav_to", new JsonObject { ["persistent_follow"] = true }, token).ToJsonString();
             case "action_start":
                 if (Actions.RunningScript)
                     throw new InvalidOperationException("排队节点脚本已持有后台动作句柄；脚本内直接tool('nav_to',args)等顺序执行，不再嵌套action_start。");
@@ -4044,6 +4051,8 @@ public static partial class AgentTools
                 result = await FindTiles(args, token);
                 break;
             case "nav_to":
+                if (Bool(args, "persistent_follow"))
+                    return (await FollowTeammate(token)).ToJsonString(ModelJson);
                 result = await Navigate(args, token);
                 break;
             case "mine_vein":
@@ -5019,6 +5028,37 @@ public static partial class AgentTools
         finally { await NativeAgent.OnMain(() => { if (Control.Contains(rule)) Control.Release(rule); return true; }, default); }
     }
 
+    static (int X, int Y)? FollowTarget()
+    {
+        if (trailPlayer is not { active: true, dead: false } leader || leader == Main.LocalPlayer
+            || lastGroundedTrailPoint is not { } point) return null;
+        int x = (int)((point.X + leader.width * .5f) / 16f);
+        int y = (int)((point.Y + leader.height) / 16f) - 1;
+        return WorldGen.InWorld(x, y) ? (x, y) : null;
+    }
+
+    static async Task<JsonObject> FollowTeammate(CancellationToken token)
+    {
+        while (true)
+        {
+            var (dead, waypoint) = await NativeAgent.OnMain(() =>
+            {
+                var target = FollowTarget();
+                var player = Main.LocalPlayer;
+                return (player.dead, target is { } point && !Reach.CanInteract(player, point.X, point.Y) ? target : null);
+            }, token);
+            if (dead) return new JsonObject { ["done"] = false, ["outcome"] = "interrupted_by_death" };
+            if (waypoint is { } goal)
+            {
+                var result = await Navigate(new JsonObject { ["x"] = goal.X, ["y"] = goal.Y,
+                    ["follow_teammate"] = true }, token);
+                if (!Bool(result, "done") && Text(result, "error") != "teammate_trail_unavailable")
+                    return result;
+            }
+            await NativeAgent.NextUpdate(token, worldFrame: true);
+        }
+    }
+
     internal static async Task<JsonObject> Navigate(JsonObject args, CancellationToken token, int seconds = 0,
         Func<JsonObject> interruption = null, bool openTreasureRoute = false)
     {
@@ -5026,14 +5066,6 @@ public static partial class AgentTools
         bool followTeammate = Bool(args, "follow_teammate");
         if (followTeammate && (Text(args, "mode") is not ("" or "travel") || Bool(args, "exact") || Bool(args, "stand")))
             return new JsonObject { ["error"] = "follow_requires_travel" };
-        (int X, int Y)? FollowTarget()
-        {
-            if (trailPlayer is not { active: true, dead: false } leader || leader == Main.LocalPlayer
-                || lastGroundedTrailPoint is not { } point) return null;
-            int x = (int)((point.X + leader.width * 0.5f) / 16f);
-            int y = (int)((point.Y + leader.height) / 16f) - 1;
-            return WorldGen.InWorld(x, y) ? (x, y) : null;
-        }
         var region = await NativeAgent.OnMain(() =>
         {
             int x = Int(args, "x"), y = Int(args, "y");

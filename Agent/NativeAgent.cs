@@ -1019,7 +1019,7 @@ public class NativeAgent : ModSystem
             + "长动作使用event_delivery:'script'让脚本接收事件，自行处理或明确请求审阅。"
             + "顺路开箱开启时，行进中会直接搜刮原版交互范围内的合格箱子。需要短途接近时，由脚本判断并调用collect_treasure。";
         if (HostedBot.IsActor)
-            system += "\nFor local cooperation, get_state({fields:['teammate']}) reads the human teammate's current position, velocity, health and offset from the bot. Read teammate_trail when choosing a waypoint. other_players identifies other bots; bot_message reads or sends their notes.";
+            system += "\nFor a direct request to follow the human teammate, call follow_teammate immediately. For custom cooperation scripts, get_state({fields:['teammate']}) reads the human teammate's live position, velocity, health and offset. Read teammate_trail when choosing a waypoint. other_players identifies other bots; bot_message reads or sends their notes.";
         var entrySchemas = AgentScript.EntryTools(_schemas);
         Progress(useCodex ? "Connecting to Codex." : "Connecting to the model.", "waiting for model", visible: false);
         DiagLog.Write($"[agent] backend={(useCodex ? "codex" : "api")} model={(useCodex ? codexModel : model)} api_revision={AgentTools.ApiRevision} assembly={typeof(NativeAgent).Assembly.ManifestModule.ModuleVersionId}");
