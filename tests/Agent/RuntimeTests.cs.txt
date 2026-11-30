@@ -2553,16 +2553,20 @@ static class RuntimeTests
         }
     }
 
-    static async Task TestScriptAfterRunningRecovery()
+    static async Task TestScriptAfterRunningRecovery(bool temporary = false, bool cancelReplacement = false)
     {
         var previous = HttpServerSystem.Handler;
         AgentTools.Plan.Reset(); AgentTools.Actions.Reset(); AgentTools.NewTask();
         var existingWorkflows = AgentTools.Workflows.Keys.ToHashSet();
-        int starts = 0, repairs = 0;
+        int starts = 0, repairs = 0, destination = 0;
         bool hold = true;
-        HttpServerSystem.Handler = (path, _) =>
+        HttpServerSystem.Handler = (path, payload) =>
         {
-            if (path == "/nav_recede") starts++;
+            if (path == "/nav_recede")
+            {
+                starts++;
+                destination = JsonNode.Parse(payload)["gx"].GetValue<int>();
+            }
             if (path == "/act") repairs++;
             return (200, path == "/nav_recede_done" ? starts == 1
                 ? "{\"done\":false,\"status\":\"failed\",\"reason\":\"fixture_blocked\"}" : "{\"done\":false}"
@@ -2591,19 +2595,39 @@ static class RuntimeTests
                     ["script"] = "return tool('nav_to',{x:16,y:34});" })
             }, _ => 0);
             var timer = System.Diagnostics.Stopwatch.StartNew();
-            var requested = AgentTools.Execute("run_script", new JsonObject { ["task_node"] = "travel", ["background"] = true }, default);
+            var request = new JsonObject { ["task_node"] = "travel", ["background"] = true };
+            if (temporary) request["code"] = "return tool('nav_to',{x:22,y:34});";
+            using var replacement = new CancellationTokenSource();
+            var requested = AgentTools.Execute("run_script", request, replacement.Token);
             await PumpUntil(() => requested.IsCompleted || timer.ElapsedMilliseconds >= 500);
             Check(requested.IsCompleted && starts == 1, "background submission blocked on in-flight recovery");
             var result = JsonNode.Parse(await Execute(requested));
             Check(result["status"]?.ToString() == "queued_after_recovery" && result["already_running"] == null,
                 "replacement was not queued separately from recovery: " + result);
+            var observed = JsonNode.Parse(await Execute(AgentTools.Execute("run_script", new JsonObject
+                { ["task_node"] = "travel", ["tool"] = "action_query", ["args"] = new JsonObject
+                    { ["handle"] = AgentTools.LastContinuation["after_handle"].DeepClone() } }, default)));
+            Check(observed["value"]?["status"]?.ToString() == "failed" && starts == 1,
+                "read-only script did not return the failure receipt while recovery owned input: " + observed);
             long submissionMs = timer.ElapsedMilliseconds;
             timer.Restart();
+            if (cancelReplacement) replacement.Cancel();
             hold = false;
+            if (cancelReplacement)
+            {
+                await PumpUntil(() =>
+                {
+                    AgentTools.ContinuePreparedNode(default);
+                    return AgentTools.LastContinuation?["status"]?.ToString() == "replacement_superseded";
+                });
+                Check(starts == 1 && repairs == 1, "cancelled replacement dispatched input or repeated recovery");
+                Console.WriteLine("RECOVERY_HANDOFF cancelled=true replacement_started=false");
+                return;
+            }
             await PumpUntil(() => { AgentTools.ContinuePreparedNode(default); return starts == 2; });
-            Check(repairs == 1, "replacement script replayed the recovery");
+            Check(repairs == 1 && destination == (temporary ? 22 : 16), "replacement script was lost, substituted or replayed recovery");
             Check(timer.ElapsedMilliseconds < 1000, "prepared replacement waited for another model turn");
-            Console.WriteLine($"RECOVERY_HANDOFF submission_ms={submissionMs} handoff_ms={timer.ElapsedMilliseconds} model_calls=0 replacement_started=true");
+            Console.WriteLine($"RECOVERY_HANDOFF temporary={temporary} submission_ms={submissionMs} handoff_ms={timer.ElapsedMilliseconds} model_calls=0 replacement_started=true");
         }
         finally
         {
@@ -3037,6 +3061,8 @@ static class RuntimeTests
         await TestRevisedDecisionHandoff(publishDuringAction: true);
         await TestNativePrimitiveTools();
         await TestScriptAfterRunningRecovery();
+        await TestScriptAfterRunningRecovery(temporary: true);
+        await TestScriptAfterRunningRecovery(temporary: true, cancelReplacement: true);
         await TestSkillRuntimeEvidence();
         await TestPreparedScriptRevision();
         TestBackgroundReviewAfterInput();

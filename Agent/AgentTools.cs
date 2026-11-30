@@ -360,6 +360,7 @@ public static partial class AgentTools
     static readonly AsyncLocal<(string Id, ScriptProgress Progress)?> recoveryContext = new();
     static readonly AsyncLocal<bool> preparedDispatch = new();
     static string pendingNode;
+    static (JsonObject Report, JsonObject Args, int Revision, CancellationToken Token)? recoveryReplacement;
     internal static JsonObject LastContinuation;
     sealed record PreparedFollowup(string ActionKey, string Node, string Revision, string Code, string OnFailure, long PublishedAt);
     static PreparedFollowup preparedFollowup;
@@ -817,6 +818,28 @@ public static partial class AgentTools
         {
             var pendingPlan = Plan.Snapshot();
             string ready = pendingNode;
+            if (recoveryReplacement is { } replacement && ReferenceEquals(replacement.Report, LastContinuation)
+                && Text(replacement.Args, "task_node") == ready && Text(replacement.Report, "status") == "replacement_ready")
+            {
+                if (replacement.Token.IsCancellationRequested || replacement.Revision != Plan.ExecutionRevision(ready)
+                    || !pendingPlan["ready_steps"].AsArray().Any(id => id?.ToString() == ready))
+                {
+                    replacement.Report["status"] = "replacement_superseded";
+                    recoveryReplacement = null;
+                    pendingNode = null;
+                }
+                else if (!Manual.On && !Main.gamePaused && !Main.LocalPlayer.suffocating
+                    && !Watches.BlocksPreparedHandoffFor(ready) && !Actions.CurrentNodeWork().Paused
+                    && Volatile.Read(ref pendingPrimaryActions) == 0)
+                {
+                    var started = StartBackgroundNode(replacement.Args, replacement.Token);
+                    replacement.Report["status"] = "replacement_started";
+                    replacement.Report["started_handle"] = started["handle"]?.DeepClone();
+                    recoveryReplacement = null;
+                    pendingNode = null;
+                }
+                return;
+            }
             var pendingStep = pendingPlan["steps"].AsArray().FirstOrDefault(step => step["id"]?.ToString() == ready);
             if (pendingStep == null || !CanRunPreparedNode(pendingStep) || DeferredNode(pendingStep)
                 || Watches.BlocksPreparedHandoffFor(ready) || Plan.NeedsPreparation(ready, AgentTaskEvidence.Measure))
@@ -1400,10 +1423,11 @@ public static partial class AgentTools
                     {
                         var plan = Plan.Snapshot();
                         var step = plan["steps"].AsArray().FirstOrDefault(item => item["id"]?.ToString() == next);
+                        bool temporary = recoveryReplacement is { } queued && ReferenceEquals(queued.Report, report);
                         if (!Manual.On && !Main.LocalPlayer.dead && !Main.LocalPlayer.suffocating
                             && !Watches.BlocksPreparedHandoffFor(next) && !Actions.CurrentNodeWork().Paused
                             && plan["ready_steps"].AsArray().Any(id => id?.ToString() == next)
-                            && !Plan.NeedsPreparation(next, AgentTaskEvidence.Measure) && CanRunPreparedNode(step)
+                            && (temporary || !Plan.NeedsPreparation(next, AgentTaskEvidence.Measure) && CanRunPreparedNode(step))
                             && (!Workflows.TryGetValue(step["workflow"].ToString(), out var savedWorkflow)
                                 || !savedWorkflow.Snapshot()["steps"].AsArray().Any(saved => saved["status"]?.ToString() == "uncertain")))
                         {
@@ -1801,7 +1825,7 @@ public static partial class AgentTools
             @"(?:不要|不能|禁止|不许|不得)\s*回城|\b(?:no|never|don't|do not|must not)\s+recall\b",
             System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
         ClearTaskPolicy(true); AgentModelOutput.Clear(); Tracking.Clear(); PreparationMaterials.Clear(); Discoveries.Clear(); continuedActions.Clear();
-        recoveredActions.Clear(); deferredNodes.Clear(); pendingNode = null;
+        recoveredActions.Clear(); deferredNodes.Clear(); pendingNode = null; recoveryReplacement = null;
         preparedFollowup = null;
         lastInlineHandoff = default;
         lastAuditedActionFrame = null;
@@ -1828,6 +1852,9 @@ public static partial class AgentTools
     }
     public static void Stop()
     {
+        if (recoveryReplacement is { } replacement && ReferenceEquals(replacement.Report, LastContinuation)
+            && Text(replacement.Report, "status") == "replacement_ready") pendingNode = null;
+        recoveryReplacement = null;
         ClearCombatPreparation();
         AgentScript.ResetIntents();
         AgentNavigationIntent.Reset();
@@ -3280,9 +3307,11 @@ public static partial class AgentTools
                     args = (JsonObject)args.DeepClone();
                     args["workflow"] = "temporary-" + Guid.NewGuid().ToString("N");
                 }
-                if (!Actions.RunningScript && !preparedDispatch.Value
-                    && Text(args, "task_node") != "" && args["code"] == null && args["tool"] == null
-                    && args["program"] == null && args["workflow"] == null)
+                string temporarySource = singleToolSource ?? Text(args, "code");
+                bool temporaryAction = temporarySource.Length > 0 && !AgentScript.PreparationOnly(temporarySource);
+                bool savedScript = args["code"] == null && args["tool"] == null && args["program"] == null && args["workflow"] == null;
+                if (!Actions.RunningScript && !preparedDispatch.Value && Text(args, "task_node") != ""
+                    && (savedScript || temporaryAction))
                 {
                     while (true)
                     {
@@ -3296,10 +3325,21 @@ public static partial class AgentTools
                             {
                                 bool runInBackground = args.ContainsKey("background") ? Bool(args, "background") : RequiresContinuousGoal;
                                 if (!runInBackground) return (Report: (JsonObject)null, Recovery: continuation);
+                                if (temporaryAction)
+                                {
+                                    if (recoveryReplacement is { } prior && ReferenceEquals(prior.Report, LastContinuation)
+                                        && !prior.Token.IsCancellationRequested && !JsonNode.DeepEquals(prior.Args, args))
+                                        return (Report: BusyAction(Actions.PrimaryHandle), Recovery: (Task)null);
+                                    if (Text(args, "workflow") == workflowId)
+                                        throw new ArgumentException("临时恢复workflow须与原节点workflow不同，保留原步骤进度。");
+                                    recoveryReplacement = (LastContinuation, args.DeepClone().AsObject(), Plan.ExecutionRevision(node), token);
+                                }
                                 LastContinuation["queued_replacement"] = true;
                                 return (Report: new JsonObject { ["ok"] = true, ["input_effects"] = false,
-                                    ["task_node"] = node, ["workflow"] = workflowId, ["status"] = "queued_after_recovery" }, Recovery: (Task)null);
+                                    ["task_node"] = node, ["workflow"] = args["workflow"]?.DeepClone() ?? JsonValue.Create(workflowId),
+                                    ["status"] = "queued_after_recovery" }, Recovery: (Task)null);
                             }
+                            if (!savedScript) return (Report: (JsonObject)null, Recovery: (Task)null);
                             bool running = Workflows.TryGetValue(workflowId, out var existing) && existing.Running;
                             var active = Actions.Summary().FirstOrDefault(action => action["task_node"]?.ToString() == node
                                 && action["tool"]?.ToString() != "fight" && action["status"]?.ToString() == "running");
@@ -3314,10 +3354,10 @@ public static partial class AgentTools
                         return joined.Report.ToJsonString();
                     }
                 }
-                bool singleToolObservation = singleToolSource != null && AgentScript.PreparationOnly(singleToolSource);
+                bool singleToolObservation = singleToolSource != null && !temporaryAction;
                 bool goalBackground = !Actions.RunningScript && !preparedDispatch.Value && !args.ContainsKey("background")
                     && Text(args, "task_node") != "" && RequiresContinuousGoal
-                    && !singleToolObservation && (args["code"] == null || !AgentScript.PreparationOnly(Text(args, "code")));
+                    && !singleToolObservation && (args["code"] == null || temporaryAction);
                 if (Bool(args, "background") || goalBackground)
                 {
                     string node = Text(args, "task_node");
