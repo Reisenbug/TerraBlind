@@ -73,6 +73,23 @@ public class NativeAgent : ModSystem
         return messages;
     }
     static string status = "idle";
+    internal static JsonObject TakeScriptReviewRequest(bool managedGoal, CancellationToken token)
+    {
+        if (!AgentTools.Watches.HasScriptReviews) return null;
+        bool hasPlan = managedGoal && AgentTools.Plan.RequiresNodeExecution;
+        if (hasPlan && !Main.gamePaused && !Manual.On)
+            AgentTools.ContinueActionFrame(token, allowIdleAction: true);
+        var reviews = AgentTools.Watches.TakeScriptReviews();
+        if (reviews.Count == 0) return null;
+        var request = new JsonObject { ["reviews"] = reviews };
+        if (!hasPlan) return request;
+        string owner = AgentTools.Actions.ActiveNode ?? AgentTools.Plan.CurrentNodeId;
+        var drafts = AgentTools.Plan.PreparationNodes(owner, AgentTaskEvidence.Measure, prefetchFollowing: true);
+        if (drafts.Count > 0) request["unprepared_nodes"] = drafts;
+        if (AgentTools.Actions.PrimaryHandle is string handle) request["running_action"] = handle;
+        return request;
+    }
+
     public static string Status
     {
         get
@@ -1089,19 +1106,8 @@ public class NativeAgent : ModSystem
                         {
                             if (_policyMessages.TryDequeue(out string message))
                                 return new JsonObject { ["policy_instruction"] = message };
-                            var reviews = AgentTools.Watches.TakeScriptReviews();
-                            if (reviews.Count > 0)
-                            {
-                                var review = new JsonObject { ["reviews"] = reviews };
-                                if (goalOptions != null && AgentTools.Plan.RequiresNodeExecution)
-                                {
-                                    string owner = AgentTools.Actions.ActiveNode ?? AgentTools.Plan.CurrentNodeId;
-                                    var drafts = AgentTools.Plan.PreparationNodes(owner, AgentTaskEvidence.Measure, prefetchFollowing: true);
-                                    if (drafts.Count > 0) review["unprepared_nodes"] = drafts;
-                                    if (AgentTools.Actions.PrimaryHandle is string handle) review["running_action"] = handle;
-                                }
+                            if (TakeScriptReviewRequest(goalOptions != null, token) is { } review)
                                 return review;
-                            }
                             if (PvpDuel.Active)
                             {
                                 Status = "waiting for combat instructions";
@@ -1141,8 +1147,9 @@ public class NativeAgent : ModSystem
                                 + reviews.ToJsonString(AgentTools.ModelJson);
                             if (request["unprepared_nodes"] is JsonArray drafts)
                                 input += "\n待准备的节点：" + drafts.ToJsonString(AgentTools.ModelJson)
-                                    + "。用 task_plan_patch 提前保存可执行的后续动作及恢复逻辑。"
-                                    + (request["running_action"] is JsonValue handle ? " 当前动作仍在运行，句柄：" + handle : "");
+                                    + "。用 task_plan_patch 提前保存可执行的后续动作及恢复逻辑。";
+                            if (request["running_action"] is JsonValue handle)
+                                input += " 当前动作仍在运行，句柄：" + handle;
                             input += "\n现状：" + await Context();
                         }
                         else input = "玩家发送了新的 PvP 指令。\n战况：" + request.ToJsonString(AgentTools.ModelJson);

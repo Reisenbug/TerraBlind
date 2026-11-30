@@ -2047,6 +2047,7 @@ static class RuntimeTests
                 Check(AgentTools.Watches.BlocksRecoveryFor("route") && !AgentTools.Watches.BlocksRecoveryFor("gear"),
                     "the explicit review was lost or treated as global");
                 if (mode == "global") AgentTools.Watches.Request("Unscoped safety review");
+                var review = mode == "sibling" ? NativeAgent.TakeScriptReviewRequest(true, default) : null;
                 for (int tick = 0; tick < 12 && second == 0; tick++)
                 {
                     AgentTools.ContinueActionFrame(default, allowIdleAction: true);
@@ -2059,11 +2060,11 @@ static class RuntimeTests
                     continue;
                 }
                 await PumpUntil(() => second == 1);
-                Check(AgentTools.Watches.HasModelInterrupting
+                Check(review?["running_action"]?.ToString() == AgentTools.Actions.PrimaryHandle
                     && !AgentTools.Watches.InterruptsAction("gear", scriptDelivery: false)
                     && AgentTools.Watches.PendingForNode("gear", recoveryOnly: true)["events"].AsArray().Count == 0,
                     "the model lost the review or the unrelated action was told to pause for it");
-                var delivered = AgentTools.Watches.TakeModelInterrupts(8);
+                var delivered = review["reviews"].AsArray();
                 Check(delivered.Any(notice => notice["task_node"]?.ToString() == "route"), "model did not receive the original scoped review");
                 finishSibling = true;
                 await PumpUntil(() =>

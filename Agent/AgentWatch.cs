@@ -432,6 +432,7 @@ public sealed class AgentWatch
         => TakeMatching(maxEvents, notice => AppliesToNode(notice, node) && (!recoveryOnly || RecoveryBlocker(notice)));
     internal JsonArray TakeModelInterrupts(int maxEvents) => TakeMatching(maxEvents, ModelInterrupting);
     readonly Queue<JsonObject> scriptReviews = new();
+    internal bool HasScriptReviews => scriptReviews.Count != 0;
     internal JsonArray TakeScriptReviews()
     {
         var result = new JsonArray();
