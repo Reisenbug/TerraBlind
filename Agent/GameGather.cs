@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -257,28 +258,38 @@ public sealed class GameGather : IGatherWorld
             return true;
         }, token);
         if (!startFight) return new JsonObject { ["error"] = "target_changed" };
+        JsonObject CombatState()
+        {
+            var player = Main.LocalPlayer;
+            bool present = Valid();
+            return new JsonObject { ["target_present"] = present, ["hp_before"] = hpBefore,
+                ["hp_after"] = present ? Main.npc[who].life : 0, ["self_dead"] = player.dead,
+                ["no_actionable_target"] = FightCoordinator.EndedWithoutTarget,
+                ["clear_line"] = present && Collision.CanHitLine(player.Center, 4, 4, Main.npc[who].Center, 4, 4),
+                ["requires_clear_line"] = FightCoordinator.NeedsClearLine(player.HeldItem),
+                ["weapon_type"] = player.HeldItem.type,
+                ["target_x"] = present ? Main.npc[who].Center.X / 16f : null,
+                ["target_y"] = present ? Main.npc[who].Center.Y / 16f : null };
+        }
+        JsonObject TerminalCombatState() => !Valid() || Main.LocalPlayer.dead || FightCoordinator.EndedWithoutTarget ? CombatState() : null;
+        var reaction = new JsonObject { ["tool"] = "fight", ["owner_tool"] = "gather",
+            ["args"] = new JsonObject { ["npc"] = who, ["npc_type"] = candidate["npc_type"].DeepClone() } };
         int blockedSamples = 0, previousHp = hpBefore;
+        const int sampleIntervalMs = 250;
         JsonObject combat = null;
         try
         {
             for (int i = 0; i < 32; i++)
             {
-                await Task.Delay(250, token);
-                await AgentTools.ReactAtBoundary(token, context: new JsonObject { ["tool"] = "fight", ["owner_tool"] = "gather",
-                    ["args"] = new JsonObject { ["npc"] = who, ["npc_type"] = candidate["npc_type"].DeepClone() } });
-                combat = await NativeAgent.OnMain(() =>
+                long sampleStart = Stopwatch.GetTimestamp();
+                do
+                    combat = await NativeAgent.OnNextUpdate(TerminalCombatState, token);
+                while (combat == null && Stopwatch.GetElapsedTime(sampleStart).TotalMilliseconds < sampleIntervalMs);
+                if (combat == null)
                 {
-                    var player = Main.LocalPlayer;
-                    bool present = Valid();
-                    return new JsonObject { ["target_present"] = present, ["hp_before"] = hpBefore,
-                        ["hp_after"] = present ? Main.npc[who].life : 0, ["self_dead"] = player.dead,
-                        ["no_actionable_target"] = FightCoordinator.EndedWithoutTarget,
-                        ["clear_line"] = present && Collision.CanHitLine(player.Center, 4, 4, Main.npc[who].Center, 4, 4),
-                        ["requires_clear_line"] = FightCoordinator.NeedsClearLine(player.HeldItem),
-                        ["weapon_type"] = player.HeldItem.type,
-                        ["target_x"] = present ? Main.npc[who].Center.X / 16f : null,
-                        ["target_y"] = present ? Main.npc[who].Center.Y / 16f : null };
-                }, token);
+                    await AgentTools.ReactAtBoundary(token, context: reaction);
+                    combat = await NativeAgent.OnMain(CombatState, token);
+                }
                 if (!combat["target_present"].GetValue<bool>() || combat["self_dead"].GetValue<bool>()) break;
                 int hp = combat["hp_after"].GetValue<int>();
                 if (combat["no_actionable_target"].GetValue<bool>())
@@ -293,7 +304,7 @@ public sealed class GameGather : IGatherWorld
                 {
                     combat["outcome"] = "combat_obstructed";
                     combat["blocked_samples"] = blockedSamples;
-                    combat["sample_interval_ms"] = 250;
+                    combat["sample_interval_ms"] = sampleIntervalMs;
                     return combat;
                 }
             }
