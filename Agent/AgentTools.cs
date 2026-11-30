@@ -3321,6 +3321,22 @@ public static partial class AgentTools
                 }
                 bool transientWorkflow = Text(args, "task_node") != "" && args["code"] != null;
                 bool queuedScript = Actions.RunningScript;
+                string eventDelivery = Text(args, "event_delivery");
+                if (eventDelivery is not ("" or "agent" or "script")) throw new ArgumentException("event_delivery需要agent/script。");
+                bool localEvents = eventDelivery == "script";
+                var localRecovery = recoveryContext.Value;
+                ScriptProgress ResolveWorkflow(string id)
+                {
+                    if (id.Length > 80) throw new ArgumentException("workflow需要1..80字符。");
+                    if (localRecovery is { } scoped && id == scoped.Id) return scoped.Progress;
+                    if (!Workflows.TryGetValue(id, out var saved))
+                    {
+                        if (Workflows.Count >= 32) throw new InvalidOperationException("本世界最多32个workflow。");
+                        Workflows[id] = saved = new ScriptProgress();
+                    }
+                    return saved;
+                }
+                ScriptProgress workflow = null;
                 JsonArray recoveryBaseline = null;
                 int recoveryRevision = -1;
                 if (Text(args, "task_node") != "")
@@ -3356,6 +3372,7 @@ public static partial class AgentTools
                                 ["best_actual"].AsArray();
                             recoveryRevision = Plan.ExecutionRevision(nodeId);
                         }
+                        if (!temporary) workflow = ResolveWorkflow(workflowId);
                         return script;
                     }, token);
                     args = (JsonObject)args.DeepClone();
@@ -3365,9 +3382,6 @@ public static partial class AgentTools
                         args["workflow"] = nodeScript["workflow"].DeepClone();
                     }
                 }
-                string eventDelivery = Text(args, "event_delivery");
-                if (eventDelivery is not ("" or "agent" or "script")) throw new ArgumentException("event_delivery需要agent/script。");
-                bool localEvents = eventDelivery == "script";
                 string source = singleToolSource ?? Text(args, "code");
                 JsonObject program = null;
                 if (Text(args, "program") != "")
@@ -3405,20 +3419,9 @@ public static partial class AgentTools
                     catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException)
                     { DiagLog.Write("[agent_skill_evidence] " + error.Message); }
                 }
-                var localRecovery = recoveryContext.Value;
-                var workflow = await NativeAgent.OnMain(() =>
-                {
-                    string id = Text(args, "workflow");
-                    if (id == "") return null;
-                    if (id.Length > 80) throw new ArgumentException("workflow需要1..80字符。");
-                    if (localRecovery is { } scoped && id == scoped.Id) return scoped.Progress;
-                    if (!Workflows.TryGetValue(id, out var saved))
-                    {
-                        if (Workflows.Count >= 32) throw new InvalidOperationException("本世界最多32个workflow。");
-                        Workflows[id] = saved = new ScriptProgress();
-                    }
-                    return saved;
-                }, token);
+                string requestedWorkflow = Text(args, "workflow");
+                if (workflow == null && requestedWorkflow != "")
+                    workflow = await NativeAgent.OnMain(() => ResolveWorkflow(requestedWorkflow), token);
                 Guid eventReader = localEvents ? await NativeAgent.OnMain(Watches.BeginScriptDelivery, token) : Guid.Empty;
                 Guid handlerReader = Guid.NewGuid();
                 bool referencesPrograms = false;
