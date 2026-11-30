@@ -59,6 +59,7 @@ static class Tests
         if (args.Contains("--progression-skills")) { await RuntimeTests.ProgressionSkills(); return; }
         if (args.Contains("--decision-contracts")) { await ScriptTests.Decisions(); return; }
         if (args.Contains("--query-handoff")) { await RuntimeTests.QueryHandoff(); return; }
+        if (args.Contains("--script-review-handoff")) { await RuntimeTests.Run(scriptReviewOnly: true); return; }
         if (args.Contains("--input-optimization-model")) { await CodexTests.InputOptimizationModel(); return; }
         if (args.Contains("--input-optimization-checks"))
         {

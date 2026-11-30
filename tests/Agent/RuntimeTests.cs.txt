@@ -2994,7 +2994,7 @@ static class RuntimeTests
         Console.WriteLine("PASS: collection reacquires its unchanged target after displaced item use");
     }
 
-    public static async Task Run()
+    public static async Task Run(bool scriptReviewOnly = false)
     {
         TestActionFrameAudit();
         var executableNode = new JsonObject { ["id"] = "travel",
@@ -3042,6 +3042,95 @@ static class RuntimeTests
             && restored["steps"][1]["best_actual"][0].GetValue<int>() == 0,
             "DAG restore lost verified progress or reused stale measurements for pending work");
         Console.WriteLine("PASS: an executable root starts with a draft successor and fallback publication seals the successor");
+        async Task TestScriptReviewToolReply()
+        {
+            Agent.Load(); NativeAgent.Stop(); AgentTools.NewTask();
+            const BindingFlags instanceFields = BindingFlags.Instance | BindingFlags.NonPublic;
+            using var backend = new CodexAgent();
+            var backendField = typeof(NativeAgent).GetField("_codex", instanceFields);
+            typeof(CodexAgent).GetField("_goal", instanceFields).SetValue(backend, new JsonObject { ["status"] = "active" });
+            backendField.SetValue(Agent, backend);
+            var previousHandler = HttpServerSystem.Handler;
+            var previousItem = Game.LocalPlayer.inventory[49];
+            bool previousNavigation = RecedingNav.Active;
+            var workflows = AgentTools.Workflows.Keys.ToHashSet();
+            try
+            {
+                Game.LocalPlayer.inventory[49] = new Terraria.Item();
+                var reviewRoot = travelRoot.DeepClone().AsObject();
+                reviewRoot["script"] = "tool('decision_point',{reason:'Prepare the next route'});" + reviewRoot["script"];
+                int starts = 0;
+                bool finishTravel = false;
+                HttpServerSystem.Handler = (path, _) =>
+                {
+                    if (path == "/nav_recede") { starts++; RecedingNav.Active = true; }
+                    return (200, path == "/nav_recede_done"
+                        ? new JsonObject { ["done"] = finishTravel && starts == 1 }.ToJsonString() : "{}");
+                };
+                var planReply = JsonNode.Parse(await Execute(AgentTools.Execute("task_plan", new JsonObject
+                {
+                    ["goal"] = "travel then collect", ["mode"] = "dag",
+                    ["steps"] = new JsonArray(reviewRoot, next.DeepClone())
+                }, default)));
+                Check(planReply["ready_steps"]?.AsArray().Single().ToString() == "travel"
+                    && planReply["prepare_before_handoff"]?["nodes"]?.AsArray().Single().ToString() == "next",
+                    "model-visible task plan lost the future draft before travel started: " + planReply);
+                var launch = JsonNode.Parse(await Execute(AgentTools.Execute("run_script", new JsonObject
+                    { ["task_node"] = "travel" }, default)));
+                await PumpUntil(() => starts == 1);
+                var preparation = launch["prepare_before_handoff"];
+                Check(preparation?["nodes"]?.AsArray().Single().ToString() == "next"
+                    && JsonNode.DeepEquals(preparation["expected_revision"], planReply["revision"])
+                    && AgentTools.Actions.PrimaryHandle == launch["handle"]?.ToString(),
+                    "starting background work did not return the outstanding preparation: " + launch);
+                const string outgoing = """{"observed":true}""";
+                var reply = JsonNode.Parse(await Execute(NativeAgent.AttachScriptReview(outgoing, true, default)));
+                Check(reply["observed"]?.GetValue<bool>() == true
+                    && reply["script_review"]?["reviews"]?.AsArray().Single()["reason"]?.ToString() == "Prepare the next route"
+                    && reply["script_review"]["running_action"]?.ToString() == launch["handle"]?.ToString()
+                    && await NativeAgent.AttachScriptReview(outgoing, true, default) == outgoing,
+                    "explicit review was not delivered once while the original action was still running: " + reply);
+                var patched = JsonNode.Parse(await Execute(AgentTools.Execute("task_plan_patch", new JsonObject
+                {
+                    ["expected_revision"] = preparation["expected_revision"].DeepClone(),
+                    ["reason"] = "prepare successor before arrival", ["nodes"] = new JsonArray(new JsonObject
+                        { ["id"] = "next", ["on_failure"] = executableNode["on_failure"].DeepClone() })
+                }, default)));
+                Check(patched["error"] == null && patched["prepare_before_handoff"] == null
+                    && !AgentTools.Plan.NeedsPreparation("next", _ => 0) && starts == 1
+                    && AgentTools.Actions.PrimaryHandle == launch["handle"].ToString(),
+                    "prepared successor remained in the model's draft list: " + patched);
+                Game.LocalPlayer.inventory[49] = new Terraria.Item { type = 1, stack = 1 };
+                finishTravel = true;
+                var handoff = System.Diagnostics.Stopwatch.StartNew();
+                await PumpUntil(() =>
+                {
+                    AgentTools.ContinuePreparedNode(default, startReadyWhileIdle: true);
+                    return starts >= 2;
+                });
+                Check(starts == 2 && handoff.ElapsedMilliseconds < 1000 && !AgentTools.Watches.HasScriptReviews,
+                    "the prepared successor waited for another review instead of taking over");
+                Console.WriteLine($"SCRIPT_REVIEW_TOOL_REPLY_PASS handoff_ms={handoff.ElapsedMilliseconds} model_calls=0");
+            }
+            finally
+            {
+                AgentTools.Stop();
+                await PumpUntil(() => !AgentTools.Actions.HasActive
+                    && AgentTools.Workflows.Where(w => !workflows.Contains(w.Key)).All(w => !w.Value.Running));
+                AgentTools.Actions.Reset();
+                foreach (string id in AgentTools.Workflows.Keys.Where(id => !workflows.Contains(id)).ToArray())
+                    AgentTools.Workflows.Remove(id);
+                backendField.SetValue(Agent, null); AgentTools.Plan.Reset(); Agent.Unload();
+                HttpServerSystem.Handler = previousHandler;
+                Game.LocalPlayer.inventory[49] = previousItem;
+                RecedingNav.Active = previousNavigation;
+            }
+        }
+        if (scriptReviewOnly)
+        {
+            await TestScriptReviewToolReply();
+            return;
+        }
         Agent.Load(); NativeAgent.Stop(); AgentTools.NewTask();
         await TestCollectReachRecovery();
         const BindingFlags instanceFields = BindingFlags.Instance | BindingFlags.NonPublic;

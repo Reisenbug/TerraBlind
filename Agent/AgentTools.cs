@@ -715,18 +715,19 @@ public static partial class AgentTools
 
     static bool RequiresContinuousGoal => NativeAgent.ContinuousGoalActive;
 
-    static JsonObject WithUpcomingPreparation(JsonObject plan)
+    static JsonObject WithUpcomingPreparation(JsonObject receipt, string owner = null)
     {
-        if (!RequiresContinuousGoal || !Plan.RequiresNodeExecution) return plan;
-        var nodes = Plan.PreparationNodes(Actions.ActiveNode ?? Plan.CurrentNodeId,
+        if (!RequiresContinuousGoal || !Plan.RequiresNodeExecution) return receipt;
+        var nodes = Plan.PreparationNodes(owner ?? Actions.ActiveNode ?? Plan.CurrentNodeId,
             AgentTaskEvidence.Measure, prefetchFollowing: true);
         if (nodes.Count > 0)
-            plan["prepare_before_handoff"] = new JsonObject
+            receipt["prepare_before_handoff"] = new JsonObject
             {
                 ["nodes"] = nodes,
+                ["expected_revision"] = Plan.Revision,
                 ["instruction"] = "Start or retain the current action, then use task_plan_patch to prepare script and on_failure for these nodes while it runs."
             };
-        return plan;
+        return receipt;
     }
 
     internal static void ValidateGoalActionNode(JsonObject node, JsonObject previous = null)
@@ -3385,7 +3386,7 @@ public static partial class AgentTools
                             }
                             return BusyAction(Actions.PrimaryHandle);
                         }
-                        var started = StartBackgroundNode(args, token);
+                        var started = WithUpcomingPreparation(StartBackgroundNode(args, token), node);
                         started["default_background"] = goalBackground;
                         return started;
                     }, token)).ToJsonString();

@@ -90,6 +90,21 @@ public class NativeAgent : ModSystem
         return request;
     }
 
+    internal static Task<string> AttachScriptReview(string output, bool managedGoal, CancellationToken token)
+    {
+        if (!managedGoal || !AgentTools.Watches.HasScriptReviews) return Task.FromResult(output);
+        return OnMain(() =>
+        {
+            if (!AgentTools.Watches.HasScriptReviews || AgentTools.Actions.PrimaryHandle == null) return output;
+            JsonObject reply;
+            try { reply = JsonNode.Parse(output) as JsonObject; }
+            catch (System.Text.Json.JsonException) { return output; }
+            if (reply == null || TakeScriptReviewRequest(true, token) is not { } review) return output;
+            reply["script_review"] = review;
+            return reply.ToJsonString(AgentTools.ModelJson);
+        }, token);
+    }
+
     public static string Status
     {
         get
@@ -1035,6 +1050,7 @@ public class NativeAgent : ModSystem
             : "skill('safety_reactions',0,{allow_recall:false});";
         string system = AgentScript.Instructions(_system + "\n回复语言风格：" + Config.I.AgentPersona, _schemas);
         system += "\n只有脚本显式调用decision_point或返回agent_review才会再次请求主模型。"
+            + "工具回执含script_review时，在这轮用它的证据更新计划，保留running_action继续执行。"
             + "长动作使用event_delivery:'script'让脚本接收事件，自行处理或明确请求审阅。"
             + "顺路开箱开启时，行进中会直接搜刮原版交互范围内的合格箱子。需要短途接近时，由脚本判断并调用collect_treasure。";
         if (HostedBot.IsActor)
@@ -1081,7 +1097,7 @@ public class NativeAgent : ModSystem
                 {
                     ReceivedModelReply();
                     modelPhase = "tool:" + tool;
-                    try { return await AgentTools.Execute(tool, args, ct); }
+                    try { return await AttachScriptReview(await AgentTools.Execute(tool, args, ct), goalOptions != null, ct); }
                     finally { modelPhase = "awaiting_model"; }
                 }
                 string input = goal + (goalOptions?["resume_previous"]?.GetValue<bool>() == true

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json.Nodes;
@@ -451,8 +452,8 @@ public sealed class AgentWatch
     internal JsonArray TakeForNode(string node, int maxEvents, bool recoveryOnly = false)
         => TakeMatching(maxEvents, notice => AppliesToNode(notice, node) && (!recoveryOnly || RecoveryBlocker(notice)));
     internal JsonArray TakeModelInterrupts(int maxEvents) => TakeMatching(maxEvents, ModelInterrupting);
-    readonly Queue<JsonObject> scriptReviews = new();
-    internal bool HasScriptReviews => scriptReviews.Count != 0;
+    readonly ConcurrentQueue<JsonObject> scriptReviews = new();
+    internal bool HasScriptReviews => !scriptReviews.IsEmpty;
     internal JsonArray TakeScriptReviews()
     {
         var result = new JsonArray();
