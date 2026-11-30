@@ -3529,7 +3529,9 @@ public static partial class AgentTools
                         bool scheduled = Actions.HasQueuedSuccessor || Bool(result, "resume_saved_node");
                         string readySuccessor = null;
                         var value = result["value"] as JsonObject;
-                        bool review = !Bool(result, "ok") || value?["wake"] is JsonObject || value?["status"]?.ToString() == "needs_review";
+                        bool cleanYield = Bool(result, "input_effects") && result["failure"] == null && PlainHandoff(value);
+                        bool review = !Bool(result, "ok") || !cleanYield && value?["wake"] is JsonObject
+                            || value?["status"]?.ToString() == "needs_review";
                         if (RequiresContinuousGoal && !string.IsNullOrEmpty(scriptOwner) && !transientWorkflow && active == null
                             && !hasFollowup && !scheduled)
                         {
@@ -3542,7 +3544,7 @@ public static partial class AgentTools
                             {
                                 if (verified)
                                     readySuccessor = NextPreparedNode(Plan.Snapshot(), allowPreparation: false);
-                                else if (FinishedActionNeedsContinuation(result) || ExplicitContinuation(value))
+                                else if (cleanYield || FinishedActionNeedsContinuation(result) || ExplicitContinuation(value))
                                     readySuccessor = UntriedReadySteps(plan).FirstOrDefault(step => step["id"]?.ToString() != scriptOwner)?["id"]?.ToString();
                                 if (readySuccessor != null)
                                 {

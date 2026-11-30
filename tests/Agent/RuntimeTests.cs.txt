@@ -6687,9 +6687,11 @@ static class RuntimeTests
         backendField.SetValue(Agent, backend);
         try
         {
-            foreach (var (background, verified, useItem) in new[] { (false, false, false), (false, true, false),
-                (true, false, false), (true, true, false), (false, false, true) })
+            foreach (var (background, verified, tail) in new[] { (false, false, ""), (false, true, ""),
+                (true, false, ""), (true, true, ""), (false, false, "use_item"), (false, false, "yield"),
+                (true, false, "yield"), (false, false, "refused_wait"), (true, true, "refused_wait") })
             {
+                bool useItem = tail == "use_item";
                 AgentTools.Actions.Reset(); AgentTools.Plan.Reset(); AgentTools.NewTask(); AgentTools.Workflows.Clear();
                 Game.LocalPlayer.statLifeMax = 100;
                 var starts = new List<int>();
@@ -6711,6 +6713,10 @@ static class RuntimeTests
                       "conditions":[{"kind":"item","type":9,"count":9999}]}]}
                     """).AsObject();
                 if (verified) plan["steps"][1]["depends_on"].AsArray().Add("travel");
+                if (tail == "yield")
+                    plan["steps"][0]["script"] = "tool('nav_to',{x:12,y:34}); return {status:'yield',next:'collect'};";
+                if (tail == "refused_wait")
+                    plan["steps"][0]["script"] = "tool('nav_to',{x:12,y:34}); return tool('act',{steps:[{keys:[],until:{frames:150}}]});";
                 if (useItem)
                 {
                     Game.LocalPlayer.inventory[20] = new Terraria.Item { type = 28, stack = 2, consumable = true, healLife = 50 };
@@ -6740,7 +6746,7 @@ static class RuntimeTests
                 }
                 Check(result["ok"]?.GetValue<bool>() == true && result["handoff"]?["next_node"]?.ToString() == "collect"
                     && result["handoff"]["status"].ToString() == "prepared_handoff",
-                    "a ready successor was reported as a model-dependent gap: " + result);
+                    $"a ready successor was reported as a model-dependent gap ({background}, {verified}, {tail}): " + result);
                 AgentTools.ContinuePreparedNode(default);
                 await PumpUntil(() => starts.Count == (useItem ? 1 : 2) && !AgentTools.Actions.HasPrimaryControl);
                 Check(starts.SequenceEqual(useItem ? new[] { 20 } : new[] { 12, 20 })
