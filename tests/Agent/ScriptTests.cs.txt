@@ -5343,9 +5343,47 @@ static class ScriptTests
                     "item receipt attributed reaction inventory changes to the original consumption");
             }
             Console.WriteLine("PASS: mining, item use and direct movement observe events while running, finish before reaction effects and retain original receipts without replay");
+            const System.Reflection.BindingFlags instance = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+            using var goal = new CodexAgent();
+            typeof(CodexAgent).GetField("_goal", instance).SetValue(goal, new JsonObject { ["status"] = "active" });
+            typeof(NativeAgent).GetField("_codex", instance).SetValue(agent, goal);
+            foreach (var (tool, path, active, args) in new[] {
+                ("mine", "/mine", "running", "{\"dir\":\"right\",\"target_x\":100,\"target_y\":100}"),
+                ("use_item", "/item_use", "active", "{\"slot\":49,\"x\":100,\"y\":100}"),
+                ("act", "/act", "active", "{\"steps\":[{\"keys\":[\"right\"],\"until\":{\"frames\":1}}]}"),
+                ("place_at", "/place_at", "running", "{\"item\":\"2\",\"x\":100,\"y\":100,\"local\":true}")
+            })
+            {
+                AgentTools.NewTask(); AgentTools.Plan.Reset(); AgentTools.Actions.Reset();
+                player.inventory[49] = new Terraria.Item { type = 29, stack = 2, consumable = true };
+                var order = new List<string>();
+                int starts = 0, nextPolls = 0;
+                HttpServerSystem.Handler = (route, _) =>
+                {
+                    if (route == "/item_info") order.Add("observe");
+                    else if (route == path && starts++ == 0) order.Add("first");
+                    else if (route == "/act") order.Add("next");
+                    if (route == path + "_status" && !order.Contains("next"))
+                        return (200, new JsonObject { [active] = false,
+                            ["outcome"] = tool == "place_at" ? "blocked" : "done" }.ToJsonString());
+                    if (route == "/act_status") return (200, new JsonObject { ["active"] = ++nextPolls < 3,
+                        ["outcome"] = nextPolls < 3 ? "running" : "done" }.ToJsonString());
+                    return (200, "{}");
+                };
+                string code = "on('tick',()=>{tool('item_info',{name:'Wood'});return {handled:true};});"
+                    + "tool('" + tool + "'," + args + ");"
+                    + "return tool('act',{steps:[{keys:['left'],until:{frames:2}}]});";
+                var result = await Call("run_script", new JsonObject { ["code"] = code });
+                Check(result["value"]?["outcome"]?.ToString() == "done"
+                    && order.SequenceEqual(new[] { "first", "next", "observe" }),
+                    "periodic policy ran on a finished action instead of the next running one (" + tool + "): " + string.Join(",", order));
+            }
+            Console.WriteLine("PASS: four completed action types hand off before periodic observation while real notices retain atomic delivery");
         }
         finally
         {
+            typeof(NativeAgent).GetField("_codex", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                .SetValue(agent, null);
             AgentTools.Stop(); AgentTools.ClearTaskPolicy(); AgentTools.Plan.Reset(); AgentTools.Actions.Reset(); AgentTools.Watches.Reset();
             HttpServerSystem.Handler = originalHttp; player.inventory[49] = savedItem;
             player.dead = dead; player.suffocating = suffocating; agent.Unload();

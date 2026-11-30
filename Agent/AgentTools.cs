@@ -2588,7 +2588,8 @@ public static partial class AgentTools
                 if (active == "nav" ? Bool(status, "done") || Text(status, "status") == "failed" : !Bool(status, active))
                 {
                     if (onCompleted != null) await onCompleted(status);
-                    if (reactionContext != null && !fighting) await ReactAtBoundary(token, context: reactionContext);
+                    if (reactionContext != null && !fighting)
+                        await ReactAtBoundary(token, context: reactionContext, includeTick: false);
                     return status;
                 }
                 if (reactionContext != null && fighting)
@@ -3079,7 +3080,7 @@ public static partial class AgentTools
 
     internal static async Task ReactAtBoundary(CancellationToken token,
         Func<CancellationToken, Task> pause = null, Func<CancellationToken, Task> resume = null,
-        JsonObject context = null, Func<bool> stillRelevant = null)
+        JsonObject context = null, Func<bool> stillRelevant = null, bool includeTick = true)
     {
         var local = AgentScript.CurrentReactions.Value;
         if (local?.Handling == true) return;
@@ -3091,13 +3092,14 @@ public static partial class AgentTools
                 && (Bool(context, "background_attack") || await NativeAgent.OnMain(() => ControlSession.Tool is not (null or "fight")
                     && !(ControlSession.Tool == "gather" && context["owner_tool"]?.ToString() == "gather"), token))) continue;
             string[] kinds = reactions.Kinds.Except(ReferenceEquals(reactions, global) ? local?.PolicyOverrides ?? Array.Empty<string>() : Array.Empty<string>()).ToArray();
+            if (!includeTick && kinds.All(kind => kind == "tick")) continue;
             await ServiceReaction(reactions, async () =>
             {
                 var notices = await NativeAgent.OnMain(() => stillRelevant?.Invoke() == false
                     ? null : Watches.TakeForScript(kinds), token);
                 if (notices == null) return null;
                 JsonObject notice = notices.FirstOrDefault()?.AsObject();
-                if (notice == null && kinds.Contains("tick") && reactions.TickDue(DecisionChannels.CompletionVersion
+                if (notice == null && includeTick && kinds.Contains("tick") && reactions.TickDue(DecisionChannels.CompletionVersion
                     + CombatForecast.CompletionVersion + Interlocked.Read(ref combatPreparationVersion))) notice = new JsonObject { ["kind"] = "tick" };
                 if (notice != null)
                 {
