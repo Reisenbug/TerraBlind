@@ -5816,11 +5816,13 @@ static class RuntimeTests
             var result = JsonNode.Parse(await Execute(AgentTools.Execute("run_script", new JsonObject
             {
                 ["task_node"] = "prepare",
-                ["code"] = "for(let i=0;i<30;i++)tool('script_events',{wait_ms:1000});return 'silently skipped';"
+                ["code"] = "const notice=tool('script_events',{wait_ms:1000});tool('say',{text:'continued after empty event poll'});return notice;"
             }, default)));
             Check(result["tool_counts"]?["script_events"]?.GetValue<int>() == 1
-                && result["value"]?["wake"]?["reason"]?.ToString() == "event_wait_without_action",
-                "An observation script polled more than once without work running: " + result);
+                && result["tool_counts"]?["say"]?.GetValue<int>() == 1
+                && result["value"]?["wait_skipped"]?.ToString() == "no_active_action"
+                && result["value"]?["events"] is JsonArray { Count: 0 },
+                "An uncovered event wait prevented the script from continuing: " + result);
             var immediate = JsonNode.Parse(await Execute(AgentTools.Execute("script_events", new JsonObject { ["wait_ms"] = 0 }, default)));
             Check(immediate["events"] is JsonArray && immediate["host_yield"] == null,
                 "An explicit immediate observation was rejected: " + immediate);
@@ -5835,7 +5837,7 @@ static class RuntimeTests
             }, default)));
             Check(emptyAct["value"]?["wake"]?["reason"]?.ToString() == "timed_wait_without_action",
                 "Empty controls were accepted as an action during an unfinished DAG: " + emptyAct);
-            Console.WriteLine("PASS: uncovered event and control waits exit the script; observations and pending events still work");
+            Console.WriteLine("PASS: uncovered event polling continues the script; pending events and control wait handling still work");
         }
         finally { AgentTools.Stop(); AgentTools.Actions.Reset(); AgentTools.Plan.Reset(); }
     }

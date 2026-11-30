@@ -642,7 +642,7 @@ public static partial class AgentTools
 
     static bool PlainHandoff(JsonObject value) => value?["status"]?.ToString() == "yield"
         && (value["wake"] == null || value["wake"] is JsonObject wake && Bool(wake, "host_yield")
-            && wake["reason"]?.ToString() is "event_wait_without_action" or "timed_wait_without_action"
+            && wake["reason"]?.ToString() == "timed_wait_without_action"
             && wake["events"] is null or JsonArray { Count: 0 })
         && (value["blocked"] == null || value["completed"] != null
             && value["blocked"] is JsonValue blocked && blocked.TryGetValue<string>(out string outcome) && outcome == "done")
@@ -3491,8 +3491,7 @@ public static partial class AgentTools
                         && !BossMovementHasControl && !Main.LocalPlayer.sleeping.isSleeping), token);
                     if (pending) break;
                     if (uncovered)
-                        return new JsonObject { ["host_yield"] = true, ["reason"] = "event_wait_without_action",
-                            ["detail"] = "Start a prepared movement or another useful action, then observe it in parallel. Poll with wait_ms:0 for existing events.",
+                        return new JsonObject { ["wait_skipped"] = "no_active_action",
                             ["events"] = new JsonArray(), ["remaining_events"] = 0,
                             ["paused_action"] = null, ["action"] = null }.ToJsonString();
                     await Task.Delay((int)Math.Clamp(eventWait - eventClock.ElapsedMilliseconds, 1, 25), token);
