@@ -2486,6 +2486,7 @@ public static partial class AgentTools
 
     static JsonObject BossStatus(bool fresh = false)
     {
+        var backend = DecisionBackend.Select();
         var movement = fresh ? new JevariaCombat.GameSensor { MovementReserveScale = Dodge.MovementReserveScale }
             .Capture(Main.LocalPlayer, 0, JevariaCombat.DodgeIntent.Idle, 0) : Dodge.Snapshot;
         return new JsonObject
@@ -2513,8 +2514,9 @@ public static partial class AgentTools
             ["attack_state"] = Combat.Last, ["movement_state"] = Dodge.Last,
             ["preferred_weapon_type"] = CombatLoadout.PreferredType, ["held_weapon_type"] = Main.LocalPlayer.HeldItem.type,
             ["recent_boss_damage_per_second"] = Dodge.BossDps,
-            ["requires_typesafe_key"] = true, ["config_key_present"] = !string.IsNullOrWhiteSpace(Config.I.TypeSafeKey),
-            ["key_available"] = JevCombat.HasKey,
+            ["decision_provider"] = backend.Provider, ["requires_typesafe_key"] = !backend.UsesOpenAi,
+            ["config_key_present"] = !string.IsNullOrWhiteSpace(Config.I.TypeSafeKey),
+            ["key_available"] = !string.IsNullOrWhiteSpace(backend.Key),
             ["active_bosses"] = new JsonArray(Main.npc.Where(n => n != null && n.active && n.boss && n.life > 0)
                 .Select(n => (JsonNode)new JsonObject { ["type"] = n.type, ["hp"] = n.life,
                     ["x"] = n.Center.X, ["y"] = n.Center.Y }).ToArray())
@@ -3255,10 +3257,10 @@ public static partial class AgentTools
             case "nav_intent":
                 return (await NativeAgent.OnMain(() => AgentNavigationIntent.Update(args), token)).ToJsonString();
             case "jev_judge":
-                string decisionKey = await NativeAgent.OnMain(JevCombat.Key, token);
+                DecisionBackend backend = await NativeAgent.OnMain(DecisionBackend.Select, token);
                 if (args["channel"] != null)
-                    return DecisionChannels.Poll(args, (request, ct) => ScriptDecision.Judge(HarvestHttp, decisionKey, request, ct)).ToJsonString();
-                return (await ScriptDecision.Judge(HarvestHttp, decisionKey, args, token)).ToJsonString();
+                    return DecisionChannels.Poll(args, (request, ct) => ScriptDecision.Judge(HarvestHttp, backend, request, ct)).ToJsonString();
+                return (await ScriptDecision.Judge(HarvestHttp, backend, args, token)).ToJsonString();
             case "script_program":
                 var library = new ScriptLibrary(System.IO.Path.Combine(Main.SavePath, "TerraBlindAgent", "programs"));
                 return (Text(args, "operation") switch
@@ -4283,12 +4285,13 @@ public static partial class AgentTools
             case "chop_wood":
                 int wantedWood = Int(args, "count");
                 if (wantedWood < 1 || wantedWood > 9999) return "{\"error\":\"count 必须在 1 到 9999 之间。\"}";
-                string key = await NativeAgent.OnMain(JevCombat.Key, token);
-                if (string.IsNullOrEmpty(key)) return "{\"error\":\"Jev credentials are missing. Configure a TypeSafe key.\"}";
+                var harvestBackend = await NativeAgent.OnMain(DecisionBackend.Select, token);
+                if (string.IsNullOrWhiteSpace(harvestBackend.Key))
+                    return new JsonObject { ["error"] = "jev_key_missing", ["provider"] = harvestBackend.Provider }.ToJsonString();
                 await NativeAgent.OnMain(() => { StateSpacePlanner.PreserveTerrain = true; return true; }, token);
                 try
                 {
-                    var decision = new WoodHarvestDecision(HarvestHttp, key);
+                    var decision = new WoodHarvestDecision(HarvestHttp, harvestBackend);
                     result = await WoodHarvest.Run(wantedWood, Text(args, "constraints"), new GameWoodHarvest(), async (scene, ct) =>
                     {
                         var clock = Stopwatch.StartNew();

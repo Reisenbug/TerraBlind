@@ -106,6 +106,8 @@ Boss 策略文本位于 [Jev/Fight/BossBook.cs](Jev/Fight/BossBook.cs)，可通�
 
 普通战斗与 PvP 也有移动、射界、武器和弹道处理。Agent 的 JavaScript 可通过 `jev_judge` 接入快速判断；候选移动可结合物理推演，并在执行前复核当前状态。
 
+快速判断默认使用 TypeSafe。要使用 [OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions)，把 OpenAI 项目 API Key 单独保存到用户主目录的 `~/.terrablind_openai_decisions_key`，文件中只写 Key，并把文件权限限制为当前用户可读写。也可以在启动环境设置 `TERRABLIND_OPENAI_DECISIONS_KEY`，或设置 `TERRABLIND_DECISION_PROVIDER=openai` 和 `OPENAI_API_KEY`。重启 tModLoader 后，脚本、Boss 和 PvP 的决策请求会走 `gpt-6-luna`。设置 `TERRABLIND_DECISION_PROVIDER=typesafe` 可明确选回 TypeSafe。
+
 ### 开始使用
 
 1. 下载 [Alpha 1 的 TerraBlind.tmod](https://github.com/Reisenbug/TerraBlind/releases/download/v2.0.0-alpha.1/TerraBlind.tmod)，放进 tModLoader 的 `Mods` 目录，在模组菜单启用。升级前备份存档。
@@ -206,6 +208,8 @@ Failed actions retain evidence for inspection and recovery. The host verifies ta
 Boss instructions live in [Jev/Fight/BossBook.cs](Jev/Fight/BossBook.cs) and can be adjusted through `BossPlaybook` in the mod config. The video above demonstrates Master-mode pre-Hardmode boss fights.
 
 Ordinary combat and PvP also include movement, line-of-fire, weapon and projectile handling. Agent scripts can call `jev_judge` for contextual decisions, combine candidates with movement forecasts, and revalidate before execution.
+
+TypeSafe is the default. To use [OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions), put only your OpenAI project API key in `~/.terrablind_openai_decisions_key` and restrict file permissions to your user. Alternatively, set `TERRABLIND_OPENAI_DECISIONS_KEY`, or set both `TERRABLIND_DECISION_PROVIDER=openai` and `OPENAI_API_KEY` in the launch environment. Restart tModLoader to send script, boss and PvP decisions to `gpt-6-luna`. Set `TERRABLIND_DECISION_PROVIDER=typesafe` to explicitly select TypeSafe.
 
 ### Getting started
 

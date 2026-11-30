@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
@@ -10,11 +11,103 @@ using System.Threading.Tasks;
 
 namespace TerraBlind;
 
+internal readonly struct DecisionBackend
+{
+    static readonly Lazy<DecisionBackend?> configured = new(LoadOpenAi);
+    internal bool UsesOpenAi { get; }
+    internal string Key { get; }
+    internal string Provider => UsesOpenAi ? "openai" : "typesafe";
+    internal DecisionBackend(string key, bool openAi = false)
+    { Key = key; UsesOpenAi = openAi; }
+
+    internal static DecisionBackend Select() => configured.Value ?? new DecisionBackend(JevCombat.Key());
+
+    static DecisionBackend? LoadOpenAi()
+    {
+        string provider = Environment.GetEnvironmentVariable("TERRABLIND_DECISION_PROVIDER")?.Trim();
+        if (string.Equals(provider, "typesafe", StringComparison.OrdinalIgnoreCase)) return null;
+        string key = Environment.GetEnvironmentVariable("TERRABLIND_OPENAI_DECISIONS_KEY")?.Trim();
+        if (string.IsNullOrEmpty(key))
+        {
+            string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".terrablind_openai_decisions_key");
+            try { if (File.Exists(path)) key = File.ReadAllText(path).Trim(); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            { DiagLog.Write("[decision] could not read the local OpenAI Decisions key file"); }
+        }
+        if (!string.IsNullOrEmpty(key)) return new DecisionBackend(key, openAi: true);
+        return string.Equals(provider, "openai", StringComparison.OrdinalIgnoreCase)
+            ? new DecisionBackend(Environment.GetEnvironmentVariable("OPENAI_API_KEY")?.Trim(), openAi: true) : null;
+    }
+
+    internal HttpRequestMessage Request(string body)
+    {
+        if (UsesOpenAi)
+        {
+            var original = JsonNode.Parse(body).AsObject();
+            var questions = new JsonArray();
+            foreach (var (name, source) in original["questions"].AsObject())
+            {
+                string type = source["type"].GetValue<string>();
+                var question = new JsonObject { ["name"] = name, ["type"] = type == "noul" ? "predicate" : type,
+                    ["instructions"] = source["instructions"].DeepClone() };
+                if (type == "choice")
+                {
+                    var choices = new JsonArray();
+                    foreach (var (value, description) in source["criteria"].AsObject())
+                        choices.Add(new JsonObject { ["value"] = value, ["description"] = description?.ToString() ?? "" });
+                    question["choices"] = choices;
+                }
+                questions.Add(question);
+            }
+            var state = original["state"];
+            JsonNode input = state is JsonValue ? state.DeepClone()
+                : new JsonArray(new JsonObject { ["role"] = "user", ["content"] = new JsonArray(
+                    new JsonObject { ["type"] = "input_json", ["data"] = state.DeepClone() }) });
+            body = new JsonObject { ["model"] = "gpt-6-luna", ["input"] = input, ["questions"] = questions }.ToJsonString();
+        }
+        var request = new HttpRequestMessage(HttpMethod.Post, UsesOpenAi
+            ? "https://api.openai.com/v1/decisions" : "https://api.typesafe.ai/v1/systemone");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Key);
+        request.Content = new StringContent(body, Encoding.UTF8, "application/json");
+        return request;
+    }
+
+    internal string NormalizeResponse(string text)
+    {
+        if (!UsesOpenAi) return text;
+        var response = JsonNode.Parse(text).AsObject();
+        if (response["answers"] is not JsonArray source || response["status"]?.ToString() is "incomplete" or "in_progress")
+            throw new ArgumentException("OpenAI Decisions did not return complete answers.");
+        var answers = new JsonObject();
+        foreach (var value in source)
+        {
+            if (value is not JsonObject answer || answer["name"]?.GetValue<string>() is not { Length: > 0 } name
+                || answers.ContainsKey(name))
+                throw new ArgumentException("OpenAI Decisions returned an invalid answer name.");
+            string type = answer["type"]?.ToString();
+            answers[name] = type switch
+            {
+                "predicate" when answer["probability"] is JsonValue p && p.TryGetValue<double>(out double probability)
+                    && double.IsFinite(probability) && probability is >= 0 and <= 1
+                    => new JsonObject { ["type"] = "noul", ["noul"] = probability },
+                "choice" when answer["choice"] is JsonValue c && c.TryGetValue<string>(out _)
+                    => new JsonObject { ["type"] = "choice", ["choice"] = c.DeepClone(),
+                        ["confidence"] = answer["confidence"]?.DeepClone(), ["probabilities"] = answer["probabilities"]?.DeepClone() },
+                _ => throw new ArgumentException("OpenAI Decisions refused or returned an invalid answer for " + name)
+            };
+        }
+        return new JsonObject { ["model"] = response["model"]?.DeepClone(), ["answers"] = answers }.ToJsonString();
+    }
+}
+
 public static class ScriptDecision
 {
-    public static async Task<JsonObject> Judge(HttpClient http, string key, JsonObject args, CancellationToken token)
+    public static Task<JsonObject> Judge(HttpClient http, string key, JsonObject args, CancellationToken token) =>
+        Judge(http, new DecisionBackend(key), args, token);
+
+    internal static async Task<JsonObject> Judge(HttpClient http, DecisionBackend backend, JsonObject args, CancellationToken token)
     {
-        if (string.IsNullOrWhiteSpace(key)) return new JsonObject { ["error"] = "jev_key_missing" };
+        if (string.IsNullOrWhiteSpace(backend.Key)) return new JsonObject { ["error"] = "jev_key_missing", ["provider"] = backend.Provider };
         var questions = args["questions"]?.DeepClone() as JsonObject;
         if (questions == null || questions.Count is < 1 or > 8)
             throw new ArgumentException("questions需要1..8个命名判断。");
@@ -32,15 +125,14 @@ public static class ScriptDecision
         if (payload.ToJsonString().Length > 24000) throw new ArgumentException("Jev判断输入超过24000字符，请缩小场景。");
         DiagLog.Write("[script_decision_request] " + payload.ToJsonString());
         var clock = Stopwatch.StartNew();
-        using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.typesafe.ai/v1/systemone");
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
-        request.Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json");
+        using var request = backend.Request(payload.ToJsonString());
         try
         {
             using var response = await http.SendAsync(request, token);
             if (!response.IsSuccessStatusCode)
-                return new JsonObject { ["error"] = "jev_http_error", ["status"] = (int)response.StatusCode, ["elapsed_ms"] = clock.ElapsedMilliseconds };
-            var body = JsonNode.Parse(await response.Content.ReadAsStringAsync(token));
+                return new JsonObject { ["error"] = "jev_http_error", ["provider"] = backend.Provider,
+                    ["status"] = (int)response.StatusCode, ["elapsed_ms"] = clock.ElapsedMilliseconds };
+            var body = JsonNode.Parse(backend.NormalizeResponse(await response.Content.ReadAsStringAsync(token)));
             if (body?["answers"] is not JsonObject answers) throw new ArgumentException("Jev未返回answers。");
             foreach (var question in questions)
             {
@@ -54,12 +146,12 @@ public static class ScriptDecision
                     throw new ArgumentException("Jev返回了无效概率。");
             }
             var result = new JsonObject { ["answers"] = answers.DeepClone(), ["elapsed_ms"] = clock.ElapsedMilliseconds,
-                ["model"] = body["model"]?.DeepClone() };
+                ["model"] = body["model"]?.DeepClone(), ["provider"] = backend.Provider };
             DiagLog.Write("[script_decision_result] " + result.ToJsonString());
             return result;
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
-        { return new JsonObject { ["error"] = "jev_timeout", ["elapsed_ms"] = clock.ElapsedMilliseconds }; }
+        { return new JsonObject { ["error"] = "jev_timeout", ["provider"] = backend.Provider, ["elapsed_ms"] = clock.ElapsedMilliseconds }; }
     }
 }
 

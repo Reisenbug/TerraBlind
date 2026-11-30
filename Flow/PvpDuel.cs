@@ -34,7 +34,7 @@ public static partial class PvpDuel
     static string aimKind = "velocity";
     static int plannedType, plannedPrefix;
     static int observedHp;
-    static string key, strategy, mode, movementReason, attackReason;
+    static string strategy, mode, movementReason, attackReason;
     static ulong sequence;
     static float range;
     static bool waitingForRespawn;
@@ -82,7 +82,8 @@ public static partial class PvpDuel
         reason = PlayerCombat.TargetReason(self, target);
         if (reason == "" && (!self.active || self.dead)) reason = "self_dead";
         if (reason == "" && (!AgentPermissions.Attack || !AgentPermissions.Dodge)) reason = "combat_permission_denied";
-        if (reason == "" && string.IsNullOrWhiteSpace(Config.I.TypeSafeKey)) reason = "missing_jev_key";
+        var backend = DecisionBackend.Select();
+        if (reason == "" && string.IsNullOrWhiteSpace(backend.Key)) reason = "missing_jev_key";
         preferredSlot = Math.Clamp(weaponSlot, 0, 9);
         var weapons = Weapons(self);
         if (reason == "" && weapons.Count == 0) reason = "no_usable_weapon_in_hotbar";
@@ -97,14 +98,14 @@ public static partial class PvpDuel
         aimKind = "velocity"; fireIntent = true; plannedType = self.HeldItem.type; plannedPrefix = self.HeldItem.prefix;
         UntilStopped = untilStopped;
         frames = Math.Clamp(seconds, 1, 120) * 60; range = maxDistance * 16;
-        key = Config.I.TypeSafeKey.Trim(); strategy = instructions;
+        strategy = instructions;
         lastHp = self.statLife; lastTargetHp = Main.player[target].statLife; lastPosition = self.Center;
         observedHp = self.statLife;
         coverRetryTick = 0;
         moveSequence = 0;
         intent = Port.DodgeIntent.Idle; appliedSnapshot = requestSnapshot = null;
         choiceAge = 999; Decisions = 0; sequence = 0; movementReason = attackReason = "";
-        choose = decide ?? ((scene, token) => PvpTactics.Choose(Http, key, scene, token));
+        choose = decide ?? ((scene, token) => PvpTactics.Choose(Http, backend, scene, token));
         lifetime = new CancellationTokenSource(); waitingForRespawn = false; Target = target; Outcome = "running";
         BeginSession(target);
         DiagLog.Write($"[pvp] start target={target} preferred_slot={preferredSlot} seconds={seconds} strategy={strategy}");

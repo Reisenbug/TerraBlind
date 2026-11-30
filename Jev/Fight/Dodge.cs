@@ -1,6 +1,7 @@
 using System.Net.Http;
 using System.Collections.Generic;
 using System.Text;
+using System.Text.Json.Nodes;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
@@ -145,9 +146,9 @@ namespace TerraBlind
 				_pending = null;
 				if (!RandomBrain) Parse(done);
 			}
-			string key = JevCombat.Key();
+			var backend = DecisionBackend.Select();
 			if (RandomBrain) RandomPick(boss.type);
-			else if (key != null && !_busy && _pending == null
+			else if (!string.IsNullOrWhiteSpace(backend.Key) && !_busy && _pending == null
 				&& _clock.ElapsedMilliseconds >= System.Threading.Interlocked.Read(ref _billingRetryAt))
 			{
 				_snapshot = _sensor.Capture(p, (ulong)(_requestSequence + 1), ToIntent(_completedAction), _completedDurationMs);
@@ -163,7 +164,7 @@ namespace TerraBlind
 					Blocked = _lastBlocked,
 					Actions = _availableActions
 				};
-				Fire(key, Body(facts, criteria), request);
+				Fire(backend, Body(facts, criteria), request);
 			}
 
 			if (!allowMovement)
@@ -561,25 +562,30 @@ namespace TerraBlind
 			 + actions + "}"
 			 + "}}}";
 
-		static void Fire(string key, string body, RequestContext request)
+		static void Fire(DecisionBackend backend, string body, RequestContext request)
 		{
+			if (backend.UsesOpenAi && request.Actions.Count == 1)
+			{
+				foreach (string move in request.Actions.Keys)
+					_pending = new Reply { Request = request, Packed = "0\u001f" + new JsonObject
+					{ ["answers"] = new JsonObject { ["action"] = new JsonObject { ["choice"] = move, ["confidence"] = 1 } } }.ToJsonString() };
+				return;
+			}
 			_busy = true;
 			var sw = System.Diagnostics.Stopwatch.StartNew();
 			System.Threading.Tasks.Task.Run(async () =>
 			{
 				try
 				{
-					using var req = new HttpRequestMessage(HttpMethod.Post, Url);
-					req.Headers.Add("Authorization", "Bearer " + key);
-					req.Content = new StringContent(body, Encoding.UTF8, "application/json");
-					var res = await _http.SendAsync(req);
+					using var req = backend.Request(body);
+					using var res = await _http.SendAsync(req);
 					string txt = await res.Content.ReadAsStringAsync();
-					if (res.IsSuccessStatusCode) _pending = new Reply { Request = request, Packed = sw.ElapsedMilliseconds + "\u001f" + txt };
+					if (res.IsSuccessStatusCode) _pending = new Reply { Request = request, Packed = sw.ElapsedMilliseconds + "\u001f" + backend.NormalizeResponse(txt) };
 					else
 					{
 						if (res.StatusCode == System.Net.HttpStatusCode.PaymentRequired)
 							System.Threading.Interlocked.Exchange(ref _billingRetryAt, _clock.ElapsedMilliseconds + 60_000);
-						DiagLog.Write($"[dodge] HTTP #{request.Sequence} {(int)res.StatusCode} body={txt}");
+						DiagLog.Write($"[dodge] {backend.Provider} HTTP #{request.Sequence} {(int)res.StatusCode}");
 					}
 				}
 				catch (System.Exception e) { DiagLog.Write($"[dodge] 请求 #{request.Sequence} 炸了 {e.GetType().Name} {e.Message}"); }

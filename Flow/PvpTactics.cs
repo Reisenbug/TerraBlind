@@ -1,10 +1,8 @@
 using System;
 using System.Net.Http;
-using System.Net.Http.Headers;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
-using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -99,7 +97,10 @@ public static class PvpTactics
         return best;
     }
 
-    public static async Task<Decision> Choose(HttpClient http, string key, JsonObject scene, CancellationToken token)
+    public static Task<Decision> Choose(HttpClient http, string key, JsonObject scene, CancellationToken token) =>
+        Choose(http, new DecisionBackend(key), scene, token);
+
+    internal static async Task<Decision> Choose(HttpClient http, DecisionBackend backend, JsonObject scene, CancellationToken token)
     {
         var criteria = scene["movement_options"].AsObject();
         var weapons = scene["weapon_modes"].AsObject();
@@ -122,6 +123,7 @@ public static class PvpTactics
         var cover = scene["cover_option"] as JsonObject;
         if (cover != null && criteria.Count > 0)
             candidates.Add(new(criteria.First().Key, "", "body", false, Cover: true));
+        if (backend.UsesOpenAi && candidates.Count == 1) return candidates[0];
         var chosen = new List<Decision>();
         void Add(Decision decision) { if (decision != null && !chosen.Contains(decision) && chosen.Count < 64) chosen.Add(decision); }
         Add(candidates.FirstOrDefault(candidate => candidate.Cover));
@@ -158,12 +160,10 @@ public static class PvpTactics
                 ["instructions"] = "Select a short-term Terraria PvP plan. Follow strategy and directive.instructions; player constraints take precedence. Use directive.instructions.loadout as the Agent's equipment-specific tactics when current weapon, terrain and movement facts support them. Pursue while shooting when possible. Check the verified short walk probes for positions where the direct line opens or closes. When hard cover blocks the opponent's straight shots, consider staying behind it and using an aim with through_tiles=true. Place the offered cover tile only when protecting against a plausible straight shot is useful. Compare flight time, incoming projectiles and health. Reposition when blocked. Opponents have no contact damage. A future reversal or dash remains uncertain. Aim is recalculated at execution."
             } }
         };
-        using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.typesafe.ai/v1/systemone");
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
-        request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
+        using var request = backend.Request(body.ToJsonString());
         using var response = await http.SendAsync(request, token);
-        if (!response.IsSuccessStatusCode) throw new InvalidOperationException("Jev HTTP " + (int)response.StatusCode);
-        var result = JsonNode.Parse(await response.Content.ReadAsStringAsync(token));
+        if (!response.IsSuccessStatusCode) throw new InvalidOperationException($"{backend.Provider} HTTP {(int)response.StatusCode}");
+        var result = JsonNode.Parse(backend.NormalizeResponse(await response.Content.ReadAsStringAsync(token)));
         string selected = result?["answers"]?["plan"]?["choice"]?.GetValue<string>();
         if (selected == null || !plans.ContainsKey(selected)) throw new InvalidOperationException("Jev 未返回有效联合方案。");
         DiagLog.Write($"[pvp-plan] selected={selected} candidates={chosen.Count}/{candidates.Count} confidence={result?["answers"]?["plan"]?["confidence"]}");

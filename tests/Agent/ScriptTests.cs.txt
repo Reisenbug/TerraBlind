@@ -15,8 +15,11 @@ static class ScriptTests
         public bool Wait;
         public System.Net.HttpStatusCode Status = System.Net.HttpStatusCode.OK;
         public JsonObject Sent;
+        public string Endpoint, Key;
         protected override async Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request, CancellationToken token)
         {
+            Endpoint = request.RequestUri.ToString();
+            Key = request.Headers.Authorization?.Parameter;
             Sent = JsonNode.Parse(await request.Content.ReadAsStringAsync(token)).AsObject();
             if (Wait) await Task.Delay(Timeout.Infinite, token);
             return new System.Net.Http.HttpResponseMessage(Status) { Content = new System.Net.Http.StringContent(Reply) };
@@ -25,8 +28,49 @@ static class ScriptTests
 
     static void Check(bool ok, string detail) { if (!ok) throw new Exception(detail); }
 
+    static async Task OpenAiDecisions()
+    {
+        var handler = new DecisionHandler
+        {
+            Reply = """
+                {"model":"gpt-6-luna","answers":[
+                  {"name":"route","type":"choice","choice":"retreat","confidence":0.91},
+                  {"name":"useful","type":"predicate","probability":0.72}]}
+                """
+        };
+        using var http = new System.Net.Http.HttpClient(handler);
+        var backend = new DecisionBackend("test-openai-key", openAi: true);
+        var args = JsonNode.Parse("""
+            {"state":{"hazard":"lava"},"questions":{
+              "useful":{"type":"noul","instructions":"Is the item useful?"},
+              "route":{"type":"choice","instructions":"Choose a route","criteria":{
+                "approach":{"x":18,"safe":false},"retreat":"Move away"}}}}
+            """).AsObject();
+        var answer = await ScriptDecision.Judge(http, backend, args, default);
+        Check(handler.Endpoint == "https://api.openai.com/v1/decisions" && handler.Key == "test-openai-key"
+            && handler.Sent["model"].ToString() == "gpt-6-luna"
+            && handler.Sent["input"][0]["content"][0]["type"].ToString() == "input_json"
+            && handler.Sent["input"][0]["content"][0]["data"]["hazard"].ToString() == "lava"
+            && handler.Sent["questions"][0]["type"].ToString() == "predicate"
+            && handler.Sent["questions"][1]["choices"][0]["value"].ToString() == "approach"
+            && JsonNode.Parse(handler.Sent["questions"][1]["choices"][0]["description"].ToString())["x"].GetValue<int>() == 18,
+            "OpenAI Decisions request discarded the provider, the scene or the choice evidence");
+        Check(answer["provider"].ToString() == "openai" && answer["answers"]["route"]["choice"].ToString() == "retreat"
+            && answer["answers"]["useful"]["noul"].GetValue<double>() == .72, "OpenAI answers broke the script contract");
+        handler.Status = System.Net.HttpStatusCode.TooManyRequests;
+        var failed = await ScriptDecision.Judge(http, backend, args, default);
+        Check(failed["error"].ToString() == "jev_http_error" && failed["provider"].ToString() == "openai"
+            && failed["status"].GetValue<int>() == 429 && failed["answers"] == null, "OpenAI HTTP error produced an action");
+        handler.Status = System.Net.HttpStatusCode.OK;
+        handler.Reply = """{"answers":[{"name":"route","type":"refusal"}]}""";
+        try { await ScriptDecision.Judge(http, backend, args, default); }
+        catch (ArgumentException) { Console.WriteLine("OPENAI_DECISIONS_CONTRACT_PASS"); return; }
+        throw new Exception("refused decision reached the script");
+    }
+
     public static async Task Decisions()
     {
+        await OpenAiDecisions();
         await ObservationAfterDeath();
         await IntentContracts();
         await IntentHostContinuation();
@@ -3804,6 +3848,7 @@ static class ScriptTests
         Check(interruptedStep["error"] != null && interruptedProgress.Completed == 0
             && interruptedProgress.Snapshot()["steps"][0]["status"].ToString() == "uncertain",
             "locally delivered interruption incorrectly completed the workflow step");
+        await OpenAiDecisions();
         var judgeHandler = new DecisionHandler();
         using (var judgeHttp = new System.Net.Http.HttpClient(judgeHandler))
         {
