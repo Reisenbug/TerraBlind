@@ -696,6 +696,7 @@ namespace TerraBlind
     public static class LavaSafety { public static bool CanMine(int x, int y) => true; }
     public static class PlaceWalls { public static bool IsRunning; }
     public enum VanillaKeys { None = 0, Left = 1, Right = 2, Jump = 4, Up = 8, Down = 16 }
+    internal static class LegacyNativePrediction { internal static bool HoldingAnchor => false; }
     public static class StateSpacePlanner
     {
         public static bool IsActive;

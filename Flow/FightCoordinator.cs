@@ -247,8 +247,8 @@ namespace TerraBlind
             }
             (int Direction, bool Jump, bool Apply) best = (currentDirection, currentJump, holdEvade);
             float bestRisk = Risk(currentDirection, currentJump, out bool routeHit);
-            if (RecedingNav.Active && StateSpacePlanner.IsActive && (currentDirection != 0 || currentJump)
-                && !holdEvade && !routeHit && float.IsFinite(bestRisk)) return best;
+            if (RecedingNav.Active && !holdEvade && !routeHit && float.IsFinite(bestRisk)
+                && (LegacyNativePrediction.HoldingAnchor || StateSpacePlanner.IsActive && (currentDirection != 0 || currentJump))) return best;
             foreach (int direction in new[] { -1, 0, 1 })
             foreach (bool jump in new[] { false, true })
             {

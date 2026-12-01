@@ -13,6 +13,7 @@ internal static class LegacyNativePrediction
     internal const int MaxReplayFrames = 240;
     static Task<JsonObject> pending;
     internal static bool Computing => pending is { IsCompleted: false };
+    internal static bool HoldingAnchor => pending != null || deferred != null;
     static CancellationTokenSource cancellation;
     static StateSpacePlanner.SSResult plan;
     static JsonObject snapshot, anchor;
