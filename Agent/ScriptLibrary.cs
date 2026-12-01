@@ -597,19 +597,25 @@ public sealed class ScriptLibrary
         if (name == "passing_chest") return Template(name,
             "Inspect a short chest detour and verify loot before continuing the route.",
             """
+            const choices=[];
             for(const chest of input.chests){
               const key=chest.x+':'+chest.y;
               if(chest.in_reach||input.attempted.includes(key))continue;
               const route=tool('opportunity_assess',{x:chest.x,y:chest.y,destination:input.destination});
-              if(!route.ok||route.direct_corridor_solid_cells?.length
-                  ||!route.route_relation||route.route_relation.extra_direct_distance>5
+              if(!route.ok||!route.route_relation
                   ||route.hazards?.some(h=>h.on_direct_corridor))continue;
-              const result=tool('collect_treasure',{x:chest.x,y:chest.y});
-              print({opportunity:'passing_chest',x:chest.x,y:chest.y,verified:result.new_chest_loot_verified===true,
-                outcome:result.error??result.outcome});
-              return {key};
+              const extra=route.route_relation.extra_direct_distance;
+              if(extra>5)continue;
+              choices.push({chest,key,extra,distance:route.approach_direct_distance});
             }
-            return {key:null};
+            choices.sort((a,b)=>a.extra-b.extra||a.distance-b.distance);
+            const choice=choices[0];
+            if(!choice)return {key:null};
+            const {chest,key}=choice;
+            const result=tool('collect_treasure',{x:chest.x,y:chest.y,passing:true});
+            print({opportunity:'passing_chest',x:chest.x,y:chest.y,verified:result.new_chest_loot_verified===true,
+              outcome:result.error??result.outcome});
+            return {key,verified:result.new_chest_loot_verified===true};
             """);
         if (name == "safety_reactions") return Template(name,
             "默认任务反应：近敌时用原生推演候选联合选择短程走位与武器，覆盖导航和等待模型期间。复核并拆除可达压力板与近身接触伤害物，验证后续接。近期受击且血量下降时，Jev结合当前任务、冷却、敌人与地形判断是否用已有回城道具脱险。遵守权限；可修改此JS并用task_policy替换。",

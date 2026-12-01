@@ -28,6 +28,31 @@ static class ScriptTests
 
     static void Check(bool ok, string detail) { if (!ok) throw new Exception(detail); }
 
+    static async Task PassingChestDetour()
+    {
+        var calls = new List<int>();
+        var result = await AgentScript.Run("""
+            return skill('passing_chest',0,{destination:{x:40,y:20},attempted:[],
+              chests:[{x:7,y:20,in_reach:true},{x:12,y:20},{x:15,y:20},{x:17,y:20}]});
+            """, 5, (_, _) => { }, (name, args, _) =>
+        {
+            int x = args["x"].GetValue<int>();
+            if (name == "opportunity_assess")
+            {
+                calls.Add(x);
+                return Task.FromResult(new JsonObject { ["ok"] = true, ["approach_direct_distance"] = x,
+                    ["route_relation"] = new JsonObject { ["extra_direct_distance"] = x == 17 ? 6 : x == 15 ? 1 : 2 },
+                    ["direct_corridor_solid_cells"] = new JsonArray(new JsonObject { ["kind"] = "solid" }),
+                    ["hazards"] = new JsonArray() }.ToJsonString());
+            }
+            Check(name == "collect_treasure" && x == 15 && args["passing"].GetValue<bool>(), "passing chest bypassed the bounded approach or chose the larger detour");
+            return Task.FromResult("{\"new_chest_loot_verified\":true}");
+        }, _ => Task.CompletedTask, default, programs: new JsonArray(ScriptLibrary.Example("passing_chest")));
+        Check(calls.SequenceEqual(new[] { 12, 15, 17 }) && result["value"]?["verified"]?.GetValue<bool>() == true,
+            "passing chest skipped a short detour because the straight line hit terrain: " + result);
+        Console.WriteLine("PASS: passing chest selects a bounded terrain-aware detour");
+    }
+
     static async Task OpenAiDecisions()
     {
         var handler = new DecisionHandler
@@ -3742,6 +3767,7 @@ static class ScriptTests
 
     public static async Task Run()
     {
+        await PassingChestDetour();
         await CancelledNavigationContinuation();
         await RecoveryContinuationContract();
         WaypointCorrections();

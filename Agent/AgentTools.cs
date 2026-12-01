@@ -396,10 +396,11 @@ public static partial class AgentTools
         if (!Watches.LootChestsInReach || player.dead || Manual.On
             || Main.netMode != Terraria.ID.NetmodeID.SinglePlayer || player.chest >= 0) return result;
         var center = player.Center / 16f;
+        int radius = Math.Min(Watches.Radius, 60);
         foreach (var chest in Main.chest.Where(c => c != null)
             .Select(c => (Chest: c, Distance: Microsoft.Xna.Framework.Vector2.DistanceSquared(center,
                 new Microsoft.Xna.Framework.Vector2(c.x + 1, c.y + 1))))
-            .Where(c => c.Distance <= 64).OrderBy(c => c.Distance))
+            .Where(c => c.Distance <= radius * radius).OrderBy(c => c.Distance))
         {
             var c = chest.Chest;
             if (PassingChestEligible(c))
@@ -3892,8 +3893,13 @@ public static partial class AgentTools
                 break;
             case "collect_treasure":
                 int targetChestX = Int(args, "x"), targetChestY = Int(args, "y");
+                bool passingChest = Bool(args, "passing");
+                if (passingChest && !await NativeAgent.OnMain(() => PassingChestEligible(
+                    Main.chest.FirstOrDefault(chest => chest != null && chest.x == targetChestX && chest.y == targetChestY)), token))
+                    return "{\"error\":\"chest_not_available_for_detour\"}";
                 await NativeAgent.OnMain(() => { ControlSession.BindChestTarget(targetChestX, targetChestY); return true; }, token);
-                result = await NavigateTreasure(new JsonObject { ["x"] = targetChestX, ["y"] = targetChestY, ["reach"] = true }, token);
+                result = await NavigateTreasure(new JsonObject { ["x"] = targetChestX, ["y"] = targetChestY, ["reach"] = true,
+                    ["avoid_pressure_plates"] = passingChest }, token, local: passingChest);
                 if (result["done"]?.GetValue<bool>() != true) break;
                 var chestBefore = await NativeAgent.OnMain(() => AgentTaskEvidence.ObserveChest(targetChestX, targetChestY), token);
                 bool inventoryWasOpen = await NativeAgent.OnMain(() => Main.playerInventory, token);
