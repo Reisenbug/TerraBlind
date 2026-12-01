@@ -1271,7 +1271,7 @@ public sealed class ScriptLibrary
             else if(choice==='keep_current') applied={};
             else if(!plan?.movement_available) applied={error:'landing_unresolved'};
             else if(!plans.some(p=>p.id===choice&&p.movement_available)) applied={error:'combat_candidate_changed'};
-            else if(plan.movement==='follow_route') applied=plan.weapon_type>0&&plan.weapon_type!==c.preferred_weapon_type
+            else if(plan.movement==='follow_route') applied=plan.weapon_type>0
               &&(!c.preferred_weapon_type||c.contextual_weapon)?tool('set_combat',{weapon_type:plan.weapon_type,contextual_weapon:true}):{};
             else applied=move(plan,r.input_state.forecast_id);
             if(applied.status==='combat_preparing')return {status:applied.status,request_id:r.request_id,intent,applied:false,agent_review:agentReview};

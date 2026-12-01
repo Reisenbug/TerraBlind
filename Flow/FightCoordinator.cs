@@ -380,6 +380,7 @@ namespace TerraBlind
             if (!AgentPermissions.CanAttack(delegated: true)) { Stop(); return; }
             if (_animationSlot >= 0 && p.itemAnimation > 0 && !p.dead && !Manual.On)
             {
+                if (!_animationSeen && _animationAttack) CombatLoadout.ConfirmContextualUse(p.inventory[_animationSlot].type);
                 _animationSeen = true;
                 bool continuingPrimary = !_animationAttack && primaryItemUse && p.selectedItem == _animationSlot;
                 if (continuingPrimary)

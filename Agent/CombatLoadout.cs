@@ -11,6 +11,7 @@ public static class CombatLoadout
     public static int PreferredType;
     public static int AmmoFallbackType;
     internal static bool ContextualPreference;
+    static long contextualChoiceExpires;
     static string preferenceNode;
     static (int Type, int Fallback, bool Contextual) preferenceBeforeNode;
 
@@ -21,12 +22,29 @@ public static class CombatLoadout
             preferenceBeforeNode = (PreferredType, AmmoFallbackType, ContextualPreference);
         preferenceNode = node;
         (PreferredType, AmmoFallbackType, ContextualPreference) = (type, fallback, contextual);
+        contextualChoiceExpires = contextual && type > 0 ? (long)Main.GameUpdateCount + 120 : 0;
+    }
+
+    internal static void ChooseContextually(int type)
+    {
+        if (type <= 0 || PreferredType != 0 && !ContextualPreference) return;
+        PreferredType = type;
+        ContextualPreference = true;
+        contextualChoiceExpires = (long)Main.GameUpdateCount + 120;
+    }
+
+    internal static void ConfirmContextualUse(int type)
+    {
+        if (!ContextualPreference || type != PreferredType || contextualChoiceExpires <= Main.GameUpdateCount) return;
+        contextualChoiceExpires = 0;
+        DiagLog.Write($"[combat_weapon_used] type={type} tick={Main.GameUpdateCount}");
     }
 
     internal static void ExpireNodePreference(string currentNode)
     {
         if (preferenceNode == null || preferenceNode == currentNode) return;
         (PreferredType, AmmoFallbackType, ContextualPreference) = preferenceBeforeNode;
+        contextualChoiceExpires = 0;
         preferenceNode = null;
     }
 
@@ -63,6 +81,7 @@ public static class CombatLoadout
     internal static int Select(Player player, NPC target, bool allowPickaxeFallback, bool allowAlternative)
     {
         bool contextual = target != null && (PreferredType == 0 || ContextualPreference);
+        int chosen = contextual && contextualChoiceExpires > Main.GameUpdateCount ? PreferredType : 0;
         int preferred = contextual ? 0 : PreferredType;
         if (preferred > 0 && AmmoFallbackType > 0)
         {
@@ -80,6 +99,7 @@ public static class CombatLoadout
             if (!CanUse(player, item)) continue;
             hasWeapon = true;
             if (target != null && !FightCoordinator.CanHitTarget(player, item, target.Center, target.width / 2f)) continue;
+            if (chosen > 0 && item.type == chosen) return slot;
             if (preferred > 0)
             {
                 if (item.type == preferred) return slot;

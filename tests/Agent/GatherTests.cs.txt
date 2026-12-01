@@ -387,6 +387,15 @@ static class GatherTests
             Check(CombatLoadout.Select(p, target) == 1, "out-of-reach sword displaced a usable ranged weapon");
             target.position.X = 180;
             Check(CombatLoadout.Select(p, target) == 0, "nearby target lost an in-range melee weapon");
+            CombatLoadout.ChooseContextually(p.inventory[2].type);
+            Check(CombatLoadout.Select(p, target) == 2, "live combat choice was overridden by automatic scoring");
+            CombatLoadout.ConfirmContextualUse(p.inventory[2].type);
+            Check(CombatLoadout.Select(p, target) == 0, "a confirmed combat choice overrode the next automatic attack");
+            CombatLoadout.ChooseContextually(p.inventory[0].type);
+            target.position.X = 360;
+            Check(CombatLoadout.Select(p, target) == 1, "a combat choice bypassed weapon reach");
+            CombatLoadout.SetPreference(0, 0, false);
+            target.position.X = 180;
             Collision.LineTest = (_, _) => false;
             Check(CombatLoadout.Select(p, target) == 2, "blocked weapons displaced the wall-passing projectile");
             var wallPassing = Terraria.ID.ContentSamples.ProjectilesByType[78];
