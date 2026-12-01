@@ -1167,12 +1167,25 @@ public sealed class ScriptLibrary
             const f=c.forecast;
             const movements=(f.movements??[]).map(({engine_ms,roundtrip_ms,queue_ms,...m})=>m);
             const baseline=movements.find(m=>m.id==='follow_route');
+            const terrainTargets=new Set(c.targets.filter(n=>n.contact_damage>0&&!n.ignores_tiles).map(n=>n.who));
+            const coverChange=m=>{
+              const gained=[],lost=[];
+              for(const t of m?.exposure?.targets??[]){
+                if(!terrainTargets.has(t.who))continue;
+                const original=baseline?.exposure?.targets?.find(b=>b.who===t.who);
+                if(original?.end_terrain_line_clear===true&&t.end_terrain_line_clear===false)gained.push(t.who);
+                if(original?.end_terrain_line_clear===false&&t.end_terrain_line_clear===true)lost.push(t.who);
+              }
+              return {gained,lost};
+            };
             const overlap=m=>(m.linear_threat_overlap?.npc_object_frames??0)+(m.linear_threat_overlap?.projectile_object_frames??0);
             const usefulMove=movement=>{
               const m=movements.find(candidate=>candidate.id===movement);
               if(!baseline?.comparison_complete||!m?.comparison_complete||m.safe_landing!==true||m.damage>baseline.damage
                 ||m.hurt_events.length>baseline.hurt_events.length)return false;
+              const cover=coverChange(m);
               return m.damage<baseline.damage||m.hurt_events.length<baseline.hurt_events.length||overlap(baseline)-overlap(m)>=2
+                ||cover.gained.length>cover.lost.length
                 ||f.prefix_source!=='idle_inputs'&&m.route_progress_tiles-baseline.route_progress_tiles>=1.5;
             };
             const plans=f.status==='ready'?f.plans.filter(p=>p.movement==='follow_route'||usefulMove(p.movement)):[];
@@ -1184,6 +1197,7 @@ public sealed class ScriptLibrary
             if(!c.targets.some(n=>n.contact_damage>0)&&!c.projectiles.length&&(c.fall_forecast?.damage??0)<=0) return {status:'no_threat'};
             const criteria={...(plans.length+covers.length<2||!plans.length?{keep_current:baselineAction}:{}),
               ...Object.fromEntries(plans.map(p=>[p.id,{movement:p.movement,weapon_type:p.weapon_type,
+                terrain_cover:coverChange(movements.find(m=>m.id===p.movement)),
                 ...(p.movement==='follow_route'?{effect:baselineAction}:{})}])),
               ...Object.fromEntries(covers.map(p=>[p.id,{build:p.action,side:p.side,cost:p.cost,item:p.item_name}]))};
             const weapons=[...new Map(c.targets.flatMap(n=>n.weapons).map(({line_or_reach_passed,...w})=>[w.type,w])).values()];
@@ -1198,7 +1212,7 @@ public sealed class ScriptLibrary
                 control_contract:{movement_intention_max_age_ms:input.max_age_ms??2000,fresh_physics_before_each_execution:true},
                 movements,plans,covers},
               questions:{response:{type:'choice',instructions:
-                'Which immediate movement, weapon or cover construction best prevents damage while advancing state.instruction? With an idle baseline, prefer a safe movement that reduces measured danger while preserving a usable attack. Compare measured movement and landing outcomes with the concrete wall cells, build time, material value and intercepted threats. Movement direction and weapon may continue within control_contract while awaiting an update, using fresh physics each time. Walls also obstruct your attacks and route; mobile enemies may go around them. fall_forecast uses its stated assumptions.',criteria},
+                'Which immediate movement, weapon or cover construction best prevents damage while advancing state.instruction? Prefer existing terrain cover when incoming hits would be costly. terrain_cover.gained and lost list enemies whose sight lines change compared with continuing. Weigh that exposure alongside movement and landing outcomes, usable attacks and progress. Check which threats a new wall would actually block and how long it takes. Mobile enemies can go around cover. Movement and weapon intent may continue within control_contract using fresh physics. fall_forecast uses its stated assumptions.',criteria},
                 attention:{type:'choice',instructions:
                   'Do the available controls suffice to make useful progress, or should the Agent revise equipment or terrain preparation? Current actions continue during review. Consider the task, incoming damage, weapon reach, ammo and the measured candidate outcomes.',
                   criteria:{continue:'Continue with current preparation and control.',

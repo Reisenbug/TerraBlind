@@ -844,6 +844,12 @@ namespace TerraBlind
     }
     public static class MazeWand
     {
+        public static bool BlockAnchor(int x, int y) => Terraria.Main.tile[x,y].WallType > 0
+            || new[] { (x-1,y), (x+1,y), (x,y-1), (x,y+1) }.Any(cell =>
+            {
+                var tile = Terraria.Main.tile[cell.Item1,cell.Item2];
+                return tile.HasTile && (Terraria.Main.tileSolid[tile.TileType] || Terraria.Main.tileSolidTop[tile.TileType]);
+            });
         public static Dictionary<(int, int), int> Field;
         public static Dictionary<(int, int), int> PeekFieldOrNull(int x, int y) => Field;
         internal static Func<IReadOnlyList<(int x, int y)>, int, Dictionary<(int x, int y), (int junction, int cost)>> ResourceApproachTest;

@@ -3155,7 +3155,7 @@ static class ScriptTests
     {
         Console.WriteLine("DECISION_TEMPLATE_CHARS " + string.Join(' ', new[] { "decision_reactions", "joint_reactions", "joint_combat" }
             .Select(name => name + "=" + ScriptLibrary.Example(name)["code"].ToString().Length)));
-        foreach (string scenario in new[] { "pending", "follow", "move", "invalid", "unsafe", "replayed", "projectile_only", "fall_only", "idle_no_gain" })
+        foreach (string scenario in new[] { "pending", "follow", "move", "invalid", "unsafe", "replayed", "projectile_only", "fall_only", "idle_no_gain", "gain_cover", "lose_cover" })
         {
             int acted = 0, selected = 0, judged = 0;
             var input = new JsonObject { ["context"] = "journey", ["destination"] = new JsonObject { ["x"] = 50, ["y"] = 20 },
@@ -3171,6 +3171,20 @@ static class ScriptTests
                 """).AsObject();
             if (scenario == "pending") combat["forecast"]["status"] = "pending";
             if (scenario == "unsafe") combat["forecast"]["plans"][1]["movement_available"] = false;
+            if (scenario is "gain_cover" or "lose_cover")
+            {
+                bool exposed = scenario == "gain_cover";
+                var baseline = combat["forecast"]["movements"][0];
+                baseline["exposure"] = new JsonObject { ["targets"] = new JsonArray(
+                    new JsonObject { ["who"] = 1, ["end_terrain_line_clear"] = exposed }) };
+                combat["forecast"]["movements"][1]["exposure"] = new JsonObject { ["targets"] = new JsonArray(
+                    new JsonObject { ["who"] = 1, ["end_terrain_line_clear"] = !exposed }) };
+                if (exposed)
+                {
+                    baseline["damage"] = 0;
+                    baseline["hurt_events"] = new JsonArray();
+                }
+            }
             if (scenario == "idle_no_gain")
             {
                 combat["forecast"]["prefix_source"] = "idle_inputs";
@@ -3202,6 +3216,12 @@ static class ScriptTests
                             Check(args["questions"]["response"]["criteria"]["left_weapon_279"] == null
                                 && args["questions"]["response"]["criteria"]["follow_route_weapon_279"]["effect"].ToString().Contains("No movement input"),
                                 "a nearby enemy with equal forecast harm caused idle sidestepping");
+                        if (scenario is "gain_cover" or "lose_cover")
+                        {
+                            string change = scenario == "gain_cover" ? "gained" : "lost";
+                            Check(args["questions"]["response"]["criteria"]["left_weapon_279"]?["terrain_cover"]?[change]?[0]?.GetValue<int>() == 1,
+                                "joint decision lost the terrain exposure change for the alternate movement");
+                        }
                         result = new JsonObject { ["status"] = "ready", ["request_id"] = 1, ["request_age_ms"] = 200,
                             ["input_state"] = args["state"].DeepClone(), ["result"] = new JsonObject { ["elapsed_ms"] = 150,
                                 ["answers"] = new JsonObject { ["response"] = new JsonObject {
@@ -3220,7 +3240,7 @@ static class ScriptTests
                     return Task.FromResult(result.ToJsonString());
                 }, _ => Task.CompletedTask, default);
             Check(report["ok"].GetValue<bool>() && judged == (scenario == "pending" ? 0 : 1)
-                && acted == (scenario is "move" or "invalid" or "projectile_only" or "fall_only" ? 1 : 0) && selected == (scenario == "follow" ? 1 : 0),
+                && acted == (scenario is "move" or "invalid" or "projectile_only" or "fall_only" or "gain_cover" or "lose_cover" ? 1 : 0) && selected == (scenario == "follow" ? 1 : 0),
                 "joint policy waited, replayed effects or ignored an unavailable candidate: " + scenario + " " + report);
             if (scenario == "invalid") Check(report["value"]["applied"].GetValue<bool>() == false,
                 "host rejection was reported as an applied movement");
