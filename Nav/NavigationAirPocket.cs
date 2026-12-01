@@ -31,8 +31,42 @@ public static class NavigationAirPocket
     public static int Recoveries { get; private set; }
 
     internal static bool NeedsEmergencyItem(Player player, bool submerged)
-        => submerged && !player.gills && !player.accMerman && !active && !surfacing
-            && pocketApproach == null && BreathBudget(player) <= 120;
+    {
+        int budget = BreathBudget(player);
+        return submerged && !player.gills && !player.accMerman && !active && !surfacing
+            && pocketApproach == null && budget <= 120 && !FallingIntoAir(player, budget - 60);
+    }
+
+    static bool FallingIntoAir(Player player, int frames)
+    {
+        if (frames <= 0 || player.velocity.Y <= 0 || player.gravDir != 1 || player.mount.Active || player.grapCount > 0)
+            return false;
+        bool up = Collision.up, down = Collision.down, stair = Collision.stair, stairFall = Collision.stairFall;
+        bool honey = Collision.honey, shimmer = Collision.shimmer;
+        try
+        {
+            var parameters = PhysicsSimulator.Params.FromPlayer(player);
+            var state = new PhysicsSimulator.State { Px = player.position.X, Py = player.position.Y,
+                Vx = player.velocity.X, Vy = player.velocity.Y, WasWet = player.wet };
+            var input = new PhysicsSimulator.ControlInput { Left = player.controlLeft, Right = player.controlRight,
+                Down = player.controlDown };
+            for (int frame = 0; frame < frames; frame++)
+            {
+                state = PhysicsSimulator.Step(state, input, parameters);
+                var position = new Vector2(state.Px, state.Py);
+                if (Collision.LavaCollision(position, player.width, player.height)
+                    || Collision.HurtTiles(position, player.width, player.height, player).type >= 0) return false;
+                if (!Collision.DrownCollision(position, player.width, player.height, player.gravDir)) return true;
+                if (state.Grounded || state.Vy <= 0) break;
+            }
+            return false;
+        }
+        finally
+        {
+            Collision.up = up; Collision.down = down; Collision.stair = stair; Collision.stairFall = stairFall;
+            Collision.honey = honey; Collision.shimmer = shimmer;
+        }
+    }
 
     public static void Reset(Player player)
     {

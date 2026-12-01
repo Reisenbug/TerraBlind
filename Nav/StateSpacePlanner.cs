@@ -36,6 +36,7 @@ namespace TerraBlind
         {
             public float Px, Py, Vx, Vy;
             public bool Grounded;
+            public bool ExactDigFooting;
         }
 
         struct CellKey : IEquatable<CellKey>
@@ -200,6 +201,7 @@ namespace TerraBlind
             // 挖之前先站到这一列(-1=就地挖)。脚下有一列挖不动时,侧身一格压着的列常常就全挖得动了
             // 那一步是这条边的一部分,不站过去就等于站在原地挖旁边的洞,白挖
             public int DigStandCx = -1;
+            public (int Left, int Right)? DigFootprint;
             public int TargetCx, TargetCy;
             public float LandPx, LandPy;   // 规划落点的像素值:格号是取整后的结论,查落点偏差要看这个
             public List<PhysicsSimulator.ControlInput> Frames;
@@ -516,7 +518,9 @@ namespace TerraBlind
                         // 【站位就是落点那一列】:DigDown 侧身时落点由挪过去的列算出,kcx 本身就是要站的列。
                         // 【绝不另存 static 字典】:A* 在后台线程写、主线程读,撞上就整个 tick 挂掉
                         int standCx = d == MineDir.Down && kcx != prevCx ? kcx : -1;
-                        revSteps.Add(new ExecStep { Dig = true, DigDir = d, TargetCx = kcx, TargetCy = kcy, MineTiles = e.digTiles, DigStandCx = standCx });
+                        revSteps.Add(new ExecStep { Dig = true, DigDir = d, TargetCx = kcx, TargetCy = kcy, MineTiles = e.digTiles,
+                            DigStandCx = standCx,
+                            DigFootprint = standCx >= 0 && k.ExactDigFooting ? Predicates.TouchCols(k.Px, PhysicsSimulator.PlayerW) : null });
                     }
                     else if (e.frames != null)
                     {
@@ -992,7 +996,7 @@ namespace TerraBlind
             // equally-low cell), not !anyProgress, the latter made dig a last resort so A* detoured first.
             if (hasPickaxe && ctx.DistField != null)
             {
-                var dd = Prof("digdown", () => DigDown(ctx, cur, ccx, ccy, curH, gdir, maxScan));
+                var dd = Prof("digdown", () => DigDown(ctx, cur, ccx, ccy, curH, gdir, ph));
                 if (dd.HasValue)
                     yield return (dd.Value.node, null, dd.Value.cost, false, dd.Value.tiles);
             }
@@ -1178,9 +1182,14 @@ namespace TerraBlind
         // 原来这里只记一个 Trap.FootBlockCol 等 Unstick 那个特例来救,而特例的判据(只肯挪到现成空格)
         // 和真实解法对不上,于是报"没招了",人转头砌柱子往上爬。白挖一路头顶的方块。
         // 挪一格本来就是规划器该表达的一条边,不该是外面打的补丁。
-        static (SSNode node, List<(int wx, int wy)> tiles, float cost)? DigDown(PlanCtx ctx, SSNode cur, int ccx, int ccy, int curH, int gdir, int maxScan)
+        static (SSNode node, List<(int wx, int wy)> tiles, float cost)? DigDown(PlanCtx ctx, SSNode cur, int ccx, int ccy, int curH,
+            int gdir, PhysicsSimulator.Params physics)
         {
             var r0 = DigDownFrom(ctx, cur.Px, ccx, ccy, curH);
+            var player = Main.LocalPlayer;
+            if (player.gravDir == 1 && !player.gills && !player.accMerman && Collision.DrownCollision(new Vector2(cur.Px, cur.Py),
+                player.width, player.height, player.gravDir) && FindSubmergedExit() is { } exit)
+                return exit;
             if (r0.HasValue) return r0;
             // 原地不行:按【格】往两边试,近的优先。偏移后人站在那一格的格心
             for (int off = 1; off <= DigShiftScan; off++)
@@ -1206,6 +1215,49 @@ namespace TerraBlind
                     return (r.Value.node, r.Value.tiles, r.Value.cost + walkCost);
                 }
             return null;
+
+            (SSNode node, List<(int wx, int wy)> tiles, float cost)? FindSubmergedExit()
+            {
+                var best = r0;
+                float fastest = r0 is { } start ? TimeToAir(cur.Px, start.node.Py, start.cost) : float.PositiveInfinity;
+                var visited = new HashSet<(int, int, int, int)>();
+                foreach (int direction in new[] { gdir, -gdir })
+                {
+                    var pose = new PhysicsSimulator.State { Px = cur.Px, Py = cur.Py, Vx = cur.Vx, Vy = cur.Vy,
+                        Grounded = cur.Grounded, WasWet = true };
+                    var move = new PhysicsSimulator.ControlInput { Left = direction < 0, Right = direction > 0 };
+                    for (int frame = 1; frame <= MaxSegFrames && frame < fastest; frame++)
+                    {
+                        var previous = pose;
+                        pose = PhysicsSimulator.Step(pose, move, physics);
+                        if (pose.Px == previous.Px && pose.Py == previous.Py && pose.Vx == previous.Vx && pose.Vy == previous.Vy) break;
+                        var (x, y) = RawCell(pose.Px, pose.Py);
+                        if (Math.Abs(x - ccx) > DigShiftScan || Math.Abs(y - ccy) > 1) break;
+                        if (!pose.Grounded || x == ccx) continue;
+                        var (left, right) = Predicates.TouchCols(pose.Px, player.width);
+                        if (!visited.Add((x, y, left, right))) continue;
+                        var route = DigDownFrom(ctx, pose.Px, x, y, curH);
+                        if (route is not { } candidate) continue;
+                        float cost = candidate.cost + frame;
+                        float arrival = TimeToAir(pose.Px, candidate.node.Py, cost);
+                        if (arrival >= fastest) continue;
+                        candidate.node.Px = pose.Px;
+                        candidate.node.ExactDigFooting = true;
+                        best = (candidate.node, candidate.tiles, cost);
+                        fastest = arrival;
+                    }
+                }
+                return best;
+            }
+
+            float TimeToAir(float px, float py, float frames)
+            {
+                for (float y = cur.Py; y <= py; y += 4)
+                    if (!Collision.DrownCollision(new Vector2(px, y),
+                        player.width, player.height, player.gravDir))
+                        return frames + y - cur.Py;
+                return float.PositiveInfinity;
+            }
         }
 
         const int DigShiftScan = 4;   // 挪这么多格以内找得到就挪;再远就不是"侧个身"了,交给场重新规划
@@ -1255,8 +1307,8 @@ namespace TerraBlind
             { SegLog($"[ss-digdown] NULL: fall_damage landing=({ccx},{landing}) fall_start={fallStart}"); return null; }
             bool hasH = ctx.DistField.TryGetValue((ccx, landing), out int lh);
             if (!(hasH && lh < curH)) { if (SegDiag) DiagLog.Write($"[ss-digdown] NULL: landing H {(hasH ? lh.ToString() : "off-field")} !< {curH}"); return null; }
-            float npx = ccx * 16f + 8f - PhysicsSimulator.PlayerW / 2f;
             float npy = (landing + 1) * 16f - PhysicsSimulator.PlayerH;
+            float npx = ccx * 16f + 8f - PhysicsSimulator.PlayerW / 2f;
             var node = new SSNode { Px = npx, Py = npy, Vx = 0f, Vy = 0f, Grounded = true };
             return (node, tiles, cost);
         }
@@ -2616,10 +2668,13 @@ namespace TerraBlind
             {
                 // 【先站过去,再挖】。这条边算价时就假定人站在 DigStandCx 上,站不过去这条边不成立。
                 // SettleAt 跑完这一步会重新派发,那时人已经在位,走下面的开挖分支
-                if (st.DigStandCx >= 0 && st.DigStandCx != ccx)
+                if (st.DigFootprint is { } footprint
+                    ? Predicates.TouchCols(p.position.X, p.width) != footprint : st.DigStandCx >= 0 && st.DigStandCx != ccx)
                 {
                     if (SettleAt.IsRunning) return;
-                    if (SettleAt.Start(st.DigStandCx, out string sw))
+                    if (st.DigFootprint is { } span
+                        ? SettleAt.StartSpan(span.Left, span.Right, out string sw)
+                        : SettleAt.Start(st.DigStandCx, out sw))
                     { _stepPhase = StepPhase.Aligning; DiagLog.Write($"[ss-dig] 先挪到列{st.DigStandCx}(现在{ccx})再挖"); return; }
                     _execFailCode = "mining_alignment_unavailable";
                     DiagLog.Write($"[ss-dig] 挪不到列{st.DigStandCx}:{sw}; reselect route");
@@ -3364,7 +3419,8 @@ namespace TerraBlind
             {
                 MineDir d = tcy > fcy ? MineDir.Down : tcx > fcx ? MineDir.Right : MineDir.Left;
                 steps.Add(new ExecStep { Dig = true, DigDir = d, TargetCx = tcx, TargetCy = tcy, MineTiles = dig,
-                    DigStandCx = d == MineDir.Down && tcx != fcx ? tcx : -1 });
+                    DigStandCx = d == MineDir.Down && tcx != fcx ? tcx : -1,
+                    DigFootprint = d == MineDir.Down && tcx != fcx && to.ExactDigFooting ? Predicates.TouchCols(to.Px, PhysicsSimulator.PlayerW) : null });
             }
             else if (frames != null)
                 steps.Add(new ExecStep { Pillar = false, TargetCx = tcx, TargetCy = tcy, Frames = TrimFrozenTail(frames), LandPx = to.Px, LandPy = to.Py });
