@@ -119,12 +119,35 @@ public sealed class GameGather : IGatherWorld
         return candidate;
     }
 
-    static bool InGrabRange(Player player, Item item)
+    internal static bool InGrabRange(Player player, Item item)
     {
         var range = player.Hitbox;
         int padding = player.GetItemGrabRange(item);
         range.Inflate(padding, padding);
         return range.Intersects(item.Hitbox);
+    }
+
+    internal static Dictionary<(int x, int y), (int junction, int cost)> LocalPickupStands(Player player) =>
+        MazeWand.OpenResourceApproaches(new[] { StateSpacePlanner.StandCell(player.position.X, player.position.Y) },
+            budget: MazeWand.FlatTripH(25));
+
+    internal static (int x, int y, int cost)? PickupStand(Player player, Item item,
+        Dictionary<(int x, int y), (int junction, int cost)> stands)
+    {
+        var hitbox = player.Hitbox;
+        int padding = player.GetItemGrabRange(item);
+        (int x, int y, int cost)? best = null;
+        foreach (var (stand, path) in stands)
+        {
+            if (best is { } current && current.cost <= path.cost) continue;
+            hitbox.X = stand.x * 16 + 8 - player.width / 2;
+            hitbox.Y = (stand.y + 1) * 16 - player.height;
+            var grabBox = hitbox;
+            grabBox.Inflate(padding, padding);
+            if (grabBox.Intersects(item.Hitbox))
+                best = (stand.x, stand.y, path.cost);
+        }
+        return best;
     }
 
     public async Task<JsonObject> Act(JsonObject candidate, CancellationToken token)
@@ -213,6 +236,15 @@ public sealed class GameGather : IGatherWorld
             if (!live.Near)
             {
                 var destination = new JsonObject { ["x"] = live.X, ["y"] = live.Y, ["mode"] = "stand" };
+                if (_passingPickup)
+                {
+                    var stand = await NativeAgent.OnMain(() => ValidDrop()
+                        ? PickupStand(Main.LocalPlayer, Main.item[who], LocalPickupStands(Main.LocalPlayer)) : null, token);
+                    if (stand == null) return new JsonObject { ["outcome"] = "pickup_deferred", ["reason"] = "no_open_pickup_stand" };
+                    destination["x"] = stand.Value.x;
+                    destination["y"] = stand.Value.y;
+                    destination["avoid_pressure_plates"] = true;
+                }
                 JsonObject PickupReady() => ObservePickup() ?? (NearDrop() ? new JsonObject { ["outcome"] = "in_pickup_range" } : null);
                 var approach = _passingPickup
                     ? await AgentTools.NavigateTreasure(destination, token, PickupReady, local: true)

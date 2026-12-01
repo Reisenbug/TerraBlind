@@ -16,6 +16,7 @@ public static class NearbyDrops
         if (radius is < 1 or > 60) throw new ArgumentException("radius需要1..60格。");
         var player = Main.LocalPlayer;
         var drops = new JsonArray();
+        var stands = new Lazy<Dictionary<(int x, int y), (int junction, int cost)>>(() => GameGather.LocalPickupStands(player));
         for (int i = 0; i < Main.maxItems; i++)
         {
             var item = Main.item[i];
@@ -32,6 +33,15 @@ public static class NearbyDrops
                 ["inventory_count"] = player.inventory.Where(held => !held.IsAir && held.type == item.type).Sum(held => held.stack),
                 ["can_pickup"] = player.ItemSpace(item).CanTakeItem,
                 ["route_safety_assessed"] = false };
+            if (drop["can_pickup"].GetValue<bool>())
+            {
+                var approach = GameGather.InGrabRange(player, item)
+                    ? (ActExecutor.OriginCx(player), ActExecutor.OriginCy(player), 0)
+                    : GameGather.PickupStand(player, item, stands.Value);
+                drop["pickup_approach"] = approach is { } landing
+                    ? new JsonObject { ["x"] = landing.Item1, ["y"] = landing.Item2, ["cost"] = landing.Item3 }
+                    : null;
+            }
             drop["properties"] = new JsonObject
             {
                 ["damage"] = item.damage, ["use_time_ticks"] = item.useTime, ["use_animation_ticks"] = item.useAnimation,

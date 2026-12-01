@@ -274,15 +274,15 @@ static class ScriptTests
                     return "{}";
                 case "combat_assess": return """{"player":{"hp":100},"targets":[],"projectiles":[]}""";
                 case "nearby_drops": return """
-                    {"drops":[{"item_type":8,"generation":1,"can_pickup":true,"distance_tiles":2,"x":10,"y":20},
-                    {"item_type":209,"generation":2,"can_pickup":true,"distance_tiles":3,"liquid_type":1,"liquid_amount":20,"x":11,"y":20},
-                    {"item_type":209,"generation":3,"can_pickup":true,"distance_tiles":4,"inventory_count":2,"x":12,"y":20}]}
+                    {"drops":[{"item_type":8,"generation":1,"can_pickup":true,"distance_tiles":2,"x":10,"y":20,"pickup_approach":{"x":10,"y":20,"cost":0}},
+                    {"item_type":209,"generation":2,"can_pickup":true,"distance_tiles":3,"liquid_type":1,"liquid_amount":20,"x":11,"y":20,"pickup_approach":{"x":11,"y":20,"cost":0}},
+                    {"item_type":209,"generation":3,"can_pickup":true,"distance_tiles":12,"inventory_count":2,"x":12,"y":20,"pickup_approach":{"x":13,"y":21,"cost":44}}]}
                     """;
                 case "get_state": return """{"task_loot_needs":{"209":9}}""";
                 case "opportunity_assess":
-                    Check(args["x"].GetValue<int>() == 12 && args["destination"]["x"].GetValue<int>() == 30,
+                    Check(args["x"].GetValue<int>() == 13 && args["y"].GetValue<int>() == 20 && args["destination"]["x"].GetValue<int>() == 30,
                         "the detour selected irrelevant or lava-submerged loot");
-                    return """{"ok":true,"approach_direct_distance":4,"hazards":[]}""";
+                    return """{"ok":true,"approach_direct_distance":10,"hazards":[]}""";
                 case "gather":
                     pickups++;
                     Check(args["targets"][0]["item_type"].GetValue<int>() == 209 && args["targets"][0]["count"].GetValue<int>() == 3
@@ -322,15 +322,19 @@ static class ScriptTests
                     {
                         "use" => """
                             {"drops":[{"item_type":102,"name":"Coffee","prefix":0,"generation":3,"can_pickup":true,
-                            "distance_tiles":4,"inventory_count":0,"x":12,"y":20,"properties":{"consumable":true,"buff_type":206,"buff_time_ticks":36000}}]}
+                            "distance_tiles":4,"inventory_count":0,"x":12,"y":20,"pickup_approach":{"x":12,"y":20,"cost":3},"properties":{"consumable":true,"buff_type":206,"buff_time_ticks":36000}}]}
                             """,
                         "keep" => """
                             {"drops":[{"item_type":102,"name":"Bow","prefix":0,"generation":3,"can_pickup":true,
-                            "distance_tiles":4,"inventory_count":0,"x":12,"y":20,"properties":{"damage":24,"ammo_type":1}}]}
+                            "distance_tiles":4,"inventory_count":0,"x":12,"y":20,"pickup_approach":{"x":12,"y":20,"cost":3},"properties":{"damage":24,"ammo_type":1}}]}
+                            """,
+                        "blocked" => """
+                            {"drops":[{"item_type":102,"name":"Dropped armor","generation":3,"can_pickup":true,
+                            "distance_tiles":4,"inventory_count":0,"x":12,"y":20,"pickup_approach":null,"armor":{"slot":2,"defense":5,"prefix":0}}]}
                             """,
                         _ => """
                         {"drops":[{"item_type":102,"name":"Dropped armor","generation":3,"can_pickup":true,
-                        "distance_tiles":4,"inventory_count":0,"x":12,"y":20,"armor":{"slot":2,"defense":5,"prefix":0}}]}
+                        "distance_tiles":4,"inventory_count":0,"x":12,"y":20,"pickup_approach":{"x":12,"y":20,"cost":3},"armor":{"slot":2,"defense":5,"prefix":0}}]}
                         """
                     };
                     case "get_state": return new JsonObject
@@ -346,9 +350,7 @@ static class ScriptTests
                     }.ToJsonString();
                     case "opportunity_assess":
                         Check(args["y"].GetValue<int>() == 19, "armor approach checked the dropped item's center instead of standing height");
-                        return scenario == "blocked"
-                            ? """{"ok":true,"approach_direct_distance":4,"direct_corridor_solid_cells":[{"x":11,"y":20}],"hazards":[]}"""
-                            : """{"ok":true,"approach_direct_distance":4,"direct_corridor_solid_cells":[],"hazards":[]}""";
+                        return """{"ok":true,"approach_direct_distance":4,"direct_corridor_solid_cells":[],"hazards":[]}""";
                     case "jev_judge":
                         Check(args["state"]["dropped"]["type"].GetValue<int>() == 102
                             && args["state"]["equipped"][0]["type"].GetValue<int>() == wornType, "armor facts missing from Jev input");

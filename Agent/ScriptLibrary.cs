@@ -678,7 +678,8 @@ public sealed class ScriptLibrary
                     return handled();
                   }
                 }
-                const drops=(tool('nearby_drops',{radius:8}).drops??[]).filter(d=>d.can_pickup&&!(d.liquid_type===1&&d.liquid_amount>0));
+                const drops=(tool('nearby_drops',{radius:25}).drops??[]).filter(d=>d.can_pickup&&d.pickup_approach
+                  &&!(d.liquid_type===1&&d.liquid_amount>0));
                 const s=traveling||drops.length?tool('get_state',{fields:['task_loot_needs','inventory_counts']}):null;
                 const needs=s&&Object.hasOwn(s,'task_loot_needs')?s.task_loot_needs:null;
                 if(traveling&&needs?.[331]){
@@ -688,17 +689,17 @@ public sealed class ScriptLibrary
                 if(drops.length){
                   const needed=d=>Boolean(needs?.[d.item_type]);
                   let s=null;
-                  for(const drop of drops.sort((a,b)=>Number(needed(b))-Number(needed(a))||a.distance_tiles-b.distance_tiles)){
+                  for(const drop of drops.sort((a,b)=>Number(needed(b))-Number(needed(a))
+                      ||a.pickup_approach.cost-b.pickup_approach.cost||a.distance_tiles-b.distance_tiles)){
                     if(recentLoot.has(drop.generation))continue;
                     const destination=traveling?action.args:null;
-                    const approachY=needed(drop)?drop.y:Math.max(1,drop.y-1);
-                    const route=tool('opportunity_assess',{x:drop.x,y:approachY,...(destination?{destination}:{})});
-                    if(!route.ok||route.approach_direct_distance>8
-                        ||route.hazards?.some(h=>h.on_direct_corridor&&['lava','falling_block','trap_tile'].includes(h.kind)))continue;
+                    const approach=drop.pickup_approach;
+                    const route=tool('opportunity_assess',{x:approach.x,y:Math.max(1,approach.y-1),...(destination?{destination}:{})});
+                    if(!route.ok||route.hazards?.some(h=>h.on_direct_corridor&&
+                        (['lava','falling_block','trap_tile'].includes(h.kind)
+                        ||!needed(drop)&&['contact_damage','burning_contact'].includes(h.kind))))continue;
                     let equip=null,use=false;
                     if(!needed(drop)){
-                      if(route.direct_corridor_solid_cells?.length
-                          ||route.hazards?.some(h=>h.on_direct_corridor&&['contact_damage','burning_contact'].includes(h.kind)))continue;
                       s??=tool('get_state',{fields:['equipment_slots','inventory_slots','buffs','codex_goal']});
                       const worn=drop.armor?s.equipment_slots.find(i=>i.slot===drop.armor.slot&&i.unlocked):null;
                       const canEquip=Boolean(worn&&(worn.type!==drop.item_type||worn.prefix!==drop.armor.prefix));
@@ -714,11 +715,12 @@ public sealed class ScriptLibrary
                             player:p,buffs:s.buffs,
                             carried:s.inventory_slots.filter(i=>i.type>0).map(({name,type,stack})=>({name,type,stack})),
                             equipped:s.equipment_slots.filter(i=>i.slot<3),
-                            approach_tiles:route.approach_direct_distance,detour_tiles:route.route_relation?.extra_direct_distance??null},
-                          questions:{response:{type:'choice',instructions:'Is this item worth the detour? Compare its uses with the objective, supplies, active buffs and gear. Consider weapon reach, speed and ammo, or armor set effects.',
+                            approach_tiles:route.approach_direct_distance,open_approach_cost:approach.cost,
+                            detour_tiles:route.route_relation?.extra_direct_distance??null},
+                          questions:{response:{type:'choice',instructions:'Is this detour worth it for the objective, including gear, ammo, buffs and supplies?',
                             criteria:{keep:'Keep for later use.',skip:'Leave the item.',
-                              ...(canEquip?{equip:'Equip this armor upgrade.'}:{}),
-                              ...(canUse?{use:'Consume now for a useful new buff.'}:{})}}}});
+                              ...(canEquip?{equip:'Equip the upgrade.'}:{}),
+                              ...(canUse?{use:'Use for its buff now.'}:{})}}}});
                         if(r.status==='pending'){
                           lootPending=r.in_flight??true;
                           break;
