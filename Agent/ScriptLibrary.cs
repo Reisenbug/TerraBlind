@@ -11,8 +11,8 @@ public sealed class ScriptLibrary
     readonly string directory;
     public ScriptLibrary(string directory) => this.directory = directory;
     internal static string FunctionSource(string code) => "(function(input) {\n" + code + "\n});";
-    static readonly string[] Templates = { "navigate_observe", "collect_detour", "passing_chest", "use_life_crystals", "sample_tile_variants", "observe_boss_control", "recover_pressure_plate", "recover_navigation", "safety_reactions", "combat_approach", "combat_loadout", "inventory_space", "gather_route", "hunt_drops", "reactive_travel", "task_reactions", "decision_travel", "decision_reactions", "joint_reactions", "joint_combat", "tactical_reactions", "travel_maneuver", "travel_intent", "resource_intents", "craft_batch", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations", "climb_existing_rope", "opportunity_decision" };
-    static readonly string[] BuiltIns = { "recover_navigation", "inventory_space", "travel_intent", "joint_combat", "safety_reactions", "passing_chest", "task_reactions", "combat_approach", "combat_loadout", "gather_route", "hunt_drops", "use_life_crystals", "resource_intents", "craft_batch", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations", "climb_existing_rope", "opportunity_decision" };
+    static readonly string[] Templates = { "navigate_observe", "collect_detour", "passing_chest", "passing_plant", "use_life_crystals", "sample_tile_variants", "observe_boss_control", "recover_pressure_plate", "recover_navigation", "safety_reactions", "combat_approach", "combat_loadout", "inventory_space", "gather_route", "hunt_drops", "reactive_travel", "task_reactions", "decision_travel", "decision_reactions", "joint_reactions", "joint_combat", "tactical_reactions", "travel_maneuver", "travel_intent", "resource_intents", "craft_batch", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations", "climb_existing_rope", "opportunity_decision" };
+    static readonly string[] BuiltIns = { "recover_navigation", "inventory_space", "travel_intent", "joint_combat", "safety_reactions", "passing_chest", "passing_plant", "task_reactions", "combat_approach", "combat_loadout", "gather_route", "hunt_drops", "use_life_crystals", "resource_intents", "craft_batch", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations", "climb_existing_rope", "opportunity_decision" };
     internal static string BuiltinIndex => string.Join("\n", BuiltIns.Select(name =>
         name + "@0: " + Example(name)["detail"].ToString().Split('。')[0]));
 
@@ -623,6 +623,26 @@ public sealed class ScriptLibrary
             const verified=result.new_chest_loot_verified===true;
             return {key,verified,retryable,attempt:retryable?null:verified?0:distance(chest)};
             """);
+        if (name == "passing_plant") return Template(name, "Gather a nearby usable plant variant needed by the current plan.",
+            """
+            const s=input.state??tool('get_state',{fields:['task_loot_needs','inventory_counts']});
+            const sources=[{item:331,name:'JunglePlants',frame:144}];
+            for(const source of sources){
+              if(!s.task_loot_needs?.[source.item])continue;
+              const found=tool('find_tiles',{name:source.name,frame_x:source.frame,n:4,max_dist:8});
+              for(const tile of found.tiles??[]){
+                const key=tile.x+':'+tile.y;
+                if(input.attempted?.includes(key))continue;
+                const route=tool('opportunity_assess',{x:tile.x,y:tile.y,destination:input.destination});
+                if(!route.ok||route.hazards?.some(h=>h.on_direct_corridor))continue;
+                const result=tool('gather',{targets:[{item_type:source.item,count:(s.inventory_counts?.[source.item]??0)+1,
+                  tile_names:[source.name],tile_frame_x:source.frame}],source_area:{x:tile.x,y:tile.y,width:1,height:1}});
+                print({opportunity:'passing_plant',key,item:source.item,outcome:result.outcome,verified:result.outcome==='enough'});
+                return {key};
+              }
+            }
+            return {key:null};
+            """);
         if (name == "safety_reactions") return Template(name,
             "默认任务反应：近敌时用原生推演候选联合选择短程走位与武器，覆盖导航和等待模型期间。复核并拆除可达压力板与近身接触伤害物，验证后续接。近期受击且血量下降时，Jev结合当前任务、冷却、敌人与地形判断是否用已有回城道具脱险。遵守权限；可修改此JS并用task_policy替换。",
             """
@@ -632,6 +652,7 @@ public sealed class ScriptLibrary
             let lastLootScan=0,lootPending=false;
             const recentLoot=new Map();
             const attemptedChests={};
+            const plants=[];
             const useMinecart=typeof input==='undefined'||input?.use_minecart!==false;
             const allowRecall=typeof input==='undefined'||input?.allow_recall!==false;
             const feedbackIdle=typeof input!=='undefined'&&input?.feedback_idle===true;
@@ -640,31 +661,36 @@ public sealed class ScriptLibrary
             let progressRequest=null,progressPollAt=0,progressPending=false,lastProgressReview=null;
             const movementContext='survival-combat:'+Date.now();
             on('tick',event=>{
-              const traveling=event.execution?.tool==='nav_to';
+              const action=event.execution, currentTool=action?.tool, traveling=currentTool==='nav_to';
               const c=tool('combat_assess',{radius:15,...(traveling?{passing_chests:true}:{})}),p=c.player;
               let agentReview=null;
               const handled=()=>({handled:true,agent_review:agentReview});
-              if(['nav_to','idle','fight'].includes(event.execution?.tool)&&!c.boss_present
+              if(['nav_to','idle','fight'].includes(currentTool)&&!c.boss_present
                   &&!c.projectiles?.length&&!c.targets?.some(n=>n.attackable&&n.contact_damage>0&&n.distance_tiles<=5)
                   &&!p.dead&&!p.suffocating&&(c.fall_forecast?.damage??0)<=0&&(lootPending||Date.now()-lastLootScan>=1000)){
                 lootPending=false;
                 lastLootScan=Date.now();
                 for(const [generation,at] of recentLoot) if(lastLootScan-at>=12000) recentLoot.delete(generation);
                 if(traveling&&c.passing_chests?.length){
-                  const result=skill('passing_chest',0,{chests:c.passing_chests,tried:attemptedChests,player:p,destination:event.execution.args});
+                  const result=skill('passing_chest',0,{chests:c.passing_chests,tried:attemptedChests,player:p,destination:action.args});
                   if(result.key){
                     if(result.attempt!=null)attemptedChests[result.key]=result.attempt;
                     return handled();
                   }
                 }
                 const drops=(tool('nearby_drops',{radius:8}).drops??[]).filter(d=>d.can_pickup&&!(d.liquid_type===1&&d.liquid_amount>0));
+                const s=traveling||drops.length?tool('get_state',{fields:['task_loot_needs','inventory_counts']}):null;
+                const needs=s&&Object.hasOwn(s,'task_loot_needs')?s.task_loot_needs:null;
+                if(traveling&&needs?.[331]){
+                  const {key}=skill('passing_plant',0,{state:s,attempted:plants});
+                  if(key){plants.push(key);return handled();}
+                }
                 if(drops.length){
-                  const needs=tool('get_state',{fields:['task_loot_needs']}).task_loot_needs;
                   const needed=d=>Boolean(needs?.[d.item_type]);
                   let s=null;
                   for(const drop of drops.sort((a,b)=>Number(needed(b))-Number(needed(a))||a.distance_tiles-b.distance_tiles)){
                     if(recentLoot.has(drop.generation))continue;
-                    const destination=event.execution.tool==='nav_to'?event.execution.args:null;
+                    const destination=traveling?action.args:null;
                     const approachY=needed(drop)?drop.y:Math.max(1,drop.y-1);
                     const route=tool('opportunity_assess',{x:drop.x,y:approachY,...(destination?{destination}:{})});
                     if(!route.ok||route.approach_direct_distance>8
@@ -736,7 +762,7 @@ public sealed class ScriptLibrary
                 const loadout=skill('combat_loadout',loadoutProgram.revision,{combat:c,instruction:objective,last_request:loadoutRequest});
                 loadoutRequest=loadout.request_id??loadoutRequest;
               }
-              let destination=event.execution?.tool==='nav_to'?event.execution.args:null;
+              let destination=traveling?action.args:null;
               if(useMinecart&&destination&&(destination.mode==null||destination.mode==='travel')
                   &&c.rail_routes?.length&&!c.boss_present&&!c.targets?.some(n=>n.attackable&&n.contact_damage>0&&n.distance_tiles<5)
                   &&!c.projectiles?.length&&Date.now()-lastRailAttempt>=5000){
@@ -748,11 +774,11 @@ public sealed class ScriptLibrary
                   return handled();
                 }
               }
-              const construction=event.execution?.tool==='place_at'&&!event.execution.args?.local;
-              if(construction)destination=event.execution.args?.x!=null&&event.execution.args?.y!=null
-                ?{x:event.execution.args.x,y:event.execution.args.y}:{x:Math.floor(p.pos.x/16),y:Math.floor(p.pos.y/16)};
-              const idle=['idle','fight'].includes(event.execution?.tool)
-                ||event.execution?.tool==='gather'&&event.execution.phase==='observe_sources';
+              const construction=currentTool==='place_at'&&!action.args?.local;
+              if(construction)destination=action.args?.x!=null&&action.args?.y!=null
+                ?{x:action.args.x,y:action.args.y}:{x:Math.floor(p.pos.x/16),y:Math.floor(p.pos.y/16)};
+              const idle=['idle','fight'].includes(currentTool)
+                ||currentTool==='gather'&&action.phase==='observe_sources';
               const close=c.targets?.filter(n=>n.attackable&&n.contact_damage>0&&n.distance_tiles<12)??[];
               const simpleFight=c.defense_permitted&&close.length===1&&close[0].distance_tiles<=4
                 &&p.hp>4*close[0].contact_damage&&!c.projectiles?.length&&(c.fall_forecast?.damage??0)<=0
@@ -765,8 +791,7 @@ public sealed class ScriptLibrary
               if(!simpleFight&&!c.boss_present&&(destination||idle)&&(c.targets?.some(n=>n.contact_damage>0&&n.distance_tiles<12)
                   ||c.projectiles?.length||(c.fall_forecast?.damage??0)>0)){
                 if(idle) destination=idleDestination??={x:Math.floor(p.pos.x/16),y:Math.floor(p.pos.y/16)};
-                const useFeedback=(idle&&feedbackIdle&&event.execution?.tool!=='gather'
-                  ||feedbackNavigation&&event.execution?.tool==='nav_to')
+                const useFeedback=(idle&&feedbackIdle&&currentTool!=='gather'||feedbackNavigation&&traveling)
                   &&(c.targets?.some(n=>n.contact_damage>0)||c.projectiles?.length);
                 const selectedProgram=useFeedback?'feedback_combat':'joint_combat';
                 if(movementProgramName!==selectedProgram){
@@ -775,7 +800,7 @@ public sealed class ScriptLibrary
                 }
                 const goal=tool('get_state',{fields:['codex_goal']}).codex_goal;
                 const intent=skill(selectedProgram,movementProgram.revision,{context:movementContext+':'+(idle?'idle:':'route:')+destination.x+':'+destination.y,
-                  destination,execution:event.execution,allow_cover:!construction,allow_navigation:feedbackNavigation,
+                  destination,execution:action,allow_cover:!construction,allow_navigation:feedbackNavigation,
                   instruction:goal?.native?.objective??'Continue the current task while staying alive.',last_request:movementRequest,intent:movementIntent});
                 movementRequest=intent.request_id??movementRequest;
                 movementIntent=intent.intent??null;
@@ -788,7 +813,7 @@ public sealed class ScriptLibrary
                 if(plan?.status==='active'){
                   const facts={objective:event.goal.objective,elapsed_seconds:event.goal.elapsed_seconds,previous_review_request:lastProgressReview,
                     coordinates:'Player pos uses world pixels. Position conditions and navigation x/y use world tiles (16 pixels). x increases right and y down.',
-                    plan_revision:plan.revision,current_step:plan.current_step,player:p,execution:event.execution,
+                    plan_revision:plan.revision,current_step:plan.current_step,player:p,execution:action,
                     steps:plan.steps.map(({id,description,status,conditions,best_actual})=>({id,description,status,conditions,best_actual})),
                     inventory:s.inventory_slots.filter(i=>i.type>0).map(({type,name,stack})=>({type,name,stack})),
                     equipment:s.equipment_slots.filter(i=>i.slot<10&&i.type>0).map(({type,name,slot})=>({type,name,slot}))};
