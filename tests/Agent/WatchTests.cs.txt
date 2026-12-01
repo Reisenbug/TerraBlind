@@ -10,6 +10,23 @@ static class WatchTests
 
     public static async Task Run()
     {
+        var feedback = new NativeAgent();
+        int start = AgentChat.Messages.Count;
+        feedback.RecordGoalStage(false, false, "life", "Gather life crystals");
+        feedback.RecordGoalStage(false, true, "life", "Gather life crystals");
+        feedback.RecordGoalStage(false, true, "life", "Gather life crystals");
+        feedback.RecordGoalStage(true, false, "life", "Gather life crystals");
+        feedback.RecordGoalStage(true, false, "life", "Gather life crystals");
+        feedback.RecordGoalStage(false, false, "life", "Gather life crystals");
+        Check(AgentChat.Messages.Count - start == 2, "a stationary respawn was announced as resumed work");
+        feedback.RecordGoalStage(false, true, "life", "Gather life crystals");
+        feedback.RecordGoalStage(false, true, "life", "Gather life crystals");
+        feedback.RecordGoalStage(false, true, "craft", "Craft the weapon");
+        Check(AgentChat.Messages.Skip(start).SequenceEqual(new[] { "Goal step · Gather life crystals",
+            "Died during the goal.", "Back in action after respawn. Gather life crystals", "Goal step · Craft the weapon" }),
+            "goal feedback repeated a stage, missed a recovery or announced the wrong plan step");
+        AgentChat.Messages.RemoveRange(start, AgentChat.Messages.Count - start);
+
         var alarm = new AgentWatch();
         alarm.EnsureDefaults();
         var warning = new JsonObject { ["upcoming_boss"] = new JsonObject { ["type"] = 4, ["surface_spawn_eligible"] = false } };

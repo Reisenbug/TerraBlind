@@ -39,6 +39,8 @@ public class NativeAgent : ModSystem
     (float X, float Y) auditedPosition;
     bool auditedPositionKnown;
     bool auditedPlayerWasDead;
+    readonly HashSet<string> announcedGoalStages = new();
+    bool feedbackActorWasDead, feedbackAwaitingAction;
     CancellationTokenSource _scriptWarmup;
     Task _running;
     TaskCompletionSource<string> _answer;
@@ -527,7 +529,37 @@ public class NativeAgent : ModSystem
         bool actionApplied = !player.dead && (moved && ownsMotion || player.itemAnimation > 0 && ownsItemUse
             || AgentTools.LastRouteLoot is JsonObject loot && loot["tick"]?.GetValue<ulong>() == Main.GameUpdateCount
             && loot["verified_transfer"]?.GetValue<bool>() == true);
+        if (goalRunning && (_goalOptions != null || AgentTools.Plan.HasDag))
+        {
+            string current = AgentTools.Plan.CurrentNodeId;
+            string owner = AgentTools.Actions.ActiveNode;
+            string description = owner == null || owner == current ? AgentTools.Plan.CurrentDescription : null;
+            RecordGoalStage(player.dead, actionApplied, owner ?? current, description);
+        }
         AgentTools.AuditActionFrame(actionApplied, RecedingNav.ComputingRoute, openingModelCall, awaitingModel: AwaitingDecision);
+    }
+
+    internal void RecordGoalStage(bool dead, bool actionApplied, string node, string description)
+    {
+        string message = null;
+        if (dead && !feedbackActorWasDead)
+        {
+            feedbackAwaitingAction = true;
+            message = "Died during the goal.";
+        }
+        feedbackActorWasDead = dead;
+        if (!dead && actionApplied)
+        {
+            bool firstAction = !string.IsNullOrWhiteSpace(description) && node != null && announcedGoalStages.Add(node);
+            if (feedbackAwaitingAction) message = !string.IsNullOrWhiteSpace(description)
+                ? $"Back in action after respawn. {description}" : "Back in action after respawn.";
+            else if (firstAction) message = $"Goal step · {description}";
+            feedbackAwaitingAction = false;
+        }
+        if (message == null) return;
+        _lastFeedback = DateTime.UtcNow;
+        DiagLog.Write($"[agent_goal_feedback] node={node} {message}");
+        AgentChat.Say(message);
     }
 
     ulong lastLargeMotionTrace;
@@ -1034,6 +1066,8 @@ public class NativeAgent : ModSystem
         AgentTools.NewTask(goal, allowPassingChestLoot: lootAlongRoute);
         openingModelCall = goalOptions?["resume_previous"]?.GetValue<bool>() != true;
         auditedPositionKnown = false;
+        announcedGoalStages.Clear();
+        feedbackActorWasDead = feedbackAwaitingAction = false;
         AgentTools.Plan.SetObjective(goalOptions?["objective"]?.ToString(), AgentCatalog.BossNames);
         if (goalOptions?["resume_previous"]?.GetValue<bool>() == true && !AgentTools.Plan.Incomplete
             && goalOptions["dag"] is JsonObject savedDag)
