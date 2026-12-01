@@ -151,8 +151,9 @@ namespace TerraBlind
             bool checkFall = RecedingNav.Active && !FallSafety.Immune(p);
             bool checkLava = !p.lavaImmune && p.lavaTime <= 0;
             bool escapingLava = checkLava && Collision.LavaCollision(p.position, p.width, p.height);
-            float Risk(int direction, bool jump)
+            float Risk(int direction, bool jump, out bool projectedHit)
             {
+                projectedHit = false;
                 Vector2 position = p.Center, velocity = p.velocity;
                 var halfSize = new Vector2(p.width / 2f, p.height / 2f);
                 int fallStart = p.velocity.Y * p.gravDir > 0 ? p.fallStart : (int)(p.position.Y / 16);
@@ -209,7 +210,10 @@ namespace TerraBlind
                         Vector2 point = path == null ? shot.Center + shot.velocity * ((shot.extraUpdates + 1) * frame) : path[frame - 1];
                         if (Math.Abs(point.X - position.X) < (p.width + shot.width) / 2f + 6
                             && Math.Abs(point.Y - position.Y) < (p.height + shot.height) / 2f + 6)
+                        {
+                            projectedHit = true;
                             score += (25 - frame) * 100;
+                        }
                     }
                     foreach (var npc in enemies)
                     {
@@ -217,7 +221,10 @@ namespace TerraBlind
                         float gap = Math.Max(Math.Abs(point.X - position.X) - (p.width + npc.width) / 2f,
                             Math.Abs(point.Y - position.Y) - (p.height + npc.height) / 2f);
                         if (gap < 4)
+                        {
+                            projectedHit = true;
                             score += (25 - frame) * (100 + npc.damage);
+                        }
                         else
                         {
                             float margin = npc.boss ? 32 : 16;
@@ -231,12 +238,14 @@ namespace TerraBlind
                 return score;
             }
             (int Direction, bool Jump, bool Apply) best = (currentDirection, currentJump, holdEvade);
-            float bestRisk = Risk(currentDirection, currentJump);
+            float bestRisk = Risk(currentDirection, currentJump, out bool routeHit);
+            if (RecedingNav.Active && StateSpacePlanner.IsActive && (currentDirection != 0 || currentJump)
+                && !holdEvade && !routeHit && float.IsFinite(bestRisk)) return best;
             foreach (int direction in new[] { -1, 0, 1 })
             foreach (bool jump in new[] { false, true })
             {
                 if (jump && !canStartJump && !canHoldJump) continue;
-                float risk = Risk(direction, jump);
+                float risk = Risk(direction, jump, out _);
                 if (risk < bestRisk) { bestRisk = risk; best = (direction, jump, true); }
             }
             return best;
