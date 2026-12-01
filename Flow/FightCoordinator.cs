@@ -118,12 +118,13 @@ namespace TerraBlind
             bool blocked = target != null && NeedsClearLine(p.HeldItem)
                 && !Collision.CanHitLine(p.Center, 4, 4, target.Center, 4, 4);
             var shots = new List<(Projectile Shot, Vector2[] Path)>();
-            var enemies = new List<NPC>();
+            var enemies = new List<(NPC Enemy, Vector2[] Path)>();
             float sideSpeed = Math.Max(Math.Abs(p.velocity.X), Math.Max(p.maxRunSpeed, p.accRunSpeed));
             float verticalSpeed = p.velocity.Y * p.gravDir;
             float riseSpeed = Math.Max(-verticalSpeed, Player.jumpSpeed + p.jumpSpeedBoost);
             float dropSpeed = Math.Max(verticalSpeed, p.maxFallSpeed);
             var center = p.Center;
+            var playerTopLeft = center - new Vector2(p.width / 2f, p.height / 2f);
             bool CanIntercept(Vector2 origin, Vector2 velocity, int width, int height, float margin, Vector2[] path = null)
             {
                 float halfWidth = (p.width + width) / 2f + margin, halfHeight = (p.height + height) / 2f + margin;
@@ -148,7 +149,14 @@ namespace TerraBlind
                 if (npc.active && !npc.friendly && !npc.townNPC && npc.damage > 0
                     && Vector2.Distance(npc.Center, center) < 600
                     && CanIntercept(npc.Center, npc.velocity, npc.width, npc.height, projectilesOnly ? 4 : npc.boss ? 32 : 16))
-                    enemies.Add(npc);
+                {
+                    var path = npc.noTileCollide || npc.velocity == Vector2.Zero
+                        || Collision.CanHitLine(npc.position, npc.width, npc.height, playerTopLeft, p.width, p.height)
+                        ? null : TerrainLimitedEnemyPath(npc);
+                    int margin = projectilesOnly ? 4 : npc.boss ? 32 : 16;
+                    if (path == null || CanIntercept(npc.Center, npc.velocity, npc.width, npc.height, margin, path))
+                        enemies.Add((npc, path));
+                }
             int currentDirection = p.controlRight ? 1 : p.controlLeft ? -1 : 0;
             bool canStartExtraJump = p.velocity.Y * p.gravDir > 0 && p.AnyExtraJumpUsable();
             bool canStartJump = p.velocity.Y == 0 && p.releaseJump || canStartExtraJump;
@@ -223,9 +231,9 @@ namespace TerraBlind
                             score += (25 - frame) * 100;
                         }
                     }
-                    foreach (var npc in enemies)
+                    foreach (var (npc, path) in enemies)
                     {
-                        Vector2 point = npc.Center + npc.velocity * frame;
+                        Vector2 point = path == null ? npc.Center + npc.velocity * frame : path[frame - 1];
                         float gap = Math.Max(Math.Abs(point.X - position.X) - (p.width + npc.width) / 2f,
                             Math.Abs(point.Y - position.Y) - (p.height + npc.height) / 2f);
                         if (gap < 4)
@@ -257,6 +265,31 @@ namespace TerraBlind
                 if (risk < bestRisk) { bestRisk = risk; best = (direction, jump, true); }
             }
             return best;
+        }
+
+        static Vector2[] TerrainLimitedEnemyPath(NPC npc)
+        {
+            var path = new Vector2[24];
+            var position = npc.position;
+            var velocity = npc.velocity;
+            var centerOffset = npc.Center - position;
+            bool up = Collision.up, down = Collision.down;
+            try
+            {
+                for (int i = 0; i < path.Length; i++)
+                {
+                    var movement = Collision.TileCollision(position, velocity, npc.width, npc.height, true, true);
+                    position += movement;
+                    if (movement.X != velocity.X) velocity.X = 0;
+                    if (movement.Y != velocity.Y) velocity.Y = 0;
+                    path[i] = position + centerOffset;
+                    if (velocity != Vector2.Zero) continue;
+                    Array.Fill(path, path[i], i + 1, path.Length - i - 1);
+                    break;
+                }
+            }
+            finally { Collision.up = up; Collision.down = down; }
+            return path;
         }
 
         static Vector2[] BoulderPath(Projectile shot)
