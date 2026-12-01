@@ -129,7 +129,7 @@ public static class NavigationAirPocket
                 }
                 return false;
             }
-            if (budget > plannedFrames + EscapeReserveFrames && stillFrames < 45)
+            if (budget > plannedFrames + EscapeReserveFrames)
             {
                 dig.Clear(); seal.Clear(); clearShell.Clear(); sealedPocket = false;
                 retry = Math.Clamp((budget - plannedFrames - EscapeReserveFrames) / 2, 1, 15);
@@ -283,7 +283,7 @@ public static class NavigationAirPocket
                 player.position = site;
                 bool usable = FindSealedPocketWithin(player, budget - approach);
                 dig.Clear(); seal.Clear(); clearShell.Clear(); sealedPocket = false;
-                if (!usable) continue;
+                if (!usable || budget > approach + plannedFrames + EscapeReserveFrames) continue;
                 target = site;
                 travelFrames = approach;
                 return true;
