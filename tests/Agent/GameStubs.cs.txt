@@ -851,6 +851,7 @@ namespace TerraBlind
                 return tile.HasTile && (Terraria.Main.tileSolid[tile.TileType] || Terraria.Main.tileSolidTop[tile.TileType]);
             });
         public static Dictionary<(int, int), int> Field;
+        public static int FlatTripH(int distance) => distance * 3 + 54;
         public static Dictionary<(int, int), int> PeekFieldOrNull(int x, int y) => Field;
         internal static Func<IReadOnlyList<(int x, int y)>, int, Dictionary<(int x, int y), (int junction, int cost)>> ResourceApproachTest;
         internal static Dictionary<(int x, int y), (int junction, int cost)> OpenResourceApproaches(

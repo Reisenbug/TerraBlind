@@ -5679,7 +5679,7 @@ static class ScriptTests
                 request["steps"][0]["conditions"][0]["x"] = goalX;
                 request["steps"][0]["script"] = $"return tool('nav_to',{{x:{goalX},y:100,mode:'stand'}});";
                 AgentTools.Plan.Create(request, AgentTaskEvidence.Measure);
-                Reach.MineTest = (_, _, _) => p.position.X >= (x - 1) * 16;
+                Reach.MineTest = (_, _, _) => p.position.X + p.width / 2f >= (x - 1) * 16 + 8;
                 void MoveTo(int cell)
                 {
                     p.position = new(cell * 16, y * 16);

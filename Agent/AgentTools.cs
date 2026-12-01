@@ -5202,15 +5202,25 @@ public static partial class AgentTools
 
         long started = Stopwatch.GetTimestamp();
         var stands = arrived ? new Dictionary<(int x, int y), (int junction, int cost)> { [origin] = (0, 0) }
-            : MazeWand.OpenResourceApproaches(new[] { origin }, budget: 36);
+            : MazeWand.OpenResourceApproaches(new[] { origin }, budget: MazeWand.FlatTripH(radius));
+        stands.TryAdd(origin, (0, 0));
+        var currentPosition = player.position;
+        bool CanMineFrom((int x, int y) stand, (int X, int Y) target)
+        {
+            if (stand != origin)
+                player.position = new(stand.x * 16 + 8 - player.width / 2f,
+                    (stand.y + 1) * 16 - player.height);
+            try
+            {
+                return Reach.CanMine(player, target.X, target.Y, player.inventory[slot])
+                    && CrystalSight(player.Center, target.X, target.Y);
+            }
+            finally { player.position = currentPosition; }
+        }
         var choice = (from target in targets
                       from stand in stands
-                      let dx = target.X - stand.Key.x
-                      let dy = target.Y - stand.Key.y
-                      where dx is >= -2 and <= 2 && dy is >= -3 and <= 0
-                          && (!arrived || Reach.CanMine(player, target.X, target.Y, player.inventory[slot]))
-                          && CrystalSight(new Microsoft.Xna.Framework.Vector2(stand.Key.x * 16 + 8, stand.Key.y * 16 - 5), target.X, target.Y)
-                      orderby stand.Value.cost, Math.Abs(dx) + Math.Abs(dy)
+                      where CanMineFrom(stand.Key, target)
+                      orderby stand.Value.cost, Math.Abs(target.X - stand.Key.x) + Math.Abs(target.Y - stand.Key.y)
                       select new PassingCrystal(target.X, target.Y, stand.Key.x, stand.Key.y, stand.Value.cost, slot)).FirstOrDefault();
         if (choice == null && !reportedBlocked)
         {
