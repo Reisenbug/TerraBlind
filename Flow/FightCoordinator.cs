@@ -119,28 +119,36 @@ namespace TerraBlind
                 && !Collision.CanHitLine(p.Center, 4, 4, target.Center, 4, 4);
             var shots = new List<(Projectile Shot, Vector2[] Path)>();
             var enemies = new List<NPC>();
-            float horizontalReach = 24 * Math.Max(Math.Abs(p.velocity.X), Math.Max(p.maxRunSpeed, p.accRunSpeed));
+            float sideSpeed = Math.Max(Math.Abs(p.velocity.X), Math.Max(p.maxRunSpeed, p.accRunSpeed));
+            float verticalSpeed = p.velocity.Y * p.gravDir;
+            float riseSpeed = Math.Max(-verticalSpeed, Player.jumpSpeed + p.jumpSpeedBoost);
+            float dropSpeed = Math.Max(verticalSpeed, p.maxFallSpeed);
+            var center = p.Center;
+            bool CanIntercept(Vector2 origin, Vector2 velocity, int width, int height, float margin, Vector2[] path = null)
+            {
+                float halfWidth = (p.width + width) / 2f + margin, halfHeight = (p.height + height) / 2f + margin;
+                for (int frame = 1; frame <= 24; frame++)
+                {
+                    var point = path == null ? origin + velocity * frame : path[frame - 1];
+                    var relative = point - center;
+                    float down = relative.Y * p.gravDir;
+                    if (Math.Abs(relative.X) < sideSpeed * frame + halfWidth
+                        && down > -riseSpeed * frame - halfHeight && down < dropSpeed * frame + halfHeight) return true;
+                }
+                return false;
+            }
             foreach (var shot in Main.projectile)
                 if (shot.active && shot.hostile && shot.damage > 0)
-                    shots.Add((shot, shot.type == ProjectileID.Boulder ? BoulderPath(shot) : null));
+                {
+                    var path = shot.type == ProjectileID.Boulder ? BoulderPath(shot) : null;
+                    if (CanIntercept(shot.Center, shot.velocity * (shot.extraUpdates + 1), shot.width, shot.height, 6, path))
+                        shots.Add((shot, path));
+                }
             foreach (var npc in Main.npc)
                 if (npc.active && !npc.friendly && !npc.townNPC && npc.damage > 0
-                    && Vector2.Distance(npc.Center, p.Center) < 600)
-                {
-                    // Current velocity can miss a stationary enemy that the next input steers into.
-                    var offset = npc.Center - p.Center;
-                    float margin = npc.boss ? 32 : 16;
-                    bool imminent = !projectilesOnly
-                        || Math.Abs(offset.X) <= horizontalReach + (p.width + npc.width) / 2f + margin
-                            && Math.Abs(offset.Y) <= 64 + (p.height + npc.height) / 2f + margin;
-                    for (int frame = 0; !imminent && frame <= 24; frame++)
-                    {
-                        var relative = offset + (npc.velocity - p.velocity) * frame;
-                        imminent = Math.Abs(relative.X) < (p.width + npc.width) / 2f + margin
-                            && Math.Abs(relative.Y) < (p.height + npc.height) / 2f + margin;
-                    }
-                    if (imminent) enemies.Add(npc);
-                }
+                    && Vector2.Distance(npc.Center, center) < 600
+                    && CanIntercept(npc.Center, npc.velocity, npc.width, npc.height, projectilesOnly ? 4 : npc.boss ? 32 : 16))
+                    enemies.Add(npc);
             int currentDirection = p.controlRight ? 1 : p.controlLeft ? -1 : 0;
             bool canStartExtraJump = p.velocity.Y * p.gravDir > 0 && p.AnyExtraJumpUsable();
             bool canStartJump = p.velocity.Y == 0 && p.releaseJump || canStartExtraJump;
