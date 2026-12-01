@@ -1163,7 +1163,7 @@ public sealed class ScriptLibrary
             return {registered:true};
             """);
         if (name == "joint_combat") return Template(name,
-            "内置即时防护决策，可直接调用revision=0；joint_reactions传combat_skill_revision。input含context、destination、instruction、last_request及interval_ms/max_age_ms；allow_cover:false可关闭施工候选。返回的intent可传入下一次调用，在原判断有效期内按当前物理候选续接；新判断、失效或拒绝时更新或清除。Jev联合选择移动、武器或四格挡墙；移动后台推演，挡墙给出实际材料、格子、耗时和当前能截住的威胁，推演准备期间也可选择施工。放完逐格验证，当前动作保留挡墙并在结束时释放保护。返回request_id、applied、choice和cover供去重及观察。",
+            "内置即时防护决策，可直接调用revision=0；joint_reactions传combat_skill_revision。input含context、destination、instruction、last_request及interval_ms/max_age_ms；allow_cover:false可关闭施工候选。返回的intent可传入下一次调用，在原判断有效期内按当前物理候选续接；新判断、失效或拒绝时更新或清除。Jev联合选择移动、武器或掩护（侧墙、头顶挡块）；移动后台推演，掩护给出材料、格子、耗时及能截住的威胁，推演准备期间也可施工。放完逐格验证，当前动作保留掩护并在结束时释放保护。返回request_id、applied、choice和cover供去重及观察。",
             """
             const c=tool('combat_assess',{radius:25,terrain_radius:8,forecast:true,context:input.context,destination:input.destination});
             const f=c.forecast;

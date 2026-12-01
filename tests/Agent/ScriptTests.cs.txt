@@ -1580,6 +1580,14 @@ static class ScriptTests
                 "cover generation discarded a partial wall or repeated completed cells");
             p.inventory[8].stack = 20; p.velocity.Y = 1;
             Check(Read().Count == 0, "cover construction was proposed during a fall");
+            p.velocity = default;
+            Terraria.Main.npc[0].position.X = p.position.X;
+            Terraria.Main.npc[0].position.Y = p.position.Y - 72;
+            Terraria.Main.tile[50, 46].WallType = 64;
+            var overhead = Read().Single(c => c["side"].ToString() == "above");
+            Check(overhead["cost"].GetValue<int>() == 1 && overhead["action"]["x"].GetValue<int>() == 50
+                && overhead["action"]["y"].GetValue<int>() == 46 && overhead["intercepts_npcs"][0].GetValue<int>() == 3,
+                "overhead cover did not use the anchored tile on the incoming sight line");
         }
         finally
         {

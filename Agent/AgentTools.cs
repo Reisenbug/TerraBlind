@@ -5935,14 +5935,57 @@ public static partial class AgentTools
             .Where(v => !v.item.IsAir && !v.item.favorited && v.item.stack > 0 && v.item.createTile >= 0
                 && Main.tileSolid[v.item.createTile] && !Main.tileSolidTop[v.item.createTile])
             .OrderByDescending(v => v.item.stack).Take(2).ToArray();
+        if (materials.Length == 0) return result;
         int bottom = (int)Math.Ceiling(player.Bottom.Y / 16f) - 1;
         int previous = player.selectedItem;
-        NPC[] enemies = null;
-        Projectile[] shots = null;
         bool ClearLine(Microsoft.Xna.Framework.Vector2 target)
             => Collision.CanHitLine(player.Center, 1, 1, target, 1, 1);
+        var enemies = Main.npc.Where(n => n != null && n.active && !n.friendly && !n.townNPC && n.damage > 0
+            && !n.noTileCollide && Microsoft.Xna.Framework.Vector2.Distance(n.Center, player.Center) <= radius * 16
+            && ClearLine(n.Center)).ToArray();
+        var shots = Main.projectile.Where(s => s != null && s.active && s.hostile && s.damage > 0 && s.tileCollide
+            && Microsoft.Xna.Framework.Vector2.Distance(s.Center, player.Center) <= radius * 16
+            && Microsoft.Xna.Framework.Vector2.Dot(s.velocity, player.Center - s.Center) > 0 && ClearLine(s.Center)).ToArray();
+        if (enemies.Length + shots.Length == 0) return result;
+
+        bool Fits(int x, int y) => WorldGen.InWorld(x, y) && !TacticalCoverProtected(x, y) && !Main.tile[x, y].HasTile
+            && (Main.tile[x, y].LiquidAmount == 0 || Main.tile[x, y].LiquidType != Terraria.ID.LiquidID.Lava)
+            && Reach.CanPlace(player, x, y) && !Control.ForbiddenAt(ControlBehavior.Placement, x, y);
+        void AddCover(string side, Item item, int x, int y, int count, int existing, NPC[] blocked, Projectile[] intercepted) =>
+            result.Add(new JsonObject { ["id"] = $"cover_{side}_{x}_{y}_{count}_{item.type}",
+                ["side"] = side, ["item_type"] = item.type, ["item_name"] = item.Name,
+                ["available"] = item.stack, ["existing_cells"] = existing, ["cost"] = count, ["estimated_use_ticks"] = Math.Max(1, item.useTime) * count,
+                ["action"] = new JsonObject { ["item"] = item.type.ToString(), ["x"] = x, ["y"] = y,
+                    ["n"] = count, ["step_y"] = -1, ["preserve_for_action"] = true, ["local"] = true },
+                ["intercepts_npcs"] = new JsonArray(blocked.Select(n => (JsonNode)JsonValue.Create(n.whoAmI)).ToArray()),
+                ["intercepts_projectiles"] = new JsonArray(intercepted.Select(s => (JsonNode)JsonValue.Create(s.whoAmI)).ToArray()),
+                ["scope"] = "Predicted terrain occlusion at the current position. Enemies can move around cover. Placement and effects require verification." });
+
         try
         {
+            int top = (int)(player.position.Y / 16);
+            int center = (int)(player.Center.X / 16);
+            foreach (var (item, slot) in materials)
+            {
+                player.selectedItem = slot;
+                var overhead = (from y in Enumerable.Range(top - 3, 3)
+                                from x in Enumerable.Range(center - 2, 5)
+                                where Fits(x, y) && MazeWand.BlockAnchor(x, y)
+                                let row = y * 16 + 8
+                                let blocked = enemies.Where(n => n.Center.Y < y * 16
+                                    && (int)((n.Center.X + (row - n.Center.Y) / (player.Center.Y - n.Center.Y)
+                                        * (player.Center.X - n.Center.X)) / 16) == x).ToArray()
+                                let intercepted = shots.Where(s => s.Center.Y < y * 16 && s.velocity.Y > 0
+                                    && (int)((s.Center.X + (row - s.Center.Y) / s.velocity.Y * s.velocity.X) / 16) == x
+                                    && Math.Abs(s.Center.X + (player.Center.Y - s.Center.Y) / s.velocity.Y * s.velocity.X
+                                        - player.Center.X) < (player.width + s.width) / 2f).ToArray()
+                                where blocked.Length + intercepted.Length > 0
+                                orderby intercepted.Length descending, blocked.Length descending, y descending,
+                                    Math.Abs(x - center)
+                                select (x, y, blocked, intercepted)).FirstOrDefault();
+                if (overhead.blocked != null)
+                    AddCover("above", item, overhead.x, overhead.y, 1, 0, overhead.blocked, overhead.intercepted);
+            }
             foreach (var (item, slot) in materials)
             foreach (int side in new[] { -1, 1 })
             foreach (int gap in new[] { 2, 3 })
@@ -5956,9 +5999,6 @@ public static partial class AgentTools
                     && Main.tile[x, bottom - i].TileType == item.createTile).Count();
                 int cost = 4 - existing;
                 if (cost == 0) continue;
-                bool Fits(int y) => !TacticalCoverProtected(x, y) && !Main.tile[x, y].HasTile
-                    && (Main.tile[x, y].LiquidAmount == 0 || Main.tile[x, y].LiquidType != Terraria.ID.LiquidID.Lava)
-                    && Reach.CanPlace(player, x, y) && !Control.ForbiddenAt(ControlBehavior.Placement, x, y);
                 bool Crosses(Microsoft.Xna.Framework.Vector2 target, int start, int count)
                 {
                     float dx = target.X - player.Center.X;
@@ -5968,36 +6008,23 @@ public static partial class AgentTools
                     return t > 0 && t < 1 && y >= (start - count + 1) * 16 && y < (start + 1) * 16;
                 }
                 var possible = new List<(int Start, int Count, int CoveredBase)>();
-                if (hasFooting && item.stack >= cost && Enumerable.Range(existing, cost).All(i => Fits(bottom - i)))
+                if (hasFooting && item.stack >= cost && Enumerable.Range(existing, cost).All(i => Fits(x, bottom - i)))
                     possible.Add((bottom - existing, cost, existing));
                 else if (!hasFooting || Enumerable.Range(existing, cost).Any(i => Main.tile[x, bottom - i].HasTile))
                     for (int y = bottom; y >= bottom - 3; y--)
                     {
-                        if (!Fits(y) || !MazeWand.BlockAnchor(x, y)) continue;
-                        for (int count = 1; count <= item.stack && y - count + 1 >= bottom - 3 && Fits(y - count + 1); count++)
+                        if (!Fits(x, y) || !MazeWand.BlockAnchor(x, y)) continue;
+                        for (int count = 1; count <= item.stack && y - count + 1 >= bottom - 3 && Fits(x, y - count + 1); count++)
                             possible.Add((y, count, 0));
                     }
                 if (possible.Count == 0) continue;
-                enemies ??= Main.npc.Where(n => n != null && n.active && !n.friendly && !n.townNPC && n.damage > 0
-                    && !n.noTileCollide && Microsoft.Xna.Framework.Vector2.Distance(n.Center, player.Center) <= radius * 16
-                    && ClearLine(n.Center)).ToArray();
-                shots ??= Main.projectile.Where(s => s != null && s.active && s.hostile && s.damage > 0 && s.tileCollide
-                    && Microsoft.Xna.Framework.Vector2.Distance(s.Center, player.Center) <= radius * 16
-                    && Microsoft.Xna.Framework.Vector2.Dot(s.velocity, player.Center - s.Center) > 0 && ClearLine(s.Center)).ToArray();
                 var cover = possible.Select(span => (span.Start, span.Count,
                         Npcs: enemies.Where(n => Crosses(n.Center, span.Start + span.CoveredBase, span.Count + span.CoveredBase)).ToArray(),
                         Shots: shots.Where(s => Crosses(s.Center, span.Start + span.CoveredBase, span.Count + span.CoveredBase)).ToArray()))
                     .Where(c => c.Npcs.Length + c.Shots.Length > 0)
                     .OrderByDescending(c => c.Npcs.Length + c.Shots.Length).ThenBy(c => c.Count).FirstOrDefault();
                 if (cover.Count == 0) continue;
-                result.Add(new JsonObject { ["id"] = $"cover_{(side < 0 ? "left" : "right")}_{x}_{cover.Start}_{cover.Count}_{item.type}",
-                    ["side"] = side < 0 ? "left" : "right", ["item_type"] = item.type, ["item_name"] = item.Name,
-                    ["available"] = item.stack, ["existing_cells"] = existing, ["cost"] = cover.Count, ["estimated_use_ticks"] = Math.Max(1, item.useTime) * cover.Count,
-                    ["action"] = new JsonObject { ["item"] = item.type.ToString(), ["x"] = x, ["y"] = cover.Start,
-                        ["n"] = cover.Count, ["step_y"] = -1, ["preserve_for_action"] = true, ["local"] = true },
-                    ["intercepts_npcs"] = new JsonArray(cover.Npcs.Select(n => (JsonNode)JsonValue.Create(n.whoAmI)).ToArray()),
-                    ["intercepts_projectiles"] = new JsonArray(cover.Shots.Select(s => (JsonNode)JsonValue.Create(s.whoAmI)).ToArray()),
-                    ["scope"] = "Empty placeable cells fill a gap beside existing terrain or build up from the floor. Intercepts describe current center-to-player lines; enemies can move around cover. Placement and effects require verification." });
+                AddCover(side < 0 ? "left" : "right", item, x, cover.Start, cover.Count, existing, cover.Npcs, cover.Shots);
             }
         }
         finally { player.selectedItem = previous; }
