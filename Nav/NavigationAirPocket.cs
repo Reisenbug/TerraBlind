@@ -20,6 +20,8 @@ public static class NavigationAirPocket
     static float? surfaceTargetX;
     static float surfaceBestDistance;
     static Vector2 lastDryPosition;
+    static Vector2? pocketApproach;
+    static int pocketApproachFrames;
     static long lastDryTick = -1;
     static int lastDryActor = -1;
     static int slot, blockSlot, savedSlot, idle, elapsed, retry, stillFrames, dryFrames, shelfY;
@@ -29,7 +31,8 @@ public static class NavigationAirPocket
     public static int Recoveries { get; private set; }
 
     internal static bool NeedsEmergencyItem(Player player, bool submerged)
-        => submerged && !player.gills && !player.accMerman && !active && !surfacing && BreathBudget(player) <= 120;
+        => submerged && !player.gills && !player.accMerman && !active && !surfacing
+            && pocketApproach == null && BreathBudget(player) <= 120;
 
     public static void Reset(Player player)
     {
@@ -38,6 +41,7 @@ public static class NavigationAirPocket
         sealedPocket = false;
         surfacing = false;
         surfaceFailed = false;
+        pocketApproach = null;
         dig.Clear();
         seal.Clear();
         clearShell.Clear();
@@ -57,6 +61,7 @@ public static class NavigationAirPocket
             lastDryActor = player.whoAmI;
         }
         stillFrames = submerged && player.velocity.LengthSquared() < 0.04f ? stillFrames + 1 : 0;
+        if (pocketApproach is Vector2 ledge && ApplyPocketApproach(player, ledge, submerged, budget)) return true;
         if (!active && ApplySurface(player, submerged, budget)) return true;
         if (!active)
         {
@@ -67,7 +72,19 @@ public static class NavigationAirPocket
             for (int i = 0; i < 10; i++)
                 if (player.inventory[i].pick > 0 && (slot < 0 || player.inventory[i].pick > player.inventory[slot].pick)) slot = i;
             bool canSeal = AgentTools.ControlAllows(ControlBehavior.Placement, ControlChannels.ItemUse, delegated: true);
-            if (slot < 0 || (!canSeal || !FindSealedPocket(player)) && !FindPocket(player)) { retry = 15; return false; }
+            if (slot < 0 || (!canSeal || !FindSealedPocket(player)) && !FindPocket(player))
+            {
+                retry = 15;
+                if (slot >= 0 && canSeal && stillFrames >= 45 && TryFindPocketApproach(player, budget, out var target, out int frames))
+                {
+                    if (RecedingNav.Active) RecedingNav.InterruptForSurvival();
+                    pocketApproach = target;
+                    pocketApproachFrames = frames;
+                    DiagLog.Write($"[survival-air] moving_to_pocket_site pos={player.position} target={target} budget_frames={budget}");
+                    return ApplyPocketApproach(player, target, submerged, budget);
+                }
+                return false;
+            }
             if (budget > plannedFrames + EscapeReserveFrames && stillFrames < 45)
             {
                 dig.Clear(); seal.Clear(); clearShell.Clear(); sealedPocket = false;
@@ -141,6 +158,83 @@ public static class NavigationAirPocket
             if (!Collision.DrownCollision(player.position, player.width, player.height, player.gravDir)) idle = 0;
         }
         return true;
+    }
+
+    static bool ApplyPocketApproach(Player player, Vector2 target, bool submerged, int budget)
+    {
+        var delta = target - player.position;
+        if (!submerged || budget <= 120 || pocketApproachFrames-- <= 0 || delta.Y < -2
+            || Math.Abs(delta.Y) <= 2 && Math.Abs(delta.X) <= 2 && player.velocity.Y == 0)
+        {
+            pocketApproach = null;
+            retry = 0;
+            return false;
+        }
+        bool dropping = delta.Y > 2;
+        player.controlDown = dropping;
+        player.controlLeft = !dropping && delta.X < -2;
+        player.controlRight = !dropping && delta.X > 2;
+        player.controlUp = player.controlUseItem = player.controlJump = false;
+        return true;
+    }
+
+    static bool TryFindPocketApproach(Player player, int budget, out Vector2 target, out int travelFrames)
+    {
+        target = default;
+        travelFrames = 0;
+        if (!AgentTools.ControlAllows(ControlBehavior.Survival, ControlChannels.Movement, delegated: true)) return false;
+        var origin = player.position;
+        var floor = origin;
+        bool up = Collision.up, down = Collision.down;
+        try
+        {
+            bool Safe(Vector2 position) => !Collision.LavaCollision(position, player.width, player.height)
+                && Collision.HurtTiles(position, player.width, player.height, player).type < 0
+                && AgentTools.Control.BoundsAllowed(ControlBehavior.Survival, position.X / 16, position.Y / 16,
+                    player.width / 16f, player.height / 16f);
+            bool foundFloor = false;
+            var stepDown = new Vector2(0, 2);
+            for (int i = 0; i < Player.tileRangeY * 8; i++)
+            {
+                var step = Collision.TileCollision(floor, stepDown, player.width, player.height, true, true);
+                floor += step;
+                if (!Safe(floor)) return false;
+                if (step.Y >= stepDown.Y) continue;
+                foundFloor = true;
+                break;
+            }
+            if (!foundFloor) return false;
+            foreach (int offset in new[] { 0, -16, 16, -32, 32 })
+            {
+                var site = floor;
+                var step = new Vector2(Math.Sign(offset) * 2, 0);
+                bool reachable = true;
+                for (int moved = 0; moved < Math.Abs(offset); moved += 2)
+                {
+                    if (Collision.TileCollision(site, step, player.width, player.height) != step)
+                    { reachable = false; break; }
+                    site += step;
+                    if (!Safe(site) || Collision.TileCollision(site, stepDown, player.width, player.height, true, true).Y > 0)
+                    { reachable = false; break; }
+                }
+                if (!reachable || Vector2.DistanceSquared(origin, site) < 4) continue;
+                int approach = 24 + (int)Math.Ceiling(site.Y - origin.Y) + 2 * Math.Abs(offset);
+                player.position = site;
+                bool usable = FindSealedPocketWithin(player, budget - approach);
+                dig.Clear(); seal.Clear(); clearShell.Clear(); sealedPocket = false;
+                if (!usable) continue;
+                target = site;
+                travelFrames = approach;
+                return true;
+            }
+            return false;
+        }
+        finally
+        {
+            player.position = origin;
+            Collision.up = up;
+            Collision.down = down;
+        }
     }
 
     static bool TryPlaceShelf(Player player)
@@ -313,13 +407,16 @@ public static class NavigationAirPocket
             for (int y = floor - 2; y < floor; y++)
             for (int x = pocketLeft; x < pocketLeft + 2; x++) dig.Enqueue(new Point(x, y));
             destinationX = pocketLeft * 16 + (32 - player.width) / 2f;
-            if (FitsBudget(player)) return true;
+            if (FitsBudget(player, BreathBudget(player))) return true;
             dig.Clear(); seal.Clear();
         }
         return false;
     }
 
     static bool FindSealedPocket(Player player)
+        => FindSealedPocketWithin(player, BreathBudget(player));
+
+    static bool FindSealedPocketWithin(Player player, int budget)
     {
         int left = (int)(player.Left.X / 16), floor = (int)(player.Bottom.Y / 16);
         if (left < 2 || left + 3 >= Main.maxTilesX || floor < 5 || floor + 5 >= Main.maxTilesY
@@ -344,7 +441,7 @@ public static class NavigationAirPocket
                 for (int wider = stableFooting ? 1 : 0; wider >= 0; wider--)
                 {
                     if (PlanEnclosure(player, left, floor, depth, keepFooting ? column : null, wider == 1)
-                        && (dig.Count > 0 || seal.Count > 0) && FitsBudget(player))
+                        && (dig.Count > 0 || seal.Count > 0) && FitsBudget(player, budget))
                     {
                         destinationX = player.position.X;
                         shelfY = keepFooting ? -1 : floor + 1;
@@ -443,7 +540,7 @@ public static class NavigationAirPocket
             && AgentTools.Control.CheckAt(ControlBehavior.Mining, x, y) == null
             && LavaSafety.CanMine(x, y) && DigTable.MineableWith(x, y, player.inventory[slot].pick);
 
-    static bool FitsBudget(Player player)
+    static bool FitsBudget(Player player, int budget)
     {
         int frames = 120;
         var visited = new HashSet<Point>();
@@ -453,7 +550,7 @@ public static class NavigationAirPocket
             if (!visited.Add(tile)) continue;
             if (!CanDig(player, tile.X, tile.Y)) return false;
             frames += DigTable.CostFrames(tile.X, tile.Y, player, player.inventory[slot]) + 2;
-            if (frames > BreathBudget(player)) return false;
+            if (frames > budget) return false;
         }
         if (seal.Count > 0)
         {
@@ -473,7 +570,7 @@ public static class NavigationAirPocket
             finally { player.selectedItem = previousSlot; }
         }
         plannedFrames = frames;
-        return frames <= BreathBudget(player);
+        return frames <= budget;
     }
 
     static bool SolidSeal(int x, int y)
