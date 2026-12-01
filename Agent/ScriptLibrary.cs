@@ -11,8 +11,8 @@ public sealed class ScriptLibrary
     readonly string directory;
     public ScriptLibrary(string directory) => this.directory = directory;
     internal static string FunctionSource(string code) => "(function(input) {\n" + code + "\n});";
-    static readonly string[] Templates = { "navigate_observe", "collect_detour", "passing_chest", "use_life_crystals", "sample_tile_variants", "observe_boss_control", "recover_pressure_plate", "recover_navigation", "safety_reactions", "combat_approach", "combat_loadout", "inventory_space", "gather_route", "hunt_drops", "reactive_travel", "task_reactions", "decision_travel", "decision_reactions", "joint_reactions", "joint_combat", "tactical_reactions", "travel_maneuver", "travel_intent", "resource_intents", "craft_batch", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations", "climb_existing_rope" };
-    static readonly string[] BuiltIns = { "recover_navigation", "inventory_space", "travel_intent", "joint_combat", "safety_reactions", "passing_chest", "task_reactions", "combat_approach", "combat_loadout", "gather_route", "hunt_drops", "use_life_crystals", "resource_intents", "craft_batch", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations", "climb_existing_rope" };
+    static readonly string[] Templates = { "navigate_observe", "collect_detour", "passing_chest", "use_life_crystals", "sample_tile_variants", "observe_boss_control", "recover_pressure_plate", "recover_navigation", "safety_reactions", "combat_approach", "combat_loadout", "inventory_space", "gather_route", "hunt_drops", "reactive_travel", "task_reactions", "decision_travel", "decision_reactions", "joint_reactions", "joint_combat", "tactical_reactions", "travel_maneuver", "travel_intent", "resource_intents", "craft_batch", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations", "climb_existing_rope", "opportunity_decision" };
+    static readonly string[] BuiltIns = { "recover_navigation", "inventory_space", "travel_intent", "joint_combat", "safety_reactions", "passing_chest", "task_reactions", "combat_approach", "combat_loadout", "gather_route", "hunt_drops", "use_life_crystals", "resource_intents", "craft_batch", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations", "climb_existing_rope", "opportunity_decision" };
     internal static string BuiltinIndex => string.Join("\n", BuiltIns.Select(name =>
         name + "@0: " + Example(name)["detail"].ToString().Split('。')[0]));
 
@@ -1225,6 +1225,48 @@ public sealed class ScriptLibrary
               weapon_type:plan?.weapon_type,error:applied.error??null,intent:applied.error?null:intent,
               agent_review:applied.outcome==='cover_built'&&attention==='terrain'?null:agentReview};
             """);
+        if (name == "opportunity_decision") return Template(name,
+            "Evaluate a detected travel opportunity in the background. Task drops trade travel time and survivable damage for progress, and can be retained while threats pass.",
+            """
+            const {scene,opportunity,assessment,config,context,last,loot}=input;
+            const {player,targets,projectiles,fall_forecast}=scene.combat;
+            const threat=JSON.stringify([projectiles.map(p=>p.type),targets.map(n=>n.who)]);
+            if(loot&&opportunity.deferred===threat) return {};
+            let decisionState;
+            const choice={type:'choice',instructions:'Is this opportunity worth collecting on this journey, given the resource goals, route and threats?',
+              criteria:{take:'Collect this opportunity within the approach budget, then resume.',pass:'Continue the journey and release this opportunity.'}};
+            const questions={response:choice};
+            if(loot){
+              const facts=tool('get_state',{fields:['player','buffs','healing_items']});
+              const enemies=targets.map(({weapons,...enemy})=>({...enemy,weapons:weapons.filter(w=>w.has_ammo&&w.mana_available)
+                .sort((a,b)=>b.estimated_damage_per_second-a.estimated_damage_per_second).slice(0,2)}));
+              decisionState={instruction:scene.instruction,destination:scene.destination,opportunity,assessment,
+                remaining:opportunity.resource.count-(opportunity.point.inventory_count??0),
+                player:{...player,defense:facts.player?.defense,potion_delay_ticks:facts.player?.potion_delay_ticks,
+                  buffs:facts.buffs,healing_items:facts.healing_items},enemies,projectiles,fall_forecast,
+                units:'Positions in tiles, velocities in tiles per second. Projectile damage is raw before mitigation. Detour distance is straight-line geometry.'};
+              choice.instructions='Choose what advances the overall goal most efficiently. A needed item is worth a reasonable detour and survivable damage. Consider recovery and death costs. Use later for temporary threats.';
+              choice.criteria.take='Collect the item now, then resume the primary route.';
+              if(projectiles.length||enemies.length)
+                choice.criteria.later='Keep the item as a pending pickup. Continue the primary action while the threat is present and reevaluate when it changes.';
+              questions.lethal_now={type:'noul',instructions:'Would collecting now expose this player to a credible lethal hit or sequence before they could retreat or heal? Consider health, mitigation, observed threats and terrain.'};
+            } else decisionState={...scene,opportunity,assessment,resources:config.resources,
+              collection_budget:{approach_tiles:config.max_detour_tiles,extra_distance_tiles:config.max_detour_tiles},
+              inventory:tool('get_state',{fields:['inventory_counts']}).inventory_counts};
+            const r=tool('jev_judge',{channel:'opportunity',context:loot?context+':'+threat:context,state:decisionState,questions,
+              interval_ms:config.decision_interval_ms??750,max_age_ms:config.decision_max_age_ms??2000});
+            if(r.status==='pending'||r.request_id===last) return {};
+            if(r.status==='failed'){
+              print({decision:'opportunity',request:r.request_id,error:r.result.error});
+              return {request:r.request_id};
+            }
+            const action=r.result.answers.response.choice,lethal=r.result.answers.lethal_now?.noul;
+            const take=action==='take'&&!(lethal>.5);
+            const defer=action==='later'||action==='take'&&!take&&Boolean(choice.criteria.later);
+            print({decision:'opportunity',request:r.request_id,choice:action,lethal_now:lethal,
+              action:defer?'retain':take?'collect':'pass',request_age_ms:r.request_age_ms,model_ms:r.result.elapsed_ms});
+            return defer?{request:r.request_id,deferred:threat}:{request:r.request_id,take};
+            """);
         if (name is "reactive_travel" or "task_reactions" or "decision_travel" or "decision_reactions" or "joint_reactions") return Template(name,
             "task_reactions和decision_reactions注册整趟任务策略，目的地从event.execution的实际导航读取；travel版本另需destination并执行单段导航。input包含resources（item_type/count/tile_type/tile_name及可选frame_x/frame_y）、weapon_order、trash_types/drop_types、max_detour_tiles、health_reserve、contact_pass_types、allow_trigger_removal。decision版本默认启用weapon/movement/opportunity三维后台判断，decisions数组可单独启停作对照；instruction给当前意图，decision_interval_ms、decision_max_age_ms和decision_max_displacement_tiles调整更新及应用条件。判断期间原动作继续，只有执行具体干预才暂停并恢复。print记录每次采用的request_id、选择、耗时和动作结果。资源来源提前查证，策略源码可随现场修改。",
             "const policyOnly=" + (name is "task_reactions" or "decision_reactions" or "joint_reactions" ? "true" : "false") + ";\n"
@@ -1266,11 +1308,11 @@ public sealed class ScriptLibrary
               return skill('inventory_space',program.revision,{protected_types:[...protectedTypes],
                 trash_types:config.trash_types,drop_types:config.drop_types});
             };
-            const worthwhile=(point,event)=>{
+            const worthwhile=(point,event,overrideBudget=false)=>{
               const destination=event.execution?.tool==='nav_to'?event.execution.args:config.destination;
               const a=tool('opportunity_assess',{x:point.x,y:point.y,...(destination?{destination}:{})});
-              if(!a.ok||a.approach_direct_distance>config.max_detour_tiles
-                  ||destination&&(a.route_relation?.extra_direct_distance??Infinity)>config.max_detour_tiles) return false;
+              if(!a.ok||!overrideBudget&&(a.approach_direct_distance>config.max_detour_tiles
+                  ||destination&&(a.route_relation?.extra_direct_distance??Infinity)>config.max_detour_tiles)) return false;
               return !blockedDetour(a,point)&&(approvedOpportunity||!a.hazards.some(h=>h.on_direct_corridor&&['lava','falling_block','trap_tile'].includes(h.kind)));
             };
             const blockedDetour=(assessment,point)=>assessment.hazards?.find(h=>h.kind==='trap_tile'
@@ -1282,7 +1324,7 @@ public sealed class ScriptLibrary
                 opportunities.set('resource:'+resource.item_type+':'+point.x+':'+point.y,{resource,point,drop});
                 return handled();
               }
-              if(actual>=resource.count||!worthwhile(point,event)) return handled();
+              if(actual>=resource.count||!worthwhile(point,event,drop&&approvedOpportunity)) return handled();
               if(!makeSpace()) return {handled:false,reason:'inventory_policy_needs_review'};
               const target={item_type:resource.item_type,count:Math.min(resource.count,actual+1)};
               if(!drop){
@@ -1448,30 +1490,31 @@ public sealed class ScriptLibrary
                   print({opportunity:id,outcome:'deferred',reason:'trap_at_target',hazard:blockedDetour(assessment,opportunity.point)});
                   opportunities.delete(id);activeOpportunity=null;
                 }
-                else if(assessment.approach_direct_distance<=25){
+                else if(opportunity.drop||assessment.approach_direct_distance<=25){
                   activeOpportunity=id;
+                  if(opportunity.drop&&event.execution?.tool==='nav_to') opportunity.resume=destination;
                   let take=opportunity.take;
                   if(dimensions.has('opportunity')){
                     if(take==null){
-                    const r=judge('opportunity',decisionContext+':'+id,{...scene,opportunity,assessment,resources:config.resources,
-                      collection_budget:{approach_tiles:config.max_detour_tiles,extra_distance_tiles:config.max_detour_tiles},
-                      inventory:state(['inventory_counts']).inventory_counts},
-                      'Is this opportunity worth collecting when passing nearby on this journey, given the resource goals, route, threats and inventory? Collection starts within collection_budget.',
-                      {take:'Collect this opportunity when within the approach budget, then resume the journey.',pass:'Continue the journey and leave this opportunity.'});
-                    if(r){
-                      accept('opportunity',r,r.result.answers.response.choice);
-                      take=opportunity.take=r.result.answers.response.choice==='take';
-                    }
+                      const r=skill('opportunity_decision',0,{scene,opportunity,assessment,config,context:decisionContext+':'+id,
+                        last:usedDecisions.opportunity,loot:opportunity.drop});
+                      usedDecisions.opportunity=r.request??usedDecisions.opportunity;
+                      opportunity.deferred=r.deferred??opportunity.deferred;
+                      take=opportunity.take=r.take;
                     }
                   } else if(assessment.approach_direct_distance<=config.max_detour_tiles) take=worthwhile(opportunity.point,event);
-                  if(take&&assessment.approach_direct_distance>config.max_detour_tiles) take=null;
+                  if(take&&!opportunity.drop&&assessment.approach_direct_distance>config.max_detour_tiles) take=null;
                   if(take!=null){opportunities.delete(id);activeOpportunity=null;}
                   if(take){
                     approvedOpportunity=true;
                     try {
                       if(opportunity.chest){
                         if(makeSpace()) tool('collect_treasure',{x:opportunity.point.x,y:opportunity.point.y});
-                      } else collect(opportunity.resource,opportunity.point,opportunity.drop,event);
+                      } else {
+                        const gathered=collect(opportunity.resource,opportunity.point,opportunity.drop,event);
+                        if(gathered.result==='enough'&&event.execution?.tool==='idle'&&opportunity.resume)
+                          tool('nav_to',opportunity.resume);
+                      }
                     } finally {approvedOpportunity=false;}
                     return handled();
                   }

@@ -3657,7 +3657,8 @@ static class ScriptTests
                             await handlers.Dispatch(JsonNode.Parse("{\"kind\":\"nearby_tile\",\"evidence\":{\"tile_type\":61,\"x\":11,\"y\":20}}").AsObject(), token);
                     }
                     return "{\"done\":true}";
-                }, _ => Task.CompletedTask, default, new ScriptProgress(), programs: new JsonArray(program, ScriptLibrary.Example("inventory_space")));
+                }, _ => Task.CompletedTask, default, new ScriptProgress(), programs: new JsonArray(program,
+                    ScriptLibrary.Example("inventory_space"), ScriptLibrary.Example("opportunity_decision")));
             Check(result["ok"]?.GetValue<bool>() == true, "decision travel script failed: " + result);
             Check(movements == (enabled.Contains("movement") ? 1 : 0) && collected == 1,
                 "movement decision was ignored/replayed or opportunity was lost: " + string.Join(',', dimensions));
@@ -3668,6 +3669,30 @@ static class ScriptTests
                 "settled opportunity was repeatedly judged while approaching the same target");
         }
         Console.WriteLine("PASS: production JS independently applies weapon, movement and opportunity decisions while preserving baseline and deduplicating effects");
+        int calls = 0;
+        var retained = await AgentScript.Run("""
+            const args={scene:{combat:{player:{hp:12},targets:[],projectiles:[{type:55,damage:45}]}},
+              opportunity:{resource:{item_type:209,count:1},point:{inventory_count:0}},assessment:{approach_direct_distance:30},
+              config:{max_detour_tiles:25},context:'stinger',loot:true};
+            const first=skill('opportunity_decision',0,args);
+            args.opportunity.deferred=first.deferred;
+            const pending=skill('opportunity_decision',0,args);
+            args.scene.combat.projectiles=[];
+            const clear=skill('opportunity_decision',0,args);
+            return {first,pending,clear};
+            """, 5, (_, _) => { }, (name, args, _) =>
+            {
+                if (name == "get_state") return Task.FromResult("{\"player\":{\"defense\":0,\"potion_delay_ticks\":1800},\"buffs\":[],\"healing_items\":[]}");
+                Check(name == "jev_judge" && args["questions"]["lethal_now"]["type"].ToString() == "noul"
+                    && args["state"]["collection_budget"] == null, "drop judgment omitted risk or retained a hard budget");
+                return Task.FromResult(new JsonObject { ["status"] = "ready", ["request_id"] = ++calls,
+                    ["result"] = new JsonObject { ["answers"] = new JsonObject {
+                        ["response"] = new JsonObject { ["choice"] = "take" },
+                        ["lethal_now"] = new JsonObject { ["noul"] = calls == 1 ? .9 : .05 } } } }.ToJsonString());
+            }, _ => Task.CompletedTask, default, programs: new JsonArray(ScriptLibrary.Example("opportunity_decision")));
+        Check(calls == 2 && retained["value"]?["first"]?["deferred"] != null
+            && retained["value"]?["pending"]?.AsObject().Count == 0 && retained["value"]?["clear"]?["take"]?.GetValue<bool>() == true,
+            "pending pickup was lost or reevaluated before the threat changed: " + retained);
     }
 
     public static async Task Replay(string path)
