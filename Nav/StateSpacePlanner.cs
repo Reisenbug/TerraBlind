@@ -660,18 +660,39 @@ namespace TerraBlind
         // 长 bridge:照 BridgeBuilder 的语义。铺在【人脚下那一行】,人边走边放,所以落点是
         // 同一行的目标列,不用跳也不用掉。几档定长,档少了贪心才比得动;铺短了下一轮接着铺不亏。
         static IEnumerable<(SSNode next, List<PhysicsSimulator.ControlInput> frames, float cost, bool pillar, List<(int, int)> digTiles)> BridgeEdges(
-            PlanCtx ctx, SSNode cur, PhysicsSimulator.Params ph, int platformTile, float goalCx)
+            PlanCtx ctx, SSNode cur, PhysicsSimulator.Params ph, int platformTile, float goalCx,
+            int gapStart = 0, int gapDirection = 0)
         {
+            if (PreserveTerrain || !AgentTools.ControlAllows(ControlBehavior.Placement, ControlChannels.ItemUse, delegated: true))
+                yield break;
             var (ccx, ccy) = StandCell(cur.Px, cur.Py);
             if (!BridgeBuilder.CanBrakeOnRow(new PhysicsSimulator.State { Px = cur.Px, Py = cur.Py,
                 Vx = cur.Vx, Vy = cur.Vy, Grounded = cur.Grounded }, ph, ccy + 1)) yield break;
             // 和 pillar 同样的毛病:只有固定档位就会冲过头/差一截。目标列已知,就补上"正好到"那一档。
             int goalCol = (int)(goalCx / 16f);
+            int stock = gapDirection == 0 ? int.MaxValue : Array.Find(Main.LocalPlayer.inventory,
+                item => !item.IsAir && item.createTile == platformTile)?.stack ?? 0;
             foreach (int dir in new[] { 1, -1 })
             {
-                var spans = new List<int>(BridgeSpans);
-                int exact = (goalCol - ccx) * dir;
-                if (exact > 0 && !spans.Contains(exact)) spans.Add(exact);
+                var spans = new List<int>();
+                if (gapDirection == 0)
+                {
+                    spans.AddRange(BridgeSpans);
+                    int exact = (goalCol - ccx) * dir;
+                    if (exact > 0 && !spans.Contains(exact)) spans.Add(exact);
+                }
+                else
+                {
+                    if (dir != gapDirection) continue;
+                    int bank = gapStart;
+                    while ((bank - gapStart) * dir <= BridgeSpans[^1]
+                        && WorldGen.InWorld(bank, ccy + 1, 1) && !Predicates.IsGround(bank, ccy + 1)) bank += dir;
+                    int width = (bank - gapStart) * dir;
+                    if (width < 2 || width > BridgeSpans[^1] || !WorldGen.InWorld(bank, ccy + 1, 1)
+                        || !BodyFits(bank, ccy) || AgentTools.Control.ForbiddenAt(ControlBehavior.Navigation, bank, ccy))
+                        continue;
+                    spans.Add((bank - ccx) * dir - 1);
+                }
                 foreach (int n in spans)
                 {
                     int tx = ccx + dir * n;
@@ -684,7 +705,14 @@ namespace TerraBlind
                     for (int k = 1; k <= n; k++)
                     {
                         int x = ccx + dir * k;
-                        if (!Predicates.IsGround(x, ccy + 1)) { lay++; layCells.Add((x, ccy + 1)); }
+                        if (!WorldGen.InWorld(x, ccy + 1, 1)) { blocked = true; blockAt = x; break; }
+                        if (!Predicates.IsGround(x, ccy + 1))
+                        {
+                            if (Predicates.IsLava(x, ccy + 1) || AgentTools.Control.ForbiddenAt(ControlBehavior.Placement, x, ccy + 1)
+                                || ctx.Hazards != null && !NavigationHazards.EditSafe(ctx.Hazards, x, ccy + 1))
+                            { blocked = true; blockAt = x; break; }
+                            lay++; layCells.Add((x, ccy + 1));
+                        }
                         // 挡路的是【身子那 3 行】有实心。桥面那格有没有东西不管,
                         // 有就是现成的地,BridgeBuilder 本来就跳过已经铺好的格子。
                         for (int r = 0; r < 3 && !blocked; r++) if (DigSolid(x, ccy - r)) blocked = true;
@@ -700,9 +728,9 @@ namespace TerraBlind
                         continue;
                     }
                     // 一格都不用铺 = 这段本来就是实地,走过去就行。发桥边只会重复 walk 还更贵
-                    if (lay == 0)
+                    if (lay == 0 || lay > stock)
                     {
-                        DiagLog.Trc($"[ss-bridge-gen] ({ccx},{ccy}) dir={dir} n={n} 全是实地,不发桥边");
+                        DiagLog.Trc($"[ss-bridge-gen] ({ccx},{ccy}) dir={dir} n={n} lay={lay} stock={stock}");
                         continue;
                     }
                     DiagLog.Trc($"[ss-bridge-gen] ({ccx},{ccy}) dir={dir} n={n} 铺{lay}格 → ({tx},{ccy}) 帧={BridgeFrames(lay):0}");
@@ -718,7 +746,9 @@ namespace TerraBlind
                     }
                     // 代价按【要铺的格数】而不是跨度(只缺 2 格的桥本来就该便宜),
                     // 但【跨度也要收钱】:人铺完还得走过去,不算的话 bridge 在平地上会赢 walk
-                    yield return (node, null, BridgeFrames(lay) + n * WalkFramesPerCell, false, null);
+                    float walk = gapDirection == 0 ? n * WalkFramesPerCell : n * 16f / Math.Max(1f, ph.MaxRun);
+                    float cost = gapDirection == 0 ? BridgeFrames(lay) + walk : Math.Max(BridgeFrames(lay), walk);
+                    yield return (node, null, cost, false, null);
                 }
             }
         }
@@ -815,6 +845,8 @@ namespace TerraBlind
             int vertRise = 0;
             int dirToGoal = goalCx >= cur.Px ? 1 : -1;
             var (_, dcy) = StandCell(cur.Px, cur.Py);
+            (SSNode node, List<PhysicsSimulator.ControlInput> frames)? naturalForward = null;
+            float naturalCost = float.PositiveInfinity;
             // dir 0 = 原地竖直跳上头顶的台阶(没对齐时模拟自己失败,无害)。Coarse 时同一落点只发
             // 最便宜的一条:9 档 hold 大半落同一格,各自再展开一遍会把 20000 预算烧光
             var segSeen = ctx.Coarse ? new HashSet<(int, int)>() : null;
@@ -828,7 +860,15 @@ namespace TerraBlind
                     if (segSeen != null && !segSeen.Add(StandCell(seg.Value.node.Px, seg.Value.node.Py))) continue;
                     // 进展用【原始逐格】场判,不用块粗化的 Heuristic:8x8 块内部 H 是平的,块内任何移动都读成"没进展",
                     // 于是普通跳能过的矮坎也会触发挖掘。
-                    if (RawProgress(ctx, cur, seg.Value.node)) anyProgress = true;
+                    if (RawProgress(ctx, cur, seg.Value.node))
+                    {
+                        anyProgress = true;
+                        if (!PreciseMode && platformTile >= 0 && dir == dirToGoal)
+                        {
+                            float cost = seg.Value.frames.Count + Heuristic(ctx, seg.Value.node, goalCx, goalFeetY, ph);
+                            if (cost < naturalCost) { naturalForward = seg; naturalCost = cost; }
+                        }
+                    }
                     var (_, segFeetCy) = StandCell(seg.Value.node.Px, seg.Value.node.Py);
                     if (dcy - segFeetCy > vertRise) vertRise = dcy - segFeetCy;
                     yield return (seg.Value.node, seg.Value.frames, seg.Value.frames.Count, false, null);
@@ -877,7 +917,7 @@ namespace TerraBlind
             // 平台不是到处枚举的,只在"场想去但物理挡住"的地方生成:沿梯度找第一个障碍,朝它另一侧发【一条】平台边。
             // pillar 是最末选择。普通跳够得着的自然台阶(vertProgress)绝不该生柱子,人是徒手爬上去的。
             if (platformTile >= 0 || hasPickaxe)
-                foreach (var pe in OnDemandPlatformEdges(ctx, cur, ph, platformTile, vertRise, hasPickaxe, anyProgress, goalFeetY))
+                foreach (var pe in OnDemandPlatformEdges(ctx, cur, ph, platformTile, vertRise, hasPickaxe, anyProgress, goalFeetY, naturalForward))
                     yield return pe;
         }
 
@@ -890,7 +930,8 @@ namespace TerraBlind
         }
 
         static IEnumerable<(SSNode next, List<PhysicsSimulator.ControlInput> frames, float cost, bool pillar, List<(int, int)> digTiles)> OnDemandPlatformEdges(
-            PlanCtx ctx, SSNode cur, PhysicsSimulator.Params ph, int platformTile, int vertRise, bool hasPickaxe, bool anyProgress, float goalFeetY)
+            PlanCtx ctx, SSNode cur, PhysicsSimulator.Params ph, int platformTile, int vertRise, bool hasPickaxe, bool anyProgress, float goalFeetY,
+            (SSNode node, List<PhysicsSimulator.ControlInput> frames)? naturalForward)
         {
             var (ccx, ccy) = StandCell(cur.Px, cur.Py);
             int curH = ctx.DistField != null && ctx.DistField.TryGetValue((ccx, ccy), out int h0) ? h0 : int.MaxValue;
@@ -1088,6 +1129,13 @@ namespace TerraBlind
             }
             else if (platformTile >= 0)
             {
+                if (!PreciseMode)
+                    foreach (var edge in BridgeEdges(ctx, cur, ph, platformTile, goalCx: 0, gapStart: obsX, gapDirection: gdir))
+                    {
+                        int bank = RawCell(edge.next.Px, edge.next.Py).cx + gdir;
+                        if (!NaturalCrossingIsFaster(ctx, cur, ph, naturalForward, gdir, bank, ccy, edge.cost))
+                            yield return edge;
+                    }
                 // 缺口:优先【移动跳放横穿】(朝对岸跳,下降弧上垫一块,落上去),这是人的做法。
                 // 一个 hold 都跨不过去(缺口太宽)才退回原地搭桥。两者标价相同,由可达性决定,不由价格。
                 bool anyAcross = false;
@@ -1104,6 +1152,34 @@ namespace TerraBlind
                         yield return (br.Value.node, br.Value.frames, br.Value.frames.Count + BridgeCost, false, null);
                 }
             }
+        }
+
+        static bool NaturalCrossingIsFaster(PlanCtx ctx, SSNode from, PhysicsSimulator.Params ph,
+            (SSNode node, List<PhysicsSimulator.ControlInput> frames)? first, int dir, int bank, int row, float bridgeFrames)
+        {
+            if (first is not { } move || (move.node.Px - from.Px) * dir <= 0 || move.frames.Count >= bridgeFrames)
+                return false;
+            var player = Main.LocalPlayer;
+            bool Safe(SSNode start, SSNode end, List<PhysicsSimulator.ControlInput> frames)
+                => FallSafety.SafeTrajectory(player, new Vector2(start.Px, start.Py), frames)
+                    && !BodyTouchesLava(end.Px, end.Py)
+                    && NavigationHazards.EdgeSafe(ctx.Hazards, new Vector2(start.Px, start.Py),
+                        new Vector2(end.Px, end.Py), frames, null, end.Vx);
+            bool AtBank(SSNode node)
+            {
+                var cell = StandCell(node.Px, node.Py);
+                return (cell.cx - bank) * dir >= 0 && cell.cy <= row && node.Grounded;
+            }
+            if (!Safe(from, move.node, move.frames)) return false;
+            if (AtBank(move.node)) return true;
+            var anchor = SettleNode(move.node, ph, from, move.frames);
+            if (!anchor.HasValue) return false;
+            int timeLeft = (int)bridgeFrames - move.frames.Count;
+            foreach (int hold in BuildHoldOptions())
+                if (SimulateSegment(anchor.Value, dir, hold, ph, frameLimit: timeLeft) is { } crossing
+                    && crossing.frames.Count < timeLeft && AtBank(crossing.node)
+                    && Safe(anchor.Value, crossing.node, crossing.frames)) return true;
+            return false;
         }
 
         const int ChasmProbeDepth = 6;   // a column with no landing within this many rows below the stance is a chasm ledge (≈ max jump-back-out height)
@@ -2638,10 +2714,15 @@ namespace TerraBlind
             // 列必须传下去:边的落点写死在 TargetCx,执行器不传就每跳按脚下现找,两边能差一列。
             if (st.Bridge)
             {
-                int span = System.Math.Abs(st.TargetCx - ccx);
+                int direction = st.TargetCx >= ccx ? 1 : -1;
+                int first = ccx + direction;
+                int row = st.TargetCy + 1;
+                while (!PreciseMode && (st.TargetCx - first) * direction > 0 && Predicates.IsGround(first, row))
+                    first += direction;
+                int span = Math.Abs(st.TargetCx - first) + 1;
                 int slot = NavCoordinator.FindPlatformSlot(p);
                 string it = slot >= 0 ? p.inventory[slot].type.ToString() : "94";
-                if (!BridgeBuilder.Start(it, st.TargetCx >= ccx ? "right" : "left", span, out string bw))
+                if (!BridgeBuilder.Start(it, direction > 0 ? "right" : "left", span, first, row, out string bw, exactSegment: !PreciseMode))
                     DiagLog.Write($"[ss-bridge] 起不来 span={span} → {bw}");
                 else
                     DiagLog.Write($"[ss-bridge] 铺{span}格 {ccx}→{st.TargetCx} 脚下行{ActExecutor.OriginCy(p) + 1}");

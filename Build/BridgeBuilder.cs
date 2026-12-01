@@ -190,16 +190,16 @@ namespace TerraBlind
 			{ Reason = $"{_sinceProgress}帧没铺出一格,停在({_targetWx},{_rowWy})"; Stuck(Diagnose()); return; }
 
 			// 1) 收上一次挥的结果(可能把边缘往前推一格,也可能判定失败直接结束)
-			if (!HarvestSwing()) return;
+			bool handReady = HarvestSwing();
 			if (!IsRunning) return;
 
 			// 2) 边缘那格已经是我们要的东西(之前铺过/地形本来就有)→ 跳过,不必挥
-			while (_placed + _already < _want && IsWanted(_targetWx, _rowWy))
+			while (handReady && _placed + _already < _want && IsWanted(_targetWx, _rowWy))
 			{
 				_already++; _targetWx += _dir;
 			}
 			if (_placed + _already >= _want) { Finish("done"); return; }
-			if (_exactSegment && (AgentTools.Control.ForbiddenAt(ControlBehavior.Placement, _targetWx, _rowWy)
+			if (handReady && _exactSegment && (AgentTools.Control.ForbiddenAt(ControlBehavior.Placement, _targetWx, _rowWy)
 				|| Predicates.IsLava(_targetWx, _rowWy) || Predicates.IsGround(_targetWx, _rowWy)))
 			{
 				Reason = "bridge_cell_unavailable";
@@ -209,7 +209,7 @@ namespace TerraBlind
 
 			// 3) 手空着且够得着 → 这一帧就挥
 			bool inReach = Reach.CanPlace(p, _targetWx, _rowWy);
-			if (!ItemUseCoordinator.IsActive && !_swingIssued && inReach)
+			if (handReady && !ItemUseCoordinator.IsActive && !_swingIssued && inReach)
 			{
 				if (_exactSegment && (p.inventory[_slot].IsAir || p.inventory[_slot].createTile != _tileType))
 				{ Reason = "bridge_material_unavailable"; Finish("no_item"); return; }
@@ -253,7 +253,7 @@ namespace TerraBlind
 					return;
 				}
 				// 挖归挖,但不能靠它无限续命:挖了也清零 _walkStall 的话,挖不穿就永远不超时
-				if (!_exactSegment && ++_digStall < DigStallLimit && ClearWay.Forward(p, _dir)) return;
+				if (handReady && !_exactSegment && ++_digStall < DigStallLimit && ClearWay.Forward(p, _dir)) return;
 				if (advance && ++_walkStall >= WalkStallLimit)
 				{ Reason = "walk_blocked"; Stuck(new Blocker(BlockKind.Terrain, fcol, fy2, "走不过去")); return; }
 				if (!inReach && ++_reachStall >= ReachStallLimit)
