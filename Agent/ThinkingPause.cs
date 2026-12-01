@@ -2,7 +2,6 @@ using System;
 using System.Diagnostics;
 using System.Text.Json.Nodes;
 using Microsoft.Xna.Framework;
-using Microsoft.Xna.Framework.Graphics;
 using Terraria;
 using Terraria.GameInput;
 using Terraria.Localization;
@@ -209,8 +208,8 @@ public sealed class ThinkingPause : ModSystem
         return VanillaNavBridge.Enabled ? "Navigation: " + VanillaNavBridge.Stage : "Selecting the next route segment";
     }
 
-    internal static string StationaryLabel => stationaryReason == null ? null
-        : $"Wait {Stopwatch.GetElapsedTime(stationarySince).TotalSeconds:0.0}s · {stationaryReason}";
+    internal static bool IsStationary => stationaryReason != null;
+    internal static double StationarySeconds => stationarySince == 0 ? 0 : Stopwatch.GetElapsedTime(stationarySince).TotalSeconds;
 
     bool CanPause(On_Main.orig_CanPauseGame original)
     {
@@ -266,10 +265,4 @@ public sealed class ThinkingPause : ModSystem
         ["transitions"] = transitions, ["recent"] = history.DeepClone()
     };
 
-    public override void PostDrawInterface(SpriteBatch batch)
-    {
-        if (!Frozen || Main.gameMenu) return;
-        Utils.DrawBorderString(batch, $"[TB 冻结] 思考与交接  {Stopwatch.GetElapsedTime(frozenAt).TotalSeconds:0.0}s",
-            new Vector2(Math.Max(16, Main.screenWidth - 360), 110), Color.LightSkyBlue, .8f);
-    }
 }

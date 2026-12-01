@@ -353,7 +353,7 @@ namespace TerraBlind
             var last = path[path.Count - 1];
             float gsx = last.Wx * 16f - Main.screenPosition.X;
             float gsy = (last.Wy - 1) * 16f - Main.screenPosition.Y;
-            if (gsx >= -200 && gsx <= Main.screenWidth + 200 && gsy >= -100 && gsy <= Main.screenHeight + 100)
+            if (!Config.I.AgentEnabled && gsx >= -200 && gsx <= Main.screenWidth + 200 && gsy >= -100 && gsy <= Main.screenHeight + 100)
             {
                 var font = Terraria.GameContent.FontAssets.MouseText.Value;
                 ChatManager.DrawColorCodedStringWithShadow(spriteBatch, font,

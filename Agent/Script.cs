@@ -31,11 +31,13 @@ public static class AgentScript
           const blocked=new Map((intentMemory.blocked??[]).map(c=>[c.id,c]));
           const completed=new Map((intentMemory.completed??[]).map(c=>[c.id,c]));
           let current=null,prepared=sameDecision?intentMemory.prepared??null:null,preparedAt=intentMemory.prepared_at_ms??0;
+          let preparedByModel=sameDecision&&intentMemory.prepared_by_model===true,currentByModel=false;
           let scene=null,pool=[],lastRequest=sameDecision?intentMemory.last_request??null:null,feedback=null,count=0,finished=false,terminal='continue';
           let verifiedActions=intentMemory.verified_actions??0;
           const key=c=>stringify([c.id,c.version??0]);
           const describe=c=>c?{id:c.id,version:c.version??0,description:c.description}:null;
           const publish=status=>setIntent(stringify({status,current:describe(current),prepared:describe(prepared),
+            current_by_model:current!==null&&currentByModel,prepared_by_model:prepared!==null&&preparedByModel,
             decision_context:context,last_request:lastRequest,prepared_at_ms:prepared?preparedAt:null,
             candidates:pool.map(describe),feedback,actions:count,verified_actions:verifiedActions,
             completed:[...completed.values()],blocked:[...blocked.values()]}),false);
@@ -60,7 +62,7 @@ public static class AgentScript
           });
           const choose=()=>{
             if(finished||!pool.length){prepared=null;return;}
-            if(pool.length===1){prepared=pool[0];preparedAt=Date.now();return;}
+            if(pool.length===1){prepared=pool[0];preparedByModel=false;preparedAt=Date.now();return;}
             const r=tool('jev_judge',{channel:'local_intents',context,interval_ms:options.interval_ms??500,
               max_age_ms:maxAge,state:{instruction:options.instruction??'',scene,current:describe(current),feedback,
                 candidates:pool.map(c=>({...describe(c),evidence:c.evidence,detour:c.detour===true}))},
@@ -74,16 +76,18 @@ public static class AgentScript
             const id=r.result.answers.response.choice;
             const sampled=r.input_state.candidates.find(c=>c.id===id);
             prepared=sampled?pool.find(c=>key(c)===key(sampled))??null:null;
+            preparedByModel=prepared!==null;
             preparedAt=Date.now()-age;
           };
           const execute=c=>{
             const before=scene;
+            currentByModel=preparedByModel&&prepared!==null&&key(prepared)===key(c);
             if(prepared&&key(prepared)===key(c)) prepared=null;
             current=c;count++;publish('executing');
             const result=c.run(before);
             refresh();
             const verified=read(()=>c.verify(result,before,scene))===true;
-            feedback={...describe(c),verified,error:result?.error,outcome:result?.outcome};
+            feedback={...describe(c),verified,by_model:currentByModel,action_index:count,error:result?.error,outcome:result?.outcome};
             if(verified){completed.set(c.id,describe(c));verifiedActions++;}else blocked.set(c.id,feedback);
             publish(verified?'verified':'blocked');
           };
@@ -92,8 +96,8 @@ public static class AgentScript
             if(!intentLoopActive||!current) return {handled:true};
             refresh();choose();publish('executing');
             if(count<limit&&prepared?.detour&&key(prepared)!==key(current)){
-              const parent=current,detour=prepared;
-              execute(detour);current=parent;publish('executing');
+              const parent=current,parentByModel=currentByModel,detour=prepared;
+              execute(detour);current=parent;currentByModel=parentByModel;publish('executing');
             }
             return {handled:true};
           },{append:true});

@@ -33,7 +33,7 @@ public sealed class AgentPanel : ModSystem
     static bool Multiplayer => Main.netMode == NetmodeID.MultiplayerClient;
     static string T(string en, string zh) => Language.ActiveCulture.Name == "zh-Hans" ? zh : en;
     static bool Visible => !Main.gameMenu && !Main.mapFullscreen && !Main.ingameOptionsWindow
-        && (Multiplayer ? !Config.I.AiClient : Config.I.AgentEnabled);
+        && (Multiplayer ? !Config.I.AiClient : Config.I.AgentEnabled || JevHud.Enabled);
 
     public override void Load()
     {
@@ -172,14 +172,18 @@ public sealed class AgentPanel : ModSystem
         static readonly Color Ink = new(17, 25, 43, 250);
         static readonly Color Frame = new(84, 111, 156);
         static readonly Color Accent = new(79, 168, 155);
+        const int PanelWidth = 378, PanelHeight = 446;
         UIPanel window, removalConfirm;
-        UIText headline, healthText, status, removalTitle;
+        UIText headline, healthText, taskText, status, decisionText, removalTitle;
         HealthBar healthBar;
         UITextPanel<string> binding, toggle, view, remove, previous, next, pilot, add, teleport;
         UIList chat;
         DraftField draft;
         Player removalTarget;
         int selected = -1, shownBot = int.MinValue, shownVersion = -1;
+        Vector2? windowPosition, dragOffset;
+        double refreshActivityAt, highlightUntil, decisionUntil;
+        string lastActivity, lastDecision, lastOutcome, recentDecision, compactLabel;
         Bot Current => bots.FirstOrDefault(bot => bot.Id == selected && Main.player[bot.Id].active && Main.player[bot.Id].name == bot.Name);
         Player CurrentHosted => HostedBot.GetPlayer(selected) ?? HostedBot.Player;
         public bool Open { get; private set; }
@@ -209,12 +213,21 @@ public sealed class AgentPanel : ModSystem
             toggle = Button(this, "AI", -12, -12, 46, Toggle, new Color(40, 100, 91));
             toggle.HAlign = toggle.VAlign = 1;
             window = new UIPanel { BackgroundColor = Ink, BorderColor = Frame };
-            Place(window, -12, -46, 378, 393);
+            Place(window, -12, -46, PanelWidth, PanelHeight);
             window.HAlign = window.VAlign = 1;
-            headline = new UIText("", .94f) { TextOriginX = 0, DynamicallyScaleDownToWidth = true };
-            Place(headline, 2, 2, 284, 20); window.Append(headline);
-            previous = Button(window, "‹", 294, 0, 27, () => Cycle(-1));
-            next = Button(window, "›", 326, 0, 27, () => Cycle(1));
+            var handle = new UIElement();
+            Place(handle, 0, 0, 264, 25);
+            handle.OnLeftMouseDown += (evt, _) =>
+            {
+                var bounds = window.GetDimensions();
+                dragOffset = evt.MousePosition - new Vector2(bounds.X, bounds.Y);
+            };
+            window.Append(handle);
+            headline = new UIText("", .94f) { TextOriginX = 0, DynamicallyScaleDownToWidth = true, IgnoresMouseInteraction = true };
+            Place(headline, 2, 2, 259, 20); handle.Append(headline);
+            previous = Button(window, "‹", 264, 0, 27, () => Cycle(-1));
+            next = Button(window, "›", 295, 0, 27, () => Cycle(1));
+            Button(window, "×", 326, 0, 27, Close);
             healthBar = new HealthBar { IgnoresMouseInteraction = true };
             Place(healthBar, 2, 33, 146, 8);
             healthText = new UIText("", .72f) { TextOriginX = 0, TextColor = new Color(180, 210, 222), IgnoresMouseInteraction = true };
@@ -249,21 +262,22 @@ public sealed class AgentPanel : ModSystem
                 }
                 else notice = T("Could not create a bot.", "无法创建 Bot。");
             });
-            status = new UIText("", .72f) { TextOriginX = 0, TextColor = Accent, IgnoresMouseInteraction = true };
-            Place(status, 2, 119, 349, 18); window.Append(status);
+            taskText = SummaryLine(117);
+            status = SummaryLine(138);
+            decisionText = SummaryLine(159);
             var chatSurface = new UIPanel { BackgroundColor = new Color(10, 16, 31, 244), BorderColor = new Color(48, 64, 92) };
             chatSurface.SetPadding(8);
-            Place(chatSurface, 0, 141, 353, 187);
+            Place(chatSurface, 0, 185, 353, 196);
             window.Append(chatSurface);
             chat = new UIList { ListPadding = 5, ManualSortMethod = _ => { } };
-            Place(chat, 0, 0, 318, 171);
+            Place(chat, 0, 0, 318, 180);
             var scrollbar = new UIScrollbar();
-            Place(scrollbar, 321, 0, 15, 171);
+            Place(scrollbar, 321, 0, 15, 180);
             chat.SetScrollbar(scrollbar);
             chatSurface.Append(chat); chatSurface.Append(scrollbar);
             draft = new DraftField(Send);
-            Place(draft, 0, 337, 264, 31); window.Append(draft);
-            Button(window, T("Send", "发送"), 272, 339, 81, Send, new Color(40, 100, 91));
+            Place(draft, 0, 390, 264, 31); window.Append(draft);
+            Button(window, T("Send", "发送"), 272, 392, 81, Send, new Color(40, 100, 91));
             removalConfirm = new UIPanel();
             Place(removalConfirm, 0, 93, 338, 105);
             removalTitle = new UIText("", .84f);
@@ -272,6 +286,15 @@ public sealed class AgentPanel : ModSystem
             Button(removalConfirm, T("Drop items", "掉落物品"), 0, 34, 95, () => ConfirmRemoval(dropItems: true));
             Button(removalConfirm, T("Destroy items", "销毁物品"), 102, 34, 112, () => ConfirmRemoval(dropItems: false));
             Button(removalConfirm, T("Cancel", "取消"), 221, 34, 89, CloseRemoval);
+        }
+
+        UIText SummaryLine(int y)
+        {
+            var line = new UIText("", .76f) { TextOriginX = 0, TextColor = Accent,
+                IgnoresMouseInteraction = true, DynamicallyScaleDownToWidth = true };
+            Place(line, 2, y, 349, 18);
+            window.Append(line);
+            return line;
         }
 
         void CloseRemoval()
@@ -305,11 +328,15 @@ public sealed class AgentPanel : ModSystem
         {
             if (Open) { Close(); return; }
             Open = true; Append(window); Recalculate();
-            shownVersion = -1;
+            shownVersion = -1; refreshActivityAt = 0;
             if (Multiplayer) Refresh();
         }
 
-        public void Unfocus() => draft?.Unfocus();
+        public void Unfocus()
+        {
+            dragOffset = null;
+            draft?.Unfocus();
+        }
 
         public void Close()
         {
@@ -359,22 +386,45 @@ public sealed class AgentPanel : ModSystem
         public override void Update(GameTime time)
         {
             var mouse = new Vector2(Main.mouseX, Main.mouseY);
-            if (Open && window.ContainsPoint(mouse) || toggle.ContainsPoint(mouse)) Main.LocalPlayer.mouseInterface = true;
+            if (!Main.mouseLeft || !Main.hasFocus) dragOffset = null;
+            if (Open && (dragOffset != null || window.ContainsPoint(mouse)) || toggle.ContainsPoint(mouse))
+                Main.LocalPlayer.mouseInterface = true;
+            if (Open && (dragOffset != null || windowPosition != null))
+            {
+                Vector2 desired = dragOffset is Vector2 offset ? mouse - offset : windowPosition.Value;
+                var bounds = GetInnerDimensions();
+                var position = Vector2.Clamp(desired, Vector2.Zero, new Vector2(
+                    Math.Max(0, bounds.Width - PanelWidth), Math.Max(0, bounds.Height - PanelHeight)));
+                if (windowPosition != position)
+                {
+                    windowPosition = position;
+                    window.HAlign = window.VAlign = 0;
+                    window.Left.Set(position.X, 0);
+                    window.Top.Set(position.Y, 0);
+                    window.Recalculate();
+                }
+            }
             base.Update(time);
-            if (!Open) { toggle.SetText(unread ? "AI •" : "AI"); return; }
-            unread = false; toggle.SetText("AI");
+            if (!Open)
+            {
+                string activity = Multiplayer ? "" : CompactStatus();
+                SetToggle((unread ? "AI •" : "AI") + activity);
+                return;
+            }
+            unread = false; SetToggle("AI");
             if (Multiplayer && Current == null) selected = bots.FirstOrDefault()?.Id ?? -1;
             var bot = Multiplayer ? Current : null;
             var hosted = Multiplayer ? null : CurrentHosted;
             if (hosted != null) selected = hosted.whoAmI;
             headline.SetText(hosted?.name ?? bot?.Name ?? (Multiplayer ? T("Online AI", "在线 AI") : "TerraBlind"));
-            healthBar.Ratio = hosted == null ? 0f : Math.Clamp(hosted.statLife / (float)Math.Max(1, hosted.statLifeMax2), 0f, 1f);
-            healthText.Left.Set(hosted == null ? 2 : 156, 0);
-            healthText.SetText(hosted != null ? $"{hosted.statLife} / {hosted.statLifeMax2} HP" : bot == null ? ""
+            var player = Multiplayer ? null : hosted ?? Main.LocalPlayer;
+            healthBar.Ratio = player == null ? 0f : Math.Clamp(player.statLife / (float)Math.Max(1, player.statLifeMax2), 0f, 1f);
+            healthText.Left.Set(player == null ? 2 : 156, 0);
+            healthText.SetText(player != null ? $"{player.statLife} / {player.statLifeMax2} HP" : bot == null ? ""
                 : bot.Owner < 0 ? T("Unbound", "未绑定")
                 : bot.Owner == Main.myPlayer ? T("Bound to you", "已绑定给你") : T("Bound", "已绑定"));
-            SetVisible(healthBar, hosted != null);
-            SetVisible(healthText, hosted != null || bot != null);
+            SetVisible(healthBar, player != null);
+            SetVisible(healthText, player != null || bot != null);
             binding.SetText(Multiplayer ? bot?.Owner == Main.myPlayer ? T("Unbind", "解绑") : T("Bind", "绑定")
                 : T("Stop", "停止"));
             view.SetText(Multiplayer ? T("Refresh", "刷新") : HostedBot.ViewedPlayer == hosted ? T("My View", "我的视角") : T("Camera", "看 Bot"));
@@ -388,11 +438,7 @@ public sealed class AgentPanel : ModSystem
             SetVisible(teleport, hosted != null && !HostedBot.Piloting);
             SetVisible(pilot, hosted != null);
             SetVisible(remove, hosted != null);
-            string current = !Multiplayer ? hosted == null ? NativeAgent.Status : NativeAgent.HostedStatus(hosted)
-                : bot != null ? statuses.GetValueOrDefault(bot.Id, "") : "";
-            string line = notice.Length != 0 ? notice : current;
-            int max = Multiplayer ? 54 : 33;
-            status.SetText(line.Length > max ? line[..max] + "…" : line);
+            UpdateActivity(hosted, bot, time.TotalGameTime.TotalMilliseconds);
             int conversation = Multiplayer ? bot?.Id ?? -2 : hosted?.whoAmI ?? -1;
             if (shownVersion == messageVersion && shownBot == conversation) return;
             float scroll = chat.ViewPosition;
@@ -409,6 +455,111 @@ public sealed class AgentPanel : ModSystem
             chat.Recalculate();
             chat.ViewPosition = atBottom ? chat.GetTotalHeight() : scroll;
         }
+
+        void UpdateActivity(Player hosted, Bot bot, double now)
+        {
+            if (now < refreshActivityAt) return;
+            refreshActivityAt = now + 100;
+            string current = Multiplayer ? bot == null ? "" : statuses.GetValueOrDefault(bot.Id, "")
+                : hosted == null ? NativeAgent.Status : NativeAgent.HostedStatus(hosted);
+            bool localActor = !Multiplayer && (hosted == null || hosted == NativeAgent.DefaultHostedTarget);
+            bool activeActor = localActor && current is not ("idle" or "queued") && !current.StartsWith("paused", StringComparison.Ordinal);
+            string task = activeActor ? AgentTools.Plan.CurrentDescription : null;
+            string activity = PlayerStatus(current);
+            string details = "", decision = "";
+            if (activeActor && ThinkingPause.Frozen)
+                activity = T("Game paused for planning", "游戏已暂停，等待规划");
+            else if (activeActor && RecedingNav.DisplayGoal is { } destination)
+            {
+                activity = !RecedingNav.FieldReady ? T("Finding a route", "正在算路")
+                    : ThinkingPause.IsStationary ? T("Working through the route", "正在处理眼前的路")
+                    : T("Traveling", "正在赶路");
+                details = $" ({destination.X}, {destination.Y})";
+            }
+            if (activeActor && ThinkingPause.IsStationary && ThinkingPause.StationarySeconds >= 2)
+                details += T($" · Still {ThinkingPause.StationarySeconds:0}s", $" · 原地 {ThinkingPause.StationarySeconds:0} 秒");
+            if (localActor && Dodge.Enabled && Dodge.OwnsMovement && Dodge.AppliedDecisionDirection is Dir direction)
+            {
+                decision = T("Dodging " + direction.ToString().ToLowerInvariant(), "正在走位 · " + Direction(direction));
+                if (JevHud.Enabled) decision += $" · {Dodge.LatencyMs} ms";
+            }
+            else if (activeActor && AgentScript.IntentStatus is { } intent)
+            {
+                if (intent["feedback"] is { } outcome && outcome["by_model"]?.GetValue<bool>() == true
+                    && outcome["description"] is { } summary)
+                {
+                    string key = $"{intent["decision_context"]}:{outcome["action_index"]}:{outcome["id"]}:{outcome["version"]}";
+                    if (lastOutcome != key)
+                    {
+                        lastOutcome = key;
+                        recentDecision = (outcome["verified"]?.GetValue<bool>() == true
+                            ? T("Decision succeeded · ", "快速决策已完成 · ") : T("Decision tried · ", "快速决策已尝试 · ")) + summary;
+                        decisionUntil = now + 2400;
+                    }
+                }
+                if (intent["status"]?.ToString() == "executing" && intent["current_by_model"]?.GetValue<bool>() == true
+                    && intent["current"]?["description"] is { } description)
+                    decision = T("Decision in action · ", "快速决策已接管 · ") + description;
+            }
+            if (activeActor && decision.Length == 0 && now < decisionUntil) decision = recentDecision;
+            if (!activeActor) { lastOutcome = null; decisionUntil = 0; }
+            if (activity != lastActivity || decision != lastDecision)
+            {
+                highlightUntil = now + 1500;
+                lastActivity = activity;
+                lastDecision = decision;
+            }
+            taskText.SetText(task == null ? "" : T("Task · ", "任务 · ") + task);
+            status.SetText(notice.Length != 0 ? notice : activity + details);
+            status.TextColor = now < highlightUntil ? new Color(155, 238, 212) : Accent;
+            decisionText.SetText(decision);
+            decisionText.TextColor = new Color(235, 207, 136);
+        }
+
+        void SetToggle(string label)
+        {
+            if (compactLabel == label) return;
+            compactLabel = label;
+            toggle.Width.Set(label.Length > 4 ? 145 : 46, 0);
+            toggle.SetText(label);
+            toggle.Recalculate();
+        }
+
+        static string CompactStatus()
+        {
+            if (Dodge.Enabled && Dodge.OwnsMovement && Dodge.AppliedDecisionDirection != null)
+                return T(" · Dodging", " · 走位");
+            return NativeAgent.Status switch
+            {
+                "running nav_to" => T(" · Traveling", " · 赶路"),
+                "running gather" or "running mine" => T(" · Gathering", " · 采集"),
+                "waiting for decision" or "waiting for model" => T(" · Planning", " · 在规划"),
+                "waiting for answer" => T(" · Your reply", " · 等你回复"),
+                _ => ""
+            };
+        }
+
+        static string PlayerStatus(string status) => status switch
+        {
+            "waiting for decision" or "waiting for model" or "queued" => T("Planning the next step", "正在安排下一步"),
+            "waiting for answer" => T("Waiting for your reply", "等待你的回复"),
+            "running nav_to" => T("Traveling", "正在赶路"),
+            "running gather" => T("Collecting resources", "正在采集"),
+            "running mine" => T("Mining", "正在挖掘"),
+            "running place_at" => T("Placing blocks", "正在放置"),
+            "running act" or "running run_script" => T("Carrying out the plan", "正在执行计划"),
+            "idle" or "" => T("Ready", "待命"),
+            "failed" => T("Task stopped", "任务停止"),
+            _ when status.StartsWith("paused", StringComparison.Ordinal) => T("Task paused", "任务已暂停"),
+            _ when status.StartsWith("running ", StringComparison.Ordinal) => T("Working on the task", "正在执行任务"),
+            _ => status
+        };
+
+        static string Direction(Dir direction) => direction switch
+        {
+            Dir.Up => "上", Dir.UpRight => "右上", Dir.Right => "右", Dir.DownRight => "右下",
+            Dir.Down => "下", Dir.DownLeft => "左下", Dir.Left => "左", Dir.UpLeft => "左上", _ => ""
+        };
 
         void SetVisible(UIElement item, bool visible)
         {

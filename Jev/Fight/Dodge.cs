@@ -57,8 +57,7 @@ namespace TerraBlind
 		// jev判的概率分布。
 		public static string Probs = "";
 		public static string TopTwo = "";
-		internal static string DecisionLabel => Enabled && !RandomBrain && _inFight && _actAt > _releasedAtMs
-			&& _clock.ElapsedMilliseconds - _actAt <= IntentTtlMs ? ActionName(Action) : null;
+		internal static Dir? AppliedDecisionDirection { get; private set; }
 
 		public const string Url = "https://api.typesafe.ai/v1/systemone";
 		public const string Model = "jev-latest";
@@ -123,6 +122,7 @@ namespace TerraBlind
 		public static void Tick(bool allowMovement = true, bool scriptAttack = false)
 		{
 			OwnsMovement = false;
+			AppliedDecisionDirection = null;
 			if (!Enabled || !AgentPermissions.Dodge) { Release(); return; }
 			var p = Main.LocalPlayer;
 			if (p != null && p.active && p.dead) FightEnd("死亡");
@@ -209,6 +209,9 @@ namespace TerraBlind
 			Gate(localEscape ? "local honey escape" : reposition ? "local firing step"
 				: $"driving {boss.TypeName} {dist}格 act={action.Direction}/{action.Horizontal}/{action.Vertical}");
 			Drive(p, boss, dist, action);
+			if (fresh && !RandomBrain && !localEscape && !reposition
+				&& _appliedAction.Direction != Dir.Stay && _appliedAction.Direction == action.Direction)
+				AppliedDecisionDirection = _appliedAction.Direction;
 		}
 
 		static bool TryDryFiringStep(Player p, NPC boss, out DodgeAction action)

@@ -89,7 +89,7 @@ namespace TerraBlind
                 Box(sb, pt.Item1, pt.Item2, stuck ? new Color(255, 40, 40, 240) : new Color(255, 230, 0, 230));
                 if (chosen.HasValue)
                     Line(sb, curCx, curCy, pt.Item1, pt.Item2, new Color(255, 230, 0, 200));
-                if (stuck)
+                if (stuck && !Config.I.AgentEnabled)
                     Label(sb, font, curCx, curCy + 1, "STUCK", Color.Red);
             }
 
