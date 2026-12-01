@@ -210,6 +210,8 @@ namespace TerraBlind
 					{
 						// exact-coord caller (batch mine): never re-aim to a different tile. Target gone = report it,
 						// not silently snap onto whatever solid rock happens to be nearby.
+						if (!InBounds(req.TargetWx, req.TargetWy))
+						{ Outcome = "no_progress"; Reason = "out_of_bounds"; _active = null; return; }
 						var tt = Main.tile[req.TargetWx, req.TargetWy];
 						if (!tt.HasTile) { Outcome = "target_gone"; _active = null; return; }
 						SnappedWx = req.TargetWx; SnappedWy = req.TargetWy;

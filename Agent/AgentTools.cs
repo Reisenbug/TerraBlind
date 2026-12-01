@@ -4348,6 +4348,9 @@ public static partial class AgentTools
                     return new JsonObject { ["type"] = item.type, ["consumable"] = item.consumable, ["heal_life"] = item.healLife,
                         ["started_tick"] = (ulong)Main.GameUpdateCount,
                         ["hammer"] = item.hammer > 0 && item.pick == 0,
+                        ["exact_pick"] = item.pick > 0,
+                        ["target_present"] = item.pick > 0 && WorldGen.InWorld(shapeX, shapeY)
+                            && Main.tile[shapeX, shapeY].HasUnactuatedTile,
                         ["collect_tool"] = item.pick > 0 || item.axe > 0 || item.hammer > 0,
                         ["count"] = player.inventory.Where(i => i.type == item.type).Sum(i => i.stack) };
                 }, token);
@@ -4369,6 +4372,7 @@ public static partial class AgentTools
                     if (alreadyShaped != null) { result = alreadyShaped; break; }
                 }
                 bool boundedCollect = usedItem?["collect_tool"]?.GetValue<bool>() == true && Int(args, "duration_ticks") > 0;
+                bool exactPick = usedItem?["exact_pick"]?.GetValue<bool>() == true;
                 if (usedItem?["collect_tool"]?.GetValue<bool>() == true && !boundedCollect)
                 {
                     var collection = await CollectTarget(Int(args, "x"), Int(args, "y"), token, requestedSlot: Int(args, "slot", -1));
@@ -4377,12 +4381,22 @@ public static partial class AgentTools
                 result = await Call("/item_use", new JsonObject
                 {
                     ["target_wx"] = Int(args, "x"), ["target_wy"] = Int(args, "y"), ["slot"] = Int(args, "slot", -1),
-                    ["duration_ticks"] = Int(args, "duration_ticks", 30), ["strict"] = Bool(args, "strict")
+                    ["duration_ticks"] = Int(args, "duration_ticks", 30), ["strict"] = exactPick || Bool(args, "strict")
                 }, token);
                 if (!Rejected(result)) result = await Wait("/item_use_status", "active", "/item_use_stop", 60, token,
                     navigationProgress: boundedCollect ? _ => NativeAgent.OnMain(() =>
-                        ObservedShape() ?? (Main.GameUpdateCount - usedItem["started_tick"].GetValue<ulong>() >= (ulong)Int(args, "duration_ticks")
-                            ? new JsonObject { ["outcome"] = "time_elapsed", ["duration_ticks"] = Int(args, "duration_ticks") } : null), token) : null,
+                    {
+                        if (ObservedShape() is { } shaped) return shaped;
+                        int duration = Int(args, "duration_ticks");
+                        if (Main.GameUpdateCount - usedItem["started_tick"].GetValue<ulong>() < (ulong)duration) return null;
+                        if (exactPick && usedItem["target_present"].GetValue<bool>() && !Main.tile[shapeX, shapeY].HasUnactuatedTile)
+                        {
+                            var finished = CallOnMain("/item_use_status", null, token);
+                            if (!Rejected(finished) && !Bool(finished, "active")) return finished;
+                        }
+                        return new JsonObject { ["outcome"] = "time_elapsed", ["duration_ticks"] = duration, ["verified"] = false,
+                            ["x"] = shapeX, ["y"] = shapeY };
+                    }, token) : null,
                     reactionContext: new JsonObject { ["tool"] = name, ["args"] = args.DeepClone() },
                     onCompleted: async receipt =>
                     {
@@ -4404,6 +4418,11 @@ public static partial class AgentTools
                             return true;
                         }, token);
                     });
+                if (exactPick && Text(result, "outcome") == "target_gone")
+                {
+                    result["error"] = "mining_target_missing";
+                    result["x"] = shapeX; result["y"] = shapeY;
+                }
                 if (shapeHalf && !Rejected(result))
                     result = await NativeAgent.OnMain(ObservedShape, token)
                         ?? new JsonObject { ["error"] = "half_block_not_observed", ["use"] = result };
