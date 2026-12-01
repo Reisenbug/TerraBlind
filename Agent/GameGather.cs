@@ -50,15 +50,7 @@ public sealed class GameGather : IGatherWorld
                 {
                     var item = Main.item[i];
                     if (item.active && item.type == target.ItemType && Microsoft.Xna.Framework.Vector2.Distance(item.Center, p.Center) < 1600)
-                    {
-                        if (!observedDrops.TryGetValue(i, out var identity) || !ReferenceEquals(identity.Entity, item))
-                            observedDrops[i] = identity = (item, ++dropGeneration);
-                        var candidate = Candidate(target.ItemType, "drop", i, item.Center.X / 16, item.Center.Y / 16, p);
-                        candidate["drop_generation"] = identity.Generation;
-                        candidate["can_pickup"] = p.ItemSpace(item).CanTakeItem;
-                        candidate["id"] = $"{target.ItemType}:drop:{i}:{identity.Generation}";
-                        candidates.Add(candidate);
-                    }
+                        candidates.Add(TrackDrop(i, item, p));
                 }
                 for (int i = 0; i < Main.maxNPCs; i++)
                 {
@@ -114,6 +106,25 @@ public sealed class GameGather : IGatherWorld
         ["distance"] = Microsoft.Xna.Framework.Vector2.Distance(p.Center, new Microsoft.Xna.Framework.Vector2(x * 16, y * 16)) / 16
     };
 
+    JsonObject TrackDrop(int index, Item item, Player player)
+    {
+        if (!observedDrops.TryGetValue(index, out var identity) || !ReferenceEquals(identity.Entity, item))
+            observedDrops[index] = identity = (item, ++dropGeneration);
+        var candidate = Candidate(item.type, "drop", index, item.Center.X / 16, item.Center.Y / 16, player);
+        candidate["drop_generation"] = identity.Generation;
+        candidate["can_pickup"] = player.ItemSpace(item).CanTakeItem;
+        candidate["id"] = $"{item.type}:drop:{index}:{identity.Generation}";
+        return candidate;
+    }
+
+    static bool InGrabRange(Player player, Item item)
+    {
+        var range = player.Hitbox;
+        int padding = player.GetItemGrabRange(item);
+        range.Inflate(padding, padding);
+        return range.Intersects(item.Hitbox);
+    }
+
     public async Task<JsonObject> Act(JsonObject candidate, CancellationToken token)
     {
         await NativeAgent.OnMain(() => { DiagLog.Write($"[gather] start {candidate}"); return true; }, token);
@@ -141,7 +152,30 @@ public sealed class GameGather : IGatherWorld
                     && (candidate["frame_y"] == null || tile.TileFrameY == candidate["frame_y"].GetValue<int>());
             }, token);
             if (!unchanged) return new JsonObject { ["error"] = "target_changed" };
-            return await AgentTools.CollectTarget(x, y, token, false, completion: Satisfied) ?? new JsonObject { ["error"] = "target_changed" };
+            var existing = await NativeAgent.OnMain(() => Main.item.Take(Main.maxItems)
+                .Where(item => item.active && item.type == requested.ItemType).ToHashSet(ReferenceEqualityComparer.Instance), token);
+            var removal = await AgentTools.CollectTarget(x, y, token, false, completion: Satisfied)
+                ?? new JsonObject { ["error"] = "target_changed" };
+            if (removal["outcome"]?.ToString() != "removed") return removal;
+            var pickup = await NativeAgent.OnMain(() =>
+            {
+                var player = Main.LocalPlayer;
+                if (Satisfied() is { } complete) return (Complete: complete, Drop: (JsonObject)null);
+                for (int i = 0; i < Main.maxItems; i++)
+                {
+                    var item = Main.item[i];
+                    if (item.active && item.type == requested.ItemType && !existing.Contains(item) && InGrabRange(player, item))
+                        return (Complete: (JsonObject)null, Drop: TrackDrop(i, item, player));
+                }
+                return (Complete: (JsonObject)null, Drop: (JsonObject)null);
+            }, token);
+            if (pickup.Complete != null) return pickup.Complete;
+            if (pickup.Drop != null)
+            {
+                var receipt = await ActCore(pickup.Drop, token);
+                if (receipt["outcome"]?.ToString() is "picked_up" or "inventory_full") return receipt;
+            }
+            return removal;
         }
         int who = candidate["who"].GetValue<int>();
         if (kind == "drop")
@@ -152,14 +186,7 @@ public sealed class GameGather : IGatherWorld
                 && ReferenceEquals(identity.Entity, Main.item[who]) && Main.item[who].active && Main.item[who].type == itemType;
             int Count() => Main.LocalPlayer.inventory.Where(i => i.type == itemType).Sum(i => i.stack);
             var initial = await NativeAgent.OnMain(() => (World: Main.worldID, Count: Count()), token);
-            bool InGrabRange()
-            {
-                var player = Main.LocalPlayer;
-                var range = player.Hitbox;
-                int padding = player.GetItemGrabRange(Main.item[who]);
-                range.Inflate(padding, padding);
-                return range.Intersects(Main.item[who].Hitbox);
-            }
+            bool NearDrop() => InGrabRange(Main.LocalPlayer, Main.item[who]);
             JsonObject ObservePickup()
             {
                 if (Main.gameMenu || Main.worldID != initial.World || Main.LocalPlayer.dead)
@@ -178,13 +205,13 @@ public sealed class GameGather : IGatherWorld
                 var result = ObservePickup();
                 if (result != null) return (Result: result, Near: false, X: 0, Y: 0);
                 var center = Main.item[who].Center;
-                return (Result: (JsonObject)null, Near: InGrabRange(), X: (int)(center.X / 16), Y: (int)(center.Y / 16));
+                return (Result: (JsonObject)null, Near: NearDrop(), X: (int)(center.X / 16), Y: (int)(center.Y / 16));
             }, token);
             if (live.Result != null) return live.Result;
             if (!live.Near)
             {
                 var approach = await AgentTools.Navigate(new JsonObject { ["x"] = live.X, ["y"] = live.Y, ["mode"] = "stand" },
-                    token, 12, () => ObservePickup() ?? (InGrabRange() ? new JsonObject { ["outcome"] = "in_pickup_range" } : null));
+                    token, 12, () => ObservePickup() ?? (NearDrop() ? new JsonObject { ["outcome"] = "in_pickup_range" } : null));
                 if (approach["done"]?.ToString() != "true" && approach["outcome"]?.ToString() != "in_pickup_range") return approach;
             }
             Interlocked.Increment(ref NativeAgent.WorldWaiters);
@@ -193,7 +220,7 @@ public sealed class GameGather : IGatherWorld
                 for (int frame = 0; ; frame++)
                 {
                     var result = await NativeAgent.OnMain(() => ObservePickup()
-                        ?? (!InGrabRange() ? new JsonObject { ["outcome"] = "drop_out_of_range" } : null), token);
+                        ?? (!NearDrop() ? new JsonObject { ["outcome"] = "drop_out_of_range" } : null), token);
                     if (result != null) return result;
                     if (frame >= 120) return new JsonObject { ["outcome"] = "pickup_not_confirmed" };
                     await NativeAgent.NextUpdate(token, worldFrame: true);

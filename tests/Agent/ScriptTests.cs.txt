@@ -3670,28 +3670,40 @@ static class ScriptTests
         }
         Console.WriteLine("PASS: production JS independently applies weapon, movement and opportunity decisions while preserving baseline and deduplicating effects");
         int calls = 0;
+        string oldRisk = null;
         var retained = await AgentScript.Run("""
             const args={scene:{combat:{player:{hp:12},targets:[],projectiles:[{type:55,damage:45}]}},
               opportunity:{resource:{item_type:209,count:1},point:{inventory_count:0}},assessment:{approach_direct_distance:30},
-              config:{max_detour_tiles:25},context:'stinger',loot:true};
+              config:{max_detour_tiles:25},context:'stinger',loot:true,primary:'nav_to'};
             const first=skill('opportunity_decision',0,args);
             args.opportunity.deferred=first.deferred;
             const pending=skill('opportunity_decision',0,args);
             args.scene.combat.projectiles=[];
+            args.primary='idle';
+            const stale=skill('opportunity_decision',0,args);
             const clear=skill('opportunity_decision',0,args);
-            return {first,pending,clear};
+            return {first,pending,stale,clear};
             """, 5, (_, _) => { }, (name, args, _) =>
             {
                 if (name == "get_state") return Task.FromResult("{\"player\":{\"defense\":0,\"potion_delay_ticks\":1800},\"buffs\":[],\"healing_items\":[]}");
                 Check(name == "jev_judge" && args["questions"]["lethal_now"]["type"].ToString() == "noul"
+                    && args["questions"]["worth_returning"]["type"].ToString() == "noul"
+                    && args["context"].ToString() == "stinger"
                     && args["state"]["collection_budget"] == null, "drop judgment omitted risk or retained a hard budget");
+                string risk = args["state"]["risk_revision"].ToString();
+                oldRisk ??= risk;
+                Check(args["state"]["primary_tool"].ToString() == (calls == 0 ? "nav_to" : "idle"),
+                    "model cannot tell whether the primary action finished");
                 return Task.FromResult(new JsonObject { ["status"] = "ready", ["request_id"] = ++calls,
+                    ["input_state"] = new JsonObject { ["risk_revision"] = calls == 2 ? oldRisk : risk },
                     ["result"] = new JsonObject { ["answers"] = new JsonObject {
-                        ["response"] = new JsonObject { ["choice"] = "take" },
-                        ["lethal_now"] = new JsonObject { ["noul"] = calls == 1 ? .9 : .05 } } } }.ToJsonString());
+                        ["response"] = new JsonObject { ["choice"] = calls == 2 ? "take" : "pass" },
+                        ["lethal_now"] = new JsonObject { ["noul"] = calls == 1 ? .9 : .05 },
+                        ["worth_returning"] = new JsonObject { ["noul"] = .95 } } } }.ToJsonString());
             }, _ => Task.CompletedTask, default, programs: new JsonArray(ScriptLibrary.Example("opportunity_decision")));
-        Check(calls == 2 && retained["value"]?["first"]?["deferred"] != null
-            && retained["value"]?["pending"]?.AsObject().Count == 0 && retained["value"]?["clear"]?["take"]?.GetValue<bool>() == true,
+        Check(calls == 3 && retained["value"]?["first"]?["deferred"] != null
+            && retained["value"]?["pending"]?.AsObject().Count == 0 && retained["value"]?["stale"]?["take"] == null
+            && retained["value"]?["clear"]?["take"]?.GetValue<bool>() == true,
             "pending pickup was lost or reevaluated before the threat changed: " + retained);
     }
 

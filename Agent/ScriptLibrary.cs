@@ -1228,9 +1228,11 @@ public sealed class ScriptLibrary
         if (name == "opportunity_decision") return Template(name,
             "Evaluate a detected travel opportunity in the background. Task drops trade travel time and survivable damage for progress, and can be retained while threats pass.",
             """
-            const {scene,opportunity,assessment,config,context,last,loot}=input;
+            const {scene,opportunity,assessment,config,context,last,loot,primary}=input;
             const {player,targets,projectiles,fall_forecast}=scene.combat;
-            const threat=JSON.stringify([projectiles.map(p=>p.type),targets.map(n=>n.who)]);
+            const threat=loot?JSON.stringify([projectiles.map(p=>p.type).sort(),targets.map(n=>n.who).sort(),
+              primary,scene.destination?.x,scene.destination?.y,player.max_hp,
+              projectiles.some(p=>p.damage>=player.hp)||targets.some(n=>n.contact_damage>=player.hp)]):null;
             if(loot&&opportunity.deferred===threat) return {};
             let decisionState;
             const choice={type:'choice',instructions:'Is this opportunity worth collecting on this journey, given the resource goals, route and threats?',
@@ -1240,20 +1242,20 @@ public sealed class ScriptLibrary
               const facts=tool('get_state',{fields:['player','buffs','healing_items']});
               const enemies=targets.map(({weapons,...enemy})=>({...enemy,weapons:weapons.filter(w=>w.has_ammo&&w.mana_available)
                 .sort((a,b)=>b.estimated_damage_per_second-a.estimated_damage_per_second).slice(0,2)}));
-              decisionState={instruction:scene.instruction,destination:scene.destination,opportunity,assessment,
+              decisionState={instruction:scene.instruction,destination:scene.destination,primary_tool:primary,opportunity,assessment,risk_revision:threat,
                 remaining:opportunity.resource.count-(opportunity.point.inventory_count??0),
                 player:{...player,defense:facts.player?.defense,potion_delay_ticks:facts.player?.potion_delay_ticks,
                   buffs:facts.buffs,healing_items:facts.healing_items},enemies,projectiles,fall_forecast,
                 units:'Positions in tiles, velocities in tiles per second. Projectile damage is raw before mitigation. Detour distance is straight-line geometry.'};
-              choice.instructions='Choose what advances the overall goal most efficiently. A needed item is worth a reasonable detour and survivable damage. Consider recovery and death costs. Use later for temporary threats.';
+              choice.instructions='Choose the best immediate action. A needed item is worth a reasonable detour and survivable damage. Consider recovery and death costs. If the primary tool is idle, there is no ongoing action to protect. A separate question decides whether to retain the item.';
               choice.criteria.take='Collect the item now, then resume the primary route.';
-              if(projectiles.length||enemies.length)
-                choice.criteria.later='Keep the item as a pending pickup. Continue the primary action while the threat is present and reevaluate when it changes.';
+              choice.criteria.pass='Keep executing the primary action if active. Otherwise stay available for other work.';
               questions.lethal_now={type:'noul',instructions:'Would collecting now expose this player to a credible lethal hit or sequence before they could retreat or heal? Consider health, mitigation, observed threats and terrain.'};
+              questions.worth_returning={type:'noul',instructions:'Should the player keep this needed item as a pending pickup if they continue the primary action now? Evaluate its value and return effort after current shots pass or health improves. A temporary danger alone does not make the item disposable.'};
             } else decisionState={...scene,opportunity,assessment,resources:config.resources,
               collection_budget:{approach_tiles:config.max_detour_tiles,extra_distance_tiles:config.max_detour_tiles},
               inventory:tool('get_state',{fields:['inventory_counts']}).inventory_counts};
-            const r=tool('jev_judge',{channel:'opportunity',context:loot?context+':'+threat:context,state:decisionState,questions,
+            const r=tool('jev_judge',{channel:'opportunity',context,state:decisionState,questions,
               interval_ms:config.decision_interval_ms??750,max_age_ms:config.decision_max_age_ms??2000});
             if(r.status==='pending'||r.request_id===last) return {};
             if(r.status==='failed'){
@@ -1261,10 +1263,22 @@ public sealed class ScriptLibrary
               return {request:r.request_id};
             }
             const action=r.result.answers.response.choice,lethal=r.result.answers.lethal_now?.noul;
-            const take=action==='take'&&!(lethal>.5);
-            const defer=action==='later'||action==='take'&&!take&&Boolean(choice.criteria.later);
-            print({decision:'opportunity',request:r.request_id,choice:action,lethal_now:lethal,
+            const worthReturning=r.result.answers.worth_returning?.noul;
+            const sampledRisk=r.input_state?.risk_revision;
+            if(loot&&sampledRisk!=null&&sampledRisk!==threat){
+              print({decision:'opportunity',request:r.request_id,choice:action,worth_returning:worthReturning,action:'refresh_risk'});
+              return {request:r.request_id,deferred:worthReturning>.5?sampledRisk:undefined};
+            }
+            const readyToReturn=loot&&primary==='idle'&&opportunity.deferred!=null&&worthReturning>.5;
+            const take=(action==='take'||readyToReturn)&&!(lethal>.5);
+            const defer=!take&&worthReturning>.5;
+            print({decision:'opportunity',request:r.request_id,choice:action,lethal_now:lethal,worth_returning:worthReturning,
               action:defer?'retain':take?'collect':'pass',request_age_ms:r.request_age_ms,model_ms:r.result.elapsed_ms});
+            if(loot&&take&&opportunity.point.generation!=null){
+              const {who,generation,item_type}=opportunity.point;
+              const point=tool('nearby_drops',{radius:60}).drops.find(d=>d.who===who&&d.generation===generation&&d.item_type===item_type);
+              return {request:r.request_id,take:Boolean(point),point};
+            }
             return defer?{request:r.request_id,deferred:threat}:{request:r.request_id,take};
             """);
         if (name is "reactive_travel" or "task_reactions" or "decision_travel" or "decision_reactions" or "joint_reactions") return Template(name,
@@ -1497,9 +1511,10 @@ public sealed class ScriptLibrary
                   if(dimensions.has('opportunity')){
                     if(take==null){
                       const r=skill('opportunity_decision',0,{scene,opportunity,assessment,config,context:decisionContext+':'+id,
-                        last:usedDecisions.opportunity,loot:opportunity.drop});
-                      usedDecisions.opportunity=r.request??usedDecisions.opportunity;
-                      opportunity.deferred=r.deferred??opportunity.deferred;
+                        last:usedDecisions.opportunity,loot:opportunity.drop,primary:event.execution?.tool});
+                      if(r.request) usedDecisions.opportunity=r.request;
+                      if(r.deferred) opportunity.deferred=r.deferred;
+                      if(r.point) opportunity.point=r.point;
                       take=opportunity.take=r.take;
                     }
                   } else if(assessment.approach_direct_distance<=config.max_detour_tiles) take=worthwhile(opportunity.point,event);
