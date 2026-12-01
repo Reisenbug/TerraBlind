@@ -147,6 +147,8 @@ public static class Gather
                 last["result"] = await world.Act(candidate, budget.Token);
                 if (last["result"]?["outcome"]?.ToString() == "inventory_full")
                 { outcome = "inventory_full"; break; }
+                if (last["result"]?["outcome"]?.ToString() == "pickup_deferred")
+                { outcome = "pickup_deferred"; break; }
                 var navigation = last["result"]?["navigation"];
                 string blocked = navigation?["error"]?.ToString() == "early_underground_desert_destination"
                     ? "early_underground_desert_destination"

@@ -191,6 +191,11 @@ static class GatherTests
         result = await Gather.Run(dropsOnly, 5, new World { Drop = true }, default);
         Check(result["ok"].GetValue<bool>() && result["source_rules"][0]["drops_only"].GetValue<bool>(),
             "source diagnostics rejected legitimate collection of existing drops");
+        var passing = new World { Drop = true, PickupDeferred = true };
+        result = await Gather.Run(dropsOnly, 5, passing, default);
+        Check(result["outcome"].ToString() == "pickup_deferred" && passing.Actions.Count == 1
+            && passing.Stops == 1 && result["targets"][0]["inventory_delta"].GetValue<int>() == 0,
+            "a passing pickup retried a deferred route or claimed inventory gain");
         Console.WriteLine("PASS: missing drops and absent sources retain evidence without false collection success or unbounded retries");
 
         var probe = new ProbeWorld();
@@ -1284,6 +1289,7 @@ static class GatherTests
         public int Stops;
         readonly Dictionary<int, int> counts = new() { [10] = 0, [20] = 0 };
         public readonly List<string> Actions = new();
+        public bool PickupDeferred;
         public Task<JsonObject> Observe(CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
@@ -1302,6 +1308,7 @@ static class GatherTests
         public async Task<JsonObject> Act(JsonObject candidate, CancellationToken token)
         {
             Actions.Add(candidate["kind"].ToString());
+            if (PickupDeferred) return new JsonObject { ["outcome"] = "pickup_deferred" };
             if (FullDuringAction) return new JsonObject { ["outcome"] = "inventory_full", ["item_type"] = candidate["item_type"].DeepClone() };
             Cancel?.Cancel(); token.ThrowIfCancellationRequested();
             if (WaitForever) await Task.Delay(Timeout.Infinite, token);

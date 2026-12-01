@@ -133,6 +133,7 @@ public static class AgentScript
         public bool Active { get; private set; } = true;
         public bool Handling { get; set; }
         internal string Kind { get; private set; }
+        internal string ExecutionTool { get; private set; }
         internal volatile bool NavigationConditionMet;
         public Func<string, JsonObject, CancellationToken, Task> BeforeAction;
         public bool TryEnter()
@@ -204,6 +205,7 @@ public static class AgentScript
                     if (request.Token.IsCancellationRequested) { request.Completion.TrySetCanceled(request.Token); continue; }
                     Handling = true;
                     Kind = request.Event["kind"]?.ToString();
+                    ExecutionTool = request.Event["execution"]?["tool"]?.ToString();
                     try
                     {
                         ExecutionContext.Run(request.Context, _ =>
@@ -214,7 +216,7 @@ public static class AgentScript
                         }, null);
                     }
                     catch (Exception error) { request.Completion.TrySetException(error); }
-                    finally { Handling = false; Kind = null; }
+                    finally { Handling = false; Kind = ExecutionTool = null; }
                     continue;
                 }
                 if (task.IsCompleted) return task.GetAwaiter().GetResult();

@@ -14,16 +14,18 @@ public sealed class GameGather : IGatherWorld
     readonly GatherTarget[] _targets;
     readonly GatherArea _area;
     readonly bool _approachObservedEnemies;
+    readonly bool _passingPickup;
     readonly Dictionary<int, (NPC Entity, int Generation)> observedNpcs = new();
     readonly Dictionary<int, (Item Entity, int Generation)> observedDrops = new();
     int dropGeneration;
     int npcGeneration;
     bool observedSources;
-    public GameGather(GatherTarget[] targets, GatherArea area = null, bool approachObservedEnemies = false)
+    public GameGather(GatherTarget[] targets, GatherArea area = null, bool approachObservedEnemies = false, bool passingPickup = false)
     {
         _targets = targets;
         _area = area;
         _approachObservedEnemies = approachObservedEnemies;
+        _passingPickup = passingPickup;
     }
 
     public Task<JsonObject> Observe(CancellationToken token) => Observe(token, reactive: true);
@@ -210,9 +212,15 @@ public sealed class GameGather : IGatherWorld
             if (live.Result != null) return live.Result;
             if (!live.Near)
             {
-                var approach = await AgentTools.Navigate(new JsonObject { ["x"] = live.X, ["y"] = live.Y, ["mode"] = "stand" },
-                    token, 12, () => ObservePickup() ?? (NearDrop() ? new JsonObject { ["outcome"] = "in_pickup_range" } : null));
-                if (approach["done"]?.ToString() != "true" && approach["outcome"]?.ToString() != "in_pickup_range") return approach;
+                var destination = new JsonObject { ["x"] = live.X, ["y"] = live.Y, ["mode"] = "stand" };
+                JsonObject PickupReady() => ObservePickup() ?? (NearDrop() ? new JsonObject { ["outcome"] = "in_pickup_range" } : null);
+                var approach = _passingPickup
+                    ? await AgentTools.NavigateTreasure(destination, token, PickupReady, local: true)
+                    : await AgentTools.Navigate(destination, token, 12, PickupReady);
+                string outcome = approach["outcome"]?.ToString();
+                if (_passingPickup && outcome is "picked_up" or "inventory_full" or "target_changed") return approach;
+                if (approach["done"]?.ToString() != "true" && outcome != "in_pickup_range")
+                    return _passingPickup ? new JsonObject { ["outcome"] = "pickup_deferred", ["navigation"] = approach } : approach;
             }
             Interlocked.Increment(ref NativeAgent.WorldWaiters);
             try
@@ -220,9 +228,9 @@ public sealed class GameGather : IGatherWorld
                 for (int frame = 0; ; frame++)
                 {
                     var result = await NativeAgent.OnMain(() => ObservePickup()
-                        ?? (!NearDrop() ? new JsonObject { ["outcome"] = "drop_out_of_range" } : null), token);
+                        ?? (!NearDrop() ? new JsonObject { ["outcome"] = _passingPickup ? "pickup_deferred" : "drop_out_of_range" } : null), token);
                     if (result != null) return result;
-                    if (frame >= 120) return new JsonObject { ["outcome"] = "pickup_not_confirmed" };
+                    if (frame >= 120) return new JsonObject { ["outcome"] = _passingPickup ? "pickup_deferred" : "pickup_not_confirmed" };
                     await NativeAgent.NextUpdate(token, worldFrame: true);
                 }
             }

@@ -3873,7 +3873,8 @@ public static partial class AgentTools
                 if (sourceArea != null && ((long)sourceArea.X + sourceArea.Width > Main.maxTilesX
                     || (long)sourceArea.Y + sourceArea.Height > Main.maxTilesY)) throw new ArgumentException("source_area超出世界边界。");
                 Gather.Validate(targets, sourceArea);
-                var gatherWorld = new GameGather(targets, sourceArea, Bool(args, "approach_observed_enemies"));
+                bool passingPickup = AgentScript.CurrentReactions.Value is { Kind: "tick", ExecutionTool: "nav_to" };
+                var gatherWorld = new GameGather(targets, sourceArea, Bool(args, "approach_observed_enemies"), passingPickup);
                 if (name == "gather_observe")
                 {
                     result = await gatherWorld.Observe(token, reactive: false);
@@ -5274,7 +5275,7 @@ public static partial class AgentTools
         finally { await NativeAgent.OnMain(() => { restore(); return true; }, default); }
     }
 
-    static async Task<JsonObject> NavigateTreasure(JsonObject args, CancellationToken token, Func<JsonObject> interruption = null, bool local = false)
+    internal static async Task<JsonObject> NavigateTreasure(JsonObject args, CancellationToken token, Func<JsonObject> interruption = null, bool local = false)
     {
         var restrictions = local ? new[] { ControlBehavior.Mining, ControlBehavior.Placement } : new[] { ControlBehavior.Mining };
         string rule = await NativeAgent.OnMain(() => Control.Deny(restrictions, ControlLifetime.Task,
