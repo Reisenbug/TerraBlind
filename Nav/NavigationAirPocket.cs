@@ -12,7 +12,7 @@ public static class NavigationAirPocket
     static readonly Queue<Point> seal = new();
     static readonly Queue<Point> clearShell = new();
     static readonly Point[] adjacent = { new(-1, 0), new(1, 0), new(0, -1), new(0, 1) };
-    static bool active, sealedPocket, surfacing;
+    static bool active, sealedPocket, surfacing, brakingForPocket;
     static bool surfaceFailed, surfaceJumpStarted, surfaceReachedAir;
     static Vector2 surfaceOrigin, failedSurfaceOrigin;
     static float surfacePeakY;
@@ -40,6 +40,7 @@ public static class NavigationAirPocket
         active = false;
         sealedPocket = false;
         surfacing = false;
+        brakingForPocket = false;
         surfaceFailed = false;
         pocketApproach = null;
         dig.Clear();
@@ -63,6 +64,15 @@ public static class NavigationAirPocket
         stillFrames = submerged && player.velocity.LengthSquared() < 0.04f ? stillFrames + 1 : 0;
         if (pocketApproach is Vector2 ledge && ApplyPocketApproach(player, ledge, submerged, budget)) return true;
         if (!active && ApplySurface(player, submerged, budget)) return true;
+        if (brakingForPocket)
+        {
+            if (submerged && budget > 120 && player.velocity != Vector2.Zero)
+            {
+                ReleaseInputs(player);
+                return true;
+            }
+            brakingForPocket = false;
+        }
         if (!active)
         {
             if (retry > 0) { retry--; return false; }
@@ -92,12 +102,20 @@ public static class NavigationAirPocket
                 return false;
             }
             if (RecedingNav.Active) RecedingNav.InterruptForSurvival();
+            if (player.velocity.X != 0)
+            {
+                dig.Clear(); seal.Clear(); clearShell.Clear();
+                sealedPocket = false;
+                brakingForPocket = true;
+                ReleaseInputs(player);
+                return true;
+            }
             savedSlot = player.selectedItem;
             active = true; idle = elapsed = dryFrames = 0;
             DiagLog.Write($"[survival-air] start breath={player.breath} target_x={destinationX} tiles={dig.Count} clear_shell={clearShell.Count} seal={seal.Count} planned_frames={plannedFrames} budget_frames={budget} pick={player.inventory[slot].pick}");
             AgentChat.Say("Low air. Making an air pocket.");
         }
-        player.controlLeft = player.controlRight = player.controlJump = player.controlDown = player.controlUp = player.controlUseItem = false;
+        ReleaseInputs(player);
         elapsed++;
         dryFrames = submerged ? 0 : dryFrames + 1;
         if (dryFrames == 1)
@@ -130,6 +148,12 @@ public static class NavigationAirPocket
         if (clearShell.Count == 0 && seal.Count > 0)
         {
             var target = seal.Peek();
+            if (player.Hitbox.Intersects(new Rectangle(target.X * 16, target.Y * 16, 16, 16)))
+            {
+                DiagLog.Write($"[survival-air] replan reason=seal_overlaps_player tile={target} pos={player.position}");
+                Reset(player);
+                return true;
+            }
             if (player.inventory[blockSlot].IsAir || !Reach.CanPlace(player, target.X, target.Y)
                 || !LavaSafety.CanMine(target.X, target.Y))
             { Reset(player); retry = 60; return true; }
@@ -159,6 +183,9 @@ public static class NavigationAirPocket
         }
         return true;
     }
+
+    static void ReleaseInputs(Player player) =>
+        player.controlLeft = player.controlRight = player.controlJump = player.controlDown = player.controlUp = player.controlUseItem = false;
 
     static bool ApplyPocketApproach(Player player, Vector2 target, bool submerged, int budget)
     {
@@ -305,7 +332,7 @@ public static class NavigationAirPocket
                 && player.velocity.Y >= 0 && !player.AnyExtraJumpUsable();
             if (submerged && jumpEnded && surfaceReachedAir && player.velocity.Y > 0)
             {
-                player.controlLeft = player.controlRight = player.controlJump = player.controlDown = player.controlUp = player.controlUseItem = false;
+                ReleaseInputs(player);
                 return true;
             }
             if (submerged && jumpEnded && surfaceReachedAir && FindGroundedAir(player, 0, jump: true) != null)
