@@ -11,8 +11,8 @@ public sealed class ScriptLibrary
     readonly string directory;
     public ScriptLibrary(string directory) => this.directory = directory;
     internal static string FunctionSource(string code) => "(function(input) {\n" + code + "\n});";
-    static readonly string[] Templates = { "navigate_observe", "collect_detour", "passing_chest", "passing_plant", "use_life_crystals", "sample_tile_variants", "observe_boss_control", "recover_pressure_plate", "recover_navigation", "safety_reactions", "combat_approach", "combat_loadout", "inventory_space", "gather_route", "hunt_drops", "reactive_travel", "task_reactions", "decision_travel", "decision_reactions", "joint_reactions", "joint_combat", "tactical_reactions", "travel_maneuver", "travel_intent", "resource_intents", "craft_batch", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations", "climb_existing_rope", "opportunity_decision" };
-    static readonly string[] BuiltIns = { "recover_navigation", "inventory_space", "travel_intent", "joint_combat", "safety_reactions", "passing_chest", "passing_plant", "task_reactions", "combat_approach", "combat_loadout", "gather_route", "hunt_drops", "use_life_crystals", "resource_intents", "craft_batch", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations", "climb_existing_rope", "opportunity_decision" };
+    static readonly string[] Templates = { "navigate_observe", "collect_detour", "passing_chest", "passing_plant", "use_life_crystals", "sample_tile_variants", "observe_boss_control", "recover_pressure_plate", "recover_navigation", "safety_reactions", "combat_approach", "combat_loadout", "inventory_space", "gather_route", "hunt_drops", "reactive_travel", "task_reactions", "decision_travel", "decision_reactions", "joint_reactions", "joint_combat", "tactical_reactions", "travel_maneuver", "travel_intent", "resource_intents", "craft_batch", "restock_ammo", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations", "climb_existing_rope", "opportunity_decision" };
+    static readonly string[] BuiltIns = { "recover_navigation", "inventory_space", "travel_intent", "joint_combat", "safety_reactions", "passing_chest", "passing_plant", "task_reactions", "combat_approach", "combat_loadout", "gather_route", "hunt_drops", "use_life_crystals", "resource_intents", "craft_batch", "restock_ammo", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations", "climb_existing_rope", "opportunity_decision" };
     internal static string BuiltinIndex => string.Join("\n", BuiltIns.Select(name =>
         name + "@0: " + Example(name)["detail"].ToString().Split('。')[0]));
 
@@ -429,7 +429,7 @@ public sealed class ScriptLibrary
                 agent_review:agentReview,evidence:result.movement_intent};
             """);
         if (name == "craft_batch") return Template(name,
-            "连续制作并核验库存。input.items为1..8项{item_type,count}，count是期望随身库存总数。可传已观察的station:{x,y}，或在材料和条件齐备、制作站类型明确时自动搜索附近已放置的站。到原版判定可制作即停下制作；保留部分成果和失败证据。",
+            "连续制作并核验库存。input.items为1..8项{item_type,count}，count是期望随身库存总数。可传已观察的station:{x,y}，或在材料和条件齐备、制作站类型明确时自动搜索附近已放置的站。到原版判定可制作即停下制作；反应处理器传finish_approach:true，到站再查原版配方。保留部分成果和失败证据。",
             """
             if(!Array.isArray(input.items)||!input.items.length||input.items.length>8
               ||input.items.some(i=>!Number.isInteger(i.item_type)||i.item_type<=0||!Number.isInteger(i.count)||i.count<=0))
@@ -464,7 +464,9 @@ public sealed class ScriptLibrary
                   }
                 }
                 if(station){
-                  const arrival=navigate_until({x:station.x,y:station.y,mode:'stand'},()=>query().recipes?.some(r=>r.can_craft_now===true)===true);
+                  const target={x:station.x,y:station.y,mode:'stand'};
+                  const arrival=input.finish_approach===true?tool('nav_to',target)
+                    :navigate_until(target,()=>query().recipes?.some(r=>r.can_craft_now===true)===true);
                   if(arrival.done!==true&&arrival.condition_met!==true)return {status:'needs_review',error:'station_approach_failed',item,completed,evidence:arrival};
                   approach={condition_met:arrival.condition_met===true,arrived:arrival.done===true};
                   available=query();
@@ -478,6 +480,18 @@ public sealed class ScriptLibrary
               completed.push({item_type:item.item_type,actual,gained:actual-before,...(approach?{approach}:{})});
             }
             return {status:'completed',completed};
+            """);
+        if (name == "restock_ammo") return Template(name,
+            "Replenish a recently used weapon from a native recipe during a safe break. Pass the ammo_supply evidence.",
+            """
+            const now=tool('get_state',{fields:['ammo_supply']}).ammo_supply;
+            if(now?.weapon_type!==input.weapon_type||now.units!==0) return {status:'supply_changed'};
+            for(const type of now.ammo_item_types??[]){
+              const result=skill('craft_batch',0,{items:[{item_type:type,count:1}],finish_approach:true});
+              print({ammo_weapon:now.weapon_type,ammo_type:type,outcome:result.status,error:result.error});
+              if(result.status==='completed') return {status:result.status};
+            }
+            return {status:'no_local_recipe'};
             """);
         if (name == "resource_intents") return Template(name,
             "多目标采集的局部意图循环。input含已查证来源的targets（gather格式），可选destination、chests（已观察的x/y）、source_area、instruction和max_actions。后台Jev在赶路期间预选采集/拾取/开箱；临时处理后恢复原行动。每次采集以库存增长验证，目标数量按真实库存验收。返回blocked保留证据；来源耗尽需要Agent提供新目的地或策略。",
@@ -644,22 +658,22 @@ public sealed class ScriptLibrary
             return {key:null};
             """);
         if (name == "safety_reactions") return Template(name,
-            "默认任务反应：近敌时用原生推演候选联合选择短程走位与武器，覆盖导航和等待模型期间。复核并拆除可达压力板与近身接触伤害物，验证后续接。近期受击且血量下降时，Jev结合当前任务、冷却、敌人与地形判断是否用已有回城道具脱险。遵守权限；可修改此JS并用task_policy替换。",
+            "默认任务反应：近敌时用原生推演候选联合选择短程走位与武器，覆盖导航和等待模型期间。复核并拆除可达压力板与近身接触伤害物，验证后续接。安全时用原版配方补足已用尽的弹药。近期受击且血量下降时，Jev结合当前任务、冷却、敌人与地形判断是否用已有回城道具脱险。遵守权限；可修改此JS并用task_policy替换。",
             """
             let survivalRequest=null,movementRequest=null,movementIntent=null,movementProgram=null,idleDestination=null,loadoutRequest=null,loadoutProgram=null;
             let recalledAfterDamage=null, recallCompletedAt=null, recallLanding=null;
             let lastRailAttempt=0;
-            let lastLootScan=0,lootPending=false;
+            let lastLootScan=0,lootPending=false,ammo;
             const recentLoot=new Map();
             const attemptedChests={};
             const plants=[];
-            const useMinecart=typeof input==='undefined'||input?.use_minecart!==false;
-            const allowRecall=typeof input==='undefined'||input?.allow_recall!==false;
-            const feedbackIdle=typeof input!=='undefined'&&input?.feedback_idle===true;
-            const feedbackNavigation=typeof input!=='undefined'&&input?.feedback_navigation===true;
+            const options=typeof input==='undefined'?{}:input??{};
+            const useMinecart=options.use_minecart!==false,allowRecall=options.allow_recall!==false;
+            const feedbackIdle=options.feedback_idle===true,feedbackNavigation=options.feedback_navigation===true;
             let movementProgramName=null;
             let progressRequest=null,progressPollAt=0,progressPending=false,lastProgressReview=null;
             const movementContext='survival-combat:'+Date.now();
+            on('ammo_low',e=>({handled:!!(ammo=e.evidence)}));
             on('tick',event=>{
               const action=event.execution, currentTool=action?.tool, traveling=currentTool==='nav_to';
               const c=tool('combat_assess',{radius:15,...(traveling?{passing_chests:true}:{})}),p=c.player;
@@ -670,6 +684,7 @@ public sealed class ScriptLibrary
                   &&!p.dead&&!p.suffocating&&(c.fall_forecast?.damage??0)<=0&&(lootPending||Date.now()-lastLootScan>=1000)){
                 lootPending=false;
                 lastLootScan=Date.now();
+                if(ammo?.units===0){skill('restock_ammo',0,ammo);ammo=null;return handled();}
                 for(const [generation,at] of recentLoot) if(lastLootScan-at>=12000) recentLoot.delete(generation);
                 if(traveling&&c.passing_chests?.length){
                   const result=skill('passing_chest',0,{chests:c.passing_chests,tried:attemptedChests,player:p,destination:action.args});

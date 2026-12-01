@@ -608,7 +608,7 @@ public static class AgentScript
                 engine.SetValue("__gameOn", new Action<string, Jint.Native.JsValue, bool>((kind, handler, append) =>
                 {
                     if (kind is not ("nearby_tile" or "nearby_chest" or "nearby_drop" or "nearby_npc_killed"
-                        or "inventory_full" or "target_acquired" or "low_health" or "honey_slowdown" or "tick" or "action_failed"))
+                        or "inventory_full" or "target_acquired" or "low_health" or "honey_slowdown" or "ammo_low" or "tick" or "action_failed"))
                         throw new ArgumentException("on不支持此事件：" + kind);
                     if (reactions.Handling) throw new InvalidOperationException("事件处理期间不能注册处理函数。");
                     reactions.Register(kind, notice =>

@@ -1,4 +1,6 @@
 using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Terraria;
 using Terraria.ID;
@@ -8,6 +10,8 @@ namespace TerraBlind;
 
 public static class CombatLoadout
 {
+    sealed record AmmoUse(int Weapon, int Ammo);
+    static readonly ConditionalWeakTable<Player, AmmoUse> lastAmmoUse = new();
     public static int PreferredType;
     public static int AmmoFallbackType;
     internal static bool ContextualPreference;
@@ -61,18 +65,33 @@ public static class CombatLoadout
     static Item PreferredWeapon(Player player) => player.inventory.Take(50)
         .FirstOrDefault(item => Usable(item) && item.type == PreferredType);
 
+    internal static void RecordAmmoUse(Player player, Item weapon, Item ammo)
+        => lastAmmoUse.AddOrUpdate(player, new AmmoUse(weapon.type, ammo.type));
+
     internal static JsonObject AmmoSupply(Player player)
     {
+        lastAmmoUse.TryGetValue(player, out var previous);
         Item weapon = PreferredType == 0 || ContextualPreference ? player.HeldItem : PreferredWeapon(player);
         if (weapon == null && PreferredType > 0 && !ContextualPreference) ContentSamples.ItemsByType.TryGetValue(PreferredType, out weapon);
+        if (previous != null && (PreferredType == 0 || ContextualPreference)
+            && (!Usable(weapon) || weapon.useAmmo <= 0 && !weapon.consumable))
+            weapon = player.inventory.Take(50).FirstOrDefault(item => Usable(item) && item.type == previous.Weapon);
         if (!Usable(weapon) || weapon.useAmmo <= 0 && !weapon.consumable) return null;
         var stocks = weapon.useAmmo > 0 ? player.inventory.Take(58)
             .Where(item => !item.IsAir && ItemLoader.CanChooseAmmo(weapon, item, player)).ToArray()
             : player.inventory.Take(50).Where(item => !item.IsAir && item.type == weapon.type).ToArray();
         if (stocks.Any(item => !item.consumable)) return null;
         if (weapon.useAmmo > 0 && stocks.Length == 0 && player.HasAmmo(weapon)) return null;
-        return new JsonObject { ["weapon_type"] = weapon.type, ["weapon"] = weapon.Name, ["ammo_family"] = weapon.useAmmo,
+        var supply = new JsonObject { ["weapon_type"] = weapon.type, ["weapon"] = weapon.Name, ["ammo_family"] = weapon.useAmmo,
             ["units"] = stocks.Sum(item => item.stack), ["fallback_weapon_type"] = AmmoFallbackType };
+        if (weapon.useAmmo > 0)
+        {
+            var candidates = new[] { weapon.useAmmo, previous?.Weapon == weapon.type ? previous.Ammo : 0 }
+                .Where(type => type > 0 && ContentSamples.ItemsByType.TryGetValue(type, out var item)
+                    && item.ammo == weapon.useAmmo && ItemLoader.CanChooseAmmo(weapon, item, player)).Distinct();
+            supply["ammo_item_types"] = JsonSerializer.SerializeToNode(candidates);
+        }
+        return supply;
     }
 
     public static int Select(Player player, NPC target = null, bool allowPickaxeFallback = false)
