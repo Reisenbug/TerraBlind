@@ -45,11 +45,16 @@ internal static class LegacyNativePrediction
         return true;
     }
 
+    static bool CanCapture(Player player, bool allowItemCooldown)
+        => Main.netMode == 0 && player.velocity == Vector2.Zero && player.releaseJump
+            && (allowItemCooldown || player.itemAnimation <= 0 && player.itemTime <= 0);
+
+    internal static bool CanVerify(Player player)
+        => CanCapture(player, allowItemCooldown: false) && VanillaNavigationDemo.Instance.WorkerReady;
+
     internal static bool Start(Player player, StateSpacePlanner.SSResult candidate, int goalX, int goalY, bool allowItemCooldown = false)
     {
-        if (Main.netMode != 0 || player.velocity != Vector2.Zero
-            || !allowItemCooldown && (player.itemAnimation > 0 || player.itemTime > 0)
-            || !player.releaseJump || candidate.Steps.Count != 1) return false;
+        if (!CanCapture(player, allowItemCooldown) || candidate.Steps.Count != 1) return false;
         if (!VanillaNavigationDemo.Instance.WorkerReady)
         {
             DiagLog.Write("[legacy-native-skip] worker_starting; execute_existing_candidate");

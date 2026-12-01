@@ -2996,6 +2996,12 @@ namespace TerraBlind
                 int type = Collision.HurtTiles(new Vector2(node.Px, node.Py), p.width, p.height, p).type;
                 return type >= 0 && Terraria.ID.TileID.Sets.TouchDamageHot[type];
             }
+            bool UnverifiableFall(List<PhysicsSimulator.ControlInput> frames)
+                => frames is { Count: > 0 } && !FallSafety.Immune(p)
+                    && RecedingNav.LethalLanding(p, frames[^1]) && !NavigationSurvival.CanMitigateFall(p)
+                    && (!LegacyNativePrediction.CanVerify(p)
+                        || frames.Count > LegacyNativePrediction.MaxReplayFrames
+                            && TrimFrozenTail(frames).Count > LegacyNativePrediction.MaxReplayFrames);
             var _candLog = new System.Text.StringBuilder();
             var _swCycle = System.Diagnostics.Stopwatch.StartNew();
             foreach (var (next, frames, cost, pillar, digTiles) in Expand(ctx, cur, ph, gx, gy, BuildHoldOptions(), platformTile, hasPick))
@@ -3013,9 +3019,7 @@ namespace TerraBlind
                 if (!field.TryGetValue((ncx, ncy), out int nH)) continue;   // off the field → can't value it
                 if (RecedingNav.BlocksCycleEdge(p, (curCx, curCy), (ncx, ncy)))
                 { blockedByCycle = true; continue; }
-                if (!pillar && digTiles == null && frames is { Count: > LegacyNativePrediction.MaxReplayFrames }
-                    && !FallSafety.Immune(p) && RecedingNav.LethalLanding(p, frames[^1]) && !NavigationSurvival.CanMitigateFall(p)
-                    && TrimFrozenTail(frames).Count > LegacyNativePrediction.MaxReplayFrames)
+                if (!pillar && digTiles == null && UnverifiableFall(frames))
                 {
                     DiagLog.Trc($"[recede-skip-lethal-drop] from=({curCx},{curCy}) to=({ncx},{ncy}) frames={frames.Count}");
                     continue;
@@ -3235,6 +3239,7 @@ namespace TerraBlind
                         if (!esc.HasValue) continue;
                         var (ecx, ecy) = StandCell(esc.Value.node.Px, esc.Value.node.Py);
                         if (IsLavaCell(ecx, ecy) || HotLanding(esc.Value.node)
+                            || UnverifiableFall(esc.Value.frames)
                             || RecedingNav.BlocksCycleEdge(p, (curCx, curCy), (ecx, ecy))) continue;
                         // 【落回原格不算逃逸】。(692,860) 那次 18 条边全 OK 但落点都是自己那格
                         // (像素上动了几格不到一格),派发出去人原地抽搐,而且它排在放置前面,
