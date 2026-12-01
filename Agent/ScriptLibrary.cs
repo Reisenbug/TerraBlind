@@ -1217,7 +1217,8 @@ public sealed class ScriptLibrary
                 terrain_cover:coverChange(movements.find(m=>m.id===p.movement)),
                 ...(p.movement==='follow_route'?{effect:baselineAction}:{})}])),
               ...Object.fromEntries(covers.map(p=>[p.id,{build:p.action,side:p.side,cost:p.cost,item:p.item_name}]))};
-            const weapons=[...new Map(c.targets.flatMap(n=>n.weapons).map(({line_or_reach_passed,...w})=>[w.type,w])).values()];
+            const weapons=[...new Map(c.targets.flatMap(n=>n.weapons).map(
+              ({line_or_reach_passed,estimated_damage_after_defense,estimated_damage_per_second,...w})=>[w.type,w])).values()];
             const r=tool('jev_judge',{channel:'combat',context:input.context,interval_ms:input.interval_ms??750,
               max_age_ms:input.max_age_ms??2000,state:{instruction:input.instruction??'',destination:input.destination,execution:input.execution,
                 current_tick:c.tick,current_player_pixels:c.player,targets:c.targets.map(({weapons,...n})=>n),projectiles:c.projectiles,
@@ -1229,7 +1230,7 @@ public sealed class ScriptLibrary
                 control_contract:{movement_intention_max_age_ms:input.max_age_ms??2000,fresh_physics_before_each_execution:true},
                 movements,plans,covers},
               questions:{response:{type:'choice',instructions:
-                'Which immediate movement, weapon or cover construction best prevents damage while advancing state.instruction? Prefer existing terrain cover when incoming hits would be costly. terrain_cover.gained and lost list enemies whose sight lines change compared with continuing. Weigh that exposure alongside movement and landing outcomes, usable attacks and progress. Check which threats a new wall would actually block and how long it takes. Mobile enemies can go around cover. Movement and weapon intent may continue within control_contract using fresh physics. fall_forecast uses its stated assumptions.',criteria},
+                'Which immediate movement, weapon or cover construction best prevents damage while advancing state.instruction? Each weapon plan lists reachable targets by who and estimated damage per hit and per second after that target\'s defense and the weapon\'s armor penetration. Weapon type 0 continues movement with automatic combat selection. Prefer existing terrain cover when incoming hits would be costly. terrain_cover.gained and lost list enemies whose sight lines change compared with continuing. Weigh that exposure alongside movement and landing outcomes, usable attacks and progress. Check which threats a new wall would actually block and how long it takes. Mobile enemies can go around cover. Movement and weapon intent may continue within control_contract using fresh physics. fall_forecast uses its stated assumptions.',criteria},
                 attention:{type:'choice',instructions:
                   'Do the available controls suffice to make useful progress, or should the Agent revise equipment or terrain preparation? Current actions continue during review. Consider the task, incoming damage, weapon reach, ammo and the measured candidate outcomes.',
                   criteria:{continue:'Continue with current preparation and control.',
@@ -1493,14 +1494,14 @@ public sealed class ScriptLibrary
               if(dimensions.has('weapon')&&encounter){
                 const weapons=new Map();
                 for(const target of combat.targets) for(const weapon of target.weapons)
-                  if(target.attackable&&weapon.has_ammo&&weapon.mana_available&&weapon.line_or_reach_passed) weapons.set(weapon.type,weapon);
+                  if(target.attackable&&weapon.has_ammo&&weapon.mana_available&&weapon.line_or_reach_passed) weapons.set(weapon.type,weapon.name);
                 if(weapons.size===1){
                   const type=weapons.keys().next().value;
                   if(type!==decisionWeapon&&!tool('set_combat',{weapon_type:type}).error) decisionWeapon=type;
                 }else if(weapons.size>1){
-                  const criteria=Object.fromEntries([...weapons].map(([type,{line_or_reach_passed,...weapon}])=>['weapon_'+type,weapon]));
+                  const criteria=Object.fromEntries([...weapons].map(([type,name])=>['weapon_'+type,name]));
                   const r=judge('weapon',decisionContext,scene,
-                    'Which available weapon best handles these enemies while the player continues the journey?',criteria);
+                    'Which weapon best supports travel? Compare reachable targets and their post-defense DPS in combat.targets.',criteria);
                   if(r){
                     const type=Number(r.result.answers.response.choice.slice(7));
                     if(!weapons.has(type)) accept('weapon',r,'discarded_weapon_unavailable');

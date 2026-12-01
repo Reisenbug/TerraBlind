@@ -403,27 +403,51 @@ public sealed class CombatForecast : ModSystem
         foreach (var movement in movements)
         {
             movement["exposure"] = TerrainInspection.MovementExposure(forecast.Scene, movement.AsObject());
-            foreach (int type in weapons.Select(w => w.type).DefaultIfEmpty(0))
+            var targets = forecast.Scene["targets"].AsArray().Take(3).ToArray();
+            int frame = movement["target_sample_frame"].GetValue<int>() - 1;
+            var targetPositions = new List<(JsonNode Target, Vector2 Position)>();
+            var source = player.Center;
+            if (frame >= 0)
             {
-                var weapon = weapons.FirstOrDefault(w => w.type == type);
-                var targetChecks = new JsonArray();
-                foreach (var target in forecast.Scene["targets"].AsArray().Take(3))
+                var predicted = movement["trajectory"][frame];
+                source = new Vector2(predicted["x"].GetValue<float>() + player.width / 2f,
+                    predicted["y"].GetValue<float>() + player.height / 2f);
+                var distances = new JsonObject();
+                foreach (var target in targets)
                 {
-                    int frame = movement["target_sample_frame"].GetValue<int>() - 1;
-                    if (frame < 0) continue;
-                    var predicted = movement["trajectory"][frame];
-                    var source = new Vector2(predicted["x"].GetValue<float>() + player.width / 2f,
-                        predicted["y"].GetValue<float>() + player.height / 2f);
                     var position = new Vector2(target["x"].GetValue<float>() * 16, target["y"].GetValue<float>() * 16)
                         + new Vector2(target["vx_pixels_per_tick"].GetValue<float>(), target["vy_pixels_per_tick"].GetValue<float>()) * (frame + 1);
-                    movement["target_sample_frame"] = frame + 1;
-                    movement["target_distances_tiles"] ??= new JsonObject();
-                    movement["target_distances_tiles"][target["who"].ToString()] = Vector2.Distance(source, position) / 16;
-                    targetChecks.Add(new JsonObject { ["who"] = target["who"].DeepClone(),
-                        ["line_or_reach_passed"] = weapon != null && FightCoordinator.CanHitTargetFrom(player, weapon, source, position, target["width_tiles"].GetValue<float>() * 8) });
+                    targetPositions.Add((target, position));
+                    distances[target["who"].ToString()] = Vector2.Distance(source, position) / 16;
                 }
+                movement["target_distances_tiles"] = distances;
+            }
+            int previousCount = plans.Count;
+            foreach (var weapon in weapons)
+            {
+                var hits = new JsonArray();
+                foreach (var (target, position) in targetPositions)
+                {
+                    if (target["attackable"]?.GetValue<bool>() != true
+                        || !FightCoordinator.CanHitTargetFrom(player, weapon, source, position, target["width_tiles"].GetValue<float>() * 8))
+                        continue;
+                    var estimate = target["weapons"].AsArray().FirstOrDefault(w =>
+                        w["type"].GetValue<int>() == weapon.type && w["prefix"].GetValue<int>() == weapon.prefix);
+                    if (estimate == null) continue;
+                    hits.Add(new JsonObject { ["who"] = target["who"].DeepClone(), ["line_or_reach_passed"] = true,
+                        ["estimated_damage_after_defense"] = estimate["estimated_damage_after_defense"].DeepClone(),
+                        ["estimated_damage_per_second"] = estimate["estimated_damage_per_second"].DeepClone() });
+                }
+                if (hits.Count > 0) AddPlan(weapon, hits);
+            }
+            if (plans.Count == previousCount) AddPlan(null, new JsonArray());
+
+            void AddPlan(Item weapon, JsonArray targetChecks)
+            {
+                int type = weapon?.type ?? 0;
                 plans.Add(new JsonObject { ["id"] = movement["id"] + "_weapon_" + type,
                     ["movement"] = movement["id"].DeepClone(), ["weapon_type"] = type, ["weapon_name"] = weapon?.Name,
+                    ["armor_penetration"] = weapon == null ? null : player.GetWeaponArmorPenetration(weapon),
                     ["movement_available"] = movement["id"].ToString() == "follow_route"
                         || movement["safe_landing"].GetValue<bool>() && AgentPermissions.CanDodge(delegated: true),
                     ["target_checks"] = targetChecks, ["target_motion"] = "constant-velocity hypothesis" });
