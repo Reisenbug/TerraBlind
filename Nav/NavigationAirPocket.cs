@@ -13,7 +13,7 @@ public static class NavigationAirPocket
     static readonly Queue<Point> clearShell = new();
     static readonly Point[] adjacent = { new(-1, 0), new(1, 0), new(0, -1), new(0, 1) };
     static bool active, sealedPocket, surfacing;
-    static bool surfaceFailed, surfaceJumpStarted;
+    static bool surfaceFailed, surfaceJumpStarted, surfaceReachedAir;
     static Vector2 surfaceOrigin, failedSurfaceOrigin;
     static float surfacePeakY;
     static int surfaceBestBreath, surfaceIdle;
@@ -267,9 +267,13 @@ public static class NavigationAirPocket
             if (!submerged) return false;
             if (surfaceFailed && Vector2.DistanceSquared(player.position, failedSurfaceOrigin) < 32 * 32) return false;
             if (budget > EscapeReserveFrames + 110 && stillFrames < 45) return false;
-            var ascent = AirRise(player, canSwim);
+            (int Pixels, int Frames) ascent = !canSwim && player.velocity.Y == 0
+                ? FindGroundedAir(player, 0, jump: true) is { } jump
+                    ? ((int)Math.Ceiling(player.position.Y - jump.Position.Y), jump.Frames) : default
+                : AirRise(player, canSwim);
             var shore = player.velocity.Y == 0 ? FindAirAlongFloor(player) : null;
-            if (shore == null && (ascent.Pixels == 0 || budget > EscapeReserveFrames + ascent.Frames)) return false;
+            if (ascent.Pixels > 0 && shore is { } walk && walk.Frames >= ascent.Frames) shore = null;
+            if (shore == null && (ascent.Pixels <= 0 || budget > EscapeReserveFrames + ascent.Frames)) return false;
             if (shore is { } hit && budget > EscapeReserveFrames + hit.Frames && stillFrames < 45) return false;
             if (RecedingNav.Active) RecedingNav.InterruptForSurvival();
             surfacing = true;
@@ -277,6 +281,7 @@ public static class NavigationAirPocket
             surfaceTargetX = shore?.X;
             surfaceBestDistance = shore == null ? 0 : Math.Abs(shore.Value.X - player.position.X);
             surfaceJumpStarted = player.velocity.Y != 0;
+            surfaceReachedAir = false;
             surfacePeakY = player.position.Y;
             surfaceBestBreath = player.breath;
             surfaceIdle = 0;
@@ -285,6 +290,7 @@ public static class NavigationAirPocket
         }
         else
         {
+            surfaceReachedAir |= !submerged;
             float distance = surfaceTargetX is float x ? Math.Abs(x - player.position.X) : 0;
             if (player.position.Y < surfacePeakY - 1 || player.breath > surfaceBestBreath || distance < surfaceBestDistance - 1)
             {
@@ -295,8 +301,22 @@ public static class NavigationAirPocket
             }
             else surfaceIdle++;
             surfaceJumpStarted |= player.velocity.Y != 0;
-            if (submerged && (surfaceIdle >= 30 || surfaceTargetX == null && !canSwim && surfaceJumpStarted
-                && player.velocity.Y >= 0 && !player.AnyExtraJumpUsable()))
+            bool jumpEnded = surfaceTargetX == null && !canSwim && surfaceJumpStarted
+                && player.velocity.Y >= 0 && !player.AnyExtraJumpUsable();
+            if (submerged && jumpEnded && surfaceReachedAir && player.velocity.Y > 0)
+            {
+                player.controlLeft = player.controlRight = player.controlJump = player.controlDown = player.controlUp = player.controlUseItem = false;
+                return true;
+            }
+            if (submerged && jumpEnded && surfaceReachedAir && FindGroundedAir(player, 0, jump: true) != null)
+            {
+                surfaceOrigin = player.position;
+                surfacePeakY = player.position.Y;
+                surfaceBestBreath = player.breath;
+                surfaceIdle = 0;
+                surfaceJumpStarted = surfaceReachedAir = jumpEnded = false;
+            }
+            if (submerged && (surfaceIdle >= 30 || jumpEnded))
             {
                 surfacing = false;
                 surfaceFailed = true;
@@ -324,36 +344,48 @@ public static class NavigationAirPocket
 
     static (float X, int Frames)? FindAirAlongFloor(Player player)
     {
-        (float X, int Frames)? best = null;
-        bool up = Collision.up, down = Collision.down;
+        float rememberedDistance = lastDryPosition.X - player.position.X;
+        var age = (long)Main.GameUpdateCount - lastDryTick;
+        int rememberedDirection = lastDryActor == player.whoAmI && age >= 0 && age <= 1800
+            && Math.Abs(lastDryPosition.Y - player.position.Y) <= 4 ? Math.Sign(rememberedDistance) : 0;
+        int first = rememberedDirection == 0 ? player.direction : rememberedDirection;
+        var a = FindGroundedAir(player, first, jump: false);
+        var b = FindGroundedAir(player, -first, jump: false);
+        var best = b is { } alternative && (a == null || alternative.Frames < a.Value.Frames) ? b : a;
+        return best is { } air ? (air.Position.X, air.Frames) : null;
+    }
+
+    static (Vector2 Position, int Frames)? FindGroundedAir(Player player, int direction, bool jump)
+    {
+        bool up = Collision.up, down = Collision.down, stair = Collision.stair, stairFall = Collision.stairFall;
+        bool honey = Collision.honey, shimmer = Collision.shimmer;
+        var parameters = PhysicsSimulator.Params.FromPlayer(player);
+        var state = new PhysicsSimulator.State
+        {
+            Px = player.position.X, Py = player.position.Y, Vx = player.velocity.X, Vy = player.velocity.Y,
+            Grounded = true, WasWet = player.wet, JumpFramesLeft = jump ? parameters.JumpHeight : 0
+        };
+        var input = new PhysicsSimulator.ControlInput { Left = direction < 0, Right = direction > 0, Jump = jump };
         try
         {
-            float rememberedDistance = lastDryPosition.X - player.position.X;
-            var age = (long)Main.GameUpdateCount - lastDryTick;
-            int rememberedDirection = lastDryActor == player.whoAmI && age >= 0 && age <= 1800
-                && Math.Abs(lastDryPosition.Y - player.position.Y) <= 4 ? Math.Sign(rememberedDistance) : 0;
-            int first = rememberedDirection == 0 ? player.direction : rememberedDirection;
-            foreach (int direction in new[] { first, -first })
+            for (int frame = 1; frame <= 96; frame++)
             {
-                var step = new Vector2(direction * 4, 0);
-                var position = player.position;
-                for (int pixels = 4; pixels <= 96; pixels += 4)
-                {
-                    if (Collision.TileCollision(position, step, player.width, player.height) != step) break;
-                    position += step;
-                    if (Collision.LavaCollision(position, player.width, player.height)
-                        || !AgentTools.Control.BoundsAllowed(ControlBehavior.Survival, position.X / 16, position.Y / 16,
-                            player.width / 16f, player.height / 16f)
-                        || Collision.TileCollision(position, new Vector2(0, 4), player.width, player.height).Y > 1) break;
-                    if (Collision.DrownCollision(position, player.width, player.height, player.gravDir)) continue;
-                    int frames = 12 + pixels;
-                    if (best == null || frames < best.Value.Frames) best = (position.X, frames);
-                    break;
-                }
+                state = PhysicsSimulator.Step(state, input, parameters, out bool wall, out _);
+                var position = new Vector2(state.Px, state.Py);
+                if ((!jump && (wall || Math.Abs(position.X - player.position.X) > 96))
+                    || Collision.LavaCollision(position, player.width, player.height)
+                    || !AgentTools.Control.BoundsAllowed(ControlBehavior.Survival, position.X / 16, position.Y / 16,
+                        player.width / 16f, player.height / 16f)) break;
+                if (!Collision.DrownCollision(position, player.width, player.height, player.gravDir)) return (position, frame);
+                if (jump ? state.Vy >= 0 : state.Vy > parameters.Gravity) break;
             }
-            return best;
         }
-        finally { Collision.up = up; Collision.down = down; }
+        finally
+        {
+            Collision.up = up; Collision.down = down; Collision.stair = stair; Collision.stairFall = stairFall;
+            Collision.honey = honey; Collision.shimmer = shimmer;
+        }
+        return null;
     }
 
     static (int Pixels, int Frames) AirRise(Player player, bool canSwim)
