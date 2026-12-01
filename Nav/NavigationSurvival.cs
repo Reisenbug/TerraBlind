@@ -1,4 +1,5 @@
 using Microsoft.Xna.Framework;
+using System.Collections.Generic;
 using System.Text.Json.Nodes;
 using Terraria;
 using Terraria.ID;
@@ -197,13 +198,27 @@ public static class NavigationSurvival
         if (!DangerousLandingSoon(player, out var landing))
         {
             int cobweb = FindCobweb(player);
-            if (cobweb >= 0 && player.gravDir == 1 && player.velocity.Y > 0 && !player.AnyExtraJumpUsable())
+            if (cobweb >= 0 && player.gravDir == 1 && player.velocity.Y > 0 && !player.AnyExtraJumpUsable()
+                && WebPlacementAllowed())
             {
-                var forecast = ProjectLanding(player, 36);
-                for (int frame = 4; forecast.Landed && forecast.Damage > 0 && frame < forecast.Frames && frame <= 12; frame += 2)
+                var path = new List<Vector2>(60);
+                var forecast = ProjectLanding(player, 60, path);
+                if (forecast.Damage > 0)
                 {
-                    var intercept = ProjectLanding(player, frame).Position;
-                    if (TryPlaceCobweb(player, cobweb, intercept, early: true)) return true;
+                    int airborneFrames = forecast.Landed ? path.Count - 1 : path.Count;
+                    int partial = -1;
+                    for (int i = 3; i < airborneFrames; i++)
+                    {
+                        var intercept = path[i];
+                        int remaining = FallSafety.LandingDamage(player, forecast.Position, (int)(intercept.Y / 16));
+                        if (remaining == 0 && i < 12 && TryPlaceCobweb(player, cobweb, intercept, early: true)) return true;
+                        if (FallSafety.LandingDamage(player, intercept, player.fallStart) > 0) break;
+                        if (remaining >= forecast.Damage || !WebSiteAhead(player, intercept)) continue;
+                        if (remaining == 0 && i >= 12) return false;
+                        partial = i;
+                    }
+                    if (partial >= 12) return false;
+                    if (partial >= 0 && TryPlaceCobweb(player, cobweb, path[partial], early: true)) return true;
                 }
             }
             return TryPlatformCatch(player);
@@ -245,8 +260,22 @@ public static class NavigationSurvival
         for (int slot = 0; slot < 50; slot++)
             if (!player.inventory[slot].IsAir && player.inventory[slot].type is
                 ItemID.Umbrella or ItemID.TragicUmbrella or ItemID.FeatherfallPotion) return true;
-        return player.gravDir == 1 && !StateSpacePlanner.PreserveTerrain && FindCobweb(player) >= 0
-            && AgentTools.ControlAllows(ControlBehavior.Placement, ControlChannels.ItemUse, delegated: true);
+        return player.gravDir == 1 && FindCobweb(player) >= 0 && WebPlacementAllowed();
+    }
+
+    static bool WebPlacementAllowed() => !StateSpacePlanner.PreserveTerrain
+        && AgentTools.ControlAllows(ControlBehavior.Placement, ControlChannels.ItemUse, delegated: true);
+
+    static bool WebSiteAllowed(int x, int y) => WorldGen.InWorld(x, y) && WebCanReplace(new Point(x, y))
+        && LavaSafety.CanMine(x, y) && !AgentTools.Control.ForbiddenAt(ControlBehavior.Placement, x, y)
+        && (Main.tile[x, y].WallType != 0 || ItemUseCoordinator.HasAnchor(x, y));
+
+    static bool WebSiteAhead(Player player, Vector2 intercept)
+    {
+        int row = (int)((intercept.Y + player.height - 1) / 16);
+        for (int x = (int)(intercept.X / 16); x <= (int)((intercept.X + player.width - 1) / 16); x++)
+            if (WebSiteAllowed(x, row)) return true;
+        return false;
     }
 
     static int FindCobweb(Player player)
@@ -258,8 +287,7 @@ public static class NavigationSurvival
 
     static bool TryPlaceCobweb(Player player, int slot, Vector2 position, bool early)
     {
-        if (StateSpacePlanner.PreserveTerrain
-            || !AgentTools.ControlAllows(ControlBehavior.Placement, ControlChannels.ItemUse, delegated: true)) return false;
+        if (!WebPlacementAllowed()) return false;
         int center = (int)((position.X + player.width / 2f) / 16);
         int bottom = (int)((position.Y + player.height - 1) / 16);
         Point? placement = null;
@@ -274,9 +302,7 @@ public static class NavigationSurvival
                 foreach (int x in new[] { center, (int)(position.X / 16), (int)((position.X + player.width - 1) / 16) })
                 {
                     var candidate = new Point(x, y);
-                    if (!WorldGen.InWorld(x, y) || !WebCanReplace(candidate) || !Reach.CanPlace(player, x, y)
-                        || !LavaSafety.CanMine(x, y) || AgentTools.Control.ForbiddenAt(ControlBehavior.Placement, x, y)) continue;
-                    if (Main.tile[x, y].WallType == 0 && !ItemUseCoordinator.HasAnchor(x, y)) continue;
+                    if (!Reach.CanPlace(player, x, y) || !WebSiteAllowed(x, y)) continue;
                     placement = candidate; break;
                 }
                 if (placement.HasValue) break;
@@ -365,7 +391,7 @@ public static class NavigationSurvival
             ["assumption"] = "Current horizontal velocity and gravity with native tile collisions; no new controls, tile changes or entity collisions. An unlanded tail is a 60-frame bound, not a confirmed landing." };
     }
 
-    static (Vector2 Position, bool Landed, int Frames, int Damage) ProjectLanding(Player player, int horizon)
+    static (Vector2 Position, bool Landed, int Frames, int Damage) ProjectLanding(Player player, int horizon, List<Vector2> path = null)
     {
         if (FallSafety.Immune(player) || player.velocity.Y * player.gravDir <= 0)
             return (player.position, false, 0, 0);
@@ -382,6 +408,7 @@ public static class NavigationSurvival
             if (player.gravDir == 1 && (player.waterWalk || player.waterWalk2))
                 allowed = Collision.WaterCollision(position, allowed, player.width, player.height, player.controlDown, false, player.waterWalk);
             position += allowed;
+            path?.Add(position);
             if (allowed.Y * player.gravDir < velocity.Y * player.gravDir)
                 return (position, true, frame + 1, FallSafety.LandingDamage(player, position, fallStart));
             fallStart = FallSafety.ResetDistance(player, position, fallStart, velocity.Y, frame + 1);
