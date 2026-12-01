@@ -698,6 +698,7 @@ namespace TerraBlind
     public enum VanillaKeys { None = 0, Left = 1, Right = 2, Jump = 4, Up = 8, Down = 16 }
     public static class StateSpacePlanner
     {
+        public static bool IsActive;
         public static bool PreserveTerrain, ReservesItemUse;
         public static int[] MovementControls = Array.Empty<int>();
         internal static (int X, int Y) StandCell(float x, float y) => ((int)x / 16, (int)y / 16);

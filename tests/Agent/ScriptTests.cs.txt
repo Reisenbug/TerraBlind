@@ -41,9 +41,10 @@ static class ScriptTests
             {
                 calls.Add(x);
                 return Task.FromResult(new JsonObject { ["ok"] = true, ["approach_direct_distance"] = x,
-                    ["route_relation"] = new JsonObject { ["extra_direct_distance"] = x == 17 ? 6 : x == 15 ? 1 : 2 },
+                    ["route_relation"] = new JsonObject { ["extra_direct_distance"] = x == 17 ? 4 : x == 15 ? 6 : 7,
+                        ["behind_player"] = x == 17 },
                     ["direct_corridor_solid_cells"] = new JsonArray(new JsonObject { ["kind"] = "solid" }),
-                    ["hazards"] = new JsonArray() }.ToJsonString());
+                    ["hazards"] = x == 17 ? new JsonArray(new JsonObject { ["kind"] = "lava", ["on_direct_corridor"] = true }) : new JsonArray() }.ToJsonString());
             }
             Check(name == "collect_treasure" && x == 15 && args["passing"].GetValue<bool>(), "passing chest bypassed the bounded approach or chose the larger detour");
             return Task.FromResult("{\"new_chest_loot_verified\":true}");

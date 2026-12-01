@@ -598,14 +598,17 @@ public sealed class ScriptLibrary
             "Inspect a short chest detour and verify loot before continuing the route.",
             """
             const choices=[];
+            const distance=chest=>input.player?.pos
+              ?Math.hypot((chest.x+1)*16-input.player.pos.x,(chest.y+1)*16-input.player.pos.y):null;
             for(const chest of input.chests){
               const key=chest.x+':'+chest.y;
-              if(chest.in_reach||input.attempted.includes(key))continue;
+              const tried=input.tried?.[key], pixels=distance(chest);
+              if(chest.in_reach||input.attempted?.includes(key)
+                ||tried!==undefined&&(pixels==null||pixels+(input.player?.size_pixels?.width??16)>=tried))continue;
               const route=tool('opportunity_assess',{x:chest.x,y:chest.y,destination:input.destination});
               if(!route.ok||!route.route_relation
-                  ||route.hazards?.some(h=>h.on_direct_corridor))continue;
+                  ||route.hazards?.some(h=>h.on_direct_corridor&&['lava','trap_tile','falling_block','burning_contact'].includes(h.kind)))continue;
               const extra=route.route_relation.extra_direct_distance;
-              if(extra>5)continue;
               choices.push({chest,key,extra,distance:route.approach_direct_distance});
             }
             choices.sort((a,b)=>a.extra-b.extra||a.distance-b.distance);
@@ -613,9 +616,12 @@ public sealed class ScriptLibrary
             if(!choice)return {key:null};
             const {chest,key}=choice;
             const result=tool('collect_treasure',{x:chest.x,y:chest.y,passing:true});
+            const outcome=result.error??result.outcome;
             print({opportunity:'passing_chest',x:chest.x,y:chest.y,verified:result.new_chest_loot_verified===true,
-              outcome:result.error??result.outcome});
-            return {key,verified:result.new_chest_loot_verified===true};
+              outcome});
+            const retryable=['survival_escape_reobserve','navigation_contact_escape','interrupted_by_death'].includes(outcome);
+            const verified=result.new_chest_loot_verified===true;
+            return {key,verified,retryable,attempt:retryable?null:verified?0:distance(chest)};
             """);
         if (name == "safety_reactions") return Template(name,
             "默认任务反应：近敌时用原生推演候选联合选择短程走位与武器，覆盖导航和等待模型期间。复核并拆除可达压力板与近身接触伤害物，验证后续接。近期受击且血量下降时，Jev结合当前任务、冷却、敌人与地形判断是否用已有回城道具脱险。遵守权限；可修改此JS并用task_policy替换。",
@@ -625,7 +631,7 @@ public sealed class ScriptLibrary
             let lastRailAttempt=0;
             let lastLootScan=0,lootPending=false;
             const recentLoot=new Map();
-            const attemptedChests=new Set();
+            const attemptedChests={};
             const useMinecart=typeof input==='undefined'||input?.use_minecart!==false;
             const allowRecall=typeof input==='undefined'||input?.allow_recall!==false;
             const feedbackIdle=typeof input!=='undefined'&&input?.feedback_idle===true;
@@ -645,8 +651,11 @@ public sealed class ScriptLibrary
                 lastLootScan=Date.now();
                 for(const [generation,at] of recentLoot) if(lastLootScan-at>=12000) recentLoot.delete(generation);
                 if(traveling&&c.passing_chests?.length){
-                  const result=skill('passing_chest',0,{chests:c.passing_chests,attempted:[...attemptedChests],destination:event.execution.args});
-                  if(result.key){attemptedChests.add(result.key);return handled();}
+                  const result=skill('passing_chest',0,{chests:c.passing_chests,tried:attemptedChests,player:p,destination:event.execution.args});
+                  if(result.key){
+                    if(result.attempt!=null)attemptedChests[result.key]=result.attempt;
+                    return handled();
+                  }
                 }
                 const drops=(tool('nearby_drops',{radius:8}).drops??[]).filter(d=>d.can_pickup&&!(d.liquid_type===1&&d.liquid_amount>0));
                 if(drops.length){
