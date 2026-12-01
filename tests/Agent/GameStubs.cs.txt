@@ -194,6 +194,9 @@ namespace Terraria
     }
     public class Player
     {
+        public int statDefense;
+        public float endurance;
+        public (float Value, int unused) DefenseEffectiveness = (.5f, 0);
         public (bool isSleeping, int unused) sleeping;
         public int talkNPC = -1, coins;
         public bool discountAvailable;
@@ -366,7 +369,7 @@ namespace Terraria
         public bool active, arrow, friendly, hostile, ownerHitCheck, tileCollide = true;
         public bool bobber, wet, lavaWet, honeyWet;
         public float[] ai = new float[3], localAI = new float[3];
-        public int owner, damage, identity, whoAmI, type, extraUpdates, aiStyle, timeLeft = 600;
+        public int owner, damage, identity, whoAmI, type, extraUpdates, aiStyle, ArmorPenetration, timeLeft = 600;
         public int width = 8, height = 8;
         public Microsoft.Xna.Framework.Vector2 velocity, Center;
         public Microsoft.Xna.Framework.Rectangle Hitbox => new((int)Center.X - width / 2, (int)Center.Y - height / 2, width, height);
@@ -419,6 +422,7 @@ namespace Terraria
         public static bool Clear = true;
         public static Func<Microsoft.Xna.Framework.Vector2, Microsoft.Xna.Framework.Vector2, bool> LineTest;
         public static bool CanHitLine(Microsoft.Xna.Framework.Vector2 a, int w, int h, Microsoft.Xna.Framework.Vector2 b, int w2, int h2) => LineTest?.Invoke(a, b) ?? Clear;
+        public static bool CanHit(Microsoft.Xna.Framework.Vector2 a, int w, int h, Microsoft.Xna.Framework.Vector2 b, int w2, int h2) => CanHitLine(a, w, h, b, w2, h2);
         public static bool TupleHitLine(int x1, int y1, int x2, int y2, int ignoreX, int ignoreY,
             List<Tuple<int, int>> ignoreTargets, out Tuple<int, int> col)
         { col = null; return false; }
@@ -458,6 +462,7 @@ namespace Terraria.ID
     }
     public static class NPCID { public const int GoblinTinkerer = 107, FixtureEnemy = 222, Lihzahrd = 198, LihzahrdCrawler = 199, FlyingSnake = 226;
         public const int EyeofCthulhu = 4, TheDestroyer = 134, Retinazer = 125, SkeletronPrime = 127, SkeletronHead = 35, WallofFlesh = 113;
+        public const int SpikedJungleSlime = 204;
         public static readonly NpcSearch Search = new();
         public sealed class NpcSearch { public string GetName(int type) => type.ToString(); }
     }
@@ -468,7 +473,7 @@ namespace Terraria.ID
         public const int WoodenArrowFriendly = 1, FireArrow = 2, Shuriken = 3, UnholyArrow = 4, Bullet = 14,
             HellfireArrow = 41, ThrowingKnife = 48, CursedArrow = 103, BoneArrow = 117, FrostburnArrow = 172,
             BulletHighVelocity = 242, IceSickle = 263, DeathSickle = 274, IchorArrow = 278, VenomArrow = 282;
-        public const int Boulder = 99, TrackHook = 403;
+        public const int Boulder = 99, JungleSpike = 176, TrackHook = 403;
         public static class Sets
         {
             public static bool[] NoMeleeSpeedVelocityScaling = new bool[1200];

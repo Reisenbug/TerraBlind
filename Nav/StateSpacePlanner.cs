@@ -3140,6 +3140,7 @@ namespace TerraBlind
                             && TrimFrozenTail(frames).Count > LegacyNativePrediction.MaxReplayFrames);
             var _candLog = new System.Text.StringBuilder();
             var _swCycle = System.Diagnostics.Stopwatch.StartNew();
+            var projectilePressure = FightCoordinator.ProjectilePressure(p);
             foreach (var (next, frames, cost, pillar, digTiles) in Expand(ctx, cur, ph, gx, gy, BuildHoldOptions(), platformTile, hasPick))
             {
                 // 落点按【停稳后】的状态标记,不按最后一帧计划:跳跃可能停在格内 0.7px 处、残余 vx 又把人滑回边界另一侧,
@@ -3183,7 +3184,11 @@ namespace TerraBlind
                 // 距离的超线性:贴着线蹭几乎不花钱,但陡增得快,离线很多格(跳进线在上方飘过的坑壁)会被重重压价。
                 // 同一项也把已经掉进去的人拉出来:越深距离越大罚得越狠,朝线爬(缩小距离)就赢过继续下钻。dist^1.5,比线性陡但不像平方那样爆。
                 float dev = DeviCost * devDist * MathF.Sqrt(devDist);
-                float total = g + nH + pen - AlignScale * align + dev;
+                float exposure = 0;
+                if (projectilePressure.Source is { } attacker && FightCoordinator.ShooterCanSee(
+                    attacker, attacker.Center, p, new Vector2(landed.Px, landed.Py)))
+                    exposure = (float)(projectilePressure.Damage / Math.Max(1, p.statLife)) * Math.Min(cost, 24);
+                float total = g + nH + pen - AlignScale * align + dev + exposure;
                 string kind = pillar ? "pillar" : digTiles != null ? "dig"
                     : frames == null ? "bridge"          // 没帧、不挖、不是柱 = 长 bridge
                     : isPlace ? "place"

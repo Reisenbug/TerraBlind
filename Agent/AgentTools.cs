@@ -5863,6 +5863,7 @@ public static partial class AgentTools
                 && Microsoft.Xna.Framework.Vector2.Distance(shot.Center, p.Center) <= radius * 16)
                 .OrderBy(shot => Microsoft.Xna.Framework.Vector2.Distance(shot.Center, p.Center)).Take(12)
                 .Select(shot => (JsonNode)new JsonObject { ["type"] = shot.type, ["damage"] = shot.damage,
+                    ["estimated_player_damage"] = FightCoordinator.EstimateProjectileDamage(p, shot),
                     ["x"] = shot.Center.X / 16, ["y"] = shot.Center.Y / 16,
                     ["width_tiles"] = shot.width / 16f, ["height_tiles"] = shot.height / 16f,
                     ["vx_pixels_per_tick"] = shot.velocity.X * (shot.extraUpdates + 1),
