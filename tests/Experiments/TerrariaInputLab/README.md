@@ -54,11 +54,15 @@ Continuous movement can use a JavaScript policy instead of repeated model calls.
 
 Build and enable `InputLabProbe` alongside TerraBlind in an isolated client save directory. Copy a naturally generated world to `Worlds/Checks.wld`, set `TB_TICK_LAB` to an empty directory and supply `TYPESAFE_API_KEY`. Launch with `-inputlabjev`. The client creates a disposable local character and asks Jev to move six tiles east from spawn on the original terrain.
 
-在独立存档目录加载 `InputLabProbe` 和 TerraBlind。复制一份自然生成的世界到 `Worlds/Checks.wld`，设置空目录 `TB_TICK_LAB` 和 `TYPESAFE_API_KEY`，用 `-inputlabjev` 启动。实验以临时本地角色出生，从原始地形出发向右走六格。
+在独立存档目录加载 `InputLabProbe` 和 TerraBlind。复制一份自然生成的世界到 `Worlds/Checks.wld`，设置空目录 `TB_TICK_LAB` 和 `TYPESAFE_API_KEY`，用 `-inputlabjev` 启动。实验以临时本地角色出生，自带光芒药水效果，从原始地形出发向右走六格。
 
-`TickInput` defines the keyboard, mouse and hotbar state for one tick. This trial offers release, left, right, jump and right plus jump. The client waits for one answer, advances one 1/60-second simulation tick, and records the choice, position and wall-clock latency in `frames.jsonl`. It exits when the character reaches the goal, after 90 ticks, or on a decision error.
+`TickInput` defines the keyboard, mouse and hotbar state for one tick. The client waits for one answer, advances one 1/60-second simulation tick, and records the choice, position and wall-clock latency in `frames.jsonl`. It exits on completion, death, 180 decision ticks, or a decision error.
 
-`TickInput` 定义单 tick 的键盘、鼠标和快捷栏状态。本次任务给 Jev 五种候选：松键、左、右、跳、右加跳。每次拿到答案才推进一帧，`frames.jsonl` 记录所选输入、位置和现实等待时间。达到目标、累计 90 tick 或决策出错时结束，结果写入 `jev-tick.json`。
+`TickInput` 定义单 tick 的键盘、鼠标和快捷栏状态。每次拿到答案才推进一帧，`frames.jsonl` 记录所选输入、位置和现实等待时间。完成、死亡、累计 180 个决策 tick 或决策出错时退出，结果写入 `jev-tick.json`。
+
+Set `TB_TICK_SCENARIO=double-jump` or `TB_TICK_SCENARIO=platform` to try a natural ledge. The probe selects original terrain, places the test character on a lower surface and measures an ordinary jump before equipping a Cloud in a Bottle or supplying wooden platforms in slot 4. `site.json` records the terrain and `first-request.json` records the initial question and options. Keep the client focused during the run.
+
+设置 `TB_TICK_SCENARIO=double-jump` 或 `TB_TICK_SCENARIO=platform` 可试自然高台。实验从原图挑选落脚点，先记录普通跳跃高度，再给二段跳饰品或在快捷栏第 4 格放入木平台。`site.json` 保存现场地形，`first-request.json` 保存第一次提问和选项。运行时保持实验客户端在前台。
 
 ## Mirrored slopes / 镜像斜坡
 

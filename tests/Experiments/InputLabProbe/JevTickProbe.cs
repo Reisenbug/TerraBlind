@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -10,6 +11,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Xna.Framework;
 using Terraria;
+using Terraria.ID;
 using Terraria.IO;
 using Terraria.ModLoader;
 
@@ -17,7 +19,8 @@ namespace InputLabProbe;
 
 public sealed class JevTickProbe : ModSystem
 {
-    private const int FrameLimit = 90;
+    private const int FrameLimit = 180;
+    private const int PlatformSlot = 4;
     private static readonly TimeSpan TickDuration = TimeSpan.FromSeconds(1d / 60);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
@@ -36,12 +39,22 @@ public sealed class JevTickProbe : ModSystem
     private TickInput current, previous;
     private Task<JsonObject> pending;
     private (string Id, string Description, TickInput Input)[] candidates;
+    private string scenario;
+    private NaturalLedge ledge;
+    private NaturalLedge[] ledges;
+    private int siteIndex, baselineTicks, extraJumps;
+    private float baselineMinFeet;
+    private bool rodePlatform;
+    private readonly HashSet<Point> placedPlatforms = new();
 
     public override void Load()
     {
         if (!Terraria.Program.LaunchParameters.ContainsKey("-inputlabjev")) return;
         root = Environment.GetEnvironmentVariable("TB_TICK_LAB");
         if (string.IsNullOrEmpty(root)) throw new InvalidOperationException("Set TB_TICK_LAB for -inputlabjev.");
+        scenario = Environment.GetEnvironmentVariable("TB_TICK_SCENARIO") ?? "walk";
+        if (scenario is not ("walk" or "double-jump" or "platform"))
+            throw new InvalidOperationException("Use walk, double-jump or platform for TB_TICK_SCENARIO.");
         Directory.CreateDirectory(root);
         http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
         On_Main.Update += Update;
@@ -60,6 +73,7 @@ public sealed class JevTickProbe : ModSystem
         if (finished) return;
         if (Main.gameMenu || !opened || warmup < 8)
         {
+            uint beforeWarmup = Main.GameUpdateCount;
             original(game, time);
             if (!opened && Main.menuMode == 0)
             {
@@ -69,21 +83,38 @@ public sealed class JevTickProbe : ModSystem
                 Player.LoadPlayer(PlayerFileData.CreateAndSave(new Player { name = "Jev tick lab" }).Path, false).SetAsActive();
                 WorldGen.playWorld();
             }
-            if (!Main.gameMenu && opened && ++warmup == 8)
+            if (!Main.gameMenu && opened && Main.GameUpdateCount != beforeWarmup && ++warmup == 8)
             {
                 Main.autoPause = false;
                 Main.musicVolume = 0f;
+                Main.LocalPlayer.AddBuff(BuffID.Shine, 36000);
                 startX = Main.LocalPlayer.Center.X;
                 goal = startX + 6 * 16;
                 simulationTime = time.TotalGameTime;
+                if (scenario != "walk")
+                {
+                    ledges = NaturalLedge.Find(scenario == "platform");
+                    if (ledges.Length == 0) { Finish(game, "natural_ledge_not_found"); return; }
+                    StartSite(Main.LocalPlayer);
+                }
             }
             return;
         }
+        if (!game.IsActive) return;
 
         var player = Main.LocalPlayer;
-        if (frame == FrameLimit || player.Center.X >= goal)
+        if (ledge != null && baselineTicks < 56)
         {
-            Finish(game, player.Center.X >= goal ? "reached_goal" : "frame_limit");
+            Baseline(original, game, player);
+            return;
+        }
+        bool reached = player.Center.X >= goal && (ledge == null ||
+            Math.Abs(player.Bottom.Y - ledge.GoalFeetY) <= 2 && player.velocity.Y == 0);
+        if (reached || player.dead || frame == FrameLimit)
+        {
+            bool usedTechnique = scenario switch { "double-jump" => extraJumps > 0, "platform" => rodePlatform, _ => true };
+            Finish(game, reached ? usedTechnique ? "reached_goal" : "reached_without_required_action"
+                : player.dead ? "died" : "frame_limit");
             return;
         }
         if (pending == null)
@@ -92,6 +123,8 @@ public sealed class JevTickProbe : ModSystem
             requestedAt = Stopwatch.GetTimestamp();
             candidates = Candidates(player);
             var request = Request(player);
+            if (frame == 0)
+                File.WriteAllText(Path.Combine(root, "first-request.json"), request.ToJsonString());
             pending = Task.Run(() => TerraBlind.ScriptDecision.Judge(http, TerraBlind.JevCombat.Key(), request, CancellationToken.None));
             return;
         }
@@ -110,16 +143,32 @@ public sealed class JevTickProbe : ModSystem
 
         uint before = Main.GameUpdateCount;
         var position = player.Center;
-        current = selected.Input;
-        simulationTime += TickDuration;
-        original(game, new GameTime(simulationTime, TickDuration));
-        previous = current;
-        current = null;
+        bool extraWasActive = player.GetJumpState(ExtraJump.CloudInABottle).Active;
+        int platformsBefore = player.inventory[PlatformSlot - 1].stack;
+        Step(original, game, selected.Input);
         pending = null;
+        bool extraStarted = !extraWasActive && player.GetJumpState(ExtraJump.CloudInABottle).Active;
+        if (extraStarted) extraJumps++;
+        Point? placedPlatform = null;
+        if (scenario == "platform" && selected.Input.UseItem && player.inventory[PlatformSlot - 1].stack < platformsBefore)
+        {
+            var target = new Point((int)(selected.Input.Cursor.X / 16), (int)(selected.Input.Cursor.Y / 16));
+            var tile = Main.tile[target.X, target.Y];
+            if (tile.HasUnactuatedTile && tile.TileType == TileID.Platforms)
+            {
+                placedPlatform = target;
+                placedPlatforms.Add(target);
+            }
+        }
+        bool onPlatform = player.velocity.Y == 0 && placedPlatforms.Any(
+            s => Math.Abs(player.Bottom.Y - s.Y * 16) <= 2 &&
+                player.position.X < (s.X + 1) * 16 && player.position.X + player.width > s.X * 16);
+        rodePlatform |= onPlatform;
         var row = new
         {
             frame = ++frame, observedTick, tickBefore = before, tickAfter = Main.GameUpdateCount,
             waitMs, modelMs = answer["elapsed_ms"], choice, input = selected.Input,
+            extraStarted, onPlatform, placedPlatform, platformsBefore, platformsAfter = player.inventory[PlatformSlot - 1].stack,
             xBefore = position.X, yBefore = position.Y, xAfter = player.Center.X, yAfter = player.Center.Y
         };
         File.AppendAllText(Path.Combine(root, "frames.jsonl"), JsonSerializer.Serialize(row, Json) + "\n");
@@ -127,17 +176,88 @@ public sealed class JevTickProbe : ModSystem
             Finish(game, "unexpected_game_tick");
     }
 
+    private void Step(On_Main.orig_Update original, Main game, TickInput input)
+    {
+        current = input;
+        simulationTime += TickDuration;
+        original(game, new GameTime(simulationTime, TickDuration));
+        previous = current;
+        current = null;
+    }
+
+    private void ResetAtLedge(Player player)
+    {
+        player.Bottom = new Vector2(ledge.StartX, ledge.StartFeetY);
+        player.velocity = Vector2.Zero;
+        player.fallStart = ledge.LowerY;
+        player.jump = 0;
+        player.releaseJump = true;
+        previous = null;
+    }
+
+    private void StartSite(Player player)
+    {
+        ledge = ledges[siteIndex];
+        ResetAtLedge(player);
+        goal = ledge.GoalX;
+        startX = ledge.StartX;
+        baselineMinFeet = ledge.StartFeetY;
+        baselineTicks = 0;
+    }
+
+    private void Baseline(On_Main.orig_Update original, Main game, Player player)
+    {
+        TickCursor cursor = new(CursorSpace.World, goal, ledge.GoalFeetY);
+        Step(original, game, new TickInput(cursor, Right: true, Jump: true));
+        baselineMinFeet = Math.Min(baselineMinFeet, player.Bottom.Y);
+        if (++baselineTicks != 56) return;
+        File.AppendAllText(Path.Combine(root, "baselines.jsonl"),
+            JsonSerializer.Serialize(new { ledge, minFeetY = baselineMinFeet, endX = player.Center.X }, Json) + "\n");
+        if (baselineMinFeet <= ledge.GoalFeetY)
+        {
+            if (++siteIndex < ledges.Length) StartSite(player);
+            else Finish(game, "ordinary_jump_can_reach_ledge_height");
+            return;
+        }
+        ResetAtLedge(player);
+        File.WriteAllText(Path.Combine(root, "site.json"), JsonSerializer.Serialize(
+            new { scenario, world = Main.worldName, ledge, terrain = Terrain(player) }, Json));
+        if (scenario == "double-jump")
+            player.armor[3].SetDefaults(ItemID.CloudinaBottle);
+        else
+        {
+            player.inventory[PlatformSlot - 1].SetDefaults(ItemID.WoodPlatform);
+            player.inventory[PlatformSlot - 1].stack = 12;
+        }
+        Step(original, game, new TickInput(cursor));
+        previous = null;
+    }
+
     private (string, string, TickInput)[] Candidates(Player player)
     {
-        var cursor = new TickCursor(CursorSpace.World, goal, player.Center.Y);
-        return new[]
+        var cursor = new TickCursor(CursorSpace.World, goal, ledge?.GoalFeetY ?? player.Center.Y);
+        var options = new List<(string, string, TickInput)>
         {
             ("release", "Release all keys", new TickInput(cursor)),
             ("left", "Hold Left", new TickInput(cursor, Left: true)),
             ("right", "Hold Right", new TickInput(cursor, Right: true)),
             ("jump", "Hold Jump", new TickInput(cursor, Jump: true)),
-            ("right_jump", "Hold Right and Jump together", new TickInput(cursor, Right: true, Jump: true))
+            ("right_jump", "Hold Right and Jump together", new TickInput(cursor, Right: true, Jump: true)),
+            ("left_jump", "Hold Left and Jump together", new TickInput(cursor, Left: true, Jump: true))
         };
+        if (scenario == "platform")
+        {
+            if (player.selectedItem != PlatformSlot - 1)
+                options.Add(("select_platform", "Press hotbar slot 4 to select wooden platforms", new TickInput(cursor, Hotbar: PlatformSlot)));
+            else
+                foreach (var s in ledge.PlatformSites(player).Where(s => !s.Placed && s.InReach))
+                {
+                    var aim = new TickCursor(CursorSpace.World, s.X * 16 + 8, s.Y * 16 + 8);
+                    options.Add(($"place_{s.X}_{s.Y}", $"Aim at tile ({s.X}, {s.Y}) and press Use Item",
+                        new TickInput(aim, UseItem: true)));
+                }
+        }
+        return options.ToArray();
     }
 
     private JsonObject Request(Player player)
@@ -145,8 +265,15 @@ public sealed class JevTickProbe : ModSystem
         var state = JsonSerializer.SerializeToNode(new
         {
             player = new { x = player.Center.X, feetY = player.Bottom.Y, vx = player.velocity.X,
-                vy = player.velocity.Y, grounded = player.velocity.Y == 0f, width = player.width, height = player.height },
-            goalX = goal, terrain = Terrain(player),
+                vy = player.velocity.Y, grounded = player.velocity.Y == 0f, width = player.width, height = player.height,
+                jumpHoldTicks = player.jump, jumpReleased = player.releaseJump,
+                cloudAvailable = player.GetJumpState(ExtraJump.CloudInABottle).Available,
+                cloudActive = player.GetJumpState(ExtraJump.CloudInABottle).Active },
+            goal = new { x = goal, feetY = ledge?.GoalFeetY }, terrain = Terrain(player),
+            ledge, ordinaryJumpRisePixels = ledge == null ? (float?)null : ledge.StartFeetY - baselineMinFeet,
+            hotbar = player.inventory.Take(10).Select((item, index) => new { slot = index + 1, item = item.Name, item.stack }),
+            selectedSlot = player.selectedItem + 1, platformSites = scenario == "platform"
+                ? ledge.PlatformSites(player).Select(s => new { s.X, s.Y, s.InReach, s.Placed, topPixels = s.Y * 16 }) : null,
             previousInput = previous, frame
         }, Json);
         var options = new JsonObject();
@@ -159,7 +286,7 @@ public sealed class JevTickProbe : ModSystem
                 ["input"] = new JsonObject
                 {
                     ["type"] = "choice",
-                    ["instructions"] = "Choose the next single Terraria tick of held keyboard inputs to reach goalX efficiently over natural terrain. Travel on foot where clear and jump to clear obstacles or gaps. Holding Jump continues a jump, while releasing it permits a later new press. The map is 16 pixels per tile, starts at origin tile (x,y), and rows run downward. '.' is open, '#' solid, '/' shaped solid (half-block or slope), '-' platform, '~' liquid. A tick is 1/60 second regardless of response time.",
+                    ["instructions"] = "Choose the next single tick of player inputs to reach the goal. In Terraria, positive X is right and positive Y is down. If goal.feetY is given, land on that ledge surface. Holding Jump extends ascent; releasing then pressing in the air activates an available Cloud in a Bottle jump. A wooden platform can attach to a wall and supports the character from above. Select it by hotbar slot, aim at an empty reachable tile, and press Use Item. The map starts at tile (x,y), one tile is 16 pixels, and rows run downward. '.' is open, '#' solid, '/' half block or slope, '-' platform, '~' liquid. Each option lasts one tick.",
                     ["criteria"] = options
                 }
             }
@@ -169,8 +296,8 @@ public sealed class JevTickProbe : ModSystem
     private static object Terrain(Player player)
     {
         int x = (int)(player.Center.X / 16) - 4;
-        int y = (int)(player.Bottom.Y / 16) - 7;
-        var rows = Enumerable.Range(y, 11).Select(ty =>
+        int y = (int)(player.Bottom.Y / 16) - 11;
+        var rows = Enumerable.Range(y, 15).Select(ty =>
             new string(Enumerable.Range(x, 17).Select(tx => Cell(tx, ty)).ToArray())).ToArray();
         return new { x, y, rows };
     }
@@ -190,7 +317,10 @@ public sealed class JevTickProbe : ModSystem
     private void Finish(Main game, string result)
     {
         finished = true;
-        var summary = new { world = Main.worldName, result, frames = frame, startX, endX = Main.LocalPlayer.Center.X, goalX = goal };
+        var summary = new { world = Main.worldName, scenario, result, frames = frame, startX,
+            endX = Main.LocalPlayer.Center.X, endFeetY = Main.LocalPlayer.Bottom.Y, goalX = goal, ledge,
+            ordinaryJumpRisePixels = ledge == null ? (float?)null : ledge.StartFeetY - baselineMinFeet,
+            extraJumps, placedPlatforms = placedPlatforms.Count, rodePlatform, shine = Main.LocalPlayer.HasBuff(BuffID.Shine) };
         File.WriteAllText(Path.Combine(root, "jev-tick.json"), JsonSerializer.Serialize(summary, Json));
         Console.WriteLine("INPUT_LAB_JEV_TICK " + JsonSerializer.Serialize(summary, Json));
         game.Exit();
