@@ -660,6 +660,18 @@ static class RuntimeTests
                     Check(chance < 0.9 ? judged == null : judged?["trash_slots"]?[0]?.GetValue<int>() == 20,
                         "uncertain Jev decisions did not defer to the inventory agent, or a decisive answer was lost");
                 }
+                facts["storage"] = new JsonObject { ["container"] = -2, ["carried_copper"] = 10000 };
+                var stored = await NativeAgent.JudgeInventory("cleanup", facts, (request, _) =>
+                {
+                    Check(request["questions"]["trash_0"]["criteria"]["store"] != null, "reachable storage was not offered");
+                    return Task.FromResult(JsonNode.Parse("""{"answers":{"trash_0":{"choice":"store"}}}""").AsObject());
+                }, default);
+                Check(stored?["store"]?.GetValue<bool>() == true && stored["trash_slots"] == null,
+                    "the selected storage action was converted into a discard");
+                var discardWithArray = await NativeAgent.JudgeInventory("cleanup", facts, (_, _) =>
+                    Task.FromResult(JsonNode.Parse("""{"answers":{"trash_0":{"choice":"slot_20","probabilities":[{"value":"slot_20","probability":0.96}]}}}""").AsObject()), default);
+                Check(discardWithArray?["trash_slots"]?[0]?.GetValue<int>() == 20,
+                    "array-form decision confidence was lost");
                 var candidate = bag["inventory"].AsArray().OfType<JsonObject>().Where(i => i["slot"].GetValue<int>() is >= 20 and <= 23).ToArray();
                 AgentTools.RememberPreparationMaterials("route", JsonNode.Parse("[{\"ingredients\":[{\"type\":445}]}]").AsArray());
                 var materials = new JsonObject { ["trash_slots"] = new JsonArray(23) };

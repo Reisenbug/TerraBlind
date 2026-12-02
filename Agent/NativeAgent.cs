@@ -51,6 +51,9 @@ public class NativeAgent : ModSystem
     Task _idleReaction = Task.CompletedTask;
     readonly ParallelAgentWork _parallel = new();
     JsonNode _lastAutomaticTrash;
+    Guid _inventoryPolicy;
+    ulong _inventoryReviewTick, _potionReviewTick, _chestReviewRevision;
+    (int Container, int X, int Y)? _lastStorage;
     ulong _preparationTick;
     string preparingActionAttempt;
     Action _finishPotion;
@@ -601,7 +604,8 @@ public class NativeAgent : ModSystem
             var equipment = bag["equipment"].AsArray().OfType<JsonObject>()
                 .Where(slot => slot["unlocked"]?.GetValue<bool>() == true && slot["favorited"]?.GetValue<bool>() != true).ToArray();
             var options = new List<(string, string)>();
-            foreach (var item in items.Where(i => i["favorited"]?.GetValue<bool>() != true))
+            foreach (var item in items.Where(i => i["favorited"]?.GetValue<bool>() != true
+                && ReadNumber(i["slot"]) != ReadNumber(facts["selected_slot"])))
             {
                 int armorSlot = ReadNumber(item["armor_slot"]), from = ReadNumber(item["slot"]);
                 var targets = equipment.Where(slot => armorSlot >= 0 ? ReadNumber(slot["slot"]) == armorSlot
@@ -629,41 +633,201 @@ public class NativeAgent : ModSystem
         {
             var slots = facts["candidates"].AsArray().Select(ReadNumber).ToHashSet();
             var candidates = items.Where(i => slots.Contains(ReadNumber(i["slot"]))).ToArray();
-            foreach (var (part, index) in candidates.Chunk(16).Select((part, index) => (part, index)))
-                Ask("trash_" + index, "Which single stack in these options is safe to discard entirely, given the goal, substitutes and the rest of the backpack? Preserve useful materials and rare items. Choose keep when uncertain.",
-                    part.Select(item => ($"slot_{item["slot"]}", $"Discard slot {item["slot"]}: {item["stack"]} × {item["name"]}.")));
+            var chunks = candidates.Chunk(16).ToArray();
+            for (int index = 0; index < Math.Max(1, chunks.Length); index++)
+            {
+                var options = index < chunks.Length
+                    ? chunks[index].Select(item => ($"slot_{item["slot"]}", $"Discard slot {item["slot"]}: {item["stack"]} × {item["name"]}.")).ToList()
+                    : new List<(string, string)>();
+                if (index == 0 && facts["storage"] != null)
+                    options.Add(("store", "Quick-stack into the available personal storage described in state; keeps the items recoverable."));
+                Ask("trash_" + index, "Which action best helps the current goal? Prefer equipping upgrades, using relevant consumables, or merging into reachable personal storage before discarding. Preserve hard-to-replace collectibles, future recipe materials and enough of a practical building block. Judge surplus by current progression, substitutes and time to replace it. Choose keep when unsure.", options);
+            }
         }
         if (questions.Count == 0) return new JsonObject();
         var result = await judge(new JsonObject { ["state"] = facts.DeepClone(), ["questions"] = questions }, token);
         if (result?["answers"] is not JsonObject answers) return null;
-        string Pick(JsonNode answer)
+        string Pick(string key, JsonNode answer)
         {
             string choice = answer?["choice"]?.ToString();
-            return choice != null && answer["probabilities"]?[choice] is JsonValue probability
-                && probability.TryGetValue<double>(out double score) && score >= 0.9 ? choice : null;
+            if (choice == null || questions[key]?["criteria"]?[choice] == null) return null;
+            if (role != "cleanup" || choice is "keep" or "store") return choice;
+            var probability = answer["probabilities"] switch
+            {
+                JsonObject scores => scores[choice],
+                JsonArray scores => scores.OfType<JsonObject>()
+                    .FirstOrDefault(score => score["value"]?.ToString() == choice)?["probability"],
+                _ => null
+            };
+            return probability is JsonValue value && value.TryGetValue<double>(out double score) && score >= 0.9 ? choice : null;
         }
         if (role == "equip")
         {
-            string choice = Pick(answers["equip"]);
+            string choice = Pick("equip", answers["equip"]);
             return choice == null ? null : choices.TryGetValue(choice, out var selected)
                 ? new JsonObject { ["inventory_slot"] = selected.Source, ["equipment_slot"] = selected.Equipment } : new JsonObject();
         }
         if (role == "potions")
         {
-            string choice = Pick(answers["potion"]);
+            string choice = Pick("potion", answers["potion"]);
             return choice == null ? null : choice.StartsWith("slot_", StringComparison.Ordinal)
                 && questions["potion"]?["criteria"]?[choice] != null && int.TryParse(choice[5..], out int slot)
                 ? new JsonObject { ["potion_slot"] = slot } : new JsonObject();
         }
+        if (Pick("trash_0", answers["trash_0"]) == "store")
+            return new JsonObject { ["store"] = true };
         var discarded = new JsonArray();
         foreach (var (key, answer) in answers)
         {
-            string choice = Pick(answer);
+            string choice = Pick(key, answer);
             if (choice != null && choice.StartsWith("slot_", StringComparison.Ordinal)
                 && questions[key]?["criteria"]?[choice] != null && int.TryParse(choice[5..], out int slot)) discarded.Add(slot);
         }
         return discarded.Count > 0 ? new JsonObject { ["trash_slots"] = discarded }
-            : answers.Any(pair => Pick(pair.Value) == null) ? null : new JsonObject();
+            : answers.Any(pair => Pick(pair.Key, pair.Value) == null) ? null : new JsonObject();
+    }
+
+    internal static void RequestInventoryMaintenance(Guid policy,
+        Func<JsonObject, CancellationToken, Task<JsonObject>> judge, CancellationToken lifetime)
+    {
+        if (_instance is { } agent && !lifetime.IsCancellationRequested && Config.I.AgentEnabled
+            && AgentNetwork.CanAutomate && !Manual.On && !PvpDuel.Active && Main.LocalPlayer is { active: true, dead: false })
+            agent.OfferInventoryMaintenance(policy, judge, lifetime);
+    }
+
+    void OfferInventoryMaintenance(Guid policy, Func<JsonObject, CancellationToken, Task<JsonObject>> judge, CancellationToken token)
+    {
+        ulong now = Main.GameUpdateCount, chestRevision = AgentTaskEvidence.ChestRevision;
+        if (_inventoryPolicy != policy)
+        {
+            _inventoryPolicy = policy;
+            _inventoryReviewTick = _potionReviewTick = 0;
+            _lastStorage = null;
+        }
+        var player = Main.LocalPlayer;
+        string activity = AgentTools.ControlSession.Tool;
+        JsonObject Scene() => new()
+        {
+            ["objective"] = _goalOptions?["objective"]?.DeepClone(), ["step"] = AgentTools.Plan.CurrentDescription,
+            ["activity"] = activity, ["hp"] = player.statLife, ["max_hp"] = player.statLifeMax2,
+            ["mana"] = player.statMana, ["max_mana"] = player.statManaMax2, ["wet"] = player.wet,
+            ["held_item"] = player.HeldItem.Name
+        };
+        if (now >= _potionReviewTick)
+        {
+            _potionReviewTick = now + 60;
+            var potions = PotionCandidates(player);
+            if (potions.Count > 0)
+            {
+                var facts = Scene();
+                facts["potions"] = potions;
+                facts["mining"] = MineCoordinator.IsActive;
+                facts["placing"] = PlaceAnywhere.IsRunning;
+                var stamp = $"{policy}:{activity}:{player.statLife / 10}:{player.statMana / 10}:{player.wet}:{player.HeldItem.type}:{potions}";
+                _parallel.Offer("inventory:potions", stamp, ct => JudgeInventory("potions", facts, judge, ct),
+                    DrinkPotion(potions, AgentTools.Actions.ActiveNode, activity, finish => _finishPotion = finish), token);
+            }
+        }
+        var storageSite = PersonalStorageSite(player);
+        bool storageChanged = storageSite != _lastStorage;
+        _lastStorage = storageSite;
+        if (chestRevision == _chestReviewRevision && now < _inventoryReviewTick && !(storageChanged && storageSite.HasValue)) return;
+        _chestReviewRevision = chestRevision;
+        var bag = PvpInventory.Review();
+        int free = bag["empty_slots"].AsArray().Count;
+        _inventoryReviewTick = now + (free <= CleanupFreeSlots ? 120UL : 1800UL);
+        var items = bag["inventory"].AsArray().OfType<JsonObject>().ToArray();
+        string revision = $"{policy}:{chestRevision}:{player.selectedItem}:{bag}";
+        var scene = Scene();
+        scene["bag"] = bag;
+        scene["selected_slot"] = player.selectedItem;
+        if (items.Any(item => item["accessory"]?.GetValue<bool>() == true || item["armor_slot"] != null))
+            _parallel.Offer("inventory:equip", revision, ct => JudgeInventory("equip", scene, judge, ct), answer =>
+            {
+                var receipt = ApplyEquipment(bag, answer);
+                if (receipt?.Count > 0) _inventoryReviewTick = 0;
+                return receipt;
+            }, token);
+        var protectedTypes = ProtectedItems(AgentTools.Plan.Snapshot());
+        var candidates = free <= CleanupFreeSlots ? items.Where(item => DiscardCandidate(item, protectedTypes)).ToArray()
+            : Array.Empty<JsonObject>();
+        var storage = storageSite is { } site ? DescribePersonalStorage(player, site, protectedTypes) : null;
+        if (candidates.Length == 0 && storage == null) return;
+        var cleanup = (JsonObject)scene.DeepClone();
+        cleanup["candidates"] = new JsonArray(candidates.Select(item => item["slot"].DeepClone()).ToArray());
+        cleanup["storage"] = storage?.Facts;
+        _parallel.Offer("inventory:cleanup", revision + ":" + cleanup["storage"], ct => JudgeInventory("cleanup", cleanup, judge, ct),
+            answer => answer["store"]?.GetValue<bool>() == true ? ApplyPersonalStorage(storage) : ApplyCleanup(bag, candidates, answer), token);
+    }
+
+    sealed record PersonalStorage(int Container, int X, int Y, JsonObject Facts);
+
+    static (int Container, int X, int Y)? PersonalStorageSite(Player player)
+    {
+        if (player.chest is >= -5 and <= -2) return (player.chest, -1, -1);
+        if (player.chest != -1) return null;
+        int centerX = (int)(player.Center.X / 16), centerY = (int)(player.Center.Y / 16);
+        for (int dx = -Player.tileRangeX; dx <= Player.tileRangeX; dx++)
+        for (int dy = -Player.tileRangeY; dy <= Player.tileRangeY; dy++)
+        {
+            int x = centerX + dx, y = centerY + dy;
+            if (WorldGen.InWorld(x, y) && Main.tile[x, y].HasTile && Main.tile[x, y].TileType == TileID.PiggyBank
+                && Reach.CanInteract(player, x, y)) return (-2, x, y);
+        }
+        return null;
+    }
+
+    static PersonalStorage DescribePersonalStorage(Player player, (int Container, int X, int Y) site, HashSet<int> protectedTypes)
+    {
+        var (container, x, y) = site;
+        var contents = container switch
+        {
+            -2 => player.bank.item, -3 => player.bank2.item, -4 => player.bank3.item, -5 => player.bank4.item,
+            _ => null
+        };
+        var storedTypes = contents.Where(item => !item.IsAir).Select(item => item.type).ToHashSet();
+        var matches = player.inventory.Skip(10).Take(40)
+            .Where(item => !item.IsAir && !item.favorited && storedTypes.Contains(item.type)).ToArray();
+        if (matches.Any(item => protectedTypes.Contains(item.type))) return null;
+        long coins = Terraria.Utils.CoinsCount(out _, player.inventory);
+        int emptySlots = contents.Count(item => item.IsAir);
+        if (emptySlots == 0 && !matches.Any(item => contents.Any(stored => stored.type == item.type
+            && stored.stack < stored.maxStack && ItemLoader.CanStack(stored, item)))
+            && !(coins > 0 && contents.Any(item => item.type is >= 71 and <= 74 && item.stack < item.maxStack))) return null;
+        if (coins == 0 && matches.Length == 0) return null;
+        return new PersonalStorage(container, x, y, new JsonObject
+        {
+            ["container"] = container, ["x"] = x, ["y"] = y,
+            ["carried_copper"] = coins, ["empty_slots"] = emptySlots,
+            ["matching_items"] = new JsonArray(matches.Select(item =>
+                (JsonNode)new JsonObject { ["name"] = item.Name, ["count"] = item.stack }).ToArray())
+        });
+    }
+
+    static JsonObject ApplyPersonalStorage(PersonalStorage expected)
+    {
+        if (expected == null) return new JsonObject();
+        var player = Main.LocalPlayer;
+        if (InventoryBusy(allowPersonalStorage: expected.X < 0)) return null;
+        if (PersonalStorageSite(player) is not { } site || site != (expected.Container, expected.X, expected.Y)
+            || DescribePersonalStorage(player, site, ProtectedItems(AgentTools.Plan.Snapshot())) == null)
+            return new JsonObject();
+        bool inventoryWasOpen = Main.playerInventory;
+        try
+        {
+            if (expected.X >= 0)
+            {
+                HttpServerSystem.InteractAt(expected.X, expected.Y);
+                if (player.chest != expected.Container) return new JsonObject();
+            }
+            var result = PvpInventory.ContainerAction("quick_stack", new JsonObject { ["expected_container"] = expected.Container });
+            return result["outcome"]?.ToString() == "changed" ? new JsonObject { ["stored"] = result } : new JsonObject();
+        }
+        finally
+        {
+            if (expected.X >= 0 && player.chest == expected.Container) HttpServerSystem.InteractAt(expected.X, expected.Y);
+            Main.playerInventory = inventoryWasOpen;
+        }
     }
 
     void PrepareParallelWork(ulong now, Func<string, JsonObject, CancellationToken, Task<JsonObject>> propose, CancellationToken token)
@@ -780,7 +944,7 @@ public class NativeAgent : ModSystem
         && (item.buffType <= 0 || !p.HasBuff(item.buffType))
         && (item.healLife <= 0 && item.healMana <= 0 || item.healLife > 0 && p.statLife < p.statLifeMax2
             || item.healMana > 0 && p.statMana < p.statManaMax2)
-        && (AgentTools.AllowTaskRecall || !AgentTools.IsRecallItem(item.type));
+        && !AgentTools.IsRecallItem(item.type);
 
     internal static JsonArray PotionCandidates(Player p) => new(Enumerable.Range(0, 50)
         .Where(slot => CanDrink(p, p.inventory[slot]))
@@ -845,10 +1009,10 @@ public class NativeAgent : ModSystem
         };
     }
 
-    static bool InventoryBusy()
+    static bool InventoryBusy(bool allowPersonalStorage = false)
     {
         var p = Main.LocalPlayer;
-        return p.itemAnimation != 0 || p.itemTime != 0 || p.chest != -1 || !Main.mouseItem.IsAir
+        return p.itemAnimation != 0 || p.itemTime != 0 || p.chest != -1 && !(allowPersonalStorage && p.chest is >= -5 and <= -2) || !Main.mouseItem.IsAir
             || AgentTools.ContactEscapeActive || ItemUseCoordinator.IsActive || PlaceAnywhere.IsRunning
             || StateSpacePlanner.ReservesItemUse || !AgentTools.ControlAllows(ControlBehavior.Workflow, ControlChannels.ItemUse, delegated: true)
             || AgentTools.ControlSession.Tool is "act" or "mine" or "mine_vein" or "use_item" or "build_house" or "build_bridge" or "place_at" or "craft_recipe" or "slot_click" or "npc_chat";
@@ -953,6 +1117,16 @@ public class NativeAgent : ModSystem
             for (int i = 0; i < worldWaiters && WorldFrameQueue.TryDequeue(out var waiter); i++) waiter();
         }
         while (MainQueue.TryDequeue(out var action)) action();
+        if (worldAdvanced && !Main.gameMenu)
+        {
+            var player = Main.LocalPlayer;
+            if (!Manual.On && !PvpDuel.Active && !player.dead) _parallel.Poll(CancellationToken.None);
+            if (_finishPotion != null && !ItemUseCoordinator.IsActive && player.itemAnimation == 0 && player.itemTime == 0)
+            {
+                _finishPotion();
+                _finishPotion = null;
+            }
+        }
         CombatLoadout.ExpireNodePreference(AgentTools.Plan.CurrentNodeId);
         bool runtimeActive = _cancel?.IsCancellationRequested == false
             && Status is not ("needs_repair" or "budgetLimited" or "failed");
@@ -1082,6 +1256,14 @@ public class NativeAgent : ModSystem
         string safetyPolicy = AgentTools.AllowTaskRecall
             ? "skill('safety_reactions',0);"
             : "skill('safety_reactions',0,{allow_recall:false});";
+        safetyPolicy += """
+            let inventoryCheck=0;
+            on('tick',()=>{
+              if(Date.now()<inventoryCheck)return {};
+              inventoryCheck=Date.now()+1000;
+              return tool('__inventory_maintenance',{});
+            },{append:true});
+            """;
         string system = AgentScript.Instructions(_system + "\n回复语言风格：" + Config.I.AgentPersona, _schemas);
         system += "\n只有脚本显式调用decision_point或返回agent_review才会再次请求主模型。"
             + "工具回执含script_review时，在这轮用它的证据更新计划，保留running_action继续执行。"

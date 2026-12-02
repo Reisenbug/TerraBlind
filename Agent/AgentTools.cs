@@ -222,7 +222,11 @@ public static partial class AgentTools
         try
         {
             policy.Report = await AgentScript.Run("(function(){\n" + policy.Code + "\n})();return tool('__task_policy_wait');", 120,
-                (name, args) => { if (name != "__task_policy_wait") NativeAgent.ValidateTool(name, args); },
+                (name, args) =>
+                {
+                    if (name is not ("__task_policy_wait" or "__inventory_maintenance"))
+                        NativeAgent.ValidateTool(name, args);
+                },
                 async (name, args, token) =>
                 {
                     using var dispatch = CancellationTokenSource.CreateLinkedTokenSource(token, AgentScript.ReactionCancellation.Value);
@@ -234,6 +238,21 @@ public static partial class AgentTools
                         policy.Reactions = scope; policy.Ready.TrySetResult(true);
                         await Task.Delay(Timeout.Infinite, token);
                         return "{}";
+                    }
+                    if (name == "__inventory_maintenance")
+                    {
+                        if (!scope.Handling) throw new InvalidOperationException("Inventory maintenance requires an active task policy event.");
+                        return await NativeAgent.OnMain(() =>
+                        {
+                            if (ReferenceEquals(taskPolicy, policy))
+                            {
+                                var backend = DecisionBackend.Select();
+                                if (!string.IsNullOrWhiteSpace(backend.Key))
+                                    NativeAgent.RequestInventoryMaintenance(policy.Id,
+                                        (request, ct) => ScriptDecision.Judge(HarvestHttp, backend, request, ct), policy.Lifetime.Token);
+                            }
+                            return "{}";
+                        }, token);
                     }
                     if (name == "watch")
                     {

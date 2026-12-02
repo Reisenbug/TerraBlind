@@ -278,7 +278,7 @@ namespace Terraria
         public float MeleeAttackSpeed = 1;
         public float GetTotalAttackSpeed(Terraria.ModLoader.DamageClass damageClass) => MeleeAttackSpeed;
         public Item[] inventory = Enumerable.Range(0, 58).Select(_ => new Item()).ToArray();
-        public Chest bank4 = new();
+        public Chest bank = new(), bank2 = new(), bank3 = new(), bank4 = new();
         public void DropSelectedItem(int slot, ref Item item)
         {
             int index = Array.FindIndex(Main.item, value => !value.active);
@@ -487,7 +487,7 @@ namespace Terraria.ID
     {
         public const int StinkbugHousingBlocker = 630, StinkbugHousingBlockerEcho = 631;
         public const int FixtureSource = 1, FixtureOther = 2;
-        public const int Containers = 21, Heart = 12, Dressers = 88, Containers2 = 467, FakeContainers = 441, FakeContainers2 = 468;
+        public const int Containers = 21, Heart = 12, Dressers = 88, Containers2 = 467, FakeContainers = 441, FakeContainers2 = 468, PiggyBank = 29;
         public const int PressurePlates = 135, WeightedPressurePlate = 428, Traps = 137, Boulder = 138, Explosives = 141, MinecartTrack = 314;
         public const int Painting3X3 = 240, Painting4X3 = 241, Painting6X4 = 242, Painting2X3 = 245, Painting3X2 = 246;
         public const int SandstoneBrick = 151, RollingCactus = 484, BouncyBoulder = 664, LifeCrystalBoulder = 665;
