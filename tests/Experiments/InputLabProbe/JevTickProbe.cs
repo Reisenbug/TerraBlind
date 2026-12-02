@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Text;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -55,6 +56,7 @@ public sealed class JevTickProbe : ModSystem
     private int planFrame, forecastDecisions;
     private int backgroundFrames;
     private bool hideWindow;
+    private int nanoJevPort;
 
     [DllImport("SDL2", CallingConvention = CallingConvention.Cdecl)]
     private static extern void SDL_HideWindow(IntPtr window);
@@ -69,9 +71,15 @@ public sealed class JevTickProbe : ModSystem
             throw new InvalidOperationException("Use walk, double-jump or platform for TB_TICK_SCENARIO.");
         if (scenario == "double-jump" && Terraria.Program.LaunchParameters.ContainsKey("-inputlablookahead"))
             lookahead = new JumpLookahead();
+        string port = Environment.GetEnvironmentVariable("TB_NANOJEV_PORT");
+        if (port != null && (lookahead == null || !int.TryParse(port, out nanoJevPort) || nanoJevPort is < 1 or > 65535))
+            throw new InvalidOperationException("TB_NANOJEV_PORT requires double-jump lookahead and a valid localhost port.");
         hideWindow = Terraria.Program.LaunchParameters.ContainsKey("-inputlabhidden");
         Directory.CreateDirectory(root);
-        http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+        http = new HttpClient(new HttpClientHandler { UseProxy = nanoJevPort == 0 })
+        {
+            Timeout = TimeSpan.FromSeconds(20)
+        };
         IL_Main.DoUpdate += AllowBackgroundInput;
         On_Main.Update += Update;
     }
@@ -167,10 +175,12 @@ public sealed class JevTickProbe : ModSystem
             observedTick = Main.GameUpdateCount;
             requestedAt = Stopwatch.GetTimestamp();
             if (lookahead == null) candidates = Candidates(player);
-            var request = Request(player);
+            var request = nanoJevPort == 0 ? Request(player) : NanoJevRequest();
             if (frame == 0)
                 File.WriteAllText(Path.Combine(root, "first-request.json"), request.ToJsonString());
-            pending = Task.Run(() => TerraBlind.ScriptDecision.Judge(http, TerraBlind.JevCombat.Key(), request, CancellationToken.None));
+            pending = Task.Run(() => nanoJevPort == 0
+                ? TerraBlind.ScriptDecision.Judge(http, TerraBlind.JevCombat.Key(), request, CancellationToken.None)
+                : JudgeNanoJev(request));
             return;
         }
         if (!pending.IsCompleted) return;
@@ -198,6 +208,42 @@ public sealed class JevTickProbe : ModSystem
 
         pending = null;
         ApplyDecisionTick(original, game, player, selected.Input, choice, waitMs, answer["elapsed_ms"]);
+    }
+
+    private JsonObject NanoJevRequest()
+    {
+        var choices = new JsonObject();
+        foreach (var candidate in candidates)
+        {
+            var facts = plans.First(p => p.Id == candidate.Id).Facts;
+            var landing = facts["goal_landing_frame"];
+            choices[candidate.Id] = landing == null ? "Does not land on the goal." : $"Lands on the goal at frame {landing}.";
+        }
+        return new JsonObject { ["states"] = new JsonArray(new JsonObject
+        {
+            ["id"] = "natural-ledge",
+            ["state"] = "Terraria. These input sequences were simulated from the current position. The goal is to land on the upper ledge.",
+            ["questions"] = new JsonObject { ["input"] = new JsonObject
+            {
+                ["type"] = "choice",
+                ["instructions"] = "Choose the sequence that lands on the goal earliest. A sequence that fails to land is worse than any sequence that lands.",
+                ["criteria"] = choices
+            }}
+        }) };
+    }
+
+    private async Task<JsonObject> JudgeNanoJev(JsonObject request)
+    {
+        using var content = new StringContent(request.ToJsonString(), Encoding.UTF8, "application/json");
+        using var response = await http.PostAsync($"http://127.0.0.1:{nanoJevPort}/api/evaluate", content).ConfigureAwait(false);
+        var result = JsonNode.Parse(await response.Content.ReadAsStringAsync().ConfigureAwait(false));
+        if (!response.IsSuccessStatusCode)
+            return new JsonObject { ["error"] = $"nanojev_http_{(int)response.StatusCode}: {result?["error"]}" };
+        return new JsonObject
+        {
+            ["answers"] = result?["states"]?[0]?["answers"]?.DeepClone(),
+            ["elapsed_ms"] = (result?["execution"]?["server_evaluation_seconds"]?.GetValue<double>() ?? 0) * 1000
+        };
     }
 
     private bool PrepareForecast(Main game, Player player)
@@ -423,7 +469,7 @@ public sealed class JevTickProbe : ModSystem
             endX = Main.LocalPlayer.Center.X, endFeetY = Main.LocalPlayer.Bottom.Y, goalX = goal, ledge,
             ordinaryJumpRisePixels = ledge == null ? (float?)null : ledge.StartFeetY - baselineMinFeet,
             extraJumps, placedPlatforms = placedPlatforms.Count, rodePlatform, shine = Main.LocalPlayer.HasBuff(BuffID.Shine),
-            forecastDecisions, backgroundFrames };
+            forecastDecisions, backgroundFrames, decisionProvider = nanoJevPort == 0 ? "typesafe" : "nanojev" };
         File.WriteAllText(Path.Combine(root, "jev-tick.json"), JsonSerializer.Serialize(summary, Json));
         Console.WriteLine("INPUT_LAB_JEV_TICK " + JsonSerializer.Serialize(summary, Json));
         game.Exit();

@@ -68,6 +68,10 @@ Add `-inputlablookahead` to the double-jump trial to send eight real-engine inpu
 
 二段跳实验加上 `-inputlablookahead` 后，把八条真实引擎按键序列的落点结果交给 Jev。游戏逐帧执行选中的序列，实际位置偏离推演超过 2 像素时重新推演。
 
+To try [NanoJev-MLX](https://github.com/bigqiao/NanoJev-MLX), start its local `serve_decisions.py` server and set `TB_NANOJEV_PORT` to its port. The double-jump lookahead trial sends the simulated landing results as a Choice to `127.0.0.1`.
+
+先启动 [NanoJev-MLX](https://github.com/bigqiao/NanoJev-MLX) 的本地 `serve_decisions.py`，再把端口填入 `TB_NANOJEV_PORT`。二段跳推演实验会把候选落地结果作为单选题发给 `127.0.0.1`。
+
 Use `-inputlabhidden` to start with the experiment window hidden. `frames.jsonl` records whether the window had focus for each executed tick.
 
 加上 `-inputlabhidden` 可隐藏实验窗口。`frames.jsonl` 记录每个执行 tick 的窗口焦点状态。
