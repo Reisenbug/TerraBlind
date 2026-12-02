@@ -3095,6 +3095,13 @@ static class ScriptTests
         Check(reactions.TickDue(channels.CompletionVersion) && !reactions.TickDue(channels.CompletionVersion),
             "a decision answer did not wake the next reaction exactly once");
         var answered = channels.Poll(first, Judge);
+        long requestId = answered["request_id"].GetValue<long>();
+        Check(channels.Latest is { Description: "Retreat behind cover", Outcome: null },
+            "the panel lost the selected action or treated a suggestion as executed");
+        channels.RecordExecution("weapon", requestId + 1, "applied");
+        Check(channels.Latest?.Outcome == null, "a mismatched receipt changed the displayed decision");
+        channels.RecordExecution("weapon", requestId, "applied");
+        Check(channels.Latest?.Outcome == "applied", "the matching receipt did not update the displayed decision");
         var display = channels.Snapshot();
         Check(display.AsArray().Any(row => row["channel"].ToString() == "weapon"
             && row["answers"]?["choice"]?["choice"]?.ToString() == "retreat")

@@ -725,6 +725,7 @@ public static class AgentScript
                     if (text?.Length > 1000) logTruncations.Add(new JsonObject
                         { ["index"] = logs.Count, ["original_chars"] = text.Length, ["retained_chars"] = 1000 });
                     logs.Add(Clip(text ?? "null", 1000));
+                    if (text is { Length: <= 1000 }) AgentTools.RecordDecisionExecution(text);
                     DiagLog.Write("[script_log] " + Clip(text ?? "null", 1000));
                 }));
                 engine.SetValue("__gameIntent", new Action<string, bool>((json, observing) =>

@@ -58,6 +58,7 @@ public class NativeAgent : ModSystem
     string preparingActionAttempt;
     Action _finishPotion;
     internal static JsonArray ParallelReceipts => _instance?._parallel.Receipts() ?? new JsonArray();
+    internal static (JsonObject Receipt, long At) LatestParallelReceipt => _instance?._parallel.LatestReceipt ?? default;
     internal static Task IdleReaction => _instance?._idleReaction ?? Task.CompletedTask;
     internal static JsonObject GoalState => _instance?._codex?.GoalState;
     internal static bool ContinuousGoalActive => GoalState?["native"]?["status"]?.ToString() is string status
@@ -982,6 +983,7 @@ public class NativeAgent : ModSystem
                 setFinish?.Invoke(null);
                 bool activeBuff = buff > 0 && p.HasBuff(buff);
                 return new JsonObject { ["potion_type"] = type, ["consumed"] = consumed, ["buff_active"] = activeBuff,
+                    ["buff"] = activeBuff ? Lang.GetBuffName(buff) : null,
                     ["outcome"] = consumed && (buff <= 0 || activeBuff) ? "used" : "potion_use_unconfirmed" };
             }
             source = ReadNumber(answer?["potion_slot"]);
@@ -1030,7 +1032,9 @@ public class NativeAgent : ModSystem
             return new JsonObject();
         var result = Equipment.Swap(new JsonObject { ["inventory_slot"] = source, ["equipment_slot"] = target,
             ["expected_inventory"] = item.DeepClone(), ["expected_equipment"] = equipped.DeepClone() });
-        return result["ok"]?.GetValue<bool>() == true ? new JsonObject { ["equipped"] = result["after"]["equipment"]["name"]?.DeepClone() }
+        return result["ok"]?.GetValue<bool>() == true ? new JsonObject { ["equipped"] = result["after"]["equipment"]["name"]?.DeepClone(),
+                ["replaced"] = ReadNumber(equipped["type"]) > 0 ? equipped["name"]?.DeepClone() : null,
+                ["defense_change"] = ReadNumber(item["defense"]) - Math.Max(0, ReadNumber(equipped["defense"])) }
             : new JsonObject();
     }
 
@@ -1056,7 +1060,8 @@ public class NativeAgent : ModSystem
             _lastAutomaticTrash = trash = result["trash"].DeepClone();
             removed.Add(new JsonObject { ["name"] = original["name"]?.DeepClone(), ["stack"] = original["stack"].DeepClone() });
         }
-        return removed.Count > 0 ? new JsonObject { ["trashed"] = removed, ["slots_freed"] = removed.Count } : new JsonObject();
+        return removed.Count > 0 ? new JsonObject { ["trashed"] = removed, ["slots_freed"] = removed.Count,
+            ["previous_free_slots"] = now["empty_slots"].AsArray().Count } : new JsonObject();
     }
 
     internal static JsonObject ApplySuccessor(string id, string stamp, JsonObject answer, bool repair = false)
@@ -1556,6 +1561,7 @@ internal sealed class ParallelAgentWork
     readonly List<Work> running = new();
     readonly Dictionary<string, string> attempted = new();
     readonly Queue<JsonObject> receipts = new();
+    internal (JsonObject Receipt, long At) LatestReceipt { get; private set; }
 
     internal bool CanOffer(string key, string revision) => running.Count < Capacity
         && !running.Any(job => job.Key == key) && (!attempted.TryGetValue(key, out var previous) || previous != revision);
@@ -1600,6 +1606,7 @@ internal sealed class ParallelAgentWork
                         receipt["elapsed_ms"] = (long)System.Diagnostics.Stopwatch.GetElapsedTime(job.Started).TotalMilliseconds;
                         if (receipts.Count == 8) receipts.Dequeue();
                         receipts.Enqueue(receipt);
+                        LatestReceipt = (receipt, System.Diagnostics.Stopwatch.GetTimestamp());
                         DiagLog.Write("[agent_parallel] " + receipt.ToJsonString());
                     }
                 }
@@ -1623,6 +1630,7 @@ internal sealed class ParallelAgentWork
     {
         foreach (var job in running) Retire(job);
         running.Clear(); attempted.Clear(); receipts.Clear();
+        LatestReceipt = default;
     }
 }
 

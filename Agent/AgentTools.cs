@@ -140,6 +140,23 @@ public static partial class AgentTools
         return result;
     }
 
+    internal static ScriptDecisionChannels.Display LatestDecision => DecisionChannels.Latest;
+
+    internal static void RecordDecisionExecution(string diagnostic)
+    {
+        if (!diagnostic.StartsWith("{\"decision\":", StringComparison.Ordinal)) return;
+        try
+        {
+            if (JsonNode.Parse(diagnostic) is not JsonObject record || record["request"] is not JsonValue request
+                || !request.TryGetValue<long>(out long id) || record["applied"] is not JsonValue applied
+                || !applied.TryGetValue<bool>(out bool success)) return;
+            string channel = record["decision"]?.ToString();
+            if (channel is "combat" or "loadout")
+                DecisionChannels.RecordExecution(channel, id, success ? "applied" : "rejected");
+        }
+        catch (System.Text.Json.JsonException) { }
+    }
+
     static void RestoreTaskPolicyWatch()
     {
         var policy = taskPolicy;

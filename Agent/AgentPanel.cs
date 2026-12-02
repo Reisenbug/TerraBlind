@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json.Nodes;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
@@ -173,17 +174,18 @@ public sealed class AgentPanel : ModSystem
         static readonly Color Frame = new(84, 111, 156);
         static readonly Color Accent = new(79, 168, 155);
         const int PanelWidth = 378, PanelHeight = 446;
-        UIPanel window, removalConfirm;
-        UIText headline, healthText, taskText, status, decisionText, removalTitle;
+        UIPanel window, chatSurface, removalConfirm;
+        UIText headline, healthText, taskText, status, decisionText, decisionBasis, removalTitle;
         HealthBar healthBar;
-        UITextPanel<string> binding, toggle, view, remove, previous, next, pilot, add, teleport;
+        UITextPanel<string> binding, toggle, view, remove, previous, next, pilot, add, teleport, opacityButton;
         UIList chat;
         DraftField draft;
         Player removalTarget;
         int selected = -1, shownBot = int.MinValue, shownVersion = -1;
         Vector2? windowPosition, dragOffset;
-        double refreshActivityAt, highlightUntil, decisionUntil;
-        string lastActivity, lastDecision, lastOutcome, recentDecision, compactLabel;
+        double refreshActivityAt, highlightUntil;
+        string lastActivity, lastDecision, compactLabel;
+        int opacity = 100;
         Bot Current => bots.FirstOrDefault(bot => bot.Id == selected && Main.player[bot.Id].active && Main.player[bot.Id].name == bot.Name);
         Player CurrentHosted => HostedBot.GetPlayer(selected) ?? HostedBot.Player;
         public bool Open { get; private set; }
@@ -252,6 +254,8 @@ public sealed class AgentPanel : ModSystem
                 if (!HostedBotMapLayer.TryTeleport(CurrentHosted))
                     notice = T("Teleport unavailable.", "当前无法传送。");
             });
+            opacityButton = Button(window, "100%", 156, 86, 88, CycleOpacity);
+            opacityButton.OnMouseOver += (_, _) => Main.instance.MouseText(T("Panel opacity", "面板不透明度"));
             add = Button(window, T("Add Bot", "创建 Bot"), 252, 86, 101, () =>
             {
                 if (NativeAgent.CreateHostedBot() is { } player)
@@ -265,14 +269,18 @@ public sealed class AgentPanel : ModSystem
             taskText = SummaryLine(117);
             status = SummaryLine(138);
             decisionText = SummaryLine(159);
-            var chatSurface = new UIPanel { BackgroundColor = new Color(10, 16, 31, 244), BorderColor = new Color(48, 64, 92) };
+            decisionBasis = new UIText("", .73f) { TextOriginX = 0, IsWrapped = true, IgnoresMouseInteraction = true,
+                TextColor = new Color(202, 211, 224) };
+            Place(decisionBasis, 2, 180, 348, 34);
+            window.Append(decisionBasis);
+            chatSurface = new UIPanel { BackgroundColor = new Color(10, 16, 31, 164), BorderColor = new Color(48, 64, 92) };
             chatSurface.SetPadding(8);
-            Place(chatSurface, 0, 185, 353, 196);
+            Place(chatSurface, 0, 222, 353, 159);
             window.Append(chatSurface);
             chat = new UIList { ListPadding = 5, ManualSortMethod = _ => { } };
-            Place(chat, 0, 0, 318, 180);
+            Place(chat, 0, 0, 318, 143);
             var scrollbar = new UIScrollbar();
-            Place(scrollbar, 321, 0, 15, 180);
+            Place(scrollbar, 321, 0, 15, 143);
             chat.SetScrollbar(scrollbar);
             chatSurface.Append(chat); chatSurface.Append(scrollbar);
             draft = new DraftField(Send);
@@ -286,6 +294,14 @@ public sealed class AgentPanel : ModSystem
             Button(removalConfirm, T("Drop items", "掉落物品"), 0, 34, 95, () => ConfirmRemoval(dropItems: true));
             Button(removalConfirm, T("Destroy items", "销毁物品"), 102, 34, 112, () => ConfirmRemoval(dropItems: false));
             Button(removalConfirm, T("Cancel", "取消"), 221, 34, 89, CloseRemoval);
+        }
+
+        void CycleOpacity()
+        {
+            opacity = opacity == 55 ? 100 : opacity - 15;
+            window.BackgroundColor = Ink * (opacity / 100f);
+            chatSurface.BackgroundColor = new Color(10, 16, 31, 164) * (opacity / 100f);
+            opacityButton.SetText($"{opacity}%");
         }
 
         UIText SummaryLine(int y)
@@ -466,7 +482,7 @@ public sealed class AgentPanel : ModSystem
             bool activeActor = localActor && current is not ("idle" or "queued") && !current.StartsWith("paused", StringComparison.Ordinal);
             string task = activeActor ? AgentTools.Plan.CurrentDescription : null;
             string activity = PlayerStatus(current);
-            string details = "", decision = "";
+            string details = "", decision = "", basis = "";
             if (activeActor && ThinkingPause.Frozen)
                 activity = T("Game paused for planning", "游戏已暂停，等待规划");
             else if (activeActor && RecedingNav.DisplayGoal is { } destination)
@@ -482,27 +498,47 @@ public sealed class AgentPanel : ModSystem
             {
                 decision = T("Dodging " + direction.ToString().ToLowerInvariant(), "正在走位 · " + Direction(direction));
                 if (JevHud.Enabled) decision += $" · {Dodge.LatencyMs} ms";
+                if (Dodge.Snapshot is { } fight)
+                {
+                    basis = T($"Avoid incoming attacks from {fight.Boss.Name} · {fight.Projectiles.Count} projectiles in view.",
+                        $"躲避 {fight.Boss.Name} 的攻击 · 视野内 {fight.Projectiles.Count} 枚弹幕。");
+                }
             }
             else if (activeActor && AgentScript.IntentStatus is { } intent)
             {
                 if (intent["feedback"] is { } outcome && outcome["by_model"]?.GetValue<bool>() == true
                     && outcome["description"] is { } summary)
                 {
-                    string key = $"{intent["decision_context"]}:{outcome["action_index"]}:{outcome["id"]}:{outcome["version"]}";
-                    if (lastOutcome != key)
-                    {
-                        lastOutcome = key;
-                        recentDecision = (outcome["verified"]?.GetValue<bool>() == true
-                            ? T("Decision succeeded · ", "快速决策已完成 · ") : T("Decision tried · ", "快速决策已尝试 · ")) + summary;
-                        decisionUntil = now + 2400;
-                    }
+                    decision = (outcome["verified"]?.GetValue<bool>() == true
+                        ? T("Completed · ", "已完成 · ") : T("Attempted · ", "已尝试 · ")) + summary;
+                    basis = AgentTools.LatestDecision is { Channel: "local_intents" } completed
+                        && completed.Choice == outcome["id"]?.ToString() ? T(completed.Basis, completed.BasisZh) : "";
                 }
                 if (intent["status"]?.ToString() == "executing" && intent["current_by_model"]?.GetValue<bool>() == true
                     && intent["current"]?["description"] is { } description)
-                    decision = T("Decision in action · ", "快速决策已接管 · ") + description;
+                {
+                    decision = T("Executing · ", "正在执行 · ") + description;
+                    basis = AgentTools.LatestDecision is { Channel: "local_intents" } executing
+                        && executing.Choice == intent["current"]?["id"]?.ToString() ? T(executing.Basis, executing.BasisZh) : "";
+                }
             }
-            if (activeActor && decision.Length == 0 && now < decisionUntil) decision = recentDecision;
-            if (!activeActor) { lastOutcome = null; decisionUntil = 0; }
+            var latest = localActor ? AgentTools.LatestDecision : null;
+            if (localActor && decision.Length == 0 && NativeAgent.LatestParallelReceipt is { Receipt: { } inventory, At: var at }
+                && (latest == null || at >= latest.At))
+                (decision, basis) = InventoryDecision(inventory);
+            if (decision.Length == 0 && latest is { } report)
+            {
+                string label = report.Outcome switch
+                {
+                    "applied" => T("Script applied", "脚本已执行"),
+                    "rejected" => T("Action rejected", "动作被拒绝"),
+                    _ => T("Decision chose", "Decision 选择")
+                };
+                decision = label + " · " + T(report.Description, report.DescriptionZh ?? report.Description);
+                basis = T(report.Basis, report.BasisZh);
+            }
+            if (decision.Length > 0 && basis.Length == 0)
+                basis = T("The decision model returned a choice only.", "模型只返回了选项。");
             if (activity != lastActivity || decision != lastDecision)
             {
                 highlightUntil = now + 1500;
@@ -514,6 +550,36 @@ public sealed class AgentPanel : ModSystem
             status.TextColor = now < highlightUntil ? new Color(155, 238, 212) : Accent;
             decisionText.SetText(decision);
             decisionText.TextColor = new Color(235, 207, 136);
+            decisionBasis.SetText(basis);
+        }
+
+        static (string, string) InventoryDecision(JsonObject receipt)
+        {
+            if (receipt["equipped"] is { } equipped)
+            {
+                string equipmentBasis = receipt["replaced"] is { } old
+                    ? T($"Replaced {old} after comparing the loadout.", $"比较装备后换下 {old}。")
+                    : T("Filled an empty equipment slot.", "利用空着的装备栏。");
+                if (receipt["defense_change"]?.GetValue<int>() is > 0 and var defense)
+                    equipmentBasis += T($" +{defense} base defense.", $" 基础防御 +{defense}。");
+                return (T($"Equipped {equipped}", $"已装备 {equipped}"),
+                    equipmentBasis);
+            }
+            if (receipt["potion_type"]?.GetValue<int>() is int type && receipt["outcome"]?.ToString() == "used")
+            {
+                string potion = Lang.GetItemNameValue(type);
+                return (T($"Used {potion}", $"已使用 {potion}"),
+                    receipt["buff"] is { } buff ? T($"Applied {buff} for the current activity.", $"当前行动用到 {buff}，已生效。")
+                        : T("Selected to restore health or mana.", "用于补充生命或魔力。"));
+            }
+            if (receipt["stored"] != null)
+                return (T("Quick-stacked into personal storage", "已快速堆叠进个人储物"),
+                    T("Keep items recoverable and free inventory space.", "保留物品，腾出背包空间。"));
+            if (receipt["trashed"] is JsonArray trashed)
+                return (T("Discarded ", "已丢弃 ") + string.Join(", ", trashed.Select(item => item["name"]?.ToString())),
+                    T($"Free slots: {receipt["previous_free_slots"]}. Decision marked these items expendable.",
+                        $"原本剩 {receipt["previous_free_slots"]} 个空格，Decision 判定这些物品可舍弃。"));
+            return ("", "");
         }
 
         void SetToggle(string label)

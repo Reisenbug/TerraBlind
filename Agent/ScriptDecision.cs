@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
@@ -157,6 +158,9 @@ public static class ScriptDecision
 
 public sealed class ScriptDecisionChannels
 {
+    internal sealed record Display(string Channel, long Request, string Choice, string Description, string Basis,
+        string BasisZh, long At, string DescriptionZh = null, string Outcome = null);
+
     sealed class Channel
     {
         public string Context;
@@ -169,9 +173,130 @@ public sealed class ScriptDecisionChannels
 
     readonly object gate = new();
     readonly Dictionary<string, Channel> channels = new();
+    readonly Dictionary<string, Display> reports = new();
     long sequence;
     long completionVersion;
+    Display latest;
     public long CompletionVersion => Interlocked.Read(ref completionVersion);
+    internal Display Latest { get { lock (gate) return latest; } }
+
+    internal void RecordExecution(string channel, long request, string outcome)
+    {
+        lock (gate)
+            if (reports.TryGetValue(channel, out var report) && report.Request == request)
+                reports[channel] = latest = report with { Outcome = outcome, At = Stopwatch.GetTimestamp() };
+    }
+
+    static Display Describe(string channel, long request, JsonObject state, JsonObject questions, JsonObject answer)
+    {
+        if (answer["answers"] is not JsonObject answers) return null;
+        string question = answers.ContainsKey("response") ? "response" : answers.ContainsKey("movement") ? "movement" : "";
+        if (question.Length == 0)
+            foreach (var entry in answers)
+                if (entry.Value?["choice"] != null) { question = entry.Key; break; }
+        if (question.Length == 0 || answers[question]?["choice"]?.ToString() is not { } choice) return null;
+        var criterion = (questions[question] as JsonObject)?["criteria"] is JsonObject criteria ? criteria[choice] : null;
+        string description = criterion is JsonValue ? criterion.ToString() : choice;
+        string descriptionZh = null;
+        string basis = "The decision model returned a choice only.";
+        string basisZh = "模型只返回了选项。";
+        if (channel == "loot_equipment" && state["dropped"] is JsonObject drop)
+        {
+            string item = drop["name"]?.ToString();
+            description = choice switch { "skip" => "Skip " + item, "equip" => "Pick up and equip " + item,
+                "use" => "Pick up and use " + item, _ => "Pick up " + item };
+            descriptionZh = item + (choice switch { "skip" => " · 略过", "equip" => " · 拾取后装备",
+                "use" => " · 拾取后使用", _ => " · 拾取" });
+            string distance = FormatNumber(state["approach_tiles"]);
+            string detour = FormatNumber(state["detour_tiles"]);
+            basis = $"Item benefit vs. travel · {distance} tiles away · {detour} extra";
+            basisZh = $"物品收益与绕路成本 · 距离 {distance} 格 · 多走 {detour} 格";
+        }
+        else if (channel == "task_progress")
+        {
+            string step = state["current_step"]?.ToString();
+            descriptionZh = choice == "review" ? "请求复核当前计划" : "继续当前计划";
+            basis = $"Task progress and equipment · {step}";
+            basisZh = $"依据任务进度和装备 · {step}";
+        }
+        else if (channel == "survival" && state["player"] is JsonObject player)
+        {
+            descriptionZh = choice == "recall" ? "使用回忆道具脱险" : "继续移动和防御";
+            basis = $"Recent damage · {player["hp"]}/{player["max_hp"]} HP";
+            basisZh = $"近期受伤 · 生命 {player["hp"]}/{player["max_hp"]}";
+        }
+        else if (channel == "loadout" && Find(state["weapons"], "slot", choice.StartsWith("slot_", StringComparison.Ordinal) ? choice[5..] : "") is { } weapon)
+        {
+            description = weapon["name"]?.ToString() ?? choice;
+            string dps = FormatNumber(weapon["estimated_damage_per_second"]);
+            basis = $"Reachable target · estimated {dps} DPS after defense";
+            basisZh = $"可命中目标 · 扣除防御后预计 {dps} DPS";
+        }
+        else if (channel == "combat")
+        {
+            if (Find(state["covers"], "id", choice) is { } cover)
+            {
+                description = $"Build cover · {cover["item_name"]} × {cover["cost"]}";
+                descriptionZh = $"建造掩护 · {cover["item_name"]} × {cover["cost"]}";
+                basis = $"Block threats on the {cover["side"]} side";
+                basisZh = $"遮挡 {cover["side"]} 侧的威胁";
+            }
+            else if (Find(state["plans"], "id", choice) is { } plan)
+            {
+                string movement = plan["movement"]?.ToString();
+                description = movement?.Replace('_', ' ') ?? choice;
+                if (Find(state["movements"], "id", movement) is { } motion)
+                {
+                    string damage = FormatNumber(motion["estimated_player_damage"]);
+                    string progress = FormatNumber(motion["route_progress_tiles"]);
+                    basis = $"Forecast · {damage} damage · {progress} tiles of progress";
+                    basisZh = $"动作推演 · 预计掉血 {damage} · 推进 {progress} 格";
+                }
+            }
+        }
+        else if (channel is "feedback_combat" or "travel_intent" or "maneuver" or "tactics")
+        {
+            var combat = state["combat"] as JsonObject ?? state;
+            var opponent = (combat["targets"] as JsonArray)?.FirstOrDefault() as JsonObject;
+            string projectileCount = (combat["projectiles"] as JsonArray)?.Count.ToString();
+            basis = $"Nearby threat: {opponent?["name"]?.ToString() ?? "—"} · {projectileCount ?? "—"} projectiles";
+            basisZh = $"附近威胁：{opponent?["name"]?.ToString() ?? "—"} · {projectileCount ?? "—"} 枚弹幕";
+        }
+        else if (channel == "opportunity" && state["assessment"] is JsonObject assessment)
+        {
+            string distance = FormatNumber(assessment["approach_direct_distance"]);
+            basis = $"Opportunity cost · {distance} tiles to reach it";
+            basisZh = $"顺路收益与成本 · 距离 {distance} 格";
+            if (answers["lethal_now"] is JsonObject risk && risk["noul"] is JsonValue judge
+                && judge.TryGetValue<double>(out var probability))
+            {
+                basis += $" · lethal-risk judgment {probability}";
+                basisZh += $" · 致命风险判断 {probability}";
+            }
+        }
+        else if (channel == "local_intents" && Find(state["candidates"], "id", choice) is { } intent)
+        {
+            string descriptionFromIntent = intent["description"]?.ToString();
+            if (!string.IsNullOrWhiteSpace(descriptionFromIntent)) description = descriptionFromIntent;
+            if (intent["detour"] is JsonValue detour && detour.TryGetValue<bool>(out bool resumes) && resumes)
+            {
+                basis = "Take this opportunity, then resume the current action.";
+                basisZh = "顺路处理这个机会，然后继续原动作。";
+            }
+        }
+        return new Display(channel, request, choice, description, basis, basisZh, Stopwatch.GetTimestamp(), descriptionZh);
+
+        static JsonObject Find(JsonNode items, string key, string value)
+        {
+            if (items is not JsonArray rows || string.IsNullOrEmpty(value)) return null;
+            foreach (var row in rows)
+                if (row is JsonObject item && item[key]?.ToString() == value) return item;
+            return null;
+        }
+
+        static string FormatNumber(JsonNode value)
+            => value is JsonValue number && number.TryGetValue<double>(out var n) ? n.ToString("0.#") : "—";
+    }
 
     public JsonArray Snapshot()
     {
@@ -229,6 +354,8 @@ public sealed class ScriptDecisionChannels
                     ["input_state"] = current.Input.DeepClone(), ["result"] = answer.DeepClone() };
                 current.AnswerStarted = current.Started;
                 current.AnswerCompletedAt = current.CompletedAt;
+                if (requestAge <= maxAge && Describe(name, current.Sequence, current.Input, current.Questions, answer) is { } display)
+                    reports[name] = latest = display;
                 DiagLog.Write("[script_decision_channel] " + new JsonObject { ["channel"] = name, ["context"] = context,
                     ["request_id"] = current.Sequence, ["request_age_ms"] = current.Answer["request_age_ms"].DeepClone(),
                     ["ready_wait_ms"] = current.CompletedAt == 0 ? null : Stopwatch.GetElapsedTime(current.CompletedAt).TotalMilliseconds,
@@ -283,6 +410,6 @@ public sealed class ScriptDecisionChannels
 
     public void Reset()
     {
-        lock (gate) { foreach (var channel in channels.Values) Retire(channel); channels.Clear(); }
+        lock (gate) { foreach (var channel in channels.Values) Retire(channel); channels.Clear(); reports.Clear(); latest = null; }
     }
 }

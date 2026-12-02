@@ -579,7 +579,7 @@ public sealed class ScriptLibrary
             }
             const applied=tool('set_combat',{weapon_type:current.type,contextual_weapon:true});
             print({decision:'loadout',request:r.request_id,choice,weapon_type:current.type,
-              model_ms:r.result.elapsed_ms,swapped_from:current.slot>=10?current.slot:null,error:applied.error});
+              model_ms:r.result.elapsed_ms,swapped_from:current.slot>=10?current.slot:null,applied:!applied.error,error:applied.error});
             return {request_id:r.request_id,status:applied.error?'needs_review':'selected',weapon_type:current.type,error:applied.error};
             """);
         if (name == "combat_approach") return Template(name,
@@ -1291,7 +1291,7 @@ public sealed class ScriptLibrary
               &&(!c.preferred_weapon_type||c.contextual_weapon)?tool('set_combat',{weapon_type:plan.weapon_type,contextual_weapon:true}):{};
             else applied=move(plan,r.input_state.forecast_id);
             if(applied.status==='combat_preparing')return {status:applied.status,request_id:r.request_id,intent,applied:false,agent_review:agentReview};
-            print({...record,choice:r.result.answers.response.choice,action:applied.error??applied.outcome??'follow_route',
+            print({...record,choice:r.result.answers.response.choice,action:applied.error??applied.outcome??'follow_route',applied:!applied.error,
               reason:applied.reason,decision_forecast_id:applied.decision_forecast_id,execution_forecast_id:applied.execution_forecast_id});
             return {request_id:r.request_id,applied:!applied.error,choice,cover:cover?.id,outcome:applied.outcome,
               weapon_type:plan?.weapon_type,error:applied.error??null,intent:applied.error?null:intent,
