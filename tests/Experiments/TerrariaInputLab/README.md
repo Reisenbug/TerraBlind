@@ -50,6 +50,16 @@ Continuous movement can use a JavaScript policy instead of repeated model calls.
 
 连续行动可以由模型一次生成 JavaScript 控制脚本。脚本每 tick 读取 Bot 的位置、速度、尺寸和地形，输出基础输入。回执记录实际终点、移动 tick 数、跳跃输入次数和第一次起跳的位置。启动器每个任务只提取一次示范的按键变化和轨迹采样，原始逐 tick 记录仍可读取。
 
+## Jev per-tick control / Jev 逐 tick 控制
+
+Build and enable `InputLabProbe` alongside TerraBlind in an isolated client save directory. Copy a naturally generated world to `Worlds/Checks.wld`, set `TB_TICK_LAB` to an empty directory and supply `TYPESAFE_API_KEY`. Launch with `-inputlabjev`. The client creates a disposable local character and asks Jev to move six tiles east from spawn on the original terrain.
+
+在独立存档目录加载 `InputLabProbe` 和 TerraBlind。复制一份自然生成的世界到 `Worlds/Checks.wld`，设置空目录 `TB_TICK_LAB` 和 `TYPESAFE_API_KEY`，用 `-inputlabjev` 启动。实验以临时本地角色出生，从原始地形出发向右走六格。
+
+`TickInput` defines the keyboard, mouse and hotbar state for one tick. This trial offers release, left, right, jump and right plus jump. The client waits for one answer, advances one 1/60-second simulation tick, and records the choice, position and wall-clock latency in `frames.jsonl`. It exits when the character reaches the goal, after 90 ticks, or on a decision error.
+
+`TickInput` 定义单 tick 的键盘、鼠标和快捷栏状态。本次任务给 Jev 五种候选：松键、左、右、跳、右加跳。每次拿到答案才推进一帧，`frames.jsonl` 记录所选输入、位置和现实等待时间。达到目标、累计 90 tick 或决策出错时结束，结果写入 `jev-tick.json`。
+
 ## Mirrored slopes / 镜像斜坡
 
 `../InputLabProbe` is the isolated client fixture. Build it into a temporary save directory and enable it alongside TerraBlind. Put a copy of a world at `Worlds/Checks.wld`, set `TB_INPUT_LAB` to a fresh absolute path, and launch with `-inputlabprobe`. It writes `probe.json` with the actor IDs, travel distance, wood count, and the four ground/elevated placement results. The saved world retains both slopes and clears the test placements.
