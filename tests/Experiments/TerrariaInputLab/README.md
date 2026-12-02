@@ -60,9 +60,17 @@ Build and enable `InputLabProbe` alongside TerraBlind in an isolated client save
 
 `TickInput` 定义单 tick 的键盘、鼠标和快捷栏状态。每次拿到答案才推进一帧，`frames.jsonl` 记录所选输入、位置和现实等待时间。完成、死亡、累计 180 个决策 tick 或决策出错时退出，结果写入 `jev-tick.json`。
 
-Set `TB_TICK_SCENARIO=double-jump` or `TB_TICK_SCENARIO=platform` to try a natural ledge. The probe selects original terrain, places the test character on a lower surface and measures an ordinary jump before equipping a Cloud in a Bottle or supplying wooden platforms in slot 4. `site.json` records the terrain and `first-request.json` records the initial question and options. Keep the client focused during the run.
+Set `TB_TICK_SCENARIO=double-jump` or `TB_TICK_SCENARIO=platform` to try a natural ledge. The probe selects original terrain, places the test character on a lower surface and measures an ordinary jump before equipping a Cloud in a Bottle or supplying wooden platforms in slot 4. `site.json` records the terrain and `first-request.json` records the initial question and options. The experiment can run with the client in the background.
 
-设置 `TB_TICK_SCENARIO=double-jump` 或 `TB_TICK_SCENARIO=platform` 可试自然高台。实验从原图挑选落脚点，先记录普通跳跃高度，再给二段跳饰品或在快捷栏第 4 格放入木平台。`site.json` 保存现场地形，`first-request.json` 保存第一次提问和选项。运行时保持实验客户端在前台。
+设置 `TB_TICK_SCENARIO=double-jump` 或 `TB_TICK_SCENARIO=platform` 可试自然高台。实验从原图挑选落脚点，先记录普通跳跃高度，再给二段跳饰品或在快捷栏第 4 格放入木平台。`site.json` 保存现场地形，`first-request.json` 保存第一次提问和选项。实验客户端可以在后台运行。
+
+Add `-inputlablookahead` to the double-jump trial to send eight real-engine input replays to Jev as landing summaries. The client applies the selected sequence one tick at a time and replans if its position differs from the prediction by more than two pixels.
+
+二段跳实验加上 `-inputlablookahead` 后，把八条真实引擎按键序列的落点结果交给 Jev。游戏逐帧执行选中的序列，实际位置偏离推演超过 2 像素时重新推演。
+
+Use `-inputlabhidden` to start with the experiment window hidden. `frames.jsonl` records whether the window had focus for each executed tick.
+
+加上 `-inputlabhidden` 可隐藏实验窗口。`frames.jsonl` 记录每个执行 tick 的窗口焦点状态。
 
 ## Mirrored slopes / 镜像斜坡
 

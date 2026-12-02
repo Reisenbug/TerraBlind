@@ -4,12 +4,14 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Xna.Framework;
+using MonoMod.Cil;
 using Terraria;
 using Terraria.ID;
 using Terraria.IO;
@@ -46,6 +48,16 @@ public sealed class JevTickProbe : ModSystem
     private float baselineMinFeet;
     private bool rodePlatform;
     private readonly HashSet<Point> placedPlatforms = new();
+    private JumpLookahead lookahead;
+    private Task<JumpLookahead.Plan[]> forecast;
+    private JumpLookahead.Plan[] plans;
+    private JumpLookahead.Plan plan;
+    private int planFrame, forecastDecisions;
+    private int backgroundFrames;
+    private bool hideWindow;
+
+    [DllImport("SDL2", CallingConvention = CallingConvention.Cdecl)]
+    private static extern void SDL_HideWindow(IntPtr window);
 
     public override void Load()
     {
@@ -55,26 +67,54 @@ public sealed class JevTickProbe : ModSystem
         scenario = Environment.GetEnvironmentVariable("TB_TICK_SCENARIO") ?? "walk";
         if (scenario is not ("walk" or "double-jump" or "platform"))
             throw new InvalidOperationException("Use walk, double-jump or platform for TB_TICK_SCENARIO.");
+        if (scenario == "double-jump" && Terraria.Program.LaunchParameters.ContainsKey("-inputlablookahead"))
+            lookahead = new JumpLookahead();
+        hideWindow = Terraria.Program.LaunchParameters.ContainsKey("-inputlabhidden");
         Directory.CreateDirectory(root);
         http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+        IL_Main.DoUpdate += AllowBackgroundInput;
         On_Main.Update += Update;
     }
 
     public override void Unload()
     {
         On_Main.Update -= Update;
+        IL_Main.DoUpdate -= AllowBackgroundInput;
         http?.Dispose();
+        lookahead?.Dispose();
     }
 
     public override void PostUpdateInput() => current?.Apply(previous);
 
+    private void AllowBackgroundInput(ILContext il)
+    {
+        var cursor = new ILCursor(il);
+        if (!cursor.TryGotoNext(MoveType.After, instruction => instruction.MatchStsfld<Main>("hasFocus")))
+            throw new InvalidOperationException("Input Lab could not find Terraria's single-player focus check.");
+        cursor.EmitDelegate<Action>(() =>
+        {
+            if (opened && !Main.gameMenu) Main.hasFocus = true;
+        });
+    }
+
+    private static void UpdateClient(On_Main.orig_Update original, Main game, GameTime time)
+    {
+        try { original(game, time); }
+        finally { Main.hasFocus = game.IsActive; }
+    }
+
     private void Update(On_Main.orig_Update original, Main game, GameTime time)
     {
         if (finished) return;
+        if (hideWindow)
+        {
+            hideWindow = false;
+            SDL_HideWindow(game.Window.Handle);
+        }
         if (Main.gameMenu || !opened || warmup < 8)
         {
             uint beforeWarmup = Main.GameUpdateCount;
-            original(game, time);
+            UpdateClient(original, game, time);
             if (!opened && Main.menuMode == 0)
             {
                 opened = true;
@@ -100,8 +140,6 @@ public sealed class JevTickProbe : ModSystem
             }
             return;
         }
-        if (!game.IsActive) return;
-
         var player = Main.LocalPlayer;
         if (ledge != null && baselineTicks < 56)
         {
@@ -117,11 +155,18 @@ public sealed class JevTickProbe : ModSystem
                 : player.dead ? "died" : "frame_limit");
             return;
         }
-        if (pending == null)
+        if (plan != null)
         {
             observedTick = Main.GameUpdateCount;
+            ExecutePlanTick(original, game, player, plan.Id, 0, null);
+            return;
+        }
+        if (pending == null)
+        {
+            if (lookahead != null && !PrepareForecast(game, player)) return;
+            observedTick = Main.GameUpdateCount;
             requestedAt = Stopwatch.GetTimestamp();
-            candidates = Candidates(player);
+            if (lookahead == null) candidates = Candidates(player);
             var request = Request(player);
             if (frame == 0)
                 File.WriteAllText(Path.Combine(root, "first-request.json"), request.ToJsonString());
@@ -134,6 +179,16 @@ public sealed class JevTickProbe : ModSystem
         try { answer = pending.GetAwaiter().GetResult(); }
         catch (Exception error) { Finish(game, error.GetBaseException().Message); return; }
         string choice = answer["answers"]?["input"]?["choice"]?.ToString();
+        if (lookahead != null && Array.Find(plans, option => option.Id == choice) is { } selectedPlan
+            && selectedPlan.Frames.Count > 0)
+        {
+            plan = selectedPlan;
+            planFrame = 0;
+            forecast = null;
+            pending = null;
+            ExecutePlanTick(original, game, player, choice, waitMs, answer["elapsed_ms"]);
+            return;
+        }
         var selected = Array.Find(candidates, option => option.Id == choice);
         if (selected.Input == null)
         {
@@ -141,18 +196,60 @@ public sealed class JevTickProbe : ModSystem
             return;
         }
 
+        pending = null;
+        ApplyDecisionTick(original, game, player, selected.Input, choice, waitMs, answer["elapsed_ms"]);
+    }
+
+    private bool PrepareForecast(Main game, Player player)
+    {
+        if (forecast == null)
+        {
+            if (++forecastDecisions > 12) { Finish(game, "lookahead_replan_limit"); return false; }
+            try { forecast = lookahead.Forecast(ModLoader.GetMod("TerraBlind"), player, ledge, previous?.Jump == true); }
+            catch (Exception error) { Finish(game, error.GetBaseException().Message); }
+            return false;
+        }
+        if (!forecast.IsCompleted) return false;
+        try
+        {
+            plans = forecast.GetAwaiter().GetResult();
+            candidates = plans.Where(p => p.Frames.Count > 0)
+                .Select(p => (p.Id, p.Description, InputFromKeys(p.Keys[0]))).ToArray();
+            if (candidates.Length >= 2) return true;
+            Finish(game, "insufficient_forecasts");
+        }
+        catch (Exception error) { Finish(game, error.GetBaseException().Message); }
+        return false;
+    }
+
+    private TickInput InputFromKeys(int keys) => new(new TickCursor(CursorSpace.World, goal, ledge.GoalFeetY),
+        Left: (keys & 1) != 0, Right: (keys & 2) != 0, Jump: (keys & 4) != 0);
+
+    private void ExecutePlanTick(On_Main.orig_Update original, Main game, Player player, string choice, double waitMs, JsonNode modelMs)
+    {
+        var expected = plan.Frames[planFrame];
+        ApplyDecisionTick(original, game, player, InputFromKeys(plan.Keys[planFrame]), choice, waitMs, modelMs, expected);
+        float error = Vector2.Distance(player.position, new Vector2(JumpLookahead.X(expected), JumpLookahead.Y(expected)));
+        if (++planFrame >= plan.Frames.Count || error > 2)
+            plan = null;
+    }
+
+    private void ApplyDecisionTick(On_Main.orig_Update original, Main game, Player player, TickInput input,
+        string choice, double waitMs, JsonNode modelMs, JsonNode expected = null)
+    {
         uint before = Main.GameUpdateCount;
+        bool windowFocused = game.IsActive;
         var position = player.Center;
         bool extraWasActive = player.GetJumpState(ExtraJump.CloudInABottle).Active;
         int platformsBefore = player.inventory[PlatformSlot - 1].stack;
-        Step(original, game, selected.Input);
-        pending = null;
+        Step(original, game, input);
         bool extraStarted = !extraWasActive && player.GetJumpState(ExtraJump.CloudInABottle).Active;
+        if (!windowFocused) backgroundFrames++;
         if (extraStarted) extraJumps++;
         Point? placedPlatform = null;
-        if (scenario == "platform" && selected.Input.UseItem && player.inventory[PlatformSlot - 1].stack < platformsBefore)
+        if (scenario == "platform" && input.UseItem && player.inventory[PlatformSlot - 1].stack < platformsBefore)
         {
-            var target = new Point((int)(selected.Input.Cursor.X / 16), (int)(selected.Input.Cursor.Y / 16));
+            var target = new Point((int)(input.Cursor.X / 16), (int)(input.Cursor.Y / 16));
             var tile = Main.tile[target.X, target.Y];
             if (tile.HasUnactuatedTile && tile.TileType == TileID.Platforms)
             {
@@ -166,8 +263,10 @@ public sealed class JevTickProbe : ModSystem
         rodePlatform |= onPlatform;
         var row = new
         {
-            frame = ++frame, observedTick, tickBefore = before, tickAfter = Main.GameUpdateCount,
-            waitMs, modelMs = answer["elapsed_ms"], choice, input = selected.Input,
+            frame = ++frame, observedTick, tickBefore = before, tickAfter = Main.GameUpdateCount, windowFocused,
+            waitMs, modelMs, choice, input,
+            predictedPositionError = expected == null ? (float?)null :
+                Vector2.Distance(player.position, new Vector2(JumpLookahead.X(expected), JumpLookahead.Y(expected))),
             extraStarted, onPlatform, placedPlatform, platformsBefore, platformsAfter = player.inventory[PlatformSlot - 1].stack,
             xBefore = position.X, yBefore = position.Y, xAfter = player.Center.X, yAfter = player.Center.Y
         };
@@ -180,7 +279,7 @@ public sealed class JevTickProbe : ModSystem
     {
         current = input;
         simulationTime += TickDuration;
-        original(game, new GameTime(simulationTime, TickDuration));
+        UpdateClient(original, game, new GameTime(simulationTime, TickDuration));
         previous = current;
         current = null;
     }
@@ -274,7 +373,8 @@ public sealed class JevTickProbe : ModSystem
             hotbar = player.inventory.Take(10).Select((item, index) => new { slot = index + 1, item = item.Name, item.stack }),
             selectedSlot = player.selectedItem + 1, platformSites = scenario == "platform"
                 ? ledge.PlatformSites(player).Select(s => new { s.X, s.Y, s.InReach, s.Placed, topPixels = s.Y * 16 }) : null,
-            previousInput = previous, frame
+            previousInput = previous, frame,
+            forecasts = lookahead == null ? null : plans.Select(p => new { p.Id, p.Description, p.Facts })
         }, Json);
         var options = new JsonObject();
         foreach (var option in candidates) options[option.Id] = option.Description;
@@ -286,7 +386,9 @@ public sealed class JevTickProbe : ModSystem
                 ["input"] = new JsonObject
                 {
                     ["type"] = "choice",
-                    ["instructions"] = "Choose the next single tick of player inputs to reach the goal. In Terraria, positive X is right and positive Y is down. If goal.feetY is given, land on that ledge surface. Holding Jump extends ascent; releasing then pressing in the air activates an available Cloud in a Bottle jump. A wooden platform can attach to a wall and supports the character from above. Select it by hotbar slot, aim at an empty reachable tile, and press Use Item. The map starts at tile (x,y), one tile is 16 pixels, and rows run downward. '.' is open, '#' solid, '/' half block or slope, '-' platform, '~' liquid. Each option lasts one tick.",
+                    ["instructions"] = lookahead != null
+                        ? "Choose the simulated input sequence that lands the player on the goal ledge. Each forecast comes from Terraria running that sequence from the current state; goal_landing_frame gives the first actual simulated landing on the goal, or null if it did not land there. The live player will apply one tick at a time while its position matches the forecast. When several paths land on the goal, use the earliest landing."
+                        : "Choose the next single tick of player inputs to reach the goal. In Terraria, positive X is right and positive Y is down. If goal.feetY is given, land on that ledge surface. Holding Jump extends ascent; releasing then pressing in the air activates an available Cloud in a Bottle jump. A wooden platform can attach to a wall and supports the character from above. Select it by hotbar slot, aim at an empty reachable tile, and press Use Item. The map starts at tile (x,y), one tile is 16 pixels, and rows run downward. '.' is open, '#' solid, '/' half block or slope, '-' platform, '~' liquid. Each option lasts one tick.",
                     ["criteria"] = options
                 }
             }
@@ -320,7 +422,8 @@ public sealed class JevTickProbe : ModSystem
         var summary = new { world = Main.worldName, scenario, result, frames = frame, startX,
             endX = Main.LocalPlayer.Center.X, endFeetY = Main.LocalPlayer.Bottom.Y, goalX = goal, ledge,
             ordinaryJumpRisePixels = ledge == null ? (float?)null : ledge.StartFeetY - baselineMinFeet,
-            extraJumps, placedPlatforms = placedPlatforms.Count, rodePlatform, shine = Main.LocalPlayer.HasBuff(BuffID.Shine) };
+            extraJumps, placedPlatforms = placedPlatforms.Count, rodePlatform, shine = Main.LocalPlayer.HasBuff(BuffID.Shine),
+            forecastDecisions, backgroundFrames };
         File.WriteAllText(Path.Combine(root, "jev-tick.json"), JsonSerializer.Serialize(summary, Json));
         Console.WriteLine("INPUT_LAB_JEV_TICK " + JsonSerializer.Serialize(summary, Json));
         game.Exit();
