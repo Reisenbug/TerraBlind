@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -312,17 +313,61 @@ public sealed class CodexAgent : IDisposable
     public static string ResolveExecutable(string configured)
     {
         configured = string.IsNullOrWhiteSpace(configured) ? "codex" : configured.Trim();
-        if (configured != "codex") return configured;
+        bool windows = OperatingSystem.IsWindows();
+        if (configured != "codex")
+            return windows && IsWindowsNpmLauncher(configured)
+                ? WindowsNpmExecutable(configured, RuntimeInformation.OSArchitecture)
+                    ?? throw new FileNotFoundException("Could not find the Windows Codex binary for the npm launcher.")
+                : configured;
         string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         string[] known = { Environment.GetEnvironmentVariable("CODEX_HUD_CODEX_BIN"),
             Path.Combine(home, ".npm-global", "bin", "codex"), "/opt/homebrew/bin/codex", "/usr/local/bin/codex" };
-        foreach (string path in known) if (!string.IsNullOrEmpty(path) && File.Exists(path)) return NpmNativeExecutable(path);
+        foreach (string path in known)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) continue;
+            if (windows && IsWindowsNpmLauncher(path))
+            {
+                if (WindowsNpmExecutable(path, RuntimeInformation.OSArchitecture) is { } binary) return binary;
+                continue;
+            }
+            return NpmNativeExecutable(path);
+        }
         foreach (string directory in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))
         {
-            string path = Path.Combine(directory, OperatingSystem.IsWindows() ? "codex.exe" : "codex");
+            string path = Path.Combine(directory, windows ? "codex.exe" : "codex");
             if (File.Exists(path)) return NpmNativeExecutable(path);
+            if (windows && WindowsNpmExecutable(Path.Combine(directory, "codex.cmd"), RuntimeInformation.OSArchitecture) is { } binary)
+                return binary;
         }
+        if (windows && Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData) is { Length: > 0 } appData
+            && WindowsNpmExecutable(Path.Combine(appData, "npm", "codex.cmd"), RuntimeInformation.OSArchitecture) is { } installed)
+            return installed;
         throw new InvalidOperationException("未找到 Codex。请先安装并执行 codex login，或填写 Codex 可执行文件路径。");
+    }
+
+    static bool IsWindowsNpmLauncher(string path) => string.Equals(Path.GetFileName(path), "codex.cmd", StringComparison.OrdinalIgnoreCase);
+
+    internal static string WindowsNpmExecutable(string launcher, Architecture architecture)
+    {
+        if (!File.Exists(launcher)) return null;
+        string packages = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(launcher)), "node_modules", "@openai");
+        string root = Path.Combine(packages, "codex");
+        string Find(string platform, string target)
+        {
+            string relative = Path.Combine("vendor", target, "bin", "codex.exe");
+            foreach (string directory in new[] { Path.Combine(root, "node_modules", "@openai", platform), Path.Combine(packages, platform), root })
+            {
+                string path = Path.Combine(directory, relative);
+                if (File.Exists(path)) return path;
+            }
+            return null;
+        }
+        return architecture switch
+        {
+            Architecture.X64 => Find("codex-win32-x64", "x86_64-pc-windows-msvc"),
+            Architecture.Arm64 => Find("codex-win32-arm64", "aarch64-pc-windows-msvc") ?? Find("codex-win32-x64", "x86_64-pc-windows-msvc"),
+            _ => null
+        };
     }
 
     internal static string NpmNativeExecutable(string launcher)

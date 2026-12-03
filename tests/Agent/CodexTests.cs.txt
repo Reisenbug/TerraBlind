@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -309,6 +310,25 @@ static class CodexTests
             Check(CodexAgent.NpmNativeExecutable(launcher) == launcher,
                 "native resolution discarded a launcher without an installed native package");
             Check(CodexAgent.ResolveExecutable(launcher) == launcher, "explicit Codex launcher preference was overridden");
+
+            string windowsLauncher = Path.Combine(packageRoot, "codex.cmd");
+            string windowsPackages = Path.Combine(packageRoot, "node_modules", "@openai");
+            string armBinary = Path.Combine(windowsPackages, "codex", "node_modules", "@openai", "codex-win32-arm64",
+                "vendor", "aarch64-pc-windows-msvc", "bin", "codex.exe");
+            string x64Binary = Path.Combine(windowsPackages, "codex-win32-x64", "vendor", "x86_64-pc-windows-msvc", "bin", "codex.exe");
+            File.WriteAllText(windowsLauncher, "fixture npm shim");
+            Check(CodexAgent.WindowsNpmExecutable(windowsLauncher, Architecture.X64) == null, "npm shim alone was treated as an executable");
+            Directory.CreateDirectory(Path.GetDirectoryName(armBinary));
+            Directory.CreateDirectory(Path.GetDirectoryName(x64Binary));
+            File.WriteAllText(armBinary, "fixture ARM64 executable");
+            File.WriteAllText(x64Binary, "fixture x64 executable");
+            Check(CodexAgent.WindowsNpmExecutable(windowsLauncher, Architecture.Arm64) == armBinary
+                && CodexAgent.WindowsNpmExecutable(windowsLauncher, Architecture.X64) == x64Binary,
+                "Windows npm resolution did not select the correct native architecture");
+            File.Delete(armBinary);
+            Check(CodexAgent.WindowsNpmExecutable(windowsLauncher, Architecture.Arm64) == x64Binary,
+                "Windows ARM64 did not find the x64 npm build when installed under an x64 runtime");
+            Console.WriteLine("PASS: Windows Codex npm layout selects a native executable without launching a command shell");
         }
         finally { if (Directory.Exists(packageRoot)) Directory.Delete(packageRoot, true); }
         await PromptContinuity();
