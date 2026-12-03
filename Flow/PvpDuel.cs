@@ -92,7 +92,10 @@ public static partial class PvpDuel
         AgentTools.Stop();
         Movement = NewMovement();
         self.hostile = true;
-        NetMessage.SendData(MessageID.TogglePVP, number: self.whoAmI);
+        if (Main.netMode == NetmodeID.MultiplayerClient)
+            NetMessage.SendData(MessageID.TogglePVP, number: self.whoAmI);
+        else if (HostedBot.GetPlayer(target) == null)
+            HostedBot.ReturnInputToHuman();
         mode = weapons.ContainsKey("ranged") ? "ranged" : "melee";
         self.selectedItem = weapons[mode];
         aimKind = "velocity"; fireIntent = true; plannedType = self.HeldItem.type; plannedPrefix = self.HeldItem.prefix;
@@ -544,6 +547,8 @@ public static partial class PvpDuel
     {
         if (ExternalAction) return;
         if (!Active || self.dead || Main.player[Target].dead || waitingForRespawn || !AgentPermissions.Attack || !AgentPermissions.Dodge)
+        { ClearControls(self); return; }
+        if (!self.hostile || PlayerCombat.TargetReason(self, Target) != "")
         { ClearControls(self); return; }
         if (appliedSnapshot != null)
         {

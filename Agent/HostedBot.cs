@@ -243,6 +243,14 @@ public sealed class HostedBot : ModSystem
     }
 
     public static void ToggleView() => ToggleView(Player);
+
+    internal static void ReturnInputToHuman()
+    {
+        viewer = null;
+        piloting = false;
+        viewChosen = true;
+    }
+
     internal static void ToggleView(Player player)
     {
         var bot = Find(player);
