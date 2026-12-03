@@ -94,7 +94,8 @@ internal readonly struct DecisionBackend
                 "choice" when answer["choice"] is JsonValue c && c.TryGetValue<string>(out _)
                     => new JsonObject { ["type"] = "choice", ["choice"] = c.DeepClone(),
                         ["confidence"] = answer["confidence"]?.DeepClone(), ["probabilities"] = answer["probabilities"]?.DeepClone() },
-                _ => throw new ArgumentException("OpenAI Decisions refused or returned an invalid answer for " + name)
+                "refusal" => throw new ArgumentException("OpenAI Decisions refused to answer " + name),
+                _ => throw new ArgumentException("OpenAI Decisions returned an invalid answer for " + name)
             };
         }
         return new JsonObject { ["model"] = response["model"]?.DeepClone(), ["answers"] = answers }.ToJsonString();
