@@ -57,11 +57,9 @@ public sealed class AgentPanel : ModSystem
     public override void UpdateUI(GameTime time)
     {
         if (!Visible) { state?.Unfocus(); return; }
-        if (Multiplayer && state.Open && refreshAt != 0 && Main.GameUpdateCount >= refreshAt)
-        {
+        if (Multiplayer && state.Open && refreshAt != 0 && Main.GameUpdateCount >= refreshAt
+            && AgentNetwork.Request(-1, "list", fromPanel: true))
             refreshAt = 0;
-            Refresh();
-        }
         var mouse = (Main.mouseX, Main.mouseY, Main.mouseLeft);
         try
         {
@@ -103,7 +101,7 @@ public sealed class AgentPanel : ModSystem
         if (text == "已解除绑定并停止 AI。")
         {
             notice = T("Unbound.", "已解绑。");
-            refreshAt = Main.GameUpdateCount + 1;
+            ScheduleRosterRefresh();
             return true;
         }
         if (!text.StartsWith("AI[", StringComparison.Ordinal)) return false;
@@ -113,7 +111,7 @@ public sealed class AgentPanel : ModSystem
         if (content.StartsWith("流程=", StringComparison.Ordinal))
         {
             statuses[id] = content;
-            if (request == "bind") { notice = T("Refreshing owner…", "正在刷新绑定……"); refreshAt = Main.GameUpdateCount + 1; }
+            if (request == "bind") { notice = T("Refreshing owner…", "正在刷新绑定……"); ScheduleRosterRefresh(); }
             return request != "status";
         }
         if (content == "指令已交给内置 agent。")
@@ -138,6 +136,10 @@ public sealed class AgentPanel : ModSystem
 
     internal static void RequestTimeout() => notice = T("Server did not reply.", "服务器未回复。");
     internal static void Notice(string text) => notice = text;
+    internal static void ScheduleRosterRefresh()
+    {
+        if (refreshAt == 0) refreshAt = Main.GameUpdateCount + 1;
+    }
 
     static bool ReadRoster(string text)
     {
@@ -169,7 +171,12 @@ public sealed class AgentPanel : ModSystem
 
     static void Refresh()
     {
-        if (AgentNetwork.Request(-1, "list", fromPanel: true)) notice = T("Refreshing…", "正在刷新……");
+        if (AgentNetwork.Request(-1, "list", fromPanel: true))
+        {
+            refreshAt = 0;
+            notice = T("Refreshing…", "正在刷新……");
+        }
+        else ScheduleRosterRefresh();
     }
 
     sealed class PanelState : UIState

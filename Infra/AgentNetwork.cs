@@ -9,8 +9,9 @@ namespace TerraBlind
 {
 	public class AgentNetwork : ModSystem
 	{
-		enum Message : byte { Register, Request, Execute, Result, Reply, Unregister }
+		enum Message : byte { Register, Request, Execute, Result, Reply, Unregister, RosterChanged }
 		static readonly Dictionary<int, int> Owners = new();
+		static bool rosterChanged;
 		static bool _registered;
 		static int _owner = -1;
 		public static int OwnerPlayer => _owner;
@@ -45,7 +46,7 @@ namespace TerraBlind
 		}
 		static void Reset()
 		{
-			Owners.Clear(); _registered = false; _owner = -1;
+			Owners.Clear(); rosterChanged = false; _registered = false; _owner = -1;
 			_lastStatus = ""; _lastSent = 0;
 			_awaitingReply = false;
 			_requestAction = ""; _requestBot = -1; _fromPanel = false;
@@ -53,10 +54,11 @@ namespace TerraBlind
 		public static void Disconnect(int player)
 		{
 			if (Main.netMode != NetmodeID.Server) return;
-			Owners.Remove(player);
+			rosterChanged |= Owners.Remove(player);
 			foreach (int bot in new List<int>(Owners.Keys))
 				if (Owners[bot] == player)
 				{
+					rosterChanged = true;
 					Owners[bot] = -1; Execute(bot, -1, "stop");
 				}
 		}
@@ -67,13 +69,19 @@ namespace TerraBlind
 			{
 				foreach (int bot in new List<int>(Owners.Keys))
 				{
-					if (!Main.player[bot].active) { Owners.Remove(bot); continue; }
+					if (!Main.player[bot].active) { Owners.Remove(bot); rosterChanged = true; continue; }
 					int owner = Owners[bot];
 					if (owner >= 0 && !Main.player[owner].active)
 					{
+						rosterChanged = true;
 						Owners[bot] = -1;
 						Execute(bot, -1, "stop");
 					}
+				}
+				if (rosterChanged)
+				{
+					rosterChanged = false;
+					Packet(Message.RosterChanged).Send();
 				}
 				return;
 			}
@@ -158,13 +166,16 @@ namespace TerraBlind
 				{ Log($"reject inactive sender={sender}"); return; }
 				if (type == Message.Register)
 				{
-					Owners.TryAdd(sender, -1);
+					rosterChanged |= Owners.TryAdd(sender, -1);
 					return;
 				}
 				if (type == Message.Unregister)
 				{
-					if (Owners.Remove(sender, out int previousOwner) && previousOwner >= 0)
-						Reply(previousOwner, $"AI[{sender}] 已关闭 AI 身份并解除绑定。");
+					if (Owners.Remove(sender, out int previousOwner))
+					{
+						rosterChanged = true;
+						if (previousOwner >= 0) Reply(previousOwner, $"AI[{sender}] 已关闭 AI 身份并解除绑定。");
+					}
 					return;
 				}
 				if (type == Message.Result)
@@ -192,12 +203,14 @@ namespace TerraBlind
 				if (command == "bind" && current == -1)
 				{
 					Owners[bot] = sender;
+					rosterChanged = true;
 					Execute(bot, sender, "status");
 					return;
 				}
 				if (current != sender) { Reply(sender, "你没有绑定此 AI。"); return; }
 				if (command == "unbind")
 				{
+					rosterChanged = true;
 					Owners[bot] = -1; Execute(bot, -1, "stop");
 					Reply(sender, "已解除绑定并停止 AI。"); return;
 				}
@@ -205,6 +218,8 @@ namespace TerraBlind
 				return;
 			}
 			if (Main.netMode != NetmodeID.MultiplayerClient) return;
+			if (type == Message.RosterChanged && !Config.I.AiClient)
+				Main.QueueMainThreadAction(AgentPanel.ScheduleRosterRefresh);
 			if (type == Message.Reply)
 			{
 				string text = reader.ReadString();

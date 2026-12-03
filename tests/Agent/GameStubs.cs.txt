@@ -658,6 +658,8 @@ namespace TerraBlind
     }
     public static class AgentPanel
     {
+        public static int RosterRefreshes;
+        public static void ScheduleRosterRefresh() => RosterRefreshes++;
         public static void Record(int bot, bool sent, string text) { }
         public static bool MatchesReply(string text, string request, int bot) => true;
         public static bool Receive(string text, string request) => false;

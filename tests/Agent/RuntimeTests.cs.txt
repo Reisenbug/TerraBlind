@@ -4945,6 +4945,7 @@ static class RuntimeTests
             await TestNetwork();
             TestRoleSwitch();
             TestExplicitOwner();
+            TestAutomaticRosterRefresh();
             AgentPermissions.Dodge = AgentPermissions.Attack = false;
             Agent.OnWorldUnload();
             Check(AgentPermissions.Dodge && AgentPermissions.Attack, "world unload did not reset permissions");
@@ -7741,14 +7742,15 @@ static class RuntimeTests
             Check(ModPacket.Sent.Count == 0, "AI registration automatically bound to a player");
             Game.player[0].name = "Reisenberg";
             network.PostUpdateEverything();
-            Check(ModPacket.Sent.Count == 0, "a player name triggered automatic binding");
+            Check(ModPacket.Sent.All(packet => packet.Data[0] != 2), "a player name triggered automatic binding");
             Request(0, "bind");
             using (var reader = new BinaryReader(new MemoryStream(ModPacket.Sent.Last().Data)))
                 Check(reader.ReadByte() == 2 && reader.ReadInt32() == 0 && reader.ReadString() == "status", "explicit binding did not claim the AI");
             Request(0, "unbind");
             int sent = ModPacket.Sent.Count;
             network.PostUpdateEverything();
-            Check(ModPacket.Sent.Count == sent, "manual unbind was immediately overridden");
+            Check(ModPacket.Sent.Skip(sent).All(packet => packet.Data[0] != 2), "manual unbind was immediately overridden");
+            sent = ModPacket.Sent.Count;
             Receive(5, 1, _ => { }); Receive(0, 1, _ => { });
             Check(ModPacket.Sent.Count == sent, "registering again bypassed explicit binding");
             Request(0, "bind");
@@ -7758,7 +7760,7 @@ static class RuntimeTests
                 Check(reader.ReadByte() == 2 && reader.ReadInt32() == -1 && reader.ReadString() == "stop", "owner disconnect did not stop AI");
             sent = ModPacket.Sent.Count;
             Game.player[0].active = true; network.PostUpdateEverything();
-            Check(ModPacket.Sent.Count == sent, "owner reconnect automatically reclaimed the AI");
+            Check(ModPacket.Sent.Skip(sent).All(packet => packet.Data[0] != 2), "owner reconnect automatically reclaimed the AI");
             Request(0, "bind");
             using (var reader = new BinaryReader(new MemoryStream(ModPacket.Sent.Last().Data)))
                 Check(reader.ReadByte() == 2 && reader.ReadInt32() == 0 && reader.ReadString() == "status", "owner could not rebind after reconnecting");
@@ -7769,6 +7771,44 @@ static class RuntimeTests
             Game.netMode = NetmodeID.SinglePlayer; Game.dedServ = false;
         }
         Console.WriteLine("PASS: multiplayer ownership requires explicit binding on registration and after disconnect");
+    }
+
+    static void TestAutomaticRosterRefresh()
+    {
+        var network = new AgentNetwork();
+        var mode = (Game.netMode, Game.dedServ, Config.I.AiClient);
+        try
+        {
+            Game.netMode = NetmodeID.Server; Game.dedServ = true;
+            network.OnWorldLoad();
+            Game.player[0].active = Game.player[1].active = true;
+            ModPacket.Sent.Clear();
+            Request(0, "list");
+            using (var reader = new BinaryReader(new MemoryStream(ModPacket.Sent.Last().Data)))
+                Check(reader.ReadByte() == 4 && reader.ReadString() == "没有 AI 在线。", "fixture did not request the roster before AI registration");
+            Receive(0, 1, _ => { });
+            network.PostUpdateEverything();
+            var update = ModPacket.Sent.Last();
+            Check(update.Recipient == -1 && update.Data.SequenceEqual(new byte[] { 6 }), "late registration did not announce the roster change");
+            int count = ModPacket.Sent.Count;
+            Receive(0, 1, _ => { });
+            network.PostUpdateEverything();
+            Check(ModPacket.Sent.Count == count, "duplicate registration sent a redundant roster update");
+            Game.netMode = NetmodeID.MultiplayerClient; Game.dedServ = false; Config.I.AiClient = false;
+            Check(AgentNetwork.Request(1, "task status", fromPanel: true), "task request could not start");
+            int refreshes = AgentPanel.RosterRefreshes;
+            Receive(6, 256, _ => { });
+            Check(AgentPanel.RosterRefreshes == refreshes + 1 && !AgentNetwork.Request(-1, "list", fromPanel: true),
+                "roster update was lost or replaced a pending command");
+            Receive(4, 256, writer => writer.Write("AI[1] 指令已交给内置 agent。"));
+            Check(AgentNetwork.Request(-1, "list", fromPanel: true), "the panel could not refresh after the command reply");
+        }
+        finally
+        {
+            network.OnWorldLoad();
+            (Game.netMode, Game.dedServ, Config.I.AiClient) = mode;
+        }
+        Console.WriteLine("PASS: late AI registration refreshes the multiplayer roster without replacing pending requests");
     }
 
     static async Task TestPvp()
