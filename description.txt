@@ -12,5 +12,8 @@ For single-player, choose local Codex or a tool-calling API in the mod config. I
 
 This is a preview build. Try it in a fresh world and keep a backup of your saves. Model usage goes to the service account you configure. Longer tasks depend on terrain, equipment and the model you use.
 
+感谢 Erky 和 ErkySSC 的 Bot 设计参考。
+Thanks to Erky and ErkySSC for the bot design reference.
+
 Guide / 玩家指南
 https://github.com/Reisenbug/TerraBlind/blob/HEAD/docs/PLAYING.md
