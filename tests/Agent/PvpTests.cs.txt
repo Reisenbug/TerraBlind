@@ -104,6 +104,19 @@ static class PvpTests
             Check(self.controlRight && PvpDuel.Active, "live-valid direction expired solely after 90 frames");
             PvpDuel.Stop(); slowFollowup.SetResult(new("m1", "ranged"));
 
+            using var refusalHttp = new HttpClient(new DecisionHandler { RefusePlan = true });
+            var refused = await PvpTactics.Choose(refusalHttp, new DecisionBackend("fake-key", openAi: true), scene, default);
+            Check(refused == null, "OpenAI refusal produced a PvP action");
+            int refusalRequests = 0;
+            Check(Start((_, _) => Task.FromResult(++refusalRequests == 2 ? refused
+                : new PvpTactics.Decision("m1", "ranged"))), "refusal duel failed to start");
+            PvpDuel.Tick(self); PvpDuel.Tick(self); PvpDuel.Tick(self);
+            Check(refusalRequests == 3 && PvpDuel.Active && PvpDuel.Decisions == 1 && self.controlRight,
+                "refusal stopped the duel, overwrote the last movement, or delayed the next request");
+            PvpDuel.Tick(self);
+            Check(PvpDuel.Decisions == 2 && PvpDuel.Active, "next valid PvP decision was not applied");
+            PvpDuel.Stop();
+
             JsonObject observed = null;
             Check(Start((state, _) => { observed = state; return Task.FromResult(new PvpTactics.Decision("m0", "ranged")); }), "observation duel start failed");
             PvpDuel.Tick(self);
@@ -278,11 +291,15 @@ static class PvpTests
         public JsonObject Request;
         public string Choice = "retreat";
         public string Mode = "ranged";
+        public bool RefusePlan;
         public Func<JsonObject, string> ModeForState;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
             Check(request.Headers.Authorization?.Parameter == "fake-key", "Jev authentication missing");
             Request = JsonNode.Parse(await request.Content.ReadAsStringAsync(token)).AsObject();
+            if (RefusePlan)
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                    { Content = new StringContent("""{"answers":[{"name":"plan","type":"refusal"}]}""") };
             string mode = ModeForState?.Invoke(Request["state"].AsObject()) ?? Mode;
             string selected = Request["state"]["plans"].AsObject().FirstOrDefault(pair => pair.Value["move"].ToString() == Choice
                 && pair.Value["weapon"].ToString() == mode).Key ?? "invalid";

@@ -73,7 +73,7 @@ internal readonly struct DecisionBackend
         return request;
     }
 
-    internal string NormalizeResponse(string text)
+    internal string NormalizeResponse(string text, string skipRefusalFor = null)
     {
         if (!UsesOpenAi) return text;
         var response = JsonNode.Parse(text).AsObject();
@@ -86,6 +86,7 @@ internal readonly struct DecisionBackend
                 || answers.ContainsKey(name))
                 throw new ArgumentException("OpenAI Decisions returned an invalid answer name.");
             string type = answer["type"]?.ToString();
+            if (type == "refusal" && name == skipRefusalFor) return null;
             answers[name] = type switch
             {
                 "predicate" when answer["probability"] is JsonValue p && p.TryGetValue<double>(out double probability)

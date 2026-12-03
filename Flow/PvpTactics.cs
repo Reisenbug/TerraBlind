@@ -163,7 +163,9 @@ public static class PvpTactics
         using var request = backend.Request(body.ToJsonString());
         using var response = await http.SendAsync(request, token);
         if (!response.IsSuccessStatusCode) throw new InvalidOperationException($"{backend.Provider} HTTP {(int)response.StatusCode}");
-        var result = JsonNode.Parse(backend.NormalizeResponse(await response.Content.ReadAsStringAsync(token)));
+        var normalized = backend.NormalizeResponse(await response.Content.ReadAsStringAsync(token), skipRefusalFor: "plan");
+        if (normalized == null) return null;
+        var result = JsonNode.Parse(normalized);
         string selected = result?["answers"]?["plan"]?["choice"]?.GetValue<string>();
         if (selected == null || !plans.ContainsKey(selected)) throw new InvalidOperationException("Jev 未返回有效联合方案。");
         DiagLog.Write($"[pvp-plan] selected={selected} candidates={chosen.Count}/{candidates.Count} confidence={result?["answers"]?["plan"]?["confidence"]}");

@@ -402,49 +402,54 @@ public static partial class PvpDuel
             try
             {
                 var result = pending.GetAwaiter().GetResult();
-                if (!options.TryGetValue(result.Move, out var selected))
-                    throw new InvalidOperationException("invalid_choice");
-                bool fresh = requestRevision == Directive.Revision;
-                if (fresh)
+                if (result == null)
+                    DiagLog.Write($"[pvp] decision_refused_skipped ms={requestClock.ElapsedMilliseconds}");
+                else
                 {
-                    if (result.Cover && offeredCover is CoverCell cover)
+                    if (!options.TryGetValue(result.Move, out var selected))
+                        throw new InvalidOperationException("invalid_choice");
+                    bool fresh = requestRevision == Directive.Revision;
+                    if (fresh)
                     {
-                        if (TryPlaceCover(self, target, cover))
+                        if (result.Cover && offeredCover is CoverCell cover)
                         {
-                            Decisions++;
-                            return;
+                            if (TryPlaceCover(self, target, cover))
+                            {
+                                Decisions++;
+                                return;
+                            }
+                            if (self.itemAnimation > 0 || self.itemTime > 0)
+                            {
+                                queuedCover = cover;
+                                coverRevision = Directive.Revision;
+                                coverQueueDeadline = Main.GameUpdateCount + (ulong)Math.Clamp(Math.Max(self.itemAnimation, self.itemTime) + 3, 4, 60);
+                                pending = null;
+                                Decisions++;
+                                return;
+                            }
+                            coverRetryTick = Main.GameUpdateCount + 30;
                         }
-                        if (self.itemAnimation > 0 || self.itemTime > 0)
+                        if (moveSequence != 0)
+                            DiagLog.Write($"[pvp-move] session={Session} sequence={moveSequence} state=observed " +
+                                $"from={moveFrom} to={self.Center} reason={movementReason} shot_clear={lastAimClear}");
+                        intent = selected.Intent; appliedSnapshot = requestSnapshot;
+                        moveSequence = requestSnapshot.Sequence;
+                        moveFrom = self.Center;
+                        DiagLog.Write($"[pvp-move] session={Session} sequence={moveSequence} state=issued " +
+                            $"at={moveFrom} move={intent} anchor={selected.HookTarget}");
+                        fireIntent = result.Fire && requestItems.TryGetValue(result.WeaponMode, out var itemRef)
+                            && weapons.TryGetValue(result.WeaponMode, out int currentSlot) && currentSlot == itemRef.Slot
+                            && self.inventory[currentSlot].type == itemRef.Type && self.inventory[currentSlot].prefix == itemRef.Prefix;
+                        if (fireIntent)
                         {
-                            queuedCover = cover;
-                            coverRevision = Directive.Revision;
-                            coverQueueDeadline = Main.GameUpdateCount + (ulong)Math.Clamp(Math.Max(self.itemAnimation, self.itemTime) + 3, 4, 60);
-                            pending = null;
-                            Decisions++;
-                            return;
+                            mode = result.WeaponMode; plannedType = self.inventory[weapons[mode]].type;
+                            plannedPrefix = self.inventory[weapons[mode]].prefix;
                         }
-                        coverRetryTick = Main.GameUpdateCount + 30;
+                        aimKind = result.Aim;
+                        choiceAge = 0; Decisions++;
                     }
-                    if (moveSequence != 0)
-                        DiagLog.Write($"[pvp-move] session={Session} sequence={moveSequence} state=observed " +
-                            $"from={moveFrom} to={self.Center} reason={movementReason} shot_clear={lastAimClear}");
-                    intent = selected.Intent; appliedSnapshot = requestSnapshot;
-                    moveSequence = requestSnapshot.Sequence;
-                    moveFrom = self.Center;
-                    DiagLog.Write($"[pvp-move] session={Session} sequence={moveSequence} state=issued " +
-                        $"at={moveFrom} move={intent} anchor={selected.HookTarget}");
-                    fireIntent = result.Fire && requestItems.TryGetValue(result.WeaponMode, out var itemRef)
-                        && weapons.TryGetValue(result.WeaponMode, out int currentSlot) && currentSlot == itemRef.Slot
-                        && self.inventory[currentSlot].type == itemRef.Type && self.inventory[currentSlot].prefix == itemRef.Prefix;
-                    if (fireIntent)
-                    {
-                        mode = result.WeaponMode; plannedType = self.inventory[weapons[mode]].type;
-                        plannedPrefix = self.inventory[weapons[mode]].prefix;
-                    }
-                    aimKind = result.Aim;
-                    choiceAge = 0; Decisions++;
+                    DiagLog.Write($"[pvp] choice={result.Move} mode={result.WeaponMode} accepted={fresh} ms={requestClock.ElapsedMilliseconds} self_delta={Vector2.Distance(self.Center, requestSelf):0} target_delta={Vector2.Distance(target.Center, requestTarget):0} attack_available={weapons.ContainsKey(result.WeaponMode)}");
                 }
-                DiagLog.Write($"[pvp] choice={result.Move} mode={result.WeaponMode} accepted={fresh} ms={requestClock.ElapsedMilliseconds} self_delta={Vector2.Distance(self.Center, requestSelf):0} target_delta={Vector2.Distance(target.Center, requestTarget):0} attack_available={weapons.ContainsKey(result.WeaponMode)}");
             }
             catch (Exception ex)
             {
