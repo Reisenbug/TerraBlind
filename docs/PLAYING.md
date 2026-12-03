@@ -11,6 +11,11 @@
 3. 在模组配置中选一种后端。本机 Codex 需要安装并登录 Codex CLI。使用 API 时关闭「使用 Codex 后端」，填写支持工具调用的 Key、Base URL 和模型。比如 DeepSeek 可填写 `https://api.deepseek.com` 和 `deepseek-flash`。战斗快速决策的服务另行配置，见[项目首页](../README.md#jev-如何参与战斗)。
 4. 进入新建的单人世界，点右下角 **AI → 创建 Bot（Add Bot）**。点面板底部的 **Message…**，输入「跟我走，我停下时就在附近等我」，按 Enter 或点 **Send**。文字出现在对话区后，走几步再停下来观察。
 
+### 费用和发送的数据
+
+- 模型用量计入你配置的服务账户。一条游戏指令可能触发多次模型请求。战斗等功能用到的快速决策服务有自己的用量。费用和额度以对应服务的账户页面为准。
+- 模型服务会收到 Bot 的指令、相关对话和工具返回的游戏信息，例如背包与附近地形。本机 Codex 由本机 CLI 发起模型请求。分享游戏日志前，先检查其中是否含有你的对话或其他私人信息。
+
 ### 一起玩
 
 - **发指令**。直接说你希望它干什么。多个 Bot 可用面板顶部 **‹ / ›** 切换。任务示例是「下这个洞，沿途标一下箱子，等我一起开」。
@@ -34,6 +39,11 @@
 2. Put the package in the `Mods` folder in your tModLoader save directory, enable the mod, and reload mods.
 3. Choose a backend in the mod config. Local Codex requires an installed and signed-in Codex CLI. For an API backend, turn off **Use Codex backend**, then enter the key, base URL and a model that supports tool calls. For example, use `https://api.deepseek.com` and `deepseek-flash` for DeepSeek. Fast combat decisions use a separate service described in the [project README](../README.md#jev-driven-combat).
 4. Enter a new single-player world and click **AI → Add Bot** at the bottom right. In **Message…**, type “Follow me, and stay nearby when I stop.” Press Enter or click **Send**. When the message appears, walk a short distance and stop to see how the bot follows.
+
+### Usage and data
+
+- Model usage goes to the service account you configure. A single in-game instruction can make several model requests. The separate decision service used for features such as combat has its own usage. Check each service's account page for pricing and limits.
+- Model services can receive your bot instructions, relevant conversation and game data returned by tools, such as inventory and nearby terrain. In local Codex mode, the CLI on your computer makes the model requests. Check game logs for private messages or other personal information before sharing them.
 
 ### Play together
 

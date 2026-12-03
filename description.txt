@@ -2,7 +2,7 @@
 
 单人模式下，在模组配置里选择本机 Codex 或支持工具调用的 API。进游戏后点右下角 AI，选择 Add Bot，再在面板底部发消息。用 Camera 看 Bot、Control 接管、Stop 停止当前任务。保存并退出后，Bot 随世界保存。
 
-这是测试版。建议先在新世界试用，开始前留一份存档备份。复杂任务的表现会随地形、装备和使用的模型变化。
+这是测试版。建议先在新世界试用，开始前留一份存档备份。模型用量计入你配置的服务账户。复杂任务的表现会随地形、装备和使用的模型变化。
 
 ---
 
@@ -10,7 +10,7 @@ Bring an AI teammate into Terraria. Ask it to follow you, gather supplies or len
 
 For single-player, choose local Codex or a tool-calling API in the mod config. In a world, open AI at the bottom right, choose Add Bot and send a message. Use Camera to watch the bot, Control to take over, and Stop to end its current task. Save & Exit saves the bot with the world.
 
-This is a preview build. Try it in a fresh world and keep a backup of your saves. Longer tasks depend on terrain, equipment and the model you use.
+This is a preview build. Try it in a fresh world and keep a backup of your saves. Model usage goes to the service account you configure. Longer tasks depend on terrain, equipment and the model you use.
 
 Guide / 玩家指南
 https://github.com/Reisenbug/TerraBlind/blob/HEAD/docs/PLAYING.md
