@@ -173,12 +173,14 @@ public sealed class AgentPanel : ModSystem
         static readonly Color Ink = new(17, 25, 43, 250);
         static readonly Color Frame = new(84, 111, 156);
         static readonly Color Accent = new(79, 168, 155);
-        const int PanelWidth = 378, PanelHeight = 446;
+        const int PanelWidth = 378, PanelHeight = 446, ChatBottom = 381;
         UIPanel window, chatSurface, removalConfirm;
         UIText headline, healthText, taskText, status, decisionText, decisionBasis, removalTitle;
         HealthBar healthBar;
         UITextPanel<string> binding, toggle, view, remove, previous, next, pilot, add, teleport, opacityButton;
         UIList chat;
+        UIScrollbar chatScrollbar;
+        (bool Task, bool Decision, bool Basis)? summaryLayout;
         DraftField draft;
         Player removalTarget;
         int selected = -1, shownBot = int.MinValue, shownVersion = -1;
@@ -279,10 +281,10 @@ public sealed class AgentPanel : ModSystem
             window.Append(chatSurface);
             chat = new UIList { ListPadding = 5, ManualSortMethod = _ => { } };
             Place(chat, 0, 0, 318, 143);
-            var scrollbar = new UIScrollbar();
-            Place(scrollbar, 321, 0, 15, 143);
-            chat.SetScrollbar(scrollbar);
-            chatSurface.Append(chat); chatSurface.Append(scrollbar);
+            chatScrollbar = new UIScrollbar();
+            Place(chatScrollbar, 321, 0, 15, 143);
+            chat.SetScrollbar(chatScrollbar);
+            chatSurface.Append(chat); chatSurface.Append(chatScrollbar);
             draft = new DraftField(Send);
             Place(draft, 0, 390, 264, 31); window.Append(draft);
             Button(window, T("Send", "发送"), 272, 392, 81, Send, new Color(40, 100, 91));
@@ -537,8 +539,6 @@ public sealed class AgentPanel : ModSystem
                 decision = label + " · " + T(report.Description, report.DescriptionZh ?? report.Description);
                 basis = T(report.Basis, report.BasisZh);
             }
-            if (decision.Length > 0 && basis.Length == 0)
-                basis = T("The decision model returned a choice only.", "模型只返回了选项。");
             if (activity != lastActivity || decision != lastDecision)
             {
                 highlightUntil = now + 1500;
@@ -551,6 +551,30 @@ public sealed class AgentPanel : ModSystem
             decisionText.SetText(decision);
             decisionText.TextColor = new Color(235, 207, 136);
             decisionBasis.SetText(basis);
+            LayoutSummary(task != null, decision.Length != 0, !string.IsNullOrEmpty(basis));
+        }
+
+        void LayoutSummary(bool hasTask, bool hasDecision, bool hasBasis)
+        {
+            var layout = (hasTask, hasDecision, hasBasis);
+            if (summaryLayout == layout) return;
+            summaryLayout = layout;
+            int y = 117 + (hasTask ? 21 : 0);
+            status.Top.Set(y, 0);
+            y += 21;
+            decisionText.Top.Set(y, 0);
+            if (hasDecision) y += 21;
+            decisionBasis.Top.Set(y, 0);
+            if (hasBasis) y += 34;
+            int top = y + 8;
+            float scroll = chat.ViewPosition;
+            bool atBottom = scroll >= chat.GetTotalHeight() - chat.GetInnerDimensions().Height - 8;
+            chatSurface.Top.Set(top, 0);
+            chatSurface.Height.Set(ChatBottom - top, 0);
+            chat.Height.Set(ChatBottom - top - 16, 0);
+            chatScrollbar.Height.Set(ChatBottom - top - 16, 0);
+            window.Recalculate();
+            chat.ViewPosition = atBottom ? chat.GetTotalHeight() : scroll;
         }
 
         static (string, string) InventoryDecision(JsonObject receipt)

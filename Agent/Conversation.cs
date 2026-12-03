@@ -25,9 +25,13 @@ public sealed class AgentConversation
         string system, JsonArray tools, Func<string, JsonObject, CancellationToken, Task<string>> execute,
         Action<string> say, CancellationToken token)
     {
-        var backend = (baseUrl.TrimEnd('/'), apiKey, model);
+        var backend = (Url: baseUrl.TrimEnd('/'), Key: apiKey, Model: model);
         if (_backend != backend) Reset();
         _backend = backend;
+        string url = backend.Url;
+        if (!url.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase)) url += "/chat/completions";
+        bool deepSeek = Uri.TryCreate(url, UriKind.Absolute, out var endpoint) && endpoint.Host == "api.deepseek.com";
+        bool acceptsImages = !deepSeek || !string.Equals(model, "deepseek-v4-pro", StringComparison.OrdinalIgnoreCase);
         _history.Add(new JsonObject { ["role"] = "user", ["content"] = input });
         try
         {
@@ -39,9 +43,6 @@ public sealed class AgentConversation
                 {
                     ["model"] = model, ["messages"] = messages, ["tools"] = tools.DeepClone()
                 };
-                string url = baseUrl.TrimEnd('/');
-                if (!url.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase))
-                    url += "/chat/completions";
                 using var request = new HttpRequestMessage(HttpMethod.Post, url);
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
                 request.Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json");
@@ -56,6 +57,8 @@ public sealed class AgentConversation
                 var message = root?["choices"]?[0]?["message"] as JsonObject
                     ?? throw new InvalidOperationException("模型响应缺少 choices[0].message。");
                 var entry = new JsonObject { ["role"] = "assistant", ["content"] = message["content"]?.DeepClone() };
+                if (deepSeek && message["reasoning_content"] is JsonValue reasoning && reasoning.TryGetValue<string>(out _))
+                    entry["reasoning_content"] = reasoning.DeepClone();
                 var calls = message["tool_calls"] as JsonArray;
                 if (calls?.Count > 0) entry["tool_calls"] = calls.DeepClone();
                 _history.Add(entry);
@@ -85,9 +88,19 @@ public sealed class AgentConversation
                     }
                     catch (OperationCanceledException) { throw; }
                     catch (Exception ex) { result = new JsonObject { ["error"] = ex.Message }.ToJsonString(); }
+                    if (AgentImages.ReturnsImage(name) && JsonNode.Parse(result) is JsonObject observed
+                        && AgentImages.Take(observed) is string image)
+                    {
+                        if (acceptsImages)
+                            mapImages.Add(new JsonObject { ["type"] = "image_url", ["image_url"] = new JsonObject { ["url"] = image } });
+                        else
+                        {
+                            observed.Remove("image_id");
+                            observed["image_omitted"] = "model_has_no_vision";
+                            result = observed.ToJsonString();
+                        }
+                    }
                     _history.Add(ToolResult(id, result));
-                    if (AgentImages.ReturnsImage(name) && AgentImages.Take(JsonNode.Parse(result)) is string image)
-                        mapImages.Add(new JsonObject { ["type"] = "image_url", ["image_url"] = new JsonObject { ["url"] = image } });
                 }
                 if (mapImages.Count > 0)
                 {

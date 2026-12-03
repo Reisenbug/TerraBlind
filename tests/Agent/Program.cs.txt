@@ -164,6 +164,7 @@ static class Tests
         catch (AgentBudgetExceededException ex) { Check(ex.Message.Contains("40"), "budget failure lacks limit"); }
         Check(handler.Requests.Count - requestCount == 40, "turn budget not enforced");
         Console.WriteLine("PASS: dialogue filtering and bounded task loop");
+        await DeepSeekToolRounds();
         CatalogTests.Run();
         await ScriptTests.Run();
         await ActionTests.Run();
@@ -180,6 +181,48 @@ static class Tests
         await WatchTests.Run();
         SurfaceBiomeTests.Run();
         Console.WriteLine("AGENT_CHECKS_COMPLETE groups=94");
+    }
+
+    static async Task DeepSeekToolRounds()
+    {
+        var handler = new FakeHandler();
+        using var http = new HttpClient(handler);
+        var agent = new AgentConversation(http);
+        var spoken = new List<string>();
+        var schemas = (JsonArray)Tools.DeepClone();
+        schemas.Add(JsonNode.Parse("""{"type":"function","function":{"name":"terrain_map","parameters":{"type":"object"}}}"""));
+        Task<string> Map(string tool, JsonObject args, CancellationToken token) => Task.FromResult(new JsonObject
+        {
+            ["image_id"] = AgentImages.Register(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }),
+            ["width"] = 8
+        }.ToJsonString());
+
+        foreach (string model in new[] { "deepseek-v4-pro", "deepseek-flash" })
+        {
+            var next = JsonNode.Parse(Reply(ToolCall("map", "terrain_map", "{}")));
+            next["choices"][0]["message"]["reasoning_content"] = "opaque continuation A";
+            var final = JsonNode.Parse(Reply());
+            final["choices"][0]["message"]["reasoning_content"] = "opaque continuation B";
+            handler.Responses.Enqueue(next.ToJsonString());
+            handler.Responses.Enqueue(final.ToJsonString());
+            handler.Responses.Enqueue(Reply());
+            await agent.RunAsync("地图", "https://api.deepseek.com", "test-key", model, "system", schemas, Map, spoken.Add, default);
+            var messages = handler.Requests.Last()["messages"].AsArray();
+            var result = JsonNode.Parse(messages.First(message => message?["role"]?.ToString() == "tool")["content"].ToString());
+            Check(messages.Any(message => message?["reasoning_content"]?.ToString() == "opaque continuation A"),
+                "DeepSeek tool round lost the continuation");
+            Check(messages.Any(message => message?["content"] is JsonArray) == (model == "deepseek-flash")
+                && (result["image_omitted"] != null) == (model == "deepseek-v4-pro") && result["width"]?.GetValue<int>() == 8,
+                "DeepSeek image handling lost the expected model capability or the tool evidence");
+            await agent.RunAsync("继续", "https://api.deepseek.com", "test-key", model, "system", schemas, Map, spoken.Add, default);
+            Check(handler.Requests.Last()["messages"].AsArray().Any(message => message?["reasoning_content"]?.ToString() == "opaque continuation B"),
+                "DeepSeek follow-up lost the continuation from a reply without a tool call");
+        }
+        handler.Responses.Enqueue(Reply());
+        await agent.RunAsync("切换", "http://localhost/v1", "test-key", "test-model", "system", schemas, Map, spoken.Add, default);
+        Check(!handler.Requests.Last().ToJsonString().Contains("opaque continuation"), "provider switch leaked DeepSeek history");
+        Check(spoken.All(message => !message.Contains("opaque continuation")), "DeepSeek continuation was posted in chat");
+        Console.WriteLine("DEEPSEEK_TOOL_ROUNDS_PASS models=2 uses_live_model=false");
     }
 
     sealed class FakeHandler : HttpMessageHandler
