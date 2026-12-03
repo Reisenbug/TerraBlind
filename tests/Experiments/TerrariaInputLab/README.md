@@ -76,6 +76,10 @@ Use `-inputlabhidden` to start with the experiment window hidden. `frames.jsonl`
 
 加上 `-inputlabhidden` 可隐藏实验窗口。`frames.jsonl` 记录每个执行 tick 的窗口焦点状态。
 
+Set `TB_WATER_RESCUE=baseline` or `controller` with `TB_TICK_SCENARIO=walk` to compare the existing navigation tool against retaining the navigation destination through a manual Recall Potion input. This mode runs at the normal game clock. Set `TB_WATER_DEEP=1` for deep water without construction supplies and `TB_WATER_CRITICAL=1` for one starting HP. Use separate copies of the same natural world for the two runs. `water-trial.json` records actual surfacing, recall and route restart.
+
+设置 `TB_TICK_SCENARIO=walk` 和 `TB_WATER_RESCUE=baseline` 或 `controller`，对照旧导航与「用原版输入回城后续接原目标」。游戏以正常时钟运行。`TB_WATER_DEEP=1` 选深水场景且只给回忆药水，`TB_WATER_CRITICAL=1` 将起始生命设为一滴。两组各用同一自然世界的独立副本，结果写入 `water-trial.json`。
+
 ## Mirrored slopes / 镜像斜坡
 
 `../InputLabProbe` is the isolated client fixture. Build it into a temporary save directory and enable it alongside TerraBlind. Put a copy of a world at `Worlds/Checks.wld`, set `TB_INPUT_LAB` to a fresh absolute path, and launch with `-inputlabprobe`. It writes `probe.json` with the actor IDs, travel distance, wood count, and the four ground/elevated placement results. The saved world retains both slopes and clears the test placements.

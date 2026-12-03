@@ -57,6 +57,7 @@ public sealed class JevTickProbe : ModSystem
     private int backgroundFrames;
     private bool hideWindow;
     private int nanoJevPort;
+    private WaterRescueTrial water;
 
     [DllImport("SDL2", CallingConvention = CallingConvention.Cdecl)]
     private static extern void SDL_HideWindow(IntPtr window);
@@ -80,6 +81,13 @@ public sealed class JevTickProbe : ModSystem
         {
             Timeout = TimeSpan.FromSeconds(20)
         };
+        if (Environment.GetEnvironmentVariable("TB_WATER_RESCUE") is string waterMode)
+        {
+            if (waterMode is not ("baseline" or "controller"))
+                throw new InvalidOperationException("TB_WATER_RESCUE must be baseline or controller.");
+            water = new WaterRescueTrial(root, waterMode, Environment.GetEnvironmentVariable("TB_WATER_DEEP") == "1",
+                Environment.GetEnvironmentVariable("TB_WATER_CRITICAL") == "1", http);
+        }
         IL_Main.DoUpdate += AllowBackgroundInput;
         On_Main.Update += Update;
     }
@@ -90,6 +98,7 @@ public sealed class JevTickProbe : ModSystem
         IL_Main.DoUpdate -= AllowBackgroundInput;
         http?.Dispose();
         lookahead?.Dispose();
+        water?.Dispose();
     }
 
     public override void PostUpdateInput() => current?.Apply(previous);
@@ -136,6 +145,7 @@ public sealed class JevTickProbe : ModSystem
                 Main.autoPause = false;
                 Main.musicVolume = 0f;
                 Main.LocalPlayer.AddBuff(BuffID.Shine, 36000);
+                if (water != null && !water.Setup(Main.LocalPlayer)) { Finish(game, "natural_water_site_not_found"); return; }
                 startX = Main.LocalPlayer.Center.X;
                 goal = startX + 6 * 16;
                 simulationTime = time.TotalGameTime;
@@ -149,6 +159,19 @@ public sealed class JevTickProbe : ModSystem
             return;
         }
         var player = Main.LocalPlayer;
+        if (water != null)
+        {
+            try
+            {
+                current = water.Next(player);
+                UpdateClient(original, game, time);
+                previous = current;
+                current = null;
+                if (water.Observe(player)) { finished = true; game.Exit(); }
+            }
+            catch (Exception error) { Finish(game, error.GetBaseException().Message); }
+            return;
+        }
         if (ledge != null && baselineTicks < 56)
         {
             Baseline(original, game, player);
