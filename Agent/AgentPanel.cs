@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
@@ -47,6 +49,7 @@ public sealed class AgentPanel : ModSystem
 
     public override void OnWorldUnload()
     {
+        state?.CancelApiCheck();
         state?.Close();
         bots.Clear(); messages.Clear(); statuses.Clear(); notice = ""; refreshAt = 0; unread = false; messageVersion++;
     }
@@ -179,6 +182,9 @@ public sealed class AgentPanel : ModSystem
         UIText headline, healthText, taskText, status, decisionText, decisionBasis, removalTitle;
         HealthBar healthBar;
         UITextPanel<string> binding, toggle, view, remove, previous, next, pilot, add, teleport, opacityButton, pauseResume;
+        UITextPanel<string> apiCheckButton;
+        Task<string> apiCheck;
+        CancellationTokenSource apiCheckCancellation;
         UIList chat;
         UIScrollbar chatScrollbar;
         (bool Task, bool Decision, bool Basis, bool PauseControl)? summaryLayout;
@@ -237,6 +243,11 @@ public sealed class AgentPanel : ModSystem
             Place(healthBar, 2, 33, 146, 8);
             healthText = new UIText("", .72f) { TextOriginX = 0, TextColor = new Color(180, 210, 222), IgnoresMouseInteraction = true };
             Place(healthText, 156, 28, 106, 18);
+            healthText.DynamicallyScaleDownToWidth = true;
+            apiCheckButton = Button(window, T("Test API", "测试 API"), 180, 26, 79, StartApiCheck);
+            apiCheckButton.Height.Set(21, 0);
+            apiCheckButton.SetPadding(0);
+            apiCheckButton.OnMouseOver += (_, _) => Main.instance.MouseText(T("Sends one test request to the selected API.", "向当前 API 发送一次测试请求。"));
             var copyInfo = Button(window, T("Copy info", "复制信息"), 264, 26, 89, CopySupportInfo);
             copyInfo.Height.Set(21, 0);
             copyInfo.SetPadding(0);
@@ -318,6 +329,23 @@ public sealed class AgentPanel : ModSystem
             Platform.Get<IClipboard>().Value = SupportInfo();
             notice = T("Copied version and mod details.", "已复制版本和模组信息。");
             refreshActivityAt = 0;
+        }
+
+        void StartApiCheck()
+        {
+            if (Multiplayer || Config.I.AgentUseCodex || apiCheck != null) return;
+            apiCheckCancellation = new CancellationTokenSource();
+            notice = T("Testing API…", "正在测试 API…");
+            apiCheck = NativeAgent.CheckApi(Language.ActiveCulture.Name == "zh-Hans", apiCheckCancellation.Token);
+            refreshActivityAt = 0;
+        }
+
+        public void CancelApiCheck()
+        {
+            apiCheckCancellation?.Cancel();
+            apiCheckCancellation?.Dispose();
+            apiCheckCancellation = null;
+            apiCheck = null;
         }
 
         static string SupportInfo()
@@ -473,6 +501,17 @@ public sealed class AgentPanel : ModSystem
                 }
             }
             base.Update(time);
+            if (apiCheck is { IsCompleted: true } checkedApi)
+            {
+                string result = checkedApi.IsCompletedSuccessfully ? checkedApi.Result
+                    : T("API test failed. Check the selected profile.", "API 测试失败，请检查所选配置。");
+                _ = checkedApi.Exception;
+                if (!string.IsNullOrEmpty(result)) notice = result;
+                apiCheckCancellation.Dispose();
+                apiCheckCancellation = null;
+                apiCheck = null;
+                refreshActivityAt = 0;
+            }
             if (!Open)
             {
                 string activity = Multiplayer ? "" : CompactStatus();
@@ -487,7 +526,17 @@ public sealed class AgentPanel : ModSystem
             headline.SetText(hosted?.name ?? bot?.Name ?? (Multiplayer ? T("Online AI", "在线 AI") : "TerraBlind"));
             var player = Multiplayer ? null : hosted ?? Main.LocalPlayer;
             healthBar.Ratio = player == null ? 0f : Math.Clamp(player.statLife / (float)Math.Max(1, player.statLifeMax2), 0f, 1f);
-            healthText.Left.Set(player == null ? 2 : 156, 0);
+            bool showApiCheck = !Multiplayer && Config.I.AgentEnabled && !Config.I.AgentUseCodex;
+            SetVisible(apiCheckButton, showApiCheck);
+            int healthLeft = player == null ? 2 : showApiCheck ? 98 : 156;
+            if (healthText.Left.Pixels != healthLeft)
+            {
+                healthBar.Width.Set(showApiCheck ? 88 : 146, 0);
+                healthText.Left.Set(healthLeft, 0);
+                healthText.Width.Set(showApiCheck ? 78 : 106, 0);
+                healthBar.Recalculate();
+                healthText.Recalculate();
+            }
             healthText.SetText(player != null ? $"{player.statLife} / {player.statLifeMax2} HP" : bot == null ? ""
                 : bot.Owner < 0 ? T("Unbound", "未绑定")
                 : bot.Owner == Main.myPlayer ? T("Bound to you", "已绑定给你") : T("Bound", "已绑定"));

@@ -4,6 +4,7 @@ using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -52,6 +53,55 @@ public sealed class AgentConversation
 
     public void Reset() => _history.Clear();
 
+    internal async Task<string> CheckApi(AgentApiSettings settings, bool chinese, CancellationToken token)
+    {
+        if (settings.Issue != AgentApiIssue.None) return AgentApiSettings.Message(settings.Issue, chinese);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(15));
+        var payload = new JsonObject
+        {
+            ["model"] = settings.Model,
+            ["messages"] = JsonNode.Parse("""[{"role":"user","content":"Call the check_connection function now."}]"""),
+            ["tools"] = JsonNode.Parse("""[{"type":"function","function":{"name":"check_connection","description":"Confirm tool calling works.","parameters":{"type":"object","properties":{}}}}]""")
+        };
+        try
+        {
+            using var request = CreateRequest(ApiUrl(settings.Url), settings.Key, payload);
+            using var response = await Send(request, timeout.Token).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode) return ApiError((int)response.StatusCode, chinese).Message;
+            var root = JsonNode.Parse(await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false));
+            if (root is JsonObject && root["choices"] is JsonArray { Count: > 0 } choices && choices[0] is JsonObject choice
+                && choice["message"] is JsonObject message)
+                return message["tool_calls"] is JsonArray calls && calls.Any(call => call is JsonObject toolCall
+                    && toolCall["function"] is JsonObject function && function["name"]?.ToString() == "check_connection")
+                    ? (chinese ? "API 连接成功，工具调用正常。" : "API connected. Tool calls work.")
+                    : (chinese ? "API 已连接，模型未返回测试工具调用。" : "API connected. The model skipped the test tool call.");
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        { return chinese ? "API 请求超时，请检查网络。" : "API request timed out. Check your connection."; }
+        catch (TimeoutException)
+        { return chinese ? "API 请求超时，请检查网络。" : "API request timed out. Check your connection."; }
+        catch (OperationCanceledException) { return ""; }
+        catch (Exception error) when (error is HttpRequestException || error.InnerException is HttpRequestException)
+        { return chinese ? "无法访问 API，请检查地址和网络。" : "Could not reach the API. Check the Base URL and network."; }
+        catch (FormatException)
+        { return chinese ? "API 设置格式有误，请检查地址和密钥。" : "Check the format of the Base URL and API key."; }
+        catch (JsonException) { }
+        return chinese ? "API 响应格式错误，请检查 Base URL。" : "Unexpected API response. Check the Base URL.";
+    }
+
+    static string ApiUrl(string baseUrl)
+    {
+        string url = baseUrl.TrimEnd('/');
+        return url.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase) ? url : url + "/chat/completions";
+    }
+
+    static HttpRequestMessage CreateRequest(string url, string key, JsonObject payload) => new(HttpMethod.Post, url)
+    {
+        Headers = { Authorization = new AuthenticationHeaderValue("Bearer", key) },
+        Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json")
+    };
+
     public async Task RunAsync(string input, string baseUrl, string apiKey, string model,
         string system, JsonArray tools, Func<string, JsonObject, CancellationToken, Task<string>> execute,
         Action<string> say, CancellationToken token)
@@ -59,8 +109,7 @@ public sealed class AgentConversation
         var backend = (Url: baseUrl.TrimEnd('/'), Key: apiKey, Model: model);
         if (_backend != backend) Reset();
         _backend = backend;
-        string url = backend.Url;
-        if (!url.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase)) url += "/chat/completions";
+        string url = ApiUrl(backend.Url);
         bool deepSeek = Uri.TryCreate(url, UriKind.Absolute, out var endpoint) && endpoint.Host == "api.deepseek.com";
         bool acceptsImages = !deepSeek || !string.Equals(model, "deepseek-v4-pro", StringComparison.OrdinalIgnoreCase);
         _history.Add(new JsonObject { ["role"] = "user", ["content"] = input });
@@ -74,9 +123,7 @@ public sealed class AgentConversation
                 {
                     ["model"] = model, ["messages"] = messages, ["tools"] = tools.DeepClone()
                 };
-                using var request = new HttpRequestMessage(HttpMethod.Post, url);
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
-                request.Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json");
+                using var request = CreateRequest(url, apiKey, payload);
                 using var response = await Send(request, token).ConfigureAwait(false);
                 if (!response.IsSuccessStatusCode)
                     throw ApiError((int)response.StatusCode);
@@ -153,7 +200,16 @@ public sealed class AgentConversation
         { throw new InvalidOperationException("Could not reach the Agent API. Check the Base URL and network connection.", error); }
     }
 
-    static InvalidOperationException ApiError(int status) => new($"Agent API HTTP {status}. " + (status switch
+    static InvalidOperationException ApiError(int status, bool chinese = false) => new($"Agent API HTTP {status}. " + (chinese ? status switch
+    {
+        400 => "确认模型支持 Chat Completions 和工具调用。",
+        401 => "检查所选配置的 API Key。",
+        402 => "检查 API 服务账户余额。",
+        403 => "检查密钥是否有权使用该模型。",
+        404 => "检查所选配置的 Base URL 和模型名。",
+        429 => "稍后重试，并检查账户额度和请求频率。",
+        _ => "检查 API 配置和服务状态。"
+    } : status switch
     {
         400 => "Check that the selected model supports Chat Completions and tool calls.",
         401 => "Check the API key in the selected profile.",

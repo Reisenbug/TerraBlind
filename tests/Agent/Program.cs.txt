@@ -230,6 +230,26 @@ static class Tests
         handler.Failure = new TaskCanceledException("simulated transport timeout");
         try { await Run(); throw new Exception("transport timeout returned as completion"); }
         catch (TimeoutException error) { Check(error.Message.Contains("timed out"), "transport timeout lacked a player hint"); }
+        var api = new AgentApiSettings("test-key", "https://api.example.com/v1/", "test-model", AgentApiIssue.None);
+        int before = handler.Requests.Count;
+        Check((await agent.CheckApi(api with { Issue = AgentApiIssue.Key }, false, default)).Contains("API key")
+            && handler.Requests.Count == before, "API probe sent a request without a configured key");
+        handler.Failure = null;
+        handler.Error = false;
+        handler.Responses.Enqueue(Reply(ToolCall("fixture", "check_connection", "{}")));
+        Check((await agent.CheckApi(api, false, default)).Contains("Tool calls work"), "API probe rejected a valid tool call");
+        var probe = handler.Requests.Last();
+        Check(handler.Requests.Count == before + 1 && handler.Urls.Last() == "https://api.example.com/v1/chat/completions"
+            && probe["messages"].AsArray().Count == 1 && probe["tools"].AsArray().Count == 1
+            && probe["model"].ToString() == "test-model", "API probe sent extra requests or agent context");
+        handler.Responses.Enqueue(Reply());
+        Check((await agent.CheckApi(api, false, default)).Contains("skipped"), "API probe claimed a missing tool call worked");
+        handler.Responses.Enqueue("<html>not an API</html>");
+        Check((await agent.CheckApi(api, false, default)).Contains("Unexpected API response"), "API probe accepted a non-API endpoint");
+        handler.Error = true;
+        handler.ErrorStatus = HttpStatusCode.Unauthorized;
+        string denied = await agent.CheckApi(api, true, default);
+        Check(denied.Contains("401") && !denied.Contains("test-key"), "API probe leaked credentials in the error");
         Console.WriteLine("AGENT_API_SETUP_PASS model_calls=0");
     }
 

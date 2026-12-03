@@ -150,6 +150,9 @@ public class NativeAgent : ModSystem
         return result;
     }
 
+    internal static Task<string> CheckApi(bool chinese, CancellationToken token) =>
+        _instance._conversation.CheckApi(AgentApiSettings.Read(), chinese, token);
+
     public override void Load()
     {
         if (Main.dedServ) return;
