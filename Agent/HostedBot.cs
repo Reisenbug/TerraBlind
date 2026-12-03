@@ -30,6 +30,7 @@ public sealed class HostedBot : ModSystem
     static readonly List<Actor> bots = new();
     static Actor viewer, drawnPilot;
     static bool piloting, viewChosen;
+    static bool resolvingPvpHit;
     static int nextName;
 
     public static Player Player => bots.Count == 0 ? null : bots[0].Player;
@@ -50,6 +51,8 @@ public sealed class HostedBot : ModSystem
     {
         if (Main.dedServ) return;
         On_Player.Update += UpdateBot;
+        On_Player.Hurt_HurtInfo_bool += ResolveHostedPvpHit;
+        On_WorldGen.saveToonWhilePlaying += SaveHumanPlayer;
         On_Projectile.Update += UpdateProjectile;
         On_Projectile.Damage += RestoreProjectileActor;
         IL_Projectile.Damage += IncludeHostedProjectileTargets;
@@ -66,6 +69,8 @@ public sealed class HostedBot : ModSystem
         if (!Main.dedServ)
         {
             On_Player.Update -= UpdateBot;
+            On_Player.Hurt_HurtInfo_bool -= ResolveHostedPvpHit;
+            On_WorldGen.saveToonWhilePlaying -= SaveHumanPlayer;
             On_Projectile.Update -= UpdateProjectile;
             On_Projectile.Damage -= RestoreProjectileActor;
             IL_Projectile.Damage -= IncludeHostedProjectileTargets;
@@ -120,12 +125,14 @@ public sealed class HostedBot : ModSystem
     static SlotId PlayActorSound(On_SoundPlayer.orig_Play original, SoundPlayer player,
         in SoundStyle style, Vector2? position, SoundUpdateCallback callback)
     {
-        if (IsActor && !IsPiloted(Main.LocalPlayer)) return SlotId.Invalid;
+        if (IsActor && ViewedPlayer != Main.LocalPlayer && !resolvingPvpHit) return SlotId.Invalid;
         SoundStyle sound = style;
-        if (!Piloting || !position.HasValue || !Terraria.Program.IsMainThread)
+        var listener = resolvingPvpHit ? ViewedPlayer ?? Main.ActivePlayerFileData?.Player
+            : Piloting ? ViewedPlayer : null;
+        if (listener == null || !position.HasValue || !Terraria.Program.IsMainThread)
             return original(player, ref sound, position, callback);
         var camera = Main.screenPosition;
-        Main.screenPosition = CameraPosition(viewer.Player);
+        Main.screenPosition = CameraPosition(listener);
         try { return original(player, ref sound, position, callback); }
         finally { Main.screenPosition = camera; }
     }
@@ -320,6 +327,44 @@ public sealed class HostedBot : ModSystem
             finally { Main.hasFocus = focus; }
         }
         else original(player, slot);
+    }
+
+    static void ResolveHostedPvpHit(On_Player.orig_Hurt_HurtInfo_bool original, Player victim, Player.HurtInfo info, bool quiet)
+    {
+        var bot = Find(victim);
+        if (Main.netMode != NetmodeID.SinglePlayer || !info.PvP
+            || bot == null && GetPlayer(info.DamageSource.SourcePlayerIndex) == null)
+        {
+            original(victim, info, quiet);
+            return;
+        }
+
+        bool previous = resolvingPvpHit;
+        resolvingPvpHit = true;
+        try
+        {
+            original(victim, info, quiet);
+            // Vanilla applies damage to either player but only kills the current local player.
+            if (victim.dead || victim.statLife > 0 || victim.whoAmI == Main.myPlayer) return;
+
+            void Kill() => victim.KillMe(info.DamageSource, info.Damage, info.HitDirection, pvp: true);
+            if (bot != null)
+            {
+                RunAsActor(bot, Kill);
+                return;
+            }
+            int actor = Main.myPlayer;
+            Main.myPlayer = victim.whoAmI;
+            try { Kill(); }
+            finally { Main.myPlayer = actor; }
+        }
+        finally { resolvingPvpHit = previous; }
+    }
+
+    static void SaveHumanPlayer(On_WorldGen.orig_saveToonWhilePlaying original)
+    {
+        // A hosted actor is saved with the world; this routine writes the human's .plr.
+        if (!IsActor) original();
     }
 
     static void UpdateProjectile(On_Projectile.orig_Update original, Projectile projectile, int slot)
@@ -526,7 +571,7 @@ public sealed class HostedBotAudio : ModPlayer
 {
     public override void ModifyHurt(ref Player.HurtModifiers modifiers)
     {
-        if (HostedBot.IsHosted(Player) && !HostedBot.IsPiloted(Player))
+        if (!modifiers.PvP && HostedBot.IsHosted(Player) && HostedBot.ViewedPlayer != Player)
             modifiers.DisableSound();
     }
 }
