@@ -680,21 +680,31 @@ public sealed class AgentPanel : ModSystem
         public override void Update(GameTime time)
         {
             if (Main.mouseLeft && !ContainsPoint(new Vector2(Main.mouseX, Main.mouseY))) Unfocus();
-            if (focused && !Main.drawingPlayerChat && Main.hasFocus)
+            if (focused)
             {
                 PlayerInput.WritingText = true;
                 Main.CurrentInputTextTakerOverride = this;
+            }
+            base.Update(time);
+        }
+
+        protected override void DrawSelf(SpriteBatch batch)
+        {
+            if (focused && !Main.drawingPlayerChat && Main.hasFocus)
+            {
+                Main.CurrentInputTextTakerOverride = this;
+                PlayerInput.WritingText = true;
                 Main.instance.HandleIME();
                 draft = Main.GetInputText(draft);
                 if (draft.Length > 3900) draft = draft[..3900];
                 if (Main.inputTextEscape) { Main.inputTextEscape = false; Unfocus(); }
-                if (Main.inputTextEnter) { Main.inputTextEnter = false; send(); }
+                else if (Main.inputTextEnter) { Main.inputTextEnter = false; send(); }
             }
             BackgroundColor = Field;
             BorderColor = focused ? FocusBorder : FieldBorder;
             TextColor = draft.Length == 0 ? new Color(155, 177, 203) : Color.White;
             base.SetText(draft.Length == 0 ? T("Message…", "发消息……") : draft.Length > 28 ? "…" + draft[^28..] : draft);
-            base.Update(time);
+            base.DrawSelf(batch);
         }
     }
 }
