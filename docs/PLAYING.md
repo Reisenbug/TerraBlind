@@ -14,9 +14,9 @@
 ### 一起玩
 
 - **发指令**。直接说你希望它干什么。多个 Bot 可用面板顶部 **‹ / ›** 切换。任务示例是「下这个洞，沿途标一下箱子，等我一起开」。
-- **镜头和接管**。**Camera** 只切镜头。**Control** 切换到 Bot 的键鼠和背包，**Watch** 退出手动接管，**My View** 回到自己视角。需要先停下 Bot 的任务时，点 **Stop**。
+- **镜头和接管**。**Camera** 只切镜头。要接手一段操作时，先点 **Pause**，再用 **Control** 切换到 Bot 的键鼠和背包。用 **Watch** 退出手动接管，再点 **Resume** 把任务交回。**My View** 回到自己视角。**Stop** 会停下并清除这个 Bot 的待续指令。
 - **传送**。单人模式下，从面板选择 **Teleport to Bot**，或者在地图上点 Bot 头像。
-- **下次继续**。用游戏的「保存并退出」。Bot 随世界保存。回来后在消息框发 `resume` 或 `继续`，恢复该 Bot 的待续指令。
+- **下次继续**。用游戏的「保存并退出」。Bot 随世界保存。回来后选中 Bot，点 **Resume** 恢复待续指令。
 - **移除**。**Remove** 会让你选择掉落或销毁物品。要拿回 Bot 的装备、背包和个人储物，选 **Drop items**。
 - **联机**。单人面板用 **Add Bot** 创建本地队友。联机使用启用了 AI 客户端的角色，在面板选中后先点 **Bind**。具体设置见[联机命令](../Agent/README.md#上手)。
 
@@ -38,9 +38,9 @@
 ### Play together
 
 - **Give instructions.** Tell the bot what you want in your own words. Use **‹ / ›** to choose a bot when there are several. Try “Follow me into this cave and point out any chests we pass.”
-- **Watch or take control.** **Camera** switches the view. **Control** gives you the bot's keyboard, mouse and inventory. **Watch** ends manual control, and **My View** returns to your own view. Click **Stop** first when you want the task to stop.
+- **Watch or take control.** **Camera** switches the view. To handle something yourself, click **Pause**, then use **Control** to take over the bot's keyboard, mouse and inventory. Use **Watch** to end manual control and **Resume** to hand the task back. **My View** returns to your own view. **Stop** ends the task and clears this bot's pending instructions.
 - **Teleport.** In single-player, click **Teleport to Bot** or click the bot icon on the map.
-- **Continue next time.** Use the game's Save & Exit. The world saves the bot. After loading it again, send `resume` in the panel to resume a pending instruction.
+- **Continue next time.** Use the game's Save & Exit. The world saves the bot. After loading it again, select the bot and click **Resume** to continue a pending instruction.
 - **Remove a bot.** **Remove** asks whether to drop or destroy its items. Choose **Drop items** to recover gear, inventory and personal storage.
 - **Multiplayer.** **Add Bot** creates a local bot in single-player. In multiplayer, select an AI-enabled client in the panel and use **Bind**. See [multiplayer commands](../Agent/README.md#上手) for setup.
 

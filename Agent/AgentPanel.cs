@@ -178,10 +178,10 @@ public sealed class AgentPanel : ModSystem
         UIPanel window, chatSurface, removalConfirm;
         UIText headline, healthText, taskText, status, decisionText, decisionBasis, removalTitle;
         HealthBar healthBar;
-        UITextPanel<string> binding, toggle, view, remove, previous, next, pilot, add, teleport, opacityButton;
+        UITextPanel<string> binding, toggle, view, remove, previous, next, pilot, add, teleport, opacityButton, pauseResume;
         UIList chat;
         UIScrollbar chatScrollbar;
-        (bool Task, bool Decision, bool Basis)? summaryLayout;
+        (bool Task, bool Decision, bool Basis, bool PauseControl)? summaryLayout;
         DraftField draft;
         Player removalTarget;
         int selected = -1, shownBot = int.MinValue, shownVersion = -1;
@@ -274,6 +274,9 @@ public sealed class AgentPanel : ModSystem
             });
             taskText = SummaryLine(117);
             status = SummaryLine(138);
+            pauseResume = Button(window, T("Pause", "暂停"), 264, 137, 89, ToggleTaskPause);
+            pauseResume.Height.Set(21, 0);
+            pauseResume.SetPadding(0);
             decisionText = SummaryLine(159);
             decisionBasis = new UIText("", .73f) { TextOriginX = 0, IsWrapped = true, IgnoresMouseInteraction = true,
                 TextColor = new Color(202, 211, 224) };
@@ -406,6 +409,17 @@ public sealed class AgentPanel : ModSystem
             if (bot == null || bot.Owner >= 0 && bot.Owner != Main.myPlayer) return;
             if (AgentNetwork.Request(bot.Id, bot.Owner < 0 ? "bind" : "unbind", fromPanel: true))
                 notice = T("Waiting for server…", "等待服务器……");
+        }
+
+        void ToggleTaskPause()
+        {
+            if (Multiplayer || removalTarget != null || CurrentHosted is not { } player) return;
+            if (NativeAgent.CanPauseHostedWork(player))
+                NativeAgent.PauseHostedWork(player);
+            else if (NativeAgent.HasPausedHostedWork(player))
+                NativeAgent.Submit(player, "resume");
+            notice = "";
+            refreshActivityAt = 0;
         }
 
         void Send()
@@ -595,16 +609,23 @@ public sealed class AgentPanel : ModSystem
             decisionText.SetText(decision);
             decisionText.TextColor = new Color(235, 207, 136);
             decisionBasis.SetText(basis);
-            LayoutSummary(task != null, decision.Length != 0, !string.IsNullOrEmpty(basis));
+            bool canPause = hosted != null && NativeAgent.CanPauseHostedWork(hosted);
+            bool canResume = hosted != null && NativeAgent.HasPausedHostedWork(hosted);
+            SetVisible(pauseResume, canPause || canResume);
+            if (canPause || canResume)
+                pauseResume.SetText(canPause ? T("Pause", "暂停") : T("Resume", "继续"));
+            LayoutSummary(task != null, decision.Length != 0, !string.IsNullOrEmpty(basis), canPause || canResume);
         }
 
-        void LayoutSummary(bool hasTask, bool hasDecision, bool hasBasis)
+        void LayoutSummary(bool hasTask, bool hasDecision, bool hasBasis, bool hasPauseControl)
         {
-            var layout = (hasTask, hasDecision, hasBasis);
+            var layout = (hasTask, hasDecision, hasBasis, hasPauseControl);
             if (summaryLayout == layout) return;
             summaryLayout = layout;
             int y = 117 + (hasTask ? 21 : 0);
             status.Top.Set(y, 0);
+            status.Width.Set(hasPauseControl ? 255 : 349, 0);
+            pauseResume.Top.Set(y - 1, 0);
             y += 21;
             decisionText.Top.Set(y, 0);
             if (hasDecision) y += 21;

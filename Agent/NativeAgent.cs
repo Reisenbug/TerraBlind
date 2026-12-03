@@ -172,8 +172,45 @@ public class NativeAgent : ModSystem
     {
         if (player == hostedActor && Status != "idle") return Status;
         if (_instance?.hostedTasks.Any(task => task.Actor == player) == true) return "queued";
-        string id = HostedBot.Identity(player);
-        return id != null && _instance?.pausedHostedTasks.ContainsKey(id) == true ? "paused · /tb #" + player.whoAmI + " resume" : "idle";
+        return HasPausedHostedWork(player) ? "paused" : "idle";
+    }
+
+    internal static bool HasPausedHostedWork(Player player) => HostedBot.Identity(player) is { } id
+        && _instance?.pausedHostedTasks.ContainsKey(id) == true;
+
+    internal static bool CanPauseHostedWork(Player player) => _instance is { } self && HostedBot.Identity(player) != null
+        && ((player == hostedActor && self.ResumableHostedInstruction() != null)
+            || self.hostedTasks.Any(task => task.Actor == player));
+
+    internal static bool PauseHostedWork(Player player)
+    {
+        if (_instance is not { } self || HostedBot.Identity(player) is not { } id) return false;
+        string current = player == hostedActor ? self.ResumableHostedInstruction() : null;
+        var paused = new Queue<string>();
+        if (current != null) paused.Enqueue(current);
+        foreach (var task in self.hostedTasks.Where(task => task.Actor == player)) paused.Enqueue(task.Text);
+        if (paused.Count == 0) return false;
+        if (self.pausedHostedTasks.TryGetValue(id, out var previous))
+            foreach (string text in previous) paused.Enqueue(text);
+        self.pausedHostedTasks[id] = paused;
+        self.RemoveQueuedTasks(player);
+        if (current != null)
+            HostedBot.RunAsActor(player, () =>
+            {
+                self.SaveGoalDag();
+                self.Cancel();
+                self.hostedIntent = null;
+            });
+        return true;
+    }
+
+    string ResumableHostedInstruction()
+    {
+        if (hostedIntent == null || !(_pending != null
+            || _running?.IsCompleted == false && _cancel?.IsCancellationRequested == false
+            || AgentTools.Actions.HasActive || PvpDuel.Active || Status is "paused" or "needs_repair"))
+            return null;
+        return _goalOptions != null && _pending == null && _codex != null ? "/goal resume" : hostedIntent;
     }
 
     internal static Player CreateHostedBot()
@@ -234,6 +271,15 @@ public class NativeAgent : ModSystem
         var self = _instance;
         if (self == null) return;
         if (player != null && HostedBot.GetPlayer(player.whoAmI) != player) return;
+        if (player != null && text.Trim() is "stop" or "停止")
+        {
+            self.RemoveQueuedTasks(player);
+            self.pausedHostedTasks.Remove(HostedBot.Identity(player));
+            if (player == hostedActor)
+                HostedBot.RunAsActor(player, () => { self.Cancel(); self.hostedIntent = null; });
+            AgentPanel.Record(player.whoAmI, false, "Stopped.");
+            return;
+        }
         if (player != null && text.Trim() is "resume" or "继续")
         {
             string id = HostedBot.Identity(player);
@@ -250,12 +296,6 @@ public class NativeAgent : ModSystem
         }
         if (player != null && player != hostedActor)
         {
-            if (text.Trim() is "stop" or "停止")
-            {
-                self.RemoveQueuedTasks(player);
-                AgentPanel.Record(player.whoAmI, false, "Stopped.");
-                return;
-            }
             if (text.Trim() == "status")
             {
                 AgentPanel.Record(player.whoAmI, false, HostedStatus(player));
@@ -317,10 +357,8 @@ public class NativeAgent : ModSystem
             if (self.hostedInboxes.TryGetValue(id, out var inbox))
                 foreach (var note in inbox) notes.Add(new JsonObject { ["from"] = note.From, ["name"] = note.Name, ["text"] = note.Text });
             var tasks = new JsonArray();
-            if (HostedBot.Identity(hostedActor) == id && self.hostedIntent != null && (self._pending != null
-                || self._running?.IsCompleted == false && self._cancel?.IsCancellationRequested == false
-                || AgentTools.Actions.HasActive || Status is "paused" or "needs_repair"))
-                tasks.Add(self._goalOptions != null && self._pending == null && self._codex != null ? "/goal resume" : self.hostedIntent);
+            if (HostedBot.Identity(hostedActor) == id && self.ResumableHostedInstruction() is { } current)
+                tasks.Add(current);
             foreach (var task in self.hostedTasks.Where(task => HostedBot.Identity(task.Actor) == id)) tasks.Add(task.Text);
             if (self.pausedHostedTasks.TryGetValue(id, out var paused))
                 foreach (string task in paused) tasks.Add(task);
