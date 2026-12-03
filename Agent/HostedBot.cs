@@ -23,6 +23,7 @@ public sealed class HostedBot : ModSystem
         public readonly string SessionId = sessionId;
         public Item Cursor = new(), GuideItem = new(), ReforgeItem = new();
         public bool InventoryOpen;
+        public int BlackFade;
         public int AimX, AimY, TargetX, TargetY;
         public (bool Mouse, bool Gamepad, bool Showing, int X, int Y) SmartCursor;
     }
@@ -59,6 +60,8 @@ public sealed class HostedBot : ModSystem
         On_Dust.UpdateDust += UpdateViewedDust;
         On_SoundPlayer.Play += PlayActorSound;
         On_Main.Draw += DrawView;
+        On_Main.SetCameraLerp += SetViewedCameraLerp;
+        On_Lighting.Clear += ClearViewedLighting;
         On_Main.UpdateAudio += UpdateViewedAudio;
         On_Main.UpdateUIStates += UpdateUiAsBot;
         On_Main.DoUpdate_WhilePaused += UpdatePausedUiAsBot;
@@ -77,6 +80,8 @@ public sealed class HostedBot : ModSystem
             On_Dust.UpdateDust -= UpdateViewedDust;
             On_SoundPlayer.Play -= PlayActorSound;
             On_Main.Draw -= DrawView;
+            On_Main.SetCameraLerp -= SetViewedCameraLerp;
+            On_Lighting.Clear -= ClearViewedLighting;
             On_Main.UpdateAudio -= UpdateViewedAudio;
             On_Main.UpdateUIStates -= UpdateUiAsBot;
             On_Main.DoUpdate_WhilePaused -= UpdatePausedUiAsBot;
@@ -455,7 +460,8 @@ public sealed class HostedBot : ModSystem
 
     static void DrawView(On_Main.orig_Draw original, Main game, GameTime time)
     {
-        var pilot = Piloting && !Main.gameMenu ? viewer : null;
+        var view = Main.gameMenu ? null : viewer;
+        var pilot = Piloting ? view : null;
         bool switched = drawnPilot != pilot;
         drawnPilot = pilot;
 
@@ -473,7 +479,28 @@ public sealed class HostedBot : ModSystem
         }
 
         if (pilot != null) RunAsActor(pilot, Draw, nativeInput: true, keepCamera: true);
-        else Draw();
+        else if (view == null) Draw();
+        else
+        {
+            int fade = Main.BlackFadeIn;
+            Main.BlackFadeIn = view.BlackFade;
+            try { Draw(); }
+            finally
+            {
+                view.BlackFade = Main.BlackFadeIn;
+                Main.BlackFadeIn = fade;
+            }
+        }
+    }
+
+    static void SetViewedCameraLerp(On_Main.orig_SetCameraLerp original, float lerp, int time)
+    {
+        if (!IsActor || ViewedPlayer == Main.LocalPlayer) original(lerp, time);
+    }
+
+    static void ClearViewedLighting(On_Lighting.orig_Clear original)
+    {
+        if (!IsActor || ViewedPlayer == Main.LocalPlayer) original();
     }
 
     static void UpdateViewedAudio(On_Main.orig_UpdateAudio original, Main game)
@@ -506,6 +533,9 @@ public sealed class HostedBot : ModSystem
 
         int human = Main.myPlayer;
         var camera = Main.screenPosition;
+        bool viewed = viewer == bot;
+        var (fade, lastCamera, background, render) =
+            (Main.BlackFadeIn, Main.screenLastPosition, Main.instantBGTransitionCounter, Main.renderNow);
         var mouse = (Main.mouseX, Main.mouseY, Main.mouseLeft, Main.mouseRight);
         bool labBot = bot.Player == InputLabWorld.Bot;
         var rightRelease = Main.mouseRightRelease;
@@ -517,6 +547,7 @@ public sealed class HostedBot : ModSystem
         var target = (Terraria.Player.tileTargetX, Terraria.Player.tileTargetY);
         var reach = (Terraria.Player.tileRangeX, Terraria.Player.tileRangeY);
         Main.myPlayer = bot.Player.whoAmI;
+        Main.BlackFadeIn = viewed ? bot.BlackFade : 0;
         if (!nativeInput)
         {
             Main.screenPosition = CameraPosition(bot.Player);
@@ -539,6 +570,10 @@ public sealed class HostedBot : ModSystem
                 Main.SmartCursorShowing, Main.SmartCursorX, Main.SmartCursorY);
             Main.myPlayer = human;
             if (!keepCamera) Main.screenPosition = camera;
+            bot.BlackFade = viewed ? Main.BlackFadeIn : 0;
+            Main.BlackFadeIn = fade;
+            if (!viewed)
+                (Main.screenLastPosition, Main.instantBGTransitionCounter, Main.renderNow) = (lastCamera, background, render);
             (Main.mouseX, Main.mouseY, Main.mouseLeft, Main.mouseRight) = mouse;
             if (labBot) Main.mouseRightRelease = rightRelease;
             (Main.SmartCursorWanted_Mouse, Main.SmartCursorWanted_GamePad,
