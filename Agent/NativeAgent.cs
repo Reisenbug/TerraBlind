@@ -150,8 +150,9 @@ public class NativeAgent : ModSystem
         return result;
     }
 
-    internal static Task<string> CheckApi(bool chinese, CancellationToken token) =>
-        _instance._conversation.CheckApi(AgentApiSettings.Read(), chinese, token);
+    internal static Task<string> CheckBackend(bool chinese, CancellationToken token) => Config.I.AgentUseCodex
+        ? new CodexAgent().CheckLogin(Config.I.AgentCodexPath, Path.Combine(Main.SavePath, "TerraBlindAgent"), chinese, token)
+        : _instance._conversation.CheckApi(AgentApiSettings.Read(), chinese, token);
 
     public override void Load()
     {

@@ -23,6 +23,18 @@ static class CodexTests
         Check(child.ArgumentList.Contains("features.hooks=false") && child.ArgumentList.Contains("features.goals=true")
             && child.ArgumentList.Contains("features.plugins=false") && child.ArgumentList.Contains("project_doc_max_bytes=0"),
             "game Codex inherited startup hooks or lost its isolated goal configuration");
+        foreach (bool loggedIn in new[] { true, false })
+        {
+            var checkServer = new Server { LoggedIn = loggedIn };
+            using var check = new CodexAgent((_, _) => checkServer.Connect());
+            string result = await check.CheckLogin("mock", "/tmp", false, default);
+            Check(result.Contains(loggedIn ? "signed in" : "codex login")
+                && checkServer.AccountReadsWithoutRefresh == 1 && checkServer.Threads == 0 && checkServer.Stopped,
+                "backend check did not limit itself to local login status");
+        }
+        using (var unavailable = new CodexAgent((_, _) => throw new System.ComponentModel.Win32Exception()))
+            Check((await unavailable.CheckLogin("mock", "/tmp", false, default)).Contains("installation and path"),
+                "backend check did not explain an unavailable CLI");
         await InputOptimizations();
         await InTurnCompaction();
         PreparationContexts();
@@ -1244,6 +1256,7 @@ static class CodexTests
         public Action AfterCompaction;
         int _turn;
         public bool Stopped, LoggedIn = true, FailTurn, EmitCompaction, HoldFinalReply, RejectSteer, RejectIdleInterrupt;
+        public int AccountReadsWithoutRefresh;
         public string ToolName = "get_state";
         public Func<string, (string Name, JsonObject Args)?> ToolForInput;
         public Action<int> AfterTool;
@@ -1292,7 +1305,11 @@ static class CodexTests
             string method = message["method"]?.ToString();
             if (method == "initialized") return;
             if (method == "initialize") Reply(message["id"], new JsonObject());
-            else if (method == "account/read") Reply(message["id"], new JsonObject { ["account"] = LoggedIn ? new JsonObject { ["type"] = "chatgpt" } : null });
+            else if (method == "account/read")
+            {
+                if (message["params"]?["refreshToken"]?.GetValue<bool>() == false) AccountReadsWithoutRefresh++;
+                Reply(message["id"], new JsonObject { ["account"] = LoggedIn ? new JsonObject { ["type"] = "chatgpt" } : null });
+            }
             else if (method == "config/read") Reply(message["id"], JsonNode.Parse("{\"config\":{\"mcp_servers\":{\"unrelated\":{}}}}").AsObject());
             else if (method == "thread/start")
             { Threads++; ThreadArgs = message["params"].AsObject(); Reply(message["id"], JsonNode.Parse("{\"thread\":{\"id\":\"thread\"}}").AsObject()); }

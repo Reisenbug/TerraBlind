@@ -272,6 +272,43 @@ public sealed class CodexAgent : IDisposable
 
     public CodexAgent(Func<string, string, CodexConnection> connect = null) => _connect = connect ?? Launch;
 
+    internal async Task<string> CheckLogin(string executable, string cwd, bool chinese, CancellationToken token)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(15));
+        bool started = false;
+        try
+        {
+            using var rpc = _connect(executable, cwd);
+            started = true;
+            bool loggedIn = await ReadAccount(rpc, deadline.Token).ConfigureAwait(false);
+            return loggedIn
+                ? (chinese ? "Codex 启动成功，账号已登录。" : "Codex started. You are signed in.")
+                : (chinese ? "Codex 尚未登录。请运行 codex login。" : "Codex is signed out. Run codex login.");
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        { return chinese ? "Codex 启动检查超时。" : "The Codex startup check timed out."; }
+        catch (OperationCanceledException) { return ""; }
+        catch (Exception error) when (error is System.ComponentModel.Win32Exception or IOException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            return started
+                ? (chinese ? "无法读取 Codex 登录状态，请检查 CLI 版本。" : "Could not read Codex login status. Check the CLI version.")
+                : (chinese ? "无法启动 Codex，请检查 CLI 安装和路径。" : "Could not start Codex. Check its installation and path.");
+        }
+    }
+
+    static async Task<bool> ReadAccount(CodexConnection rpc, CancellationToken token)
+    {
+        await rpc.Request("initialize", new JsonObject
+        {
+            ["clientInfo"] = new JsonObject { ["name"] = "terrablind", ["title"] = "TerraBlind", ["version"] = "1.0" },
+            ["capabilities"] = new JsonObject { ["experimentalApi"] = true }
+        }, token).ConfigureAwait(false);
+        await rpc.Send(new JsonObject { ["method"] = "initialized" }, token).ConfigureAwait(false);
+        var account = await rpc.Request("account/read", new JsonObject { ["refreshToken"] = false }, token).ConfigureAwait(false);
+        return account["account"] != null;
+    }
+
     public static string ResolveExecutable(string configured)
     {
         configured = string.IsNullOrWhiteSpace(configured) ? "codex" : configured.Trim();
@@ -371,14 +408,7 @@ public sealed class CodexAgent : IDisposable
         deadline.CancelAfter(TimeSpan.FromSeconds(30));
         try
         {
-            await _rpc.Request("initialize", new JsonObject
-            {
-                ["clientInfo"] = new JsonObject { ["name"] = "terrablind", ["title"] = "TerraBlind", ["version"] = "1.0" },
-                ["capabilities"] = new JsonObject { ["experimentalApi"] = true }
-            }, deadline.Token);
-            await _rpc.Send(new JsonObject { ["method"] = "initialized" }, deadline.Token);
-            var account = await _rpc.Request("account/read", new JsonObject { ["refreshToken"] = false }, deadline.Token);
-            if (account["account"] == null) throw new InvalidOperationException("Codex 尚未登录，请在终端执行 codex login。");
+            if (!await ReadAccount(_rpc, deadline.Token)) throw new InvalidOperationException("Codex 尚未登录，请在终端执行 codex login。");
             var config = await _rpc.Request("config/read", new JsonObject { ["includeLayers"] = false }, deadline.Token);
             var overrides = new JsonObject();
             overrides["features.goals"] = false;

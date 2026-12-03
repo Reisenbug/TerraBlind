@@ -9,7 +9,7 @@
 1. 在 [GitHub Releases](https://github.com/Reisenbug/TerraBlind/releases) 下载 `TerraBlind.tmod`。发布说明列出了对应的 tModLoader 版本。升级前备份人物和世界存档，包括 `.tplr` 和 `.twld`。本页介绍新版源码中的 Bot 面板，Alpha 1 的入门方式是用游戏聊天框发送 `/tb`。
 2. 把模组放入 tModLoader 保存目录下的 `Mods`，在模组菜单启用并重新加载。
 3. 在模组配置中选一种后端。本机 Codex 需要安装并登录 Codex CLI。使用 API 时关闭「使用 Codex 后端」，填写支持工具调用的 Key、Base URL 和模型。比如 DeepSeek 可填写 `https://api.deepseek.com` 和 `deepseek-flash`。战斗快速决策的服务另行配置，见[项目首页](../README.md#jev-如何参与战斗)。
-4. 进入新建的单人世界，点右下角 **AI**。使用 API 时先点 **测试 API**，用一次请求检查连接和工具调用。接着点 **创建 Bot（Add Bot）**，在 **Message…** 输入「跟我走，我停下时就在附近等我」，按 Enter 或点 **Send**。走几步再停下来观察。
+4. 进入新建的单人世界，点右下角 **AI**。点 **检查 Codex** 确认 CLI 能启动且已登录，或点 **测试 API** 用一次请求检查连接和工具调用。接着点 **创建 Bot（Add Bot）**，在 **Message…** 输入「跟我走，我停下时就在附近等我」，按 Enter 或点 **Send**。走几步再停下来观察。
 
 ### 费用和发送的数据
 
@@ -38,7 +38,7 @@
 1. Get `TerraBlind.tmod` from [GitHub Releases](https://github.com/Reisenbug/TerraBlind/releases). Check the release notes for the matching tModLoader version. Back up your characters and worlds before upgrading, including `.tplr` and `.twld` files. This guide covers the bot panel in the newer source build. Alpha 1 uses `/tb` in regular game chat.
 2. Put the package in the `Mods` folder in your tModLoader save directory, enable the mod, and reload mods.
 3. Choose a backend in the mod config. Local Codex requires an installed and signed-in Codex CLI. For an API backend, turn off **Use Codex backend**, then enter the key, base URL and a model that supports tool calls. For example, use `https://api.deepseek.com` and `deepseek-flash` for DeepSeek. Fast combat decisions use a separate service described in the [project README](../README.md#jev-driven-combat).
-4. Enter a new single-player world and click **AI** at the bottom right. For an API backend, click **Test API** to check the connection and tool calling with one request. Then select **Add Bot**. In **Message…**, type “Follow me, and stay nearby when I stop.” Press Enter or click **Send**, walk a short distance, then stop to see how the bot follows.
+4. Enter a new single-player world and click **AI** at the bottom right. Click **Test Codex** to check the CLI and sign-in, or **Test API** to check the connection and tool calling with one request. Then select **Add Bot**. In **Message…**, type “Follow me, and stay nearby when I stop.” Press Enter or click **Send**, walk a short distance, then stop to see how the bot follows.
 
 ### Usage and data
 

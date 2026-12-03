@@ -244,10 +244,12 @@ public sealed class AgentPanel : ModSystem
             healthText = new UIText("", .72f) { TextOriginX = 0, TextColor = new Color(180, 210, 222), IgnoresMouseInteraction = true };
             Place(healthText, 156, 28, 106, 18);
             healthText.DynamicallyScaleDownToWidth = true;
-            apiCheckButton = Button(window, T("Test API", "测试 API"), 180, 26, 79, StartApiCheck);
+            apiCheckButton = Button(window, T("Test API", "测试 API"), 180, 26, 79, StartBackendCheck);
             apiCheckButton.Height.Set(21, 0);
             apiCheckButton.SetPadding(0);
-            apiCheckButton.OnMouseOver += (_, _) => Main.instance.MouseText(T("Sends one test request to the selected API.", "向当前 API 发送一次测试请求。"));
+            apiCheckButton.OnMouseOver += (_, _) => Main.instance.MouseText(Config.I.AgentUseCodex
+                ? T("Checks that Codex starts and is signed in.", "检查 Codex 能否启动及是否已登录。")
+                : T("Sends one test request to the selected API.", "向当前 API 发送一次测试请求。"));
             var copyInfo = Button(window, T("Copy info", "复制信息"), 264, 26, 89, CopySupportInfo);
             copyInfo.Height.Set(21, 0);
             copyInfo.SetPadding(0);
@@ -331,12 +333,12 @@ public sealed class AgentPanel : ModSystem
             refreshActivityAt = 0;
         }
 
-        void StartApiCheck()
+        void StartBackendCheck()
         {
-            if (Multiplayer || Config.I.AgentUseCodex || apiCheck != null) return;
+            if (Multiplayer || apiCheck != null) return;
             apiCheckCancellation = new CancellationTokenSource();
-            notice = T("Testing API…", "正在测试 API…");
-            apiCheck = NativeAgent.CheckApi(Language.ActiveCulture.Name == "zh-Hans", apiCheckCancellation.Token);
+            notice = Config.I.AgentUseCodex ? T("Checking Codex…", "正在检查 Codex…") : T("Testing API…", "正在测试 API…");
+            apiCheck = NativeAgent.CheckBackend(Language.ActiveCulture.Name == "zh-Hans", apiCheckCancellation.Token);
             refreshActivityAt = 0;
         }
 
@@ -504,7 +506,7 @@ public sealed class AgentPanel : ModSystem
             if (apiCheck is { IsCompleted: true } checkedApi)
             {
                 string result = checkedApi.IsCompletedSuccessfully ? checkedApi.Result
-                    : T("API test failed. Check the selected profile.", "API 测试失败，请检查所选配置。");
+                    : T("Backend check failed. Check the mod settings.", "后端检查失败，请检查模组设置。");
                 _ = checkedApi.Exception;
                 if (!string.IsNullOrEmpty(result)) notice = result;
                 apiCheckCancellation.Dispose();
@@ -526,7 +528,8 @@ public sealed class AgentPanel : ModSystem
             headline.SetText(hosted?.name ?? bot?.Name ?? (Multiplayer ? T("Online AI", "在线 AI") : "TerraBlind"));
             var player = Multiplayer ? null : hosted ?? Main.LocalPlayer;
             healthBar.Ratio = player == null ? 0f : Math.Clamp(player.statLife / (float)Math.Max(1, player.statLifeMax2), 0f, 1f);
-            bool showApiCheck = !Multiplayer && Config.I.AgentEnabled && !Config.I.AgentUseCodex;
+            bool showApiCheck = !Multiplayer && Config.I.AgentEnabled;
+            apiCheckButton.SetText(Config.I.AgentUseCodex ? T("Test Codex", "检查 Codex") : T("Test API", "测试 API"));
             SetVisible(apiCheckButton, showApiCheck);
             int healthLeft = player == null ? 2 : showApiCheck ? 98 : 156;
             if (healthText.Left.Pixels != healthLeft)
