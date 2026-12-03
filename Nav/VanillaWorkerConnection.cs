@@ -64,7 +64,13 @@ public sealed class VanillaWorkerConnection : IDisposable
             };
             worker.process.ErrorDataReceived += (_, output) => { if (output.Data != null) lock (worker.lifetime) worker.log?.WriteLine(output.Data); };
             worker.process.Exited += (_, _) => ready.TrySetException(new IOException("推演进程退出：" + root + "/worker.log"));
-            worker.process.Start(); worker.started = true; worker.process.BeginOutputReadLine(); worker.process.BeginErrorReadLine();
+            lock (worker.lifetime)
+            {
+                AppDomain.CurrentDomain.ProcessExit += worker.OnProcessExit;
+                worker.process.Start();
+                worker.started = true;
+            }
+            worker.process.BeginOutputReadLine(); worker.process.BeginErrorReadLine();
             using var registration = cancellation.Register(worker.Dispose);
             await ready.Task.WaitAsync(TimeSpan.FromSeconds(90), cancellation);
             worker.client = new TcpClient { NoDelay = true };
@@ -122,16 +128,27 @@ public sealed class VanillaWorkerConnection : IDisposable
         finally { serial.Release(); }
     }
 
+    void OnProcessExit(object sender, EventArgs args) => Dispose();
+
     public void Dispose()
     {
-        lock (lifetime) { if (disposed) return; disposed = true; }
-        client?.Dispose();
-        if (process != null)
+        lock (lifetime)
         {
-            if (started && !process.HasExited) process.Kill(true);
-            if (started) process.WaitForExit(1000);
-            process.Dispose(); process = null;
+            if (disposed) return;
+            disposed = true;
+            try
+            {
+                client?.Dispose();
+                if (started && !process.HasExited) process.Kill(true);
+                if (started) process.WaitForExit(1000);
+            }
+            catch (InvalidOperationException) when (started && process.HasExited) { }
+            finally
+            {
+                AppDomain.CurrentDomain.ProcessExit -= OnProcessExit;
+                process?.Dispose(); process = null;
+                log?.Dispose(); log = null;
+            }
         }
-        lock (lifetime) { log?.Dispose(); log = null; }
     }
 }
