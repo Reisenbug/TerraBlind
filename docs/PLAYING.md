@@ -7,9 +7,21 @@
 ### 安装和第一次发指令
 
 1. 在 [GitHub Releases](https://github.com/Reisenbug/TerraBlind/releases) 选择与你的 tModLoader 版本匹配的 `TerraBlind.tmod`。本页介绍新版 Bot 面板。公开的 [2.0 Alpha 1](https://github.com/Reisenbug/TerraBlind/releases/tag/v2.0.0-alpha.1) 使用游戏聊天框的 `/tb`。
-2. 把模组放入 tModLoader 保存目录下的 `Mods`，在模组菜单启用并重新加载。升级前备份 `Players` 和 `Worlds` 两个目录。人物和世界各有原版存档文件与模组数据文件，需要一起保留。
+2. 在 tModLoader 主菜单打开 **创意工坊 → 管理模组 → 打开模组文件夹（Open Mods Folders）**。把文件放进保存目录下的 `Mods`，启用 TerraBlind，然后重新加载模组。如果同时打开了创意工坊目录，使用名称为 `Mods` 的那个目录。
 3. 在模组配置中选一种后端。本机 Codex 需要安装并登录 Codex CLI。使用 API 时关闭「使用 Codex 后端」，填写支持工具调用的 Key、Base URL 和模型。比如 DeepSeek 可填写 `https://api.deepseek.com` 和 `deepseek-flash`。战斗快速决策的服务另行配置，见[项目首页](../README.md#jev-如何参与战斗)。
 4. 进入新建的单人世界，点右下角 **AI**。点 **检查 Codex** 确认 CLI 能启动且已登录，或点 **测试 API** 用一次请求检查连接和工具调用。接着点 **创建 Bot（Add Bot）**，在 **Message…** 输入「跟我走，我停下时就在附近等我」，按 Enter 或点 **Send**。走几步再停下来观察。
+
+### 安装目录和升级
+
+| 系统 | tModLoader 1.4.4 默认的手动安装目录 |
+| --- | --- |
+| Windows | `%USERPROFILE%\Documents\My Games\Terraria\tModLoader\Mods` |
+| macOS | `~/Library/Application Support/Terraria/tModLoader/Mods` |
+| Linux | `~/.local/share/Terraria/tModLoader/Mods`，或 `$XDG_DATA_HOME/Terraria/tModLoader/Mods` |
+
+升级前备份保存目录里的 `Players` 和 `Worlds`。人物文件 `.plr` 和 `.tplr` 一起保留，世界文件 `.wld` 和 `.twld` 一起保留。预览分支或自定义保存目录以当前游戏打开的文件夹为准。[tModLoader 保存目录说明](https://github.com/tModLoader/tModLoader/wiki/Basic-tModLoader-Usage-Guide#saves)
+
+如果重载后还是旧界面，先在「管理模组」核对 TerraBlind 的版本。若同时订阅了旧版创意工坊条目，先在 Steam 取消旧订阅，再重载手动安装的版本。
 
 ### 费用和发送的数据
 
@@ -36,9 +48,21 @@
 ### Install and send your first instruction
 
 1. Get `TerraBlind.tmod` for your tModLoader version from [GitHub Releases](https://github.com/Reisenbug/TerraBlind/releases). This guide covers the newer bot panel. The published [2.0 Alpha 1](https://github.com/Reisenbug/TerraBlind/releases/tag/v2.0.0-alpha.1) uses `/tb` in regular game chat.
-2. Put the package in `Mods` in your tModLoader save directory, enable it, and reload mods. Before upgrading, back up both `Players` and `Worlds`. Keep each vanilla save file together with its matching mod data file.
+2. From the tModLoader main menu, choose **Workshop → Manage Mods → Open Mods Folders**. Put the file in the `Mods` folder in your save directory, enable TerraBlind, and reload mods. If the Workshop folder also opens, use the folder named `Mods`.
 3. Choose a backend in the mod config. Local Codex requires an installed and signed-in Codex CLI. For an API backend, turn off **Use Codex backend**, then enter the key, base URL and a model that supports tool calls. For example, use `https://api.deepseek.com` and `deepseek-flash` for DeepSeek. Fast combat decisions use a separate service described in the [project README](../README.md#jev-driven-combat).
 4. Enter a new single-player world and click **AI** at the bottom right. Click **Test Codex** to check the CLI and sign-in, or **Test API** to check the connection and tool calling with one request. Then select **Add Bot**. In **Message…**, type “Follow me, and stay nearby when I stop.” Press Enter or click **Send**, walk a short distance, then stop to see how the bot follows.
+
+### Install paths and upgrades
+
+| System | Default manual mod folder for tModLoader 1.4.4 |
+| --- | --- |
+| Windows | `%USERPROFILE%\Documents\My Games\Terraria\tModLoader\Mods` |
+| macOS | `~/Library/Application Support/Terraria/tModLoader/Mods` |
+| Linux | `~/.local/share/Terraria/tModLoader/Mods`, or `$XDG_DATA_HOME/Terraria/tModLoader/Mods` |
+
+Before updating, back up `Players` and `Worlds` in your save directory. Keep each `.plr` with its `.tplr`, and each `.wld` with its `.twld`. With a preview branch or a custom save directory, use the folder opened by the game. [tModLoader save directory guide](https://github.com/tModLoader/tModLoader/wiki/Basic-tModLoader-Usage-Guide#saves)
+
+If you still see the old interface after reloading, check the TerraBlind version in **Manage Mods**. If you are also subscribed to an older Workshop release, unsubscribe from it in Steam and reload the manually installed build.
 
 ### Usage and data
 
