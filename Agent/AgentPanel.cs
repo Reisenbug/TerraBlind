@@ -658,11 +658,15 @@ public sealed class AgentPanel : ModSystem
         bool focused;
         string draft = "";
         public new string Text => draft;
-        public override void LeftClick(UIMouseEvent evt)
+        public override void LeftMouseDown(UIMouseEvent evt)
         {
-            base.LeftClick(evt);
+            base.LeftMouseDown(evt);
+            if (focused) return;
+            if (Main.drawingPlayerChat) Main.ClosePlayerChat();
             Main.clrInput();
             focused = true;
+            Main.CurrentInputTextTakerOverride = this;
+            PlayerInput.WritingText = true;
         }
         public void Unfocus()
         {
