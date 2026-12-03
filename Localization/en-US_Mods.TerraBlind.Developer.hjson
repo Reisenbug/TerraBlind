@@ -1,8 +1,0 @@
-Configs: {
-	Config: {
-		EnableDeveloperControls: {
-			Label: Developer controls
-			Tooltip: Enables the legacy demo and developer shortcuts. Assign shortcuts in Controls.
-		}
-	}
-}

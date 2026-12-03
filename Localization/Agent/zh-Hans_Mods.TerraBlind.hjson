@@ -1,0 +1,63 @@
+Configs: {
+	Config: {
+		Headers.Agent: 内置 Agent
+		EnableDeveloperControls: {
+			Label: 开发者控制
+			Tooltip: 启用旧版演示和开发者快捷键。可在控制设置中分配按键。
+		}
+		AiClient: {
+			Label: AI 客户端
+			Tooltip: 仅在联机中负责 Bot 的独立客户端上启用。关闭时会停止任务并解除绑定。
+		}
+		AgentEnabled: {
+			Label: 启用内置 Agent
+			Tooltip: 启用 AI 面板，允许向 Bot 发送指令。
+		}
+		AgentUseCodex: {
+			Label: 使用 Codex 后端
+			Tooltip: 使用本机 Codex CLI 及其登录状态。关闭后改用 API 配置。
+		}
+		AgentCodexPath: {
+			Label: Codex 可执行文件路径
+			Tooltip: 留空自动查找 Codex。找不到时填写 CLI 的完整路径。
+		}
+		AgentCodexModel: {
+			Label: Codex 模型名
+			Tooltip: 使用 Codex 后端时的模型。
+		}
+		AgentApiKey: {
+			Label: Agent API Key
+			Tooltip: 默认 API 配置的密钥，保存在此客户端的模组配置中。
+		}
+		AgentBaseUrl: {
+			Label: Agent Base URL
+			Tooltip: "默认配置的 API 根地址，例如 https://api.openai.com/v1。也可以填写完整的 /chat/completions 地址。"
+		}
+		AgentModel: {
+			Label: Agent 模型名
+			Tooltip: 默认 API 配置的模型 ID。请选择支持 Chat Completions 工具调用的模型。
+		}
+		AgentApiProfiles: {
+			Label: API 配置列表
+			Tooltip: 保存多套 API 地址、密钥和模型。
+		}
+		AgentApiProfileIndex: {
+			Label: 当前 API 配置
+			Tooltip: 0 使用默认 API 设置，1 使用列表第一项。下次检查或发送指令时生效。
+		}
+		AgentPersona: {
+			Label: Bot 回复风格
+			Tooltip: 描述你希望 Bot 用什么语言、怎样说话。
+		}
+		AgentFreezeWhileThinking: {
+			Label: Agent 规划时暂停游戏
+			Tooltip: 某些模型请求期间暂停单人世界，默认关闭。
+		}
+	}
+	AgentApiProfile: {
+		Name.Label: 名称
+		BaseUrl.Label: Base URL
+		ApiKey.Label: API Key
+		Model.Label: 模型名
+	}
+}
