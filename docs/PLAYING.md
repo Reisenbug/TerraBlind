@@ -23,7 +23,7 @@
 - **传送**。单人模式下，从面板选择 **Teleport to Bot**，或者在地图上点 Bot 头像。
 - **下次继续**。用游戏的「保存并退出」。Bot 随世界保存。回来后选中 Bot，点 **Resume** 恢复待续指令。
 - **移除**。**Remove** 会让你选择掉落或销毁物品。要拿回 Bot 的装备、背包和个人储物，选 **Drop items**。
-- **联机**。单人面板用 **Add Bot** 创建本地队友。联机使用启用了 AI 客户端的角色，在面板选中后先点 **Bind**。具体设置见[联机命令](../Agent/README.md#上手)。
+- **联机**。服务器、玩家客户端和 AI 客户端都要加载同一版 TerraBlind。只在负责 Bot 的客户端启用 **AI Client** 并配置模型后端，让该角色加入服务器。在玩家端打开 **AI**，选中该角色并点 **Bind**。未绑定的 Bot 可由在线玩家认领，所有者断线后 Bot 会停止并释放绑定。
 
 ### 卡住时
 
@@ -52,7 +52,7 @@
 - **Teleport.** In single-player, click **Teleport to Bot** or click the bot icon on the map.
 - **Continue next time.** Use the game's Save & Exit. The world saves the bot. After loading it again, select the bot and click **Resume** to continue a pending instruction.
 - **Remove a bot.** **Remove** asks whether to drop or destroy its items. Choose **Drop items** to recover gear, inventory and personal storage.
-- **Multiplayer.** **Add Bot** creates a local bot in single-player. In multiplayer, select an AI-enabled client in the panel and use **Bind**. See [multiplayer commands](../Agent/README.md#上手) for setup.
+- **Multiplayer.** Load the same TerraBlind version on the server, player client, and AI client. Enable **AI Client** and configure the model backend on the client running the bot, then join the server with that character. On the player client, open **AI**, select the character and click **Bind**. Connected players can claim an unbound bot. The bot stops and releases the binding when its owner disconnects.
 
 ### If something stops working
 
