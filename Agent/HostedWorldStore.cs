@@ -156,8 +156,21 @@ public sealed class HostedWorldStore : ModSystem
 
     internal static Player LoadPlayer(TagCompound tag)
     {
-        var file = Player.LoadPlayerFromStream(new PlayerFileData("TerraBlind Bot.plr", false),
-            tag.GetByteArray("player"), tag.GetByteArray("mod_player"));
+        var local = Main.LocalPlayer;
+        // Vanilla deserialization also copies the loaded colors to the active local player.
+        var colors = (local.hairColor, local.skinColor, local.eyeColor, local.shirtColor,
+            local.underShirtColor, local.pantsColor, local.shoeColor);
+        PlayerFileData file;
+        try
+        {
+            file = Player.LoadPlayerFromStream(new PlayerFileData("TerraBlind Bot.plr", false),
+                tag.GetByteArray("player"), tag.GetByteArray("mod_player"));
+        }
+        finally
+        {
+            (local.hairColor, local.skinColor, local.eyeColor, local.shirtColor,
+                local.underShirtColor, local.pantsColor, local.shoeColor) = colors;
+        }
         var player = file.Player;
         if (player.loadStatus != 0) return null;
         var position = new Vector2(tag.GetFloat("x"), tag.GetFloat("y"));

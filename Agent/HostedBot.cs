@@ -28,7 +28,7 @@ public sealed class HostedBot : ModSystem
     }
 
     static readonly List<Actor> bots = new();
-    static Actor viewer;
+    static Actor viewer, drawnPilot;
     static bool piloting, viewChosen;
     static int nextName;
 
@@ -56,6 +56,7 @@ public sealed class HostedBot : ModSystem
         On_Dust.UpdateDust += UpdateViewedDust;
         On_SoundPlayer.Play += PlayActorSound;
         On_Main.Draw += DrawView;
+        On_Main.UpdateAudio += UpdateViewedAudio;
         On_Main.UpdateUIStates += UpdateUiAsBot;
         On_Main.DoUpdate_WhilePaused += UpdatePausedUiAsBot;
     }
@@ -71,6 +72,7 @@ public sealed class HostedBot : ModSystem
             On_Dust.UpdateDust -= UpdateViewedDust;
             On_SoundPlayer.Play -= PlayActorSound;
             On_Main.Draw -= DrawView;
+            On_Main.UpdateAudio -= UpdateViewedAudio;
             On_Main.UpdateUIStates -= UpdateUiAsBot;
             On_Main.DoUpdate_WhilePaused -= UpdatePausedUiAsBot;
         }
@@ -120,7 +122,12 @@ public sealed class HostedBot : ModSystem
     {
         if (IsActor && !IsPiloted(Main.LocalPlayer)) return SlotId.Invalid;
         SoundStyle sound = style;
-        return original(player, ref sound, position, callback);
+        if (!Piloting || !position.HasValue || !Terraria.Program.IsMainThread)
+            return original(player, ref sound, position, callback);
+        var camera = Main.screenPosition;
+        Main.screenPosition = CameraPosition(viewer.Player);
+        try { return original(player, ref sound, position, callback); }
+        finally { Main.screenPosition = camera; }
     }
 
     public static bool Create() => Spawn() != null;
@@ -129,10 +136,16 @@ public sealed class HostedBot : ModSystem
     {
         if (Main.netMode != NetmodeID.SinglePlayer || Main.gameMenu) return null;
         var human = Main.LocalPlayer;
+        var appearance = Main.ActivePlayerFileData?.Player ?? human;
         var bot = new Player
         {
             name = $"TerraBlind Bot {nextName + 1}",
             position = human.position, direction = human.direction,
+            skinVariant = appearance.skinVariant,
+            hair = appearance.hair, hairDye = appearance.hairDye,
+            hairColor = appearance.hairColor, skinColor = appearance.skinColor, eyeColor = appearance.eyeColor,
+            shirtColor = appearance.shirtColor, underShirtColor = appearance.underShirtColor,
+            pantsColor = appearance.pantsColor, shoeColor = appearance.shoeColor,
             statLife = 100, statLifeMax = 100, statLifeMax2 = 100,
             statMana = 20, statManaMax = 20, statManaMax2 = 20
         };
@@ -237,7 +250,7 @@ public sealed class HostedBot : ModSystem
     {
         foreach (var bot in bots) bot.Player.active = false;
         bots.Clear();
-        viewer = null;
+        viewer = drawnPilot = null;
         piloting = viewChosen = false;
         nextName = 0;
     }
@@ -287,7 +300,7 @@ public sealed class HostedBot : ModSystem
 
     public override void ModifyScreenPosition()
     {
-        if (!Following || Main.gameMenu) return;
+        if (!Following || Piloting || Main.gameMenu) return;
         Main.screenPosition = CameraPosition(viewer.Player);
     }
 
@@ -391,8 +404,35 @@ public sealed class HostedBot : ModSystem
 
     static void DrawView(On_Main.orig_Draw original, Main game, GameTime time)
     {
-        if (Piloting && !Main.gameMenu) RunAsActor(viewer, () => original(game, time), nativeInput: true);
-        else original(game, time);
+        var pilot = Piloting && !Main.gameMenu ? viewer : null;
+        bool switched = drawnPilot != pilot;
+        drawnPilot = pilot;
+
+        void Draw()
+        {
+            if (switched && !Main.gameMenu)
+            {
+                Main.screenPosition = CameraPosition(ViewedPlayer ?? Main.LocalPlayer);
+                Main.GetAreaToLight(out int left, out int right, out int top, out int bottom);
+                Lighting.LightTiles(left, right, top, bottom);
+                Lighting.LightTiles(left, right, top, bottom);
+                Main.renderNow = true;
+            }
+            original(game, time);
+        }
+
+        if (pilot != null) RunAsActor(pilot, Draw, nativeInput: true, keepCamera: true);
+        else Draw();
+    }
+
+    static void UpdateViewedAudio(On_Main.orig_UpdateAudio original, Main game)
+    {
+        if (Piloting && !Main.gameMenu) RunAsActor(viewer, () =>
+        {
+            Main.screenPosition = CameraPosition(Main.LocalPlayer);
+            original(game);
+        }, nativeInput: true);
+        else original(game);
     }
 
     static void UpdateUiAsBot(On_Main.orig_UpdateUIStates original, GameTime time)
@@ -409,7 +449,7 @@ public sealed class HostedBot : ModSystem
 
     internal static void RunAsActor(Player player, Action action) => RunAsActor(Find(player), action);
 
-    static void RunAsActor(Actor bot, Action action, bool nativeInput = false)
+    static void RunAsActor(Actor bot, Action action, bool nativeInput = false, bool keepCamera = false)
     {
         if (bot == null || Main.LocalPlayer == bot.Player) { action(); return; }
 
@@ -426,9 +466,9 @@ public sealed class HostedBot : ModSystem
         var target = (Terraria.Player.tileTargetX, Terraria.Player.tileTargetY);
         var reach = (Terraria.Player.tileRangeX, Terraria.Player.tileRangeY);
         Main.myPlayer = bot.Player.whoAmI;
-        Main.screenPosition = CameraPosition(bot.Player);
         if (!nativeInput)
         {
+            Main.screenPosition = CameraPosition(bot.Player);
             (Main.mouseX, Main.mouseY) = (bot.AimX, bot.AimY);
             Main.mouseLeft = Main.mouseRight = Main.hasFocus = false;
         }
@@ -447,7 +487,7 @@ public sealed class HostedBot : ModSystem
             bot.SmartCursor = (Main.SmartCursorWanted_Mouse, Main.SmartCursorWanted_GamePad,
                 Main.SmartCursorShowing, Main.SmartCursorX, Main.SmartCursorY);
             Main.myPlayer = human;
-            Main.screenPosition = camera;
+            if (!keepCamera) Main.screenPosition = camera;
             (Main.mouseX, Main.mouseY, Main.mouseLeft, Main.mouseRight) = mouse;
             if (labBot) Main.mouseRightRelease = rightRelease;
             (Main.SmartCursorWanted_Mouse, Main.SmartCursorWanted_GamePad,
