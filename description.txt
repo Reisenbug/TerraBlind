@@ -1,36 +1,16 @@
-把泰拉瑞亚的寻路、建造、战斗拆成一套工具,并用它们串出一条从新世界开局到打死肉山的完整流程。
+带一个 AI 队友一起玩泰拉瑞亚。你可以用自己的话告诉它跟上、采集资源或搭把手，也可以切换到 Bot 的视角和背包。
 
-寻路核心:走、跳、挖、放平台统一按帧数标价(帧数来自照着源码还原的物理引擎),
-每一步把所有动作模拟一遍,挑"落点离目标最近 + 这步最便宜"的那个。贪心跑主路,卡住时 A* 接管。
+单人模式下，在模组配置里选择本机 Codex 或支持工具调用的 API。进游戏后点右下角 AI，选择 Add Bot，再在面板底部发消息。用 Camera 看 Bot、Control 接管、Stop 停止当前任务。保存并退出后，Bot 随世界保存。
 
-聊天命令:
-  /start  跑完整流程
-  /halt   急停,停掉全流程和所有正在跑的动作
-  /vis    调试图层开关(录像前关掉)
-
-模组配置里可以开关辅助项(岩浆凝固、常驻 buff)和调试图层
-
-需要配合 DragonLens 使用(关刷怪/无敌/倍速)。
-
-源码与说明:https://github.com/Reisenbug/TerraBlind
+这是测试版。建议先在新世界试用，开始前留一份存档备份。复杂任务的表现会随地形、装备和使用的模型变化。
 
 ---
 
-A toolbox of pathfinding, building and combat primitives for Terraria, wired by hand into one
-pipeline that runs from a fresh world all the way to killing the Wall of Flesh.
+Bring an AI teammate into Terraria. Ask it to follow you, gather supplies or lend a hand. You can switch to its view, check its inventory or take control.
 
-Pathfinding: walking, jumping, mining and platform-placing are all priced in frames, taken from
-a physics engine reconstructed off the game's source. Every step simulates all of them and picks
-the one whose landing is closest to the goal for the least cost. Greedy drives the route; A*
-takes over the moment it gets stuck.
+For single-player, choose local Codex or a tool-calling API in the mod config. In a world, open AI at the bottom right, choose Add Bot and send a message. Use Camera to watch the bot, Control to take over, and Stop to end its current task. Save & Exit saves the bot with the world.
 
-Chat commands:
-  /start  run the whole pipeline
-  /halt   emergency stop, kills the pipeline and every running action
-  /vis    toggle the debug overlay (turn it off before recording)
+This is a preview build. Try it in a fresh world and keep a backup of your saves. Longer tasks depend on terrain, equipment and the model you use.
 
-Mod config toggles the assists (lava freezing, always-on buffs) and the debug overlay.
-
-Requires DragonLens (disable spawns / godmode / fast-forward).
-
-Source and details: https://github.com/Reisenbug/TerraBlind
+Guide / 玩家指南
+https://github.com/Reisenbug/TerraBlind/blob/HEAD/docs/PLAYING.md

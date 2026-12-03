@@ -36,6 +36,8 @@ namespace TerraBlind
 	// 全是本机行为(画覆盖层、给自己加 buff、改自己脚下的地形),所以 ClientSide
 	public class Config : ModConfig
 	{
+		const string DefaultAgentPersona = "Reply in the player's language, briefly and naturally, like a teammate.";
+
 		public override ConfigScope Mode => ConfigScope.ClientSide;
 
 		public static Config I => ModContent.GetInstance<Config>();
@@ -73,8 +75,8 @@ namespace TerraBlind
 		[DefaultValue(0)]
 		public int AgentApiProfileIndex;
 
-		[DefaultValue("说中文，简短自然，像一起玩游戏的队友。不要客服腔，不要反复确认已经明确的要求。")]
-		public string AgentPersona = "说中文，简短自然，像一起玩游戏的队友。不要客服腔，不要反复确认已经明确的要求。";
+		[DefaultValue(DefaultAgentPersona)]
+		public string AgentPersona = DefaultAgentPersona;
 
 		[Header("Assist")]
 		[DefaultValue(false)]
@@ -113,7 +115,7 @@ namespace TerraBlind
 		public string TypeSafeKey;
 
 		[Header("Debug")]
-		[DefaultValue(true)]
+		[DefaultValue(false)]
 		public bool ShowOverlay;
 
 		// 单独开关:只想看 Jev 在想什么,不用连带打开一屏的格子覆盖层

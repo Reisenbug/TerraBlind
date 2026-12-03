@@ -1,0 +1,51 @@
+# Play Terraria with a bot teammate · 带 Bot 一起玩
+
+[中文](#中文) · [English](#english)
+
+## 中文
+
+### 安装和第一次发指令
+
+1. 在 [GitHub Releases](https://github.com/Reisenbug/TerraBlind/releases) 下载 `TerraBlind.tmod`。发布说明列出了对应的 tModLoader 版本。升级前备份人物和世界存档，包括 `.tplr` 和 `.twld`。本页介绍新版源码中的 Bot 面板，Alpha 1 的入门方式是用游戏聊天框发送 `/tb`。
+2. 把模组放入 tModLoader 保存目录下的 `Mods`，在模组菜单启用并重新加载。
+3. 在模组配置中选一种后端。本机 Codex 需要安装并登录 Codex CLI。使用 API 时关闭「使用 Codex 后端」，填写支持工具调用的 Key、Base URL 和模型。比如 DeepSeek 可填写 `https://api.deepseek.com` 和 `deepseek-flash`。战斗快速决策的服务另行配置，见[项目首页](../README.md#jev-如何参与战斗)。
+4. 进入新建的单人世界，点右下角 **AI → 创建 Bot（Add Bot）**。点面板底部的 **Message…**，输入「跟我走，我停下时就在附近等我」，按 Enter 或点 **Send**。文字出现在对话区后，走几步再停下来观察。
+
+### 一起玩
+
+- **发指令**。直接说你希望它干什么。多个 Bot 可用面板顶部 **‹ / ›** 切换。任务示例是「下这个洞，沿途标一下箱子，等我一起开」。
+- **镜头和接管**。**Camera** 只切镜头。**Control** 切换到 Bot 的键鼠和背包，**Watch** 退出手动接管，**My View** 回到自己视角。需要先停下 Bot 的任务时，点 **Stop**。
+- **传送**。单人模式下，从面板选择 **Teleport to Bot**，或者在地图上点 Bot 头像。
+- **下次继续**。用游戏的「保存并退出」。Bot 随世界保存。回来后在消息框发 `resume` 或 `继续`，恢复该 Bot 的待续指令。
+- **移除**。**Remove** 会让你选择掉落或销毁物品。要拿回 Bot 的装备、背包和个人储物，选 **Drop items**。
+- **联机**。单人面板用 **Add Bot** 创建本地队友。联机使用启用了 AI 客户端的角色，在面板选中后先点 **Bind**。具体设置见[联机命令](../Agent/README.md#上手)。
+
+### 卡住时
+
+- 面板打不开或字打不进去，先核对游戏里加载的 TerraBlind 和 tModLoader 版本，再确认已经重新加载模组。
+- Bot 显示任务停止，先看面板里的最后一条消息。使用 Codex 时核对 CLI 登录和路径，使用 API 时核对 Key、Base URL 和模型名。API 用量及账单在相应服务商的控制台查询。
+- [提交问题](https://github.com/Reisenbug/TerraBlind/issues/new)时，带上 TerraBlind 与 tModLoader 版本、后端和模型名、单人或联机、启用的其他模组、一句复现指令和错误附近的日志。先删掉 API Key 和私人对话。主日志在 tModLoader 保存目录的 `TerraBlindLogs/latest/jump_trace.log`。
+
+## English
+
+### Install and send your first instruction
+
+1. Get `TerraBlind.tmod` from [GitHub Releases](https://github.com/Reisenbug/TerraBlind/releases). Check the release notes for the matching tModLoader version. Back up your characters and worlds before upgrading, including `.tplr` and `.twld` files. This guide covers the bot panel in the newer source build. Alpha 1 uses `/tb` in regular game chat.
+2. Put the package in the `Mods` folder in your tModLoader save directory, enable the mod, and reload mods.
+3. Choose a backend in the mod config. Local Codex requires an installed and signed-in Codex CLI. For an API backend, turn off **Use Codex backend**, then enter the key, base URL and a model that supports tool calls. For example, use `https://api.deepseek.com` and `deepseek-flash` for DeepSeek. Fast combat decisions use a separate service described in the [project README](../README.md#jev-driven-combat).
+4. Enter a new single-player world and click **AI → Add Bot** at the bottom right. In **Message…**, type “Follow me, and stay nearby when I stop.” Press Enter or click **Send**. When the message appears, walk a short distance and stop to see how the bot follows.
+
+### Play together
+
+- **Give instructions.** Tell the bot what you want in your own words. Use **‹ / ›** to choose a bot when there are several. Try “Follow me into this cave and point out any chests we pass.”
+- **Watch or take control.** **Camera** switches the view. **Control** gives you the bot's keyboard, mouse and inventory. **Watch** ends manual control, and **My View** returns to your own view. Click **Stop** first when you want the task to stop.
+- **Teleport.** In single-player, click **Teleport to Bot** or click the bot icon on the map.
+- **Continue next time.** Use the game's Save & Exit. The world saves the bot. After loading it again, send `resume` in the panel to resume a pending instruction.
+- **Remove a bot.** **Remove** asks whether to drop or destroy its items. Choose **Drop items** to recover gear, inventory and personal storage.
+- **Multiplayer.** **Add Bot** creates a local bot in single-player. In multiplayer, select an AI-enabled client in the panel and use **Bind**. See [multiplayer commands](../Agent/README.md#上手) for setup.
+
+### If something stops working
+
+- If the panel is missing or typing fails, check which TerraBlind and tModLoader versions are loaded and confirm that you reloaded mods.
+- If the task stops, read the latest message in the panel. For Codex, check the CLI path and sign-in. For an API, check the key, base URL and model name. Check usage and billing in the provider's dashboard.
+- When [reporting a problem](https://github.com/Reisenbug/TerraBlind/issues/new), include the TerraBlind and tModLoader versions, model and backend, single-player or multiplayer, other enabled mods, the instruction that reproduced the issue, and the lines around the error. Remove API keys and private messages before sharing. The main trace is `TerraBlindLogs/latest/jump_trace.log` in the tModLoader save directory.

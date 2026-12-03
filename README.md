@@ -2,6 +2,8 @@
 
 [中文](#中文) · [English](#english)
 
+**想找个 Bot 一起玩？** [玩家指南](docs/PLAYING.md#中文) · **Want a bot teammate?** [Player guide](docs/PLAYING.md#english)
+
 **让 AI 在真实游戏中理解目标、作出判断，并持续行动。**
 
 TerraBlind 是一个以 Terraria 为载体的实时游戏 Agent 项目，运行于 tModLoader。LLM 负责规划、调查和编写行为脚本，Jev 负责快速情境判断，游戏执行层负责感知、寻路、瞄准与逐帧操作。
@@ -167,9 +169,9 @@ python3 scripts/dev_client.py run --role agent
 
 项目全程使用 AI 编程工具辅助开发；需求定义、方案审查、方向调整与实机测试由作者负责。
 
-### 本地 Bot 原型
+### 单人 Bot 队友
 
-单人世界中，从 AI 面板创建 Bot。用「跟随」和「我的视角」切换镜头。点「切到 Bot」可用原版键鼠和背包操作 Bot，AI 的任务继续运行，手动输入只覆盖当帧的对应操作。在面板发送指令或使用 `/tb`，任务会由 Bot 执行。Bot 随本次进世界的会话存在。
+新版源码在单人世界提供 Bot 队友。可在 AI 面板创建、发消息、切换镜头和接管操作。Bot 随世界保存，未完成的指令会在重进后暂停待续。安装方式和按键见[玩家指南](docs/PLAYING.md#中文)。
 
 Bot 的执行方式参考了 ErkySSC。感谢 Erky 和 [ErkySSC](https://steamcommunity.com/sharedfiles/filedetails/?id=3639850705)。
 
@@ -262,9 +264,9 @@ Further reading: [Agent documentation](Agent/README.md) · [Capabilities](CAPABI
 
 The project is developed with AI coding tools. The author defines requirements, reviews designs, steers development and tests in game.
 
-### Local bot prototype
+### Single-player bot teammate
 
-In a single-player world, create a bot from the AI panel. Use **Follow** and **My View** to switch cameras. **Control** switches native input and inventory to the bot while its task keeps running. Manual inputs take priority on the channels used that frame. Instructions from the panel or `/tb` are executed by the bot. The bot lives for the current world session.
+The newer source build includes a single-player bot teammate. Create a bot, send instructions, switch cameras or take control from the AI panel. The world saves the bot and queues unfinished instructions for manual resume. See the [player guide](docs/PLAYING.md#english) for setup and controls.
 
 Thanks to Erky and [ErkySSC](https://steamcommunity.com/sharedfiles/filedetails/?id=3639850705) for the bot execution design.
 
