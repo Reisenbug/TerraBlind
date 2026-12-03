@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -27,18 +28,31 @@ public sealed class ModInputSystem : ModSystem
     }
 
     static PressRequest pending;
+    static readonly ConditionalWeakTable<Player, MouseTwoInput> hostedMouse = new();
+
+    sealed class MouseTwoInput
+    {
+        public bool Held;
+        public readonly TriggersPack Triggers = new();
+
+        public MouseTwoInput() => Triggers.Initialize();
+    }
 
     public override void Load()
     {
         if (Main.dedServ) return;
         MonoModHooks.Add(typeof(PlayerLoader).GetMethod(nameof(PlayerLoader.ProcessTriggers)),
             (ReadTriggersHook)Apply);
+        On_Player.ItemCheck_ManageRightClickFeatures += ApplyHostedMouseTwo;
     }
+
+    public override void Unload() => On_Player.ItemCheck_ManageRightClickFeatures -= ApplyHostedMouseTwo;
 
     public override void OnWorldUnload()
     {
         var request = pending;
         pending = null;
+        hostedMouse.Clear();
         request?.Done.TrySetResult(new JsonObject { ["error"] = "mod_input_world_unloaded" });
     }
 
@@ -85,10 +99,63 @@ public sealed class ModInputSystem : ModSystem
             request.HostedTriggers = new TriggersPack();
             request.HostedTriggers.Initialize();
         }
-        var physical = PlayerInput.Triggers;
-        PlayerInput.Triggers = request.HostedTriggers;
-        try { PlayerLoader.ProcessTriggers(player, request.HostedTriggers.Current); }
-        finally { PlayerInput.Triggers = physical; }
+        Dispatch(player, request.HostedTriggers);
+    }
+
+    static void ApplyHostedMouseTwo(On_Player.orig_ItemCheck_ManageRightClickFeatures original, Player player)
+    {
+        if (player != Main.LocalPlayer || !HostedBot.IsHosted(player))
+        {
+            original(player);
+            return;
+        }
+
+        var input = hostedMouse.GetOrCreateValue(player);
+        if (Main.hasFocus && PlayerInput.Triggers.Current.MouseRight)
+        {
+            input.Held = false;
+            original(player);
+            return;
+        }
+
+        bool wasHeld = input.Held;
+        bool held = player.controlUseTile && !player.dead && !Manual.On && AgentNetwork.CanAutomate;
+        input.Held = held;
+        if (!held && !wasHeld)
+        {
+            original(player);
+            return;
+        }
+
+        var triggers = input.Triggers;
+        triggers.Current.Reset();
+        triggers.Old.Reset();
+        foreach (var (key, bindings) in PlayerInput.CurrentProfile.InputModes[InputMode.Keyboard].KeyStatus)
+        {
+            if (!key.Contains('/') || !bindings.Contains("Mouse2") || !triggers.Current.KeyStatus.ContainsKey(key)) continue;
+            triggers.Current.KeyStatus[key] = held;
+            triggers.Old.KeyStatus[key] = wasHeld;
+        }
+        triggers.Current.MouseRight = held;
+        triggers.Old.MouseRight = wasHeld;
+        triggers.Update();
+
+        bool release = Main.mouseRightRelease;
+        Main.mouseRightRelease = !wasHeld;
+        try
+        {
+            Dispatch(player, triggers);
+            original(player);
+        }
+        finally { Main.mouseRightRelease = release; }
+    }
+
+    static void Dispatch(Player player, TriggersPack triggers)
+    {
+        var previous = PlayerInput.Triggers;
+        PlayerInput.Triggers = triggers;
+        try { PlayerLoader.ProcessTriggers(player, triggers.Current); }
+        finally { PlayerInput.Triggers = previous; }
     }
 
     static void Apply(ReadTriggers original, Player player, TriggersSet triggers)

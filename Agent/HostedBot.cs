@@ -125,10 +125,12 @@ public sealed class HostedBot : ModSystem
     static SlotId PlayActorSound(On_SoundPlayer.orig_Play original, SoundPlayer player,
         in SoundStyle style, Vector2? position, SoundUpdateCallback callback)
     {
-        if (IsActor && ViewedPlayer != Main.LocalPlayer && !resolvingPvpHit) return SlotId.Invalid;
+        bool actorSound = IsActor;
+        if (actorSound && ViewedPlayer != Main.LocalPlayer && !position.HasValue && !resolvingPvpHit)
+            return SlotId.Invalid;
         SoundStyle sound = style;
-        var listener = resolvingPvpHit ? ViewedPlayer ?? Main.ActivePlayerFileData?.Player
-            : Piloting ? ViewedPlayer : null;
+        var listener = actorSound || resolvingPvpHit || Following
+            ? ViewedPlayer ?? Main.ActivePlayerFileData?.Player : null;
         if (listener == null || !position.HasValue || !Terraria.Program.IsMainThread)
             return original(player, ref sound, position, callback);
         var camera = Main.screenPosition;
