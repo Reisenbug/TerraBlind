@@ -14,13 +14,16 @@ public sealed class ModInputSystem : ModSystem
     delegate void ReadTriggers(Player player, TriggersSet triggers);
     delegate void ReadTriggersHook(ReadTriggers original, Player player, TriggersSet triggers);
 
-    sealed class PressRequest(string key, int frames, int world, CancellationToken token)
+    sealed class PressRequest(string key, int frames, int world, Player player, CancellationToken token)
     {
         public readonly string Key = key;
         public readonly int Frames = frames, World = world;
+        public readonly Player Player = player;
         public readonly CancellationToken Token = token;
         public readonly TaskCompletionSource<JsonObject> Done = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int Held;
+        public ulong LastDispatch = ulong.MaxValue;
+        public TriggersPack HostedTriggers;
     }
 
     static PressRequest pending;
@@ -63,7 +66,7 @@ public sealed class ModInputSystem : ModSystem
                 if (pending != null) return (Request: (PressRequest)null, Error: "mod_input_busy");
                 if (Manual.On || !AgentNetwork.CanAutomate || Main.gameMenu)
                     return (Request: (PressRequest)null, Error: "mod_input_unavailable");
-                var request = new PressRequest(key, frames, Main.worldID, deadline.Token);
+                var request = new PressRequest(key, frames, Main.worldID, Main.LocalPlayer, deadline.Token);
                 pending = request;
                 return (Request: request, Error: (string)null);
             }, deadline.Token);
@@ -74,10 +77,26 @@ public sealed class ModInputSystem : ModSystem
         { return new JsonObject { ["error"] = "mod_input_timeout" }; }
     }
 
+    internal static void DispatchHostedInput(Player player)
+    {
+        if (pending is not { } request || request.Player != player) return;
+        if (request.HostedTriggers == null)
+        {
+            request.HostedTriggers = new TriggersPack();
+            request.HostedTriggers.Initialize();
+        }
+        var physical = PlayerInput.Triggers;
+        PlayerInput.Triggers = request.HostedTriggers;
+        try { PlayerLoader.ProcessTriggers(player, request.HostedTriggers.Current); }
+        finally { PlayerInput.Triggers = physical; }
+    }
+
     static void Apply(ReadTriggers original, Player player, TriggersSet triggers)
     {
         var request = pending;
-        if (request == null || player != Main.LocalPlayer) { original(player, triggers); return; }
+        if (request == null || request.Player != player || player != Main.LocalPlayer
+            || request.LastDispatch == Main.GameUpdateCount) { original(player, triggers); return; }
+        request.LastDispatch = Main.GameUpdateCount;
         string key = request.Key;
         var pack = PlayerInput.Triggers;
         var current = triggers.KeyStatus;

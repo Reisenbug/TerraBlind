@@ -22,7 +22,11 @@ public sealed class AgentUi : ModSystem
 
     sealed record Element(UIElement Control, Rectangle Bounds, string Text);
     sealed record Panel(UserInterface Interface, UIState State, Element[] Elements);
-    sealed record Scene(string Id, int World, ulong Tick, Point Image, Point Screen, float UiScale, Panel[] Panels);
+    sealed record Scene(string Id, Player Actor, int World, ulong Tick, Point Image, Point Screen, float UiScale, Panel[] Panels);
+    sealed record CaptureRequest(Player Actor)
+    {
+        public readonly TaskCompletionSource<JsonObject> Result = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
     sealed record Click(Panel Panel, Element Element, Scene Scene, Point Position, CancellationToken Token)
     {
         public bool Pressed;
@@ -31,7 +35,7 @@ public sealed class AgentUi : ModSystem
 
     static readonly Dictionary<UserInterface, ulong> surfaces = new();
     static readonly FieldInfo clickDelay = typeof(UserInterface).GetField("_clickDisabledTimeRemaining", BindingFlags.Instance | BindingFlags.NonPublic);
-    static TaskCompletionSource<JsonObject> capture;
+    static CaptureRequest capture;
     static Scene scene;
     static Click click;
 
@@ -44,12 +48,20 @@ public sealed class AgentUi : ModSystem
     public override void OnWorldUnload()
     {
         surfaces.Clear(); scene = null;
-        capture?.TrySetResult(Error("ui_world_changed")); capture = null;
+        capture?.Result.TrySetResult(Error("ui_world_changed")); capture = null;
         click?.Result.TrySetResult(Error("ui_world_changed")); click = null;
     }
 
     static JsonObject Error(string error) => new() { ["error"] = error };
-    static bool Available => AgentNetwork.CanAutomate && !Main.gameMenu && !Manual.On;
+    static bool Available => AgentNetwork.CanAutomate && !Main.gameMenu && !Manual.On
+        && Main.LocalPlayer is { active: true, dead: false };
+
+    static bool AvailableFor(Player actor)
+    {
+        bool allowed = false;
+        HostedBot.RunAsActor(actor, () => allowed = Main.LocalPlayer == actor && Available);
+        return allowed;
+    }
 
     static string Label(UIElement element) => element switch { UIText text => text.Text, UITextPanel<string> panel => panel.Text, _ => null };
 
@@ -68,15 +80,15 @@ public sealed class AgentUi : ModSystem
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
         limit.CancelAfter(TimeSpan.FromSeconds(3));
-        TaskCompletionSource<JsonObject> request = null;
+        CaptureRequest request = null;
         try
         {
             var pending = await NativeAgent.OnMain(() =>
             {
                 if (!Available) return Task.FromResult(Error("ui_unavailable"));
                 if (capture != null) return Task.FromResult(Error("ui_capture_busy"));
-                capture = request = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                return capture.Task;
+                capture = request = new(Main.LocalPlayer);
+                return request.Result.Task;
             }, limit.Token);
             return await pending.WaitAsync(limit.Token);
         }
@@ -90,10 +102,11 @@ public sealed class AgentUi : ModSystem
     public override void PostDrawInterface(SpriteBatch spriteBatch)
     {
         if (capture == null) return;
-        var result = capture; capture = null;
+        var request = capture; capture = null;
+        var result = request.Result;
         try
         {
-            if (!Available) { result.TrySetResult(Error("ui_unavailable")); return; }
+            if (!AvailableFor(request.Actor)) { result.TrySetResult(Error("ui_unavailable")); return; }
             var device = Main.instance.GraphicsDevice;
             int width = device.PresentationParameters.BackBufferWidth, height = device.PresentationParameters.BackBufferHeight;
             var pixels = new Color[width * height];
@@ -114,7 +127,7 @@ public sealed class AgentUi : ModSystem
             var panels = surfaces.Where(pair => Main.GameUpdateCount - pair.Value <= 2 && pair.Key.CurrentState != null)
                 .Select(pair => new Panel(pair.Key, pair.Key.CurrentState, Elements(pair.Key.CurrentState).Take(128).ToArray()))
                 .Where(panel => panel.Elements.Length != 0).ToArray();
-            scene = new Scene(Guid.NewGuid().ToString("N"), Main.worldID, Main.GameUpdateCount, size,
+            scene = new Scene(Guid.NewGuid().ToString("N"), request.Actor, Main.worldID, Main.GameUpdateCount, size,
                 new Point(width, height), Main.UIScale, panels);
             var panelList = new JsonArray();
             for (int i = 0; i < panels.Length; i++)
@@ -155,7 +168,8 @@ public sealed class AgentUi : ModSystem
             {
                 if (!Available) return Task.FromResult(Error("ui_unavailable"));
                 if (click != null) return Task.FromResult(Error("ui_click_busy"));
-                if (scene == null || scene.Id != snapshotId || !Current(scene)) return Task.FromResult(Error("ui_snapshot_stale"));
+                if (scene == null || scene.Id != snapshotId || scene.Actor != Main.LocalPlayer || !Current(scene))
+                    return Task.FromResult(Error("ui_snapshot_stale"));
                 if (panelId < 0 || panelId >= scene.Panels.Length || x < 0 || x >= scene.Image.X || y < 0 || y >= scene.Image.Y)
                     return Task.FromResult(Error("ui_target_invalid"));
                 var position = new Point((int)(x * scene.Screen.X / (scene.Image.X * scene.UiScale)),
@@ -180,7 +194,14 @@ public sealed class AgentUi : ModSystem
             surfaces[ui] = Main.GameUpdateCount;
         var pending = click;
         if (pending == null || pending.Panel.Interface != ui) { original(ui, time); return; }
-        bool valid = !pending.Token.IsCancellationRequested && Available && !Main.mouseLeft && Current(pending.Scene)
+        bool physicalClick = Main.mouseLeft;
+        HostedBot.RunAsActor(pending.Scene.Actor, () => ApplyClick(original, ui, time, pending, physicalClick));
+    }
+
+    static void ApplyClick(UpdateUi original, UserInterface ui, GameTime time, Click pending, bool physicalClick)
+    {
+        bool valid = !pending.Token.IsCancellationRequested && Available && Main.LocalPlayer == pending.Scene.Actor
+            && !physicalClick && Current(pending.Scene)
             && ui.CurrentState == pending.Panel.State
             && pending.Panel.State.GetElementAt(pending.Position.ToVector2()) == pending.Element.Control
             && pending.Element.Control.GetDimensions().ToRectangle() == pending.Element.Bounds

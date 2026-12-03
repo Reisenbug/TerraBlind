@@ -318,7 +318,11 @@ public sealed class HostedBot : ModSystem
     static void UpdateBot(On_Player.orig_Update original, Player player, int slot)
     {
         if (Find(player) is { } bot)
-            RunAsActor(bot, () => original(player, slot), !InputLabWorld.Active && IsPiloted(player));
+            RunAsActor(bot, () =>
+            {
+                if (!Main.hasFocus) ModInputSystem.DispatchHostedInput(player);
+                original(player, slot);
+            }, !InputLabWorld.Active && IsPiloted(player));
         else if (Piloting && player == Main.LocalPlayer)
         {
             bool focus = Main.hasFocus;
