@@ -135,7 +135,7 @@ Jev Key 的读取顺序是：模组配置 → 仓库根目录 `.env` → 环境�
 
 ### 早期固定流程：速通肉山
 
-`/start` 是项目早期手工编排的流程：建房 → 前往丛林并寻找下降路线 → 沿途采集 → 地狱搭桥与建房 → 引入 NPC、购买雷管 → 挑战肉山。在种子 `1.1.2.38154567` 上完成过完整演示。
+在模组设置中启用「开发者控制」后，可用 `/start` 运行早期手工编排的肉山流程。在种子 `1.1.2.38154567` 上完成过完整演示。
 
 该流程的早期演示使用了常驻鱼鳃与光芒、木材补给、部分岩浆与交互范围辅助，以及 [DragonLens](https://github.com/ScalarVector1/DragonLens) 的关闭刷怪、无敌和倍速功能。相关配置与修改应随演示一起披露。
 
@@ -238,7 +238,7 @@ Jev reads its key from the mod config, then the repository `.env`, then `TYPESAF
 
 ### Earlier code-only milestone
 
-`/start` runs a fixed pipeline: build housing, descend through the jungle, collect resources, build an Underworld bridge and housing, obtain dynamite, and defeat the Wall of Flesh. The recorded run used seed `1.1.2.38154567` and took 14 minutes 15 seconds at 3× speed.
+Enable Developer controls in the mod settings to run the early Wall of Flesh demo with `/start`. The recorded run used seed `1.1.2.38154567` and took 14 minutes 15 seconds at 3× speed.
 
 That demonstration used Gills and Shine, wood supplies, selected lava and interaction-range assistance, and DragonLens settings for disabled spawns, invincibility and fast-forward. These settings belong with the demonstration results.
 

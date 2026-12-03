@@ -51,7 +51,8 @@ namespace TerraBlind
 		public override void ProcessTriggers(Terraria.GameInput.TriggersSet triggersSet)
 		{
 			if (!AgentNetwork.CanAutomate) return;
-			if (TerraBlind.ToggleManual != null && TerraBlind.ToggleManual.JustPressed)
+			bool typing = PlayerInput.WritingText || Main.drawingPlayerChat || Main.CurrentInputTextTakerOverride != null;
+			if (!typing && TerraBlind.ToggleManual?.JustPressed == true)
 				Manual.Toggle();
 			if (AgentTools.Control.HasClaims) return;
 			if (_pendingHouse.HasValue && !RecedingNav.Active && !HouseBuilder.IsRunning)
@@ -155,6 +156,7 @@ namespace TerraBlind
 					Chatter.Say($"[TerraBlind] 附近没有 {HW}x{HH} 的空位(扫了{site.Scanned}格)。画的是你脚下这个框,红的{blocked}格挡着。", 255, 120, 120);
 				}
 			}
+			if (!Config.I.EnableDeveloperControls || typing) return;
 			if (TerraBlind.ToggleMazeNav != null && TerraBlind.ToggleMazeNav.JustPressed)
 				MazeWand.ToggleNav();
 			if (TerraBlind.ToggleRecedingNav != null && TerraBlind.ToggleRecedingNav.JustPressed)

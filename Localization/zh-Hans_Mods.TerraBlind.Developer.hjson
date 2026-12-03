@@ -1,0 +1,8 @@
+Configs: {
+	Config: {
+		EnableDeveloperControls: {
+			Label: 开发者控制
+			Tooltip: 启用旧版演示和开发者快捷键。可在控制设置中分配按键。
+		}
+	}
+}

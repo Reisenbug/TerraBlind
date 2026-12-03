@@ -37,6 +37,8 @@ namespace TerraBlind
 			why = "";
 			var denied = AgentTools.ControlSession.CheckWorkflow("start_run");
 			if (denied != null) { why = denied["error"].ToString(); return false; }
+			if (!Config.I.EnableDeveloperControls)
+			{ why = "Enable Developer Controls in the mod settings to run the legacy demo."; return false; }
 			var p = Main.LocalPlayer;
 			if (p == null || !p.active) { why = "no_player"; return false; }
 			if (IsRunning) { why = "已经在跑了"; return false; }

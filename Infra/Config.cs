@@ -116,6 +116,9 @@ namespace TerraBlind
 
 		[Header("Debug")]
 		[DefaultValue(false)]
+		public bool EnableDeveloperControls;
+
+		[DefaultValue(false)]
 		public bool ShowOverlay;
 
 		// 单独开关:只想看 Jev 在想什么,不用连带打开一屏的格子覆盖层
