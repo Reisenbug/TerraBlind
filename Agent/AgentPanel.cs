@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
+using ReLogic.OS;
 using Terraria;
 using Terraria.GameContent;
 using Terraria.GameContent.UI.Elements;
@@ -235,7 +236,10 @@ public sealed class AgentPanel : ModSystem
             healthBar = new HealthBar { IgnoresMouseInteraction = true };
             Place(healthBar, 2, 33, 146, 8);
             healthText = new UIText("", .72f) { TextOriginX = 0, TextColor = new Color(180, 210, 222), IgnoresMouseInteraction = true };
-            Place(healthText, 156, 28, 180, 18);
+            Place(healthText, 156, 28, 106, 18);
+            var copyInfo = Button(window, T("Copy info", "复制信息"), 264, 26, 89, CopySupportInfo);
+            copyInfo.Height.Set(21, 0);
+            copyInfo.SetPadding(0);
             pilot = Button(window, T("Control", "切到 Bot"), 0, 53, 83, () => HostedBot.TogglePilot(CurrentHosted), new Color(40, 100, 91));
             binding = Button(window, T("Bind", "绑定"), 90, 53, 83, Bind);
             view = Button(window, T("Refresh", "刷新"), 180, 53, 83, () =>
@@ -304,6 +308,25 @@ public sealed class AgentPanel : ModSystem
             window.BackgroundColor = Ink * (opacity / 100f);
             chatSurface.BackgroundColor = new Color(10, 16, 31, 164) * (opacity / 100f);
             opacityButton.SetText($"{opacity}%");
+        }
+
+        void CopySupportInfo()
+        {
+            Platform.Get<IClipboard>().Value = SupportInfo();
+            notice = T("Copied version and mod details.", "已复制版本和模组信息。");
+            refreshActivityAt = 0;
+        }
+
+        static string SupportInfo()
+        {
+            var config = Config.I;
+            string backend = Multiplayer ? "configured on AI client" : config.AgentUseCodex ? "Codex"
+                : $"Chat Completions (profile {config.AgentApiProfileIndex})";
+            string mods = string.Join(", ", ModLoader.Mods.Where(mod => mod.Name != "ModLoader")
+                .Select(mod => $"{mod.Name} {mod.Version}"));
+            return $"TerraBlind {ModContent.GetInstance<TerraBlind>().Version}\n"
+                + $"tModLoader {ModLoader.versionedName}\nMode: {(Multiplayer ? "multiplayer" : "single-player")}\n"
+                + $"Agent backend: {backend}\nEnabled mods: {mods}";
         }
 
         UIText SummaryLine(int y)

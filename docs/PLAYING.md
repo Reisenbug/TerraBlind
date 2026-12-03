@@ -24,7 +24,7 @@
 
 - 面板打不开或字打不进去，先核对游戏里加载的 TerraBlind 和 tModLoader 版本，再确认已经重新加载模组。
 - Bot 显示任务停止，先看面板里的最后一条消息。使用 Codex 时核对 CLI 登录和路径，使用 API 时核对 Key、Base URL 和模型名。API 用量及账单在相应服务商的控制台查询。
-- [提交问题](https://github.com/Reisenbug/TerraBlind/issues/new)时，带上 TerraBlind 与 tModLoader 版本、后端和模型名、单人或联机、启用的其他模组、一句复现指令和错误附近的日志。先删掉 API Key 和私人对话。主日志在 tModLoader 保存目录的 `TerraBlindLogs/latest/jump_trace.log`。
+- [提交问题](https://github.com/Reisenbug/TerraBlind/issues/new)时，点面板里的 **复制信息（Copy info）**，贴上版本、模式、后端和启用的模组。再附上模型名、一句复现指令和错误附近的日志。先删掉 API Key 和私人对话。主日志在 tModLoader 保存目录的 `TerraBlindLogs/latest/jump_trace.log`。
 
 ## English
 
@@ -48,4 +48,4 @@
 
 - If the panel is missing or typing fails, check which TerraBlind and tModLoader versions are loaded and confirm that you reloaded mods.
 - If the task stops, read the latest message in the panel. For Codex, check the CLI path and sign-in. For an API, check the key, base URL and model name. Check usage and billing in the provider's dashboard.
-- When [reporting a problem](https://github.com/Reisenbug/TerraBlind/issues/new), include the TerraBlind and tModLoader versions, model and backend, single-player or multiplayer, other enabled mods, the instruction that reproduced the issue, and the lines around the error. Remove API keys and private messages before sharing. The main trace is `TerraBlindLogs/latest/jump_trace.log` in the tModLoader save directory.
+- When [reporting a problem](https://github.com/Reisenbug/TerraBlind/issues/new), use **Copy info** in the panel for versions, game mode, backend and enabled mods. Add the model name, the instruction that reproduced the issue and the lines around the error. Remove API keys and private messages before sharing. The main trace is `TerraBlindLogs/latest/jump_trace.log` in the tModLoader save directory.
