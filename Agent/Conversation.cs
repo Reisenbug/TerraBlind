@@ -10,6 +10,37 @@ using System.Threading.Tasks;
 
 namespace TerraBlind;
 
+internal enum AgentApiIssue { None, Profile, Key, Model, BaseUrl }
+
+internal readonly record struct AgentApiSettings(string Key, string Url, string Model, AgentApiIssue Issue)
+{
+    internal static AgentApiSettings Read()
+    {
+        var config = Config.I;
+        int index = config.AgentApiProfileIndex;
+        var profiles = config.AgentApiProfiles;
+        var profile = index > 0 && index <= (profiles?.Count ?? 0) ? profiles[index - 1] : null;
+        if (index != 0 && profile == null) return new(null, null, null, AgentApiIssue.Profile);
+        string key = (profile == null ? config.AgentApiKey : profile.ApiKey)?.Trim();
+        string model = (profile == null ? config.AgentModel : profile.Model)?.Trim();
+        string url = (profile == null ? config.AgentBaseUrl : profile.BaseUrl)?.Trim();
+        var issue = string.IsNullOrEmpty(key) ? AgentApiIssue.Key
+            : string.IsNullOrEmpty(model) ? AgentApiIssue.Model
+            : !Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")
+                ? AgentApiIssue.BaseUrl : AgentApiIssue.None;
+        return new(key, url, model, issue);
+    }
+
+    internal static string Message(AgentApiIssue issue, bool chinese = false) => issue switch
+    {
+        AgentApiIssue.Profile => chinese ? "请选择有效的 API 配置，或用 0 选择默认配置。" : "Choose an existing API profile, or select 0 for the default.",
+        AgentApiIssue.Key => chinese ? "请在模组设置填写 Agent API Key。" : "Enter the Agent API key in mod settings.",
+        AgentApiIssue.Model => chinese ? "请在模组设置填写 Agent 模型名。" : "Enter the Agent model name in mod settings.",
+        AgentApiIssue.BaseUrl => chinese ? "请检查 Agent Base URL，应以 http:// 或 https:// 开头。" : "Check the Agent Base URL. It should start with http:// or https://.",
+        _ => ""
+    };
+}
+
 public sealed class AgentConversation
 {
     readonly HttpClient _http;
@@ -46,13 +77,10 @@ public sealed class AgentConversation
                 using var request = new HttpRequestMessage(HttpMethod.Post, url);
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
                 request.Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json");
-                using var response = await _http.SendAsync(request, token).ConfigureAwait(false);
-                string text = await response.Content.ReadAsStringAsync(token).ConfigureAwait(false);
+                using var response = await Send(request, token).ConfigureAwait(false);
                 if (!response.IsSuccessStatusCode)
-                {
-                    string error = text.Replace(apiKey, "[redacted]");
-                    throw new InvalidOperationException($"模型 HTTP {(int)response.StatusCode}: " + error[..Math.Min(error.Length, 1200)]);
-                }
+                    throw ApiError((int)response.StatusCode);
+                string text = await response.Content.ReadAsStringAsync(token).ConfigureAwait(false);
                 var root = JsonNode.Parse(text);
                 var message = root?["choices"]?[0]?["message"] as JsonObject
                     ?? throw new InvalidOperationException("模型响应缺少 choices[0].message。");
@@ -115,6 +143,27 @@ public sealed class AgentConversation
             CompleteInterruptedCalls();
         }
     }
+
+    async Task<HttpResponseMessage> Send(HttpRequestMessage request, CancellationToken token)
+    {
+        try { return await _http.SendAsync(request, token).ConfigureAwait(false); }
+        catch (OperationCanceledException error) when (!token.IsCancellationRequested)
+        { throw new TimeoutException("The Agent API timed out. Check your connection or provider status.", error); }
+        catch (HttpRequestException error)
+        { throw new InvalidOperationException("Could not reach the Agent API. Check the Base URL and network connection.", error); }
+    }
+
+    static InvalidOperationException ApiError(int status) => new($"Agent API HTTP {status}. " + (status switch
+    {
+        400 => "Check that the selected model supports Chat Completions and tool calls.",
+        401 => "Check the API key in the selected profile.",
+        402 => "Check credits and billing with your API provider.",
+        403 => "Check whether this API key has access to the selected model.",
+        404 => "Check the Base URL and model name in the selected profile.",
+        429 => "Wait briefly, then try again. If it repeats, check the provider's usage and rate limits.",
+        >= 500 => "The provider could not handle the request. Check provider status and try again later.",
+        _ => "Check the selected API profile and provider status."
+    }));
 
     public static string VisibleText(string text)
     {

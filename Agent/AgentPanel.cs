@@ -418,7 +418,20 @@ public sealed class AgentPanel : ModSystem
                 if (bot == null || bot.Owner != Main.myPlayer) { notice = T("Bind a bot first.", "请先绑定 AI。"); return; }
                 if (!AgentNetwork.Request(bot.Id, "task " + instruction, fromPanel: true)) return;
             }
-            else AgentChat.SubmitLocal(instruction, CurrentHosted);
+            else
+            {
+                if (!Config.I.AgentEnabled)
+                {
+                    notice = T("Enable the Agent in mod settings.", "请在模组设置启用 Agent。");
+                    return;
+                }
+                if (CurrentHosted is not { } hosted)
+                {
+                    notice = T("Add a bot to send it instructions.", "先创建 Bot，再向它发指令。");
+                    return;
+                }
+                AgentChat.SubmitLocal(instruction, hosted);
+            }
             notice = "";
             draft.SetText("");
             draft.Unfocus();
@@ -507,6 +520,14 @@ public sealed class AgentPanel : ModSystem
             bool activeActor = localActor && current is not ("idle" or "queued") && !current.StartsWith("paused", StringComparison.Ordinal);
             string task = activeActor ? AgentTools.Plan.CurrentDescription : null;
             string activity = PlayerStatus(current);
+            if (!Multiplayer && (current is "idle" or "failed"))
+            {
+                var issue = Config.I.AgentUseCodex ? AgentApiIssue.None : AgentApiSettings.Read().Issue;
+                if (issue != AgentApiIssue.None)
+                    activity = AgentApiSettings.Message(issue, Language.ActiveCulture.Name == "zh-Hans");
+                else if (current == "idle" && hosted == null)
+                    activity = T("Add a bot to get started.", "创建 Bot 后即可开始。");
+            }
             string details = "", decision = "", basis = "";
             if (activeActor && ThinkingPause.Frozen)
                 activity = T("Game paused for planning", "游戏已暂停，等待规划");

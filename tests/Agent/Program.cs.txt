@@ -152,6 +152,7 @@ static class Tests
         Console.WriteLine("PASS: API failure reports status and redacts key");
 
         handler.Error = false;
+        await CheckApiSetupAndFailures();
         Check(AgentConversation.VisibleText("<think>hidden</think>你好") == "你好", "private thinking leaked into dialogue");
         for (int i = 0; i < 40; i++) handler.Responses.Enqueue(Reply(ToolCall("limit" + i, "get_state", "{}")));
         int requestCount = handler.Requests.Count;
@@ -181,6 +182,55 @@ static class Tests
         await WatchTests.Run();
         SurfaceBiomeTests.Run();
         Console.WriteLine("AGENT_CHECKS_COMPLETE groups=94");
+    }
+
+    static async Task CheckApiSetupAndFailures()
+    {
+        var config = Config.I;
+        var previous = (config.AgentApiProfileIndex, config.AgentApiKey, config.AgentBaseUrl, config.AgentModel, config.AgentApiProfiles);
+        try
+        {
+            config.AgentApiProfileIndex = 2;
+            config.AgentApiProfiles = new() { new() { ApiKey = " profile-key ", BaseUrl = "https://api.deepseek.com", Model = "deepseek-flash" } };
+            Check(AgentApiSettings.Read().Issue == AgentApiIssue.Profile, "missing profile was accepted");
+            config.AgentApiProfileIndex = 1;
+            var settings = AgentApiSettings.Read();
+            Check(settings.Issue == AgentApiIssue.None && settings.Key == "profile-key"
+                && settings.Model == "deepseek-flash", "selected API profile was not used");
+            config.AgentApiProfileIndex = 0;
+            config.AgentApiKey = "";
+            Check(AgentApiSettings.Read().Issue == AgentApiIssue.Key, "missing key was accepted");
+            config.AgentApiKey = "test-key";
+            config.AgentModel = "";
+            Check(AgentApiSettings.Read().Issue == AgentApiIssue.Model, "missing model was accepted");
+            config.AgentModel = "test-model";
+            config.AgentBaseUrl = "ftp://localhost/";
+            Check(AgentApiSettings.Read().Issue == AgentApiIssue.BaseUrl, "unsupported API URL was accepted");
+        }
+        finally
+        {
+            (config.AgentApiProfileIndex, config.AgentApiKey, config.AgentBaseUrl, config.AgentModel, config.AgentApiProfiles) = previous;
+        }
+
+        var handler = new FakeHandler { Error = true };
+        using var http = new HttpClient(handler);
+        var agent = new AgentConversation(http);
+        Task Run() => agent.RunAsync("Test", "https://api.example.com/v1", "test-key", "test-model", "system", Tools,
+            (_, _, _) => throw new Exception("failed request executed a tool"), _ => throw new Exception("failed request posted dialogue"), default);
+        foreach (var (status, hint) in new[] { (404, "Base URL"), (429, "rate limits"), (503, "provider status") })
+        {
+            handler.ErrorStatus = (HttpStatusCode)status;
+            try { await Run(); throw new Exception("HTTP failure was accepted"); }
+            catch (InvalidOperationException error)
+            {
+                Check(error.Message.Contains(status.ToString()) && error.Message.Contains(hint)
+                    && !error.Message.Contains("test-key"), "API error leaked request details or lacked a recovery hint");
+            }
+        }
+        handler.Failure = new TaskCanceledException("simulated transport timeout");
+        try { await Run(); throw new Exception("transport timeout returned as completion"); }
+        catch (TimeoutException error) { Check(error.Message.Contains("timed out"), "transport timeout lacked a player hint"); }
+        Console.WriteLine("AGENT_API_SETUP_PASS model_calls=0");
     }
 
     static async Task DeepSeekToolRounds()
@@ -231,12 +281,15 @@ static class Tests
         public readonly List<JsonObject> Requests = new();
         public readonly List<string> Urls = new();
         public bool Error;
+        public HttpStatusCode ErrorStatus = HttpStatusCode.Unauthorized;
+        public Exception Failure;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
+            if (Failure != null) throw Failure;
             Check(request.Headers.Authorization?.Parameter == "test-key", "authorization missing");
             Requests.Add(JsonNode.Parse(await request.Content.ReadAsStringAsync(token)).AsObject());
             Urls.Add(request.RequestUri.ToString());
-            return new HttpResponseMessage(Error ? HttpStatusCode.Unauthorized : HttpStatusCode.OK)
+            return new HttpResponseMessage(Error ? ErrorStatus : HttpStatusCode.OK)
             { Content = new StringContent(Error ? "test-key invalid" : Responses.Dequeue(), Encoding.UTF8, "application/json") };
         }
     }

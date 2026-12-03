@@ -23,7 +23,7 @@
 ### 卡住时
 
 - 面板打不开或字打不进去，先核对游戏里加载的 TerraBlind 和 tModLoader 版本，再确认已经重新加载模组。
-- Bot 显示任务停止，先看面板里的最后一条消息。使用 Codex 时核对 CLI 登录和路径，使用 API 时核对 Key、Base URL 和模型名。API 用量及账单在相应服务商的控制台查询。
+- API 配置缺项时，面板会提示要补哪一项。Bot 显示任务停止时，先看面板里的最后一条消息。Codex 启动失败时核对 CLI 登录和路径。API 的 401 通常要检查 Key，404 要检查 Base URL 和模型，429 要查看服务商的用量及频率限制。
 - [提交问题](https://github.com/Reisenbug/TerraBlind/issues/new)时，点面板里的 **复制信息（Copy info）**，贴上版本、模式、后端和启用的模组。再附上模型名、一句复现指令和错误附近的日志。先删掉 API Key 和私人对话。主日志在 tModLoader 保存目录的 `TerraBlindLogs/latest/jump_trace.log`。
 
 ## English
@@ -47,5 +47,5 @@
 ### If something stops working
 
 - If the panel is missing or typing fails, check which TerraBlind and tModLoader versions are loaded and confirm that you reloaded mods.
-- If the task stops, read the latest message in the panel. For Codex, check the CLI path and sign-in. For an API, check the key, base URL and model name. Check usage and billing in the provider's dashboard.
+- If an API setting is missing, the panel shows which field to fill in. If a task stops, read the latest message in the panel. For Codex startup errors, check the CLI path and sign-in. For API errors, check the key on 401, the base URL and model on 404, and the provider's usage and rate limits on 429.
 - When [reporting a problem](https://github.com/Reisenbug/TerraBlind/issues/new), use **Copy info** in the panel for versions, game mode, backend and enabled mods. Add the model name, the instruction that reproduced the issue and the lines around the error. Remove API keys and private messages before sharing. The main trace is `TerraBlindLogs/latest/jump_trace.log` in the tModLoader save directory.

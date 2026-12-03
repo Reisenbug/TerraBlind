@@ -1204,23 +1204,14 @@ public class NativeAgent : ModSystem
         if (Main.gameMenu || !Main.LocalPlayer.active) return;
         string goal = _pending; _pending = null;
         bool useCodex = Config.I.AgentUseCodex;
-        int profileIndex = Config.I.AgentApiProfileIndex;
-        var profiles = Config.I.AgentApiProfiles;
-        var profile = !useCodex && profileIndex > 0 && profileIndex <= (profiles?.Count ?? 0)
-            ? profiles[profileIndex - 1] : null;
-        if (!useCodex && profileIndex != 0 && profile == null)
-        { Progress("Select an existing Agent API profile, or use 0 for the default API settings.", "failed"); return; }
-        string key = (profile == null ? Config.I.AgentApiKey : profile.ApiKey)?.Trim();
-        string model = (profile == null ? Config.I.AgentModel : profile.Model)?.Trim();
-        string url = (profile == null ? Config.I.AgentBaseUrl : profile.BaseUrl)?.Trim();
+        var (key, url, model, apiIssue) = useCodex ? default : AgentApiSettings.Read();
+        if (apiIssue != AgentApiIssue.None)
+        { Progress(AgentApiSettings.Message(apiIssue), "failed"); return; }
         string codexPath = Config.I.AgentCodexPath;
         string codexModel = Config.I.AgentCodexModel?.Trim();
         if (string.IsNullOrEmpty(codexModel)) codexModel = "gpt-6-luna";
         string cwd = System.IO.Path.Combine(Main.SavePath, "TerraBlindAgent");
         var goalOptions = _goalOptions?.DeepClone() as JsonObject;
-        if (!useCodex && (string.IsNullOrEmpty(key) || string.IsNullOrEmpty(model) ||
-            !Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")))
-        { Progress("Set the Agent API key, base URL, and model in mod settings.", "failed"); return; }
         HostedBot.PilotByDefault(Main.LocalPlayer);
         if (!useCodex) CloseCodex();
         var codex = useCodex ? _codex ??= new CodexAgent() : null;
