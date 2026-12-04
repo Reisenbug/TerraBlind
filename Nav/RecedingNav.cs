@@ -669,7 +669,7 @@ namespace TerraBlind
                 {
                     DiagLog.Write($"[recede] 够到了 goal=({_goalWx},{_goalWy}) 人=({ActExecutor.OriginCx(p)},{ActExecutor.OriginCy(p)}) vx={p.velocity.X:0.##}");
                     if (System.MathF.Abs(p.velocity.X) > SettleAt.VxDead
-                        && SettleAt.Start(Predicates.PillarCol(p), out _))
+                        && SettleAt.StartWithin(Predicates.PillarCol(p), CanReachGoal))
                     {
                         _braking = true;
                         if (VanillaNavigationDemo.Instance.NavigationOwned) VanillaNavigationDemo.Instance.Stop();

@@ -28,7 +28,7 @@ internal static class NavigationGrapple
     {
         if (Active || Main.netMode != NetmodeID.SinglePlayer || player.dead || player.wet || player.velocity.Y != 0
             || player.gravDir != 1 || player.mount.Active || player.grapCount != 0 || player.controlHook
-            || player.dashType > 0 && player.dashDelay <= 0
+            || player.dashDelay < 0
             || !VanillaContactRegion.Supported(player.position, player.width, player.height)) return false;
         var item = player.QuickGrapple_GetItemToUse();
         if (item == null || item.shootSpeed <= 0 || item.shoot <= 0 || item.shoot >= ProjectileID.Count

@@ -23,6 +23,7 @@ namespace TerraBlind
 		private static float _targetPx;          // world-x of the target column's CENTER
 		private static float _tol = HalfTile;
 		private static int _frames, _stableFrames;
+		private static System.Predicate<Player> _acceptedPosition;
 
 		private const int MaxFrames = 300;
 		private const int StableNeeded = 5;      // frames centered & ~stopped to call it settled
@@ -34,6 +35,13 @@ namespace TerraBlind
 		public static string Reason = "";
 
 		public static bool Start(int col, out string why) => StartPx(col, col * 16f + 8f, HalfTile, out why);
+
+		internal static bool StartWithin(int fallbackCol, System.Predicate<Player> acceptedPosition)
+		{
+			if (!Start(fallbackCol, out _)) return false;
+			_acceptedPosition = acceptedPosition;
+			return true;
+		}
 
 		// 精确到【占哪几列】。像素 tol=0 不可能:落点靠摩擦滑行,是亚像素值,永远等不到相等。
 		// 列是整数条件。取合法像素窗口的中点、容差=半窗宽,于是列上零容差。
@@ -61,6 +69,7 @@ namespace TerraBlind
 			_col = col;
 			_targetPx = centerPx;
 			_tol = tol;
+			_acceptedPosition = null;
 			_frames = 0; _stableFrames = 0;
 			_running = true;
 			Outcome = "running"; Reason = "";
@@ -72,6 +81,7 @@ namespace TerraBlind
 		{
 			if (Outcome == "running") Outcome = "stopped";
 			_running = false;
+			_acceptedPosition = null;
 		}
 
 		public static void Tick()
@@ -89,12 +99,14 @@ namespace TerraBlind
 			float vx = p.velocity.X;
 
 			// SETTLED, centered within half a tile, ~stopped, on the ground, held a few frames.
-			if (System.MathF.Abs(err) <= _tol && System.MathF.Abs(vx) <= VxDead && p.velocity.Y == 0f)
+			if (System.MathF.Abs(vx) <= VxDead && p.velocity.Y == 0f
+				&& (System.MathF.Abs(err) <= _tol || _acceptedPosition?.Invoke(p) == true))
 			{
 				if (++_stableFrames >= StableNeeded)
 				{
 					Outcome = "done"; _running = false;
-					DiagLog.Write($"[settle] done centered on col {_col} after {_frames}f");
+					_acceptedPosition = null;
+					DiagLog.Write($"[settle] done at col {Predicates.PillarCol(p)} after {_frames}f");
 					return;
 				}
 				return;
