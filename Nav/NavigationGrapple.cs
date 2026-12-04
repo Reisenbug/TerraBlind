@@ -19,6 +19,7 @@ internal static class NavigationGrapple
         internal int JumpDirection { get; init; }
         internal bool ContinueJump { get; init; }
         internal bool UseRefreshedJump { get; init; }
+        internal bool WaitForApex { get; init; }
     }
 
     sealed class Pull
@@ -28,6 +29,7 @@ internal static class NavigationGrapple
         internal int Direction, Type;
         internal bool HoldJump;
         internal bool UseRefreshedJump;
+        internal bool WaitForApex;
         internal int PullFrames = 1, PullUpdates;
         internal bool Planned;
         internal bool HoldAnchor, Holding;
@@ -244,8 +246,10 @@ internal static class NavigationGrapple
                         var coast = new PhysicsSimulator.ControlInput { Left = direction < 0, Right = direction > 0 };
                         var landing = release;
                         bool resetJump = false, usedExtraJump = false;
+                        bool waitForApex = false;
                         int fallStart = (int)(before.Y / 16f);
                         (PhysicsSimulator.State State, int FallStart, int Frames)? extraStart = null;
+                        (PhysicsSimulator.State State, int FallStart, int Frames)? apexStart = null;
                         coastFrames.Clear();
                         while (true)
                         {
@@ -264,7 +268,7 @@ internal static class NavigationGrapple
                                     var movement = new Movement(anchor, aim, item.shoot, time, hold, direction)
                                     {
                                         JumpDirection = jumpDirection, ContinueJump = start.JumpFramesLeft > 0,
-                                        UseRefreshedJump = usedExtraJump
+                                        UseRefreshedJump = usedExtraJump, WaitForApex = waitForApex
                                     };
                                     var frames = ShotFrames(flight, time, pullFrames, prefix, movement);
                                     frames[^1] = Frame(neutral, release);
@@ -275,10 +279,14 @@ internal static class NavigationGrapple
                                 if (!TryExtraJump()) break;
                             }
                             coast.Jump = landing.JumpFramesLeft > 0;
-                            if (!coast.Jump && !usedExtraJump && extraStart == null && extraJumpDuration > 0)
+                            if (!coast.Jump && !usedExtraJump && extraJumpDuration > 0)
                             {
-                                if (resetJump && AtJumpApex(landing.Vy, physics.Gravity))
-                                    extraStart = (landing, fallStart, coastFrames.Count);
+                                if (resetJump && landing.Vy != 0)
+                                {
+                                    extraStart ??= (landing, fallStart, coastFrames.Count);
+                                    if (AtJumpApex(landing.Vy, physics.Gravity) && coastFrames.Count > extraStart.Value.Frames)
+                                        apexStart ??= (landing, fallStart, coastFrames.Count);
+                                }
                                 resetJump = true;
                             }
                             var next = PhysicsSimulator.Step(landing, coast, physics);
@@ -296,7 +304,10 @@ internal static class NavigationGrapple
 
                         bool TryExtraJump()
                         {
-                            if (usedExtraJump || extraStart is not { } branch) return false;
+                            if ((apexStart ?? extraStart) is not { } branch) return false;
+                            waitForApex = apexStart.HasValue;
+                            if (waitForApex) apexStart = null;
+                            else extraStart = null;
                             usedExtraJump = true;
                             landing = branch.State;
                             fallStart = branch.FallStart;
@@ -382,6 +393,7 @@ internal static class NavigationGrapple
             Player = player, Anchor = movement.Anchor, Type = movement.Type, Direction = movement.Direction,
             Planned = true, HoldAnchor = movement.HoldAnchor, PullFrames = movement.PullFrames, ShotAt = Main.GameUpdateCount,
             HoldJump = movement.ContinueJump, UseRefreshedJump = movement.UseRefreshedJump,
+            WaitForApex = movement.WaitForApex,
             HoldPosition = holdPosition,
             Deadline = Main.GameUpdateCount + (ulong)(movement.Flight + movement.PullFrames + 6)
         };
@@ -598,7 +610,7 @@ internal static class NavigationGrapple
         {
             bool holdJump = !pull.RecoveringPull && player.jump > 0;
             bool extraJump = !holdJump && pull.UseRefreshedJump && pull.ResetJumpInput
-                && AtJumpApex(player.velocity.Y, player.gravity) && player.AnyExtraJumpUsable();
+                && (!pull.WaitForApex || AtJumpApex(player.velocity.Y, player.gravity)) && player.AnyExtraJumpUsable();
             if (player.velocity.Y == 0 || !SafeNextMotion(player, traps, pull.Direction, holdJump || extraJump, extraJump))
             { Stop(); return false; }
             SetDirection(player, pull.Direction);
