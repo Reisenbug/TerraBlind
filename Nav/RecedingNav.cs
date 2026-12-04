@@ -252,7 +252,6 @@ namespace TerraBlind
         {
             if (reason == "local_route_cycle")
             {
-                if (StateSpacePlanner.PreserveTerrain) { LastStop = "no_progress_preserving_terrain"; Stop(); return; }
                 if (player.velocity != Vector2.Zero)
                 {
                     _cycleEscapePending = true;
@@ -804,6 +803,15 @@ namespace TerraBlind
             }
             if (StuckSentinel.Nudging) return;
 
+            if (p.velocity.Y != 0f && _mode != Mode.Mine
+                && TryGrapple(p, routeField))
+            {
+                StateSpacePlanner.StopNav();
+                LegacyMovementLookahead.Reset();
+                _haveLast = false;
+                return;
+            }
+
             if (StateSpacePlanner.ExecRunning && !StateSpacePlanner.ReplayAtHandoff) return;
             if (p.velocity.Y != 0f) return;                   // wait until landed + settled
             var prepared = LegacyMovementLookahead.Take(p, _goalWx, _goalWy);
@@ -903,10 +911,7 @@ namespace TerraBlind
             }
             if (TrapEscape.Poll()) { StuckSentinel.Reset(); _haveLast = false; return; }
             if (TrapEscape.WaitingAtAnchor(p)) { StuckSentinel.Reset(); return; }
-            int approachMargin = _mode == Mode.Reach
-                ? (Player.tileRangeX + Math.Max(1, (_toolReachBoost ?? 0) + 1)) * 16 : 0;
-            if (_mode != Mode.Mine && NavigationGrapple.TryStart(p, routeField, _goalWx, approachMargin, HazardSnapshot))
-            { StuckSentinel.Reset(); return; }
+            if (_mode != Mode.Mine && TryGrapple(p, routeField)) return;
 
             Trap.JustTrapped = false;
             long stepStarted = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -922,8 +927,7 @@ namespace TerraBlind
             {
                 if (StateSpacePlanner.PreserveTerrain)
                 {
-                    LastStop = "no_progress_preserving_terrain";
-                    Stop();
+                    RecoverNoProgress(p, cell, "terrain_preserving_trap");
                     return;
                 }
                 // 【只观测,不接管】。下面那几条既判断又动手(TryEscape 开搜就返回、Unstick 直接派活),
@@ -1081,6 +1085,14 @@ namespace TerraBlind
         {
             int fallStart = player.velocity.Y * player.gravDir > 0 ? player.fallStart : (int)(player.position.Y / 16);
             return FallSafety.LandingDamage(player, new Vector2(last.Px, last.Py), fallStart) >= player.statLife;
+        }
+
+        static bool TryGrapple(Player player, System.Collections.Generic.Dictionary<(int, int), int> field)
+        {
+            int margin = _mode == Mode.Reach ? (Player.tileRangeX + Math.Max(1, (_toolReachBoost ?? 0) + 1)) * 16 : 0;
+            if (!NavigationGrapple.TryStart(player, field, _goalWx, margin, HazardSnapshot)) return false;
+            StuckSentinel.Reset();
+            return true;
         }
     }
 }
