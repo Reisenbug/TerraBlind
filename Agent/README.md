@@ -75,6 +75,12 @@ When an action script returns, its `handoff` tells the caller whether a backgrou
 
 ## 自由探索 / Free exploration
 
+在单人世界打开 **AI** 面板、创建或选中 Bot，然后点 **自由发育**。Bot 会根据现有装备和现场选择下一步。可在同一面板暂停、继续或停止。重进世界后用 **继续** 接回已保存的指令。
+
+In a single-player world, open the **AI** panel, add or select a bot, and choose **Explore**. The bot chooses what to do based on its equipment and surroundings. Use the same panel to pause, resume, or stop. After rejoining the world, use **Resume** to pick up saved exploration.
+
+也可以为 Codex 发起自由探索目标。 You can also start a free exploration goal with Codex.
+
 ~~~text
 /tb /goal Explore freely. Choose your route, collect useful finds, and keep exploring until I stop you.
 ~~~

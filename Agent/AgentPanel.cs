@@ -455,6 +455,8 @@ public sealed class AgentPanel : ModSystem
                 NativeAgent.PauseHostedWork(player);
             else if (NativeAgent.HasPausedHostedWork(player))
                 NativeAgent.Submit(player, "resume");
+            else
+                NativeAgent.StartHostedExploration(player);
             notice = "";
             refreshActivityAt = 0;
         }
@@ -670,10 +672,11 @@ public sealed class AgentPanel : ModSystem
             decisionBasis.SetText(basis);
             bool canPause = hosted != null && NativeAgent.CanPauseHostedWork(hosted);
             bool canResume = hosted != null && NativeAgent.HasPausedHostedWork(hosted);
-            SetVisible(pauseResume, canPause || canResume);
-            if (canPause || canResume)
-                pauseResume.SetText(canPause ? T("Pause", "暂停") : T("Resume", "继续"));
-            LayoutSummary(task != null, decision.Length != 0, !string.IsNullOrEmpty(basis), canPause || canResume);
+            bool showTaskControl = canPause || canResume || (hosted != null && NativeAgent.CanStartHostedExploration(hosted));
+            SetVisible(pauseResume, showTaskControl);
+            if (showTaskControl)
+                pauseResume.SetText(canPause ? T("Pause", "暂停") : canResume ? T("Resume", "继续") : T("Explore", "自由发育"));
+            LayoutSummary(task != null, decision.Length != 0, !string.IsNullOrEmpty(basis), showTaskControl);
         }
 
         void LayoutSummary(bool hasTask, bool hasDecision, bool hasBasis, bool hasPauseControl)

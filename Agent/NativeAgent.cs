@@ -270,6 +270,21 @@ public class NativeAgent : ModSystem
 
     public static void Submit(string text) => Submit(DefaultHostedTarget, text);
 
+    const string ExploreCommand = "/explore";
+    const string ExploreInstruction = """
+        自由发育。根据当前世界、装备和实际探索所得，自己选择眼下最值得推进的事。沿途利用有价值且容易到手的资源，发现更好的路线时可以改道。没有指定 Boss、固定发育路线或必做清单。
+        这是持续模式。完成眼前一步后继续选下一步。写能持续执行的脚本，预先准备合理的后续行动；遇到脚本自己无法处理的情况，由脚本提交当前证据请求审阅，并让仍然有用的行动继续。玩家要求停止时结束。
+        """;
+
+    internal static bool CanStartHostedExploration(Player player)
+        => Config.I.AgentEnabled && HostedBot.Identity(player) != null
+            && !CanPauseHostedWork(player) && !HasPausedHostedWork(player);
+
+    internal static void StartHostedExploration(Player player)
+    {
+        if (CanStartHostedExploration(player)) Submit(player, ExploreCommand);
+    }
+
     internal static void Submit(Player player, string text)
     {
         var self = _instance;
@@ -1245,6 +1260,8 @@ public class NativeAgent : ModSystem
         if (_pending == null || _running != null && !_running.IsCompleted) return;
         if (Main.gameMenu || !Main.LocalPlayer.active) return;
         string goal = _pending; _pending = null;
+        bool exploring = goal == ExploreCommand || goal == ExploreCommand + HostedResumeNote;
+        if (exploring) goal = ExploreInstruction + (goal == ExploreCommand ? "" : HostedResumeNote);
         bool useCodex = Config.I.AgentUseCodex;
         var (key, url, model, apiIssue) = useCodex ? default : AgentApiSettings.Read();
         if (apiIssue != AgentApiIssue.None)
@@ -1443,6 +1460,15 @@ public class NativeAgent : ModSystem
                 {
                     if (goalOptions != null) DiagLog.Write("[agent] goal result " + final?.ToJsonString());
                     if (final?["verified"]?.GetValue<bool>() == true) Progress("Goal complete. Verified in game.", "complete");
+                    else if (exploring)
+                    {
+                        if (HostedBot.Identity(hostedActor) is { } id)
+                        {
+                            pausedHostedTasks[id] = new Queue<string>(new[] { ExploreCommand });
+                            hostedIntent = null;
+                        }
+                        Progress("Exploration paused. Resume to pick up from the current world state.", "paused");
+                    }
                     else if (AgentTools.Plan.Incomplete || AgentTools.Workflows.Values.Any(w => w.Yielded)
                         || goalOptions != null && codex.GoalState?["native"]?["status"]?.ToString() != "complete")
                     {
