@@ -285,15 +285,15 @@ namespace TerraBlind
         public static SSResult Plan(int goalWx, int goalWy, (float px, float py, float vx)? startOverride = null, int fieldGoalWx = -1, int fieldGoalWy = -1, int maxExp = MaxExpansions, int goalSnapCap = int.MaxValue, float fCutoffMul = 0f, bool coarseStates = false)
             => PlanWithCancellation(default, goalWx, goalWy, startOverride, fieldGoalWx, fieldGoalWy, maxExp, goalSnapCap, fCutoffMul, coarseStates);
 
-        internal static SSResult PlanWithCancellation(System.Threading.CancellationToken cancellation, int goalWx, int goalWy, (float px, float py, float vx)? startOverride = null, int fieldGoalWx = -1, int fieldGoalWy = -1, int maxExp = MaxExpansions, int goalSnapCap = int.MaxValue, float fCutoffMul = 0f, bool coarseStates = false, Player grapplePlayer = null)
+        internal static SSResult PlanWithCancellation(System.Threading.CancellationToken cancellation, int goalWx, int goalWy, (float px, float py, float vx)? startOverride = null, int fieldGoalWx = -1, int fieldGoalWy = -1, int maxExp = MaxExpansions, int goalSnapCap = int.MaxValue, float fCutoffMul = 0f, bool coarseStates = false, Player actor = null)
         {
             cancellation.ThrowIfCancellationRequested();
             var ctx = new PlanCtx { Coarse = coarseStates, Hazards = RecedingNav.HazardSnapshot };
             var sw = System.Diagnostics.Stopwatch.StartNew();
             var res = new SSResult();
-            var p = Main.LocalPlayer;
+            var p = actor ?? Main.LocalPlayer;
             if (p == null || !p.active) return res;
-            ctx.GrapplePlayer = grapplePlayer ?? p;
+            ctx.GrapplePlayer = p;
             ctx.GrappleItem = NavigationGrapple.EquippedHook(ctx.GrapplePlayer);
             // 地形在【两次搜索之间】会变(挖了/放了),所以每次进来清一次;搜索【内部】不变
             ClearPlaceCache();
@@ -801,9 +801,10 @@ namespace TerraBlind
                 if (!NavigationHazards.EdgeSafe(ctx.Hazards, new Vector2(cur.Px, cur.Py), new Vector2(e.next.Px, e.next.Py),
                     e.frames, e.digTiles, e.next.Vx))
                 { ctx.HazardBlocked = true; continue; }
-                if (e.frames != null && !FallSafety.SafeTrajectory(Main.LocalPlayer,
+                var player = ctx.GrapplePlayer ?? Main.LocalPlayer;
+                if (e.frames != null && !FallSafety.SafeTrajectory(player,
                     new Microsoft.Xna.Framework.Vector2(cur.Px, cur.Py), e.frames)
-                    && !NavigationSurvival.CanMitigateFall(Main.LocalPlayer)) continue;
+                    && !NavigationSurvival.CanMitigateFall(player)) continue;
                 // 自造落脚点的边(pillar/长bridge)不受限,拦的是指望那儿本来就有地的 walk/jump/fall。
                 // 长 bridge 的标记是"没帧、不挖、不是柱"(EdgeToSteps 同一组合),别借 pillar 表示
                 bool selfBuilt = e.pillar || (e.frames == null && e.digTiles == null);

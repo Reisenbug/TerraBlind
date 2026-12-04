@@ -148,7 +148,7 @@ namespace TerraBlind
             {
                 try { return StateSpacePlanner.PlanWithCancellation(cancellation, tx, ty, start,
                     fieldGoalWx: hazardDetour ? goalWx : -1, fieldGoalWy: hazardDetour ? goalWy : -1,
-                    maxExp: hazardDetour ? 3000 : Budget, goalSnapCap: 0, coarseStates: true, grapplePlayer: p); }
+                    maxExp: hazardDetour ? 3000 : Budget, goalSnapCap: 0, coarseStates: true, actor: p); }
                 catch (System.OperationCanceledException) { throw; }
                 catch (System.Exception e) { DiagLog.Write($"[escape] A* EXC {e.Message}"); return new StateSpacePlanner.SSResult(); }
             }, cancellation);

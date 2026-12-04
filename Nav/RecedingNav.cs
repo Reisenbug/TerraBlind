@@ -195,6 +195,7 @@ namespace TerraBlind
         static Vector2 _attemptStart;
         static int _attemptTerrain, _noProgressSteps;
         static bool _failureRecoveryPending, _failureRecoveryTried, _cycleEscapePending;
+        static string _settlingRecoveryReason;
         static long _cycleEscapeStartedAt;
         const double LocalRecoveryBudgetSeconds = 1.5;
         static long _failureRecoveryStartedAt;
@@ -250,14 +251,13 @@ namespace TerraBlind
 
         static void RecoverNoProgress(Player player, (int, int) cell, string reason)
         {
-            if (reason == "local_route_cycle")
+            if ((reason == "local_route_cycle" || reason == "terrain_preserving_trap")
+                && player.velocity != Vector2.Zero)
             {
-                if (player.velocity != Vector2.Zero)
-                {
-                    _cycleEscapePending = true;
-                    _cycleEscapeStartedAt = System.Diagnostics.Stopwatch.GetTimestamp();
-                    return;
-                }
+                _cycleEscapePending = true;
+                _settlingRecoveryReason = reason;
+                _cycleEscapeStartedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+                return;
             }
             EventLog.W(Ev.Fail, $"NO-PROGRESS attempts={_noProgressSteps} at={cell} reason={reason} recovery_tried={_failureRecoveryTried}");
             if (!_failureRecoveryTried)
@@ -769,7 +769,7 @@ namespace TerraBlind
                     return;
                 }
                 _cycleEscapePending = false;
-                RecoverNoProgress(p, StateSpacePlanner.StandCell(p.position.X, p.position.Y), "local_route_cycle");
+                RecoverNoProgress(p, StateSpacePlanner.StandCell(p.position.X, p.position.Y), _settlingRecoveryReason);
                 return;
             }
 
