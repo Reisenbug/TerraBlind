@@ -61,6 +61,18 @@ public sealed class NavigationRecording : ModSystem
 
     static JsonArray Items(Item[] items) => new(items.Select(item => (JsonNode)new JsonArray(item.type, item.prefix, item.stack)).ToArray());
 
+    static JsonArray Hooks(Player player)
+    {
+        var hooks = new JsonArray();
+        foreach (var projectile in Main.projectile)
+        {
+            if (!projectile.active || projectile.owner != player.whoAmI || projectile.aiStyle != 7) continue;
+            hooks.Add(new JsonObject { ["identity"] = projectile.identity, ["type"] = projectile.type,
+                ["state"] = projectile.ai[0], ["x"] = projectile.Center.X, ["y"] = projectile.Center.Y });
+        }
+        return hooks;
+    }
+
     public static void Start(string mode, int gx, int gy)
     {
         if (Active) throw new InvalidOperationException("已有录制正在进行。先 /navrecord stop。");
@@ -90,7 +102,7 @@ public sealed class NavigationRecording : ModSystem
             for (int x = initialArea.Left; x < initialArea.Right; x++) WriteTile(writer, ReadTile(x, y));
         }
         using var terrainStream = File.OpenRead(terrain);
-        metadata = new JsonObject { ["schema"] = 1, ["controller"] = mode, ["utc_start"] = DateTime.UtcNow.ToString("O"),
+        metadata = new JsonObject { ["schema"] = 2, ["controller"] = mode, ["utc_start"] = DateTime.UtcNow.ToString("O"),
             ["world"] = Main.ActiveWorldFileData.Path, ["seed"] = Main.ActiveWorldFileData.SeedText,
             ["world_width"] = Main.maxTilesX, ["world_height"] = Main.maxTilesY, ["game_mode"] = Main.GameMode,
             ["goal_x"] = gx, ["goal_y"] = gy, ["goal_tolerance_tiles"] = 1.5,
@@ -178,7 +190,7 @@ public sealed class NavigationRecording : ModSystem
         var demo = VanillaNavigationDemo.Instance;
         frames.WriteLine(new JsonObject { ["frame"] = count++, ["game_frame"] = Main.GameUpdateCount,
             ["wall_ms"] = clock.Elapsed.TotalMilliseconds, ["before"] = before, ["input"] = input,
-            ["after"] = VanillaPrediction.Observe(p), ["terrain_changes"] = changes,
+            ["after"] = VanillaPrediction.Observe(p), ["hooks_after"] = Hooks(p), ["terrain_changes"] = changes,
             ["damage"] = damage,
             ["focused"] = Main.hasFocus, ["game_paused"] = Main.gamePaused,
             ["hostiles"] = Main.npc.Count(npc => npc.active && !npc.friendly && npc.damage > 0),

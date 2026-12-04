@@ -12,6 +12,7 @@ internal static class NavigationGrapple
     internal readonly record struct Movement(Point Anchor, Vector2 Aim, int Type, int Flight, int PullFrames, int Direction)
     {
         internal bool HoldAnchor { get; init; }
+        internal bool JumpFromGround { get; init; }
         internal int JumpBeforeShot { get; init; }
         internal int JumpDirection { get; init; }
     }
@@ -59,6 +60,32 @@ internal static class NavigationGrapple
         if (from.HookAnchor is not { } attached)
         {
             foreach (var edge in PlanShots(player, item, from, physics, traps, allowHanging, null, null, 0)) yield return edge;
+            if (from.Grounded && !allowHanging)
+            {
+                foreach (int direction in new[] { -1, 1 })
+                {
+                    var launch = new PhysicsSimulator.State { Px = from.Px, Py = from.Py, Vx = from.Vx, Grounded = true,
+                        JumpFramesLeft = physics.JumpHeight };
+                    var jump = new PhysicsSimulator.ControlInput { Jump = true, Left = direction < 0, Right = direction > 0 };
+                    var prefix = new List<PhysicsSimulator.ControlInput>();
+                    for (int frame = 0; frame < physics.JumpHeight; frame++)
+                    {
+                        var next = PhysicsSimulator.Step(launch, jump, physics);
+                        if (next.Vy >= 0 || !TravelSafe(player, traps, Position(launch), Position(next))) break;
+                        prefix.Add(Frame(jump, next));
+                        launch = next;
+                    }
+                    if (prefix.Count == 0) continue;
+                    var stance = new StateSpacePlanner.SSNode { Px = launch.Px, Py = launch.Py, Vx = launch.Vx, Vy = launch.Vy };
+                    foreach (var (node, frames) in PlanShots(player, item, stance, physics, traps, false, null, prefix, direction))
+                    {
+                        var first = frames[0];
+                        first.Grapple = first.Grapple.Value with { JumpFromGround = true };
+                        frames[0] = first;
+                        yield return (node, frames);
+                    }
+                }
+            }
             yield break;
         }
         var center = new Vector2(from.Px + player.width / 2f, from.Py + player.height / 2f);
@@ -229,6 +256,16 @@ internal static class NavigationGrapple
     internal static bool StartPlanned(Player player, Movement movement, Vector2 holdPosition)
     {
         PlannedReleased = false;
+        if (movement.JumpFromGround)
+        {
+            if (Active || player.velocity.Y != 0 || player.grapCount != 0 || FindHook(player) >= 0) return false;
+            active = new Pull { Player = player, Planned = true, Next = movement, NextHoldPosition = holdPosition,
+                JumpStartedAt = Main.GameUpdateCount, Deadline = Main.GameUpdateCount + (ulong)movement.JumpBeforeShot + 6 };
+            SetDirection(player, movement.JumpDirection);
+            player.releaseJump = player.controlJump = true;
+            DiagLog.Write($"[nav-grapple] state=jump_preparation pos={player.position} aim_anchor={movement.Anchor} frames={movement.JumpBeforeShot}");
+            return true;
+        }
         if (movement.JumpBeforeShot > 0)
         {
             if (active is not { Holding: true } held || held.Player != player || OwnedProjectile(held)?.ai[0] != 2)
