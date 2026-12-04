@@ -370,6 +370,8 @@ namespace TerraBlind
                 return;
             }
             QueueField(goalWx, goalWy, latencyRequest);
+            if (!VanillaNavBridge.Enabled && mode != Mode.Mine)
+                LegacyMovementLookahead.PrepareDirectClimb(player, goalWx, goalWy);
             EventLog.W(Ev.Goal, $"new goal ({goalWx},{goalWy}) — building field");
             Chatter.Say($"[TerraBlind] receding nav → ({goalWx},{goalWy}) (building field…)");
         }
@@ -699,6 +701,16 @@ namespace TerraBlind
                     if (VanillaNavigationDemo.Instance.NavigationOwned) VanillaNavigationDemo.Instance.Stop();
                     _braking = _standAlignmentTried = true;
                     DiagLog.Write($"[recede] align with stand goal=({_goalWx},{_goalWy}) dx={cx - gx:0.##} dy={fy - gy:0.##}");
+                    return;
+                }
+            }
+
+            if (LegacyMovementLookahead.DirectClimbPending)
+            {
+                if (LegacyMovementLookahead.Computing) return;
+                if (LegacyMovementLookahead.Take(p, _goalWx, _goalWy) is { } climb)
+                {
+                    DispatchLegacy(climb, StateSpacePlanner.StandCell(p.position.X, p.position.Y));
                     return;
                 }
             }

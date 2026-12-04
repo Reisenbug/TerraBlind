@@ -17,6 +17,8 @@ internal static class LegacyMovementLookahead
     static long started;
     static long intentRevision;
     static int dashType;
+    internal static bool DirectClimbPending { get; private set; }
+    internal static bool Computing => pending is { IsCompleted: false } && cancellation?.IsCancellationRequested == false;
 
     internal static void Reset()
     {
@@ -25,7 +27,37 @@ internal static class LegacyMovementLookahead
         if (pending != null)
             _ = pending.ContinueWith(task => { _ = task.Exception; source?.Dispose(); }, TaskScheduler.Default);
         else source?.Dispose();
-        pending = null; cancellation = null; context = null; dashType = 0;
+        pending = null; cancellation = null; context = null; dashType = 0; DirectClimbPending = false;
+    }
+
+    internal static void PrepareDirectClimb(Player player, int goalX, int goalY)
+    {
+        if (!VanillaNavigationDemo.Instance.WorkerReady || Main.netMode != 0 || player.velocity != Vector2.Zero
+            || !player.releaseJump || !player.AnyExtraJumpUsable() || player.wet || player.gravDir != 1f) return;
+        var goal = new Vector2(goalX * 16 + 8 - player.width / 2f, (goalY + 1) * 16 - player.height);
+        var physics = PhysicsSimulator.Params.FromPlayer(player);
+        float firstJumpRise = physics.JumpHeight * physics.JumpSpeed
+            + physics.JumpSpeed * physics.JumpSpeed / (2 * Math.Max(physics.Gravity, .01f));
+        float rise = player.position.Y - goal.Y;
+        if (rise <= firstJumpRise || rise > firstJumpRise * 3
+            || Math.Abs(goal.X - player.position.X) > player.accRunSpeed * VanillaLocalPlanner.Horizon
+            || !VanillaContactRegion.Supported(goal, player.width, player.height)) return;
+
+        try
+        {
+            intentRevision = AgentNavigationIntent.RevisionFor(goalX, goalY);
+            if (intentRevision != 0) return;
+            started = System.Diagnostics.Stopwatch.GetTimestamp();
+            context = VanillaFrame.Capture(player, VanillaLocalPlanner.SnapshotArea(player, goal), true);
+            cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            pending = VanillaNavigationDemo.Instance.Observe(new JsonObject {
+                ["command"] = "plan", ["snapshot"] = context.DeepClone(),
+                ["prefix"] = new JsonArray(JsonValue.Create(0)), ["x"] = goal.X, ["y"] = goal.Y, ["terminal"] = true
+            }, cancellation.Token);
+            DirectClimbPending = true;
+            DiagLog.Trc($"[recede-climb-start] goal=({goalX},{goalY}) rise={rise:0.##}");
+        }
+        catch (Exception error) { Reset(); DiagLog.Write("[recede-climb-unavailable] " + error.Message); }
     }
 
     internal static void Start(Player player, StateSpacePlanner.SSResult current, int goalX, int goalY)
@@ -106,13 +138,15 @@ internal static class LegacyMovementLookahead
             if (dash && (player.dashType != dashType || player.dashDelay != 0
                 || anchor["dash_delay"]?.GetValue<int>() != 0
                 || !samples.Any(frame => frame["dash_delay"]?.GetValue<int>() < 0))) return null;
-            int useful = UsefulLength(samples);
+            int useful = DirectClimbPending ? ClimbLength(player, goalX, goalY, anchor, samples) : UsefulLength(samples);
+            if (useful == 0) return null;
             var last = samples[useful - 1];
             var from = StateSpacePlanner.StandCell(player.position.X, player.position.Y);
             var cell = StateSpacePlanner.StandCell(last["x"].GetValue<float>(), last["y"].GetValue<float>());
             var field = MazeWand.PeekFieldOrNull(goalX, goalY);
-            if (field == null || MazeWand.FieldPickStale(field) || !field.TryGetValue(from, out int before)
-                || !field.TryGetValue(cell, out int after) || after >= before) return null;
+            int before = 0, after = 0;
+            if (!DirectClimbPending && (field == null || MazeWand.FieldPickStale(field)
+                || !field.TryGetValue(from, out before) || !field.TryGetValue(cell, out after) || after >= before)) return null;
             var frames = new List<PhysicsSimulator.ControlInput>();
             for (int i = 0; i < useful; i++)
             {
@@ -129,11 +163,30 @@ internal static class LegacyMovementLookahead
                 Frames = frames, LandPx = frames[^1].Px, LandPy = frames[^1].Py });
             if (dash)
                 DiagLog.Write($"[recede-lookahead-dash] from={from} to={cell} frames={frames.Count} route_gain={before - after} peak_vx={frames.Max(frame => Math.Abs(frame.Vx)):0.##}");
+            if (DirectClimbPending)
+                DiagLog.Write($"[recede-climb] from={from} to={cell} frames={frames.Count} selected={result["selected"]}");
             DiagLog.Write($"[recede-lookahead-hit] frames={frames.Count} trimmed_idle_frames={samples.Count - useful} total_ms={System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###} compute_ms={result["request_compute_ms"]}");
             return next;
         }
         catch (Exception error) { DiagLog.Write("[recede-lookahead-miss] " + error.Message); return null; }
         finally { Reset(); }
+    }
+
+    static int ClimbLength(Player player, int goalX, int goalY, JsonObject anchor, JsonArray samples)
+    {
+        float targetX = goalX * 16 + 8 - player.width / 2f;
+        float targetY = (goalY + 1) * 16 - player.height;
+        int initialJumps = anchor["available_jumps"].GetValue<int>();
+        bool usedExtra = false;
+        for (int i = 0; i < samples.Count; i++)
+        {
+            var frame = samples[i];
+            usedExtra |= frame["available_jumps"].GetValue<int>() < initialJumps;
+            if (usedExtra && frame["grounded"].GetValue<bool>() && frame["vy"].GetValue<float>() == 0
+                && Math.Abs(frame["x"].GetValue<float>() - targetX) < 8
+                && Math.Abs(frame["y"].GetValue<float>() - targetY) < 1) return i + 1;
+        }
+        return 0;
     }
 
     internal static int UsefulLength(JsonArray samples)
