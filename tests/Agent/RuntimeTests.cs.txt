@@ -1006,6 +1006,13 @@ static class RuntimeTests
             Check(teleported["revision"].GetValue<int>() != walked["revision"].GetValue<int>()
                 && teleported["points"].AsArray().Count == 1,
                 "the teammate path bridged a teleport");
+            var onGround = AgentTools.FollowTarget();
+            Check(onGround.HasValue, "active teammate had no follow target");
+            player.velocity.Y = -5;
+            player.position += new System.Numerics.Vector2(64, -32);
+            var airborne = AgentTools.FollowTarget();
+            Check(airborne == (onGround.Value.X + 4, onGround.Value.Y - 2),
+                "following waited for a sampled waypoint or the teammate to land");
         }
         finally
         {

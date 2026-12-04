@@ -2235,14 +2235,12 @@ public static partial class AgentTools
     static readonly Queue<TrailPoint> teammateTrail = new();
     static Player trailPlayer;
     static TrailPoint lastTrailObservation, lastTrailPoint;
-    static TrailPoint? lastGroundedTrailPoint;
     static int trailRevision;
 
     internal static void ResetTeammateTrail()
     {
         teammateTrail.Clear();
         trailPlayer = null;
-        lastGroundedTrailPoint = null;
         trailRevision++;
     }
 
@@ -2266,7 +2264,6 @@ public static partial class AgentTools
         bool sample = teammateTrail.Count == 0 || DistanceSquared(next, lastTrailPoint) >= 24 * 24
             || (next.Vy == 0) != (lastTrailObservation.Vy == 0);
         lastTrailObservation = next;
-        if (next.Vy == 0) lastGroundedTrailPoint = next;
         if (!sample) return;
         teammateTrail.Enqueue(next);
         lastTrailPoint = next;
@@ -5349,12 +5346,11 @@ public static partial class AgentTools
         finally { await NativeAgent.OnMain(() => { if (Control.Contains(rule)) Control.Release(rule); return true; }, default); }
     }
 
-    static (int X, int Y)? FollowTarget()
+    internal static (int X, int Y)? FollowTarget()
     {
-        if (trailPlayer is not { active: true, dead: false } leader || leader == Main.LocalPlayer
-            || lastGroundedTrailPoint is not { } point) return null;
-        int x = (int)((point.X + leader.width * .5f) / 16f);
-        int y = (int)((point.Y + leader.height) / 16f) - 1;
+        if (trailPlayer is not { active: true, dead: false } leader || leader == Main.LocalPlayer) return null;
+        int x = (int)((leader.position.X + leader.width * .5f) / 16f);
+        int y = (int)((leader.position.Y + leader.height) / 16f) - 1;
         return WorldGen.InWorld(x, y) ? (x, y) : null;
     }
 
@@ -5373,7 +5369,7 @@ public static partial class AgentTools
             {
                 var result = await Navigate(new JsonObject { ["x"] = goal.X, ["y"] = goal.Y,
                     ["follow_teammate"] = true }, token);
-                if (!Bool(result, "done") && Text(result, "error") != "teammate_trail_unavailable")
+                if (!Bool(result, "done") && Text(result, "error") is not ("teammate_trail_unavailable" or "teammate_moved"))
                     return result;
             }
             await NativeAgent.NextUpdate(token, worldFrame: true);
@@ -5671,6 +5667,9 @@ public static partial class AgentTools
         return await NativeAgent.OnMain(() =>
         {
             var p = Main.LocalPlayer;
+            if (followTeammate && Bool(result, "done") && FollowTarget() is { } leader
+                && !Reach.CanInteract(p, leader.X, leader.Y))
+                return new JsonObject { ["done"] = false, ["error"] = "teammate_moved", ["x"] = leader.X, ["y"] = leader.Y };
             if (Text(result, "reason") is "pressure_plate_guard" or "hazard_route_blocked"
                 && RecedingNav.PressurePlateStop is JsonObject plateStop) result = (JsonObject)plateStop.DeepClone();
             if (clearances.Count > 0) result["verified_clearances"] = clearances;
