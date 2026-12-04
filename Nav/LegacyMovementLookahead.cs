@@ -16,6 +16,7 @@ internal static class LegacyMovementLookahead
     static JsonObject context;
     static long started;
     static long intentRevision;
+    static int dashType;
 
     internal static void Reset()
     {
@@ -24,7 +25,7 @@ internal static class LegacyMovementLookahead
         if (pending != null)
             _ = pending.ContinueWith(task => { _ = task.Exception; source?.Dispose(); }, TaskScheduler.Default);
         else source?.Dispose();
-        pending = null; cancellation = null; context = null;
+        pending = null; cancellation = null; context = null; dashType = 0;
     }
 
     internal static void Start(Player player, StateSpacePlanner.SSResult current, int goalX, int goalY)
@@ -61,6 +62,17 @@ internal static class LegacyMovementLookahead
         var request = new JsonObject { ["command"] = "plan", ["snapshot"] = context.DeepClone(),
             ["prefix"] = prefix, ["x"] = goal.X, ["y"] = goal.Y,
             ["guidance"] = VanillaFrame.PackInts(guidance.ToArray()), ["terminal"] = false };
+        float remainingX = goal.X - frames[^1].Px;
+        if (player.dashType > 0 && player.dashDelay >= 0 && player.dashDelay < frames.Count
+            && Math.Sign(remainingX) == Math.Sign(frames[^1].Vx)
+            && Math.Abs(remainingX) > Math.Max(player.maxRunSpeed, player.accRunSpeed) * 30
+            && frames[^1].Vy == 0)
+        {
+            dashType = player.dashType;
+            int direction = (int)(remainingX > 0 ? VanillaKeys.Right : VanillaKeys.Left);
+            request["continuation"] = new JsonArray(JsonValue.Create(0), JsonValue.Create(direction),
+                JsonValue.Create(0), JsonValue.Create(direction));
+        }
         cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         pending = VanillaNavigationDemo.Instance.Observe(request, cancellation.Token);
         DiagLog.Write($"[recede-lookahead-start] prefix={frames.Count} capture_ms={System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}");
@@ -81,6 +93,7 @@ internal static class LegacyMovementLookahead
             { DiagLog.Write("[recede-lookahead-miss] no_plan"); return null; }
             if (!VanillaAsyncMovement.StateMatches(player, anchor, true, out var reason, out var mismatch))
             { DiagLog.Write($"[recede-lookahead-miss] {reason} {mismatch}"); return null; }
+            bool dash = dashType != 0 && result["selected"]?.GetValue<string>() == "continue";
             var samples = result["forecast"]?["frames"] as JsonArray;
             var controls = result["controls"] as JsonArray;
             if (result["forecast"]?["outcome"]?.GetValue<string>() != "complete"
@@ -89,6 +102,9 @@ internal static class LegacyMovementLookahead
                 || !VanillaFrame.ContextMatches(context, player, out _, samples)
                 || samples.Any(frame => frame["dead"].GetValue<bool>()
                     || frame["hp"].GetValue<int>() < anchor["hp"].GetValue<int>())) return null;
+            if (dash && (player.dashType != dashType || player.dashDelay != 0
+                || anchor["dash_delay"]?.GetValue<int>() != 0
+                || !samples.Any(frame => frame["dash_delay"]?.GetValue<int>() < 0))) return null;
             int useful = UsefulLength(samples);
             var last = samples[useful - 1];
             var from = StateSpacePlanner.StandCell(player.position.X, player.position.Y);
@@ -110,6 +126,8 @@ internal static class LegacyMovementLookahead
                 GoalWx = cell.Item1, GoalWy = cell.Item2, CostFrames = frames.Count, ExecFrames = frames };
             next.Steps.Add(new StateSpacePlanner.ExecStep { TargetCx = cell.Item1, TargetCy = cell.Item2,
                 Frames = frames, LandPx = frames[^1].Px, LandPy = frames[^1].Py });
+            if (dash)
+                DiagLog.Write($"[recede-lookahead-dash] from={from} to={cell} frames={frames.Count} route_gain={before - after} peak_vx={frames.Max(frame => Math.Abs(frame.Vx)):0.##}");
             DiagLog.Write($"[recede-lookahead-hit] frames={frames.Count} trimmed_idle_frames={samples.Count - useful} total_ms={System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###} compute_ms={result["request_compute_ms"]}");
             return next;
         }
