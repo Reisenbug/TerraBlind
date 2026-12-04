@@ -37,13 +37,15 @@ namespace TerraBlind
             public float Px, Py, Vx, Vy;
             public bool Grounded;
             public bool ExactDigFooting;
+            internal Point? HookAnchor;
         }
 
         struct CellKey : IEquatable<CellKey>
         {
             public int Cx, Cy; public bool G;
-            public bool Equals(CellKey o) => Cx == o.Cx && Cy == o.Cy && G == o.G;
-            public override int GetHashCode() => HashCode.Combine(Cx, Cy, G);
+            public Point? HookAnchor;
+            public bool Equals(CellKey o) => Cx == o.Cx && Cy == o.Cy && G == o.G && HookAnchor == o.HookAnchor;
+            public override int GetHashCode() => HashCode.Combine(Cx, Cy, G, HookAnchor);
         }
 
         // 挖/放的落点只能用这个:那些格子还没被改,StandCell 的 BodyFits 会拿改造前的世界去判它。
@@ -123,7 +125,7 @@ namespace TerraBlind
         static CellKey Cell(SSNode s)
         {
             var (cx, cy) = StandCell(s.Px, s.Py);
-            return new CellKey { Cx = cx, Cy = cy, G = s.Grounded };
+            return new CellKey { Cx = cx, Cy = cy, G = s.Grounded, HookAnchor = s.HookAnchor };
         }
 
         struct Label { public float G, Vx, Vy; }
@@ -269,6 +271,7 @@ namespace TerraBlind
             internal Player GrapplePlayer;
             internal Item GrappleItem;
             internal int? EscapeCostLimit;
+            internal int EscapeStartCost;
             internal Dictionary<(int, int, int, int), float> LandingPenalties;
             internal bool HazardBlocked;
             public Dictionary<(int, int), int> DistField;
@@ -367,6 +370,8 @@ namespace TerraBlind
                 DiagLog.Write($"[ss-field-reuse] reused={reusable} goal=({goalWx},{goalWy}) start=({spx},{spy})");
             }
             ctx.BlockH = null;
+            if (escapeCostLimit.HasValue)
+                ctx.EscapeStartCost = ctx.DistField.GetValueOrDefault((spx, spy), escapeCostLimit.Value);
             ctx.Laid = new Dictionary<SSNode, List<(int, int)>>();
 
             // DIAGNOSTIC: dump the maze-field H up the start column to answer "why does A* go DOWN into the pit". if a
@@ -832,7 +837,8 @@ namespace TerraBlind
                 yield return e;
             }
             if (ctx.GrappleItem != null && laid == null)
-                foreach (var (landing, frames) in NavigationGrapple.PlanEdges(ctx.GrapplePlayer, ctx.GrappleItem, cur, ph, ctx.Hazards))
+                foreach (var (landing, frames) in NavigationGrapple.PlanEdges(ctx.GrapplePlayer, ctx.GrappleItem, cur, ph,
+                             ctx.Hazards, allowHanging: ctx.EscapeCostLimit.HasValue))
                     yield return (landing, frames, frames.Count, false, null);
         }
 
@@ -2417,8 +2423,11 @@ namespace TerraBlind
             {
                 var (cx, cy) = StandCell(s.Px, s.Py);
                 if (ctx.EscapeCostLimit is int limit)
-                    return ctx.DistField.TryGetValue((cx, cy), out int escapeH)
-                        ? Math.Max(0, escapeH - limit) * DigFramesToH : 0f;
+                {
+                    if (!ctx.DistField.TryGetValue((cx, cy), out int escapeH))
+                        escapeH = ctx.EscapeStartCost;
+                    return Math.Max(0, escapeH - limit) * DigFramesToH;
+                }
                 int h = HBlockSize <= 1
                     ? (ctx.DistField.TryGetValue((cx, cy), out int d0) ? d0 : int.MaxValue)
                     : BlockMinH(ctx, cx, cy);
@@ -2648,11 +2657,14 @@ namespace TerraBlind
             if (!StepsActive) return;
             var p = Main.LocalPlayer;
             if (p == null || !p.active) { StopSteps(); return; }
-            if (_ssDispatched && _ssPrevStep?.Frames is { Count: > 0 } grappleFrames && grappleFrames[0].Grapple.HasValue)
+            if (_ssDispatched && _ssPrevStep?.Frames is { Count: > 0 } grappleFrames && grappleFrames[0].Grapple is { } grappleStep)
             {
                 if (NavigationGrapple.Tick(p, RecedingNav.HazardSnapshot, planned: true)) return;
                 var landed = StandCell(p.position.X, p.position.Y);
-                if (!NavigationGrapple.PlannedReleased || landed != (_ssPrevStep.TargetCx, _ssPrevStep.TargetCy))
+                bool arrived = grappleStep.HoldAnchor
+                    ? NavigationGrapple.Holding && Vector2.DistanceSquared(p.position, new Vector2(grappleFrames[^1].Px, grappleFrames[^1].Py)) <= 16 * 16
+                    : NavigationGrapple.PlannedReleased && landed == (_ssPrevStep.TargetCx, _ssPrevStep.TargetCy);
+                if (!arrived)
                 {
                     var from = StandCell(_grappleStart.X, _grappleStart.Y);
                     PenalizeEdges(new[] { (from.cx, from.cy, _ssPrevStep.TargetCx, _ssPrevStep.TargetCy) }, ResimMissPenalty);
@@ -2720,7 +2732,7 @@ namespace TerraBlind
             }
             if (_ssDispatched)
             {
-                if (p.velocity.Y != 0f) return;     // wait until landed + settled before advancing
+                if (p.velocity.Y != 0f && !NavigationGrapple.Holding) return;
                 // 诊断:计划帧数 vs 执行实际重放了多少帧。差 ~1 说明落地/推进的时机差一帧(= 那 ~3px = vx*1帧 的接缝漂移)。
                 if (_ssPrevStep != null && _ssPrevStep.Frames != null && _ssPrevStep.Frames.Count > 0)
                 {
@@ -2737,7 +2749,7 @@ namespace TerraBlind
                     _execDone = true; DiagLog.EndRun(); return;
                 }
             }
-            if (busy || p.velocity.Y != 0f && _lastExecResult?.StartupSegment != true) return;
+            if (busy || p.velocity.Y != 0f && !NavigationGrapple.Holding && _lastExecResult?.StartupSegment != true) return;
 
             var st = _ssSteps[_ssStepIdx];
             if (_ssStepIdx > 0 && _ssStepIdx == _ssSteps.Count - 1 && _ssPrevStep?.Dig == true
