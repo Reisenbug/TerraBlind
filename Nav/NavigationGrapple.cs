@@ -24,6 +24,9 @@ internal static class NavigationGrapple
         internal bool WaitForApex { get; init; }
     }
 
+    readonly record struct Launch(PhysicsSimulator.State State, List<PhysicsSimulator.ControlInput> Prefix,
+        int Direction = 0, int ExtraAt = 0);
+
     sealed class Pull
     {
         internal Player Player;
@@ -99,11 +102,35 @@ internal static class NavigationGrapple
     {
         if (from.HookAnchor is not { } attached)
         {
-            var origin = new PhysicsSimulator.State
-            { Px = from.Px, Py = from.Py, Vx = from.Vx, Vy = from.Vy, Grounded = from.Grounded };
-            foreach (var edge in PlanShots(player, item, origin, physics, traps, allowHanging, null, null, 0, bodySafety, escapeExit, escapeField)) yield return edge;
-            if (from.Grounded)
+            var launches = Launches();
+            if (escapeField != null && from.Grounded)
             {
+                float range = JevariaCombat.GameMovement.GrappleState(player, findAnchors: false)["range_pixels"].GetValue<float>();
+                if (range <= 0) yield break;
+                var offset = new Vector2(player.width / 2f, player.height / 2f);
+                launches = launches.OrderBy(launch => PlannedAnchors(Position(launch.State) + offset, range, item.shootSpeed)
+                    .Select(anchor => (long)AnchorRouteCost(anchor.Anchor, player.height, escapeField) + anchor.Flight
+                        + (launch.Prefix?.Count ?? 0)).DefaultIfEmpty(long.MaxValue).Min());
+            }
+            foreach (var launch in launches)
+            foreach (var (node, frames) in PlanShots(player, item, launch.State, physics, traps, allowHanging, null,
+                launch.Prefix, launch.Direction, bodySafety, escapeExit, escapeField))
+            {
+                if (launch.Prefix != null)
+                {
+                    var first = frames[0];
+                    first.Grapple = first.Grapple.Value with { JumpFromGround = true, ExtraJumpBeforeShot = launch.ExtraAt };
+                    frames[0] = first;
+                }
+                yield return (node, frames);
+            }
+            yield break;
+
+            IEnumerable<Launch> Launches()
+            {
+                yield return new Launch(new PhysicsSimulator.State
+                    { Px = from.Px, Py = from.Py, Vx = from.Vx, Vy = from.Vy, Grounded = from.Grounded }, null);
+                if (!from.Grounded) yield break;
                 float extraDuration = RefreshedJumpDuration(player);
                 foreach (int direction in new[] { -1, 1 })
                 {
@@ -119,18 +146,13 @@ internal static class NavigationGrapple
                         launch = next;
                     }
                     if (prefix.Count == 0) continue;
-                    foreach (var (node, frames) in PlanShots(player, item, launch, physics, traps, allowHanging, null, prefix, direction, bodySafety, escapeExit, escapeField))
-                    {
-                        var first = frames[0];
-                        first.Grapple = first.Grapple.Value with { JumpFromGround = true };
-                        frames[0] = first;
-                        yield return (node, frames);
-                    }
+                    yield return new Launch(launch, prefix, direction);
                     if (extraDuration <= 0) continue;
                     var releaseInput = jump;
                     releaseInput.Jump = false;
                     var reset = PhysicsSimulator.Step(launch, releaseInput, physics);
                     if (reset.Grounded || !TravelSafe(player, traps, Position(launch), Position(reset), bodySafety)) continue;
+                    prefix = new List<PhysicsSimulator.ControlInput>(prefix);
                     prefix.Add(Frame(releaseInput, reset));
                     int extraAt = prefix.Count;
                     int extraFrames = (int)(physics.JumpHeight * extraDuration);
@@ -143,17 +165,9 @@ internal static class NavigationGrapple
                         prefix.Add(Frame(jump, next));
                         launch = next;
                     }
-                    if (prefix.Count == extraAt) continue;
-                    foreach (var (node, frames) in PlanShots(player, item, launch, physics, traps, allowHanging, null, prefix, direction, bodySafety, escapeExit, escapeField))
-                    {
-                        var first = frames[0];
-                        first.Grapple = first.Grapple.Value with { JumpFromGround = true, ExtraJumpBeforeShot = extraAt };
-                        frames[0] = first;
-                        yield return (node, frames);
-                    }
+                    if (prefix.Count > extraAt) yield return new Launch(launch, prefix, direction, extraAt);
                 }
             }
-            yield break;
         }
         var center = new Vector2(from.Px + player.width / 2f, from.Py + player.height / 2f);
         var force = AnchorCenter(attached) - center;
