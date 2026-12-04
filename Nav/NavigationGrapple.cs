@@ -15,6 +15,7 @@ internal static class NavigationGrapple
         internal bool HoldAnchor { get; init; }
         internal bool JumpFromGround { get; init; }
         internal int JumpBeforeShot { get; init; }
+        internal int ExtraJumpBeforeShot { get; init; }
         internal int JumpDirection { get; init; }
         internal bool ContinueJump { get; init; }
         internal bool UseRefreshedJump { get; init; }
@@ -66,8 +67,9 @@ internal static class NavigationGrapple
             var origin = new PhysicsSimulator.State
             { Px = from.Px, Py = from.Py, Vx = from.Vx, Vy = from.Vy, Grounded = from.Grounded };
             foreach (var edge in PlanShots(player, item, origin, physics, traps, allowHanging, null, null, 0)) yield return edge;
-            if (from.Grounded && !allowHanging)
+            if (from.Grounded)
             {
+                float extraDuration = RefreshedJumpDuration(player);
                 foreach (int direction in new[] { -1, 1 })
                 {
                     var launch = new PhysicsSimulator.State { Px = from.Px, Py = from.Py, Vx = from.Vx, Grounded = true,
@@ -82,10 +84,35 @@ internal static class NavigationGrapple
                         launch = next;
                     }
                     if (prefix.Count == 0) continue;
-                    foreach (var (node, frames) in PlanShots(player, item, launch, physics, traps, false, null, prefix, direction))
+                    foreach (var (node, frames) in PlanShots(player, item, launch, physics, traps, allowHanging, null, prefix, direction))
                     {
                         var first = frames[0];
                         first.Grapple = first.Grapple.Value with { JumpFromGround = true };
+                        frames[0] = first;
+                        yield return (node, frames);
+                    }
+                    if (extraDuration <= 0) continue;
+                    var releaseInput = jump;
+                    releaseInput.Jump = false;
+                    var reset = PhysicsSimulator.Step(launch, releaseInput, physics);
+                    if (reset.Grounded || !TravelSafe(player, traps, Position(launch), Position(reset))) continue;
+                    prefix.Add(Frame(releaseInput, reset));
+                    int extraAt = prefix.Count;
+                    int extraFrames = (int)(physics.JumpHeight * extraDuration);
+                    launch = reset;
+                    launch.JumpFramesLeft = launch.JumpHStart = extraFrames + 1;
+                    for (int frame = 0; frame <= extraFrames; frame++)
+                    {
+                        var next = PhysicsSimulator.Step(launch, jump, physics);
+                        if (next.Vy >= 0 || !TravelSafe(player, traps, Position(launch), Position(next))) break;
+                        prefix.Add(Frame(jump, next));
+                        launch = next;
+                    }
+                    if (prefix.Count == extraAt) continue;
+                    foreach (var (node, frames) in PlanShots(player, item, launch, physics, traps, allowHanging, null, prefix, direction))
+                    {
+                        var first = frames[0];
+                        first.Grapple = first.Grapple.Value with { JumpFromGround = true, ExtraJumpBeforeShot = extraAt };
                         frames[0] = first;
                         yield return (node, frames);
                     }
@@ -349,7 +376,6 @@ internal static class NavigationGrapple
         if (range <= 0) return false;
         var physics = PhysicsSimulator.Params.FromPlayer(player);
         var origin = Motion(player);
-        bool grounded = player.velocity.Y == 0;
         var input = new PhysicsSimulator.ControlInput { Left = direction < 0, Right = direction > 0, Jump = player.jump > 0 };
         float pullSpeed = PullSpeed(item.shoot);
         int flightFrames = (int)Math.Ceiling(range / item.shootSpeed);
@@ -394,7 +420,6 @@ internal static class NavigationGrapple
             float advance = (anchored.Px - walking.Px) * direction;
             if (!safe || !Cost(anchored, out int after) || !Cost(walking, out int ordinary)) continue;
             int gain = ordinary - after;
-            if (grounded && (advance <= 0 || offset.X * direction <= 0)) continue;
             if (gain < 0 || (advance > 0 ? advance <= bestAdvance
                 : bestAdvance > 0 || gain <= bestGain)) continue;
             bestAdvance = advance; bestGain = gain; best = anchor; aim = candidate.Aim; bestFlight = time;
@@ -514,10 +539,14 @@ internal static class NavigationGrapple
         ulong tick = Main.GameUpdateCount;
         if (pull.Next is { } next)
         {
+            ulong elapsed = pull.JumpStartedAt == 0 ? 0 : tick - pull.JumpStartedAt;
+            bool releaseJump = next.ExtraJumpBeforeShot > 0 && elapsed + 1 == (ulong)next.ExtraJumpBeforeShot;
+            bool extraJump = next.ExtraJumpBeforeShot > 0 && elapsed == (ulong)next.ExtraJumpBeforeShot;
             if (tick > pull.Deadline || pull.JumpStartedAt != 0
-                && !SafeNextMotion(player, traps, next.JumpDirection, holdJump: true))
+                && (extraJump && !player.AnyExtraJumpUsable()
+                    || !SafeNextMotion(player, traps, next.JumpDirection, !releaseJump, extraJump)))
             { Stop(); return false; }
-            if (pull.JumpStartedAt != 0 && tick - pull.JumpStartedAt >= (ulong)next.JumpBeforeShot)
+            if (pull.JumpStartedAt != 0 && elapsed >= (ulong)next.JumpBeforeShot)
                 return FirePlanned(player, next, pull.NextHoldPosition);
             SetDirection(player, next.JumpDirection);
             if (pull.ReleasedAt != 0 && pull.JumpStartedAt == 0)
@@ -533,7 +562,8 @@ internal static class NavigationGrapple
                 pull.JumpStartedAt = tick;
                 DiagLog.Write($"[nav-grapple] state=extra_jump_from_hold anchor={pull.Anchor}");
             }
-            player.controlJump = true;
+            player.controlJump = !releaseJump;
+            if (extraJump) DiagLog.Write($"[nav-grapple] state=extra_jump_before_shot anchor={next.Anchor} pos={player.position}");
             return true;
         }
         if (pull.ReleasedAt != 0)
