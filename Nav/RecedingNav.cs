@@ -991,6 +991,21 @@ namespace TerraBlind
             return _startupSegment;
         }
 
+        internal static bool TryShiftFooting(int x, int y)
+        {
+            if (!Active) return false;
+            var player = Main.LocalPlayer;
+            var from = StateSpacePlanner.StandCell(player.position.X, player.position.Y);
+            if (from == (x, y) || BlocksCycleEdge(player, from, (x, y))) return false;
+            var destination = new Vector2(x * 16 + 8 - player.width / 2f, (y + 1) * 16 - player.height);
+            var segment = StateSpacePlanner.PlanStartupSegment(player, destination, HazardSnapshot);
+            if (segment == null || (segment.GoalWx, segment.GoalWy) != (x, y)) return false;
+            DispatchLegacy(segment, from);
+            if (!StateSpacePlanner.ExecRunning) return false;
+            DiagLog.Write($"[recede-footing-shift] from={from} to=({x},{y}) goal=({_goalWx},{_goalWy})");
+            return true;
+        }
+
         internal static bool UpgradeAfterMining(Player player, StateSpacePlanner.ExecStep step, float frames)
         {
             if (!Active || !player.AnyExtraJumpUsable()) return false;
