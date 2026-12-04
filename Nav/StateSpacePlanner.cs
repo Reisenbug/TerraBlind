@@ -2798,7 +2798,7 @@ namespace TerraBlind
             if (st.Frames is { Count: > 0 } plannedFrames && plannedFrames[0].Grapple is { } grapple)
             {
                 _grappleStart = p.position;
-                if (!NavigationGrapple.StartPlanned(p, grapple))
+                if (!NavigationGrapple.StartPlanned(p, grapple, new Vector2(plannedFrames[^1].Px, plannedFrames[^1].Py)))
                 { _execFailCode = "grapple_start_invalid"; StopSteps(); DiagLog.EndRun(); return; }
             }
             else if (st.Bridge)

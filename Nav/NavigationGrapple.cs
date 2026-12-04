@@ -26,9 +26,12 @@ internal static class NavigationGrapple
         internal bool Planned;
         internal bool HoldAnchor, Holding;
         internal bool ResetJumpInput;
+        internal bool RecoveringPull;
+        internal Vector2 HoldPosition;
         internal Vector2? LastAttachedPosition;
         internal Movement? Next;
         internal ulong JumpStartedAt;
+        internal Vector2 NextHoldPosition;
         internal ulong ShotAt, Deadline, ReleasedAt;
         internal int ProjectileIndex = -1, ProjectileIdentity;
     }
@@ -223,7 +226,7 @@ internal static class NavigationGrapple
         _ => 11f
     };
 
-    internal static bool StartPlanned(Player player, Movement movement)
+    internal static bool StartPlanned(Player player, Movement movement, Vector2 holdPosition)
     {
         PlannedReleased = false;
         if (movement.JumpBeforeShot > 0)
@@ -233,16 +236,17 @@ internal static class NavigationGrapple
             held.Holding = false;
             held.HoldAnchor = false;
             held.Next = movement;
+            held.NextHoldPosition = holdPosition;
             held.Deadline = Main.GameUpdateCount + (ulong)movement.JumpBeforeShot + 6;
             SetDirection(player, movement.JumpDirection);
             return true;
         }
         if (Active || player.grapCount != 0 || EquippedHook(player)?.shoot != movement.Type
             || FindHook(player) >= 0 || !Main.tile[movement.Anchor.X, movement.Anchor.Y].HasUnactuatedTile) return false;
-        return FirePlanned(player, movement);
+        return FirePlanned(player, movement, holdPosition);
     }
 
-    static bool FirePlanned(Player player, Movement movement)
+    static bool FirePlanned(Player player, Movement movement, Vector2 holdPosition)
     {
         if (EquippedHook(player)?.shoot != movement.Type || !Main.tile[movement.Anchor.X, movement.Anchor.Y].HasUnactuatedTile)
         { Stop(); return false; }
@@ -250,6 +254,7 @@ internal static class NavigationGrapple
         {
             Player = player, Anchor = movement.Anchor, Type = movement.Type, Direction = movement.Direction,
             Planned = true, HoldAnchor = movement.HoldAnchor, PullFrames = movement.PullFrames, ShotAt = Main.GameUpdateCount,
+            HoldPosition = holdPosition,
             Deadline = Main.GameUpdateCount + (ulong)(movement.Flight + movement.PullFrames + 6)
         };
         Cursor.AimPx(movement.Aim.X, movement.Aim.Y);
@@ -430,7 +435,7 @@ internal static class NavigationGrapple
                 && !SafeNextMotion(player, traps, next.JumpDirection, holdJump: true))
             { Stop(); return false; }
             if (pull.JumpStartedAt != 0 && tick - pull.JumpStartedAt >= (ulong)next.JumpBeforeShot)
-                return FirePlanned(player, next);
+                return FirePlanned(player, next, pull.NextHoldPosition);
             SetDirection(player, next.JumpDirection);
             if (pull.ReleasedAt != 0 && pull.JumpStartedAt == 0)
             {
@@ -463,22 +468,27 @@ internal static class NavigationGrapple
             pull.ProjectileIdentity = Main.projectile[index].identity;
         }
         var hook = OwnedProjectile(pull);
-        if (pull.Planned && hook?.ai[0] == 2 && hook.Center.ToTileCoordinates() != pull.Anchor)
+        if (pull.Planned && !pull.RecoveringPull && hook?.ai[0] == 2 && player.grapCount > 0)
         {
-            DiagLog.Write($"[nav-grapple] state=wrong_anchor anchor={pull.Anchor} actual_anchor={hook.Center.ToTileCoordinates()}");
-            Stop();
-            return false;
-        }
-        if (pull.HoldAnchor && hook?.ai[0] == 2 && player.grapCount > 0)
-        {
-            if (pull.LastAttachedPosition is { } last && Vector2.DistanceSquared(last, player.position) < .01f)
+            var actualAnchor = hook.Center.ToTileCoordinates();
+            bool stalled = pull.LastAttachedPosition is { } last && Vector2.DistanceSquared(last, player.position) < .01f;
+            pull.LastAttachedPosition = player.position;
+            if (actualAnchor != pull.Anchor || stalled && (!pull.HoldAnchor
+                || Vector2.DistanceSquared(player.position, pull.HoldPosition) > 16 * 16))
+            {
+                pull.RecoveringPull = true;
+                pull.HoldAnchor = false;
+                pull.Direction = 0;
+                pull.Deadline = tick + 2;
+                DiagLog.Write($"[nav-grapple] state=blocked_pull anchor={pull.Anchor} actual_anchor={actualAnchor} pos={player.position} expected_hold={pull.HoldPosition}; jump to release");
+            }
+            else if (stalled && pull.HoldAnchor)
             {
                 pull.Holding = true;
                 SetDirection(player, 0);
-                DiagLog.Write($"[nav-grapple] state=holding anchor={pull.Anchor} actual_anchor={hook.Center.ToTileCoordinates()} pos={player.position} latched={player.grapCount}");
+                DiagLog.Write($"[nav-grapple] state=holding anchor={pull.Anchor} actual_anchor={actualAnchor} pos={player.position} latched={player.grapCount}");
                 return false;
             }
-            pull.LastAttachedPosition = player.position;
         }
         if (tick > pull.Deadline || hook?.ai[0] == 1
             || (hook == null && tick - pull.ShotAt > 2)
@@ -502,7 +512,7 @@ internal static class NavigationGrapple
             return;
         }
 
-        if (pull.HoldAnchor || pull.Next == null && ++pull.PullUpdates < pull.PullFrames)
+        if (!pull.RecoveringPull && (pull.HoldAnchor || pull.Next == null && ++pull.PullUpdates < pull.PullFrames))
         {
             original(player);
             return;
@@ -512,7 +522,7 @@ internal static class NavigationGrapple
         if (player.grapCount != 0) return;
         pull.ReleasedAt = Main.GameUpdateCount;
         if (pull.Next != null && player.jump > 0) pull.JumpStartedAt = pull.ReleasedAt;
-        if (pull.Planned) PlannedReleased = true;
+        if (pull.Planned) PlannedReleased = !pull.RecoveringPull;
         DiagLog.Write($"[nav-grapple] state=detached anchor={pull.Anchor} actual_anchor={hook.Center.ToTileCoordinates()} elapsed={pull.ReleasedAt - pull.ShotAt} vx={player.velocity.X:0.##} vy={player.velocity.Y:0.##}");
     }
 
