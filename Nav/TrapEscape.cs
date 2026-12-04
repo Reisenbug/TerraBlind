@@ -136,6 +136,7 @@ namespace TerraBlind
             bool searchForExit = StateSpacePlanner.PreserveTerrain && !hazardDetour
                 && curH != int.MaxValue && NavigationGrapple.EquippedHook(p) != null;
             int? exitLimit = searchForExit ? System.Math.Max(0, curH - MinDrop) : null;
+            var penalties = searchForExit ? StateSpacePlanner.CaptureLandingPenalties() : null;
             (int x, int y)? t = searchForExit || nearbyGoal ? (goalWx, goalWy) : hazardDetour
                 ? PickHazardExit(field, curCx, curCy)
                 : PickTarget(field, curCx, curCy, curH, preferLocalExit, minDrop);
@@ -157,7 +158,7 @@ namespace TerraBlind
                 try { return StateSpacePlanner.PlanWithCancellation(cancellation, tx, ty, start,
                     fieldGoalWx: hazardDetour ? goalWx : -1, fieldGoalWy: hazardDetour ? goalWy : -1,
                     maxExp: hazardDetour ? 3000 : Budget, goalSnapCap: 0, coarseStates: true, actor: p,
-                    escapeField: searchForExit ? field : null, escapeCostLimit: exitLimit); }
+                    escapeField: searchForExit ? field : null, escapeCostLimit: exitLimit, landingPenalties: penalties); }
                 catch (System.OperationCanceledException) { throw; }
                 catch (System.Exception e) { DiagLog.Write($"[escape] A* EXC {e.Message}"); return new StateSpacePlanner.SSResult(); }
             }, cancellation);

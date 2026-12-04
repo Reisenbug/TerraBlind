@@ -72,6 +72,7 @@ internal static class NavigationGrapple
             var latchOffset = center - Position(start);
             float speed = PullSpeed(item.shoot);
             int pullLimit = (int)Math.Ceiling(Vector2.Distance(anchorCenter, Position(pulling) + latchOffset) / (speed * .25f)) + 1;
+            var lastReleasePoint = Position(pulling);
             for (int hold = 1; hold <= pullLimit; hold++)
             {
                 Vector2 before = Position(pulling);
@@ -82,8 +83,9 @@ internal static class NavigationGrapple
                 if (!TravelSafe(player, traps, before, Position(nextPull))) break;
                 bool atAnchor = Vector2.DistanceSquared(before, Position(nextPull)) < .01f || distance <= speed;
                 pullFrames.Add(Frame(neutral, nextPull));
-                if (hold == 1 || atAnchor || hold == pullLimit)
+                if (hold == 1 || atAnchor || hold == pullLimit || Vector2.DistanceSquared(lastReleasePoint, Position(nextPull)) >= 16 * 16)
                 {
+                    lastReleasePoint = Position(nextPull);
                     bool wet = Collision.WetCollision(before, player.width, player.height);
                     var releaseForce = force;
                     releaseForce.Y = (force.Y == 0 || wet && MathF.Abs(force.Y) < .02f)

@@ -852,6 +852,11 @@ namespace TerraBlind
                 {
                     DiagLog.Write($"[recede-cycle] from={f} planned={t} landed={cell}");
                     Commitment.Clear();
+                    if (!StateSpacePlanner.ExecRunning && StateSpacePlanner.PreserveTerrain)
+                    {
+                        RecoverNoProgress(p, cell, "local_route_cycle");
+                        return;
+                    }
                 }
                 if (!StateSpacePlanner.ExecRunning && !hit && StateSpacePlanner.RepeatedLanding(cell, f))
                 {

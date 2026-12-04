@@ -269,6 +269,7 @@ namespace TerraBlind
             internal Player GrapplePlayer;
             internal Item GrappleItem;
             internal int? EscapeCostLimit;
+            internal Dictionary<(int, int, int, int), float> LandingPenalties;
             internal bool HazardBlocked;
             public Dictionary<(int, int), int> DistField;
             public Dictionary<(int, int), int> BlockH;
@@ -287,11 +288,11 @@ namespace TerraBlind
         public static SSResult Plan(int goalWx, int goalWy, (float px, float py, float vx)? startOverride = null, int fieldGoalWx = -1, int fieldGoalWy = -1, int maxExp = MaxExpansions, int goalSnapCap = int.MaxValue, float fCutoffMul = 0f, bool coarseStates = false)
             => PlanWithCancellation(default, goalWx, goalWy, startOverride, fieldGoalWx, fieldGoalWy, maxExp, goalSnapCap, fCutoffMul, coarseStates);
 
-        internal static SSResult PlanWithCancellation(System.Threading.CancellationToken cancellation, int goalWx, int goalWy, (float px, float py, float vx)? startOverride = null, int fieldGoalWx = -1, int fieldGoalWy = -1, int maxExp = MaxExpansions, int goalSnapCap = int.MaxValue, float fCutoffMul = 0f, bool coarseStates = false, Player actor = null, Dictionary<(int, int), int> escapeField = null, int? escapeCostLimit = null)
+        internal static SSResult PlanWithCancellation(System.Threading.CancellationToken cancellation, int goalWx, int goalWy, (float px, float py, float vx)? startOverride = null, int fieldGoalWx = -1, int fieldGoalWy = -1, int maxExp = MaxExpansions, int goalSnapCap = int.MaxValue, float fCutoffMul = 0f, bool coarseStates = false, Player actor = null, Dictionary<(int, int), int> escapeField = null, int? escapeCostLimit = null, Dictionary<(int, int, int, int), float> landingPenalties = null)
         {
             cancellation.ThrowIfCancellationRequested();
             var ctx = new PlanCtx { Coarse = coarseStates, Hazards = RecedingNav.HazardSnapshot,
-                EscapeCostLimit = escapeCostLimit };
+                EscapeCostLimit = escapeCostLimit, LandingPenalties = landingPenalties };
             var sw = System.Diagnostics.Stopwatch.StartNew();
             var res = new SSResult();
             var p = actor ?? Main.LocalPlayer;
@@ -462,10 +463,11 @@ namespace TerraBlind
 
                 expansions++;
                 if (res.Explored.Count < 3000) res.Explored.Add((cur.Px, cur.Py));
+                var fromCell = Cell(cur);
                 foreach (var (next, frames, cost, pillar, digTiles) in Expand(ctx, cur, ph, goalCx, goalFeetY, holdOptions, platformTile, hasPickaxe))
                 {
-                    float ng = curG + cost;
                     var ck = Cell(next);
+                    float ng = curG + cost + (ctx.LandingPenalties?.GetValueOrDefault((fromCell.Cx, fromCell.Cy, ck.Cx, ck.Cy)) ?? 0);
                     if (!labels.TryGetValue(ck, out var list)) { list = new List<Label>(); labels[ck] = list; }
                     // coarseStates:一个格只留一个标签,丢掉速度变体。正常规划不能这么干(斜坡连滑
                     // 要靠残速接力),但"出不出得去"跟残速无关,粗化后 open 会真空 = 确定不可达
@@ -2944,6 +2946,7 @@ namespace TerraBlind
         // 注意力失配记忆。【连续】的逐边权重,不是硬禁。真实落点比模拟落点差多少就记多少罚分(曼哈顿格,和 g/H 同单位)。
         // 永不为 ∞、永不删除候选(卡死在结构上仍不可能),且每周期衰减。这是它不退化成禁退的关键:被罚的边总会恢复。
         static readonly System.Collections.Generic.Dictionary<(int, int, int, int), float> _miss = new();
+        internal static Dictionary<(int, int, int, int), float> CaptureLandingPenalties() => new(_miss);
         const float MissDecayTick = 0.93f;   // per-cycle decay → half-life ~10 cycles (a typical pit fall+climb loop)
         const float MissForgiveHit = 0.3f;   // an edge that DID reach its target this time is largely forgiven
         const int NoMoveMissFloor = 10;      // a zero-move failure charges at least this (≫ tie-break scale, ≪ shock)
