@@ -164,6 +164,12 @@ namespace TerraBlind
         internal static State StepGrapple(State s, Params ph, Vector2 pull)
             => Step(s, default, ph, out _, out _, pull);
 
+        internal static Params AtPosition(Params fallback, Vector2 position, out bool wet)
+        {
+            wet = Collision.WetCollision(position, PlayerW, PlayerH);
+            return !_wetReady ? fallback : !wet ? _dry : Collision.honey ? _honey : _wet;
+        }
+
         static State Step(State s, ControlInput input, Params ph, out bool vxClipped, out bool vyClipped,
             Vector2? grappleVelocity)
         {
@@ -178,9 +184,8 @@ namespace TerraBlind
             bool honeyNow = false;
             if (_wetReady)
             {
-                wetNow = Terraria.Collision.WetCollision(new Vector2(s.Px, s.Py), PlayerW, PlayerH);
+                ph = AtPosition(ph, new Vector2(s.Px, s.Py), out wetNow);
                 honeyNow = wetNow && Terraria.Collision.honey;
-                ph = honeyNow ? _honey : wetNow ? _wet : _dry;
                 // crossing OUT of water mid-hold: vanilla (Player.cs L27354) caps remaining hold to jumpHeight/5 of
                 // the AIR jumpHeight (15/5 = 3), regardless of frames already spent, NOT airCap-used.
                 if (s.WasWet && !wetNow && jfl > ph.JumpHeight / 5)

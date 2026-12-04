@@ -270,6 +270,7 @@ namespace TerraBlind
             internal NavigationHazards.Trap[] Hazards;
             internal Player GrapplePlayer;
             internal Item GrappleItem;
+            internal List<(SSNode Node, List<PhysicsSimulator.ControlInput> Frames)> PreparedGrapples;
             internal int? EscapeCostLimit;
             internal int EscapeStartCost;
             internal Dictionary<(int, int, int, int), float> LandingPenalties;
@@ -859,7 +860,10 @@ namespace TerraBlind
                 if (!selfBuilt && e.next.Grounded && !Predicates.IsGround(ex, ey) && OverLavaVoid(ex, ey)) continue;
                 yield return e;
             }
-            if (ctx.GrappleItem != null && laid == null)
+            if (ctx.PreparedGrapples != null)
+                foreach (var (landing, frames) in ctx.PreparedGrapples)
+                    yield return (landing, frames, frames.Count, false, null);
+            else if (ctx.GrappleItem != null && laid == null)
                 foreach (var (landing, frames) in NavigationGrapple.PlanEdges(ctx.GrapplePlayer, ctx.GrappleItem, cur, ph,
                              ctx.Hazards, allowHanging: ctx.EscapeCostLimit.HasValue))
                     yield return (landing, frames, frames.Count, false, null);
@@ -3163,12 +3167,14 @@ namespace TerraBlind
             return null;
         }
 
-        internal static SSResult StepAlongField(int goalWx, int goalWy, Dictionary<(int, int), int> field)
+        internal static SSResult StepAlongField(int goalWx, int goalWy, Dictionary<(int, int), int> field,
+            List<(SSNode Node, List<PhysicsSimulator.ControlInput> Frames)> grappleEdges = null)
         {
             var p = Main.LocalPlayer;
             if (p == null || !p.active) return null;
             var ctx = new PlanCtx { DistField = field, Hazards = RecedingNav.HazardSnapshot,
-                GrapplePlayer = p, GrappleItem = NavigationGrapple.EquippedHook(p) };
+                GrapplePlayer = p, PreparedGrapples = grappleEdges,
+                GrappleItem = RecedingNav.Active ? null : NavigationGrapple.EquippedHook(p) };
             var ph = PhysicsSimulator.Params.FromPlayer(p);
             // 向日葵漂移取证:Happy! buff 的加速本该已经在实时读的 maxRun/accRun 里。若落点在向日葵附近漂,
             // 说明这些值没跟上 buff 或者 buff 在边执行中途翻转。只在变化时打。

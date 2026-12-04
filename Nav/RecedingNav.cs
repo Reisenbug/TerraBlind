@@ -916,9 +916,10 @@ namespace TerraBlind
             }
             if (TrapEscape.Poll()) { StuckSentinel.Reset(); _haveLast = false; return; }
             if (TrapEscape.WaitingAtAnchor(p)) { StuckSentinel.Reset(); return; }
+            if (!NavigationGrapple.TryTakeGroundEdges(p, HazardSnapshot, out var grappleEdges)) return;
             Trap.JustTrapped = false;
             long stepStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-            var res = StateSpacePlanner.StepAlongField(_goalWx, _goalWy, routeField);
+            var res = StateSpacePlanner.StepAlongField(_goalWx, _goalWy, routeField, grappleEdges);
             NavigationLatency.Search(System.Diagnostics.Stopwatch.GetElapsedTime(stepStarted).TotalMilliseconds, "first_segment");
             if (res?.BlockedByHazard == true && hazards != null)
             { RecoverHazard(p); return; }
@@ -1082,7 +1083,14 @@ namespace TerraBlind
             _lastLandPy = res.Steps.Count > 0 ? res.Steps[0].LandPy : 0f;
             StateSpacePlanner.DispatchRecedingEdge(res);
             if (StateSpacePlanner.ExecRunning)
+            {
+                if (res.Steps.Count == 1 && res.Steps[0].Frames is { Count: > 0 } planned)
+                {
+                    var landing = planned[^1];
+                    NavigationGrapple.PrepareGroundEdges(player, new Vector2(landing.Px, landing.Py), landing.Vx, HazardSnapshot);
+                }
                 LegacyMovementLookahead.Start(Main.LocalPlayer, res, _goalWx, _goalWy);
+            }
         }
 
         internal static bool LethalLanding(Player player, PhysicsSimulator.ControlInput last)
