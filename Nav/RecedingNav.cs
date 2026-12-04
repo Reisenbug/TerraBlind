@@ -334,6 +334,7 @@ namespace TerraBlind
             ResetHazards();
             _startedAt = System.Diagnostics.Stopwatch.GetTimestamp();
             int latencyRequest = NavigationLatency.Begin(requestedAt, goalWx, goalWy);
+            NavigationGrapple.Reset();
             _startupWalkReported = _startupSegment = false;
             _noStartupPath = null;
             _noProgressSteps = 0; _failureRecoveryPending = false; _failureRecoveryTried = false; _cycleEscapePending = false;
@@ -381,6 +382,7 @@ namespace TerraBlind
             if (!Active || _mode != Mode.Reach || _braking || HazardRecoveryActive || ComputingRoute
                 || _failureRecoveryPending || _cycleEscapePending) return false;
             if (Math.Max(Math.Abs(x - _goalWx), Math.Abs(y - _goalWy)) < 4) return false;
+            NavigationGrapple.Stop();
             _goalWx = x;
             _goalWy = y;
             StateSpacePlanner.ResetFloor();
@@ -411,6 +413,7 @@ namespace TerraBlind
 
         public static void Stop()
         {
+            NavigationGrapple.Reset();
             ResetHazards();
             ++_fieldGeneration;
             fieldJob = null;
@@ -437,6 +440,7 @@ namespace TerraBlind
 
         internal static void InterruptForRecovery()
         {
+            NavigationGrapple.Stop();
             LegacyNativePrediction.Reset();
             LegacyMovementLookahead.Reset();
             StateSpacePlanner.StopNav();
@@ -598,6 +602,7 @@ namespace TerraBlind
             // 不 Stop 自己:导航是长期状态,停了整段就没了;等它放开接着走。
             if (!AxisLock.Take(Owner, Ax.Move | Ax.Jump | Ax.Vertical | Ax.Use, () => Active))
             {
+                NavigationGrapple.Stop();
                 LegacyMovementLookahead.Reset();
                 string blocker = AxisLock.Dump();
                 if (_waitOn != blocker)
@@ -615,6 +620,7 @@ namespace TerraBlind
                 { RecoverHazard(p); return; }
                 if (TickHazardRecovery(p)) return;
             }
+            if (NavigationGrapple.Tick(p, HazardSnapshot)) return;
             if (_startupSegment)
             {
                 if (StateSpacePlanner.ExecRunning && !(StateSpacePlanner.ReplayAtHandoff && p.velocity.Y == 0)) return;
@@ -897,6 +903,10 @@ namespace TerraBlind
             }
             if (TrapEscape.Poll()) { StuckSentinel.Reset(); _haveLast = false; return; }
             if (TrapEscape.WaitingAtAnchor(p)) { StuckSentinel.Reset(); return; }
+            int approachMargin = _mode == Mode.Reach
+                ? (Player.tileRangeX + Math.Max(1, (_toolReachBoost ?? 0) + 1)) * 16 : 0;
+            if (_mode != Mode.Mine && NavigationGrapple.TryStart(p, routeField, _goalWx, approachMargin, HazardSnapshot))
+            { StuckSentinel.Reset(); return; }
 
             Trap.JustTrapped = false;
             long stepStarted = System.Diagnostics.Stopwatch.GetTimestamp();
