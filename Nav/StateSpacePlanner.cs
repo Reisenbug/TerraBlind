@@ -869,7 +869,8 @@ namespace TerraBlind
             if (ctx.GrappleItem != null && laid == null)
                 foreach (var (landing, frames) in NavigationGrapple.PlanEdges(ctx.GrapplePlayer, ctx.GrappleItem, cur, ph,
                              ctx.Hazards, allowHanging: ctx.EscapeCostLimit.HasValue,
-                             escapeExit: ctx.EscapeCostLimit.HasValue ? escapeExit : null))
+                             escapeExit: ctx.EscapeCostLimit.HasValue ? escapeExit : null,
+                             escapeField: ctx.EscapeCostLimit.HasValue ? ctx.DistField : null))
                     yield return (landing, frames, frames.Count, false, null);
         }
 
