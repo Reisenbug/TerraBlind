@@ -82,6 +82,7 @@ namespace TerraBlind
 
 			_frames++;
 			if (_frames > MaxFrames) { Outcome = "timeout"; _running = false; return; }
+			p.dashTime = 0;
 
 			float center = p.position.X + p.width / 2f;
 			float err = _targetPx - center;    // remaining distance, signed: >0 target is to the right
