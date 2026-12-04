@@ -41,6 +41,7 @@ internal static class NavigationGrapple
         internal bool ResetJumpInput;
         internal bool RecoveringPull;
         internal Vector2 HoldPosition;
+        internal Vector2 Aim;
         internal Vector2? LastAttachedPosition;
         internal Movement? Next;
         internal ulong JumpStartedAt;
@@ -451,6 +452,7 @@ internal static class NavigationGrapple
             HoldJump = movement.ContinueJump, UseRefreshedJump = movement.UseRefreshedJump,
             WaitForApex = movement.WaitForApex,
             HoldPosition = holdPosition,
+            Aim = movement.Aim,
             Deadline = Main.GameUpdateCount + (ulong)(movement.Flight + movement.PullFrames + 6)
         };
         Cursor.AimPx(movement.Aim.X, movement.Aim.Y);
@@ -529,7 +531,7 @@ internal static class NavigationGrapple
             if (!TravelSafe(player, traps, Position(travel[i - 1]), Position(travel[i]))
                 || travel[i].Grounded && FallSafety.LandingDamage(player, Position(travel[i]), player.fallStart) > 0) return false;
 
-        active = new Pull { Player = player, Anchor = best, Direction = direction, Type = item.shoot, HoldJump = input.Jump,
+        active = new Pull { Player = player, Anchor = best, Direction = direction, Type = item.shoot, HoldJump = input.Jump, Aim = aim,
             ShotAt = Main.GameUpdateCount, Deadline = Main.GameUpdateCount + (ulong)bestFlight + 6 };
         attemptedAnchors.Add(best);
         SetDirection(player, direction);
@@ -691,6 +693,19 @@ internal static class NavigationGrapple
         }
 
         int index = pull.ProjectileIndex < 0 ? FindHook(player, pull.Type) : -1;
+        if (index < 0 && pull.ProjectileIndex < 0 && tick == pull.ShotAt + 1
+            && AgentTools.ControlAllows(ControlBehavior.Navigation, ControlChannels.ItemUse, delegated: true)
+            && SafeNextMotion(player, traps, pull.Planned ? 0 : pull.Direction, pull.HoldJump))
+        {
+            Cursor.AimPx(pull.Aim.X, pull.Aim.Y);
+            player.QuickGrapple();
+            index = FindHook(player, pull.Type);
+            if (index >= 0)
+            {
+                pull.Deadline++;
+                DiagLog.Write($"[nav-grapple] state=native_retry anchor={pull.Anchor}");
+            }
+        }
         if (index >= 0)
         {
             pull.ProjectileIndex = index;

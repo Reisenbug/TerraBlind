@@ -464,7 +464,8 @@ namespace TerraBlind
                 long expandStart = escapeCostLimit.HasValue ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
                 if (res.Explored.Count < 3000) res.Explored.Add((cur.Px, cur.Py));
                 var fromCell = Cell(cur);
-                foreach (var (next, frames, cost, pillar, digTiles) in Expand(ctx, cur, ph, goalCx, goalFeetY, holdOptions, platformTile, hasPickaxe, ReachesEscapeExit))
+                foreach (var (next, frames, cost, pillar, digTiles) in Expand(ctx, cur, ph, goalCx, goalFeetY, holdOptions,
+                             platformTile, hasPickaxe, escapeCostLimit.HasValue ? ReachesEscapeExit : null))
                 {
                     if (escapeCostLimit.HasValue) escapeEdges++;
                     var ck = Cell(next);
@@ -869,8 +870,8 @@ namespace TerraBlind
             if (ctx.GrappleItem != null && laid == null)
                 foreach (var (landing, frames) in NavigationGrapple.PlanEdges(ctx.GrapplePlayer, ctx.GrappleItem, cur, ph,
                              ctx.Hazards, allowHanging: ctx.EscapeCostLimit.HasValue,
-                             escapeExit: ctx.EscapeCostLimit.HasValue ? escapeExit : null,
-                             escapeField: ctx.EscapeCostLimit.HasValue ? ctx.DistField : null))
+                             escapeExit: escapeExit,
+                             escapeField: escapeExit != null ? ctx.DistField : null))
                     yield return (landing, frames, frames.Count, false, null);
         }
 
@@ -3242,7 +3243,19 @@ namespace TerraBlind
             var _candLog = new System.Text.StringBuilder();
             var _swCycle = System.Diagnostics.Stopwatch.StartNew();
             var projectilePressure = FightCoordinator.ProjectilePressure(p);
-            foreach (var (next, frames, cost, pillar, digTiles) in Expand(ctx, cur, ph, gx, gy, BuildHoldOptions(), platformTile, hasPick))
+            bool preferGrappleProgress = PreserveTerrain && ctx.GrappleItem != null && curH != int.MaxValue
+                && projectilePressure.Source == null && !RiskLayer.Enabled && !Commitment.Active
+                && AgentNavigationIntent.RevisionFor(goalWx, goalWy) == 0;
+            var routeCells = preferGrappleProgress ? new HashSet<(int, int)>(line) : null;
+            bool OnwardGrappleLanding(SSNode landing)
+            {
+                var cell = StandCell(landing.Px, landing.Py);
+                return field.TryGetValue(cell, out int h) && h < curH
+                    && !_miss.ContainsKey((curCx, curCy, cell.cx, cell.cy))
+                    && routeCells.Contains(cell);
+            }
+            foreach (var (next, frames, cost, pillar, digTiles) in Expand(ctx, cur, ph, gx, gy, BuildHoldOptions(),
+                         platformTile, hasPick, preferGrappleProgress ? OnwardGrappleLanding : null))
             {
                 // 落点按【停稳后】的状态标记,不按最后一帧计划:跳跃可能停在格内 0.7px 处、残余 vx 又把人滑回边界另一侧,
                 // 计划"到达"了一个静止态永远不占的格 ((800,937) 幽灵)。但改造地形的边必须【不】做自由落体沉降。它们的砖还没挖/放。
@@ -3303,6 +3316,13 @@ namespace TerraBlind
                 if (nH < curH && total < bestDropTotal)
                 { bestDropTotal = total; bestDropCell = (ncx, ncy); }
                 jigglePool.Add(((next, frames, cost, pillar, digTiles), (ncx, ncy), nH, total));
+                if (preferGrappleProgress && frames is { Count: > 0 } && frames[0].Grapple.HasValue
+                    && total == bestTotal && total < curH && !RepeatedLanding((curCx, curCy), (ncx, ncy))
+                    && OnwardGrappleLanding(landed))
+                {
+                    DiagLog.Trc($"[recede-grapple-early] from=({curCx},{curCy}) to=({ncx},{ncy}) gain={curH - total:0.0}");
+                    break;
+                }
             }
             if (ctx.HazardBlocked && bestDropTotal == float.MaxValue) return new SSResult { BlockedByHazard = true };
             if (blockedByCycle && bestDropTotal == float.MaxValue) return new SSResult { BlockedByCycle = true };
