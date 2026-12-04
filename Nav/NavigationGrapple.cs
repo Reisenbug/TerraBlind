@@ -71,45 +71,39 @@ internal static class NavigationGrapple
             var pullFrames = new List<PhysicsSimulator.ControlInput>();
             var latchOffset = center - Position(start);
             float speed = PullSpeed(item.shoot);
-            int pullLimit = (int)Math.Ceiling(Vector2.Distance(anchorCenter, Position(pulling) + latchOffset) / speed) + 1;
+            int pullLimit = (int)Math.Ceiling(Vector2.Distance(anchorCenter, Position(pulling) + latchOffset) / (speed * .25f)) + 1;
             for (int hold = 1; hold <= pullLimit; hold++)
             {
                 Vector2 before = Position(pulling);
                 Vector2 force = anchorCenter - (before + latchOffset);
                 float distance = force.Length();
                 if (distance > speed) force *= speed / distance;
-                var motion = Collision.TileCollision(before, force, player.width, player.height);
-                if (!TravelSafe(player, traps, before, before + motion)) break;
-                pulling.Px += motion.X;
-                pulling.Py += motion.Y;
-                pulling.Vx = motion.X;
-                pulling.Vy = motion.Y;
-                pullFrames.Add(Frame(neutral, pulling));
-                bool atAnchor = motion != force || distance <= speed;
+                var nextPull = PhysicsSimulator.StepGrapple(pulling, physics, force);
+                if (!TravelSafe(player, traps, before, Position(nextPull))) break;
+                bool atAnchor = Vector2.DistanceSquared(before, Position(nextPull)) < .01f || distance <= speed;
+                pullFrames.Add(Frame(neutral, nextPull));
                 if (hold == 1 || atAnchor || hold == pullLimit)
                 {
+                    bool wet = Collision.WetCollision(before, player.width, player.height);
+                    var releaseForce = force;
+                    releaseForce.Y = (force.Y == 0 || wet && MathF.Abs(force.Y) < .02f)
+                        ? -(wet ? Player.jumpSpeed : physics.JumpSpeed) : force.Y + .01f;
+                    var release = PhysicsSimulator.StepGrapple(pulling, physics, releaseForce);
+                    if (!TravelSafe(player, traps, before, Position(release))) break;
                     for (int direction = -1; direction <= 1; direction++)
                     {
                         var movement = new Movement(anchor, aim, item.shoot, time, hold, direction);
                         var frames = flight.GetRange(0, time);
                         frames.AddRange(pullFrames);
+                        frames[^1] = Frame(neutral, release);
                         var first = frames[0];
                         first.Grapple = movement;
                         frames[0] = first;
                         var coast = new PhysicsSimulator.ControlInput { Left = direction < 0, Right = direction > 0 };
-                        var landing = pulling;
-                        if (force.Y == 0)
-                        {
-                            landing.Vy = -physics.JumpSpeed;
-                            landing.JumpFramesLeft = 0;
-                        }
+                        var landing = release;
                         int fallStart = (int)(before.Y / 16f);
                         while (true)
                         {
-                            var next = PhysicsSimulator.Step(landing, coast, physics);
-                            if (!TravelSafe(player, traps, Position(landing), Position(next))) break;
-                            frames.Add(Frame(coast, next));
-                            landing = next;
                             if (landing.Grounded)
                             {
                                 if (FallSafety.LandingDamage(player, Position(landing), fallStart) > 0) break;
@@ -120,11 +114,16 @@ internal static class NavigationGrapple
                                     { Px = landing.Px, Py = landing.Py, Vx = landing.Vx, Vy = landing.Vy, Grounded = true }, frames);
                                 break;
                             }
+                            var next = PhysicsSimulator.Step(landing, coast, physics);
+                            if (!TravelSafe(player, traps, Position(landing), Position(next))) break;
+                            frames.Add(Frame(coast, next));
+                            landing = next;
                             fallStart = FallSafety.ResetDistance(player, Position(landing), fallStart, landing.Vy, frames.Count);
                             if (frames.Count - time - hold >= flightLimit + pullLimit) break;
                         }
                     }
                 }
+                pulling = nextPull;
                 if (atAnchor) break;
             }
         }

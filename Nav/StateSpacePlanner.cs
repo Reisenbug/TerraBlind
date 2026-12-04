@@ -182,6 +182,7 @@ namespace TerraBlind
             internal bool BlockedByHazard;
             internal bool RequireFrameReplay;
             internal bool StartupSegment;
+            internal int? EscapeRouteCost;
             public List<(float px, float py)> Explored = new();
             public int GoalWx, GoalWy; // goal after snapping to a standable cell
             public List<ExecStep> Steps = new(); // ordered edges for edge-by-edge execution (frame replay or pillar macro)
@@ -267,6 +268,7 @@ namespace TerraBlind
             internal NavigationHazards.Trap[] Hazards;
             internal Player GrapplePlayer;
             internal Item GrappleItem;
+            internal int? EscapeCostLimit;
             internal bool HazardBlocked;
             public Dictionary<(int, int), int> DistField;
             public Dictionary<(int, int), int> BlockH;
@@ -285,10 +287,11 @@ namespace TerraBlind
         public static SSResult Plan(int goalWx, int goalWy, (float px, float py, float vx)? startOverride = null, int fieldGoalWx = -1, int fieldGoalWy = -1, int maxExp = MaxExpansions, int goalSnapCap = int.MaxValue, float fCutoffMul = 0f, bool coarseStates = false)
             => PlanWithCancellation(default, goalWx, goalWy, startOverride, fieldGoalWx, fieldGoalWy, maxExp, goalSnapCap, fCutoffMul, coarseStates);
 
-        internal static SSResult PlanWithCancellation(System.Threading.CancellationToken cancellation, int goalWx, int goalWy, (float px, float py, float vx)? startOverride = null, int fieldGoalWx = -1, int fieldGoalWy = -1, int maxExp = MaxExpansions, int goalSnapCap = int.MaxValue, float fCutoffMul = 0f, bool coarseStates = false, Player actor = null)
+        internal static SSResult PlanWithCancellation(System.Threading.CancellationToken cancellation, int goalWx, int goalWy, (float px, float py, float vx)? startOverride = null, int fieldGoalWx = -1, int fieldGoalWy = -1, int maxExp = MaxExpansions, int goalSnapCap = int.MaxValue, float fCutoffMul = 0f, bool coarseStates = false, Player actor = null, Dictionary<(int, int), int> escapeField = null, int? escapeCostLimit = null)
         {
             cancellation.ThrowIfCancellationRequested();
-            var ctx = new PlanCtx { Coarse = coarseStates, Hazards = RecedingNav.HazardSnapshot };
+            var ctx = new PlanCtx { Coarse = coarseStates, Hazards = RecedingNav.HazardSnapshot,
+                EscapeCostLimit = escapeCostLimit };
             var sw = System.Diagnostics.Stopwatch.StartNew();
             var res = new SSResult();
             var p = actor ?? Main.LocalPlayer;
@@ -316,11 +319,11 @@ namespace TerraBlind
             float goalCx = goalWx * 16f + 8f;
             float goalFeetY = (goalWy + 1) * 16f;
 
-            int platformSlot = NavCoordinator.FindPlatformSlot(p);
+            int platformSlot = PreserveTerrain ? -1 : NavCoordinator.FindPlatformSlot(p);
             int platformTile = platformSlot >= 0 ? p.inventory[platformSlot].createTile : -1;
             // 走 ClearWay.PickSlot:它连背包一起找,找到会搬上热键栏。
             // 只扫热键栏 10 格的话,镐在背包里就等于没镐,整棵挖掘边全不生成。
-            bool hasPickaxe = ClearWay.PickSlot(p) >= 0;
+            bool hasPickaxe = !PreserveTerrain && ClearWay.PickSlot(p) >= 0;
 
             float startPx = startOverride?.px ?? p.position.X;
             float startPy = startOverride?.py ?? p.position.Y;
@@ -328,7 +331,7 @@ namespace TerraBlind
             res.StartPx = startPx; res.StartPy = startPy;
             var (spx, spy) = StandCell(startPx, startPy);
             var walkGoal = new Microsoft.Xna.Framework.Vector2(goalCx - p.width / 2f, goalFeetY - p.height);
-            if (!startOverride.HasValue && p.width == PhysicsSimulator.PlayerW && p.height == PhysicsSimulator.PlayerH
+            if (!escapeCostLimit.HasValue && !startOverride.HasValue && p.width == PhysicsSimulator.PlayerW && p.height == PhysicsSimulator.PlayerH
                 && MathF.Abs(walkGoal.X - startPx) <= WalkStridePx
                 && VanillaContactRegion.TryWalk(p, walkGoal, out _)
                 && VanillaContactRegion.ConnectedSupport(p.position, walkGoal, p.width, p.height))
@@ -351,7 +354,9 @@ namespace TerraBlind
             }
             // 滚动:复用按最终目标缓存的大罗盘,建一次全段共享。单点(navwand):在 start↔goal 周围建小盒场,几十 ms。
             // 单点绝不能走大场。那是 1.4s 的构建,近距离导航会卡死。
-            if (fieldGoalWx >= 0 && fieldGoalWy >= 0)
+            if (escapeField != null)
+                ctx.DistField = escapeField;
+            else if (fieldGoalWx >= 0 && fieldGoalWy >= 0)
                 ctx.DistField = MazeWand.GetField(fieldGoalWx, fieldGoalWy);
             else
             {
@@ -437,7 +442,20 @@ namespace TerraBlind
                     }
                 }
 
-                if (ReachedGoal(cur, goalCx, goalFeetY))
+                if (escapeCostLimit is int limit)
+                {
+                    var landing = StandCell(cur.Px, cur.Py);
+                    if (cur.Grounded && landing != (spx, spy)
+                        && ctx.DistField.TryGetValue(landing, out int score) && score <= limit)
+                    {
+                        found = true;
+                        goalNode = cur;
+                        (res.GoalWx, res.GoalWy) = landing;
+                        res.EscapeRouteCost = score;
+                        break;
+                    }
+                }
+                else if (ReachedGoal(cur, goalCx, goalFeetY))
                 {
                     found = true; goalNode = cur; break;
                 }
@@ -2396,6 +2414,9 @@ namespace TerraBlind
             if (ctx.DistField != null)
             {
                 var (cx, cy) = StandCell(s.Px, s.Py);
+                if (ctx.EscapeCostLimit is int limit)
+                    return ctx.DistField.TryGetValue((cx, cy), out int escapeH)
+                        ? Math.Max(0, escapeH - limit) * DigFramesToH : 0f;
                 int h = HBlockSize <= 1
                     ? (ctx.DistField.TryGetValue((cx, cy), out int d0) ? d0 : int.MaxValue)
                     : BlockMinH(ctx, cx, cy);

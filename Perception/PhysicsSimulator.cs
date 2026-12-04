@@ -159,6 +159,13 @@ namespace TerraBlind
         }
 
         public static State Step(State s, ControlInput input, Params ph, out bool vxClipped, out bool vyClipped)
+            => Step(s, input, ph, out vxClipped, out vyClipped, null);
+
+        internal static State StepGrapple(State s, Params ph, Vector2 pull)
+            => Step(s, default, ph, out _, out _, pull);
+
+        static State Step(State s, ControlInput input, Params ph, out bool vxClipped, out bool vyClipped,
+            Vector2? grappleVelocity)
         {
             float vx = s.Vx;
             float vy = s.Vy;
@@ -275,7 +282,7 @@ namespace TerraBlind
             }
 
             var pos = new Vector2(s.Px, s.Py);
-            var vel = new Vector2(vx, vy);
+            var vel = grappleVelocity ?? new Vector2(vx, vy);
             float stepSpeed = 0f, gfxOffY = 0f;
             // holding Down drops through platforms (solidTop): pass fallThrough=true to TileCollision and skip
             // StepUp (it would lift the player back onto the platform). matches vanilla controlDown behavior.

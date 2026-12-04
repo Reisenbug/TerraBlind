@@ -94,6 +94,11 @@ namespace TerraBlind
             }
             _fails = 0;
             _lastH = _reqH;
+            if (res.EscapeRouteCost is int score)
+            {
+                _reqTo = (res.GoalWx, res.GoalWy);
+                _reqTH = score;
+            }
             EventLog.W(Ev.Plan, $"ESCAPE ({_reqAt.x},{_reqAt.y})H{_reqH} 贪心走不动 → A* 带到 ({_reqTo.x},{_reqTo.y})H{_reqTH} 降{_reqH - _reqTH} steps={res.Steps.Count} exp={res.Expansions}");
             Chatter.Say($"[TerraBlind] 卡点脱困:A* → ({_reqTo.x},{_reqTo.y}) 降 H {_reqH - _reqTH}", 120, 220, 255);
             // 【A* 说话时承诺闭嘴】。承诺是贪心走不动时的兜底,A* 一旦给出真路线它就过期了:
@@ -127,16 +132,19 @@ namespace TerraBlind
             // PickTarget 里已经打了具体原因(可达区多大、区内最低 H 多少),这儿不再重复
             bool nearbyGoal = hazardDetour && System.Math.Max(System.Math.Abs(goalWx - curCx), System.Math.Abs(goalWy - curCy)) <= 24
                 && field.ContainsKey((goalWx, goalWy));
-            (int x, int y)? t = nearbyGoal ? (goalWx, goalWy) : hazardDetour
+            var p = Main.LocalPlayer;
+            bool searchForExit = StateSpacePlanner.PreserveTerrain && !hazardDetour
+                && curH != int.MaxValue && NavigationGrapple.EquippedHook(p) != null;
+            int? exitLimit = searchForExit ? System.Math.Max(0, curH - MinDrop) : null;
+            (int x, int y)? t = searchForExit || nearbyGoal ? (goalWx, goalWy) : hazardDetour
                 ? PickHazardExit(field, curCx, curCy)
                 : PickTarget(field, curCx, curCy, curH, preferLocalExit, minDrop);
             if (t == null) return false;
             var target = t.Value;
-            int tH = field[(target.x, target.y)];
+            int tH = exitLimit ?? field[(target.x, target.y)];
 
             _reqAt = (curCx, curCy); _reqTo = (target.x, target.y); _reqH = curH; _reqTH = tH;
             int tx = target.x, ty = target.y;
-            var p = Main.LocalPlayer;
             var start = (p.position.X, p.position.Y, p.velocity.X);
             (_startPx, _startPy, _startVx) = start;
             _searchStartedAt = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -148,11 +156,14 @@ namespace TerraBlind
             {
                 try { return StateSpacePlanner.PlanWithCancellation(cancellation, tx, ty, start,
                     fieldGoalWx: hazardDetour ? goalWx : -1, fieldGoalWy: hazardDetour ? goalWy : -1,
-                    maxExp: hazardDetour ? 3000 : Budget, goalSnapCap: 0, coarseStates: true, actor: p); }
+                    maxExp: hazardDetour ? 3000 : Budget, goalSnapCap: 0, coarseStates: true, actor: p,
+                    escapeField: searchForExit ? field : null, escapeCostLimit: exitLimit); }
                 catch (System.OperationCanceledException) { throw; }
                 catch (System.Exception e) { DiagLog.Write($"[escape] A* EXC {e.Message}"); return new StateSpacePlanner.SSResult(); }
             }, cancellation);
-            DiagLog.Write($"[escape] A* 后台开搜 ({curCx},{curCy})→({tx},{ty})");
+            DiagLog.Write(searchForExit
+                ? $"[escape] A* searching from ({curCx},{curCy}) for a reachable landing H<={exitLimit}"
+                : $"[escape] A* 后台开搜 ({curCx},{curCy})→({tx},{ty})");
             return false;   // 这一帧没有路可派;调用方走 Commitment 兜底
         }
 
