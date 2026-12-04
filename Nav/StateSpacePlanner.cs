@@ -398,6 +398,9 @@ namespace TerraBlind
 
             _prof.Clear();
             int expansions = 0;
+            int suspendedExpansions = 0, escapeEdges = 0;
+            long groundedTicks = 0, suspendedTicks = 0;
+            bool escapeProfileLogged = false;
             SSNode goalNode = default; bool found = false;
             float bestDist = float.MaxValue;
             // 滚动(部分)规划:记住见过的最近的【落地】状态。目标超出预算时返回到它而不是失败,调用方走过去再重规划。
@@ -411,6 +414,8 @@ namespace TerraBlind
             var closedCoarse = new Dictionary<CellKey, float>();
             while (open.Count > 0 && expansions < maxExp)
             {
+                if (cancellation.IsCancellationRequested && escapeCostLimit.HasValue)
+                    LogEscapeExpansion("cancelled");
                 cancellation.ThrowIfCancellationRequested();
                 if (!open.TryDequeue(out var cur, out float curF)) break;
                 // 最乐观的候选都超过阈值了 = 没路。死胡同在这里几十次展开就停,不用烧满预算
@@ -448,29 +453,20 @@ namespace TerraBlind
                     }
                 }
 
-                if (escapeCostLimit is int limit)
-                {
-                    var landing = StandCell(cur.Px, cur.Py);
-                    if (cur.Grounded && landing != (spx, spy)
-                        && ctx.DistField.TryGetValue(landing, out int score) && score <= limit)
-                    {
-                        found = true;
-                        goalNode = cur;
-                        (res.GoalWx, res.GoalWy) = landing;
-                        res.EscapeRouteCost = score;
-                        break;
-                    }
-                }
-                else if (ReachedGoal(cur, goalCx, goalFeetY))
+                if (!escapeCostLimit.HasValue && ReachedGoal(cur, goalCx, goalFeetY))
                 {
                     found = true; goalNode = cur; break;
                 }
 
                 expansions++;
+                bool suspended = cur.HookAnchor.HasValue;
+                if (suspended) suspendedExpansions++;
+                long expandStart = escapeCostLimit.HasValue ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
                 if (res.Explored.Count < 3000) res.Explored.Add((cur.Px, cur.Py));
                 var fromCell = Cell(cur);
                 foreach (var (next, frames, cost, pillar, digTiles) in Expand(ctx, cur, ph, goalCx, goalFeetY, holdOptions, platformTile, hasPickaxe))
                 {
+                    if (escapeCostLimit.HasValue) escapeEdges++;
                     var ck = Cell(next);
                     float ng = curG + cost + (ctx.LandingPenalties?.GetValueOrDefault((fromCell.Cx, fromCell.Cy, ck.Cx, ck.Cy)) ?? 0);
                     if (!labels.TryGetValue(ck, out var list)) { list = new List<Label>(); labels[ck] = list; }
@@ -485,14 +481,41 @@ namespace TerraBlind
                     if (!coarseStates) list.RemoveAll(l => l.G >= ng - 0.01f && MathF.Abs(l.Vx) <= MathF.Abs(next.Vx) + 0.01f && MathF.Sign(l.Vx) == MathF.Sign(next.Vx) && MathF.Abs(l.Vy - next.Vy) < VxQuant);
                     list.Add(new Label { G = ng, Vx = next.Vx, Vy = next.Vy });
                     came[next] = (cur, frames, ng, pillar, digTiles);
+                    if (escapeCostLimit is int edgeLimit && next.Grounded && (ck.Cx, ck.Cy) != (spx, spy)
+                        && ctx.DistField.TryGetValue((ck.Cx, ck.Cy), out int edgeScore) && edgeScore <= edgeLimit)
+                    {
+                        found = true;
+                        goalNode = next;
+                        (res.GoalWx, res.GoalWy) = (ck.Cx, ck.Cy);
+                        res.EscapeRouteCost = edgeScore;
+                        break;
+                    }
                     // 桥是累积的:走过它、在它上面跳,它都还在。BridgeEdges 自己已经写过落点了,
                     // 这里只补其他边。不继承的话,过了桥再走一步,桥就"消失"了
                     if (ctx.Laid != null && ctx.Laid.TryGetValue(cur, out var carry) && !ctx.Laid.ContainsKey(next))
                         ctx.Laid[next] = carry;
                     open.Enqueue(next, ng + HeuristicWeight * Heuristic(ctx, next, goalCx, goalFeetY, ph));
                 }
+                if (expandStart != 0)
+                {
+                    long elapsed = System.Diagnostics.Stopwatch.GetTimestamp() - expandStart;
+                    if (suspended) suspendedTicks += elapsed;
+                    else groundedTicks += elapsed;
+                    if (!escapeProfileLogged && sw.ElapsedMilliseconds >= 500)
+                    {
+                        LogEscapeExpansion("running");
+                        escapeProfileLogged = true;
+                    }
+                }
+                if (found) break;
             }
 
+            if (escapeCostLimit.HasValue) LogEscapeExpansion(found ? "found" : "exhausted");
+            void LogEscapeExpansion(string outcome)
+            {
+                double msPerTick = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                DiagLog.Write($"[ss-escape-cost] outcome={outcome} grounded={expansions - suspendedExpansions} grounded_ms={groundedTicks * msPerTick:0.#} suspended={suspendedExpansions} suspended_ms={suspendedTicks * msPerTick:0.#} edges={escapeEdges} queued={open.Count} elapsed_ms={sw.Elapsed.TotalMilliseconds:0.#}");
+            }
             sw.Stop();
             res.Expansions = expansions;
             res.Millis = sw.Elapsed.TotalMilliseconds;
