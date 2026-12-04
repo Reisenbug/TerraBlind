@@ -146,6 +146,13 @@ namespace TerraBlind
             internal NavigationGrapple.Movement? Grapple;
         }
 
+        internal static int JumpHeightAt(State state, Params fallback)
+        {
+            if (!_wetReady) return fallback.JumpHeight;
+            bool wet = Terraria.Collision.WetCollision(new Vector2(state.Px, state.Py), PlayerW, PlayerH);
+            return (wet ? Terraria.Collision.honey ? _honey : _wet : _dry).JumpHeight;
+        }
+
         public struct SimResult
         {
             public State EndState;

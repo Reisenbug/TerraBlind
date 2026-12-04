@@ -74,7 +74,7 @@ internal static class LegacyMovementLookahead
     static void StartCore(Player player, StateSpacePlanner.SSResult current, int goalX, int goalY)
     {
         var frames = current.Steps[0].Frames;
-        if (frames == null || frames.Count < 30 || frames.Any(frame => frame.Place)) return;
+        if (frames == null || frames.Count < 30 || frames[0].Grapple.HasValue || frames.Any(frame => frame.Place)) return;
         var field = MazeWand.PeekFieldOrNull(goalX, goalY);
         if (field == null) return;
         var goal = new Vector2(goalX * 16 + 8 - player.width / 2f, (goalY + 1) * 16 - player.height);

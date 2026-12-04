@@ -134,11 +134,12 @@ internal static class NavigationGrapple
                 float extraDuration = RefreshedJumpDuration(player);
                 foreach (int direction in new[] { -1, 1 })
                 {
-                    var launch = new PhysicsSimulator.State { Px = from.Px, Py = from.Py, Vx = from.Vx, Grounded = true,
-                        JumpFramesLeft = physics.JumpHeight };
+                    var launch = new PhysicsSimulator.State { Px = from.Px, Py = from.Py, Vx = from.Vx, Grounded = true };
+                    int jumpHeight = PhysicsSimulator.JumpHeightAt(launch, physics);
+                    launch.JumpFramesLeft = jumpHeight;
                     var jump = new PhysicsSimulator.ControlInput { Jump = true, Left = direction < 0, Right = direction > 0 };
                     var prefix = new List<PhysicsSimulator.ControlInput>();
-                    for (int frame = 0; frame < (physics.JumpHeight + 1) / 2; frame++)
+                    for (int frame = 0; frame < (jumpHeight + 1) / 2; frame++)
                     {
                         var next = PhysicsSimulator.Step(launch, jump, physics);
                         if (next.Vy >= 0 || !TravelSafe(player, traps, Position(launch), Position(next), bodySafety)) break;
@@ -155,7 +156,7 @@ internal static class NavigationGrapple
                     prefix = new List<PhysicsSimulator.ControlInput>(prefix);
                     prefix.Add(Frame(releaseInput, reset));
                     int extraAt = prefix.Count;
-                    int extraFrames = (int)(physics.JumpHeight * extraDuration);
+                    int extraFrames = (int)(PhysicsSimulator.JumpHeightAt(reset, physics) * extraDuration);
                     launch = reset;
                     launch.JumpFramesLeft = launch.JumpHStart = extraFrames + 1;
                     for (int frame = 0; frame <= extraFrames; frame++)
@@ -367,7 +368,7 @@ internal static class NavigationGrapple
                             landing = branch.State;
                             fallStart = branch.FallStart;
                             coastFrames.RemoveRange(branch.Frames, coastFrames.Count - branch.Frames);
-                            int jumpFrames = (int)(physics.JumpHeight * extraJumpDuration);
+                            int jumpFrames = (int)(PhysicsSimulator.JumpHeightAt(landing, physics) * extraJumpDuration);
                             landing.JumpFramesLeft = landing.JumpHStart = jumpFrames + 1;
                             return true;
                         }
@@ -718,11 +719,13 @@ internal static class NavigationGrapple
                 return false;
             }
         }
-        if (tick > pull.Deadline || hook?.ai[0] == 1
-            || (hook == null && tick - pull.ShotAt > 2)
-            || hook?.ai[0] != 2 && !SafeNextMotion(player, traps, pull.Planned ? 0 : pull.Direction, pull.HoldJump))
+        string abort = tick > pull.Deadline ? "deadline" : hook?.ai[0] == 1 ? "retracting"
+            : hook == null && tick - pull.ShotAt > 2 ? "no_projectile"
+            : hook?.ai[0] != 2 && !SafeNextMotion(player, traps, pull.Planned ? 0 : pull.Direction, pull.HoldJump)
+                ? "unsafe_motion" : null;
+        if (abort != null)
         {
-            DiagLog.Write($"[nav-grapple] state=aborted anchor={pull.Anchor} elapsed={tick - pull.ShotAt}");
+            DiagLog.Write($"[nav-grapple] state=aborted anchor={pull.Anchor} elapsed={tick - pull.ShotAt} reason={abort}");
             Stop();
             return false;
         }
