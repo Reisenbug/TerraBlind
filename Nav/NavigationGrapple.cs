@@ -81,7 +81,7 @@ internal static class NavigationGrapple
                     for (int frame = 0; frame < (physics.JumpHeight + 1) / 2; frame++)
                     {
                         var next = PhysicsSimulator.Step(launch, jump, physics);
-                        if (next.Vy >= 0 || !TravelSafe(player, traps, Position(launch), Position(next), startValidated: frame > 0)) break;
+                        if (next.Vy >= 0 || !TravelSafe(player, traps, Position(launch), Position(next))) break;
                         prefix.Add(Frame(jump, next));
                         launch = next;
                     }
@@ -97,7 +97,7 @@ internal static class NavigationGrapple
                     var releaseInput = jump;
                     releaseInput.Jump = false;
                     var reset = PhysicsSimulator.Step(launch, releaseInput, physics);
-                    if (reset.Grounded || !TravelSafe(player, traps, Position(launch), Position(reset), startValidated: true)) continue;
+                    if (reset.Grounded || !TravelSafe(player, traps, Position(launch), Position(reset))) continue;
                     prefix.Add(Frame(releaseInput, reset));
                     int extraAt = prefix.Count;
                     int extraFrames = (int)(physics.JumpHeight * extraDuration);
@@ -106,7 +106,7 @@ internal static class NavigationGrapple
                     for (int frame = 0; frame <= extraFrames; frame++)
                     {
                         var next = PhysicsSimulator.Step(launch, jump, physics);
-                        if (next.Vy >= 0 || !TravelSafe(player, traps, Position(launch), Position(next), startValidated: true)) break;
+                        if (next.Vy >= 0 || !TravelSafe(player, traps, Position(launch), Position(next))) break;
                         prefix.Add(Frame(jump, next));
                         launch = next;
                     }
@@ -145,7 +145,7 @@ internal static class NavigationGrapple
                 var reset = jump;
                 reset.Jump = false;
                 state = PhysicsSimulator.Step(state, reset, physics);
-                if (state.Grounded || !TravelSafe(player, traps, Position(released), Position(state), startValidated: true)) continue;
+                if (state.Grounded || !TravelSafe(player, traps, Position(released), Position(state))) continue;
                 prefix.Add(Frame(reset, state));
             }
             state.JumpFramesLeft = state.JumpHStart = nativeJump ? jumpHold : jumpHold + 1;
@@ -164,7 +164,7 @@ internal static class NavigationGrapple
                     }
                 }
                 var next = PhysicsSimulator.Step(state, jump, physics);
-                if (!TravelSafe(player, traps, Position(state), Position(next), startValidated: true)) break;
+                if (!TravelSafe(player, traps, Position(state), Position(next))) break;
                 state = next;
                 prefix.Add(Frame(jump, state));
             }
@@ -188,7 +188,7 @@ internal static class NavigationGrapple
         {
             flightInput.Jump = air.JumpFramesLeft > 0;
             var next = PhysicsSimulator.Step(air, flightInput, physics);
-            if (!TravelSafe(player, traps, Position(air), Position(next), startValidated: frame > 0)) break;
+            if (!TravelSafe(player, traps, Position(air), Position(next))) break;
             flight.Add(Frame(flightInput, next));
             flightStates.Add(next);
             air = next;
@@ -218,7 +218,7 @@ internal static class NavigationGrapple
                 var nextPull = PhysicsSimulator.StepGrapple(pulling, physics, force);
                 nextPull.JumpFramesLeft = pulling.JumpFramesLeft;
                 nextPull.JumpHStart = pulling.JumpHStart;
-                if (!TravelSafe(player, traps, before, Position(nextPull), startValidated: true)) break;
+                if (!TravelSafe(player, traps, before, Position(nextPull))) break;
                 bool atAnchor = Vector2.DistanceSquared(before, Position(nextPull)) < .01f || distance <= speed;
                 pullFrames.Add(Frame(neutral, nextPull));
                 if (allowHanging && Vector2.DistanceSquared(before, Position(nextPull)) < .01f && nextPull.Py < start.Py - 1f)
@@ -240,7 +240,7 @@ internal static class NavigationGrapple
                     var release = PhysicsSimulator.StepGrapple(pulling, physics, releaseForce);
                     release.JumpFramesLeft = startsJump ? Player.jumpHeight / 2 : pulling.JumpFramesLeft;
                     release.JumpHStart = release.JumpFramesLeft;
-                    if (!TravelSafe(player, traps, before, Position(release), startValidated: true)) break;
+                    if (!TravelSafe(player, traps, before, Position(release))) break;
                     for (int direction = -1; direction <= 1; direction++)
                     {
                         var coast = new PhysicsSimulator.ControlInput { Left = direction < 0, Right = direction > 0 };
@@ -290,7 +290,7 @@ internal static class NavigationGrapple
                                 resetJump = true;
                             }
                             var next = PhysicsSimulator.Step(landing, coast, physics);
-                            if (!TravelSafe(player, traps, Position(landing), Position(next), startValidated: true))
+                            if (!TravelSafe(player, traps, Position(landing), Position(next)))
                             {
                                 if (!TryExtraJump()) break;
                                 continue;
@@ -700,10 +700,10 @@ internal static class NavigationGrapple
         return TravelSafe(player, traps, player.position, Position(next));
     }
 
-    static bool TravelSafe(Player player, NavigationHazards.Trap[] traps, Vector2 start, Vector2 end, bool startValidated = false)
+    static bool TravelSafe(Player player, NavigationHazards.Trap[] traps, Vector2 start, Vector2 end)
     {
         int samples = Math.Max(1, (int)Math.Ceiling(Vector2.Distance(start, end) / 4));
-        for (int i = startValidated ? 1 : 0; i <= samples; i++)
+        for (int i = 0; i <= samples; i++)
         {
             var point = Vector2.Lerp(start, end, i / (float)samples);
             if (!VanillaContactRegion.SafeBody(point, player.width, player.height)
