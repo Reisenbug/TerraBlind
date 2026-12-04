@@ -803,7 +803,8 @@ namespace TerraBlind
             }
             if (StuckSentinel.Nudging) return;
 
-            if (!NavigationGrapple.PlannedActive && p.velocity.Y != 0f && _mode != Mode.Mine
+            if (!NavigationGrapple.PlannedActive && _mode != Mode.Mine
+                && (p.velocity.Y != 0f || !StateSpacePlanner.ExecRunning || StateSpacePlanner.ReplayAtHandoff)
                 && TryGrapple(p, routeField))
             {
                 StateSpacePlanner.StopNav();

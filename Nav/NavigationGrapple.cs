@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
+using Terraria.ModLoader;
 
 namespace TerraBlind;
 
@@ -15,6 +16,8 @@ internal static class NavigationGrapple
         internal bool JumpFromGround { get; init; }
         internal int JumpBeforeShot { get; init; }
         internal int JumpDirection { get; init; }
+        internal bool ContinueJump { get; init; }
+        internal bool UseRefreshedJump { get; init; }
     }
 
     sealed class Pull
@@ -23,6 +26,7 @@ internal static class NavigationGrapple
         internal Point Anchor;
         internal int Direction, Type;
         internal bool HoldJump;
+        internal bool UseRefreshedJump;
         internal int PullFrames = 1, PullUpdates;
         internal bool Planned;
         internal bool HoldAnchor, Holding;
@@ -59,7 +63,9 @@ internal static class NavigationGrapple
     {
         if (from.HookAnchor is not { } attached)
         {
-            foreach (var edge in PlanShots(player, item, from, physics, traps, allowHanging, null, null, 0)) yield return edge;
+            var origin = new PhysicsSimulator.State
+            { Px = from.Px, Py = from.Py, Vx = from.Vx, Vy = from.Vy, Grounded = from.Grounded };
+            foreach (var edge in PlanShots(player, item, origin, physics, traps, allowHanging, null, null, 0)) yield return edge;
             if (from.Grounded && !allowHanging)
             {
                 foreach (int direction in new[] { -1, 1 })
@@ -68,7 +74,7 @@ internal static class NavigationGrapple
                         JumpFramesLeft = physics.JumpHeight };
                     var jump = new PhysicsSimulator.ControlInput { Jump = true, Left = direction < 0, Right = direction > 0 };
                     var prefix = new List<PhysicsSimulator.ControlInput>();
-                    for (int frame = 0; frame < physics.JumpHeight; frame++)
+                    for (int frame = 0; frame < (physics.JumpHeight + 1) / 2; frame++)
                     {
                         var next = PhysicsSimulator.Step(launch, jump, physics);
                         if (next.Vy >= 0 || !TravelSafe(player, traps, Position(launch), Position(next))) break;
@@ -76,8 +82,7 @@ internal static class NavigationGrapple
                         launch = next;
                     }
                     if (prefix.Count == 0) continue;
-                    var stance = new StateSpacePlanner.SSNode { Px = launch.Px, Py = launch.Py, Vx = launch.Vx, Vy = launch.Vy };
-                    foreach (var (node, frames) in PlanShots(player, item, stance, physics, traps, false, null, prefix, direction))
+                    foreach (var (node, frames) in PlanShots(player, item, launch, physics, traps, false, null, prefix, direction))
                     {
                         var first = frames[0];
                         first.Grapple = first.Grapple.Value with { JumpFromGround = true };
@@ -109,8 +114,7 @@ internal static class NavigationGrapple
             {
                 if (prefix.Count == (jumpHold + 1) / 2 || prefix.Count == jumpHold)
                 {
-                    var launch = new StateSpacePlanner.SSNode { Px = state.Px, Py = state.Py, Vx = state.Vx, Vy = state.Vy };
-                    foreach (var edge in PlanShots(player, item, launch, physics, traps, allowHanging, attached, prefix, direction))
+                    foreach (var edge in PlanShots(player, item, state, physics, traps, allowHanging, attached, prefix, direction))
                         yield return edge;
                 }
                 var next = PhysicsSimulator.Step(state, jump, physics);
@@ -122,26 +126,30 @@ internal static class NavigationGrapple
     }
 
     static IEnumerable<(StateSpacePlanner.SSNode Node, List<PhysicsSimulator.ControlInput> Frames)>
-        PlanShots(Player player, Item item, StateSpacePlanner.SSNode from, PhysicsSimulator.Params physics,
+        PlanShots(Player player, Item item, PhysicsSimulator.State start, PhysicsSimulator.Params physics,
             NavigationHazards.Trap[] traps, bool allowHanging, Point? attached, List<PhysicsSimulator.ControlInput> prefix, int jumpDirection)
     {
         float range = JevariaCombat.GameMovement.GrappleState(player, findAnchors: false)["range_pixels"].GetValue<float>();
         if (range <= 0) yield break;
-        var start = new PhysicsSimulator.State { Px = from.Px, Py = from.Py, Vx = from.Vx, Vy = from.Vy, Grounded = from.Grounded };
         var center = Position(start) + new Vector2(player.width / 2f, player.height / 2f);
         var neutral = new PhysicsSimulator.ControlInput();
+        var flightInput = new PhysicsSimulator.ControlInput();
         int flightLimit = (int)Math.Ceiling(range / item.shootSpeed);
         var flight = new List<PhysicsSimulator.ControlInput>();
+        var flightStates = new List<PhysicsSimulator.State>();
         var air = start;
         for (int frame = 0; frame < flightLimit; frame++)
         {
-            var next = PhysicsSimulator.Step(air, neutral, physics);
+            flightInput.Jump = air.JumpFramesLeft > 0;
+            var next = PhysicsSimulator.Step(air, flightInput, physics);
             if (!TravelSafe(player, traps, Position(air), Position(next))) break;
-            flight.Add(Frame(neutral, next));
+            flight.Add(Frame(flightInput, next));
+            flightStates.Add(next);
             air = next;
         }
         var tested = new HashSet<Point>();
-        var startCell = StateSpacePlanner.StandCell(from.Px, from.Py);
+        var startCell = StateSpacePlanner.StandCell(start.Px, start.Py);
+        float extraJumpDuration = RefreshedJumpDuration(player);
         var landings = new Dictionary<((int, int) Cell, int Direction), (StateSpacePlanner.SSNode, List<PhysicsSimulator.ControlInput>)>();
         var coastFrames = new List<PhysicsSimulator.ControlInput>();
         foreach (var (anchor, aim, time) in PlannedAnchors(center, range, item.shootSpeed))
@@ -149,8 +157,7 @@ internal static class NavigationGrapple
             if (anchor == attached || !tested.Add(anchor)) continue;
             var anchorCenter = AnchorCenter(anchor);
             if (time > flight.Count) continue;
-            var last = flight[time - 1];
-            var pulling = new PhysicsSimulator.State { Px = last.Px, Py = last.Py, Vx = last.Vx, Vy = last.Vy };
+            var pulling = flightStates[time - 1];
             var pullFrames = new List<PhysicsSimulator.ControlInput>();
             var latchOffset = center - Position(start);
             float speed = PullSpeed(item.shoot);
@@ -163,13 +170,16 @@ internal static class NavigationGrapple
                 float distance = force.Length();
                 if (distance > speed) force *= speed / distance;
                 var nextPull = PhysicsSimulator.StepGrapple(pulling, physics, force);
+                nextPull.JumpFramesLeft = pulling.JumpFramesLeft;
+                nextPull.JumpHStart = pulling.JumpHStart;
                 if (!TravelSafe(player, traps, before, Position(nextPull))) break;
                 bool atAnchor = Vector2.DistanceSquared(before, Position(nextPull)) < .01f || distance <= speed;
                 pullFrames.Add(Frame(neutral, nextPull));
                 if (allowHanging && Vector2.DistanceSquared(before, Position(nextPull)) < .01f && nextPull.Py < start.Py - 1f)
                 {
                     var frames = ShotFrames(flight, time, pullFrames, prefix,
-                        new Movement(anchor, aim, item.shoot, time, hold, 0) { HoldAnchor = true, JumpDirection = jumpDirection });
+                        new Movement(anchor, aim, item.shoot, time, hold, 0)
+                        { HoldAnchor = true, JumpDirection = jumpDirection, ContinueJump = start.JumpFramesLeft > 0 });
                     yield return (new StateSpacePlanner.SSNode
                     { Px = nextPull.Px, Py = nextPull.Py, HookAnchor = anchor }, frames);
                 }
@@ -178,14 +188,19 @@ internal static class NavigationGrapple
                     lastReleasePoint = Position(nextPull);
                     bool wet = Collision.WetCollision(before, player.width, player.height);
                     var releaseForce = force;
-                    releaseForce.Y = (force.Y == 0 || wet && MathF.Abs(force.Y) < .02f)
+                    bool startsJump = force.Y == 0 || wet && MathF.Abs(force.Y) < .02f;
+                    releaseForce.Y = startsJump
                         ? -(wet ? Player.jumpSpeed : physics.JumpSpeed) : force.Y + .01f;
                     var release = PhysicsSimulator.StepGrapple(pulling, physics, releaseForce);
+                    release.JumpFramesLeft = startsJump ? Player.jumpHeight / 2 : pulling.JumpFramesLeft;
+                    release.JumpHStart = release.JumpFramesLeft;
                     if (!TravelSafe(player, traps, before, Position(release))) break;
                     for (int direction = -1; direction <= 1; direction++)
+                    for (int extra = 0; extra <= (extraJumpDuration > 0 ? 1 : 0); extra++)
                     {
                         var coast = new PhysicsSimulator.ControlInput { Left = direction < 0, Right = direction > 0 };
                         var landing = release;
+                        bool resetJump = false, usedExtraJump = false;
                         int fallStart = (int)(before.Y / 16f);
                         coastFrames.Clear();
                         while (true)
@@ -198,7 +213,11 @@ internal static class NavigationGrapple
                                 int cost = (prefix?.Count ?? 0) + time + hold + coastFrames.Count;
                                 if (cell != startCell && (!landings.TryGetValue(key, out var prior) || cost < prior.Item2.Count))
                                 {
-                                    var movement = new Movement(anchor, aim, item.shoot, time, hold, direction) { JumpDirection = jumpDirection };
+                                    var movement = new Movement(anchor, aim, item.shoot, time, hold, direction)
+                                    {
+                                        JumpDirection = jumpDirection, ContinueJump = start.JumpFramesLeft > 0,
+                                        UseRefreshedJump = usedExtraJump
+                                    };
                                     var frames = ShotFrames(flight, time, pullFrames, prefix, movement);
                                     frames[^1] = Frame(neutral, release);
                                     frames.AddRange(coastFrames);
@@ -206,6 +225,18 @@ internal static class NavigationGrapple
                                     { Px = landing.Px, Py = landing.Py, Vx = landing.Vx, Vy = landing.Vy, Grounded = true }, frames);
                                 }
                                 break;
+                            }
+                            coast.Jump = landing.JumpFramesLeft > 0;
+                            if (!coast.Jump && extra != 0 && !usedExtraJump)
+                            {
+                                if (resetJump && landing.Vy != 0)
+                                {
+                                    int jumpFrames = (int)(physics.JumpHeight * extraJumpDuration);
+                                    landing.JumpFramesLeft = jumpFrames + 1;
+                                    landing.JumpHStart = jumpFrames + 1;
+                                    coast.Jump = usedExtraJump = true;
+                                }
+                                resetJump = true;
                             }
                             var next = PhysicsSimulator.Step(landing, coast, physics);
                             if (!TravelSafe(player, traps, Position(landing), Position(next))) break;
@@ -291,11 +322,13 @@ internal static class NavigationGrapple
         {
             Player = player, Anchor = movement.Anchor, Type = movement.Type, Direction = movement.Direction,
             Planned = true, HoldAnchor = movement.HoldAnchor, PullFrames = movement.PullFrames, ShotAt = Main.GameUpdateCount,
+            HoldJump = movement.ContinueJump, UseRefreshedJump = movement.UseRefreshedJump,
             HoldPosition = holdPosition,
             Deadline = Main.GameUpdateCount + (ulong)(movement.Flight + movement.PullFrames + 6)
         };
         Cursor.AimPx(movement.Aim.X, movement.Aim.Y);
         SetDirection(player, 0);
+        player.controlJump = movement.ContinueJump && player.jump > 0;
         player.controlHook = player.releaseHook = true;
         DiagLog.Write($"[nav-grapple] state=planned anchor={movement.Anchor} pull_frames={movement.PullFrames} coast_dir={movement.Direction} hold_anchor={movement.HoldAnchor} jump_before_shot={movement.JumpBeforeShot}");
         return true;
@@ -316,6 +349,7 @@ internal static class NavigationGrapple
         if (range <= 0) return false;
         var physics = PhysicsSimulator.Params.FromPlayer(player);
         var origin = Motion(player);
+        bool grounded = player.velocity.Y == 0;
         var input = new PhysicsSimulator.ControlInput { Left = direction < 0, Right = direction > 0, Jump = player.jump > 0 };
         float pullSpeed = PullSpeed(item.shoot);
         int flightFrames = (int)Math.Ceiling(range / item.shootSpeed);
@@ -343,10 +377,8 @@ internal static class NavigationGrapple
             var beforePull = Position(anchored);
             anchored.Px += pull.X; anchored.Py += pull.Y;
             anchored.Vx = pull.X; anchored.Vy = pull.Y;
-            anchored.JumpFramesLeft = 0; anchored.JumpHStart = 0;
             if (!TravelSafe(player, traps, beforePull, Position(anchored))) continue;
             var coast = input;
-            coast.Jump = false;
             int fallStart = (int)(anchored.Py / 16);
             bool safe = true;
             for (int i = 0; i < CoastFrames; i++)
@@ -362,6 +394,7 @@ internal static class NavigationGrapple
             float advance = (anchored.Px - walking.Px) * direction;
             if (!safe || !Cost(anchored, out int after) || !Cost(walking, out int ordinary)) continue;
             int gain = ordinary - after;
+            if (grounded && (advance <= 0 || offset.X * direction <= 0)) continue;
             if (gain < 0 || (advance > 0 ? advance <= bestAdvance
                 : bestAdvance > 0 || gain <= bestGain)) continue;
             bestAdvance = advance; bestGain = gain; best = anchor; aim = candidate.Aim; bestFlight = time;
@@ -460,6 +493,19 @@ internal static class NavigationGrapple
         return false;
     }
 
+    static float RefreshedJumpDuration(Player player)
+    {
+        foreach (var jump in ExtraJumpLoader.OrderedJumps)
+        {
+            if (!player.GetJumpState(jump).Enabled || !jump.CanStart(player)
+                || !PlayerLoader.CanStartExtraJump(jump, player)) continue;
+            float duration = jump.GetDurationMultiplier(player);
+            PlayerLoader.ModifyExtraJumpDurationMultiplier(jump, player, ref duration);
+            return duration;
+        }
+        return 0;
+    }
+
     internal static bool Tick(Player player, NavigationHazards.Trap[] traps, bool planned = false)
     {
         if (active is not { } pull || pull.Planned != planned) return false;
@@ -492,9 +538,18 @@ internal static class NavigationGrapple
         }
         if (pull.ReleasedAt != 0)
         {
-            if (player.velocity.Y == 0 || !SafeNextMotion(player, traps, pull.Direction, holdJump: false))
+            bool holdJump = !pull.RecoveringPull && player.jump > 0;
+            bool extraJump = !holdJump && pull.UseRefreshedJump && pull.ResetJumpInput && player.AnyExtraJumpUsable();
+            if (player.velocity.Y == 0 || !SafeNextMotion(player, traps, pull.Direction, holdJump || extraJump, extraJump))
             { Stop(); return false; }
             SetDirection(player, pull.Direction);
+            player.controlJump = holdJump || extraJump;
+            pull.ResetJumpInput = !player.controlJump;
+            if (extraJump)
+            {
+                pull.UseRefreshedJump = false;
+                DiagLog.Write($"[nav-grapple] state=refreshed_jump anchor={pull.Anchor} pos={player.position}");
+            }
             return true;
         }
 
@@ -555,18 +610,22 @@ internal static class NavigationGrapple
             return;
         }
         player.controlJump = player.releaseJump = true;
+        int jumpBefore = player.jump;
         original(player);
         if (player.grapCount != 0) return;
         pull.ReleasedAt = Main.GameUpdateCount;
         if (pull.Next != null && player.jump > 0) pull.JumpStartedAt = pull.ReleasedAt;
         if (pull.Planned) PlannedReleased = !pull.RecoveringPull;
-        DiagLog.Write($"[nav-grapple] state=detached anchor={pull.Anchor} actual_anchor={hook.Center.ToTileCoordinates()} elapsed={pull.ReleasedAt - pull.ShotAt} vx={player.velocity.X:0.##} vy={player.velocity.Y:0.##}");
+        DiagLog.Write($"[nav-grapple] state=detached anchor={pull.Anchor} actual_anchor={hook.Center.ToTileCoordinates()} elapsed={pull.ReleasedAt - pull.ShotAt} vx={player.velocity.X:0.##} vy={player.velocity.Y:0.##} jump_before={jumpBefore} jump_after={player.jump}");
     }
 
-    static bool SafeNextMotion(Player player, NavigationHazards.Trap[] traps, int direction, bool holdJump)
+    static bool SafeNextMotion(Player player, NavigationHazards.Trap[] traps, int direction, bool holdJump, bool extraJump = false)
     {
-        var next = PhysicsSimulator.Step(Motion(player), new PhysicsSimulator.ControlInput
-        { Left = direction < 0, Right = direction > 0, Jump = holdJump }, PhysicsSimulator.Params.FromPlayer(player));
+        var motion = Motion(player);
+        var physics = PhysicsSimulator.Params.FromPlayer(player);
+        if (extraJump) motion.JumpFramesLeft = motion.JumpHStart = 1;
+        var next = PhysicsSimulator.Step(motion, new PhysicsSimulator.ControlInput
+        { Left = direction < 0, Right = direction > 0, Jump = holdJump }, physics);
         return TravelSafe(player, traps, player.position, Position(next));
     }
 
