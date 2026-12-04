@@ -3498,27 +3498,19 @@ namespace TerraBlind
             }
             DiagLog.Trc($"[recede-cands] from=({curCx},{curCy})H={curH} n={cands.Count} expandMs={_swCycle.Elapsed.TotalMilliseconds:0.0}:{_candLog}");
 
-            // 饥饿 Expand:没有任何下降候选时(正是静默拒绝的生成器要命的那些周期),开着 SegDiag 重跑一次 Expand,
-            // 让每个 null 都说出理由。一次运行定罪,不用再考古 ((2959,262) 那次 n=1 只剩 place 的循环,走西边物理上存在却从没生成过)。
-            if (best != null && (cands.Count <= 2 || !cands.Exists(c => c.Descends)))
+            if (DiagLog.Trace && (cands.Count <= 2 || !cands.Exists(c => c.Descends)))
             {
+                var traceStarted = System.Diagnostics.Stopwatch.GetTimestamp();
                 SegDiag = true;
-                var _swRe = System.Diagnostics.Stopwatch.StartNew();
-                // 【诊断用的重跑不许弄死主流程】。现场:(1129,393) 每帧 31 条 ss-seg(=SegDiag 开着)、
-                // best 明明不是 null,却一条 plan 都不写 --- 只可能是这个 foreach 抛了,异常被
-                // SetControls 外层吞掉,于是人每帧重试同一条边、一个像素不动,2000 帧。
-                try { foreach (var _ in Expand(ctx, cur, ph, gx, gy, BuildHoldOptions(), platformTile, hasPick)) { } }
+                try { foreach (var _ in ExpandRaw(ctx, cur, ph, gx, gy, BuildHoldOptions(), platformTile, hasPick)) { } }
                 catch (System.Exception ex) { EventLog.W(Ev.Fail, $"STARVE-EXPAND EXC at ({curCx},{curCy}) {ex.GetType().Name}: {ex.Message}"); }
-                DiagLog.Trc($"[expand-cost] bare re-run at ({curCx},{curCy}) ms={_swRe.Elapsed.TotalMilliseconds:0.0}");
-                SegDiag = false;
+                finally { SegDiag = false; }
+                DiagLog.Trc($"[expand-cost] ground trace at ({curCx},{curCy}) ms={System.Diagnostics.Stopwatch.GetElapsedTime(traceStarted).TotalMilliseconds:0.0}");
             }
 
             if (best == null)   // Expand yielded no edge on the field at all
             {
                 EventLog.W(Ev.Fail, $"EXPAND-EMPTY ({curCx},{curCy})H{curH} 一条边都没生成");
-                SegDiag = true;
-                foreach (var _ in Expand(ctx, cur, ph, gx, gy, BuildHoldOptions(), platformTile, hasPick)) { }
-                SegDiag = false;
                 // 安全逃逸步(硬规则:卡死必须在结构上不可能。选不出来就挪一格重选,绝不停在能站的姿势上)。
                 // 接受【任何】真实位移,不管场和 H(这不是进展,这是脱困):能走进来的身体就能走出去,下一周期由场的诚实定价接管。
                 SSResult escape = null;
