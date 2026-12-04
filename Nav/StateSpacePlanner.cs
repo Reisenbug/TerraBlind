@@ -3300,6 +3300,34 @@ namespace TerraBlind
                     best = push.edge; bestCell = push.cell; bestTotal = push.total;
                 }
             }
+            if (best is { } chosenEdge && chosenEdge.frames is { Count: > 0 } chosenFrames
+                && bestCell.Item2 == curCy && bestCell.Item1 != curCx
+                && chosenFrames.Exists(frame => frame.Jump)
+                && !chosenFrames.Exists(frame => frame.Place)
+                && !Commitment.Active && !RiskLayer.Enabled && projectilePressure.Source == null)
+            {
+                int direction = Math.Sign(bestCell.Item1 - curCx);
+                var jumpCell = bestCell;
+                float jumpScore = bestTotal;
+                float walkScore = float.PositiveInfinity;
+                foreach (var walking in jigglePool)
+                {
+                    if (walking.total >= walkScore || walking.h >= curH || walking.cell.Item2 != curCy
+                        || (walking.cell.Item1 - jumpCell.Item1) * direction < 0
+                        || walking.edge.frames is not { Count: > 0 } frames
+                        || frames.Exists(frame => frame.Jump || frame.Down || frame.Place || frame.Vy != 0f))
+                        continue;
+                    float costPerTile = (curH - walking.h) / (float)Math.Abs(walking.cell.Item1 - curCx);
+                    var endpoint = new Vector2(walking.edge.node.Px, walking.edge.node.Py);
+                    if (walking.total > jumpScore + costPerTile
+                        || !VanillaContactRegion.ConnectedSupport(p.position, endpoint, p.width, p.height))
+                        continue;
+                    walkScore = walking.total;
+                    best = walking.edge; bestCell = walking.cell; bestTotal = walking.total;
+                }
+                if (walkScore < float.PositiveInfinity)
+                    DiagLog.Trc($"[recede-ground-travel] walk={bestCell} jump={jumpCell} walk_score={walkScore:0.##} jump_score={jumpScore:0.##}");
+            }
             (int, int)? shuttleReturn = null;
             var current = (curCx, curCy);
             if (best != null && RepeatedLanding(current, bestCell))

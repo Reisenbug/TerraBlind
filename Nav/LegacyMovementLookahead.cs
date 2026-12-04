@@ -75,6 +75,7 @@ internal static class LegacyMovementLookahead
         }
         cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         pending = VanillaNavigationDemo.Instance.Observe(request, cancellation.Token);
+        if (dashType != 0) current.RequireFrameReplay = true;
         DiagLog.Write($"[recede-lookahead-start] prefix={frames.Count} capture_ms={System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}");
     }
 
