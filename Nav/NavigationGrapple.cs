@@ -82,22 +82,23 @@ internal static class NavigationGrapple
 
     internal static IEnumerable<(StateSpacePlanner.SSNode Node, List<PhysicsSimulator.ControlInput> Frames)>
         PlanEdges(Player player, Item item, StateSpacePlanner.SSNode from, PhysicsSimulator.Params physics,
-            NavigationHazards.Trap[] traps, bool allowHanging)
+            NavigationHazards.Trap[] traps, bool allowHanging, Predicate<StateSpacePlanner.SSNode> escapeExit = null)
     {
         using var memo = MazeWand.OnMainThread ? new BodySafetyMemo() : null;
-        foreach (var edge in PlanEdgesCore(player, item, from, physics, traps, allowHanging, memo))
+        foreach (var edge in PlanEdgesCore(player, item, from, physics, traps, allowHanging, memo, escapeExit))
             yield return edge;
     }
 
     static IEnumerable<(StateSpacePlanner.SSNode Node, List<PhysicsSimulator.ControlInput> Frames)>
         PlanEdgesCore(Player player, Item item, StateSpacePlanner.SSNode from, PhysicsSimulator.Params physics,
-            NavigationHazards.Trap[] traps, bool allowHanging, BodySafetyMemo bodySafety)
+            NavigationHazards.Trap[] traps, bool allowHanging, BodySafetyMemo bodySafety,
+            Predicate<StateSpacePlanner.SSNode> escapeExit = null)
     {
         if (from.HookAnchor is not { } attached)
         {
             var origin = new PhysicsSimulator.State
             { Px = from.Px, Py = from.Py, Vx = from.Vx, Vy = from.Vy, Grounded = from.Grounded };
-            foreach (var edge in PlanShots(player, item, origin, physics, traps, allowHanging, null, null, 0, bodySafety)) yield return edge;
+            foreach (var edge in PlanShots(player, item, origin, physics, traps, allowHanging, null, null, 0, bodySafety, escapeExit)) yield return edge;
             if (from.Grounded)
             {
                 float extraDuration = RefreshedJumpDuration(player);
@@ -115,7 +116,7 @@ internal static class NavigationGrapple
                         launch = next;
                     }
                     if (prefix.Count == 0) continue;
-                    foreach (var (node, frames) in PlanShots(player, item, launch, physics, traps, allowHanging, null, prefix, direction, bodySafety))
+                    foreach (var (node, frames) in PlanShots(player, item, launch, physics, traps, allowHanging, null, prefix, direction, bodySafety, escapeExit))
                     {
                         var first = frames[0];
                         first.Grapple = first.Grapple.Value with { JumpFromGround = true };
@@ -140,7 +141,7 @@ internal static class NavigationGrapple
                         launch = next;
                     }
                     if (prefix.Count == extraAt) continue;
-                    foreach (var (node, frames) in PlanShots(player, item, launch, physics, traps, allowHanging, null, prefix, direction, bodySafety))
+                    foreach (var (node, frames) in PlanShots(player, item, launch, physics, traps, allowHanging, null, prefix, direction, bodySafety, escapeExit))
                     {
                         var first = frames[0];
                         first.Grapple = first.Grapple.Value with { JumpFromGround = true, ExtraJumpBeforeShot = extraAt };
@@ -184,7 +185,7 @@ internal static class NavigationGrapple
                 int ticks = prefix.Count - lead;
                 if (ticks == (jumpHold + 1) / 2 || ticks == jumpHold)
                 {
-                    foreach (var (node, frames) in PlanShots(player, item, state, physics, traps, allowHanging, attached, prefix, direction, bodySafety))
+                    foreach (var (node, frames) in PlanShots(player, item, state, physics, traps, allowHanging, attached, prefix, direction, bodySafety, escapeExit))
                     {
                         var first = frames[0];
                         first.Grapple = first.Grapple.Value with { JumpBeforeShot = ticks };
@@ -203,7 +204,7 @@ internal static class NavigationGrapple
     static IEnumerable<(StateSpacePlanner.SSNode Node, List<PhysicsSimulator.ControlInput> Frames)>
         PlanShots(Player player, Item item, PhysicsSimulator.State start, PhysicsSimulator.Params physics,
             NavigationHazards.Trap[] traps, bool allowHanging, Point? attached, List<PhysicsSimulator.ControlInput> prefix, int jumpDirection,
-            BodySafetyMemo bodySafety)
+            BodySafetyMemo bodySafety, Predicate<StateSpacePlanner.SSNode> escapeExit)
     {
         float range = JevariaCombat.GameMovement.GrappleState(player, findAnchors: false)["range_pixels"].GetValue<float>();
         if (range <= 0) yield break;
@@ -303,8 +304,10 @@ internal static class NavigationGrapple
                                     var frames = ShotFrames(flight, time, pullFrames, prefix, movement);
                                     frames[^1] = Frame(neutral, release);
                                     frames.AddRange(coastFrames);
-                                    landings[key] = (new StateSpacePlanner.SSNode
-                                    { Px = landing.Px, Py = landing.Py, Vx = landing.Vx, Vy = landing.Vy, Grounded = true }, frames);
+                                    var node = new StateSpacePlanner.SSNode
+                                    { Px = landing.Px, Py = landing.Py, Vx = landing.Vx, Vy = landing.Vy, Grounded = true };
+                                    if (escapeExit?.Invoke(node) == true) yield return (node, frames);
+                                    landings[key] = (node, frames);
                                 }
                                 if (!TryExtraJump()) break;
                             }

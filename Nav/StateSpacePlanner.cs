@@ -464,7 +464,7 @@ namespace TerraBlind
                 long expandStart = escapeCostLimit.HasValue ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
                 if (res.Explored.Count < 3000) res.Explored.Add((cur.Px, cur.Py));
                 var fromCell = Cell(cur);
-                foreach (var (next, frames, cost, pillar, digTiles) in Expand(ctx, cur, ph, goalCx, goalFeetY, holdOptions, platformTile, hasPickaxe))
+                foreach (var (next, frames, cost, pillar, digTiles) in Expand(ctx, cur, ph, goalCx, goalFeetY, holdOptions, platformTile, hasPickaxe, ReachesEscapeExit))
                 {
                     if (escapeCostLimit.HasValue) escapeEdges++;
                     var ck = Cell(next);
@@ -481,13 +481,12 @@ namespace TerraBlind
                     if (!coarseStates) list.RemoveAll(l => l.G >= ng - 0.01f && MathF.Abs(l.Vx) <= MathF.Abs(next.Vx) + 0.01f && MathF.Sign(l.Vx) == MathF.Sign(next.Vx) && MathF.Abs(l.Vy - next.Vy) < VxQuant);
                     list.Add(new Label { G = ng, Vx = next.Vx, Vy = next.Vy });
                     came[next] = (cur, frames, ng, pillar, digTiles);
-                    if (escapeCostLimit is int edgeLimit && next.Grounded && (ck.Cx, ck.Cy) != (spx, spy)
-                        && ctx.DistField.TryGetValue((ck.Cx, ck.Cy), out int edgeScore) && edgeScore <= edgeLimit)
+                    if (ReachesEscapeExit(next))
                     {
                         found = true;
                         goalNode = next;
                         (res.GoalWx, res.GoalWy) = (ck.Cx, ck.Cy);
-                        res.EscapeRouteCost = edgeScore;
+                        res.EscapeRouteCost = ctx.DistField[(ck.Cx, ck.Cy)];
                         break;
                     }
                     // 桥是累积的:走过它、在它上面跳,它都还在。BridgeEdges 自己已经写过落点了,
@@ -511,6 +510,13 @@ namespace TerraBlind
             }
 
             if (escapeCostLimit.HasValue) LogEscapeExpansion(found ? "found" : "exhausted");
+            bool ReachesEscapeExit(SSNode next)
+            {
+                if (escapeCostLimit is not int limit || !next.Grounded) return false;
+                var cell = StandCell(next.Px, next.Py);
+                return cell != (spx, spy) && ctx.DistField.TryGetValue(cell, out int score) && score <= limit;
+            }
+
             void LogEscapeExpansion(string outcome)
             {
                 double msPerTick = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
@@ -833,7 +839,8 @@ namespace TerraBlind
         // 落点要能站人:模拟器把岩浆当空气,统一在出口拦一次。判据是"站不住【而且】底下悬着岩浆",
         // 只判底下有岩浆的话人连自己的桥都上不去
         static IEnumerable<(SSNode next, List<PhysicsSimulator.ControlInput> frames, float cost, bool pillar, List<(int, int)> digTiles)> Expand(
-            PlanCtx ctx, SSNode cur, PhysicsSimulator.Params ph, float goalCx, float goalFeetY, int[] holdOptions, int platformTile, bool hasPickaxe)
+            PlanCtx ctx, SSNode cur, PhysicsSimulator.Params ph, float goalCx, float goalFeetY, int[] holdOptions, int platformTile, bool hasPickaxe,
+            Predicate<SSNode> escapeExit = null)
         {
             var laid = ctx.Laid != null && ctx.Laid.TryGetValue(cur, out var lz) ? lz : null;
             using var preview = new PhysicsSimulator.PlatformPreview(laid);
@@ -861,7 +868,8 @@ namespace TerraBlind
             }
             if (ctx.GrappleItem != null && laid == null)
                 foreach (var (landing, frames) in NavigationGrapple.PlanEdges(ctx.GrapplePlayer, ctx.GrappleItem, cur, ph,
-                             ctx.Hazards, allowHanging: ctx.EscapeCostLimit.HasValue))
+                             ctx.Hazards, allowHanging: ctx.EscapeCostLimit.HasValue,
+                             escapeExit: ctx.EscapeCostLimit.HasValue ? escapeExit : null))
                     yield return (landing, frames, frames.Count, false, null);
         }
 
