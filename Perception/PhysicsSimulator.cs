@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using Microsoft.Xna.Framework;
 using Terraria;
+using Terraria.ID;
 
 namespace TerraBlind
 {
@@ -26,11 +27,6 @@ namespace TerraBlind
         public const int PlayerW = 20;
         public const int PlayerH = 42;
 
-        // dry/wet/honey variants for the current plan, filled by Params.FromPlayer; Step switches per-frame at the
-        // liquid surface. single-threaded planner, so static is safe.
-        static Params _dry, _wet, _honey;
-        static bool _wetReady;
-
         // BAKED speed fields, captured at PostUpdate. Vanilla resets maxRunSpeed=3 every frame (ResetEffects), then
         // multiplies moveSpeed in LATE in the update (Player.cs 1.4.5.4 L25491: runAcceleration *= moveSpeed;
         // maxRunSpeed *= moveSpeed). Our planning hook (SetControls) sits between the reset and the bake, so reading
@@ -53,71 +49,27 @@ namespace TerraBlind
         {
             public float AccRun, MaxRun, AccRunSpeed, RunSlowdown, Gravity, MaxFall, JumpSpeed;
             public int JumpHeight; // hold-frame cap: water 30, air 15 (verified from jump-trace)
+            internal bool TrackLiquid;
 
             public float HoldVY => -JumpSpeed;
 
-            // FromPlayer returns the variant for the player's CURRENT wetness, but also stashes BOTH the dry and
-            // wet variants in PhysicsSimulator so Step can switch per-frame as a simulated jump crosses the water
-            // surface (params differ: water halves gravity/jumpSpeed/maxFall/run). Without per-frame switching a
-            // jump that leaves or enters water keeps the wrong params and the planned arc diverges at the surface.
             public static Params FromPlayer(Player p)
             {
-                _dry = BuildDry(p);
-                _wet = BuildWet(p);
-                _honey = BuildHoney(p);
-                _wetReady = true;
-                if (p.honeyWet) return _honey;
-                return p.wet && !p.merman ? _wet : _dry;
+                var physics = new Params
+                {
+                    AccRun = BakedRunAccel(p), MaxRun = BakedMaxRun(p), AccRunSpeed = BakedAccRunSpeed(p),
+                    RunSlowdown = 0.2f, TrackLiquid = true,
+                };
+                return physics.InMedium(p.wet && !p.merman, p.honeyWet);
             }
 
-            // vanilla water: the VERTICAL velocity algorithm IS scaled (Update L23958: gravity=0.2, jumpSpeed=6.01,
-            // maxFall=5) but the HORIZONTAL one is NOT (maxRun/accel stay bare). ON TOP of that, Player.WetCollision
-            // (L22960) applies position += velocity*0.5 on both axes (moved axis full-speed if TileCollision clipped).
-            // so: vertical params = water values, horizontal params = bare, plus Step's 0.5 position multiplier when wet.
-            static Params BuildWet(Player p)
+            internal Params InMedium(bool wet, bool honey)
             {
-                // vertical = water values; horizontal = live baked fields (water never modifies them), same as BuildDry.
-                return new Params
-                {
-                    Gravity = 0.2f, JumpSpeed = 6.01f, MaxFall = 5f,
-                    MaxRun = BakedMaxRun(p), AccRunSpeed = BakedAccRunSpeed(p),
-                    AccRun = BakedRunAccel(p), RunSlowdown = 0.2f, JumpHeight = 30,
-                };
-            }
-
-            // vanilla honey liquid (Update L23934): gravity=0.1, maxFall=3, jump params UNTOUCHED (unlike water's
-            // 30-frame hold), the crawl comes from the 0.25 position multiplier (L27588; water is 0.5), applied
-            // in Step the same way as water's.
-            static Params BuildHoney(Player p)
-            {
-                return new Params
-                {
-                    Gravity = 0.1f, JumpSpeed = 5.01f, MaxFall = 3f,
-                    MaxRun = BakedMaxRun(p), AccRunSpeed = BakedAccRunSpeed(p),
-                    AccRun = BakedRunAccel(p), RunSlowdown = 0.2f, JumpHeight = 15,
-                };
-            }
-
-            static Params BuildDry(Player p)
-            {
-                // FRAGILE: the VERTICAL fields (gravity/jumpSpeed/jumpHeight/maxFallSpeed) are water-modified, when
-                // FromPlayer runs while IN water they hold water values (gravity=0.2, jumpHeight=30, ...), so the air
-                // variant must hardcode bare values, NOT read p.*. The HORIZONTAL fields are NEVER touched by water
-                // (verified: no wet/liquid-gated write to runAcceleration/maxRunSpeed/accRunSpeed in Player.cs).
-                // NOT baked at SetControls though (the old probe note claiming so was wrong): vanilla resets them
-                // each frame and multiplies moveSpeed in only late in the update, so use the PostUpdate-captured
-                // snapshot (Baked*), which covers all speed buffs/accessories (sunflower, swiftness, boots...).
-                return new Params
-                {
-                    AccRun = BakedRunAccel(p),
-                    MaxRun = BakedMaxRun(p),
-                    AccRunSpeed = BakedAccRunSpeed(p),
-                    RunSlowdown = 0.2f,
-                    Gravity = 0.4f,
-                    MaxFall = 10f,
-                    JumpSpeed = 5.01f,
-                    JumpHeight = 15,
-                };
+                var physics = this;
+                (physics.Gravity, physics.JumpSpeed, physics.MaxFall, physics.JumpHeight) = honey
+                    ? (0.1f, 5.01f, 3f, 15)
+                    : wet ? (0.2f, 6.01f, 5f, 30) : (0.4f, 5.01f, 10f, 15);
+                return physics;
             }
 
             public static readonly Params Default = new Params
@@ -165,9 +117,42 @@ namespace TerraBlind
             => Step(s, default, ph, out _, out _, pull);
 
         internal static Params AtPosition(Params fallback, Vector2 position, out bool wet)
+            => AtPosition(fallback, position, out wet, out _);
+
+        static Params AtPosition(Params fallback, Vector2 position, out bool wet, out bool honey)
         {
-            wet = Collision.WetCollision(position, PlayerW, PlayerH);
-            return !_wetReady ? fallback : !wet ? _dry : Collision.honey ? _honey : _wet;
+            wet = TryLiquid(position, out honey);
+            return fallback.TrackLiquid ? fallback.InMedium(wet, honey) : fallback;
+        }
+
+        internal static bool TryLiquid(Vector2 position, out bool honey)
+        {
+            float left = position.X + PlayerW / 2 - 5, right = left + 10;
+            float top = position.Y + PlayerH / 2 - PlayerH / 4, bottom = top + PlayerH / 2;
+            honey = false;
+            for (int x = System.Math.Max(0, (int)(left / 16)); x < Main.maxTilesX - 1 && x * 16 < right; x++)
+            for (int y = System.Math.Max(0, (int)(top / 16)); y < Main.maxTilesY - 1 && y * 16 < bottom; y++)
+            {
+                var tile = Main.tile[x, y];
+                float surface = y * 16;
+                float depth = 16;
+                if (tile.LiquidAmount > 0)
+                {
+                    float offset = (256 - tile.LiquidAmount) / 16f;
+                    surface += offset;
+                    depth -= (int)offset;
+                }
+                else
+                {
+                    if (!tile.HasTile || tile.Slope == SlopeType.Solid || y == 0) continue;
+                    tile = Main.tile[x, y - 1];
+                    if (tile.LiquidAmount == 0) continue;
+                }
+                if (bottom <= surface || top >= surface + depth) continue;
+                honey = tile.LiquidType == LiquidID.Honey;
+                return true;
+            }
+            return false;
         }
 
         static State Step(State s, ControlInput input, Params ph, out bool vxClipped, out bool vyClipped,
@@ -179,13 +164,12 @@ namespace TerraBlind
 
             // per-frame liquid-surface switch: pick the dry/wet/honey variant by where the player IS this frame, so
             // a jump crossing the surface uses the right gravity/jumpSpeed/hold-cap on each side. WetCollision also
-            // sets Collision.honey when the touched liquid is honey (vanilla reads it the same way).
+            // uses the same center probe as the player's liquid collision.
             bool wetNow = s.WasWet;
             bool honeyNow = false;
-            if (_wetReady)
+            if (ph.TrackLiquid)
             {
-                ph = AtPosition(ph, new Vector2(s.Px, s.Py), out wetNow);
-                honeyNow = wetNow && Terraria.Collision.honey;
+                ph = AtPosition(ph, new Vector2(s.Px, s.Py), out wetNow, out honeyNow);
                 // crossing OUT of water mid-hold: vanilla (Player.cs L27354) caps remaining hold to jumpHeight/5 of
                 // the AIR jumpHeight (15/5 = 3), regardless of frames already spent, NOT airCap-used.
                 if (s.WasWet && !wetNow && jfl > ph.JumpHeight / 5)
