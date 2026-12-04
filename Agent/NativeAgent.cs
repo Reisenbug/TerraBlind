@@ -18,7 +18,7 @@ public class NativeAgent : ModSystem
 {
     const int CleanupFreeSlots = 3;
     const int LavaProtectionNoticeTicks = 45 * 60;
-    const string HostedResumeNote = "\nResuming after re-entering the world. Verify current inventory and world state before repeating any action.";
+    const string HostedResumeNote = "\nResuming the saved instruction. Verify current inventory and world state before repeating any action.";
     static readonly ConcurrentQueue<Action> MainQueue = new();
     static readonly ConcurrentQueue<Action> FrameQueue = new();
     static readonly ConcurrentQueue<Action> WorldFrameQueue = new();
@@ -273,7 +273,7 @@ public class NativeAgent : ModSystem
     const string ExploreCommand = "/explore";
     const string ExploreInstruction = """
         自由发育。根据当前世界、装备和实际探索所得，自己选择眼下最值得推进的事。沿途利用有价值且容易到手的资源，发现更好的路线时可以改道。没有指定 Boss、固定发育路线或必做清单。
-        这是持续模式。完成眼前一步后继续选下一步。写能持续执行的脚本，预先准备合理的后续行动；遇到脚本自己无法处理的情况，由脚本提交当前证据请求审阅，并让仍然有用的行动继续。玩家要求停止时结束。
+        每段脚本完成眼前一步后，直接接上已准备的行动。需要模型选择下一步时，由脚本调用 decision_point，附上刚完成的事和当前进度。如果仍有可执行的动作，保留动作并通过 continue_action 交接。玩家可以暂停或停止自由发育。
         """;
 
     internal static bool CanStartHostedExploration(Player player)
