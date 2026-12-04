@@ -143,6 +143,7 @@ namespace TerraBlind
             public float Vx, Vy; // player velocity after this frame (for plan-vs-exec divergence diagnosis)
             public bool Place;   // place a platform this frame (execution-only; ignored by Step)
             public int PlaceCx, PlaceCy;
+            internal NavigationGrapple.Movement? Grapple;
         }
 
         public struct SimResult

@@ -803,7 +803,7 @@ namespace TerraBlind
             }
             if (StuckSentinel.Nudging) return;
 
-            if (p.velocity.Y != 0f && _mode != Mode.Mine
+            if (!NavigationGrapple.PlannedActive && p.velocity.Y != 0f && _mode != Mode.Mine
                 && TryGrapple(p, routeField))
             {
                 StateSpacePlanner.StopNav();
@@ -911,8 +911,6 @@ namespace TerraBlind
             }
             if (TrapEscape.Poll()) { StuckSentinel.Reset(); _haveLast = false; return; }
             if (TrapEscape.WaitingAtAnchor(p)) { StuckSentinel.Reset(); return; }
-            if (_mode != Mode.Mine && TryGrapple(p, routeField)) return;
-
             Trap.JustTrapped = false;
             long stepStarted = System.Diagnostics.Stopwatch.GetTimestamp();
             var res = StateSpacePlanner.StepAlongField(_goalWx, _goalWy, routeField);
@@ -978,7 +976,8 @@ namespace TerraBlind
                 RebuildFieldAsync($"altered {_altered} tiles");
 
             BeginAttempt(p);
-            if (!LegacyNativePrediction.Start(p, res, _goalWx, _goalWy)) DispatchLegacy(res, cell);
+            if (res.Steps.Exists(step => step.Frames is { Count: > 0 } frames && frames[0].Grapple.HasValue)
+                || !LegacyNativePrediction.Start(p, res, _goalWx, _goalWy)) DispatchLegacy(res, cell);
         }
 
         static bool StartLocalSegment(Player player)

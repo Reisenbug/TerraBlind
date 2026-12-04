@@ -219,6 +219,7 @@ namespace TerraBlind
             if (st.Pillar) return "pillar";
             if (st.Dig) return $"dig{st.DigDir}";
             if (st.Frames == null || st.Frames.Count == 0) return "empty";
+            if (st.Frames[0].Grapple.HasValue) return "grapple";
             bool place = st.Frames.Exists(fr => fr.Place);
             bool jump = st.Frames.Exists(fr => fr.Jump);
             return place ? "jumpPlace" : jump ? "jump" : "move";
@@ -243,6 +244,7 @@ namespace TerraBlind
             }
             if (st.Frames != null && st.Frames.Count > 0)
             {
+                if (st.Frames[0].Grapple.HasValue) return st.Frames.Count;
                 if (!st.Frames.Exists(fr => fr.Place || fr.Jump || fr.Down))   // closed-loop walk: distance-based
                     return System.MathF.Abs(st.TargetCx * 16f + 8f - p.Center.X) / 2f + 30f;
                 return st.Frames.Count;
@@ -263,6 +265,8 @@ namespace TerraBlind
         public class PlanCtx
         {
             internal NavigationHazards.Trap[] Hazards;
+            internal Player GrapplePlayer;
+            internal Item GrappleItem;
             internal bool HazardBlocked;
             public Dictionary<(int, int), int> DistField;
             public Dictionary<(int, int), int> BlockH;
@@ -281,7 +285,7 @@ namespace TerraBlind
         public static SSResult Plan(int goalWx, int goalWy, (float px, float py, float vx)? startOverride = null, int fieldGoalWx = -1, int fieldGoalWy = -1, int maxExp = MaxExpansions, int goalSnapCap = int.MaxValue, float fCutoffMul = 0f, bool coarseStates = false)
             => PlanWithCancellation(default, goalWx, goalWy, startOverride, fieldGoalWx, fieldGoalWy, maxExp, goalSnapCap, fCutoffMul, coarseStates);
 
-        internal static SSResult PlanWithCancellation(System.Threading.CancellationToken cancellation, int goalWx, int goalWy, (float px, float py, float vx)? startOverride = null, int fieldGoalWx = -1, int fieldGoalWy = -1, int maxExp = MaxExpansions, int goalSnapCap = int.MaxValue, float fCutoffMul = 0f, bool coarseStates = false)
+        internal static SSResult PlanWithCancellation(System.Threading.CancellationToken cancellation, int goalWx, int goalWy, (float px, float py, float vx)? startOverride = null, int fieldGoalWx = -1, int fieldGoalWy = -1, int maxExp = MaxExpansions, int goalSnapCap = int.MaxValue, float fCutoffMul = 0f, bool coarseStates = false, Player grapplePlayer = null)
         {
             cancellation.ThrowIfCancellationRequested();
             var ctx = new PlanCtx { Coarse = coarseStates, Hazards = RecedingNav.HazardSnapshot };
@@ -289,6 +293,8 @@ namespace TerraBlind
             var res = new SSResult();
             var p = Main.LocalPlayer;
             if (p == null || !p.active) return res;
+            ctx.GrapplePlayer = grapplePlayer ?? p;
+            ctx.GrappleItem = NavigationGrapple.EquippedHook(ctx.GrapplePlayer);
             // 地形在【两次搜索之间】会变(挖了/放了),所以每次进来清一次;搜索【内部】不变
             ClearPlaceCache();
             var ph = PhysicsSimulator.Params.FromPlayer(p);
@@ -804,6 +810,9 @@ namespace TerraBlind
                 if (!selfBuilt && e.next.Grounded && !Predicates.IsGround(ex, ey) && OverLavaVoid(ex, ey)) continue;
                 yield return e;
             }
+            if (ctx.GrappleItem != null && laid == null)
+                foreach (var (landing, frames) in NavigationGrapple.PlanEdges(ctx.GrapplePlayer, ctx.GrappleItem, cur, ph, ctx.Hazards))
+                    yield return (landing, frames, frames.Count, false, null);
         }
 
         static IEnumerable<(SSNode next, List<PhysicsSimulator.ControlInput> frames, float cost, bool pillar, List<(int, int)> digTiles)> ExpandRaw(
@@ -2583,6 +2592,7 @@ namespace TerraBlind
         public static void StopSteps()
         {
             if (_stepPhase == StepPhase.Aligning) SettleAt.Stop();
+            if (NavigationGrapple.PlannedActive) NavigationGrapple.Stop();
             _ssSteps = null; _ssStepIdx = 0; _ssDispatched = false; _stepPhase = StepPhase.Executing;
         }
 
@@ -2614,6 +2624,20 @@ namespace TerraBlind
             if (!StepsActive) return;
             var p = Main.LocalPlayer;
             if (p == null || !p.active) { StopSteps(); return; }
+            if (_ssDispatched && _ssPrevStep?.Frames is { Count: > 0 } grappleFrames && grappleFrames[0].Grapple.HasValue)
+            {
+                if (NavigationGrapple.Tick(p, RecedingNav.HazardSnapshot, planned: true)) return;
+                var landed = StandCell(p.position.X, p.position.Y);
+                if (!NavigationGrapple.PlannedReleased || landed != (_ssPrevStep.TargetCx, _ssPrevStep.TargetCy))
+                {
+                    var from = StandCell(_grappleStart.X, _grappleStart.Y);
+                    PenalizeEdges(new[] { (from.cx, from.cy, _ssPrevStep.TargetCx, _ssPrevStep.TargetCy) }, ResimMissPenalty);
+                    DiagLog.Write($"[ss-grapple] invalidated from={from} planned=({_ssPrevStep.TargetCx},{_ssPrevStep.TargetCy}) actual={landed} released={NavigationGrapple.PlannedReleased}");
+                    _execFailCode = "grapple_landing_mismatch";
+                    StopSteps(); DiagLog.EndRun();
+                    return;
+                }
+            }
             bool busy = IsActive || SkillExecutor.IsActive || MineCoordinator.IsActive || BridgeBuilder.IsRunning || SettleAt.IsRunning;
 
             // 看门狗:每个动作都有死线。所有计划层的免疫机制(miss/revisit/shock/循环检测)都活在重规划周期里,而重规划要等 ExecRunning 清零
@@ -2712,7 +2736,13 @@ namespace TerraBlind
             _execGoalWx = st.TargetCx; _execGoalWy = st.TargetCy;
 
             // 列必须传下去:边的落点写死在 TargetCx,执行器不传就每跳按脚下现找,两边能差一列。
-            if (st.Bridge)
+            if (st.Frames is { Count: > 0 } plannedFrames && plannedFrames[0].Grapple is { } grapple)
+            {
+                _grappleStart = p.position;
+                if (!NavigationGrapple.StartPlanned(p, grapple))
+                { _execFailCode = "grapple_start_invalid"; StopSteps(); DiagLog.EndRun(); return; }
+            }
+            else if (st.Bridge)
             {
                 int direction = st.TargetCx >= ccx ? 1 : -1;
                 int first = ccx + direction;
@@ -2800,6 +2830,7 @@ namespace TerraBlind
         // 贪心单步驱动:场给全局趋势,每步只前向模拟几个候选动作,按落点格的场代价打分,执行最好的那一个。
         // 没有搜索树 → 不会爆炸。都不改善时(竖井:跳放被挡)退回一个 pillar 周期。"低收益就爬"是涌现的,不是写死的。
         static bool _greedyActive;
+        static Vector2 _grappleStart;
         static PlanCtx _greedyCtx;   // greedy runs across frames on the game thread: ctx built in ExecBlocks, read each TickBlocks
         static int _greedyGoalWx, _greedyGoalWy;
         static readonly List<(float, float, bool)> _greedyTrail = new();
@@ -3076,7 +3107,8 @@ namespace TerraBlind
         {
             var p = Main.LocalPlayer;
             if (p == null || !p.active) return null;
-            var ctx = new PlanCtx { DistField = field, Hazards = RecedingNav.HazardSnapshot };
+            var ctx = new PlanCtx { DistField = field, Hazards = RecedingNav.HazardSnapshot,
+                GrapplePlayer = p, GrappleItem = NavigationGrapple.EquippedHook(p) };
             var ph = PhysicsSimulator.Params.FromPlayer(p);
             // 向日葵漂移取证:Happy! buff 的加速本该已经在实时读的 maxRun/accRun 里。若落点在向日葵附近漂,
             // 说明这些值没跟上 buff 或者 buff 在边执行中途翻转。只在变化时打。
@@ -3191,6 +3223,7 @@ namespace TerraBlind
                 float total = g + nH + pen - AlignScale * align + dev + exposure;
                 string kind = pillar ? "pillar" : digTiles != null ? "dig"
                     : frames == null ? "bridge"          // 没帧、不挖、不是柱 = 长 bridge
+                    : frames.Count > 0 && frames[0].Grapple.HasValue ? "grapple"
                     : isPlace ? "place"
                     : frames.Exists(f => f.Jump) ? "jump" : "walk";
                 cands.Add(new Cand { Cx = ncx, Cy = ncy, H = nH, Cost = (int)g, Kind = kind, Descends = nH < curH });
