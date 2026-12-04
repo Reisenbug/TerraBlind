@@ -285,6 +285,18 @@ public class NativeAgent : ModSystem
         if (CanStartHostedExploration(player)) Submit(player, ExploreCommand);
     }
 
+    bool SavePausedExploration()
+    {
+        if (HostedBot.Identity(hostedActor) is not { } id) return false;
+        var paused = new Queue<string>();
+        paused.Enqueue(ExploreCommand);
+        if (pausedHostedTasks.TryGetValue(id, out var previous))
+            foreach (string task in previous) paused.Enqueue(task);
+        pausedHostedTasks[id] = paused;
+        hostedIntent = null;
+        return true;
+    }
+
     internal static void Submit(Player player, string text)
     {
         var self = _instance;
@@ -1265,7 +1277,12 @@ public class NativeAgent : ModSystem
         bool useCodex = Config.I.AgentUseCodex;
         var (key, url, model, apiIssue) = useCodex ? default : AgentApiSettings.Read();
         if (apiIssue != AgentApiIssue.None)
-        { Progress(AgentApiSettings.Message(apiIssue), "failed"); return; }
+        {
+            string reason = AgentApiSettings.Message(apiIssue);
+            if (exploring && SavePausedExploration()) Progress(reason + " Resume exploration after fixing the settings.", "paused");
+            else Progress(reason, "failed");
+            return;
+        }
         string codexPath = Config.I.AgentCodexPath;
         string codexModel = Config.I.AgentCodexModel?.Trim();
         if (string.IsNullOrEmpty(codexModel)) codexModel = "gpt-6-luna";
@@ -1462,11 +1479,7 @@ public class NativeAgent : ModSystem
                     if (final?["verified"]?.GetValue<bool>() == true) Progress("Goal complete. Verified in game.", "complete");
                     else if (exploring)
                     {
-                        if (HostedBot.Identity(hostedActor) is { } id)
-                        {
-                            pausedHostedTasks[id] = new Queue<string>(new[] { ExploreCommand });
-                            hostedIntent = null;
-                        }
+                        SavePausedExploration();
                         Progress("Exploration paused. Resume to pick up from the current world state.", "paused");
                     }
                     else if (AgentTools.Plan.Incomplete || AgentTools.Workflows.Values.Any(w => w.Yielded)
@@ -1494,9 +1507,15 @@ public class NativeAgent : ModSystem
                 {
                     if (token.IsCancellationRequested) return;
                     AgentTools.Plan.Record("host_failure", error);
-                    AgentTools.Stop(); Status = "failed";
+                    AgentTools.Stop();
                     DiagLog.Write("[agent] " + error);
-                    AgentChat.Say("Action stopped: " + error);
+                    if (exploring && SavePausedExploration())
+                        Progress("Exploration paused. " + error + " Use Resume to continue.", "paused");
+                    else
+                    {
+                        Status = "failed";
+                        AgentChat.Say("Action stopped: " + error);
+                    }
                 });
             }
         });
