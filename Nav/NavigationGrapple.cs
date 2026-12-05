@@ -39,7 +39,6 @@ internal static partial class NavigationGrapple
         internal bool Planned;
         internal bool Corridor;
         internal bool FallCatch;
-        internal int FallStartAtShot;
         internal bool HoldAnchor, Holding;
         internal bool ResetJumpInput;
         internal bool RecoveringPull;
@@ -458,10 +457,9 @@ internal static partial class NavigationGrapple
             Aim = movement.Aim,
             Deadline = Main.GameUpdateCount + (ulong)(movement.Flight + movement.PullFrames + 6)
         };
-        Cursor.AimPx(movement.Aim.X, movement.Aim.Y);
         SetDirection(player, 0);
         player.controlJump = movement.ContinueJump && player.jump > 0;
-        player.controlHook = player.releaseHook = true;
+        SendHook(player, active);
         DiagLog.Write($"[nav-grapple] state=planned anchor={movement.Anchor} pull_frames={movement.PullFrames} coast_dir={movement.Direction} hold_anchor={movement.HoldAnchor} jump_before_shot={movement.JumpBeforeShot}");
         return true;
     }
@@ -494,12 +492,9 @@ internal static partial class NavigationGrapple
         float bestAdvance = 0;
         int bestGain = 0, bestFlight = 0, bestHold = 0;
 
-        foreach (var candidate in Anchors(player.Center, range))
+        foreach (var (anchor, candidateAim, time) in PlannedAnchors(player.Center, range, item.shootSpeed))
         {
-            var anchor = candidate.Anchor;
             if (!tested.Add(anchor) || attemptedAnchors.Contains(anchor)) continue;
-            Vector2 offset = new Vector2(anchor.X * 16 + 8, anchor.Y * 16 + 8) - player.Center;
-            int time = Math.Clamp((int)Math.Ceiling(offset.Length() / item.shootSpeed), 1, flightFrames);
             var anchored = travel[time];
             var latch = Position(anchored);
             var target = AnchorCenter(anchor) - (player.Center - player.position);
@@ -534,7 +529,7 @@ internal static partial class NavigationGrapple
             int gain = ordinary - after;
             if (gain < 0 || (advance > 0 ? advance <= bestAdvance
                 : bestAdvance > 0 || gain <= bestGain)) continue;
-            bestAdvance = advance; bestGain = gain; best = anchor; aim = candidate.Aim; bestFlight = time; bestHold = hold;
+            bestAdvance = advance; bestGain = gain; best = anchor; aim = candidateAim; bestFlight = time; bestHold = hold;
         }
         if (bestFlight == 0) return false;
         for (int i = 1; i <= bestFlight; i++)
@@ -545,33 +540,12 @@ internal static partial class NavigationGrapple
             ShotAt = Main.GameUpdateCount, PullFrames = bestHold, Deadline = Main.GameUpdateCount + (ulong)(bestFlight + bestHold + 6) };
         attemptedAnchors.Add(best);
         SetDirection(player, direction);
-        Cursor.AimPx(aim.X, aim.Y);
-        player.controlHook = player.releaseHook = true;
+        SendHook(player, active);
         DiagLog.Write($"[nav-grapple] state=issued anchor={best} pull_frames={bestHold} gap_px={Vector2.Distance(player.Center, new Vector2(best.X * 16 + 8, best.Y * 16 + 8)):0.0} airborne={player.velocity.Y != 0} advance_px={bestAdvance:0.0} route_gain={bestGain}");
         return true;
 
         bool Cost(PhysicsSimulator.State state, out int h)
             => field.TryGetValue(StateSpacePlanner.StandCell(state.Px, state.Py), out h);
-    }
-
-    static IEnumerable<(Point Anchor, Vector2 Aim)> Anchors(Vector2 center, float range)
-    {
-        int steps = (int)Math.Ceiling(MathHelper.TwoPi * range / 16);
-        for (int i = 0; i < steps; i++)
-        {
-            float angle = MathHelper.TwoPi * i / steps;
-            var ray = new Vector2(MathF.Cos(angle), MathF.Sin(angle));
-            for (float distance = 4; distance <= range; distance += 4)
-            {
-                Vector2 point = center + ray * distance;
-                var tileAt = new Point((int)(point.X / 16), (int)(point.Y / 16));
-                if (!WorldGen.InWorld(tileAt.X, tileAt.Y, 2)) break;
-                var tile = Main.tile[tileAt.X, tileAt.Y];
-                if (!tile.HasUnactuatedTile || !Main.tileSolid[tile.TileType] && tile.TileType != TileID.MinecartTrack) continue;
-                if (!VanillaContactRegion.Hazard(tileAt.X, tileAt.Y)) yield return (tileAt, center + ray * range);
-                break;
-            }
-        }
     }
 
     static Vector2 AnchorCenter(Point tile)
@@ -730,6 +704,8 @@ internal static partial class NavigationGrapple
             pull.ProjectileIdentity = Main.projectile[index].identity;
         }
         var hook = OwnedProjectile(pull);
+        if (hook?.ai[0] == 0)
+            pull.Deadline = Math.Max(pull.Deadline, tick + (ulong)pull.PullFrames + 2);
         if (pull.FallCatch && hook?.ai[0] == 2 && player.grapCount > 0)
         {
             SetDirection(player, 0);
@@ -758,8 +734,8 @@ internal static partial class NavigationGrapple
                 return false;
             }
         }
-        string abort = tick > pull.Deadline ? "deadline" : hook?.ai[0] == 1 ? "retracting"
-            : hook == null && tick - pull.ShotAt > 2 ? "no_projectile"
+        string abort = hook?.ai[0] == 1 ? "retracting" : tick > pull.Deadline ? "deadline"
+            : hook == null && tick - pull.ShotAt > 2 ? pull.ProjectileIndex < 0 ? "no_projectile" : "projectile_lost"
             : hook?.ai[0] != 2 && !SafeNextMotion(player, traps, flightDirection, pull.HoldJump)
                 ? "unsafe_motion" : null;
         if (abort != null)
@@ -843,11 +819,30 @@ internal static partial class NavigationGrapple
         return -1;
     }
 
+    static void SendHook(Player player, Pull pull)
+    {
+        Cursor.AimPx(pull.Aim.X, pull.Aim.Y);
+        if (Main.myPlayer == player.whoAmI)
+        {
+            player.QuickGrapple();
+            int index = FindHook(player, pull.Type);
+            if (index >= 0)
+            {
+                pull.ProjectileIndex = index;
+                pull.ProjectileIdentity = Main.projectile[index].identity;
+                player.controlHook = false;
+                return;
+            }
+        }
+        player.controlHook = player.releaseHook = true;
+    }
+
     internal static bool TickFallCatch(Player player, NavigationHazards.Trap[] traps)
     {
         if (active is not { FallCatch: true } pull || pull.Player != player) return false;
-        if (pull.ReleasedAt == 0) return Tick(player, traps);
-        DiagLog.Write($"[nav-grapple] state=fall_catch_released pos={player.position} fall_start={player.fallStart}");
+        if (pull.ReleasedAt == 0 || pull.Direction != 0 && !VanillaContactRegion.Supported(player.position, player.width, player.height))
+            return Tick(player, traps);
+        DiagLog.Write($"[nav-grapple] state=fall_catch_finished pos={player.position} fall_start={player.fallStart}");
         Stop();
         return false;
     }
@@ -891,17 +886,53 @@ internal static partial class NavigationGrapple
         if (!FirePlanned(player, movement, default)) return false;
         active.Planned = false;
         active.FallCatch = true;
-        active.FallStartAtShot = player.fallStart;
         return true;
     }
 
     static bool CanReleaseFallCatch(Player player, Pull pull, Projectile hook)
     {
-        if (pull.PullUpdates < 2 || player.fallStart <= pull.FallStartAtShot) return false;
-        var force = PullTowards(hook.Center - (player.Center - player.position), player.position, PullSpeed(pull.Type));
-        if (force.Y == 0) force.Y = -Player.jumpSpeed;
-        var prediction = NavigationSurvival.ProjectLanding(player, player.position, force, player.fallStart, 60);
-        return prediction.Landed && prediction.Damage == 0;
+        if (pull.PullUpdates < 2) return false;
+        var position = player.position;
+        bool stalled = pull.LastAttachedPosition == position;
+        pull.LastAttachedPosition = position;
+        int fallStart = (int)(position.Y / 16);
+        var force = PullTowards(hook.Center, player.Center, PullSpeed(pull.Type));
+        bool nativeJump = force.Y == 0 || player.wet && MathF.Abs(force.Y) < .02f;
+        force.Y = nativeJump ? -Player.jumpSpeed : force.Y + .01f;
+        if (!stalled)
+        {
+            var prediction = NavigationSurvival.ProjectLanding(player, position, force, fallStart, 60);
+            return prediction.Landed && prediction.Damage == 0;
+        }
+
+        var physics = PhysicsSimulator.Params.FromPlayer(player);
+        var launch = PhysicsSimulator.StepGrapple(Motion(player), physics, force);
+        if (nativeJump) launch.JumpFramesLeft = launch.JumpHStart = Player.jumpHeight / 2;
+        var traps = RecedingNav.HazardSnapshot;
+        if (!TravelSafe(player, traps, position, Position(launch))) return false;
+        int toward = RecedingNav.DisplayGoal is { } goal ? Math.Sign(goal.X * 16 + 8 - player.Center.X) : 1;
+        foreach (int direction in new[] { toward, -toward, 0 }.Distinct())
+        {
+            var pose = launch;
+            int start = fallStart;
+            for (int frame = 0; frame < 90; frame++)
+            {
+                var next = PhysicsSimulator.Step(pose, new PhysicsSimulator.ControlInput
+                { Left = direction < 0, Right = direction > 0, Jump = pose.JumpFramesLeft > 0 }, physics);
+                if (!TravelSafe(player, traps, Position(pose), Position(next))) break;
+                if (next.Grounded)
+                {
+                    if (FallSafety.LandingDamage(player, Position(next), start) != 0) break;
+                    pull.Direction = direction;
+                    SetDirection(player, direction);
+                    DiagLog.Write($"[nav-grapple] state=fall_catch_exit pos={position} landing={Position(next)} dir={direction}");
+                    return true;
+                }
+                start = FallSafety.ResetDistance(player, Position(next), start, next.Vy, frame);
+                pose = next;
+            }
+        }
+        return false;
     }
 
     static Projectile OwnedProjectile(Pull pull)
