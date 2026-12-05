@@ -746,7 +746,7 @@ internal static partial class NavigationGrapple
         var hook = OwnedProjectile(pull);
         if (hook?.ai[0] == 0)
             pull.Deadline = Math.Max(pull.Deadline, tick + (ulong)pull.PullFrames + 2);
-        if (pull.FallCatch && hook?.ai[0] == 2 && player.grapCount > 0)
+        if (pull.FallCatch && (hook?.ai[0] == 0 || hook?.ai[0] == 2 && player.grapCount > 0))
         {
             SetDirection(player, 0);
             player.controlJump = false;
@@ -781,6 +781,16 @@ internal static partial class NavigationGrapple
                 ? "unsafe_motion" : null;
         if (abort != null)
         {
+            if (abort == "unsafe_motion" && pull.Planned && hook?.ai[0] == 0)
+            {
+                pull.Planned = false;
+                pull.FallCatch = true;
+                pull.Direction = 0;
+                SetDirection(player, 0);
+                player.controlJump = false;
+                DiagLog.Write($"[nav-grapple] state=flight_handoff anchor={pull.Anchor} reason={abort}");
+                return false;
+            }
             DiagLog.Write($"[nav-grapple] state=aborted anchor={pull.Anchor} elapsed={tick - pull.ShotAt} reason={abort}");
             Stop();
             return false;
