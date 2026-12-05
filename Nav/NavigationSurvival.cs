@@ -16,6 +16,7 @@ public static class NavigationSurvival
     static float originalGravity;
     static Point webTarget;
     static int lavaRedirect;
+    static ulong nextFallCatchSearch;
     public static int Interventions { get; private set; }
 
     public static void Reset(Player player)
@@ -104,11 +105,13 @@ public static class NavigationSurvival
         if (!(RecedingNav.Active || AgentTools.AutonomyActive) || player.dead || Manual.On
             || !AgentTools.ControlAllows(ControlBehavior.Survival, ControlChannels.All, delegated: true))
         {
+            NavigationGrapple.CancelFallCatch(player);
             Reset(player);
             NavigationAirPocket.Reset(player);
             return false;
         }
         if (NavigationAirPocket.Apply(player)) return true;
+        if (NavigationGrapple.TickFallCatch(player, RecedingNav.HazardSnapshot)) return true;
         if (FallSafety.Immune(player))
         {
             Reset(player);
@@ -195,6 +198,8 @@ public static class NavigationSurvival
             player.controlUp = player.gravDir < 0;
             return true;
         }
+        bool preferWeb = FindCobweb(player) >= 0 && WebPlacementAllowed();
+        if (!preferWeb && TryGrappleCatch(player)) return true;
         if (!DangerousLandingSoon(player, out var landing))
         {
             int cobweb = FindCobweb(player);
@@ -221,8 +226,10 @@ public static class NavigationSurvival
                     if (partial >= 0 && TryPlaceCobweb(player, cobweb, path[partial], early: true)) return true;
                 }
             }
-            return TryPlatformCatch(player);
+            return preferWeb && TryGrappleCatch(player) || TryPlatformCatch(player);
         }
+        if (preferWeb && (TryPlaceCobweb(player, FindCobweb(player), landing, early: false)
+            || TryGrappleCatch(player))) return true;
         if (!player.AnyExtraJumpUsable())
         {
             if ((player.gravControl || player.gravControl2) && !player.mount.Active && player.forcedGravity == 0)
@@ -249,6 +256,21 @@ public static class NavigationSurvival
         Interrupt(player, press ? "extra_jump" : "release_jump");
         player.controlJump = press;
         return true;
+    }
+
+    static bool TryGrappleCatch(Player player)
+    {
+        if (NavigationGrapple.EquippedHook(player) == null || player.grapCount != 0
+            || Main.GameUpdateCount < nextFallCatchSearch) return false;
+        nextFallCatchSearch = Main.GameUpdateCount + 6;
+        var path = new List<Vector2>(60);
+        var forecast = ProjectLanding(player, 60, path);
+        if (!forecast.Landed || forecast.Damage <= 0
+            || NavigationGrapple.PlanFallCatch(player, RecedingNav.HazardSnapshot, path, forecast.Position) is not { } movement)
+            return false;
+        Interrupt(player, "grapple_catch");
+        DiagLog.Write($"[survival-grapple] anchor={movement.Anchor} flight={movement.Flight} landing_in={forecast.Frames} predicted_damage={forecast.Damage}");
+        return NavigationGrapple.StartFallCatch(player, movement);
     }
 
     internal static bool CanMitigateFall(Player player)
@@ -395,9 +417,12 @@ public static class NavigationSurvival
     {
         if (FallSafety.Immune(player) || player.velocity.Y * player.gravDir <= 0)
             return (player.position, false, 0, 0);
-        var position = player.position;
-        var velocity = player.velocity;
-        int fallStart = player.fallStart;
+        return ProjectLanding(player, player.position, player.velocity, player.fallStart, horizon, path);
+    }
+
+    internal static (Vector2 Position, bool Landed, int Frames, int Damage) ProjectLanding(Player player,
+        Vector2 position, Vector2 velocity, int fallStart, int horizon, List<Vector2> path = null)
+    {
         for (int frame = 0; frame < horizon; frame++)
         {
             velocity.Y += player.gravity * player.gravDir;
