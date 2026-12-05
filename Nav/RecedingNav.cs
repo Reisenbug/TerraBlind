@@ -251,6 +251,11 @@ namespace TerraBlind
 
         static void RecoverNoProgress(Player player, (int, int) cell, string reason)
         {
+            if (StateSpacePlanner.PreserveTerrain && NavigationGrapple.TryStartClimb(player, _goalWx, HazardSnapshot))
+            {
+                StuckSentinel.Reset();
+                return;
+            }
             if (StateSpacePlanner.PreserveTerrain && NavigationGrapple.StartCorridor(player, _goalWx, _goalWy, HazardSnapshot))
             {
                 _cycleEscapePending = false;
@@ -446,6 +451,7 @@ namespace TerraBlind
 
         internal static void InterruptForRecovery()
         {
+            NavigationGrapple.ResetClimb();
             NavigationGrapple.ResetCorridor();
             NavigationGrapple.Stop();
             LegacyNativePrediction.Reset();
@@ -609,6 +615,7 @@ namespace TerraBlind
             // 不 Stop 自己:导航是长期状态,停了整段就没了;等它放开接着走。
             if (!AxisLock.Take(Owner, Ax.Move | Ax.Jump | Ax.Vertical | Ax.Use, () => Active))
             {
+                NavigationGrapple.ResetClimb();
                 NavigationGrapple.ResetCorridor();
                 NavigationGrapple.Stop();
                 LegacyMovementLookahead.Reset();
@@ -628,7 +635,8 @@ namespace TerraBlind
                 { RecoverHazard(p); return; }
                 if (TickHazardRecovery(p)) return;
             }
-            if (NavigationGrapple.TickCorridor(p, HazardSnapshot) || NavigationGrapple.Tick(p, HazardSnapshot)) return;
+            if (NavigationGrapple.TickClimb(p, HazardSnapshot) || NavigationGrapple.TickCorridor(p, HazardSnapshot)
+                || NavigationGrapple.Tick(p, HazardSnapshot)) return;
             if (_startupSegment)
             {
                 if (StateSpacePlanner.ExecRunning && !(StateSpacePlanner.ReplayAtHandoff && p.velocity.Y == 0)) return;
