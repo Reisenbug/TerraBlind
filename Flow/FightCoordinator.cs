@@ -14,16 +14,24 @@ namespace TerraBlind
         private static float _maxDistTiles = 20f;
         private const int TimeoutFrames = 360;
         private static HashSet<int> _types;
+        private static NPC _actionTarget;
+        private static bool _endWithoutTarget;
+        internal static bool EndedWithoutTarget { get; private set; }
         private static bool _idleDefense;
         internal static bool NavigationSnapshotPending;
         private static bool _usingItem;
         private static bool _evading;
+        private static bool _evadeJumpHeld;
         private static int _animationSlot = -1;
         private static Vector2 _animationAim;
         private static NPC _animationTarget;
         private static bool _animationAttack, _animationSeen, _attackNext;
+        private static readonly Dictionary<int, Vector2> _selfBlastSizes = new();
         public static Vector2? AimTarget { get; private set; }
+        internal static bool OwnsUseInput => _usingItem;
+        internal static bool OwnsEvadeInput => _evading;
         public static bool AttackAnimationActive => _animationSlot >= 0 && _animationAttack && Main.LocalPlayer.itemAnimation > 0;
+        static bool ApproachingHellSite => AgentTools.ControlSession.Tool == "hell_run" && RecedingNav.Active;
 
         static void RememberAnimation(Player p, bool attack)
         {
@@ -40,6 +48,17 @@ namespace TerraBlind
         internal static bool CanHitTarget(Player player, Item weapon, Vector2 target, float targetRadius = 0)
             => CanHitTargetFrom(player, weapon, player.Center, target, targetRadius);
 
+        internal static Vector2 SelfBlastSize(int type)
+        {
+            if (!ContentSamples.ProjectilesByType.TryGetValue(type, out var shot)
+                || shot.aiStyle != ProjAIStyleID.Explosive && !ProjectileID.Sets.Explosive[type]
+                || ProjectileID.Sets.RocketsSkipDamageForPlayers[type]) return Vector2.Zero;
+            if (_selfBlastSizes.TryGetValue(type, out var size)) return size;
+            var blast = new Projectile(); blast.SetDefaults(type); blast.owner = Main.myPlayer;
+            blast.PrepareBombToBlow();
+            return _selfBlastSizes[type] = new Vector2(blast.width, blast.height);
+        }
+
         internal static bool CanHitTargetFrom(Player player, Item weapon, Vector2 source, Vector2 target, float targetRadius = 0)
         {
             if (weapon.shoot <= 0)
@@ -48,14 +67,41 @@ namespace TerraBlind
                     && Collision.CanHitLine(source, 4, 4, target, 4, 4);
             int shotType = weapon.shoot;
             if (weapon.useAmmo > 0 && !player.PickAmmo(weapon, out shotType, out _, out _, out _, out _, true)) return false;
+            if (SelfBlastSize(shotType) != Vector2.Zero) return false;
             if (ContentSamples.ProjectilesByType.TryGetValue(shotType, out var shot))
             {
                 if (shot.aiStyle == ProjAIStyleID.ShortSword && Vector2.Distance(source, target)
                     > weapon.shootSpeed * 14 + new Vector2(shot.width, shot.height).Length() * weapon.scale / 2 + targetRadius)
                     return false;
+                if (shot.aiStyle == ProjAIStyleID.Spear && Vector2.Distance(source, target)
+                    > SpearReach(player, weapon, shot, shotType) + targetRadius) return false;
                 if (!shot.tileCollide && !shot.ownerHitCheck) return true;
             }
             return Collision.CanHitLine(source, 4, 4, target, 4, 4);
+        }
+
+        static float SpearReach(Player player, Item weapon, Projectile shot, int type)
+        {
+            var (initial, extension) = type switch
+            {
+                46 => (3f, 1.4f), 105 => (3f, 2.1f), 367 => (3f, 1.5f), 368 => (3f, 1.4f),
+                47 => (4f, .9f), 153 => (4f, 1.3f), 49 => (4f, .85f),
+                64 or 215 => (3f, 1.7f), 66 or 97 or 212 or 218 => (3f, 1.9f),
+                877 or 878 or 879 => (28f, .4f),
+                _ => (float.PositiveInfinity, 0f)
+            };
+            int duration = CombinedHooks.TotalAnimationTime(weapon.useAnimation, player, weapon);
+            float speed = player.GetTotalAttackSpeed(DamageClass.Melee);
+            float velocity = weapon.shootSpeed * (ProjectileID.Sets.NoMeleeSpeedVelocityScaling[type] ? 1 : speed);
+            float body = new Vector2(shot.width, shot.height).Length() / 2;
+            float tip = type switch
+            {
+                46 => 10 + 50 * speed + 25 * MathF.Sqrt(2) / 2,
+                105 => 10 + 50 * speed + 30 * MathF.Sqrt(2) / 2,
+                153 => 10 + 40 * speed + 20 * MathF.Sqrt(2) / 2,
+                _ => 0
+            };
+            return velocity * (initial + extension * (duration - duration / 3)) + Math.Max(body, tip);
         }
 
         internal static bool TempleTargetAllowed(Player player, NPC npc)
@@ -67,54 +113,155 @@ namespace TerraBlind
                     || (IsActive || NativeAgent.Processing || RecedingNav.Active) && !player.AnyExtraJumpUsable()
                         && FallSafety.LandingDamage(player, player.position, player.fallStart) > 0);
 
+        internal static int EstimateProjectileDamage(Player player, Projectile shot)
+            => Math.Max(1, (int)((shot.damage * 2f
+                - Math.Max(0, player.statDefense - shot.ArmorPenetration) * player.DefenseEffectiveness.Value)
+                * (1f - player.endurance)));
+
+        internal static (NPC Source, double Damage) ProjectilePressure(Player player)
+        {
+            var hit = AgentTools.LastDamage;
+            if (hit?["kind"]?.ToString() != "hurt" || hit["attacker"]?["via"]?.ToString() != "projectile") return default;
+            long age = (long)Main.GameUpdateCount - hit["tick"].GetValue<long>();
+            double damage = hit["damage"].GetValue<double>();
+            if (age is < 0 or > 300 || damage <= 0 || player.statLife > 2 * damage) return default;
+            int id = hit["attacker"]["npc_index"].GetValue<int>();
+            if (id < 0 || id >= Main.maxNPCs) return default;
+            var source = Main.npc[id];
+            if (source == null || !source.active || !source.CanBeChasedBy(player) || source.type != hit["attacker"]["npc_type"].GetValue<int>()
+                || Vector2.DistanceSquared(player.Center, source.Center) > 600 * 600
+                || !ContentSamples.ProjectilesByType.TryGetValue(hit["projectile_type"].GetValue<int>(), out var shot) || !shot.tileCollide)
+                return default;
+            int slot = CombatLoadout.Select(player, source);
+            if (slot >= 0 && AgentPermissions.CanAttack(delegated: true) && !NavigationSnapshotPending
+                && !CombatForecast.ReservesRoutePrefix && !ItemUseCoordinator.IsActive && !StateSpacePlanner.ReservesItemUse)
+            {
+                var weapon = player.inventory[slot];
+                var damageEstimate = CombatLoadout.EstimateDamage(player, weapon, source);
+                float travel = weapon.shoot > 0 ? Vector2.Distance(player.Center, source.Center) / Math.Max(1, weapon.shootSpeed) : 0;
+                if (damageEstimate.PerHit >= source.life && player.itemTime + travel <= 24)
+                    return default;
+            }
+            return (source, damage);
+        }
+
+        internal static bool ShooterCanSee(NPC shooter, Vector2 center, Player player, Vector2 topLeft)
+        {
+            var origin = center - new Vector2(shooter.width / 2f, shooter.height / 2f);
+            int extra = shooter.type == NPCID.SpikedJungleSlime ? 20 : 0;
+            origin.Y -= extra;
+            return Collision.CanHit(origin, shooter.width, shooter.height + extra, topLeft, player.width, player.height);
+        }
+
         internal static (int Direction, bool Jump, bool Apply) Evade(Player p, NPC target = null, bool projectilesOnly = false)
         {
             bool blocked = target != null && NeedsClearLine(p.HeldItem)
                 && !Collision.CanHitLine(p.Center, 4, 4, target.Center, 4, 4);
-            var shots = new List<Projectile>();
-            var enemies = new List<NPC>();
+            var shots = new List<(Projectile Shot, Vector2[] Path, int Damage)>();
+            var enemies = new List<(NPC Enemy, Vector2[] Path)>();
+            float sideSpeed = Math.Max(Math.Abs(p.velocity.X), Math.Max(p.maxRunSpeed, p.accRunSpeed));
+            float verticalSpeed = p.velocity.Y * p.gravDir;
+            float riseSpeed = Math.Max(-verticalSpeed, Player.jumpSpeed + p.jumpSpeedBoost);
+            float dropSpeed = Math.Max(verticalSpeed, p.maxFallSpeed);
+            var center = p.Center;
+            var playerTopLeft = center - new Vector2(p.width / 2f, p.height / 2f);
+            bool CanIntercept(Vector2 origin, Vector2 velocity, int width, int height, float margin, Vector2[] path = null)
+            {
+                float halfWidth = (p.width + width) / 2f + margin, halfHeight = (p.height + height) / 2f + margin;
+                for (int frame = 1; frame <= (path?.Length ?? 24); frame++)
+                {
+                    var point = path == null ? origin + velocity * frame : path[frame - 1];
+                    var relative = point - center;
+                    float down = relative.Y * p.gravDir;
+                    if (Math.Abs(relative.X) < sideSpeed * frame + halfWidth
+                        && down > -riseSpeed * frame - halfHeight && down < dropSpeed * frame + halfHeight) return true;
+                }
+                return false;
+            }
             foreach (var shot in Main.projectile)
-                if (shot.active && shot.hostile && shot.damage > 0) shots.Add(shot);
+                if (shot.active && shot.hostile && shot.damage > 0)
+                {
+                    var path = shot.type switch
+                    {
+                        ProjectileID.Boulder => BoulderPath(shot),
+                        ProjectileID.JungleSpike => JungleSpikePath(shot),
+                        _ => null
+                    };
+                    if (CanIntercept(shot.Center, shot.velocity * (shot.extraUpdates + 1), shot.width, shot.height, 6, path))
+                        shots.Add((shot, path, EstimateProjectileDamage(p, shot)));
+                }
             foreach (var npc in Main.npc)
                 if (npc.active && !npc.friendly && !npc.townNPC && npc.damage > 0
-                    && Vector2.Distance(npc.Center, p.Center) < 600)
+                    && Vector2.Distance(npc.Center, center) < 600
+                    && CanIntercept(npc.Center, npc.velocity, npc.width, npc.height, projectilesOnly ? 4 : npc.boss ? 32 : 16))
                 {
-                    bool imminent = !projectilesOnly;
-                    for (int frame = 0; !imminent && frame <= 18; frame++)
-                    {
-                        var relative = npc.Center - p.Center + (npc.velocity - p.velocity) * frame;
-                        imminent = Math.Abs(relative.X) < (p.width + npc.width) / 2f + 4
-                            && Math.Abs(relative.Y) < (p.height + npc.height) / 2f + 4;
-                    }
-                    if (imminent) enemies.Add(npc);
+                    var path = npc.noTileCollide || npc.velocity == Vector2.Zero
+                        || Collision.CanHitLine(npc.position, npc.width, npc.height, playerTopLeft, p.width, p.height)
+                        ? null : TerrainLimitedEnemyPath(npc);
+                    int margin = projectilesOnly ? 4 : npc.boss ? 32 : 16;
+                    if (path == null || CanIntercept(npc.Center, npc.velocity, npc.width, npc.height, margin, path))
+                        enemies.Add((npc, path));
                 }
-            if (!blocked && shots.Count == 0 && enemies.Count == 0) return (0, false, false);
             int currentDirection = p.controlRight ? 1 : p.controlLeft ? -1 : 0;
-            bool currentJump = p.controlJump && p.velocity.Y == 0;
-            float Risk(int direction, bool jump)
+            bool canStartExtraJump = p.velocity.Y * p.gravDir > 0 && p.AnyExtraJumpUsable();
+            bool canStartJump = p.velocity.Y == 0 && p.releaseJump || canStartExtraJump;
+            bool canHoldJump = p.jump > 0 && p.velocity.Y * p.gravDir < 0;
+            bool holdEvade = _evadeJumpHeld && canHoldJump;
+            bool currentJump = holdEvade || p.controlJump && (canStartJump || canHoldJump);
+            var pressure = projectilesOnly ? default : ProjectilePressure(p);
+            if (!blocked && shots.Count == 0 && enemies.Count == 0 && pressure.Source == null)
+                return (currentDirection, holdEvade, holdEvade);
+            var shooterPath = pressure.Source != null && !pressure.Source.noTileCollide && pressure.Source.velocity != Vector2.Zero
+                ? TerrainLimitedEnemyPath(pressure.Source) : null;
+            bool checkFall = RecedingNav.Active && !FallSafety.Immune(p);
+            bool checkLava = !p.lavaImmune && p.lavaTime <= 0;
+            bool escapingLava = checkLava && Collision.LavaCollision(p.position, p.width, p.height);
+            float Risk(int direction, bool jump, out bool projectedHit)
             {
+                projectedHit = false;
                 Vector2 position = p.Center, velocity = p.velocity;
                 var halfSize = new Vector2(p.width / 2f, p.height / 2f);
+                int fallStart = p.velocity.Y * p.gravDir > 0 ? p.fallStart : (int)(p.position.Y / 16);
                 bool clearingContact = Collision.HurtTiles(p.position, p.width, p.height, p).type >= 0;
-                if (jump) velocity.Y = -Player.jumpSpeed - p.jumpSpeedBoost;
-                int hold = jump ? 12 : 0;
+                if (jump && canStartJump) velocity.Y = (-Player.jumpSpeed - p.jumpSpeedBoost) * p.gravDir;
+                int hold = !jump ? 0 : canStartJump ? Player.jumpHeight : p.jump;
+                bool landed = false;
+                bool inLava = escapingLava;
                 float score = direction == currentDirection ? 0 : .01f;
                 if (jump != currentJump) score += .02f;
-                for (int frame = 1; frame <= 24; frame++)
+                for (int frame = 1; frame <= (checkFall ? 96 : 24); frame++)
                 {
+                    if (frame > 24 && landed) break;
                     float desired = direction * Math.Max(p.maxRunSpeed, p.accRunSpeed);
-                    velocity.X += Math.Clamp(desired - velocity.X, -p.runAcceleration, p.runAcceleration);
-                    if (hold > 0 && velocity.Y < 0)
-                    { velocity.Y = -Player.jumpSpeed - p.jumpSpeedBoost; hold--; }
-                    velocity.Y += p.gravity;
+                    float acceleration = direction == 0 ? p.runSlowdown : p.runAcceleration;
+                    velocity.X += Math.Clamp(desired - velocity.X, -acceleration, acceleration);
+                    if (hold > 0 && velocity.Y * p.gravDir < 0)
+                    { velocity.Y = (-Player.jumpSpeed - p.jumpSpeedBoost) * p.gravDir; hold--; }
+                    velocity.Y += p.gravity * p.gravDir;
+                    if (velocity.Y * p.gravDir > p.maxFallSpeed) velocity.Y = p.maxFallSpeed * p.gravDir;
                     bool up = Collision.up, down = Collision.down;
                     Vector2 movement;
                     try { movement = Collision.TileCollision(position - halfSize, velocity, p.width, p.height,
                         p.controlDown, p.controlDown, (int)p.gravDir); }
                     finally { Collision.up = up; Collision.down = down; }
                     position += movement;
+                    if (checkLava)
+                    {
+                        bool touchesLava = Collision.LavaCollision(position - halfSize, p.width, p.height);
+                        if (touchesLava && !inLava) return float.PositiveInfinity;
+                        if (touchesLava) score += 25000;
+                        inLava = touchesLava;
+                    }
                     if (movement.X != velocity.X) velocity.X = 0;
+                    if (checkFall)
+                    {
+                        landed = movement.Y * p.gravDir < velocity.Y * p.gravDir;
+                        if (landed && FallSafety.LandingDamage(p, position - halfSize, fallStart) >= p.statLife)
+                            return float.PositiveInfinity;
+                        fallStart = FallSafety.ResetDistance(p, position - halfSize, fallStart, landed ? 0 : movement.Y, frame);
+                    }
                     if (movement.Y != velocity.Y) velocity.Y = 0;
+                    if (frame > 24) continue;
                     bool contact = Collision.HurtTiles(position - halfSize, p.width, p.height, p).type >= 0;
                     if (contact && !clearingContact) return float.PositiveInfinity;
                     if (contact) score += (25 - frame) * 1000;
@@ -123,33 +270,133 @@ namespace TerraBlind
                         (position.X - p.width / 2f) / 16, (position.Y - p.height / 2f) / 16, p.width / 16f, p.height / 16f))
                         return float.PositiveInfinity;
                     if (blocked && !Collision.CanHitLine(position, 4, 4, target.Center + target.velocity * frame, 4, 4)) score++;
-                    foreach (var shot in shots)
+                    foreach (var (shot, path, damage) in shots)
                     {
-                        Vector2 point = shot.Center + shot.velocity * ((shot.extraUpdates + 1) * frame);
+                        if (path != null && frame > path.Length) continue;
+                        Vector2 point = path == null ? shot.Center + shot.velocity * ((shot.extraUpdates + 1) * frame) : path[frame - 1];
                         if (Math.Abs(point.X - position.X) < (p.width + shot.width) / 2f + 6
                             && Math.Abs(point.Y - position.Y) < (p.height + shot.height) / 2f + 6)
-                            score += (25 - frame) * 100;
+                        {
+                            projectedHit = true;
+                            score += (25 - frame) * (100 + damage + (damage >= p.statLife ? 100 : 0));
+                        }
                     }
-                    foreach (var npc in enemies)
+                    if (pressure.Source is { } shooter && ShooterCanSee(shooter,
+                        shooterPath == null ? shooter.Center + shooter.velocity * frame : shooterPath[frame - 1],
+                        p, position - halfSize))
                     {
-                        Vector2 point = npc.Center + npc.velocity * frame;
-                        if (Math.Abs(point.X - position.X) < (p.width + npc.width) / 2f + 4
-                            && Math.Abs(point.Y - position.Y) < (p.height + npc.height) / 2f + 4)
-                            score += (25 - frame) * 100;
+                        projectedHit = true;
+                        score += (float)(25 - frame) * (float)(pressure.Damage / Math.Max(1, p.statLife) * 100);
+                    }
+                    foreach (var (npc, path) in enemies)
+                    {
+                        Vector2 point = path == null ? npc.Center + npc.velocity * frame : path[frame - 1];
+                        float gap = Math.Max(Math.Abs(point.X - position.X) - (p.width + npc.width) / 2f,
+                            Math.Abs(point.Y - position.Y) - (p.height + npc.height) / 2f);
+                        if (gap < 4)
+                        {
+                            projectedHit = true;
+                            score += (25 - frame) * (100 + npc.damage);
+                        }
+                        else
+                        {
+                            float margin = npc.boss ? 32 : 16;
+                            if (gap < margin) score += (25 - frame) * (margin - gap);
+                        }
                     }
                 }
+                if (checkFall && velocity.Y * p.gravDir > 0
+                    && FallSafety.LandingDamage(p, position - halfSize, fallStart) >= p.statLife)
+                    return float.PositiveInfinity;
                 return score;
             }
-            (int Direction, bool Jump, bool Apply) best = (0, false, false);
-            float bestRisk = Risk(currentDirection, currentJump);
+            (int Direction, bool Jump, bool Apply) best = (currentDirection, currentJump, holdEvade);
+            float bestRisk = Risk(currentDirection, currentJump, out bool routeHit);
+            if (RecedingNav.Active && !holdEvade && !routeHit && float.IsFinite(bestRisk)
+                && (LegacyNativePrediction.HoldingAnchor || StateSpacePlanner.IsActive && (currentDirection != 0 || currentJump))) return best;
             foreach (int direction in new[] { -1, 0, 1 })
             foreach (bool jump in new[] { false, true })
             {
-                if (jump && p.velocity.Y != 0) continue;
-                float risk = Risk(direction, jump);
+                if (jump && !canStartJump && !canHoldJump) continue;
+                float risk = Risk(direction, jump, out _);
                 if (risk < bestRisk) { bestRisk = risk; best = (direction, jump, true); }
             }
             return best;
+        }
+
+        static Vector2[] TerrainLimitedEnemyPath(NPC npc)
+        {
+            var path = new Vector2[24];
+            var position = npc.position;
+            var velocity = npc.velocity;
+            var centerOffset = npc.Center - position;
+            bool up = Collision.up, down = Collision.down;
+            try
+            {
+                for (int i = 0; i < path.Length; i++)
+                {
+                    var movement = Collision.TileCollision(position, velocity, npc.width, npc.height, true, true);
+                    position += movement;
+                    if (movement.X != velocity.X) velocity.X = 0;
+                    if (movement.Y != velocity.Y) velocity.Y = 0;
+                    path[i] = position + centerOffset;
+                    if (velocity != Vector2.Zero) continue;
+                    Array.Fill(path, path[i], i + 1, path.Length - i - 1);
+                    break;
+                }
+            }
+            finally { Collision.up = up; Collision.down = down; }
+            return path;
+        }
+
+        static Vector2[] BoulderPath(Projectile shot)
+        {
+            var path = new Vector2[24];
+            var center = shot.Center;
+            var velocity = shot.velocity;
+            var halfSize = new Vector2(shot.width / 2f, shot.height / 2f);
+            bool up = Collision.up, down = Collision.down;
+            try
+            {
+                for (int frame = 0; frame < path.Length; frame++)
+                {
+                    if (velocity.Y <= 6f && Math.Abs(velocity.X) < 7f)
+                        velocity.X += Math.Sign(velocity.X) * .05f;
+                    velocity.Y = Math.Min(velocity.Y, 16f) + .3f;
+                    var movement = shot.tileCollide
+                        ? Collision.TileCollision(center - halfSize, velocity, shot.width, shot.height)
+                        : velocity;
+                    center += movement;
+                    if (movement.X != velocity.X) velocity.X = 0;
+                    if (movement.Y != velocity.Y) velocity.Y = 0;
+                    path[frame] = center;
+                }
+            }
+            finally { Collision.up = up; Collision.down = down; }
+            return path;
+        }
+
+        static Vector2[] JungleSpikePath(Projectile shot)
+        {
+            var path = new List<Vector2>(24);
+            var velocity = shot.velocity;
+            var center = shot.Center;
+            var halfSize = new Vector2(shot.width / 2f, shot.height / 2f);
+            bool up = Collision.up, down = Collision.down;
+            try
+            {
+                for (int frame = 1; frame <= 24; frame++)
+                {
+                    if (shot.ai[0] + frame >= 15) velocity.Y += .05f;
+                    var step = shot.tileCollide
+                        ? Collision.TileCollision(center - halfSize, velocity, shot.width, shot.height) : velocity;
+                    center += step;
+                    path.Add(center);
+                    if (step != velocity) break;
+                }
+            }
+            finally { Collision.up = up; Collision.down = down; }
+            return path.ToArray();
         }
 
         public static bool IsActive => _active && _framesLeft > 0;
@@ -163,6 +410,15 @@ namespace TerraBlind
             _framesLeft = TimeoutFrames;
             _active = true;
             _types = types == null ? null : new HashSet<int>(types);
+            _actionTarget = null;
+            _endWithoutTarget = EndedWithoutTarget = false;
+        }
+
+        internal static void StartAction(float maxDistTiles, int[] types = null, string movement = "auto", NPC target = null)
+        {
+            Start(maxDistTiles, types, movement);
+            _actionTarget = target;
+            _endWithoutTarget = true;
         }
 
         public static void Stop()
@@ -173,9 +429,11 @@ namespace TerraBlind
             _active = false;
             _framesLeft = 0;
             _types = null;
+            _actionTarget = null;
             _animationSlot = -1;
             _animationTarget = null;
             _attackNext = false;
+            _evadeJumpHeld = false;
             AimTarget = null;
         }
 
@@ -188,7 +446,7 @@ namespace TerraBlind
             DiagLog.Write("[agent_defense] released");
         }
 
-        public static void Tick(Player p) => Tick(p, NativeAgent.Processing);
+        public static void Tick(Player p) => Tick(p, AgentTools.AutonomyActive);
 
         internal static void Tick(Player p, bool processing, bool primaryItemUse = false)
         {
@@ -196,13 +454,18 @@ namespace TerraBlind
             if (HoldingFallProtection(p))
             {
                 _animationSlot = -1; _animationTarget = null;
+                _evadeJumpHeld = false;
                 _usingItem = _idleDefense = _evading = false;
                 return;
             }
             bool evading = false;
+            bool holdingJump = false;
             if ((processing || IsActive) && !p.dead && !Manual.On && AgentNetwork.CanAutomate
                 && !PvpDuel.Active && !PlayerCombat.Active && !AgentTools.ContactEscapeActive
                 && !AgentTools.ControlSession.OwnsDirectMovement
+                && !BridgeStart.ReservesMovement
+                && !FeedbackControl.IsApplying
+                && (!CombatForecast.ReservesRoutePrefix || ProjectilePressure(p).Source != null)
                 && AgentPermissions.CanDodge(delegated: true))
             {
                 bool bossMovement = false;
@@ -215,16 +478,22 @@ namespace TerraBlind
                 {
                     p.controlLeft = evade.Direction < 0;
                     p.controlRight = evade.Direction > 0;
-                    p.controlJump = evade.Jump;
+                    bool escapingHoney = Dodge.OwnsMovement && p.honeyWet && !p.ignoreWater && p.controlUp;
+                    if (evade.Jump && p.velocity.Y * p.gravDir > 0 && p.AnyExtraJumpUsable())
+                        p.releaseJump = true;
+                    p.controlJump = evade.Jump || escapingHoney && p.controlJump;
                     evading = true;
+                    holdingJump = evade.Jump;
                 }
             }
+            _evadeJumpHeld = holdingJump;
             if (evading != _evading)
                 DiagLog.Write($"[agent_evade] active={evading} tick={Main.GameUpdateCount} x={p.position.X} y={p.position.Y} hp={p.statLife}");
             _evading = evading;
             if (!AgentPermissions.CanAttack(delegated: true)) { Stop(); return; }
             if (_animationSlot >= 0 && p.itemAnimation > 0 && !p.dead && !Manual.On)
             {
+                if (!_animationSeen && _animationAttack) CombatLoadout.ConfirmContextualUse(p.inventory[_animationSlot].type);
                 _animationSeen = true;
                 bool continuingPrimary = !_animationAttack && primaryItemUse && p.selectedItem == _animationSlot;
                 if (continuingPrimary)
@@ -248,7 +517,7 @@ namespace TerraBlind
                 }
                 _animationSlot = -1;
             }
-            if (NavigationSnapshotPending || StateSpacePlanner.ReservesItemUse
+            if (NavigationSnapshotPending || CombatForecast.ReservesRoutePrefix || StateSpacePlanner.ReservesItemUse
                 || RecedingNav.Active && (VanillaNavBridge.Enabled && !RecedingNav.FieldReady
                     || VanillaNavBridge.Stage is "Approaching" or "Braking" or "Preparing"))
             {
@@ -263,7 +532,7 @@ namespace TerraBlind
             bool miningAction = AgentTools.ControlSession.Active
                 && AgentControlSession.Behavior(AgentTools.ControlSession.Tool) == ControlBehavior.Mining;
             bool itemBusy = placing || mining && !_attackNext && closeThreat == null || !mining && (primaryItemUse || ItemUseCoordinator.IsActive
-                || AgentTools.ControlSession.OwnsItemUse && !miningAction
+                || AgentTools.ControlSession.OwnsItemUse && !miningAction && !ApproachingHellSite
                     && AgentTools.ControlSession.Tool is not ("nav_to" or "fight" or "gather" or "collect_treasure"));
             if (itemBusy)
             {
@@ -284,14 +553,21 @@ namespace TerraBlind
             }
             int weaponSlot = closeWeapon;
             NPC target = closeThreat ?? FindNearest(p, idle, out weaponSlot);
+            if (target != null) weaponSlot = CombatLoadout.ReadySlot(p, weaponSlot);
 
-            if (target == null)
+            if (target == null || weaponSlot < 0)
             {
                 if (!mining) p.controlUseItem = false;
                 else RememberAnimation(p, false);
                 _idleDefense = false;
                 _usingItem = false;
-                if (!idle) _framesLeft--;
+                if (!idle && _endWithoutTarget)
+                {
+                    Stop();
+                    EndedWithoutTarget = true;
+                    DiagLog.Write($"[agent_fight] stopped=no_actionable_target tick={Main.GameUpdateCount}");
+                }
+                else if (!idle) _framesLeft--;
                 return;
             }
             if (idle && !_idleDefense) DiagLog.Write($"[agent_defense] started target={target.whoAmI} hp={p.statLife}");
@@ -321,11 +597,13 @@ namespace TerraBlind
             bool bestAttacker = false;
             var damage = AgentTools.LastDamage;
             var attacker = damage?["attacker"];
+            bool attackerOnly = ApproachingHellSite;
             long age = (long)Main.GameUpdateCount - (damage?["tick"]?.GetValue<long>() ?? -1000);
             for (int i = 0; i < Main.maxNPCs; i++)
             {
                 NPC npc = Main.npc[i];
                 if (npc == null || !npc.CanBeChasedBy(p)) continue;
+                if (!idle && _actionTarget != null && !ReferenceEquals(npc, _actionTarget)) continue;
                 if (idle ? npc.damage <= 0 : _types != null && !_types.Contains(npc.type)) continue;
                 if (npc.townNPC || npc.friendly) continue;
                 if (!TempleTargetAllowed(p, npc)) continue;
@@ -342,10 +620,12 @@ namespace TerraBlind
                     float gapY = Math.Max(0, Math.Abs(dy) - (p.height + npc.height) / 2f);
                     if (npc.damage <= 0 || gapX * gapX + gapY * gapY > 48 * 48) continue;
                 }
-                int slot = CombatLoadout.Select(p, npc);
-                if (slot < 0) continue;
                 bool recentAttacker = age >= 0 && age <= 300 && attacker?["npc_index"]?.GetValue<int>() == i
                     && attacker?["npc_type"]?.GetValue<int>() == npc.type;
+                if (attackerOnly && !recentAttacker) continue;
+                int slot = CombatLoadout.Select(p, npc, allowPickaxeFallback: true,
+                    allowAlternative: idle && recentAttacker && age <= 60 && attacker?["via"]?.ToString() == "contact");
+                if (slot < 0) continue;
                 if (best == null || recentAttacker && !bestAttacker || recentAttacker == bestAttacker && dist < bestDist)
                 {
                     bestDist = dist;

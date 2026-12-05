@@ -1,7 +1,10 @@
 using System.Collections.Generic;
 using System.Text;
+using Microsoft.Xna.Framework;
 using Terraria;
+using Terraria.ID;
 using Terraria.ModLoader;
+using Terraria.ObjectData;
 
 namespace TerraBlind
 {
@@ -100,6 +103,22 @@ namespace TerraBlind
 				if (it != null && !it.IsAir && it.type == id) return i;
 			}
 			return -1;
+		}
+
+		internal static bool BlockedByStationaryActor(string item, int x, int y)
+		{
+			var player = Main.LocalPlayer;
+			if (!player.active || player.dead || player.ghost || player.velocity != Vector2.Zero
+				|| player.controlLeft || player.controlRight || player.controlUp || player.controlDown || player.controlJump
+				|| !WorldGen.InWorld(x, y) || Main.tile[x, y].HasTile
+				|| !player.Hitbox.Intersects(new Rectangle(x * 16, y * 16, 16, 16))) return false;
+			int slot = int.TryParse(item, out int id) ? FindSlotById(id) : FindSlotByName(item);
+			if (slot < 0) return false;
+			var material = player.inventory[slot];
+			int type = material.createTile;
+			return type >= 0 && type < TileID.Count && material.tileWand < 0
+				&& Main.tileSolid[type] && !Main.tileSolidTop[type] && !TileObjectData.CustomPlace(type, material.placeStyle)
+				&& !Collision.EmptyTile(x, y, ignoreTiles: true);
 		}
 
 		// GIVE AN ITEM A PERMANENT HOTBAR HOME. A build action uses one item many times; if it lives in the backpack

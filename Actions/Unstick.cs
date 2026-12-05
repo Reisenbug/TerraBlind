@@ -127,8 +127,8 @@ namespace TerraBlind
 					int cx = b.Wx + dir * d;
 					if (!DiggableFooting(cx, cy, pick)) continue;
 					if (!CellKind.Stands(cx, cy)) continue;
+					if (!RecedingNav.TryShiftFooting(cx, cy)) continue;
 					DiagLog.Write($"[unstick] 脚下({b.Wx})挖不动,挪到({cx},{cy}) 距{d}");
-					RecedingNav.Start(cx, cy, RecedingNav.Mode.Stand);
 					LastAction = $"换站位({cx},{cy})";
 					return true;
 				}

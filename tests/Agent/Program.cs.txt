@@ -41,7 +41,25 @@ static class Tests
 
     static async Task Main(string[] args)
     {
+        if (args.Length == 2 && args[0] == "--task-casebook")
+        {
+            var bundle = JsonNode.Parse(System.IO.File.ReadAllText(args[1])).AsObject();
+            Check(bundle.Count == 40, "casebook does not cover the 40 requested tasks");
+            foreach (var entry in bundle)
+            {
+                string code = entry.Value.GetValue<string>();
+                Check(code.Length <= 16000, entry.Key + " exceeds the game script limit");
+                Jint.Engine.PrepareScript(ScriptLibrary.FunctionSource(code));
+            }
+            Console.WriteLine($"TASK_CASEBOOK_JINT_PASS cases={bundle.Count}");
+            return;
+        }
+        if (args.Contains("--chest-receipts")) { await RuntimeTests.ChestReceipts(); return; }
+        if (args.Contains("--passing-crystal")) { await ScriptTests.PassingCrystalHandoff(); return; }
+        if (args.Contains("--progression-skills")) { await RuntimeTests.ProgressionSkills(); return; }
         if (args.Contains("--decision-contracts")) { await ScriptTests.Decisions(); return; }
+        if (args.Contains("--query-handoff")) { await RuntimeTests.QueryHandoff(); return; }
+        if (args.Contains("--script-review-handoff")) { await RuntimeTests.Run(scriptReviewOnly: true); return; }
         if (args.Contains("--input-optimization-model")) { await CodexTests.InputOptimizationModel(); return; }
         if (args.Contains("--input-optimization-checks"))
         {
@@ -58,12 +76,15 @@ static class Tests
         if (args.Contains("--goal-smoke")) { await CodexTests.GoalSmoke(); return; }
         if (args.Contains("--goal-control-smoke")) { await CodexTests.GoalControlSmoke(); return; }
         if (args.Contains("--plan-repair-model")) { await PlanRepairModel.Run(); return; }
+        if (args.Contains("--replanning-model")) { await PlanRepairModel.Replanning(args.Contains("--without-history")); return; }
         if (args.Contains("--routing-benchmark")) { await RoutingBenchmark.Run(args.Length > 1 ? args[1] : "gpt-6-astra", args.Length > 2 ? int.Parse(args[2]) : 2); return; }
         if (args.Contains("--codex-smoke")) { await CodexTests.Smoke(); return; }
         if (args.Contains("--script-model")) { await CodexTests.ScriptModel(); return; }
+        if (args.Contains("--script-model-timed")) { await CodexTests.ScriptModel(true, "gpt-6.2-sol", timed: true); return; }
         if (args.Contains("--script-model-full")) { await CodexTests.ScriptModel(true, args.Length > 1 ? args[1] : ""); return; }
         if (args.Contains("--script-replay")) { await ScriptTests.Replay(args.Last()); return; }
         if (args.Contains("--pvp-smoke")) { await PvpTests.Smoke(); return; }
+        if (args.Contains("--pvp-checks")) { await PvpTests.Run(); await CodexTests.CombatSupervision(); return; }
         var handler = new FakeHandler();
         using var http = new HttpClient(handler);
         var agent = new AgentConversation(http);
@@ -131,6 +152,7 @@ static class Tests
         Console.WriteLine("PASS: API failure reports status and redacts key");
 
         handler.Error = false;
+        await CheckApiSetupAndFailures();
         Check(AgentConversation.VisibleText("<think>hidden</think>你好") == "你好", "private thinking leaked into dialogue");
         for (int i = 0; i < 40; i++) handler.Responses.Enqueue(Reply(ToolCall("limit" + i, "get_state", "{}")));
         int requestCount = handler.Requests.Count;
@@ -143,6 +165,7 @@ static class Tests
         catch (AgentBudgetExceededException ex) { Check(ex.Message.Contains("40"), "budget failure lacks limit"); }
         Check(handler.Requests.Count - requestCount == 40, "turn budget not enforced");
         Console.WriteLine("PASS: dialogue filtering and bounded task loop");
+        await DeepSeekToolRounds();
         CatalogTests.Run();
         await ScriptTests.Run();
         await ActionTests.Run();
@@ -161,18 +184,132 @@ static class Tests
         Console.WriteLine("AGENT_CHECKS_COMPLETE groups=94");
     }
 
+    static async Task CheckApiSetupAndFailures()
+    {
+        var config = Config.I;
+        var previous = (config.AgentApiProfileIndex, config.AgentApiKey, config.AgentBaseUrl, config.AgentModel, config.AgentApiProfiles);
+        try
+        {
+            config.AgentApiProfileIndex = 2;
+            config.AgentApiProfiles = new() { new() { ApiKey = " profile-key ", BaseUrl = "https://api.deepseek.com", Model = "deepseek-flash" } };
+            Check(AgentApiSettings.Read().Issue == AgentApiIssue.Profile, "missing profile was accepted");
+            config.AgentApiProfileIndex = 1;
+            var settings = AgentApiSettings.Read();
+            Check(settings.Issue == AgentApiIssue.None && settings.Key == "profile-key"
+                && settings.Model == "deepseek-flash", "selected API profile was not used");
+            config.AgentApiProfileIndex = 0;
+            config.AgentApiKey = "";
+            Check(AgentApiSettings.Read().Issue == AgentApiIssue.Key, "missing key was accepted");
+            config.AgentApiKey = "test-key";
+            config.AgentModel = "";
+            Check(AgentApiSettings.Read().Issue == AgentApiIssue.Model, "missing model was accepted");
+            config.AgentModel = "test-model";
+            config.AgentBaseUrl = "ftp://localhost/";
+            Check(AgentApiSettings.Read().Issue == AgentApiIssue.BaseUrl, "unsupported API URL was accepted");
+        }
+        finally
+        {
+            (config.AgentApiProfileIndex, config.AgentApiKey, config.AgentBaseUrl, config.AgentModel, config.AgentApiProfiles) = previous;
+        }
+
+        var handler = new FakeHandler { Error = true };
+        using var http = new HttpClient(handler);
+        var agent = new AgentConversation(http);
+        Task Run() => agent.RunAsync("Test", "https://api.example.com/v1", "test-key", "test-model", "system", Tools,
+            (_, _, _) => throw new Exception("failed request executed a tool"), _ => throw new Exception("failed request posted dialogue"), default);
+        foreach (var (status, hint) in new[] { (404, "Base URL"), (429, "rate limits"), (503, "provider status") })
+        {
+            handler.ErrorStatus = (HttpStatusCode)status;
+            try { await Run(); throw new Exception("HTTP failure was accepted"); }
+            catch (InvalidOperationException error)
+            {
+                Check(error.Message.Contains(status.ToString()) && error.Message.Contains(hint)
+                    && !error.Message.Contains("test-key"), "API error leaked request details or lacked a recovery hint");
+            }
+        }
+        handler.Failure = new TaskCanceledException("simulated transport timeout");
+        try { await Run(); throw new Exception("transport timeout returned as completion"); }
+        catch (TimeoutException error) { Check(error.Message.Contains("timed out"), "transport timeout lacked a player hint"); }
+        var api = new AgentApiSettings("test-key", "https://api.example.com/v1/", "test-model", AgentApiIssue.None);
+        int before = handler.Requests.Count;
+        Check((await agent.CheckApi(api with { Issue = AgentApiIssue.Key }, false, default)).Contains("API key")
+            && handler.Requests.Count == before, "API probe sent a request without a configured key");
+        handler.Failure = null;
+        handler.Error = false;
+        handler.Responses.Enqueue(Reply(ToolCall("fixture", "check_connection", "{}")));
+        Check((await agent.CheckApi(api, false, default)).Contains("Tool calls work"), "API probe rejected a valid tool call");
+        var probe = handler.Requests.Last();
+        Check(handler.Requests.Count == before + 1 && handler.Urls.Last() == "https://api.example.com/v1/chat/completions"
+            && probe["messages"].AsArray().Count == 1 && probe["tools"].AsArray().Count == 1
+            && probe["model"].ToString() == "test-model", "API probe sent extra requests or agent context");
+        handler.Responses.Enqueue(Reply());
+        Check((await agent.CheckApi(api, false, default)).Contains("skipped"), "API probe claimed a missing tool call worked");
+        handler.Responses.Enqueue("<html>not an API</html>");
+        Check((await agent.CheckApi(api, false, default)).Contains("Unexpected API response"), "API probe accepted a non-API endpoint");
+        handler.Error = true;
+        handler.ErrorStatus = HttpStatusCode.Unauthorized;
+        string denied = await agent.CheckApi(api, true, default);
+        Check(denied.Contains("401") && !denied.Contains("test-key"), "API probe leaked credentials in the error");
+        Console.WriteLine("AGENT_API_SETUP_PASS model_calls=0");
+    }
+
+    static async Task DeepSeekToolRounds()
+    {
+        var handler = new FakeHandler();
+        using var http = new HttpClient(handler);
+        var agent = new AgentConversation(http);
+        var spoken = new List<string>();
+        var schemas = (JsonArray)Tools.DeepClone();
+        schemas.Add(JsonNode.Parse("""{"type":"function","function":{"name":"terrain_map","parameters":{"type":"object"}}}"""));
+        Task<string> Map(string tool, JsonObject args, CancellationToken token) => Task.FromResult(new JsonObject
+        {
+            ["image_id"] = AgentImages.Register(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }),
+            ["width"] = 8
+        }.ToJsonString());
+
+        foreach (string model in new[] { "deepseek-v4-pro", "deepseek-flash" })
+        {
+            var next = JsonNode.Parse(Reply(ToolCall("map", "terrain_map", "{}")));
+            next["choices"][0]["message"]["reasoning_content"] = "opaque continuation A";
+            var final = JsonNode.Parse(Reply());
+            final["choices"][0]["message"]["reasoning_content"] = "opaque continuation B";
+            handler.Responses.Enqueue(next.ToJsonString());
+            handler.Responses.Enqueue(final.ToJsonString());
+            handler.Responses.Enqueue(Reply());
+            await agent.RunAsync("地图", "https://api.deepseek.com", "test-key", model, "system", schemas, Map, spoken.Add, default);
+            var messages = handler.Requests.Last()["messages"].AsArray();
+            var result = JsonNode.Parse(messages.First(message => message?["role"]?.ToString() == "tool")["content"].ToString());
+            Check(messages.Any(message => message?["reasoning_content"]?.ToString() == "opaque continuation A"),
+                "DeepSeek tool round lost the continuation");
+            Check(messages.Any(message => message?["content"] is JsonArray) == (model == "deepseek-flash")
+                && (result["image_omitted"] != null) == (model == "deepseek-v4-pro") && result["width"]?.GetValue<int>() == 8,
+                "DeepSeek image handling lost the expected model capability or the tool evidence");
+            await agent.RunAsync("继续", "https://api.deepseek.com", "test-key", model, "system", schemas, Map, spoken.Add, default);
+            Check(handler.Requests.Last()["messages"].AsArray().Any(message => message?["reasoning_content"]?.ToString() == "opaque continuation B"),
+                "DeepSeek follow-up lost the continuation from a reply without a tool call");
+        }
+        handler.Responses.Enqueue(Reply());
+        await agent.RunAsync("切换", "http://localhost/v1", "test-key", "test-model", "system", schemas, Map, spoken.Add, default);
+        Check(!handler.Requests.Last().ToJsonString().Contains("opaque continuation"), "provider switch leaked DeepSeek history");
+        Check(spoken.All(message => !message.Contains("opaque continuation")), "DeepSeek continuation was posted in chat");
+        Console.WriteLine("DEEPSEEK_TOOL_ROUNDS_PASS models=2 uses_live_model=false");
+    }
+
     sealed class FakeHandler : HttpMessageHandler
     {
         public readonly Queue<string> Responses = new();
         public readonly List<JsonObject> Requests = new();
         public readonly List<string> Urls = new();
         public bool Error;
+        public HttpStatusCode ErrorStatus = HttpStatusCode.Unauthorized;
+        public Exception Failure;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
+            if (Failure != null) throw Failure;
             Check(request.Headers.Authorization?.Parameter == "test-key", "authorization missing");
             Requests.Add(JsonNode.Parse(await request.Content.ReadAsStringAsync(token)).AsObject());
             Urls.Add(request.RequestUri.ToString());
-            return new HttpResponseMessage(Error ? HttpStatusCode.Unauthorized : HttpStatusCode.OK)
+            return new HttpResponseMessage(Error ? ErrorStatus : HttpStatusCode.OK)
             { Content = new StringContent(Error ? "test-key invalid" : Responses.Dequeue(), Encoding.UTF8, "application/json") };
         }
     }

@@ -39,58 +39,70 @@ Configs: {
 		DisplayName: TerraBlind
 
 		AiClient: {
-			Label: AI client
+			Label: AI Client
 			Tooltip: Enable only on the separate AI client. Takes effect immediately. Disabling stops tasks and removes multiplayer binding.
 		}
 
 		Headers: {
-			Agent: 内置 Agent
+			Agent: Built-in Agent
 			Assist: Assists
 			Debug: Debug
 			Nav: Navigation
 		}
 
 		AgentEnabled: {
-			Label: 启用内置 Agent
-			Tooltip: 使用 /tb 下达指令，无需 Python。关闭后恢复外部脚本入口。
+			Label: Enable Agent
+			Tooltip: Enables the AI panel and lets you give instructions to a bot.
 		}
+
 		AgentUseCodex: {
-			Label: 使用 Codex 后端
-			Tooltip: 自动启动本机 Codex，使用其现有登录和游戏工具。关闭后使用下方的 API 配置。无需重载。
+			Label: Use Codex backend
+			Tooltip: Uses your local Codex CLI and its sign-in. Turn this off to use an API profile instead.
 		}
+
 		AgentCodexPath: {
-			Label: Codex 可执行文件路径
-			Tooltip: 留空自动寻找本机 Codex。找不到时填写可执行文件完整路径。需要先在终端执行 codex login。
+			Label: Codex executable path
+			Tooltip: Leave blank to detect Codex automatically. If detection fails, enter the full path to the installed CLI.
 		}
+
 		AgentCodexModel: {
-			Label: Codex 模型名
-			Tooltip: 留空沿用本机 Codex 默认模型。此项与下方 API 模型名分开。
+			Label: Codex model
+			Tooltip: Model used when the Codex backend is selected.
 		}
+
 		AgentApiKey: {
 			Label: Agent API Key
-			Tooltip: 保存在本机 ModConfigs，不会同步给其他玩家。用于通用 Agent，与 Jev 的 TypeSafe Key 分开。
+			Tooltip: Key for the default API profile. It is stored in this client's mod configuration.
 		}
+
 		AgentBaseUrl: {
 			Label: Agent Base URL
-			Tooltip: "OpenAI 兼容接口的 API 根地址，例如 https://api.openai.com/v1。也可填写完整的 /chat/completions 地址。"
+			Tooltip: "API root for the default profile, for example https://api.openai.com/v1. A full /chat/completions URL also works."
 		}
+
 		AgentModel: {
-			Label: Agent 模型名
-			Tooltip: 填写服务商提供的模型 ID，模型必须支持 Chat Completions 工具调用。
+			Label: Agent model
+			Tooltip: Model ID for the default API profile. Choose one with Chat Completions tool support.
 		}
+
+		AgentApiProfiles: {
+			Label: API Profiles
+			Tooltip: Save OpenAI-compatible endpoints, credentials, and models for the built-in agent.
+		}
+
+		AgentApiProfileIndex: {
+			Label: Active API Profile
+			Tooltip: Use 0 for the default API fields or 1 for the first saved profile. Applies to the next check or instruction.
+		}
+
 		AgentPersona: {
-			Label: 回复语言风格
-			Tooltip: 只描述你希望角色怎样说话，任务执行规则由内置提示词提供。
+			Label: Bot reply style
+			Tooltip: Describe how you want the bot to speak and which language it should use.
 		}
 
 		FreezeLavaUnderFeet: {
 			Label: Freeze lava underfoot
 			Tooltip: Turns the lava surface you are about to land on into a block, spending one from your inventory. Off by default, since it changes your world without being asked.
-		}
-
-		FastMining: {
-			Label: 加速挖掘
-			Tooltip: 将本机角色镐子的挖掘间隔和挥动动画缩短为六分之一。默认开启，实时生效。
 		}
 
 		AlwaysGillsAndShine: {
@@ -101,6 +113,11 @@ Configs: {
 		ShowOverlay: {
 			Label: Show debug overlay
 			Tooltip: Draws the bridge line, house box and treasure markers over the world. Turn it off before recording.
+		}
+
+		EnableDeveloperControls: {
+			Label: Developer controls
+			Tooltip: Enables the legacy demo and developer shortcuts. Assign shortcuts in Controls.
 		}
 
 		ShowPlannerTrails: {
@@ -160,6 +177,11 @@ Configs: {
 			Label: Random Brain (control group)
 			Tooltip: Replace Jev's movement intent with a random pick every 300ms. The reflex layer stays the same, so the difference is what Jev is worth.
 		}
+
+		AgentFreezeWhileThinking: {
+			Label: Pause the game while the Agent plans
+			Tooltip: Pauses a single-player world during certain model requests. Off by default.
+		}
 	}
 
 	BossOverride: {
@@ -177,6 +199,30 @@ Configs: {
 
 		HowItFights: {
 			Label: How It Fights
+			Tooltip: ""
+		}
+	}
+
+	AgentApiProfile: {
+		Tooltip: ""
+
+		Name: {
+			Label: Name
+			Tooltip: ""
+		}
+
+		BaseUrl: {
+			Label: Base URL
+			Tooltip: ""
+		}
+
+		ApiKey: {
+			Label: API Key
+			Tooltip: ""
+		}
+
+		Model: {
+			Label: Model
 			Tooltip: ""
 		}
 	}

@@ -88,6 +88,24 @@ static class GatherTests
             && stalledResult["blocked_sources"].AsArray().Count == 2
             && stalledResult["last_result"]["result"]["navigation"]["reason"].ToString() == "local_oscillation",
             "gather failed to try distinct sources once or lost their navigation blockers");
+        var isolatedSource = new World { NavigationIsolated = true };
+        var isolated = await Gather.Run(Targets, 5, isolatedSource, default);
+        Check(isolatedSource.Actions.Count == 2 && isolated["outcome"].ToString() == "navigation_no_progress"
+            && isolated["blocked_sources"].AsArray().All(source => source["reason"].ToString() == "navigation_no_route"
+                && source["attempts"].GetValue<int>() == 1
+                && source["result"]?["navigation"]?["error"]?.ToString() == "navigation_goal_isolated"),
+            "gather retried an isolated goal or lost the original route evidence");
+        foreach (bool allBlocked in new[] { false, true })
+        {
+            var terrainRestricted = new World { DesertDestinations = allBlocked ? 2 : 1 };
+            var gathered = await Gather.Run(Targets, 5, terrainRestricted, default);
+            Check(gathered["outcome"].ToString() == "early_underground_desert_destination"
+                && terrainRestricted.Actions.Count == 2
+                && gathered["blocked_sources"].AsArray().Count == (allBlocked ? 2 : 1)
+                && gathered["blocked_sources"].AsArray().All(source => source["attempts"].GetValue<int>() == 1
+                    && source["reason"].ToString() == "early_underground_desert_destination"),
+                "gather repeated a terrain-restricted destination or skipped an alternative");
+        }
         var alternateSource = new World { FirstNavigationStalled = true };
         var alternateResult = await Gather.Run(Targets, 5, alternateSource, default);
         Check(alternateSource.Actions.SequenceEqual(new[] { "npc", "tile" })
@@ -173,6 +191,11 @@ static class GatherTests
         result = await Gather.Run(dropsOnly, 5, new World { Drop = true }, default);
         Check(result["ok"].GetValue<bool>() && result["source_rules"][0]["drops_only"].GetValue<bool>(),
             "source diagnostics rejected legitimate collection of existing drops");
+        var passing = new World { Drop = true, PickupDeferred = true };
+        result = await Gather.Run(dropsOnly, 5, passing, default);
+        Check(result["outcome"].ToString() == "pickup_deferred" && passing.Actions.Count == 1
+            && passing.Stops == 1 && result["targets"][0]["inventory_delta"].GetValue<int>() == 0,
+            "a passing pickup retried a deferred route or claimed inventory gain");
         Console.WriteLine("PASS: missing drops and absent sources retain evidence without false collection success or unbounded retries");
 
         var probe = new ProbeWorld();
@@ -220,9 +243,21 @@ static class GatherTests
         world = new World { Obstructed = true };
         result = await Gather.Run(Targets, 5, world, default);
         Check(!result["ok"].GetValue<bool>() && result["outcome"].ToString() == "combat_obstructed"
-            && world.Actions.Count == 1 && world.Stops == 1
-            && result["last_result"]["result"]["target_x"].GetValue<int>() == 30,
-            "obstructed combat was silently repeated or lost its repositioning evidence");
+            && world.Actions.SequenceEqual(new[] { "npc", "tile" }) && world.Stops == 1
+            && result["blocked_sources"][0]["result"]["target_x"].GetValue<int>() == 30,
+            "obstructed combat prevented another resource or lost its repositioning evidence");
+        foreach (bool allBlocked in new[] { false, true })
+        {
+            var alternatives = new AlternativeCombatWorld { AllBlocked = allBlocked };
+            var gathered = await Gather.Run(new[] { new GatherTarget(20, 1, Array.Empty<string>(), new[] { 42 }) }, 5, alternatives, default);
+            Check(alternatives.Actions.SequenceEqual(allBlocked ? new[] { "npc:1", "npc:2" } : new[] { "npc:1", "npc:2", "drop:2" })
+                && gathered["ok"].GetValue<bool>() == !allBlocked
+                && gathered["blocked_sources"].AsArray().Count == (allBlocked ? 2 : 1),
+                "gather retried an obstructed target or missed another source/drop: " + gathered);
+            if (allBlocked) Check(gathered["outcome"].ToString() == "combat_obstructed"
+                && gathered["recovery_skill"]["input"]["npc_type"].GetValue<int>() == 42,
+                "exhausted combat alternatives lost their executable recovery hint");
+        }
         world = new World { Ambiguous = true };
         result = await Gather.Run(Targets, 5, world, default);
         Check(world.Actions.Count == 0 && result["outcome"].ToString() == "ambiguous_tile_name"
@@ -253,6 +288,7 @@ static class GatherTests
         IdleDefense();
         MiningAttackTurns();
         Evasion();
+        EvasionOverDrop();
         FiringLane();
         TempleTargets();
         WeaponSuitability();
@@ -310,19 +346,40 @@ static class GatherTests
         var p = Main.LocalPlayer;
         var inventory = p.inventory; var npcs = Main.npc; var damage = AgentTools.LastDamage;
         var position = p.position; var tick = Main.GameUpdateCount;
-        int preferred = CombatLoadout.PreferredType, selected = p.selectedItem;
+        int preferred = CombatLoadout.PreferredType, selected = p.selectedItem, backup = CombatLoadout.AmmoFallbackType;
+        bool previousAmmo = p.HasAmmunition;
         bool manual = Manual.On, dodge = AgentPermissions.Dodge;
         bool hadSample = Terraria.ID.ContentSamples.ProjectilesByType.TryGetValue(77, out var sample);
         bool hadPassing = Terraria.ID.ContentSamples.ProjectilesByType.TryGetValue(78, out var passing);
+        bool hadSpear = Terraria.ID.ContentSamples.ProjectilesByType.TryGetValue(46, out var spear);
+        bool hadExplosive = Terraria.ID.ContentSamples.ProjectilesByType.TryGetValue(1170, out var explosive);
+        bool skipSelfDamage = Terraria.ID.ProjectileID.Sets.RocketsSkipDamageForPlayers[1170];
+        var prepareBomb = Projectile.PrepareBomb;
+        float attackSpeed = p.MeleeAttackSpeed;
         try
         {
             FightCoordinator.Stop(); Manual.On = false; AgentPermissions.Dodge = false;
             CombatLoadout.PreferredType = 0; p.position = new(160, 160);
             p.itemAnimation = p.itemTime = 0;
             p.inventory = Enumerable.Range(0, 58).Select(_ => new Item()).ToArray();
-            p.inventory[0] = new Item { type = 50, stack = 1, damage = 100, width = 30, height = 30 };
-            p.inventory[1] = new Item { type = 51, stack = 1, damage = 20, shoot = 77 };
-            p.inventory[2] = new Item { type = 52, stack = 1, damage = 15, shoot = 78 };
+            p.inventory[0] = new Item { type = 50, stack = 1, damage = 100, width = 30, height = 30, useTime = 20, useAnimation = 20 };
+            p.inventory[1] = new Item { type = 51, stack = 1, damage = 20, shoot = 77, useTime = 20, useAnimation = 20 };
+            p.inventory[2] = new Item { type = 52, stack = 1, damage = 15, shoot = 78, useTime = 20, useAnimation = 20 };
+            p.inventory[1].useAmmo = 2;
+            p.inventory[23] = new Item { type = 53, stack = 14, ammo = 2, consumable = true };
+            p.inventory[56] = new Item { type = 54, stack = 6, ammo = 2, consumable = true };
+            CombatLoadout.PreferredType = 51;
+            CombatLoadout.AmmoFallbackType = 52;
+            p.HasAmmunition = true;
+            Check(CombatLoadout.AmmoSupply(p)["units"].GetValue<int>() == 20 && CombatLoadout.Select(p) == 1,
+                "ammo supply missed carried stacks or switched weapons before exhaustion");
+            p.inventory[23].TurnToAir(); p.inventory[56].TurnToAir(); p.HasAmmunition = false;
+            Check(CombatLoadout.AmmoSupply(p)["units"].GetValue<int>() == 0 && CombatLoadout.Select(p) == 2,
+                "the permitted backup was not used at exhaustion");
+            p.inventory[56] = new Item { type = 54, stack = 40, ammo = 2, consumable = true }; p.HasAmmunition = true;
+            Check(CombatLoadout.Select(p) == 1, "restocking did not restore the primary weapon");
+            p.inventory[56].TurnToAir(); p.inventory[1].useAmmo = 0;
+            CombatLoadout.PreferredType = CombatLoadout.AmmoFallbackType = 0;
             Terraria.ID.ContentSamples.ProjectilesByType[77] = new Projectile { tileCollide = true };
             Terraria.ID.ContentSamples.ProjectilesByType[78] = new Projectile { tileCollide = false };
             var target = new NPC { type = 42, active = true, position = new(360, 160) };
@@ -330,6 +387,15 @@ static class GatherTests
             Check(CombatLoadout.Select(p, target) == 1, "out-of-reach sword displaced a usable ranged weapon");
             target.position.X = 180;
             Check(CombatLoadout.Select(p, target) == 0, "nearby target lost an in-range melee weapon");
+            CombatLoadout.ChooseContextually(p.inventory[2].type);
+            Check(CombatLoadout.Select(p, target) == 2, "live combat choice was overridden by automatic scoring");
+            CombatLoadout.ConfirmContextualUse(p.inventory[2].type);
+            Check(CombatLoadout.Select(p, target) == 0, "a confirmed combat choice overrode the next automatic attack");
+            CombatLoadout.ChooseContextually(p.inventory[0].type);
+            target.position.X = 360;
+            Check(CombatLoadout.Select(p, target) == 1, "a combat choice bypassed weapon reach");
+            CombatLoadout.SetPreference(0, 0, false);
+            target.position.X = 180;
             Collision.LineTest = (_, _) => false;
             Check(CombatLoadout.Select(p, target) == 2, "blocked weapons displaced the wall-passing projectile");
             var wallPassing = Terraria.ID.ContentSamples.ProjectilesByType[78];
@@ -341,6 +407,39 @@ static class GatherTests
             Collision.LineTest = (_, _) => true;
             p.inventory[2].damage = 200;
             Check(CombatLoadout.Select(p, target) == 1, "projectile shortsword was treated as a ranged weapon");
+            wallPassing.aiStyle = Terraria.ID.ProjAIStyleID.Spear;
+            Terraria.ID.ContentSamples.ProjectilesByType[46] = wallPassing;
+            p.inventory[2].shoot = 46; p.inventory[2].shootSpeed = 2.5f; p.inventory[2].useAnimation = 30;
+            target.position.X = 480;
+            Check(CombatLoadout.Select(p, target) == 1, "finite spear reach was treated as ranged");
+            target.position.X = 280;
+            Check(CombatLoadout.Select(p, target) == 2, "native spear extension hitbox was excluded");
+            p.MeleeAttackSpeed = 2;
+            target.position.X = 340;
+            Check(CombatLoadout.Select(p, target) == 2, "melee speed lost the spear extension hitbox");
+            p.MeleeAttackSpeed = attackSpeed;
+            wallPassing.aiStyle = Terraria.ID.ProjAIStyleID.Spear;
+            target.position.X = 480;
+            p.inventory[2].shoot = 78;
+            Check(CombatLoadout.Select(p, target) == 2, "unmodeled spear projectile lost its ranged behavior");
+            Terraria.ID.ContentSamples.ProjectilesByType[1170] = new Projectile { type = 1170, aiStyle = Terraria.ID.ProjAIStyleID.Explosive };
+            Terraria.ID.ProjectileID.Sets.RocketsSkipDamageForPlayers[1170] = false;
+            Projectile.PrepareBomb = shot => { shot.width = shot.height = 128; };
+            p.inventory[3] = new Item { type = 53, stack = 5, damage = 300, shoot = 1170, useTime = 20, useAnimation = 20 };
+            target.position.X = 180;
+            Check(CombatLoadout.Select(p, target) != 3, "automatic attack threw a self-damaging explosive inside its blast range");
+            Main.npc = new[] { target };
+            var assessment = AgentTools.CombatAssessment(30);
+            var explosiveFact = assessment["targets"][0]["weapons"].AsArray().First(w => w["type"].GetValue<int>() == 53);
+            Check(explosiveFact["self_blast_size_pixels"][0].GetValue<float>() == 128
+                && !explosiveFact["line_or_reach_passed"].GetValue<bool>(), "combat decisions lost the native blast size or close-range rejection");
+            Main.npc = npcs;
+            target.position.X = 360;
+            Check(CombatLoadout.Select(p, target) != 3, "target distance alone made a bouncing explosive eligible");
+            Terraria.ID.ProjectileID.Sets.RocketsSkipDamageForPlayers[1170] = true;
+            target.position.X = 180;
+            Check(CombatLoadout.Select(p, target) == 3, "native self-damage exemption was treated as an unsafe explosive");
+            p.inventory[3] = new Item();
             wallPassing.aiStyle = 0; p.inventory[2].damage = 15;
             Collision.LineTest = (_, _) => false;
             CombatLoadout.PreferredType = 51;
@@ -364,17 +463,57 @@ static class GatherTests
             AimAt(0, "stale damage permanently monopolized defense");
             Main.GameUpdateCount = 1000; Main.npc[1].type = 205;
             AimAt(0, "reused NPC slot inherited another monster's attack evidence");
+            FightCoordinator.Stop();
+            Main.npc[1].position.X = 180;
+            Main.npc[0].damage = Main.npc[1].damage = 10;
+            AgentTools.LastDamage["attacker"]["npc_type"] = 205;
+            AgentTools.LastDamage["attacker"]["via"] = "contact";
+            CombatLoadout.PreferredType = 51;
+            Collision.LineTest = (_, destination) => destination.X > 230;
+            FightCoordinator.Tick(p, true);
+            Check(FightCoordinator.AimTarget == Main.npc[1].Center && p.selectedItem == 2,
+                "incidental defense aimed past the recent attacker when the preferred weapon could not reach it");
+
+            FightCoordinator.Stop();
+            bool wasNavigating = RecedingNav.Active;
+            Check(AgentTools.ControlSession.Begin("hell_run", null, out long bridgeTicket) == null,
+                "could not acquire the underworld workflow's controls");
+            try
+            {
+                RecedingNav.Active = true;
+                FightCoordinator.Tick(p, true);
+                Check(p.controlUseItem && FightCoordinator.AimTarget == Main.npc[1].Center,
+                    "the walk to the bridge suppressed defense against a recent contact attacker");
+                FightCoordinator.Stop();
+                Main.npc[1].active = false;
+                FightCoordinator.Tick(p, true);
+                Check(!p.controlUseItem && FightCoordinator.AimTarget == null,
+                    "the walk to the bridge spent an attack on an uninvolved NPC");
+            }
+            finally
+            {
+                RecedingNav.Active = wasNavigating;
+                AgentTools.ControlSession.End(bridgeTicket);
+            }
         }
         finally
         {
             FightCoordinator.Stop(); p.inventory = inventory; Main.npc = npcs; AgentTools.LastDamage = damage;
             p.position = position; p.selectedItem = selected; Main.GameUpdateCount = tick;
-            CombatLoadout.PreferredType = preferred; Manual.On = manual; AgentPermissions.Dodge = dodge;
+            CombatLoadout.PreferredType = preferred; CombatLoadout.AmmoFallbackType = backup;
+            p.HasAmmunition = previousAmmo; Manual.On = manual; AgentPermissions.Dodge = dodge;
             Collision.LineTest = null;
             if (hadSample) Terraria.ID.ContentSamples.ProjectilesByType[77] = sample;
             else Terraria.ID.ContentSamples.ProjectilesByType.Remove(77);
             if (hadPassing) Terraria.ID.ContentSamples.ProjectilesByType[78] = passing;
             else Terraria.ID.ContentSamples.ProjectilesByType.Remove(78);
+            if (hadSpear) Terraria.ID.ContentSamples.ProjectilesByType[46] = spear;
+            else Terraria.ID.ContentSamples.ProjectilesByType.Remove(46);
+            if (hadExplosive) Terraria.ID.ContentSamples.ProjectilesByType[1170] = explosive;
+            else Terraria.ID.ContentSamples.ProjectilesByType.Remove(1170);
+            Terraria.ID.ProjectileID.Sets.RocketsSkipDamageForPlayers[1170] = skipSelfDamage;
+            Projectile.PrepareBomb = prepareBomb;
+            p.MeleeAttackSpeed = attackSpeed;
         }
         Console.WriteLine("PASS: target-aware melee reach, projectile obstruction and recent attacker priority preserve agent filters");
     }
@@ -468,6 +607,40 @@ static class GatherTests
             p.ZoneLihzhardTemple = false;
             action = await Pump(templeWorld.Act(npc, default));
             Check(action["error"]?.ToString() == "target_changed", "gather attacked a stale temple candidate after leaving");
+
+            var savedItem = p.inventory[20]; var savedTrash = p.trashItem;
+            agent.Load();
+            try
+            {
+                Main.item[0].active = false;
+                p.inventory[20] = new Item { type = 3, stack = 7 };
+                p.trashItem = new Item();
+                p.ItemSpaceHandler = _ => p.inventory[20].IsAir;
+                AgentTools.NewTask();
+                var script = AgentTools.Execute("run_script", new JsonObject { ["code"] = """
+                    on('inventory_full',event=>{
+                      if(event.execution.phase!=='capacity_blocked')return {handled:false};
+                      const result=tool('inventory_trash',{slot:20,expected:{type:3,prefix:0,stack:7},expected_trash:{type:0,prefix:0,stack:0}});
+                      return {handled:result.ok===true};
+                    });
+                    return tool('gather',{targets:[{item_type:191,count:1}]});
+                    """ }, default);
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                while (!script.IsCompleted)
+                {
+                    Check(clock.Elapsed.TotalSeconds < 6, "inventory recovery waited after the bag was cleared");
+                    agent.PostUpdateEverything(); await Task.Delay(1);
+                }
+                var resumed = JsonNode.Parse(await script);
+                Check(p.inventory[20].IsAir && resumed["value"]?["outcome"]?.ToString() == "source_unavailable",
+                    "gather did not reobserve capacity and continue on the same invocation: " + resumed);
+            }
+            finally
+            {
+                p.inventory[20] = savedItem; p.trashItem = savedTrash;
+                AgentTools.NewTask();
+                agent.Unload();
+            }
         }
         finally
         {
@@ -706,16 +879,77 @@ static class GatherTests
         Console.WriteLine("PASS: NPC combat seeks exposed firing positions, withholds blocked shots and permits wall-passing projectiles");
     }
 
+    static void EvasionOverDrop()
+    {
+        var player = Main.LocalPlayer;
+        var old = (player.position, player.velocity, player.gravity, player.fallStart, player.controlLeft,
+            player.controlRight, player.controlJump, player.noFallDmg, RecedingNav.Active);
+        var enemies = Main.npc;
+        var shots = Main.projectile;
+        var solid = Collision.SolidTest;
+        var landing = FallSafety.LandingTest;
+        try
+        {
+            player.position = new(160, 320);
+            player.velocity = new(0, 5);
+            player.gravity = .4f;
+            player.fallStart = 8;
+            player.controlLeft = true;
+            player.controlRight = player.controlJump = player.noFallDmg = false;
+            Main.npc = Array.Empty<NPC>();
+            Main.projectile = new[] { new Projectile { active = true, hostile = true, damage = 10,
+                Center = player.Center + new Microsoft.Xna.Framework.Vector2(-52, 60), velocity = new(3, 0) } };
+            Collision.SolidTest = (position, _, _) => position.Y >= 900 || position.X < 150 && position.Y >= 400;
+            FallSafety.LandingTest = (_, position, start) => Math.Max(0, (int)(position.Y / 16) - start - 25) * 10;
+            RecedingNav.Active = true;
+            Check(!FightCoordinator.Evade(player).Apply, "projectile dodge steered away from the safe landing over a lethal drop");
+            player.noFallDmg = true;
+            Check(FightCoordinator.Evade(player) is { Apply: true, Direction: > 0 },
+                "fall-immune player unnecessarily gave up a viable projectile dodge");
+        }
+        finally
+        {
+            (player.position, player.velocity, player.gravity, player.fallStart, player.controlLeft,
+                player.controlRight, player.controlJump, player.noFallDmg, RecedingNav.Active) = old;
+            Main.npc = enemies;
+            Main.projectile = shots;
+            Collision.SolidTest = solid;
+            FallSafety.LandingTest = landing;
+        }
+        Console.WriteLine("PASS: evasion preserves the safe landing during a navigation drop and allows the same dodge with fall immunity");
+    }
+
     static void Evasion()
     {
         var p = Main.LocalPlayer;
         var oldShots = Main.projectile; var oldNpcs = Main.npc;
         var oldVelocity = p.velocity; var oldPosition = p.position; float oldGravity = p.gravity;
-        bool oldManual = Manual.On, oldDodge = Dodge.Enabled;
+        int oldJump = p.jump;
+        bool oldManual = Manual.On, oldDodge = Dodge.Enabled, oldPrefix = CombatForecast.ReservesRoutePrefix;
         try
         {
             p.position = new(160, 160); p.velocity = default; p.gravity = 0; Manual.On = false;
             p.controlLeft = p.controlRight = p.controlJump = false;
+            Main.npc = Array.Empty<NPC>();
+            Main.projectile = Array.Empty<Projectile>();
+            p.controlRight = true;
+            Main.npc = new[] { new NPC { active = true, damage = 20, width = 16, height = 16,
+                position = p.Center + new Microsoft.Xna.Framework.Vector2(28, -8) } };
+            Check(FightCoordinator.Evade(p, projectilesOnly: true) is { Apply: true, Direction: < 1 },
+                "boss reflex must brake before held movement reaches a nearby stationary enemy");
+            p.controlRight = false;
+            p.velocity = new(0, 1);
+            bool oldExtraJump = p.ExtraJump;
+            try
+            {
+                p.ExtraJump = true;
+                Main.npc = new[] { new NPC { active = true, boss = true, damage = 30, width = 80, height = 40,
+                    position = p.Center + new Microsoft.Xna.Framework.Vector2(80, -20), velocity = new(-6, 0) } };
+                Check(FightCoordinator.Evade(p, projectilesOnly: true) is { Apply: true, Jump: true },
+                    "boss reflex did not consider an available extra jump during descent");
+            }
+            finally { p.ExtraJump = oldExtraJump; }
+            p.velocity = default;
             Main.npc = Array.Empty<NPC>();
             var shot = new Projectile { active = true, hostile = true, damage = 10,
                 Center = p.Center + new Microsoft.Xna.Framework.Vector2(0, -120), velocity = new(0, 5) };
@@ -735,6 +969,19 @@ static class GatherTests
             finally { AgentTools.Control.Release(boundary); }
             Main.npc = new NPC[Main.maxNPCs];
             for (int i = 0; i < Main.npc.Length; i++) Main.npc[i] = new NPC();
+            CombatForecast.ReservesRoutePrefix = true;
+            FightCoordinator.Tick(p, true);
+            Check(!p.controlLeft && !p.controlRight && !p.controlJump && !p.controlUseItem,
+                "legacy evasion replaced the movement prefix while its native execution proof was pending");
+            CombatForecast.ReservesRoutePrefix = false;
+            BridgeStart.ReservesMovement = true;
+            try
+            {
+                FightCoordinator.Tick(p, true);
+                Check(!p.controlLeft && !p.controlRight && !p.controlJump,
+                    "incoming projectile pulled the player off a bridge anchor during settlement");
+            }
+            finally { BridgeStart.ReservesMovement = false; }
             FightCoordinator.Tick(p, true);
             Check((p.controlLeft || p.controlRight) && !p.controlUseItem,
                 $"thinking defense ignored projectile: dead={p.dead} manual={Manual.On} enabled={Config.I.AgentEnabled} automate={AgentNetwork.CanAutomate} attack={AgentPermissions.CanAttack(delegated: true)} dodge={AgentPermissions.CanDodge(delegated: true)} left={p.controlLeft} right={p.controlRight} idle={FightCoordinator.IsIdleDefending}");
@@ -763,6 +1010,29 @@ static class GatherTests
             Check(!FightCoordinator.Evade(p).Apply, "friendly projectile triggered evasion");
             shot.hostile = true; shot.Center += new Microsoft.Xna.Framework.Vector2(500, 0);
             Check(!FightCoordinator.Evade(p).Apply, "non-intersecting projectile caused idle movement");
+            p.controlLeft = p.controlRight = p.controlJump = false;
+            p.gravity = .3f;
+            Collision.SolidTest = (position, _, _) => Math.Abs(position.X - p.position.X) > 1;
+            shot.Center = p.Center + new Microsoft.Xna.Framework.Vector2(0, 18);
+            shot.velocity = default;
+            FightCoordinator.Tick(p, true);
+            Check(p.controlJump, "a floor-level threat with both sides blocked did not start an evade jump");
+            Main.projectile = Array.Empty<Projectile>();
+            p.controlJump = false; p.velocity.Y = -4; p.jump = 10;
+            FightCoordinator.Tick(p, true);
+            Check(p.controlJump, "evasion released the jump while the native hold was still available");
+            p.controlJump = false; p.jump = 0; p.velocity = default; p.gravity = 0;
+            FightCoordinator.Tick(p, true);
+            Check(!p.controlJump, "evasion kept pressing jump after the native hold ended");
+            Collision.SolidTest = null;
+            var falling = new Projectile { active = true, hostile = true, damage = 140, width = 31, height = 31,
+                Center = p.Center + new Microsoft.Xna.Framework.Vector2(-20, -105), velocity = new(0, 1.5f) };
+            Main.projectile = new[] { falling };
+            p.controlLeft = p.controlRight = p.controlJump = false;
+            Check(!FightCoordinator.Evade(p).Apply, "linear control projectile unexpectedly intersected the player");
+            falling.type = Terraria.ID.ProjectileID.Boulder;
+            Check(FightCoordinator.Evade(p) is { Apply: true, Direction: > 0 },
+                "evasion failed to move before a falling boulder entered its linear horizon");
             Main.projectile = Array.Empty<Projectile>();
             var enemy = Main.npc[0]; enemy.active = true; enemy.damage = 20;
             enemy.position = p.Center + new Microsoft.Xna.Framework.Vector2(80 - enemy.width / 2f, -enemy.height / 2f);
@@ -792,8 +1062,9 @@ static class GatherTests
         {
             FightCoordinator.Stop();
             Main.projectile = oldShots; Main.npc = oldNpcs;
-            p.position = oldPosition; p.velocity = oldVelocity; p.gravity = oldGravity; Manual.On = oldManual;
+            p.position = oldPosition; p.velocity = oldVelocity; p.gravity = oldGravity; p.jump = oldJump; Manual.On = oldManual;
             Dodge.Enabled = oldDodge; Collision.SolidTest = null; Collision.HurtTest = null;
+            CombatForecast.ReservesRoutePrefix = oldPrefix;
         }
         Console.WriteLine("PASS: NPC evasion reacts to hostile trajectories, avoids blocked movement and ignores friendly or distant shots");
     }
@@ -939,9 +1210,41 @@ static class GatherTests
             Main.npc[1].friendly = true; p.controlUseItem = false;
             FightCoordinator.Start(40, new[] { 2 }); FightCoordinator.Tick(p);
             Check(!p.controlUseItem, "target filter bypassed friendly NPC protection");
+            FightCoordinator.StartAction(40, new[] { 2 });
+            FightCoordinator.Tick(p);
+            Check(!FightCoordinator.IsActive && FightCoordinator.EndedWithoutTarget,
+                "agent attack with no actionable target retained its six-second wait");
+            Main.npc[1].friendly = false;
+            FightCoordinator.StartAction(40, new[] { 2 });
+            FightCoordinator.Tick(p);
+            Check(FightCoordinator.IsActive && !FightCoordinator.EndedWithoutTarget && p.controlUseItem,
+                "agent attack did not continue when a viable target was present");
         }
         finally { FightCoordinator.Stop(); p.inventory[0] = oldWeapon; Main.npc[0] = oldA; Main.npc[1] = oldB; p.controlUseItem = false; }
         Console.WriteLine("PASS: production NPC attack filters target types, preserves ordinary selection and refuses friendly targets");
+    }
+
+    sealed class AlternativeCombatWorld : IGatherWorld
+    {
+        public bool AllBlocked;
+        public List<string> Actions = new();
+        bool killed, picked;
+        public Task<JsonObject> Observe(CancellationToken token)
+        {
+            JsonObject Source(string id, string kind, int who) => new() { ["id"] = id, ["kind"] = kind,
+                ["item_type"] = 20, ["who"] = who, ["npc_type"] = 42, ["distance"] = (float)who };
+            return Task.FromResult(new JsonObject { ["counts"] = new JsonObject { ["20"] = picked ? 1 : 0 },
+                ["candidates"] = new JsonArray(Source("npc:1", "npc", 1), Source(killed ? "drop:2" : "npc:2", killed ? "drop" : "npc", 2)) });
+        }
+        public Task<JsonObject> Act(JsonObject candidate, CancellationToken token)
+        {
+            string id = candidate["id"].ToString(); Actions.Add(id);
+            if (id == "npc:1" || AllBlocked) return Task.FromResult(new JsonObject { ["outcome"] = "combat_obstructed" });
+            if (candidate["kind"].ToString() == "drop") picked = true;
+            else killed = true;
+            return Task.FromResult(new JsonObject());
+        }
+        public Task Stop(CancellationToken token) => Task.CompletedTask;
     }
 
     sealed class CombatProgressWorld : IGatherWorld
@@ -989,11 +1292,13 @@ static class GatherTests
         public bool Gain = true, Drop, Empty, Dead, WaitForever, Unsafe, Ambiguous, Obstructed, NavigationStalled, CollectionStalled, OutsideMiningRange;
         public bool LostMiningReach, RecoverOnRetry, PickupBlocked, FullDuringAction, TypeSpaceBlocked;
         public bool FarEnemy, EnemyApproaches, FirstNavigationStalled;
-        public int MiningDamage;
+        public bool NavigationIsolated;
+        public int MiningDamage, DesertDestinations;
         public CancellationTokenSource Cancel;
         public int Stops;
         readonly Dictionary<int, int> counts = new() { [10] = 0, [20] = 0 };
         public readonly List<string> Actions = new();
+        public bool PickupDeferred;
         public Task<JsonObject> Observe(CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
@@ -1012,9 +1317,14 @@ static class GatherTests
         public async Task<JsonObject> Act(JsonObject candidate, CancellationToken token)
         {
             Actions.Add(candidate["kind"].ToString());
+            if (PickupDeferred) return new JsonObject { ["outcome"] = "pickup_deferred" };
             if (FullDuringAction) return new JsonObject { ["outcome"] = "inventory_full", ["item_type"] = candidate["item_type"].DeepClone() };
             Cancel?.Cancel(); token.ThrowIfCancellationRequested();
             if (WaitForever) await Task.Delay(Timeout.Infinite, token);
+            if (Actions.Count <= DesertDestinations) return new JsonObject { ["error"] = "cannot_reach_collect_target",
+                ["navigation"] = new JsonObject { ["error"] = "early_underground_desert_destination" } };
+            if (NavigationIsolated) return new JsonObject { ["error"] = "cannot_reach_collect_target",
+                ["navigation"] = new JsonObject { ["outcome"] = "no_route", ["error"] = "navigation_goal_isolated" } };
             if (NavigationStalled || FirstNavigationStalled && Actions.Count == 1) return new JsonObject { ["error"] = "cannot_reach_collect_target",
                 ["navigation"] = new JsonObject { ["outcome"] = "no_progress", ["reason"] = "local_oscillation" } };
             if (CollectionStalled) return new JsonObject { ["outcome"] = "no_progress", ["reason"] = "tool_weak" };
@@ -1023,7 +1333,7 @@ static class GatherTests
                     ["target"] = new JsonObject { ["has_tile"] = true, ["damage"] = MiningDamage } };
             if (OutsideMiningRange) return new JsonObject { ["error"] = "collect_target_out_of_mining_range",
                 ["x"] = 10, ["y"] = 0, ["navigation"] = new JsonObject { ["done"] = true, ["status"] = "done" } };
-            if (Obstructed) return new JsonObject { ["outcome"] = "combat_obstructed", ["target_x"] = 30, ["target_y"] = 20 };
+            if (Obstructed && candidate["kind"].ToString() == "npc") return new JsonObject { ["outcome"] = "combat_obstructed", ["target_x"] = 30, ["target_y"] = 20 };
             if (Unsafe) return new JsonObject { ["error"] = "cannot_reach_collect_target",
                 ["navigation"] = new JsonObject { ["outcome"] = "unsafe", ["error"] = "navigation_near_trap",
                     ["trap_tiles"] = new JsonArray(new JsonObject { ["x"] = 12, ["y"] = 34 }) } };

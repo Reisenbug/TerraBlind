@@ -10,6 +10,59 @@ static class WatchTests
 
     public static async Task Run()
     {
+        var feedback = new NativeAgent();
+        int start = AgentChat.Messages.Count;
+        feedback.RecordGoalStage(false, false, "life", "Gather life crystals");
+        feedback.RecordGoalStage(false, true, "life", "Gather life crystals");
+        feedback.RecordGoalStage(false, true, "life", "Gather life crystals");
+        feedback.RecordGoalStage(true, false, "life", "Gather life crystals");
+        feedback.RecordGoalStage(true, false, "life", "Gather life crystals");
+        feedback.RecordGoalStage(false, false, "life", "Gather life crystals");
+        Check(AgentChat.Messages.Count - start == 2, "a stationary respawn was announced as resumed work");
+        feedback.RecordGoalStage(false, true, "life", "Gather life crystals");
+        feedback.RecordGoalStage(false, true, "life", "Gather life crystals");
+        feedback.RecordGoalStage(false, true, "craft", "Craft the weapon");
+        Check(AgentChat.Messages.Skip(start).SequenceEqual(new[] { "Goal step · Gather life crystals",
+            "Died during the goal.", "Back in action after respawn. Gather life crystals", "Goal step · Craft the weapon" }),
+            "goal feedback repeated a stage, missed a recovery or announced the wrong plan step");
+        AgentChat.Messages.RemoveRange(start, AgentChat.Messages.Count - start);
+
+        var alarm = new AgentWatch();
+        alarm.EnsureDefaults();
+        var warning = new JsonObject { ["upcoming_boss"] = new JsonObject { ["type"] = 4, ["surface_spawn_eligible"] = false } };
+        alarm.Observe(warning);
+        alarm.Observe(warning);
+        Check(alarm.HasAdvisories && !alarm.HasInterrupting && alarm.TacticalAdvisories().Count == 1,
+            "the spawn warning was lost, repeated or forcibly interrupted the current action");
+        alarm.Observe(new JsonObject { ["upcoming_boss"] = null });
+        Check(!alarm.HasPending, "an expired boss warning remained pending");
+
+        var lavaPlayer = new Terraria.Player { lavaWet = true };
+        lavaPlayer.buffType[0] = Terraria.ID.BuffID.ObsidianSkin;
+        lavaPlayer.buffTime[0] = 2701;
+        Check(NativeAgent.LavaProtectionWarning(lavaPlayer) == null, "lava protection warned before its alert window");
+        lavaPlayer.buffTime[0] = 2700;
+        var lavaEvidence = NativeAgent.LavaProtectionWarning(lavaPlayer);
+        Check(lavaEvidence?["expires_in_ticks"]?.GetValue<int>() == 2700 && lavaEvidence["in_lava"].GetValue<bool>(),
+            "lava protection warning omitted the measured deadline or contact state");
+        var lavaState = new JsonObject { ["lava_protection_warning"] = lavaEvidence };
+        alarm.Observe(lavaState); alarm.Observe(lavaState);
+        Check(alarm.PendingCount == 1 && alarm.HasAdvisories && !alarm.HasInterrupting,
+            "lava protection did not warn once while leaving current input running");
+        lavaPlayer.lavaWet = false;
+        alarm.Observe(new JsonObject { ["lava_protection_warning"] = NativeAgent.LavaProtectionWarning(lavaPlayer) });
+        Check(!alarm.HasPending, "leaving the hazard did not clear the old warning");
+
+        JsonObject Stock(int units) => new() { ["ammo_supply"] = new JsonObject { ["weapon_type"] = 51, ["units"] = units } };
+        alarm.Observe(Stock(20)); alarm.Observe(Stock(19));
+        Check(alarm.PendingCount == 1 && alarm.HasAdvisories && !alarm.HasInterrupting,
+            "low ammo was not notified once without interrupting the action");
+        alarm.Observe(Stock(0));
+        Check(alarm.PendingCount == 1 && alarm.Pending()["events"][0]["evidence"]["units"].GetValue<int>() == 0,
+            "empty ammunition retained stale stock evidence");
+        alarm.Observe(Stock(100));
+        Check(!alarm.HasPending, "restocked ammunition retained an old warning");
+
         var healthWatch = new AgentWatch();
         healthWatch.EnsureDefaults();
         foreach (int hp in new[] { 100, 80, 30 })
@@ -72,6 +125,31 @@ static class WatchTests
         recovery.Record("find_tiles", new JsonObject { ["name"] = "Heart" }, "{\"tiles\":[{\"x\":1,\"y\":2}]}");
         Check(recovery.Snapshot()["latest"] == null && !recovery.Exhausted, "corrected query retained stale failure");
         Console.WriteLine("PASS: recovery deduplicates wake requests, bounds identical failures and clears corrected query evidence");
+        recovery.Reset();
+        recovery.Record("gather", new JsonObject { ["count"] = 2 }, "{\"ok\":false,\"outcome\":\"ambiguous_tile_name\",\"source_error\":{\"error\":\"ambiguous_tile_name\",\"name_candidates\":[{\"internal\":\"ActualPlant\"}]}}");
+        Check(recovery.Snapshot()["latest"]["evidence"]["source_error"]["name_candidates"][0]["internal"].ToString() == "ActualPlant",
+            "gather source correction disappeared from recovery input");
+        recovery.Record("gather", new JsonObject { ["count"] = 2 }, "{\"ok\":true}");
+        Check(recovery.Snapshot()["latest"] == null && recovery.Snapshot()["failure_history"].AsArray().Count == 1,
+            "a later success erased past strategy evidence");
+        for (int i = 0; i < 8; i++)
+            recovery.Record("nav_to", new JsonObject { ["x"] = i, ["y"] = 5 }, "{\"done\":false,\"status\":\"failed\",\"reason\":\"blocked\"}");
+        var failures = recovery.Snapshot()["failure_history"].AsArray();
+        Check(failures.Count == 4 && failures[0]["args"]["x"].GetValue<int>() == 4,
+            "failure memory lost recency or grew without bound");
+        recovery.Record("nav_to", new JsonObject { ["x"] = 7, ["y"] = 5 }, "{\"error\":\"blocked\"}");
+        Check(recovery.Snapshot()["failure_history"].AsArray().Count == 4
+            && recovery.Snapshot()["failure_history"][3]["attempts"].GetValue<int>() == 2,
+            "same failed strategy duplicated history instead of updating its count");
+        recovery.Reset();
+        for (int i = 0; i < 4; i++)
+            recovery.Record("nav_to", new JsonObject { ["x"] = i, ["instructions"] = new string('x', 4000) },
+                new JsonObject { ["error"] = "blocked", ["detail"] = new string('y', 10000) }.ToJsonString());
+        Check(recovery.Snapshot()["failure_history"].ToJsonString().Length < 10000
+            && recovery.Snapshot()["latest"]["evidence"]["detail"].ToString().Length == 10000,
+            "history bloated default context or truncated current repair evidence");
+        recovery.Reset();
+        Console.WriteLine("PASS: recovery retains bounded failed strategies and nested source evidence across later queries");
         var watch = new AgentWatch();
         var config = JsonNode.Parse("{\"events\":[\"nearby_chest\",\"action_finished\",\"low_health\"]}").AsObject();
         watch.Configure(config);
@@ -109,6 +187,14 @@ static class WatchTests
         watch.Reset(); Check(!watch.Armed && !watch.HasPending && watch.Snapshot()["history"].AsArray().Count == 0,
             "task scope leaked events or state");
         Console.WriteLine("PASS: opportunity wakes stay bounded while required script decisions remain available");
+
+        var busyWatch = new AgentWatch();
+        for (int i = 0; i < 4; i++)
+            busyWatch.Request("route needs review", new JsonObject { ["terrain"] = new string('x', 12000) });
+        var configuration = busyWatch.Summary(configurationOnly: true);
+        Check(configuration.ToJsonString().Length < 2000 && configuration["pending_count"].GetValue<int>() == 4
+            && busyWatch.Take()[0]["reported_evidence"]["terrain"].GetValue<string>().Length == 12000,
+            "watch configuration replayed large event evidence or discarded it");
 
         watch.EnsureDefaults();
         state["hp"] = 100;
@@ -170,6 +256,13 @@ static class WatchTests
         Check(navigation.Observe(0, 0, 0, 1000, terrain) == null
             && navigation.Observe(7.9, 0, 0, 1000, terrain) == null, "execution grace interrupted");
         Check(navigation.Observe(8, 0, 0, 1000, terrain)?["reason"]?.ToString() == "stationary", "stationary execution retained the former thirty-second minimum");
+        navigation = new NavigationProgress(requireApproach: true);
+        navigation.Observe(0, 0, 0, 1000, terrain);
+        navigation.Observe(4, 0, 0, 1000, terrain);
+        navigation.Pause(4);
+        Check(navigation.Observe(24, 0, 0, 1000, terrain) == null
+            && navigation.Observe(28, 0, 0, 1000, terrain)?["reason"]?.ToString() == "stationary",
+            "same-target restart discarded accumulated stall time or counted the pause");
         navigation = new NavigationProgress();
         navigation.Observe(0, 0, 0, 1000, terrain);
         navigation.Observe(25, 100, 0, 900, terrain);
@@ -201,6 +294,19 @@ static class WatchTests
             Check(navigation.Observe(i, i * 3, 0, 1000 - i * 3, terrain) == null,
                 "slow movement toward the target was treated as local oscillation");
         Console.WriteLine("PASS: bounded oscillation yields early while slow forward progress continues");
+        navigation = new NavigationProgress(requireApproach: true);
+        var detourCosts = new[] { 6322, 5428, 5345, 4676, 3373, 3349 };
+        for (int i = 0; i < detourCosts.Length; i++)
+            Check(navigation.Observe(i * 7, i * 48, 0, 1372 + i * 9, terrain, routeCost: detourCosts[i]) == null,
+                "a real decrease in route cost failed to preserve a detour away from the destination");
+        for (int i = 1; i <= 5; i++)
+        {
+            var stagnant = navigation.Observe(35 + i * 6, (5 + i) * 48, 0, 1420 + i * 9, terrain, routeCost: 3373);
+            Check(i < 5 ? stagnant == null : stagnant?["reason"]?.ToString() == "moving_without_route_progress"
+                && stagnant["best_route_cost"]?.GetValue<int>() == 3349,
+                "movement without new distance or route-cost progress failed to expire");
+        }
+        Console.WriteLine("PASS: measured cave detour continues while route cost drops, then stops on no progress");
 
         int effects = 0;
         var progress = new ScriptProgress();

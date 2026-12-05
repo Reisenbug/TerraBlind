@@ -2,10 +2,13 @@ using System;
 using System.Collections.Concurrent;
 using System.Net;
 using System.Text;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Xna.Framework;
 using Terraria;
+using Terraria.DataStructures;
+using Terraria.ID;
 using Terraria.ModLoader;
 
 namespace TerraBlind
@@ -68,6 +71,107 @@ namespace TerraBlind
 		// 掏箱子前要腾几格。箱子 40 格但大多是零头,腾太多等于把建材白删了
 		const int LootRoom = 8;
 		private static volatile bool _quickHealRequested;
+
+		internal static JsonObject InteractAt(int x, int y)
+		{
+			var p = Main.LocalPlayer;
+			if (p == null || !p.active || p.dead || Main.gameMenu)
+			{
+				LastInteract = "no_living_player";
+				return new JsonObject { ["error"] = LastInteract, ["outcome"] = LastInteract };
+			}
+			if (!WorldGen.InWorld(x, y) || !Main.tile[x, y].HasUnactuatedTile)
+				return FinishInteraction(x, y, -1, "no_interactable_tile");
+			int type = Main.tile[x, y].TileType;
+			if (Main.gamePaused || Main.mapFullscreen)
+				return FinishInteraction(x, y, -1, "world_interaction_unavailable");
+			if (!TileID.Sets.BasicChest[type] && !TileID.Sets.BasicDresser[type]
+				&& type is not (TileID.FakeContainers or TileID.FakeContainers2))
+				return InteractWithTile(p, x, y);
+			var anchor = Terraria.ObjectData.TileObjectData.TopLeft(x, y);
+			int chest = TreasureGrab.OpenAt(x, y, out string reason);
+			return FinishInteraction(anchor.X >= 0 ? anchor.X : x, anchor.Y >= 0 ? anchor.Y : y,
+				chest, chest >= 0 ? "opened" : reason);
+		}
+
+		static JsonObject FinishInteraction(int x, int y, int chest, string outcome)
+		{
+			LastInteract = outcome;
+			var result = new JsonObject { ["outcome"] = outcome, ["x"] = x, ["y"] = y, ["chest"] = chest };
+			if (outcome == "pending") result["world_id"] = Main.worldID;
+			if (chest < 0 && outcome != "pending") result["error"] = outcome;
+			return result;
+		}
+
+		static JsonObject InteractWithTile(Player p, int x, int y)
+		{
+			if (!p.IsInTileInteractionRange(x, y, TileReachCheckSettings.Simple))
+				return FinishInteraction(x, y, -1, "out_of_reach");
+			(int Type, int FrameX, int FrameY, bool Actuated) TileState()
+			{
+				var tile = Main.tile[x, y];
+				return (tile.HasTile ? tile.TileType : -1, tile.TileFrameX, tile.TileFrameY, tile.IsActuated);
+			}
+			var tileBefore = Main.tile[x, y];
+			var before = TileState();
+			int doorTarget = TileLoader.OpenDoorID(tileBefore);
+			bool openingDoor = doorTarget >= 0;
+			if (!openingDoor) doorTarget = TileLoader.CloseDoorID(tileBefore);
+			int storage = p.chest;
+			bool wasMounted = p.mount.Active && p.mount.Cart;
+			var input = (p.tileInteractAttempted, p.releaseUseTile, p.tileInteractionHappened, Main.mouseRightRelease);
+			bool handled;
+			try
+			{
+				p.tileInteractAttempted = p.releaseUseTile = Main.mouseRightRelease = true;
+				p.tileInteractionHappened = false;
+				p.TileInteractionsCheck(x, y);
+				handled = p.tileInteractionHappened;
+			}
+			finally { (p.tileInteractAttempted, p.releaseUseTile, p.tileInteractionHappened, Main.mouseRightRelease) = input; }
+			var after = TileState();
+			bool doorShifted = doorTarget >= 0 && !openingDoor && after.Type < 0 && x > 0 && x < Main.maxTilesX - 1
+				&& (Main.tile[x - 1, y].HasTile && Main.tile[x - 1, y].TileType == doorTarget
+					|| Main.tile[x + 1, y].HasTile && Main.tile[x + 1, y].TileType == doorTarget);
+			if (doorTarget >= 0 && after.Type != doorTarget && !doorShifted)
+				return FinishInteraction(x, y, -1, "door_state_unchanged");
+			if (!handled && before == after && storage == p.chest)
+				return FinishInteraction(x, y, -1, "interaction_not_observed");
+			string outcome = doorTarget >= 0 ? openingDoor ? "door_opened" : "door_closed"
+				: storage != p.chest && p.chest < -1 ? "storage_opened"
+				: before.Type == TileID.MinecartTrack ? wasMounted ? "already_mounted" : "pending_minecart"
+				: before != after ? "tile_changed" : "handled";
+			LastInteract = outcome;
+			return new JsonObject { ["outcome"] = outcome, ["x"] = x, ["y"] = y, ["target_type"] = before.Type,
+				["tile_type_after"] = after.Type, ["container"] = p.chest, ["world_id"] = Main.worldID,
+				["frame_before"] = new JsonArray(before.FrameX, before.FrameY),
+				["frame_after"] = new JsonArray(after.FrameX, after.FrameY),
+				["verified"] = outcome is not ("handled" or "pending_minecart") };
+		}
+
+		internal static JsonObject LootOpenChest(bool makeRoom = false)
+		{
+			var p = Main.LocalPlayer;
+			if (p == null || !p.active || p.dead) return new JsonObject { ["error"] = "no_living_player" };
+			int chest = p.chest;
+			var contents = chest switch
+			{
+				-2 => p.bank.item, -3 => p.bank2.item, -4 => p.bank3.item, -5 => p.bank4.item,
+				>= 0 when chest < Main.chest.Length => Main.chest[chest]?.item,
+				_ => null
+			};
+			if (contents == null) return new JsonObject { ["error"] = "no_open_chest" };
+			int before = 0;
+			foreach (var item in contents) if (!item.IsAir) before += item.stack;
+			if (makeRoom) KeepList.MakeRoom(LootRoom);
+			Terraria.UI.ChestUI.LootAll();
+			Recipe.FindRecipes();
+			int remaining = 0, stacks = 0;
+			foreach (var item in contents)
+				if (!item.IsAir) { remaining += item.stack; stacks++; }
+			return new JsonObject { ["ok"] = true, ["outcome"] = remaining > 0 ? "partial" : "looted",
+				["chest"] = chest, ["transferred_items"] = before - remaining, ["remaining_stacks"] = stacks };
+		}
 
 		private static string Prefix
 		{
@@ -156,20 +260,12 @@ namespace TerraBlind
 			}
 			while (_interactQueue.TryDequeue(out var tile))
 			{
-				// 开箱那一套(归一锚点/陷阱箱/锁/占用)只有 TreasureGrab.OpenAt 一份
-				// 这儿原来自己抄了一遍,两份判据各改各的迟早分叉。
-				LastInteract = TreasureGrab.OpenAt(tile.tx, tile.ty, out string iw) >= 0 ? "opened" : iw;
+				InteractAt(tile.tx, tile.ty);
 			}
 			if (_lootAllRequested)
 			{
 				_lootAllRequested = false;
-				if (Main.LocalPlayer.chest != -1)
-				{
-					// 背包满了 LootAll 会把塞不下的【原样写回箱子】。人走了,东西还在里面。
-					// 掏之前先按清单删掉没用的:一箱最多 40 件,腾够就不会漏
-					KeepList.MakeRoom(LootRoom);
-					Terraria.UI.ChestUI.LootAll();
-				}
+				LootOpenChest(makeRoom: true);
 			}
 			if (_quickHealRequested)
 			{
@@ -193,6 +289,13 @@ namespace TerraBlind
 
 		public override void OnWorldUnload()
 		{
+			lock (_ddLock)
+			{
+				_ddKey = null;
+				_ddCache = null;
+				_mainDescentCache.Clear();
+				_ddWorldVersion++;
+			}
 			if (!Config.I.AiClient) Unload();
 		}
 
@@ -871,88 +974,6 @@ namespace TerraBlind
 				StateSpacePlanner.RequestTestAction(aName, aDir);
 				body = $"{{\"ok\":true,\"name\":\"{aName}\",\"dir\":{aDir}}}";
 			}
-			else if (path == "/craft")
-			{
-				string reqBody;
-				reqBody = payload;
-				var rb = reqBody.Replace(" ", "");
-				var idMatch = System.Text.RegularExpressions.Regex.Match(rb, "\"item_id\":(\\d+)");
-				var nameMatch = System.Text.RegularExpressions.Regex.Match(reqBody, "\"item_name\"\\s*:\\s*\"([^\"]+)\"");
-				var amtMatch = System.Text.RegularExpressions.Regex.Match(rb, "\"amount\":(\\d+)");
-				int amount = amtMatch.Success ? int.Parse(amtMatch.Groups[1].Value) : 1;
-				// 先刷配方表:vanilla 只在背包 UI 那条路上刷,传送直达地狱时表是空的
-				Main.LocalPlayer.AdjTiles();
-				Recipe.FindRecipes();
-				int targetId = -1;
-				if (idMatch.Success)
-					targetId = int.Parse(idMatch.Groups[1].Value);
-				else if (nameMatch.Success)
-				{
-					// 游戏是中文的,createItem.Name 返回中文,而 LLM 只会说英文名。只认显示名英文一发必失败。
-					// 所以再认 ItemID 的字段名(不随语言变),去掉空格,"Work Bench"→WorkBench。
-					string rawName = nameMatch.Groups[1].Value;
-					string targetName = rawName.ToLowerInvariant();
-					int byInternal = -1;
-					{
-						string key = rawName.Replace(" ", "");
-						foreach (var nm in new[] { rawName, key })
-						{
-							if (Terraria.ID.ItemID.Search.ContainsName(nm))
-							{ byInternal = Terraria.ID.ItemID.Search.GetId(nm); break; }
-						}
-					}
-					for (int ri = 0; ri < Main.numAvailableRecipes; ri++)
-					{
-						var r = Main.recipe[Main.availableRecipe[ri]];
-						if ((r.createItem.Name ?? "").ToLowerInvariant() == targetName
-							|| (byInternal >= 0 && r.createItem.type == byInternal))
-						{
-							targetId = r.createItem.type;
-							break;
-						}
-					}
-				}
-				if (targetId < 0)
-				{
-					var sb2 = new System.Text.StringBuilder();
-					sb2.Append("{\"error\":\"item_not_found\",\"name_matched\":").Append(nameMatch.Success.ToString().ToLower());
-					sb2.Append(",\"available_count\":").Append(Main.numAvailableRecipes);
-					// 背包满时游戏不把任何配方算作 available,available_count=0 看着像"没材料"
-					sb2.Append(",\"free_slots\":").Append(FreeSlots());
-					sb2.Append(",\"raw_name\":\"").Append(nameMatch.Success ? nameMatch.Groups[1].Value : "").Append("\"");
-					sb2.Append(",\"available_names\":[");
-					for (int ri = 0; ri < Main.numAvailableRecipes; ri++)
-					{
-						if (ri > 0) sb2.Append(',');
-						// 中文名(显示)和内部名(英文,可直接回传)一起给,LLM 失败一次就知道该发什么
-					var cr = Main.recipe[Main.availableRecipe[ri]].createItem;
-					string inm = Terraria.ID.ItemID.Search.ContainsId(cr.type) ? Terraria.ID.ItemID.Search.GetName(cr.type) : "";
-					sb2.Append('"').Append(JsonEsc(cr.Name ?? ""));
-					if (inm.Length > 0) sb2.Append('/').Append(JsonEsc(inm));
-					sb2.Append('"');
-					}
-					sb2.Append("]}");
-					body = sb2.ToString();
-					status = 400;
-				}
-				else
-				{
-					int crafted = CraftCoordinator.Craft(targetId, amount);
-					// crafted 只数真进背包的。要了 96 个只进来 0 个也是失败。以前报 ok:true crafted:96,
-					// 库存却是 0,错要到下一步才炸出来。
-					string extra = ",\"wanted\":" + amount
-						+ ",\"overflow\":" + CraftCoordinator.LastOverflow
-						+ ",\"stop\":\"" + JsonEsc(CraftCoordinator.LastStop) + "\""
-						+ ",\"free_slots\":" + FreeSlots();
-					if (crafted >= amount)
-						body = "{\"ok\":true,\"crafted\":" + crafted + extra + "}";
-					else if (crafted > 0)
-						body = "{\"ok\":false,\"error\":\"partial\",\"crafted\":" + crafted + extra + "}";
-					else
-						body = "{\"ok\":false,\"error\":\"" + (CraftCoordinator.LastStop == "inventory_full" ? "inventory_full" : "not_available")
-							 + "\",\"crafted\":0,\"item_id\":" + targetId + extra + "}";
-				}
-			}
 			else if (path == "/recipe_tree")
 			{
 				// 把目标递归展开到叶子:要去世界上弄到哪些东西、按什么顺序合成、要哪些台子。
@@ -1008,10 +1029,11 @@ namespace TerraBlind
 						found++;
 						string inm = Terraria.ID.ItemID.Search.ContainsId(r.createItem.type)
 							? Terraria.ID.ItemID.Search.GetName(r.createItem.type) : "";
+						bool canCraft = available.Contains(ri);
 						sbr.Append("{\"makes\":\"").Append(JsonEsc(r.createItem.Name ?? ""))
 						   .Append("\",\"internal\":\"").Append(JsonEsc(inm))
 						   .Append("\",\"amount\":").Append(r.createItem.stack)
-						   .Append(",\"can_craft_now\":").Append(available.Contains(ri) ? "true" : "false")
+						   .Append(",\"can_craft_now\":").Append(canCraft ? "true" : "false")
 						   .Append(",\"ingredients\":[");
 						for (int k = 0; k < r.requiredItem.Count; k++)
 						{
@@ -1031,7 +1053,8 @@ namespace TerraBlind
 								? Terraria.ID.ItemID.Search.GetName(ing.type) : "";
 							sbr.Append("{\"name\":\"").Append(JsonEsc(ing.Name ?? ""))
 							   .Append("\",\"internal\":\"").Append(JsonEsc(iinm))
-							   .Append("\",\"need\":").Append(ing.stack)
+							   .Append("\",\"type\":").Append(ing.type)
+							   .Append(",\"need\":").Append(ing.stack)
 							   .Append(",\"have\":").Append(have + inVoidBag)
 							   .Append(",\"in_inventory\":").Append(have)
 							   .Append(",\"in_void_bag\":").Append(inVoidBag).Append('}');
@@ -1068,7 +1091,21 @@ namespace TerraBlind
 							}
 							sbr.Append("],\"total\":").Append(mk.Count).Append('}');
 						}
-						sbr.Append("]}");
+						sbr.Append(']');
+						if (r.Conditions.Count > 0)
+						{
+							sbr.Append(",\"conditions\":[");
+							for (int k = 0; k < r.Conditions.Count; k++)
+							{
+								if (k > 0) sbr.Append(',');
+								var condition = r.Conditions[k];
+								sbr.Append("{\"key\":\"").Append(JsonEsc(condition.Description.Key))
+								   .Append("\",\"description\":\"").Append(JsonEsc(condition.Description.Value))
+								   .Append("\",\"met\":").Append(canCraft || condition.IsMet() ? "true" : "false").Append('}');
+							}
+							sbr.Append(']');
+						}
+						sbr.Append('}');
 					}
 					sbr.Append("],\"found\":").Append(found).Append('}');
 					body = sbr.ToString();
@@ -2133,7 +2170,8 @@ namespace TerraBlind
 					bool reach = System.Text.RegularExpressions.Regex.IsMatch(rb, "\"reach\":true");
 					var nmode = stand ? RecedingNav.Mode.Stand : reach ? RecedingNav.Mode.Reach
 						: exact ? RecedingNav.Mode.Mine : RecedingNav.Mode.Snap;
-					RecedingNav.Start(int.Parse(gxM.Groups[1].Value), int.Parse(gyM.Groups[1].Value), nmode);
+					bool avoidPlates = System.Text.RegularExpressions.Regex.IsMatch(rb, "\"avoid_pressure_plates\":true");
+					RecedingNav.Start(int.Parse(gxM.Groups[1].Value), int.Parse(gyM.Groups[1].Value), nmode, avoidPlates);
 					body = "{\"ok\":true}";
 				}
 			}
@@ -2865,7 +2903,8 @@ namespace TerraBlind
 				int fx = Get("from_x", ph != null ? ActExecutor.OriginCx(ph) : 0);
 				int fy = Get("from_y", ph != null ? ActExecutor.OriginCy(ph) : 0);
 				int w = Get("w", 21), h = Get("h", 10), range = Get("range", 200);
-				bool fnd = Predicates.ScanHouse(fx, fy, w, h, range, out int hx2, out int hy2, out int sc2);
+				bool fnd = Predicates.ScanHouse(fx, fy, w, h, range, out int hx2, out int hy2, out int sc2,
+					minX: Get("min_x", 1), maxX: Get("max_x", Main.maxTilesX - 2), maxLadder: Get("max_ladder", int.MaxValue));
 				var sbh = new System.Text.StringBuilder();
 				sbh.Append("{\"found\":").Append(fnd ? "true" : "false");
 				sbh.Append(",\"from\":[").Append(fx).Append(',').Append(fy).Append(']');
@@ -3057,6 +3096,7 @@ namespace TerraBlind
 		// signature tiles that identify a biome, shared by /find_biome and /find_descent
 		static ushort[] BiomeSig(string biome) => biome switch
 		{
+			"forest" => new[] { Terraria.ID.TileID.Grass },
 			"jungle" => new[] { Terraria.ID.TileID.JungleGrass },
 			"snow" or "ice" or "tundra" => new[] { Terraria.ID.TileID.SnowBlock, Terraria.ID.TileID.IceBlock },
 			"desert" => new[] { Terraria.ID.TileID.Sandstone, Terraria.ID.TileID.HardenedSand },
@@ -3195,17 +3235,11 @@ namespace TerraBlind
 
 		// 地表线 S(x) + 从地狱往上 flood,H 最小的地表格就是最便宜的入口。
 		// 按 biome 签名缓存:它和建场同量级(秒级),盖房前后各调一次就是两次同步卡顿
-		static ushort[] _ddKey;
+		static string _ddKey, _ddWhy;
 		static DescentData _ddCache;
-		static string _ddWhy = "";
+		static readonly System.Collections.Generic.Dictionary<string, (int cost, System.Collections.Generic.List<(int x, int y)> line)> _mainDescentCache = new();
+		static int _ddWorldVersion;
 		static readonly object _ddLock = new object();
-
-		static bool SameSig(ushort[] a, ushort[] b)
-		{
-			if (a == null || b == null || a.Length != b.Length) return false;
-			for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;
-			return true;
-		}
 
 		// 后台算好的路线结果,按【biome + 原始请求体】认领 --- 请求体带着 dig_max 这些参数,
 		// 参数不同就是另一条路线,不能混用。取走即清:地形会变,一份结果只服务一次。
@@ -3326,27 +3360,7 @@ namespace TerraBlind
 		}
 
 		static System.Collections.Generic.List<(int x, int y)> MainDescentLine(DescentData data)
-		{
-			var line = new System.Collections.Generic.List<(int x, int y)>();
-			var seen = new System.Collections.Generic.HashSet<(int, int)>();
-			var cell = (x: data.EntX, y: data.EntY);
-			for (int step = 0; step < 20000 && seen.Add(cell); step++)
-			{
-				line.Add(cell);
-				if (data.Field.TryGetValue(cell, out int cost) && cost == 0) break;
-				int bestCost = int.MaxValue;
-				var best = cell;
-				foreach (var (dx, dy) in new[] { (1, 0), (-1, 0), (0, 1), (0, -1) })
-				{
-					var next = (x: cell.x + dx, y: cell.y + dy);
-					if (data.Field.TryGetValue(next, out int value) && value < bestCost)
-					{ bestCost = value; best = next; }
-				}
-				if (best == cell) break;
-				cell = best;
-			}
-			return line;
-		}
+			=> MazeWand.TraceDescent(data.Field, data.EntX, data.EntY);
 
 		static System.Text.Json.Nodes.JsonObject MainDescentRoute(System.Text.Json.Nodes.JsonObject request)
 		{
@@ -3355,16 +3369,34 @@ namespace TerraBlind
 			int offset = request["offset"]?.GetValue<int>() ?? 0;
 			int limit = request["limit"]?.GetValue<int>() ?? 256;
 			if (offset < 0 || limit < 1 || limit > 512) return new() { ["error"] = "invalid_route_page" };
-			var data = ComputeDescent(sig, out string why);
-			if (data == null) return new() { ["found"] = false, ["reason"] = why };
-			var line = MainDescentLine(data);
+			string key = string.Join(",", sig);
+			(int cost, System.Collections.Generic.List<(int x, int y)> line) cached;
+			int worldVersion;
+			lock (_ddLock)
+			{
+				_mainDescentCache.TryGetValue(key, out cached);
+				worldVersion = _ddWorldVersion;
+			}
+			if (cached.line == null)
+			{
+				var data = ComputeDescent(sig, out string why);
+				if (data == null) return new() { ["found"] = false, ["reason"] = why };
+				var traced = (data.Cost, MainDescentLine(data));
+				if (traced.Item2.Count == 0) return new() { ["found"] = false, ["reason"] = "no_route" };
+				lock (_ddLock)
+				{
+					if (worldVersion != _ddWorldVersion) return new() { ["found"] = false, ["reason"] = "world_changed" };
+					if (!_mainDescentCache.TryGetValue(key, out cached)) _mainDescentCache[key] = cached = traced;
+				}
+			}
+			var line = cached.line;
 			var points = new System.Text.Json.Nodes.JsonArray();
 			for (int i = offset; i < line.Count && i < offset + limit; i++)
 				points.Add(new System.Text.Json.Nodes.JsonArray(line[i].x, line[i].y));
 			return new()
 			{
-				["found"] = true, ["line_kind"] = "main_descent", ["cost"] = data.Cost,
-				["entrance"] = new System.Text.Json.Nodes.JsonObject { ["x"] = data.EntX, ["y"] = data.EntY },
+				["found"] = true, ["line_kind"] = "main_descent", ["cost"] = cached.cost,
+				["entrance"] = new System.Text.Json.Nodes.JsonObject { ["x"] = line[0].x, ["y"] = line[0].y },
 				["hell_x"] = line[^1].x, ["hell_y"] = line[^1].y,
 				["line"] = points, ["line_len"] = line.Count, ["line_offset"] = offset,
 				["next_offset"] = offset + points.Count < line.Count ? System.Text.Json.Nodes.JsonValue.Create(offset + points.Count) : null
@@ -3377,6 +3409,7 @@ namespace TerraBlind
 					if (dd == null) return "{\"found\":false,\"reason\":\"" + JsonEsc(why) + "\"}";
 					else
 					{
+						int pickPower = MazeWand.BestPickPower();
 						_descentField = dd.Field;   // kept for /descent_h progress queries
 						// trace the line: strictly-descending greedy on H (Dijkstra guarantees every non-source cell
 						// has a lower-H neighbour, so this terminates at a hell source; coarse but always a real route)
@@ -3503,7 +3536,7 @@ namespace TerraBlind
 								int nDig = 0, nWalk = 0;
 								for (int i = 1; i < bpath.Count; i++)
 								{
-									int c = MazeWand.StepCostPublic(bpath[i - 1].Item1, bpath[i - 1].Item2, bpath[i].Item1, bpath[i].Item2);
+								int c = MazeWand.StepCostPublic(bpath[i - 1].Item1, bpath[i - 1].Item2, bpath[i].Item1, bpath[i].Item2, pickPower);
 									if (c > MazeWand.MaxMoveCost) nDig++; else nWalk++;
 								}
 								// 不在这儿判要不要:硬阈值会切出 199 进、201 不进的悬崖,而且这个判决在出发前就冻结了
@@ -3688,10 +3721,20 @@ namespace TerraBlind
 		}
 		static DescentData ComputeDescent(ushort[] sigTypes, out string failReason)
 		{
+			string key = string.Join(",", sigTypes);
+			int worldVersion;
 			lock (_ddLock)
-				if (SameSig(_ddKey, sigTypes)) { failReason = _ddWhy; return _ddCache; }
+			{
+				if (_ddKey == key) { failReason = _ddWhy; return _ddCache; }
+				worldVersion = _ddWorldVersion;
+			}
 			var r = ComputeDescentRaw(sigTypes, out string why);
-			lock (_ddLock) { _ddKey = sigTypes; _ddCache = r; _ddWhy = why; }
+			lock (_ddLock)
+			{
+				if (worldVersion != _ddWorldVersion) { failReason = "world_changed"; return null; }
+				if (_ddKey == key) { failReason = _ddWhy; return _ddCache; }
+				_ddKey = key; _ddCache = r; _ddWhy = why;
+			}
 			failReason = why;
 			return r;
 		}
@@ -3789,7 +3832,11 @@ namespace TerraBlind
 				if (!st.HasTile || !want.Contains(st.TileType)) continue;
 				cands++;
 				// the stand cell over a pit mouth is air, the field prices it; try one higher as fallback
-				if (!field.TryGetValue((ex, ey), out int h) && !field.TryGetValue((ex, ey - 1), out h)) continue;
+				if (!field.TryGetValue((ex, ey), out int h))
+				{
+					ey--;
+					if (!field.TryGetValue((ex, ey), out h)) continue;
+				}
 				if (h < bestH) { bestH = h; bestX = ex; bestY = ey; }
 			}
 			if (bestX < 0) { failReason = "no_route"; return null; }
@@ -3812,6 +3859,7 @@ namespace TerraBlind
 			if (Key("throw")) s.Throw = true;
 			if (Key("hook")) s.Hook = true;
 			if (Key("mount")) s.Mount = true;
+			if (Key("auto_select")) s.AutoSelect = true;
 			s.UseItem = System.Text.RegularExpressions.Regex.IsMatch(o, "\"use\":true");
 
 			var slotM = System.Text.RegularExpressions.Regex.Match(o, "\"slot\":(\\d+)");

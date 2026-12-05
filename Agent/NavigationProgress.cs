@@ -4,16 +4,81 @@ using System.Text.Json.Nodes;
 
 namespace TerraBlind;
 
+internal sealed class NavigationCycleGuard
+{
+    readonly record struct Edge((int, int) From, (int, int) Target);
+    readonly record struct Traversal(Edge Edge, (int, int) Landing, int Context);
+    readonly System.Collections.Generic.List<Traversal> path = new();
+    readonly System.Collections.Generic.Dictionary<Edge, int> blocked = new();
+
+    internal void Reset(bool keepBlocked = false)
+    {
+        path.Clear();
+        if (!keepBlocked) blocked.Clear();
+    }
+
+    internal bool TryGetBlockedContext((int, int) from, (int, int) target, out int context)
+        => blocked.TryGetValue(new Edge(from, target), out context);
+
+    internal bool Landed((int, int) from, (int, int) target, (int, int) landing, int context)
+    {
+        if (path.Count > 0 && path[^1].Landing != from) path.Clear();
+        var edge = new Edge(from, target);
+        if (landing == from) return false;
+        int repeated = path.FindLastIndex(step => step.Edge.From == landing);
+        if (repeated >= 0)
+        {
+            for (int i = repeated; i < path.Count; i++) blocked[path[i].Edge] = path[i].Context;
+            blocked[edge] = context;
+            while (blocked.Count > 512)
+            {
+                using var oldest = blocked.Keys.GetEnumerator();
+                oldest.MoveNext();
+                blocked.Remove(oldest.Current);
+            }
+            path.RemoveRange(repeated, path.Count - repeated);
+            return true;
+        }
+        path.Add(new Traversal(edge, landing, context));
+        if (path.Count > 16) path.RemoveAt(0);
+        return false;
+    }
+}
+
 public sealed class NavigationProgress
 {
     readonly Dictionary<int, long> tiles = new();
+    readonly bool requireApproach;
     bool initialized;
+    double? pausedAt;
     double anchorX, anchorY, localX, localY, bestDistance;
+    int? bestRouteCost;
     double lastMovement, lastLocalProgress, lastProgress;
 
-    public JsonObject Observe(double seconds, double x, double y, double distance, IReadOnlyDictionary<int, long> terrain, bool planning = false)
+    public NavigationProgress(bool requireApproach = false) => this.requireApproach = requireApproach;
+
+    internal void Pause(double seconds) => pausedAt ??= seconds;
+
+    public JsonObject Observe(double seconds, double x, double y, double distance, IReadOnlyDictionary<int, long> terrain,
+        bool planning = false, int? routeCost = null)
     {
-        if (planning) { initialized = false; return null; }
+        if (planning)
+        {
+            if (requireApproach) Pause(seconds);
+            else initialized = false;
+            return null;
+        }
+        if (pausedAt is double pause)
+        {
+            if (initialized)
+            {
+                double pausedSeconds = seconds - pause;
+                lastMovement += pausedSeconds;
+                lastLocalProgress += pausedSeconds;
+                lastProgress += pausedSeconds;
+            }
+            pausedAt = null;
+        }
         bool edited = false;
         foreach (var cell in terrain)
         {
@@ -23,6 +88,7 @@ public sealed class NavigationProgress
         if (!initialized)
         {
             initialized = true; anchorX = localX = x; anchorY = localY = y; bestDistance = distance;
+            bestRouteCost = routeCost;
             lastMovement = lastLocalProgress = lastProgress = seconds;
             return null;
         }
@@ -32,7 +98,16 @@ public sealed class NavigationProgress
         { localX = x; localY = y; lastLocalProgress = seconds; }
         if (distance <= bestDistance - 16)
         { bestDistance = distance; lastLocalProgress = lastProgress = seconds; }
-        if (edited) lastMovement = lastLocalProgress = lastProgress = seconds;
+        if (routeCost is int cost && (bestRouteCost == null || cost < bestRouteCost))
+        {
+            if (bestRouteCost != null) lastLocalProgress = lastProgress = seconds;
+            bestRouteCost = cost;
+        }
+        if (edited)
+        {
+            lastMovement = lastLocalProgress = seconds;
+            if (!requireApproach) lastProgress = seconds;
+        }
         string reason = null;
         if (seconds - lastMovement >= 8) reason = "stationary";
         else if (seconds - lastLocalProgress >= 8) reason = "local_oscillation";
@@ -40,6 +115,7 @@ public sealed class NavigationProgress
         return reason == null ? null : new JsonObject { ["outcome"] = "no_progress", ["reason"] = reason,
             ["elapsed_seconds"] = seconds, ["stationary_seconds"] = seconds - lastMovement,
             ["progress_idle_seconds"] = seconds - lastProgress, ["distance_pixels"] = distance,
+            ["route_cost"] = routeCost, ["best_route_cost"] = bestRouteCost,
             ["best_distance_pixels"] = bestDistance, ["pos"] = new JsonObject { ["x"] = x, ["y"] = y } };
     }
 }

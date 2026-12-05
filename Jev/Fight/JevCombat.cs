@@ -24,7 +24,7 @@ namespace TerraBlind
 		static int _sent, _failed;
 
 		public static string Stats => $"发了{_sent}次 失败{_failed}次 {(HasKey ? "key已加载" : "没有key")}";
-		public static bool HasKey => Key() != null;
+		public static bool HasKey => !string.IsNullOrWhiteSpace(DecisionBackend.Select().Key);
 
 		// 仓库根目录的 .env。【它进了 .gitignore 和 buildIgnore】,两边都要有否则会跟着发布
 		public static string EnvPath => System.IO.Path.Combine(ModSourceDir, ".env");
@@ -140,8 +140,8 @@ namespace TerraBlind
 		{
 			var done = _pending;
 			if (done != null) { _pending = null; Parse(done); }
-			string key = Key();
-			if (key != null && !_busy) Fire(key, Facts(p, tcx, tcy, dist, workBusy));
+			var backend = DecisionBackend.Select();
+			if (!string.IsNullOrWhiteSpace(backend.Key) && !_busy) Fire(backend, Facts(p, tcx, tcy, dist, workBusy));
 			// 结果还没回来就先用 baseline,绝不阻塞主线程
 			return _haveLast ? _last : _fallback.Decide(p, tcx, tcy, dist, workBusy);
 		}
@@ -155,7 +155,7 @@ namespace TerraBlind
 			 + ",\"enemies\":" + ThreatScan.Json(p, (int)(p.Center.X / 16f), (int)(p.Center.Y / 16f))
 			 + "}";
 
-		static void Fire(string key, string state)
+		static void Fire(DecisionBackend backend, string state)
 		{
 			_busy = true;
 			_sent++;
@@ -164,17 +164,15 @@ namespace TerraBlind
 			{
 				try
 				{
-					using var req = new HttpRequestMessage(HttpMethod.Post, Url);
-					req.Headers.Add("Authorization", "Bearer " + key);
-					req.Content = new StringContent(Body(state), Encoding.UTF8, "application/json");
-					var res = await _http.SendAsync(req);
+					using var req = backend.Request(Body(state));
+					using var res = await _http.SendAsync(req);
 					string txt = await res.Content.ReadAsStringAsync();
 					if (!res.IsSuccessStatusCode)
 					{
 						_failed++;
-						DiagLog.Write($"[jev] HTTP {(int)res.StatusCode} {txt.Substring(0, System.Math.Min(200, txt.Length))}");
+						DiagLog.Write($"[combat decision] {backend.Provider} HTTP {(int)res.StatusCode}");
 					}
-					else _pending = sw.ElapsedMilliseconds + "" + txt;
+					else _pending = sw.ElapsedMilliseconds + "" + backend.NormalizeResponse(txt);
 				}
 				catch (System.Exception e) { _failed++; DiagLog.Write($"[jev] 请求炸了 {e.GetType().Name} {e.Message}"); }
 				finally { _busy = false; }

@@ -46,6 +46,44 @@ public static class TerrainInspection
         return damage > 0 && Collision.CanTileHurt(tile.TileType, x, y, player) ? damage : 0;
     }
 
+    internal static bool BurnsOnContact(Player player, int x, int y)
+    {
+        var tile = Main.tile[x, y];
+        return tile.HasUnactuatedTile && TileID.Sets.TouchDamageHot[tile.TileType]
+            && Collision.CanTileHurt(tile.TileType, x, y, player);
+    }
+
+    internal static bool UndergroundDesertWall(int x, int y) => WorldGen.InWorld(x, y, 1)
+        && Main.tile[x, y].WallType is WallID.Sandstone or WallID.HardenedSand
+            or WallID.CorruptSandstone or WallID.CorruptHardenedSand
+            or WallID.CrimsonSandstone or WallID.CrimsonHardenedSand
+            or WallID.HallowSandstone or WallID.HallowHardenedSand;
+
+    internal static JsonObject DestinationSandRisk(int x, int y)
+    {
+        if (!WorldGen.InWorld(x, y, 1)) return null;
+        bool desert = y >= Main.worldSurface && UndergroundDesertWall(x, y);
+        int falling = 0, tallest = 0;
+        for (int col = Math.Max(1, x - 4); col <= Math.Min(Main.maxTilesX - 2, x + 4); col++)
+        {
+            int column = 0;
+            for (int row = Math.Max(1, y - 6); row <= Math.Min(Main.maxTilesY - 2, y + 2); row++)
+            {
+                var tile = Main.tile[col, row];
+                if (tile.HasUnactuatedTile && TileID.Sets.Falling[tile.TileType])
+                {
+                    falling++;
+                    tallest = Math.Max(tallest, ++column);
+                }
+                else column = 0;
+            }
+        }
+        bool dense = falling >= 12 && tallest >= 3;
+        return desert || dense ? new JsonObject { ["underground_desert"] = desert,
+            ["nearby_falling_tiles"] = falling, ["tallest_falling_column"] = tallest,
+            ["dense_falling_terrain"] = dense } : null;
+    }
+
     public static JsonObject Opportunity(int x, int y, JsonObject destination)
     {
         var clock = Stopwatch.StartNew();
@@ -93,6 +131,7 @@ public static class TerrainInspection
             if (active && TileID.Sets.Falling[tile.TileType]) hazards.Add(Fact("falling_block"));
             if (active && TileID.Sets.CrackedBricks[tile.TileType]) hazards.Add(Fact("breaks_on_contact"));
             if (ContactDamage(player, ix, iy) > 0) hazards.Add(Fact("contact_damage"));
+            if (BurnsOnContact(player, ix, iy)) hazards.Add(Fact("burning_contact"));
             if (tile.LiquidAmount > 0)
             {
                 var liquid = Fact(tile.LiquidType switch
@@ -127,26 +166,61 @@ public static class TerrainInspection
                 ["basis"] = "straight_line_geometry_not_navigation_route" };
         }
         var target = Main.tile[x, y];
+        var targetState = new JsonObject { ["x"] = x, ["y"] = y, ["has_tile"] = target.HasTile,
+            ["tile_type"] = target.HasTile ? (int)target.TileType : null };
+        if (target.HasUnactuatedTile && target.TileType == TileID.MinecartTrack)
+        {
+            targetState["frame_x"] = target.TileFrameX;
+            targetState["frame_y"] = target.TileFrameY;
+            targetState["front_bouncy"] = Minecart.DrawBouncyBumper(target.TileFrameX);
+            targetState["back_bouncy"] = Minecart.DrawBouncyBumper(target.TileFrameY);
+        }
         return new JsonObject { ["ok"] = true, ["tick"] = (long)Main.GameUpdateCount, ["elapsed_ms"] = clock.Elapsed.TotalMilliseconds,
-            ["target"] = new JsonObject { ["x"] = x, ["y"] = y, ["has_tile"] = target.HasTile,
-                ["tile_type"] = target.HasTile ? (int)target.TileType : null },
+            ["target"] = targetState,
             ["approach_direct_distance"] = approach, ["direct_corridor_solid_cells"] = solids,
             ["hazards"] = hazards, ["liquids"] = liquids, ["sampled_cells"] = sampled.Count, ["route_relation"] = relation,
             ["reachable"] = null, ["travel_time_ms"] = null, ["required_mining_cells"] = null,
             ["limitations"] = "只检查当前方块、直线人物扫掠范围及目标周边4格。liquids报告种类及0..255水量，不等于危险判定；未判断头部浸没、呼吸余量、停留时长或液体对当前装备的影响。附近有水不等于必须涉水或溺水。挡路格数不是必挖数量；未模拟跳跃、落差、绕路、敌人、射出的机关或返程，不证明安全可达。由Agent/JS决定接近、跳过或进一步调查。" };
     }
 
-    internal static JsonObject NavigationHazard(JsonArray acceptedTraps = null)
+    internal static JsonObject BlockRegion(int x, int y, int width, int height)
+    {
+        if (width is < 1 or > 8 || height is < 1 or > 8 || !WorldGen.InWorld(x, y)
+            || !WorldGen.InWorld(x + width - 1, y + height - 1))
+            return new JsonObject { ["error"] = "invalid_block_region" };
+        var player = Main.LocalPlayer;
+        if (Math.Abs((int)(player.Center.X / 16) - x) > 32 || Math.Abs((int)(player.Center.Y / 16) - y) > 32)
+            return new JsonObject { ["error"] = "block_region_out_of_range" };
+        var cells = new JsonArray();
+        for (int dy = 0; dy < height; dy++)
+        for (int dx = 0; dx < width; dx++)
+        {
+            var tile = Main.tile[x + dx, y + dy];
+            if (!tile.HasTile) continue;
+            int type = tile.TileType;
+            bool supported = tile.HasUnactuatedTile && Main.tileSolid[type] && !Main.tileSolidTop[type]
+                && !Main.tileFrameImportant[type] && (int)tile.Slope == 0;
+            cells.Add(new JsonObject { ["dx"] = dx, ["dy"] = dy, ["type"] = type,
+                ["shape"] = !supported ? "unsupported" : tile.IsHalfBlock ? "half" : "full" });
+        }
+        return new JsonObject { ["ok"] = true, ["width"] = width, ["height"] = height, ["cells"] = cells };
+    }
+
+    internal static JsonObject NavigationHazard(JsonArray acceptedTraps = null, bool pressureOnly = false, bool deferPressure = false)
     {
         var player = Main.LocalPlayer;
         int px = (int)player.Center.X / 16, py = (int)player.Bottom.Y / 16;
         var hazards = new JsonArray();
-        for (int x = Math.Max(1, px - 4); x <= Math.Min(Main.maxTilesX - 2, px + 4); x++)
-        for (int y = Math.Max(1, py - 6); y <= Math.Min(Main.maxTilesY - 2, py + 2); y++)
+        int dx = pressureOnly ? (int)Math.Clamp(player.velocity.X * 6 / 16, -64, 64) : 0;
+        int dy = pressureOnly ? (int)Math.Clamp(player.velocity.Y * 6 / 16, -64, 64) : 0;
+        int side = pressureOnly ? 2 : 4;
+        for (int x = Math.Max(1, px - side + Math.Min(dx, 0)); x <= Math.Min(Main.maxTilesX - 2, px + side + Math.Max(dx, 0)); x++)
+        for (int y = Math.Max(1, py - 6 + Math.Min(dy, 0)); y <= Math.Min(Main.maxTilesY - 2, py + 2 + Math.Max(dy, 0)); y++)
         {
             var tile = Main.tile[x, y];
             if (!tile.HasUnactuatedTile) continue;
             bool trigger = tile.TileType == TileID.PressurePlates;
+            if (pressureOnly && !trigger || deferPressure && trigger) continue;
             bool explosive = tile.TileType == TileID.Explosives;
             bool rollingCactus = tile.TileType == TileID.RollingCactus;
             bool overheadBoulder = tile.TileType is TileID.Boulder or TileID.BouncyBoulder or TileID.LifeCrystalBoulder
@@ -188,11 +262,12 @@ public static class TerrainInspection
                 bool falling = active && TileID.Sets.Falling[tile.TileType];
                 bool solid = active && Main.tileSolid[tile.TileType] && !Main.tileSolidTop[tile.TileType];
                 int touchDamage = ContactDamage(player, x, y);
+                bool burning = BurnsOnContact(player, x, y);
                 bool fragile = active && TileID.Sets.CrackedBricks[tile.TileType];
                 if (fragile) unstable.Add(new JsonObject { ["x"] = x, ["y"] = y, ["type"] = tile.TileType,
                     ["kind"] = "breaks_on_contact" });
-                if (touchDamage > 0) contacts.Add(new JsonObject { ["x"] = x, ["y"] = y,
-                    ["type"] = tile.TileType, ["damage"] = touchDamage });
+                if (touchDamage > 0 || burning) contacts.Add(new JsonObject { ["x"] = x, ["y"] = y,
+                    ["type"] = tile.TileType, ["damage"] = touchDamage, ["applies_burning"] = burning });
                 if (active && ((int)tile.Slope != 0 || tile.IsHalfBlock))
                     shapes.Add(new JsonObject { ["x"] = x, ["y"] = y, ["type"] = tile.TileType,
                         ["solid"] = solid, ["slope"] = (int)tile.Slope, ["half_block"] = tile.IsHalfBlock });
@@ -202,12 +277,12 @@ public static class TerrainInspection
                         ["active"] = active, ["frame_x"] = tile.TileFrameX, ["frame_y"] = tile.TileFrameY,
                         ["red_wire"] = tile.RedWire, ["blue_wire"] = tile.BlueWire,
                         ["green_wire"] = tile.GreenWire, ["yellow_wire"] = tile.YellowWire });
-                row.Append(touchDamage > 0 ? 'H' : fragile ? 'C' : falling ? 'F' : solid ? '#' : active && Main.tileSolidTop[tile.TileType] ? '='
+                row.Append(touchDamage > 0 || burning ? 'H' : fragile ? 'C' : falling ? 'F' : solid ? '#' : active && Main.tileSolidTop[tile.TileType] ? '='
                     : tile.LiquidAmount > 0 ? tile.LiquidType == LiquidID.Lava ? 'L' : '~' : active ? '*' : '.');
                 if (tile.HasTile && x >= bodyLeft - 1 && x <= bodyRight + 1 && y >= bodyTop - 1 && y <= bodyBottom + 1)
                     nearby.Add(new JsonObject { ["x"] = x, ["y"] = y, ["type"] = tile.TileType,
                         ["solid"] = solid, ["falling"] = falling, ["breaks_on_contact"] = fragile,
-                        ["suffocates"] = TileID.Sets.Suffocate[tile.TileType], ["touch_damage"] = touchDamage,
+                        ["suffocates"] = TileID.Sets.Suffocate[tile.TileType], ["touch_damage"] = touchDamage, ["applies_burning"] = burning,
                         ["slope"] = (int)tile.Slope, ["half_block"] = tile.IsHalfBlock,
                         ["in_body"] = x >= bodyLeft && x <= bodyRight && y >= bodyTop && y <= bodyBottom });
             }

@@ -4,26 +4,114 @@ using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 
 namespace TerraBlind;
 
+internal enum AgentApiIssue { None, Profile, Key, Model, BaseUrl }
+
+internal readonly record struct AgentApiSettings(string Key, string Url, string Model, AgentApiIssue Issue)
+{
+    internal static AgentApiSettings Read()
+    {
+        var config = Config.I;
+        int index = config.AgentApiProfileIndex;
+        var profiles = config.AgentApiProfiles;
+        var profile = index > 0 && index <= (profiles?.Count ?? 0) ? profiles[index - 1] : null;
+        if (index != 0 && profile == null) return new(null, null, null, AgentApiIssue.Profile);
+        string key = (profile == null ? config.AgentApiKey : profile.ApiKey)?.Trim();
+        string model = (profile == null ? config.AgentModel : profile.Model)?.Trim();
+        string url = (profile == null ? config.AgentBaseUrl : profile.BaseUrl)?.Trim();
+        var issue = string.IsNullOrEmpty(key) ? AgentApiIssue.Key
+            : string.IsNullOrEmpty(model) ? AgentApiIssue.Model
+            : !Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")
+                ? AgentApiIssue.BaseUrl : AgentApiIssue.None;
+        return new(key, url, model, issue);
+    }
+
+    internal static string Message(AgentApiIssue issue, bool chinese = false) => issue switch
+    {
+        AgentApiIssue.Profile => chinese ? "请选择有效的 API 配置，或用 0 选择默认配置。" : "Choose an existing API profile, or select 0 for the default.",
+        AgentApiIssue.Key => chinese ? "请在模组设置填写 Agent API Key。" : "Enter the Agent API key in mod settings.",
+        AgentApiIssue.Model => chinese ? "请在模组设置填写 Agent 模型名。" : "Enter the Agent model name in mod settings.",
+        AgentApiIssue.BaseUrl => chinese ? "请检查 Agent Base URL，应以 http:// 或 https:// 开头。" : "Check the Agent Base URL. It should start with http:// or https://.",
+        _ => ""
+    };
+}
+
 public sealed class AgentConversation
 {
     readonly HttpClient _http;
     readonly List<JsonObject> _history = new();
+    (string Url, string Key, string Model) _backend;
     static readonly HashSet<string> Bulky = new() { "get_state", "terrain_map", "find_tiles", "wiki_page", "item_info", "combat_observe", "combat_start", "duel_player", "combat_update" };
 
     public AgentConversation(HttpClient http) => _http = http;
 
     public void Reset() => _history.Clear();
 
+    internal async Task<string> CheckApi(AgentApiSettings settings, bool chinese, CancellationToken token)
+    {
+        if (settings.Issue != AgentApiIssue.None) return AgentApiSettings.Message(settings.Issue, chinese);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(15));
+        var payload = new JsonObject
+        {
+            ["model"] = settings.Model,
+            ["messages"] = JsonNode.Parse("""[{"role":"user","content":"Call the check_connection function now."}]"""),
+            ["tools"] = JsonNode.Parse("""[{"type":"function","function":{"name":"check_connection","description":"Confirm tool calling works.","parameters":{"type":"object","properties":{}}}}]""")
+        };
+        try
+        {
+            using var request = CreateRequest(ApiUrl(settings.Url), settings.Key, payload);
+            using var response = await Send(request, timeout.Token).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode) return ApiError((int)response.StatusCode, chinese).Message;
+            var root = JsonNode.Parse(await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false));
+            if (root is JsonObject && root["choices"] is JsonArray { Count: > 0 } choices && choices[0] is JsonObject choice
+                && choice["message"] is JsonObject message)
+                return message["tool_calls"] is JsonArray calls && calls.Any(call => call is JsonObject toolCall
+                    && toolCall["function"] is JsonObject function && function["name"]?.ToString() == "check_connection")
+                    ? (chinese ? "API 连接成功，工具调用正常。" : "API connected. Tool calls work.")
+                    : (chinese ? "API 已连接，模型未返回测试工具调用。" : "API connected. The model skipped the test tool call.");
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        { return chinese ? "API 请求超时，请检查网络。" : "API request timed out. Check your connection."; }
+        catch (TimeoutException)
+        { return chinese ? "API 请求超时，请检查网络。" : "API request timed out. Check your connection."; }
+        catch (OperationCanceledException) { return ""; }
+        catch (Exception error) when (error is HttpRequestException || error.InnerException is HttpRequestException)
+        { return chinese ? "无法访问 API，请检查地址和网络。" : "Could not reach the API. Check the Base URL and network."; }
+        catch (FormatException)
+        { return chinese ? "API 设置格式有误，请检查地址和密钥。" : "Check the format of the Base URL and API key."; }
+        catch (JsonException) { }
+        return chinese ? "API 响应格式错误，请检查 Base URL。" : "Unexpected API response. Check the Base URL.";
+    }
+
+    static string ApiUrl(string baseUrl)
+    {
+        string url = baseUrl.TrimEnd('/');
+        return url.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase) ? url : url + "/chat/completions";
+    }
+
+    static HttpRequestMessage CreateRequest(string url, string key, JsonObject payload) => new(HttpMethod.Post, url)
+    {
+        Headers = { Authorization = new AuthenticationHeaderValue("Bearer", key) },
+        Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json")
+    };
+
     public async Task RunAsync(string input, string baseUrl, string apiKey, string model,
         string system, JsonArray tools, Func<string, JsonObject, CancellationToken, Task<string>> execute,
         Action<string> say, CancellationToken token)
     {
+        var backend = (Url: baseUrl.TrimEnd('/'), Key: apiKey, Model: model);
+        if (_backend != backend) Reset();
+        _backend = backend;
+        string url = ApiUrl(backend.Url);
+        bool deepSeek = Uri.TryCreate(url, UriKind.Absolute, out var endpoint) && endpoint.Host == "api.deepseek.com";
+        bool acceptsImages = !deepSeek || !string.Equals(model, "deepseek-v4-pro", StringComparison.OrdinalIgnoreCase);
         _history.Add(new JsonObject { ["role"] = "user", ["content"] = input });
         try
         {
@@ -35,23 +123,17 @@ public sealed class AgentConversation
                 {
                     ["model"] = model, ["messages"] = messages, ["tools"] = tools.DeepClone()
                 };
-                string url = baseUrl.TrimEnd('/');
-                if (!url.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase))
-                    url += "/chat/completions";
-                using var request = new HttpRequestMessage(HttpMethod.Post, url);
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
-                request.Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json");
-                using var response = await _http.SendAsync(request, token).ConfigureAwait(false);
-                string text = await response.Content.ReadAsStringAsync(token).ConfigureAwait(false);
+                using var request = CreateRequest(url, apiKey, payload);
+                using var response = await Send(request, token).ConfigureAwait(false);
                 if (!response.IsSuccessStatusCode)
-                {
-                    string error = text.Replace(apiKey, "[redacted]");
-                    throw new InvalidOperationException($"模型 HTTP {(int)response.StatusCode}: " + error[..Math.Min(error.Length, 1200)]);
-                }
+                    throw ApiError((int)response.StatusCode);
+                string text = await response.Content.ReadAsStringAsync(token).ConfigureAwait(false);
                 var root = JsonNode.Parse(text);
                 var message = root?["choices"]?[0]?["message"] as JsonObject
                     ?? throw new InvalidOperationException("模型响应缺少 choices[0].message。");
                 var entry = new JsonObject { ["role"] = "assistant", ["content"] = message["content"]?.DeepClone() };
+                if (deepSeek && message["reasoning_content"] is JsonValue reasoning && reasoning.TryGetValue<string>(out _))
+                    entry["reasoning_content"] = reasoning.DeepClone();
                 var calls = message["tool_calls"] as JsonArray;
                 if (calls?.Count > 0) entry["tool_calls"] = calls.DeepClone();
                 _history.Add(entry);
@@ -81,13 +163,23 @@ public sealed class AgentConversation
                     }
                     catch (OperationCanceledException) { throw; }
                     catch (Exception ex) { result = new JsonObject { ["error"] = ex.Message }.ToJsonString(); }
+                    if (AgentImages.ReturnsImage(name) && JsonNode.Parse(result) is JsonObject observed
+                        && AgentImages.Take(observed) is string image)
+                    {
+                        if (acceptsImages)
+                            mapImages.Add(new JsonObject { ["type"] = "image_url", ["image_url"] = new JsonObject { ["url"] = image } });
+                        else
+                        {
+                            observed.Remove("image_id");
+                            observed["image_omitted"] = "model_has_no_vision";
+                            result = observed.ToJsonString();
+                        }
+                    }
                     _history.Add(ToolResult(id, result));
-                    if (name == "terrain_map" && AgentImages.Take(JsonNode.Parse(result)) is string image)
-                        mapImages.Add(new JsonObject { ["type"] = "image_url", ["image_url"] = new JsonObject { ["url"] = image } });
                 }
                 if (mapImages.Count > 0)
                 {
-                    mapImages.Insert(0, new JsonObject { ["type"] = "text", ["text"] = "地图图片对应本轮terrain_map结果，世界格坐标换算见工具返回。" });
+                    mapImages.Insert(0, new JsonObject { ["type"] = "text", ["text"] = "图片按本轮 terrain_map 和 ui_snapshot 的返回顺序排列，坐标换算见对应工具结果。" });
                     _history.Add(new JsonObject { ["role"] = "user", ["content"] = mapImages });
                 }
             }
@@ -98,6 +190,36 @@ public sealed class AgentConversation
             CompleteInterruptedCalls();
         }
     }
+
+    async Task<HttpResponseMessage> Send(HttpRequestMessage request, CancellationToken token)
+    {
+        try { return await _http.SendAsync(request, token).ConfigureAwait(false); }
+        catch (OperationCanceledException error) when (!token.IsCancellationRequested)
+        { throw new TimeoutException("The Agent API timed out. Check your connection or provider status.", error); }
+        catch (HttpRequestException error)
+        { throw new InvalidOperationException("Could not reach the Agent API. Check the Base URL and network connection.", error); }
+    }
+
+    static InvalidOperationException ApiError(int status, bool chinese = false) => new($"Agent API HTTP {status}. " + (chinese ? status switch
+    {
+        400 => "确认模型支持 Chat Completions 和工具调用。",
+        401 => "检查所选配置的 API Key。",
+        402 => "检查 API 服务账户余额。",
+        403 => "检查密钥是否有权使用该模型。",
+        404 => "检查所选配置的 Base URL 和模型名。",
+        429 => "稍后重试，并检查账户额度和请求频率。",
+        _ => "检查 API 配置和服务状态。"
+    } : status switch
+    {
+        400 => "Check that the selected model supports Chat Completions and tool calls.",
+        401 => "Check the API key in the selected profile.",
+        402 => "Check credits and billing with your API provider.",
+        403 => "Check whether this API key has access to the selected model.",
+        404 => "Check the Base URL and model name in the selected profile.",
+        429 => "Wait briefly, then try again. If it repeats, check the provider's usage and rate limits.",
+        >= 500 => "The provider could not handle the request. Check provider status and try again later.",
+        _ => "Check the selected API profile and provider status."
+    }));
 
     public static string VisibleText(string text)
     {

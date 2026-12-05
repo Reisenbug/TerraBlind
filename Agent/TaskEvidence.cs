@@ -13,7 +13,9 @@ public class AgentTaskEvidence : GlobalNPC
     static readonly Dictionary<int, int> Kills = new();
     static readonly HashSet<(int X, int Y)> LootedChests = new();
     static readonly HashSet<(int X, int Y)> UnlockedLootedChests = new();
-    internal static void Reset() { Kills.Clear(); LootedChests.Clear(); UnlockedLootedChests.Clear(); }
+    internal static ulong ChestRevision { get; private set; }
+    internal static void NoteChestTransfer() => ChestRevision++;
+    internal static void Reset() { Kills.Clear(); LootedChests.Clear(); UnlockedLootedChests.Clear(); ChestRevision = 0; }
 
     internal sealed record ChestObservation(int X, int Y, bool Locked, Dictionary<int, int> Contents, Dictionary<int, int> Inventory);
     static Dictionary<int, int> Counts(IEnumerable<Item> items) => items.Where(i => i != null && !i.IsAir)
@@ -32,7 +34,9 @@ public class AgentTaskEvidence : GlobalNPC
         if (after == null) return false;
         bool transferred = before.Contents.Any(item => item.Value > after.Contents.GetValueOrDefault(item.Key)
             && after.Inventory.GetValueOrDefault(item.Key) > before.Inventory.GetValueOrDefault(item.Key));
-        if (!transferred || !LootedChests.Add((before.X, before.Y))) return false;
+        if (!transferred) return false;
+        NoteChestTransfer();
+        if (!LootedChests.Add((before.X, before.Y))) return false;
         if (before.Locked && !after.Locked) UnlockedLootedChests.Add((before.X, before.Y));
         return true;
     }
@@ -60,9 +64,11 @@ public class AgentTaskEvidence : GlobalNPC
             "position" => AtPosition(condition) ? 1 : 0,
             "biome" => AtBiome(condition) ? 1 : 0,
             "tiles" => CountTiles(condition),
+            "housing" => AgentTools.HousingCount(condition),
             "item" => Main.LocalPlayer.inventory.Where(item => item != null && !item.IsAir && item.type == type).Sum(item => item.stack),
             "equipped" => Enumerable.Range(0, 10).Where(slot => Main.LocalPlayer.IsItemSlotUnlockedAndUsable(slot)
-                && Main.LocalPlayer.armor[slot].type == type).Sum(slot => Main.LocalPlayer.armor[slot].stack),
+                && Main.LocalPlayer.armor[slot].type == type).Sum(slot => Main.LocalPlayer.armor[slot].stack)
+                + (Main.LocalPlayer.miscEquips[4].type == type ? Main.LocalPlayer.miscEquips[4].stack : 0),
             "npc_alive" => Main.npc.Count(npc => npc != null && npc.active && npc.life > 0 && npc.type == type),
             "npc_kills" when Main.netMode == NetmodeID.SinglePlayer => Kills.GetValueOrDefault(type),
             "npc_kills" => throw new InvalidOperationException("当前本次击杀证据仅支持单人游戏；联机需要服务器确认，不能用历史Boss进度代替。"),

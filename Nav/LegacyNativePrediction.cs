@@ -10,7 +10,10 @@ namespace TerraBlind;
 
 internal static class LegacyNativePrediction
 {
+    internal const int MaxReplayFrames = 240;
     static Task<JsonObject> pending;
+    internal static bool Computing => pending is { IsCompleted: false };
+    internal static bool HoldingAnchor => pending != null || deferred != null;
     static CancellationTokenSource cancellation;
     static StateSpacePlanner.SSResult plan;
     static JsonObject snapshot, anchor;
@@ -43,11 +46,16 @@ internal static class LegacyNativePrediction
         return true;
     }
 
+    static bool CanCapture(Player player, bool allowItemCooldown)
+        => Main.netMode == 0 && player.velocity == Vector2.Zero && player.releaseJump
+            && (allowItemCooldown || player.itemAnimation <= 0 && player.itemTime <= 0);
+
+    internal static bool CanVerify(Player player)
+        => CanCapture(player, allowItemCooldown: false) && VanillaNavigationDemo.Instance.WorkerReady;
+
     internal static bool Start(Player player, StateSpacePlanner.SSResult candidate, int goalX, int goalY, bool allowItemCooldown = false)
     {
-        if (Main.netMode != 0 || player.velocity != Vector2.Zero
-            || !allowItemCooldown && (player.itemAnimation > 0 || player.itemTime > 0)
-            || !player.releaseJump || candidate.Steps.Count != 1) return false;
+        if (!CanCapture(player, allowItemCooldown) || candidate.Steps.Count != 1) return false;
         if (!VanillaNavigationDemo.Instance.WorkerReady)
         {
             DiagLog.Write("[legacy-native-skip] worker_starting; execute_existing_candidate");
@@ -61,7 +69,9 @@ internal static class LegacyNativePrediction
             && step.TargetCy < ActExecutor.OriginCy(player))
             return StartPillar(player, candidate, goalX, goalY, allowItemCooldown);
         var frames = step.Frames;
-        if (step.Dig || step.Pillar || step.Bridge || frames == null || frames.Count is < 1 or > 240) return false;
+        if (step.Dig || step.Pillar || step.Bridge || frames == null || frames.Count is < 1 or > MaxReplayFrames) return false;
+        if (!FallSafety.SafeTrajectory(player, player.position, frames) && NavigationSurvival.CanMitigateFall(player))
+            return false;
         var placements = frames.Where(frame => frame.Place).Select(frame => new Point(frame.PlaceCx, frame.PlaceCy)).Distinct().ToArray();
         if (placements.Length > 1) return false;
         if (placements.Length == 1 && frames[0].Place) return false;
@@ -84,7 +94,8 @@ internal static class LegacyNativePrediction
             plan = candidate;
             cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(2));
             var request = new JsonObject {
-                ["command"] = "replay", ["snapshot"] = snapshot.DeepClone(), ["detailed"] = false, ["stop_on_damage"] = true,
+                ["command"] = "replay", ["snapshot"] = snapshot.DeepClone(), ["detailed"] = false,
+                ["stop_on_damage"] = DamageBudget(candidate, player.statLife) == 0,
                 ["controls"] = new JsonArray(frames.Select(frame => JsonValue.Create(
                     (frame.Left ? 1 : 0) | (frame.Right ? 2 : 0) | (frame.Jump ? 4 : 0) | (frame.Down ? 16 : 0))).ToArray())
             };
@@ -185,7 +196,11 @@ internal static class LegacyNativePrediction
         if (controls.Count != samples.Count) return null;
         var frames = new System.Collections.Generic.List<PhysicsSimulator.ControlInput>();
         int frameCount = SettledPlacementLength(samples, controls, placements?[^1]["frame"].GetValue<int>() ?? placeAt);
-        if (!plan.Steps[0].Pillar && field.TryGetValue((plan.GoalWx, plan.GoalWy), out int previousCost)
+        bool ordinaryPillar = plan.Steps[0].Pillar && placement && cell.Item1 == plan.GoalWx
+            && Main.LocalPlayer is { gravDir: 1f, wet: false, honeyWet: false }
+            && !Main.LocalPlayer.AnyExtraJumpUsable();
+        if ((!plan.Steps[0].Pillar || ordinaryPillar)
+            && field.TryGetValue((plan.GoalWx, plan.GoalWy), out int previousCost)
             && (plan.CurH - cost) / (float)frameCount
                 <= (plan.CurH - previousCost) / Math.Max(1f, plan.CostFrames)) return null;
         for (int i = 0; i < frameCount; i++)
@@ -249,19 +264,34 @@ internal static class LegacyNativePrediction
         {
             bool stateMatches = VanillaAsyncMovement.StateMatches(player, anchor, true, out var reason, out var mismatch);
             JsonArray trajectory = null;
-            if (!searchingPlacement && plan.Steps.Count == 1 && plan.Steps[0].Frames is { Count: > 0 } controls
+            JsonObject completed = pending.IsCompletedSuccessfully ? pending.Result : null;
+            if (searchingPlacement && completed?["status"]?.ToString() == "complete"
+                && completed["frames"] is JsonArray { Count: > 0 } placementFrames
+                && completed["proposal"] is JsonObject proposal)
+            {
+                trajectory = new JsonArray(new JsonObject { ["x"] = anchor["x"].DeepClone(), ["y"] = anchor["y"].DeepClone() });
+                foreach (var frame in placementFrames) trajectory.Add(frame.DeepClone());
+                if (proposal["placements"] is JsonArray placements)
+                    foreach (var placement in placements)
+                        trajectory.Add(new JsonObject { ["x"] = 16f * placement["x"].GetValue<int>(),
+                            ["y"] = 16f * placement["y"].GetValue<int>() });
+                else if (proposal["jump_place"]?.GetValue<bool>() != false && proposal["tile_x"] != null && proposal["tile_y"] != null)
+                    trajectory.Add(new JsonObject { ["x"] = 16f * proposal["tile_x"].GetValue<int>(),
+                        ["y"] = 16f * proposal["tile_y"].GetValue<int>() });
+            }
+            else if (!searchingPlacement && plan.Steps.Count == 1 && plan.Steps[0].Frames is { Count: > 0 } controls
                 && !controls.Exists(frame => frame.Place))
             {
                 trajectory = new JsonArray(new JsonObject { ["x"] = plan.StartPx, ["y"] = plan.StartPy });
                 foreach (var frame in controls)
                     trajectory.Add(new JsonObject { ["x"] = frame.Px, ["y"] = frame.Py });
-                if (pending.IsCompletedSuccessfully && pending.Result["frames"] is JsonArray nativeFrames)
+                if (completed?["frames"] is JsonArray nativeFrames)
                     foreach (var frame in nativeFrames) trajectory.Add(frame.DeepClone());
             }
             bool terrainMatches = VanillaFrame.ContextMatches(snapshot, player, out var terrainDifference, trajectory);
             if (!stateMatches || !terrainMatches)
             {
-                DiagLog.Write($"[legacy-native-discard] state={reason} detail={mismatch} terrain={(terrainMatches ? "unchanged" : terrainDifference)} total_ms={System.Diagnostics.Stopwatch.GetElapsedTime(requestedAt).TotalMilliseconds:0.###}");
+                DiagLog.Write($"[legacy-native-discard] state={reason} detail={mismatch} terrain={(terrainMatches ? "unchanged" : terrainDifference)} worker_status={completed?["status"]} path_scoped={trajectory != null} total_ms={System.Diagnostics.Stopwatch.GetElapsedTime(requestedAt).TotalMilliseconds:0.###}");
                 return true;
             }
             cancellation.Token.ThrowIfCancellationRequested();
@@ -296,10 +326,14 @@ internal static class LegacyNativePrediction
             var frames = plan.Steps[0].Frames;
             var last = samples.Count > 0 ? samples[^1] : null;
             string outcome = (result["outcome"] ?? result["status"])?.GetValue<string>();
+            int startingHealth = anchor["hp"].GetValue<int>();
+            int healthFloor = startingHealth - DamageBudget(plan, startingHealth);
             bool valid = outcome == "complete" && samples.Count == frames.Count
                 && (result["placed"] == null || result["placed"].GetValue<bool>() && result["supported"].GetValue<bool>())
-                && samples.All(frame => frame["hp"].GetValue<int>() >= anchor["hp"].GetValue<int>())
+                && samples.All(frame => frame["hp"].GetValue<int>() >= healthFloor)
                 && !last["dead"].GetValue<bool>()
+                && (samples.All(frame => frame["hp"].GetValue<int>() >= startingHealth)
+                    || last["grounded"]?.GetValue<bool>() == true)
                 && Math.Abs(last["x"].GetValue<float>() - frames[^1].Px) <= 16
                 && Math.Abs(last["y"].GetValue<float>() - frames[^1].Py) <= 16;
             if (!valid)
@@ -322,6 +356,8 @@ internal static class LegacyNativePrediction
             plan.NativeVerified = true;
             plan.Steps[0].LandPx = frames[^1].Px; plan.Steps[0].LandPy = frames[^1].Py;
             ready = plan;
+            if (last["hp"].GetValue<int>() < startingHealth)
+                DiagLog.Write($"[legacy-native-escape-health] hp={startingHealth}->{last["hp"]} floor={healthFloor} target=({plan.GoalWx},{plan.GoalWy})");
             DiagLog.Write($"[legacy-native-accepted] frames={frames.Count} compute_ms={result["elapsed_ms"]} queue_ms={result["queue_ms"]} write_ms={result["write_ms"]} response_wait_ms={result["response_wait_ms"]} total_ms={System.Diagnostics.Stopwatch.GetElapsedTime(requestedAt).TotalMilliseconds:0.###}");
         }
         catch (Exception error)
@@ -332,4 +368,6 @@ internal static class LegacyNativePrediction
         finally { Reset(); }
         return true;
     }
+
+    static int DamageBudget(StateSpacePlanner.SSResult candidate, int health) => candidate.EscapeSegment ? health / 10 : 0;
 }

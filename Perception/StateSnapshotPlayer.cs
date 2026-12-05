@@ -1,4 +1,6 @@
+using System.Collections.Generic;
 using Terraria;
+using Terraria.GameInput;
 using Terraria.ID;
 using Terraria.ModLoader;
 
@@ -39,12 +41,18 @@ namespace TerraBlind
 		private static System.Collections.Generic.List<(int x, int y)> _pendingDeck;
 		private static int _deckFrom;   // 房子沿线挪过之后,桥要从房子右端接着铺
 		private static bool _wofAfterDeck;   // 桥铺完接着走肉山那一套
+		internal sealed record HellConstruction(List<(int x, int y)> Line, int DeckFrom, int Direction, string Phase,
+			bool Replanned = false, int? DeckCursor = null, (int x, int y)? RecoveryFooting = null);
+		private static HellConstruction _hellConstruction, _pausedConstruction;
+		internal static string HellRecoveryFailure { get; private set; }
+		internal static bool HellConstructionResumed { get; private set; }
 		private static int _deckStarve;      // 铺桥期间 DeckBuilder.Tick 连着几帧没轮到
 
 		public override void ProcessTriggers(Terraria.GameInput.TriggersSet triggersSet)
 		{
 			if (!AgentNetwork.CanAutomate) return;
-			if (TerraBlind.ToggleManual != null && TerraBlind.ToggleManual.JustPressed)
+			bool typing = PlayerInput.WritingText || Main.drawingPlayerChat || Main.CurrentInputTextTakerOverride != null;
+			if (!typing && TerraBlind.ToggleManual?.JustPressed == true)
 				Manual.Toggle();
 			if (AgentTools.Control.HasClaims) return;
 			if (_pendingHouse.HasValue && !RecedingNav.Active && !HouseBuilder.IsRunning)
@@ -81,6 +89,9 @@ namespace TerraBlind
 				// BridgeStart 已经把"放第一格 + 站上去 + 站稳60帧"全办了,这里只看它的结论
 				if (BridgeStart.Outcome != "done")
 				{
+					if (_hellConstruction is { Replanned: false } current
+						&& (BridgeStart.ApproachFailed || RecedingNav.LastStop == "walled_in")
+						&& TryAlternateHellSite(Main.LocalPlayer, current)) return;
 					// 【必须写日志】。原来只 Chatter.Say,而录视频时 Diag=false ---
 					// 房子没开工、屏幕和日志都一个字没有,只能靠猜
 					DiagLog.Write($"[reach-test] 没站上桥起点({sx2},{sy2}):{BridgeStart.Outcome}/{BridgeStart.Reason},房子起不了");
@@ -88,7 +99,7 @@ namespace TerraBlind
 				}
 				else
 				{
-					int hdir2 = ActExecutor.OriginCx(Main.LocalPlayer) < Main.maxTilesX / 2 ? 1 : -1;
+					int hdir2 = _hellConstruction?.Direction ?? (ActExecutor.OriginCx(Main.LocalPlayer) < Main.maxTilesX / 2 ? 1 : -1);
 					DiagLog.Write($"[reach-test] 第一格好了({sx2},{sy2}),盖房子 dir={hdir2}");
 					if (HouseBuilder.Start(1, hdir2, sx2, sy2, out string hw2))
 					{ _hellHouseStarted = true; Chatter.Say($"[TerraBlind] 爬上桥起点并盖房 ({sx2},{sy2})", 120, 255, 120); }
@@ -145,6 +156,7 @@ namespace TerraBlind
 					Chatter.Say($"[TerraBlind] 附近没有 {HW}x{HH} 的空位(扫了{site.Scanned}格)。画的是你脚下这个框,红的{blocked}格挡着。", 255, 120, 120);
 				}
 			}
+			if (!Config.I.EnableDeveloperControls || typing) return;
 			if (TerraBlind.ToggleMazeNav != null && TerraBlind.ToggleMazeNav.JustPressed)
 				MazeWand.ToggleNav();
 			if (TerraBlind.ToggleRecedingNav != null && TerraBlind.ToggleRecedingNav.JustPressed)
@@ -346,6 +358,13 @@ namespace TerraBlind
 			// 选址单独拆成 PickHellSite。【传送落点不走这儿】:那是 A 点,在这一步之前
 			var rr = PickHellSite(rbx, rdir);
 			if (!rr.Found) { why = $"算不出线:{rr.Why}"; return false; }
+			HellConstructionResumed = false;
+			return BeginHellConstruction(rp, rr, rdir, false, out why);
+		}
+
+		private static bool BeginHellConstruction(Player rp, HellLine.Result rr, int rdir, bool replanned, out string why)
+		{
+			why = "";
 			// 房子占前 RoomWidth+1 【列】,而线里变高处插了衔接格,下标不再等于列数 --
 			// 数到第 RoomWidth+1 个不同的列为止
 			_deckFrom = rr.Line.Count;
@@ -381,9 +400,92 @@ namespace TerraBlind
 			_hellHouseStarted = false;
 			_pendingStand = (rsx, rsy);
 			_pendingDeck = rr.Line;
-			DiagLog.Write($"[reach-test] 人({rbx},{ActExecutor.OriginCy(rp)}) → 桥起点({rsx},{rsy}) dir={rdir}");
+			_hellConstruction = new HellConstruction(rr.Line, _deckFrom, rdir, "bridge", replanned);
+			HellRecoveryFailure = null;
+			DiagLog.Write($"[reach-test] 人({ActExecutor.OriginCx(rp)},{ActExecutor.OriginCy(rp)}) → 桥起点({rsx},{rsy}) dir={rdir}");
 			Chatter.Say($"[TerraBlind] 去桥起点({rsx},{rsy})", 120, 255, 120);
 			return true;
+		}
+
+		private static bool TryAlternateHellSite(Player player, HellConstruction from)
+		{
+			if (player == null || player.dead || player.velocity.Y != 0f || !player.ZoneUnderworldHeight) return false;
+			int x = ActExecutor.OriginCx(player);
+			foreach (int dir in new[] { from.Direction, -from.Direction })
+			{
+				var next = PickHellSite(x, dir);
+				if (!next.Found || next.HouseLavaCols < HouseBuilder.RoomWidth + 1 || next.Line[0] == from.Line[0]) continue;
+				var (startX, startY) = next.Line[0];
+				if (!Reach.CanPlace(player, startX, startY) || Predicates.IsLava(startX, startY)
+					|| !Predicates.IsGround(startX, startY) && !MazeWand.PlatformAnchor(startX, startY)) continue;
+				if (BeginHellConstruction(player, next, dir, true, out _)) return true;
+			}
+			return false;
+		}
+
+		internal static HellConstruction CaptureHellConstruction()
+		{
+			if (_pausedConstruction != null) return _pausedConstruction;
+			if (_hellConstruction == null) return null;
+			if (_pendingStand.HasValue) return _hellConstruction with { Phase = "bridge" };
+			if (_pendingDeck != null && _hellHouseStarted)
+				return _hellConstruction with { Phase = HouseBuilder.Outcome == "done" ? "deck" : "house" };
+			if (_wofAfterDeck) return _hellConstruction with { Phase = "deck", DeckCursor = DeckBuilder.ResumeIndex };
+			return null;
+		}
+
+		internal static void RetainHellConstruction(HellConstruction plan) => _pausedConstruction = plan;
+
+		internal static void ResumeHellConstruction()
+		{
+			if (_pausedConstruction is not { } plan || AgentTools.ContactEscapeActive) return;
+			var player = Main.LocalPlayer;
+			if (player == null || player.dead || !player.active) return;
+			if (player.velocity.Y != 0f) return;
+			_pausedConstruction = null;
+			if (!player.ZoneUnderworldHeight || player.suffocating || !player.lavaImmune && player.lavaTime <= 0
+				&& Collision.LavaCollision(player.position, player.width, player.height))
+			{
+				HellRecoveryFailure = "no_safe_underworld_footing_after_escape";
+				return;
+			}
+			var (x, y) = plan.Line[0];
+			var footing = (ActExecutor.OriginCx(player), ActExecutor.OriginCy(player));
+			if (plan.Phase == "bridge" && plan.RecoveryFooting == footing)
+			{
+				if (!plan.Replanned && TryAlternateHellSite(player, plan)) HellConstructionResumed = true;
+				else HellRecoveryFailure = "same_footing_after_repeated_escape";
+				return;
+			}
+			string reason = "missing_platforms";
+			bool started;
+			if (plan.Phase == "deck")
+			{
+				int cursor = plan.DeckFrom;
+				while (cursor < (plan.DeckCursor ?? plan.DeckFrom) && DeckBuilder.DeckReady(plan.Line[cursor].x, plan.Line[cursor].y)) cursor++;
+				started = DeckBuilder.Start("", plan.Line, cursor, out reason);
+				_wofAfterDeck = started;
+			}
+			else if (plan.Phase == "house" && Predicates.IsGround(x, y) && Reach.CanPlace(player, x, y))
+			{
+				started = HouseBuilder.Start(1, plan.Direction, x, y, out reason);
+				_hellHouseStarted = started;
+				_pendingDeck = started ? plan.Line : null;
+			}
+			else
+			{
+				int item = Unstick.PlatformItem(player);
+				started = item > 0 && BridgeStart.Start(item.ToString(), x, y, out reason);
+				if (started) { _pendingStand = (x, y); _pendingDeck = plan.Line; }
+			}
+			if (started)
+			{
+				_hellConstruction = plan with { RecoveryFooting = footing };
+				_deckFrom = plan.DeckFrom;
+				HellConstructionResumed = true;
+			}
+			else HellRecoveryFailure = reason;
+			DiagLog.Write($"[hell-construction] resume={started} phase={plan.Phase} site=({x},{y}) reason={reason}");
 		}
 
 		public static void StopHellRun()
@@ -392,6 +494,9 @@ namespace TerraBlind
 			HouseBuilder.Stop(); DeckBuilder.Stop(); WofPrep.Stop();
 			if (WofFight.On) WofFight.Toggle();
 			_pendingStand = null; _pendingDeck = null; _wofAfterDeck = false; _hellHouseStarted = false;
+			_hellConstruction = _pausedConstruction = null;
+			HellRecoveryFailure = null;
+			HellConstructionResumed = false;
 			DiagLog.Write("[reach-test] 地狱流程停止");
 		}
 
@@ -405,6 +510,7 @@ namespace TerraBlind
 		// 跑到哪一步了。给 /hell_run_status 用。Python 靠它判断该不该继续等
 		public static string HellRunPhase()
 		{
+			if (_pausedConstruction != null) return "recovering_construction";
 			if (WofFight.On) return "fight";
 			if (WofPrep.IsRunning) return "wof:" + WofPrep.Phase;
 			if (DeckBuilder.IsRunning) return "deck";
@@ -418,7 +524,7 @@ namespace TerraBlind
 		// 我们自己的动作在不在跑。判据只有这一份,别在各处各写一套
 		// 【打 boss 两层也算】。漏了就跳过清拦截,而 delayUseItem 只在 !controlUseItem 时才清
 		static bool TbAutoActive()
-			=> ItemUseCoordinator.IsActive || PlaceAction.IsRunning || BridgeBuilder.IsRunning
+			=> ItemUseCoordinator.IsActive || MineCoordinator.IsActive || PlaceAction.IsRunning || BridgeBuilder.IsRunning
 			   || PillarUp.IsRunning || DeckBuilder.IsRunning || HouseBuilder.IsRunning
 			   || PlaceAnywhere.IsRunning || WofPrep.IsRunning || RecedingNav.Active
 			   || PlaceWalls.IsRunning || WalkPlace.IsRunning || WofFight.On || PlayerCombat.Active || PvpDuel.Active
@@ -438,11 +544,78 @@ namespace TerraBlind
 			}
 		}
 
+		ulong _primaryWeaponTraceTick;
 		public override void SetControls()
 		{
-			ApplyPrimaryControls();
+			if (InputLabWorld.Active) return;
+			if (HostedBot.IsPiloted(Player)) HostedBot.MergePilotInput(Player, ApplyAgentControls);
+			else ApplyAgentControls();
+		}
+
+		void ApplyAgentControls()
+		{
+			if (Player == Main.LocalPlayer && AgentNetwork.CanAutomate && !Manual.On && Main.hasFocus
+				&& ((Main.mouseItem != null && !Main.mouseItem.IsAir && !AgentTools.CursorWorldInput)
+					|| Player.mouseInterface && (Main.mouseLeft || Main.mouseRight)))
+			{
+				FrameProgram.YieldToInterface();
+				Player.controlUseItem &= !Player.mouseInterface && PlayerInput.Triggers.Current.MouseLeft;
+				Player.controlUseTile &= !Player.mouseInterface && PlayerInput.Triggers.Current.MouseRight;
+				return;
+			}
+			if (Player == Main.LocalPlayer && AgentNetwork.CanAutomate && NavigationSurvival.Apply(Player)) return;
+			if (Player == Main.LocalPlayer && AgentNetwork.CanAutomate && !Manual.On
+				&& AgentTools.ContactEscapeActive && ItemUseCoordinator.IsActive)
+			{
+				Player.delayUseItem = Player.mouseInterface = false;
+				ItemUseCoordinator.ApplyControls();
+				return;
+			}
+			bool beforePrimary = Player.controlUseItem;
+			if (Player == Main.LocalPlayer && AgentNetwork.CanAutomate && !Manual.On
+				&& (AgentTools.AutonomyActive || FightCoordinator.IsActive))
+			{
+				Player.controlUseItem = false;
+			}
+			bool frameProgram = Player == Main.LocalPlayer && FrameProgram.Apply(Player);
+			bool feedbackNavigation = !frameProgram && Player == Main.LocalPlayer && AgentNetwork.CanAutomate && !Manual.On
+				&& FeedbackControl.ApplyNavigation(Player);
+			if (frameProgram || feedbackNavigation) Dodge.YieldMovement();
+			if (!feedbackNavigation && !frameProgram) ApplyPrimaryControls();
 			if (Player == Main.LocalPlayer && AgentNetwork.CanAutomate && !Manual.On)
-				FightCoordinator.Tick(Player, NativeAgent.Processing, Player.controlUseItem);
+			{
+				if (!feedbackNavigation && !frameProgram) FeedbackControl.Apply(Player);
+				if (frameProgram && !Player.controlUseItem && Dodge.Enabled && Combat.Enabled
+					&& !PvpDuel.Active && !PlayerCombat.Active && AgentPermissions.CanAttack(delegated: true))
+					Combat.Tick();
+				if ((NativeAgent.Processing || FightCoordinator.IsActive) && (Player.controlUseItem || beforePrimary)
+					&& Player.itemAnimation == 0 && Player.itemTime == 0 && CombatLoadout.Usable(Player.HeldItem)
+					&& Main.GameUpdateCount - _primaryWeaponTraceTick >= 16)
+				{
+					_primaryWeaponTraceTick = Main.GameUpdateCount;
+					DiagLog.Write($"[agent_item_input] before_primary={beforePrimary} after_primary={Player.controlUseItem} mouse_left={Main.mouseLeft} focused={Main.hasFocus} fight_use_prev={FightCoordinator.OwnsUseInput} weapon={Player.HeldItem.type} owner={AgentTools.ControlSession.Tool} nav={RecedingNav.Active} act={ActExecutor.IsActive} mine={MineCoordinator.IsActive} use_item={ItemUseCoordinator.IsActive} snapshot={FightCoordinator.NavigationSnapshotPending}");
+				}
+				var beforeFight = (Player.controlLeft, Player.controlRight, Player.controlJump);
+				FightCoordinator.Tick(Player, AgentTools.AutonomyActive, Player.controlUseItem);
+				if (Dodge.Enabled && Dodge.Snapshot != null && AgentTools.AutonomyActive && !Manual.On)
+					JevariaCombat.GameMovement.PreventHoneyPlatformDrop(Player);
+				if (Dodge.OwnsMovement && !Manual.On)
+					JevariaCombat.GameMovement.PreventHoneyEdgeDrop(Player);
+				if (DiagLog.Trace && RecedingNav.Active)
+				{
+					var afterFight = (Player.controlLeft, Player.controlRight, Player.controlJump);
+					if (beforeFight != afterFight)
+						DiagLog.Trc($"[nav-fight-input] actor={Player.whoAmI} left/right/jump={beforeFight}->{afterFight}");
+				}
+				NavigationSurvival.ApplyLavaRedirect(Player);
+				AgentTools.ApplyRailBoost(Player);
+				if (DiagLog.Trace && Dodge.Enabled)
+					DiagLog.Trc($"[boss-motion-input] actor={Player.whoAmI} script={frameProgram} feedback_nav={feedbackNavigation} "
+						+ $"jev={Dodge.OwnsMovement}:{Dodge.Action.Direction} reflex={FightCoordinator.OwnsEvadeInput} "
+						+ $"left={Player.controlLeft} right={Player.controlRight} up={Player.controlUp} down={Player.controlDown} "
+						+ $"jump={Player.controlJump} release_jump={Player.releaseJump} jump_frames={Player.jump} "
+						+ $"pos={Player.position} velocity={Player.velocity}");
+			}
 		}
 
 		void ApplyPrimaryControls()
@@ -456,10 +629,14 @@ namespace TerraBlind
 				{
 					Player.delayUseItem = Player.mouseInterface = false;
 					ActExecutor.ApplyControls();
+					if (!PvpDuel.Active && !PlayerCombat.Active)
+					{
+						bool scriptAttack = ActExecutor.AllowsBossDodge(Player);
+						Dodge.Tick(allowMovement: scriptAttack, scriptAttack: scriptAttack);
+					}
 					return;
 				}
 			}
-			if (Player == Main.LocalPlayer && AgentNetwork.CanAutomate && NavigationSurvival.Apply(Player)) return;
 			if (VanillaNavigationDemo.Active)
 			{
 				if (VanillaNavigationDemo.Instance.NavigationOwned) { if (StartRun.IsRunning) StartRun.Tick(); RecedingNav.Tick(); }
@@ -682,7 +859,7 @@ namespace TerraBlind
 				_wofAfterDeck = false;
 				if (DeckBuilder.Outcome == "done")
 				{
-					int wdir = ActExecutor.OriginCx(Main.LocalPlayer) < Main.maxTilesX / 2 ? 1 : -1;
+				int wdir = _hellConstruction?.Direction ?? (ActExecutor.OriginCx(Main.LocalPlayer) < Main.maxTilesX / 2 ? 1 : -1);
 					if (WofPrep.Start(HouseBuilder.TorchWx, HouseBuilder.TorchWy, wdir, out string ww))
 						Chatter.Say("[TerraBlind] 桥好了,开始肉山流程", 120, 255, 120);
 					else Chatter.Say($"[TerraBlind] 起不了:{ww}", 255, 120, 120);
@@ -723,7 +900,9 @@ namespace TerraBlind
 			if (TreasureGrab.IsRunning) _grabTickedAt = Main.GameUpdateCount;
 			TreasureGrab.Tick();  // 必须在 RecedingNav 之前:它这一帧起的 nav 要靠同帧的 Tick 驱动
 			RecedingNav.Tick();   // receding-horizon (K): plan next short window from real pos, dispatch; below drives it
+			if (NavigationGrapple.Active && !NavigationGrapple.PlannedActive) return;
 			StateSpacePlanner.TickBlocks();
+			if (NavigationGrapple.Active) return;
 			StateSpacePlanner.BlockNavTick();   // block-nav driver: advance to next chunk when current single-point leg finishes
 
 			if (StateSpacePlanner.IsActive)
@@ -861,9 +1040,18 @@ namespace TerraBlind
 			BuildRecorder.Tick(Player);
 		}
 
+		public override void PreUpdateMovement()
+		{
+			if (!DiagLog.Trace || Player != Main.LocalPlayer || !RecedingNav.Active) return;
+			var p = Player;
+			DiagLog.Trc($"[nav-motion-input] actor={p.whoAmI} left={p.controlLeft} right={p.controlRight} jump={p.controlJump} down={p.controlDown} pos=({p.position.X:R},{p.position.Y:R}) vel=({p.velocity.X:R},{p.velocity.Y:R})");
+		}
+
 		public override void PostUpdate()
 		{
 			if (Player != Main.LocalPlayer || !AgentNetwork.CanAutomate) return;
+			if (DiagLog.Trace && RecedingNav.Active)
+				DiagLog.Trc($"[nav-motion-result] actor={Player.whoAmI} pos=({Player.position.X:R},{Player.position.Y:R}) vel=({Player.velocity.X:R},{Player.velocity.Y:R})");
 			// speed fields are baked (×moveSpeed) LATE in Player.Update, only here are they trustworthy for planning
 			PhysicsSimulator.CaptureBaked(Player);
 			PlatformStock.Tick();

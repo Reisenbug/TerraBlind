@@ -3,8 +3,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Net.Http;
-using System.Net.Http.Headers;
-using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -79,8 +77,9 @@ public static class WoodHarvest
 public sealed class WoodHarvestDecision
 {
     readonly HttpClient _http;
-    readonly string _key;
-    public WoodHarvestDecision(HttpClient http, string key) { _http = http; _key = key; }
+    readonly DecisionBackend backend;
+    public WoodHarvestDecision(HttpClient http, string key) : this(http, new DecisionBackend(key)) { }
+    internal WoodHarvestDecision(HttpClient http, DecisionBackend backend) { _http = http; this.backend = backend; }
 
     public async Task<string> Choose(JsonObject scene, CancellationToken token)
     {
@@ -97,14 +96,12 @@ public sealed class WoodHarvestDecision
                     ["criteria"] = criteria }
             }
         };
-        using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.typesafe.ai/v1/systemone");
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _key);
-        request.Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json");
+        using var request = backend.Request(payload.ToJsonString());
         try
         {
             using var response = await _http.SendAsync(request, token);
-            if (!response.IsSuccessStatusCode) throw new InvalidOperationException($"采木 Jev HTTP {(int)response.StatusCode}");
-            var body = JsonNode.Parse(await response.Content.ReadAsStringAsync(token));
+            if (!response.IsSuccessStatusCode) throw new InvalidOperationException($"Wood harvest {backend.Provider} HTTP {(int)response.StatusCode}");
+            var body = JsonNode.Parse(backend.NormalizeResponse(await response.Content.ReadAsStringAsync(token)));
             string choice = body?["answers"]?["tree"]?["choice"]?.GetValue<string>();
             if (choice == null || !criteria.ContainsKey(choice)) throw new InvalidOperationException("采木 Jev 未返回有效候选。");
             return choice;

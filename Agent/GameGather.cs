@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -12,37 +13,46 @@ public sealed class GameGather : IGatherWorld
 {
     readonly GatherTarget[] _targets;
     readonly GatherArea _area;
+    readonly bool _approachObservedEnemies;
+    readonly bool _passingPickup;
     readonly Dictionary<int, (NPC Entity, int Generation)> observedNpcs = new();
     readonly Dictionary<int, (Item Entity, int Generation)> observedDrops = new();
     int dropGeneration;
     int npcGeneration;
-    public GameGather(GatherTarget[] targets, GatherArea area = null) { _targets = targets; _area = area; }
-
-    public async Task<JsonObject> Observe(CancellationToken token)
+    bool observedSources;
+    public GameGather(GatherTarget[] targets, GatherArea area = null, bool approachObservedEnemies = false, bool passingPickup = false)
     {
-        await AgentTools.ReactAtBoundary(token);
+        _targets = targets;
+        _area = area;
+        _approachObservedEnemies = approachObservedEnemies;
+        _passingPickup = passingPickup;
+    }
+
+    public Task<JsonObject> Observe(CancellationToken token) => Observe(token, reactive: true);
+
+    static int InventoryCount(Player player, int itemType) =>
+        player.inventory.Where(i => !i.IsAir && i.type == itemType).Sum(i => i.stack);
+
+    internal async Task<JsonObject> Observe(CancellationToken token, bool reactive)
+    {
+        if (reactive) await AgentTools.ReactAtBoundary(token, context: new JsonObject {
+            ["tool"] = "gather", ["phase"] = "observe_sources" },
+            stillRelevant: () => !observedSources || _targets.Any(t => InventoryCount(Main.LocalPlayer, t.ItemType) < t.Count));
+        observedSources |= reactive;
         var scene = await NativeAgent.OnMain(() =>
         {
             var p = Main.LocalPlayer;
             var counts = new JsonObject(); var candidates = new JsonArray(); var itemSpace = new JsonObject();
             foreach (var target in _targets)
             {
-                counts[target.ItemType.ToString()] = p.inventory.Where(i => !i.IsAir && i.type == target.ItemType).Sum(i => i.stack);
+                counts[target.ItemType.ToString()] = InventoryCount(p, target.ItemType);
                 var sample = new Item(); sample.SetDefaults(target.ItemType);
                 itemSpace[target.ItemType.ToString()] = p.ItemSpace(sample).CanTakeItem;
                 for (int i = 0; i < Main.maxItems; i++)
                 {
                     var item = Main.item[i];
                     if (item.active && item.type == target.ItemType && Microsoft.Xna.Framework.Vector2.Distance(item.Center, p.Center) < 1600)
-                    {
-                        if (!observedDrops.TryGetValue(i, out var identity) || !ReferenceEquals(identity.Entity, item))
-                            observedDrops[i] = identity = (item, ++dropGeneration);
-                        var candidate = Candidate(target.ItemType, "drop", i, item.Center.X / 16, item.Center.Y / 16, p);
-                        candidate["drop_generation"] = identity.Generation;
-                        candidate["can_pickup"] = p.ItemSpace(item).CanTakeItem;
-                        candidate["id"] = $"{target.ItemType}:drop:{i}:{identity.Generation}";
-                        candidates.Add(candidate);
-                    }
+                        candidates.Add(TrackDrop(i, item, p));
                 }
                 for (int i = 0; i < Main.maxNPCs; i++)
                 {
@@ -60,7 +70,7 @@ public sealed class GameGather : IGatherWorld
                         candidate["source_verified"] = false;
                         candidate["hp"] = npc.life;
                         candidate["clear_line"] = Collision.CanHitLine(p.Center, 4, 4, npc.Center, 4, 4);
-                        if (candidate["distance"].GetValue<float>() > 40)
+                        if (!_approachObservedEnemies && candidate["distance"].GetValue<float>() > 40)
                         {
                             candidate["blocked_reason"] = "combat_out_of_range";
                             candidate["combat_range_tiles"] = 40;
@@ -98,6 +108,48 @@ public sealed class GameGather : IGatherWorld
         ["distance"] = Microsoft.Xna.Framework.Vector2.Distance(p.Center, new Microsoft.Xna.Framework.Vector2(x * 16, y * 16)) / 16
     };
 
+    JsonObject TrackDrop(int index, Item item, Player player)
+    {
+        if (!observedDrops.TryGetValue(index, out var identity) || !ReferenceEquals(identity.Entity, item))
+            observedDrops[index] = identity = (item, ++dropGeneration);
+        var candidate = Candidate(item.type, "drop", index, item.Center.X / 16, item.Center.Y / 16, player);
+        candidate["drop_generation"] = identity.Generation;
+        candidate["can_pickup"] = player.ItemSpace(item).CanTakeItem;
+        candidate["id"] = $"{item.type}:drop:{index}:{identity.Generation}";
+        return candidate;
+    }
+
+    internal static bool InGrabRange(Player player, Item item)
+    {
+        var range = player.Hitbox;
+        int padding = player.GetItemGrabRange(item);
+        range.Inflate(padding, padding);
+        return range.Intersects(item.Hitbox);
+    }
+
+    internal static Dictionary<(int x, int y), (int junction, int cost)> LocalPickupStands(Player player) =>
+        MazeWand.OpenResourceApproaches(new[] { StateSpacePlanner.StandCell(player.position.X, player.position.Y) },
+            budget: MazeWand.FlatTripH(25));
+
+    internal static (int x, int y, int cost)? PickupStand(Player player, Item item,
+        Dictionary<(int x, int y), (int junction, int cost)> stands)
+    {
+        var hitbox = player.Hitbox;
+        int padding = player.GetItemGrabRange(item);
+        (int x, int y, int cost)? best = null;
+        foreach (var (stand, path) in stands)
+        {
+            if (best is { } current && current.cost <= path.cost) continue;
+            hitbox.X = stand.x * 16 + 8 - player.width / 2;
+            hitbox.Y = (stand.y + 1) * 16 - player.height;
+            var grabBox = hitbox;
+            grabBox.Inflate(padding, padding);
+            if (grabBox.Intersects(item.Hitbox))
+                best = (stand.x, stand.y, path.cost);
+        }
+        return best;
+    }
+
     public async Task<JsonObject> Act(JsonObject candidate, CancellationToken token)
     {
         await NativeAgent.OnMain(() => { DiagLog.Write($"[gather] start {candidate}"); return true; }, token);
@@ -125,58 +177,96 @@ public sealed class GameGather : IGatherWorld
                     && (candidate["frame_y"] == null || tile.TileFrameY == candidate["frame_y"].GetValue<int>());
             }, token);
             if (!unchanged) return new JsonObject { ["error"] = "target_changed" };
-            return await AgentTools.CollectTarget(x, y, token, false, completion: Satisfied) ?? new JsonObject { ["error"] = "target_changed" };
+            var existing = await NativeAgent.OnMain(() => Main.item.Take(Main.maxItems)
+                .Where(item => item.active && item.type == requested.ItemType).ToHashSet(ReferenceEqualityComparer.Instance), token);
+            var removal = await AgentTools.CollectTarget(x, y, token, false, completion: Satisfied)
+                ?? new JsonObject { ["error"] = "target_changed" };
+            if (removal["outcome"]?.ToString() != "removed") return removal;
+            var pickup = await NativeAgent.OnMain(() =>
+            {
+                var player = Main.LocalPlayer;
+                if (Satisfied() is { } complete) return (Complete: complete, Drop: (JsonObject)null);
+                for (int i = 0; i < Main.maxItems; i++)
+                {
+                    var item = Main.item[i];
+                    if (item.active && item.type == requested.ItemType && !existing.Contains(item) && InGrabRange(player, item))
+                        return (Complete: (JsonObject)null, Drop: TrackDrop(i, item, player));
+                }
+                return (Complete: (JsonObject)null, Drop: (JsonObject)null);
+            }, token);
+            if (pickup.Complete != null) return pickup.Complete;
+            if (pickup.Drop != null)
+            {
+                var receipt = await ActCore(pickup.Drop, token);
+                if (receipt["outcome"]?.ToString() is "picked_up" or "inventory_full") return receipt;
+            }
+            return removal;
         }
         int who = candidate["who"].GetValue<int>();
         if (kind == "drop")
         {
+            int itemType = candidate["item_type"].GetValue<int>();
             bool ValidDrop() => observedDrops.TryGetValue(who, out var identity)
                 && identity.Generation == candidate["drop_generation"]?.GetValue<int>()
-                && ReferenceEquals(identity.Entity, Main.item[who]) && Main.item[who].active
-                && Main.item[who].type == candidate["item_type"].GetValue<int>();
-            JsonObject PickupBlocked() => ValidDrop() && !Main.LocalPlayer.ItemSpace(Main.item[who]).CanTakeItem
-                ? new JsonObject { ["ok"] = false, ["outcome"] = "inventory_full", ["item_type"] = Main.item[who].type,
-                    ["who"] = who, ["stack"] = Main.item[who].stack } : null;
-            int stable = 0;
-            Microsoft.Xna.Framework.Vector2? previousPosition = null;
-            for (int i = 0; i < 20; i++)
+                && ReferenceEquals(identity.Entity, Main.item[who]) && Main.item[who].active && Main.item[who].type == itemType;
+            int Count() => Main.LocalPlayer.inventory.Where(i => i.type == itemType).Sum(i => i.stack);
+            var initial = await NativeAgent.OnMain(() => (World: Main.worldID, Count: Count()), token);
+            bool NearDrop() => InGrabRange(Main.LocalPlayer, Main.item[who]);
+            JsonObject ObservePickup()
             {
-                var sample = await NativeAgent.OnMain(() =>
-                {
-                    var item = Main.item[who];
-                    return (Valid: ValidDrop(), Position: item.Center, Blocked: PickupBlocked());
-                }, token);
-                if (!sample.Valid) return new JsonObject { ["outcome"] = "target_changed" };
-                if (sample.Blocked != null) return sample.Blocked;
-                stable = previousPosition.HasValue && (sample.Position - previousPosition.Value).LengthSquared() <= .25f ? stable + 1 : 0;
-                previousPosition = sample.Position;
-                if (stable >= 2) break;
-                await Task.Delay(150, token);
+                if (Main.gameMenu || Main.worldID != initial.World || Main.LocalPlayer.dead)
+                    return new JsonObject { ["error"] = "pickup_interrupted" };
+                int gained = Count() - initial.Count;
+                if (gained > 0)
+                    return new JsonObject { ["outcome"] = "picked_up", ["inventory_gain"] = gained };
+                if (!ValidDrop()) return new JsonObject { ["outcome"] = "target_changed" };
+                if (!Main.LocalPlayer.ItemSpace(Main.item[who]).CanTakeItem)
+                    return new JsonObject { ["ok"] = false, ["outcome"] = "inventory_full", ["item_type"] = itemType,
+                        ["who"] = who, ["stack"] = Main.item[who].stack };
+                return null;
             }
             var live = await NativeAgent.OnMain(() =>
             {
-                var item = Main.item[who];
-                DiagLog.Write($"[gather] drop who={who} pos={item.Center} velocity={item.velocity} player={Main.LocalPlayer.Center}");
-                if (!ValidDrop()) return null;
-                if (PickupBlocked() is JsonObject blocked) return blocked;
-                if (stable < 2 || (item.Center - previousPosition.Value).LengthSquared() > .25f)
-                    return new JsonObject { ["moving"] = true };
-                return item.active && item.type == candidate["item_type"].GetValue<int>()
-                    ? new JsonObject { ["gx"] = (int)(item.Center.X / 16), ["gy"] = (int)(item.Center.Y / 16), ["stand"] = false,
-                        ["near"] = Microsoft.Xna.Framework.Vector2.Distance(item.Center, Main.LocalPlayer.Center) <= 48 } : null;
+                var result = ObservePickup();
+                if (result != null) return (Result: result, Near: false, X: 0, Y: 0);
+                var center = Main.item[who].Center;
+                return (Result: (JsonObject)null, Near: NearDrop(), X: (int)(center.X / 16), Y: (int)(center.Y / 16));
             }, token);
-            if (live == null) return new JsonObject { ["outcome"] = "target_changed" };
-            if (live["outcome"] != null) return live;
-            if (live["moving"] != null) return new JsonObject { ["outcome"] = "drop_still_moving" };
-            if (live["near"]?.GetValue<bool>() == true)
+            if (live.Result != null) return live.Result;
+            if (!live.Near)
             {
-                await Task.Delay(400, token);
-                return await NativeAgent.OnMain(PickupBlocked, token) ?? new JsonObject { ["outcome"] = "waited_for_pickup" };
+                var destination = new JsonObject { ["x"] = live.X, ["y"] = live.Y, ["mode"] = "stand" };
+                if (_passingPickup)
+                {
+                    var stand = await NativeAgent.OnMain(() => ValidDrop()
+                        ? PickupStand(Main.LocalPlayer, Main.item[who], LocalPickupStands(Main.LocalPlayer)) : null, token);
+                    if (stand == null) return new JsonObject { ["outcome"] = "pickup_deferred", ["reason"] = "no_open_pickup_stand" };
+                    destination["x"] = stand.Value.x;
+                    destination["y"] = stand.Value.y;
+                    destination["avoid_pressure_plates"] = true;
+                }
+                JsonObject PickupReady() => ObservePickup() ?? (NearDrop() ? new JsonObject { ["outcome"] = "in_pickup_range" } : null);
+                var approach = _passingPickup
+                    ? await AgentTools.NavigateTreasure(destination, token, PickupReady, local: true)
+                    : await AgentTools.Navigate(destination, token, 12, PickupReady);
+                string outcome = approach["outcome"]?.ToString();
+                if (_passingPickup && outcome is "picked_up" or "inventory_full" or "target_changed") return approach;
+                if (approach["done"]?.ToString() != "true" && outcome != "in_pickup_range")
+                    return _passingPickup ? new JsonObject { ["outcome"] = "pickup_deferred", ["navigation"] = approach } : approach;
             }
-            var result = await AgentTools.Navigate(new JsonObject { ["x"] = live["gx"].DeepClone(),
-                ["y"] = live["gy"].DeepClone(), ["mode"] = "stand" }, token, 12, PickupBlocked);
-            await Task.Delay(400, token);
-            return await NativeAgent.OnMain(PickupBlocked, token) ?? result;
+            Interlocked.Increment(ref NativeAgent.WorldWaiters);
+            try
+            {
+                for (int frame = 0; ; frame++)
+                {
+                    var result = await NativeAgent.OnMain(() => ObservePickup()
+                        ?? (!NearDrop() ? new JsonObject { ["outcome"] = _passingPickup ? "pickup_deferred" : "drop_out_of_range" } : null), token);
+                    if (result != null) return result;
+                    if (frame >= 120) return new JsonObject { ["outcome"] = _passingPickup ? "pickup_deferred" : "pickup_not_confirmed" };
+                    await NativeAgent.NextUpdate(token, worldFrame: true);
+                }
+            }
+            finally { Interlocked.Decrement(ref NativeAgent.WorldWaiters); }
         }
         bool Valid() => who >= 0 && who < Main.maxNPCs && Main.npc[who].active && !Main.npc[who].friendly
             && FightCoordinator.TempleTargetAllowed(Main.LocalPlayer, Main.npc[who])
@@ -190,7 +280,7 @@ public sealed class GameGather : IGatherWorld
             var player = Main.LocalPlayer;
             var npc = Main.npc[who];
             float distance = Microsoft.Xna.Framework.Vector2.Distance(player.Center, npc.Center) / 16;
-            return distance <= 40 ? null : new JsonObject { ["outcome"] = "combat_out_of_range",
+            return distance <= (_approachObservedEnemies ? 80 : 40) ? null : new JsonObject { ["outcome"] = "combat_out_of_range",
                 ["npc"] = who, ["npc_type"] = npc.type, ["distance_tiles"] = distance, ["combat_range_tiles"] = 40,
                 ["target_x"] = npc.Center.X / 16, ["target_y"] = npc.Center.Y / 16,
                 ["player_x"] = player.Center.X / 16, ["player_y"] = player.Center.Y / 16,
@@ -199,37 +289,87 @@ public sealed class GameGather : IGatherWorld
                 ["detail"] = "敌怪超出当前战斗范围，未向敌怪坐标导航；选择并验证人物站位后恢复原采集句柄。" };
         }, token);
         if (engagement != null) return engagement;
+        bool ReadyToAttack() => Valid() && !Main.LocalPlayer.dead
+            && Microsoft.Xna.Framework.Vector2.Distance(Main.LocalPlayer.Center, Main.npc[who].Center) <= 640f
+            && CombatLoadout.Select(Main.LocalPlayer, Main.npc[who], allowPickaxeFallback: true) >= 0;
+        if (!await NativeAgent.OnMain(ReadyToAttack, token))
+        {
+            var report = JsonNode.Parse(await AgentTools.Execute("npc_combat_observe",
+                new JsonObject { ["npc"] = who, ["npc_type"] = candidate["npc_type"].DeepClone() }, token))?.AsObject();
+            var destination = await NativeAgent.OnMain(() =>
+            {
+                var player = Main.LocalPlayer;
+                return (report?["terrain"]?["stance_probes"]?.AsArray() ?? new JsonArray())
+                    .OfType<JsonObject>().Where(p => p["body_fits"]?.GetValue<bool>() == true
+                        && p["supported"]?.GetValue<bool>() != false
+                        && p["weapon_types"] is JsonArray { Count: > 0 } && p["target_distance_tiles"].GetValue<float>() <= 40)
+                    .OrderBy(p => p["player_distance_tiles"].GetValue<float>())
+                    .Select(p => (X: p["support_x"].GetValue<int>(), Y: p["support_y"].GetValue<int>() - 1))
+                    .Where(cell => ControlAllowsStance(cell.X, cell.Y, player))
+                    .Select(cell => new JsonObject { ["x"] = cell.X, ["y"] = cell.Y, ["mode"] = "stand" })
+                    .FirstOrDefault();
+            }, token);
+            if (destination == null) return new JsonObject { ["outcome"] = "combat_obstructed",
+                ["reason"] = "no_reachable_attack_stance", ["npc"] = who };
+            JsonObject ReachedAttackRange()
+            {
+                if (!Valid()) return new JsonObject { ["error"] = "target_changed" };
+                return ReadyToAttack() ? new JsonObject { ["outcome"] = "attack_range_reached", ["condition_met"] = true } : null;
+            }
+            var approach = await AgentTools.Navigate(destination, token, 8, interruption: ReachedAttackRange);
+            if (!await NativeAgent.OnMain(Valid, token)) return new JsonObject { ["error"] = "target_changed" };
+            if (!await NativeAgent.OnMain(ReadyToAttack, token)) return new JsonObject { ["outcome"] = "combat_obstructed",
+                ["reason"] = "attack_stance_unreached", ["npc"] = who, ["navigation"] = approach };
+        }
         int hpBefore = 0;
         var startFight = await NativeAgent.OnMain(() =>
         {
             if (!Valid()) return false;
             if (!AgentPermissions.Attack) throw new InvalidOperationException("玩家禁止自动攻击。");
             hpBefore = Main.npc[who].life;
-            FightCoordinator.Start(40, new[] { candidate["npc_type"].GetValue<int>() });
+            FightCoordinator.StartAction(40, target: Main.npc[who]);
             return true;
         }, token);
         if (!startFight) return new JsonObject { ["error"] = "target_changed" };
+        JsonObject CombatState()
+        {
+            var player = Main.LocalPlayer;
+            bool present = Valid();
+            return new JsonObject { ["target_present"] = present, ["hp_before"] = hpBefore,
+                ["hp_after"] = present ? Main.npc[who].life : 0, ["self_dead"] = player.dead,
+                ["no_actionable_target"] = FightCoordinator.EndedWithoutTarget,
+                ["clear_line"] = present && Collision.CanHitLine(player.Center, 4, 4, Main.npc[who].Center, 4, 4),
+                ["requires_clear_line"] = FightCoordinator.NeedsClearLine(player.HeldItem),
+                ["weapon_type"] = player.HeldItem.type,
+                ["target_x"] = present ? Main.npc[who].Center.X / 16f : null,
+                ["target_y"] = present ? Main.npc[who].Center.Y / 16f : null };
+        }
+        JsonObject TerminalCombatState() => !Valid() || Main.LocalPlayer.dead || FightCoordinator.EndedWithoutTarget ? CombatState() : null;
+        var reaction = new JsonObject { ["tool"] = "fight", ["owner_tool"] = "gather",
+            ["args"] = new JsonObject { ["npc"] = who, ["npc_type"] = candidate["npc_type"].DeepClone() } };
         int blockedSamples = 0, previousHp = hpBefore;
+        const int sampleIntervalMs = 250;
         JsonObject combat = null;
         try
         {
             for (int i = 0; i < 32; i++)
             {
-                await Task.Delay(250, token);
-                combat = await NativeAgent.OnMain(() =>
+                long sampleStart = Stopwatch.GetTimestamp();
+                do
+                    combat = await NativeAgent.OnNextUpdate(TerminalCombatState, token);
+                while (combat == null && Stopwatch.GetElapsedTime(sampleStart).TotalMilliseconds < sampleIntervalMs);
+                if (combat == null)
                 {
-                    var player = Main.LocalPlayer;
-                    bool present = Valid();
-                    return new JsonObject { ["target_present"] = present, ["hp_before"] = hpBefore,
-                        ["hp_after"] = present ? Main.npc[who].life : 0, ["self_dead"] = player.dead,
-                        ["clear_line"] = present && Collision.CanHitLine(player.Center, 4, 4, Main.npc[who].Center, 4, 4),
-                        ["requires_clear_line"] = FightCoordinator.NeedsClearLine(player.HeldItem),
-                        ["weapon_type"] = player.HeldItem.type,
-                        ["target_x"] = present ? Main.npc[who].Center.X / 16f : null,
-                        ["target_y"] = present ? Main.npc[who].Center.Y / 16f : null };
-                }, token);
+                    await AgentTools.ReactAtBoundary(token, context: reaction);
+                    combat = await NativeAgent.OnMain(CombatState, token);
+                }
                 if (!combat["target_present"].GetValue<bool>() || combat["self_dead"].GetValue<bool>()) break;
                 int hp = combat["hp_after"].GetValue<int>();
+                if (combat["no_actionable_target"].GetValue<bool>())
+                {
+                    combat["outcome"] = combat["clear_line"].GetValue<bool>() ? "combat_no_progress" : "combat_obstructed";
+                    return combat;
+                }
                 blockedSamples = !combat["clear_line"].GetValue<bool>() && combat["requires_clear_line"].GetValue<bool>()
                     && hp >= previousHp ? blockedSamples + 1 : 0;
                 previousHp = hp;
@@ -237,13 +377,21 @@ public sealed class GameGather : IGatherWorld
                 {
                     combat["outcome"] = "combat_obstructed";
                     combat["blocked_samples"] = blockedSamples;
-                    combat["sample_interval_ms"] = 250;
+                    combat["sample_interval_ms"] = sampleIntervalMs;
                     return combat;
                 }
             }
             return combat;
         }
         finally { if (!token.IsCancellationRequested) await NativeAgent.OnMain(() => { FightCoordinator.Stop(); return true; }, token); }
+    }
+
+    static bool ControlAllowsStance(int x, int y, Player player)
+    {
+        var position = new Microsoft.Xna.Framework.Vector2(x * 16 + 8 - player.width / 2f, (y + 1) * 16 - player.height);
+        return AgentTools.Control.CheckAt(ControlBehavior.Navigation, x, y) == null
+            && VanillaContactRegion.SafeBody(position, player.width, player.height)
+            && !TerrainInspection.BurnsOnContact(player, x, y + 1);
     }
 
     public Task Stop(CancellationToken token) => NativeAgent.OnMain(() =>

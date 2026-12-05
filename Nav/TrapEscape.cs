@@ -26,11 +26,15 @@ namespace TerraBlind
         static System.Threading.Tasks.Task<StateSpacePlanner.SSResult> _search;
         static System.Threading.CancellationTokenSource _searchCancellation;
         static int _generation, _searchGeneration;
-        static float _startVx;
+        static float _startPx, _startPy, _startVx;
+        static long _searchStartedAt;
+        static bool _holdingAnchor;
+        static readonly HashSet<(int, int)> heldAnchors = new();
         static (int x, int y) _reqAt, _reqTo;
         static int _reqH, _reqTH;
 
         public static bool Busy => _search != null;
+        internal static bool Computing => _search?.Status == System.Threading.Tasks.TaskStatus.Running;
 
         public static void Reset()
         {
@@ -42,7 +46,20 @@ namespace TerraBlind
                 _ = search.ContinueWith(task => { _ = task.Exception; source?.Dispose(); }, System.Threading.Tasks.TaskScheduler.Default);
             else source?.Dispose();
             _fails = 0; _lastH = int.MinValue;
+            heldAnchors.Clear(); _holdingAnchor = false;
             _generation++;
+        }
+
+        internal static bool WaitingAtAnchor(Player player)
+        {
+            if (!Busy || !_holdingAnchor) return false;
+            if (player.velocity != Microsoft.Xna.Framework.Vector2.Zero || player.suffocating || player.lavaWet
+                || System.MathF.Abs(player.position.X - _startPx) > .01f
+                || System.MathF.Abs(player.position.Y - _startPy) > .01f
+                || System.Diagnostics.Stopwatch.GetElapsedTime(_searchStartedAt).TotalSeconds >= 1.5)
+            { _holdingAnchor = false; return false; }
+            if (heldAnchors.Add(_reqAt)) DiagLog.Write($"[escape] holding search anchor {_reqAt}");
+            return true;
         }
 
         // 主线程每帧调:后台搜完了就在这儿派发。派发必须在主线程。DispatchPlan 会动执行器
@@ -59,7 +76,8 @@ namespace TerraBlind
             }
             var res = search.GetAwaiter().GetResult();
             var p = Main.LocalPlayer;
-            if (res.Found && (System.MathF.Abs(p.position.X - res.StartPx) > .01f
+            const float horizontalPositionTolerance = .125f;
+            if (res.Found && (System.MathF.Abs(p.position.X - res.StartPx) > horizontalPositionTolerance
                 || System.MathF.Abs(p.position.Y - res.StartPy) > .01f
                 || System.MathF.Abs(p.velocity.X - _startVx) > .01f || p.velocity.Y != 0f))
             {
@@ -76,6 +94,11 @@ namespace TerraBlind
             }
             _fails = 0;
             _lastH = _reqH;
+            if (res.EscapeRouteCost is int score)
+            {
+                _reqTo = (res.GoalWx, res.GoalWy);
+                _reqTH = score;
+            }
             EventLog.W(Ev.Plan, $"ESCAPE ({_reqAt.x},{_reqAt.y})H{_reqH} 贪心走不动 → A* 带到 ({_reqTo.x},{_reqTo.y})H{_reqTH} 降{_reqH - _reqTH} steps={res.Steps.Count} exp={res.Expansions}");
             Chatter.Say($"[TerraBlind] 卡点脱困:A* → ({_reqTo.x},{_reqTo.y}) 降 H {_reqH - _reqTH}", 120, 220, 255);
             // 【A* 说话时承诺闭嘴】。承诺是贪心走不动时的兜底,A* 一旦给出真路线它就过期了:
@@ -88,35 +111,83 @@ namespace TerraBlind
         // 卡住的那一帧调。成功派发了一段 A* 路就返回 true,调用方直接 return
         public static bool TryEscape(Dictionary<(int, int), int> field, int curCx, int curCy, int curH,
                                      int goalWx, int goalWy)
+            => TryEscape(field, curCx, curCy, curH, goalWx, goalWy, preferLocalExit: false);
+
+        internal static bool TryLocalEscape(Dictionary<(int, int), int> field, int curCx, int curCy, int curH, int goalWx, int goalWy)
+            => TryEscape(field, curCx, curCy, curH, goalWx, goalWy, preferLocalExit: true);
+
+        internal static bool TryHazardDetour(Dictionary<(int, int), int> field, int curCx, int curCy, int curH, int goalWx, int goalWy)
+            => TryEscape(field, curCx, curCy, curH, goalWx, goalWy, preferLocalExit: true, hazardDetour: true);
+
+        static bool TryEscape(Dictionary<(int, int), int> field, int curCx, int curCy, int curH,
+                              int goalWx, int goalWy, bool preferLocalExit, bool hazardDetour = false)
         {
-            if (Busy) return false;
+            int minDrop = preferLocalExit ? 1 : MinDrop;
+            if (Busy || curH < minDrop) return false;
             // H 比上次卡的时候明显低了 = 中间真出去过,这是个新坑,失败计数重新开始。
             // 不清的话:一趟里前面某个坑用光了 3 次机会,后面所有坑都不再尝试
             if (_lastH != int.MinValue && curH < _lastH - MinDrop) _fails = 0;
             if (_fails >= MaxFails) return false;
 
             // PickTarget 里已经打了具体原因(可达区多大、区内最低 H 多少),这儿不再重复
-            var t = PickTarget(field, curCx, curCy, curH);
+            bool nearbyGoal = hazardDetour && System.Math.Max(System.Math.Abs(goalWx - curCx), System.Math.Abs(goalWy - curCy)) <= 24
+                && field.ContainsKey((goalWx, goalWy));
+            var p = Main.LocalPlayer;
+            bool searchForExit = StateSpacePlanner.PreserveTerrain && !hazardDetour
+                && curH != int.MaxValue && NavigationGrapple.EquippedHook(p) != null;
+            int? exitLimit = searchForExit ? System.Math.Max(0, curH - MinDrop) : null;
+            var penalties = searchForExit ? StateSpacePlanner.CaptureLandingPenalties() : null;
+            (int x, int y)? t = searchForExit || nearbyGoal ? (goalWx, goalWy) : hazardDetour
+                ? PickHazardExit(field, curCx, curCy)
+                : PickTarget(field, curCx, curCy, curH, preferLocalExit, minDrop);
             if (t == null) return false;
             var target = t.Value;
-            int tH = field[(target.x, target.y)];
+            int tH = exitLimit ?? field[(target.x, target.y)];
 
             _reqAt = (curCx, curCy); _reqTo = (target.x, target.y); _reqH = curH; _reqTH = tH;
             int tx = target.x, ty = target.y;
-            var p = Main.LocalPlayer;
             var start = (p.position.X, p.position.Y, p.velocity.X);
-            _startVx = p.velocity.X;
+            (_startPx, _startPy, _startVx) = start;
+            _searchStartedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+            _holdingAnchor = !preferLocalExit && p.velocity == Microsoft.Xna.Framework.Vector2.Zero && !heldAnchors.Contains(_reqAt);
             _searchGeneration = _generation;
             _searchCancellation = new System.Threading.CancellationTokenSource();
             var cancellation = _searchCancellation.Token;
             _search = System.Threading.Tasks.Task.Run(() =>
             {
-                try { return StateSpacePlanner.PlanWithCancellation(cancellation, tx, ty, start, maxExp: Budget, goalSnapCap: 0, coarseStates: true); }
+                try { return StateSpacePlanner.PlanWithCancellation(cancellation, tx, ty, start,
+                    fieldGoalWx: hazardDetour ? goalWx : -1, fieldGoalWy: hazardDetour ? goalWy : -1,
+                    maxExp: hazardDetour ? 3000 : Budget, goalSnapCap: 0, coarseStates: true, actor: p,
+                    escapeField: searchForExit ? field : null, escapeCostLimit: exitLimit, landingPenalties: penalties); }
                 catch (System.OperationCanceledException) { throw; }
                 catch (System.Exception e) { DiagLog.Write($"[escape] A* EXC {e.Message}"); return new StateSpacePlanner.SSResult(); }
             }, cancellation);
-            DiagLog.Write($"[escape] A* 后台开搜 ({curCx},{curCy})→({tx},{ty})");
+            DiagLog.Write(searchForExit
+                ? $"[escape] A* searching from ({curCx},{curCy}) for a reachable landing H<={exitLimit}"
+                : $"[escape] A* 后台开搜 ({curCx},{curCy})→({tx},{ty})");
             return false;   // 这一帧没有路可派;调用方走 Commitment 兜底
+        }
+
+        static (int, int)? PickHazardExit(Dictionary<(int, int), int> field, int cx, int cy)
+        {
+            var p = Main.LocalPlayer;
+            var traps = RecedingNav.HazardSnapshot;
+            var obstacle = System.Linq.Enumerable.MinBy(traps,
+                tile => System.Math.Abs(cx - tile.X) + System.Math.Abs(cy - tile.Y));
+            int direction = cx <= obstacle.X ? 1 : -1;
+            (int, int)? best = null;
+            int bestH = int.MaxValue;
+            const int radius = 12;
+            for (int x = cx - radius; x <= cx + radius; x++)
+            for (int y = cy - radius; y <= cy + radius; y++)
+            {
+                if ((x - obstacle.X) * direction < 2 || !field.TryGetValue((x, y), out int h) || h >= bestH) continue;
+                var pos = new Microsoft.Xna.Framework.Vector2(x * 16 + 8 - p.width / 2f, (y + 1) * 16 - p.height);
+                if (!NavigationHazards.BodySafe(traps, pos, pos, p.width, p.height, requireClear: true)
+                    || !VanillaContactRegion.Supported(pos, p.width, p.height)) continue;
+                best = (x, y); bestH = h;
+            }
+            return best;
         }
 
         // 目标不能用 H 挑。H 正是骗人的那个东西。死胡同里 H 一路降到底,岔路口在回头方向 H 更高,
@@ -124,17 +195,21 @@ namespace TerraBlind
         //
         // 改成按【可达性】挑:从人站的格泛洪,只走物理走得通的边,完全不看 H。
         // 这片区域就是"这个坑"。区内 H 最低的格一定能到。A* 不会白搜。
-        static (int x, int y)? PickTarget(Dictionary<(int, int), int> field, int cx, int cy, int curH)
+        static (int x, int y)? PickTarget(Dictionary<(int, int), int> field, int cx, int cy, int curH, bool preferLocalExit, int minDrop)
         {
             var region = Flood(cx, cy);
             (int x, int y)? best = null;
             int bestH = curH;
+            int bestDistance = int.MaxValue;
             foreach (var c in region)
             {
                 if (!field.TryGetValue(c, out int h)) continue;
-                if (h < bestH) { bestH = h; best = c; }
+                int distance = preferLocalExit ? System.Math.Abs(c.x - cx) + System.Math.Abs(c.y - cy) : 0;
+                if ((long)curH - h < minDrop || distance > bestDistance || distance == bestDistance && h >= bestH) continue;
+                bestDistance = distance;
+                bestH = h; best = c;
             }
-            if (best != null && curH - bestH >= MinDrop)
+            if (best != null)
             {
                 DiagLog.Write($"[escape] 可达区 {region.Count} 格,区内最低 ({best.Value.x},{best.Value.y})H{bestH} 降{curH - bestH}");
                 return best;

@@ -21,23 +21,29 @@ public class AgentContactEscape : ModSystem
     Vector2 lavaPosition;
     int lavaStillFrames;
     bool lavaItemStarted;
+    bool drowningEmergency, triedGills, triedWaterRecall;
+    (int X, int Y)? reportedHotTile;
 
-    bool UseEmergencyItem(Player player)
+    bool UseEmergencyItem(Player player, bool onHotTile)
     {
         if (lavaItem != null)
         {
             frames++;
-            bool protectedNow = !player.suffocating && (player.lavaImmune || player.lavaTime > 0);
+            bool protectedNow = drowningEmergency
+                ? player.gills || !Collision.DrownCollision(player.position, player.width, player.height, player.gravDir)
+                : !player.suffocating && (player.lavaImmune || player.lavaTime > 0)
+                    && (AgentTools.LastContactEscape["reason"]?.ToString() != "burning_contact" || player.fireWalk);
             bool returned = Vector2.DistanceSquared(player.position, lavaPosition) > 256 * 256;
             if (protectedNow || returned || frames >= 180 || lavaItemStarted && !ItemUseCoordinator.IsActive)
             {
                 ItemUseCoordinator.Stop(); player.controlUseItem = false;
                 AgentTools.ContactEscapeActive = false;
-                AgentTools.LastContactEscape["status"] = protectedNow ? "lava_protected" : returned ? "recalled" : "item_use_failed";
+                AgentTools.LastContactEscape["status"] = returned ? "recalled" : protectedNow
+                    ? drowningEmergency ? "air_protected" : "lava_protected" : "item_use_failed";
                 AgentTools.LastContactEscape["frames"] = frames;
                 AgentTools.LastContactEscape["hp_end"] = player.statLife;
                 AgentTools.LastContactEscape["end_pos"] = new JsonObject { ["x"] = player.position.X, ["y"] = player.position.Y };
-                DiagLog.Write("[agent_lava_escape] " + AgentTools.LastContactEscape.ToJsonString());
+                DiagLog.Write((drowningEmergency ? "[agent_air_escape] " : "[agent_lava_escape] ") + AgentTools.LastContactEscape.ToJsonString());
                 lavaItem = null; lavaStillFrames = 0;
             }
             else if (!lavaItemStarted && player.itemAnimation == 0 && player.itemTime == 0)
@@ -48,31 +54,54 @@ public class AgentContactEscape : ModSystem
         var contact = player.suffocating ? Collision.HurtTiles(player.position, player.width, player.height, player)
             : new Collision.HurtTile { type = -1 };
         bool suffocating = contact.type >= 0 && TileID.Sets.Suffocate[contact.type];
-        if (AgentTools.ContactEscapeActive || !lava && !suffocating)
+        bool submerged = player.wet && Collision.DrownCollision(player.position, player.width, player.height, player.gravDir);
+        if (!submerged) triedGills = triedWaterRecall = false;
+        bool drowning = !lava && !suffocating && NavigationAirPocket.NeedsEmergencyItem(player, submerged);
+        if (AgentTools.ContactEscapeActive || !lava && !suffocating && !drowning && !onHotTile)
         { lavaStillFrames = 0; lavaPosition = player.position; return false; }
         lavaStillFrames = Vector2.DistanceSquared(player.position, lavaPosition) < 4 ? lavaStillFrames + 1 : 0;
         lavaPosition = player.position;
-        int slot = lava && !suffocating
+        int slot = (lava || onHotTile) && !suffocating
             ? Array.FindIndex(player.inventory, 0, 50, item => !item.IsAir && item.buffType == BuffID.ObsidianSkin) : -1;
-        if (slot < 0 && (suffocating || lavaStillFrames >= 15))
+        if (drowning && !triedGills)
+            slot = Array.FindIndex(player.inventory, 0, 50, item => !item.IsAir && item.buffType == BuffID.Gills);
+        bool waterRecall = drowning && !triedWaterRecall && !AgentTools.NearRecallDestination(player);
+        if (slot < 0 && AgentTools.AllowTaskRecall && (suffocating || lava && lavaStillFrames >= 15 || waterRecall))
             foreach (int type in new[] { ItemID.RecallPotion, ItemID.MagicMirror, ItemID.IceMirror })
             { slot = Array.FindIndex(player.inventory, 0, 50, item => !item.IsAir && item.type == type); if (slot >= 0) break; }
         if (slot < 0) return false;
         int itemType = player.inventory[slot].type;
-        AgentTools.StopInputs();
+        drowningEmergency = drowning;
+        if (drowning)
+        {
+            if (player.inventory[slot].buffType == BuffID.Gills) triedGills = true;
+            else triedWaterRecall = true;
+        }
+        AgentTools.StopInputs(suspendHellConstruction: true);
         lavaItem = new ItemUseRequest { Slot = slot, TargetWx = (int)player.Center.X / 16,
             TargetWy = (int)player.Center.Y / 16, DurationTicks = 120 };
         frames = 0; lavaItemStarted = false;
         AgentTools.ContactEscapeActive = true;
         AgentTools.LastContactEscape = new JsonObject { ["tick"] = (long)Main.GameUpdateCount, ["status"] = "using_emergency_item",
-            ["reason"] = suffocating ? "suffocation" : "unprotected_lava", ["item_type"] = itemType, ["hp_start"] = player.statLife,
+            ["reason"] = drowning ? "drowning" : suffocating ? "suffocation" : lava ? "unprotected_lava" : "burning_contact",
+            ["actor"] = player.whoAmI, ["breath"] = drowning ? player.breath : (int?)null,
+            ["item_type"] = itemType, ["hp_start"] = player.statLife,
             ["start_pos"] = new JsonObject { ["x"] = player.position.X, ["y"] = player.position.Y } };
-        DiagLog.Write("[agent_lava_escape] " + AgentTools.LastContactEscape.ToJsonString());
+        DiagLog.Write((drowning ? "[agent_air_escape] " : "[agent_lava_escape] ") + AgentTools.LastContactEscape.ToJsonString());
         return true;
+    }
+
+    static Collision.HurtTile CurrentHotTile(Player player)
+    {
+        var hit = Collision.HurtTiles(player.position, player.width, player.height, player);
+        return hit.type >= 0 && TerrainInspection.BurnsOnContact(player, hit.x, hit.y)
+            ? hit : new Collision.HurtTile { type = -1 };
     }
 
     static bool SafeAfterRemoval(Player player, int x, int y)
     {
+        ushort type = Main.tile[x, y].TileType;
+        if (TileID.Sets.Boulders[type] || type is TileID.Explosives or TileID.LandMine) return false;
         if (y * 16 < player.Bottom.Y - 1 || !Main.tileSolid[Main.tile[x, y].TileType]) return true;
         for (int floor = y + 1; floor < Main.maxTilesY - 1; floor++)
         {
@@ -144,7 +173,8 @@ public class AgentContactEscape : ModSystem
                 && y >= Math.Floor((player.position.Y - 1) / 16) && y <= Math.Floor((player.position.Y + player.height) / 16);
             bool trigger = includeTriggers && tile.HasUnactuatedTile && tile.TileType is TileID.PressurePlates or TileID.WeightedPressurePlate
                 && (tile.RedWire || tile.BlueWire || tile.GreenWire || tile.YellowWire);
-            if (!previous && (TerrainInspection.ContactDamage(player, x, y) > 0 || trigger)
+            if (!previous && (TerrainInspection.ContactDamage(player, x, y) > 0
+                || TerrainInspection.BurnsOnContact(player, x, y) || trigger)
                 || includeLava && tile.LiquidAmount > 0 && tile.LiquidType == LiquidID.Lava) return true;
         }
         return false;
@@ -176,6 +206,11 @@ public class AgentContactEscape : ModSystem
     public override void PostUpdateEverything()
     {
         if (Main.dedServ || Main.gameMenu) return;
+        NativeAgent.RunAsTaskActor(UpdateActor);
+    }
+
+    void UpdateActor()
+    {
         var player = Main.LocalPlayer;
         if (!Config.I.AgentEnabled || !AgentNetwork.CanAutomate || !AgentTools.Watches.Armed
             || !AgentPermissions.Dodge || !AgentTools.ControlAllows(ControlBehavior.Survival, ControlChannels.All)
@@ -193,25 +228,39 @@ public class AgentContactEscape : ModSystem
             AgentTools.ContactEscapeActive = false; attemptedDamageTick = -1; return;
         }
         if (lavaItem != null && !AgentTools.ContactEscapeActive) { ItemUseCoordinator.Stop(); lavaItem = null; }
-        if (UseEmergencyItem(player)) return;
-        bool touching = Harmful(player.position, player, includeLava: false);
+        var hot = CurrentHotTile(player);
+        if (UseEmergencyItem(player, hot.type >= 0)) return;
+        if (hot.type < 0) reportedHotTile = null;
+        bool touching = hot.type >= 0 || Harmful(player.position, player, includeLava: false);
         if (!AgentTools.ContactEscapeActive)
         {
             var predicted = touching ? Collision.HurtTiles(player.position, player.width, player.height, player) : PredictedContact(player);
             if (predicted.type < 0) return;
             var damage = AgentTools.RecentContactDamage((long)Main.GameUpdateCount);
+            if (!touching && RecedingNav.TracksHazard(predicted.x, predicted.y, predicted.type)) return;
             if (touching && damage != null && damage["tick"].GetValue<long>() == attemptedDamageTick) return;
             if (damage != null) attemptedDamageTick = damage["tick"].GetValue<long>();
             clearing = !touching ? ClearTile(player, predicted.x, predicted.y) : null;
             direction = clearing != null ? 0 : SafeSide(player, -1) ? -1 : SafeSide(player, 1) ? 1 : 0;
             clearing ??= direction == 0 ? ClearContact(player) : null;
             if (direction == 0 && clearing == null)
-            { DiagLog.Write("[agent_escape] no_checked_side"); return; }
-            AgentTools.StopInputs();
+            {
+                if (hot.type >= 0 && reportedHotTile != (hot.x, hot.y))
+                {
+                    reportedHotTile = (hot.x, hot.y);
+                    AgentTools.Watches.Request("burning_contact", new JsonObject { ["x"] = hot.x, ["y"] = hot.y,
+                        ["tile_type"] = hot.type, ["hp"] = player.statLife });
+                    DiagLog.Write($"[agent_escape] burning_contact x={hot.x} y={hot.y} hp={player.statLife} no_checked_side");
+                }
+                else if (hot.type < 0) DiagLog.Write("[agent_escape] no_checked_side");
+                return;
+            }
+            AgentTools.StopInputs(suspendHellConstruction: true);
             AgentTools.ContactEscapeActive = true;
             frames = clearedTiles = 0; clearingStarted = false; startX = player.position.X;
             AgentTools.LastContactEscape = new JsonObject { ["tick"] = (long)Main.GameUpdateCount, ["status"] = clearing == null ? "moving" : "clearing_contact",
                 ["reason"] = touching ? "contact_damage" : "predicted_contact", ["direction"] = direction < 0 ? "left" : direction > 0 ? "right" : "none",
+                ["direction"] = direction < 0 ? "left" : direction > 0 ? "right" : "none",
                 ["start_pos"] = new JsonObject { ["x"] = player.position.X, ["y"] = player.position.Y }, ["hp_start"] = player.statLife,
                 ["damage_event"] = damage?.DeepClone(),
                 ["predicted_tile"] = new JsonObject { ["x"] = predicted.x, ["y"] = predicted.y, ["type"] = predicted.type },
@@ -272,5 +321,5 @@ public class AgentContactEscape : ModSystem
     }
 
     public override void OnWorldUnload()
-    { AgentTools.ContactEscapeActive = false; AgentTools.LastContactEscape = null; attemptedDamageTick = -1; lavaItem = null; lavaStillFrames = 0; }
+    { AgentTools.ContactEscapeActive = false; AgentTools.LastContactEscape = null; attemptedDamageTick = -1; lavaItem = null; lavaStillFrames = 0; reportedHotTile = null; }
 }

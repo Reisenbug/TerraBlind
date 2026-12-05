@@ -1,0 +1,6 @@
+displayName = Input Lab Probe
+author = TerraBlind
+version = 0.1
+modReferences = TerraBlind
+side = Client
+buildIgnore = *.csproj, obj\*, bin\*

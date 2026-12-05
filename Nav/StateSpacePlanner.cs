@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using Microsoft.Xna.Framework;
 using Terraria;
+using Terraria.ID;
 
 namespace TerraBlind
 {
@@ -34,13 +36,16 @@ namespace TerraBlind
         {
             public float Px, Py, Vx, Vy;
             public bool Grounded;
+            public bool ExactDigFooting;
+            internal Point? HookAnchor;
         }
 
         struct CellKey : IEquatable<CellKey>
         {
             public int Cx, Cy; public bool G;
-            public bool Equals(CellKey o) => Cx == o.Cx && Cy == o.Cy && G == o.G;
-            public override int GetHashCode() => HashCode.Combine(Cx, Cy, G);
+            public Point? HookAnchor;
+            public bool Equals(CellKey o) => Cx == o.Cx && Cy == o.Cy && G == o.G && HookAnchor == o.HookAnchor;
+            public override int GetHashCode() => HashCode.Combine(Cx, Cy, G, HookAnchor);
         }
 
         // 挖/放的落点只能用这个:那些格子还没被改,StandCell 的 BodyFits 会拿改造前的世界去判它。
@@ -79,16 +84,30 @@ namespace TerraBlind
         // 推进到【下次重规划真正会读到的那个状态】:RecedingNav 在帧跑完且 vy==0 后的第一 tick 重规划,中间至少一个 idle 步。
         // 标最后一帧会撒谎。残余 vx 把人滑过格子边界,计划"到达"了一个事后永远读不到的格 ((800,937) 幽灵震荡)。
         const int SettleMaxFrames = 120;
-        static SSNode? SettleNode(SSNode n, PhysicsSimulator.Params ph)
+        static SSNode? SettleNode(SSNode n, PhysicsSimulator.Params ph, SSNode origin, List<PhysicsSimulator.ControlInput> frames)
         {
             var s = new PhysicsSimulator.State { Px = n.Px, Py = n.Py, Vx = n.Vx, Vy = n.Vy, Grounded = n.Grounded };
             var idle = new PhysicsSimulator.ControlInput();
+            var player = Main.LocalPlayer;
+            bool protectedFall = FallSafety.Immune(player) || NavigationSurvival.CanMitigateFall(player), followingFall = false;
+            int fallStart = 0;
             for (int f = 0; f < SettleMaxFrames; f++)
             {
                 s = PhysicsSimulator.Step(s, idle, ph);
                 if (BodyTouchesLava(s.Px, s.Py)) return null;
+                var position = new Vector2(s.Px, s.Py);
+                if (!protectedFall && !followingFall && (!n.Grounded || !s.Grounded))
+                {
+                    if (!FallSafety.SafeTrajectory(player, new Vector2(origin.Px, origin.Py), frames, out fallStart))
+                        return null;
+                    followingFall = true;
+                }
                 if (s.Grounded)
+                {
+                    if (followingFall && FallSafety.LandingDamage(player, position, fallStart) > 0) return null;
                     return new SSNode { Px = s.Px, Py = s.Py, Vx = s.Vx, Vy = s.Vy, Grounded = true };
+                }
+                if (followingFall) fallStart = FallSafety.ResetDistance(player, position, fallStart, s.Vy, frames.Count + f + 1);
             }
             return null;
         }
@@ -96,13 +115,17 @@ namespace TerraBlind
         // support includes platforms (solidTop), unlike DigSolid
         static bool HasSupport(int x, int y)
         {
-            return Predicates.IsSolid(x, y);
+            if (Predicates.IsSolid(x, y)) return true;
+            var player = Main.LocalPlayer;
+            return player != null && player.gravDir == 1 && (player.waterWalk || player.waterWalk2)
+                && WorldGen.InWorld(x, y) && Main.tile[x, y].LiquidType == Terraria.ID.LiquidID.Water
+                && Main.tile[x, y].LiquidAmount > 0 && Main.tile[x, y - 1].LiquidAmount == 0;
         }
 
         static CellKey Cell(SSNode s)
         {
             var (cx, cy) = StandCell(s.Px, s.Py);
-            return new CellKey { Cx = cx, Cy = cy, G = s.Grounded };
+            return new CellKey { Cx = cx, Cy = cy, G = s.Grounded, HookAnchor = s.HookAnchor };
         }
 
         struct Label { public float G, Vx, Vy; }
@@ -147,15 +170,21 @@ namespace TerraBlind
         public class SSResult
         {
             public bool Found;
+            public bool BlockedByCycle;
             public int Expansions;
             public double Millis;
             public List<(float px, float py)> Path = new();
             public List<PathSeg> Segments = new();
             public List<PhysicsSimulator.ControlInput> ExecFrames = new();
             public bool NativeVerified;
+            public bool EscapeSegment;
             public float BestPx, BestPy, BestDx, BestDy;
             public float StartPx, StartPy; // the player position this plan was computed from (for lookahead frame realignment)
             public bool Partial;           // true = this leg stops at the nearest grounded node, NOT the final goal (roll again from there)
+            internal bool BlockedByHazard;
+            internal bool RequireFrameReplay;
+            internal bool StartupSegment;
+            internal int? EscapeRouteCost;
             public List<(float px, float py)> Explored = new();
             public int GoalWx, GoalWy; // goal after snapping to a standable cell
             public List<ExecStep> Steps = new(); // ordered edges for edge-by-edge execution (frame replay or pillar macro)
@@ -175,6 +204,7 @@ namespace TerraBlind
             // 挖之前先站到这一列(-1=就地挖)。脚下有一列挖不动时,侧身一格压着的列常常就全挖得动了
             // 那一步是这条边的一部分,不站过去就等于站在原地挖旁边的洞,白挖
             public int DigStandCx = -1;
+            public (int Left, int Right)? DigFootprint;
             public int TargetCx, TargetCy;
             public float LandPx, LandPy;   // 规划落点的像素值:格号是取整后的结论,查落点偏差要看这个
             public List<PhysicsSimulator.ControlInput> Frames;
@@ -192,6 +222,7 @@ namespace TerraBlind
             if (st.Pillar) return "pillar";
             if (st.Dig) return $"dig{st.DigDir}";
             if (st.Frames == null || st.Frames.Count == 0) return "empty";
+            if (st.Frames[0].Grapple.HasValue) return "grapple";
             bool place = st.Frames.Exists(fr => fr.Place);
             bool jump = st.Frames.Exists(fr => fr.Jump);
             return place ? "jumpPlace" : jump ? "jump" : "move";
@@ -216,6 +247,7 @@ namespace TerraBlind
             }
             if (st.Frames != null && st.Frames.Count > 0)
             {
+                if (st.Frames[0].Grapple.HasValue) return st.Frames.Count;
                 if (!st.Frames.Exists(fr => fr.Place || fr.Jump || fr.Down))   // closed-loop walk: distance-based
                     return System.MathF.Abs(st.TargetCx * 16f + 8f - p.Center.X) / 2f + 30f;
                 return st.Frames.Count;
@@ -235,6 +267,13 @@ namespace TerraBlind
         // 改成显式传递后可重入:执行器跨帧持一个 ctx,后台 lookahead 用自己的。
         public class PlanCtx
         {
+            internal NavigationHazards.Trap[] Hazards;
+            internal Player GrapplePlayer;
+            internal Item GrappleItem;
+            internal int? EscapeCostLimit;
+            internal int EscapeStartCost;
+            internal Dictionary<(int, int, int, int), float> LandingPenalties;
+            internal bool HazardBlocked;
             public Dictionary<(int, int), int> DistField;
             public Dictionary<(int, int), int> BlockH;
             // 每个节点【走到这儿为止】铺出来的桥面。不记的话从桥头起跳的模拟会认为脚下没地,
@@ -252,14 +291,17 @@ namespace TerraBlind
         public static SSResult Plan(int goalWx, int goalWy, (float px, float py, float vx)? startOverride = null, int fieldGoalWx = -1, int fieldGoalWy = -1, int maxExp = MaxExpansions, int goalSnapCap = int.MaxValue, float fCutoffMul = 0f, bool coarseStates = false)
             => PlanWithCancellation(default, goalWx, goalWy, startOverride, fieldGoalWx, fieldGoalWy, maxExp, goalSnapCap, fCutoffMul, coarseStates);
 
-        internal static SSResult PlanWithCancellation(System.Threading.CancellationToken cancellation, int goalWx, int goalWy, (float px, float py, float vx)? startOverride = null, int fieldGoalWx = -1, int fieldGoalWy = -1, int maxExp = MaxExpansions, int goalSnapCap = int.MaxValue, float fCutoffMul = 0f, bool coarseStates = false)
+        internal static SSResult PlanWithCancellation(System.Threading.CancellationToken cancellation, int goalWx, int goalWy, (float px, float py, float vx)? startOverride = null, int fieldGoalWx = -1, int fieldGoalWy = -1, int maxExp = MaxExpansions, int goalSnapCap = int.MaxValue, float fCutoffMul = 0f, bool coarseStates = false, Player actor = null, Dictionary<(int, int), int> escapeField = null, int? escapeCostLimit = null, Dictionary<(int, int, int, int), float> landingPenalties = null)
         {
             cancellation.ThrowIfCancellationRequested();
-            var ctx = new PlanCtx { Coarse = coarseStates };
+            var ctx = new PlanCtx { Coarse = coarseStates, Hazards = RecedingNav.HazardSnapshot,
+                EscapeCostLimit = escapeCostLimit, LandingPenalties = landingPenalties };
             var sw = System.Diagnostics.Stopwatch.StartNew();
             var res = new SSResult();
-            var p = Main.LocalPlayer;
+            var p = actor ?? Main.LocalPlayer;
             if (p == null || !p.active) return res;
+            ctx.GrapplePlayer = p;
+            ctx.GrappleItem = NavigationGrapple.EquippedHook(ctx.GrapplePlayer);
             // 地形在【两次搜索之间】会变(挖了/放了),所以每次进来清一次;搜索【内部】不变
             ClearPlaceCache();
             var ph = PhysicsSimulator.Params.FromPlayer(p);
@@ -281,11 +323,11 @@ namespace TerraBlind
             float goalCx = goalWx * 16f + 8f;
             float goalFeetY = (goalWy + 1) * 16f;
 
-            int platformSlot = NavCoordinator.FindPlatformSlot(p);
+            int platformSlot = PreserveTerrain ? -1 : NavCoordinator.FindPlatformSlot(p);
             int platformTile = platformSlot >= 0 ? p.inventory[platformSlot].createTile : -1;
             // 走 ClearWay.PickSlot:它连背包一起找,找到会搬上热键栏。
             // 只扫热键栏 10 格的话,镐在背包里就等于没镐,整棵挖掘边全不生成。
-            bool hasPickaxe = ClearWay.PickSlot(p) >= 0;
+            bool hasPickaxe = !PreserveTerrain && ClearWay.PickSlot(p) >= 0;
 
             float startPx = startOverride?.px ?? p.position.X;
             float startPy = startOverride?.py ?? p.position.Y;
@@ -293,7 +335,7 @@ namespace TerraBlind
             res.StartPx = startPx; res.StartPy = startPy;
             var (spx, spy) = StandCell(startPx, startPy);
             var walkGoal = new Microsoft.Xna.Framework.Vector2(goalCx - p.width / 2f, goalFeetY - p.height);
-            if (!startOverride.HasValue && p.width == PhysicsSimulator.PlayerW && p.height == PhysicsSimulator.PlayerH
+            if (!escapeCostLimit.HasValue && !startOverride.HasValue && p.width == PhysicsSimulator.PlayerW && p.height == PhysicsSimulator.PlayerH
                 && MathF.Abs(walkGoal.X - startPx) <= WalkStridePx
                 && VanillaContactRegion.TryWalk(p, walkGoal, out _)
                 && VanillaContactRegion.ConnectedSupport(p.position, walkGoal, p.width, p.height))
@@ -316,16 +358,20 @@ namespace TerraBlind
             }
             // 滚动:复用按最终目标缓存的大罗盘,建一次全段共享。单点(navwand):在 start↔goal 周围建小盒场,几十 ms。
             // 单点绝不能走大场。那是 1.4s 的构建,近距离导航会卡死。
-            if (fieldGoalWx >= 0 && fieldGoalWy >= 0)
+            if (escapeField != null)
+                ctx.DistField = escapeField;
+            else if (fieldGoalWx >= 0 && fieldGoalWy >= 0)
                 ctx.DistField = MazeWand.GetField(fieldGoalWx, fieldGoalWy);
             else
             {
                 var cached = MazeWand.PeekFieldOrNull(goalWx, goalWy);
-                bool reusable = cached != null && cached.ContainsKey((spx, spy)) && !MazeWand.FieldPickStale();
+                bool reusable = cached != null && cached.ContainsKey((spx, spy)) && !MazeWand.FieldPickStale(cached);
                 ctx.DistField = reusable ? cached : MazeWand.BuildField(goalWx, goalWy, spx, spy);
                 DiagLog.Write($"[ss-field-reuse] reused={reusable} goal=({goalWx},{goalWy}) start=({spx},{spy})");
             }
             ctx.BlockH = null;
+            if (escapeCostLimit.HasValue)
+                ctx.EscapeStartCost = ctx.DistField.GetValueOrDefault((spx, spy), escapeCostLimit.Value);
             ctx.Laid = new Dictionary<SSNode, List<(int, int)>>();
 
             // DIAGNOSTIC: dump the maze-field H up the start column to answer "why does A* go DOWN into the pit". if a
@@ -352,6 +398,9 @@ namespace TerraBlind
 
             _prof.Clear();
             int expansions = 0;
+            int suspendedExpansions = 0, escapeEdges = 0;
+            long groundedTicks = 0, suspendedTicks = 0;
+            bool escapeProfileLogged = false;
             SSNode goalNode = default; bool found = false;
             float bestDist = float.MaxValue;
             // 滚动(部分)规划:记住见过的最近的【落地】状态。目标超出预算时返回到它而不是失败,调用方走过去再重规划。
@@ -365,6 +414,8 @@ namespace TerraBlind
             var closedCoarse = new Dictionary<CellKey, float>();
             while (open.Count > 0 && expansions < maxExp)
             {
+                if (cancellation.IsCancellationRequested && escapeCostLimit.HasValue)
+                    LogEscapeExpansion("cancelled");
                 cancellation.ThrowIfCancellationRequested();
                 if (!open.TryDequeue(out var cur, out float curF)) break;
                 // 最乐观的候选都超过阈值了 = 没路。死胡同在这里几十次展开就停,不用烧满预算
@@ -402,17 +453,23 @@ namespace TerraBlind
                     }
                 }
 
-                if (ReachedGoal(cur, goalCx, goalFeetY))
+                if (!escapeCostLimit.HasValue && ReachedGoal(cur, goalCx, goalFeetY))
                 {
                     found = true; goalNode = cur; break;
                 }
 
                 expansions++;
+                bool suspended = cur.HookAnchor.HasValue;
+                if (suspended) suspendedExpansions++;
+                long expandStart = escapeCostLimit.HasValue ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
                 if (res.Explored.Count < 3000) res.Explored.Add((cur.Px, cur.Py));
-                foreach (var (next, frames, cost, pillar, digTiles) in Expand(ctx, cur, ph, goalCx, goalFeetY, holdOptions, platformTile, hasPickaxe))
+                var fromCell = Cell(cur);
+                foreach (var (next, frames, cost, pillar, digTiles) in Expand(ctx, cur, ph, goalCx, goalFeetY, holdOptions,
+                             platformTile, hasPickaxe, escapeCostLimit.HasValue ? ReachesEscapeExit : null))
                 {
-                    float ng = curG + cost;
+                    if (escapeCostLimit.HasValue) escapeEdges++;
                     var ck = Cell(next);
+                    float ng = curG + cost + (ctx.LandingPenalties?.GetValueOrDefault((fromCell.Cx, fromCell.Cy, ck.Cx, ck.Cy)) ?? 0);
                     if (!labels.TryGetValue(ck, out var list)) { list = new List<Label>(); labels[ck] = list; }
                     // coarseStates:一个格只留一个标签,丢掉速度变体。正常规划不能这么干(斜坡连滑
                     // 要靠残速接力),但"出不出得去"跟残速无关,粗化后 open 会真空 = 确定不可达
@@ -425,14 +482,47 @@ namespace TerraBlind
                     if (!coarseStates) list.RemoveAll(l => l.G >= ng - 0.01f && MathF.Abs(l.Vx) <= MathF.Abs(next.Vx) + 0.01f && MathF.Sign(l.Vx) == MathF.Sign(next.Vx) && MathF.Abs(l.Vy - next.Vy) < VxQuant);
                     list.Add(new Label { G = ng, Vx = next.Vx, Vy = next.Vy });
                     came[next] = (cur, frames, ng, pillar, digTiles);
+                    if (ReachesEscapeExit(next))
+                    {
+                        found = true;
+                        goalNode = next;
+                        (res.GoalWx, res.GoalWy) = (ck.Cx, ck.Cy);
+                        res.EscapeRouteCost = ctx.DistField[(ck.Cx, ck.Cy)];
+                        break;
+                    }
                     // 桥是累积的:走过它、在它上面跳,它都还在。BridgeEdges 自己已经写过落点了,
                     // 这里只补其他边。不继承的话,过了桥再走一步,桥就"消失"了
                     if (ctx.Laid != null && ctx.Laid.TryGetValue(cur, out var carry) && !ctx.Laid.ContainsKey(next))
                         ctx.Laid[next] = carry;
                     open.Enqueue(next, ng + HeuristicWeight * Heuristic(ctx, next, goalCx, goalFeetY, ph));
                 }
+                if (expandStart != 0)
+                {
+                    long elapsed = System.Diagnostics.Stopwatch.GetTimestamp() - expandStart;
+                    if (suspended) suspendedTicks += elapsed;
+                    else groundedTicks += elapsed;
+                    if (!escapeProfileLogged && sw.ElapsedMilliseconds >= 500)
+                    {
+                        LogEscapeExpansion("running");
+                        escapeProfileLogged = true;
+                    }
+                }
+                if (found) break;
             }
 
+            if (escapeCostLimit.HasValue) LogEscapeExpansion(found ? "found" : "exhausted");
+            bool ReachesEscapeExit(SSNode next)
+            {
+                if (escapeCostLimit is not int limit || !next.Grounded) return false;
+                var cell = StandCell(next.Px, next.Py);
+                return cell != (spx, spy) && ctx.DistField.TryGetValue(cell, out int score) && score <= limit;
+            }
+
+            void LogEscapeExpansion(string outcome)
+            {
+                double msPerTick = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                DiagLog.Write($"[ss-escape-cost] outcome={outcome} grounded={expansions - suspendedExpansions} grounded_ms={groundedTicks * msPerTick:0.#} suspended={suspendedExpansions} suspended_ms={suspendedTicks * msPerTick:0.#} edges={escapeEdges} queued={open.Count} elapsed_ms={sw.Elapsed.TotalMilliseconds:0.#}");
+            }
             sw.Stop();
             res.Expansions = expansions;
             res.Millis = sw.Elapsed.TotalMilliseconds;
@@ -489,7 +579,9 @@ namespace TerraBlind
                         // 【站位就是落点那一列】:DigDown 侧身时落点由挪过去的列算出,kcx 本身就是要站的列。
                         // 【绝不另存 static 字典】:A* 在后台线程写、主线程读,撞上就整个 tick 挂掉
                         int standCx = d == MineDir.Down && kcx != prevCx ? kcx : -1;
-                        revSteps.Add(new ExecStep { Dig = true, DigDir = d, TargetCx = kcx, TargetCy = kcy, MineTiles = e.digTiles, DigStandCx = standCx });
+                        revSteps.Add(new ExecStep { Dig = true, DigDir = d, TargetCx = kcx, TargetCy = kcy, MineTiles = e.digTiles,
+                            DigStandCx = standCx,
+                            DigFootprint = standCx >= 0 && k.ExactDigFooting ? Predicates.TouchCols(k.Px, PhysicsSimulator.PlayerW) : null });
                     }
                     else if (e.frames != null)
                     {
@@ -629,18 +721,39 @@ namespace TerraBlind
         // 长 bridge:照 BridgeBuilder 的语义。铺在【人脚下那一行】,人边走边放,所以落点是
         // 同一行的目标列,不用跳也不用掉。几档定长,档少了贪心才比得动;铺短了下一轮接着铺不亏。
         static IEnumerable<(SSNode next, List<PhysicsSimulator.ControlInput> frames, float cost, bool pillar, List<(int, int)> digTiles)> BridgeEdges(
-            PlanCtx ctx, SSNode cur, PhysicsSimulator.Params ph, int platformTile, float goalCx)
+            PlanCtx ctx, SSNode cur, PhysicsSimulator.Params ph, int platformTile, float goalCx,
+            int gapStart = 0, int gapDirection = 0)
         {
+            if (PreserveTerrain || !AgentTools.ControlAllows(ControlBehavior.Placement, ControlChannels.ItemUse, delegated: true))
+                yield break;
             var (ccx, ccy) = StandCell(cur.Px, cur.Py);
             if (!BridgeBuilder.CanBrakeOnRow(new PhysicsSimulator.State { Px = cur.Px, Py = cur.Py,
                 Vx = cur.Vx, Vy = cur.Vy, Grounded = cur.Grounded }, ph, ccy + 1)) yield break;
             // 和 pillar 同样的毛病:只有固定档位就会冲过头/差一截。目标列已知,就补上"正好到"那一档。
             int goalCol = (int)(goalCx / 16f);
+            int stock = gapDirection == 0 ? int.MaxValue : Array.Find(Main.LocalPlayer.inventory,
+                item => !item.IsAir && item.createTile == platformTile)?.stack ?? 0;
             foreach (int dir in new[] { 1, -1 })
             {
-                var spans = new List<int>(BridgeSpans);
-                int exact = (goalCol - ccx) * dir;
-                if (exact > 0 && !spans.Contains(exact)) spans.Add(exact);
+                var spans = new List<int>();
+                if (gapDirection == 0)
+                {
+                    spans.AddRange(BridgeSpans);
+                    int exact = (goalCol - ccx) * dir;
+                    if (exact > 0 && !spans.Contains(exact)) spans.Add(exact);
+                }
+                else
+                {
+                    if (dir != gapDirection) continue;
+                    int bank = gapStart;
+                    while ((bank - gapStart) * dir <= BridgeSpans[^1]
+                        && WorldGen.InWorld(bank, ccy + 1, 1) && !Predicates.IsGround(bank, ccy + 1)) bank += dir;
+                    int width = (bank - gapStart) * dir;
+                    if (width < 2 || width > BridgeSpans[^1] || !WorldGen.InWorld(bank, ccy + 1, 1)
+                        || !BodyFits(bank, ccy) || AgentTools.Control.ForbiddenAt(ControlBehavior.Navigation, bank, ccy))
+                        continue;
+                    spans.Add((bank - ccx) * dir - 1);
+                }
                 foreach (int n in spans)
                 {
                     int tx = ccx + dir * n;
@@ -653,7 +766,14 @@ namespace TerraBlind
                     for (int k = 1; k <= n; k++)
                     {
                         int x = ccx + dir * k;
-                        if (!Predicates.IsGround(x, ccy + 1)) { lay++; layCells.Add((x, ccy + 1)); }
+                        if (!WorldGen.InWorld(x, ccy + 1, 1)) { blocked = true; blockAt = x; break; }
+                        if (!Predicates.IsGround(x, ccy + 1))
+                        {
+                            if (Predicates.IsLava(x, ccy + 1) || AgentTools.Control.ForbiddenAt(ControlBehavior.Placement, x, ccy + 1)
+                                || ctx.Hazards != null && !NavigationHazards.EditSafe(ctx.Hazards, x, ccy + 1))
+                            { blocked = true; blockAt = x; break; }
+                            lay++; layCells.Add((x, ccy + 1));
+                        }
                         // 挡路的是【身子那 3 行】有实心。桥面那格有没有东西不管,
                         // 有就是现成的地,BridgeBuilder 本来就跳过已经铺好的格子。
                         for (int r = 0; r < 3 && !blocked; r++) if (DigSolid(x, ccy - r)) blocked = true;
@@ -669,9 +789,9 @@ namespace TerraBlind
                         continue;
                     }
                     // 一格都不用铺 = 这段本来就是实地,走过去就行。发桥边只会重复 walk 还更贵
-                    if (lay == 0)
+                    if (lay == 0 || lay > stock)
                     {
-                        DiagLog.Trc($"[ss-bridge-gen] ({ccx},{ccy}) dir={dir} n={n} 全是实地,不发桥边");
+                        DiagLog.Trc($"[ss-bridge-gen] ({ccx},{ccy}) dir={dir} n={n} lay={lay} stock={stock}");
                         continue;
                     }
                     DiagLog.Trc($"[ss-bridge-gen] ({ccx},{ccy}) dir={dir} n={n} 铺{lay}格 → ({tx},{ccy}) 帧={BridgeFrames(lay):0}");
@@ -687,7 +807,9 @@ namespace TerraBlind
                     }
                     // 代价按【要铺的格数】而不是跨度(只缺 2 格的桥本来就该便宜),
                     // 但【跨度也要收钱】:人铺完还得走过去,不算的话 bridge 在平地上会赢 walk
-                    yield return (node, null, BridgeFrames(lay) + n * WalkFramesPerCell, false, null);
+                    float walk = gapDirection == 0 ? n * WalkFramesPerCell : n * 16f / Math.Max(1f, ph.MaxRun);
+                    float cost = gapDirection == 0 ? BridgeFrames(lay) + walk : Math.Max(BridgeFrames(lay), walk);
+                    yield return (node, null, cost, false, null);
                 }
             }
         }
@@ -718,25 +840,40 @@ namespace TerraBlind
         // 落点要能站人:模拟器把岩浆当空气,统一在出口拦一次。判据是"站不住【而且】底下悬着岩浆",
         // 只判底下有岩浆的话人连自己的桥都上不去
         static IEnumerable<(SSNode next, List<PhysicsSimulator.ControlInput> frames, float cost, bool pillar, List<(int, int)> digTiles)> Expand(
-            PlanCtx ctx, SSNode cur, PhysicsSimulator.Params ph, float goalCx, float goalFeetY, int[] holdOptions, int platformTile, bool hasPickaxe)
+            PlanCtx ctx, SSNode cur, PhysicsSimulator.Params ph, float goalCx, float goalFeetY, int[] holdOptions, int platformTile, bool hasPickaxe,
+            Predicate<SSNode> escapeExit = null, Func<bool> yieldBetweenFrames = null)
         {
             var laid = ctx.Laid != null && ctx.Laid.TryGetValue(cur, out var lz) ? lz : null;
-            using var preview = new PhysicsSimulator.PlatformPreview(laid);
+            using (new PhysicsSimulator.PlatformPreview(laid))
             foreach (var e in ExpandRaw(ctx, cur, ph, goalCx, goalFeetY, holdOptions, platformTile, hasPickaxe))
             {
                 var (ex, ey) = StandCell(e.next.Px, e.next.Py);
                 if (AgentTools.Control.ForbiddenAt(ControlBehavior.Navigation, ex, ey)
-                    || e.digTiles?.Exists(tile => AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, tile.Item1, tile.Item2)) == true)
+                    || e.digTiles?.Exists(tile => AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, tile.Item1, tile.Item2)) == true
+                    || e.frames?.Exists(frame => frame.Place
+                        && AgentTools.Control.ForbiddenAt(ControlBehavior.Placement, frame.PlaceCx, frame.PlaceCy)) == true)
                     continue;
                 if (Predicates.IsLava(ex, ey)) continue;                      // 落点本身就是岩浆
-                if (e.frames != null && !FallSafety.SafeTrajectory(Main.LocalPlayer,
-                    new Microsoft.Xna.Framework.Vector2(cur.Px, cur.Py), e.frames)) continue;
+                if (!NavigationHazards.EdgeSafe(ctx.Hazards, new Vector2(cur.Px, cur.Py), new Vector2(e.next.Px, e.next.Py),
+                    e.frames, e.digTiles, e.next.Vx))
+                { ctx.HazardBlocked = true; continue; }
+                var player = ctx.GrapplePlayer ?? Main.LocalPlayer;
+                if (e.frames != null && !FallSafety.SafeTrajectory(player,
+                    new Microsoft.Xna.Framework.Vector2(cur.Px, cur.Py), e.frames)
+                    && !NavigationSurvival.CanMitigateFall(player)) continue;
                 // 自造落脚点的边(pillar/长bridge)不受限,拦的是指望那儿本来就有地的 walk/jump/fall。
                 // 长 bridge 的标记是"没帧、不挖、不是柱"(EdgeToSteps 同一组合),别借 pillar 表示
                 bool selfBuilt = e.pillar || (e.frames == null && e.digTiles == null);
                 if (!selfBuilt && e.next.Grounded && !Predicates.IsGround(ex, ey) && OverLavaVoid(ex, ey)) continue;
                 yield return e;
             }
+            if (ctx.GrappleItem != null && laid == null)
+                foreach (var (landing, frames) in NavigationGrapple.PlanEdges(ctx.GrapplePlayer, ctx.GrappleItem, cur, ph,
+                             ctx.Hazards, allowHanging: ctx.EscapeCostLimit.HasValue,
+                             escapeExit: escapeExit,
+                             escapeField: escapeExit != null ? ctx.DistField : null,
+                             yieldBetweenFrames: yieldBetweenFrames))
+                    yield return (landing, frames, frames?.Count ?? 0, false, null);
         }
 
         static IEnumerable<(SSNode next, List<PhysicsSimulator.ControlInput> frames, float cost, bool pillar, List<(int, int)> digTiles)> ExpandRaw(
@@ -778,6 +915,8 @@ namespace TerraBlind
             int vertRise = 0;
             int dirToGoal = goalCx >= cur.Px ? 1 : -1;
             var (_, dcy) = StandCell(cur.Px, cur.Py);
+            (SSNode node, List<PhysicsSimulator.ControlInput> frames)? naturalForward = null;
+            float naturalCost = float.PositiveInfinity;
             // dir 0 = 原地竖直跳上头顶的台阶(没对齐时模拟自己失败,无害)。Coarse 时同一落点只发
             // 最便宜的一条:9 档 hold 大半落同一格,各自再展开一遍会把 20000 预算烧光
             var segSeen = ctx.Coarse ? new HashSet<(int, int)>() : null;
@@ -791,10 +930,23 @@ namespace TerraBlind
                     if (segSeen != null && !segSeen.Add(StandCell(seg.Value.node.Px, seg.Value.node.Py))) continue;
                     // 进展用【原始逐格】场判,不用块粗化的 Heuristic:8x8 块内部 H 是平的,块内任何移动都读成"没进展",
                     // 于是普通跳能过的矮坎也会触发挖掘。
-                    if (RawProgress(ctx, cur, seg.Value.node)) anyProgress = true;
+                    if (RawProgress(ctx, cur, seg.Value.node))
+                    {
+                        anyProgress = true;
+                        if (!PreciseMode && platformTile >= 0 && dir == dirToGoal)
+                        {
+                            float cost = seg.Value.frames.Count + Heuristic(ctx, seg.Value.node, goalCx, goalFeetY, ph);
+                            if (cost < naturalCost) { naturalForward = seg; naturalCost = cost; }
+                        }
+                    }
                     var (_, segFeetCy) = StandCell(seg.Value.node.Px, seg.Value.node.Py);
                     if (dcy - segFeetCy > vertRise) vertRise = dcy - segFeetCy;
                     yield return (seg.Value.node, seg.Value.frames, seg.Value.frames.Count, false, null);
+                    if (dir == dirToGoal && hold == 0 && RunUpJump(cur, seg.Value.node, dir, holdOptions[^1], ph) is { } runUp)
+                    {
+                        if (RawProgress(ctx, cur, runUp.node)) anyProgress = true;
+                        yield return (runUp.node, runUp.frames, runUp.frames.Count, false, null);
+                    }
                     foreach (var sp in SplitFall(cur, seg.Value.frames, platformTile))
                         yield return (sp.node, sp.frames, sp.cost, false, null);
                 }
@@ -835,7 +987,7 @@ namespace TerraBlind
             // 平台不是到处枚举的,只在"场想去但物理挡住"的地方生成:沿梯度找第一个障碍,朝它另一侧发【一条】平台边。
             // pillar 是最末选择。普通跳够得着的自然台阶(vertProgress)绝不该生柱子,人是徒手爬上去的。
             if (platformTile >= 0 || hasPickaxe)
-                foreach (var pe in OnDemandPlatformEdges(ctx, cur, ph, platformTile, vertRise, hasPickaxe, anyProgress, goalFeetY))
+                foreach (var pe in OnDemandPlatformEdges(ctx, cur, ph, platformTile, vertRise, hasPickaxe, anyProgress, goalFeetY, naturalForward))
                     yield return pe;
         }
 
@@ -848,7 +1000,8 @@ namespace TerraBlind
         }
 
         static IEnumerable<(SSNode next, List<PhysicsSimulator.ControlInput> frames, float cost, bool pillar, List<(int, int)> digTiles)> OnDemandPlatformEdges(
-            PlanCtx ctx, SSNode cur, PhysicsSimulator.Params ph, int platformTile, int vertRise, bool hasPickaxe, bool anyProgress, float goalFeetY)
+            PlanCtx ctx, SSNode cur, PhysicsSimulator.Params ph, int platformTile, int vertRise, bool hasPickaxe, bool anyProgress, float goalFeetY,
+            (SSNode node, List<PhysicsSimulator.ControlInput> frames)? naturalForward)
         {
             var (ccx, ccy) = StandCell(cur.Px, cur.Py);
             int curH = ctx.DistField != null && ctx.DistField.TryGetValue((ccx, ccy), out int h0) ? h0 : int.MaxValue;
@@ -954,7 +1107,7 @@ namespace TerraBlind
             // equally-low cell), not !anyProgress, the latter made dig a last resort so A* detoured first.
             if (hasPickaxe && ctx.DistField != null)
             {
-                var dd = Prof("digdown", () => DigDown(ctx, cur, ccx, ccy, curH, gdir, maxScan));
+                var dd = Prof("digdown", () => DigDown(ctx, cur, ccx, ccy, curH, gdir, ph));
                 if (dd.HasValue)
                     yield return (dd.Value.node, null, dd.Value.cost, false, dd.Value.tiles);
             }
@@ -1046,11 +1199,19 @@ namespace TerraBlind
             }
             else if (platformTile >= 0)
             {
+                if (!PreciseMode)
+                    foreach (var edge in BridgeEdges(ctx, cur, ph, platformTile, goalCx: 0, gapStart: obsX, gapDirection: gdir))
+                    {
+                        int bank = RawCell(edge.next.Px, edge.next.Py).cx + gdir;
+                        if (!NaturalCrossingIsFaster(ctx, cur, ph, naturalForward, gdir, bank, ccy, edge.cost))
+                            yield return edge;
+                    }
                 // 缺口:优先【移动跳放横穿】(朝对岸跳,下降弧上垫一块,落上去),这是人的做法。
                 // 一个 hold 都跨不过去(缺口太宽)才退回原地搭桥。两者标价相同,由可达性决定,不由价格。
                 bool anyAcross = false;
                 foreach (int hold in BuildHoldOptions())
                 {
+                    if (hold == 0) continue;
                     var jp = Prof("jplaceX", () => JumpPlaceAcross(ctx, cur, gdir, hold, ph, platformTile, curH));
                     if (jp.HasValue) { anyAcross = true; yield return (jp.Value.node, jp.Value.frames, jp.Value.frames.Count + JumpPlaceCost, false, null); }
                 }
@@ -1061,6 +1222,34 @@ namespace TerraBlind
                         yield return (br.Value.node, br.Value.frames, br.Value.frames.Count + BridgeCost, false, null);
                 }
             }
+        }
+
+        static bool NaturalCrossingIsFaster(PlanCtx ctx, SSNode from, PhysicsSimulator.Params ph,
+            (SSNode node, List<PhysicsSimulator.ControlInput> frames)? first, int dir, int bank, int row, float bridgeFrames)
+        {
+            if (first is not { } move || (move.node.Px - from.Px) * dir <= 0 || move.frames.Count >= bridgeFrames)
+                return false;
+            var player = Main.LocalPlayer;
+            bool Safe(SSNode start, SSNode end, List<PhysicsSimulator.ControlInput> frames)
+                => FallSafety.SafeTrajectory(player, new Vector2(start.Px, start.Py), frames)
+                    && !BodyTouchesLava(end.Px, end.Py)
+                    && NavigationHazards.EdgeSafe(ctx.Hazards, new Vector2(start.Px, start.Py),
+                        new Vector2(end.Px, end.Py), frames, null, end.Vx);
+            bool AtBank(SSNode node)
+            {
+                var cell = StandCell(node.Px, node.Py);
+                return (cell.cx - bank) * dir >= 0 && cell.cy <= row && node.Grounded;
+            }
+            if (!Safe(from, move.node, move.frames)) return false;
+            if (AtBank(move.node)) return true;
+            var anchor = SettleNode(move.node, ph, from, move.frames);
+            if (!anchor.HasValue) return false;
+            int timeLeft = (int)bridgeFrames - move.frames.Count;
+            foreach (int hold in BuildHoldOptions())
+                if (SimulateSegment(anchor.Value, dir, hold, ph, frameLimit: timeLeft) is { } crossing
+                    && crossing.frames.Count < timeLeft && AtBank(crossing.node)
+                    && Safe(anchor.Value, crossing.node, crossing.frames)) return true;
+            return false;
         }
 
         const int ChasmProbeDepth = 6;   // a column with no landing within this many rows below the stance is a chasm ledge (≈ max jump-back-out height)
@@ -1139,9 +1328,14 @@ namespace TerraBlind
         // 原来这里只记一个 Trap.FootBlockCol 等 Unstick 那个特例来救,而特例的判据(只肯挪到现成空格)
         // 和真实解法对不上,于是报"没招了",人转头砌柱子往上爬。白挖一路头顶的方块。
         // 挪一格本来就是规划器该表达的一条边,不该是外面打的补丁。
-        static (SSNode node, List<(int wx, int wy)> tiles, float cost)? DigDown(PlanCtx ctx, SSNode cur, int ccx, int ccy, int curH, int gdir, int maxScan)
+        static (SSNode node, List<(int wx, int wy)> tiles, float cost)? DigDown(PlanCtx ctx, SSNode cur, int ccx, int ccy, int curH,
+            int gdir, PhysicsSimulator.Params physics)
         {
             var r0 = DigDownFrom(ctx, cur.Px, ccx, ccy, curH);
+            var player = Main.LocalPlayer;
+            if (player.gravDir == 1 && !player.gills && !player.accMerman && Collision.DrownCollision(new Vector2(cur.Px, cur.Py),
+                player.width, player.height, player.gravDir) && FindSubmergedExit() is { } exit)
+                return exit;
             if (r0.HasValue) return r0;
             // 原地不行:按【格】往两边试,近的优先。偏移后人站在那一格的格心
             for (int off = 1; off <= DigShiftScan; off++)
@@ -1167,6 +1361,49 @@ namespace TerraBlind
                     return (r.Value.node, r.Value.tiles, r.Value.cost + walkCost);
                 }
             return null;
+
+            (SSNode node, List<(int wx, int wy)> tiles, float cost)? FindSubmergedExit()
+            {
+                var best = r0;
+                float fastest = r0 is { } start ? TimeToAir(cur.Px, start.node.Py, start.cost) : float.PositiveInfinity;
+                var visited = new HashSet<(int, int, int, int)>();
+                foreach (int direction in new[] { gdir, -gdir })
+                {
+                    var pose = new PhysicsSimulator.State { Px = cur.Px, Py = cur.Py, Vx = cur.Vx, Vy = cur.Vy,
+                        Grounded = cur.Grounded, WasWet = true };
+                    var move = new PhysicsSimulator.ControlInput { Left = direction < 0, Right = direction > 0 };
+                    for (int frame = 1; frame <= MaxSegFrames && frame < fastest; frame++)
+                    {
+                        var previous = pose;
+                        pose = PhysicsSimulator.Step(pose, move, physics);
+                        if (pose.Px == previous.Px && pose.Py == previous.Py && pose.Vx == previous.Vx && pose.Vy == previous.Vy) break;
+                        var (x, y) = RawCell(pose.Px, pose.Py);
+                        if (Math.Abs(x - ccx) > DigShiftScan || Math.Abs(y - ccy) > 1) break;
+                        if (!pose.Grounded || x == ccx) continue;
+                        var (left, right) = Predicates.TouchCols(pose.Px, player.width);
+                        if (!visited.Add((x, y, left, right))) continue;
+                        var route = DigDownFrom(ctx, pose.Px, x, y, curH);
+                        if (route is not { } candidate) continue;
+                        float cost = candidate.cost + frame;
+                        float arrival = TimeToAir(pose.Px, candidate.node.Py, cost);
+                        if (arrival >= fastest) continue;
+                        candidate.node.Px = pose.Px;
+                        candidate.node.ExactDigFooting = true;
+                        best = (candidate.node, candidate.tiles, cost);
+                        fastest = arrival;
+                    }
+                }
+                return best;
+            }
+
+            float TimeToAir(float px, float py, float frames)
+            {
+                for (float y = cur.Py; y <= py; y += 4)
+                    if (!Collision.DrownCollision(new Vector2(px, y),
+                        player.width, player.height, player.gravDir))
+                        return frames + y - cur.Py;
+                return float.PositiveInfinity;
+            }
         }
 
         const int DigShiftScan = 4;   // 挪这么多格以内找得到就挪;再远就不是"侧个身"了,交给场重新规划
@@ -1212,12 +1449,12 @@ namespace TerraBlind
                 fallStart = FallSafety.ResetDistance(player,
                     new Microsoft.Xna.Framework.Vector2(px, (row + 1) * 16f - player.height), fallStart, 1, int.MaxValue);
             var landingPosition = new Microsoft.Xna.Framework.Vector2(px, (landing + 1) * 16f - player.height);
-            if (FallSafety.LandingDamage(player, landingPosition, fallStart) > 0)
+            if (FallSafety.LandingDamage(player, landingPosition, fallStart) > 0 && !NavigationSurvival.CanMitigateFall(player))
             { SegLog($"[ss-digdown] NULL: fall_damage landing=({ccx},{landing}) fall_start={fallStart}"); return null; }
             bool hasH = ctx.DistField.TryGetValue((ccx, landing), out int lh);
             if (!(hasH && lh < curH)) { if (SegDiag) DiagLog.Write($"[ss-digdown] NULL: landing H {(hasH ? lh.ToString() : "off-field")} !< {curH}"); return null; }
-            float npx = ccx * 16f + 8f - PhysicsSimulator.PlayerW / 2f;
             float npy = (landing + 1) * 16f - PhysicsSimulator.PlayerH;
+            float npx = ccx * 16f + 8f - PhysicsSimulator.PlayerW / 2f;
             var node = new SSNode { Px = npx, Py = npy, Vx = 0f, Vy = 0f, Grounded = true };
             return (node, tiles, cost);
         }
@@ -1496,8 +1733,10 @@ namespace TerraBlind
         static (SSNode node, List<PhysicsSimulator.ControlInput> frames)? JumpPlaceAcross(
             PlanCtx ctx, SSNode cur, int dir, int hold, PhysicsSimulator.Params ph, int platformTile, int curH)
         {
-            if (hold == 0 || dir == 0) return null;
-            if (!AnyPlaceableInReach(cur, dir, ph)) { ctx.JpNoSpot++; return null; }   // O(1) skip: no drop spot in reach
+            if (dir == 0) return null;
+            bool drop = hold == 0;
+            int startFoot = (int)((cur.Py + PhysicsSimulator.PlayerH) / 16f);
+            if (!drop && !AnyPlaceableInReach(cur, dir, ph)) { ctx.JpNoSpot++; return null; }
 
             var s = new PhysicsSimulator.State
             {
@@ -1512,6 +1751,8 @@ namespace TerraBlind
                 if (s.Vy <= 0f) continue; // ascending/apex, a platform here can't catch the player
                 int fcx = (int)((s.Px + PhysicsSimulator.PlayerW / 2f) / 16f);
                 int fcy = (int)((s.Py + PhysicsSimulator.PlayerH + 1f) / 16f);
+                if (drop && fcy > startFoot + 5) break;
+                if (drop && fcy <= startFoot) continue;
                 if (!CanPlaceReal(fcx, fcy)) continue;
                 var seg = SimulateWithPlatform(cur, dir, hold, ph, fcx, fcy, platformTile);
                 if (!seg.HasValue || !seg.Value.node.Grounded) continue;
@@ -1524,13 +1765,15 @@ namespace TerraBlind
                 // 于是这条"放了但没接住"的边发得出来。执行时人一路掉回起点,下一轮又选中它,再掉。
                 // 现场:(1418,319)→(1420,317) 计划落 317 行,实际落 323 行,d=(8.1,96):横向只差 8px,
                 // 竖直差整整 6 行。正是穿过去的形状。这就是换了地方的"跳三下"。
-                if (F_LandOnPlat && lcy != fcy)
+                if (drop ? lcy != fcy - 1 : F_LandOnPlat && lcy != fcy)
                 {
                     if (ctx.JpFellThrough < 12)
                         DiagLog.Write($"[ss-ftx] place=({fcx},{fcy}) hold={hold} dir={dir} landFeetCy={lcy} → 穿过去了,不发这条边");
                     ctx.JpFellThrough++; continue;
                 }
-                if (!(ctx.DistField != null && ctx.DistField.TryGetValue((lcx, lcy), out int lh) && lh < curH)) return null;
+                if (drop && (seg.Value.node.Px >= (fcx + 1) * 16f
+                    || seg.Value.node.Px + PhysicsSimulator.PlayerW <= fcx * 16f)) continue;
+                if (!drop && !(ctx.DistField != null && ctx.DistField.TryGetValue((lcx, lcy), out int lh) && lh < curH)) return null;
                 if (!MarkPlaceFrame(seg.Value.frames, fcx, fcy)) continue; // unreachable placement → try a different landing
                 return seg.Value;
             }
@@ -1576,6 +1819,7 @@ namespace TerraBlind
 
         static bool CanPlaceReal(int wx, int wy)
         {
+            if (AgentTools.Control.ForbiddenAt(ControlBehavior.Placement, wx, wy)) return false;
             if (PhysicsSimulator.HasPreviewPlatforms) return CanPlaceRealUncached(wx, wy);
             if (_placeCache.TryGetValue((wx, wy), out bool hit)) return hit;
             bool r = CanPlaceRealUncached(wx, wy);
@@ -1838,13 +2082,35 @@ namespace TerraBlind
             }
         }
 
+        static (SSNode node, List<PhysicsSimulator.ControlInput> frames)? RunUpJump(
+            SSNode start, SSNode walkEnd, int dir, int hold, PhysicsSimulator.Params ph)
+        {
+            if (!walkEnd.Grounded || MathF.Abs(walkEnd.Py - start.Py) > 1f) return null;
+            float edge = dir > 0 ? walkEnd.Px + PhysicsSimulator.PlayerW : walkEnd.Px;
+            int wall = (int)MathF.Floor((edge + dir) / 16f);
+            int foot = (int)((walkEnd.Py + PhysicsSimulator.PlayerH - 1f) / 16f);
+            if (!DigSolid(wall, foot) && !DigSolid(wall, foot - 1) && !DigSolid(wall, foot - 2)) return null;
+            float distance = dir > 0 ? wall * 16f - start.Px - PhysicsSimulator.PlayerW : start.Px - (wall + 1) * 16f;
+            if (distance < 16f) return null;
+            float takeoff = start.Px + dir * MathF.Min(24f, distance - 12f);
+            var run = SimulateSegment(start, dir, 0, ph, walkStopPx: takeoff);
+            if (!run.HasValue || !run.Value.node.Grounded || MathF.Abs(run.Value.node.Py - start.Py) > 1f) return null;
+            var jump = SimulateSegment(run.Value.node, dir, hold, ph);
+            if (!jump.HasValue || !jump.Value.node.Grounded) return null;
+            float landingEdge = dir > 0 ? jump.Value.node.Px : jump.Value.node.Px + PhysicsSimulator.PlayerW;
+            if (dir * (landingEdge - (dir > 0 ? (wall + 1) * 16f : wall * 16f)) < 0) return null;
+            run.Value.frames.AddRange(jump.Value.frames);
+            return (jump.Value.node, run.Value.frames);
+        }
+
         static bool SegDiag;   // when set, SimulateSegment logs why each walk/jump returned null (diagnose EXPAND-EMPTY)
 
         // SegDiag 只在【饥饿】和【一条边都没有】这两刻开,不会刷屏。所以它的输出必须走 EventLog,
         // 不能走默认关着的 Trc。上一次 EXPAND-EMPTY 只留下一句"一条边都没生成",理由全被开关吞了。
         static void SegLog(string msg) { if (SegDiag) EventLog.W(Ev.Fail, msg); }
         static (SSNode node, List<PhysicsSimulator.ControlInput> frames)? SimulateSegment(
-            SSNode cur, int dir, int hold, PhysicsSimulator.Params ph, float? landingPx = null, float? walkStopPx = null)
+            SSNode cur, int dir, int hold, PhysicsSimulator.Params ph, float? landingPx = null, float? walkStopPx = null,
+            int frameLimit = MaxSegFrames)
         {
             var s = new PhysicsSimulator.State
             {
@@ -1854,7 +2120,7 @@ namespace TerraBlind
             var frames = new List<PhysicsSimulator.ControlInput>();
             bool everAirborne = false;
             float startPx = s.Px;
-            for (int f = 0; f < MaxSegFrames; f++)
+            for (int f = 0; f < frameLimit; f++)
             {
                 int steer = dir;
                 if (landingPx.HasValue)
@@ -1934,6 +2200,76 @@ namespace TerraBlind
             }
             SegLog($"[ss-seg] dir={dir} hold={hold} OK -> ({StandCell(node.Px,node.Py).Item1},{StandCell(node.Px,node.Py).Item2}) gnd={node.Grounded}");
             return (node, frames);
+        }
+
+        internal static SSResult PlanStartupSegment(Player player, Vector2 destination, NavigationHazards.Trap[] traps)
+        {
+            if (player.dead || player.width != PhysicsSimulator.PlayerW || player.height != PhysicsSimulator.PlayerH
+                || player.gravDir != 1 || player.wet || player.mount.Active || player.grapCount > 0
+                || player.dashDelay < 0 || player.slowFall || player.controlJump && player.jump > 0) return null;
+            var start = player.position;
+            int direction = Math.Sign(destination.X - start.X);
+            var origin = new SSNode { Px = start.X, Py = start.Y, Vx = player.velocity.X,
+                Vy = player.velocity.Y, Grounded = player.velocity.Y == 0 };
+            var physics = PhysicsSimulator.Params.FromPlayer(player);
+            var directions = Math.Abs(destination.X - start.X) < 8 ? new[] { 0, -1, 1 } : new[] { direction };
+            var holds = !origin.Grounded || !player.releaseJump ? new[] { 0 } : new[] { 0, 8, physics.JumpHeight };
+            float initialDistance = Vector2.Distance(start, destination);
+            float bestRate = 0;
+            SSResult result = null;
+            foreach (int steer in directions)
+            foreach (int hold in holds)
+            {
+                var segment = SimulateSegment(origin, steer, hold, physics, walkStopPx: destination.X, frameLimit: 80);
+                if (segment is not { } candidate || !candidate.node.Grounded || candidate.node.Vy != 0) continue;
+                var end = new Vector2(candidate.node.Px, candidate.node.Py);
+                float progress = initialDistance - Vector2.Distance(end, destination);
+                float rate = progress / candidate.frames.Count;
+                if (progress < 8 || rate <= bestRate || !StartupTrajectorySafe(player, candidate.frames, traps)
+                    || !FallSafety.SafeTrajectory(player, start, candidate.frames) && !NavigationSurvival.CanMitigateFall(player)) continue;
+                var stopped = AppendBrake(candidate.node, new List<PhysicsSimulator.ControlInput>(), physics);
+                if (stopped is not { } brake || !StartupTrajectorySafe(player, brake.frames, traps, end)) continue;
+                var (x, y) = StandCell(end.X, end.Y);
+                if (AgentTools.Control.ForbiddenAt(ControlBehavior.Navigation, x, y)) continue;
+                bestRate = rate;
+                result = new SSResult { Found = true, StartPx = start.X, StartPy = start.Y, GoalWx = x, GoalWy = y,
+                    CostFrames = candidate.frames.Count, RequireFrameReplay = true, StartupSegment = true };
+                result.Steps.Add(new ExecStep { Frames = candidate.frames, TargetCx = x, TargetCy = y,
+                    LandPx = end.X, LandPy = end.Y });
+            }
+            return result;
+        }
+
+        static bool StartupTrajectorySafe(Player player, List<PhysicsSimulator.ControlInput> frames,
+            NavigationHazards.Trap[] traps, Vector2? from = null)
+        {
+            Vector2 previous = from ?? player.position;
+            foreach (var frame in frames)
+            {
+                var next = new Vector2(frame.Px, frame.Py);
+                if (!StartupStepSafe(player, previous, next, traps)) return false;
+                previous = next;
+            }
+            return true;
+        }
+
+        static bool StartupStepSafe(Player player, Vector2 previous, Vector2 next, NavigationHazards.Trap[] traps)
+        {
+            if (!VanillaContactRegion.SafeBody(next, player.width, player.height)
+                || traps != null && !NavigationHazards.BodySafe(traps, previous, next, player.width, player.height)
+                || !AgentTools.Control.BoundsAllowed(ControlBehavior.Navigation,
+                    next.X / 16, next.Y / 16, player.width / 16f, player.height / 16f)) return false;
+            int bottom = (int)((next.Y + player.height) / 16f);
+            for (int x = (int)(next.X / 16); x <= (int)((next.X + player.width - .01f) / 16); x++)
+            for (int y = (int)(next.Y / 16); y <= bottom; y++)
+            {
+                var tile = Main.tile[x, y];
+                if (tile.LiquidAmount > 0 || tile.HasUnactuatedTile && tile.TileType is
+                    Terraria.ID.TileID.PressurePlates or Terraria.ID.TileID.WeightedPressurePlate
+                    or Terraria.ID.TileID.LandMine or Terraria.ID.TileID.RollingCactus
+                    or Terraria.ID.TileID.Cobweb or Terraria.ID.TileID.HoneyBlock) return false;
+            }
+            return true;
         }
 
         // 走下崖边顺着重力落到真地板。不挖,任意深度,全程按住 gdir(人下落时就是一直按着方向)。
@@ -2120,6 +2456,12 @@ namespace TerraBlind
             if (ctx.DistField != null)
             {
                 var (cx, cy) = StandCell(s.Px, s.Py);
+                if (ctx.EscapeCostLimit is int limit)
+                {
+                    if (!ctx.DistField.TryGetValue((cx, cy), out int escapeH))
+                        escapeH = ctx.EscapeStartCost;
+                    return Math.Max(0, escapeH - limit) * DigFramesToH;
+                }
                 int h = HBlockSize <= 1
                     ? (ctx.DistField.TryGetValue((cx, cy), out int d0) ? d0 : int.MaxValue)
                     : BlockMinH(ctx, cx, cy);
@@ -2208,6 +2550,7 @@ namespace TerraBlind
         const float ProprioMismatchPx = 6f;   // per-frame predicted-vs-actual gap that flags a control anomaly
         const float TeleportPx = 160f;         // one-frame jump beyond any possible physics = teleport/yank → abort nav
         static int _replanCount;
+        static bool _recedingEdge;
         static bool _silentPath;   // suppress the full [ss-path] dump during replan (storms flood the log); the [ss-replan] summary line carries the delta instead
         const int MaxReplans = 40;
         static int _placeStall;
@@ -2219,15 +2562,20 @@ namespace TerraBlind
         const int PlaceStallMax = 60;
 
         public static bool IsActive => _execFrames != null || _walkActive;
+        internal static bool Computing => !IsActive && !StepsActive && !_greedyActive
+            && (_asyncPending && _asyncRes == null || _replanPending && _rollBgTask is { IsCompleted: false });
         public static bool ReservesItemUse => _airPlace.HasValue || _execFrames?.Exists(frame => frame.Place) == true;
 
         internal static (int Direction, float TargetX, float ArrivalPixels)? PeekWalkIntent()
             => _walkActive ? (_walkDir, _walkTargetCx * 16f + 8f, WalkArrivePx) : null;
 
-        internal static int[] PeekMovementControls(int maxFrames)
+        internal static int[] PeekMovementControls(int maxFrames, bool traceUnavailable = true)
         {
             if (_walkActive || _execFrames == null || _airPlace.HasValue || _placeStall > 0 || _jpWaitFrames > 0)
+            {
+                if (traceUnavailable) DiagLog.Write($"[ss-controls-unavailable] walk={_walkActive} frames={_execFrames?.Count ?? -1} index={_execIdx} air_place={_airPlace.HasValue} place_stall={_placeStall} jump_wait={_jpWaitFrames} steps={StepsActive} phase={_stepPhase}");
                 return Array.Empty<int>();
+            }
             var controls = new List<int>();
             for (int i = _execIdx; i < _execFrames.Count && controls.Count < maxFrames; i++)
             {
@@ -2239,6 +2587,28 @@ namespace TerraBlind
                     | (frame.Down ? VanillaKeys.Down : VanillaKeys.None)));
             }
             return controls.ToArray();
+        }
+
+        internal static bool RemainingMotionSafe(Player player, NavigationHazards.Trap[] traps)
+        {
+            if (_walkActive)
+                return NavigationHazards.EdgeSafe(traps, player.position,
+                    new Vector2(_walkTargetCx * 16 + 8 - player.width / 2f, player.position.Y), null, null);
+            if (_execFrames == null && ExecRunning && LastExecResult != null
+                && !LastExecResult.Steps.TrueForAll(step => NavigationHazards.StepSafe(traps, player.position, step))) return false;
+            if (_execFrames == null || _execIdx >= _execFrames.Count)
+                return NavigationHazards.CoastSafe(traps, player.position, player.velocity.X, player.width, player.height);
+            Vector2 predicted = _execIdx == 0 ? player.position : new Vector2(_execFrames[_execIdx - 1].Px, _execFrames[_execIdx - 1].Py);
+            Vector2 previous = player.position, drift = player.position - predicted;
+            for (int i = _execIdx; i < _execFrames.Count && i < _execIdx + 12; i++)
+            {
+                var frame = _execFrames[i];
+                Vector2 next = frame.Place && frame.Px == 0 && frame.Py == 0 ? previous : new Vector2(frame.Px, frame.Py) + drift;
+                if (!NavigationHazards.BodySafe(traps, previous, next, player.width, player.height)) return false;
+                previous = next;
+            }
+            return _execIdx + 12 < _execFrames.Count || NavigationHazards.CoastSafe(traps, previous,
+                _execFrames[^1].Vx, player.width, player.height);
         }
 
         // 闭环走路:不开环重放计划帧(起点偏了会平移整条边),而是朝目标 X 按键、到位即止,自我纠正。
@@ -2289,6 +2659,7 @@ namespace TerraBlind
         public static void StopSteps()
         {
             if (_stepPhase == StepPhase.Aligning) SettleAt.Stop();
+            if (NavigationGrapple.PlannedActive) NavigationGrapple.Stop();
             _ssSteps = null; _ssStepIdx = 0; _ssDispatched = false; _stepPhase = StepPhase.Executing;
         }
 
@@ -2299,7 +2670,9 @@ namespace TerraBlind
             if (!AgentTools.ControlAllows(ControlBehavior.Navigation, ControlChannels.All, delegated: true))
             { _execFailCode = "agent_navigation_forbidden"; StopNav(); return; }
             if (steps.Exists(step => AgentTools.Control.CheckAt(ControlBehavior.Navigation, step.TargetCx, step.TargetCy) != null
-                || step.MineTiles?.Exists(tile => AgentTools.Control.CheckAt(ControlBehavior.Mining, tile.wx, tile.wy) != null) == true))
+                || step.MineTiles?.Exists(tile => AgentTools.Control.CheckAt(ControlBehavior.Mining, tile.wx, tile.wy) != null) == true
+                || step.Frames?.Exists(frame => frame.Place
+                    && AgentTools.Control.ForbiddenAt(ControlBehavior.Placement, frame.PlaceCx, frame.PlaceCy)) == true))
             { RecedingNav.LastStop = "agent_region_forbidden"; RecedingNav.Stop(); return; }
             if (PreserveTerrain && steps.Exists(step => step.Dig || step.Pillar || step.Bridge
                 || step.MineTiles?.Count > 0 || step.Frames?.Exists(frame => frame.Place) == true))
@@ -2318,6 +2691,23 @@ namespace TerraBlind
             if (!StepsActive) return;
             var p = Main.LocalPlayer;
             if (p == null || !p.active) { StopSteps(); return; }
+            if (_ssDispatched && _ssPrevStep?.Frames is { Count: > 0 } grappleFrames && grappleFrames[0].Grapple is { } grappleStep)
+            {
+                if (NavigationGrapple.Tick(p, RecedingNav.HazardSnapshot, planned: true)) return;
+                var landed = StandCell(p.position.X, p.position.Y);
+                bool arrived = grappleStep.HoldAnchor
+                    ? NavigationGrapple.Holding && Vector2.DistanceSquared(p.position, new Vector2(grappleFrames[^1].Px, grappleFrames[^1].Py)) <= 16 * 16
+                    : NavigationGrapple.PlannedReleased && landed == (_ssPrevStep.TargetCx, _ssPrevStep.TargetCy);
+                if (!arrived)
+                {
+                    var from = StandCell(_grappleStart.X, _grappleStart.Y);
+                    PenalizeEdges(new[] { (from.cx, from.cy, _ssPrevStep.TargetCx, _ssPrevStep.TargetCy) }, ResimMissPenalty);
+                    DiagLog.Write($"[ss-grapple] invalidated from={from} planned=({_ssPrevStep.TargetCx},{_ssPrevStep.TargetCy}) actual={landed} released={NavigationGrapple.PlannedReleased}");
+                    _execFailCode = "grapple_landing_mismatch";
+                    StopSteps(); DiagLog.EndRun();
+                    return;
+                }
+            }
             bool busy = IsActive || SkillExecutor.IsActive || MineCoordinator.IsActive || BridgeBuilder.IsRunning || SettleAt.IsRunning;
 
             // 看门狗:每个动作都有死线。所有计划层的免疫机制(miss/revisit/shock/循环检测)都活在重规划周期里,而重规划要等 ExecRunning 清零
@@ -2376,7 +2766,7 @@ namespace TerraBlind
             }
             if (_ssDispatched)
             {
-                if (p.velocity.Y != 0f) return;     // wait until landed + settled before advancing
+                if (p.velocity.Y != 0f && !NavigationGrapple.Holding) return;
                 // 诊断:计划帧数 vs 执行实际重放了多少帧。差 ~1 说明落地/推进的时机差一帧(= 那 ~3px = vx*1帧 的接缝漂移)。
                 if (_ssPrevStep != null && _ssPrevStep.Frames != null && _ssPrevStep.Frames.Count > 0)
                 {
@@ -2393,7 +2783,7 @@ namespace TerraBlind
                     _execDone = true; DiagLog.EndRun(); return;
                 }
             }
-            if (busy || p.velocity.Y != 0f) return; // start each step from rest on the ground
+            if (busy || p.velocity.Y != 0f && !NavigationGrapple.Holding && _lastExecResult?.StartupSegment != true) return;
 
             var st = _ssSteps[_ssStepIdx];
             if (_ssStepIdx > 0 && _ssStepIdx == _ssSteps.Count - 1 && _ssPrevStep?.Dig == true
@@ -2416,12 +2806,23 @@ namespace TerraBlind
             _execGoalWx = st.TargetCx; _execGoalWy = st.TargetCy;
 
             // 列必须传下去:边的落点写死在 TargetCx,执行器不传就每跳按脚下现找,两边能差一列。
-            if (st.Bridge)
+            if (st.Frames is { Count: > 0 } plannedFrames && plannedFrames[0].Grapple is { } grapple)
             {
-                int span = System.Math.Abs(st.TargetCx - ccx);
+                _grappleStart = p.position;
+                if (!NavigationGrapple.StartPlanned(p, grapple, new Vector2(plannedFrames[^1].Px, plannedFrames[^1].Py)))
+                { _execFailCode = "grapple_start_invalid"; StopSteps(); DiagLog.EndRun(); return; }
+            }
+            else if (st.Bridge)
+            {
+                int direction = st.TargetCx >= ccx ? 1 : -1;
+                int first = ccx + direction;
+                int row = st.TargetCy + 1;
+                while (!PreciseMode && (st.TargetCx - first) * direction > 0 && Predicates.IsGround(first, row))
+                    first += direction;
+                int span = Math.Abs(st.TargetCx - first) + 1;
                 int slot = NavCoordinator.FindPlatformSlot(p);
                 string it = slot >= 0 ? p.inventory[slot].type.ToString() : "94";
-                if (!BridgeBuilder.Start(it, st.TargetCx >= ccx ? "right" : "left", span, out string bw))
+                if (!BridgeBuilder.Start(it, direction > 0 ? "right" : "left", span, first, row, out string bw, exactSegment: !PreciseMode))
                     DiagLog.Write($"[ss-bridge] 起不来 span={span} → {bw}");
                 else
                     DiagLog.Write($"[ss-bridge] 铺{span}格 {ccx}→{st.TargetCx} 脚下行{ActExecutor.OriginCy(p) + 1}");
@@ -2448,10 +2849,13 @@ namespace TerraBlind
             {
                 // 【先站过去,再挖】。这条边算价时就假定人站在 DigStandCx 上,站不过去这条边不成立。
                 // SettleAt 跑完这一步会重新派发,那时人已经在位,走下面的开挖分支
-                if (st.DigStandCx >= 0 && st.DigStandCx != ccx)
+                if (st.DigFootprint is { } footprint
+                    ? Predicates.TouchCols(p.position.X, p.width) != footprint : st.DigStandCx >= 0 && st.DigStandCx != ccx)
                 {
                     if (SettleAt.IsRunning) return;
-                    if (SettleAt.Start(st.DigStandCx, out string sw))
+                    if (st.DigFootprint is { } span
+                        ? SettleAt.StartSpan(span.Left, span.Right, out string sw)
+                        : SettleAt.Start(st.DigStandCx, out sw))
                     { _stepPhase = StepPhase.Aligning; DiagLog.Write($"[ss-dig] 先挪到列{st.DigStandCx}(现在{ccx})再挖"); return; }
                     _execFailCode = "mining_alignment_unavailable";
                     DiagLog.Write($"[ss-dig] 挪不到列{st.DigStandCx}:{sw}; reselect route");
@@ -2464,7 +2868,7 @@ namespace TerraBlind
             }
             // 同列的边也排除:WalkTick 只比 x,目标列就是脚下这列时 dx=0,第一帧自称到达,那几行垂直位移一步没做。
             // 同列纵向边 271 条错 114 条(42%),是其他边的 2.3 倍。排除 Down 同理。闭环不会按下键。
-            else if (_lastExecResult?.NativeVerified != true
+            else if (_lastExecResult?.NativeVerified != true && _lastExecResult?.RequireFrameReplay != true
                      && st.Frames != null && st.Frames.Count > 0 && st.TargetCx != StandCell(p.position.X, p.position.Y).cx
                      && !st.Frames.Exists(fr => fr.Place || fr.Jump || fr.Down
                          || MathF.Abs(fr.Vy) > 0.01f || MathF.Abs(fr.Py - p.position.Y) > 1f))
@@ -2496,6 +2900,7 @@ namespace TerraBlind
         // 贪心单步驱动:场给全局趋势,每步只前向模拟几个候选动作,按落点格的场代价打分,执行最好的那一个。
         // 没有搜索树 → 不会爆炸。都不改善时(竖井:跳放被挡)退回一个 pillar 周期。"低收益就爬"是涌现的,不是写死的。
         static bool _greedyActive;
+        static Vector2 _grappleStart;
         static PlanCtx _greedyCtx;   // greedy runs across frames on the game thread: ctx built in ExecBlocks, read each TickBlocks
         static int _greedyGoalWx, _greedyGoalWy;
         static readonly List<(float, float, bool)> _greedyTrail = new();
@@ -2587,6 +2992,7 @@ namespace TerraBlind
         // 注意力失配记忆。【连续】的逐边权重,不是硬禁。真实落点比模拟落点差多少就记多少罚分(曼哈顿格,和 g/H 同单位)。
         // 永不为 ∞、永不删除候选(卡死在结构上仍不可能),且每周期衰减。这是它不退化成禁退的关键:被罚的边总会恢复。
         static readonly System.Collections.Generic.Dictionary<(int, int, int, int), float> _miss = new();
+        internal static Dictionary<(int, int, int, int), float> CaptureLandingPenalties() => new(_miss);
         const float MissDecayTick = 0.93f;   // per-cycle decay → half-life ~10 cycles (a typical pit fall+climb loop)
         const float MissForgiveHit = 0.3f;   // an edge that DID reach its target this time is largely forgiven
         const int NoMoveMissFloor = 10;      // a zero-move failure charges at least this (≫ tie-break scale, ≪ shock)
@@ -2612,12 +3018,16 @@ namespace TerraBlind
             || (pillar && planCx == realCx && realCy <= planCy + 1);
 
         public static void ReportEdge(int fromCx, int fromCy, int planCx, int planCy, int realCx, int realCy, bool pillar = false)
+            => ReportLanding(fromCx, fromCy, planCx, planCy, realCx, realCy,
+                Arrived(planCx, planCy, realCx, realCy, pillar));
+
+        internal static void ReportLanding(int fromCx, int fromCy, int planCx, int planCy, int realCx, int realCy, bool hit)
         {
             var key = (fromCx, fromCy, planCx, planCy);
             int miss = System.Math.Abs(realCx - planCx) + System.Math.Abs(realCy - planCy);
             // 差一行但踩着同一块砖 = 到了,只是两把尺子读数不同(StandCell 取整 vs 物理落点)。
             // 按格号判 miss 会把这种情况罚成失败,边被压价、下轮不选、换条边又是同样的偏差。(1998,196)→(1999,198) 13 次。
-            if (Arrived(planCx, planCy, realCx, realCy, pillar)) miss = 0;
+            if (hit) miss = 0;
             // 零位移地板:落回起点格是对边的承诺最彻底的违背。模拟说"这步能推进",现实说"你压根没动"。
             // 曼哈顿只给它 1-2 分,比"超了两格"还轻,于是有点微弱优势的斜坡边被反复重试。给它一个地板价。
             if (miss > 0 && realCx == fromCx && realCy == fromCy) miss = System.Math.Max(miss, NoMoveMissFloor);
@@ -2646,6 +3056,9 @@ namespace TerraBlind
             if (_recent.Count > RecentLen) _recent.RemoveAt(0);
         }
         static readonly System.Collections.Generic.List<(int, int)> _recent = new();
+        internal static bool RepeatedLanding((int, int) current, (int, int) other)
+            => current != other && _recent.Count >= 5 && _recent[^1] == current && _recent[^2] == other
+                && _recent[^3] == current && _recent[^4] == other && _recent[^5] == current;
         const int RecentLen = 6;              // how many past landings to remember for revisit detection
         const float RevisitPenalty = 12f;     // base penalty for an edge landing on a recently-visited cell; repeats double it (see ReportEdge)
         const float RevisitCap = 200f;        // escalation ceiling = one shock's worth, revisit alone can do what a shock did, but no more
@@ -2719,7 +3132,7 @@ namespace TerraBlind
                      Expand(ctx, node, ph, goalCx, goalFeetY, BuildHoldOptions(), platformTile, hasPick))
             {
                 bool alters = dig != null || pillar || frames == null || frames.Exists(f => f.Place);
-                var settled = alters ? next : SettleNode(next, ph);
+                var settled = alters ? next : SettleNode(next, ph, node, frames);
                 if (!settled.HasValue) continue;
                 var landed = settled.Value;
                 var (nx, ny) = alters ? RawCell(landed.Px, landed.Py) : StandCell(landed.Px, landed.Py);
@@ -2730,11 +3143,43 @@ namespace TerraBlind
         }
 
         public static SSResult StepAlongField(int goalWx, int goalWy)
+            => Main.LocalPlayer?.active == true ? StepAlongField(goalWx, goalWy, MazeWand.GetField(goalWx, goalWy)) : null;
+
+        internal static SSResult PlanPlatformDescent(Player player, int goalWx)
+        {
+            if (PreserveTerrain || player.gravDir != 1 || player.wet || player.mount.Active
+                || player.grapCount > 0 || player.velocity != Vector2.Zero) return null;
+            int slot = NavCoordinator.FindPlatformSlot(player);
+            if (slot < 0 || player.inventory[slot].createTile != TileID.Platforms) return null;
+            var start = player.position;
+            var from = StandCell(start.X, start.Y);
+            var cur = new SSNode { Px = start.X, Py = start.Y, Grounded = true };
+            var physics = PhysicsSimulator.Params.FromPlayer(player);
+            var traps = RecedingNav.HazardSnapshot;
+            var ctx = new PlanCtx { Hazards = traps };
+            int toward = goalWx >= from.cx ? 1 : -1;
+            foreach (int dir in new[] { toward, -toward })
+            {
+                var candidate = JumpPlaceAcross(ctx, cur, dir, 0, physics, TileID.Platforms, 0);
+                if (candidate is not { } drop) continue;
+                var to = StandCell(drop.node.Px, drop.node.Py);
+                if (to.cy <= from.cy || RecedingNav.BlocksCycleEdge(player, from, to)
+                    || !StartupTrajectorySafe(player, drop.frames, traps)
+                    || !FallSafety.SafeTrajectory(player, start, drop.frames) && !NavigationSurvival.CanMitigateFall(player)) continue;
+                var result = new SSResult { Found = true, GoalWx = to.cx, GoalWy = to.cy,
+                    StartPx = start.X, StartPy = start.Y, CostFrames = drop.frames.Count };
+                result.Steps = EdgeToSteps(cur, drop.node, drop.frames, false, null);
+                return result;
+            }
+            return null;
+        }
+
+        internal static SSResult StepAlongField(int goalWx, int goalWy, Dictionary<(int, int), int> field)
         {
             var p = Main.LocalPlayer;
             if (p == null || !p.active) return null;
-            var field = MazeWand.GetField(goalWx, goalWy);
-            var ctx = new PlanCtx { DistField = field };
+            var ctx = new PlanCtx { DistField = field, Hazards = RecedingNav.HazardSnapshot,
+                GrapplePlayer = p, GrappleItem = NavigationGrapple.EquippedHook(p) };
             var ph = PhysicsSimulator.Params.FromPlayer(p);
             // 向日葵漂移取证:Happy! buff 的加速本该已经在实时读的 maxRun/accRun 里。若落点在向日葵附近漂,
             // 说明这些值没跟上 buff 或者 buff 在边执行中途翻转。只在变化时打。
@@ -2783,20 +3228,54 @@ namespace TerraBlind
             var cands = new List<Cand>();
             // 所有候选,连 total 一起留着。选边要按 total 采样,不是取最小(见下面的 softmax)
             var jigglePool = new List<((SSNode node, List<PhysicsSimulator.ControlInput> frames, float cost, bool pillar, List<(int, int)> dig) edge, (int, int) cell, int h, float total)>();
+            bool blockedByCycle = false;
+            bool HotLanding(SSNode node)
+            {
+                if (p.fireWalk) return false;
+                int type = Collision.HurtTiles(new Vector2(node.Px, node.Py), p.width, p.height, p).type;
+                return type >= 0 && Terraria.ID.TileID.Sets.TouchDamageHot[type];
+            }
+            bool UnverifiableFall(List<PhysicsSimulator.ControlInput> frames)
+                => frames is { Count: > 0 } && !FallSafety.Immune(p)
+                    && RecedingNav.LethalLanding(p, frames[^1]) && !NavigationSurvival.CanMitigateFall(p)
+                    && (!LegacyNativePrediction.CanVerify(p)
+                        || frames.Count > LegacyNativePrediction.MaxReplayFrames
+                            && TrimFrozenTail(frames).Count > LegacyNativePrediction.MaxReplayFrames);
             var _candLog = new System.Text.StringBuilder();
             var _swCycle = System.Diagnostics.Stopwatch.StartNew();
-            foreach (var (next, frames, cost, pillar, digTiles) in Expand(ctx, cur, ph, gx, gy, BuildHoldOptions(), platformTile, hasPick))
+            var projectilePressure = FightCoordinator.ProjectilePressure(p);
+            bool preferGrappleProgress = PreserveTerrain && ctx.GrappleItem != null && curH != int.MaxValue
+                && projectilePressure.Source == null && !RiskLayer.Enabled && !Commitment.Active
+                && AgentNavigationIntent.RevisionFor(goalWx, goalWy) == 0;
+            var routeCells = preferGrappleProgress ? new HashSet<(int, int)>(line) : null;
+            bool OnwardGrappleLanding(SSNode landing)
+            {
+                var cell = StandCell(landing.Px, landing.Py);
+                return field.TryGetValue(cell, out int h) && h < curH
+                    && !_miss.ContainsKey((curCx, curCy, cell.cx, cell.cy))
+                    && routeCells.Contains(cell);
+            }
+            foreach (var (next, frames, cost, pillar, digTiles) in Expand(ctx, cur, ph, gx, gy, BuildHoldOptions(),
+                         platformTile, hasPick, preferGrappleProgress ? OnwardGrappleLanding : null))
             {
                 // 落点按【停稳后】的状态标记,不按最后一帧计划:跳跃可能停在格内 0.7px 处、残余 vx 又把人滑回边界另一侧,
                 // 计划"到达"了一个静止态永远不占的格 ((800,937) 幽灵)。但改造地形的边必须【不】做自由落体沉降。它们的砖还没挖/放。
                 bool alters = digTiles != null || pillar || frames == null || frames.Exists(f => f.Place);
-                var settled = alters ? next : SettleNode(next, ph);
+                var settled = alters ? next : SettleNode(next, ph, cur, frames);
                 if (!settled.HasValue) continue;
                 var landed = settled.Value;
                 var (ncx, ncy) = alters ? RawCell(landed.Px, landed.Py) : StandCell(landed.Px, landed.Py);
                 if (ncx == curCx && ncy == curCy) continue;   // self-loop (no real move)
                 if (IsLavaCell(ncx, ncy)) continue;           // never step into lava (deadly, not drift)
+                if (!alters && HotLanding(landed)) continue;
                 if (!field.TryGetValue((ncx, ncy), out int nH)) continue;   // off the field → can't value it
+                if (RecedingNav.BlocksCycleEdge(p, (curCx, curCy), (ncx, ncy)))
+                { blockedByCycle = true; continue; }
+                if (!pillar && digTiles == null && UnverifiableFall(frames))
+                {
+                    DiagLog.Trc($"[recede-skip-lethal-drop] from=({curCx},{curCy}) to=({ncx},{ncy}) frames={frames.Count}");
+                    continue;
+                }
                 // g+h 两段同尺(帧):g=走这条边的帧数,h=落点场值。弃用 LookaheadH。它取周围 18 格最小 H,
                 // 望得见走不到:(2581,318)H1097 旁边 H1141 被望成 t862,来回八趟 200 帧。
                 bool isPlace = !pillar && digTiles == null && frames != null && frames.Exists(f => f.Place);
@@ -2820,9 +3299,14 @@ namespace TerraBlind
                 // 距离的超线性:贴着线蹭几乎不花钱,但陡增得快,离线很多格(跳进线在上方飘过的坑壁)会被重重压价。
                 // 同一项也把已经掉进去的人拉出来:越深距离越大罚得越狠,朝线爬(缩小距离)就赢过继续下钻。dist^1.5,比线性陡但不像平方那样爆。
                 float dev = DeviCost * devDist * MathF.Sqrt(devDist);
-                float total = g + nH + pen - AlignScale * align + dev;
+                float exposure = 0;
+                if (projectilePressure.Source is { } attacker && FightCoordinator.ShooterCanSee(
+                    attacker, attacker.Center, p, new Vector2(landed.Px, landed.Py)))
+                    exposure = (float)(projectilePressure.Damage / Math.Max(1, p.statLife)) * Math.Min(cost, 24);
+                float total = g + nH + pen - AlignScale * align + dev + exposure;
                 string kind = pillar ? "pillar" : digTiles != null ? "dig"
                     : frames == null ? "bridge"          // 没帧、不挖、不是柱 = 长 bridge
+                    : frames.Count > 0 && frames[0].Grapple.HasValue ? "grapple"
                     : isPlace ? "place"
                     : frames.Exists(f => f.Jump) ? "jump" : "walk";
                 cands.Add(new Cand { Cx = ncx, Cy = ncy, H = nH, Cost = (int)g, Kind = kind, Descends = nH < curH });
@@ -2833,7 +3317,16 @@ namespace TerraBlind
                 if (nH < curH && total < bestDropTotal)
                 { bestDropTotal = total; bestDropCell = (ncx, ncy); }
                 jigglePool.Add(((next, frames, cost, pillar, digTiles), (ncx, ncy), nH, total));
+                if (preferGrappleProgress && frames is { Count: > 0 } && frames[0].Grapple.HasValue
+                    && total == bestTotal && total < curH && !RepeatedLanding((curCx, curCy), (ncx, ncy))
+                    && OnwardGrappleLanding(landed))
+                {
+                    DiagLog.Trc($"[recede-grapple-early] from=({curCx},{curCy}) to=({ncx},{ncy}) gain={curH - total:0.0}");
+                    break;
+                }
             }
+            if (ctx.HazardBlocked && bestDropTotal == float.MaxValue) return new SSResult { BlockedByHazard = true };
+            if (blockedByCycle && bestDropTotal == float.MaxValue) return new SSResult { BlockedByCycle = true };
             // 风险只在【选边】这一层加价,势能场一分不动 -- 场仍然是纯帧数,cost 还是一套
             if (jigglePool.Count > 0 && best != null && RiskLayer.Enabled)
             {
@@ -2930,6 +3423,55 @@ namespace TerraBlind
                     best = push.edge; bestCell = push.cell; bestTotal = push.total;
                 }
             }
+            if (best is { } chosenEdge && chosenEdge.frames is { Count: > 0 } chosenFrames
+                && bestCell.Item2 == curCy && bestCell.Item1 != curCx
+                && chosenFrames.Exists(frame => frame.Jump)
+                && !chosenFrames.Exists(frame => frame.Place)
+                && !Commitment.Active && !RiskLayer.Enabled && projectilePressure.Source == null)
+            {
+                int direction = Math.Sign(bestCell.Item1 - curCx);
+                var jumpCell = bestCell;
+                float jumpScore = bestTotal;
+                float walkScore = float.PositiveInfinity;
+                foreach (var walking in jigglePool)
+                {
+                    if (walking.total >= walkScore || walking.h >= curH || walking.cell.Item2 != curCy
+                        || (walking.cell.Item1 - jumpCell.Item1) * direction < 0
+                        || walking.edge.frames is not { Count: > 0 } frames
+                        || frames.Exists(frame => frame.Jump || frame.Down || frame.Place || frame.Vy != 0f))
+                        continue;
+                    float costPerTile = (curH - walking.h) / (float)Math.Abs(walking.cell.Item1 - curCx);
+                    var endpoint = new Vector2(walking.edge.node.Px, walking.edge.node.Py);
+                    if (walking.total > jumpScore + costPerTile
+                        || !VanillaContactRegion.ConnectedSupport(p.position, endpoint, p.width, p.height))
+                        continue;
+                    walkScore = walking.total;
+                    best = walking.edge; bestCell = walking.cell; bestTotal = walking.total;
+                }
+                if (walkScore < float.PositiveInfinity)
+                    DiagLog.Trc($"[recede-ground-travel] walk={bestCell} jump={jumpCell} walk_score={walkScore:0.##} jump_score={jumpScore:0.##}");
+            }
+            (int, int)? shuttleReturn = null;
+            var current = (curCx, curCy);
+            if (best != null && RepeatedLanding(current, bestCell))
+            {
+                var repeated = bestCell;
+                float alternateScore = float.MaxValue;
+                foreach (var candidate in jigglePool)
+                {
+                    if (candidate.cell == repeated) continue;
+                    float score = candidate.total
+                        + (RiskLayer.Enabled ? RiskLayer.Penalty(p, curCx, curCy, candidate.cell.Item1, candidate.cell.Item2) : 0);
+                    if (score >= alternateScore) continue;
+                    alternateScore = score;
+                    best = candidate.edge; bestCell = candidate.cell; bestTotal = score;
+                }
+                if (bestCell != repeated)
+                {
+                    shuttleReturn = repeated;
+                    DiagLog.Write($"[recede-break-shuttle] from={current} repeated={repeated} alternate={bestCell}");
+                }
+            }
             if (best != null && AgentNavigationIntent.RevisionFor(goalWx, goalWy) != 0)
             {
                 var tactical = new List<AgentNavigationIntent.Candidate>();
@@ -2942,7 +3484,7 @@ namespace TerraBlind
                     if (c.cell == bestCell && c.edge.Equals(best.Value)) baseline = i;
                 }
                 int chosen = AgentNavigationIntent.Select(goalWx, goalWy, tactical, baseline);
-                if (chosen >= 0)
+                if (chosen >= 0 && jigglePool[chosen].cell != shuttleReturn)
                 { var c = jigglePool[chosen]; best = c.edge; bestCell = c.cell; bestTotal = c.total; }
             }
             if (_visited.Add((curCx, curCy))) _visitedQ.Enqueue((curCx, curCy));
@@ -2957,57 +3499,59 @@ namespace TerraBlind
             }
             DiagLog.Trc($"[recede-cands] from=({curCx},{curCy})H={curH} n={cands.Count} expandMs={_swCycle.Elapsed.TotalMilliseconds:0.0}:{_candLog}");
 
-            // 饥饿 Expand:没有任何下降候选时(正是静默拒绝的生成器要命的那些周期),开着 SegDiag 重跑一次 Expand,
-            // 让每个 null 都说出理由。一次运行定罪,不用再考古 ((2959,262) 那次 n=1 只剩 place 的循环,走西边物理上存在却从没生成过)。
-            if (best != null && (cands.Count <= 2 || !cands.Exists(c => c.Descends)))
+            if (DiagLog.Trace && (cands.Count <= 2 || !cands.Exists(c => c.Descends)))
             {
+                var traceStarted = System.Diagnostics.Stopwatch.GetTimestamp();
                 SegDiag = true;
-                var _swRe = System.Diagnostics.Stopwatch.StartNew();
-                // 【诊断用的重跑不许弄死主流程】。现场:(1129,393) 每帧 31 条 ss-seg(=SegDiag 开着)、
-                // best 明明不是 null,却一条 plan 都不写 --- 只可能是这个 foreach 抛了,异常被
-                // SetControls 外层吞掉,于是人每帧重试同一条边、一个像素不动,2000 帧。
-                try { foreach (var _ in Expand(ctx, cur, ph, gx, gy, BuildHoldOptions(), platformTile, hasPick)) { } }
+                try { foreach (var _ in ExpandRaw(ctx, cur, ph, gx, gy, BuildHoldOptions(), platformTile, hasPick)) { } }
                 catch (System.Exception ex) { EventLog.W(Ev.Fail, $"STARVE-EXPAND EXC at ({curCx},{curCy}) {ex.GetType().Name}: {ex.Message}"); }
-                DiagLog.Trc($"[expand-cost] bare re-run at ({curCx},{curCy}) ms={_swRe.Elapsed.TotalMilliseconds:0.0}");
-                SegDiag = false;
+                finally { SegDiag = false; }
+                DiagLog.Trc($"[expand-cost] ground trace at ({curCx},{curCy}) ms={System.Diagnostics.Stopwatch.GetElapsedTime(traceStarted).TotalMilliseconds:0.0}");
             }
 
             if (best == null)   // Expand yielded no edge on the field at all
             {
                 EventLog.W(Ev.Fail, $"EXPAND-EMPTY ({curCx},{curCy})H{curH} 一条边都没生成");
-                SegDiag = true;
-                foreach (var _ in Expand(ctx, cur, ph, gx, gy, BuildHoldOptions(), platformTile, hasPick)) { }
-                SegDiag = false;
                 // 安全逃逸步(硬规则:卡死必须在结构上不可能。选不出来就挪一格重选,绝不停在能站的姿势上)。
                 // 接受【任何】真实位移,不管场和 H(这不是进展,这是脱困):能走进来的身体就能走出去,下一周期由场的诚实定价接管。
+                SSResult escape = null;
+                float escapePenalty = float.PositiveInfinity;
                 foreach (int edir in new[] { -1, 1 })
                     foreach (int ehold in new[] { 0, 8 })
                     {
                         var esc = SimulateSegment(cur, edir, ehold, ph);
                         if (!esc.HasValue) continue;
                         var (ecx, ecy) = StandCell(esc.Value.node.Px, esc.Value.node.Py);
-                        if (IsLavaCell(ecx, ecy)) continue;
+                        if (IsLavaCell(ecx, ecy) || HotLanding(esc.Value.node)
+                            || UnverifiableFall(esc.Value.frames)
+                            || RecedingNav.BlocksCycleEdge(p, (curCx, curCy), (ecx, ecy))) continue;
                         // 【落回原格不算逃逸】。(692,860) 那次 18 条边全 OK 但落点都是自己那格
                         // (像素上动了几格不到一格),派发出去人原地抽搐,而且它排在放置前面,
                         // 垫一格那条永远轮不到。死循环就是这么来的
                         if (ecx == curCx && ecy == curCy) continue;
+                        float penalty = _miss.GetValueOrDefault((curCx, curCy, ecx, ecy));
+                        if (penalty >= escapePenalty) continue;
+                        escapePenalty = penalty;
                         DiagLog.Write($"[recede] ESCAPE-STEP dir={edir} hold={ehold} -> ({ecx},{ecy})");
-                        var eres = new SSResult { Found = true, GoalWx = ecx, GoalWy = ecy, StartPx = cur.Px, StartPy = cur.Py, CostFrames = esc.Value.frames.Count, CurH = curH };
+                        var eres = new SSResult { Found = true, EscapeSegment = true, GoalWx = ecx, GoalWy = ecy, StartPx = cur.Px, StartPy = cur.Py, CostFrames = esc.Value.frames.Count, CurH = curH };
                         eres.Steps = EdgeToSteps(cur, esc.Value.node, esc.Value.frames, false, null);
                         foreach (var st in eres.Steps) if (st.Frames != null) eres.ExecFrames.AddRange(st.Frames);
-                        return eres;
+                        if (penalty == 0) return eres;
+                        escape = eres;
                     }
+                if (escape != null) return escape;
                 // 走和跳都出不去,但【手上有料】就还没到头:往脚下/身侧垫一格,下一周期就有落脚点。
                 // (2848,907) 那次 26 连 walled_in 就死在这儿:东边是空气但下面是岩浆,四种走跳全废,
                 // 而人身上带着平台。从来没人试过"放一块再说"。
                 if (platformTile >= 0)
                     foreach (var (pcx, pcy) in new[] { (curCx, curCy + 1), (curCx + 1, curCy + 1), (curCx - 1, curCy + 1) })
                     {
-                        if (!CanPlaceReal(pcx, pcy) || IsLavaCell(pcx, pcy)) continue;
+                        if (!CanPlaceReal(pcx, pcy) || TilePlaced(pcx, pcy) || IsLavaCell(pcx, pcy)) continue;
                         if (!CanReachTile(cur.Px, cur.Py, pcx, pcy)) continue;
                         // 站着不动放一格:一帧带 Place 就够,人不用位移。下一周期脚下有东西了,
                         // 场会重新定价,走跳自然长得出边来
-                        var pf = new PhysicsSimulator.ControlInput { Place = true, PlaceCx = pcx, PlaceCy = pcy };
+                        var pf = new PhysicsSimulator.ControlInput { Place = true, PlaceCx = pcx, PlaceCy = pcy,
+                            Px = cur.Px, Py = cur.Py, Vx = cur.Vx, Vy = cur.Vy };
                         var pframes = new List<PhysicsSimulator.ControlInput> { pf };
                         DiagLog.Write($"[recede] ESCAPE-PLACE ({pcx},{pcy}) 走跳都出不去,先垫一格");
                         var pres = new SSResult { Found = true, GoalWx = curCx, GoalWy = curCy, StartPx = cur.Px, StartPy = cur.Py, CostFrames = 1, CurH = curH, Altered = 1 };
@@ -3104,7 +3648,8 @@ namespace TerraBlind
             {
                 MineDir d = tcy > fcy ? MineDir.Down : tcx > fcx ? MineDir.Right : MineDir.Left;
                 steps.Add(new ExecStep { Dig = true, DigDir = d, TargetCx = tcx, TargetCy = tcy, MineTiles = dig,
-                    DigStandCx = d == MineDir.Down && tcx != fcx ? tcx : -1 });
+                    DigStandCx = d == MineDir.Down && tcx != fcx ? tcx : -1,
+                    DigFootprint = d == MineDir.Down && tcx != fcx && to.ExactDigFooting ? Predicates.TouchCols(to.Px, PhysicsSimulator.PlayerW) : null });
             }
             else if (frames != null)
                 steps.Add(new ExecStep { Pillar = false, TargetCx = tcx, TargetCy = tcy, Frames = TrimFrozenTail(frames), LandPx = to.Px, LandPy = to.Py });
@@ -3337,6 +3882,7 @@ namespace TerraBlind
         // Main rendering/input, so this must run on the main thread; only Plan (above / in the bg task) is heavy.
         static void ExecDispatch(SSResult res, int targetWx, int targetWy, int goalWx, int goalWy, bool rolling)
         {
+            _recedingEdge = false;
             _lastExecResult = res;
             Visualize(res, targetWx, targetWy);
             DiagLog.Write($"[ss-plan] target=({targetWx},{targetWy}) final=({goalWx},{goalWy}) found={res.Found} partial={res.Partial} exp={res.Expansions} ms={res.Millis:0.#} steps={res.Steps.Count}");
@@ -3596,7 +4142,14 @@ namespace TerraBlind
 
         // 派发一个早先算好的计划(lookahead 在上一段执行时后台算的)。和 Execute 尾部相同但跳过规划。调用方已经验证过真实位置匹配。
         public static void DispatchPlan(SSResult res)
+            => DispatchPlan(res, recedingEdge: false);
+
+        internal static void DispatchRecedingEdge(SSResult res)
+            => DispatchPlan(res, recedingEdge: true);
+
+        static void DispatchPlan(SSResult res, bool recedingEdge)
         {
+            _recedingEdge = recedingEdge;
             // 【入口无条件打一条】。贪心选中的 bridge/place/dig 边派发之后什么都没发生
             // 桥没铺、平台没放、镐没挥,而 [ss-steps]/[mine] 一条日志都没有。
             // 断在 DispatchPlan 到执行器之间,推了三次都推错(BridgeBuilder/TickSteps/MineCoordinator),
@@ -3678,6 +4231,14 @@ namespace TerraBlind
         static bool Replan(string reason)
         {
             if (_replanPending) return true;   // a replan is already cooking; keep waiting
+            if (_recedingEdge && RecedingNav.Active)
+            {
+                _execFailCode = "local_edge_" + reason;
+                DiagLog.Write($"[ss-edge-reselect] reason={reason} goal=({_finalGoalWx},{_finalGoalWy})");
+                LegacyMovementLookahead.Reset();
+                StopExec(); StopSteps(); DiagLog.EndRun();
+                return true;
+            }
             if (_replanCount >= MaxReplans) { DiagLog.Write("[ss-replan] max replans hit → stop"); _execFailCode = "replan_storm"; return false; }
             _replanCount++;
             _replanReason = reason;
@@ -3804,6 +4365,18 @@ namespace TerraBlind
                 return;
             }
             var f = _execFrames[_execIdx];
+            if (_lastExecResult?.StartupSegment == true)
+            {
+                var expected = _execIdx == 0 ? new Vector2(_lastExecResult.StartPx, _lastExecResult.StartPy)
+                    : new Vector2(_execFrames[_execIdx - 1].Px, _execFrames[_execIdx - 1].Py);
+                var offset = p.position - expected;
+                if (offset.LengthSquared() > 16f || !StartupStepSafe(p, p.position,
+                    new Vector2(f.Px, f.Py) + offset, RecedingNav.HazardSnapshot))
+                {
+                    DiagLog.Write($"[recede-local-invalidated] frame={_execIdx} drift={offset}");
+                    StopExec(); StopSteps(); return;
+                }
+            }
             float dxp = p.position.X - f.Px;
             float dyp = p.position.Y - f.Py;
             float drift = MathF.Sqrt(dxp * dxp + dyp * dyp);
@@ -3987,6 +4560,9 @@ namespace TerraBlind
             if (TilePlaced(acx, acy))
             {
                 EventLog.W(Ev.Place, $"OK ({acx},{acy}) 空中第{_airPlaceTries}次");
+                DiagLog.Write($"[ss-air-place] tile=({acx},{acy}) frame={_execIdx}/{_execFrames?.Count}"
+                    + $" real=({p.position.X:0.#},{p.position.Y:0.#}) speed=({p.velocity.X:0.##},{p.velocity.Y:0.##})"
+                    + $" expected_end=({_execFrames?[^1].Px:0.#},{_execFrames?[^1].Py:0.#})");
                 _airPlace = null; return true;
             }
             if (feet <= acy * 16f)

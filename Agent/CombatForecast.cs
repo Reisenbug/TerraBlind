@@ -27,6 +27,10 @@ public sealed class CombatForecast : ModSystem
     static long completionVersion;
     internal static long CompletionVersion => Interlocked.Read(ref completionVersion);
     static int refreshing;
+    static long reservedUntilTick;
+    internal static bool ReservesRoutePrefix => (long)Main.GameUpdateCount < reservedUntilTick
+        || prepared != null && (long)Main.GameUpdateCount - prepared.Tick
+            < (prepared.HandoffFrames > 0 ? prepared.HandoffFrames : prepared.Prefix.Length);
     static JsonObject unavailable;
     static JsonObject deferredArgs;
     static long deferredTick;
@@ -43,9 +47,15 @@ public sealed class CombatForecast : ModSystem
     {
         lifetime.Cancel(); lifetime.Dispose(); lifetime = new();
         pending = ready = prepared = null; retained.Clear(); context = null; unavailable = deferredArgs = null; lastAttempt = 0;
+        reservedUntilTick = 0;
     }
 
     public override void PostUpdateEverything()
+    {
+        if (deferredArgs != null || executing != null) NativeAgent.RunAsTaskActor(UpdateActor);
+    }
+
+    static void UpdateActor()
     {
         if (deferredArgs != null && pending == null && Volatile.Read(ref refreshing) == 0 && !ActExecutor.IsActive
             && Main.LocalPlayer.itemAnimation == 0 && Main.LocalPlayer.itemTime == 0 && !Main.LocalPlayer.dead)
@@ -109,7 +119,7 @@ public sealed class CombatForecast : ModSystem
             var walk = StateSpacePlanner.PeekWalkIntent();
             if (prefix.Length < 6 && walk != null)
                 prefix = Enumerable.Repeat(walk.Value.Direction > 0 ? 2 : 1, requestedPrefix).ToArray();
-            if (prefix.Length == 0 && !RecedingNav.Active && !ActExecutor.IsActive && !AgentPermissions.Dodge)
+            if (prefix.Length == 0 && !RecedingNav.Active && !ActExecutor.IsActive)
                 prefix = new int[24];
             if (!VanillaNavigationDemo.Instance.WorkerReady)
                 unavailable = new JsonObject { ["status"] = "unavailable", ["reason"] = "worker_warming" };
@@ -130,7 +140,7 @@ public sealed class CombatForecast : ModSystem
                     int handoff = args["route_handoff"]?.GetValue<bool>() == true ? Math.Min(16, prefix.Length) : 0;
                     unavailable = null;
                     pending = new Forecast(id, tick, snapshot, frozen, prefix, goal,
-                        Generate(id, tick, snapshot, frozen, prefix, goal, walk,
+                        Generate(id, tick, snapshot, frozen, prefix, goal, walk, NeedsLavaCoastCheck(player),
                             Stopwatch.GetElapsedTime(started).TotalMilliseconds, lifetime.Token, handoffFrames: handoff),
                         VanillaPrediction.Observe(player, false), handoff);
                     var submitted = pending;
@@ -173,8 +183,71 @@ public sealed class CombatForecast : ModSystem
             : unavailable?.DeepClone().AsObject() ?? new JsonObject { ["status"] = "unavailable", ["reason"] = "no_current_forecast" };
     }
 
+    static bool NeedsLavaCoastCheck(Player player) => Collision.LavaCollision(
+        player.position - new Vector2(24 * 16, 8 * 16), player.width + 48 * 16, player.height + 24 * 16);
+
+    internal static async Task<JsonObject> CheckLavaAct(JsonObject args, CancellationToken token)
+    {
+        if (args["combat_candidate"] != null || args["repeat"] != null || args["steps"] is not JsonArray steps) return null;
+        var controls = new List<int>();
+        foreach (var entry in steps)
+        {
+            if (entry is not JsonObject step || step["until"]?["frames"] is not JsonValue length || !length.TryGetValue<int>(out int frames)
+                || frames < 1 || frames > 48 - controls.Count || step["use"]?.GetValue<bool>() == true || step["slot"] != null
+                || step["invariant"] != null) return null;
+            VanillaKeys mask = VanillaKeys.None;
+            if (step["keys"] is JsonArray keys)
+            foreach (var key in keys)
+            {
+                var bit = key?.ToString() switch { "left" => VanillaKeys.Left, "right" => VanillaKeys.Right,
+                    "jump" => VanillaKeys.Jump, "up" => VanillaKeys.Up, "down" => VanillaKeys.Down, _ => VanillaKeys.None };
+                if (bit == VanillaKeys.None) return null;
+                mask |= bit;
+            }
+            controls.AddRange(Enumerable.Repeat((int)mask, frames));
+        }
+        if (args["timeout_frames"] is JsonValue timeout && timeout.TryGetValue<int>(out int limit) && limit > 0 && controls.Count > limit)
+            controls.RemoveRange(limit, controls.Count - limit);
+        if (!controls.Any(mask => mask != 0)) return null;
+        var snapshot = await NativeAgent.OnMain(() =>
+        {
+            var player = Main.LocalPlayer;
+            if (player.dead || !VanillaNavigationDemo.Instance.WorkerReady || !NeedsLavaCoastCheck(player)) return null;
+            int x = (int)player.Center.X / 16, y = (int)player.Center.Y / 16;
+            try
+            {
+                return VanillaFrame.Capture(player, Rectangle.Intersect(new Rectangle(x - 32, y - 16, 64, 96),
+                    new Rectangle(0, 0, Main.maxTilesX, Main.maxTilesY)), true);
+            }
+            catch (NotSupportedException) { return null; }
+        }, token);
+        if (snapshot == null) return null;
+        int requested = controls.Count;
+        controls.AddRange(Enumerable.Repeat(0, 32));
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(120);
+        JsonObject batch;
+        try
+        {
+            batch = await VanillaNavigationDemo.Instance.Observe(new JsonObject { ["command"] = "combat_replays",
+                ["snapshot"] = snapshot, ["trace_damage"] = true, ["branches"] = new JsonArray(new JsonObject
+                { ["id"] = "act", ["controls"] = new JsonArray(controls.Select(key => (JsonNode)JsonValue.Create(key)).ToArray()) }) }, deadline.Token);
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested) { return null; }
+        var hit = batch["branches"]?[0]?["hurt_events"]?.AsArray()
+            .FirstOrDefault(e => e["other_source"]?.GetValue<int>() == 2);
+        if (hit == null) return null;
+        var frame = batch["branches"][0]["frames"][hit["frame"].GetValue<int>() - 1];
+        var unsafeAct = new JsonObject { ["error"] = "act_lava_forecast", ["outcome"] = "unsafe",
+            ["input_frames"] = requested, ["frame"] = hit["frame"].DeepClone(), ["damage"] = hit["damage"].DeepClone(),
+            ["x"] = Number(frame["x"]) / 16, ["y"] = Number(frame["y"]) / 16 };
+        DiagLog.Write("[agent_act_lava_veto] " + unsafeAct.ToJsonString());
+        return unsafeAct;
+    }
+
     static async Task<JsonObject> Generate(long id, long tick, JsonObject snapshot, JsonObject scene, int[] prefix,
-        JsonObject destination, (int Direction, float TargetX, float ArrivalPixels)? walk, double captureMs, CancellationToken token,
+        JsonObject destination, (int Direction, float TargetX, float ArrivalPixels)? walk, bool nearLava,
+        double captureMs, CancellationToken token,
         string executionName = null, int handoffFrames = 0)
     {
         var clock = Stopwatch.StartNew();
@@ -184,6 +257,7 @@ public sealed class CombatForecast : ModSystem
         var definitions = new[] { ("follow_route", -1), ("left", 1), ("right", 2), ("jump_left", 5), ("jump_right", 6) }
             .Where(d => !execution || d.Item1 == executionName).ToArray();
         int[] lead = execution ? prefix : prefix.Take(handoffFrames).ToArray();
+        int minimum = lead.Length + 24;
         var inputs = definitions.ToDictionary(d => d.Item1, d => d.Item2 < 0 ? prefix.Take(horizon).ToArray()
             : lead.Concat(Enumerable.Repeat(d.Item2, 24)).Concat(Enumerable.Repeat(0, 48)).ToArray());
         using var deadline = handoffFrames > 0 ? CancellationTokenSource.CreateLinkedTokenSource(token) : null;
@@ -191,7 +265,8 @@ public sealed class CombatForecast : ModSystem
         var batch = await VanillaNavigationDemo.Instance.Observe(new JsonObject { ["command"] = "combat_replays",
             ["snapshot"] = snapshot.DeepClone(), ["trace_damage"] = true,
             ["branches"] = new JsonArray(inputs.Select(pair => (JsonNode)new JsonObject {
-                ["id"] = pair.Key, ["controls"] = new JsonArray(pair.Value.Select(k => (JsonNode)JsonValue.Create(k)).ToArray()) }).ToArray()) }, token);
+                ["id"] = pair.Key, ["controls"] = new JsonArray(pair.Value.Select(k => (JsonNode)JsonValue.Create(k)).ToArray()),
+                ["stop_grounded_after"] = pair.Key == "follow_route" || nearLava ? 0 : minimum }).ToArray()) }, token);
         if (!execution && walk != null)
         {
             double center = Number(scene["player"]["pos"]["x"]) + Number(scene["player"]["size_pixels"]["width"]) / 2;
@@ -208,9 +283,8 @@ public sealed class CombatForecast : ModSystem
             int[] controls = inputs[name];
             var response = batch["branches"].AsArray().First(branch => branch["id"].ToString() == name);
             var trace = response["frames"].AsArray();
-            int minimum = lead.Length + 24;
             var landingCheck = keys < 0 ? (Frame: 0, Reason: (string)null)
-                : EvaluateLanding(response.AsObject(), scene["player"]["hp"].GetValue<int>(), minimum);
+                : ClassifyLanding(response.AsObject(), scene["player"]["hp"].GetValue<int>(), minimum, nearLava);
             int landing = landingCheck.Frame;
             int count = landing > 0 ? landing : trace.Count;
             int compared = Math.Min(horizon, trace.Count);
@@ -247,17 +321,21 @@ public sealed class CombatForecast : ModSystem
                 ["target_x_pixels"] = walk.Value.TargetX, ["arrival_pixels"] = walk.Value.ArrivalPixels },
             ["known_route_frames"] = prefix.Length, ["capture_ms"] = captureMs, ["compute_ms"] = clock.Elapsed.TotalMilliseconds,
             ["handoff_frames"] = handoffFrames,
+            ["lava_coast_check"] = nearLava,
             ["known_route_controls"] = new JsonArray(prefix.Select(k => (JsonNode)JsonValue.Create(k)).ToArray()),
             ["destination"] = destination.DeepClone(), ["progress_metric"] = "straight_line_distance_to_goal",
             ["comparison_frames"] = horizon, ["mode"] = execution ? "execution" : "comparison",
             ["batch_prepare_ms"] = batch["prepare_ms"]?.DeepClone(), ["batch_engine_ms"] = batch["total_ms"]?.DeepClone(),
             ["batch_roundtrip_ms"] = batch["roundtrip_ms"]?.DeepClone(), ["batch_queue_ms"] = batch["queue_ms"]?.DeepClone(),
             ["movements"] = movements,
-            ["scope"] = execution ? "Fresh execution proof: observed movement prefix, then selected input for 24 frames, then release until landing."
-                : "All comparison metrics cover the same comparison_frames starting now, bounded by known route inputs and handoff_frames+24. Baseline replays queued keys or the current walk intent until its arrival threshold; later navigation is unknown. Alternatives first replay handoff_frames route inputs, then their input for 24 frames; safe_landing checks the longer landing continuation. damage includes ongoing health decay; hurt_events records new native hurts. Entity motion is a constant-velocity hypothesis." };
+            ["scope"] = execution ? "Fresh execution proof: observed movement prefix, selected input for 24 frames, then release until landing or until settled on ground near lava."
+                : "All comparison metrics cover the same comparison_frames starting now, bounded by known route inputs and handoff_frames+24. Baseline replays queued keys or the current walk intent until its arrival threshold; later navigation is unknown. With no navigation, the idle baseline assumes released movement; live reflex inputs may differ. Alternatives first replay handoff_frames route inputs, then their input for 24 frames; safe_landing checks the longer landing continuation. Fresh execution proof reserves its movement prefix. damage includes ongoing health decay; hurt_events records new native hurts. Entity motion is a constant-velocity hypothesis." };
     }
 
     internal static (int Frame, string Reason) EvaluateLanding(JsonObject branch, int initialHp, int minimum)
+        => ClassifyLanding(branch, initialHp, minimum, false);
+
+    static (int Frame, string Reason) ClassifyLanding(JsonObject branch, int initialHp, int minimum, bool nearLava)
     {
         var trace = branch["frames"].AsArray();
         var health = branch["health_frames"]?.AsArray() ?? throw new InvalidOperationException("combat_health_trace_missing");
@@ -279,9 +357,10 @@ public sealed class CombatForecast : ModSystem
                 if (health[i]["life_regen"].GetValue<int>() >= 0) return (0, "unattributed_health_loss");
             }
             previousHp = hp;
-            if (i + 1 >= minimum && trace[i]["grounded"].GetValue<bool>()) return (i + 1, null);
+            if (i + 1 >= minimum && trace[i]["grounded"].GetValue<bool>()
+                && (!nearLava || Number(trace[i]["vx"]) == 0)) return (i + 1, null);
         }
-        return (0, "no_ground_contact_in_horizon");
+        return (0, nearLava ? "no_settled_landing_in_horizon" : "no_ground_contact_in_horizon");
     }
 
     static double Number(JsonNode value) => double.Parse(value.ToString(), System.Globalization.CultureInfo.InvariantCulture);
@@ -318,34 +397,59 @@ public sealed class CombatForecast : ModSystem
     static JsonArray Plans(Forecast forecast, JsonArray movements)
     {
         var player = Main.LocalPlayer;
-        var weapons = player.inventory.Take(10).Where(CombatLoadout.Usable).Where(w =>
-            (w.useAmmo <= 0 || player.HasAmmo(w)) && w.mana * player.manaCost <= player.statMana).GroupBy(w => w.type).Select(g => g.First()).ToArray();
+        var weapons = player.inventory.Take(50).Where(w => CombatLoadout.CanUse(player, w))
+            .GroupBy(w => w.type).Select(g => g.First()).ToArray();
         var plans = new JsonArray();
         foreach (var movement in movements)
         {
             movement["exposure"] = TerrainInspection.MovementExposure(forecast.Scene, movement.AsObject());
-            foreach (int type in weapons.Select(w => w.type).DefaultIfEmpty(0))
+            var targets = forecast.Scene["targets"].AsArray().Take(3).ToArray();
+            int frame = movement["target_sample_frame"].GetValue<int>() - 1;
+            var targetPositions = new List<(JsonNode Target, Vector2 Position)>();
+            var source = player.Center;
+            if (frame >= 0)
             {
-                var weapon = weapons.FirstOrDefault(w => w.type == type);
-                var targetChecks = new JsonArray();
-                foreach (var target in forecast.Scene["targets"].AsArray().Take(3))
+                var predicted = movement["trajectory"][frame];
+                source = new Vector2(predicted["x"].GetValue<float>() + player.width / 2f,
+                    predicted["y"].GetValue<float>() + player.height / 2f);
+                var distances = new JsonObject();
+                foreach (var target in targets)
                 {
-                    int frame = movement["target_sample_frame"].GetValue<int>() - 1;
-                    if (frame < 0) continue;
-                    var predicted = movement["trajectory"][frame];
-                    var source = new Vector2(predicted["x"].GetValue<float>() + player.width / 2f,
-                        predicted["y"].GetValue<float>() + player.height / 2f);
                     var position = new Vector2(target["x"].GetValue<float>() * 16, target["y"].GetValue<float>() * 16)
                         + new Vector2(target["vx_pixels_per_tick"].GetValue<float>(), target["vy_pixels_per_tick"].GetValue<float>()) * (frame + 1);
-                    movement["target_sample_frame"] = frame + 1;
-                    movement["target_distances_tiles"] ??= new JsonObject();
-                    movement["target_distances_tiles"][target["who"].ToString()] = Vector2.Distance(source, position) / 16;
-                    targetChecks.Add(new JsonObject { ["who"] = target["who"].DeepClone(),
-                        ["line_or_reach_passed"] = weapon != null && FightCoordinator.CanHitTargetFrom(player, weapon, source, position, target["width_tiles"].GetValue<float>() * 8) });
+                    targetPositions.Add((target, position));
+                    distances[target["who"].ToString()] = Vector2.Distance(source, position) / 16;
                 }
+                movement["target_distances_tiles"] = distances;
+            }
+            int previousCount = plans.Count;
+            foreach (var weapon in weapons)
+            {
+                var hits = new JsonArray();
+                foreach (var (target, position) in targetPositions)
+                {
+                    if (target["attackable"]?.GetValue<bool>() != true
+                        || !FightCoordinator.CanHitTargetFrom(player, weapon, source, position, target["width_tiles"].GetValue<float>() * 8))
+                        continue;
+                    var estimate = target["weapons"].AsArray().FirstOrDefault(w =>
+                        w["type"].GetValue<int>() == weapon.type && w["prefix"].GetValue<int>() == weapon.prefix);
+                    if (estimate == null) continue;
+                    hits.Add(new JsonObject { ["who"] = target["who"].DeepClone(), ["line_or_reach_passed"] = true,
+                        ["estimated_damage_after_defense"] = estimate["estimated_damage_after_defense"].DeepClone(),
+                        ["estimated_damage_per_second"] = estimate["estimated_damage_per_second"].DeepClone() });
+                }
+                if (hits.Count > 0) AddPlan(weapon, hits);
+            }
+            if (plans.Count == previousCount) AddPlan(null, new JsonArray());
+
+            void AddPlan(Item weapon, JsonArray targetChecks)
+            {
+                int type = weapon?.type ?? 0;
                 plans.Add(new JsonObject { ["id"] = movement["id"] + "_weapon_" + type,
                     ["movement"] = movement["id"].DeepClone(), ["weapon_type"] = type, ["weapon_name"] = weapon?.Name,
-                    ["movement_available"] = movement["id"].ToString() == "follow_route" || movement["safe_landing"].GetValue<bool>(),
+                    ["armor_penetration"] = weapon == null ? null : player.GetWeaponArmorPenetration(weapon),
+                    ["movement_available"] = movement["id"].ToString() == "follow_route"
+                        || movement["safe_landing"].GetValue<bool>() && AgentPermissions.CanDodge(delegated: true),
                     ["target_checks"] = targetChecks, ["target_motion"] = "constant-velocity hypothesis" });
             }
         }
@@ -398,7 +502,9 @@ public sealed class CombatForecast : ModSystem
         {
             if (requestedContext == context && prepared?.Id == args["combat_candidate"]?["forecast_id"]?.GetValue<long>()) return false;
             var player = Main.LocalPlayer;
-            if (!(FightCoordinator.IsActive || FightCoordinator.IsIdleDefending)
+            bool weaponAnimation = (player.itemAnimation > 0 || player.itemTime > 0)
+                && CombatLoadout.CanUse(player, player.HeldItem) && !ItemUseCoordinator.IsActive;
+            if (!(FightCoordinator.IsActive || FightCoordinator.IsIdleDefending || weaponAnimation)
                 || FightCoordinator.NavigationSnapshotPending) return false;
             FightCoordinator.NavigationSnapshotPending = true;
             DiagLog.Write("[combat_capture_boundary] waiting tick=" + Main.GameUpdateCount + " animation=" + player.itemAnimation
@@ -441,12 +547,16 @@ public sealed class CombatForecast : ModSystem
                     var scene = observe();
                     refreshLifetime = CancellationTokenSource.CreateLinkedTokenSource(token, lifetime.Token);
                     var job = new Forecast(freshId, tick, snapshot, scene, prefix, original.Destination,
-                        Generate(freshId, tick, snapshot, scene, prefix, original.Destination, walk,
+                        Generate(freshId, tick, snapshot, scene, prefix, original.Destination, walk, NeedsLavaCoastCheck(player),
                             Stopwatch.GetElapsedTime(captureStarted).TotalMilliseconds, refreshLifetime.Token, plan["movement"].ToString()), anchor);
+                    reservedUntilTick = tick + prefix.Length;
                     return (Job: job, Error: (JsonObject)null);
                 }
                 catch (NotSupportedException error)
-                { return (Job: (Forecast)null, Error: new JsonObject { ["error"] = "combat_candidate_capture_unavailable", ["reason"] = error.Message }); }
+                { return (Job: (Forecast)null, Error: new JsonObject { ["error"] = "combat_candidate_capture_unavailable", ["reason"] = error.Message,
+                    ["attack_boundary_reserved"] = reserved, ["item_animation"] = player.itemAnimation,
+                    ["item_time"] = player.itemTime, ["weapon_type"] = player.HeldItem.type,
+                    ["primary_item_use"] = ItemUseCoordinator.IsActive }); }
             }, token);
         }
         finally
@@ -510,7 +620,7 @@ public sealed class CombatForecast : ModSystem
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         { return new JsonObject { ["error"] = "combat_forecast_replaced" }; }
-        finally { refreshLifetime?.Dispose(); }
+        finally { reservedUntilTick = 0; refreshLifetime?.Dispose(); }
     }
 
     static JsonObject CheckState(Forecast forecast, JsonObject movement, out int offset)
@@ -549,8 +659,7 @@ public sealed class CombatForecast : ModSystem
         var trajectory = movement["trajectory"].AsArray();
         var player = Main.LocalPlayer;
         int type = plan["weapon_type"].GetValue<int>();
-        if (type > 0 && !player.inventory.Take(10).Any(w => w.type == type && CombatLoadout.Usable(w)
-            && (w.useAmmo <= 0 || player.HasAmmo(w)) && w.mana * player.manaCost <= player.statMana))
+        if (type > 0 && !player.inventory.Take(50).Any(w => w.type == type && CombatLoadout.CanUse(player, w)))
             return new JsonObject { ["error"] = "combat_candidate_weapon_unavailable" };
         var steps = new JsonArray();
         foreach (int keys in movement["controls"].AsArray().Skip(offset).Select(k => k.GetValue<int>()))
@@ -562,7 +671,7 @@ public sealed class CombatForecast : ModSystem
                 steps[^1]["until"]["frames"] = steps[^1]["until"]["frames"].GetValue<int>() + 1;
             else steps.Add(new JsonObject { ["keys"] = names, ["until"] = new JsonObject { ["frames"] = 1 } });
         }
-        if (type > 0) CombatLoadout.PreferredType = type;
+        CombatLoadout.ChooseContextually(type);
         executing = forecast; executingMovement = movement.AsObject(); executionAbort = null;
         prepared = null;
         var payload = args.DeepClone().AsObject(); payload["steps"] = steps;

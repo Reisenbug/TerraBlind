@@ -1,6 +1,7 @@
 using System.Net.Http;
 using System.Collections.Generic;
 using System.Text;
+using System.Text.Json.Nodes;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
@@ -42,6 +43,12 @@ namespace TerraBlind
 		public static float MovementReserveScale { get => _sensor.MovementReserveScale; set => _sensor.MovementReserveScale = value; }
 		static string _movementReason = "";
 		public static string Last = "idle";
+		internal static bool OwnsMovement { get; private set; }
+		internal static void YieldMovement()
+		{
+			OwnsMovement = false;
+			AxisLock.Release(Owner);
+		}
 		public static DodgeAction Action = DodgeAction.Idle;
 		static Dictionary<string, DodgeAction> _availableActions = new();
 		static string _lastBlocked = "";
@@ -50,14 +57,15 @@ namespace TerraBlind
 		// jev判的概率分布。
 		public static string Probs = "";
 		public static string TopTwo = "";
-		// 上一条播报过的意图。
-		static string _saidAct = "";
-		static long _saidAt;
+		internal static Dir? AppliedDecisionDirection { get; private set; }
 
 		public const string Url = "https://api.typesafe.ai/v1/systemone";
 		public const string Model = "jev-latest";
 		static readonly HttpClient _http = new() { Timeout = System.TimeSpan.FromSeconds(5) };
 		static volatile bool _busy;
+		static long _billingRetryAt;
+		static ulong _localEscapeRefreshTick;
+		static DodgeAction _localEscapeAction = DodgeAction.Idle;
 		static volatile Reply _pending;
 		// 发出去的那份现场,答案回来时一起记进日志。
 		sealed class RequestContext
@@ -111,8 +119,10 @@ namespace TerraBlind
 			return best;
 		}
 
-		public static void Tick()
+		public static void Tick(bool allowMovement = true, bool scriptAttack = false)
 		{
+			OwnsMovement = false;
+			AppliedDecisionDirection = null;
 			if (!Enabled || !AgentPermissions.Dodge) { Release(); return; }
 			var p = Main.LocalPlayer;
 			if (p != null && p.active && p.dead) FightEnd("死亡");
@@ -122,11 +132,12 @@ namespace TerraBlind
 			if (Main.gameMenu || Main.playerInventory && !NativeAgent.Processing) { Gate("paused"); _movement.Release(p); return; }
 			bool manualInput = p.controlLeft || p.controlRight || p.controlUp || p.controlDown
 				|| p.controlJump || p.controlHook || p.controlMount;
+			if (scriptAttack) manualInput = false;
 
 			var boss = Boss(p, out int dist);
 			if (boss == null) { FightEnd("boss 没了(击败或离场)"); Gate("no boss"); Release(); return; }
 			if (!_inFight) FightStart();
-			SelectWeapon(p);
+			if (allowMovement && !scriptAttack) SelectWeapon(p);
 			_sensor.Observe(p);
 
 			var done = _pending;
@@ -135,9 +146,10 @@ namespace TerraBlind
 				_pending = null;
 				if (!RandomBrain) Parse(done);
 			}
-			string key = JevCombat.Key();
+			var backend = DecisionBackend.Select();
 			if (RandomBrain) RandomPick(boss.type);
-			else if (key != null && !_busy && _pending == null)
+			else if (!string.IsNullOrWhiteSpace(backend.Key) && !_busy && _pending == null
+				&& _clock.ElapsedMilliseconds >= System.Threading.Interlocked.Read(ref _billingRetryAt))
 			{
 				_snapshot = _sensor.Capture(p, (ulong)(_requestSequence + 1), ToIntent(_completedAction), _completedDurationMs);
 				if (_snapshot == null) { Release(); return; }
@@ -152,20 +164,79 @@ namespace TerraBlind
 					Blocked = _lastBlocked,
 					Actions = _availableActions
 				};
-				Fire(key, Body(facts, criteria), request);
+				Fire(backend, Body(facts, criteria), request);
 			}
 
-			// 意图过期时原地、小幅
-			bool stale = _clock.ElapsedMilliseconds - _actAt > IntentTtlMs;
-			var action = stale ? DodgeAction.Idle : Action;
+			if (!allowMovement)
+			{
+				AxisLock.Release(Owner);
+				Gate("movement already supplied");
+				return;
+			}
+			bool fresh = _snapshot != null && _actAt > _releasedAtMs
+				&& _clock.ElapsedMilliseconds - _actAt <= IntentTtlMs;
+			bool localEscape = !manualInput && (!fresh || Action.Direction == Dir.Stay) && p.honeyWet && !p.ignoreWater;
+			if (localEscape && (_snapshot == null || Main.GameUpdateCount >= _localEscapeRefreshTick))
+			{
+				_snapshot = _sensor.Capture(p, (ulong)_requestSequence, ToIntent(_completedAction), _completedDurationMs);
+				_localEscapeRefreshTick = Main.GameUpdateCount + 12;
+				var left = Port.GameSensor.DryLandingOffset(p, -1);
+				var right = Port.GameSensor.DryLandingOffset(p, 1);
+				bool steerLeft = left.HasValue && (!right.HasValue || left.Value.LengthSquared() <= right.Value.LengthSquared());
+				_localEscapeAction = steerLeft ? new DodgeAction(Dir.Left, Size.Small, Size.None)
+					: right.HasValue ? new DodgeAction(Dir.Right, Size.Small, Size.None) : DodgeAction.Idle;
+			}
+			else if (!localEscape) _localEscapeRefreshTick = 0;
+			var action = localEscape ? _localEscapeAction : fresh ? Action : DodgeAction.Idle;
+			bool reposition = !manualInput && !localEscape && action.Direction == Dir.Stay
+				&& Combat.Enabled && AgentPermissions.CanAttack(delegated: true)
+				&& AttackState == "no firing solution"
+				&& TryDryFiringStep(p, boss, out action);
+			if (manualInput || _snapshot == null || !fresh && !localEscape && !reposition)
+			{
+				AxisLock.Release(Owner);
+				_movement.Release(p);
+				_movementReason = "";
+				_appliedAction = DodgeAction.Idle;
+				Gate(manualInput ? "movement already supplied" : "awaiting fresh dodge intent");
+				return;
+			}
 
 			// 羽落要按住 up,所以也拿 Vertical
 			if (!AxisLock.Take(Owner, Ax.Move | Ax.Jump | Ax.Vertical, () => Enabled))
 			{ Gate("Move axis taken by " + AxisLock.Held(Ax.Move)); _movement.Release(p); _appliedAction = DodgeAction.Idle; _lastApplied = ""; return; }
 
-			Gate($"driving {boss.TypeName} {dist}格 act={action.Direction}/{action.Horizontal}/{action.Vertical}");
-			if (manualInput) { _movement.Release(p); _movementReason = ""; return; }
+			Gate(localEscape ? "local honey escape" : reposition ? "local firing step"
+				: $"driving {boss.TypeName} {dist}格 act={action.Direction}/{action.Horizontal}/{action.Vertical}");
 			Drive(p, boss, dist, action);
+			if (fresh && !RandomBrain && !localEscape && !reposition
+				&& _appliedAction.Direction != Dir.Stay && _appliedAction.Direction == action.Direction)
+				AppliedDecisionDirection = _appliedAction.Direction;
+		}
+
+		static bool TryDryFiringStep(Player p, NPC boss, out DodgeAction action)
+		{
+			action = DodgeAction.Idle;
+			float range = p.HeldItem.shoot == ProjectileID.ThornChakram
+				? p.HeldItem.shootSpeed * 30 : float.PositiveInfinity;
+			if (Vector2.DistanceSquared(p.MountedCenter, boss.Center) <= range * range
+				&& Collision.CanHitLine(p.MountedCenter, 1, 1, boss.Center, 1, 1)) return false;
+			int? left = Port.GameSensor.DryFiringStep(p, boss.Center, -1, range);
+			int? right = Port.GameSensor.DryFiringStep(p, boss.Center, 1, range);
+			if (!left.HasValue && !right.HasValue && p.HeldItem.shoot == ProjectileID.ThornChakram
+				&& Vector2.DistanceSquared(p.MountedCenter, boss.Center) > range * range)
+			{
+				int side = System.Math.Sign(boss.Center.X - p.MountedCenter.X);
+				if (side != 0 && Port.GameSensor.DryFiringStep(p, boss.Center, side, range, allowApproach: true).HasValue)
+				{
+					action = new DodgeAction(side < 0 ? Dir.Left : Dir.Right, Size.Small, Size.None);
+					return true;
+				}
+			}
+			if (!left.HasValue && !right.HasValue) return false;
+			action = new DodgeAction(left.HasValue && (!right.HasValue || left.Value <= right.Value) ? Dir.Left : Dir.Right,
+				Size.Small, Size.None);
+			return true;
 		}
 
 		// 写 HUD 状态,变了才进日志
@@ -211,13 +282,7 @@ namespace TerraBlind
 
 		static void Drive(Player p, NPC boss, int dist, DodgeAction action)
 		{
-			if (_snapshot == null || _clock.ElapsedMilliseconds - _actAt > IntentTtlMs)
-			{
-				_movement.Release(p);
-				_movementReason = "";
-				_appliedAction = DodgeAction.Idle;
-				return;
-			}
+			OwnsMovement = true;
 			var result = _movement.Apply(p, ToIntent(action),
 				_snapshot with { Sequence = (ulong)_appliedSequence });
 			_appliedAction = FromIntent(result.Applied);
@@ -230,30 +295,38 @@ namespace TerraBlind
 			TrackDps();
 			Hurt(p, boss, dist, _appliedAction.Direction, _appliedAction.Horizontal, _appliedAction.Vertical);
 			Fly(p, _appliedAction.Direction);
-			Last = $"{_lastApplied} boss {dist}格 {result.Reason}";
+			Last = $"{_lastApplied} boss {dist} tiles {result.Reason}";
 		}
 
 		static bool SelectWeapon(Player p)
 		{
 			if (FightCoordinator.HoldingFallProtection(p)) return false;
-			if (CombatLoadout.PreferredType <= 0) { _attack.SelectFirstWeapon(p); return true; }
-			int slot = CombatLoadout.Select(p);
+			if (CombatLoadout.PreferredType <= 0)
+			{
+				_attack.SelectFirstWeapon(p);
+				if (CombatLoadout.CanUse(p, p.HeldItem)) return true;
+			}
+			int slot = CombatLoadout.ReadySlot(p, CombatLoadout.Select(p));
 			if (slot < 0) return false;
 			p.selectedItem = slot;
 			return true;
 		}
 
+		internal static string AttackState { get; private set; } = "idle";
+
 		public static bool TryAttackBoss(Player p, out Vector2 target)
 		{
 			target = p.Center;
+			AttackState = "attack paused";
 			if (Main.gameMenu || Main.playerInventory && !NativeAgent.Processing) return false;
-			if (p.statLife < p.statLifeMax2 * 0.5f || p.lavaWet) p.QuickHeal();
-			if (!SelectWeapon(p)) return false;
+			if (!SelectWeapon(p)) { AttackState = "no usable boss weapon"; return false; }
 			_sensor.Observe(p);
 			var live = _sensor.Capture(p, (ulong)_appliedSequence, ToIntent(_appliedAction), 0);
 			if (live == null) return false;
 			if (_movementReason == "grapple") return false;
-			return _attack.TryAttack(p, live, out target);
+			bool attacking = _attack.TryAttack(p, live, out target);
+			AttackState = _attack.Status;
+			return attacking;
 		}
 
 		public static void EndBossAttack(Player p) => _attack.RestoreWeapon(p);
@@ -425,6 +498,7 @@ namespace TerraBlind
 
 		static void Release()
 		{
+			OwnsMovement = false;
 			_releasedAtMs = _clock.ElapsedMilliseconds;
 			_movement.Release(Main.LocalPlayer);
 			_movementReason = "";
@@ -435,7 +509,21 @@ namespace TerraBlind
 			AxisLock.Release(Owner);
 		}
 
-		static string Facts(Player p, NPC boss) => Port.DecisionFacts.State(_snapshot, FieldBooks(boss), AgentTools.Control.Snapshot());
+		static string Facts(Player p, NPC boss)
+		{
+			string notes = FieldBooks(boss);
+			if (_snapshot.HoneyWet || _snapshot.HoneyBelowPixels.HasValue)
+			{
+				var left = Port.GameSensor.DryLandingOffset(p, -1);
+				var right = Port.GameSensor.DryLandingOffset(p, 1);
+				string Describe(Vector2? offset) => offset is Vector2 o ? $"dx={o.X:0}, dy={o.Y:0}" : "none seen";
+				notes += $"\nNearby dry landings (tile offsets from feet, negative dy is up; reachability untested): "
+					+ $"left {Describe(left)}; right {Describe(right)}. When escaping honey, steer toward a usable dry landing.";
+			}
+			return Port.DecisionFacts.State(_snapshot, notes, AgentTools.Control.Snapshot(),
+				Combat.Enabled && AgentPermissions.Attack ? AttackState : null,
+				Port.GameSensor.NearbyContactThreats(p, _snapshot));
+		}
 
 		static string ActionCriteria(Player p)
 		{
@@ -449,8 +537,12 @@ namespace TerraBlind
 					var action = FromIntent(option.Intent, option.HookTarget);
 					string name = ActionName(action);
 					options[name] = action;
+					string description = Port.DecisionFacts.Describe(option, _snapshot);
+					if (AttackState == "no firing solution" && action.Horizontal == Size.Small && action.Vertical == Size.None
+						&& Port.GameSensor.DryFiringStep(p, _snapshot.Boss.Center, Vec(action.Direction).X) is int tiles)
+						description += $" Dry continuous footing reaches a clear line to the boss's current position after {tiles} tiles.";
 					if (sb.Length > 0) sb.Append(',');
-					sb.Append(Quote(name)).Append(':').Append(Quote(Port.DecisionFacts.Describe(option, _snapshot)));
+					sb.Append(Quote(name)).Append(':').Append(Quote(description));
 				}
 			_availableActions = options;
 			_lastBlocked = "";
@@ -461,9 +553,11 @@ namespace TerraBlind
 			=> "{\"model\":\"" + Model + "\",\"state\":" + Quote(state) + ",\"questions\":{"
 			 + "\"action\":{\"type\":\"choice\",\"instructions\":"
 			 + "\"Terraria boss fight. Choose one complete dodge action for the next reaction interval. "
-			 + "Look at every boss part and shot, where each is heading and how soon it reaches me, and how much room I have. "
+			 + "Check nearby contact enemies along with boss parts and shots. Avoid moving into a cluster of contact enemies, even when the boss is far away. "
 			 + "Frames until contact assumes our current velocities stay constant; use enemy health to identify its phase. "
 			 + "Keep an escape route: do not run into a wall, floor or ceiling, or toward another threat. "
+			 + "When safe choices are similar, favor a usable firing distance or angle for the current weapon, using the last attack state as feedback. "
+			 + "If the weapon has no firing solution and a move has dry footing to an open firing angle, take it when the movement avoids imminent attacks. "
 			 + "Follow the boss notes. Each axis has its own magnitude. Small is ordinary movement, "
 			 + "horizontal or upward Medium uses a grapple, and vertical Large uses a mount. "
 			 + "Pick a tool only when its extra movement helps. "
@@ -471,21 +565,31 @@ namespace TerraBlind
 			 + actions + "}"
 			 + "}}}";
 
-		static void Fire(string key, string body, RequestContext request)
+		static void Fire(DecisionBackend backend, string body, RequestContext request)
 		{
+			if (backend.UsesOpenAi && request.Actions.Count == 1)
+			{
+				foreach (string move in request.Actions.Keys)
+					_pending = new Reply { Request = request, Packed = "0\u001f" + new JsonObject
+					{ ["answers"] = new JsonObject { ["action"] = new JsonObject { ["choice"] = move, ["confidence"] = 1 } } }.ToJsonString() };
+				return;
+			}
 			_busy = true;
 			var sw = System.Diagnostics.Stopwatch.StartNew();
 			System.Threading.Tasks.Task.Run(async () =>
 			{
 				try
 				{
-					using var req = new HttpRequestMessage(HttpMethod.Post, Url);
-					req.Headers.Add("Authorization", "Bearer " + key);
-					req.Content = new StringContent(body, Encoding.UTF8, "application/json");
-					var res = await _http.SendAsync(req);
+					using var req = backend.Request(body);
+					using var res = await _http.SendAsync(req);
 					string txt = await res.Content.ReadAsStringAsync();
-					if (res.IsSuccessStatusCode) _pending = new Reply { Request = request, Packed = sw.ElapsedMilliseconds + "\u001f" + txt };
-					else DiagLog.Write($"[dodge] HTTP #{request.Sequence} {(int)res.StatusCode} body={txt}");
+					if (res.IsSuccessStatusCode) _pending = new Reply { Request = request, Packed = sw.ElapsedMilliseconds + "\u001f" + backend.NormalizeResponse(txt) };
+					else
+					{
+						if (res.StatusCode == System.Net.HttpStatusCode.PaymentRequired)
+							System.Threading.Interlocked.Exchange(ref _billingRetryAt, _clock.ElapsedMilliseconds + 60_000);
+						DiagLog.Write($"[dodge] {backend.Provider} HTTP #{request.Sequence} {(int)res.StatusCode}");
+					}
 				}
 				catch (System.Exception e) { DiagLog.Write($"[dodge] 请求 #{request.Sequence} 炸了 {e.GetType().Name} {e.Message}"); }
 				finally { _busy = false; }
@@ -566,16 +670,6 @@ namespace TerraBlind
 
 			Probs = Seg(aq, "probabilities") ?? "";
 			TopTwo = Rank(Probs);
-			// 意图变了或同一意图持续 4 秒才发到聊天栏
-			long now = _clock.ElapsedMilliseconds;
-			var said = ActionName(Action);
-			if (said != _saidAct || now - _saidAt > 4000)
-			{
-				string tag = said == _saidAct ? $"  [held {(now - _saidAt) / 1000}s]" : "";
-				_saidAct = said; _saidAt = now;
-				Main.NewText($"<Jev> {said}{tag}  ({TopTwo})  confidence {Confidence:0.00}  {ms}ms", 90, 230, 120);
-			}
-
 			var (x, y) = Vec(Action.Direction);
 			var picks = new List<(string Q, int Pick, int Options)> { ("direction", (int)Action.Direction, 9) };
 			if (x != 0) picks.Add(("horizontal_size", (int)Action.Horizontal, 2));

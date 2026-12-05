@@ -45,7 +45,7 @@ public sealed partial class BehaviorTrial
         var before = await Call("inspect_terrain", new JsonObject { ["radius"] = 8 });
         var clock = System.Diagnostics.Stopwatch.StartNew();
         var placed = await Call("place_at", new JsonObject { ["item"] = "36" });
-        var crafted = await Call("craft", new JsonObject { ["name"] = "WoodenSword" });
+        var crafted = await Call("craft_into_inventory", new JsonObject { ["name"] = "WoodenSword" });
         File.WriteAllText(Path.Combine(Main.SavePath, "workstation-replay.json"), new JsonObject {
             ["elapsed_ms"] = clock.ElapsedMilliseconds, ["before"] = before, ["placed"] = placed, ["crafted"] = crafted }.ToJsonString());
         if (placed["outcome"]?.ToString() != "done" || crafted["ok"]?.GetValue<bool>() != true)
@@ -636,6 +636,7 @@ public static class NavigationExecutionChecks
         var player = Main.LocalPlayer;
         var position = player.position; var velocity = player.velocity;
         var weapon = player.inventory[0]; var pick = player.inventory[1]; int selected = player.selectedItem;
+        int animation = player.itemAnimation, itemTime = player.itemTime;
         bool solid = Main.tileSolid[TileID.Dirt], use = player.controlUseItem, left = player.controlLeft, right = player.controlRight;
         int rangeX = Player.tileRangeX, rangeY = Player.tileRangeY, mouseX = Main.mouseX, mouseY = Main.mouseY;
         bool smart = Main.SmartCursorWanted_Mouse;
@@ -661,6 +662,19 @@ public static class NavigationExecutionChecks
                 if (player.controlUseItem != fixture.Reachable || MineCoordinator.IsActive != fixture.Reachable
                     || !fixture.Reachable && (MineCoordinator.Outcome != "out_of_reach" || player.selectedItem != 0))
                     throw new InvalidOperationException("mining reach used the held weapon instead of the chosen pick: " + fixture);
+                if (fixture.Target == 14)
+                {
+                    var automation = typeof(StateSnapshotPlayer).GetMethod("TbAutoActive", hidden);
+                    if (!(bool)automation.Invoke(null, null))
+                        throw new InvalidOperationException("standalone mining did not register as an active input owner");
+                    player.itemAnimation = player.itemTime = 0;
+                    for (int frame = 0; frame < 13 && MineCoordinator.IsActive; frame++)
+                        MineCoordinator.ApplyControls();
+                    if (MineCoordinator.IsActive || MineCoordinator.Outcome != "stalled" || player.controlUseItem
+                        || MineCoordinator.MinedCount != 0)
+                        throw new InvalidOperationException("an unaccepted mining input held the executor instead of returning");
+                    Console.WriteLine("MINING_INPUT_STALL_PASS standalone_owner=true no_tile_removed=true");
+                }
                 MineCoordinator.Stop();
             }
             Console.WriteLine("NAVIGATION_MINING_REACH_CONTRACTS_COMPLETE checks=3 actual_pick_reach=true model_calls=0");
@@ -671,6 +685,7 @@ public static class NavigationExecutionChecks
             foreach (int x in Enumerable.Range(14, 3)) Main.tile[x, 12].ClearEverything();
             player.position = position; player.velocity = velocity; player.inventory[0] = weapon; player.inventory[1] = pick; player.selectedItem = selected;
             player.controlUseItem = use; player.controlLeft = left; player.controlRight = right; Main.tileSolid[TileID.Dirt] = solid;
+            player.itemAnimation = animation; player.itemTime = itemTime;
             Player.tileRangeX = rangeX; Player.tileRangeY = rangeY; Main.mouseX = mouseX; Main.mouseY = mouseY; Main.SmartCursorWanted_Mouse = smart;
             hooks.SetValue(null, oldHooks);
         }
@@ -961,6 +976,9 @@ public sealed class FallExecutionProbe : ModSystem
             }
             else
             {
+                var placement = Main.tile[848, 314];
+                int? originalTile = placement.HasTile ? placement.TileType : null;
+                placement.ClearEverything();
                 player.position = new Vector2(848 * 16, 310 * 16);
                 player.velocity = new Vector2(0, 10); player.itemTime = 5; player.selectedItem = 4;
                 var frames = new List<PhysicsSimulator.ControlInput> { new() { Px = player.position.X, Py = player.position.Y,
@@ -995,10 +1013,11 @@ public sealed class FallExecutionProbe : ModSystem
                 FightCoordinator.Start(40); FightCoordinator.Tick(player);
                 if (!player.controlUseItem || player.selectedItem != 5) throw new Exception("defense stole the retried placement input");
                 FightCoordinator.Stop();
-                var tile = Main.tile[848, 314]; tile.ResetToType(TileID.Platforms);
+                placement.ResetToType(TileID.Platforms);
                 StateSpacePlanner.ApplyControls();
                 if (StateSpacePlanner.IsActive) throw new Exception("verified placement did not release the exhausted replay");
                 report = new JsonObject { ["pending_survived"] = true, ["retried_after_cooldown"] = true,
+                    ["original_tile_type"] = originalTile,
                     ["verified_before_release"] = true, ["new_attack_withheld"] = true, ["unfinished_attack_preserved"] = true };
             }
             File.WriteAllText(Path.Combine(Main.SavePath, plan ? "fall-plan.json" : "fall-handoff.json"), report.ToJsonString());
@@ -1022,7 +1041,8 @@ public sealed class NavigationStartupProbe : ModSystem
         {
             Main.myPlayer = 0;
             Main.player[0] = new Player { active = true, width = 20, height = 42,
-                position = new Vector2(33566, 3844), maxRunSpeed = 3, runSlowdown = .2f };
+                position = new Vector2(33566, 3844), maxRunSpeed = 3, accRunSpeed = 3, runAcceleration = .08f,
+                runSlowdown = .2f, releaseJump = true };
             var player = Main.player[0];
             player.position += Collision.TileCollision(player.position, new Vector2(0, 16), player.width, player.height);
             player.inventory[1].SetDefaults(ItemID.CopperPickaxe);
@@ -1052,6 +1072,9 @@ public sealed class NavigationStartupProbe : ModSystem
             if (field == null || !field.ContainsKey((2098, 242)) || !field.ContainsKey((816, 259)))
                 throw new Exception("bounded field failed to connect original start and goal");
             double fieldMs = timer.Elapsed.TotalMilliseconds;
+            string cells = string.Join("\n", field.OrderBy(entry => entry.Key)
+                .Select(entry => $"{entry.Key.Item1},{entry.Key.Item2}:{entry.Value}"));
+            string fieldHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(cells)));
             RecedingNav.Stop();
             for (int x = 2088; x <= 2102; x++)
             {
@@ -1066,10 +1089,65 @@ public sealed class NavigationStartupProbe : ModSystem
             RecedingNav.Tick();
             double flatInputMs = flatTimer.Elapsed.TotalMilliseconds;
             if (!player.controlLeft || player.controlRight) throw new Exception("supported flat Reach startup did not set left input");
+            RecedingNav.Stop();
+            for (int x = 2085; x <= 2102; x++)
+            for (int y = 229; y < 243; y++) Main.tile[x, y].ClearEverything();
+            for (int x = 2085; x <= 2102; x++) Main.tile[x, 243].ResetToType(TileID.Stone);
+            Main.tile[2096, 242].ResetToType(TileID.Stone);
+            Main.tile[2096, 241].ResetToType(TileID.Stone);
+            player.controlLeft = player.controlRight = player.controlJump = false;
+            MazeWand.InvalidateField();
+            var obstacleTimer = System.Diagnostics.Stopwatch.StartNew();
+            RecedingNav.Start(816, 242, RecedingNav.Mode.Reach);
+            RecedingNav.Tick();
+            StateSpacePlanner.TickBlocks();
+            StateSpacePlanner.ApplyControls();
+            double obstacleInputMs = obstacleTimer.Elapsed.TotalMilliseconds;
+            var motion = StateSpacePlanner.LastExecResult;
+            var hop = motion?.Steps.FirstOrDefault()?.Frames;
+            if ((bool)ready.GetValue(null) || !player.controlJump || !player.controlLeft
+                || hop == null || hop.Count < 2 || motion.GoalWx >= 2096)
+                throw new Exception("jump over the short obstacle did not start before the long route was available");
+            var physics = PhysicsSimulator.Params.FromPlayer(player);
+            var simulated = new PhysicsSimulator.State { Px = player.position.X, Py = player.position.Y,
+                Grounded = true, JumpFramesLeft = hop.TakeWhile(frame => frame.Jump).Count() };
+            foreach (var frame in hop)
+            {
+                if (player.controlLeft != frame.Left || player.controlRight != frame.Right || player.controlJump != frame.Jump)
+                    throw new Exception("short segment stopped emitting its controls");
+                simulated = PhysicsSimulator.Step(simulated, frame, physics);
+                player.position = new Vector2(simulated.Px, simulated.Py);
+                player.velocity = new Vector2(simulated.Vx, simulated.Vy);
+                player.controlLeft = player.controlRight = player.controlJump = false;
+                RecedingNav.Tick();
+                StateSpacePlanner.TickBlocks();
+                StateSpacePlanner.ApplyControls();
+            }
+            if ((bool)ready.GetValue(null) || !player.controlLeft || player.position.X >= 2096 * 16)
+                throw new Exception("short segment did not continue toward the long-route target after landing");
+            while (!(bool)ready.GetValue(null) && obstacleTimer.Elapsed.TotalSeconds < 15) Thread.Sleep(1);
+            if (!(bool)ready.GetValue(null)) throw new Exception("long route did not become ready before cache invalidation");
+            MazeWand.InvalidateField();
+            player.controlLeft = player.controlRight = player.controlJump = false;
+            var invalidationTimer = System.Diagnostics.Stopwatch.StartNew();
+            RecedingNav.Tick();
+            StateSpacePlanner.TickBlocks();
+            StateSpacePlanner.ApplyControls();
+            double invalidationTickMs = invalidationTimer.Elapsed.TotalMilliseconds;
+            if (invalidationTickMs > 300 || !player.controlLeft || RecedingNav.LastStop != null)
+                throw new Exception($"cache invalidation dropped movement or planned inline: {invalidationTickMs:0.###} ms, left={player.controlLeft}, stop={RecedingNav.LastStop}");
+            while (!(bool)ready.GetValue(null) && invalidationTimer.Elapsed.TotalSeconds < 15) Thread.Sleep(1);
+            if (!(bool)ready.GetValue(null) || MazeWand.PeekFieldOrNull(816, 242) is not { } rebuilt || !rebuilt.ContainsKey((816, 242)))
+                throw new Exception("background cache rebuild did not restore the long route");
             File.WriteAllText(Path.Combine(Main.SavePath, "nav-startup.json"), new JsonObject
                 { ["seed"] = Main.ActiveWorldFileData.SeedText, ["original_local_walk"] = localWalk,
                     ["original_first_input_ms"] = originalInput ? JsonValue.Create(firstInput) : null,
-                    ["field_ms"] = fieldMs, ["field_cells"] = field.Count, ["flat_fixture_first_input_ms"] = flatInputMs,
+                    ["field_ms"] = fieldMs, ["field_cells"] = field.Count, ["field_sha256"] = fieldHash, ["flat_fixture_first_input_ms"] = flatInputMs,
+                    ["obstacle_first_input_ms"] = obstacleInputMs, ["obstacle_frames"] = hop.Count,
+                    ["obstacle_landing"] = new JsonArray(motion.GoalWx, motion.GoalWy),
+                    ["next_input_before_field"] = true,
+                    ["cache_invalidation_tick_ms"] = invalidationTickMs, ["input_during_cache_rebuild"] = true,
+                    ["cache_background_rebuild_ms"] = invalidationTimer.Elapsed.TotalMilliseconds,
                     ["start_cost"] = field[(2098, 242)],
                     ["start_connected"] = true, ["goal_connected"] = true }.ToJsonString());
             RecedingNav.Stop();
@@ -1400,6 +1478,9 @@ public sealed class HornetTrialNpcs : GlobalNPC
 public sealed class Driver : ModSystem
 {
     bool enabled, opened;
+    int fallTestFloor, fallTestStart, fallTestTick, webPlacedAt;
+    bool EarlyFallCheck => Environment.GetEnvironmentVariable("TB_EARLY_FALL_CHECK") is "1" or "recorded";
+    bool RecordedFallCheck => Environment.GetEnvironmentVariable("TB_EARLY_FALL_CHECK") == "recorded";
     bool liveRunning;
     DateTime liveStart;
     int phase, ticks;
@@ -1493,6 +1574,8 @@ public sealed class Driver : ModSystem
         original(game, time);
         if (opened || Main.menuMode != 0) return;
         opened = true;
+        if (AsciiTerrainTrial.Enabled)
+            Console.WriteLine($"AGENT_ARENA_MENU_AUDIO music={Main.musicVolume} sound={Main.soundVolume}");
         if (Terraria.Social.SocialAPI.Cloud != null) Terraria.Social.SocialAPI.Cloud.EnabledByDefault = false;
         WorldGen.clearWorld();
         WorldFile.GetAllMetadata(Path.Combine(Main.SavePath, "Worlds", "Checks.wld"), false).SetAsActive();
@@ -1504,6 +1587,35 @@ public sealed class Driver : ModSystem
 
     static void Check(bool ok, string message) { if (!ok) throw new InvalidOperationException(message); }
     void Call(string tool, JsonObject args) => pending = AgentTools.Execute(tool, args, default);
+
+    async Task<string> DescentRouteProbe()
+    {
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        var first = AgentTools.Execute("descent_route", new JsonObject { ["name"] = "jungle", ["limit"] = 2 }, default);
+        long previous = timer.ElapsedMilliseconds, maxGap = 0;
+        int probes = 0;
+        while (!first.IsCompleted)
+        {
+            await Task.Delay(50);
+            await AgentTools.Execute("get_state", new JsonObject { ["fields"] = new JsonArray("permanent_max_health") }, default);
+            long now = timer.ElapsedMilliseconds;
+            maxGap = Math.Max(maxGap, now - previous);
+            previous = now;
+            probes++;
+        }
+        var route = JsonNode.Parse(await first);
+        long coldMs = timer.ElapsedMilliseconds;
+        timer.Restart();
+        var page = JsonNode.Parse(await AgentTools.Execute("descent_route",
+            new JsonObject { ["name"] = "jungle", ["offset"] = 1, ["limit"] = 1 }, default));
+        bool same = route?["line"]?.AsArray().Count == 2 && page?["line"]?.AsArray().Count == 1
+            && JsonNode.DeepEquals(route["line"][1], page["line"][0])
+            && JsonNode.DeepEquals(route["entrance"], page["entrance"]) && JsonNode.DeepEquals(route["line_len"], page["line_len"]);
+        var receipt = new JsonObject { ["ok"] = same && probes > 2 && maxGap < 1000,
+            ["cold_ms"] = coldMs, ["max_probe_gap_ms"] = maxGap, ["probes"] = probes,
+            ["page_ms"] = timer.ElapsedMilliseconds, ["pages_match"] = same };
+        return receipt.ToJsonString();
+    }
     static JsonObject Step(string id) => new() { ["id"] = id, ["action"] = "verify" };
 
     static void KillQueen()
@@ -1604,8 +1716,10 @@ public sealed class Driver : ModSystem
                     pending = AgentTools.State(default);
                 return;
             }
-            if (++ticks > (PlanningReadOnly ? 18000 : 7200)) throw new TimeoutException("engine_check_frame_limit");
-            if (!TeleportCheck) { Main.LocalPlayer.immune = true; Main.LocalPlayer.immuneTime = 60; }
+            if (++ticks > (PlanningReadOnly ? 18000 : 7200) && !RailSkillTrial.Recording)
+                throw new TimeoutException("engine_check_frame_limit");
+            if (!TeleportCheck && !EarlyFallCheck && !AsciiTerrainTrial.LiveOpening)
+            { Main.LocalPlayer.immune = true; Main.LocalPlayer.immuneTime = 60; }
             if (pending != null && !pending.IsCompleted) return;
             JsonObject result = pending == null ? null : JsonNode.Parse(pending.GetAwaiter().GetResult()).AsObject();
             pending = null;
@@ -1616,6 +1730,94 @@ public sealed class Driver : ModSystem
             {
                 case 0:
                     Config.I.AgentEnabled = true; Config.I.AiClient = false;
+                    if (Environment.GetEnvironmentVariable("TB_NATIVE_SHUTTLE_CHECK") == "1")
+                    {
+                        var repeated = typeof(StateSpacePlanner).GetMethod("RepeatedLanding", BindingFlags.Static | BindingFlags.NonPublic);
+                        var current = (1243, 532);
+                        var other = (1243, 533);
+                        StateSpacePlanner.ResetLineProgress();
+                        for (int index = 0; index < 5; index++)
+                        {
+                            var landed = index % 2 == 0 ? current : other;
+                            var from = landed == current ? other : current;
+                            StateSpacePlanner.ReportEdge(from.Item1, from.Item2, 1236, 532, landed.Item1, landed.Item2);
+                            Check((bool)repeated.Invoke(null, new object[] { landed, from }) == (index == 4),
+                                "missed route offsets did not detect exactly two repeated landings");
+                        }
+                        Check(!(bool)repeated.Invoke(null, new object[] { current, (1236, 532) }),
+                            "unvisited route endpoint was mistaken for a return");
+                        StateSpacePlanner.ResetLineProgress();
+                        Finish(true, "AGENT_NATIVE_SHUTTLE_CHECK model_calls=0");
+                        return;
+                    }
+                    if (Environment.GetEnvironmentVariable("TB_MINING_INPUT_CHECK") == "1")
+                    {
+                        NavigationExecutionChecks.VerifyMiningReach();
+                        Finish(true, "AGENT_MINING_INPUT_CHECK model_calls=0");
+                        return;
+                    }
+                    if (EarlyFallCheck)
+                    {
+                        Concessions.Enabled = Combat.Enabled = Dodge.Enabled = false;
+                        Manual.On = false;
+                        foreach (var npc in Main.npc) npc.active = false;
+                        foreach (var item in player.armor) item.TurnToAir();
+                        if (RecordedFallCheck)
+                        {
+                            fallTestFloor = 844;
+                            player.position = new Vector2(22419.877f, 13246.251f);
+                            fallTestStart = 781;
+                        }
+                        else
+                        {
+                            int fallTestX = Main.spawnTileX, fallTestY = Main.spawnTileY + 8;
+                            fallTestFloor = fallTestY + 17;
+                            for (int tx = fallTestX - 3; tx <= fallTestX + 3; tx++)
+                            for (int ty = fallTestY - 5; ty <= fallTestFloor; ty++)
+                            {
+                                Main.tile[tx, ty].ClearEverything();
+                                if (ty == fallTestFloor) Main.tile[tx, ty].ResetToType(TileID.Stone);
+                                if (ty >= fallTestY + 2 && ty <= fallTestY + 5) Main.tile[tx, ty].WallType = WallID.Stone;
+                            }
+                            player.position = new Vector2(fallTestX * 16 + 2, fallTestY * 16 - player.height);
+                            fallTestStart = (int)(player.position.Y / 16) - 40;
+                        }
+                        player.inventory[5].SetDefaults(ItemID.Cobweb);
+                        player.inventory[5].stack = 2;
+                        player.velocity = new Vector2(0, RecordedFallCheck ? 10.01f : 10);
+                        player.fallStart = player.fallStart2 = fallTestStart;
+                        player.ConsumedLifeCrystals = RecordedFallCheck ? 6 : 0;
+                        player.statLifeMax = player.statLifeMax2 = RecordedFallCheck ? 220 : 100;
+                        player.statLife = RecordedFallCheck ? 215 : 100;
+                        player.immune = false; player.immuneTime = player.itemAnimation = player.itemTime = 0;
+                        var forecast = NavigationSurvival.AssessFall(player);
+                        Check(forecast["lethal"].GetValue<bool>() && forecast["frames"].GetValue<int>() > 12, "expected lethal fall beyond late placement window");
+                        var origin = (ActExecutor.OriginCx(player), ActExecutor.OriginCy(player));
+                        var landing = forecast["landing_pixels"];
+                        var unverified = new StateSpacePlanner.SSResult { GoalWx = origin.Item1, GoalWy = fallTestFloor - 1 };
+                        unverified.Steps.Add(new StateSpacePlanner.ExecStep { Frames = new List<PhysicsSimulator.ControlInput>
+                            { new() { Px = landing["x"].GetValue<float>(), Py = landing["y"].GetValue<float>(), Vy = 0 } } });
+                        typeof(RecedingNav).GetMethod("DispatchLegacy", BindingFlags.Static | BindingFlags.NonPublic)
+                            .Invoke(null, new object[] { unverified, origin });
+                        Check(!StateSpacePlanner.ExecRunning, "navigation dispatched an unverified lethal drop");
+                        RecedingNav.Active = true; fallTestTick = ticks; phase = 92; break;
+                    }
+                    if (Environment.GetEnvironmentVariable("TB_DESCENT_ROUTE_CHECK") == "1")
+                    {
+                        player.inventory[1].SetDefaults(ItemID.CopperPickaxe);
+                        pending = DescentRouteProbe(); phase = 90; break;
+                    }
+                    if (Environment.GetEnvironmentVariable("TB_SAVED_CRAFT_CHECK") is string skill)
+                    {
+                        var directory = Path.Combine(Main.SavePath, "TerraBlindAgent", "programs");
+                        Directory.CreateDirectory(directory);
+                        File.Copy(skill, Path.Combine(directory, "craft_batch.json"));
+                        player.inventory[3].SetDefaults(ItemID.Wood);
+                        player.inventory[3].stack = 10;
+                        Call("run_script", new JsonObject { ["code"] =
+                            "return skill('craft_batch',2,{items:[{item_type:" + ItemID.WorkBench + ",count:1}]});" });
+                        phase = 91; break;
+                    }
                     if (BiomeCheck)
                     {
                         Concessions.Enabled = false; Combat.Enabled = Dodge.Enabled = false;
@@ -1818,7 +2020,7 @@ public sealed class Driver : ModSystem
                     Call("recipe", new JsonObject { ["name"] = "ThornChakram" }); break;
                 case 5:
                     Console.WriteLine($"AGENT_ENGINE_STATION adjacent={player.adjTile[TileID.Anvils]} inventory_open={Main.playerInventory}");
-                    Call("craft", new JsonObject { ["name"] = "ThornChakram", ["amount"] = 1 }); break;
+                    Call("craft_into_inventory", new JsonObject { ["name"] = "ThornChakram", ["amount"] = 1 }); break;
                 case 6:
                     Check(result["error"] == null, "craft_rejected"); Call("task_step", Step("weapon")); break;
                 case 7:
@@ -1948,6 +2150,23 @@ public sealed class Driver : ModSystem
                         && !ActExecutor.IsActive && result["elapsed_ms"]?.GetValue<long>() > 1000, "long_action_was_cancelled_by_script_deadline");
                     Finish(true, "AGENT_SCRIPT_COMPLETE checks=2 model_calls=0 hp=300 verified=true navigation=teleport_stub");
                     break;
+                case 90:
+                    Finish(result["ok"].GetValue<bool>(), "AGENT_DESCENT_ROUTE_CHECK " + result.ToJsonString()); break;
+                case 91:
+                    bool crafted = result["ok"]?.GetValue<bool>() == true && result["value"]?["status"]?.ToString() == "completed"
+                        && player.inventory.Any(item => item.type == ItemID.WorkBench && item.stack == 1);
+                    Finish(crafted, crafted ? "AGENT_SAVED_CRAFT_CHECK revision=2 inventory=1 model_calls=0" : result.ToJsonString()); break;
+                case 92:
+                    if (player.inventory[5].stack == 1 && webPlacedAt == 0) webPlacedAt = ticks - fallTestTick;
+                    if (webPlacedAt > 0 && player.fallStart > fallTestStart) RecedingNav.Active = false;
+                    if (player.dead || player.Bottom.Y >= fallTestFloor * 16 - 1 || ticks - fallTestTick > 240)
+                    {
+                        RecedingNav.Active = false;
+                        Finish(!player.dead && player.statLife >= (RecordedFallCheck ? 215 : 100) && webPlacedAt is > 0 and <= 12
+                            && player.Bottom.Y >= fallTestFloor * 16 - 1,
+                            $"AGENT_EARLY_FALL_CHECK hp={player.statLife} web_at_frame={webPlacedAt} fall_start={player.fallStart} bottom={player.Bottom.Y} model_calls=0");
+                    }
+                    phase = 92; break;
                 case 48:
                     Check(result["found"]?.GetValue<bool>() == true && result["local_biome_tiles"].GetValue<int>() >= SceneMetrics.JungleTileThreshold,
                         "no_verified_jungle_surface");
@@ -2076,6 +2295,21 @@ public sealed class Driver : ModSystem
                     phase = 30; Call("equip_item", EquipRequest(1, 0));
                     break;
                 case 28:
+                    if (result["experiment"]?.ToString() == "terrain_ascii")
+                    {
+                        Finish(result["ok"]?.GetValue<bool>() == true, "AGENT_TERRAIN_ASCII_COMPLETE");
+                        break;
+                    }
+                    if (result["experiment"]?.ToString() == "rail_skill")
+                    {
+                        Finish(result["ok"]?.GetValue<bool>() == true, "AGENT_RAIL_SKILL_COMPLETE");
+                        break;
+                    }
+                    if (result["experiment"]?.ToString() == "crossing_discovery")
+                    {
+                        Finish(result["ok"]?.GetValue<bool>() == true, "AGENT_CROSSING_TRIAL_COMPLETE");
+                        break;
+                    }
                     Finish(result["ok"]?.GetValue<bool>() == true,
                         "AGENT_PLANNING_READONLY queries=" + result["queries"] + " blocked=" + result["blocked_mutators"] + " game_actions=0");
                     break;

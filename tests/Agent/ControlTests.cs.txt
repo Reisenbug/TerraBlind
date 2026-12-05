@@ -15,6 +15,8 @@ static class ControlTests
         Check(parallel.Active && parallel.Tool == "nav_to", "attack cleanup released navigation session");
         Check(AgentControlSession.RequiredChannels("fight", new System.Text.Json.Nodes.JsonObject()) == ControlChannels.ItemUse,
             "attack requires movement ownership");
+        Check(AgentControlSession.RequiredChannels("game_input", new System.Text.Json.Nodes.JsonObject { ["action"] = "quick_mount" })
+            == ControlChannels.Movement, "quick mount bypassed movement ownership");
         parallel.End(navTicket);
         Check(parallel.Begin("act", null, out long direct, ControlChannels.Movement) == null && parallel.OwnsDirectMovement,
             "explicit short movement did not own its movement channel");
@@ -88,6 +90,7 @@ static class ControlTests
         session.End(building);
         Check(session.Begin("hell_run", null, out long hell) == null, "legacy hell workflow could not acquire input");
         Check(session.CheckWorkflow("build_house") == null && session.CheckWorkflow("wof_prep") == null
+            && session.CheckWorkflow("wof_fight") == null
             && session.CheckWorkflow("start_run") != null && session.CheckWorkflow("collect_treasure") != null,
             "hell workflow blocked its own phases or admitted an unrelated workflow");
         session.End(hell);
@@ -150,6 +153,11 @@ static class ControlTests
         Check(policy.BoundsAllowed(ControlBehavior.Dodge, 20, 30, 1.25f, 2.625f)
             && !policy.BoundsAllowed(ControlBehavior.Dodge, 59, 31, 1.25f, 2.625f)
             && !policy.BoundsAllowed(ControlBehavior.Dodge, 30, 48, 1.25f, 2.625f), "confinement ignored body width or height");
+        Check(policy.BoundsAllowed(ControlBehavior.Dodge, 14, 31, 1.25f, 2.625f, (10, 31))
+            && !policy.BoundsAllowed(ControlBehavior.Dodge, 8, 31, 1.25f, 2.625f, (10, 31))
+            && !policy.BoundsAllowed(ControlBehavior.Dodge, 14, 48, 1.25f, 2.625f, (10, 31))
+            && !policy.BoundsAllowed(ControlBehavior.Dodge, 14, 31, 1.25f, 2.625f, (20, 31)),
+            "confinement rejected recovery from knockback or allowed movement farther outside");
         policy.Release(arena);
         Check(policy.BoundsAllowed(ControlBehavior.Dodge, 59, 31, 1.25f, 2.625f), "released arena still restricted movement");
         Console.WriteLine("PASS: rejected excavation remains forbidden after handback while other terrain actions remain available");

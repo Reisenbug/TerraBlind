@@ -42,8 +42,8 @@ internal static class NavigationLatency
 
     internal static void Search(double elapsed, string kind)
     {
-        if (!waiting) return;
-        searchMs += elapsed;
+        if (waiting) searchMs += elapsed;
+        else if (!DiagLog.Trace && elapsed < 16.67) return;
         DiagLog.Write($"[nav-latency-search] id={requestId} kind={kind} compute_ms={elapsed:0.###}");
     }
 

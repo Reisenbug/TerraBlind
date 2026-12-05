@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
@@ -67,7 +68,7 @@ public sealed class GameSensor : ICombatSensor
             if (!npc.active || npc.friendly || bossIds.Contains(npc.whoAmI)) continue;
             if (bossIds.Contains(npc.realLife) || BossPart(npc.type))
             {
-                parts.Add(Entity(npc.whoAmI, npc.FullName, npc.Center, npc.velocity,
+                parts.Add(Entity(npc.whoAmI, BossName(npc), npc.Center, npc.velocity,
                     npc.width, npc.height, npc.damage));
                 float speed = (Math.Abs(npc.velocity.X) + Math.Abs(npc.velocity.Y)) * 60f / 16f;
                 float fastest = speed;
@@ -87,6 +88,19 @@ public sealed class GameSensor : ICombatSensor
         var opponent = Entity(target.whoAmI, target.name, target.Center, target.velocity, target.width, target.height, target.HeldItem.damage);
         return CaptureScene(player, sequence, previous, durationMs, opponent,
             new[] { opponent }, Array.Empty<BossMotion>(), Array.Empty<CombatEntity>(), true, .075f);
+    }
+
+    internal static (CombatEntity Entity, int Health)[] NearbyContactThreats(Player player, CombatSnapshot snapshot)
+    {
+        const float radius = 12f * 16f;
+        return Main.npc.Where(npc => npc.active && !npc.friendly && !npc.boss && npc.damage > 0 &&
+                Vector2.DistanceSquared(npc.Center, player.Center) <= radius * radius &&
+                !snapshot.Parts.Any(part => part.Id == npc.whoAmI))
+            .OrderBy(npc => Vector2.DistanceSquared(npc.Center, player.Center))
+            .Take(4)
+            .Select(npc => (Entity(npc.whoAmI, BossName(npc), npc.Center, npc.velocity,
+                npc.width, npc.height, npc.damage), npc.life))
+            .ToArray();
     }
 
     static CombatSnapshot CaptureScene(Player player, ulong sequence, DodgeIntent previous, long previousDurationMs,
@@ -143,22 +157,75 @@ public sealed class GameSensor : ICombatSensor
                 HoneyWet = player.honeyWet && !player.ignoreWater, HoneyBelowPixels = HoneyBelow(player) };
     }
 
-    public static float? HoneyBelow(Player player)
+    public static float? HoneyBelow(Player player) => HoneyBelow(player, player.Hitbox);
+
+    internal static float? HoneyBelow(Player player, Rectangle footprint)
     {
         if (player.ignoreWater) return null;
         float? nearest = null;
-        int firstY = Math.Max(0, (int)(player.Bottom.Y / 16));
-        for (int x = Math.Max(0, player.Hitbox.Left / 16); x <= Math.Min(Main.maxTilesX - 1, (player.Hitbox.Right - 1) / 16); x++)
-        for (int y = firstY; y <= Math.Min(Main.maxTilesY - 1, firstY + 12); y++)
+        int firstY = Math.Max(0, footprint.Bottom / 16);
+        for (int x = Math.Max(0, footprint.Left / 16); x <= Math.Min(Main.maxTilesX - 1, (footprint.Right - 1) / 16); x++)
+        for (int y = firstY; y < Main.maxTilesY; y++)
         {
             Tile tile = Main.tile[x, y];
             if (tile.HasTile && !tile.IsActuated && Main.tileSolid[tile.TileType] && !Main.tileSolidTop[tile.TileType]) break;
             if (tile.LiquidType != LiquidID.Honey || tile.LiquidAmount == 0) continue;
-            float distance = Math.Max(0, (y + 1) * 16 - tile.LiquidAmount * 16f / 255 - player.Bottom.Y);
+            float distance = Math.Max(0, (y + 1) * 16 - tile.LiquidAmount * 16f / 255 - footprint.Bottom);
             nearest = nearest.HasValue ? Math.Min(nearest.Value, distance) : distance;
             break;
         }
         return nearest;
+    }
+
+    internal static Vector2? DryLandingOffset(Player player, int direction)
+    {
+        int originX = (int)(player.Center.X / 16f), originY = (int)(player.Bottom.Y / 16f);
+        Vector2? best = null;
+        for (int distance = 1; distance <= 12; distance++)
+        for (int up = 0; up <= 12; up++)
+        {
+            int x = originX + distance * direction, y = originY - up;
+            if (!WorldGen.InWorld(x, y, 4)) continue;
+            Tile floor = Main.tile[x, y];
+            if (!floor.HasTile || floor.IsActuated || !(Main.tileSolid[floor.TileType] || Main.tileSolidTop[floor.TileType])) continue;
+            var offset = new Vector2(distance * direction, -up);
+            if (best.HasValue && best.Value.LengthSquared() <= offset.LengthSquared()) continue;
+            var position = new Vector2(x * 16 + 8 - player.width / 2f, y * 16 - player.height);
+            if (Collision.SolidCollision(position, player.width, player.height)) continue;
+            bool dry = true;
+            for (int tx = (int)position.X / 16; tx <= (int)(position.X + player.width - 1) / 16 && dry; tx++)
+            for (int ty = (int)position.Y / 16; ty < y; ty++)
+                if (Main.tile[tx, ty].LiquidAmount > 0) { dry = false; break; }
+            if (dry) best = offset;
+        }
+        return best;
+    }
+
+    internal static int? DryFiringStep(Player player, Vector2 target, int direction, float range = float.PositiveInfinity,
+        bool allowApproach = false)
+    {
+        if (player.velocity.Y != 0 || player.honeyWet || player.lavaWet) return null;
+        int firstX = (int)(player.Center.X / 16f);
+        int y = (int)(player.Bottom.Y / 16f);
+        for (int step = 1; step <= 12; step++)
+        {
+            int x = firstX + step * direction;
+            if (!WorldGen.InWorld(x, y, 4)) return null;
+            Tile floor = Main.tile[x, y];
+            if (!floor.HasTile || floor.IsActuated || floor.LiquidAmount > 0
+                || !(Main.tileSolid[floor.TileType] || Main.tileSolidTop[floor.TileType])) return null;
+            var position = new Vector2(x * 16 + 8 - player.width / 2f, player.position.Y);
+            if (Collision.SolidCollision(position, player.width, player.height)) return null;
+            for (int tx = (int)position.X / 16; tx <= (int)(position.X + player.width - 1) / 16; tx++)
+            for (int ty = (int)position.Y / 16; ty < y; ty++)
+                if (Main.tile[tx, ty].LiquidAmount > 0) return null;
+            Vector2 origin = player.MountedCenter + (position - player.position);
+            if (allowApproach && Vector2.DistanceSquared(origin, target) < Vector2.DistanceSquared(player.MountedCenter, target))
+                return step;
+            if (Vector2.DistanceSquared(origin, target) <= range * range &&
+                Collision.CanHitLine(origin, 1, 1, target, 1, 1)) return step;
+        }
+        return null;
     }
 
     private static CombatEntity Entity(int id, string name, Vector2 center,
@@ -169,6 +236,13 @@ public sealed class GameSensor : ICombatSensor
     {
         NPCID.Spazmatism => "Spazmatism",
         NPCID.Retinazer => "Retinazer",
+        NPCID.SkeletronHead => "Skeletron Head",
+        NPCID.SkeletronHand => npc.ai[0] switch
+        {
+            -1f => "Skeletron Left Hand",
+            1f => "Skeletron Right Hand",
+            _ => $"Skeletron Hand {npc.whoAmI}"
+        },
         _ => npc.FullName
     };
 

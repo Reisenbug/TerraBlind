@@ -60,7 +60,8 @@ public static class Gather
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
         var timer = Stopwatch.StartNew();
         var attempts = new Dictionary<string, int>();
-        var unreachable = new HashSet<string>();
+        var unreachable = new Dictionary<string, string>();
+        var combatBlocked = new Dictionary<string, string>();
         var inventoryBefore = new Dictionary<int, int>();
         var unproductiveTiles = new Dictionary<int, JsonArray>();
         JsonObject scene = null, last = null;
@@ -114,7 +115,8 @@ public static class Gather
                 var candidate = available
                     .Where(CanPickup)
                     .Where(c => c["blocked_reason"] == null)
-                    .Where(c => !unreachable.Contains(c["id"].ToString()))
+                    .Where(c => !unreachable.ContainsKey(c["id"].ToString()))
+                    .Where(c => !combatBlocked.ContainsKey(c["id"].ToString()))
                     .Where(c => attempts.GetValueOrDefault(c["id"].ToString()) < 2)
                     .OrderBy(c => c["distance"].GetValue<float>() + (c["kind"].ToString() == "drop" ? -1000 : c["kind"].ToString() == "npc" ? -20 : 0))
                     .FirstOrDefault();
@@ -123,10 +125,13 @@ public static class Gather
                     outcome = available.Any(c => !CanPickup(c)) || targets.Any(t => Count(t) < t.Count
                         && scene["item_space"]?[t.ItemType.ToString()]?.GetValue<bool>() == false)
                         ? "inventory_full" : available.Length == 0 ? "source_unavailable"
-                        : available.All(c => unreachable.Contains(c["id"].ToString())) ? "navigation_no_progress"
+                        : available.All(c => unreachable.GetValueOrDefault(c["id"].ToString()) == "early_underground_desert_destination")
+                            ? "early_underground_desert_destination"
+                        : available.All(c => unreachable.ContainsKey(c["id"].ToString())) ? "navigation_no_progress"
                         : available.All(c => c["blocked_reason"] != null)
-                            ? available[0]["blocked_reason"]?.ToString() ?? "source_blocked" : "attempt_limit";
-                    foreach (var source in available.Where(c => !unreachable.Contains(c["id"].ToString())))
+                            ? available[0]["blocked_reason"]?.ToString() ?? "source_blocked"
+                            : available.Select(c => combatBlocked.GetValueOrDefault(c["id"].ToString())).FirstOrDefault(reason => reason != null) ?? "attempt_limit";
+                    foreach (var source in available.Where(c => !unreachable.ContainsKey(c["id"].ToString()) && !combatBlocked.ContainsKey(c["id"].ToString())))
                         blockedSources.Add(new JsonObject { ["candidate"] = source.DeepClone(),
                             ["reason"] = !CanPickup(source) ? "inventory_full"
                                 : source["blocked_reason"] != null
@@ -142,6 +147,19 @@ public static class Gather
                 last["result"] = await world.Act(candidate, budget.Token);
                 if (last["result"]?["outcome"]?.ToString() == "inventory_full")
                 { outcome = "inventory_full"; break; }
+                if (last["result"]?["outcome"]?.ToString() == "pickup_deferred")
+                { outcome = "pickup_deferred"; break; }
+                var navigation = last["result"]?["navigation"];
+                string blocked = navigation?["error"]?.ToString() == "early_underground_desert_destination"
+                    ? "early_underground_desert_destination"
+                    : navigation?["outcome"]?.ToString() == "no_route" ? "navigation_no_route" : null;
+                if (blocked != null)
+                {
+                    unreachable[id] = blocked;
+                    blockedSources.Add(new JsonObject { ["candidate"] = candidate.DeepClone(),
+                        ["reason"] = blocked, ["attempts"] = attempts[id], ["result"] = last["result"].DeepClone() });
+                    continue;
+                }
                 if (last["result"]?["navigation"]?["outcome"]?.ToString() == "no_progress"
                     || candidate["kind"].ToString() == "drop" && last["result"]?["outcome"]?.ToString() == "no_progress")
                 {
@@ -150,7 +168,7 @@ public static class Gather
                             && c["item_type"].ToString() == candidate["item_type"].ToString()
                             && Math.Abs(c["x"].GetValue<int>() - candidate["x"].GetValue<int>()) <= 1
                             && Math.Abs(c["y"].GetValue<int>() - candidate["y"].GetValue<int>()) <= 1))
-                        unreachable.Add(source["id"].ToString());
+                        unreachable[source["id"].ToString()] = "navigation_no_progress";
                     blockedSources.Add(new JsonObject { ["candidate"] = candidate.DeepClone(),
                         ["reason"] = "navigation_no_progress", ["attempts"] = attempts[id],
                         ["result"] = last["result"].DeepClone() });
@@ -172,8 +190,13 @@ public static class Gather
                     && combat["hp_after"] is JsonValue afterHp && afterHp.TryGetValue<int>(out int after)
                     && after > 0 && after < before)
                     attempts[id] = 0;
-                if (last["result"]?["outcome"]?.ToString() is "combat_obstructed" or "combat_out_of_range")
-                { outcome = last["result"]["outcome"].ToString(); break; }
+                if (last["result"]?["outcome"]?.ToString() is "combat_obstructed" or "combat_out_of_range" or "combat_no_progress")
+                {
+                    combatBlocked[id] = last["result"]["outcome"].ToString();
+                    blockedSources.Add(new JsonObject { ["candidate"] = candidate.DeepClone(),
+                        ["reason"] = combatBlocked[id], ["attempts"] = attempts[id], ["result"] = last["result"].DeepClone() });
+                    continue;
+                }
                 if (last["result"]?["outcome"]?.ToString() == "unsafe"
                     || last["result"]?["navigation"]?["outcome"]?.ToString() == "unsafe")
                 { outcome = "unsafe"; break; }
@@ -185,8 +208,9 @@ public static class Gather
         }
         scene = await world.Observe(token);
         bool enough = targets.All(t => Count(t) >= t.Count);
-        var combatCandidate = last?["candidate"]?["kind"]?.ToString() == "npc" ? last["candidate"] : scene?["candidates"]?.AsArray()
-            .FirstOrDefault(candidate => candidate["kind"]?.ToString() == "npc");
+        var combatCandidate = blockedSources.LastOrDefault(source => source["reason"]?.ToString() == outcome)?["candidate"]
+            ?? (last?["candidate"]?["kind"]?.ToString() == "npc" ? last["candidate"] : scene?["candidates"]?.AsArray()
+                .FirstOrDefault(candidate => candidate["kind"]?.ToString() == "npc"));
         if (!enough && outcome == "source_unavailable" && area != null
             && targets.Any(t => Count(t) > inventoryBefore[t.ItemType])) outcome = "source_area_exhausted";
         return new JsonObject { ["ok"] = enough, ["outcome"] = enough ? "enough" : outcome,
@@ -200,7 +224,7 @@ public static class Gather
             ["source_error"] = sourceError,
             ["recovery_skill"] = outcome is "source_unavailable" or "source_area_exhausted"
                 ? new JsonObject { ["tool"] = "script_program", ["operation"] = "example", ["name"] = "gather_route" }
-                : outcome is "combat_obstructed" or "combat_out_of_range"
+                : outcome is "combat_obstructed" or "combat_out_of_range" or "combat_no_progress"
                     ? new JsonObject { ["tool"] = "script_program", ["operation"] = "get", ["name"] = "combat_approach",
                         ["input"] = new JsonObject { ["npc"] = combatCandidate?["who"]?.DeepClone(),
                             ["npc_type"] = combatCandidate?["npc_type"]?.DeepClone() } } : null,

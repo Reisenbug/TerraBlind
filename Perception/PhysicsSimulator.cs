@@ -143,6 +143,14 @@ namespace TerraBlind
             public float Vx, Vy; // player velocity after this frame (for plan-vs-exec divergence diagnosis)
             public bool Place;   // place a platform this frame (execution-only; ignored by Step)
             public int PlaceCx, PlaceCy;
+            internal NavigationGrapple.Movement? Grapple;
+        }
+
+        internal static int JumpHeightAt(State state, Params fallback)
+        {
+            if (!_wetReady) return fallback.JumpHeight;
+            bool wet = Terraria.Collision.WetCollision(new Vector2(state.Px, state.Py), PlayerW, PlayerH);
+            return (wet ? Terraria.Collision.honey ? _honey : _wet : _dry).JumpHeight;
         }
 
         public struct SimResult
@@ -158,6 +166,13 @@ namespace TerraBlind
         }
 
         public static State Step(State s, ControlInput input, Params ph, out bool vxClipped, out bool vyClipped)
+            => Step(s, input, ph, out vxClipped, out vyClipped, null);
+
+        internal static State StepGrapple(State s, Params ph, Vector2 pull)
+            => Step(s, default, ph, out _, out _, pull);
+
+        static State Step(State s, ControlInput input, Params ph, out bool vxClipped, out bool vyClipped,
+            Vector2? grappleVelocity)
         {
             float vx = s.Vx;
             float vy = s.Vy;
@@ -274,7 +289,7 @@ namespace TerraBlind
             }
 
             var pos = new Vector2(s.Px, s.Py);
-            var vel = new Vector2(vx, vy);
+            var vel = grappleVelocity ?? new Vector2(vx, vy);
             float stepSpeed = 0f, gfxOffY = 0f;
             // holding Down drops through platforms (solidTop): pass fallThrough=true to TileCollision and skip
             // StepUp (it would lift the player back onto the platform). matches vanilla controlDown behavior.

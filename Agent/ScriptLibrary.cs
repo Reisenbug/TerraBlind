@@ -11,25 +11,588 @@ public sealed class ScriptLibrary
     readonly string directory;
     public ScriptLibrary(string directory) => this.directory = directory;
     internal static string FunctionSource(string code) => "(function(input) {\n" + code + "\n});";
-    static readonly string[] Templates = { "navigate_observe", "collect_detour", "use_life_crystals", "sample_tile_variants", "observe_boss_control", "recover_pressure_plate", "recover_navigation", "safety_reactions", "combat_approach", "inventory_space", "gather_route", "reactive_travel", "task_reactions", "decision_travel", "decision_reactions", "joint_reactions", "joint_combat", "tactical_reactions", "travel_maneuver", "travel_intent" };
+    static readonly string[] Templates = { "navigate_observe", "collect_detour", "passing_chest", "passing_plant", "use_life_crystals", "sample_tile_variants", "observe_boss_control", "recover_pressure_plate", "recover_navigation", "safety_reactions", "combat_approach", "combat_loadout", "inventory_space", "gather_route", "hunt_drops", "reactive_travel", "task_reactions", "decision_travel", "decision_reactions", "joint_reactions", "joint_combat", "tactical_reactions", "travel_maneuver", "travel_intent", "resource_intents", "craft_batch", "restock_ammo", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations", "climb_existing_rope", "opportunity_decision" };
+    static readonly string[] BuiltIns = { "recover_navigation", "inventory_space", "travel_intent", "joint_combat", "safety_reactions", "passing_chest", "passing_plant", "task_reactions", "combat_approach", "combat_loadout", "gather_route", "hunt_drops", "use_life_crystals", "resource_intents", "craft_batch", "restock_ammo", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations", "climb_existing_rope", "opportunity_decision" };
+    internal static string BuiltinIndex => string.Join("\n", BuiltIns.Select(name =>
+        name + "@0: " + Example(name)["detail"].ToString().Split('。')[0]));
 
     static JsonObject Template(string name, string detail, string code) => new()
     {
         ["name"] = name, ["found"] = true, ["revision"] = 0, ["template"] = true,
+        ["callable"] = BuiltIns.Contains(name),
         ["validation"] = "example_not_live_verified", ["detail"] = detail, ["code"] = code
     };
 
     public static JsonObject Example(string name)
     {
+        if (name == "climb_existing_rope") return Template(name,
+            "从相邻列抓住已存在的绳索并爬升，按实际抓绳和位移验收。传入x和tiles，可指定tile_name。Align with an existing rope, verify the latch and climb.",
+            """
+            const {x,tiles,tile_name='Rope'}=input??{};
+            if(!Number.isInteger(x)||!Number.isInteger(tiles)||tiles<1||tiles>12)
+              return {error:'invalid_rope_target'};
+            const p=tool('combat_assess',{fields:['player']}).player;
+            const column=Math.floor((p.pos.x+p.size_pixels.width/2)/16);
+            const head=Math.floor((p.pos.y-8)/16);
+            if(Math.abs(x-column)>1) return {error:'rope_requires_approach',x,head};
+            const source=tool('find_tiles',{name:tile_name,n:1,source_area:{x,y:head,width:1,height:1}});
+            if(source.error||!source.tiles?.some(t=>t.x===x&&t.y===head))
+              return {error:source.error??'rope_contact_tile_missing',x,head};
+            const steps=[];
+            if(x!==column)steps.push({keys:[x<column?'left':'right'],until:{moved:{dx:x-column}}});
+            steps.push({keys:['up'],until:{frames:2}});
+            const grip=tool('act',{steps,timeout_frames:90});
+            if(!grip.player?.on_rope)return {outcome:'no_progress',reason:'rope_latch_not_observed',player:grip.player};
+            const start=grip.player.origin_cell[1];
+            const climb=tool('act',{steps:[{keys:['up'],until:{moved:{dy:-tiles}},invariant:{on_rope:true}}],timeout_frames:180});
+            const climbed=start-(climb.player?.origin_cell?.[1]??start);
+            return {outcome:climb.outcome==='done'&&climbed>=tiles?'done':'no_progress',climbed,player:climb.player};
+            """);
+        if (name == "pack_workstations") return Template(name,
+            "收回自己临时放置的制作站。传入stations:[{item_type,tile_name,placement}]，placement为原place_at回执。离开前核验实际拾取。Reclaim verified temporary workstations before leaving.",
+            """
+            const stations=input?.stations;
+            if(!Array.isArray(stations)||stations.length===0)return {error:'missing_workstation_placements'};
+            const recovered=[];
+            for(const {item_type,tile_name,placement} of stations){
+              const cell=placement?.cells?.[0],at=cell?.world;
+              if(placement?.placed!==1||cell?.verified!==true||!Array.isArray(at)||at.length!==2
+                ||!at.every(Number.isInteger)||!Number.isInteger(item_type)||item_type<=0||!tile_name)
+                return {error:'workstation_placement_unverified',recovered};
+              if(cell.cells?.[0]?.result!=='placed'){
+                const item=tool('game_catalog',{kind:'item',name:String(item_type)}).matches?.find(m=>m.type===item_type);
+                if(!item?.places_tile?.names?.some(n=>n.internal===tile_name)
+                  ||!item.display_names?.some(name=>placement.lost?.[name]===1))
+                  return {error:'workstation_placement_unverified',recovered};
+              }
+              const [x,y]=at;
+              const inventory=()=>tool('get_state',{fields:['inventory_counts']}).inventory_counts[item_type]??0;
+              const area={x,y,width:1,height:1};
+              const observe=()=>tool('find_tiles',{name:tile_name,n:1,source_area:area});
+              const source=observe();
+              if(source.error||!source.tiles?.some(tile=>tile.x===x&&tile.y===y))
+                return {error:source.error??'workstation_source_changed',x,y,item_type,recovered};
+              const before=inventory();
+              let result=tool('gather',{targets:[{item_type,count:before+1,tile_names:[tile_name]}],
+                source_area:area});
+              let count=inventory()-before;
+              const after=observe();
+              if(count<1&&!after.error&&after.tiles?.length===0){
+                result=tool('gather',{targets:[{item_type,count:before+1}],
+                  source_area:{x:Math.max(0,x-4),y:Math.max(0,y-4),width:9,height:9}});
+                count=inventory()-before;
+              }
+              if(count<1||after.error||after.tiles?.length!==0)
+                return {error:result.error??after.error??'workstation_pickup_unverified',outcome:result.outcome,x,y,item_type,recovered};
+              recovered.push({item_type,x,y,count});
+            }
+            return {ok:true,recovered};
+            """);
+        if (name == "bank_coins") return Template(name,
+            "就地用小猪存钱罐快速堆叠钱币与可合堆物品。传x/y交互已放好的存钱罐，带place:true可在指定的可达家具或平台上临时放好，存钱后收回。Quick-stack into a Piggy Bank, verify the coins and reclaim a temporarily placed bank.",
+            """
+            const coins=()=>tool('get_state',{fields:['player']}).player.coins;
+            const readBank=()=>tool('slot_state',{section:'container',slot:0});
+            const before=coins();
+            if(before===0)return {ok:true,outcome:'no_carried_coins',banked_copper:0};
+            const {x,y}=input??{};
+            let reclaim=0;
+            const finish=result=>{
+              if(!reclaim)return result;
+              if(readBank().container===-2)tool('interact',{x,y});
+              const picked=tool('gather',{targets:[{item_type:87,count:reclaim,tile_names:['PiggyBank']}],
+                source_area:{x:x-1,y,width:3,height:1}});
+              return {...result,ok:result.ok===true&&picked.outcome==='enough',
+                portable_bank_recovered:picked.outcome==='enough',recovery_error:picked.error??picked.reason??null};
+            };
+            let bank=readBank();
+            if(bank.cursor?.type>0)return {error:'bank_cursor_busy'};
+            if(bank.container!==-2&&Number.isInteger(x)&&Number.isInteger(y)){
+              if(input.place===true){
+                const carried=tool('get_state',{fields:['inventory_counts']}).inventory_counts[87]??0;
+                if(carried===0)return {error:'no_carried_piggy_bank'};
+                const placed=tool('place_at',{x,y,item:'87',local:true});
+                if(!placed.cells?.[0]?.verified)return {error:'bank_placement_unverified',placed};
+                reclaim=carried;
+              }
+              const opened=tool('interact',{x,y});
+              bank=readBank();
+              if(bank.container!==-2)return finish({error:'piggy_bank_not_open',opened});
+            }
+            if(bank.container!==-2)return {error:'piggy_bank_not_open'};
+            if(bank.cursor.type!==0)return finish({error:'bank_cursor_busy'});
+            const stored=tool('container_action',{action:'quick_stack',expected_container:-2});
+            if(stored.error)return finish(stored);
+            const remaining=coins(), banked=before-remaining;
+            return finish({ok:banked>0,outcome:remaining===0?'banked':banked>0?'partial':'coins_unchanged',
+              banked_copper:banked,carried_copper:remaining});
+            """);
+        if (name == "early_exploration_route") return Template(name,
+            "从当前位置比较森林、雪地、丛林天然洞路线。返回主线路点、低代价的水晶和箱子stops、原版开挖预计耗时。input.biome可指定群系。传回已选{route,crystals,loot_chests}沿路连续采集，crystals为本段新增颗数。Plan and follow a low-digging early resource route.",
+            """
+            if(!input?.route)return tool('early_descent',input?.biome?{biome:input.biome}:{});
+            const route=input.route, wanted=input.crystals??0;
+            const lifeCrystal=29;
+            const count=()=>tool('get_state',{fields:['inventory_counts']}).inventory_counts[lifeCrystal]??0;
+            const before=count(), visited=[];
+            const points=[...route.waypoints.map(p=>({...p,line_x:p.x,line_y:p.y})),
+              ...route.stops.filter(p=>p.kind==='heart'&&wanted>0||p.kind==='chest'&&input.loot_chests===true)]
+              .sort((a,b)=>a.junction-b.junction);
+            let last, actual=before;
+            for(const point of points){
+              if(wanted>0&&actual-before>=wanted)break;
+              const key=point.line_x+':'+point.line_y;
+              if(last!==key){
+                const travel=tool('nav_to',{x:point.line_x,y:point.line_y,mode:'travel'});
+                if(travel.done!==true)return {status:'blocked',reason:'resource_route_blocked',point,travel,visited,crystals:actual-before};
+                last=key;
+              }
+              if(point.kind==='heart'){
+                const result=tool('gather',{targets:[{item_type:lifeCrystal,count:actual+1,tile_names:['Heart']}],
+                  source_area:{x:point.x,y:point.y,width:2,height:2}});
+                const next=count();
+                visited.push({x:point.x,y:point.y,kind:point.kind,gained:next-actual,outcome:result.outcome});
+                actual=next;
+              }else if(point.kind==='chest'){
+                const result=tool('collect_treasure',{x:point.x,y:point.y});
+                visited.push({x:point.x,y:point.y,kind:point.kind,looted:result.new_chest_loot_verified===true,outcome:result.outcome});
+              }
+            }
+            return {status:wanted>0&&actual-before>=wanted?'collected':'route_finished',crystals:actual-before,visited};
+            """);
+        if (name == "grapple_move") return Template(name,
+            "使用get_state movement_capabilities.grapple.anchors里的x/y，瞄准已复核锚点发钩。以真实挂钩和向锚点位移一起验收。成功会停留在挂钩状态。Grapple to a currently observed anchor and verify the latch and travel.",
+            """
+            const read=()=>tool('get_state',{fields:['player','movement_capabilities']});
+            const start=read(), g=start.movement_capabilities.grapple;
+            const anchor=g.anchors.find(a=>a.x===input?.x&&a.y===input?.y);
+            if(!anchor)return {verified:false,outcome:'grapple_anchor_unavailable'};
+            const dx=anchor.x-g.origin_x,dy=anchor.y-g.origin_y;
+            const horizontal=Math.abs(dx)>=Math.abs(dy);
+            const move={dx:horizontal?Math.sign(dx)*3:0,dy:horizontal?0:Math.sign(dy)*3};
+            const action=tool('act',{steps:[{keys:['hook'],at:[dx,dy],until:{moved:move}}],timeout_frames:96});
+            const end=read(), foot=end.movement_capabilities.grapple;
+            const along=horizontal?(end.player.pos.x-start.player.pos.x)*Math.sign(dx)
+              :(end.player.pos.y-start.player.pos.y)*Math.sign(dy);
+            const verified=foot.latched===true&&along>=24;
+            return {verified,outcome:verified?'grapple_travel_observed':'grapple_travel_unverified',
+              latched:foot.latched,travel_pixels:along,action:action.outcome};
+            """);
+        if (name == "minecart_travel") return Template(name,
+            "沿途上车或利用原版上轨钩子提速。输入x/y为铁轨格，mode为ride或boost；boost可传place_item在此格就地放一格铁轨后再右键、拉动、跳脱。ride可传direction和ride_tiles沿已确认的轨道短程行驶。Ride existing track or cancel the native track hook before mounting to gain speed.",
+            """
+            const {x,y,mode='ride',place_item,direction,ride_tiles}=input;
+            if(mode==='boost'&&place_item!=null){
+              const result=tool('place_at',{x,y,item:String(place_item),local:true});
+              if(!result.cells?.[0]?.verified)return {error:'track_placement_unverified',placement:result};
+            }
+            const entry=tool('interact',{x,y,track_mode:mode});
+            if(mode==='boost'||!['minecart_mounted','already_mounted'].includes(entry.outcome)||ride_tiles==null)return entry;
+            const start=tool('get_state',{fields:['player']}).player;
+            const ride=tool('act',{steps:[{keys:[direction>0?'right':'left'],until:{moved:{dx:ride_tiles,dy:0}}}],timeout_frames:150});
+            const finish=tool('get_state',{fields:['player']}).player;
+            const exit=finish.minecart?tool('game_input',{action:'quick_mount',enabled:false}):{mounted:false};
+            const moved=(finish.pos.x-start.pos.x)*direction/16;
+            return {verified:ride.outcome==='done'&&exit.mounted===false&&moved>=ride_tiles-1,
+              outcome:ride.outcome,travelled_tiles:moved,vx:finish.vel.x,exit};
+            """);
+        if (name == "ensure_town_housing") return Template(name,
+            "按世界重验记过的地表房间，优先指派空房；只补目标总数或满足等待入住的NPC。input.rooms为所需总数，x/y可指定基地锚点。Reuse verified housing before extending a settlement.",
+            """
+            const requested=input?.rooms??1;
+            const first=tool('housing',{action:'list'});
+            if(!first.ok)return first;
+            const surface=first.rooms.filter(room=>room.surface);
+            const anchor=Number.isInteger(input?.x)&&Number.isInteger(input?.y)?input:
+                surface.find(room=>room.remembered&&room.suitable)??surface.find(room=>room.suitable)??surface[0];
+            const radius=input?.radius??60;
+            const local=report=>report.rooms.filter(room=>room.surface&&room.suitable&&(!anchor||
+                Math.abs(room.x-anchor.x)<=radius&&Math.abs(room.y-anchor.y)<=radius));
+            const rooms=local(first);
+            const vacant=rooms.filter(room=>room.occupants.length===0);
+            const needs=first.homeless.length+(first.eligible_npc_type?1:0);
+            for(let i=0;i<Math.min(vacant.length,first.homeless.length);i++){
+              const address=vacant[i], npc=first.homeless[i];
+              tool('housing',{action:'assign',x:address.x,y:address.y,npc:npc.npc,npc_type:npc.npc_type});
+            }
+            const deficit=Math.max(requested-rooms.length,needs-vacant.length);
+            if(deficit<=0)return {ok:true,outcome:'housing_available',verified_rooms:rooms.length};
+            const building=deficit>1?4:1;
+            const known=surface.filter(room=>!anchor||Math.abs(room.x-anchor.x)<=radius&&Math.abs(room.y-anchor.y)<=radius);
+            const baseQuery={rooms:building,max_ladder:4,...(anchor?{from_x:anchor.x,from_y:anchor.y}:{})};
+            let queries=[baseQuery];
+            if(known.length){
+              const right=Math.max(...known.map(room=>room.right??room.x+2))+3;
+              const left=Math.min(...known.map(room=>room.left??room.x-2))-3;
+              const row=anchor.bottom??anchor.y;
+              const west=left-building*5;
+              const eastQuery={rooms:building,from_x:right,from_y:row,min_x:right,max_ladder:4};
+              const westQuery={rooms:building,from_x:west,from_y:row,max_x:left,max_ladder:4,dir:-1};
+              queries=Math.abs(right-anchor.x)<=Math.abs(west-anchor.x)?[eastQuery,westQuery]:[westQuery,eastQuery];
+            }
+            let site,result,lastScan;
+            for(const query of queries){
+              const candidate=lastScan=tool('house_site',query);
+              if(!candidate.found)continue;
+              site=candidate;
+              result=tool('build_house',site.build_args);
+              if(!['house_site_approach_failed','house_site_has_no_construction_footing'].includes(result.error))break;
+              if(query===baseQuery){
+                const [x]=site.at;
+                const [from_x,from_y]=site.from;
+                const origin={...baseQuery,from_x,from_y};
+                queries.push({...origin,min_x:x+1},{...origin,max_x:x-1});
+              }
+            }
+            if(!site)return {ok:false,outcome:'no_expansion_site',deficit,site:lastScan};
+            const shortage=result.reason?.match(/^missing_torches: have (\d+), need (\d+)/);
+            if(shortage){
+              const recipes=tool('recipe',{name:'Torch'}).recipes??[];
+              const missing=Number(shortage[2])-Number(shortage[1]);
+              const recipe=recipes.find(r=>r.amount>0&&!r.stations?.length&&r.ingredients?.some(ingredient=>ingredient.type===23)
+                &&r.ingredients.every(i=>i.type===23||i.have>=Math.ceil(missing/r.amount)*i.need));
+              if(recipe){
+                const gel=recipe.ingredients.find(ingredient=>ingredient.type===23);
+                const count=Math.ceil(missing/recipe.amount)*gel.need;
+                const sources=tool('npc_drop_sources',{item_type:23,limit:100}).sources??[];
+                const targets=[{item_type:23,count,npc_types:[...new Set(sources.map(source=>source.npc_type))]}];
+                const supplies=tool('gather',{targets});
+                let stocked=supplies.outcome==='enough';
+                if(supplies.outcome==='source_unavailable'){
+                  const needed=Number(shortage[2]);
+                  const visited=[];
+                  while(visited.length<3){
+                    const candidates=tool('find_tiles',{name:'Containers',n:12,max_dist:visited.length?96:64}).tiles??[];
+                    const point=candidates.find(c=>!c.locked&&!visited.some(p=>Math.abs(p.x-c.x)<=1&&Math.abs(p.y-c.y)<=1));
+                    if(!point)break;
+                    visited.push(point);
+                    tool('collect_treasure',{x:point.x,y:point.y});
+                    const counts=tool('get_state',{fields:['inventory_counts']}).inventory_counts??{};
+                    stocked=(counts[8]??0)>=needed||(counts[23]??0)>=count;
+                    if(stocked)break;
+                  }
+                }
+                if(stocked)result=tool('build_house',site.build_args);
+                else return {ok:false,outcome:supplies.outcome==='source_unavailable'?'source_unavailable':'construction_supply_unavailable',
+                  reason:'missing_torches',item_type:23,supplies};
+              }
+            }
+            const after=tool('housing',{action:'list'});
+            const verified=local(after).length;
+            return {ok:verified>=requested&&verified-rooms.length>=deficit,outcome:result.outcome??'build_not_started',
+              reason:result.reason??result.error??null,verified_rooms:verified,housing:after};
+            """);
+        if (name == "invasion_response") return Template(name,
+            "处理原版阵营入侵并按原版剩余数核验。input.defense可给已准备的安全接战位置。Fight observed invasion enemies and verify the remaining wave count.",
+            """
+            const before=tool('invasion_status');
+            if(!before.active)return {done:true,outcome:'invasion_inactive'};
+            const target=before.targets.find(npc=>npc.distance_tiles<=32);
+            if(!target&&input?.defense){
+              const move=tool('nav_to',{...input.defense,mode:'travel'});
+              if(!move.done)return {done:false,outcome:'defense_position_unreachable',move};
+            }
+            const seen=tool('invasion_status');
+            if(!seen.active)return {done:true,outcome:'invasion_ended',remaining:0};
+            const types=[...new Set(seen.targets.filter(npc=>npc.distance_tiles<=36).map(npc=>npc.type))];
+            if(!types.length)return {done:false,outcome:'no_invasion_targets_in_range',invasion:seen};
+            const result=tool('fight',{npc_types:types,seconds:8,max_dist:36});
+            const after=tool('invasion_status');
+            return {done:!after.active,outcome:result.outcome,remaining:after.remaining,progress:after.type===before.type?before.remaining-after.remaining:null};
+            """);
+        if (name == "build_block_pattern") return Template(name,
+            "蓝图功能暂未完成：目前只在当前站位放置8×8以内的完整砖和半砖。input含x、y、pattern（block_region的结果）。Blueprint support is incomplete: local placement only, without automatic repositioning.",
+            """
+            const {x,y,pattern}=input;
+            const size=n=>Number.isInteger(n)&&n>=1&&n<=8;
+            const key=c=>c.dx+','+c.dy;
+            if(!Number.isInteger(x)||!Number.isInteger(y)||!size(pattern?.width)||!size(pattern?.height)
+              ||!Array.isArray(pattern.cells)||pattern.cells.length===0
+              ||pattern.cells.some(c=>!Number.isInteger(c.dx)||!Number.isInteger(c.dy)||c.dx<0||c.dy<0
+                ||c.dx>=pattern.width||c.dy>=pattern.height||!Number.isInteger(c.type)||c.type<0||!['full','half'].includes(c.shape))
+              ||new Set(pattern.cells.map(key)).size!==pattern.cells.length) return {ok:false,error:'invalid_block_pattern'};
+            const region={x,y,width:pattern.width,height:pattern.height};
+            const snapshot=()=>tool('block_region',region);
+            const wanted=new Map(pattern.cells.map(c=>[key(c),c]));
+            let current=snapshot();
+            if(!current.ok) return current;
+            const conflict=current.cells.find(c=>!wanted.has(key(c))||wanted.get(key(c)).type!==c.type
+              ||c.shape!==wanted.get(key(c)).shape&&(c.shape!=='full'||wanted.get(key(c)).shape!=='half'));
+            if(conflict) return {ok:false,error:'block_pattern_occupied',cell:conflict};
+            const inventory=tool('inventory_review').inventory;
+            const materials=new Map(inventory.filter(i=>i.create_tile>=0&&!i.favorited).map(i=>[i.create_tile,i.type]));
+            const hammer=inventory.find(i=>i.hammer>0&&i.pick===0);
+            const existing=new Map(current.cells.map(c=>[key(c),c]));
+            const pending=pattern.cells.filter(c=>existing.get(key(c))?.shape!==c.shape);
+            const missing=pending.find(c=>!existing.has(key(c))&&!materials.has(c.type));
+            if(missing) return {ok:false,error:'block_material_missing',cell:missing};
+            if(!hammer&&pending.some(c=>c.shape==='half')) return {ok:false,error:'hammer_missing'};
+            let changed=0;
+            for(const c of pending.sort((a,b)=>b.dy-a.dy||a.dx-b.dx)){
+              const target={x:x+c.dx,y:y+c.dy};
+              if(!existing.has(key(c))){
+                const placed=tool('place_at',{...target,local:true,item:String(materials.get(c.type))});
+                if(!placed.ok) return {ok:false,error:'block_placement_failed',cell:c,changed,placement:placed.cells?.[0]};
+              }
+              if(c.shape==='half'){
+                const state=snapshot();
+                const tile=state.cells?.find(tile=>key(tile)===key(c));
+                if(!tile||tile.type!==c.type||tile.shape!=='full') return {ok:false,error:'hammer_target_changed',cell:c,changed};
+                const currentHammer=tool('inventory_review').inventory.find(i=>i.type===hammer.type&&i.hammer>0&&i.pick===0);
+                if(!currentHammer) return {ok:false,error:'hammer_missing',cell:c,changed};
+                const action=tool('use_item',{...target,slot:currentHammer.slot,strict:true,duration_ticks:120,target_shape:'half'});
+                if(!('verified' in action)||!action.verified) return {ok:false,error:'hammer_action_failed',cell:c,changed,action};
+              }
+              const actual=snapshot().cells?.find(tile=>key(tile)===key(c));
+              if(!actual||actual.type!==c.type||actual.shape!==c.shape)
+                return {ok:false,error:'block_pattern_cell_mismatch',cell:c,actual:actual??null,changed};
+              changed++;
+            }
+            current=snapshot();
+            const verified=current.ok&&current.cells.length===wanted.size
+              &&current.cells.every(c=>wanted.get(key(c))?.type===c.type&&wanted.get(key(c))?.shape===c.shape);
+            return {ok:verified,changed,verified,error:verified?null:'block_pattern_mismatch'};
+            """);
+        if (name == "travel_disarm_plates") return Template(name,
+            "沿导航走，发现压力板且允许拆除时，在踩到之前拆掉并接回原目的地。Travel to x/y with allow_removal:true to disarm observed pressure plates in reach and resume.",
+            """
+            if(!Number.isInteger(input.x)||!Number.isInteger(input.y)) return {ok:false,error:'invalid_destination'};
+            const route={x:input.x,y:input.y,mode:input.mode??'stand',avoid_pressure_plates:true};
+            let removed=0;
+            for(let i=0;i<9;i++){
+              const result=tool('nav_to',route);
+              if(!('error' in result)||result.error!=='navigation_near_trap'||!input.allow_removal||i===8)
+                return {...result,removed};
+              const fix=skill('recover_navigation',0,{error:'navigation_near_trap',allow_trigger_removal:true,local_only:true,traps:result.trap_tiles});
+              if(!fix.retry) return {...result,removed,disarm:fix};
+              removed+=fix.removed;
+            }
+            """);
+        if (name == "feedback_combat") return Template(name,
+            "实验性持续反馈控制。input含context、destination、instruction和上次intent/last_request；allow_navigation允许临时接管行进。Jev判断移动意图和武器，逐帧执行器持续按键，脚本异步更新；现场事实包括实际生效帧数、受阻帧数和已排队的导航按键。导航已满足移动意图时保留原轨迹。每个意图最多2秒，手动输入优先。需以实际受伤和推进效果评估。",
+            """
+            const keys={left:['left'],right:['right']};
+            let intent=input.intent,request=input.last_request,agentReview=null;
+            const stop=status=>{
+              tool('set_combat',{movement_intent:{active:false}});
+              return {status,request_id:request,intent:null};
+            };
+              const c=tool('combat_assess',{radius:20,terrain_radius:8}),p=c.player;
+              if(c.boss_present||p.hp<=0)return stop('inactive');
+              if(!c.targets.some(n=>n.contact_damage>0)&&!c.projectiles.length)
+                return stop('no_threat');
+              const weapons=[...new Map(c.targets.flatMap(n=>n.weapons).filter(w=>w.has_ammo&&w.mana_available)
+                .map(w=>[w.type,w])).values()];
+              const weaponChoices={keep:'Keep the current weapon selection',...Object.fromEntries(weapons.map(w=>['item_'+w.type,w.name]))};
+              const questions={movement:{type:'choice',instructions:
+                'Which horizontal input best handles the incoming enemies and projectiles while advancing the task? navigation_controls shows already queued route inputs, including jumps and drop-through. Choose keep_current to retain that trajectory when it already handles the encounter. A left/right choice can replace the trajectory with continuous direct steering for at most two seconds. Read terrain rows, velocity, weapon reach and destination. movement_intent reports actual applied_frames and consecutive stalled_frames. Jumping is judged independently. Terrain is current observation, not a predicted safe landing.',
+                criteria:{keep_current:'Keep the current navigation or native reflex',left:'Hold left',right:'Hold right'}},
+                jump:{type:'noul',instructions:
+                  'Would pressing jump now clear the immediate obstacle or reduce an imminent collision with enemies or stingers? Judge the benefit using current vertical motion, overhead terrain, jump availability, landing hazards and useful route progress. The press lasts 250ms, followed by release.'},
+                attention:{type:'choice',instructions:
+                  'Do current equipment and local terrain permit useful progress? Request Agent review when a change in preparation is worthwhile. Movement and attacks continue during review.',
+                  criteria:{continue:'Continue with current preparation.',ranged_weapon:'Prepare a practical ranged attack and usable ammunition.',
+                    equipment:'Improve or equip armor, weapons or supplies.',terrain:'Change local terrain or the approach plan.'}}};
+              if(weapons.length)questions.weapon={type:'choice',instructions:
+                'Which available weapon can practically hit these enemies from the current terrain and distance? Account for projectile collision, reach, ammo and attack speed.',criteria:weaponChoices};
+              const r=tool('jev_judge',{channel:'feedback_combat',context:input.context,interval_ms:input.interval_ms??250,
+                max_age_ms:input.max_age_ms??1000,questions,state:{instruction:input.instruction,destination:input.destination,
+                  player:p,execution:input.execution,targets:c.targets.map(({weapons,...n})=>n),projectiles:c.projectiles,weapons,
+                  terrain:c.terrain,recent_damage:c.recent_damage,fall_forecast:c.fall_forecast,movement_intent:c.movement_intent,
+                  navigation_controls:c.navigation_controls,
+                  coordinates:'Player pos and velocity use world pixels and pixels/frame. Enemy/projectile positions and destination use tiles, 16 pixels/tile. x increases right; y increases down.'}});
+              if(r.status==='failed')return {...stop('failed'),error:r.result.error};
+              if(r.status==='ready'&&r.request_id!==request){
+                request=r.request_id;
+                intent={context:input.context,choice:r.result.answers.movement.choice,
+                  jump:(r.result.answers.jump?.noul??0)>.5,
+                  weapon:r.result.answers.weapon?.choice,expires:Date.now()+Math.max(0,(input.max_age_ms??1000)-(r.request_age_ms??0))};
+                const attention=r.result.answers.attention?.choice;
+                if(attention&&attention!=='continue')agentReview={
+                  key:attention+':'+(attention==='terrain'?input.context:weapons.map(w=>w.type+':'+w.has_ammo).sort().join(',')),
+                  reason:attention==='ranged_weapon'?'Prepare a practical ranged attack and usable ammunition':'Decision model requests '+attention+' preparation',
+                  evidence:{request_id:request,tick:c.tick,player:p,weapons,targets:c.targets.map(({weapons,...n})=>n),terrain:c.terrain}};
+                print({decision:'feedback_combat',request,choice:intent.choice,jump:intent.jump,weapon:intent.weapon,model_ms:r.result.elapsed_ms});
+              }
+              if(!intent||intent.context!==input.context||Date.now()>=intent.expires)
+                return stop(r.status);
+              const desired=[...(keys[intent.choice]??[]),...(intent.jump?['jump']:[])];
+              const settings={movement_intent:desired.length?{context:input.context,request_id:request,
+                keys:desired,allow_navigation:input.allow_navigation===true,
+                expires_ms:Math.min(2000,Math.max(1,Math.floor(intent.expires-Date.now())))}:{active:false}};
+              if(intent.weapon?.startsWith('item_')){
+                const type=Number(intent.weapon.slice(5));
+                if(weapons.some(w=>w.type===type))settings.weapon_type=type;
+              }
+              const result=tool('set_combat',settings);
+              return {status:result.error?'blocked':'submitted',request_id:request,intent:result.error?null:intent,
+                agent_review:agentReview,evidence:result.movement_intent};
+            """);
+        if (name == "craft_batch") return Template(name,
+            "连续制作并核验库存。input.items为1..8项{item_type,count}，count是期望随身库存总数。可传已观察的station:{x,y}，或在材料和条件齐备、制作站类型明确时自动搜索附近已放置的站。到原版判定可制作即停下制作；反应处理器传finish_approach:true，到站再查原版配方。保留部分成果和失败证据。",
+            """
+            if(!Array.isArray(input.items)||!input.items.length||input.items.length>8
+              ||input.items.some(i=>!Number.isInteger(i.item_type)||i.item_type<=0||!Number.isInteger(i.count)||i.count<=0))
+              throw new Error('craft_batch needs 1..8 items with positive integer item_type and inventory count');
+            if(input.station&&(!Number.isInteger(input.station.x)||!Number.isInteger(input.station.y)))
+              throw new Error('station needs observed integer tile coordinates');
+            const counts=()=>{
+              const observed=tool('gather_observe',{targets:input.items});
+              if(observed.error)throw new Error(JSON.stringify(observed));
+              return observed.counts;
+            };
+            const completed=[];
+            for(const item of input.items){
+              const before=counts()[item.item_type]??0;
+              if(before>=item.count){completed.push({item_type:item.item_type,actual:before,already_owned:true});continue;}
+              const catalog=tool('game_catalog',{kind:'item',name:String(item.item_type)});
+              const name=catalog.matches?.find(m=>m.type===item.item_type)?.internal;
+              if(!name)return {status:'needs_review',error:'item_name_unresolved',item,completed,evidence:catalog};
+              const query=()=>tool('recipe',{name});
+              let approach;
+              let available=query();
+              if(available.error)return {status:'needs_review',error:available.error,item,completed,evidence:available};
+              if(!available.recipes?.some(r=>r.can_craft_now===true)){
+                let station=input.station;
+                if(!station){
+                  const types=new Set(available.recipes?.filter(r=>r.stations?.length===1&&r.stations[0].tile
+                    &&Array.isArray(r.ingredients)&&r.ingredients.every(i=>i.have>=i.need)
+                    &&(r.conditions??[]).every(c=>c.met===true)).map(r=>r.stations[0].tile));
+                  if(types.size===1){
+                    const found=tool('find_tiles',{name:[...types][0],n:1,max_dist:64});
+                    station=found.tiles?.[0];
+                  }
+                }
+                if(station){
+                  const target={x:station.x,y:station.y,mode:'stand'};
+                  const arrival=input.finish_approach===true?tool('nav_to',target)
+                    :navigate_until(target,()=>query().recipes?.some(r=>r.can_craft_now===true)===true);
+                  if(arrival.done!==true&&arrival.condition_met!==true)return {status:'needs_review',error:'station_approach_failed',item,completed,evidence:arrival};
+                  approach={condition_met:arrival.condition_met===true,arrived:arrival.done===true};
+                  available=query();
+                }
+              }
+              if(!available.recipes?.some(r=>r.can_craft_now===true))
+                return {status:'needs_review',error:'recipe_not_available',item,completed,evidence:available};
+              const made=tool('craft_into_inventory',{name,amount:item.count-before});
+              const actual=counts()[item.item_type]??0;
+              if(actual<item.count)return {status:'needs_review',error:made.error??'craft_target_not_met',item,actual,completed,evidence:made};
+              completed.push({item_type:item.item_type,actual,gained:actual-before,...(approach?{approach}:{})});
+            }
+            return {status:'completed',completed};
+            """);
+        if (name == "restock_ammo") return Template(name,
+            "Replenish a recently used weapon from a native recipe during a safe break. Pass the ammo_supply evidence.",
+            """
+            const now=tool('get_state',{fields:['ammo_supply']}).ammo_supply;
+            if(now?.weapon_type!==input.weapon_type||now.units!==0) return {status:'supply_changed'};
+            for(const type of now.ammo_item_types??[]){
+              const result=skill('craft_batch',0,{items:[{item_type:type,count:1}],finish_approach:true});
+              print({ammo_weapon:now.weapon_type,ammo_type:type,outcome:result.status,error:result.error});
+              if(result.status==='completed') return {status:result.status};
+            }
+            return {status:'no_local_recipe'};
+            """);
+        if (name == "resource_intents") return Template(name,
+            "多目标采集的局部意图循环。input含已查证来源的targets（gather格式），可选destination、chests（已观察的x/y）、source_area、instruction和max_actions。后台Jev在赶路期间预选采集/拾取/开箱；临时处理后恢复原行动。每次采集以库存增长验证，目标数量按真实库存验收。返回blocked保留证据；来源耗尽需要Agent提供新目的地或策略。",
+            """
+            const config=input;
+            if(!Array.isArray(config.targets)||!config.targets.length||config.targets.length>8||(config.chests?.length??0)>6)
+              throw new Error('resource_intents needs 1..8 verified resource targets and at most six observed chests');
+            const count=(s,type)=>s.counts[type]??0;
+            const distance=(s,p)=>Math.hypot(s.player.pos.x/16-p.x,s.player.pos.y/16-p.y);
+            return intents({instruction:config.instruction,max_actions:config.max_actions,
+              observe:()=>{
+                const s=tool('get_state',{fields:['player','inventory_counts','buffs','movement_capabilities']});
+                const sources=tool('gather_observe',{targets:config.targets,source_area:config.source_area});
+                return {player:s.player,counts:s.inventory_counts,buffs:s.buffs,movement:s.movement_capabilities,
+                  sources:sources.candidates.filter(c=>!c.blocked_reason&&c.can_pickup!==false).slice(0,24),
+                  terrain:tool('inspect_terrain',{radius:6})};
+              },
+              done:s=>config.targets.every(t=>count(s,t.item_type)>=t.count),
+              candidates:s=>{
+                const choices=[],travelling=config.destination&&distance(s,config.destination)>6;
+                if(travelling) choices.push({id:'travel',description:'Continue to the prepared resource area',baseline:true,
+                  evidence:{destination:config.destination,distance:distance(s,config.destination)},
+                  run:()=>tool('nav_to',config.destination),verify:(r,b,a)=>r.done===true&&distance(a,config.destination)<=6});
+                for(const target of config.targets){
+                  const actual=count(s,target.item_type),sources=s.sources.filter(c=>c.item_type===target.item_type);
+                  if(actual>=target.count||!sources.length) continue;
+                  choices.push({id:'resource_'+target.item_type,version:JSON.stringify([actual,...sources.map(c=>c.id).sort()]),
+                    description:'Collect one more unit of resource '+target.item_type,baseline:!travelling,detour:!!travelling,
+                    evidence:{target,actual,sources:sources.slice(0,3)},
+                    run:()=>tool('gather',{targets:[{...target,count:actual+1}],source_area:config.source_area}),
+                    verify:(r,b,a)=>count(a,target.item_type)>count(b,target.item_type)});
+                }
+                for(const chest of config.chests??[]){
+                  const assessed=tool('opportunity_assess',chest);
+                  if(!assessed.ok||distance(s,chest)>40) continue;
+                  choices.push({id:'chest_'+chest.x+'_'+chest.y,description:'Loot the observed nearby chest',detour:true,baseline:!choices.some(c=>c.baseline),
+                    evidence:{chest,assessment:assessed},run:()=>tool('collect_treasure',chest),
+                    verify:r=>!r.error&&Object.values(r.got??{}).some(n=>n>0)});
+                }
+                return choices;
+              }});
+            """);
+        if (name == "combat_loadout") return Template(name,
+            "内置随身武器判断，可直接调用revision=0。input含combat_assess返回的combat、instruction及last_request；Jev从含弹药与射界事实的武器中选择。背包武器换入已有武器槽或空快捷栏槽，交换前刷新type/prefix/stack，保留原物品；无合适槽位返回needs_review。原动作在判断期间继续。",
+            """
+            const c=input.combat??tool('combat_assess',{radius:15});
+            if(c.preferred_weapon_type>0&&!c.contextual_weapon) return {status:'weapon_locked'};
+            const recommend=scene=>(scene.targets??[]).filter(n=>n.attackable).flatMap(n=>{
+              const hitting=(n.weapons??[]).filter(w=>w.has_ammo&&w.mana_available&&w.line_or_reach_passed);
+              const best=weapons=>weapons.sort((a,b)=>b.estimated_damage_per_second-a.estimated_damage_per_second||
+                Number(a.consumable)-Number(b.consumable)||a.slot-b.slot)[0];
+              return [best(hitting.filter(w=>w.projectile_type<=0)),best(hitting.filter(w=>w.projectile_type>0))].filter(Boolean);
+            });
+            const usable=[...new Map(recommend(c).map(w=>[w.slot,w])).values()].sort((a,b)=>a.slot-b.slot);
+            if(!usable.some(w=>w.slot>=10)) return {status:'no_backpack_weapon'};
+            const criteria={keep:'Keep the current loadout while continuing the task.',
+              ...Object.fromEntries(usable.map(w=>['slot_'+w.slot,w.slot<10?'Select the weapon in this hotbar slot.':'Swap the weapon in this backpack slot into the hotbar and select it.']))};
+            const r=tool('jev_judge',{channel:'loadout',context:'task-loadout',interval_ms:1500,max_age_ms:1500,
+              state:{instruction:input.instruction,combat:c,weapons:usable},questions:{response:{type:'choice',
+                instructions:'Which available weapon best supports the current task and nearby threats? Match each slot option to its weapon in state.weapons. Compare hit reach and estimated DPS after target defense and current ammunition. Use the current enemy and terrain. Moving a backpack weapon costs one inventory swap.',criteria}}});
+            if(r.status==='pending'||r.request_id===input.last_request) return {status:r.status};
+            if(r.status==='failed') return {request_id:r.request_id,error:r.result.error};
+            const choice=r.result.answers.response.choice;
+            if(choice==='keep') return {request_id:r.request_id,status:'kept'};
+            const selected=r.input_state.weapons.find(w=>'slot_'+w.slot===choice);
+            const now=tool('combat_assess',{radius:15});
+            const current=recommend(now).find(w=>w.slot===selected.slot&&w.type===selected.type
+              &&w.prefix===selected.prefix&&w.stack===selected.stack&&w.has_ammo&&w.mana_available);
+            if(!current||now.preferred_weapon_type>0&&!now.contextual_weapon)
+              return {request_id:r.request_id,status:'weapon_changed'};
+            if(current.slot<10&&current.type===now.preferred_weapon_type)
+              return {request_id:r.request_id,status:'kept',weapon_type:current.type};
+            if(current.slot>=10){
+              const inventory=tool('get_state',{fields:['inventory_slots']}).inventory_slots;
+              const hotbar=now.targets.flatMap(n=>n.weapons).filter(w=>w.slot<10);
+              const destination=inventory.find(i=>i.slot<10&&i.type===0)
+                ??hotbar.find(w=>w.type===now.preferred_weapon_type)??hotbar[0];
+              if(!destination) return {request_id:r.request_id,status:'needs_review',reason:'no_hotbar_weapon_or_empty_slot'};
+              const from=inventory.find(i=>i.slot===current.slot),to=inventory.find(i=>i.slot===destination.slot);
+              const identity=i=>({type:i.type,prefix:i.prefix,stack:i.stack});
+              if(!from||!to||from.type!==current.type||from.prefix!==current.prefix||from.stack!==current.stack||to.type!==destination.type)
+                return {request_id:r.request_id,status:'weapon_changed'};
+              const moved=tool('inventory_swap',{src:from.slot,dst:to.slot,expected_src:identity(from),expected_dst:identity(to)});
+              if(moved.error) return {request_id:r.request_id,error:moved.error};
+            }
+            const applied=tool('set_combat',{weapon_type:current.type,contextual_weapon:true});
+            print({decision:'loadout',request:r.request_id,choice,weapon_type:current.type,
+              model_ms:r.result.elapsed_ms,swapped_from:current.slot>=10?current.slot:null,applied:!applied.error,error:applied.error});
+            return {request_id:r.request_id,status:applied.error?'needs_review':'selected',weapon_type:current.type,error:applied.error};
+            """);
         if (name == "combat_approach") return Template(name,
             "选择有射界的交战站位。input含npc、npc_type、可选min_distance_tiles（默认4格）。复用npc_combat_observe的原版射程、当前武器许可及支撑测量，检查落脚危险，导航到站位后刷新目标及射界。一次最多移动到一个站位；返回ready才可继续攻击或恢复原采集。可修改并保存同名技能。",
             """
             const query={npc:input.npc,npc_type:input.npc_type};
             const scene=tool('npc_combat_observe',query);
             if(scene.error) return {status:'needs_review',reason:scene.error};
-            if(scene.current_weapon_types?.length) return {status:'ready',weapon_types:scene.current_weapon_types};
-            const positions=scene.terrain.stance_probes.filter(p=>p.body_fits&&p.weapon_types?.length
-              &&p.target_distance_tiles>=(input.min_distance_tiles??4))
+            const maximum=input.max_distance_tiles??40;
+            if(scene.current_weapon_types?.length&&scene.distance_tiles<=maximum)
+              return {status:'ready',weapon_types:scene.current_weapon_types};
+            const positions=scene.terrain.stance_probes.filter(p=>p.body_fits&&p.supported!==false&&p.weapon_types?.length
+              &&p.target_distance_tiles>=(input.min_distance_tiles??4)&&p.target_distance_tiles<=maximum)
               .sort((a,b)=>a.player_distance_tiles-b.player_distance_tiles);
             for(const p of positions){
               const x=p.support_x,y=p.support_y-1;
@@ -38,43 +601,285 @@ public sealed class ScriptLibrary
               const moved=tool('nav_to',{x,y,mode:'stand'});
               if(!moved.done) return {status:'needs_review',reason:'stance_unreached',x,y,movement:moved};
               const current=tool('npc_combat_observe',query);
-              return {status:current.current_weapon_types?.length?'ready':'needs_review',
-                reason:current.error??(current.current_weapon_types?.length?null:'target_or_shot_changed'),
+              const ready=current.current_weapon_types?.length&&current.distance_tiles<=maximum;
+              return {status:ready?'ready':'needs_review',
+                reason:current.error??(ready?null:'target_or_shot_changed'),
                 npc:input.npc,npc_type:input.npc_type,x,y,weapon_types:current.current_weapon_types??[]};
             }
             return {status:'needs_review',reason:'no_observed_firing_position',npc:input.npc,npc_type:input.npc_type};
             """);
-        if (name == "safety_reactions") return Template(name,
-            "默认任务反应：复核并拆除可达压力板与近身接触伤害物，验证后续接。近期受击且血量下降时，Jev结合当前任务、冷却、敌人与地形判断是否用已有回城道具脱险。遵守权限；可修改此JS并用task_policy替换。",
+        if (name == "passing_chest") return Template(name,
+            "Inspect a short chest detour and verify loot before continuing the route.",
             """
-            let survivalRequest=null,movementRequest=null,movementProgram=null;
-            const movementContext='survival-travel:'+Date.now();
-            on('tick',event=>{
-              const c=tool('combat_assess',{radius:15}),p=c.player;
-              const destination=event.execution?.tool==='nav_to'?event.execution.args:null;
-              if(!c.boss_present&&destination&&c.targets?.some(n=>n.attackable&&n.contact_damage>0&&n.distance_tiles<12)){
-                movementProgram??=tool('script_program',{operation:'get',name:'travel_intent'});
-                const goal=tool('get_state',{fields:['codex_goal']}).codex_goal;
-                const intent=skill('travel_intent',movementProgram.revision,{context:movementContext+':'+destination.x+':'+destination.y,
-                  destination,instruction:goal?.native?.objective??'Reach the current destination while staying alive.',last_request:movementRequest});
-                movementRequest=intent.request_id??movementRequest;
+            const choices=[];
+            const distance=chest=>input.player?.pos
+              ?Math.hypot((chest.x+1)*16-input.player.pos.x,(chest.y+1)*16-input.player.pos.y):null;
+            for(const chest of input.chests){
+              const key=chest.x+':'+chest.y;
+              const tried=input.tried?.[key], pixels=distance(chest);
+              if(chest.in_reach||input.attempted?.includes(key)
+                ||tried!==undefined&&(pixels==null||pixels+(input.player?.size_pixels?.width??16)>=tried))continue;
+              const route=tool('opportunity_assess',{x:chest.x,y:chest.y,destination:input.destination});
+              if(!route.ok||!route.route_relation
+                  ||route.hazards?.some(h=>h.on_direct_corridor&&['lava','trap_tile','falling_block','burning_contact'].includes(h.kind)))continue;
+              const extra=route.route_relation.extra_direct_distance;
+              choices.push({chest,key,extra,distance:route.approach_direct_distance});
+            }
+            choices.sort((a,b)=>a.extra-b.extra||a.distance-b.distance);
+            const choice=choices[0];
+            if(!choice)return {key:null};
+            const {chest,key}=choice;
+            const result=tool('collect_treasure',{x:chest.x,y:chest.y,passing:true});
+            const outcome=result.error??result.outcome;
+            print({opportunity:'passing_chest',x:chest.x,y:chest.y,verified:result.new_chest_loot_verified===true,
+              outcome});
+            const retryable=['survival_escape_reobserve','navigation_contact_escape','interrupted_by_death'].includes(outcome);
+            const verified=result.new_chest_loot_verified===true;
+            return {key,verified,retryable,attempt:retryable?null:verified?0:distance(chest)};
+            """);
+        if (name == "passing_plant") return Template(name, "Gather a nearby usable plant variant needed by the current plan.",
+            """
+            const s=input.state??tool('get_state',{fields:['task_loot_needs','inventory_counts']});
+            const sources=[{item:331,name:'JunglePlants',frame:144}];
+            for(const source of sources){
+              if(!s.task_loot_needs?.[source.item])continue;
+              const found=tool('find_tiles',{name:source.name,frame_x:source.frame,n:4,max_dist:8});
+              for(const tile of found.tiles??[]){
+                const key=tile.x+':'+tile.y;
+                if(input.attempted?.includes(key))continue;
+                const route=tool('opportunity_assess',{x:tile.x,y:tile.y,destination:input.destination});
+                if(!route.ok||route.hazards?.some(h=>h.on_direct_corridor))continue;
+                const result=tool('gather',{targets:[{item_type:source.item,count:(s.inventory_counts?.[source.item]??0)+1,
+                  tile_names:[source.name],tile_frame_x:source.frame}],source_area:{x:tile.x,y:tile.y,width:1,height:1}});
+                print({opportunity:'passing_plant',key,item:source.item,outcome:result.outcome,verified:result.outcome==='enough'});
+                return {key};
               }
-              if(c.boss_present||p.hp>p.max_hp*.75||!c.recent_damage||c.tick-c.recent_damage.tick>120) return {handled:true};
+            }
+            return {key:null};
+            """);
+        if (name == "safety_reactions") return Template(name,
+            "默认任务反应：近敌时用原生推演候选联合选择短程走位与武器，覆盖导航和等待模型期间。复核并拆除可达压力板与近身接触伤害物，验证后续接。安全时用原版配方补足已用尽的弹药。近期受击且血量下降时，Jev结合当前任务、冷却、敌人与地形判断是否用已有回城道具脱险。遵守权限；可修改此JS并用task_policy替换。",
+            """
+            let survivalRequest=null,movementRequest=null,movementIntent=null,movementProgram=null,idleDestination=null,loadoutRequest=null,loadoutProgram=null;
+            let recalledAfterDamage=null, recallCompletedAt=null, recallLanding=null;
+            let lastRailAttempt=0;
+            let lastLootScan=0,lootPending=false,ammo;
+            const recentLoot=new Map();
+            const attemptedChests={};
+            const plants=[];
+            const options=typeof input==='undefined'?{}:input??{};
+            const useMinecart=options.use_minecart!==false,allowRecall=options.allow_recall!==false;
+            const feedbackIdle=options.feedback_idle===true,feedbackNavigation=options.feedback_navigation===true;
+            let movementProgramName=null;
+            let progressRequest=null,progressPollAt=0,progressPending=false,lastProgressReview=null;
+            const movementContext='survival-combat:'+Date.now();
+            on('ammo_low',e=>({handled:!!(ammo=e.evidence)}));
+            on('tick',event=>{
+              const action=event.execution, currentTool=action?.tool, traveling=currentTool==='nav_to';
+              const c=tool('combat_assess',{radius:15,...(traveling?{passing_chests:true}:{})}),p=c.player;
+              let agentReview=null;
+              const handled=()=>({handled:true,agent_review:agentReview});
+              if(['nav_to','idle','fight'].includes(currentTool)&&!c.boss_present
+                  &&!c.projectiles?.length&&!c.targets?.some(n=>n.attackable&&n.contact_damage>0&&n.distance_tiles<=5)
+                  &&!p.dead&&!p.suffocating&&(c.fall_forecast?.damage??0)<=0&&(lootPending||Date.now()-lastLootScan>=1000)){
+                lootPending=false;
+                lastLootScan=Date.now();
+                if(ammo?.units===0){skill('restock_ammo',0,ammo);ammo=null;return handled();}
+                for(const [generation,at] of recentLoot) if(lastLootScan-at>=12000) recentLoot.delete(generation);
+                if(traveling&&c.passing_chests?.length){
+                  const result=skill('passing_chest',0,{chests:c.passing_chests,tried:attemptedChests,player:p,destination:action.args});
+                  if(result.key){
+                    if(result.attempt!=null)attemptedChests[result.key]=result.attempt;
+                    return handled();
+                  }
+                }
+                const drops=(tool('nearby_drops',{radius:25}).drops??[]).filter(d=>d.can_pickup&&d.pickup_approach
+                  &&!(d.liquid_type===1&&d.liquid_amount>0));
+                const s=traveling||drops.length?tool('get_state',{fields:['task_loot_needs','inventory_counts']}):null;
+                const needs=s&&Object.hasOwn(s,'task_loot_needs')?s.task_loot_needs:null;
+                if(traveling&&needs?.[331]){
+                  const {key}=skill('passing_plant',0,{state:s,attempted:plants});
+                  if(key){plants.push(key);return handled();}
+                }
+                if(drops.length){
+                  const needed=d=>Boolean(needs?.[d.item_type]);
+                  let s=null;
+                  for(const drop of drops.sort((a,b)=>Number(needed(b))-Number(needed(a))
+                      ||a.pickup_approach.cost-b.pickup_approach.cost||a.distance_tiles-b.distance_tiles)){
+                    if(recentLoot.has(drop.generation))continue;
+                    const destination=traveling?action.args:null;
+                    const approach=drop.pickup_approach;
+                    const route=tool('opportunity_assess',{x:approach.x,y:Math.max(1,approach.y-1),...(destination?{destination}:{})});
+                    if(!route.ok||route.hazards?.some(h=>h.on_direct_corridor&&
+                        (['lava','falling_block','trap_tile'].includes(h.kind)
+                        ||!needed(drop)&&['contact_damage','burning_contact'].includes(h.kind))))continue;
+                    let equip=null,use=false;
+                    if(!needed(drop)){
+                      s??=tool('get_state',{fields:['equipment_slots','inventory_slots','buffs','codex_goal']});
+                      const worn=drop.armor?s.equipment_slots.find(i=>i.slot===drop.armor.slot&&i.unlocked):null;
+                      const canEquip=Boolean(worn&&(worn.type!==drop.item_type||worn.prefix!==drop.armor.prefix));
+                      const canUse=Boolean(drop.properties?.consumable&&drop.properties.buff_type>0&&drop.properties.buff_time_ticks>0
+                        &&!(drop.properties.damage>0)&&!(drop.properties.projectile_type>0));
+                      if(canEquip&&worn.type===0) equip=worn;
+                      else{
+                        const r=tool('jev_judge',{channel:'loot_equipment',
+                          context:[drop.generation,drop.item_type,drop.prefix,worn?.type,worn?.prefix].join(':'),
+                          interval_ms:10000,max_age_ms:4000,
+                          state:{objective:s.codex_goal?.native?.objective??null,
+                            dropped:{name:drop.name,type:drop.item_type,stack:drop.stack,armor:drop.armor??null,...drop.properties},
+                            player:p,buffs:s.buffs,
+                            carried:s.inventory_slots.filter(i=>i.type>0).map(({name,type,stack})=>({name,type,stack})),
+                            equipped:s.equipment_slots.filter(i=>i.slot<3),
+                            approach_tiles:route.approach_direct_distance,open_approach_cost:approach.cost,
+                            detour_tiles:route.route_relation?.extra_direct_distance??null},
+                          questions:{response:{type:'choice',instructions:'Is this detour worth it for the objective, including gear, ammo, buffs and supplies?',
+                            criteria:{keep:'Keep for later use.',skip:'Leave the item.',
+                              ...(canEquip?{equip:'Equip the upgrade.'}:{}),
+                              ...(canUse?{use:'Use for its buff now.'}:{})}}}});
+                        if(r.status==='pending'){
+                          lootPending=r.in_flight??true;
+                          break;
+                        }
+                        const choice=r.result?.answers?.response?.choice;
+                        if(choice==='equip'&&canEquip)equip=worn;
+                        else if(choice==='use'&&canUse)use=true;
+                        else if(choice!=='keep'){
+                          recentLoot.set(drop.generation,lastLootScan);
+                          break;
+                        }
+                      }
+                    }
+                    const before=equip||use?s.inventory_slots:null;
+                    recentLoot.set(drop.generation,lastLootScan);
+                    const target={item_type:drop.item_type,count:drop.inventory_count+1};
+                    const result=tool('gather',{targets:[target],source_area:{x:drop.x-2,y:drop.y-2,width:5,height:5}});
+                    if((equip||use)&&result.outcome==='enough'){
+                      const inventory=tool('get_state',{fields:['inventory_slots']}).inventory_slots;
+                      const picked=inventory.find(i=>i.slot<50&&i.type===drop.item_type&&i.prefix===(drop.prefix??drop.armor?.prefix)
+                        &&!before.some(slot=>slot.slot===i.slot&&slot.type===i.type&&slot.prefix===i.prefix&&slot.stack===i.stack));
+                      if(picked&&equip){
+                        const swap=tool('equip_item',{inventory_slot:picked.slot,equipment_slot:equip.slot,
+                          expected_inventory:{type:picked.type,prefix:picked.prefix,stack:picked.stack},
+                          expected_equipment:{type:equip.type,prefix:equip.prefix,stack:equip.stack}});
+                        print({opportunity:'armor_drop',item_type:drop.item_type,outcome:swap.outcome??swap.error});
+                      }else if(picked&&use){
+                        const player=tool('get_state',{fields:['player']}).player;
+                        const consumed=tool('use_item',{slot:picked.slot,x:Math.floor(player.pos.x/16),y:Math.floor(player.pos.y/16),duration_ticks:30});
+                        print({opportunity:'buff_drop',item_type:drop.item_type,outcome:consumed.outcome??consumed.error});
+                      }
+                    }else print({opportunity:needed(drop)?'task_drop':'loot_drop',item_type:drop.item_type,outcome:result.outcome});
+                    return handled();
+                  }
+                }
+              }
+              if(!c.boss_present&&c.targets?.some(n=>n.attackable&&n.contact_damage>0
+                  &&n.weapons?.some(w=>w.slot>=10&&w.has_ammo&&w.mana_available))){
+                loadoutProgram??=tool('script_program',{operation:'get',name:'combat_loadout'});
+                const objective=tool('get_state',{fields:['codex_goal']}).codex_goal?.native?.objective;
+                const loadout=skill('combat_loadout',loadoutProgram.revision,{combat:c,instruction:objective,last_request:loadoutRequest});
+                loadoutRequest=loadout.request_id??loadoutRequest;
+              }
+              let destination=traveling?action.args:null;
+              if(useMinecart&&destination&&(destination.mode==null||destination.mode==='travel')
+                  &&c.rail_routes?.length&&!c.boss_present&&!c.targets?.some(n=>n.attackable&&n.contact_damage>0&&n.distance_tiles<5)
+                  &&!c.projectiles?.length&&Date.now()-lastRailAttempt>=5000){
+                const rail=c.rail_routes.find(r=>Math.abs(r.y-destination.y)<=8&&(destination.x-r.x)*r.direction>=r.ride_tiles+4);
+                if(rail){
+                  lastRailAttempt=Date.now();
+                  const rode=skill('minecart_travel',0,rail);
+                  print({decision:'minecart',route:rail,receipt:rode});
+                  return handled();
+                }
+              }
+              const construction=currentTool==='place_at'&&!action.args?.local;
+              if(construction)destination=action.args?.x!=null&&action.args?.y!=null
+                ?{x:action.args.x,y:action.args.y}:{x:Math.floor(p.pos.x/16),y:Math.floor(p.pos.y/16)};
+              const idle=['idle','fight'].includes(currentTool)
+                ||currentTool==='gather'&&action.phase==='observe_sources';
+              const close=c.targets?.filter(n=>n.attackable&&n.contact_damage>0&&n.distance_tiles<12)??[];
+              const simpleFight=c.defense_permitted&&close.length===1&&close[0].distance_tiles<=4
+                &&p.hp>4*close[0].contact_damage&&!c.projectiles?.length&&(c.fall_forecast?.damage??0)<=0
+                &&close[0].weapons.some(w=>w.slot<10&&!w.consumable&&w.mana_available&&w.has_ammo&&w.line_or_reach_passed
+                  &&(!c.preferred_weapon_type||c.contextual_weapon||c.preferred_weapon_type===w.type)
+                  &&Math.max(1,w.damage-Math.ceil((close[0].defense??0)/2))*2>=close[0].hp);
+              if(!idle)idleDestination=null;
+              if(!idle&&!destination)movementIntent=null;
+              if(simpleFight)movementIntent=null;
+              if(!simpleFight&&!c.boss_present&&(destination||idle)&&(c.targets?.some(n=>n.contact_damage>0&&n.distance_tiles<12)
+                  ||c.projectiles?.length||(c.fall_forecast?.damage??0)>0)){
+                if(idle) destination=idleDestination??={x:Math.floor(p.pos.x/16),y:Math.floor(p.pos.y/16)};
+                const useFeedback=(idle&&feedbackIdle&&currentTool!=='gather'||feedbackNavigation&&traveling)
+                  &&(c.targets?.some(n=>n.contact_damage>0)||c.projectiles?.length);
+                const selectedProgram=useFeedback?'feedback_combat':'joint_combat';
+                if(movementProgramName!==selectedProgram){
+                  movementProgram=tool('script_program',{operation:'get',name:selectedProgram});
+                  movementProgramName=selectedProgram;movementRequest=null;movementIntent=null;
+                }
+                const goal=tool('get_state',{fields:['codex_goal']}).codex_goal;
+                const intent=skill(selectedProgram,movementProgram.revision,{context:movementContext+':'+(idle?'idle:':'route:')+destination.x+':'+destination.y,
+                  destination,execution:action,allow_cover:!construction,allow_navigation:feedbackNavigation,
+                  instruction:goal?.native?.objective??'Continue the current task while staying alive.',last_request:movementRequest,intent:movementIntent});
+                movementRequest=intent.request_id??movementRequest;
+                movementIntent=intent.intent??null;
+                agentReview=intent.agent_review??null;
+              }
+              if(!c.boss_present&&event.goal?.status==='active'&&(progressPending||Date.now()-progressPollAt>=1000)){
+                progressPending=false;
+                progressPollAt=Date.now();
+                const s=tool('get_state',{fields:['task_plan','inventory_slots','equipment_slots']}),plan=s.task_plan;
+                if(plan?.status==='active'){
+                  const facts={objective:event.goal.objective,elapsed_seconds:event.goal.elapsed_seconds,previous_review_request:lastProgressReview,
+                    coordinates:'Player pos uses world pixels. Position conditions and navigation x/y use world tiles (16 pixels). x increases right and y down.',
+                    plan_revision:plan.revision,current_step:plan.current_step,player:p,execution:action,
+                    steps:plan.steps.map(({id,description,status,conditions,best_actual})=>({id,description,status,conditions,best_actual})),
+                    inventory:s.inventory_slots.filter(i=>i.type>0).map(({type,name,stack})=>({type,name,stack})),
+                    equipment:s.equipment_slots.filter(i=>i.slot<10&&i.type>0).map(({type,name,slot})=>({type,name,slot}))};
+                  const r=tool('jev_judge',{channel:'task_progress',context:'task-progress',interval_ms:10000,max_age_ms:30000,
+                    state:facts,questions:{response:{type:'choice',instructions:
+                      'Should the Agent revise the plan? Weigh actual progress, gear, remaining requirements, elapsed time and changes since the last review. A new review costs a slow reasoning step while execution continues.',
+                      criteria:{continue:'Continue execution or the existing review.',review:'New evidence warrants a change in preparation or recovery.'}}}});
+                  progressPending=r.in_flight??(r.status==='pending');
+                  if(r.status==='ready'&&r.request_id!==progressRequest){
+                    progressRequest=r.request_id;
+                    const choice=r.result.answers.response.choice;
+                    print({decision:'task_progress',request:r.request_id,choice,elapsed_seconds:r.input_state.elapsed_seconds,model_ms:r.result.elapsed_ms});
+                    if(choice==='review'&&r.input_state.plan_revision===plan.revision&&r.input_state.current_step===plan.current_step){
+                      lastProgressReview={elapsed_seconds:event.goal.elapsed_seconds,current_step:plan.current_step,plan_revision:plan.revision};
+                      agentReview={key:'task-progress:'+plan.current_step+':'+plan.revision,
+                        reason:'Reassess current preparation against the original objective and elapsed time',evidence:r.input_state};
+                    }
+                  }
+                }
+              }
+              const damageTick=c.recent_damage?.tick;
+              if(!allowRecall||c.boss_present||p.near_recall_destination||p.hp>p.max_hp*.30
+                  ||recallLanding&&Math.hypot(p.pos.x/16-recallLanding.x,p.pos.y/16-recallLanding.y)<=16
+                  ||damageTick==null||c.tick-damageTick>120||damageTick===recalledAfterDamage
+                  ||recallCompletedAt!=null&&damageTick<=recallCompletedAt) return handled();
               const s=tool('get_state',{fields:['player','inventory_slots','healing_items','codex_goal']});
               const recall=s.inventory_slots.find(i=>[50,2350,3199].includes(i.type)&&i.stack>0);
-              if(!recall||s.player.hp>s.player.max_hp*.75) return {handled:true};
-              const r=tool('jev_judge',{channel:'survival',context:'task-survival',interval_ms:500,max_age_ms:1000,
+              if(!recall||s.player.hp>s.player.max_hp*.30) return handled();
+              const r=tool('jev_judge',{channel:'survival',context:'task-survival:'+recallCompletedAt,interval_ms:500,max_age_ms:1000,
                 state:{objective:s.codex_goal?.native?.objective,elapsed_seconds:s.codex_goal?.host_wall_elapsed_seconds,
                   combat:c,player:s.player,healing_items:s.healing_items,terrain:tool('inspect_terrain',{radius:8}),recall,
                   coordinates:'Player positions are world pixels; enemy x/y and terrain cells are world tiles (16 pixels). Terrain rows start at terrain.origin; x right, y down.'},questions:{response:{type:'choice',
-                  instructions:'Should this player continue the current task or recall to survive the immediate threats? Respect the objective and death constraints. Recall uses the shown item and returns to spawn; the task resumes from there. Consider health, potion cooldown, incoming damage, terrain and escape options.',
-                  criteria:{continue:'Continue the task with current defense and movement.',recall:'Use the available recall item now to escape.'}}}});
-              if(r.status!=='ready'||r.request_id===survivalRequest) return {handled:true};
+                  instructions:'Choose whether to recall to spawn. Weigh health, potion cooldown, incoming damage, escape routes and the cost of returning to the task. Respect goal constraints.',
+                  criteria:{continue:'Keep moving and defending.',recall:'Recall now to survive.'}}}});
+              if(r.status!=='ready'||r.request_id===survivalRequest) return handled();
               survivalRequest=r.request_id;
+              if(r.input_state?.combat?.recent_damage?.tick!==damageTick) return handled();
               print({decision:'survival',request:r.request_id,choice:r.result.answers.response.choice,model_ms:r.result.elapsed_ms});
-              if(r.result.answers.response.choice==='recall') tool('use_item',{slot:recall.slot,
-                x:Math.floor(s.player.pos.x/16),y:Math.floor(s.player.pos.y/16),duration_ticks:120});
-              return {handled:true};
+              if(r.result.answers.response.choice==='recall'){
+                recalledAfterDamage=c.recent_damage.tick;
+                const x=Math.floor(s.player.pos.x/16),y=Math.floor(s.player.pos.y/16);
+                const used=tool('use_item',{slot:recall.slot,x,y,duration_ticks:120});
+                const after=used.state?.pos;
+                if(used.verified===true||!!after&&Math.hypot(after.x-x,after.y-y)>16){
+                  recallCompletedAt=tool('combat_assess',{fields:['tick']}).tick??c.tick;
+                  recallLanding=after??null;
+                }
+              }
+              return handled();
             });
             on('action_failed',event=>{
               const nav=event.result.last_result?.result?.navigation??event.result.navigation??event.result;
@@ -104,7 +909,7 @@ public sealed class ScriptLibrary
             return false;
             """);
         if (name == "recover_navigation") return Template(name,
-            "内置局部恢复技能，可直接调用revision=0。input含error、tile或traps、allow_trigger_removal。核对近身非实心接触伤害物或获准拆除的压力板，使用实际镐子并验证方块变化；retry只在修复验证后返回true。保存同名修订可替换实现，调用时取当前revision。",
+            "内置局部恢复技能，可直接调用revision=0。input含error、tile或traps、allow_trigger_removal。核对近身非实心接触伤害物或获准拆除的压力板，使用实际镐子并验证方块变化；retry只在修复验证后返回true。需要同名自定义实现时，用script_program get读取其revision。",
             """
             const contact=input.error==='navigation_contact_escape';
             const targets=contact?(input.tile?[input.tile]:[]):input.traps??[];
@@ -119,12 +924,20 @@ public sealed class ScriptLibrary
               if(!observed){
                 const checked=tool('opportunity_assess',{x:target.x,y:target.y});
                 if(checked.ok&&(!checked.target.has_tile||checked.target.tile_type!==target.type)) continue;
-                return {retry:false,reason:'hazard_evidence_changed'};
+                const atTarget=t=>t.x===target.x&&t.y===target.y;
+                if(!contact||!checked.ok||!Array.isArray(checked.direct_corridor_solid_cells)
+                  ||checked.direct_corridor_solid_cells.some(atTarget)
+                  ||!checked.hazards?.some(t=>atTarget(t)&&t.kind==='contact_damage'&&t.tile_type===target.type)
+                  ||checked.hazards.some(t=>atTarget(t)&&['falling_block','trap_tile','lava'].includes(t.kind)))
+                  return {retry:false,reason:'hazard_evidence_changed'};
               }
-              if(contact&&(!observed.touch_damage||observed.solid||observed.falling))
+              if(contact&&observed&&(!observed.touch_damage||observed.solid||observed.falling))
                 return {retry:false,reason:'hazard_evidence_changed'};
-              const result=tool('use_item',{slot:pick.slot,x:target.x,y:target.y,strict:true,duration_ticks:16});
-              if(result.error) return {retry:false,reason:result.error};
+              const action={slot:pick.slot,x:target.x,y:target.y,strict:true};
+              if(contact) action.duration_ticks=16;
+              else if(input.local_only) action.duration_ticks=60;
+              const result=tool('use_item',action);
+              if(('error' in result&&result.error)||result.outcome==='no_progress') return {retry:false,reason:result.error??result.reason??result.outcome};
               const checked=tool('opportunity_assess',{x:target.x,y:target.y});
               if(!checked.ok||checked.target.has_tile&&checked.target.tile_type===target.type)
                 return {retry:false,reason:'hazard_not_removed'};
@@ -201,9 +1014,11 @@ public sealed class ScriptLibrary
               if(choice!=='continue'&&(!plan||memo.last_forecast===f.id)) return {...memo,status:'awaiting_current_maneuver'};
               let result={outcome:'continue'};
               if(choice!=='continue'){
+                const previousForecast=memo.last_forecast;
                 memo.last_forecast=f.id;
                 result=tool('act',{steps:[{keys:['right'],until:{frames:1}}],
                   combat_candidate:{context:input.context,forecast_id:f.id,plan_id:plan.plan_id}});
+                if(result.status==='combat_preparing'){memo.last_forecast=previousForecast;return {...memo,status:result.status};}
               }
               print({decision:'maneuver',request:intent.request,choice,movement:plan?.movement,weapon_type:plan?.weapon_type,
                 decision_forecast_id:intent.decision_forecast_id,current_forecast_id:f.id,execution_forecast_id:result.execution_forecast_id,
@@ -363,40 +1178,180 @@ public sealed class ScriptLibrary
             return {registered:true};
             """);
         if (name == "joint_combat") return Template(name,
-            "单次tick的共享战斗决策。先将本示例保存为同名skill；joint_reactions传combat_skill_revision。input含context、destination、instruction、last_request及interval_ms/max_age_ms。候选后台计算，pending期间原动作继续。返回request_id和applied供调用者去重；宿主执行前核对轨迹，执行期间检测偏离。",
+            "内置即时防护决策，可直接调用revision=0；joint_reactions传combat_skill_revision。input含context、destination、instruction、last_request及interval_ms/max_age_ms；allow_cover:false可关闭施工候选。返回的intent可传入下一次调用，在原判断有效期内按当前物理候选续接；新判断、失效或拒绝时更新或清除。Jev联合选择移动、武器或掩护（侧墙、头顶挡块）；移动后台推演，掩护给出材料、格子、耗时及能截住的威胁，推演准备期间也可施工。放完逐格验证，当前动作保留掩护并在结束时释放保护。返回request_id、applied、choice和cover供去重及观察。",
             """
-            const c=tool('combat_assess',{radius:25,forecast:true,context:input.context,destination:input.destination});
+            const c=tool('combat_assess',{radius:25,terrain_radius:8,forecast:true,context:input.context,destination:input.destination});
             const f=c.forecast;
-            if(c.boss_present||f.status!=='ready'||f.plans.length<2) return {status:f.status,reason:f.reason};
-            if(!c.targets.some(n=>n.contact_damage>0)&&!c.projectiles.length) return {status:'no_threat'};
-            const criteria=Object.fromEntries(f.plans.map(p=>[p.id,{movement:p.movement,weapon_type:p.weapon_type}]));
-            const movements=f.movements.map(({engine_ms,roundtrip_ms,queue_ms,...m})=>m);
-            const weapons=[...new Map(c.targets.flatMap(n=>n.weapons).map(({line_or_reach_passed,...w})=>[w.type,w])).values()];
+            const movements=(f.movements??[]).map(({engine_ms,roundtrip_ms,queue_ms,...m})=>m);
+            const baseline=movements.find(m=>m.id==='follow_route');
+            const terrainTargets=new Set(c.targets.filter(n=>n.contact_damage>0&&!n.ignores_tiles).map(n=>n.who));
+            const coverChange=m=>{
+              const gained=[],lost=[];
+              for(const t of m?.exposure?.targets??[]){
+                if(!terrainTargets.has(t.who))continue;
+                const original=baseline?.exposure?.targets?.find(b=>b.who===t.who);
+                if(original?.end_terrain_line_clear===true&&t.end_terrain_line_clear===false)gained.push(t.who);
+                if(original?.end_terrain_line_clear===false&&t.end_terrain_line_clear===true)lost.push(t.who);
+              }
+              return {gained,lost};
+            };
+            const overlap=m=>(m.linear_threat_overlap?.npc_object_frames??0)+(m.linear_threat_overlap?.projectile_object_frames??0);
+            const usefulMove=movement=>{
+              const m=movements.find(candidate=>candidate.id===movement);
+              if(!baseline?.comparison_complete||!m?.comparison_complete||m.safe_landing!==true||m.damage>baseline.damage
+                ||m.hurt_events.length>baseline.hurt_events.length)return false;
+              const cover=coverChange(m);
+              return m.damage<baseline.damage||m.hurt_events.length<baseline.hurt_events.length||overlap(baseline)-overlap(m)>=2
+                ||cover.gained.length>cover.lost.length
+                ||f.prefix_source!=='idle_inputs'&&m.route_progress_tiles-baseline.route_progress_tiles>=1.5;
+            };
+            const plans=f.status==='ready'?f.plans.filter(p=>p.movement==='follow_route'||usefulMove(p.movement)):[];
+            const covers=input.allow_cover===false?[]:c.cover_candidates??[];
+            const baselineAction=f.prefix_source==='idle_inputs'
+              ?'No movement input in the sampled baseline. Selecting this only keeps or changes the weapon.'
+              :'Keep the movement input observed in the sampled baseline.';
+            if(c.boss_present||plans.length+covers.length<1) return {status:f.status,reason:f.reason};
+            if(!c.targets.some(n=>n.contact_damage>0)&&!c.projectiles.length&&(c.fall_forecast?.damage??0)<=0) return {status:'no_threat'};
+            const criteria={...(plans.length+covers.length<2||!plans.length?{keep_current:baselineAction}:{}),
+              ...Object.fromEntries(plans.map(p=>[p.id,{movement:p.movement,weapon_type:p.weapon_type,
+                terrain_cover:coverChange(movements.find(m=>m.id===p.movement)),
+                ...(p.movement==='follow_route'?{effect:baselineAction}:{})}])),
+              ...Object.fromEntries(covers.map(p=>[p.id,{build:p.action,side:p.side,cost:p.cost,item:p.item_name}]))};
+            const weapons=[...new Map(c.targets.flatMap(n=>n.weapons).map(
+              ({line_or_reach_passed,estimated_damage_after_defense,estimated_damage_per_second,...w})=>[w.type,w])).values()];
             const r=tool('jev_judge',{channel:'combat',context:input.context,interval_ms:input.interval_ms??750,
-              max_age_ms:input.max_age_ms??2000,state:{instruction:input.instruction??'',destination:input.destination,
+              max_age_ms:input.max_age_ms??2000,state:{instruction:input.instruction??'',destination:input.destination,execution:input.execution,
                 current_tick:c.tick,current_player_pixels:c.player,targets:c.targets.map(({weapons,...n})=>n),projectiles:c.projectiles,
                 sample_targets:f.sample_targets,sample_projectiles:f.sample_projectiles,
-                weapons,recent_damage:c.recent_damage,
+                weapons,recent_damage:c.recent_damage,terrain:c.terrain,fall_forecast:c.fall_forecast,
                 forecast_id:f.id,sample_tick:f.sample_tick,age_frames:f.age_frames,sample_player_pixels:f.sample_player,
                 comparison_frames:f.comparison_frames,
                 scope:f.scope,known_route_frames:f.known_route_frames,prefix_source:f.prefix_source,walk_intent:f.walk_intent,
-                movements,plans:f.plans},
+                control_contract:{movement_intention_max_age_ms:input.max_age_ms??2000,fresh_physics_before_each_execution:true},
+                movements,plans,covers},
               questions:{response:{type:'choice',instructions:
-                'Which available movement and weapon combination best avoids incoming damage while carrying out state.instruction?',criteria}}});
-            if(r.status==='pending'||r.request_id===input.last_request) return {status:r.status};
-            const record={decision:'combat',request:r.request_id,request_age_ms:r.request_age_ms,ready_wait_ms:r.ready_wait_ms,model_ms:r.result.elapsed_ms};
-            if(r.status==='failed'){
-              print({...record,error:r.result.error});return {request_id:r.request_id,error:r.result.error};
+                'Which immediate movement, weapon or cover construction best prevents damage while advancing state.instruction? Compare estimated_player_damage and recent_damage with current HP. Check whether a weapon can hit the recent attacker before exposing the player again. Each weapon plan lists reachable targets by who and estimated damage per hit and per second after that target\'s defense and the weapon\'s armor penetration. Weapon type 0 continues movement with automatic combat selection. Prefer existing terrain cover when incoming hits would be costly. terrain_cover.gained and lost list enemies whose sight lines change compared with continuing. Weigh that exposure alongside movement and landing outcomes, usable attacks and progress. Check which threats a new wall would actually block and how long it takes. Mobile enemies can go around cover. Movement and weapon intent may continue within control_contract using fresh physics. fall_forecast uses its stated assumptions.',criteria},
+                attention:{type:'choice',instructions:
+                  'Do the available controls suffice to make useful progress, or should the Agent revise equipment or terrain preparation? Current actions continue during review. Consider the task, incoming damage, weapon reach, ammo and the measured candidate outcomes.',
+                  criteria:{continue:'Continue with current preparation and control.',
+                    ranged_weapon:'Ask the Agent to obtain a practical ranged attack with usable ammunition for enemies beyond melee reach.',
+                    equipment:'Ask the Agent to improve or equip the available loadout, armor or supplies.',
+                    terrain:'Ask the Agent to change local terrain or the approach plan to make progress.'}}}});
+            const move=(plan,forecast)=>tool('act',{steps:[{keys:['right'],until:{frames:1}}],combat_candidate:{
+              context:input.context,forecast_id:forecast,plan_id:plan.id}});
+            const failed=r.status==='failed';
+            if(failed&&r.request_id!==input.last_request)
+              print({decision:'combat',request:r.request_id,error:r.result.error,model_ms:r.result.elapsed_ms});
+            if(failed||r.status==='pending'||r.status==='ready'&&r.request_id===input.last_request){
+              const request=failed?r.request_id:input.last_request;
+              const prior=input.intent;
+              const continued=prior?.context===input.context&&Date.now()<prior.expires
+                ?plans.find(p=>p.id===prior.choice&&p.movement!=='follow_route'&&p.movement_available):null;
+              if(!continued)return {status:r.status,intent:null,...(failed?{request_id:request,error:r.result.error}:{})};
+              const applied=move(continued,f.id);
+              if(applied.status==='combat_preparing')return {status:applied.status,request_id:request,intent:prior,applied:false};
+              print({decision:'combat',request,choice:continued.id,retained:true,status:r.status,
+                action:applied.error??applied.outcome,execution_forecast_id:applied.execution_forecast_id});
+              return {status:r.status,request_id:request,choice:continued.id,retained:true,
+                applied:!applied.error,error:applied.error??null,intent:applied.error?null:prior};
             }
-            const plan=r.input_state.plans.find(p=>p.id===r.result.answers.response.choice);
+            const record={decision:'combat',request:r.request_id,request_age_ms:r.request_age_ms,ready_wait_ms:r.ready_wait_ms,model_ms:r.result.elapsed_ms};
+            const choice=r.result.answers.response.choice;
+            const cover=r.input_state.covers?.find(p=>p.id===choice);
+            const plan=r.input_state.plans.find(p=>p.id===choice);
+            const intent=plan?.movement_available&&plan.movement!=='follow_route'?{
+              context:input.context,choice,expires:Date.now()+Math.max(0,(input.max_age_ms??2000)-(r.request_age_ms??0))}:null;
+            const attention=r.result.answers.attention?.choice;
+            const agentReview=attention&&attention!=='continue'?{
+              key:attention+':'+(attention!=='terrain'?weapons.map(w=>w.type+':'+w.has_ammo).sort().join(',')
+                :input.context+':'+c.targets.map(n=>n.who+':'+n.type).join(',')),
+              reason:attention==='ranged_weapon'?'Prepare a practical ranged attack and usable ammunition':'Decision model requests '+attention+' preparation',
+              evidence:{choice:attention,request_id:r.request_id,instruction:input.instruction,tick:c.tick,player:c.player,
+                weapons:weapons.map(({type,name,damage,has_ammo,mana_available})=>({type,name,damage,has_ammo,mana_available})),
+                targets:c.targets.map(({who,type,name,hp,contact_damage,distance_tiles})=>({who,type,name,hp,contact_damage,distance_tiles})),
+                terrain:c.terrain?{origin:c.terrain.origin,rows:c.terrain.rows,legend:c.terrain.legend,player_bounds:c.terrain.player_bounds}:null,
+                selected_plan:plan,model_ms:r.result.elapsed_ms}}:null;
             let applied;
-            if(!plan?.movement_available) applied={error:'landing_unresolved'};
-            else if(plan.movement==='follow_route') applied=plan.weapon_type>0?tool('set_combat',{weapon_type:plan.weapon_type}):{};
-            else applied=tool('act',{steps:[{keys:['right'],until:{frames:1}}],combat_candidate:{
-              context:input.context,forecast_id:r.input_state.forecast_id,plan_id:plan.id}});
-            print({...record,choice:r.result.answers.response.choice,action:applied.error??applied.outcome??'follow_route',
+            if(cover){
+              const fresh=tool('combat_assess',{radius:25,fields:['cover_candidates']}).cover_candidates?.find(p=>p.id===cover.id);
+              if(!fresh) applied={error:'cover_candidate_changed'};
+              else{
+                const built=tool('place_at',fresh.action);
+                const verified=built.ok===true&&built.placed===fresh.cost&&built.cells?.length===fresh.cost
+                  &&built.cells.every((cell,i)=>cell.verified===true&&cell.world?.[0]===fresh.action.x
+                    &&cell.world?.[1]===fresh.action.y+i*fresh.action.step_y);
+                applied=verified?{outcome:'cover_built',protections:built.cells.map(c=>c.mining_protection).filter(Boolean)}
+                  :{error:built.error??'cover_not_verified',reason:built.outcome};
+              }
+            }
+            else if(choice==='keep_current') applied={};
+            else if(!plan?.movement_available) applied={error:'landing_unresolved'};
+            else if(!plans.some(p=>p.id===choice&&p.movement_available)) applied={error:'combat_candidate_changed'};
+            else if(plan.movement==='follow_route') applied=plan.weapon_type>0
+              &&(!c.preferred_weapon_type||c.contextual_weapon)?tool('set_combat',{weapon_type:plan.weapon_type,contextual_weapon:true}):{};
+            else applied=move(plan,r.input_state.forecast_id);
+            if(applied.status==='combat_preparing')return {status:applied.status,request_id:r.request_id,intent,applied:false,agent_review:agentReview};
+            print({...record,choice:r.result.answers.response.choice,action:applied.error??applied.outcome??'follow_route',applied:!applied.error,
               reason:applied.reason,decision_forecast_id:applied.decision_forecast_id,execution_forecast_id:applied.execution_forecast_id});
-            return {request_id:r.request_id,applied:!applied.error,weapon_type:plan?.weapon_type,error:applied.error??null};
+            return {request_id:r.request_id,applied:!applied.error,choice,cover:cover?.id,outcome:applied.outcome,
+              weapon_type:plan?.weapon_type,error:applied.error??null,intent:applied.error?null:intent,
+              agent_review:applied.outcome==='cover_built'&&attention==='terrain'?null:agentReview};
+            """);
+        if (name == "opportunity_decision") return Template(name,
+            "Evaluate a detected travel opportunity in the background. Task drops trade travel time and survivable damage for progress, and can be retained while threats pass.",
+            """
+            const {scene,opportunity,assessment,config,context,last,loot,primary}=input;
+            const {player,targets,projectiles,fall_forecast}=scene.combat;
+            const threat=loot?JSON.stringify([projectiles.map(p=>p.type).sort(),targets.map(n=>n.who).sort(),
+              primary,scene.destination?.x,scene.destination?.y,player.max_hp,
+              projectiles.some(p=>p.damage>=player.hp)||targets.some(n=>n.contact_damage>=player.hp)]):null;
+            if(loot&&opportunity.deferred===threat) return {};
+            let decisionState;
+            const choice={type:'choice',instructions:'Is this opportunity worth collecting on this journey, given the resource goals, route and threats?',
+              criteria:{take:'Collect this opportunity within the approach budget, then resume.',pass:'Continue the journey and release this opportunity.'}};
+            const questions={response:choice};
+            if(loot){
+              const facts=tool('get_state',{fields:['player','buffs','healing_items']});
+              const enemies=targets.map(({weapons,...enemy})=>({...enemy,weapons:weapons.filter(w=>w.has_ammo&&w.mana_available)
+                .sort((a,b)=>b.estimated_damage_per_second-a.estimated_damage_per_second).slice(0,2)}));
+              decisionState={instruction:scene.instruction,destination:scene.destination,primary_tool:primary,opportunity,assessment,risk_revision:threat,
+                remaining:opportunity.resource.count-(opportunity.point.inventory_count??0),
+                player:{...player,defense:facts.player?.defense,potion_delay_ticks:facts.player?.potion_delay_ticks,
+                  buffs:facts.buffs,healing_items:facts.healing_items},enemies,projectiles,fall_forecast,
+                units:'Positions in tiles, velocities in tiles per second. Projectile damage is raw before mitigation. Detour distance is straight-line geometry.'};
+              choice.instructions='Choose the best immediate action. A needed item is worth a reasonable detour and survivable damage. Consider recovery and death costs. If the primary tool is idle, there is no ongoing action to protect. A separate question decides whether to retain the item.';
+              choice.criteria.take='Collect the item now, then resume the primary route.';
+              choice.criteria.pass='Keep executing the primary action if active. Otherwise stay available for other work.';
+              questions.lethal_now={type:'noul',instructions:'Would collecting now expose this player to a credible lethal hit or sequence before they could retreat or heal? Consider health, mitigation, observed threats and terrain.'};
+              questions.worth_returning={type:'noul',instructions:'Should the player keep this needed item as a pending pickup if they continue the primary action now? Evaluate its value and return effort after current shots pass or health improves. A temporary danger alone does not make the item disposable.'};
+            } else decisionState={...scene,opportunity,assessment,resources:config.resources,
+              collection_budget:{approach_tiles:config.max_detour_tiles,extra_distance_tiles:config.max_detour_tiles},
+              inventory:tool('get_state',{fields:['inventory_counts']}).inventory_counts};
+            const r=tool('jev_judge',{channel:'opportunity',context,state:decisionState,questions,
+              interval_ms:config.decision_interval_ms??750,max_age_ms:config.decision_max_age_ms??2000});
+            if(r.status==='pending'||r.request_id===last) return {};
+            if(r.status==='failed'){
+              print({decision:'opportunity',request:r.request_id,error:r.result.error});
+              return {request:r.request_id};
+            }
+            const action=r.result.answers.response.choice,lethal=r.result.answers.lethal_now?.noul;
+            const worthReturning=r.result.answers.worth_returning?.noul;
+            const sampledRisk=r.input_state?.risk_revision;
+            if(loot&&sampledRisk!=null&&sampledRisk!==threat){
+              print({decision:'opportunity',request:r.request_id,choice:action,worth_returning:worthReturning,action:'refresh_risk'});
+              return {request:r.request_id,deferred:worthReturning>.5?sampledRisk:undefined};
+            }
+            const readyToReturn=loot&&primary==='idle'&&opportunity.deferred!=null&&worthReturning>.5;
+            const take=(action==='take'||readyToReturn)&&!(lethal>.5);
+            const defer=!take&&worthReturning>.5;
+            print({decision:'opportunity',request:r.request_id,choice:action,lethal_now:lethal,worth_returning:worthReturning,
+              action:defer?'retain':take?'collect':'pass',request_age_ms:r.request_age_ms,model_ms:r.result.elapsed_ms});
+            if(loot&&take&&opportunity.point.generation!=null){
+              const {who,generation,item_type}=opportunity.point;
+              const point=tool('nearby_drops',{radius:60}).drops.find(d=>d.who===who&&d.generation===generation&&d.item_type===item_type);
+              return {request:r.request_id,take:Boolean(point),point};
+            }
+            return defer?{request:r.request_id,deferred:threat}:{request:r.request_id,take};
             """);
         if (name is "reactive_travel" or "task_reactions" or "decision_travel" or "decision_reactions" or "joint_reactions") return Template(name,
             "task_reactions和decision_reactions注册整趟任务策略，目的地从event.execution的实际导航读取；travel版本另需destination并执行单段导航。input包含resources（item_type/count/tile_type/tile_name及可选frame_x/frame_y）、weapon_order、trash_types/drop_types、max_detour_tiles、health_reserve、contact_pass_types、allow_trigger_removal。decision版本默认启用weapon/movement/opportunity三维后台判断，decisions数组可单独启停作对照；instruction给当前意图，decision_interval_ms、decision_max_age_ms和decision_max_displacement_tiles调整更新及应用条件。判断期间原动作继续，只有执行具体干预才暂停并恢复。print记录每次采用的request_id、选择、耗时和动作结果。资源来源提前查证，策略源码可随现场修改。",
@@ -439,11 +1394,11 @@ public sealed class ScriptLibrary
               return skill('inventory_space',program.revision,{protected_types:[...protectedTypes],
                 trash_types:config.trash_types,drop_types:config.drop_types});
             };
-            const worthwhile=(point,event)=>{
+            const worthwhile=(point,event,overrideBudget=false)=>{
               const destination=event.execution?.tool==='nav_to'?event.execution.args:config.destination;
               const a=tool('opportunity_assess',{x:point.x,y:point.y,...(destination?{destination}:{})});
-              if(!a.ok||a.approach_direct_distance>config.max_detour_tiles
-                  ||destination&&(a.route_relation?.extra_direct_distance??Infinity)>config.max_detour_tiles) return false;
+              if(!a.ok||!overrideBudget&&(a.approach_direct_distance>config.max_detour_tiles
+                  ||destination&&(a.route_relation?.extra_direct_distance??Infinity)>config.max_detour_tiles)) return false;
               return !blockedDetour(a,point)&&(approvedOpportunity||!a.hazards.some(h=>h.on_direct_corridor&&['lava','falling_block','trap_tile'].includes(h.kind)));
             };
             const blockedDetour=(assessment,point)=>assessment.hazards?.find(h=>h.kind==='trap_tile'
@@ -455,7 +1410,7 @@ public sealed class ScriptLibrary
                 opportunities.set('resource:'+resource.item_type+':'+point.x+':'+point.y,{resource,point,drop});
                 return handled();
               }
-              if(actual>=resource.count||!worthwhile(point,event)) return handled();
+              if(actual>=resource.count||!worthwhile(point,event,drop&&approvedOpportunity)) return handled();
               if(!makeSpace()) return {handled:false,reason:'inventory_policy_needs_review'};
               const target={item_type:resource.item_type,count:Math.min(resource.count,actual+1)};
               if(!drop){
@@ -539,14 +1494,14 @@ public sealed class ScriptLibrary
               if(dimensions.has('weapon')&&encounter){
                 const weapons=new Map();
                 for(const target of combat.targets) for(const weapon of target.weapons)
-                  if(target.attackable&&weapon.has_ammo&&weapon.mana_available&&weapon.line_or_reach_passed) weapons.set(weapon.type,weapon);
+                  if(target.attackable&&weapon.has_ammo&&weapon.mana_available&&weapon.line_or_reach_passed) weapons.set(weapon.type,weapon.name);
                 if(weapons.size===1){
                   const type=weapons.keys().next().value;
                   if(type!==decisionWeapon&&!tool('set_combat',{weapon_type:type}).error) decisionWeapon=type;
                 }else if(weapons.size>1){
-                  const criteria=Object.fromEntries([...weapons].map(([type,{line_or_reach_passed,...weapon}])=>['weapon_'+type,weapon]));
+                  const criteria=Object.fromEntries([...weapons].map(([type,name])=>['weapon_'+type,name]));
                   const r=judge('weapon',decisionContext,scene,
-                    'Which available weapon best handles these enemies while the player continues the journey?',criteria);
+                    'Which weapon best supports travel? Compare reachable targets and their post-defense DPS in combat.targets.',criteria);
                   if(r){
                     const type=Number(r.result.answers.response.choice.slice(7));
                     if(!weapons.has(type)) accept('weapon',r,'discarded_weapon_unavailable');
@@ -621,30 +1576,32 @@ public sealed class ScriptLibrary
                   print({opportunity:id,outcome:'deferred',reason:'trap_at_target',hazard:blockedDetour(assessment,opportunity.point)});
                   opportunities.delete(id);activeOpportunity=null;
                 }
-                else if(assessment.approach_direct_distance<=25){
+                else if(opportunity.drop||assessment.approach_direct_distance<=25){
                   activeOpportunity=id;
+                  if(opportunity.drop&&event.execution?.tool==='nav_to') opportunity.resume=destination;
                   let take=opportunity.take;
                   if(dimensions.has('opportunity')){
                     if(take==null){
-                    const r=judge('opportunity',decisionContext+':'+id,{...scene,opportunity,assessment,resources:config.resources,
-                      collection_budget:{approach_tiles:config.max_detour_tiles,extra_distance_tiles:config.max_detour_tiles},
-                      inventory:state(['inventory_counts']).inventory_counts},
-                      'Is this opportunity worth collecting when passing nearby on this journey, given the resource goals, route, threats and inventory? Collection starts within collection_budget.',
-                      {take:'Collect this opportunity when within the approach budget, then resume the journey.',pass:'Continue the journey and leave this opportunity.'});
-                    if(r){
-                      accept('opportunity',r,r.result.answers.response.choice);
-                      take=opportunity.take=r.result.answers.response.choice==='take';
-                    }
+                      const r=skill('opportunity_decision',0,{scene,opportunity,assessment,config,context:decisionContext+':'+id,
+                        last:usedDecisions.opportunity,loot:opportunity.drop,primary:event.execution?.tool});
+                      if(r.request) usedDecisions.opportunity=r.request;
+                      if(r.deferred) opportunity.deferred=r.deferred;
+                      if(r.point) opportunity.point=r.point;
+                      take=opportunity.take=r.take;
                     }
                   } else if(assessment.approach_direct_distance<=config.max_detour_tiles) take=worthwhile(opportunity.point,event);
-                  if(take&&assessment.approach_direct_distance>config.max_detour_tiles) take=null;
+                  if(take&&!opportunity.drop&&assessment.approach_direct_distance>config.max_detour_tiles) take=null;
                   if(take!=null){opportunities.delete(id);activeOpportunity=null;}
                   if(take){
                     approvedOpportunity=true;
                     try {
                       if(opportunity.chest){
                         if(makeSpace()) tool('collect_treasure',{x:opportunity.point.x,y:opportunity.point.y});
-                      } else collect(opportunity.resource,opportunity.point,opportunity.drop,event);
+                      } else {
+                        const gathered=collect(opportunity.resource,opportunity.point,opportunity.drop,event);
+                        if(gathered.result==='enough'&&event.execution?.tool==='idle'&&opportunity.resume)
+                          tool('nav_to',opportunity.resume);
+                      }
                     } finally {approvedOpportunity=false;}
                     return handled();
                   }
@@ -668,8 +1625,33 @@ public sealed class ScriptLibrary
             try { return step('travel',()=>tool('nav_to',config.destination)); }
             finally { tool('set_combat',{auto_attack:originalCombat.auto_attack,weapon_type:originalCombat.combat_weapon_type}); }
             """);
+        if (name == "hunt_drops") return Template(name,
+            "刷怪掉落材料时用这个技能。传target:{item_type,count,npc_types}及可选site:{x,y}、biome_flag、depth_flag、source_area。进区后优先捡目标掉落，再接近实际刷出的敌人并攻击。没有敌人或掉落时返回新证据。Hunt observed enemies and collect the specified drop.",
+            """
+            const {target,site,biome_flag,depth_flag,source_area}=input??{};
+            if(!target||!Array.isArray(target.npc_types)||target.npc_types.length===0)
+              return {error:'verified_npc_sources_required'};
+            const fields=['player','depth','inventory_counts'];
+            let state=tool('get_state',{fields});
+            const enough=s=>(s.inventory_counts[target.item_type]??0)>=target.count;
+            const inArea=s=>(!biome_flag||s.player.biome_flags[biome_flag]===true)&&(!depth_flag||s.depth[depth_flag]===true);
+            if(enough(state))return {status:'collected',count:state.inventory_counts[target.item_type]};
+            if(site&&(!inArea(state)||!biome_flag&&!depth_flag)){
+              const approach=tool('nav_to',{x:site.x,y:site.y,mode:'travel'});
+              if(!approach.done)return {status:'needs_review',reason:'hunting_site_unreached',approach};
+              state=tool('get_state',{fields});
+            }
+            if(!inArea(state))return {status:'needs_review',reason:'wrong_hunting_biome_or_depth',
+              biome:state.player.biome_flags,depth:state.depth};
+            const result=tool('gather',{targets:[target],source_area,approach_observed_enemies:true});
+            const count=tool('get_state',{fields:['inventory_counts']}).inventory_counts[target.item_type]??0;
+            return {status:count>=target.count?'collected':result.outcome==='source_unavailable'?'no_target':'needs_review',count,needed:target.count,
+              outcome:result.outcome,
+              reason:result.outcome==='source_unavailable'?'no_observed_enemy_or_drop':result.error??result.outcome,
+              last_outcome:result.last_result?.result?.outcome,actions:result.actions};
+            """);
         if (name == "gather_route") return Template(name,
-            "参数化采集与来源暂时不可见的续接示例。保存后通过skill调用，input包含gather_args和当前世界查证的waypoints（最多8项，每项x/y及可选mode/source_area）。先收集当前位置可用来源，未达到真实库存目标且当前来源耗尽时，立即前往下一个预备位置并继续；其他失败保留证据交回。DAG按真实条件完成验收。",
+            "内置参数化采集技能，可直接调用revision=0。input含gather_args及最多8项已观察的waypoints。每项可以只给source_area，由gather接近目标，或给x/y及可选mode/source_area，先导航再采集。可传inventory_policy作为inventory_space的输入，背包满时腾位并重试当前来源。当前来源耗尽或无法到达时切换到下一项，按实际库存验收。",
             """
             const config=typeof input==='undefined'?null:input;
             if(!config?.gather_args?.targets||!Array.isArray(config.waypoints)||config.waypoints.length>8)
@@ -682,23 +1664,40 @@ public sealed class ScriptLibrary
             };
             let args=config.gather_args;
             const visited=[];
-            for(let index=0;index<=config.waypoints.length;index++){
+            let index=0;
+            while(true){
               const current=counts();
               if(current.every(t=>t.actual>=t.wanted)) return {status:'collected',counts:current,visited};
-              const result=tool('gather',args);
+              let result=tool('gather',args);
+              if(result.outcome==='inventory_full'&&config.inventory_policy
+                &&skill('inventory_space',0,{...config.inventory_policy,
+                  protected_types:[...(config.inventory_policy.protected_types??[]),...targets.map(t=>t.item_type)]}))
+                result=tool('gather',args);
               if(result.outcome==='enough'){
                 const actual=counts();
                 if(actual.every(t=>t.actual>=t.wanted)) return {status:'collected',counts:actual,visited};
                 return {status:'needs_review',reason:'inventory_changed',counts:actual,result};
               }
-              if(!['source_unavailable','source_area_exhausted'].includes(result.outcome))
+              if(!['source_unavailable','source_area_exhausted','navigation_no_progress'].includes(result.outcome))
                 return {status:'needs_review',reason:'collection_blocked',result,visited};
-              const point=config.waypoints[index];
-              if(!point) return {status:'needs_review',reason:'prepared_sources_exhausted',result,visited};
-              const travel=tool('nav_to',{x:point.x,y:point.y,mode:point.mode??'travel'});
-              if(travel.done!==true) return {status:'needs_review',reason:'approach_blocked',travel,visited};
-              visited.push({x:point.x,y:point.y});
-              args={...config.gather_args,source_area:point.source_area};
+              while(true){
+                const point=config.waypoints[index++];
+                if(!point) return {status:'needs_review',reason:'prepared_sources_exhausted',result,visited};
+                if(Number.isInteger(point.x)&&Number.isInteger(point.y)){
+                  const travel=tool('nav_to',{x:point.x,y:point.y,mode:point.mode??'travel'});
+                  if(travel.error==='navigation_goal_isolated'||travel.error==='navigation_incomplete'
+                    &&['no_progress','no_route'].includes(travel.outcome)){
+                    visited.push({x:point.x,y:point.y,error:travel.error,outcome:travel.outcome,reason:travel.reason});
+                    continue;
+                  }
+                  if(travel.done!==true) return {status:'needs_review',reason:'approach_blocked',travel,visited};
+                  visited.push({x:point.x,y:point.y});
+                }else if(point.source_area){
+                  visited.push({source_area:point.source_area});
+                }else throw new Error('waypoint needs coordinates or an observed source_area');
+                args={...config.gather_args,source_area:point.source_area};
+                break;
+              }
             }
             """);
         if (name == "recover_pressure_plate") return Template(name,
@@ -796,7 +1795,7 @@ public sealed class ScriptLibrary
             return {status:'collected_route_resumed',collection:result.result,route:resumed};
             """);
         if (name == "use_life_crystals") return Template(name,
-            "保存原模板后，通过skill(name,revision,{target_health,gather_args},key)传入本次目标与可选采集配置。入参采用当前世界已查证的来源和区域。所属DAG后台节点连续采集、使用生命水晶并核对永久生命；每颗使用后继续下一颗，采集需要审阅时返回证据。仅使用背包水晶时提供target_health即可。",
+            "内置生命水晶技能，可直接调用revision=0，通过skill(name,revision,{target_health,gather_args},key)传入目标与可选采集配置。入参采用当前世界已查证的来源和区域。所属DAG后台节点连续采集、使用生命水晶并核对永久生命；每颗使用后继续下一颗，采集需要审阅时返回证据。仅使用背包水晶时提供target_health即可。",
             """
             const config = typeof input==='undefined'?null:input;
             if(!config||!Number.isInteger(config.target_health)||config.target_health<100||config.target_health>400)
@@ -808,19 +1807,16 @@ public sealed class ScriptLibrary
               if(!crystal){
                 if(!config.gather_args) return {status:'missing_crystals',permanent_health:state.permanent_max_health,target:config.target_health};
                 const collection=tool('gather',config.gather_args);
-                if(collection.outcome!=='enough') return {status:'needs_review',collection,permanent_health:state.permanent_max_health};
                 state=observe();
+                if(state.permanent_max_health>=config.target_health) break;
                 crystal=state.inventory_slots.find(i=>i.type===29&&i.stack>0);
+                if(!crystal&&collection.outcome!=='enough') return {status:'needs_review',collection,permanent_health:state.permanent_max_health};
                 if(!crystal) return {status:'needs_review',reason:'collection_inventory_changed',collection};
               }
               const before=state.permanent_max_health;
-              step('use_at_health_'+before,()=>{
-                const r=tool('use_item',{slot:crystal.slot,x:Math.floor(state.player.pos.x/16),y:Math.floor(state.player.pos.y/16),duration_ticks:30});
-                if(r.error||r.verified!==true) throw new Error(JSON.stringify(r));
-                return {outcome:r.outcome,verified:r.verified};
-              });
+              const use=tool('use_item',{slot:crystal.slot,x:Math.floor(state.player.pos.x/16),y:Math.floor(state.player.pos.y/16),duration_ticks:30});
               state=observe();
-              if(state.permanent_max_health<=before) return {status:'needs_review',reason:'permanent_health_did_not_increase',before,actual:state.permanent_max_health};
+              if(state.permanent_max_health<=before) return {status:'needs_review',reason:'permanent_health_did_not_increase',before,actual:state.permanent_max_health,use};
             }
             return {status:'target_met',permanent_health:state.permanent_max_health,next:'Verify permanent_health DAG condition'};
             """);
@@ -894,6 +1890,7 @@ public sealed class ScriptLibrary
             if (File.Exists(path))
             {
                 var entry = JsonNode.Parse(File.ReadAllText(path)).AsObject();
+                entry["callable"] = true;
                 string runtime = Path.Combine(directory, "runtime", name + ".json");
                 if (includeRuntime && File.Exists(runtime)) entry["runtime"] = JsonNode.Parse(File.ReadAllText(runtime));
                 return entry;
@@ -931,10 +1928,16 @@ public sealed class ScriptLibrary
     public JsonArray Callable()
     {
         lock (gate)
-            return new JsonArray(new[] { "recover_navigation", "inventory_space", "travel_intent" }.Concat(Directory.Exists(directory)
+            return new JsonArray(BuiltIns.Concat(Directory.Exists(directory)
                 ? Directory.EnumerateFiles(directory, "*.json").Select(Path.GetFileNameWithoutExtension)
                 : Enumerable.Empty<string>()).Distinct().OrderBy(name => name)
-                .Select(name => (JsonNode)Get(name, includeRuntime: false)).ToArray());
+                .Select(name =>
+                {
+                    var program = Get(name, includeRuntime: false);
+                    if (program["revision"].GetValue<int>() > 0 && BuiltIns.Contains(name))
+                        program["builtin_code"] = Example(name)["code"].DeepClone();
+                    return (JsonNode)program;
+                }).ToArray());
     }
 
     public void RecordCalls(JsonArray calls, string world)

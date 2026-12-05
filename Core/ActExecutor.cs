@@ -14,7 +14,7 @@ namespace TerraBlind
 	// plus invariant_broken for a declared invariant that snapped.
 	public class ActStep
 	{
-		public bool Left, Right, Up, Down, Jump, UseItem, UseTile, Throw, Hook, Mount;
+		public bool Left, Right, Up, Down, Jump, UseItem, UseTile, Throw, Hook, Mount, AutoSelect;
 		public int Slot = -1;                 // 0-57; backpack slots get swapped into the hotbar
 		public bool HasCursor;
 		public int CurDx, CurDy;              // cursor offset in tiles from the ORIGIN CELL
@@ -58,6 +58,14 @@ namespace TerraBlind
 
 		public static string Outcome = "idle";           // idle running done no_progress timeout invariant_broken bad_request
 		public static bool IsActive => _steps != null;
+		internal static bool AllowsBossDodge(Player player)
+		{
+			if (_steps == null) return false;
+			var step = _steps[_i];
+			return step.UseItem && step.UntilKind == "frames" && !step.UseTile && !step.Throw
+				&& !step.Hook && !step.Mount && !step.AutoSelect && step.InvKind.Length == 0
+				&& CombatLoadout.Usable(player.HeldItem);
+		}
 		private static readonly List<string> _why = new();
 
 		public static void Start(List<ActStep> steps, int timeoutFrames)
@@ -144,6 +152,24 @@ namespace TerraBlind
 
 			_stepFrames++; _totalFrames++;
 			if (_totalFrames > _timeout) { Finish("timeout"); return; }
+			if (s.HasCursor)
+			{
+				long x = (long)(s.CursorFrozen ? _frozenCx : OriginCx(p)) + s.CurDx;
+				long y = (long)(s.CursorFrozen ? _frozenCy : OriginCy(p)) + s.CurDy;
+				if (x < 0 || x >= Main.maxTilesX || y < 0 || y >= Main.maxTilesY)
+				{
+					_why.Add($"cursor_out_of_world: ({x},{y}); at and rel are tile offsets from the player's origin");
+					Finish("no_progress");
+					return;
+				}
+				_curWx = (int)x; _curWy = (int)y;
+			}
+			if (s.InvKind.Length > 0 && CheckInv(p, s.InvKind) != s.InvWant)
+			{
+				_why.Add("invariant_" + s.InvKind);
+				Finish("invariant_broken");
+				return;
+			}
 
 			// SLOT, selectedItem only holds 0-9, so a backpack slot must be swapped into the hotbar first (same trick
 			// as ItemUseCoordinator: prefer an empty hotbar slot, else displace slot 0).
@@ -165,13 +191,7 @@ namespace TerraBlind
 			// CURSOR, resolve the target cell and point the mouse at its centre. "rel" recomputes the origin every
 			// frame (the aim follows the player, e.g. always 4 above the feet while climbing); "at" uses the origin
 			// frozen at step start (the aim stays on one world cell while the player moves).
-			if (s.HasCursor)
-			{
-				int ox = s.CursorFrozen ? _frozenCx : OriginCx(p);
-				int oy = s.CursorFrozen ? _frozenCy : OriginCy(p);
-				_curWx = ox + s.CurDx; _curWy = oy + s.CurDy;
-				Cursor.AimTile(_curWx, _curWy);
-			}
+			if (s.HasCursor) Cursor.AimTile(_curWx, _curWy);
 
 			// KEYS, written raw into the vanilla control fields. controlDown here is the real platform fall-through
 			// (Player.cs `bool fallThrough = controlDown`), instant, no hold timer involved.
@@ -184,6 +204,7 @@ namespace TerraBlind
 			if (s.Throw) p.controlThrow = true;
 			if (s.Hook) p.controlHook = true;
 			if (s.Mount) p.controlMount = true;
+			if (s.AutoSelect) p.controlTorch = true;
 
 			if (s.UseItem && (p.itemAnimation == 0 || p.HeldItem.channel))
 			{
@@ -191,16 +212,6 @@ namespace TerraBlind
 				if (p.itemAnimation == 0) _times++;
 			}
 			ActionObservation.RecordInput(p);
-
-			// INVARIANT, a declared fact that must hold for the step to make sense. Break it and stop AT ONCE with a
-			// full report, instead of flailing until the stall window expires. This is "stuck must be structurally
-			// impossible": the failure is detected by construction, not by waiting for a timeout.
-			if (s.InvKind.Length > 0 && CheckInv(p, s.InvKind) != s.InvWant)
-			{
-				_why.Add("invariant_" + s.InvKind);
-				Finish("invariant_broken");
-				return;
-			}
 
 			int prog = Progress(p, s);
 			if (Satisfied(p, s, prog)) { Advance(); return; }
@@ -308,19 +319,7 @@ namespace TerraBlind
 			}
 		}
 
-		// Main.tileRope covers every rope variant (Rope/Vine/Silk/Web/Chain), so this stays right without an ID list.
-		private static bool OnRope(Player p)
-		{
-			int cx = OriginCx(p), cy = OriginCy(p);
-			for (int dy = 0; dy <= 1; dy++)
-			{
-				int y = cy + dy;
-				if (!InBounds(cx, y)) continue;
-				var t = Main.tile[cx, y];
-				if (t.HasTile && Main.tileRope[t.TileType]) return true;
-			}
-			return false;
-		}
+		private static bool OnRope(Player p) => p.pulley;
 
 		// WHY, the executor's mechanical self-check when a step stalls. Every entry is a directly testable world fact,
 		// never a guess. The LLM reads these plus the raw scene below and works out the fix itself; that's the whole

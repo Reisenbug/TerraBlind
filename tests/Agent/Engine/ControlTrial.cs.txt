@@ -1,13 +1,20 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Linq;
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Xna.Framework;
 using MonoMod.Cil;
 using Terraria;
+using Terraria.DataStructures;
+using Terraria.GameInput;
+using Terraria.GameContent.Tile_Entities;
 using Terraria.ID;
 using Terraria.ModLoader;
 using Terraria.IO;
@@ -15,21 +22,205 @@ using TerraBlind;
 
 namespace Engine;
 
+public sealed class HostedProjectileProbe : GlobalProjectile
+{
+    internal static bool Enabled => Environment.GetEnvironmentVariable("TB_HOSTED_PROJECTILES") == "1";
+    internal static int Target = -1, Type, LocalPlayer, Overlaps, Damage;
+
+    public override bool IsLoadingEnabled(Mod mod) => Enabled;
+
+    public override bool PreAI(Projectile projectile)
+    {
+        if (HostedBot.Player?.whoAmI == projectile.owner && projectile.type == Type && Target >= 0)
+        {
+            LocalPlayer = Main.myPlayer;
+            if (projectile.Hitbox.Intersects(Main.npc[Target].Hitbox)) Overlaps++;
+        }
+        return true;
+    }
+
+    public override void OnHitNPC(Projectile projectile, NPC target, NPC.HitInfo hit, int damageDone)
+    {
+        if (HostedBot.Player?.whoAmI == projectile.owner && projectile.type == Type && target.whoAmI == Target)
+            Damage += damageDone;
+    }
+}
+
+public sealed class HostedCheckAccessorySlot : ModAccessorySlot
+{
+    public override bool IsLoadingEnabled(Mod mod) => Environment.GetEnvironmentVariable("TB_HOSTED_MULTI_CHECK") == "1"
+        || Environment.GetEnvironmentVariable("TB_HOSTED_SAVE_CHECK") == "1";
+}
+
+sealed class HostedInputProbe : Terraria.UI.UIState
+{
+    public int Actor = -1;
+    public override void Update(GameTime gameTime)
+    {
+        Actor = Main.myPlayer;
+        base.Update(gameTime);
+    }
+}
+
 public sealed class ControlTrial : ModSystem
 {
     readonly ConcurrentQueue<Action> queue = new();
+    bool hostedBotCheck, pilotLeft, pilotInventory;
+    string[] hostedKeys = Array.Empty<string>();
+    Point? hostedUiPointer;
+    string hostedUiState = "UISpawnState";
+    bool hostedUiPressed;
+    int hostedUiPlayer = -1;
+    int hostedSparkDustPeak;
     bool enabled, started, opened, finished;
+    bool explorationPauseTrial, resumeExploration;
+    string explorationObjective;
+    int explorationInputFrames;
+    int explorationWoodReserve, woodSinceReport;
+    double explorationWorldTime;
     int frames, sandX, floor, sandPickAttempts;
+    int interactionNpc = -1;
+    int additionalResident = -1;
+    Dictionary<int, Vector2> residentPositions;
+    readonly HashSet<int> residentTeleports = new();
+    bool observeShimmer, playerEnteredShimmer;
+    int shimmerFrame = -1;
+    JsonArray shaftFrames, shaftPicks;
+    JsonArray honeyFrames;
+    JsonArray gravityFrames;
+    JsonArray featherDescentFrames;
+    readonly HashSet<int> soulMobs = new();
+    Action spawnSoulMobs;
+    JsonArray cartFrames;
     Task trial;
 
     public override void Load()
     {
         enabled = !Main.dedServ && Terraria.Program.LaunchParameters.ContainsKey("-agentcontrolcheck");
-        if (enabled) { IL_Main.DoUpdate += Focus; On_Main.Update += OpenWorld; On_Player.PickTile += ObservePick; }
+        hostedBotCheck = enabled && (Environment.GetEnvironmentVariable("TB_HOSTED_BOT_CHECK") == "1"
+            || Environment.GetEnvironmentVariable("TB_HOSTED_MULTI_CHECK") == "1");
+        if (hostedBotCheck)
+        {
+            On_PlayerInput.UpdateInput += ApplyPilotInput;
+            MonoModHooks.Add(typeof(Terraria.UI.UserInterface).GetMethod(nameof(Terraria.UI.UserInterface.Update)),
+                (UiUpdateHook)ApplyPilotClick);
+        }
+        explorationPauseTrial = enabled && Environment.GetEnvironmentVariable("TB_EXPLORATION_PAUSE_CHECK") == "1";
+        if (explorationPauseTrial)
+        {
+            explorationObjective = Environment.GetEnvironmentVariable("TB_EXPLORATION_OBJECTIVE");
+            resumeExploration = explorationObjective != null && Environment.GetEnvironmentVariable("TB_EXPLORATION_REUSE_PLAYER") == "1";
+            if (int.TryParse(Environment.GetEnvironmentVariable("TB_EXPLORATION_WOOD_RESERVE"), out int wood))
+                explorationWoodReserve = Math.Clamp(wood, 0, 9999);
+        }
+        if (explorationPauseTrial && explorationObjective == null) On_PlayerInput.UpdateInput += CheckExplorationPauseInput;
+        if (enabled && Environment.GetEnvironmentVariable("TB_NATIVE_PRIMITIVES") == "1")
+            PrimitiveBindingProbe.Binding = KeybindLoader.RegisterKeybind(Mod, "PrimitiveInputProbe", "F10");
+        if (enabled)
+        {
+            if (explorationObjective == null) IL_Main.DoUpdate += Focus;
+            On_Main.Update += OpenWorld;
+            On_Player.PickTile += ObservePick;
+        }
     }
-    public override void Unload() { if (enabled) { IL_Main.DoUpdate -= Focus; On_Main.Update -= OpenWorld; On_Player.PickTile -= ObservePick; } }
+    public override void Unload()
+    {
+        if (hostedBotCheck) On_PlayerInput.UpdateInput -= ApplyPilotInput;
+        if (explorationPauseTrial && explorationObjective == null) On_PlayerInput.UpdateInput -= CheckExplorationPauseInput;
+        if (enabled)
+        {
+            if (explorationObjective == null) IL_Main.DoUpdate -= Focus;
+            On_Main.Update -= OpenWorld;
+            On_Player.PickTile -= ObservePick;
+        }
+    }
+
+    public override void PostUpdateDusts()
+    {
+        if (!HostedProjectileProbe.Enabled || HostedProjectileProbe.Type != ProjectileID.WandOfSparkingSpark
+            || HostedBot.Player is not { } bot) return;
+        int nearby = Main.dust.Count(dust => dust.active && dust.type == DustID.Torch && dust.noGravity
+            && Vector2.DistanceSquared(dust.position, bot.Center) < 200 * 200);
+        hostedSparkDustPeak = Math.Max(hostedSparkDustPeak, nearby);
+    }
+
+    public override void PostUpdateItems()
+    {
+        if (HostedProjectileProbe.Enabled && HostedProjectileProbe.Type == ProjectileID.WandOfSparkingSpark)
+            Main.screenPosition = Main.LocalPlayer.position - new Vector2(Main.screenWidth, Main.screenHeight) / 2;
+    }
+
+    void ApplyPilotInput(On_PlayerInput.orig_UpdateInput original)
+    {
+        original();
+        if (pilotLeft) PlayerInput.Triggers.Current.KeyStatus["Left"] = true;
+        if (pilotInventory) PlayerInput.Triggers.Current.KeyStatus["Inventory"] = true;
+        foreach (string key in hostedKeys) PlayerInput.Triggers.Current.KeyStatus[key] = true;
+    }
+
+    delegate void UiUpdate(Terraria.UI.UserInterface ui, GameTime time);
+    delegate void UiUpdateHook(UiUpdate original, Terraria.UI.UserInterface ui, GameTime time);
+
+    void ApplyPilotClick(UiUpdate original, Terraria.UI.UserInterface ui, GameTime time)
+    {
+        if (hostedUiPointer is not { } pointer || ui.CurrentState?.GetType().Name != hostedUiState)
+        {
+            original(ui, time);
+            return;
+        }
+        hostedUiPlayer = Main.myPlayer;
+        var input = (Main.mouseX, Main.mouseY, Main.mouseLeft, Main.mouseLeftRelease);
+        (Main.mouseX, Main.mouseY, Main.mouseLeft, Main.mouseLeftRelease) = (pointer.X, pointer.Y, hostedUiPressed, hostedUiPressed);
+        try { original(ui, time); }
+        finally { (Main.mouseX, Main.mouseY, Main.mouseLeft, Main.mouseLeftRelease) = input; }
+    }
+
+    void CheckExplorationPauseInput(On_PlayerInput.orig_UpdateInput original)
+    {
+        original();
+        if (Main.gameMenu || !Main.LocalPlayer.active || finished) return;
+        try
+        {
+            const string key = "DragonLens/Pause";
+            var pressed = PlayerInput.Triggers.JustPressed.KeyStatus;
+            switch (++explorationInputFrames)
+            {
+                case 30:
+                    Check(pressed.ContainsKey(key), "dragonlens_pause_key_unregistered");
+                    pressed[key] = true;
+                    break;
+                case 31:
+                    Check(FreezeSystem.IsFrozen, "dragonlens_did_not_pause");
+                    explorationWorldTime = Main.time;
+                    break;
+                case 45:
+                    Check(FreezeSystem.IsFrozen && Main.time == explorationWorldTime, "world_advanced_during_pause");
+                    pressed[key] = true;
+                    break;
+                case 50:
+                    Check(!FreezeSystem.IsFrozen && Main.time != explorationWorldTime, "world_did_not_resume");
+                    Check(JevCombat.HasKey, "jev_credential_not_found");
+                    var text = Terraria.Localization.Language.GetTextValue("Mods.TerraBlind.Exploration.Paused");
+                    Check(text.StartsWith("Exploration paused.", StringComparison.Ordinal), "pause_english_localization_missing: " + text);
+                    Console.WriteLine("EXPLORATION_PAUSE_COMPLETE dragonlens=true frozen_frames=14 resumed=true english_localized=true jev_key_loaded=true");
+                    File.WriteAllText(Path.Combine(Main.SavePath, "agent-engine-result.json"), "{\"ok\":true}");
+                    finished = true;
+                    break;
+            }
+        }
+        catch (Exception error)
+        {
+            Console.WriteLine("EXPLORATION_PAUSE_FAILED " + error);
+            File.WriteAllText(Path.Combine(Main.SavePath, "agent-engine-result.json"),
+                new JsonObject { ["ok"] = false, ["detail"] = error.Message }.ToJsonString());
+            finished = true;
+        }
+    }
+
     void ObservePick(On_Player.orig_PickTile original, Player player, int x, int y, int power)
     {
+        if (shaftPicks != null && player == Main.LocalPlayer)
+            shaftPicks.Add(new JsonArray(x, y));
         if (started && player == Main.LocalPlayer && x >= sandX && x < sandX + 4 && y >= floor - 7 && y < floor)
         {
             sandPickAttempts++;
@@ -42,10 +233,20 @@ public sealed class ControlTrial : ModSystem
         original(game, time);
         if (opened || Main.menuMode != 0) return;
         opened = true;
+        if (explorationObjective != null) Concessions.Enabled = false;
         if (Terraria.Social.SocialAPI.Cloud != null) Terraria.Social.SocialAPI.Cloud.EnabledByDefault = false;
         WorldGen.clearWorld();
         WorldFile.GetAllMetadata(Path.Combine(Main.SavePath, "Worlds", "Checks.wld"), false).SetAsActive();
-        var file = PlayerFileData.CreateAndSave(new Player { name = "Control trial" });
+        var player = new Player { name = "Control trial" };
+        if (explorationObjective != null)
+        {
+            player.inventory[0] = new Item(ItemID.CopperShortsword);
+            player.inventory[1] = new Item(ItemID.CopperPickaxe);
+            player.inventory[2] = new Item(ItemID.CopperAxe);
+        }
+        var file = resumeExploration
+            ? Player.LoadPlayer(Path.Combine(Main.SavePath, "Players", "Control_trial.plr"), false)
+            : PlayerFileData.CreateAndSave(player);
         Check(!file.IsCloudSave && file.Path.StartsWith(Main.SavePath, StringComparison.Ordinal), "player_not_isolated");
         Player.LoadPlayer(file.Path, false).SetAsActive();
         WorldGen.playWorld();
@@ -64,6 +265,26 @@ public sealed class ControlTrial : ModSystem
         return result.Task;
     }
     static void Check(bool valid, string message) { if (!valid) throw new Exception(message); }
+    void RefillExplorationWood(Player player)
+    {
+        int missing = explorationWoodReserve - player.CountItem(ItemID.Wood);
+        if (missing <= 0) return;
+        var items = player.inventory.Take(50);
+        var stack = items.FirstOrDefault(item => item.type == ItemID.Wood && item.stack < item.maxStack)
+            ?? items.FirstOrDefault(item => item.IsAir);
+        if (stack == null) return;
+        int before = stack.IsAir ? 0 : stack.stack;
+        if (stack.IsAir) stack.SetDefaults(ItemID.Wood);
+        int added = Math.Min(missing, stack.maxStack - before);
+        if (added <= 0) return;
+        stack.stack = before + added;
+        woodSinceReport += added;
+        if (frames == 0 || woodSinceReport >= 25)
+        {
+            Console.WriteLine($"EXPLORATION_WOOD_REFILL added={woodSinceReport} inventory={player.CountItem(ItemID.Wood)} target={explorationWoodReserve}");
+            woodSinceReport = 0;
+        }
+    }
     static async Task<JsonObject> Call(string tool, JsonObject args)
     {
         var result = JsonNode.Parse(await AgentTools.Execute(tool, args, default)).AsObject();
@@ -79,12 +300,88 @@ public sealed class ControlTrial : ModSystem
     public override void PostUpdateEverything()
     {
         if (!enabled || finished) return;
-        Main.soundVolume = Main.musicVolume = Main.ambientVolume = 0;
+        if (explorationObjective == null) Main.soundVolume = Main.musicVolume = Main.ambientVolume = 0;
         Main.autoPause = false;
+        if (explorationPauseTrial)
+        {
+            if (explorationObjective != null && explorationWoodReserve > 0 && !Main.gameMenu
+                && Main.LocalPlayer is { active: true, dead: false } suppliedPlayer)
+                RefillExplorationWood(suppliedPlayer);
+            if (explorationObjective != null && !Main.gameMenu && Main.LocalPlayer.active && ++frames == 90)
+            {
+                if (!resumeExploration)
+                {
+                    Check(Main.LocalPlayer.CountItem(ItemID.Starfury) == 0, "exploration_starfury_in_starting_inventory");
+                    Check(Main.LocalPlayer.CountItem(ItemID.CopperShortsword) > 0
+                        && Main.LocalPlayer.CountItem(ItemID.CopperPickaxe) > 0 && Main.LocalPlayer.CountItem(ItemID.CopperAxe) > 0,
+                        "exploration_missing_copper_starter_gear");
+                    Console.WriteLine("EXPLORATION_STARTING_GEAR copper_sword_pick_axe=true starfury=false");
+                }
+                else Console.WriteLine($"EXPLORATION_PLAYER_RESTORED hp={Main.LocalPlayer.statLife} max_hp={Main.LocalPlayer.statLifeMax}");
+                Config.I.AgentEnabled = true;
+                Config.I.AiClient = false;
+                Config.I.AgentUseCodex = true;
+                Config.I.AgentFreezeWhileThinking = false;
+                Lighting.Mode = Terraria.Graphics.Light.LightMode.Retro;
+                NativeAgent.Submit("/goal " + explorationObjective);
+                Console.WriteLine("EXPLORATION_OBJECTIVE_SUBMITTED");
+            }
+            return;
+        }
         while (queue.TryDequeue(out var work)) work();
         if (Main.gameMenu || !Main.LocalPlayer.active) return;
         frames++;
-        foreach (var npc in Main.npc) npc.active = false;
+        if (featherDescentFrames != null)
+        {
+            var p = Main.LocalPlayer;
+            featherDescentFrames.Add(new JsonObject { ["tick"] = frames, ["x"] = p.Center.X,
+                ["bottom"] = p.Bottom.Y, ["vx"] = p.velocity.X, ["vy"] = p.velocity.Y, ["hp"] = p.statLife,
+                ["up"] = p.controlUp, ["right"] = p.controlRight, ["buff"] = p.HasBuff(BuffID.Featherfall),
+                ["gravity"] = p.gravDir, ["gravitation"] = p.HasBuff(BuffID.Gravitation) });
+        }
+        if (gravityFrames != null)
+        {
+            var p = Main.LocalPlayer;
+            gravityFrames.Add(new JsonObject { ["frame"] = frames, ["x"] = p.position.X, ["y"] = p.position.Y,
+                ["gravity"] = p.gravDir, ["gravitation_buff"] = p.HasBuff(BuffID.Gravitation), ["chest"] = p.chest });
+        }
+        if (honeyFrames != null)
+        {
+            var p = Main.LocalPlayer;
+            honeyFrames.Add(new JsonObject { ["frame"] = frames, ["hp"] = p.statLife,
+                ["bucket"] = p.inventory[0].type, ["wet"] = p.honeyWet, ["buff"] = p.HasBuff(BuffID.Honey) });
+        }
+        if (shaftFrames != null)
+        {
+            var p = Main.LocalPlayer;
+            shaftFrames.Add(new JsonObject { ["frame"] = frames, ["center_x"] = p.Center.X,
+                ["top"] = p.Top.Y, ["bottom"] = p.Bottom.Y, ["grapples"] = p.grapCount,
+                ["vy"] = p.velocity.Y });
+        }
+        if (observeShimmer)
+        {
+            var p = Main.LocalPlayer;
+            playerEnteredShimmer |= p.shimmerWet || p.shimmering;
+            if (shimmerFrame < 0 && Main.item.Any(item => item.active && item.type == ItemID.Wood && item.shimmered))
+                shimmerFrame = frames;
+        }
+        if (cartFrames != null && cartFrames.Count < 3600)
+        {
+            var p = Main.LocalPlayer;
+            cartFrames.Add(new JsonObject { ["frame"] = frames, ["x"] = p.position.X, ["y"] = p.position.Y,
+                ["vx"] = p.velocity.X, ["vy"] = p.velocity.Y, ["cart"] = p.mount.Active && p.mount.Cart,
+                ["track"] = p.onTrack, ["up"] = p.controlUp, ["jump"] = p.controlJump, ["featherfall"] = p.HasBuff(BuffID.Featherfall),
+                ["mushrooms"] = p.CountItem(ItemID.GlowingMushroom) });
+        }
+        foreach (var npc in Main.npc)
+            if (npc.whoAmI != interactionNpc && npc.whoAmI != additionalResident && !soulMobs.Contains(npc.whoAmI)) npc.active = false;
+            else if (residentPositions != null && npc.active)
+            {
+                if (residentPositions.TryGetValue(npc.whoAmI, out var previous) && Vector2.Distance(previous, npc.Center) > 128)
+                    residentTeleports.Add(npc.whoAmI);
+                residentPositions[npc.whoAmI] = npc.Center;
+            }
+        spawnSoulMobs?.Invoke();
         if (!started && frames >= 60)
         {
             started = true;
@@ -102,11 +399,168 @@ public sealed class ControlTrial : ModSystem
             File.WriteAllText(Path.Combine(Main.SavePath, "agent-engine-result.json"),
                 new JsonObject { ["ok"] = !trial.IsFaulted, ["detail"] = trial.Exception?.GetBaseException().ToString() ?? "control takeover verified" }.ToJsonString());
             finished = true;
+            if (HostedProjectileProbe.Enabled) Main.instance.Exit();
         }
     }
 
     async Task Run()
     {
+        if (HostedProjectileProbe.Enabled)
+        {
+            await CheckHostedProjectileDamage();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("TB_HOSTED_SAVE_CHECK") == "1")
+        {
+            await CheckHostedSave();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("TB_HOSTED_MULTI_CHECK") == "1")
+        {
+            await CheckHostedGroup();
+            return;
+        }
+        if (hostedBotCheck)
+        {
+            await CheckHostedBot();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("TB_FEATHER_DESCENT_CHECK") == "1")
+        {
+            await PotionNavigationComparison(gravity: false);
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("TB_GRAVITY_ASCENT_CHECK") == "1")
+        {
+            await PotionNavigationComparison(gravity: true);
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("TB_CASEBOOK_ORECHAIN") == "1")
+        {
+            await TaskCaseOreChain();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("TB_CASEBOOK_ALTARS") == "1")
+        {
+            await TaskCaseAltars();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("TB_CASEBOOK_SOULS") == "1")
+        {
+            await TaskCaseSouls();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("TB_CASEBOOK_REFORGE") == "1")
+        {
+            await TaskCaseReforge();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("TB_CASEBOOK_SKY") == "1")
+        {
+            await TaskCaseSky();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("TB_CASEBOOK_HONEY") == "1")
+        {
+            await TaskCaseHoney();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("TB_CASEBOOK_SHAFT") == "1")
+        {
+            await TaskCaseShaft();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("TB_CASEBOOK_GRAPPLE") == "1")
+        {
+            await TaskCaseGrapple();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("TB_CASEBOOK_SHIMMER") == "1")
+        {
+            await TaskCaseShimmer();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("TB_CASEBOOK_RESIDENCY") == "1")
+        {
+            await TaskCaseResidency();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("TB_CASEBOOK_RAIL") == "1")
+        {
+            await TaskCaseRail();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("TB_CASEBOOK_CART") == "1")
+        {
+            await TaskCaseCart();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("TB_CASEBOOK_STORAGE") == "1")
+        {
+            await TaskCaseStorage();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("TB_CASEBOOK_HOUSE") == "1")
+        {
+            await TaskCaseHouse();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("TB_WORLD_INTERACT") == "1")
+        {
+            await WorldInteractions();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("TB_SOCIAL_INTERACTIONS") == "1")
+        {
+            await SocialInteractions();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("TB_CONSTRUCTION_GUARD") == "1")
+        {
+            await ConstructionAndGuard();
+            return;
+        }
+        string containerMode = Environment.GetEnvironmentVariable("TB_CONTAINER_CHAIN");
+        if (containerMode is "script" or "live" or "combo")
+        {
+            await ContainerChain(containerMode);
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("TB_NATIVE_PRIMITIVES") == "1")
+        {
+            await NativePrimitives();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("TB_CURSOR_INPUT_CHECK") == "1")
+        {
+            await CheckCursorInput();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("TB_BRIDGE_CLEARANCE_CHECK") == "1")
+        {
+            await CheckBridgeClearance();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("TB_TOOL_REACH_CHECK") == "1")
+        {
+            await CheckToolReach();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("TB_FALLING_DESTINATION_CHECK") == "1")
+        {
+            await CheckFallingDestination();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("TB_CONTEXTUAL_WEAPON_CHECK") == "1")
+        {
+            await CheckContextualWeapon();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("TB_HUNT_DROPS_CHECK") == "1")
+        {
+            await CheckHuntDrops();
+            return;
+        }
         await OnMain(() =>
         {
             Config.I.AgentEnabled = true; Config.I.AiClient = false;
@@ -119,6 +573,7 @@ public sealed class ControlTrial : ModSystem
             p.inventory[0].SetDefaults(ItemID.CopperPickaxe);
             p.inventory[1].SetDefaults(ItemID.Starfury);
             p.inventory[2].SetDefaults(ItemID.DirtBlock); p.inventory[2].stack = 999;
+            p.inventory[3].SetDefaults(ItemID.Wood); p.inventory[3].stack = 50;
             p.selectedItem = 0;
             int x = (int)p.Center.X / 16;
             floor = (int)p.Bottom.Y / 16 + 3; sandX = x + 4;
@@ -133,6 +588,7 @@ public sealed class ControlTrial : ModSystem
             p.position = new Vector2(x * 16, floor * 16 - p.height); p.velocity = Vector2.Zero;
             p.fallStart = p.fallStart2 = (int)p.position.Y / 16;
             Console.WriteLine($"CONTROL_FIXTURE sand=({sandX},{floor - 7})..({sandX + 3},{floor - 1}) player={p.position}");
+            Console.WriteLine($"CONTROL_MATERIALS platform_slot={NavCoordinator.FindPlatformSlot(p)} wood={p.inventory[3].stack} dirt={p.inventory[2].stack}");
             return true;
         });
         var action = await Call("action_start", new JsonObject { ["tool"] = "nav_to",
@@ -180,6 +636,10 @@ public sealed class ControlTrial : ModSystem
             ["behaviors"] = new JsonArray("mining"), ["reason"] = "do not undermine this sand wall",
             ["region"] = new JsonObject { ["x"] = sandX, ["y"] = floor - 7, ["width"] = 4, ["height"] = 7 } });
         Check(localVeto["status"]?.ToString() == "ready", "local excavation veto not ready");
+        var crafted = await Call("craft_into_inventory", new JsonObject { ["name"] = "WoodPlatform", ["amount"] = 20, ["control_claim"] = claimId });
+        Check(crafted["ok"]?.ToString() == "true", "could not prepare platforms for the alternate route");
+        await OnMain(() =>
+        { Check(NavCoordinator.FindPlatformSlot(Main.LocalPlayer) >= 0, "crafted platforms absent from real inventory"); return true; });
         await Call("control", new JsonObject { ["operation"] = "release", ["id"] = claimId });
         int picksBeforeResume = await OnMain(() => sandPickAttempts);
         var retried = await Call("nav_to", new JsonObject { ["x"] = sandX + 8, ["y"] = floor - 1 }).WaitAsync(TimeSpan.FromSeconds(60));
@@ -197,6 +657,2761 @@ public sealed class ControlTrial : ModSystem
         Console.WriteLine("CONTROL_REGION_ASSERTIONS original_destination_reached=true rejected_excavation_not_repeated=true navigation_enabled=true");
     }
 
+    async Task PotionNavigationComparison(bool gravity)
+    {
+        int x = Main.spawnTileX + 100, top = Main.spawnTileY + 80, shelf = top + (gravity ? -18 : 27);
+        string report = gravity ? "gravity-ascent.json" : "feather-descent.json";
+        int potionType = gravity ? ItemID.GravitationPotion : ItemID.FeatherfallPotion;
+        int buffType = gravity ? BuffID.Gravitation : BuffID.Featherfall;
+        var comparisons = new JsonArray();
+        foreach (bool withPotion in new[] { false, true })
+        {
+            await OnMain(() =>
+            {
+                Config.I.AgentEnabled = true; Config.I.AiClient = false;
+                Config.I.AgentFreezeWhileThinking = false;
+                NativeAgent.Stop(); AgentTools.NewTask(); Halt.All(); Manual.On = false; Concessions.Enabled = false;
+                VanillaNavBridge.Enabled = true;
+                for (int tx = x - 35; tx <= x + 74; tx++)
+                for (int row = top - (gravity ? 40 : 16); row <= top + 49; row++)
+                {
+                    var tile = Main.tile[tx, row]; tile.ClearEverything();
+                    if (row >= top + 45 || tx <= x && row >= top || tx >= x + 23 && row >= shelf
+                        || gravity && (row <= top - 38 || row >= top))
+                        tile.ResetToType(TileID.Stone);
+                }
+                var p = Main.LocalPlayer;
+                p.ClearBuff(buffType);
+                p.gravDir = 1;
+                foreach (var item in p.inventory) item.TurnToAir();
+                if (withPotion) p.inventory[0].SetDefaults(potionType);
+                p.position = new Vector2((x - 3) * 16, top * 16 - p.height);
+                p.velocity = Vector2.Zero;
+                p.fallStart = p.fallStart2 = (int)p.position.Y / 16;
+                p.statLife = p.statLifeMax = p.statLifeMax2 = 100;
+                p.selectedItem = 0;
+                return true;
+            });
+            await DelayFrames(15);
+            if (withPotion)
+            {
+                var potion = await Call("use_item", new JsonObject { ["slot"] = 0, ["x"] = x - 3, ["y"] = top - 1 });
+                Check(potion["verified"]?.GetValue<bool>() == true && await OnMain(() => Main.LocalPlayer.HasBuff(buffType)),
+                    "navigation_test_potion_not_consumed");
+            }
+            await OnMain(() => { featherDescentFrames = new JsonArray(); return true; });
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(22));
+            JsonObject route;
+            try
+            {
+                route = JsonNode.Parse(await AgentTools.Execute("nav_to", new JsonObject
+                    { ["x"] = x + 27, ["y"] = shelf - 1, ["mode"] = "stand" }, deadline.Token)).AsObject();
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+            { route = new JsonObject { ["outcome"] = "probe_time_limit" }; }
+            var result = await OnMain(() =>
+            {
+                var samples = featherDescentFrames; featherDescentFrames = null;
+                var firstLanding = samples.FirstOrDefault(sample => sample["x"].GetValue<float>() >= (x + 23) * 16
+                    && Math.Abs(sample["bottom"].GetValue<float>() - shelf * 16) < 1
+                    && sample["gravity"].GetValue<float>() > 0 && sample["vy"].GetValue<float>() == 0);
+                Halt.All(); VanillaNavBridge.Reset();
+                return new JsonObject { ["potion"] = withPotion, ["route"] = route, ["frames"] = samples.Count,
+                    ["featherfall"] = !gravity && withPotion,
+                    ["up_frames"] = samples.Count(s => s["up"].GetValue<bool>()),
+                    ["inverted_frames"] = samples.Count(s => s["gravity"].GetValue<float>() < 0),
+                    ["min_bottom"] = samples.Min(s => s["bottom"].GetValue<float>()),
+                    ["final_gravity"] = samples[^1]["gravity"].DeepClone(),
+                    ["right_frames"] = samples.Count(s => s["right"].GetValue<bool>()),
+                    ["min_hp"] = samples.Min(s => s["hp"].GetValue<int>()),
+                    ["max_x"] = samples.Max(s => s["x"].GetValue<float>()),
+                    ["first_shelf_landing"] = firstLanding?.DeepClone(), ["samples"] = samples };
+            });
+            var summary = result.DeepClone().AsObject(); summary.Remove("samples");
+            Console.WriteLine((gravity ? "GRAVITY_ASCENT_RESULT " : "FEATHER_DESCENT_RESULT ") + summary.ToJsonString());
+            comparisons.Add(result);
+            File.WriteAllText(Path.Combine(Main.SavePath, report), new JsonObject
+            {
+                ["shelf_x"] = x + 23, ["shelf_y"] = shelf, ["trials"] = comparisons.DeepClone()
+            }.ToJsonString());
+        }
+    }
+
+    async Task<JsonObject> RunTaskCase(string id, JsonObject inputs)
+    {
+        string path = Environment.GetEnvironmentVariable("TB_TASK_CASEBOOK");
+        var bundle = JsonNode.Parse(File.ReadAllText(path)).AsObject();
+        string template = bundle[id]?.GetValue<string>() ?? throw new Exception("Unknown task case: " + id);
+        var result = await Call("run_script", new JsonObject
+            { ["code"] = template.Replace("\"__TB_FIXTURE__\"", inputs.ToJsonString()) });
+        Console.WriteLine($"TASK_CASE {id} " + (result["value"]?.ToJsonString() ?? result["detail"]?.ToString()));
+        return result;
+    }
+
+    async Task TaskCaseOreChain()
+    {
+        bool stocked = Environment.GetEnvironmentVariable("TB_CASEBOOK_ORECHAIN_STOCKED") == "1";
+        var veins = stocked
+            ? new[] { (10, 3, TileID.Cobalt), (16, 3, TileID.Mythril), (22, 3, TileID.Adamantite) }
+            : new[] { (10, 17, TileID.Cobalt), (30, 35, TileID.Mythril), (68, 83, TileID.Adamantite) };
+        var site = await OnMain(() =>
+        {
+            Config.I.AgentEnabled = true; Config.I.AiClient = false;
+            NativeAgent.Stop(); AgentTools.NewTask(); Halt.All(); Manual.On = false; Concessions.Enabled = false;
+            Main.hardMode = true;
+            var p = Main.LocalPlayer;
+            int x = (int)p.Center.X / 16, y = (int)p.Bottom.Y / 16 + 4;
+            for (int tx = x - 8; tx <= x + 152; tx++)
+            for (int row = y - 9; row <= y + 5; row++)
+            {
+                var tile = Main.tile[tx, row];
+                tile.ClearEverything();
+                if (row >= y) tile.ResetToType(TileID.Stone);
+            }
+            foreach (var (first, width, type) in veins)
+                for (int tx = x + first; tx < x + first + width; tx++)
+                for (int row = y - (stocked ? 4 : 6); row <= y - 4; row++)
+                    Main.tile[tx, row].ResetToType(type);
+            WorldGen.Place3x2(x - 3, y - 1, TileID.Furnaces);
+            WorldGen.PlaceTile(x - 1, y - 1, TileID.Anvils, mute: true);
+            p.position = new Vector2(x * 16, y * 16 - p.height);
+            p.velocity = Vector2.Zero;
+            p.fallStart = p.fallStart2 = (int)p.position.Y / 16;
+            foreach (var item in p.inventory) item.TurnToAir();
+            p.inventory[0].SetDefaults(ItemID.MoltenPickaxe);
+            p.inventory[1].SetDefaults(ItemID.Hellforge);
+            if (stocked)
+            {
+                p.inventory[2].SetDefaults(ItemID.CobaltOre); p.inventory[2].stack = 42;
+                p.inventory[3].SetDefaults(ItemID.MythrilOre); p.inventory[3].stack = 97;
+                p.inventory[4].SetDefaults(ItemID.AdamantiteOre); p.inventory[4].stack = 243;
+            }
+            return (X: x, Y: y);
+        });
+        JsonObject At(int offset) => new() { ["x"] = site.X + offset, ["y"] = site.Y - 1 };
+        JsonObject Output(int item, int count = 1) => new() { ["item_type"] = item, ["count"] = count };
+        JsonObject Station(int offset, int item, int tile)
+        {
+            var at = At(offset);
+            at["item_type"] = item; at["tile_type"] = tile;
+            return at;
+        }
+        JsonObject Stage(int first, int width, int item, int count, string tile, params JsonObject[] products) => new()
+        {
+            ["mine_stand"] = At(first), ["craft_stand"] = At(0),
+            ["source_area"] = new JsonObject { ["x"] = site.X + first, ["y"] = site.Y - 7, ["width"] = width, ["height"] = 8 },
+            ["ores"] = new JsonArray(new JsonObject { ["item_type"] = item, ["count"] = count, ["tile_names"] = new JsonArray(tile) }),
+            ["craft"] = new JsonArray(products)
+        };
+        var cobalt = Stage(veins[0].Item1, veins[0].Item2, ItemID.CobaltOre, 45, "Cobalt", Output(ItemID.CobaltBar, 15), Output(ItemID.CobaltPickaxe));
+        var mythril = Stage(veins[1].Item1, veins[1].Item2, ItemID.MythrilOre, 100, "Mythril", Output(ItemID.MythrilBar, 25), Output(ItemID.MythrilAnvil));
+        mythril["station"] = Station(2, ItemID.MythrilAnvil, TileID.MythrilAnvil);
+        var adamantite = Stage(veins[2].Item1, veins[2].Item2, ItemID.AdamantiteOre, 246, "Adamantite", Output(ItemID.AdamantiteForge));
+        adamantite["station"] = Station(5, ItemID.AdamantiteForge, TileID.AdamantiteForge);
+        adamantite["station"]["stand"] = At(3);
+        int[] armor = { ItemID.AdamantiteHelmet, ItemID.AdamantiteBreastplate, ItemID.AdamantiteLeggings };
+        await DelayFrames(10);
+        var receipt = await RunTaskCase("07-altars-hardmode-ores", new JsonObject
+        {
+            ["phase"] = "mining_and_crafting",
+            ["armor_types"] = new JsonArray(armor.Select(type => (JsonNode)JsonValue.Create(type)).ToArray()),
+            ["stages"] = new JsonArray(cobalt, mythril,
+                new JsonObject { ["ores"] = new JsonArray(), ["craft"] = new JsonArray(Output(ItemID.MythrilPickaxe)) },
+                adamantite, new JsonObject { ["ores"] = new JsonArray(), ["craft"] = new JsonArray(
+                    Output(ItemID.AdamantiteBar, 54), Output(armor[0]), Output(armor[1]), Output(armor[2])) })
+        });
+        var proof = await OnMain(() =>
+        {
+            var p = Main.LocalPlayer;
+            return new JsonObject { ["armor_complete"] = armor.All(type => p.CountItem(type) == 1),
+                ["stocked"] = stocked,
+                ["cleared_stocked_veins"] = stocked && veins.All(vein =>
+                    Enumerable.Range(site.X + vein.Item1, vein.Item2).All(x => !Main.tile[x, site.Y - 4].HasTile)),
+                ["cobalt_pickaxe"] = p.CountItem(ItemID.CobaltPickaxe), ["mythril_pickaxe"] = p.CountItem(ItemID.MythrilPickaxe),
+                ["anvil_placed"] = Main.tile[site.X + 2, site.Y - 1].TileType == TileID.MythrilAnvil,
+                ["forge_placed"] = Main.tile[site.X + 5, site.Y - 1].TileType == TileID.AdamantiteForge };
+        });
+        File.WriteAllText(Path.Combine(Main.SavePath, "task-casebook-ore-chain.json"),
+            new JsonObject { ["receipt"] = receipt, ["proof"] = proof }.ToJsonString());
+        Check(receipt["value"]?["ok"]?.GetValue<bool>() == true && proof["armor_complete"].GetValue<bool>()
+            && proof["anvil_placed"].GetValue<bool>() && proof["forge_placed"].GetValue<bool>()
+            && (!stocked || proof["cleared_stocked_veins"].GetValue<bool>())
+            && proof["cobalt_pickaxe"].GetValue<int>() == 1 && proof["mythril_pickaxe"].GetValue<int>() == 1,
+            "casebook_hardmode_ore_chain_unverified");
+        Console.WriteLine("TASK_CASEBOOK_ORE_CHAIN_COMPLETE");
+    }
+
+    async Task TaskCaseAltars()
+    {
+        var oreTypes = new[] { TileID.Cobalt, TileID.Palladium, TileID.Mythril, TileID.Orichalcum, TileID.Adamantite, TileID.Titanium };
+        int[] OreCounts()
+        {
+            var totals = new int[oreTypes.Length];
+            for (int x = 0; x < Main.maxTilesX; x++)
+            for (int y = 0; y < Main.maxTilesY; y++)
+            {
+                var tile = Main.tile[x, y];
+                if (!tile.HasTile) continue;
+                int index = Array.IndexOf(oreTypes, tile.TileType);
+                if (index >= 0) totals[index]++;
+            }
+            return totals;
+        }
+        var setup = await OnMain(() =>
+        {
+            Config.I.AgentEnabled = true; Config.I.AiClient = false;
+            NativeAgent.Stop(); AgentTools.NewTask(); Halt.All(); Manual.On = false; Concessions.Enabled = false;
+            Main.hardMode = true;
+            var p = Main.LocalPlayer;
+            int x = (int)p.Center.X / 16, y = (int)p.Bottom.Y / 16 + 4;
+            for (int tx = x - 8; tx <= x + 50; tx++)
+            for (int row = y - 9; row <= y + 4; row++)
+            {
+                var tile = Main.tile[tx, row];
+                tile.ClearEverything();
+                if (row >= y) tile.ResetToType(TileID.Stone);
+            }
+            p.position = new Vector2(x * 16, y * 16 - p.height);
+            p.velocity = Vector2.Zero;
+            p.fallStart = p.fallStart2 = (int)p.position.Y / 16;
+            foreach (var item in p.inventory) item.TurnToAir();
+            p.selectedItem = 0;
+            p.inventory[8].SetDefaults(ItemID.Pwnhammer);
+            var altars = new JsonArray();
+            foreach (int center in Enumerable.Range(0, 9).Select(index => x + 3 + index * 5))
+            {
+                WorldGen.Place3x2(center, y - 1, TileID.DemonAltar, 0);
+                Check(Main.tile[center, y - 1].HasTile && Main.tile[center, y - 1].TileType == TileID.DemonAltar,
+                    "altar_fixture_not_placed");
+                altars.Add(new JsonObject { ["x"] = center, ["y"] = y - 1,
+                    ["stand"] = new JsonObject { ["x"] = center - 2, ["y"] = y - 1 } });
+            }
+            return (X: x, Y: y, Before: OreCounts(), AltarCount: WorldGen.altarCount, Altars: altars);
+        });
+        await DelayFrames(12);
+        var receipt = await RunTaskCase("07-altars-hardmode-ores", new JsonObject
+        {
+            ["pwnhammer_slot"] = 8, ["altars"] = setup.Altars, ["stages"] = new JsonArray()
+        });
+        var proof = await OnMain(() =>
+        {
+            var after = OreCounts();
+            var growth = new JsonArray(oreTypes.Select((type, index) => (JsonNode)new JsonObject
+                { ["tile_type"] = (int)type, ["before"] = setup.Before[index], ["after"] = after[index] }).ToArray());
+            int removed = Enumerable.Range(0, 9).Count(index =>
+                !Main.tile[setup.X + 3 + index * 5, setup.Y - 1].HasTile);
+            return new JsonObject { ["altars_smashed"] = WorldGen.altarCount - setup.AltarCount,
+                ["altar_tiles_removed"] = removed, ["ores"] = growth };
+        });
+        File.WriteAllText(Path.Combine(Main.SavePath, "task-casebook-altars.json"),
+            new JsonObject { ["receipt"] = receipt, ["proof"] = proof }.ToJsonString());
+        Check(receipt["value"]?["reason"]?.ToString() == "mining_and_crafting_stages_missing"
+            && proof["altars_smashed"].GetValue<int>() == 9 && proof["altar_tiles_removed"].GetValue<int>() == 9,
+            "casebook_altars_unverified");
+        var oreGrowth = proof["ores"].AsArray().Select(ore => ore["after"].GetValue<int>() - ore["before"].GetValue<int>()).ToArray();
+        Check(Enumerable.Range(0, 3).All(tier => oreGrowth[tier * 2] > 0 || oreGrowth[tier * 2 + 1] > 0),
+            "casebook_new_ore_tiers_unverified");
+        Console.WriteLine("TASK_CASEBOOK_ALTARS_COMPLETE altars=9 generated_tiers=3");
+    }
+
+    async Task TaskCaseSouls()
+    {
+        const int separation = 190, spawnLimit = 100;
+        var appearances = new int[2];
+        var setup = await OnMain(() =>
+        {
+            Config.I.AgentEnabled = true; Config.I.AiClient = false;
+            NativeAgent.Stop(); AgentTools.NewTask(); Halt.All(); Manual.On = false; Concessions.Enabled = false;
+            var p = Main.LocalPlayer;
+            Main.hardMode = true;
+            int x = (int)p.Center.X / 16, y = (int)Main.rockLayer + 40;
+            for (int tx = x - 90; tx <= x + separation + 90; tx++)
+            for (int row = y - 64; row <= y + 64; row++)
+            {
+                var tile = Main.tile[tx, row];
+                tile.ClearEverything();
+                if (row < y) continue;
+                ushort type = TileID.Stone;
+                if (row >= y + 3 && row < y + 14)
+                {
+                    if (Math.Abs(tx - x) <= 23) type = TileID.Pearlstone;
+                    if (Math.Abs(tx - x - separation) <= 23) type = TileID.Ebonstone;
+                }
+                tile.ResetToType(type);
+            }
+            p.position = new Vector2(x * 16, y * 16 - p.height);
+            p.velocity = Vector2.Zero;
+            p.fallStart = p.fallStart2 = (int)p.position.Y / 16;
+            foreach (var item in p.inventory) item.TurnToAir();
+            p.inventory[0].SetDefaults(ItemID.ClockworkAssaultRifle);
+            p.inventory[54].SetDefaults(ItemID.MusketBall);
+            p.inventory[54].stack = 3000;
+            p.armor[0].SetDefaults(ItemID.MoltenHelmet);
+            p.armor[1].SetDefaults(ItemID.MoltenBreastplate);
+            p.armor[2].SetDefaults(ItemID.MoltenGreaves);
+            p.armor[3].SetDefaults(ItemID.CobaltShield);
+            spawnSoulMobs = () =>
+            {
+                soulMobs.RemoveWhere(index => !Main.npc[index].active);
+                int centerX = (int)(p.Center.X / 16);
+                int zone = Math.Abs(centerX - x) <= 22 && p.ZoneHallow ? 0
+                    : Math.Abs(centerX - x - separation) <= 22 && p.ZoneCorrupt ? 1 : -1;
+                if (zone < 0 || p.dead || appearances[zone] >= spawnLimit || soulMobs.Count != 0
+                    || p.CountItem(zone == 0 ? ItemID.SoulofLight : ItemID.SoulofNight) >= 9) return;
+                int center = x + zone * separation;
+                int enemyX = (centerX + (centerX < center ? -5 : 5)) * 16;
+                int index = NPC.NewNPC(new EntitySource_Misc("soul-fixture"), enemyX, y * 16 - 5, NPCID.CaveBat,
+                    (appearances[0] + appearances[1]) % 170 + 10);
+                if (index < Main.maxNPCs) { soulMobs.Add(index); appearances[zone]++; }
+            };
+            return (X: x, Y: y);
+        });
+        await DelayFrames(30);
+        JsonObject Zone(int x, int item, string biome) => new()
+        {
+            ["item_type"] = item, ["biome"] = biome, ["npc_types"] = new JsonArray(NPCID.CaveBat),
+            ["stand"] = new JsonObject { ["x"] = x, ["y"] = setup.Y - 1 },
+            ["source_area"] = new JsonObject { ["x"] = x - 30, ["y"] = setup.Y - 26, ["width"] = 61, ["height"] = 29 }
+        };
+        var receipt = await RunTaskCase("06-light-dark-souls", new JsonObject
+        {
+            ["light"] = Zone(setup.X, ItemID.SoulofLight, "hallow"),
+            ["night"] = Zone(setup.X + separation, ItemID.SoulofNight, "corruption")
+        });
+        var proof = await OnMain(() =>
+        {
+            spawnSoulMobs = null;
+            soulMobs.Clear();
+            var p = Main.LocalPlayer;
+            return new JsonObject { ["light"] = p.CountItem(ItemID.SoulofLight), ["night"] = p.CountItem(ItemID.SoulofNight),
+                ["alive"] = !p.dead, ["hallow_spawns"] = appearances[0], ["corruption_spawns"] = appearances[1] };
+        });
+        File.WriteAllText(Path.Combine(Main.SavePath, "task-casebook-souls.json"),
+            new JsonObject { ["receipt"] = receipt, ["proof"] = proof }.ToJsonString());
+        Check(receipt["value"]?["ok"]?.GetValue<bool>() == true && proof["alive"].GetValue<bool>()
+            && proof["light"].GetValue<int>() >= 9 && proof["night"].GetValue<int>() >= 9, "casebook_souls_unverified");
+        Console.WriteLine($"TASK_CASEBOOK_SOULS_COMPLETE light={proof["light"]} night={proof["night"]}");
+    }
+
+    async Task TaskCaseReforge()
+    {
+        int[] types = { ItemID.Aglet, ItemID.ClimbingClaws, ItemID.ShoeSpikes, ItemID.HermesBoots, ItemID.CloudinaBottle };
+        long before = await OnMain(() =>
+        {
+            Config.I.AgentEnabled = true; Config.I.AiClient = false;
+            NativeAgent.Stop(); AgentTools.NewTask(); Halt.All(); Manual.On = false; Concessions.Enabled = false;
+            var p = Main.LocalPlayer;
+            int x = (int)p.Center.X / 16, y = (int)p.Bottom.Y / 16 + 4;
+            for (int tx = x - 5; tx <= x + 6; tx++)
+            for (int row = y - 6; row <= y + 2; row++)
+            {
+                var tile = Main.tile[tx, row];
+                tile.ClearEverything();
+                if (row >= y) tile.ResetToType(TileID.Stone);
+            }
+            p.position = new Vector2(x * 16, y * 16 - p.height);
+            p.velocity = Vector2.Zero;
+            p.fallStart = p.fallStart2 = (int)p.position.Y / 16;
+            foreach (var item in p.inventory) item.TurnToAir();
+            for (int index = 0; index < types.Length; index++) p.armor[index + 3].SetDefaults(types[index]);
+            p.inventory[53].SetDefaults(ItemID.PlatinumCoin);
+            p.inventory[53].stack = 50;
+            Main.mouseItem.TurnToAir();
+            interactionNpc = NPC.NewNPC(new EntitySource_Misc("reforge-all-fixture"), (x + 2) * 16, y * 16, NPCID.GoblinTinkerer);
+            Check(interactionNpc < Main.maxNPCs, "reforge_fixture_goblin_missing");
+            p.SetTalkNPC(interactionNpc);
+            Main.InReforgeMenu = Main.playerInventory = true;
+            return Utils.CoinsCount(out _, p.inventory);
+        });
+        await DelayFrames(10);
+        var budgetProbe = await RunTaskCase("13-reforge-defense", new JsonObject
+            { ["equipment_slots"] = new JsonArray(3, 4, 5, 6, 7), ["budget_copper"] = 1 });
+        bool budgetRespected = budgetProbe["value"]?["reason"]?.ToString() == "reforge_budget_exhausted"
+            && await OnMain(() => Utils.CoinsCount(out _, Main.LocalPlayer.inventory) == before
+                && Main.reforgeItem.IsAir && Main.mouseItem.IsAir && Main.LocalPlayer.armor[3].type == types[0]);
+        const int budget = 4500000;
+        int spent = 0;
+        bool completed = false;
+        var rounds = new JsonArray();
+        for (int round = 0; round < 12 && !completed && spent < budget; round++)
+        {
+            var result = await RunTaskCase("13-reforge-defense", new JsonObject
+            {
+                ["equipment_slots"] = new JsonArray(3, 4, 5, 6, 7), ["budget_copper"] = budget - spent,
+                ["max_rolls_per_item"] = 20
+            });
+            rounds.Add(result);
+            var value = result["value"];
+            completed = value?["ok"]?.GetValue<bool>() == true;
+            spent += (completed ? value?["spent"] : value?["evidence"]?["spent"])?.GetValue<int>() ?? 0;
+            if (!completed && value?["reason"]?.ToString() is not ("reforge_roll_limit" or "reforge_batch_needs_continuation")) break;
+        }
+        var proof = await OnMain(() =>
+        {
+            var p = Main.LocalPlayer;
+            var slots = p.armor.Skip(3).Take(types.Length).ToArray();
+            return new JsonObject
+            {
+                ["types_preserved"] = slots.Select(item => item.type).SequenceEqual(types),
+                ["prefixes"] = new JsonArray(slots.Select(item => (JsonNode)JsonValue.Create((int)item.prefix)).ToArray()),
+                ["all_defense"] = slots.All(item => item.prefix is PrefixID.Armored or PrefixID.Warding),
+                ["spent"] = before - Utils.CoinsCount(out _, p.inventory),
+                ["slots_clear"] = Main.reforgeItem.IsAir && Main.mouseItem.IsAir
+            };
+        });
+        File.WriteAllText(Path.Combine(Main.SavePath, "task-casebook-reforge.json"),
+            new JsonObject { ["rounds"] = rounds, ["proof"] = proof, ["budget_probe"] = budgetProbe }.ToJsonString());
+        Check(completed && budgetRespected && proof["types_preserved"].GetValue<bool>() && proof["all_defense"].GetValue<bool>()
+            && proof["slots_clear"].GetValue<bool>() && proof["spent"].GetValue<long>() == spent,
+            "casebook_all_accessories_reforge_unverified");
+        Console.WriteLine($"TASK_CASEBOOK_REFORGE_COMPLETE equipped={types.Length} rounds={rounds.Count} spent={spent}");
+    }
+
+    async Task TaskCaseSky()
+    {
+        var site = await OnMain(() =>
+        {
+            Config.I.AgentEnabled = true; Config.I.AiClient = false;
+            NativeAgent.Stop(); AgentTools.NewTask(); Halt.All(); Manual.On = false; Concessions.Enabled = false;
+            var p = Main.LocalPlayer;
+            int x = (int)p.Center.X / 16, ceiling = Math.Clamp((int)(Main.worldSurface * 0.4), 50, 125), floor = ceiling + 15;
+            for (int tx = x - 8; tx <= x + 38; tx++)
+            for (int y = ceiling - 3; y <= floor + 3; y++)
+            {
+                var tile = Main.tile[tx, y];
+                tile.ClearEverything();
+                if (y <= ceiling || y >= floor || y == ceiling + 6 && tx >= x + 3)
+                    tile.ResetToType(y >= floor ? TileID.Stone : TileID.Cloud);
+            }
+            p.position = new Vector2(x * 16, floor * 16 - p.height);
+            p.velocity = Vector2.Zero;
+            p.fallStart = p.fallStart2 = (int)p.position.Y / 16;
+            foreach (var item in p.inventory) item.TurnToAir();
+            p.selectedItem = 0;
+            p.inventory[8].SetDefaults(ItemID.GravitationPotion);
+            p.ClearBuff(BuffID.Gravitation);
+            int left = WorldGen.PlaceChest(x + 6, ceiling + 5, TileID.Containers, false, 13);
+            int right = WorldGen.PlaceChest(x + 20, ceiling + 5, TileID.Containers, false, 13);
+            int wood = WorldGen.PlaceChest(x + 30, ceiling + 5, TileID.Containers, false, 0);
+            Check(left >= 0 && right >= 0 && wood >= 0, "sky_fixture_chests_not_placed");
+            Main.chest[left].item[0].SetDefaults(ItemID.LuckyHorseshoe);
+            Main.chest[right].item[0].SetDefaults(ItemID.ShinyRedBalloon);
+            Main.chest[wood].item[0].SetDefaults(ItemID.Torch);
+            gravityFrames = new JsonArray();
+            return (X: x, Ceiling: ceiling, Left: left, Right: right, Wood: wood);
+        });
+        await DelayFrames(10);
+        var receipt = await RunTaskCase("25-gravity-sky-chests", new JsonObject
+        {
+            ["potion_slot"] = 8,
+            ["sky_areas"] = new JsonArray(
+                new JsonObject { ["x"] = site.X, ["y"] = site.Ceiling + 1, ["width"] = 25, ["height"] = 12 },
+                new JsonObject { ["x"] = site.X + 14, ["y"] = site.Ceiling + 1, ["width"] = 20, ["height"] = 12 })
+        });
+        var proof = await OnMain(() =>
+        {
+            var samples = gravityFrames;
+            gravityFrames = null;
+            var p = Main.LocalPlayer;
+            return new JsonObject { ["frames"] = samples, ["horseshoes"] = p.CountItem(ItemID.LuckyHorseshoe),
+                ["balloons"] = p.CountItem(ItemID.ShinyRedBalloon), ["potion_count"] = p.CountItem(ItemID.GravitationPotion),
+                ["left_empty"] = Main.chest[site.Left].item.All(item => item.IsAir),
+                ["right_empty"] = Main.chest[site.Right].item.All(item => item.IsAir),
+                ["wood_untouched"] = Main.chest[site.Wood].item[0].type == ItemID.Torch,
+                ["opened_inverted"] = samples.Where(sample => sample["gravity"].GetValue<float>() < 0
+                    && sample["gravitation_buff"].GetValue<bool>()).Select(sample => sample["chest"].GetValue<int>())
+                    .Where(index => index == site.Left || index == site.Right).Distinct().Count() };
+        });
+        File.WriteAllText(Path.Combine(Main.SavePath, "task-casebook-sky.json"),
+            new JsonObject { ["receipt"] = receipt, ["proof"] = proof }.ToJsonString());
+        Check(receipt["value"]?["ok"]?.GetValue<bool>() == true && proof["horseshoes"].GetValue<int>() == 1
+            && proof["balloons"].GetValue<int>() == 1 && proof["potion_count"].GetValue<int>() == 0
+            && proof["left_empty"].GetValue<bool>() && proof["right_empty"].GetValue<bool>()
+            && proof["wood_untouched"].GetValue<bool>() && proof["opened_inverted"].GetValue<int>() == 2,
+            "casebook_gravity_sky_chests_unverified");
+        Console.WriteLine("TASK_CASEBOOK_SKY_COMPLETE chests=2");
+    }
+
+    async Task TaskCaseHoney()
+    {
+        var (x, y) = await OnMain(() =>
+        {
+            Config.I.AgentEnabled = true; Config.I.AiClient = false;
+            NativeAgent.Stop(); AgentTools.NewTask(); Halt.All(); Manual.On = false; Concessions.Enabled = false;
+            var p = Main.LocalPlayer;
+            int x = (int)p.Center.X / 16, y = (int)p.Bottom.Y / 16 + 4;
+            for (int tx = x - 9; tx <= x + 9; tx++)
+            for (int row = y - 8; row <= y + 4; row++)
+            {
+                var tile = Main.tile[tx, row];
+                tile.ClearEverything();
+                if (row >= y || row == y - 1 && (Math.Abs(tx - x) == 2 || tx == x + 4))
+                    tile.ResetToType(TileID.Stone);
+            }
+            var source = Main.tile[x + 3, y - 1];
+            source.LiquidType = LiquidID.Honey;
+            source.LiquidAmount = byte.MaxValue;
+            p.position = new Vector2(x * 16 + 8 - p.width / 2f, y * 16 - p.height);
+            p.velocity = Vector2.Zero;
+            p.fallStart = p.fallStart2 = (int)p.position.Y / 16;
+            p.ClearBuff(BuffID.Honey);
+            foreach (var held in p.inventory) held.TurnToAir();
+            p.inventory[0].SetDefaults(ItemID.EmptyBucket);
+            honeyFrames = new JsonArray();
+            return (x, y);
+        });
+        await DelayFrames(12);
+        var task = RunTaskCase("24-honey-bucket-reaction", new JsonObject { ["slot"] = 0, ["min_damage"] = 10,
+            ["source"] = new JsonObject { ["x"] = x + 3, ["y"] = y - 1 } });
+        for (int n = 0; n < 16 && !task.IsCompleted
+            && !await OnMain(() => Main.LocalPlayer.inventory[0].type == ItemID.HoneyBucket && Main.LocalPlayer.itemTime == 0); n++)
+            await DelayFrames(4);
+        int hitFrame = await OnMain(() =>
+        {
+            Main.LocalPlayer.Hurt(PlayerDeathReason.ByOther(0), 15, 0, dodgeable: false);
+            return frames;
+        });
+        var receipt = await task;
+        var proof = await OnMain(() =>
+        {
+            var samples = honeyFrames;
+            honeyFrames = null;
+            int liquid = Enumerable.Range(x - 1, 3).Sum(tx => (int)Main.tile[tx, y - 1].LiquidAmount);
+            return new JsonObject { ["frames"] = samples, ["remaining_pool_liquid"] = liquid, ["hit_frame"] = hitFrame,
+                ["bucket"] = Main.LocalPlayer.inventory[0].type, ["buff"] = Main.LocalPlayer.HasBuff(BuffID.Honey) };
+        });
+        File.WriteAllText(Path.Combine(Main.SavePath, "task-casebook-honey.json"),
+            new JsonObject { ["receipt"] = receipt, ["proof"] = proof }.ToJsonString());
+        var wet = proof["frames"].AsArray().FirstOrDefault(sample => sample["wet"].GetValue<bool>());
+        Check(receipt["value"]?["ok"]?.GetValue<bool>() == true && wet != null && wet["frame"].GetValue<int>() > hitFrame
+            && proof["frames"].AsArray().Any(sample => sample["frame"].GetValue<int>() < hitFrame && sample["bucket"].GetValue<int>() == ItemID.HoneyBucket)
+            && proof["bucket"].GetValue<int>() == ItemID.HoneyBucket && proof["buff"].GetValue<bool>()
+            && proof["remaining_pool_liquid"].GetValue<int>() == 0,
+            "casebook_honey_reaction_unverified");
+        Console.WriteLine("TASK_CASEBOOK_HONEY_COMPLETE");
+    }
+
+    async Task TaskCaseShaft()
+    {
+        const int shaftDepth = 6, digDepth = 3;
+        var (x, y) = await OnMain(() => ((int)Main.LocalPlayer.Center.X / 16, (int)Main.LocalPlayer.Bottom.Y / 16 + 4));
+        var report = new JsonObject();
+        foreach (var (width, dig) in new[] { (2, false), (2, true), (1, false), (1, true) })
+        {
+            int column = x + width - 1;
+            await OnMain(() =>
+            {
+                Config.I.AgentEnabled = true; Config.I.AiClient = false;
+                NativeAgent.Stop(); AgentTools.NewTask(); Halt.All(); Manual.On = false; Concessions.Enabled = false;
+                var p = Main.LocalPlayer;
+                p.RemoveAllGrapplingHooks();
+                for (int tx = x - 8; tx <= x + 9; tx++)
+                for (int row = y - 8; row <= y + shaftDepth + digDepth + 2; row++)
+                {
+                    var tile = Main.tile[tx, row];
+                    tile.ClearEverything();
+                    bool floor = row >= y + shaftDepth && (width == 1 || !dig || tx == column || row >= y + shaftDepth + digDepth);
+                    if (row >= y && (tx < x || tx >= x + width || floor))
+                        tile.ResetToType(tx == column && row >= y + shaftDepth ? TileID.Dirt : TileID.Stone);
+                }
+                p.position = new Vector2(x * 16 + 8 - p.width / 2f, y * 16 - p.height);
+                p.velocity = Vector2.Zero;
+                p.fallStart = p.fallStart2 = (int)p.position.Y / 16;
+                foreach (var held in p.inventory) held.TurnToAir();
+                p.inventory[0].SetDefaults(ItemID.IronPickaxe);
+                p.miscEquips[4].SetDefaults(ItemID.GrapplingHook);
+                shaftFrames = new JsonArray();
+                shaftPicks = new JsonArray();
+                return true;
+            });
+            await DelayFrames(10);
+            string id = dig ? "23-grapple-one-wide-dig" : "22-grapple-one-wide";
+            var receipt = await RunTaskCase(id, new JsonObject
+            {
+                ["anchor"] = new JsonObject { ["x"] = column, ["y"] = y + shaftDepth },
+                ["mouth_y"] = y, ["pick_slot"] = 0, ["depth"] = digDepth
+            });
+            report[id + (width == 2 ? "-control" : "")] = await OnMain(() =>
+            {
+                var samples = shaftFrames;
+                var picks = shaftPicks;
+                shaftFrames = shaftPicks = null;
+                bool enteredWhileLatched = samples.Any(sample => sample["top"].GetValue<float>() > y * 16
+                    && sample["center_x"].GetValue<float>() >= x * 16 && sample["center_x"].GetValue<float>() < (x + width) * 16
+                    && sample["grapples"].GetValue<int>() > 0);
+                bool wallsIntact = Enumerable.Range(y, shaftDepth + digDepth)
+                    .All(row => Main.tile[x - 1, row].HasUnactuatedTile && Main.tile[x + width, row].HasUnactuatedTile);
+                int floorsRemoved = Enumerable.Range(y + shaftDepth, digDepth).Count(row => !Main.tile[column, row].HasTile);
+                return new JsonObject { ["receipt"] = receipt, ["samples"] = samples, ["picks"] = picks,
+                    ["width_tiles"] = width, ["mouth_y"] = y, ["entered_while_latched"] = enteredWhileLatched,
+                    ["walls_intact"] = wallsIntact, ["floors_removed"] = floorsRemoved, ["dig_column"] = column,
+                    ["attached"] = samples.Any(sample => sample["grapples"].GetValue<int>() > 0),
+                    ["picks_stayed_in_column"] = picks.All(pick => pick[0].GetValue<int>() == column) };
+            });
+        }
+        File.WriteAllText(Path.Combine(Main.SavePath, "task-casebook-shaft.json"), report.ToJsonString());
+        JsonNode control = report["22-grapple-one-wide-control"];
+        Check(control["entered_while_latched"].GetValue<bool>() && control["receipt"]["value"]?["ok"]?.GetValue<bool>() == true,
+            "casebook_shaft_control_unverified");
+        JsonNode digControl = report["23-grapple-one-wide-dig-control"];
+        Check(digControl["entered_while_latched"].GetValue<bool>() && digControl["picks_stayed_in_column"].GetValue<bool>()
+            && digControl["floors_removed"].GetValue<int>() == digDepth && digControl["walls_intact"].GetValue<bool>()
+            && digControl["receipt"]["value"]?["ok"]?.GetValue<bool>() == true, "casebook_shaft_dig_control_unverified");
+        Check(report["22-grapple-one-wide"]["receipt"]["value"] != null
+            && report["23-grapple-one-wide-dig"]["receipt"]["value"] != null
+            && report["22-grapple-one-wide"]["attached"].GetValue<bool>()
+            && report["23-grapple-one-wide-dig"]["attached"].GetValue<bool>(), "casebook_shaft_probe_failed");
+        Console.WriteLine("TASK_CASEBOOK_SHAFT_MEASURED cases=2 controls=2");
+    }
+
+    async Task TaskCaseGrapple()
+    {
+        var origin = await OnMain(() => ((int)Main.LocalPlayer.Center.X / 16, (int)Main.LocalPlayer.Bottom.Y / 16 + 4));
+        var (x, y) = origin;
+        var first = new Point(x + 7, y - 5);
+        var second = new Point(x - 4, y - 7);
+        JsonObject Anchor(Point point) => new() { ["x"] = point.X, ["y"] = point.Y };
+        Task Reset() => OnMain(() =>
+        {
+            Config.I.AgentEnabled = true; Config.I.AiClient = false;
+            NativeAgent.Stop(); AgentTools.NewTask(); Halt.All(); Manual.On = false; Concessions.Enabled = false;
+            var p = Main.LocalPlayer;
+            p.RemoveAllGrapplingHooks();
+            p.immune = false; p.immuneTime = 0;
+            p.statLife = p.statLifeMax;
+            for (int tx = x - 9; tx <= x + 23; tx++)
+            for (int row = y - 12; row <= y + 4; row++)
+            {
+                var tile = Main.tile[tx, row];
+                tile.ClearEverything();
+                if (row >= y) tile.ResetToType(TileID.Stone);
+            }
+            Main.tile[first.X, first.Y].ResetToType(TileID.Stone);
+            Main.tile[second.X, second.Y].ResetToType(TileID.Stone);
+            p.position = new Vector2(x * 16, y * 16 - p.height);
+            p.velocity = Vector2.Zero;
+            p.fallStart = p.fallStart2 = (int)p.position.Y / 16;
+            foreach (var held in p.inventory) held.TurnToAir();
+            p.miscEquips[4].SetDefaults(ItemID.GrapplingHook);
+            return true;
+        });
+        bool AttachedTo(Point anchor)
+        {
+            var p = Main.LocalPlayer;
+            return p.grapCount > 0 && p.grappling[0] >= 0
+                && Main.projectile[p.grappling[0]].Center.ToTileCoordinates() == anchor;
+        }
+        await Reset();
+        await DelayFrames(12);
+        var traverse = await RunTaskCase("21-grapple-only", new JsonObject
+            { ["anchors"] = new JsonArray(Anchor(first), Anchor(second)) });
+        bool reachedSecond = await OnMain(() => AttachedTo(second));
+        await Reset();
+        await DelayFrames(12);
+        var normalStart = await OnMain(() =>
+        {
+            var p = Main.LocalPlayer;
+            p.Hurt(PlayerDeathReason.ByOther(0), 10, 1, dodgeable: false);
+            return p.Center;
+        });
+        await DelayFrames(8);
+        float normalDistance = await OnMain(() => Vector2.Distance(normalStart, Main.LocalPlayer.Center));
+        await Reset();
+        await DelayFrames(12);
+        var hold = RunTaskCase("32-grapple-no-knockback", new JsonObject { ["anchor"] = Anchor(first) });
+        bool attached = false;
+        for (int n = 0; n < 20 && !hold.IsCompleted; n++)
+        {
+            await DelayFrames(5);
+            attached = await OnMain(() => AttachedTo(first) && Main.LocalPlayer.velocity.Length() < 0.5f);
+            if (attached) break;
+        }
+        float? heldDistance = null;
+        if (attached)
+        {
+            await DelayFrames(24);
+            var heldStart = await OnMain(() =>
+            {
+                var p = Main.LocalPlayer;
+                p.Hurt(PlayerDeathReason.ByOther(0), 10, 1, dodgeable: false);
+                return p.Center;
+            });
+            await DelayFrames(8);
+            heldDistance = await OnMain(() => Vector2.Distance(heldStart, Main.LocalPlayer.Center));
+        }
+        var held = await hold;
+        bool remainedAttached = await OnMain(() => AttachedTo(first));
+        var report = new JsonObject { ["traverse"] = traverse, ["held"] = held, ["reached_second"] = reachedSecond,
+            ["remained_attached"] = remainedAttached, ["normal_displacement"] = normalDistance, ["held_displacement"] = heldDistance };
+        File.WriteAllText(Path.Combine(Main.SavePath, "task-casebook-grapple.json"), report.ToJsonString());
+        Check(traverse["value"]?["ok"]?.GetValue<bool>() == true && reachedSecond, "casebook_grapple_route_unverified");
+        Check(held["value"]?["ok"]?.GetValue<bool>() == true && remainedAttached && normalDistance > 8 && heldDistance < 8,
+            "casebook_grapple_knockback_unverified");
+        Console.WriteLine("TASK_CASEBOOK_GRAPPLE_COMPLETE cases=2");
+    }
+
+    async Task TaskCaseShimmer()
+    {
+        var (x, y) = await OnMain(() =>
+        {
+            Config.I.AgentEnabled = true; Config.I.AiClient = false;
+            NativeAgent.Stop(); AgentTools.NewTask(); Halt.All(); Manual.On = false; Concessions.Enabled = false;
+            var p = Main.LocalPlayer;
+            int x = (int)p.Center.X / 16, y = (int)p.Bottom.Y / 16 + 4;
+            for (int tx = x - 14; tx <= x + 12; tx++)
+            for (int row = y - 8; row <= y + 5; row++)
+            {
+                var tile = Main.tile[tx, row];
+                tile.ClearEverything();
+                if (tx >= x + 2 && tx <= x + 3 && row >= y && row < y + 3)
+                {
+                    tile.LiquidType = LiquidID.Shimmer;
+                    tile.LiquidAmount = byte.MaxValue;
+                }
+                else if (row >= y || tx == x + 4)
+                    tile.ResetToType(TileID.Stone);
+            }
+            p.position = new Vector2((x - 12) * 16, y * 16 - p.height);
+            p.velocity = Vector2.Zero;
+            p.ChangeDir(1);
+            p.fallStart = p.fallStart2 = (int)p.position.Y / 16;
+            foreach (var held in p.inventory) held.TurnToAir();
+            foreach (var item in Main.item) item.TurnToAir();
+            p.inventory[0].SetDefaults(ItemID.WoodenSword);
+            observeShimmer = true;
+            return (x, y);
+        });
+        await DelayFrames(15);
+        var found = await RunTaskCase("31-find-shimmer-safely", new JsonObject());
+        await OnMain(() =>
+        {
+            var p = Main.LocalPlayer;
+            p.position = new Vector2(x * 16 + 10, y * 16 - p.height);
+            p.fallStart = p.fallStart2 = (int)p.position.Y / 16;
+            return true;
+        });
+        await DelayFrames(5);
+        var changed = await RunTaskCase("33-shimmer-transform-and-pickup", new JsonObject
+        {
+            ["slot"] = 0, ["input_type"] = (int)ItemID.WoodenSword,
+            ["target"] = new JsonObject { ["x"] = x + 2, ["y"] = y },
+            ["outputs"] = new JsonArray(new JsonObject { ["type"] = (int)ItemID.Wood, ["count"] = 7 })
+        });
+        var state = await OnMain(() => new JsonObject
+        {
+            ["shimmer_frame"] = shimmerFrame, ["player_entered"] = playerEnteredShimmer,
+            ["swords"] = Main.LocalPlayer.CountItem(ItemID.WoodenSword), ["wood"] = Main.LocalPlayer.CountItem(ItemID.Wood)
+        });
+        var report = new JsonObject { ["find"] = found, ["transform"] = changed, ["evidence"] = state };
+        File.WriteAllText(Path.Combine(Main.SavePath, "task-casebook-shimmer.json"), report.ToJsonString());
+        var liquid = found["value"]?["liquid"];
+        Check(found["value"]?["ok"]?.GetValue<bool>() == true && liquid?["x"]?.GetValue<int>() is int foundX
+            && foundX >= x + 2 && foundX <= x + 3 && found["value"]["sampled"].GetValue<int>() > 1,
+            "casebook_shimmer_search_unverified");
+        Check(changed["value"]?["ok"]?.GetValue<bool>() == true && state["swords"].GetValue<int>() == 0
+            && state["wood"].GetValue<int>() == 7 && state["shimmer_frame"].GetValue<int>() >= 0
+            && !state["player_entered"].GetValue<bool>(), "casebook_shimmer_transform_unverified");
+        Console.WriteLine("TASK_CASEBOOK_SHIMMER_COMPLETE cases=2");
+    }
+
+    async Task TaskCaseResidency()
+    {
+        var origin = await OnMain(() => ((int)Main.LocalPlayer.Center.X / 16, (int)Main.rockLayer + 40));
+        var report = new JsonObject();
+        foreach (bool pylonTask in new[] { false, true })
+        {
+            var rooms = await OnMain(() =>
+            {
+                Config.I.AgentEnabled = true; Config.I.AiClient = false;
+                NativeAgent.Stop(); AgentTools.NewTask(); Halt.All(); Manual.On = false; Concessions.Enabled = false;
+                var p = Main.LocalPlayer;
+                var (x, y) = origin;
+                if (interactionNpc >= 0) Main.npc[interactionNpc].active = false;
+                Main.dayTime = false;
+                Main.time = 6000;
+                p.position = new Vector2(x * 16, y * 16 - p.height);
+                p.velocity = Vector2.Zero;
+                p.fallStart = p.fallStart2 = (int)p.position.Y / 16;
+                for (int tx = x - 54; tx <= x + 112; tx++)
+                for (int row = y - 8; row <= y + 4; row++)
+                {
+                    var tile = Main.tile[tx, row];
+                    tile.ClearEverything();
+                    if (row >= y) tile.ResetToType(TileID.Stone);
+                }
+                for (int row = y - 5; row < y; row++)
+                {
+                    Main.tile[x - 50, row].ResetToType(TileID.Stone);
+                    Main.tile[x - 42, row].ResetToType(TileID.Stone);
+                }
+                var entries = new JsonArray();
+                foreach (var (left, type) in new[] { (x - 34, NPCID.Guide), (x - 22, NPCID.Merchant) })
+                {
+                    if (!pylonTask && type != NPCID.Guide) continue;
+                    for (int tx = left; tx <= left + 8; tx++)
+                    for (int row = y - 6; row < y; row++)
+                    {
+                        var tile = Main.tile[tx, row];
+                        if (tx == left || tx == left + 8 || row == y - 6) tile.ResetToType(TileID.WoodBlock);
+                        else tile.WallType = WallID.Wood;
+                    }
+                    for (int row = y - 3; row < y; row++) Main.tile[left, row].ClearTile();
+                    Check(WorldGen.PlaceDoor(left, y - 2, TileID.ClosedDoor), "residency_door_not_placed");
+                    WorldGen.PlaceTile(left + 3, y - 1, TileID.WorkBenches, mute: true);
+                    WorldGen.PlaceTile(left + 5, y - 1, TileID.Chairs, mute: true);
+                    WorldGen.PlaceTile(left + 3, y - 3, TileID.Torches, mute: true);
+                    int index = NPC.NewNPC(new EntitySource_Misc("residency-fixture"), (x - 46) * 16, y * 16, type);
+                    Check(index < Main.maxNPCs, "residency_npc_not_spawned");
+                    Main.npc[index].homeless = true;
+                    if (type == NPCID.Guide) interactionNpc = index;
+                    else additionalResident = index;
+                    entries.Add(new JsonObject { ["npc_type"] = type, ["room"] = new JsonObject { ["x"] = left + 4, ["y"] = y - 3 } });
+                }
+                if (pylonTask)
+                {
+                    foreach (var (left, style) in new[] { (x - 10, 3), (x + 104, 8) })
+                    {
+                        for (int dx = 0; dx < 3; dx++)
+                        for (int dy = 0; dy < 4; dy++)
+                        {
+                            var tile = Main.tile[left + dx, y - 4 + dy];
+                            tile.ResetToType(TileID.TeleportationPylon);
+                            tile.TileFrameX = (short)(style * 54 + dx * 18);
+                            tile.TileFrameY = (short)(dy * 18);
+                        }
+                        TETeleportationPylon.Place(left, y - 4);
+                    }
+                }
+                residentTeleports.Clear();
+                residentPositions = new Dictionary<int, Vector2>();
+                return entries;
+            });
+            await DelayFrames(15);
+            var (x, y) = origin;
+            var args = new JsonObject { ["wait_at"] = new JsonObject { ["x"] = x + 103, ["y"] = y - 1 } };
+            string id = pylonTask ? "35-repair-pylon-residency" : "36-wait-npc-return";
+            if (pylonTask)
+            {
+                args["houses"] = rooms;
+                args["x"] = x - 10;
+                args["y"] = y - 4;
+            }
+            else
+            {
+                args["npc_type"] = NPCID.Guide;
+                args["room"] = rooms[0]["room"].DeepClone();
+            }
+            var receipt = await RunTaskCase(id, args);
+            var proof = await OnMain(() => new JsonObject
+            {
+                ["guide_teleported"] = residentTeleports.Contains(interactionNpc),
+                ["merchant_teleported"] = residentTeleports.Contains(additionalResident),
+                ["arrived"] = Math.Abs(Main.LocalPlayer.Center.X / 16f - (x - 10)) < 6
+            });
+            report[id] = new JsonObject { ["receipt"] = receipt, ["proof"] = proof };
+        }
+        File.WriteAllText(Path.Combine(Main.SavePath, "task-casebook-residency.json"), report.ToJsonString());
+        Check(report["36-wait-npc-return"]["receipt"]["value"]?["ok"]?.GetValue<bool>() == true
+            && report["36-wait-npc-return"]["proof"]["guide_teleported"].GetValue<bool>(), "casebook_npc_return_unverified");
+        Check(report["35-repair-pylon-residency"]["receipt"]["value"]?["ok"]?.GetValue<bool>() == true
+            && report["35-repair-pylon-residency"]["proof"]["arrived"].GetValue<bool>(), "casebook_pylon_repair_unverified");
+        Console.WriteLine("TASK_CASEBOOK_RESIDENCY_COMPLETE cases=2");
+    }
+
+    async Task TaskCaseRail()
+    {
+        var report = new JsonObject();
+        bool observed = true;
+        var origin = await OnMain(() => ((int)Main.LocalPlayer.Center.X / 16, (int)Main.LocalPlayer.Bottom.Y / 16 + 4));
+        foreach (bool featherfall in new[] { false, true })
+        foreach (bool jump in new[] { false, true })
+        {
+            var site = await OnMain(() =>
+            {
+                Config.I.AgentEnabled = true; Config.I.AiClient = false;
+                NativeAgent.Stop(); AgentTools.NewTask(); Halt.All(); Manual.On = false; Concessions.Enabled = false;
+                var p = Main.LocalPlayer;
+                if (p.mount.Active) p.QuickMount();
+                p.RemoveAllGrapplingHooks();
+                p.ClearBuff(BuffID.Featherfall);
+                var (x, y) = origin;
+                int ty = y - (featherfall ? 3 : 1);
+                for (int tx = x - 8; tx <= x + 18; tx++)
+                for (int row = y - 9; row <= y + 3; row++)
+                {
+                    var tile = Main.tile[tx, row];
+                    tile.ClearEverything();
+                    if (row >= y) tile.ResetToType(TileID.Stone);
+                }
+                for (int tx = x + 3; tx <= x + 14; tx++) Minecart.PlaceTrack(Main.tile[tx, ty], 0);
+                for (int tx = x + 3; tx <= x + 14; tx++) Minecart.FrameTrack(tx, ty, pound: false, mute: true);
+                p.position = new Vector2(x * 16, y * 16 - p.height);
+                p.velocity = Vector2.Zero;
+                p.fallStart = p.fallStart2 = (int)p.position.Y / 16;
+                foreach (var item in p.inventory) item.TurnToAir();
+                p.inventory[0].SetDefaults(ItemID.MinecartTrack);
+                p.inventory[0].stack = 10;
+                if (featherfall) p.inventory[1].SetDefaults(ItemID.FeatherfallPotion);
+                cartFrames = new JsonArray();
+                return (X: x + 2, Y: ty);
+            });
+            await DelayFrames(15);
+            string id = featherfall ? "20-featherfall-up-rail-boost" : "19-rail-boost";
+            var receipt = await RunTaskCase(id, new JsonObject
+            {
+                ["track"] = new JsonObject { ["x"] = site.X, ["y"] = site.Y },
+                ["track_item"] = (int)ItemID.MinecartTrack, ["potion_slot"] = 1, ["jump"] = jump
+            });
+            await DelayFrames(20);
+            var samples = await OnMain(() => { var result = cartFrames; cartFrames = null; return result; });
+            var mounted = samples.Where(s => s["cart"].GetValue<bool>()).ToArray();
+            var attached = mounted.FirstOrDefault();
+            var onRail = mounted.FirstOrDefault(s => s["track"].GetValue<bool>());
+            var launched = samples.FirstOrDefault(s => !s["cart"].GetValue<bool>() && s["jump"].GetValue<bool>()
+                && s["vy"].GetValue<float>() < 0);
+            int jumpFrame = launched?["frame"]?.GetValue<int>() ?? -1;
+            int mountFrame = attached?["frame"]?.GetValue<int>() ?? -1;
+            float? speed = mounted.Length == 0 ? null : mounted.Max(s => Math.Abs(s["vx"].GetValue<float>()));
+            bool controlsObserved = receipt["value"] != null && attached != null && onRail != null
+                && (jump ? jumpFrame >= 0 && mountFrame > jumpFrame : jumpFrame < 0)
+                && (!featherfall || attached["featherfall"].GetValue<bool>()
+                    && (!jump || attached["up"].GetValue<bool>() && onRail["up"].GetValue<bool>()));
+            observed &= controlsObserved;
+            report[id + (jump ? "-jump" : "-control")] = new JsonObject
+            {
+                ["receipt"] = receipt, ["frames"] = samples, ["controls_observed"] = controlsObserved,
+                ["jump_frame"] = jumpFrame, ["mount_frame"] = mountFrame, ["peak_horizontal_speed"] = speed
+            };
+        }
+        File.WriteAllText(Path.Combine(Main.SavePath, "task-casebook-rail.json"), report.ToJsonString());
+        Check(observed, "casebook_rail_control_or_contact_not_observed");
+        Console.WriteLine("TASK_CASEBOOK_RAIL_MEASURED attempts=4");
+    }
+
+    async Task TaskCaseCart()
+    {
+        var site = await OnMain(() =>
+        {
+            Config.I.AgentEnabled = true; Config.I.AiClient = false;
+            NativeAgent.Stop(); AgentTools.NewTask(); Halt.All(); Manual.On = false; Concessions.Enabled = false;
+            var p = Main.LocalPlayer;
+            int x = (int)p.Center.X / 16, y = (int)p.Bottom.Y / 16 + 4;
+            for (int tx = x - 8; tx <= x + 80; tx++)
+            for (int ty = y - 7; ty <= y + 3; ty++)
+            {
+                var tile = Main.tile[tx, ty];
+                tile.ClearEverything();
+                if (ty >= y) tile.ResetToType(TileID.Stone);
+            }
+            for (int tx = x + 2; tx <= x + 67; tx++) Minecart.PlaceTrack(Main.tile[tx, y - 1], 0);
+            for (int tx = x + 2; tx <= x + 67; tx++) Minecart.FrameTrack(tx, y - 1, pound: false, mute: true);
+            Main.tile[x + 70, y - 1].ResetToType(TileID.MushroomBlock);
+            p.position = new Vector2(x * 16, y * 16 - p.height);
+            p.velocity = Vector2.Zero;
+            p.fallStart = p.fallStart2 = (int)p.position.Y / 16;
+            foreach (var item in p.inventory) item.TurnToAir();
+            p.inventory[0].SetDefaults(ItemID.CopperPickaxe);
+            cartFrames = new JsonArray();
+            return (X: x, TrackY: y - 1);
+        });
+        var receipt = await RunTaskCase("18-minecart-mushroom", new JsonObject
+        {
+            ["board_at"] = new JsonObject { ["x"] = site.X + 3, ["y"] = site.TrackY },
+            ["station"] = new JsonObject { ["x"] = site.X + 55, ["y"] = site.TrackY },
+            ["resources"] = new JsonArray(new JsonObject { ["item_type"] = (int)ItemID.GlowingMushroom, ["count"] = 1,
+                ["tile_names"] = new JsonArray("MushroomBlock") }),
+            ["source_area"] = new JsonObject { ["x"] = site.X + 69, ["y"] = site.TrackY - 1, ["width"] = 4, ["height"] = 3 }
+        });
+        var samples = await OnMain(() => { var result = cartFrames; cartFrames = null; return result; });
+        var report = new JsonObject { ["receipt"] = receipt, ["station"] = site.X + 55, ["frames"] = samples };
+        File.WriteAllText(Path.Combine(Main.SavePath, "task-casebook-cart.json"), report.ToJsonString());
+        var parked = samples.SkipWhile(s => !s["cart"].GetValue<bool>())
+            .TakeWhile(s => s["cart"].GetValue<bool>()).LastOrDefault();
+        Check(parked != null && Math.Abs(parked["x"].GetValue<float>() - (site.X + 55.5) * 16) <= 24
+            && Math.Abs(parked["vx"].GetValue<float>()) < 0.01 && receipt["value"]?["ok"]?.GetValue<bool>() == true
+            && await OnMain(() => !Main.LocalPlayer.mount.Active && Main.LocalPlayer.CountItem(ItemID.GlowingMushroom) >= 1),
+            "casebook_minecart_failed");
+        Console.WriteLine("TASK_CASEBOOK_CART_COMPLETE station=true dismounted=true mushroom=true");
+    }
+
+    async Task TaskCaseStorage()
+    {
+        var fixture = await OnMain(() =>
+        {
+            Config.I.AgentEnabled = true; Config.I.AiClient = false;
+            NativeAgent.Stop(); AgentTools.NewTask(); Halt.All(); Manual.On = false; Concessions.Enabled = false;
+            var p = Main.LocalPlayer;
+            int x = (int)p.Center.X / 16;
+            int y = (int)p.Bottom.Y / 16 + 4;
+            for (int tx = x - 7; tx <= x + 7; tx++)
+            for (int ty = y - 7; ty <= y + 3; ty++)
+            {
+                var tile = Main.tile[tx, ty];
+                tile.ClearEverything();
+                if (ty >= y) tile.ResetToType(TileID.Stone);
+            }
+            p.position = new Vector2(x * 16, y * 16 - p.height);
+            p.velocity = Vector2.Zero;
+            p.fallStart = p.fallStart2 = (int)p.position.Y / 16;
+            foreach (var item in p.inventory) item.TurnToAir();
+            p.inventory[0].SetDefaults(ItemID.CopperPickaxe);
+            p.inventory[1].SetDefaults(ItemID.Wood); p.inventory[1].stack = 20;
+            p.inventory[2].SetDefaults(ItemID.Torch); p.inventory[2].stack = 10;
+            p.inventory[3].SetDefaults(ItemID.StoneBlock); p.inventory[3].stack = 30;
+            int a = WorldGen.PlaceChest(x + 3, y - 1, TileID.Containers, false, 0);
+            int b = WorldGen.PlaceChest(x - 3, y - 1, TileID.Containers, false, 0);
+            Check(a >= 0 && b >= 0, "casebook_chests_missing");
+            return (X: x, Floor: y, A: a, B: b);
+        });
+        JsonObject Point(int x, int y) => new() { ["x"] = x, ["y"] = y };
+        var coords = await OnMain(() =>
+        {
+            var a = Main.chest[fixture.A]; var b = Main.chest[fixture.B];
+            return (A: Point(a.x, a.y), B: Point(b.x, b.y));
+        });
+        var storage = await RunTaskCase("26-ab-storage", new JsonObject { ["storage"] = new JsonArray(
+            new JsonObject { ["chest"] = coords.A.DeepClone(), ["items"] = new JsonArray(new JsonObject { ["type"] = (int)ItemID.Wood, ["count"] = 10 }) },
+            new JsonObject { ["chest"] = coords.B, ["items"] = new JsonArray(new JsonObject { ["type"] = (int)ItemID.Torch, ["count"] = 5 }) }) });
+        Check(storage["value"]?["ok"]?.GetValue<bool>() == true && await OnMain(() =>
+            Main.chest[fixture.A].item.Sum(i => i.type == ItemID.Wood ? i.stack : 0) == 10
+            && Main.chest[fixture.B].item.Sum(i => i.type == ItemID.Torch ? i.stack : 0) == 5), "casebook_ab_storage_failed");
+        int ax = coords.A["x"].GetValue<int>();
+        var removed = await RunTaskCase("28-empty-chest-remove-blocks", new JsonObject { ["chest"] = coords.A,
+            ["pick_slot"] = 0, ["below"] = new JsonArray(Point(ax, fixture.Floor), Point(ax + 1, fixture.Floor)) });
+        Check(removed["value"]?["ok"]?.GetValue<bool>() == true && await OnMain(() => Main.chest[fixture.A] == null
+            && !Main.tile[ax, fixture.Floor].HasTile && !Main.tile[ax + 1, fixture.Floor].HasTile),
+            "casebook_remove_chest_failed");
+
+        int left = fixture.X - 1, right = fixture.X + 2, top = fixture.Floor - 4, bottom = fixture.Floor;
+        var cells = new JsonArray();
+        for (int y = bottom; y >= top; y--)
+        for (int x = left; x <= right; x++)
+            if (x == left || x == right || y == top || y == bottom) cells.Add(Point(x, y));
+        var enclosure = await RunTaskCase("09-block-enclosure", new JsonObject { ["cells"] = cells, ["item_type"] = (int)ItemID.StoneBlock,
+            ["tile_type"] = (int)TileID.Stone, ["bounds"] = new JsonObject { ["left"] = left, ["right"] = right, ["top"] = top, ["bottom"] = bottom } });
+        Check(enclosure["value"]?["ok"]?.GetValue<bool>() == true && await OnMain(() =>
+            cells.All(c => Main.tile[c["x"].GetValue<int>(), c["y"].GetValue<int>()].HasTile)),
+            "casebook_enclosure_failed");
+        File.WriteAllText(Path.Combine(Main.SavePath, "task-casebook.json"), new JsonObject
+            { ["26"] = storage, ["28"] = removed, ["09"] = enclosure }.ToJsonString());
+        Console.WriteLine("TASK_CASEBOOK_STORAGE_COMPLETE 26=true 28=true 09=true");
+    }
+
+    async Task TaskCaseHouse()
+    {
+        var position = await OnMain(() =>
+        {
+            Config.I.AgentEnabled = true; Config.I.AiClient = false;
+            NativeAgent.Stop(); AgentTools.NewTask(); Halt.All(); Manual.On = false; Concessions.Enabled = false;
+            var p = Main.LocalPlayer;
+            int x = (int)p.Center.X / 16, y = (int)p.Bottom.Y / 16 + 4;
+            for (int tx = x - 16; tx <= x + 26; tx++)
+            for (int ty = y - 14; ty <= y + 2; ty++)
+            {
+                var tile = Main.tile[tx, ty];
+                tile.ClearEverything();
+                if (ty >= y) tile.ResetToType(TileID.Stone);
+            }
+            p.position = new Vector2(x * 16, y * 16 - p.height);
+            p.velocity = Vector2.Zero;
+            p.fallStart = p.fallStart2 = (int)p.position.Y / 16;
+            foreach (var item in p.inventory) item.TurnToAir();
+            p.inventory[0].SetDefaults(ItemID.CopperPickaxe);
+            p.inventory[1].SetDefaults(ItemID.Wood); p.inventory[1].stack = 800;
+            p.inventory[2].SetDefaults(ItemID.WoodPlatform); p.inventory[2].stack = 100;
+            p.inventory[3].SetDefaults(ItemID.Torch); p.inventory[3].stack = 20;
+            interactionNpc = NPC.NewNPC(new EntitySource_Misc("guide-house-fixture"), (x - 8) * 16, y * 16, NPCID.Guide);
+            return (X: x + 2, Y: y);
+        });
+        var result = await RunTaskCase("02-house-guide", new JsonObject { ["site"] = new JsonObject
+            { ["x"] = position.X, ["y"] = position.Y, ["rooms"] = 1, ["dir"] = 1 } });
+        File.WriteAllText(Path.Combine(Main.SavePath, "task-casebook-house.json"), result.ToJsonString());
+        Check(result["value"]?["ok"]?.GetValue<bool>() == true && await OnMain(() => !Main.npc[interactionNpc].homeless),
+            "casebook_guide_house_failed");
+    }
+
+    async Task WorldInteractions()
+    {
+        var fixture = await OnMain(() =>
+        {
+            Config.I.AgentEnabled = true; Config.I.AiClient = false;
+            NativeAgent.Stop(); AgentTools.NewTask(); Halt.All(); Manual.On = false;
+            var p = Main.LocalPlayer;
+            int x = (int)p.Center.X / 16;
+            int y = (int)p.Bottom.Y / 16 + 4;
+            for (int tx = x - 6; tx < x + 20; tx++)
+            for (int ty = y - 7; ty <= y; ty++)
+            {
+                var tile = Main.tile[tx, ty];
+                tile.ClearEverything();
+                if (ty == y) tile.ResetToType(TileID.Stone);
+            }
+            p.position = new Vector2(x * 16, y * 16 - p.height);
+            p.velocity = Vector2.Zero;
+            p.fallStart = p.fallStart2 = (int)p.position.Y / 16;
+            Main.tile[x + 4, y - 4].ResetToType(TileID.Stone);
+            Check(WorldGen.PlaceDoor(x + 4, y - 2, TileID.ClosedDoor), "world_interact_door_fixture");
+            var toggle = Main.tile[x + 2, y - 1];
+            toggle.ResetToType(TileID.Switches);
+            toggle.WallType = WallID.Stone;
+            for (int tx = x + 9; tx <= x + 15; tx++)
+                Minecart.PlaceTrack(Main.tile[tx, y - 1], 0);
+            for (int tx = x + 9; tx <= x + 15; tx++)
+                Minecart.FrameTrack(tx, y - 1, pound: false, mute: true);
+            int chest = WorldGen.PlaceChest(x - 3, y - 1, TileID.Containers, false, 0);
+            Check(chest >= 0, "world_interact_chest_fixture");
+            return (X: x, Y: y, Chest: chest);
+        });
+        async Task<JsonObject> Click(int x, int y) => await Call("interact", new JsonObject { ["x"] = x, ["y"] = y });
+        var (cx, cy, chestIndex) = fixture;
+        int doorX = cx + 4, doorY = cy - 2;
+        var opened = await Click(doorX, doorY);
+        Check(opened["outcome"]?.ToString() == "door_opened" && opened["verified"]?.GetValue<bool>() == true
+            && await OnMain(() => Main.tile[doorX, doorY].TileType == TileID.OpenDoor), "world_interact_did_not_open_door");
+        int wing = await OnMain(() => Main.tile[doorX + 1, doorY].TileType == TileID.OpenDoor ? doorX + 1 : doorX - 1);
+        var closed = await Click(wing, doorY);
+        Check(closed["outcome"]?.ToString() == "door_closed" && await OnMain(() => Main.tile[doorX, doorY].TileType == TileID.ClosedDoor),
+            "world_interact_did_not_close_door");
+        short initialFrame = await OnMain(() => Main.tile[cx + 2, cy - 1].TileFrameY);
+        var toggled = await Click(cx + 2, cy - 1);
+        Check(toggled["outcome"]?.ToString() == "tile_changed" && await OnMain(() => Main.tile[cx + 2, cy - 1].TileFrameY != initialFrame),
+            "world_interact_switch_frame_unchanged");
+        var distant = await Click(cx + 12, cy - 1);
+        Check(distant["error"]?.ToString() == "out_of_reach", "world_interact_accepted_distant_track");
+        var inert = await Click(cx, cy);
+        Check(inert["error"]?.ToString() == "interaction_not_observed", "world_interact_claimed_effect_on_inert_tile");
+        var chestTile = await OnMain(() => (Main.chest[chestIndex].x, Main.chest[chestIndex].y));
+        var chest = await Click(chestTile.x, chestTile.y);
+        Check(chest["outcome"]?.ToString() == "opened" && chest["chest"]?.GetValue<int>() == chestIndex, "world_interact_chest_regression");
+        await OnMain(() =>
+        {
+            var p = Main.LocalPlayer;
+            p.position.X = (cx + 9) * 16;
+            p.velocity = Vector2.Zero;
+            return true;
+        });
+        if (Environment.GetEnvironmentVariable("TB_TASK_CASEBOOK") != null)
+        {
+            await OnMain(() => { Main.LocalPlayer.inventory[2].SetDefaults(ItemID.WoodenHammer); return true; });
+            var bumper = await RunTaskCase("30-bouncy-track", new JsonObject
+            {
+                ["track"] = new JsonObject { ["x"] = cx + 9, ["y"] = cy - 1 }, ["hammer_slot"] = 2
+            });
+            Check(bumper["value"]?["ok"]?.GetValue<bool>() == true && await OnMain(() =>
+                Minecart.DrawBouncyBumper(Main.tile[cx + 9, cy - 1].TileFrameX)), "casebook_no_native_bouncy_bumper");
+        }
+        var boarded = await Click(cx + 11, cy - 1);
+        Check(boarded["outcome"]?.ToString() == "minecart_mounted" && await OnMain(() => Main.LocalPlayer.mount is { Active: true, Cart: true }),
+            "world_interact_native_minecart_mount_not_observed");
+        File.WriteAllText(Path.Combine(Main.SavePath, "world-interact.json"), new JsonObject
+            { ["opened"] = opened, ["closed"] = closed, ["switch"] = toggled, ["distant"] = distant,
+                ["inert"] = inert, ["chest"] = chest, ["cart"] = boarded }.ToJsonString());
+        Console.WriteLine("WORLD_INTERACT_COMPLETE door_open_close=true switch_toggled=true chest_opened=true minecart_mounted=true");
+    }
+
+    async Task SocialInteractions()
+    {
+        int x = await OnMain(() =>
+        {
+            Config.I.AgentEnabled = true; Config.I.AiClient = false;
+            NativeAgent.Stop(); AgentTools.NewTask(); Halt.All(); Manual.On = false;
+            var p = Main.LocalPlayer;
+            int left = (int)p.Center.X / 16;
+            floor = (int)p.Bottom.Y / 16 + 5;
+            for (int tx = left - 8; tx <= left + 80; tx++)
+            for (int ty = floor - 8; ty <= floor + 16; ty++)
+            {
+                var tile = Main.tile[tx, ty];
+                tile.ClearEverything();
+                if (ty >= floor && !(tx >= left + 47 && tx <= left + 76 && ty < floor + 14))
+                    tile.ResetToType(TileID.Stone);
+                else if (ty >= floor) tile.LiquidAmount = byte.MaxValue;
+            }
+            foreach (int origin in new[] { left + 2, left + 28 })
+            {
+                for (int dx = 0; dx < 3; dx++)
+                for (int dy = 0; dy < 4; dy++)
+                {
+                    var tile = Main.tile[origin + dx, floor - 4 + dy];
+                    tile.ResetToType(TileID.TeleportationPylon);
+                    tile.TileFrameX = (short)(8 * 54 + dx * 18);
+                    tile.TileFrameY = (short)(dy * 18);
+                }
+                TETeleportationPylon.Place(origin, floor - 4);
+            }
+            p.position = new Vector2(left * 16, floor * 16 - p.height);
+            p.velocity = Vector2.Zero;
+            p.fallStart = p.fallStart2 = (int)p.position.Y / 16;
+            Main.mouseItem.TurnToAir();
+            return left;
+        });
+        await DelayFrames(8);
+        var pylons = await Call("pylon_list", new JsonObject());
+        Check(pylons["near_pylon"]?.GetValue<bool>() == true && pylons["pylons"].AsArray().Count(p =>
+            p["x"]?.GetValue<int>() is int px && (px == x + 2 || px == x + 28)) == 2, "native_pylons_not_registered");
+        var teleported = await Call("pylon_use", new JsonObject { ["x"] = x + 28, ["y"] = floor - 4 });
+        Check(teleported["outcome"]?.ToString() == "arrived"
+            && await OnMain(() => Math.Abs(Main.LocalPlayer.Center.X / 16 - (x + 28)) < 3), "native_pylon_arrival_not_observed");
+        if (Environment.GetEnvironmentVariable("TB_TASK_CASEBOOK") != null)
+        {
+            var returned = await RunTaskCase("34-use-pylon", new JsonObject { ["x"] = x + 2, ["y"] = floor - 4 });
+            Check(returned["value"]?["ok"]?.GetValue<bool>() == true
+                && await OnMain(() => Math.Abs(Main.LocalPlayer.Center.X / 16 - (x + 2)) < 3), "casebook_pylon_failed");
+            await Call("pylon_use", new JsonObject { ["x"] = x + 28, ["y"] = floor - 4 });
+        }
+
+        long coinsBefore = await OnMain(() =>
+        {
+            var p = Main.LocalPlayer;
+            interactionNpc = NPC.NewNPC(new EntitySource_Misc("reforge-fixture"), (x + 30) * 16, floor * 16, NPCID.GoblinTinkerer);
+            Check(interactionNpc < Main.maxNPCs, "goblin_not_spawned");
+            p.SetTalkNPC(interactionNpc);
+            Main.InReforgeMenu = true; Main.playerInventory = true;
+            p.inventory[10].SetDefaults(ItemID.Aglet);
+            p.inventory[51].SetDefaults(ItemID.GoldCoin); p.inventory[51].stack = 50;
+            return Utils.CoinsCount(out _, p.inventory);
+        });
+        async Task Click(string section, int index)
+        {
+            var args = new JsonObject { ["section"] = section, ["slot"] = index };
+            var state = await Call("slot_state", args);
+            args["button"] = "left"; args["expected_item"] = state["item"].DeepClone();
+            args["expected_cursor"] = state["cursor"].DeepClone();
+            Check((await Call("slot_click", args))["outcome"]?.ToString() == "changed", "native_reforge_slot_click_failed");
+        }
+        await Click("inventory", 10);
+        await Click("reforge", 0);
+        var quote = await Call("reforge", new JsonObject { ["action"] = "quote" });
+        int cost = quote["cost_copper"]?.GetValue<int>() ?? 0;
+        Check(cost > 0, "native_reforge_price_missing");
+        var args = new JsonObject { ["action"] = "roll", ["expected_item"] = quote["item"].DeepClone(), ["max_cost"] = cost - 1 };
+        var expensive = await Call("reforge", args);
+        Check(expensive["error"]?.ToString() == "reforge_budget_exceeded"
+            && await OnMain(() => Utils.CoinsCount(out _, Main.LocalPlayer.inventory) == coinsBefore), "reforge_spent_above_budget");
+        args["max_cost"] = cost;
+        var reforged = await Call("reforge", args);
+        Check(reforged["spent_copper"]?.GetValue<int>() == cost && await OnMain(() =>
+            Main.reforgeItem.prefix > 0 && Utils.CoinsCount(out _, Main.LocalPlayer.inventory) == coinsBefore - cost), "native_reforge_not_charged");
+        await Click("reforge", 0);
+        await Click("inventory", 10);
+        if (Environment.GetEnvironmentVariable("TB_TASK_CASEBOOK") != null)
+        {
+            var defense = await RunTaskCase("13-reforge-defense", new JsonObject { ["slots"] = new JsonArray(10),
+                ["budget_copper"] = 450000, ["max_rolls_per_item"] = 12 });
+            if (defense["value"]?["ok"]?.GetValue<bool>() == true)
+            {
+                Check(await OnMain(() => Main.LocalPlayer.inventory[10].prefix is PrefixID.Armored or PrefixID.Warding),
+                    "casebook_reforge_result_mismatch");
+            }
+            else
+            {
+                Check(defense["value"]?["reason"]?.ToString() is ("reforge_budget_exhausted" or "reforge_roll_limit" or "reforge_insufficient_coins")
+                    && await OnMain(() => Main.reforgeItem.IsAir && Main.LocalPlayer.inventory[10].type == ItemID.Aglet),
+                    "casebook_reforge_did_not_preserve_item");
+            }
+        }
+        await OnMain(() =>
+        {
+            var p = Main.LocalPlayer;
+            p.SetTalkNPC(-1); Main.InReforgeMenu = Main.playerInventory = false;
+            interactionNpc = -1;
+            p.position = new Vector2((x + 44) * 16, floor * 16 - p.height);
+            p.velocity = Vector2.Zero;
+            p.fallStart = p.fallStart2 = (int)p.position.Y / 16;
+            p.inventory[0].SetDefaults(ItemID.GoldenFishingRod);
+            p.inventory[1].SetDefaults(ItemID.MasterBait); p.inventory[1].stack = 50;
+            return true;
+        });
+        var cast = await Call("fish", new JsonObject { ["action"] = "cast", ["slot"] = 0, ["x"] = x + 55, ["y"] = floor + 1 });
+        Check(cast["outcome"]?.ToString() == "cast", "native_fishing_cast_not_observed");
+        var reeled = await Call("fish", new JsonObject { ["action"] = "wait_reel", ["slot"] = 0, ["wait_seconds"] = 65 });
+        Check(reeled["outcome"]?.ToString() == "reeled", "native_bite_or_reel_not_observed");
+        Console.WriteLine("SOCIAL_INTERACTIONS_COMPLETE pylon_arrived=true reforge_spent=" + cost + " native_bite_reeled=true model_calls=0");
+        File.WriteAllText(Path.Combine(Main.SavePath, "social-interactions.json"), new JsonObject
+            { ["pylon"] = teleported, ["reforge"] = reforged, ["cast"] = cast, ["reel"] = reeled }.ToJsonString());
+    }
+
+    async Task ConstructionAndGuard()
+    {
+        int x = await OnMain(() =>
+        {
+            Config.I.AgentEnabled = true; Config.I.AiClient = false;
+            NativeAgent.Stop(); AgentTools.NewTask(); Halt.All(); Manual.On = false;
+            Combat.Enabled = Dodge.Enabled = false;
+            var p = Main.LocalPlayer;
+            int left = (int)p.Center.X / 16;
+            floor = (int)p.Bottom.Y / 16 + 3;
+            for (int tx = left - 9; tx <= left + 23; tx++)
+            for (int ty = floor - 7; ty <= floor + 2; ty++)
+            {
+                Main.tile[tx, ty].ClearEverything();
+                if (ty >= floor) Main.tile[tx, ty].ResetToType(TileID.Stone);
+            }
+            p.position = new Vector2(left * 16, floor * 16 - p.height);
+            p.velocity = Vector2.Zero;
+            p.fallStart = p.fallStart2 = (int)p.position.Y / 16;
+            foreach (var item in p.inventory) item.TurnToAir();
+            p.inventory[0].SetDefaults(ItemID.CopperPickaxe);
+            p.inventory[1].SetDefaults(ItemID.WoodenHammer);
+            p.inventory[2].SetDefaults(ItemID.Wood); p.inventory[2].stack = 30;
+            Main.tile[left - 4, floor - 1].ResetToType(TileID.WoodBlock);
+            Main.tile[left - 3, floor - 1].ResetToType(TileID.WoodBlock);
+            var half = Main.tile[left - 3, floor - 1];
+            half.IsHalfBlock = true;
+            return left;
+        });
+        var pattern = await Call("block_region", new JsonObject { ["x"] = x - 4, ["y"] = floor - 1, ["width"] = 2, ["height"] = 1 });
+        Check(pattern["cells"]?[0]?["shape"]?.ToString() == "full" && pattern["cells"]?[1]?["shape"]?.ToString() == "half", "capture_wrong_shapes");
+        var saved = await Call("script_program", new JsonObject { ["operation"] = "save", ["name"] = "test_half_block_pattern",
+            ["expected_revision"] = 0,
+            ["code"] = "return skill('build_block_pattern',0,{x:input.x,y:input.y,pattern:" + pattern.ToJsonString() + "});" });
+        int revision = saved["revision"]?.GetValue<int>() ?? 0;
+        Check(revision > 0, "pattern_not_saved");
+        for (int i = 0; i < 2; i++)
+        {
+            int destination = x + 3;
+            if (i > 0)
+            {
+                destination = x + 9;
+                await OnMain(() =>
+                {
+                    Main.LocalPlayer.position.X = (destination - 3) * 16;
+                    Main.LocalPlayer.velocity = Vector2.Zero;
+                    return true;
+                });
+            }
+            var built = await Call("run_script", new JsonObject { ["code"] = $"return skill('test_half_block_pattern',{revision},"
+                + new JsonObject { ["x"] = destination, ["y"] = floor - 1 }.ToJsonString() + ");" });
+            Check(built["value"]?["verified"]?.GetValue<bool>() == true, "pattern_build_failed: " + built);
+            Check(await OnMain(() => Main.tile[destination, floor - 1].TileType == TileID.WoodBlock
+                && !Main.tile[destination, floor - 1].IsHalfBlock && Main.tile[destination + 1, floor - 1].IsHalfBlock),
+                "pattern_world_geometry_mismatch");
+        }
+        Console.WriteLine("BLOCK_PATTERN_COMPLETE saved=true copies=2 full_and_half=true");
+
+        int plateX = x + 15, plateY = floor - 1, triggers = 0;
+        void ObserveSwitch(On_Wiring.orig_HitSwitch original, int tileX, int tileY)
+        {
+            if (tileX == plateX && tileY == plateY) triggers++;
+            original(tileX, tileY);
+        }
+        await OnMain(() =>
+        {
+            WorldGen.PlaceTile(plateX, plateY, TileID.PressurePlates, mute: true, forced: true);
+            Check(Main.tile[plateX, plateY].HasTile && Main.tile[plateX, plateY].TileType == TileID.PressurePlates, "plate_missing");
+            var plate = Main.tile[plateX, plateY];
+            plate.RedWire = true;
+            On_Wiring.HitSwitch += ObserveSwitch;
+            return true;
+        });
+        try
+        {
+            var result = await Call("run_script", new JsonObject { ["code"] = "return skill('travel_disarm_plates',0,"
+                + new JsonObject { ["x"] = x + 20, ["y"] = plateY, ["allow_removal"] = true }.ToJsonString() + ");" });
+            var actual = await OnMain(() => new JsonObject { ["x"] = (int)(Main.LocalPlayer.Center.X / 16),
+                ["triggers"] = triggers, ["plate_removed"] = !Main.tile[plateX, plateY].HasTile });
+            File.WriteAllText(Path.Combine(Main.SavePath, "construction-guard.json"), new JsonObject
+                { ["travel"] = result.DeepClone(), ["actual"] = actual, ["copies"] = 2 }.ToJsonString());
+            Check(result["value"]?["done"]?.GetValue<bool>() == true && actual["x"].GetValue<int>() >= x + 19
+                && actual["plate_removed"].GetValue<bool>() && triggers == 0, "plate_crossing_failed: " + actual.ToJsonString());
+            Console.WriteLine("PRESSURE_PLATE_GUARD_COMPLETE triggers=0 plate_removed=true real_navigation=true");
+        }
+        finally
+        {
+            await OnMain(() => { On_Wiring.HitSwitch -= ObserveSwitch; return true; });
+        }
+    }
+
+    async Task ContainerChain(string mode)
+    {
+        bool live = mode == "live", combo = mode == "combo";
+        var chest = await OnMain(() =>
+        {
+            Config.I.AgentEnabled = true;
+            Config.I.AgentFreezeWhileThinking = false;
+            NativeAgent.Stop(); AgentTools.NewTask(); Halt.All(); Manual.On = false;
+            var p = Main.LocalPlayer;
+            foreach (var item in p.inventory) item.TurnToAir();
+            Main.mouseItem.TurnToAir();
+            int x = (int)p.Center.X / 16;
+            int y = (int)p.Bottom.Y / 16 + 3;
+            for (int tx = x - 4; tx <= x + 8; tx++)
+            for (int ty = y - 5; ty <= y; ty++)
+            {
+                Main.tile[tx, ty].ClearEverything();
+                if (ty == y) WorldGen.PlaceTile(tx, ty, TileID.Stone, mute: true, forced: true);
+            }
+            p.position = new Vector2(x * 16, y * 16 - p.height);
+            p.velocity = Vector2.Zero;
+            p.fallStart = p.fallStart2 = (int)p.position.Y / 16;
+            int id = WorldGen.PlaceChest(x + 3, y - 1, TileID.Containers, false, 0);
+            Check(id >= 0, "container_chain_fixture_placement_failed");
+            var fixture = Main.chest[id];
+            fixture.item[0].SetDefaults(ItemID.Wood);
+            fixture.item[0].stack = combo ? 6 : 10;
+            fixture.item[1].SetDefaults(ItemID.Torch);
+            fixture.item[1].stack = 5;
+            if (combo)
+            {
+                fixture.item[2].SetDefaults(ItemID.Wood);
+                fixture.item[2].stack = 9;
+            }
+            return (Id: id, fixture.x, fixture.y);
+        });
+        JsonObject Snapshot()
+        {
+            var p = Main.LocalPlayer;
+            var contents = Main.chest[chest.Id].item;
+            return new JsonObject
+            {
+                ["wood_in_chest"] = contents.Where(i => i.type == ItemID.Wood).Sum(i => i.stack),
+                ["torches_in_chest"] = contents[1].type == ItemID.Torch ? contents[1].stack : 0,
+                ["workbench_in_fifth_hotbar_slot"] = p.inventory[4].type == ItemID.WorkBench ? p.inventory[4].stack : 0,
+                ["cursor_type"] = Main.mouseItem.type, ["cursor_empty"] = Main.mouseItem.IsAir,
+                ["open_container"] = p.chest
+            };
+        }
+        bool Complete(JsonObject state) => state["wood_in_chest"].GetValue<int>() == (combo ? 5 : 0)
+            && state["torches_in_chest"].GetValue<int>() == 5
+            && state["workbench_in_fifth_hotbar_slot"].GetValue<int>() == 1 && state["cursor_empty"].GetValue<bool>();
+        var before = await OnMain(Snapshot);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var timeline = new JsonArray();
+        JsonObject result = null;
+        if (live)
+        {
+            await OnMain(() =>
+            {
+                Config.I.AgentUseCodex = true;
+                Config.I.AgentCodexModel = "gpt-6.2-sol";
+                NativeAgent.Submit("打开面前的箱子，取10个木头，火把留在箱里。做一个工作台，放到第5个快捷栏槽位。");
+                return true;
+            });
+            JsonObject last = null;
+            while (clock.Elapsed.TotalSeconds < 75)
+            {
+                var sample = await OnMain(() => new JsonObject { ["state"] = Snapshot(), ["status"] = NativeAgent.Status });
+                if (!JsonNode.DeepEquals(last, sample))
+                    timeline.Add(new JsonObject { ["elapsed_ms"] = clock.ElapsedMilliseconds, ["sample"] = sample.DeepClone() });
+                last = sample;
+                if (sample["status"]?.ToString() is "idle" or "failed" or "waiting for answer") break;
+                await Task.Delay(50);
+            }
+            await OnMain(() => { NativeAgent.Stop(); return true; });
+        }
+        else if (combo)
+        {
+            string script = $$"""
+                const opened = tool('interact', {x:{{chest.x}}, y:{{chest.y}}});
+                if (opened.outcome !== 'opened') throw new Error('could not open chest');
+                const move = (direction,count) => tool('container_transfer',
+                    {direction,count,expected_container:opened.chest,item_type:{{ItemID.Wood}}});
+                const taken = move('take',10);
+                if (!taken.ok || taken.transferred !== 10) throw new Error(JSON.stringify(taken));
+                const deposited = move('deposit',3);
+                if (!deposited.ok || deposited.transferred !== 3) throw new Error(JSON.stringify(deposited));
+                if (!move('take',3).ok) throw new Error('could not take returned wood');
+                const made = tool('craft_to_slot',{item_type:{{ItemID.WorkBench}},slot:4,crafts:1});
+                if (!made.ok || made.deposited !== 1) throw new Error(JSON.stringify(made));
+                return {ok:true,taken:taken.transferred,deposited:deposited.transferred};
+                """;
+            result = await Call("run_script", new JsonObject { ["code"] = script });
+        }
+        else
+        {
+            string script = $$"""
+                function checked(name, args) {
+                  const result = tool(name, args);
+                  if (('ok' in result && result.ok === false) || ('error' in result && result.error)) throw new Error(name + ': ' + JSON.stringify(result));
+                  return result;
+                }
+                function click(section, slot, expectedContainer) {
+                  const address = {section, slot};
+                  const observed = checked('slot_state', address);
+                  const args = {section, slot, button:'left', expected_item:observed.item, expected_cursor:observed.cursor};
+                  if (section === 'container') args.expected_container = expectedContainer;
+                  const clicked = checked('slot_click', args);
+                  if (clicked.outcome !== 'changed') throw new Error('slot did not change: ' + section + '/' + slot);
+                }
+                const opened = checked('interact', {x:{{chest.x}}, y:{{chest.y}}});
+                if (opened.outcome !== 'opened' || opened.chest !== {{chest.Id}}) throw new Error('fixture chest did not open');
+                click('container', 0, opened.chest);
+                click('inventory', 10);
+                const recipes = checked('craft_recipes', {item_type:{{ItemID.WorkBench}}}).recipes;
+                if (!recipes.length) throw new Error('work bench recipe not available');
+                checked('craft_recipe', {index:recipes[0].index, expected_type:{{ItemID.WorkBench}}});
+                click('inventory', 4);
+                return {ok:true};
+                """;
+            result = await Call("run_script", new JsonObject { ["code"] = script });
+        }
+        var after = await OnMain(Snapshot);
+        var report = new JsonObject { ["mode"] = mode, ["elapsed_ms"] = clock.ElapsedMilliseconds,
+            ["before"] = before, ["after"] = after, ["script"] = result, ["timeline"] = timeline };
+        File.WriteAllText(Path.Combine(Main.SavePath, "container-chain.json"), report.ToJsonString());
+        Check(Complete(after) && (live || result["ok"]?.GetValue<bool>() == true
+            && result["value"]?["ok"]?.GetValue<bool>() == true), "container_chain_failed: " + after.ToJsonString());
+        Console.WriteLine("CONTAINER_CHAIN_COMPLETE " + report.ToJsonString());
+    }
+
+    async Task NativePrimitives()
+    {
+        await OnMain(() =>
+        {
+            Config.I.AgentEnabled = true; Config.I.AiClient = false;
+            Manual.On = false;
+            AgentTools.NewTask();
+            var player = Main.LocalPlayer;
+            player.inventory[7].SetDefaults(ItemID.Wood);
+            player.inventory[7].stack = 10;
+            player.inventory[12].TurnToAir();
+            Main.mouseItem.TurnToAir();
+            return true;
+        });
+        var inventory = await Call("game_input", new JsonObject { ["action"] = "inventory", ["enabled"] = true });
+        Check(inventory["inventory_open"]?.GetValue<bool>() == true, "primitive_inventory_did_not_open");
+        var selected = await Call("game_input", new JsonObject { ["action"] = "hotbar", ["index"] = 7 });
+        Check(selected["selected_slot"]?.GetValue<int>() == 7, "primitive_hotbar_slot_not_selected");
+        var recipes = await Call("craft_recipes", new JsonObject { ["item_type"] = (int)ItemID.WorkBench });
+        Check(recipes["recipes"] is JsonArray { Count: > 0 }, "primitive_workbench_recipe_not_found");
+        var crafted = await Call("craft_recipe", new JsonObject
+        {
+            ["index"] = recipes["recipes"][0]["index"].DeepClone(), ["expected_type"] = (int)ItemID.WorkBench
+        });
+        Check(crafted["produced"]?.GetValue<int>() == 1 && await OnMain(() => Main.mouseItem.type == ItemID.WorkBench
+            && Main.LocalPlayer.inventory[7].IsAir), "primitive_native_craft_cursor_or_materials_incorrect");
+        var args = new JsonObject { ["section"] = "inventory", ["slot"] = 12 };
+        var state = await Call("slot_state", args);
+        args["button"] = "left";
+        args["expected_item"] = state["item"].DeepClone();
+        args["expected_cursor"] = state["cursor"].DeepClone();
+        var placed = await Call("slot_click", args);
+        Check(placed["outcome"]?.ToString() == "changed" && await OnMain(() => Main.mouseItem.IsAir
+            && Main.LocalPlayer.inventory[12].type == ItemID.WorkBench), "primitive_slot_click_did_not_transfer_crafted_item");
+        var bindings = await Call("mod_input_list", new JsonObject { ["mod"] = Mod.Name });
+        string key = Mod.Name + "/PrimitiveInputProbe";
+        Check(bindings["keys"].AsArray().Any(item => item.ToString() == key), "primitive_registered_mod_binding_missing");
+        var dispatched = await Call("mod_input", new JsonObject { ["key"] = key, ["frames"] = 3 });
+        Check(dispatched["outcome"]?.ToString() == "dispatched" && await OnMain(() =>
+            PrimitiveBindingProbe.Pressed == 1 && PrimitiveBindingProbe.Held == 3 && PrimitiveBindingProbe.Released == 1),
+            "primitive_mod_trigger_did_not_deliver_press_hold_release");
+        Console.WriteLine("NATIVE_PRIMITIVES_COMPLETE native_engine=true model_calls=0");
+    }
+
+    async Task CheckBridgeClearance()
+    {
+        const int start = 2097, row = 273, tree = 2103, end = 2107;
+        await OnMain(() =>
+        {
+            Config.I.AgentEnabled = true; Config.I.AiClient = false;
+            Manual.On = false; NativeAgent.Stop(); AgentTools.NewTask();
+            var player = Main.LocalPlayer;
+            Check(Main.tile[tree, row].HasTile && Main.tile[tree, row].TileType == TileID.Trees,
+                "expected the original arena tree");
+            WorldGen.PlaceTile(start - 1, row, TileID.Platforms, mute: true, forced: true);
+            Check(Main.tile[start - 1, row].HasTile && Main.tile[start - 1, row].TileType == TileID.Platforms,
+                "missing bridge starting support");
+            player.inventory[3] = new Item(ItemID.WoodPlatform, 80);
+            player.inventory[4] = new Item(ItemID.CopperAxe);
+            player.armor[3] = new Item(ItemID.CloudinaBottle);
+            player.armor[4] = new Item(ItemID.BlizzardinaBottle);
+            player.position = new Vector2((start - 1) * 16 + 8 - player.width / 2f, row * 16 - player.height);
+            player.velocity = Vector2.Zero;
+            return true;
+        });
+        await DelayFrames(3);
+        var args = new JsonObject { ["from_x"] = start, ["to_x"] = end, ["y"] = row, ["item_type"] = (int)ItemID.WoodPlatform };
+        var blocked = await Call("build_bridge", args);
+        Check(blocked["reason"]?.ToString() == "occupied" && blocked["target_cell"]?[0]?.GetValue<int>() == tree,
+            "baseline did not stop at the actual tree");
+        args["clear_tile_types"] = new JsonArray((int)TileID.Trees);
+        var resumed = await Call("build_bridge", args);
+        Check(resumed["outcome"]?.ToString() == "done" && resumed["cleared"]?[0]?["x"]?.GetValue<int>() == tree
+            && await OnMain(() => Enumerable.Range(start, end - start + 1)
+                .All(x => Main.tile[x, row].HasTile && Main.tile[x, row].TileType == TileID.Platforms)),
+            "clearing the tree did not finish the continuous span");
+        Console.WriteLine("BRIDGE_CLEARANCE_PASS model_calls=0 preserved_prefix=true continuous_span=true");
+    }
+
+    async Task CheckHostedBot()
+    {
+        var site = await OnMain(() =>
+        {
+            Config.I.AgentEnabled = true;
+            Config.I.AgentFreezeWhileThinking = false;
+            NativeAgent.Stop(); AgentTools.NewTask(); Halt.All(); Manual.On = false; Concessions.Enabled = false;
+            var human = Main.LocalPlayer;
+            int x = ActExecutor.OriginCx(human), floor = ActExecutor.OriginCy(human) + 5;
+            for (int tx = x - 10; tx <= x + 30; tx++)
+            for (int y = floor - 8; y <= floor + 2; y++)
+            {
+                var tile = Main.tile[tx, y];
+                tile.ClearEverything();
+                if (y >= floor) tile.ResetToType(TileID.Stone);
+            }
+            human.position = new Vector2(x * 16 + 8 - human.width / 2f, floor * 16 - human.height);
+            human.velocity = Vector2.Zero;
+            human.fallStart = human.fallStart2 = (int)human.position.Y / 16;
+            int chest = WorldGen.PlaceChest(x + 18, floor - 1, TileID.Containers);
+            Check(chest >= 0, "hosted bot chest fixture missing");
+            Main.chest[chest].item[0] = new Item(ItemID.GoldCoin, 5);
+            Check(HostedBot.Create(), "hosted bot creation rejected");
+            var bot = HostedBot.Player;
+            Check(bot != human && bot.whoAmI != human.whoAmI && Main.LocalPlayer == human, "human slot was replaced");
+            HostedBot.ToggleView();
+            Check(HostedBot.Following && Main.LocalPlayer == human, "following changed the local player");
+            return (Human: human, Bot: bot, A: human.position, B: bot.position, Chest: chest,
+                X: Main.chest[chest].x, Y: Main.chest[chest].y, Gold: human.CountItem(ItemID.GoldCoin));
+        });
+        await DelayFrames(3);
+        using var server = new HttpListener();
+        int port;
+        using (var socket = new TcpListener(IPAddress.Loopback, 0))
+        {
+            socket.Start();
+            port = ((IPEndPoint)socket.LocalEndpoint).Port;
+        }
+        string endpoint = $"http://127.0.0.1:{port}/";
+        server.Prefixes.Add(endpoint);
+        server.Start();
+        bool coop = Environment.GetEnvironmentVariable("TB_HOSTED_COOP_CHECK") == "1";
+        string instruction = coop ? "Follow me, pick up the chest loot, and come back to me." :
+            "Collect the coins from the chest in front of the bot.";
+        var args = new JsonObject { ["x"] = site.X, ["y"] = site.Y };
+        string script = "return tool('collect_treasure'," + args.ToJsonString() + ");";
+        if (coop)
+        {
+            string policy = $$$"""
+                let detourFinished = false;
+                on('tick', () => {
+                    const s = tool('get_state', {fields:['player','teammate_trail']});
+                    const leader = s.teammate_trail.latest;
+                    if (!leader) return {handled:true};
+                    const dx = leader.x - s.player.pos.x;
+                    if (!detourFinished) {
+                        if (leader.x > {{{site.A.X.ToString(System.Globalization.CultureInfo.InvariantCulture)}}} + 32)
+                            detourFinished = tool('collect_treasure', {{{args.ToJsonString()}}}).new_chest_loot_verified === true;
+                    } else if (Math.abs(dx) > 48) {
+                        tool('act', {steps:[{keys:[dx > 0 ? 'right' : 'left'],until:{frames:18}}]});
+                    }
+                    return {handled:true};
+                }, {append:true});
+                """;
+            script = "const current=tool('task_policy',{operation:'get'}); const next="
+                + new JsonObject { ["operation"] = "set", ["keep_alive"] = true, ["code"] = policy }.ToJsonString()
+                + "; next.expected_revision=current.revision; next.code=(current.code||'')+'\\n'+next.code; return tool('task_policy',next);";
+        }
+        var scriptArgs = new JsonObject { ["code"] = script };
+        var followupReceived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resumeModel = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task<JsonArray> Reply(JsonObject message, bool hold = false)
+        {
+            var request = await server.GetContextAsync().WaitAsync(TimeSpan.FromSeconds(25));
+            using var reader = new StreamReader(request.Request.InputStream);
+            var body = JsonNode.Parse(await reader.ReadToEndAsync());
+            if (hold)
+            {
+                followupReceived.SetResult();
+                await resumeModel.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            }
+            var bytes = Encoding.UTF8.GetBytes(new JsonObject { ["choices"] = new JsonArray(new JsonObject { ["message"] = message }) }.ToJsonString());
+            request.Response.ContentType = "application/json";
+            await request.Response.OutputStream.WriteAsync(bytes);
+            request.Response.Close();
+            return body["messages"].AsArray();
+        }
+        var first = Reply(new JsonObject { ["role"] = "assistant", ["tool_calls"] = new JsonArray(new JsonObject
+        {
+            ["id"] = "test-loot", ["type"] = "function",
+            ["function"] = new JsonObject { ["name"] = "run_script", ["arguments"] = scriptArgs.ToJsonString() }
+        }) });
+        await OnMain(() =>
+        {
+            Config.I.AgentUseCodex = false;
+            Config.I.AgentBaseUrl = endpoint;
+            Config.I.AgentApiKey = "local-test";
+            Config.I.AgentModel = "hosted-bot-fixture";
+            new AgentChatCommand().Action(null, "/tb " + instruction, new[] { instruction });
+            return true;
+        });
+        Check((await first).Any(m => m["role"]?.ToString() == "user"
+            && m["content"]?.ToString().Contains(instruction, StringComparison.Ordinal) == true),
+            "mock backend did not receive the /tb instruction");
+        var loot = Reply(new JsonObject { ["role"] = "assistant", ["content"] = "Done." }, hold: coop);
+        if (coop)
+        {
+            await followupReceived.Task.WaitAsync(TimeSpan.FromSeconds(25));
+            var window = System.Diagnostics.Stopwatch.StartNew();
+            await OnMain(() => { site.Human.position.X += 64; return true; });
+            for (int frame = 0; frame < 480 && site.Bot.position.X - site.B.X < 32; frame++) await DelayFrames(1);
+            Check(site.Bot.position.X - site.B.X >= 32, "policy did not leave for the chest");
+            await OnMain(() => { site.Human.position.X -= 144; return true; });
+            for (int frame = 0; frame < 1500 &&
+                (site.Bot.CountItem(ItemID.GoldCoin) < 5 || Math.Abs(site.Bot.position.X - site.Human.position.X) > 54); frame++)
+                await DelayFrames(1);
+            Check(site.Bot.CountItem(ItemID.GoldCoin) == 5 && Math.Abs(site.Bot.position.X - site.Human.position.X) <= 54,
+                $"cooperation did not loot and rejoin: gold={site.Bot.CountItem(ItemID.GoldCoin)} distance={Math.Abs(site.Bot.position.X - site.Human.position.X)}");
+            Check(!loot.IsCompleted && window.Elapsed < TimeSpan.FromSeconds(15),
+                $"cooperation missed the 15s model wait window: {window.Elapsed.TotalSeconds:F2}s");
+            Console.WriteLine($"HOSTED_COOP_DURING_MODEL_WAIT elapsed_s={window.Elapsed.TotalSeconds:F2} bot_gold=5");
+            await Task.Delay(TimeSpan.FromSeconds(15) - window.Elapsed);
+            resumeModel.SetResult();
+            await loot;
+            for (int frame = 0; frame < 120 && NativeAgent.Status != "policy active"; frame++) await DelayFrames(1);
+            Check(NativeAgent.Status == "policy active", "persistent cooperation stopped when the model returned");
+            const string steer = "Come back to me now.";
+            var steering = Reply(new JsonObject { ["role"] = "assistant", ["content"] = "Understood." });
+            await OnMain(() => { new AgentChatCommand().Action(null, "/tb " + steer, new[] { steer }); return true; });
+            Check((await steering).Any(message => message["role"]?.ToString() == "user" &&
+                message["content"]?.ToString().Contains("玩家调整当前持续行为：" + steer, StringComparison.Ordinal) == true),
+                "the new instruction replaced the behavior instead of steering it");
+            Console.WriteLine($"HOSTED_COOP_PASS bot_gold=5 leader_shift_px={site.Human.position.X - site.A.X:F1} rejoin_distance_px={Math.Abs(site.Bot.position.X - site.Human.position.X):F1}");
+            await OnMain(() => { NativeAgent.Stop(); return true; });
+            var waypoint = await OnMain(() =>
+            {
+                site.Human.position = site.A + new Vector2(160, 0);
+                site.Human.velocity = Vector2.Zero;
+                site.Bot.position = site.A;
+                site.Bot.velocity = Vector2.Zero;
+                return (X: ActExecutor.OriginCx(site.Human), Y: ActExecutor.OriginCy(site.Human));
+            });
+            await DelayFrames(3);
+            const string follow = "Keep following the leader.";
+            var followArgs = new JsonObject { ["x"] = waypoint.X, ["y"] = waypoint.Y, ["follow_teammate"] = true };
+            var followCall = Reply(new JsonObject { ["role"] = "assistant", ["tool_calls"] = new JsonArray(new JsonObject
+            {
+                ["id"] = "test-follow", ["type"] = "function", ["function"] = new JsonObject
+                    { ["name"] = "run_script", ["arguments"] = new JsonObject
+                        { ["code"] = "return tool('nav_to'," + followArgs.ToJsonString() + ");" }.ToJsonString() }
+            }) });
+            await OnMain(() => { new AgentChatCommand().Action(null, "/tb " + follow, new[] { follow }); return true; });
+            await followCall;
+            var followReply = Reply(new JsonObject { ["role"] = "assistant", ["content"] = "Caught up." });
+            for (int frame = 0; frame < 180 && !(RecedingNav.Active && site.Bot.velocity.X > 1); frame++) await DelayFrames(1);
+            Check(RecedingNav.Active && site.Bot.velocity.X > 1, "follow route never started moving");
+            await OnMain(() => { site.Human.position.X += 112; return true; });
+            var followMessages = await followReply;
+            Check(followMessages.Last(m => m["role"]?.ToString() == "tool")["content"]?.ToString()?.Contains("\"done\":true") == true
+                && Math.Abs(site.Bot.position.X - site.Human.position.X) < 100,
+                $"single follow route did not reach updated waypoint: gap={Math.Abs(site.Bot.position.X - site.Human.position.X):F1}");
+            Console.WriteLine("HOSTED_FOLLOW_RETARGET_PASS nav_calls=1");
+            await OnMain(() => { NativeAgent.Stop(); return true; });
+            await OnMain(() =>
+            {
+                site.Human.position = site.Bot.position = site.A;
+                site.Human.velocity = site.Bot.velocity = Vector2.Zero;
+                return true;
+            });
+            await DelayFrames(3);
+            const string direct = "跟我。";
+            var startDirect = Reply(new JsonObject { ["role"] = "assistant", ["tool_calls"] = new JsonArray(new JsonObject
+            {
+                ["id"] = "test-persistent-follow", ["type"] = "function", ["function"] = new JsonObject
+                    { ["name"] = "follow_teammate", ["arguments"] = "{}" }
+            }) });
+            await OnMain(() => { new AgentChatCommand().Action(null, "/tb " + direct, new[] { direct }); return true; });
+            await startDirect;
+            var directReply = await Reply(new JsonObject { ["role"] = "assistant", ["content"] = "Following." });
+            Check(directReply.Any(message => message["role"]?.ToString() == "tool"
+                && message["content"]?.ToString().Contains("\"handle\"") == true), "direct follow returned no action handle");
+            await DelayFrames(20);
+            for (int leg = 1; leg <= 2; leg++)
+            {
+                float leaderX = site.A.X + leg * 112;
+                await OnMain(() => { site.Human.position.X = leaderX; return true; });
+                for (int frame = 0; frame < 360 && leaderX - site.Bot.position.X > 68; frame++) await DelayFrames(1);
+                Check(leaderX - site.Bot.position.X <= 68, "persistent follow did not catch up after the player moved");
+                for (int frame = 0; frame < 120 && RecedingNav.Active; frame++) await DelayFrames(1);
+                Check(!RecedingNav.Active, "persistent follow did not settle near the waiting player");
+            }
+            await OnMain(() => { NativeAgent.Stop(); return true; });
+            Check(!RecedingNav.Active, "stop left persistent navigation running");
+            Console.WriteLine("HOSTED_DIRECT_FOLLOW_PASS tool_calls=1 resumptions=2");
+            return;
+        }
+        var seen = false;
+        for (int tick = 0; tick < 60 && !loot.IsCompleted && !seen; tick++)
+        {
+            await DelayFrames(2);
+            seen = await OnMain(() => site.Bot.position.X - site.B.X > 24);
+        }
+        Check(seen && !loot.IsCompleted, "bot did not begin moving to the chest");
+        await OnMain(() =>
+        {
+            HostedBot.TogglePilot();
+            Check(HostedBot.Piloting && HostedBot.Following && RecedingNav.Active, "piloting interrupted navigation");
+            pilotLeft = true;
+            return true;
+        });
+        await DelayFrames(2);
+        var initialInventory = await Call("boss_status", new JsonObject());
+        Check(initialInventory["inventory_open"]?.GetValue<bool>() == true, "piloting did not open the bot inventory");
+        await OnMain(() => { pilotInventory = true; return true; });
+        await DelayFrames(8);
+        var inventory = await Call("boss_status", new JsonObject());
+        await OnMain(() =>
+        {
+            pilotLeft = pilotInventory = false;
+            Check(site.Bot.controlLeft && !site.Bot.controlRight && RecedingNav.Active && !loot.IsCompleted
+                && !site.Human.controlLeft, "manual input did not override only the bot's movement for the current frame");
+            Check(inventory["inventory_open"]?.GetValue<bool>() == false && !Main.playerInventory,
+                "inventory key did not close the bot's backpack independently");
+            return true;
+        });
+        var input = await OnMain(() =>
+        {
+            hostedKeys = new[] { "MapFull" };
+            return new HostedInputProbe();
+        });
+        await DelayFrames(2);
+        await OnMain(() =>
+        {
+            Check(Main.mapFullscreen && Main.LocalPlayer == site.Human, "native map input did not open while piloting");
+            hostedKeys = Array.Empty<string>();
+            return true;
+        });
+        await DelayFrames(2);
+        await OnMain(() => { hostedKeys = new[] { "MapFull" }; return true; });
+        await DelayFrames(2);
+        await OnMain(() =>
+        {
+            Check(!Main.mapFullscreen, "native map input did not close while piloting");
+            hostedKeys = Array.Empty<string>();
+            Main.InGameUI.SetState(input);
+            return true;
+        });
+        await DelayFrames(2);
+        await OnMain(() =>
+        {
+            Main.InGameUI.SetState(null);
+            Check(input.Actor == site.Bot.whoAmI, "native UI updates still received the observer as their player");
+            pilotInventory = true;
+            return true;
+        });
+        await DelayFrames(2);
+        var reopened = await Call("boss_status", new JsonObject());
+        await OnMain(() =>
+        {
+            pilotInventory = false;
+            Check(reopened["inventory_open"]?.GetValue<bool>() == true && !Main.playerInventory,
+                "native inventory input did not reopen the bot backpack");
+            Console.WriteLine("HOSTED_UI_PASS map_open_close=true inventory_close_open=true native_ui_actor=bot");
+            return true;
+        });
+        float before = await OnMain(() =>
+        {
+            HostedBot.ToggleView();
+            Check(!HostedBot.Following && !HostedBot.Piloting && Main.LocalPlayer == site.Human, "returning camera changed the actor");
+            return site.Bot.position.X;
+        });
+        var messages = await loot;
+        var result = JsonNode.Parse(messages.Last(m => m["role"]?.ToString() == "tool")["content"].ToString())["value"];
+        for (int tick = 0; tick < 90 && NativeAgent.Status != "idle"; tick++) await DelayFrames(1);
+        await OnMain(() =>
+        {
+            var bot = site.Bot;
+            Check(result["new_chest_loot_verified"]?.GetValue<bool>() == true && Main.chest[site.Chest].item[0].IsAir
+                && bot.CountItem(ItemID.GoldCoin) == 5, "recorded loot was not in the bot's actual inventory: " + result);
+            Check(bot.position.X - before > 24 && Math.Abs(site.Human.position.X - site.A.X) < 1
+                && site.Human.CountItem(ItemID.GoldCoin) == site.Gold && Main.LocalPlayer == site.Human,
+                "switching view interrupted the run or controlled the human");
+            Console.WriteLine($"HOSTED_BOT_PASS travel_px={bot.position.X - site.B.X:F1} after_view_switch_px={bot.position.X - before:F1} bot_gold=5 human_gold_unchanged=true manual_input_during_navigation=true bot_inventory_open=true instruction_path=tb mocked_model=true");
+            return true;
+        });
+        await CheckHostedActions(site.Bot, site.Human);
+        string mirror = Environment.GetEnvironmentVariable("TB_HOSTED_BOT_MIRROR");
+        if (mirror is "agent" or "manual")
+            await CheckHostedMirror(site.Bot, site.Human, manual: mirror == "manual");
+        await OnMain(() =>
+        {
+            Check(RemoveHosted(site.Bot, dropItems: false) == "removed" && !site.Bot.active && Main.LocalPlayer == site.Human,
+                "hosted bot failed to release the slot");
+            return true;
+        });
+    }
+
+    static string RemoveHosted(Player player, bool dropItems) => (string)typeof(NativeAgent)
+        .GetMethod("RemoveHostedBot", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)
+        .Invoke(null, new object[] { player, dropItems });
+
+    async Task CheckHostedProjectileDamage()
+    {
+        var setup = await OnMain(() =>
+        {
+            var human = Main.LocalPlayer;
+            Config.I.AgentEnabled = true;
+            Manual.On = false;
+            int x = ActExecutor.OriginCx(human), floor = ActExecutor.OriginCy(human) + 5;
+            for (int tx = x - 5; tx <= x + 22; tx++)
+            for (int y = floor - 8; y <= floor + 2; y++)
+            {
+                var tile = Main.tile[tx, y];
+                tile.ClearEverything();
+                if (y >= floor) tile.ResetToType(TileID.Stone);
+            }
+            human.position = new Vector2(x * 16, floor * 16 - human.height);
+            Check(HostedBot.Create(), "hosted projectile fixture could not create bot");
+            var bot = HostedBot.Player;
+            bot.position = new Vector2((x + 7) * 16, floor * 16 - bot.height);
+            bot.fallStart = bot.fallStart2 = floor - 3;
+            bot.inventory[4] = new Item(ItemID.ThrowingKnife, 10);
+            bot.inventory[5] = new Item(ItemID.ThornChakram);
+            bot.inventory[6] = new Item(ItemID.WandofSparking);
+            interactionNpc = NPC.NewNPC(new EntitySource_Misc("hosted projectile fixture"), (x + 12) * 16, floor * 16, NPCID.GreenSlime);
+            var enemy = Main.npc[interactionNpc];
+            enemy.aiStyle = -1;
+            enemy.damage = 0;
+            enemy.knockBackResist = 0;
+            enemy.life = enemy.lifeMax = 1000;
+            HostedProjectileProbe.Target = interactionNpc;
+            return (Bot: bot, Human: human, Enemy: enemy);
+        });
+        await DelayFrames(8);
+        bool passed = true;
+        foreach (var (slot, type) in new[] { (4, ProjectileID.ThrowingKnife), (5, ProjectileID.ThornChakram) })
+        {
+            var target = await OnMain(() =>
+            {
+                HostedProjectileProbe.Type = type;
+                HostedProjectileProbe.LocalPlayer = -1;
+                HostedProjectileProbe.Overlaps = HostedProjectileProbe.Damage = 0;
+                return setup.Enemy.Center.ToTileCoordinates();
+            });
+            var use = await Call("use_item", new JsonObject { ["slot"] = slot, ["x"] = target.X, ["y"] = target.Y, ["duration_ticks"] = 1 });
+            await DelayFrames(50);
+            await OnMain(() =>
+            {
+                Console.WriteLine($"HOSTED_PROJECTILE type={type} owner={setup.Bot.whoAmI} update_local={HostedProjectileProbe.LocalPlayer} human={setup.Human.whoAmI} overlaps={HostedProjectileProbe.Overlaps} damage={HostedProjectileProbe.Damage} npc_life={setup.Enemy.life} outcome={use["outcome"]}");
+                passed &= HostedProjectileProbe.Damage > 0 && setup.Enemy.life < setup.Enemy.lifeMax
+                    && HostedProjectileProbe.LocalPlayer == setup.Bot.whoAmI && Main.LocalPlayer == setup.Human;
+                return true;
+            });
+        }
+        Check(passed, "bot projectile missed vanilla NPC damage or ran under the wrong owner");
+        var sparkTarget = await OnMain(() =>
+        {
+            setup.Human.position = setup.Bot.position - Vector2.UnitY * (Main.screenHeight + 240);
+            setup.Enemy.Center = setup.Bot.Center + 70 * Vector2.UnitX;
+            setup.Enemy.velocity = Vector2.Zero;
+            HostedBot.TogglePilot();
+            HostedProjectileProbe.Type = ProjectileID.WandOfSparkingSpark;
+            HostedProjectileProbe.LocalPlayer = -1;
+            HostedProjectileProbe.Damage = 0;
+            return setup.Enemy.Center.ToTileCoordinates();
+        });
+        await Call("use_item", new JsonObject { ["slot"] = 6, ["x"] = sparkTarget.X, ["y"] = sparkTarget.Y, ["duration_ticks"] = 1 });
+        await DelayFrames(45);
+        Console.WriteLine($"HOSTED_SPARK dust_peak={hostedSparkDustPeak} damage={HostedProjectileProbe.Damage} projectile_actor={HostedProjectileProbe.LocalPlayer}");
+        Check(HostedProjectileProbe.LocalPlayer == setup.Bot.whoAmI && hostedSparkDustPeak > 0,
+            "piloted wand projectile or its visible dust was lost");
+        Console.WriteLine("HOSTED_PROJECTILE_PASS throwing_knife=true thorn_chakram=true wand_spark=true");
+    }
+
+    async Task CheckHostedSave()
+    {
+        const System.Reflection.BindingFlags methods = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+        var asBot = typeof(HostedBot).GetMethod("RunAsActor", methods, null, new[] { typeof(Player), typeof(Action) }, null);
+        var identity = typeof(HostedBot).GetMethod("Identity", methods);
+        var message = typeof(NativeAgent).GetMethod("HostedMessage", methods);
+        string Id(Player p) => (string)identity.Invoke(null, new object[] { p });
+        JsonObject Message(string operation, int target = -1, string text = "") =>
+            (JsonObject)message.Invoke(null, new object[] { operation, target, text });
+        using var server = new HttpListener();
+        int port;
+        using (var socket = new TcpListener(IPAddress.Loopback, 0))
+        {
+            socket.Start();
+            port = ((IPEndPoint)socket.LocalEndpoint).Port;
+        }
+        string endpoint = $"http://127.0.0.1:{port}/";
+        server.Prefixes.Add(endpoint);
+        server.Start();
+
+        var setup = await OnMain(() =>
+        {
+            Config.I.AgentEnabled = true;
+            Config.I.AgentFreezeWhileThinking = false;
+            Config.I.AgentUseCodex = false;
+            Config.I.AgentBaseUrl = endpoint;
+            Config.I.AgentApiKey = "local-test";
+            Config.I.AgentModel = "save-fixture";
+            var human = Main.LocalPlayer;
+            int x = Main.spawnTileX, floor = Main.spawnTileY + 4;
+            for (int tx = x - 8; tx <= x + 76; tx++)
+            for (int y = floor - 7; y <= floor + 1; y++)
+            {
+                var tile = Main.tile[tx, y];
+                tile.ClearEverything();
+                if (y >= floor) tile.ResetToType(TileID.Stone);
+            }
+            Check(HostedBot.Create() && HostedBot.Create(), "two save fixture bots required");
+            var removed = HostedBot.Player;
+            string removedId = Id(removed);
+            var survivor = Main.player.Single(p => p.active && p != human && p != removed);
+            removed.position = new Vector2((x + 60) * 16, floor * 16 - removed.height);
+            survivor.position = new Vector2((x + 30) * 16, floor * 16 - survivor.height);
+            survivor.fallStart = survivor.fallStart2 = floor - 3;
+            survivor.ConsumedLifeCrystals = 3;
+            survivor.statLife = 127;
+            survivor.inventory[7] = new Item(ItemID.IronBroadsword);
+            survivor.inventory[7].Prefix(PrefixID.Keen);
+            survivor.selectedItem = 7;
+            survivor.trashItem = new Item(ItemID.Torch, 5);
+            survivor.bank.item[0] = new Item(ItemID.Topaz, 3);
+            survivor.bank2.item[0] = new Item(ItemID.Amethyst, 4);
+            survivor.bank3.item[0] = new Item(ItemID.Sapphire, 5);
+            survivor.bank4.item[0] = new Item(ItemID.Ruby, 6);
+            survivor.Loadouts[1].Armor[3] = new Item(ItemID.Aglet);
+            asBot.Invoke(null, new object[] { survivor, (Action)(() =>
+            {
+                ModContent.GetInstance<HostedCheckAccessorySlot>().FunctionalItem = new Item(ItemID.CloudinaBottle);
+            }) });
+            asBot.Invoke(null, new object[] { removed, (Action)(() =>
+                Check(Message("send", survivor.whoAmI, "Pick up only one stack.")["ok"].GetValue<bool>(), "message fixture failed")) });
+            foreach (var item in removed.inventory) item.TurnToAir();
+            removed.bank.item[0] = new Item(ItemID.Diamond, 7);
+            removed.bank4.item[0] = new Item(ItemID.Emerald, 9);
+            Check(RemoveHosted(removed, dropItems: true) == "removed", "drop fixture failed");
+
+            var picked = Main.item.Single(item => item.active && item.type == ItemID.Diamond);
+            picked.position = human.position;
+            picked.velocity = Vector2.Zero;
+            picked.noGrabDelay = 0;
+            Item.NewItem(new EntitySource_Misc("ordinary fixture"), removed.Hitbox, ItemID.CopperBar, 2);
+            return (PlayerPath: Main.ActivePlayerFileData.Path, WorldPath: Main.ActiveWorldFileData.Path,
+                Id: Id(survivor), RemovedId: removedId, survivor.position.X, Prefix: survivor.inventory[7].prefix);
+        });
+        await DelayFrames(8);
+        Check(await OnMain(() => Main.LocalPlayer.CountItem(ItemID.Diamond) == 7), "human did not pick up test drop");
+        await OnMain(() => { NativeAgent.Submit("Verify the saved bridge before continuing."); return true; });
+        var interrupted = await server.GetContextAsync().WaitAsync(TimeSpan.FromSeconds(20));
+        interrupted.Request.InputStream.Close();
+        var nextRequest = server.GetContextAsync();
+        await Task.Run(() => WorldFile.SaveWorld()).WaitAsync(TimeSpan.FromSeconds(20));
+        var snapshot = Terraria.ModLoader.IO.TagIO.FromFile(Path.ChangeExtension(setup.WorldPath, ".twld"))
+            .GetList<Terraria.ModLoader.IO.TagCompound>("modData")
+            .Single(entry => entry.GetString("name") == nameof(HostedWorldStore)).GetCompound("data").GetCompound("roster");
+        Check(snapshot.GetList<Terraria.ModLoader.IO.TagCompound>("bots").Single().GetString("id") == setup.Id
+            && snapshot.GetList<Terraria.ModLoader.IO.TagCompound>("drops").Count == 1, "background world save did not capture the live roster and remaining drop");
+        Console.WriteLine("HOSTED_SAVE_AUTOSAVE_PASS bots=1 remaining_drops=1");
+
+        for (int n = 1; n <= 2; n++)
+        {
+            var reopened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            await OnMain(() =>
+            {
+                HostedBot.TogglePilot();
+                WorldGen.SaveAndQuit(() => Main.QueueMainThreadAction(() =>
+                {
+                    try
+                    {
+                        Check(HostedBot.Player == null, "unload left a live bot");
+                        WorldGen.clearWorld();
+                        WorldFile.GetAllMetadata(setup.WorldPath, false).SetAsActive();
+                        Player.LoadPlayer(setup.PlayerPath, false).SetAsActive();
+                        WorldGen.playWorld();
+                        reopened.SetResult();
+                    }
+                    catch (Exception error) { reopened.SetException(error); }
+                }));
+                return true;
+            });
+            await reopened.Task.WaitAsync(TimeSpan.FromSeconds(25));
+            await DelayFrames(8);
+            var result = await OnMain(() =>
+            {
+                var bot = HostedBot.Player;
+                Check(bot != null && Id(bot) == setup.Id && Main.player.Count(p => p.active) == 2,
+                    "restored roster has a missing or duplicate bot");
+                Check(Math.Abs(bot.position.X - setup.X) < 2 && bot.statLife is >= 127 and < 133
+                    && bot.statLifeMax2 == 160 && bot.selectedItem == 7 && !HostedBot.Piloting && !HostedBot.Following,
+                    $"bad restored character x={bot.position.X} life={bot.statLife}/{bot.statLifeMax2} slot={bot.selectedItem}");
+                Check(bot.bank.item[0].stack == 3 && bot.bank2.item[0].stack == 4
+                    && bot.bank3.item[0].stack == 5 && bot.bank4.item[0].stack == 6
+                    && bot.inventory[7].prefix == setup.Prefix && bot.trashItem.stack == 5
+                    && bot.Loadouts[1].Armor[3].type == ItemID.Aglet, "restored inventory or loadout changed");
+                asBot.Invoke(null, new object[] { bot, (Action)(() =>
+                    Check(ModContent.GetInstance<HostedCheckAccessorySlot>().FunctionalItem.type == ItemID.CloudinaBottle, "mod accessory lost")) });
+                var ground = Main.item.Take(Main.maxItems).Where(item => item.active).ToArray();
+                Check(ground.Where(item => item.type == ItemID.Emerald).Sum(item => item.stack) == 9
+                    && !ground.Any(item => item.type is ItemID.Diamond or ItemID.CopperBar)
+                    && Main.LocalPlayer.CountItem(ItemID.Diamond) == 7, "picked, untouched, or ordinary items were restored incorrectly");
+                string status = (string)typeof(NativeAgent).GetMethod("HostedStatus", methods).Invoke(null, new object[] { bot });
+                Check(status.StartsWith("paused", StringComparison.Ordinal) && !nextRequest.IsCompleted, "task restarted on world load");
+                return bot;
+            });
+            Console.WriteLine($"HOSTED_SAVE_PASS reload={n} id={Id(result)} banks=4 saved_drops=9 picked_in_human_inventory=7 task=paused");
+        }
+        await OnMain(() =>
+        {
+            var bot = HostedBot.Player;
+            asBot.Invoke(null, new object[] { bot, (Action)(() =>
+            {
+                var saved = Message("read")["messages"].AsArray().Single();
+                Check(saved["sender_id"].ToString() == setup.RemovedId && saved["from"].GetValue<int>() == -1
+                    && saved["text"].ToString() == "Pick up only one stack.", "saved inbox used a reused slot or lost the message");
+            }) });
+            NativeAgent.Submit("resume");
+            return true;
+        });
+        var resumed = await nextRequest.WaitAsync(TimeSpan.FromSeconds(20));
+        using var body = new StreamReader(resumed.Request.InputStream);
+        string input = await body.ReadToEndAsync();
+        Check(input.Contains("Verify the saved bridge before continuing.", StringComparison.Ordinal)
+            && input.Contains("Verify current inventory and world state", StringComparison.Ordinal), "resume did not send the saved objective and recovery instruction");
+        var response = Encoding.UTF8.GetBytes("{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"Done.\"}}]}");
+        resumed.Response.ContentType = "application/json";
+        await resumed.Response.OutputStream.WriteAsync(response);
+        resumed.Response.Close();
+        await DelayFrames(6);
+        Console.WriteLine("HOSTED_SAVE_RESUME_PASS inbox_restored=true manual_resume=true");
+    }
+
+    async Task CheckHostedGroup()
+    {
+        using var server = new HttpListener();
+        int port;
+        using (var socket = new TcpListener(IPAddress.Loopback, 0))
+        {
+            socket.Start();
+            port = ((IPEndPoint)socket.LocalEndpoint).Port;
+        }
+        string endpoint = $"http://127.0.0.1:{port}/";
+        server.Prefixes.Add(endpoint);
+        server.Start();
+        var (a, b, human) = await OnMain(() =>
+        {
+            var owner = Main.LocalPlayer;
+            Config.I.AgentEnabled = true;
+            Config.I.AgentFreezeWhileThinking = false;
+            Config.I.AgentUseCodex = false;
+            Config.I.AgentBaseUrl = endpoint;
+            Config.I.AgentApiKey = "local-test";
+            Config.I.AgentModel = "hosted-group-fixture";
+            Check(HostedBot.Create() && HostedBot.Create(), "second bot could not join");
+            var first = HostedBot.Player;
+            var second = Main.player.Single(p => p.active && p != owner && p != first);
+            Check(first.whoAmI != second.whoAmI && first.name != second.name, "bot identities collide");
+            return (first, second, owner);
+        });
+        await DelayFrames(3);
+        Task<bool> Order(Player player, string text) => OnMain(() =>
+        {
+            string id = $"#{player.whoAmI}";
+            new AgentChatCommand().Action(null, "/tb " + id + " " + text, new[] { id, text });
+            return true;
+        });
+        async Task<(HttpListenerContext Request, JsonArray Messages)> Receive()
+        {
+            var request = await server.GetContextAsync().WaitAsync(TimeSpan.FromSeconds(20));
+            using var reader = new StreamReader(request.Request.InputStream);
+            return (request, JsonNode.Parse(await reader.ReadToEndAsync())["messages"].AsArray());
+        }
+        async Task Reply(HttpListenerContext request, string code = null)
+        {
+            var message = new JsonObject { ["role"] = "assistant" };
+            if (code == null) message["content"] = "Done.";
+            else message["tool_calls"] = new JsonArray(new JsonObject
+            {
+                ["id"] = Guid.NewGuid().ToString("N"), ["type"] = "function", ["function"] = new JsonObject
+                {
+                    ["name"] = "run_script", ["arguments"] = new JsonObject { ["code"] = code }.ToJsonString()
+                }
+            });
+            var bytes = Encoding.UTF8.GetBytes(new JsonObject { ["choices"] =
+                new JsonArray(new JsonObject { ["message"] = message }) }.ToJsonString());
+            request.Response.ContentType = "application/json";
+            await request.Response.OutputStream.WriteAsync(bytes);
+            request.Response.Close();
+        }
+        static string Input(JsonArray messages) => messages.Last(m => m["role"]?.ToString() == "user")["content"].ToString();
+        static JsonNode Receipt(JsonArray messages) => JsonNode.Parse(messages.Last(m => m["role"]?.ToString() == "tool")["content"].ToString())["value"];
+
+        await Order(a, "First bot, tell the second bot that the bridge is ready.");
+        var first = await Receive();
+        Check(Input(first.Messages).Contains("First bot") && Input(first.Messages).Contains(b.name), "first command or peer roster was missing");
+        await Order(b, "Second bot, read your inbox and reply.");
+        await Reply(first.Request, $"return tool('bot_message',{{operation:'send',player_id:{b.whoAmI},text:'Bridge is ready'}});");
+        var sent = await Receive();
+        Check(Receipt(sent.Messages)["ok"]?.GetValue<bool>() == true, "first bot could not send a message");
+        await Reply(sent.Request);
+        var second = await Receive();
+        Check(Input(second.Messages).Contains("Second bot"), "queued command did not switch to the second bot");
+        await Reply(second.Request, "const inbox=tool('bot_message',{operation:'read'});"
+            + $"const ack=tool('bot_message',{{operation:'send',player_id:{a.whoAmI},text:'Received'}}); return {{inbox,ack}};");
+        var response = await Receive();
+        var report = Receipt(response.Messages);
+        Check(report["inbox"]["messages"].AsArray().Single()["from"].GetValue<int>() == a.whoAmI
+            && report["inbox"]["messages"][0]["text"].ToString() == "Bridge is ready"
+            && report["ack"]["ok"].GetValue<bool>(), "second bot inbox or reply was wrong");
+        await Reply(response.Request);
+        await Order(a, "First bot, read the reply.");
+        var query = await Receive();
+        await Reply(query.Request, "return tool('bot_message',{operation:'read'});");
+        var result = await Receive();
+        Check(Receipt(result.Messages)["messages"].AsArray().Single()["from"].GetValue<int>() == b.whoAmI
+            && Receipt(result.Messages)["messages"][0]["text"].ToString() == "Received", "first bot did not receive the reply");
+        await Reply(result.Request);
+        await DelayFrames(12);
+        Console.WriteLine($"HOSTED_GROUP_MESSAGES_PASS first={a.whoAmI} second={b.whoAmI} queued_command=true round_trip=true");
+
+        await OnMain(() =>
+        {
+            var arms = typeof(HostedBot).GetMethod("RunAsActor", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic,
+                null, new[] { typeof(Player), typeof(Action) }, null);
+            a.inventory[4] = new Item(ItemID.IronBroadsword);
+            a.inventory[4].Prefix(PrefixID.Keen);
+            a.bank.item[0] = new Item(ItemID.Topaz, 3);
+            a.bank2.item[1] = new Item(ItemID.Amethyst, 4);
+            a.bank3.item[2] = new Item(ItemID.Sapphire, 5);
+            a.bank4.item[3] = new Item(ItemID.Ruby, 6);
+            a.trashItem = new Item(ItemID.Torch, 7);
+            a.armor[3] = new Item(ItemID.HermesBoots);
+            a.Loadouts[1].Armor[3] = new Item(ItemID.Aglet);
+            a.miscEquips[0] = new Item(ItemID.ShadowOrb);
+            arms.Invoke(null, new object[] { a, (Action)(() =>
+            {
+                Main.mouseItem = new Item(ItemID.Diamond, 8);
+                a.inventory[58] = Main.mouseItem.Clone();
+                ModContent.GetInstance<HostedCheckAccessorySlot>().FunctionalItem = new Item(ItemID.CloudinaBottle);
+            }) });
+            b.bank4.item[0] = new Item(ItemID.Emerald, 9);
+            human.bank.item[0] = new Item(ItemID.Emerald, 10);
+            var world = Main.item.Take(Main.maxItems).ToArray();
+            for (int i = 0; i < world.Length; i++) Main.item[i] = new Item(ItemID.DirtBlock) { active = true };
+            try
+            {
+                Check(RemoveHosted(a, dropItems: true) == "drops_full" && a.active && a.bank4.item[3].stack == 6,
+                    "full world caused a partial removal");
+            }
+            finally { Array.Copy(world, Main.item, world.Length); }
+            int prefix = a.inventory[4].prefix;
+            Check(RemoveHosted(a, dropItems: true) == "removed" && !a.active && b.active, "drop option removed the wrong actor");
+            var drops = Main.item.Take(Main.maxItems).Where(item => item.active && !world.Contains(item)).ToArray();
+            foreach (var (type, count) in new[] { (ItemID.CopperShortsword, 1), (ItemID.CopperPickaxe, 1), (ItemID.CopperAxe, 1),
+                (ItemID.IronBroadsword, 1), (ItemID.Topaz, 3), (ItemID.Amethyst, 4), (ItemID.Sapphire, 5), (ItemID.Ruby, 6),
+                (ItemID.Torch, 7), (ItemID.HermesBoots, 1), (ItemID.Aglet, 1), (ItemID.ShadowOrb, 1),
+                (ItemID.Diamond, 8), (ItemID.CloudinaBottle, 1) })
+                Check(drops.Where(item => item.type == type).Sum(item => item.stack) == count, $"wrong dropped count type={type}");
+            Check(prefix > 0 && drops.Single(item => item.type == ItemID.IronBroadsword).prefix == prefix, "drop lost the item prefix");
+            Check(RemoveHosted(b, dropItems: false) == "removed" && !b.active
+                && Main.item.Take(Main.maxItems).Count(item => item.active && !world.Contains(item)) == drops.Length,
+                "destroy option spawned new drops");
+            Check(Main.LocalPlayer == human && human.bank.item[0].stack == 10, "hosted removal affected the human's storage");
+            Console.WriteLine($"HOSTED_GROUP_REMOVAL_PASS dropped={drops.Length} banks=4 mod_accessory=true cursor_not_duplicated=true prefix={prefix} destroy_drops=0 capacity_checked=true");
+            return true;
+        });
+        await CheckHostedPanel();
+    }
+
+    async Task CheckHostedPanel()
+    {
+        const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        async Task Click(string button, int choice = -1)
+        {
+            await OnMain(() =>
+            {
+                var panel = ModContent.GetInstance<AgentPanel>();
+                var state = (Terraria.UI.UIState)typeof(AgentPanel).GetField("state", fields).GetValue(panel);
+                var control = (Terraria.UI.UIElement)state.GetType().GetField(button, fields).GetValue(state);
+                var element = choice < 0 ? control : control.Children.ElementAt(choice);
+                var bounds = element.GetDimensions().ToRectangle();
+                var hit = state.GetElementAt(bounds.Center.ToVector2());
+                Console.WriteLine($"HOSTED_PANEL_INPUT button={button} choice={choice} bounds={bounds} hit={hit?.GetType().Name} attached={element.Parent != null} players={Main.player.Count(p => p.active)}");
+                hostedUiState = "PanelState";
+                hostedUiPointer = bounds.Center;
+                hostedUiPressed = true;
+                return true;
+            });
+            await DelayFrames(1);
+            await OnMain(() => { hostedUiPressed = false; return true; });
+            await DelayFrames(1);
+            await OnMain(() => { hostedUiPointer = null; return true; });
+        }
+        await Click("toggle");
+        await Click("add");
+        var inventory = await Call("boss_status", new JsonObject());
+        Check(await OnMain(() => HostedBot.Piloting && !Main.playerInventory)
+            && inventory["inventory_open"]?.GetValue<bool>() == true, "new bot did not start in control view with its own inventory");
+        await Click("add");
+        var first = await OnMain(() => HostedBot.Player);
+        await Click("previous");
+        await Click("remove");
+        Check(await OnMain(() => Main.player.Count(p => p.active)) == 3, "expected two bots before confirming removal");
+        await Click("removalConfirm", 3);
+        Check(await OnMain(() => Main.player.Count(p => p.active) == 3), "cancel removed a bot");
+        await Click("remove");
+        await Click("removalConfirm", 1);
+        Check(await OnMain(() => !first.active && Main.player.Count(p => p.active) == 2), "drop button removed the wrong bot");
+        await Click("remove");
+        await Click("removalConfirm", 2);
+        Check(await OnMain(() => HostedBot.Player == null && Main.player.Count(p => p.active) == 1), "destroy button failed");
+        Console.WriteLine("HOSTED_GROUP_PANEL_PASS add=true cycle=true cancel=true drop=true destroy=true");
+    }
+
+    async Task CheckHostedActions(Player bot, Player human)
+    {
+        var setup = await OnMain(() =>
+        {
+            Vector2 from = human.position;
+            int crystal = bot.statLifeMax;
+            int count = bot.CountItem(ItemID.SilverCoin);
+            var drop = bot.Hitbox;
+            drop.Offset(-100, 0);
+            int who = Item.NewItem(new EntitySource_Misc("HostedBotCheck"), drop, ItemID.SilverCoin, 7);
+            Main.item[who].velocity = Vector2.Zero;
+            Main.item[who].noGrabDelay = 0;
+            HostedBot.TogglePilot();
+            return (From: from, X: bot.Center.X, Life: crystal, Silver: count, Drop: who, BotSlot: bot.whoAmI);
+        });
+        async Task Hold(int frames, params string[] keys)
+        {
+            await OnMain(() => { hostedKeys = keys; return true; });
+            await DelayFrames(frames);
+            await OnMain(() => { hostedKeys = Array.Empty<string>(); return true; });
+        }
+        var inventory = await Call("boss_status", new JsonObject());
+        if (inventory["inventory_open"]?.GetValue<bool>() == true) await Hold(3, "Inventory");
+        await DelayFrames(2);
+        for (int i = 0; i < 10; i++)
+        {
+            if (await OnMain(() => bot.Center.X < setup.X - 130 || bot.CountItem(ItemID.SilverCoin) == setup.Silver + 7)) break;
+            await Hold(5, "Left");
+        }
+        await OnMain(() =>
+        {
+            var drop = Main.item[setup.Drop];
+            Console.WriteLine($"HOSTED_PICKUP travel_px={setup.X - bot.Center.X:F1} silver={bot.CountItem(ItemID.SilverCoin) - setup.Silver} item_active={drop.active} item_owner={drop.playerIndexTheItemIsReservedFor} bot_slot={setup.BotSlot} human_slot={human.whoAmI}");
+            Check(bot.Center.X < setup.X - 60 && bot.CountItem(ItemID.SilverCoin) == setup.Silver + 7
+                && human.position.X == setup.From.X, "manual movement or native ground pickup affected the wrong player");
+            return true;
+        });
+        await DelayFrames(18);
+        float bottom = await OnMain(() => bot.Bottom.Y);
+        await Hold(8, "Jump");
+        Check(await OnMain(() => bot.Bottom.Y < bottom - 12 && human.position.X == setup.From.X), "native jump did not belong to the bot");
+        int humanLife = await OnMain(() =>
+        {
+            bot.inventory[0] = new Item(ItemID.LifeCrystal);
+            bot.selectedItem = 0;
+            return human.statLifeMax;
+        });
+        await Hold(60, "MouseLeft");
+        await OnMain(() =>
+        {
+            Check(bot.statLifeMax == setup.Life + 20 && bot.inventory[0].IsAir && human.statLifeMax == humanLife,
+                $"native life crystal: bot life {setup.Life}->{bot.statLifeMax}, slot 0 {bot.inventory[0].type}, human life {humanLife}->{human.statLifeMax}");
+            return true;
+        });
+        await OnMain(() =>
+        {
+            HostedBot.ToggleView();
+            int drop = Item.NewItem(new EntitySource_Misc("HostedBotCheck"), bot.Hitbox, ItemID.SilverCoin, 3);
+            Main.item[drop].noGrabDelay = 0;
+            return true;
+        });
+        await Hold(16, "Left");
+        Check(await OnMain(() => human.position.X < setup.From.X - 8 && !HostedBot.Piloting
+            && bot.CountItem(ItemID.SilverCoin) == setup.Silver + 10), "human movement or bot pickup without piloting failed");
+        Console.WriteLine("HOSTED_ACTIONS_PASS native_walk=true native_jump=true ground_pickup=7 background_pickup=3 life_crystal=20 human_control_restored=true");
+        var toss = await OnMain(() =>
+        {
+            const int slot = 49;
+            Item previous = human.inventory[slot];
+            human.inventory[slot] = new Item(ItemID.BorealWood, 13);
+            human.DropSelectedItem(slot, ref human.inventory[slot]);
+            human.inventory[slot] = previous;
+            int index = Array.FindIndex(Main.item, item => item.active && item.type == ItemID.BorealWood && item.stack == 13);
+            Check(index >= 0 && Main.item[index].noGrabDelay > 0, "native human throw was not observed");
+            return (Index: index, Human: human.position, Bot: bot.position);
+        });
+        int thrown = toss.Index;
+        for (int frame = 0; frame < 180 && Main.item[thrown].active; frame++)
+        {
+            await OnMain(() =>
+            {
+                bot.Center = Main.item[thrown].Center;
+                bot.velocity = Vector2.Zero;
+                human.Center = bot.Center - new Vector2(48, 0);
+                human.velocity = Vector2.Zero;
+                return true;
+            });
+            await DelayFrames(1);
+        }
+        Check(await OnMain(() => bot.CountItem(ItemID.BorealWood) == 13 && !Main.item[thrown].active),
+            "bot did not pick up the native human throw after its cooldown");
+        await OnMain(() => { (human.position, bot.position) = (toss.Human, toss.Bot); return true; });
+        Console.WriteLine("HOSTED_HUMAN_THROW_PASS bot_boreal_wood=13");
+        await OnMain(() =>
+        {
+            int potions = human.CountItem(ItemID.WormholePotion);
+            Vector2 from = human.position;
+            var teleport = typeof(HostedBotMapLayer).GetMethod("TryTeleport",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            Check(teleport?.Invoke(null, new object[] { bot }) is true && Vector2.Distance(human.Bottom, bot.Bottom) <= 1
+                && human.CountItem(ItemID.WormholePotion) == potions, "host could not teleport to its bot for free");
+            human.position = from;
+            return true;
+        });
+        Console.WriteLine("HOSTED_FREE_TELEPORT_PASS");
+    }
+
+    async Task CheckHostedMirror(Player bot, Player human, bool manual)
+    {
+        var start = await OnMain(() =>
+        {
+            Check(ModLoader.TryGetMod("PvPAdventure", out var mod), "PvPAdventure fixture missing");
+            Check(mod.TryFind<ModItem>("AdventureMirror", out var mirror), "Adventure Mirror fixture missing");
+            Check(mod.TryFind<ModSystem>("GameManager", out var game), "PvPAdventure game fixture missing");
+            game.GetType().GetMethod("StartGame").Invoke(game, new object[] { 3600, 0 });
+            if (!manual)
+            {
+                human.team = 1;
+                bot.team = 2;
+            }
+            int x = Main.spawnTileX + 80, y = Main.spawnTileY;
+            int humanX = Main.spawnTileX - 30;
+            foreach (int center in new[] { x, humanX })
+            for (int dx = -5; dx <= 5; dx++)
+            for (int dy = -5; dy <= 0; dy++)
+            {
+                var tile = Main.tile[center + dx, y + dy];
+                tile.ClearEverything();
+                if (dy == 0) tile.ResetToType(TileID.Stone);
+            }
+            bot.Teleport(new Vector2(x * 16, y * 16 - bot.height));
+            bot.velocity = Vector2.Zero;
+            human.position = new Vector2(humanX * 16, y * 16 - human.height);
+            human.velocity = Vector2.Zero;
+            human.fallStart = human.fallStart2 = (int)(human.position.Y / 16);
+            bot.inventory[0].SetDefaults(mirror.Type);
+            bot.selectedItem = 0;
+            HostedBot.TogglePilot();
+            return (X: x, Y: y, HumanX: human.Center.ToTileCoordinates().X, SpawnX: Main.spawnTileX);
+        });
+        await DelayFrames(18);
+        var use = await Call("use_item", new JsonObject { ["slot"] = 0, ["x"] = start.X, ["y"] = start.Y, ["duration_ticks"] = 1 });
+        var snapshot = await Call("ui_snapshot", new JsonObject());
+        var panel = snapshot["panels"]?.AsArray().SingleOrDefault(p => p["type"]?.ToString() == "UISpawnState");
+        var button = panel?["controls"]?.AsArray().SingleOrDefault(c => c["type"]?.ToString() == "UIWorldSpawnPanel");
+        Check(button != null, "bot mirror did not open the mod panel: " + use + " " + snapshot);
+        var bounds = button["bounds"].AsArray().Select(n => n.GetValue<int>()).ToArray();
+        var args = new JsonObject { ["snapshot_id"] = snapshot["snapshot_id"].DeepClone(), ["panel_id"] = panel["id"].DeepClone(),
+            ["x"] = bounds[0] + bounds[2] / 2, ["y"] = bounds[1] + bounds[3] / 2 };
+        if (manual)
+        {
+            await DelayFrames(18);
+            await OnMain(() =>
+            {
+                var buffer = Main.instance.GraphicsDevice.PresentationParameters;
+                hostedUiPointer = new Point((int)(args["x"].GetValue<int>() * buffer.BackBufferWidth / (snapshot["width"].GetValue<int>() * Main.UIScale)),
+                    (int)(args["y"].GetValue<int>() * buffer.BackBufferHeight / (snapshot["height"].GetValue<int>() * Main.UIScale)));
+                hostedUiPressed = true;
+                return true;
+            });
+            await DelayFrames(1);
+            await OnMain(() => { hostedUiPressed = false; return true; });
+            await DelayFrames(1);
+            await OnMain(() =>
+            {
+                hostedUiPointer = null;
+                Check(hostedUiPlayer == bot.whoAmI, "manual mod UI did not update as the bot");
+                return true;
+            });
+        }
+        else
+        {
+            var click = await Call("ui_click", args);
+            Check(click["outcome"]?.ToString() == "dispatched", "bot mirror click failed: " + click);
+        }
+        for (int tick = 0; tick < 450; tick += 6)
+        {
+            var positions = await OnMain(() => (Bot: bot.Center.ToTileCoordinates().X, Human: human.Center.ToTileCoordinates().X));
+            if (Math.Abs(positions.Bot - start.SpawnX) <= 2)
+            {
+                Check(positions.Human == start.HumanX, $"human moved during mod panel interaction: {start.HumanX} -> {positions.Human}");
+                Console.WriteLine($"HOSTED_MOD_UI_PASS input={(manual ? "mouse" : "agent")} item=AdventureMirror panel=UISpawnState control=UIWorldSpawnPanel bot={start.X}->{positions.Bot} human={positions.Human} spawn={start.SpawnX}");
+                return;
+            }
+            await DelayFrames(6);
+        }
+        throw new InvalidOperationException("mod button was clicked but did not teleport the bot");
+    }
+
+    async Task CheckHuntDrops()
+    {
+        var site = await OnMain(() =>
+        {
+            Config.I.AgentEnabled = true; Config.I.AiClient = false;
+            NativeAgent.Stop(); AgentTools.NewTask(); Halt.All(); Manual.On = false; Concessions.Enabled = false;
+            var player = Main.LocalPlayer;
+            int x = ActExecutor.OriginCx(player), y = ActExecutor.OriginCy(player) + 5;
+            for (int tx = x - 8; tx <= x + 22; tx++)
+            for (int ty = y - 8; ty <= y + 2; ty++)
+            {
+                var tile = Main.tile[tx, ty];
+                tile.ClearEverything();
+                if (ty >= y) tile.ResetToType(TileID.Stone);
+            }
+            player.position = new Vector2(x * 16 + 8 - player.width / 2f, y * 16 - player.height);
+            player.velocity = Vector2.Zero;
+            for (int slot = 0; slot < 50; slot++) player.inventory[slot].TurnToAir();
+            player.inventory[0].SetDefaults(ItemID.BreakerBlade);
+            player.selectedItem = 0;
+            return (X: x, Y: y);
+        });
+        await DelayFrames(3);
+        var input = new JsonObject { ["target"] = new JsonObject { ["item_type"] = (int)ItemID.Gel,
+            ["count"] = 1, ["npc_types"] = new JsonArray((int)NPCID.BlueSlime) },
+            ["source_area"] = new JsonObject { ["x"] = site.X - 4, ["y"] = site.Y - 6, ["width"] = 22, ["height"] = 7 } };
+        Task<JsonObject> Hunt() => Call("run_script", new JsonObject { ["code"] = "return skill('hunt_drops',0," + input.ToJsonString() + ");" });
+        var empty = await Hunt();
+        Check(empty["value"]?["reason"]?.ToString() == "no_observed_enemy_or_drop"
+            && empty["value"]?["actions"]?.GetValue<int>() == 0, "hunting without targets started actions");
+        var live = await OnMain(() =>
+        {
+            var player = Main.LocalPlayer;
+            int id = NPC.NewNPC(new EntitySource_Misc("HuntDropsCheck"),
+                (site.X + 9) * 16, site.Y * 16 - 2, NPCID.BlueSlime);
+            soulMobs.Add(id);
+            var target = Main.npc[id];
+            target.aiStyle = -1; target.noGravity = true; target.life = 1;
+            Check(CombatLoadout.Select(player, target) < 0, "enemy already within melee reach");
+            return (Id: id, Start: player.Center.X);
+        });
+        var hunted = await Hunt();
+        var proof = await OnMain(() =>
+        {
+            var player = Main.LocalPlayer;
+            return (Delta: player.Center.X - live.Start, Dead: !Main.npc[live.Id].active, Gel: player.CountItem(ItemID.Gel));
+        });
+        Check(hunted["value"]?["status"]?.ToString() == "collected" && proof.Delta > 16 && proof.Dead && proof.Gel >= 1,
+            $"hunting native drop evidence: movement={proof.Delta:F1} dead={proof.Dead} gel={proof.Gel}");
+        Console.WriteLine($"HUNT_DROPS_PASS model_calls=0 movement_px={proof.Delta:F1} killed=true gel={proof.Gel} empty_actions=0");
+    }
+
+    async Task CheckContextualWeapon()
+    {
+        var enemy = await OnMain(() =>
+        {
+            Config.I.AgentEnabled = true; Config.I.AiClient = false;
+            Manual.On = false; NativeAgent.Stop(); AgentTools.NewTask();
+            var player = Main.LocalPlayer;
+            int x = ActExecutor.OriginCx(player), y = ActExecutor.OriginCy(player);
+            for (int i = x - 2; i <= x + 16; i++)
+            for (int j = y - 4; j <= y; j++) Main.tile[i, j].ClearEverything();
+            for (int slot = 0; slot < 50; slot++) player.inventory[slot].TurnToAir();
+            player.inventory[0].SetDefaults(ItemID.BreakerBlade);
+            player.inventory[1] = new Item(ItemID.Shuriken, 20);
+            int index = NPC.NewNPC(new EntitySource_Misc("ArmoredWeaponCheck"),
+                (int)player.Center.X + 80, (int)player.Center.Y, NPCID.BlueSlime);
+            soulMobs.Add(index);
+            var target = Main.npc[index];
+            target.aiStyle = -1;
+            return target;
+        });
+        Task<int> Choose(int distance) => OnMain(() =>
+        {
+            var player = Main.LocalPlayer;
+            enemy.Center = player.Center + Vector2.UnitX * distance;
+            return CombatLoadout.Select(player, enemy);
+        });
+        var settings = new JsonObject { ["weapon_type"] = (int)ItemID.Shuriken };
+        await Call("set_combat", settings);
+        Check(await Choose(26) == 1, "explicit weapon lock did not retain shuriken");
+        settings["contextual_weapon"] = true;
+        await Call("set_combat", settings);
+        Check(await Choose(26) == 0 && await Choose(160) == 1,
+            "contextual selection did not switch between close sword and ranged throw");
+        await OnMain(() =>
+        {
+            var player = Main.LocalPlayer;
+            player.inventory[2].SetDefaults(ItemID.MoltenFury);
+            player.inventory[3].SetDefaults(ItemID.Blowpipe);
+            player.inventory[4] = new Item(ItemID.ThrowingKnife, 20);
+            player.inventory[54] = new Item(ItemID.WoodenArrow, 50);
+            player.inventory[55] = new Item(ItemID.Seed, 50);
+            enemy.defense = 28;
+            return true;
+        });
+        var assessment = await Call("combat_assess", new JsonObject { ["radius"] = 15 });
+        var estimates = assessment["targets"].AsArray().Single(n => n["who"].GetValue<int>() == enemy.whoAmI)["weapons"]
+            .AsArray().OrderBy(w => w["slot"].GetValue<int>()).Select(w => w["estimated_damage_per_second"].GetValue<float>()).ToArray();
+        Check(await OnMain(() => Main.LocalPlayer.inventory[54].stack == 50 && Main.LocalPlayer.inventory[55].stack == 50),
+            "damage estimate consumed live ammo");
+        Check(estimates[2] > estimates[1] && estimates[2] > estimates[3]
+            && estimates[2] > estimates[4] && await Choose(160) == 2,
+            "Molten Fury with arrows did not dominate the weak ranged options against armor");
+        await OnMain(() =>
+        {
+            enemy.lifeMax = enemy.life = 500;
+            enemy.noGravity = true;
+            enemy.velocity = Vector2.Zero;
+            return true;
+        });
+        var fight = await Call("fight", new JsonObject { ["npc_types"] = new JsonArray((int)NPCID.BlueSlime), ["seconds"] = 1d });
+        Check(fight["error"] == null, "native fight failed: " + fight);
+        int arrowShots = await OnMain(() =>
+        {
+            var player = Main.LocalPlayer;
+            Check(player.HeldItem.type == ItemID.MoltenFury && enemy.life < 500 && player.inventory[1].stack == 20
+                && player.inventory[4].stack == 20 && player.inventory[55].stack == 50,
+                "native fight did not fire and hit with Molten Fury");
+            int spent = 50 - player.inventory[54].stack;
+            player.inventory[54].TurnToAir();
+            Check(CombatLoadout.Select(player, enemy) is 1 or 3 or 4, "empty bow did not fall back to usable ranged weapon");
+            return spent;
+        });
+        Check(arrowShots > 0, "native fight consumed no arrows");
+        await OnMain(() =>
+        {
+            Main.LocalPlayer.inventory[2].TurnToAir();
+            return true;
+        });
+        string lockScript = $"return tool('set_combat', {{weapon_type:{(int)ItemID.Shuriken}, contextual_weapon:false}});";
+        var plan = await Call("task_plan", new JsonObject { ["mode"] = "dag", ["goal"] = "Verify a node-scoped weapon choice",
+            ["steps"] = new JsonArray(
+                new JsonObject { ["id"] = "prepare", ["description"] = "Prepare weapon", ["script"] = lockScript, ["conditions"] = new JsonArray(
+                    new JsonObject { ["kind"] = "item", ["type"] = (int)ItemID.ThornChakram, ["count"] = 1 }) },
+                new JsonObject { ["id"] = "fight", ["description"] = "Fight after preparation", ["depends_on"] = new JsonArray("prepare"),
+                    ["conditions"] = new JsonArray(new JsonObject { ["kind"] = "item", ["type"] = (int)ItemID.GoldCoin, ["count"] = 99 }) }) });
+        Check(plan["error"] == null, "could not create the scoped weapon plan: " + plan);
+        await Call("run_script", new JsonObject { ["task_node"] = "prepare" });
+        Check(await Choose(150) == 1, "node script did not lock its tactical weapon");
+        await OnMain(() => { Main.LocalPlayer.inventory[17] = new Item(ItemID.ThornChakram); return true; });
+        var verified = await Call("task_step", new JsonObject { ["id"] = "prepare", ["action"] = "verify" });
+        Check(verified["verified"]?.GetValue<bool>() == true, "preparation was not verified: " + verified);
+        for (int i = 0; i < 80 && await OnMain(() => Main.LocalPlayer.itemAnimation > 0 || Main.LocalPlayer.itemTime > 0); i++)
+            await DelayFrames(1);
+        Check(await Choose(150) == 17, "previous node's lock masked the better weapon in the backpack");
+        var promoted = await OnMain(() =>
+        {
+            var player = Main.LocalPlayer;
+            int slot = CombatLoadout.ReadySlot(player, 17);
+            return slot is >= 0 and < 10 && player.inventory[slot].type == ItemID.ThornChakram;
+        });
+        Check(promoted, "the selected Chakram did not enter the hotbar");
+        Console.WriteLine("SCOPED_WEAPON_PASS stale_lock_cleared=true backpack_chakram_promoted=true");
+        Console.WriteLine("CONTEXTUAL_WEAPON_PASS close=breaker_blade far=shuriken explicit_lock=shuriken model_calls=0");
+        Console.WriteLine("ARMORED_WEAPON_PASS defense=28 dps=" + string.Join(",", estimates.Select(x => $"{x:F1}")));
+        Console.WriteLine($"MOLTEN_FURY_FIRED arrows_spent={arrowShots} weaker_ammo_unchanged=true");
+    }
+
+    async Task CheckFallingDestination()
+    {
+        var target = await OnMain(() =>
+        {
+            Config.I.AgentEnabled = true; Config.I.AiClient = false;
+            Manual.On = false; NativeAgent.Stop(); AgentTools.NewTask(); Halt.All();
+            var player = Main.LocalPlayer;
+            int x = ActExecutor.OriginCx(player) + 25, y = Math.Max(ActExecutor.OriginCy(player) + 16, (int)Main.worldSurface + 10);
+            for (int dx = -4; dx <= 17; dx++)
+            for (int dy = -6; dy <= 2; dy++)
+            {
+                var cell = Main.tile[x + dx, y + dy];
+                cell.ClearEverything();
+                if (dy >= 0) cell.ResetToType(TileID.Stone);
+                else if (dx is >= -1 and <= 1 && dy >= -5) cell.ResetToType(TileID.Sand);
+            }
+            Main.tile[x, y].ResetToType(TileID.Demonite);
+            Main.tile[x, y].WallType = WallID.Sandstone;
+            Main.tile[x + 12, y].ResetToType(TileID.Demonite);
+            return (X: x, Y: y);
+        });
+        var candidates = await Call("find_tiles", new JsonObject { ["name"] = "Demonite", ["n"] = 2,
+            ["source_area"] = new JsonObject { ["x"] = target.X, ["y"] = target.Y, ["width"] = 13, ["height"] = 1 } });
+        var selected = candidates["tiles"].AsArray();
+        var risk = selected.Single(tile => tile["x"].GetValue<int>() == target.X)["destination_risk"];
+        Check(risk?["underground_desert"]?.GetValue<bool>() == true && risk["nearby_falling_tiles"].GetValue<int>() == 15
+            && selected.Single(tile => tile["x"].GetValue<int>() == target.X + 12)["destination_risk"] == null,
+            "resource query did not distinguish dense falling terrain from the clear alternative");
+        var rejected = await Call("nav_to", new JsonObject { ["x"] = target.X, ["y"] = target.Y, ["allow_underground_desert"] = true });
+        Check(rejected["error"]?.ToString() == "dense_falling_terrain_destination"
+            && await OnMain(() => !RecedingNav.Active), "risky destination started navigation before reconsideration");
+        Console.WriteLine("FALLING_DESTINATION_PASS model_calls=0 falling_tiles=15 alternate_visible=true nav_started=false");
+    }
+
+    async Task CheckToolReach()
+    {
+        var target = await OnMain(() =>
+        {
+            Config.I.AgentEnabled = true; Config.I.AiClient = false;
+            NativeAgent.Stop(); AgentTools.NewTask(); Halt.All(); Manual.On = false; Concessions.Enabled = false;
+            Main.hardMode = true;
+            var player = Main.LocalPlayer;
+            int x = (int)(player.Center.X / 16), y = (int)(player.Bottom.Y / 16) + 4;
+            for (int i = x - 14; i <= x + 8; i++)
+            for (int j = y - 8; j <= y + 3; j++)
+            {
+                var tile = Main.tile[i, j];
+                tile.ClearEverything();
+                if (j >= y) tile.ResetToType(TileID.Stone);
+            }
+            player.position = new Vector2(x * 16 + 8 - player.width / 2f, y * 16 - player.height);
+            player.velocity = Vector2.Zero;
+            player.inventory[8].SetDefaults(ItemID.Pwnhammer);
+            int tx = x - Player.tileRangeX - 1;
+            WorldGen.Place3x2(tx, y - 1, TileID.DemonAltar, 0);
+            Check(Main.tile[tx, y - 1].HasTile && Main.tile[tx, y - 1].TileType == TileID.DemonAltar, "altar fixture missing");
+            return (X: tx, Y: y - 1, Altars: WorldGen.altarCount);
+        });
+        await DelayFrames(3);
+        var args = new JsonObject { ["x"] = target.X, ["y"] = target.Y, ["mode"] = "interact" };
+        var interact = await Call("nav_to", args);
+        Check(interact["done"]?.GetValue<bool>() == true && await OnMain(() =>
+            !Reach.CanMine(Main.LocalPlayer, target.X, target.Y, Main.LocalPlayer.inventory[8])),
+            "expected the right-click boundary to be outside hammer range");
+        args["mode"] = "use";
+        args["tool_slot"] = 8;
+        var approach = await Call("nav_to", args);
+        Check(approach["done"]?.GetValue<bool>() == true && await OnMain(() =>
+            Reach.CanMine(Main.LocalPlayer, target.X, target.Y, Main.LocalPlayer.inventory[8])),
+            "tool approach stopped short of native hammer range");
+        await Call("use_item", new JsonObject { ["x"] = target.X, ["y"] = target.Y,
+            ["slot"] = 8, ["duration_ticks"] = 60, ["strict"] = true });
+        Check(await OnMain(() => !Main.tile[target.X, target.Y].HasTile && WorldGen.altarCount == target.Altars + 1),
+            "native hammer did not smash the altar after tool approach");
+        Console.WriteLine("TOOL_REACH_PASS model_calls=0 interaction_boundary_short=true native_altar_smashed=true");
+    }
+
+    Task<bool> CheckCursorInput() => OnMain(() =>
+    {
+        var player = Main.LocalPlayer;
+        var controls = player.GetModPlayer<StateSnapshotPlayer>();
+        var input = PlayerInput.Triggers.Current.KeyStatus;
+        Config.I.AiClient = false;
+        Manual.On = false;
+        Main.playerInventory = true;
+        Main.mouseItem = new Item(ItemID.ShinePotion, 2);
+        Main.mouseLeft = input["MouseLeft"] = true;
+        FightCoordinator.Start(20);
+        try
+        {
+            player.mouseInterface = player.delayUseItem = true;
+            player.controlUseItem = player.controlUseTile = true;
+            controls.SetControls();
+            Check(!player.controlUseItem && !player.controlUseTile && Main.mouseLeft
+                && player.mouseInterface && player.delayUseItem, "inventory click reached the world");
+
+            player.mouseInterface = player.delayUseItem = false;
+            player.controlUseItem = player.releaseUseItem = true;
+            controls.SetControls();
+            Check(player.controlUseItem && !player.controlUseTile, "world use with an item on the cursor was swallowed");
+            player.dropItemCheck();
+            player.ItemCheck();
+            Check(Main.mouseItem.type == ItemID.ShinePotion && Main.mouseItem.stack == 1 && player.HasBuff(BuffID.Shine),
+                "native cursor use did not consume one potion and apply Shine");
+            Console.WriteLine("CURSOR_INPUT_PASS inventory_click_protected=true cursor_potion_consumed=1 shine=true");
+            return true;
+        }
+        finally
+        {
+            FightCoordinator.Stop();
+            Main.mouseLeft = input["MouseLeft"] = player.controlUseItem = false;
+            Main.mouseItem.TurnToAir();
+        }
+    });
+
     int CountSand()
     {
         int count = 0;
@@ -204,5 +3419,86 @@ public sealed class ControlTrial : ModSystem
         for (int y = floor - 7; y < floor; y++)
             if (Main.tile[x, y].HasTile && Main.tile[x, y].TileType == TileID.Sand) count++;
         return count;
+    }
+}
+
+public sealed class PrimitiveBindingProbe : ModPlayer
+{
+    internal static ModKeybind Binding;
+    internal static int Pressed, Held, Released;
+
+    public override void ProcessTriggers(Terraria.GameInput.TriggersSet triggersSet)
+    {
+        if (Binding == null) return;
+        if (Binding.JustPressed) Pressed++;
+        if (Binding.Current) Held++;
+        if (Binding.JustReleased) Released++;
+    }
+}
+
+public sealed class ExplorationProgressProbe : ModSystem
+{
+    internal static bool Enabled { get; private set; }
+    bool shine;
+    string lastProgression;
+    long frameSampleStarted;
+    uint frameSampleTick;
+    int drawnFrames;
+
+    public override void Load()
+    {
+        Enabled = !Main.dedServ && Terraria.Program.LaunchParameters.ContainsKey("-agentcontrolcheck")
+            && Environment.GetEnvironmentVariable("TB_EXPLORATION_PAUSE_CHECK") == "1"
+            && !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("TB_EXPLORATION_OBJECTIVE"));
+        shine = Enabled && Environment.GetEnvironmentVariable("TB_EXPLORATION_SHINE") == "1";
+    }
+
+    public override void OnWorldLoad()
+    {
+        lastProgression = null;
+        frameSampleStarted = 0;
+    }
+
+    public override void PostDrawInterface(Microsoft.Xna.Framework.Graphics.SpriteBatch batch)
+    {
+        if (!Enabled || Main.gameMenu) return;
+        if (frameSampleStarted == 0)
+        {
+            frameSampleStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+            frameSampleTick = Main.GameUpdateCount;
+            drawnFrames = 0;
+        }
+        drawnFrames++;
+        double seconds = System.Diagnostics.Stopwatch.GetElapsedTime(frameSampleStarted).TotalSeconds;
+        if (seconds < 5) return;
+        double drawRate = drawnFrames / seconds, updateRate = (Main.GameUpdateCount - frameSampleTick) / seconds;
+        Console.WriteLine(FormattableString.Invariant($"EXPLORATION_FPS draw={drawRate:0.0} updates={updateRate:0.0} focused={Main.hasFocus} nav={RecedingNav.Active} size={Main.screenWidth}x{Main.screenHeight} lighting={Lighting.Mode}"));
+        frameSampleStarted = 0;
+    }
+
+    public override void PostUpdateEverything()
+    {
+        if (!Enabled || Main.gameMenu) return;
+        if (shine && Main.LocalPlayer is { active: true, dead: false } player)
+            player.AddBuff(BuffID.Shine, 2, quiet: true);
+        if (Main.GameUpdateCount % 60 != 0) return;
+        string progression = $"hardmode={Main.hardMode}"
+            + $" destroyer={NPC.downedMechBoss1} twins={NPC.downedMechBoss2} prime={NPC.downedMechBoss3}"
+            + $" plantera={NPC.downedPlantBoss} golem={NPC.downedGolemBoss} cultist={NPC.downedAncientCultist}"
+            + $" solar={NPC.downedTowerSolar} vortex={NPC.downedTowerVortex} nebula={NPC.downedTowerNebula}"
+            + $" stardust={NPC.downedTowerStardust} moon_lord={NPC.downedMoonlord}";
+        if (progression == lastProgression) return;
+        lastProgression = progression;
+        Console.WriteLine($"EXPLORATION_PROGRESSION tick={Main.GameUpdateCount} {progression}");
+    }
+}
+
+public sealed class ExplorationDamageProbe : GlobalNPC
+{
+    public override void OnHitByProjectile(NPC npc, Projectile projectile, NPC.HitInfo hit, int damageDone)
+    {
+        if (ExplorationProgressProbe.Enabled && npc.type is NPCID.WallofFlesh or NPCID.WallofFleshEye
+            && projectile.type == ProjectileID.Dynamite && projectile.owner == Main.myPlayer)
+            Console.WriteLine($"EXPLORATION_DYNAMITE tick={Main.GameUpdateCount} npc={npc.type} damage={damageDone} hp={npc.life}");
     }
 }

@@ -2,6 +2,8 @@
 
 [中文](#中文) · [English](#english)
 
+**想找个 Bot 一起玩？** [玩家指南](docs/PLAYING.md#中文) · **Want a bot teammate?** [Player guide](docs/PLAYING.md#english)
+
 **让 AI 在真实游戏中理解目标、作出判断，并持续行动。**
 
 TerraBlind 是一个以 Terraria 为载体的实时游戏 Agent 项目，运行于 tModLoader。LLM 负责规划、调查和编写行为脚本，Jev 负责快速情境判断，游戏执行层负责感知、寻路、瞄准与逐帧操作。
@@ -12,13 +14,23 @@ TerraBlind uses Terraria as an environment for building a real-time game agent. 
 
 ![agent](https://img.shields.io/badge/AI-LLM%20Agent%20%2B%20Jev-brightgreen) ![runtime](https://img.shields.io/badge/runtime-tModLoader-blue)
 
-> **版本提示 / Version note**
->
-> 已安装旧版？实时 Agent、寻路和战斗执行的最新改动在 [`dev/agent` 开发分支](https://github.com/Reisenbug/TerraBlind/tree/dev/agent)。想体验这些改动，可以从该分支自行构建。预编译 `.tmod` 可在 [Releases](https://github.com/Reisenbug/TerraBlind/releases) 下载。
->
-> Running an older version? The latest changes to the real-time agent, navigation, and combat are on the [`dev/agent` development branch](https://github.com/Reisenbug/TerraBlind/tree/dev/agent). Build from that branch to try them, or visit [Releases](https://github.com/Reisenbug/TerraBlind/releases) for prebuilt `.tmod` packages.
+最新开发源码在 `main` 分支，可自行构建。下方是已发布的预编译版本。
 
-## Demo
+Build from `main` to try the latest development code. The prebuilt release is linked below.
+
+**[下载 TerraBlind 2.0 Alpha 1 (.tmod) · Download](https://github.com/Reisenbug/TerraBlind/releases/download/v2.0.0-alpha.1/TerraBlind.tmod)** · [发布说明 / Release notes](https://github.com/Reisenbug/TerraBlind/releases/tag/v2.0.0-alpha.1) · [安装](#开始使用) / [Setup](#getting-started)
+
+Alpha 1 构建于 **tModLoader 2026.9.3.1 / Terraria 1.4.4.9**。带 10 个木材进入世界，用 `/tb 帮我制作一个工作台` 试用内置 Agent，完成后在背包中查看工作台。
+
+Alpha 1 was built with **tModLoader 2026.9.3.1 / Terraria 1.4.4.9**. Enter a world with 10 Wood, send `/tb Craft a workbench for me`, then check your inventory.
+
+## Agent 任务 / Agent task
+
+给 Agent 一条采集指令，它可以在执行期间处理沿途机会。一次受控测试中，Agent 收集生命水晶，途中响应箱子事件、搜刮箱子，然后恢复采集。宿主核验了 10 颗水晶和箱中战利品。该测试预置资源与箱子，用传送替代导航。[验证范围](Agent/README.md#验证)
+
+In a controlled run, the agent collected Life Crystals, reacted to a nearby chest, looted it, and resumed gathering. The game host verified all 10 crystals and the chest loot. The fixture placed the resources and chest and used teleportation for navigation. [Validation details](Agent/README.md#验证)
+
+## 战斗与早期流程 / Combat and early automation
 
 **Jev 驱动的 Boss 战 / Jev-driven boss fights**
 
@@ -100,11 +112,11 @@ Boss 策略文本位于 [Jev/Fight/BossBook.cs](Jev/Fight/BossBook.cs)，可通�
 
 普通战斗与 PvP 也有移动、射界、武器和弹道处理。Agent 的 JavaScript 可通过 `jev_judge` 接入快速判断；候选移动可结合物理推演，并在执行前复核当前状态。
 
+快速判断默认使用 TypeSafe。要使用 [OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions)，把 OpenAI 项目 API Key 单独保存到用户主目录的 `~/.terrablind_openai_decisions_key`，文件中只写 Key，并把文件权限限制为当前用户可读写。也可以在启动环境设置 `TERRABLIND_OPENAI_DECISIONS_KEY`，或设置 `TERRABLIND_DECISION_PROVIDER=openai` 和 `OPENAI_API_KEY`。重启 tModLoader 后，脚本、Boss 和 PvP 的决策请求会走 `gpt-6-luna`。设置 `TERRABLIND_DECISION_PROVIDER=typesafe` 可明确选回 TypeSafe。
+
 ### 开始使用
 
-当前开发目标为 Terraria 1.4.4.9 对应的 tModLoader。
-
-1. 安装 Terraria 与对应版本的 tModLoader，启用 TerraBlind。
+1. 下载 [Alpha 1 的 TerraBlind.tmod](https://github.com/Reisenbug/TerraBlind/releases/download/v2.0.0-alpha.1/TerraBlind.tmod)，放进 tModLoader 的 `Mods` 目录，在模组菜单启用。升级前备份存档。
 2. 在模组配置的“内置 Agent”中选择后端：本机 **Codex**，或支持工具调用的 **OpenAI 兼容 API**。
 3. 使用 Jev 时配置 **TypeSafe API Key**，并开启所需的战斗功能。
 4. 进入世界，在聊天框输入 `/tb` 指令。
@@ -119,7 +131,7 @@ Boss 策略文本位于 [Jev/Fight/BossBook.cs](Jev/Fight/BossBook.cs)，可通�
 /tb stop
 ~~~
 
-这些是任务输入示例，复杂任务的完成情况取决于装备、世界与当前执行能力。`/goal` 保存长期目标，宿主按任务状态调度后续执行。
+这些是任务输入示例，复杂任务的完成情况取决于装备、世界与当前执行能力。Codex 后端支持 `/goal`，宿主按任务状态调度后续执行。
 
 Codex 后端由 mod 自动启动本机 `codex app-server`。API 后端在配置中填写 Key、Base URL 和模型名。后端配置、AI 玩家绑定及工具说明见 [内置 Agent 文档](Agent/README.md)。
 
@@ -127,7 +139,7 @@ Jev Key 的读取顺序是：模组配置 → 仓库根目录 `.env` → 环境�
 
 ### 早期固定流程：速通肉山
 
-`/start` 是项目早期手工编排的流程：建房 → 前往丛林并寻找下降路线 → 沿途采集 → 地狱搭桥与建房 → 引入 NPC、购买雷管 → 挑战肉山。在种子 `1.1.2.38154567` 上完成过完整演示。
+在模组设置中启用「开发者控制」后，可用 `/start` 运行早期手工编排的肉山流程。在种子 `1.1.2.38154567` 上完成过完整演示。
 
 该流程的早期演示使用了常驻鱼鳃与光芒、木材补给、部分岩浆与交互范围辅助，以及 [DragonLens](https://github.com/ScalarVector1/DragonLens) 的关闭刷怪、无敌和倍速功能。相关配置与修改应随演示一起披露。
 
@@ -160,6 +172,12 @@ python3 scripts/dev_client.py run --role agent
 更多资料：[Agent 文档](Agent/README.md) · [能力清单](CAPABILITIES.md) · [搭桥边界情况](docs/BRIDGE_CASES.md)
 
 项目全程使用 AI 编程工具辅助开发；需求定义、方案审查、方向调整与实机测试由作者负责。
+
+### 单人 Bot 队友
+
+新版源码在单人世界提供 Bot 队友。可在 AI 面板创建、发消息、切换镜头和接管操作。Bot 随世界保存，未完成的指令会在重进后暂停待续。安装方式和按键见[玩家指南](docs/PLAYING.md#中文)。
+
+Bot 的执行方式参考了 ErkySSC。感谢 Erky 和 [ErkySSC](https://steamcommunity.com/sharedfiles/filedetails/?id=3639850705)。
 
 ### License
 
@@ -197,11 +215,11 @@ Boss instructions live in [Jev/Fight/BossBook.cs](Jev/Fight/BossBook.cs) and can
 
 Ordinary combat and PvP also include movement, line-of-fire, weapon and projectile handling. Agent scripts can call `jev_judge` for contextual decisions, combine candidates with movement forecasts, and revalidate before execution.
 
+TypeSafe is the default. To use [OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions), put only your OpenAI project API key in `~/.terrablind_openai_decisions_key` and restrict file permissions to your user. Alternatively, set `TERRABLIND_OPENAI_DECISIONS_KEY`, or set both `TERRABLIND_DECISION_PROVIDER=openai` and `OPENAI_API_KEY` in the launch environment. Restart tModLoader to send script, boss and PvP decisions to `gpt-6-luna`. Set `TERRABLIND_DECISION_PROVIDER=typesafe` to explicitly select TypeSafe.
+
 ### Getting started
 
-The current development target is tModLoader for Terraria 1.4.4.9.
-
-1. Install Terraria, the matching tModLoader version and TerraBlind.
+1. Download [TerraBlind.tmod for Alpha 1](https://github.com/Reisenbug/TerraBlind/releases/download/v2.0.0-alpha.1/TerraBlind.tmod), copy it to tModLoader's `Mods` directory, and enable it in the mod menu. Back up your saves before upgrading.
 2. Configure the built-in agent to use local **Codex** or an **OpenAI-compatible API** with tool calling.
 3. Set a **TypeSafe API Key** and enable the desired combat features for Jev.
 4. Enter a world and send `/tb` commands in chat.
@@ -216,7 +234,7 @@ The current development target is tModLoader for Terraria 1.4.4.9.
 /tb stop
 ~~~
 
-These are task examples; complex-task results depend on the world, equipment and current execution capabilities. `/goal` retains a long-running objective for host scheduling.
+Results for complex tasks depend on the world, equipment and current execution capabilities. The Codex backend supports `/goal` for long-running objectives scheduled by the host.
 
 The mod starts local `codex app-server` for the Codex backend. The API backend uses the configured key, base URL and model name. Configuration and AI-player binding are documented in [Agent/README.md](Agent/README.md).
 
@@ -224,7 +242,7 @@ Jev reads its key from the mod config, then the repository `.env`, then `TYPESAF
 
 ### Earlier code-only milestone
 
-`/start` runs a fixed pipeline: build housing, descend through the jungle, collect resources, build an Underworld bridge and housing, obtain dynamite, and defeat the Wall of Flesh. The recorded run used seed `1.1.2.38154567` and took 14 minutes 15 seconds at 3× speed.
+Enable Developer controls in the mod settings to run the early Wall of Flesh demo with `/start`. The recorded run used seed `1.1.2.38154567` and took 14 minutes 15 seconds at 3× speed.
 
 That demonstration used Gills and Shine, wood supplies, selected lava and interaction-range assistance, and DragonLens settings for disabled spawns, invincibility and fast-forward. These settings belong with the demonstration results.
 
@@ -249,6 +267,12 @@ Main logs are under `TerraBlindLogs/latest/`: `jump_trace.log`, categorized `eve
 Further reading: [Agent documentation](Agent/README.md) · [Capabilities](CAPABILITIES.md) · [Bridge edge cases](docs/BRIDGE_CASES.md).
 
 The project is developed with AI coding tools. The author defines requirements, reviews designs, steers development and tests in game.
+
+### Single-player bot teammate
+
+The newer source build includes a single-player bot teammate. Create a bot, send instructions, switch cameras or take control from the AI panel. The world saves the bot and queues unfinished instructions for manual resume. See the [player guide](docs/PLAYING.md#english) for setup and controls.
+
+Thanks to Erky and [ErkySSC](https://steamcommunity.com/sharedfiles/filedetails/?id=3639850705) for the bot execution design.
 
 ### License
 

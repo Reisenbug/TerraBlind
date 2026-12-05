@@ -5,6 +5,16 @@ using Terraria.ModLoader.Config;
 
 namespace TerraBlind
 {
+	public class AgentApiProfile
+	{
+		public string Name = "";
+		public string BaseUrl = "https://api.openai.com/v1";
+		public string ApiKey = "";
+		public string Model = "";
+
+		public override string ToString() => string.IsNullOrWhiteSpace(Name) ? Model : Name;
+	}
+
 	// 一个 boss 一条,开局自动铺满,文本默认就是代码里那段
 	public class BossOverride
 	{
@@ -26,6 +36,8 @@ namespace TerraBlind
 	// 全是本机行为(画覆盖层、给自己加 buff、改自己脚下的地形),所以 ClientSide
 	public class Config : ModConfig
 	{
+		const string DefaultAgentPersona = "Reply in the player's language, briefly and naturally, like a teammate.";
+
 		public override ConfigScope Mode => ConfigScope.ClientSide;
 
 		public static Config I => ModContent.GetInstance<Config>();
@@ -37,14 +49,17 @@ namespace TerraBlind
 		[DefaultValue(true)]
 		public bool AgentEnabled = true;
 
+		[DefaultValue(false)]
+		public bool AgentFreezeWhileThinking;
+
 		[DefaultValue(true)]
 		public bool AgentUseCodex = true;
 
 		[DefaultValue("")]
 		public string AgentCodexPath = "";
 
-		[DefaultValue("gpt-6-luna")]
-		public string AgentCodexModel = "gpt-6-luna";
+		[DefaultValue("gpt-6.2-sol")]
+		public string AgentCodexModel = "gpt-6.2-sol";
 
 		[DefaultValue("")]
 		public string AgentApiKey = "";
@@ -55,15 +70,17 @@ namespace TerraBlind
 		[DefaultValue("")]
 		public string AgentModel = "";
 
-		[DefaultValue("说中文，简短自然，像一起玩游戏的队友。不要客服腔，不要反复确认已经明确的要求。")]
-		public string AgentPersona = "说中文，简短自然，像一起玩游戏的队友。不要客服腔，不要反复确认已经明确的要求。";
+		public List<AgentApiProfile> AgentApiProfiles = new();
+
+		[DefaultValue(0)]
+		public int AgentApiProfileIndex;
+
+		[DefaultValue(DefaultAgentPersona)]
+		public string AgentPersona = DefaultAgentPersona;
 
 		[Header("Assist")]
 		[DefaultValue(false)]
 		public bool AlwaysGillsAndShine;
-
-		[DefaultValue(true)]
-		public bool FastMining = true;
 
 		[Header("Nav")]
 		// 默认关:它改的是调了几个月的选边热路径
@@ -98,7 +115,10 @@ namespace TerraBlind
 		public string TypeSafeKey;
 
 		[Header("Debug")]
-		[DefaultValue(true)]
+		[DefaultValue(false)]
+		public bool EnableDeveloperControls;
+
+		[DefaultValue(false)]
 		public bool ShowOverlay;
 
 		// 单独开关:只想看 Jev 在想什么,不用连带打开一屏的格子覆盖层

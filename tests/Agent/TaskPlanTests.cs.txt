@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Text.Json.Nodes;
 using TerraBlind;
 using Terraria;
@@ -12,11 +13,15 @@ static class TaskPlanTests
     static void VerifyPreparation()
     {
         foreach (string code in new[] { "return tool('script_program',{operation:'get',name:'use_life_crystals'});",
-            "return {status:'yield'};", "// tool('nav_to',{})\nreturn 'nav_to';", "return tool('get_state');" })
+            "return {status:'yield'};", "// tool('nav_to',{})\nreturn 'nav_to';", "return tool('get_state');",
+            "return tool('task_policy',{operation:'get'});", "return tool('task_policy',{\"operation\":\"get\"});",
+            "return tool('boss_status');", "return tool('npc_dialogue_status');", "return tool('shop_list');" })
             Check(AgentScript.PreparationOnly(code), "known preparation-only code was considered actionable: " + code);
         foreach (string code in new[] { "return tool('nav_to',{x:1,y:2});", "return skill('saved',1);",
             "const call=tool;return call('nav_to',{x:1,y:2});", "return tool(input.name,input.args);",
-            "return tool('unknown_api');", "return {;" })
+            "return tool('unknown_api');", "return {;", "return tool('task_policy',{operation:'clear',expected_revision:1});",
+            "return tool('task_policy',{operation:input.operation});", "return tool('task_policy',{operation:'get',...input});",
+            "return tool('task_policy',{[operation]:'get'});" })
             Check(!AgentScript.PreparationOnly(code), "action or dynamic source was incorrectly declared preparation-only: " + code);
         var plan = new AgentTaskPlan();
         var request = Parse("""
@@ -26,14 +31,38 @@ static class TaskPlanTests
              {"id":"already_met","description":"verify only","depends_on":["travel"],"script":"return {};","conditions":[{"kind":"permanent_health","count":100}]},
              {"id":"later","description":"later research","depends_on":["collect"],"script":"return {};","conditions":[{"kind":"permanent_health","count":300}]}]}
             """);
+        request["steps"][1].AsObject().Remove("script");
+        request["steps"][0].AsObject().Remove("depends_on");
+        var missingRoot = request.DeepClone().AsObject();
+        missingRoot["steps"][0].AsObject().Remove("script");
+        try { new AgentTaskPlan().Create(missingRoot, _ => 100); throw new Exception("DAG accepted a root without executable code"); }
+        catch (InvalidOperationException) { }
         plan.Create(request, _ => 100);
+        Check(plan.Snapshot()["steps"][0]["depends_on"].AsArray().Count == 0
+            && plan.Snapshot()["ready_steps"].ToJsonString() == "[\"travel\"]"
+            && !plan.VerifyFinal(_ => 100)["verified"].GetValue<bool>(),
+            "deferred successor blocked the root or fabricated task completion");
         Check(plan.PreparationNodes("travel", _ => 100).ToJsonString() == "[\"collect\"]",
             "preparation request included completed conditions or distant dependent work");
+        Check(plan.PreparationNodes("travel", _ => 100, prefetchFollowing: true).ToJsonString() == "[\"collect\",\"later\"]",
+            "parallel preparation did not look beyond a short successor while the current segment was running");
+        Check(plan.PreparationNodes(null, _ => 100).Count == 0 && plan.Advance("travel", _ => 9999)["verified"].GetValue<bool>()
+            && plan.PreparationNodes(null, _ => 100).ToJsonString() == "[\"collect\"]", "idle preparation skipped the ready successor");
         plan.Revise(new JsonObject { ["expected_revision"] = plan.Snapshot()["revision"].DeepClone(),
             ["reason"] = "publish an actionable continuation", ["nodes"] = new JsonArray(new JsonObject
             { ["id"] = "collect", ["script"] = "return skill('saved',1,{target_health:140});" }) }, _ => 100);
         Check(plan.PreparationNodes("travel", _ => 100).Count == 0,
             "published action source retained an obsolete preparation marker");
+        request["steps"][3]["depends_on"] = new JsonArray();
+        request["steps"][3]["script"] = "return {};";
+        plan.Reset();
+        plan.Create(request, _ => 100);
+        Check(plan.PreparationNodes("travel", _ => 100).ToJsonString() == "[\"collect\",\"later\"]",
+            "preparation waited for an independent ready branch while travel was running");
+        Check(NativeAgent.CheckProposalScript(new JsonObject { ["script"] = "return await tool('nav_to',{x:2,y:3});" })?["error"]?.ToString()
+            == "invalid_proposal_script"
+            && NativeAgent.CheckProposalScript(new JsonObject { ["script"] = "return tool('nav_to',{x:2,y:3});" }) == null,
+            "the worker could submit asynchronous code that the game host cannot execute");
         Console.WriteLine("PASS: preparation coverage identifies query-only successors, preserves dynamic actions and checks current completion evidence");
     }
 
@@ -42,6 +71,8 @@ static class TaskPlanTests
         VerifyDag();
         VerifyPreparation();
         VerifyDagInsertion();
+        VerifyHardmodeOrder();
+        VerifyPassingChests();
         VerifyChestEvidence();
         VerifyPosition();
         VerifyBiome();
@@ -155,6 +186,79 @@ static class TaskPlanTests
         Main.LocalPlayer.inventory[5] = new Item();
         Console.WriteLine("PASS: task plan verifies permanent health, typed items and fresh kills; preserves cursor/failure and rejects skips/unsafe replacement");
         PatchChecks();
+    }
+
+    static void VerifyHardmodeOrder()
+    {
+        var plan = new AgentTaskPlan();
+        var request = Parse("""
+            {"goal":"model claims to require Skeletron first","mode":"dag","steps":[
+              {"id":"stock","description":"buy Dynamite","script":"return {};","depends_on":[],"conditions":[{"kind":"item","count":1,"type":167}]},
+              {"id":"dungeon","description":"open the Dungeon","script":"return {};","depends_on":[],"conditions":[{"kind":"npc_kills","count":1,"type":35}]},
+              {"id":"gear","description":"get gear","depends_on":["dungeon"],"conditions":[{"kind":"equipped","count":1,"type":83}]},
+              {"id":"wall","description":"enter Hardmode","depends_on":["stock","gear"],"conditions":[{"kind":"npc_kills","count":1,"type":113}]}]}
+            """);
+        string[] Names(int type) => type == 35 ? new[] { "Skeletron", "骷髅王" } : Array.Empty<string>();
+        plan.SetObjective("用雷管击败肉山并确认进入困难模式。之后继续推进，尝试击败月亮领主。", Names);
+        try { plan.Create(request, _ => 0); throw new Exception("optional boss gated Hardmode on fresh or resumed plan"); }
+        catch (InvalidOperationException error) when (error.Message.StartsWith("unrequested_boss_prerequisite")) { }
+        request["steps"][3]["depends_on"] = new JsonArray("stock");
+        request["steps"][1]["depends_on"] = new JsonArray("wall");
+        plan.Create(request, _ => 0);
+        var before = plan.Snapshot();
+        var change = new JsonObject { ["expected_revision"] = before["revision"].DeepClone(), ["reason"] = "get stronger",
+            ["nodes"] = new JsonArray(new JsonObject { ["id"] = "dungeon", ["depends_on"] = new JsonArray() },
+                new JsonObject { ["id"] = "wall", ["depends_on"] = new JsonArray("stock", "gear") }) };
+        try { plan.Revise(change, _ => 0); throw new Exception("revised DAG made the side branch mandatory"); }
+        catch (InvalidOperationException error) when (error.Message.StartsWith("unrequested_boss_prerequisite")) { }
+        Check(JsonNode.DeepEquals(before, plan.Snapshot()) && plan.Advance("stock", _ => 1)["verified"].GetValue<bool>()
+            && plan.Snapshot()["ready_steps"].AsArray().Single().ToString() == "wall", "blocked proposal mutated the live DAG or prevented advancement");
+        plan.Reset();
+        plan.SetObjective("先击败骷髅王，然后用雷管击败肉山并确认进入困难模式。", Names);
+        request["steps"][3]["depends_on"] = new JsonArray("stock", "gear");
+        request["steps"][1]["depends_on"] = new JsonArray();
+        plan.Create(request, _ => 0);
+        Console.WriteLine("PASS: premature boss prerequisite is denied on create and revision; explicit user order remains valid");
+    }
+
+    static void VerifyPassingChests()
+    {
+        const string objective = "到丛林地下把最大生命提高到300，顺路开箱。然后制作武器。";
+        var request = Parse("""
+            {"goal":"jungle supplies","mode":"dag","steps":[
+              {"id":"descent","description":"reach jungle","script":"return tool('nav_to',{x:1529,y:411});","conditions":[{"kind":"position","x":1529,"y":411,"count":1}]},
+              {"id":"loot","description":"loot on the way","depends_on":["descent"],"script":"return tool('collect_treasure',{x:1531,y:331});","conditions":[{"kind":"chests_looted","count":1}]},
+              {"id":"life","description":"increase health","depends_on":["descent","loot"],"script":"return tool('gather',{});","conditions":[{"kind":"permanent_health","count":300}]}]}
+            """);
+        var plan = new AgentTaskPlan();
+        int Measure(JsonObject condition) => condition["kind"].ToString() switch { "position" => 1, "permanent_health" => 100, _ => 0 };
+        plan.SetObjective(objective, null);
+        try { plan.Create(request, Measure); throw new Exception("passing chest detour gated collection"); }
+        catch (InvalidOperationException error) when (error.Message.StartsWith("opportunistic_chest_gate")) { }
+
+        var primary = request.DeepClone().AsObject();
+        primary["steps"].AsArray().RemoveAt(1);
+        primary["steps"][1]["depends_on"] = new JsonArray("descent");
+        primary["steps"][1]["conditions"].AsArray().Insert(0, new JsonObject { ["kind"] = "chests_looted", ["count"] = 1 });
+        var before = plan.Create(primary, Measure);
+        Check(before["steps"][1]["conditions"].AsArray().Single()["kind"].ToString() == "permanent_health"
+            && before["steps"][1]["best_actual"].AsArray().Single().GetValue<int>() == 100,
+            "a passing chest condition prevented dispatch or shifted the remaining progress evidence");
+        var edit = new JsonObject { ["expected_revision"] = before["revision"].DeepClone(), ["reason"] = "verify a chest",
+            ["add_nodes"] = new JsonArray(request["steps"][1].DeepClone()),
+            ["nodes"] = new JsonArray(new JsonObject { ["id"] = "life", ["depends_on"] = new JsonArray("loot") }) };
+        try { plan.Revise(edit, Measure); throw new Exception("revision inserted a passing chest gate"); }
+        catch (InvalidOperationException error) when (error.Message.StartsWith("opportunistic_chest_gate")) { }
+        Check(JsonNode.DeepEquals(before, plan.Snapshot()) && plan.Advance("descent", Measure)["verified"].GetValue<bool>()
+            && plan.Snapshot()["ready_steps"].ToJsonString() == "[\"life\"]" && plan.Script("life")["code"].ToString().Contains("gather"),
+            "after descent, scheduler did not hand off directly to the life crystal script");
+
+        plan.Reset();
+        plan.SetObjective("到丛林地下，先开一个箱子，再采生命水晶。", null);
+        plan.Create(request, Measure);
+        plan.Advance("descent", Measure);
+        Check(plan.Snapshot()["ready_steps"].ToJsonString() == "[\"loot\"]", "explicit chest prerequisite was lost");
+        Console.WriteLine("PASS: passing chest loot stays off the DAG; descent hands off to health collection; explicit chest gates still work");
     }
 
     static void VerifyChestEvidence()

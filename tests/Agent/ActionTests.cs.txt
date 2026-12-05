@@ -14,6 +14,9 @@ static class ActionTests
     {
         await IsolatedNavigationGoal();
         await QueuedActions();
+        await ResumeFromRecovery();
+        await ReplaceAfterDeferredPause();
+        await FindWrappedApproachFailure();
         var history = new ActionTasks((_, args, _) => Task.FromResult(args.ToJsonString()),
             _ => Task.FromResult(new JsonObject()), _ => Task.CompletedTask);
         string firstHandle = null, historyHandle = null;
@@ -357,6 +360,151 @@ static class ActionTests
         Console.WriteLine("PASS: global stop cancels paused originals and active insertions with scope cleanup");
     }
 
+    static async Task FindWrappedApproachFailure()
+    {
+        foreach (bool executed in new[] { true, false })
+        {
+            var result = new JsonObject { ["ok"] = false, ["failure"] = new JsonObject
+            {
+                ["tool"] = "nav_to", ["args"] = new JsonObject { ["x"] = 20, ["y"] = 30 },
+                ["evidence"] = new JsonObject { ["executed"] = executed, ["outcome"] = "no_progress" }
+            } };
+            var actions = new ActionTasks((_, _, _) => Task.FromResult(result.ToJsonString()),
+                _ => Task.FromResult(new JsonObject()), _ => Task.CompletedTask);
+            string handle = actions.Start("run_script", new JsonObject(), default)["handle"].ToString();
+            while ((await actions.Query(handle, 100, default))["status"].ToString() == "running") { }
+            var approach = actions.LastFailedApproach();
+            Check(executed ? approach?["handle"]?.ToString() == handle && approach["tool"].ToString() == "nav_to"
+                && approach["args"]["x"].GetValue<int>() == 20 && approach["result"]["outcome"].ToString() == "no_progress"
+                : approach == null, "idle recovery lost the nested failure or acted on a route that never ran");
+        }
+        var reviewed = new ActionTasks((tool, _, _) => Task.FromResult(tool == "nav_to"
+                ? "{\"done\":false,\"outcome\":\"no_progress\"}"
+                : "{\"ok\":true,\"input_effects\":false,\"value\":{\"status\":\"review_queued\"}}"),
+            _ => Task.FromResult(new JsonObject()), _ => Task.CompletedTask);
+        ActionTasks.NodeContext.Value = "travel";
+        try
+        {
+            string failed = reviewed.Start("nav_to", new JsonObject { ["x"] = 20, ["y"] = 30 }, default)["handle"].ToString();
+            while ((await reviewed.Query(failed, 100, default))["status"].ToString() == "running") { }
+            string review = reviewed.Start("run_script", new JsonObject(), default)["handle"].ToString();
+            while ((await reviewed.Query(review, 100, default))["status"].ToString() == "running") { }
+            Check(reviewed.LastFailedApproach()?["handle"]?.ToString() == failed,
+                "an observation-only review hid the most recent failed route from local recovery");
+        }
+        finally { ActionTasks.NodeContext.Value = null; }
+        Console.WriteLine("PASS: idle approach recovery uses executed navigation evidence from a failed script");
+    }
+
+    static async Task ReplaceAfterDeferredPause()
+    {
+        await ReplaceAfterDeferredPause(reject: false);
+        await ReplaceAfterDeferredPause(reject: true);
+        Console.WriteLine("PASS: deferred pause starts replacement at release and restores input after a rejected replacement");
+    }
+
+    static async Task ReplaceAfterDeferredPause(bool reject)
+    {
+        var started = Signal(); var cleaning = Signal(); var released = Signal(); var replaced = Signal();
+        var resumed = Signal();
+        int attempts = 0;
+        var actions = new ActionTasks(async (tool, _, ct) =>
+        {
+            if (tool == "run_script")
+            {
+                replaced.TrySetResult(true);
+                return reject ? "{\"error\":\"script_failed\",\"input_effects\":false}" : "{}";
+            }
+            if (Interlocked.Increment(ref attempts) == 2) { resumed.TrySetResult(true); return "{}"; }
+            started.TrySetResult(true);
+            await Task.Delay(Timeout.Infinite, ct);
+            return "{}";
+        }, _ => Task.FromResult(new JsonObject()), async _ =>
+        {
+            cleaning.TrySetResult(true); await released.Task;
+        });
+        ActionTasks.NodeContext.Value = "travel";
+        string handle;
+        try { handle = actions.Start("nav_to", new JsonObject(), default)["handle"].ToString(); }
+        finally { ActionTasks.NodeContext.Value = null; }
+        var limit = TimeSpan.FromSeconds(3);
+        await started.Task.WaitAsync(limit);
+        var pause = actions.DeferPause(handle);
+        Check(pause["status"].ToString() == "running" && !cleaning.Task.IsCompleted,
+            "pause released input before a replacement was available");
+        Check(actions.ReplaceForNode("unrelated", new JsonObject(), default) == null && actions.PrimaryHandle == handle,
+            "different node consumed the origin's replacement intent");
+        var replacement = actions.ReplaceForNode("travel", new JsonObject(), default);
+        await cleaning.Task.WaitAsync(limit);
+        Check(replacement["status"].ToString() == "queued" && actions.PrimaryHandle == handle && !replaced.Task.IsCompleted,
+            "replacement skipped cleanup or let its input ownership overlap");
+        released.TrySetResult(true);
+        await replaced.Task.WaitAsync(limit);
+        if (reject)
+        {
+            await resumed.Task.WaitAsync(limit);
+            Check((await actions.Query(handle, 0, default))["attempt"].GetValue<int>() == 2,
+                "failed replacement did not restore the original action");
+        }
+        else
+            Check((await actions.Query(handle, 0, default))["status"].ToString() == "paused",
+                "atomic replacement discarded the original resumable handle");
+        Check(!actions.CurrentNodeWork().Paused, "resumable replacement history froze the task scheduler");
+    }
+
+    static async Task ResumeFromRecovery()
+    {
+        foreach (string mode in new[] { "completed", "yield", "failed", "event_yield" })
+        {
+            bool shouldResume = mode is "completed" or "yield";
+            var queuedResume = Signal();
+            var finishRepair = Signal();
+            var resumed = Signal();
+            int executions = 0;
+            string original = null;
+            ActionTasks actions = null;
+            actions = new ActionTasks(async (tool, args, token) =>
+            {
+                if (tool == "run_script")
+                {
+                    var receipt = await actions.Control(original, "resume", new JsonObject { ["count"] = 2 }, token);
+                    Check(receipt["status"].ToString() == "resume_queued", "recovery could not queue the original handle");
+                    queuedResume.TrySetResult(true);
+                    await finishRepair.Task.WaitAsync(token);
+                    return mode switch
+                    {
+                        "yield" => "{\"ok\":true,\"value\":{\"status\":\"yield\"}}",
+                        "event_yield" => "{\"ok\":true,\"value\":{\"status\":\"yield\",\"wake\":{}}}",
+                        "failed" => "{\"ok\":false}",
+                        _ => "{\"ok\":true}"
+                    };
+                }
+                if (Interlocked.Increment(ref executions) == 1) return "{\"ok\":false}";
+                Check(args["count"]?.GetValue<int>() == 2, "queued resume lost updated arguments");
+                resumed.TrySetResult(true);
+                return "{\"ok\":true}";
+            }, _ => Task.FromResult(new JsonObject()), _ => Task.CompletedTask);
+            ActionTasks.NodeContext.Value = "collect";
+            try
+            {
+                original = actions.Start("gather", new JsonObject { ["count"] = 1 }, default)["handle"].ToString();
+                Check((await actions.Query(original, 1000, default))["status"].ToString() == "failed", "fixture never reached recovery");
+                string repair = actions.Start("run_script", new JsonObject(), default)["handle"].ToString();
+                await queuedResume.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                Check(executions == 1 && actions.ActiveHandle == repair, "original action ran before recovery yielded input");
+                finishRepair.SetResult(true);
+                var receipt = await actions.Query(repair, 1000, default);
+                Check(receipt["status"].ToString() == (mode == "completed" ? "completed" : "failed"), "recovery did not settle");
+                if (shouldResume) await resumed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                var next = await actions.Query(original, 1000, default);
+                Check(executions == (shouldResume ? 2 : 1) && next["attempt"].GetValue<int>() == executions,
+                    "recovery did not transfer control exactly once after successful cleanup");
+            }
+            finally { ActionTasks.NodeContext.Value = null; }
+        }
+        Console.WriteLine("PASS: background recovery hands input directly back to the original action after successful cleanup");
+    }
+
     static async Task IsolatedNavigationGoal()
     {
         var native = new NativeAgent(); native.Load();
@@ -431,7 +579,7 @@ static class ActionTests
             ["actions"] = new JsonArray(new JsonObject { ["handle"] = "moving", ["tool"] = "nav_to", ["status"] = "running",
                 ["args"] = new JsonObject { ["x"] = 100, ["y"] = 100 } }),
             ["chests"] = new JsonArray(new JsonObject { ["x"] = 10, ["y"] = 10 }) });
-        Check(watch.HasPending && !watch.HasInterrupting, "default chest discovery stopped navigation before agent selection");
+        Check(!watch.HasPending && !watch.HasInterrupting, "an unsubscribed chest notified or stopped navigation");
         watch.Reset();
         watch.Configure(new JsonObject { ["events"] = new JsonArray("nearby_chest") });
         watch.Observe(new JsonObject { ["hp"] = 100, ["chests"] = new JsonArray(new JsonObject { ["x"] = 10, ["y"] = 10 }) });

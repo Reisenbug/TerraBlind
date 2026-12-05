@@ -18,6 +18,7 @@ public sealed class AgentControlSession
     string releasedTool;
     ControlBehavior[] delegates = Array.Empty<ControlBehavior>();
     readonly Dictionary<long, int[]> gatheredItems = new();
+    readonly Dictionary<long, (int X, int Y)> chestTargets = new();
 
     public AgentControlSession(AgentControlPolicy policy) { this.policy = policy; }
     public bool PrimaryActive => current != 0;
@@ -27,21 +28,35 @@ public sealed class AgentControlSession
     {
         if (current != 0 && tool == "gather") gatheredItems[current] = targets.Select(t => t.ItemType).ToArray();
     }
+    internal void BindChestTarget(int x, int y)
+    {
+        if (current != 0 && tool == "collect_treasure") chestTargets[current] = (x, y);
+    }
+    internal bool TargetsChest(int x, int y)
+    {
+        foreach (var target in chestTargets.Values)
+            if ((uint)(target.X - x) <= 1 && (uint)(target.Y - y) <= 1) return true;
+        return false;
+    }
     internal bool OwnsItemUse => current != 0 && (primaryChannels & ControlChannels.ItemUse) != 0;
     internal bool OwnsDirectMovement => current != 0 && tool == "act" && (primaryChannels & ControlChannels.Movement) != 0;
     public bool Active => current != 0 || attackTicket != 0;
     public string Tool => tool ?? (attackTicket != 0 ? "fight" : null);
     public static bool ActionTool(string name) => name is "nav_to" or "mine" or "mine_vein" or "chop_wood"
-        or "use_item" or "place_at" or "act" or "interact" or "loot_all" or "craft" or "inventory_swap"
-        or "combat_reposition" or "gather" or "collect_treasure" or "build_house" or "hell_run" or "equip_item" or "open_item" or "inventory_drop" or "inventory_trash" or "npc_chat" or "fight" or "fight_player";
+        or "use_item" or "place_at" or "build_bridge" or "act" or "interact" or "loot_all" or "craft_into_inventory" or "inventory_swap"
+        or "combat_reposition" or "gather" or "collect_treasure" or "build_house" or "hell_run" or "equip_item" or "open_item" or "inventory_drop" or "inventory_trash" or "npc_chat" or "fight" or "fight_player"
+        or "slot_click" or "container_action" or "game_input" or "craft_recipe" or "housing" or "mod_input" or "ui_click"
+        or "pylon_use" or "reforge" or "fish" or "container_transfer" or "craft_to_slot" or "shop_buy" or "shop_sell";
 
     public static void DescribeClaims(JsonArray schemas)
     {
         var control = schemas.First(s => s["function"]["name"].ToString() == "control")["function"];
+        control["parameters"]["properties"]["scope"]["default"] = "task";
         control["parameters"]["properties"]["operation"]["enum"].AsArray().Add("confine");
         control["description"] = control["description"].ToString()
             + "confine将behaviors限定在region矩形内，默认navigation/dodge；边界为世界格坐标，人物整个碰撞箱应在区域内。"
-            + "deny配合region可保护具体区域的mining/placement/navigation；scope控制action/task/persistent有效期，release按id撤销。";
+            + "deny配合region可保护具体区域的mining/placement/navigation；scope默认task，控制action/task/persistent有效期，release按id撤销。"
+            + "equip_item、inventory_swap、craft_recipe等常规工具已完成原子输入交接，可直接调用；claim用于自行持续接管输入。";
         foreach (var schema in schemas)
             if (ActionTool(schema["function"]?["name"]?.ToString()))
                 schema["function"]["parameters"]["properties"]["control_claim"] = new JsonObject
@@ -52,7 +67,7 @@ public sealed class AgentControlSession
     {
         "nav_to" => ControlBehavior.Navigation,
         "mine" or "mine_vein" or "chop_wood" => ControlBehavior.Mining,
-        "place_at" => ControlBehavior.Placement,
+        "place_at" or "build_bridge" => ControlBehavior.Placement,
         "fight" or "fight_player" or "combat_start" => ControlBehavior.Attack,
         "gather" or "collect_treasure" or "build_house" or "hell_run" => ControlBehavior.Workflow,
         _ => ControlBehavior.Direct
@@ -83,7 +98,7 @@ public sealed class AgentControlSession
         {
             "nav_to" => new[] { ControlBehavior.Navigation, ControlBehavior.Mining, ControlBehavior.Placement, ControlBehavior.Direct, ControlBehavior.Attack },
             "mine" or "mine_vein" or "chop_wood" => new[] { ControlBehavior.Navigation, ControlBehavior.Mining, ControlBehavior.Direct, ControlBehavior.Attack },
-            "place_at" => new[] { ControlBehavior.Navigation, ControlBehavior.Mining, ControlBehavior.Placement, ControlBehavior.Direct },
+            "place_at" or "build_bridge" => new[] { ControlBehavior.Navigation, ControlBehavior.Mining, ControlBehavior.Placement, ControlBehavior.Direct },
             "gather" or "collect_treasure" or "build_house" or "hell_run" => new[] { ControlBehavior.Navigation, ControlBehavior.Mining, ControlBehavior.Placement,
                 ControlBehavior.Direct, ControlBehavior.Workflow, ControlBehavior.Attack, ControlBehavior.Dodge },
             "fight" or "fight_player" => new[] { ControlBehavior.Attack, ControlBehavior.Dodge },
@@ -99,7 +114,7 @@ public sealed class AgentControlSession
 
     public JsonObject CheckWorkflow(string ownerTool)
     {
-        bool child = tool == "hell_run" && ownerTool is "build_house" or "wof_prep";
+        bool child = tool == "hell_run" && ownerTool is "build_house" or "wof_prep" or "wof_fight";
         if (current != 0 && tool != ownerTool && !child)
             return new JsonObject { ["error"] = "workflow_owned_by_another_action", ["owner"] = tool, ["requested"] = ownerTool };
         return Check(ControlBehavior.Workflow, ControlChannels.All, delegated: true);
@@ -108,6 +123,9 @@ public sealed class AgentControlSession
     public static ControlChannels RequiredChannels(string name, JsonObject args)
     {
         if (name == "fight") return ControlChannels.ItemUse;
+        if (name == "game_input" && args["action"]?.ToString() == "quick_mount") return ControlChannels.Movement;
+        if (name is "slot_click" or "container_action" or "game_input" or "craft_recipe" or "housing" or "reforge"
+            or "container_transfer" or "craft_to_slot" or "shop_buy" or "shop_sell") return ControlChannels.ItemUse;
         if (name != "act") return ControlChannels.All;
         if (args["combat_candidate"] != null) return ControlChannels.Movement;
         var channels = ControlChannels.None;
@@ -129,6 +147,7 @@ public sealed class AgentControlSession
     public void End(long ticket)
     {
         gatheredItems.Remove(ticket);
+        chestTargets.Remove(ticket);
         if (ticket != 0 && ticket == attackTicket) { attackTicket = 0; attackClaim = null; return; }
         if (ticket == 0 || ticket != current) return;
         releasedAt = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -155,7 +174,7 @@ public sealed class AgentControlSession
         };
     }
 
-    public void Reset() { End(current); End(attackTicket); gatheredItems.Clear(); sequence++; resetGeneration++; releasedAt = releasedScript = scriptInvocation = 0; releasedTool = null; }
+    public void Reset() { End(current); End(attackTicket); gatheredItems.Clear(); chestTargets.Clear(); sequence++; resetGeneration++; releasedAt = releasedScript = scriptInvocation = 0; releasedTool = null; }
     public JsonObject Snapshot() => new()
     {
         ["tool"] = tool, ["claim"] = claim, ["execution"] = current,

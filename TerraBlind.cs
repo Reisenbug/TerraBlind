@@ -6,8 +6,6 @@ namespace TerraBlind
 	{
 		public override void HandlePacket(System.IO.BinaryReader reader, int whoAmI)
 			=> AgentNetwork.Receive(reader, whoAmI);
-		// J toggles rolling maze-nav execution toward MazeWand's point1 (debug driver). Registered here, polled in
-		// StateSnapshotPlayer.ProcessTriggers.
 		public static ModKeybind ToggleMazeNav;
 		public static ModKeybind ToggleRecedingNav;
 		public static ModKeybind ShowHellLine;
@@ -23,19 +21,19 @@ namespace TerraBlind
 
 		public override void Load()
 		{
-			ToggleMazeNav = KeybindLoader.RegisterKeybind(this, "ToggleMazeNav", "J");
-			ToggleRecedingNav = KeybindLoader.RegisterKeybind(this, "ToggleRecedingNav", "K");
-			ShowHellLine = KeybindLoader.RegisterKeybind(this, "ShowHellLine", "U");
-			PreviewDescent = KeybindLoader.RegisterKeybind(this, "PreviewDescent", "I");
-			ShowHouseSite = KeybindLoader.RegisterKeybind(this, "ShowHouseSite", "H");
-			TestBridge = KeybindLoader.RegisterKeybind(this, "TestBridge", "B");
-			TestRoom = KeybindLoader.RegisterKeybind(this, "TestRoom", "N");
-			TestPlatDown = KeybindLoader.RegisterKeybind(this, "TestPlatDown", "O");
-			BuildHellBridge = KeybindLoader.RegisterKeybind(this, "BuildHellBridge", "L");
-			TestReachWork = KeybindLoader.RegisterKeybind(this, "TestReachWork", "OemOpenBrackets");
-			ShowMinima = KeybindLoader.RegisterKeybind(this, "ShowMinima", "M");
+			ModKeybind DeveloperKey(string name) => KeybindLoader.RegisterKeybind(this, name, "None");
+			ToggleMazeNav = DeveloperKey(nameof(ToggleMazeNav));
+			ToggleRecedingNav = DeveloperKey(nameof(ToggleRecedingNav));
+			ShowHellLine = DeveloperKey(nameof(ShowHellLine));
+			PreviewDescent = DeveloperKey(nameof(PreviewDescent));
+			ShowHouseSite = DeveloperKey(nameof(ShowHouseSite));
+			TestBridge = DeveloperKey(nameof(TestBridge));
+			TestRoom = DeveloperKey(nameof(TestRoom));
+			TestPlatDown = DeveloperKey(nameof(TestPlatDown));
+			BuildHellBridge = DeveloperKey(nameof(BuildHellBridge));
+			TestReachWork = DeveloperKey(nameof(TestReachWork));
+			ShowMinima = DeveloperKey(nameof(ShowMinima));
 			ToggleManual = KeybindLoader.RegisterKeybind(this, "ToggleManual", "P");
-			DiagLog.Write("[keybind] ToggleMazeNav=J, ToggleRecedingNav=K, ShowHellLine=U, PreviewDescent=I, ShowHouseSite=H, TestBridge=B, TestRoom=N, TestReachWork=[, ShowMinima=M, ToggleManual=P registered (verify in Settings→Controls)");
 		}
 
 		public override void Unload()

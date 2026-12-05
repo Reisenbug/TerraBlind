@@ -25,10 +25,25 @@ public sealed class AgentControlPolicy
 
     readonly Dictionary<string, Rule> rules = new();
     volatile Rule[] spatialRules = Array.Empty<Rule>();
+    volatile (int Left, int Top, int Right, int Bottom)[] houses = Array.Empty<(int, int, int, int)>();
     public long Revision { get; private set; }
     public bool HasClaims => rules.Values.Any(rule => rule.Channels != ControlChannels.None);
     public bool Contains(string id) => rules.ContainsKey(id);
-    public bool HasSpatial(ControlBehavior behavior) => spatialRules.Any(rule => rule.Behaviors.Contains(behavior));
+    internal bool IsClaim(string id) => rules.TryGetValue(id, out var rule) && rule.Channels != ControlChannels.None;
+    public bool HasSpatial(ControlBehavior behavior) => ProtectsHousing(behavior) || spatialRules.Any(rule => rule.Behaviors.Contains(behavior));
+
+    internal bool InHousing(int x, int y)
+    {
+        foreach (var house in houses)
+            if (x >= house.Left && x <= house.Right && y >= house.Top && y <= house.Bottom) return true;
+        return false;
+    }
+
+    internal void ReplaceHousing((int Left, int Top, int Right, int Bottom)[] areas) => houses = areas;
+
+    bool ProtectsHousing(ControlBehavior behavior)
+        => behavior is ControlBehavior.Mining or ControlBehavior.Placement && houses.Length != 0
+            && RecedingNav.Active && !Manual.On;
 
     static void Validate(ControlLifetime lifetime, string action, string reason)
     {
@@ -99,6 +114,9 @@ public sealed class AgentControlPolicy
 
     public JsonObject CheckAt(ControlBehavior behavior, int x, int y)
     {
+        if (ProtectsHousing(behavior) && InHousing(x, y))
+            return new JsonObject { ["error"] = "housing_protected", ["x"] = x, ["y"] = y,
+                ["behavior"] = behavior.ToString().ToLowerInvariant() };
         foreach (var rule in spatialRules)
             if (rule.Region is { } area && rule.Behaviors?.Contains(behavior) == true
                 && rule.Outside != (x >= area.X && y >= area.Y && x < (long)area.X + area.Width && y < (long)area.Y + area.Height))
@@ -112,6 +130,7 @@ public sealed class AgentControlPolicy
 
     public bool ForbiddenAt(ControlBehavior behavior, int x, int y)
     {
+        if (ProtectsHousing(behavior) && InHousing(x, y)) return true;
         foreach (var rule in spatialRules)
             if (rule.Region is { } area && rule.Behaviors.Contains(behavior)
                 && rule.Outside != (x >= area.X && y >= area.Y && x < (long)area.X + area.Width && y < (long)area.Y + area.Height))
@@ -119,17 +138,32 @@ public sealed class AgentControlPolicy
         return false;
     }
 
-    public bool BoundsAllowed(ControlBehavior behavior, float x, float y, float width, float height)
+    public bool BoundsAllowed(ControlBehavior behavior, float x, float y, float width, float height,
+        (float X, float Y)? returningFrom = null)
     {
         foreach (var rule in spatialRules)
         {
             if (!rule.Behaviors.Contains(behavior) || rule.Region is not { } area) continue;
-            if (rule.Outside ? x < area.X || y < area.Y || x + width > (long)area.X + area.Width || y + height > (long)area.Y + area.Height
-                : x < (long)area.X + area.Width && y < (long)area.Y + area.Height && x + width > area.X && y + height > area.Y)
-                return false;
+            float right = (long)area.X + area.Width, bottom = (long)area.Y + area.Height;
+            if (!rule.Outside)
+            {
+                if (x < right && y < bottom && x + width > area.X && y + height > area.Y) return false;
+                continue;
+            }
+            var target = Overflow(x, y);
+            if (target == default) continue;
+            if (returningFrom is not { } origin) return false;
+            var source = Overflow(origin.X, origin.Y);
+            if (target.Left > source.Left || target.Top > source.Top || target.Right > source.Right || target.Bottom > source.Bottom
+                || target == source) return false;
+
+            (float Left, float Top, float Right, float Bottom) Overflow(float px, float py) =>
+                (Math.Max(0, area.X - px), Math.Max(0, area.Y - py), Math.Max(0, px + width - right), Math.Max(0, py + height - bottom));
         }
         return true;
     }
+
+    internal bool HasRegion(ControlBehavior behavior) => spatialRules.Any(rule => rule.Behaviors.Contains(behavior));
 
     JsonObject Denied(Rule rule, string error, ControlBehavior behavior) => new()
     {

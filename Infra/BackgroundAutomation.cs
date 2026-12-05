@@ -19,7 +19,7 @@ public class BackgroundAutomation : ModSystem
     }
 
     static bool LocalNavigation => Main.netMode == NetmodeID.SinglePlayer
-        && (RecedingNav.Active || VanillaNavigationDemo.Active || ItemUseCoordinator.IsActive);
+        && (AgentTools.AutonomyActive || RecedingNav.Active || VanillaNavigationDemo.Active || ItemUseCoordinator.IsActive);
 
     static void PatchBackgroundPause(ILContext il)
     {
@@ -45,6 +45,22 @@ public class BackgroundAutomation : ModSystem
 
     static bool Apply(bool focused, Player player)
     {
+        if (InputLabWorld.Active && player == Main.LocalPlayer)
+        {
+            if (player == InputLabWorld.Bot)
+            {
+                player.GetModPlayer<InputLabPlayer>().ApplyBotControls();
+                return false;
+            }
+            if (!focused && !HostedBot.IsActor)
+                player.GetModPlayer<InputLabPlayer>().CaptureHuman();
+            return focused;
+        }
+        if (!focused && HostedBot.IsActor && AgentNetwork.CanAutomate && player == Main.LocalPlayer)
+        {
+            player.GetModPlayer<StateSnapshotPlayer>().SetControls();
+            return false;
+        }
         bool background = !focused && !Main.gameMenu && AgentNetwork.CanAutomate && player == Main.LocalPlayer
             && (LocalNavigation || Main.netMode == NetmodeID.MultiplayerClient && Config.I.AiClient);
         if (background != wasBackground)

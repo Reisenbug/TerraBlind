@@ -14,11 +14,13 @@ public static class PlayerCombat
 
     public static string TargetReason(Player self, int target)
     {
-        if (Main.netMode != NetmodeID.MultiplayerClient) return "multiplayer_required";
+        if (Main.netMode is not (NetmodeID.MultiplayerClient or NetmodeID.SinglePlayer)) return "multiplayer_required";
         if (target < 0 || target >= Main.maxPlayers) return "invalid_player";
         if (target == self.whoAmI) return "self_target";
         var other = Main.player[target];
         if (other == null || !other.active) return "target_offline";
+        if (Main.netMode == NetmodeID.SinglePlayer && HostedBot.GetPlayer(self.whoAmI) != self
+            && HostedBot.GetPlayer(target) != other) return "hosted_bot_required";
         if (other.dead) return "target_dead";
         if (!other.hostile) return "target_pvp_disabled";
         if (self.team != 0 && self.team == other.team) return "same_team";
@@ -38,7 +40,8 @@ public static class PlayerCombat
         if (!self.hostile)
         {
             self.hostile = true;
-            NetMessage.SendData(MessageID.TogglePVP, number: self.whoAmI);
+            if (Main.netMode == NetmodeID.MultiplayerClient)
+                NetMessage.SendData(MessageID.TogglePVP, number: self.whoAmI);
         }
         Target = target;
         _frames = Math.Clamp(seconds, 1, 120) * 60;

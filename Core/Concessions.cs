@@ -48,11 +48,6 @@ namespace TerraBlind
 			_savedRangeX = _savedRangeY = -1;
 		}
 
-		// 放置/挖掘用时倍率。【已还原成 1】。全流程跑通了,回到原版速度。
-		// 提速当初是为了绕开"空中放置来不来得及""放置和飞行的时序竞争"这一类时序问题,
-		// 还原之后这些会重新露头:一次放置回到十几帧,ItemUseCoordinator 要等更久
-		public const float UseTimeMul = 1f;
-
 		public static bool Enabled = true;
 
 
@@ -69,7 +64,7 @@ namespace TerraBlind
 			// 【只有 start 全流程才扔】。名单上有矿石,而每帧无条件扫会让挖来的矿进包即毁:
 			// mine_vein 挖满 45 格铅矿,got 里只剩土块石块,到 craft 那步才发现手里是空的
 			if (StartRun.IsRunning) KeepList.Sweep();
-			if (!Enabled) return;
+			if (!Enabled || !StartRun.IsRunning) return;
 			TopUpWood();
 			GiveWeapon();
 		}
@@ -128,26 +123,4 @@ namespace TerraBlind
 		}
 	}
 
-	// 用时倍率走 GlobalItem:ModPlayer 的 UseTimeMultiplier 只管手上那件,
-	// 这里一次覆盖所有物品,挖和放都在内
-	public class ConcessionSpeed : GlobalItem
-	{
-		public const int MiningSpeedMultiplier = 6;
-		// 【雷管不加速】。原版 useTime=useAnimation=40,把投掷节奏卡死在 40 帧
-		// 这是打肉山那套距离表的基准。加速到 1/8 会让雷管连珠炮一样出去,
-		// 距离/血量全对不上,打起来会出大问题
-		static bool NoSpeedup(Item it) => it != null && it.type == ItemID.Dynamite;
-		static float TimeMultiplier(Item item, Player player)
-		{
-			float multiplier = Concessions.Enabled && !NoSpeedup(item) ? Concessions.UseTimeMul : 1f;
-			if (Config.I.FastMining && player.whoAmI == Main.myPlayer && item.pick > 0) multiplier /= MiningSpeedMultiplier;
-			return multiplier;
-		}
-
-		public override float UseTimeMultiplier(Item item, Player player)
-			=> TimeMultiplier(item, player);
-
-		public override float UseAnimationMultiplier(Item item, Player player)
-			=> TimeMultiplier(item, player);
-	}
 }

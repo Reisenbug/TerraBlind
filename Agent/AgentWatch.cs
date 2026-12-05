@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json.Nodes;
@@ -23,7 +24,8 @@ public sealed class AgentWatch
     readonly HashSet<string> policyEvents = new();
     readonly HashSet<int> policyTiles = new();
     int radius = 25, policyRadius;
-    bool lootChests, policyLootChests;
+    bool? lootChests;
+    bool? policyLootChests;
     internal void SetPolicyWatch(JsonObject args)
     {
         var validated = new AgentWatch();
@@ -31,7 +33,7 @@ public sealed class AgentWatch
         policyEvents.Clear(); policyEvents.UnionWith(validated.events);
         policyTiles.Clear(); policyTiles.UnionWith(validated.tileTypes);
         policyRadius = args == null ? 0 : validated.Radius;
-        policyLootChests = args != null && validated.LootChestsInReach;
+        policyLootChests = args?["loot_chests_in_reach"] == null ? null : validated.LootChestsInReach;
     }
     readonly HashSet<string> passive = new();
     readonly HashSet<string> background = new();
@@ -39,6 +41,25 @@ public sealed class AgentWatch
     readonly HashSet<string> verifiedCompletions = new();
     readonly HashSet<string> continuedAttempts = new();
     readonly Queue<JsonObject> pending = new();
+    volatile bool pendingKnownEmpty = true;
+    internal bool PendingKnownEmpty => pendingKnownEmpty;
+
+    void EnqueueNotice(JsonObject notice)
+    {
+        pendingKnownEmpty = false;
+        pending.Enqueue(notice);
+    }
+
+    internal JsonObject ScriptBlocker(string node, bool preparedHandoff)
+    {
+        if (pending.Count == 0)
+        {
+            pendingKnownEmpty = true;
+            return null;
+        }
+        return (preparedHandoff ? BlocksPreparedHandoffFor(node) : BlocksRecoveryFor(node))
+            ? PendingForNode(node, recoveryOnly: true, preparedHandoff: preparedHandoff) : null;
+    }
     readonly List<JsonObject> history = new();
     int issued, wakeCount;
     bool localDelivery;
@@ -63,7 +84,7 @@ public sealed class AgentWatch
             notice["wake_deferred"] = false;
             nextOpportunityReview = clock();
         }
-        pending.Enqueue((JsonObject)notice.DeepClone());
+        EnqueueNotice((JsonObject)notice.DeepClone());
     }
     public Guid BeginScriptDelivery()
     {
@@ -90,10 +111,12 @@ public sealed class AgentWatch
     long? honeySince;
     bool configured;
     string currentChestTarget;
+    string ammoBand;
     JsonObject lastObservation;
     JsonObject itemCounts;
     public int Radius { get => Math.Max(radius, policyRadius); private set => radius = value; }
-    public bool LootChestsInReach { get => lootChests || policyLootChests; private set => lootChests = value; }
+    internal bool DefaultRouteLoot { get; set; }
+    public bool LootChestsInReach => lootChests ?? policyLootChests ?? DefaultRouteLoot;
     int? healthOverride;
     int maxHealth = 100;
     public int HealthBelow => healthOverride ?? (int)Math.Ceiling(maxHealth * 0.3);
@@ -112,16 +135,34 @@ public sealed class AgentWatch
         return result;
     }
     public int PendingCount => pending.Count;
+    internal int PendingCountFor(string node) => pending.Count(e => AppliesToNode(e, node));
     public bool HasInterrupting => pending.Any(Interrupting);
     internal bool HasModelInterrupting => pending.Any(ModelInterrupting);
     bool ModelInterrupting(JsonObject e) => !HandledByScript(e) && Interrupting(e)
-        && (!LocalDelivery || e["kind"]?.ToString() is not ("nearby_tile" or "nearby_chest" or "nearby_drop"));
+        && (!LocalDelivery || !Opportunity(e));
+    static bool Opportunity(JsonObject e) => e["kind"]?.ToString() is "nearby_tile" or "nearby_chest" or "nearby_drop";
     internal bool HasRecoveryBlocker => pending.Any(RecoveryBlocker);
-    bool RecoveryBlocker(JsonObject e) => !HandledByScript(e) && e["kind"]?.ToString() != "execution_gap" && Interrupting(e);
+    internal bool BlocksRecoveryFor(string node) => pending.Any(e => AppliesToNode(e, node) && RecoveryBlocker(e));
+    internal bool BlocksPreparedHandoffFor(string node) => pending.Any(e => AppliesToNode(e, node) && HandoffBlocker(e));
+    internal bool InterruptsAction(string node, bool scriptDelivery, string activeHandle = null) =>
+        pending.Any(e => AppliesToNode(e, node) && (activeHandle == null || e["continue_action"]?.ToString() != activeHandle)
+            && (scriptDelivery ? Interrupting(e) : ModelInterrupting(e)));
+
+    static bool AppliesToNode(JsonObject notice, string node) => string.IsNullOrEmpty(node)
+        || notice["task_node"]?.ToString() is not string owner || owner == node;
+
+    bool RecoveryBlocker(JsonObject e) => !HandledByScript(e)
+        && e["kind"]?.ToString() is not ("execution_gap" or "nearby_drop")
+        && Interrupting(e);
+    bool HandoffBlocker(JsonObject e) => !Opportunity(e) && RecoveryBlocker(e);
     bool Interrupting(JsonObject e) => e["wake_deferred"]?.GetValue<bool>() != true
+        && e["background_review"]?.GetValue<bool>() != true
         && e["kind"]?.ToString() != "low_health"
         && e["kind"]?.ToString() != "honey_slowdown"
         && e["kind"]?.ToString() != "inventory_full"
+        && e["kind"]?.ToString() != "tactical_review"
+        && e["kind"]?.ToString() != "boss_warning"
+        && e["kind"]?.ToString() != "ammo_low"
         && e["kind"]?.ToString() is not ("action_finished" or "target_acquired")
         && !(e["kind"]?.ToString() == "nearby_chest" && e["key"]?.ToString() == currentChestTarget)
         && !passive.Contains(e["kind"]?.ToString());
@@ -136,13 +177,15 @@ public sealed class AgentWatch
     {
         if (!events.Contains("target_acquired")) passive.Add("target_acquired");
         passive.Add("honey_slowdown");
+        passive.Add("invasion_started");
+        passive.Add("boss_warning");
+        passive.Add("lava_protection_expiring");
+        passive.Add("ammo_low");
         events.UnionWith(new[] { "action_finished", "target_acquired", "low_health", "suffocating", "player_died", "boss_appeared", "inventory_full", "honey_slowdown" });
-        if (!configured)
-        {
-            events.Add("nearby_chest");
-            passive.Add("nearby_chest");
-            background.Add("nearby_chest");
-        }
+        events.Add("invasion_started");
+        events.Add("boss_warning");
+        events.Add("lava_protection_expiring");
+        events.Add("ammo_low");
     }
 
     public void Resumed(string handle, int attempt)
@@ -206,12 +249,20 @@ public sealed class AgentWatch
                 notice["wake_deferred"] = true;
                 notice["deferred_reason"] = "node_execution_restarted";
             }
-            else if (!dead && (notice["kind"]?.ToString() == "player_died"
-                || notice["kind"]?.ToString() == "suffocating" && !suffocating))
-            {
-                notice["wake_deferred"] = true;
-                notice["deferred_reason"] = "danger_resolved_before_execution";
-            }
+        }
+        ResolveSurvivalNotices(dead, suffocating);
+    }
+
+    internal void ResolveSurvivalNotices(bool dead, bool suffocating)
+    {
+        if (dead) return;
+        foreach (var notice in pending)
+        {
+            if (notice["wake_deferred"]?.GetValue<bool>() == true
+                || !(notice["kind"]?.ToString() == "player_died"
+                    || notice["kind"]?.ToString() == "suffocating" && !suffocating)) continue;
+            notice["wake_deferred"] = true;
+            notice["deferred_reason"] = "danger_resolved_before_execution";
         }
     }
 
@@ -219,7 +270,7 @@ public sealed class AgentWatch
     {
         var requested = args["events"]?.AsArray().Select(x => x.GetValue<string>()).ToArray()
             ?? throw new ArgumentException("需要events数组；空数组取消观察。");
-        if (requested.Any(x => x is not ("nearby_tile" or "nearby_chest" or "nearby_drop" or "nearby_npc_killed" or "action_finished" or "target_acquired" or "low_health" or "suffocating" or "player_died" or "boss_appeared" or "inventory_full" or "honey_slowdown")))
+        if (requested.Any(x => x is not ("nearby_tile" or "nearby_chest" or "nearby_drop" or "nearby_npc_killed" or "action_finished" or "target_acquired" or "low_health" or "suffocating" or "player_died" or "boss_appeared" or "boss_warning" or "inventory_full" or "honey_slowdown")))
             throw new ArgumentException("不支持的观察事件。");
         int radius = args["radius"]?.GetValue<int>() ?? 25;
         int? health = args["health_below"]?.GetValue<int>();
@@ -236,8 +287,8 @@ public sealed class AgentWatch
             throw new ArgumentException("background_events仅支持已订阅的nearby_tile/nearby_chest/nearby_drop/target_acquired。");
         passive.Clear(); passive.UnionWith(passiveEvents); passive.UnionWith(backgroundEvents);
         background.Clear(); background.UnionWith(backgroundEvents);
-        LootChestsInReach = requested.Contains("nearby_chest")
-            && (args["loot_chests_in_reach"]?.GetValue<bool>() ?? lootChests);
+        if (args["loot_chests_in_reach"] is JsonValue loot)
+            lootChests = requested.Contains("nearby_chest") && loot.GetValue<bool>();
         currentChestTarget = null;
         tileTypes.Clear(); tileTypes.UnionWith(types);
         events.Clear(); events.UnionWith(requested); Radius = radius; healthOverride = health;
@@ -299,6 +350,48 @@ public sealed class AgentWatch
         }
         if (state["inventory_full"]?.GetValue<bool>() == true) Emit("inventory_full", "task", state);
         else if (state["inventory_full"]?.GetValue<bool>() == false) seen.Remove("inventory_full:task");
+        if (state.ContainsKey("ammo_supply"))
+        {
+            var supply = state["ammo_supply"] as JsonObject;
+            int units = supply?["units"]?.GetValue<int>() ?? int.MaxValue;
+            string band = units <= 20 ? supply["weapon_type"] + (units == 0 ? ":empty" : ":low") : null;
+            if (band != ammoBand)
+            {
+                ammoBand = band;
+                int count = pending.Count;
+                for (int i = 0; i < count; i++)
+                {
+                    var notice = pending.Dequeue();
+                    if (notice["kind"]?.ToString() != "ammo_low") pending.Enqueue(notice);
+                }
+                if (band != null) Emit("ammo_low", band + ":" + samples, supply);
+            }
+        }
+        if (state["lava_protection_warning"] is JsonObject lava) Emit("lava_protection_expiring", "obsidian_skin", lava);
+        else if (state.ContainsKey("lava_protection_warning") && seen.Remove("lava_protection_expiring:obsidian_skin"))
+        {
+            int count = pending.Count;
+            for (int i = 0; i < count; i++)
+            {
+                var item = pending.Dequeue();
+                if (item["kind"]?.ToString() != "lava_protection_expiring") pending.Enqueue(item);
+            }
+        }
+        if (state["upcoming_boss"] is JsonObject warning) Emit("boss_warning", warning["type"].ToString(), warning);
+        else if (state.ContainsKey("upcoming_boss") && seen.RemoveWhere(key => key.StartsWith("boss_warning:", StringComparison.Ordinal)) > 0)
+        {
+            int count = pending.Count;
+            for (int i = 0; i < count; i++)
+            {
+                var item = pending.Dequeue();
+                if (item["kind"]?.ToString() != "boss_warning") pending.Enqueue(item);
+            }
+        }
+        if (state["invasion"] is JsonObject invasion)
+        {
+            if (invasion["active"]?.GetValue<bool>() == true) Emit("invasion_started", invasion["type"].ToString(), invasion);
+            else seen.RemoveWhere(key => key.StartsWith("invasion_started:", StringComparison.Ordinal));
+        }
         if (state["bosses"] is JsonArray bosses)
         {
             string BossKey(JsonNode boss) => boss["who"] + ":" + boss["type"];
@@ -348,13 +441,27 @@ public sealed class AgentWatch
         if (deferred) value["wake_deferred"] = true;
         if (verified) value["deferred_reason"] = "completion_observed";
         if (continued) value["deferred_reason"] = "node_execution_continued";
-        pending.Enqueue(value); history.Add((JsonObject)value.DeepClone());
+        EnqueueNotice(value); history.Add((JsonObject)value.DeepClone());
+        if (kind == "nearby_chest")
+            DiagLog.Write($"[chest-trace] queued chest={key} id={issued} deferred={deferred} script_delivery={LocalDelivery}");
     }
 
     public JsonArray Take() => Take(int.MaxValue);
     public JsonArray Take(int maxEvents, bool recoveryOnly = false)
         => TakeMatching(maxEvents, recoveryOnly ? RecoveryBlocker : null);
+    internal JsonArray TakeForNode(string node, int maxEvents, bool recoveryOnly = false)
+        => TakeMatching(maxEvents, notice => AppliesToNode(notice, node) && (!recoveryOnly || RecoveryBlocker(notice)));
     internal JsonArray TakeModelInterrupts(int maxEvents) => TakeMatching(maxEvents, ModelInterrupting);
+    readonly ConcurrentQueue<JsonObject> scriptReviews = new();
+    internal bool HasScriptReviews => !scriptReviews.IsEmpty;
+    internal JsonArray TakeScriptReviews()
+    {
+        var result = new JsonArray();
+        while (scriptReviews.TryDequeue(out var review)) result.Add(review);
+        if (result.Count > 0)
+            TakeMatching(int.MaxValue, notice => notice["script_review"]?.GetValue<bool>() == true);
+        return result;
+    }
     JsonArray TakeMatching(int maxEvents, Func<JsonObject, bool> filter)
     {
         var result = new JsonArray();
@@ -386,15 +493,21 @@ public sealed class AgentWatch
                 else item["assessment_deferred"] = true;
             }
             result.Add(item);
+            if (item["kind"]?.ToString() == "nearby_chest")
+                DiagLog.Write($"[chest-trace] dequeued chest={item["key"]} id={item["id"]} script_delivery={LocalDelivery} assessment={item["assessment"]}");
         }
+        pendingKnownEmpty = pending.Count == 0;
         return result;
     }
-    static int ReviewPriority(JsonObject item) => item["kind"]?.ToString() is "low_health" or "suffocating" or "player_died" or "boss_appeared" or "decision_point" or "execution_gap" or "honey_slowdown"
+    static int ReviewPriority(JsonObject item) => item["kind"]?.ToString() is "low_health" or "suffocating" or "player_died" or "boss_appeared" or "boss_warning" or "decision_point" or "execution_gap" or "honey_slowdown" or "lava_protection_expiring" or "ammo_low"
         || item["kind"]?.ToString() == "action_finished" && item["evidence"]?["status"]?.ToString() == "failed" ? 0 : 1;
 
-    public JsonObject Pending(bool recoveryOnly = false)
+    public JsonObject Pending(bool recoveryOnly = false) => PendingForNode(null, recoveryOnly);
+
+    internal JsonObject PendingForNode(string node, bool recoveryOnly, bool preparedHandoff = false)
     {
-        var selected = pending.Where(e => !recoveryOnly || RecoveryBlocker(e)).OrderBy(ReviewPriority).ToArray();
+        var selected = pending.Where(e => AppliesToNode(e, node)
+            && (!recoveryOnly || (preparedHandoff ? HandoffBlocker(e) : RecoveryBlocker(e)))).OrderBy(ReviewPriority).ToArray();
         return new JsonObject { ["events"] = new JsonArray(selected.Take(8).Select(x => x.DeepClone()).ToArray()),
             ["remaining_events"] = Math.Max(0, selected.Length - 8) };
     }
@@ -419,6 +532,7 @@ public sealed class AgentWatch
     {
         if (HandledByScript(item)) return false;
         string kind = item["kind"]?.ToString();
+        if (kind == "tactical_review" && item["wake_deferred"]?.GetValue<bool>() == true) return false;
         if (kind is "nearby_chest" or "nearby_tile" or "nearby_drop"
             && (clock() < nextOpportunityReview || item["wake_deferred"]?.GetValue<bool>() == true)) return false;
         if (kind is "nearby_chest" or "nearby_tile" or "nearby_drop"
@@ -431,7 +545,7 @@ public sealed class AgentWatch
             if (dx * dx + dy * dy > Radius * Radius) return false;
         }
         return !advised.Contains(item["id"].GetValue<int>())
-            && (kind is "nearby_chest" or "nearby_tile" or "nearby_drop" or "honey_slowdown" or "inventory_full"
+            && (kind is "nearby_chest" or "nearby_tile" or "nearby_drop" or "honey_slowdown" or "inventory_full" or "tactical_review" or "boss_warning" or "lava_protection_expiring" or "ammo_low"
                 || item["wake_deferred"]?.GetValue<bool>() != true
                     && (kind == "target_acquired" && (!passive.Contains(kind) || background.Contains(kind))
                         || kind == "action_finished" && item["evidence"]?["status"]?.ToString() == "failed"));
@@ -455,37 +569,89 @@ public sealed class AgentWatch
     }
 
     public JsonObject Request(string reason, JsonObject evidence = null)
+        => RequestForNode(reason, evidence, null, scriptReview: false);
+
+    internal JsonObject RequestForNode(string reason, JsonObject evidence, string node, string continueAction = null,
+        bool scriptReview = true, bool backgroundReview = false)
     {
         if (string.IsNullOrWhiteSpace(reason)) throw new ArgumentException("决策点需要原因。");
         if (evidence?.ToJsonString(AgentTools.ModelJson).Length > 32000)
             throw new ArgumentException("决策证据超过工具参数的32000字符上限，请保留关键实测字段和句柄。");
         wakeCount++;
         var value = new JsonObject { ["id"] = ++issued, ["kind"] = "decision_point", ["reason"] = reason };
+        if (backgroundReview) value["background_review"] = true;
         if (evidence != null) value["reported_evidence"] = evidence.DeepClone();
-        pending.Enqueue(value); history.Add((JsonObject)value.DeepClone());
+        if (!string.IsNullOrEmpty(node)) value["task_node"] = node;
+        if (!string.IsNullOrEmpty(continueAction)) value["continue_action"] = continueAction;
+        if (scriptReview)
+        {
+            value["script_review"] = true;
+            scriptReviews.Enqueue((JsonObject)value.DeepClone());
+        }
+        EnqueueNotice(value); history.Add((JsonObject)value.DeepClone());
         return (JsonObject)value.DeepClone();
+    }
+
+    internal JsonObject RequestTacticalReview(string key, string reason, JsonObject evidence, bool scriptReview = false)
+    {
+        if (string.IsNullOrWhiteSpace(key) || key.Length > 500 || string.IsNullOrWhiteSpace(reason)
+            || reason.Length > 500 || evidence?.ToJsonString(AgentTools.ModelJson).Length > 8000)
+            throw new ArgumentException("战术审阅需要稳定key、原因及简短现场证据。");
+        if (!seen.Add("tactical_review:" + key)) return new JsonObject { ["status"] = "already_requested" };
+        bool deferred = wakeCount >= 6;
+        if (!deferred) wakeCount++;
+        var value = new JsonObject { ["id"] = ++issued, ["kind"] = "tactical_review", ["key"] = key,
+            ["evidence"] = new JsonObject { ["reason"] = reason, ["observed"] = evidence?.DeepClone() },
+            ["wake_deferred"] = deferred };
+        if (scriptReview && !deferred)
+        {
+            value["script_review"] = true;
+            scriptReviews.Enqueue((JsonObject)value.DeepClone());
+        }
+        EnqueueNotice(value); history.Add((JsonObject)value.DeepClone());
+        return new JsonObject { ["status"] = deferred ? "deferred" : "queued", ["event_id"] = issued };
+    }
+
+    internal JsonArray TacticalAdvisories(bool acknowledge = true)
+    {
+        var result = new JsonArray();
+        foreach (var value in pending.Where(e => e["kind"]?.ToString() is "tactical_review" or "boss_warning" && IsAdvisory(e)))
+        {
+            if (acknowledge) advised.Add(value["id"].GetValue<int>());
+            result.Add(value.DeepClone());
+        }
+        return result;
+    }
+
+    internal void AcknowledgeTacticalAdvisories(JsonArray values)
+    {
+        foreach (var value in values) advised.Add(value["id"].GetValue<int>());
     }
 
     internal void ExecutionFault(JsonObject evidence)
     {
-        if (pending.Any(e => e["kind"]?.ToString() == "execution_gap" && e["wake_deferred"]?.GetValue<bool>() != true)) return;
+        string node = evidence["task_node"]?.ToString();
+        if (pending.Any(e => e["kind"]?.ToString() == "execution_gap" && e["task_node"]?.ToString() == node
+            && e["wake_deferred"]?.GetValue<bool>() != true)) return;
         var value = new JsonObject { ["id"] = ++issued, ["kind"] = "execution_gap",
             ["reported_evidence"] = evidence.DeepClone() };
-        pending.Enqueue(value);
+        if (node != null) value["task_node"] = node;
+        EnqueueNotice(value);
         history.Add((JsonObject)value.DeepClone());
     }
 
-    internal void ResolveExecutionGap(string reason)
+    internal void ResolveExecutionGap(string reason, string executingNode)
     {
         foreach (var notice in pending)
-            if (notice["kind"]?.ToString() == "execution_gap" && notice["wake_deferred"]?.GetValue<bool>() != true)
+            if (notice["kind"]?.ToString() == "execution_gap" && notice["wake_deferred"]?.GetValue<bool>() != true
+                && (reason == "task_completed" || notice["task_node"] == null || notice["task_node"]?.ToString() == executingNode))
             {
                 notice["wake_deferred"] = true;
                 notice["deferred_reason"] = reason;
             }
     }
 
-    public JsonObject Summary() => new()
+    public JsonObject Summary(bool configurationOnly = false) => new()
     {
         ["loot_chests_in_reach"] = LootChestsInReach,
         ["passive_events"] = new JsonArray(passive.Select(x => (JsonNode)JsonValue.Create(x)).ToArray()),
@@ -493,14 +659,14 @@ public sealed class AgentWatch
         ["tile_types"] = new JsonArray(tileTypes.Union(policyTiles).Select(x => (JsonNode)JsonValue.Create(x)).ToArray()),
         ["events"] = new JsonArray(events.Union(policyEvents).Select(x => (JsonNode)JsonValue.Create(x)).ToArray()),
         ["radius"] = Radius, ["health_below"] = HealthBelow, ["wake_count"] = wakeCount, ["wake_limit"] = 6, ["event_count"] = issued,
-        ["pending"] = new JsonArray(pending.Take(12).Select(value => value.DeepClone()).ToArray()),
-        ["pending_count"] = pending.Count, ["pending_truncated"] = pending.Count > 12,
+        ["pending"] = new JsonArray(pending.Take(configurationOnly ? 0 : 12).Select(value => value.DeepClone()).ToArray()),
+        ["pending_count"] = pending.Count, ["pending_truncated"] = pending.Count > (configurationOnly ? 0 : 12),
         ["pending_detail_request"] = new JsonObject { ["tool"] = "script_events",
             ["args"] = new JsonObject { ["wait_ms"] = 0, ["max_events"] = 16 } },
-        ["samples"] = samples, ["last_observation"] = LastObservation,
-        ["history_count"] = history.Count, ["history_truncated"] = history.Count > 12,
+        ["samples"] = samples, ["last_observation"] = configurationOnly ? null : LastObservation,
+        ["history_count"] = history.Count, ["history_truncated"] = history.Count > (configurationOnly ? 0 : 12),
         ["history_detail_request"] = new JsonObject { ["tool"] = "get_state", ["args"] = new JsonObject { ["include_watch_history"] = true } },
-        ["history"] = new JsonArray(history.TakeLast(12).Select(value => (JsonNode)new JsonObject
+        ["history"] = new JsonArray(history.TakeLast(configurationOnly ? 0 : 12).Select(value => (JsonNode)new JsonObject
             { ["id"] = value["id"]?.DeepClone(), ["kind"] = value["kind"]?.DeepClone(), ["key"] = value["key"]?.DeepClone() }).ToArray())
     };
 
@@ -518,6 +684,6 @@ public sealed class AgentWatch
     };
 
     public void Reset()
-    { SetPolicyWatch(null); events.Clear(); seen.Clear(); visibleDrops.Clear(); visibleBosses.Clear(); tileTypes.Clear(); passive.Clear(); background.Clear(); advised.Clear(); verifiedCompletions.Clear(); continuedAttempts.Clear(); pending.Clear(); history.Clear(); scriptReaders.Clear(); scriptHandlers.Clear(); issued = wakeCount = samples = 0; nextOpportunityReview = 0; configured = LocalDelivery = LootChestsInReach = false; lastObservation = itemCounts = null; healthOverride = null; maxHealth = 100; currentChestTarget = null; navigation = null; honeySince = null; }
-    public void End() { events.Clear(); pending.Clear(); scriptHandlers.Clear(); SetPolicyWatch(null); LootChestsInReach = false; }
+    { SetPolicyWatch(null); events.Clear(); seen.Clear(); visibleDrops.Clear(); visibleBosses.Clear(); tileTypes.Clear(); passive.Clear(); background.Clear(); advised.Clear(); verifiedCompletions.Clear(); continuedAttempts.Clear(); pending.Clear(); scriptReviews.Clear(); history.Clear(); scriptReaders.Clear(); scriptHandlers.Clear(); issued = wakeCount = samples = 0; nextOpportunityReview = 0; configured = LocalDelivery = DefaultRouteLoot = false; lootChests = null; lastObservation = itemCounts = null; healthOverride = null; maxHealth = 100; currentChestTarget = ammoBand = null; navigation = null; honeySince = null; }
+    public void End() { events.Clear(); pending.Clear(); scriptReviews.Clear(); scriptHandlers.Clear(); SetPolicyWatch(null); lootChests = false; }
 }

@@ -11,6 +11,112 @@ namespace TerraBlind;
 
 public static class AgentScript
 {
+    internal static readonly AsyncLocal<string> CurrentIntent = new();
+    static readonly object intentGate = new();
+    static JsonObject intentStatus;
+    public static JsonObject IntentStatus { get { lock (intentGate) return intentStatus?.DeepClone().AsObject(); } }
+    internal static void ResetIntents() { lock (intentGate) intentStatus = null; }
+
+    const string IntentRuntime = """
+        let intentLoopActive=false;
+        const intents=options=>{
+          if(intentLoopActive||handling) throw new Error('intents must run once in the main script');
+          if(typeof options.observe!=='function'||typeof options.candidates!=='function'||typeof options.done!=='function')
+            throw new Error('intents needs observe, candidates and done callbacks');
+          const limit=options.max_actions??8;
+          if(!Number.isInteger(limit)||limit<1||limit>32) throw new Error('max_actions needs 1..32');
+          const context=options.context??intentMemory.decision_context??'intents:'+Date.now();
+          const sameDecision=context===intentMemory.decision_context;
+          const maxAge=options.max_age_ms??1500;
+          const blocked=new Map((intentMemory.blocked??[]).map(c=>[c.id,c]));
+          const completed=new Map((intentMemory.completed??[]).map(c=>[c.id,c]));
+          let current=null,prepared=sameDecision?intentMemory.prepared??null:null,preparedAt=intentMemory.prepared_at_ms??0;
+          let preparedByModel=sameDecision&&intentMemory.prepared_by_model===true,currentByModel=false;
+          let scene=null,pool=[],lastRequest=sameDecision?intentMemory.last_request??null:null,feedback=null,count=0,finished=false,terminal='continue';
+          let verifiedActions=intentMemory.verified_actions??0;
+          const key=c=>stringify([c.id,c.version??0]);
+          const describe=c=>c?{id:c.id,version:c.version??0,description:c.description}:null;
+          const publish=status=>setIntent(stringify({status,current:describe(current),prepared:describe(prepared),
+            current_by_model:current!==null&&currentByModel,prepared_by_model:prepared!==null&&preparedByModel,
+            decision_context:context,last_request:lastRequest,prepared_at_ms:prepared?preparedAt:null,
+            candidates:pool.map(describe),feedback,actions:count,verified_actions:verifiedActions,
+            completed:[...completed.values()],blocked:[...blocked.values()]}),false);
+          const read=fn=>{setIntent('',true);try{return fn();}finally{setIntent('',false);}};
+          const refresh=()=>read(()=>{
+            scene=options.observe();
+            finished=options.done(scene)===true;
+            const available=finished?[]:options.candidates(scene);
+            if(!Array.isArray(available)||available.length>16) throw new Error('intents candidates needs up to 16 entries');
+            const ids=new Set();
+            for(const c of available){
+              if(typeof c.id!=='string'||!c.id.length||ids.has(c.id)||typeof c.description!=='string'
+                ||typeof c.run!=='function'||typeof c.verify!=='function')
+                throw new Error('each intent needs a unique id, description, run and verify');
+              ids.add(c.id);
+            }
+            pool=available.filter(c=>key(blocked.get(c.id)??{})!==key(c)&&key(completed.get(c.id)??{})!==key(c));
+            if(prepared){
+              const age=Date.now()-preparedAt;
+              prepared=age>=0&&age<=maxAge?pool.find(c=>key(c)===key(prepared))??null:null;
+            }
+          });
+          const choose=()=>{
+            if(finished||!pool.length){prepared=null;return;}
+            if(pool.length===1){prepared=pool[0];preparedByModel=false;preparedAt=Date.now();return;}
+            const r=tool('jev_judge',{channel:'local_intents',context,interval_ms:options.interval_ms??500,
+              max_age_ms:maxAge,state:{instruction:options.instruction??'',scene,current:describe(current),feedback,
+                candidates:pool.map(c=>({...describe(c),evidence:c.evidence,detour:c.detour===true}))},
+              questions:{response:{type:'choice',instructions:'Which available local intention best advances the instruction in this scene? Consider useful progress, threats, effort and the current intention. A detour returns to the current action.',
+                criteria:Object.fromEntries(pool.map(c=>[c.id,c.description]))}}});
+            if(r.status==='pending'||r.request_id===lastRequest) return;
+            lastRequest=r.request_id;
+            if(r.status!=='ready'){feedback={error:r.result?.error??'decision_unavailable'};return;}
+            const age=r.request_age_ms??0;
+            if(!(age>=0&&age<=maxAge)) return;
+            const id=r.result.answers.response.choice;
+            const sampled=r.input_state.candidates.find(c=>c.id===id);
+            prepared=sampled?pool.find(c=>key(c)===key(sampled))??null:null;
+            preparedByModel=prepared!==null;
+            preparedAt=Date.now()-age;
+          };
+          const execute=c=>{
+            const before=scene;
+            currentByModel=preparedByModel&&prepared!==null&&key(prepared)===key(c);
+            if(prepared&&key(prepared)===key(c)) prepared=null;
+            current=c;count++;publish('executing');
+            const result=c.run(before);
+            refresh();
+            const verified=read(()=>c.verify(result,before,scene))===true;
+            feedback={...describe(c),verified,by_model:currentByModel,action_index:count,error:result?.error,outcome:result?.outcome};
+            if(verified){completed.set(c.id,describe(c));verifiedActions++;}else blocked.set(c.id,feedback);
+            publish(verified?'verified':'blocked');
+          };
+          intentLoopActive=true;
+          on('tick',()=>{
+            if(!intentLoopActive||!current) return {handled:true};
+            refresh();choose();publish('executing');
+            if(count<limit&&prepared?.detour&&key(prepared)!==key(current)){
+              const parent=current,parentByModel=currentByModel,detour=prepared;
+              execute(detour);current=parent;currentByModel=parentByModel;publish('executing');
+            }
+            return {handled:true};
+          },{append:true});
+          try{
+            while(count<limit){
+              refresh();
+              if(finished){current=null;terminal='completed';return {status:'completed',actions:count,completed:[...completed.values()],blocked:[...blocked.values()]};}
+              choose();
+              const next=prepared??pool.find(c=>c.baseline===true);
+              if(!next){current=null;terminal='needs_review';return {status:'needs_review',error:pool.length?'no_prepared_baseline':'no_executable_intent',
+                actions:count,completed:[...completed.values()],blocked:[...blocked.values()]};}
+              execute(next);current=null;
+            }
+            refresh();terminal=finished?'completed':'continue';
+            return {status:terminal,reason:finished?undefined:'intent_segment_complete',actions:count,completed:[...completed.values()],blocked:[...blocked.values()]};
+          }finally{intentLoopActive=false;current=null;publish(terminal);}
+        };
+        """;
+
     internal static readonly AsyncLocal<Reactions> CurrentReactions = new();
     internal static readonly AsyncLocal<CancellationToken> ReactionCancellation = new();
 
@@ -19,12 +125,16 @@ public static class AgentScript
         sealed record Request(JsonObject Event, TaskCompletionSource<JsonObject> Completion, ExecutionContext Context, CancellationToken Token);
         readonly object gate = new();
         readonly Dictionary<string, Func<JsonObject, JsonObject>> handlers = new();
+        readonly HashSet<string> policyOverrides = new();
         readonly Queue<Request> requests = new();
         TaskCompletionSource<bool> signal = new(TaskCreationOptions.RunContinuationsAsynchronously);
         bool servicing;
         Action retired;
         public bool Active { get; private set; } = true;
         public bool Handling { get; set; }
+        internal string Kind { get; private set; }
+        internal string ExecutionTool { get; private set; }
+        internal volatile bool NavigationConditionMet;
         public Func<string, JsonObject, CancellationToken, Task> BeforeAction;
         public bool TryEnter()
         {
@@ -55,10 +165,17 @@ public static class AgentScript
             return true;
         }
         public string[] Kinds { get { lock (gate) return handlers.Keys.ToArray(); } }
+        public string[] PolicyOverrides { get { lock (gate) return policyOverrides.ToArray(); } }
         public bool Has(string kind) { lock (gate) return handlers.ContainsKey(kind); }
-        public void Remove(string kind) { lock (gate) handlers.Remove(kind); }
-        public void Register(string kind, Func<JsonObject, JsonObject> handler)
-        { lock (gate) handlers[kind] = handler; }
+        public void Remove(string kind) { lock (gate) { handlers.Remove(kind); policyOverrides.Remove(kind); } }
+        public void Register(string kind, Func<JsonObject, JsonObject> handler, bool append)
+        {
+            lock (gate)
+            {
+                handlers[kind] = handler;
+                if (append) policyOverrides.Remove(kind); else policyOverrides.Add(kind);
+            }
+        }
 
         public async Task<JsonObject> Dispatch(JsonObject notice, CancellationToken token)
         {
@@ -87,6 +204,8 @@ public static class AgentScript
                     if (request.Completion.Task.IsCompleted) continue;
                     if (request.Token.IsCancellationRequested) { request.Completion.TrySetCanceled(request.Token); continue; }
                     Handling = true;
+                    Kind = request.Event["kind"]?.ToString();
+                    ExecutionTool = request.Event["execution"]?["tool"]?.ToString();
                     try
                     {
                         ExecutionContext.Run(request.Context, _ =>
@@ -97,7 +216,7 @@ public static class AgentScript
                         }, null);
                     }
                     catch (Exception error) { request.Completion.TrySetException(error); }
-                    finally { Handling = false; }
+                    finally { Handling = false; Kind = ExecutionTool = null; }
                     continue;
                 }
                 if (task.IsCompleted) return task.GetAwaiter().GetResult();
@@ -113,7 +232,7 @@ public static class AgentScript
             var ast = new Acornima.Parser().ParseScript("(function(){\n" + source + "\n});");
             bool Visit(Acornima.Ast.Node node) => node is Acornima.Ast.CallExpression call
                 && call.Callee is Acornima.Ast.Identifier name
-                && (name.Name == "skill" || name.Name == "tool" && call.Arguments.Count > 0
+                && (name.Name is "skill" or "intents" or "navigate_until" || name.Name == "tool" && call.Arguments.Count > 0
                     && call.Arguments[0] is Acornima.Ast.StringLiteral tool
                     && (AgentControlSession.ActionTool(tool.Value) || tool.Value == "action_start"))
                 || node.ChildNodes.Any(Visit);
@@ -122,39 +241,60 @@ public static class AgentScript
         catch { return false; }
     }
 
-    internal static bool PreparationOnly(string source)
+    internal static bool PreparationOnly(string source) => PreparationOnly(source, out _);
+
+    internal static bool PreparationOnly(string source, out bool referencesPrograms)
     {
+        referencesPrograms = true;
         try
         {
             var ast = new Acornima.Parser().ParseScript("(function(){\n" + source + "\n});");
             int references = 0, queries = 0;
             bool dynamicOrAction = false;
+            bool usesPrograms = false;
             void Visit(Acornima.Ast.Node node)
             {
                 if (node is Acornima.Ast.Identifier id)
                 {
                     if (id.Name == "tool") references++;
-                    if (id.Name == "skill") dynamicOrAction = true;
+                    if (id.Name is "skill" or "programs") usesPrograms = true;
+                    if (id.Name is "skill" or "intents" or "navigate_until") dynamicOrAction = true;
                 }
                 if (node is Acornima.Ast.CallExpression call && call.Callee is Acornima.Ast.Identifier { Name: "tool" })
                 {
                     if (call.Arguments.Count > 0 && call.Arguments[0] is Acornima.Ast.StringLiteral name
-                        && name.Value is "get_state" or "game_api" or "game_catalog" or "find_tiles" or "inspect_terrain"
+                        && (name.Value is "get_state" or "game_api" or "game_catalog" or "find_tiles" or "inspect_terrain" or "block_region" or "slot_state" or "craft_recipes" or "mod_input_list"
                             or "terrain_map" or "opportunity_assess" or "nearby_drops" or "combat_assess" or "item_info" or "wiki_search" or "wiki_page"
-                            or "recipe" or "script_program" or "jev_judge" or "find_biome" or "tile_names" or "find_descent" or "descent_route"
-                            or "equipment_list" or "inventory_review" or "npc_find" or "npc_drop_sources" or "script_progress" or "script_report" or "house_site") queries++;
+                            or "recipe" or "script_program" or "jev_judge" or "gather_observe" or "find_biome" or "tile_names" or "find_descent" or "descent_route"
+                            or "equipment_list" or "inventory_review" or "npc_find" or "npc_drop_sources" or "npc_combat_observe" or "pylon_list" or "fishing_status"
+                            or "script_progress" or "script_report" or "house_site" or "action_query" or "early_descent" or "invasion_status"
+                            or "boss_status" or "npc_dialogue_status" or "shop_list"
+                            || name.Value == "task_policy" && ReadsTaskPolicy(call))) queries++;
                     else dynamicOrAction = true;
                 }
                 foreach (var child in node.ChildNodes) Visit(child);
             }
             Visit(ast);
+            referencesPrograms = usesPrograms;
             return !dynamicOrAction && references == queries;
         }
         catch (Acornima.ParseErrorException) { return false; }
     }
 
+    static bool ReadsTaskPolicy(Acornima.Ast.CallExpression call)
+        => call.Arguments.Count == 2 && call.Arguments[1] is Acornima.Ast.ObjectExpression { Properties.Count: 1 } args
+            && args.Properties[0] is Acornima.Ast.Property { Computed: false, Value: Acornima.Ast.StringLiteral { Value: "get" } } operation
+            && operation.Key is Acornima.Ast.Identifier { Name: "operation" } or Acornima.Ast.StringLiteral { Value: "operation" };
+
     public static void DescribePrograms(JsonArray tools)
     {
+        var planPatch = tools.First(t => t["function"]?["name"]?.ToString() == "task_plan_patch")["function"];
+        var correction = planPatch["parameters"]["properties"]["changes"]["items"];
+        correction["required"] = new JsonArray("step", "condition");
+        foreach (string coordinate in new[] { "expected_x", "expected_y", "x", "y" })
+            correction["properties"][coordinate] = new JsonObject { ["type"] = "integer", ["minimum"] = 0 };
+        planPatch["description"] = planPatch["description"].ToString()
+            + "中间位置路点可用changes:[{step,condition,expected_x,expected_y,x,y}]修正，保留半径和修正记录，仍需task_step实际验收。末端位置要求保持原样。";
         var useItem = tools.First(t => t["function"]?["name"]?.ToString() == "use_item")["function"];
         useItem["description"] = useItem["description"].ToString()
             + "途中反应消费当前gather目标时返回deferred_consumption，先让采集验收库存，采集结束后再使用；其它物品照常可用。";
@@ -173,11 +313,14 @@ public static class AgentScript
         tools.Add(new JsonObject { ["type"] = "function", ["function"] = new JsonObject
         {
             ["name"] = "task_policy",
-            ["description"] = "整项任务共用的JS反应策略。先get读取版本，set提交初始化源码：用on注册处理函数、watch配置观察，可调用已保存技能；动作放在处理函数中。所有DAG节点及后台动作自动使用此策略，局部on优先覆盖同名事件。策略闭包状态跨节点保留。更新先初始化新策略，成功后切换，当前动作和已进入的旧处理继续；失败保持旧策略。clear关闭未来反应，已发生的游戏效果保留。新指令任务及离开世界清除策略。",
+            ["description"] = "整项任务共用的JS反应策略。先get读取源码和版本；调整治疗、武器等局部行为用patch，以old_text/new_text唯一替换并保留其余源码。set提交整套初始化源码：用on注册处理函数、watch配置观察，可调用已保存技能；动作放在处理函数中。所有DAG节点及后台动作自动使用此策略，局部on优先覆盖同名事件。策略闭包状态跨节点保留。更新先初始化新策略，成功后切换，当前动作和已进入的旧处理继续；失败保持旧策略。clear关闭未来反应，已发生的游戏效果保留。新指令任务及离开世界清除策略。",
             ["parameters"] = new JsonObject { ["type"] = "object", ["properties"] = new JsonObject
             {
-                ["operation"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("get", "set", "clear") },
+                ["operation"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("get", "set", "patch", "clear") },
+                ["keep_alive"] = new JsonObject { ["type"] = "boolean", ["description"] = "set时true让带tick处理器的持续行为跨动作空档继续运行。patch默认保留。结束条件满足时由Agent清除，玩家stop也会结束。" },
                 ["code"] = new JsonObject { ["type"] = "string", ["minLength"] = 1, ["maxLength"] = 15000 },
+                ["old_text"] = new JsonObject { ["type"] = "string", ["minLength"] = 1 },
+                ["new_text"] = new JsonObject { ["type"] = "string" },
                 ["expected_revision"] = new JsonObject { ["type"] = "integer", ["minimum"] = 0 }
             }, ["required"] = new JsonArray("operation") }
         } });
@@ -187,6 +330,9 @@ public static class AgentScript
             ["description"] = "只读观察附近普通敌怪、弹幕和快捷栏武器检查。forecast:true配合context和destination后台推演候选。所有移动在同一comparison_frames内比较伤害、直线目标距离变化、匀速威胁相交和射界；follow_route只预测已知控制段，之后导航标记未知。safe_landing另检查换位动作的完整落地过程。act携combat_candidate引用表达移动与武器意图；宿主保持原动作运行，同时从当前位置重算该动作，通过校验后交接并逐帧检测偏离。follow_route组合用set_combat更新武器。",
             ["parameters"] = new JsonObject { ["type"] = "object", ["properties"] = new JsonObject
                 { ["radius"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1, ["maximum"] = 60 },
+                  ["fields"] = new JsonObject { ["type"] = "array", ["minItems"] = 1,
+                    ["items"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("tick", "player", "cover_candidates") },
+                    ["description"] = "仅需角色、当前tick或掩体候选时可单独查询。推演使用完整战斗观察。" },
                   ["forecast"] = new JsonObject { ["type"] = "boolean" }, ["context"] = new JsonObject { ["type"] = "string" },
                   ["destination"] = new JsonObject { ["type"] = "object", ["properties"] = new JsonObject {
                     ["x"] = new JsonObject { ["type"] = "integer" }, ["y"] = new JsonObject { ["type"] = "integer" } }, ["required"] = new JsonArray("x", "y") } } }
@@ -209,20 +355,22 @@ public static class AgentScript
         run["parameters"]["properties"]["background"] = new JsonObject { ["type"] = "boolean",
             ["description"] = "配合task_node启动后台原脚本或临时代码，立即返回句柄。活动goal中的节点动作脚本默认后台；background:false可显式等待。只读准备脚本直接返回。" };
         run["description"] = run["description"].ToString()
-            + "多动作连续执行可用background:true，脚本拥有主动作句柄，内部直接tool('nav_to',...)、tool('gather',...)及条件循环；action_control暂停/取消，原workflow保留。运行中可准备下一段源码；立即改变正在执行的动作时先暂停。"
-            + "临时恢复可传task_node、code及独立workflow，动作仍归属该节点，step检查点单独保存，原节点script和workflow保留；无检查点的临时代码执行后释放workflow槽位，返回workflow_retained=false，结果保留在本次返回中。临时脚本支持后台执行，Agent可同时观察、暂停或修订后继。task_node也可与tool/args组合执行所属节点下的单工具，原script和workflow保留。";
+            + "多动作连续执行可用background:true，脚本拥有主动作句柄，内部直接tool('nav_to',...)、tool('gather',...)及条件循环；action_control暂停/取消，原workflow保留。运行中可准备下一段源码；节点正在执行本地恢复时，后台提交已保存脚本返回queued_after_recovery，恢复后交接。立即改变正在执行的动作时先暂停。"
+            + "临时恢复可传task_node与code，workflow省略时宿主分配独立名称并返回，动作仍归属该节点，step检查点单独保存，原节点script和workflow保留；无检查点的临时代码执行后释放workflow槽位，返回workflow_retained=false，结果保留在本次返回中。临时脚本支持后台执行，Agent可同时观察、暂停或修订后继。task_node也可与tool/args组合执行所属节点下的单工具，原script和workflow保留。";
         run["description"] = run["description"].ToString()
             + "普通动作失败直接返回失败结果，JS可在同轮按现场执行已准备的恢复分支；step仍会拒绝把失败记录为完成。"
             + "只有一个就绪DAG节点时，临时动作代码自动归属该节点，缺少workflow时分配独立名称并返回；原节点源码保留。多个就绪节点时显式指定。";
         var inventoryWatch = tools.First(t => t["function"]?["name"]?.ToString() == "watch")["function"];
         inventoryWatch["description"] = inventoryWatch["description"].ToString()
-            + "action_finished、target_acquired和inventory_full始终为状态通知，当前动作继续执行；失败和显式订阅的库存增长唤醒并行观察。普通沿途机会每15秒合并交付一批后台观察，JS可即时读取完整事件；危险和失败独立交付。JS处理工具结果后继续，切换控制用action_control或decision_point。";
+            + "动作、库存、危险与沿途机会都是脚本可读取的事件。附近箱子须由脚本主动订阅。宿主不发起模型审阅；脚本需要协助时显式调用decision_point或返回agent_review。";
         var plan = tools.First(t => t["function"]?["name"]?.ToString() == "task_plan")["function"];
         plan["description"] = plan["description"].ToString()
-            + "节点可提供on_failure（JS函数体），在赶路时提前准备失败恢复；task_plan_patch nodes仅修改on_failure时保持当前动作运行，空串移除。动作失败后宿主直接执行一次已保存恢复，使用独立一次性上下文，不占持久workflow名额；failure是原动作的完整action_query结果（含handle/tool/args/attempt/result），原script与step进度保留。核验修复结果后在同段JS恢复failure.handle；未覆盖的失败返回{status:'needs_review',handle:failure.handle,reason:'具体原因'}交回模型。模型直接调用action_query读取完整失败。死亡、窒息和其他主动决策事件独立处理。"
+            + "DAG根节点提供可执行script，省略depends_on等同于空数组；后继节点显式列出前置，并准备好可执行script或由前置脚本显式请求补齐。完成按真实conditions验收。"
+            + "按玩家原始目标保持阶段顺序。额外装备或支线只在解决现场证实的阻塞时成为必经步骤；推进肉山时，可选Boss应排在这条主线之外。"
+            + "节点可提供on_failure（JS函数体），在赶路时提前准备失败恢复；task_plan_patch nodes仅修改on_failure时保持当前动作运行，空串移除。宿主直接运行已保存恢复，保留原script与step进度。failure包含handle/tool/args/attempt/result；脚本内工具失败时，tool/args/result指实际失败的工具，script_action保存外层动作，handle仍用于恢复原流程。核验修复后在同段JS恢复failure.handle。需要主模型协助时调用decision_point并附证据。死亡和窒息独立处理。"
             + "DAG后台动作成功结束后，宿主按真实条件验收所属节点，并自动运行current_step中下一个就绪节点的已保存script，无需模型再次run_script。"
             + "动作成功但节点条件尚未满足时，宿主自动续跑该节点原workflow；用step保存句柄，查询已完成动作后执行下一项，不重复启动。"
-            + "可在赶路时用task_plan_patch准备后续节点；显式action_queue优先。危险事件、暂停、取消或脚本主动yield/wake时交回模型。脚本返回后既无动作也未达成条件会报告execution_gap，不空转。";
+            + "可在赶路时准备后续节点；显式action_queue优先。只有脚本显式请求审阅才开下一模型轮。脚本返回后既无动作也未达成条件会记录execution_gap。";
         var queue = tools.First(t => t["function"]?["name"]?.ToString() == "action_queue")["function"];
         queue["parameters"]["properties"]["tool"]["enum"].AsArray().Add("run_script");
         queue["description"] = queue["description"].ToString()
@@ -263,8 +411,8 @@ public static class AgentScript
         var programs = tools.First(t => t["function"]?["name"]?.ToString() == "script_program")["function"];
         programs["parameters"]["properties"]["operation"]["enum"].AsArray().Add("example");
         programs["description"] = programs["description"].ToString()
-            + "list包含内置技能模板(template:true,revision:0)和已保存技能。get读取模板源码，填写config后save(expected_revision:0)，再以返回版本执行；模板不是实机验证通过的技能。navigate_observe保持导航与观察并行；collect_detour采集后恢复原路线；use_life_crystals验证永久生命增长；recover_pressure_plate可按权限和当前工具配置后写入节点on_failure。"
-            + "example返回可编辑JS示例，name为空列出名称；gather_route在来源暂不可见或本区域采尽时，按预备路点立即续采；sample_tile_variants演示按现场变体试采、保存所得、同句柄恢复及事件交回。示例不执行；先读源码，按任务修改config与策略，再save和run_script。";
+            + "list包含内置技能模板(template:true,revision:0)和已保存技能；callable:true可直接skill(name,revision,input)调用。get读取源码，可按任务修改并save为新修订；其余模板填写config后保存调用。模板标识不代表实机验收。task_reactions注册沿途采集、背包和默认自保；gather_route按已查证路点续采；use_life_crystals验证永久生命增长；craft_batch按目标库存连续制作，可使用已知station或在材料、条件齐备时查找附近所需制作站；combat_approach选择有射界的实际站位。"
+            + "example返回可编辑JS示例，name为空列出名称；采集分散方块时，先在许可范围内用find_tiles获取多个候选。gather_route用首个候选的source_area开始，waypoints按顺序放其他候选的{source_area}。自写采集脚本遇到navigation_goal_isolated时，记录该坐标并尝试下一个已观察候选；inventory_full时按本任务的库存策略腾位，再重试原目标。sample_tile_variants演示按现场变体试采、保存所得、同句柄恢复及事件交回。";
         var events = tools.First(t => t["function"]?["name"]?.ToString() == "script_events")["function"];
         events["parameters"]["properties"]["max_events"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1,
             ["maximum"] = 16, ["description"] = "每次读取数量，默认4。remaining_events表示队列剩余数；可继续读取，未读事件不会丢弃。" };
@@ -282,22 +430,24 @@ public static class AgentScript
             ["description"] = "使用program时必填，必须匹配刚读取的源码版本。" };
         parameters["properties"]["event_delivery"] = new JsonObject { ["type"] = "string",
             ["enum"] = new JsonArray("agent", "script"),
-            ["description"] = "默认agent遇事件交回模型；script由代码调用script_events消费事件，长动作被事件暂停时返回handle/events供代码处理。显式decision_point仍交回模型。" };
+            ["description"] = "事件由脚本通过script_events读取。长动作可提前返回handle/events供脚本处理，原动作继续运行。模型审阅须由脚本显式请求。" };
         parameters["required"] = new JsonArray();
     }
 
     public static JsonArray EntryTools(JsonArray tools) => new(tools.Where(t =>
-        t["function"]?["name"]?.ToString() is "run_script" or "get_state" or "say" or "ask" or "game_api" or "terrain_map" or "action_query" or "script_program")
+        t["function"]?["name"]?.ToString() is "run_script" or "task_plan" or "get_state" or "say" or "ask" or "game_api" or "terrain_map"
+            or "ui_snapshot" or "ui_click" or "action_query" or "script_program" or "follow_teammate")
         .Select(t => t.DeepClone()).ToArray());
 
     public static string Instructions(string system, JsonArray tools) =>
         "单次API用run_script({tool:名称,args:参数})；组合行为提交同步JavaScript，以tool(name,args)读取结果、循环和执行。"
-        + "顶层提供run_script、get_state、say、ask、game_api、terrain_map、action_query、script_program。action_query直接读取动作证据，script_program直接读取或修改技能源码；两者返回完整对象，组合行为时也可在JS内调用。terrain_map可直接返回现场图片。\n"
+        + "顶层可直接提交task_plan。留出可立即执行的首节点，宿主会启动就绪脚本，后续调查与准备可以同时进行。action_query读取动作证据，script_program读取或修改技能源码。terrain_map直接返回现场图片。\n"
         + system
         + RuntimeInstructions
-        + "\n以下是API用途索引。首次使用前game_api({names:[所需工具名]})批量查询完整定义，已读定义可复用。\n"
-        + string.Join("\n", tools.Where(t => t["function"]?["name"]?.ToString() is not ("run_script" or "ask"))
-            .Select(t => t["function"]["name"] + ": " + t["function"]["description"]?.ToString().Split('。')[0]));
+        + "\n可直接调用的内置技能目录。编写节点时复用适用技能；script_program get读取入参、源码和限制，skill(name,0,input)执行。技能可以修改后保存为新版本，效果按现场核验。\n"
+        + ScriptLibrary.BuiltinIndex
+        + "\n可通过脚本调用的 API。用 game_api({names:[所需工具名]}) 批量查询参数、用途和限制。\n"
+        + string.Join(", ", tools.Select(t => t["function"]?["name"]?.ToString()));
 
     public static JsonObject DescribeApi(JsonArray tools, JsonObject args)
     {
@@ -314,37 +464,69 @@ public static class AgentScript
 
     public const string RuntimeInstructions =
         "\n运行约定：源码是同步JS函数体，tool直接返回对象；step保存可独立核验的小效果，跨段变量存于step返回值。"
+        + "return结束当前脚本；status、continue、queued等自定义返回字段只报告结果。返回前从工具回执确认宿主已有活动句柄、已接受的后继，或仍在生效的任务级处理器。需要在角色暂时不动时持续观察外部条件，可用task_policy注册on('tick',...)：它在任务运行期间也能从空闲状态检查并启动动作。以条件变化触发下一步；把观察结果写进return或只空等固定帧数都不会建立持续观察。"
+        + "task_policy get的active和events确认处理器已注册；last_tick记录最近一次实际执行的tick；last_idle_action记录空闲处理器最近一次交给工具的动作及工具结果。没有动作的tick保留上一次动作回执。"
+        + "持续行为用task_policy set的keep_alive:true注册tick处理器，并在满足明确结束条件时请求审阅以清除策略。玩家新消息会交回当前Agent调整策略。当前导航或临时采集结束只更新各自结果。本地协作可用get_state的teammate_trail读取玩家已经走过的位置。临时离队完成或放弃时重新读取队友当前位置和轨迹再会合；优先使用最近可达的实际经过点，并在队友停下时继续观察。"
+        + "主动作明确时直接启动，同时用task_policy准备附加行为。让tick根据当前目标和现场生成可直接运行的动作选项，把动作参数留在脚本里。多个可行选项用jev_judge后台选择，拿到结果后核对目标仍有效并直接调用动作工具；当前动作继续，空闲时可先执行已有把握且有用的选项。用实际库存、位置或动作回执更新进度。Agent审阅期间仍执行该策略。"
+        + "本地Bot收到立即跟随玩家的请求，第一步直接调用follow_teammate。它会读取玩家当前位置来更新目标，玩家停下就留在附近，玩家再走就跟上。顺路采集等附加条件在跟随句柄运行时用task_policy处理，保留或恢复原跟随句柄。"
+        + "接近期间可用navigate_until(navArgs,()=>只读条件)。条件必须返回boolean；开始前及导航tick检查，满足后停止接近，返回condition_met:true，随后直接执行并核验下一步。用于实际可制作、可操作等就绪条件；坐标到达仍由done:true表示。主脚本调用，条件内只允许查询。"
         + "每step结果限8000字符，return限16000字符；print每条限1000字符，log_truncations记录截断。只返回决策字段，完整执行轨迹按report_id用script_report查询。tool_counts表示请求次数，效果用真实状态核验。"
-        + "\nDAG执行：第一步目的地与验收明确后建立最小计划，从ready节点后台启动；最终要求从初始conditions保留，末端包含仍需持有物品。调查、后继script和on_failure在行进期间补齐，前置通过宿主验收后自动派发。依赖表示已验收，输入互斥由执行器管理。"
+        + "\nDAG执行：先提交至少一个带可执行script和on_failure的根节点。depends_on只写动作成立所需的前置，优先级用节点顺序表达。共享入口的采集、搜刮和材料准备通常是就绪的并列节点，先执行优先项并在途中为其他项准备脚本。主动作受阻就切换到可执行的并列项，审阅在行动期间进行。节点完成由游戏状态验收。"
+        + "主线暂时没有可执行动作时，默认继续发育。按当前装备、地形和最终目标选能立即推进的事，例如沿天然通道探索、拿顺路资源、提升血量和装备、补足弹药与补给。提前把合适的发育动作写进on_failure或独立节点，主线重新可执行时接回。所有动作遵守玩家的明确要求。"
+        + "把并列工作分别接到它们真正依赖的节点上。例如准备战场和取得武器可独立进行，战斗依赖两者。准备采集失败分支时，为缺少可打目标的现场准备另一个实际动作（找另一处可达来源、取可见掉落、准备制作站或推进已经就绪的并列节点）。调用fight前确认目标可用，fight返回no_actionable_target后继续尝试准备好的下一项。"
+        + "建战斗平台前先用inspect_terrain或block_region查看现场，按可用宽高、液面和角色移动力规划平台长度、层数和间距。空间允许时用多层并留出升降通道。蜂蜜场地把主要走位段放在液面之上，并从低处验证能回到干燥平台。观察后才提交具体铺设坐标，完工后核对方块、液面和至少一条实际走位路线。"
+        + "同一高度连续铺平台优先用一次build_bridge。相邻列有绳时，用skill('climb_existing_rope',0,{x,tiles})对齐原版抓绳格、抓稳并验收实际爬升。失败时根据回执继续其他已准备的登高动作。"
+        + "\n活跃/goal中，decision_point提交后台审阅，当前脚本继续执行，请接着运行已知的恢复或接班动作。外部脚本请求暂停运行中的节点时，pause_pending_replacement=true表示原动作仍运行。准备好接管代码后提交同节点的后台run_script，宿主释放旧输入后启动替代动作，旧句柄保留供恢复。"
+        + "需要模型提前准备后续时，先用action_start启动耗时动作并取得handle，在同一短脚本里调用tool('decision_point',{reason:'准备当前动作结束后的接班动作',continue_action:handle,evidence:{...}})后立即返回。已知后续直接用tool('action_queue',{after_handle:handle,task_node:next,tool:'run_script',args:{task_node:next}})；当前动作失败时执行节点已保存的on_failure。审阅回复应保存后续脚本并排队，继续保留当前句柄。"
+        + "中间路点随实际路线修正时，task_plan_patch changes提供expected_x/y和新的x/y，保留依赖及已完成进度；任务末端的位置要求保持原样。"
         + "\n途中反应：先用on(kind,event=>{...;return {handled:true};})注册本次脚本的处理函数，再执行主任务。watch订阅nearby_tile/nearby_chest/nearby_drop/nearby_npc_killed/inventory_full等现场事件；tick每250ms提供一次本地检查机会，适合检查受伤、威胁和武器，combat_assess提供事实。导航及gather内部导航会执行处理函数，原脚本和主动作句柄保持；只读和背包操作保持路线运行，需要移动/挖掘/放置时交接控制，结束后按当前位置重启原目的地。处理函数可调用tool/skill/step，步骤与主任务隔离。返回handled:false交回Agent；未注册事件沿用原交付。注册仅本次脚本有效，重新执行源码会使用新处理函数。"
-        + "整趟任务的资源、背包、压力板和战斗反应先挂到task_policy，随后开始首段行动；节点script只推进主任务，局部on用于该节点的特别处理。task_policy覆盖当前节点、后继节点、恢复脚本和独立后台动作；不依赖后继节点开始才生效。event.execution给出本次实际工具及args，event.task_node为所属节点，可据此决定顺路采集与返回。赶路时更新同一策略，注册与新策略初始化保持当前动作运行。task_reactions模板可用于整趟任务，reactive_travel用于单段。"
+        + "宿主已启用默认策略skill('safety_reactions',0);，含Jev联合自保、回城和局部障碍恢复。先get当前task_policy；扩展时保留技能调用，用on(kind,handler,{append:true})组合资源和背包反应；局部调整用patch，完整策略重写用set。节点script推进主任务，局部on处理该节点的特别情况。task_policy覆盖当前节点、后继节点、恢复脚本和独立后台动作。event.execution给出实际工具及args，event.task_node为所属节点，可据此决定顺路采集与返回。赶路时更新策略，初始化期间当前动作继续。task_reactions模板可用于整趟任务，reactive_travel用于单段。"
         + "快速现场判断可在tick里用jev_judge的channel/context后台发起，读取ready中的request_id、input_state和result后按现场执行，等待期间原动作继续。script_program example decision_reactions提供weapon/movement/opportunity三个可独立启停的可编辑示例，decisions数组选择维度，instruction给当前意图；保存为技能后可在task_policy中用skill调用。"
-        + "组合策略时先skill注册基础处理，再on(kind,handler,{append:true})追加该事件的处理；依注册顺序执行，handled:false交回审阅或retry:true重试时结束本次处理链。on默认替换同名处理。task_policy只写skill调用和增补代码，完整技能保存在script_program。"
+        + "\n多目标短程接续用intents({observe,candidates,done,instruction,max_actions})。observe返回现场，candidates返回最多16个候选，每个含稳定id、version、description、run和verify(result,before,after)；baseline:true是Agent预先许可的默认行动，detour:true可途中执行并恢复原动作。observe/candidates/done/verify只读。Jev在动作中预选后继，完成以verify的真实状态核对；失败候选同版本不会重复执行。max_actions默认8，达到后返回continue，宿主可自动续本节点；completed/blocked游标保存在workflow，源码修改时重新评估。已查证资源可直接skill('resource_intents',0,{targets,destination,chests,instruction})，含多类采集、赶路和开箱；来源与地点由当前世界工具查询，目标数量按真实库存。get_state.local_intents可读当前意图、预备意图和反馈。"
+        + "处理函数可返回{handled:true,agent_review:{key,reason,evidence}}请求Agent后台调整方案，原动作继续且处理函数保留。key标识同一问题，宿主按key去重并共享每指令6次机会唤醒预算；evidence保留关键现场，最多8000字符。"
+        + "组合策略时先skill注册基础处理，再on(kind,handler,{append:true})追加该事件的处理；依注册顺序执行，handled:false交回审阅或retry:true重试时结束本次处理链。局部append处理也保留整趟task_policy的同名事件；on默认替换同名处理。intents的内部tick保留任务策略。task_policy只写skill调用和增补代码，完整技能保存在script_program。"
         + "挖掘、use_item、place_at和act执行期间同样投递事件：只读判断立即运行，处理函数的物品或移动动作在当前原子动作完成后交接；原动作结果先保存，随后主脚本继续。长段输入拆成有明确世界结果的短动作，让策略及时接手。"
         + "on('action_failed',event=>...)接收tool/args/result；查证并完成修复后返回{retry:true}，宿主仅立即重试原调用一次，原失败保留记录；压力板、背包满等可在本地处理。处理失败返回证据给主脚本或显式decision_point。技能reactive_travel提供机会、背包、压力板、荆棘和战斗策略的可编辑示例。"
         + "task_plan_patch带expected_revision和reason，nodes更新现节点，add_nodes插入机会或恢复节点；保留原意图、workflow、handle和step id。当前片段正常yield后续跑已保存新版本；already_running保留原执行，派发中的handle可为空。"
         + "父脚本运行时由它续接；脚本已退出且主动作独立运行时，action_queue在当前handle后排同节点run_script，args填task_node。"
         + "\n重复观察用get_state的fields选择当前判断所需字段，例如{fields:['player','inventory_slots','permanent_max_health']}；首次建立现场认识再读完整状态。连续采集用JS循环和实际库存/永久血量验证，下一目标提前准备在当前脚本或后继节点中。"
+        + "按库存补足数量的采集在step外执行。先查实际库存，未达标才调用gather或采集skill；受阻返回含原句柄和失败原因的结构化结果，恢复后重新查库存与剩余量。step用于需要跨段保存的独立效果，核验后才保存。"
         + "player.biome_flags是原生群系独立标志，多个可同时为true；player.biome保留旧显示名称，判定混合群系用biome_flags，ground_tiles给出脚下实际方块坐标和类型。"
         + "\n程序与技能：script_program list/get查询现有技能和runtime证据，save/patch修订同一程序，用program、expected_revision、workflow执行。"
         + "skill(name,expected_revision,input,key)读input，共享tool/print/step与100次工具预算；稳定key隔离本次调用的step，不同目标用不同key。启动时固定版本，新版下一段生效。skill_calls记录实际版本、哈希、参数、耗时；returned表示函数返回，完成另行验收。"
-        + "\n导航：find_biome给群系方向和大致位置；实际路线结合当前位置与特殊知识。地下丛林使用find_descent/descent_route查证的高效主道，按洞穴和阻挡选择局部处理。逐格移动、挖掘、搭桥交给执行器。"
+        + "\n导航：find_biome给群系方向和大致位置；实际路线结合当前位置与特殊知识。地下丛林使用find_descent/descent_route查证的高效主道。entrance是入口，line是路线形状。按任务选择有用途的目的地，例如入口、天然通道转折处或已确认的采集区。进入某个群系或深度层即可推进时，用navigate_until结合get_state的depth和player.biome_flags，到达条件后直接接下一动作。采集目标由gather验证可操作范围；逐格移动、挖掘、搭桥交给执行器。"
+        + "\n采集已定位的方块时，用gather指定实际tile_names和目标附近的source_area，让工具接近、挖掘并核对库存。若直接用use_item挖已知坐标，设置strict:true，并核对实际移除的坐标、方块类型及拾取结果。"
         + "\n事件：按已查证来源配置watch，方块/工作站用nearby_tile+tile_types，箱子nearby_chest，掉落物nearby_drop。workflow.watch_policy是上次设置记录，当前策略看get_state.watch。"
         + "passive_events只记录，background_events请求并行观察并保持行动；event_delivery:script用script_events消费，必要时jev_judge做本地判断。target_acquired是实际库存增长通知，当前动作继续；遵守玩家保留/使用要求，消费后更新剩余库存目标。"
         + "script_events.action提供本次暂停后的最新observation；evidence是触发时快照，action:null表示本次未暂停。动作返回的events已出队，先处理它们；空队列只说明当前没有待交付事件。"
         + "assessment附tick、障碍、route_relation及原navigation，每批最多6项；assessment_deferred表示未评估。opportunity_assess的ok仅表示查询成功，按hazards的kind、坐标、on_direct_corridor及接近/返程地形作判断，观测可能截断。"
         + "结合库存、任务和取得成本选择机会，理由存step；多格事件按物体合并，取得用真实库存或got核验。插入时暂停并保存原handle，按需resume(args)或cancel，独立防身可与移动并行。"
         + "\n恢复：script_progress get返回steps数组，原句柄在steps[i].value.handle，当前状态用action_query。uncertain核对后再retry/complete；repeatable_navigation:true允许根据no_progress现场修正后续接原step，历史失败保留。"
-        + "on_failure接收完整failure，局部修复后同段JS恢复原handle。decision_point携带关键evidence、tick、原handle、尝试和候选，reported_evidence是脚本报告；默认暂停，continue_action指定允许审阅期间继续的当前句柄，后续仍需核对交接。"
+        + "on_failure接收完整failure，局部修复后同段JS恢复原handle。调用recover_navigation时从failure.result提取error、contact_escape.predicted_tile和trap_tiles，按技能接口分别传error、tile和traps。decision_point只附关键evidence、tick、原handle、尝试和候选；审阅期间当前动作继续，continue_action可标记当前句柄。"
+        + "可从实际状态安全续跑的DAG脚本在可恢复动作失败时返回{status:'yield',continue_after:原失败句柄}。on_failure恢复同一个句柄，原动作成功后宿主立即重进原脚本。重新查询库存等状态并从剩余目标继续；对不可重放的效果先用step保存验收结果。"
         + "interrupted保留handle/events，按事件恢复；失败恢复保留已完成效果。get_state.script_workflows.last_execution及script_progress.last_segment保留上段工具次数、耗时和failure。"
         + "\n资源：game_catalog matches[].type按kind区分编号，places_tile仅证明可放置关系，exact:false须查证；frame和实际掉落核验来源。NPC材料可查npc_drop_sources，npc_find只列当前已生成NPC。"
         + "get_state.depth是原生高度层，与player.biome共同判环境。gather source_error.observations记录移除无增量证据，combat_obstructed/out_of_range的last_result.result给距离、射界、目标和伤害。"
         + "npc_combat_observe用candidate.who/npc_type，stance_cells可测其他落脚格；stance_probes的weapon_types按当前快捷栏武器许可、弹药/魔力、射程及射界测量，距离单位为格。combat_approach技能可选站位并导航，抵达后刷新身份和射界；路线安全由导航另行验证。clear_line不预测弹道。"
         + "\n整理与生存：查询和选择在行进中完成；需要交接时同段JS暂停、使用新鲜type/prefix/stack操作、核验、finally恢复。healing_items列直接治疗物，实际可用看potion_delay_ticks；last_automatic_heal是历史。"
-        + "低血量仅唤醒观察，当前动作继续。health_dynamics的regen_direction说明引擎当下趋势，raw不是每秒伤害；last_damage.tick区分新伤。hp_at_hook不保证扣血后血量，查当前player.hp。"
+        + "低血量是可读事件，当前动作继续。movement_capabilities.fall_forecast提供当前下坠的预计帧数、落点和摔伤，按assumption解释；landed:false是60帧边界，不是确认的落地。health_dynamics的regen_direction说明引擎当下趋势，raw不是每秒伤害；last_damage.tick区分新伤。hp_at_hook不保证扣血后血量，查当前player.hp。"
         + "contact_escape_active仅在auto_dodge许可下启用；survival_escape_reobserve表示原动作未执行且位置已变。navigation_contact_escape需结合contact_escape实际起终、落脚和危险修复局部路线，再续接原目标。"
         + "每次调用推进任务或解决未知；已知动作在JS连续执行，新事实需要模型时带证据交回。后台观察没有新决定可结束本轮，当前动作保持运行。"
         + "\n学习未知操作：act(observe:true)返回真实输入、弹射物轨迹、伤害归属及observation.id。比较短试验后用script_program保存可复用方法，结论引用实际试验ID，技能执行时读取现场参数并检验效果。";
+
+    internal static async Task WarmUp(CancellationToken token)
+    {
+        var timing = Stopwatch.StartNew();
+        var programs = new JsonArray(new JsonObject { ["name"] = "startup_probe", ["revision"] = 0,
+            ["code"] = "return tool('get_state').ready;" });
+        try
+        {
+            var result = await Run("return skill('startup_probe',0);", 1, (_, _) => { },
+                (_, _, _) => Task.FromResult("{\"ready\":true}"), _ => Task.CompletedTask, token, programs: programs);
+            DiagLog.Write($"[agent-script-warmup] ok={result["value"]?.GetValue<bool>() == true} elapsed_ms={timing.Elapsed.TotalMilliseconds:0.###}");
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+    }
 
     public static async Task<JsonObject> Run(string source, int seconds,
         Action<string, JsonObject> validate,
@@ -375,9 +557,14 @@ public static class AgentScript
         Exception hostFailure = null;
         JsonObject wake = null;
         JsonObject lastFailure = null;
+        string intentOwner = Guid.NewGuid().ToString("N");
+        bool observingIntent = false;
         string Clip(string text, int limit) => text.Length <= limit ? text : text[..limit] + "…";
         JsonObject Report(string error, string detail, JsonNode value = null, int? omittedOutputChars = null)
         {
+            lock (intentGate)
+                if (intentStatus?["owner"]?.ToString() == intentOwner)
+                { intentStatus["status"] = error == null ? intentStatus["status"]?.ToString() ?? "returned" : "interrupted"; intentStatus["current"] = null; }
             foreach (var call in skillCalls.Where(call => call["status"]?.ToString() == "running"))
             {
                 call["status"] = "interrupted";
@@ -418,10 +605,10 @@ public static class AgentScript
                     options.Constraints.MaxArraySize = 100000;
                     options.Constraints.RegexTimeout = TimeSpan.FromMilliseconds(100);
                 });
-                engine.SetValue("__gameOn", new Action<string, Jint.Native.JsValue>((kind, handler) =>
+                engine.SetValue("__gameOn", new Action<string, Jint.Native.JsValue, bool>((kind, handler, append) =>
                 {
                     if (kind is not ("nearby_tile" or "nearby_chest" or "nearby_drop" or "nearby_npc_killed"
-                        or "inventory_full" or "target_acquired" or "low_health" or "honey_slowdown" or "tick" or "action_failed"))
+                        or "inventory_full" or "target_acquired" or "low_health" or "honey_slowdown" or "ammo_low" or "tick" or "action_failed"))
                         throw new ArgumentException("on不支持此事件：" + kind);
                     if (reactions.Handling) throw new InvalidOperationException("事件处理期间不能注册处理函数。");
                     reactions.Register(kind, notice =>
@@ -429,7 +616,7 @@ public static class AgentScript
                         engine.Constraints.Reset();
                         try { return JsonNode.Parse(engine.Invoke(handler, notice.ToJsonString()).AsString())?.AsObject(); }
                         finally { engine.Constraints.Reset(); }
-                    });
+                    }, append);
                     registerReaction?.Invoke(kind);
                 }));
                 engine.SetValue("__gameHandling", new Action<bool, string>((value, facts) =>
@@ -459,6 +646,14 @@ public static class AgentScript
                     if (name is "run_script" or "ask") throw new InvalidOperationException("脚本内禁止嵌套run_script或ask；需要决策时return交回模型。");
                     if (json == null || json.Length > 32000) throw new ArgumentException("工具参数超过32000字符。");
                     var args = JsonNode.Parse(json) as JsonObject ?? throw new ArgumentException("工具参数必须是JSON对象。");
+                    if (name == "action_control" && args["command"] == null && args["action"]?.ToString() == "resume")
+                    {
+                        args["command"] = "resume";
+                        args.Remove("action");
+                    }
+                    if (observingIntent && (!PreparationOnly("tool(" + JsonValue.Create(name).ToJsonString() + ",{});")
+                        || name == "game_api" || name == "script_program" && args["operation"]?.ToString() is not ("get" or "list" or "example")))
+                        throw new InvalidOperationException("intent observation and verification callbacks are read-only: " + name);
                     try { validate(name, args); }
                     catch (ArgumentException error)
                     {
@@ -481,6 +676,7 @@ public static class AgentScript
                     long started = clock.ElapsedMilliseconds;
                     inputEffects |= AgentControlSession.ActionTool(name) || name == "control";
                     inTool = true;
+                    (reactions.Handling ? handlerProgress : progress)?.StartCall(name, args);
                     string result = reactions.Await(execute(name, args, budget.Token));
                     (reactions.Handling ? handlerProgress : progress)?.Record(name, args, result);
                     inTool = false;
@@ -492,7 +688,7 @@ public static class AgentScript
                         if (ScriptProgress.Failed(toolResult))
                         {
                             var facts = new JsonObject();
-                            foreach (string field in new[] { "error", "detail", "outcome", "done", "status", "reason", "state", "pos", "progress_idle_seconds", "stationary_seconds", "distance_pixels", "best_distance_pixels", "active_handle", "name_candidates", "requested_name", "targets", "source_rules", "source_error", "last_result", "placed", "wanted" })
+                            foreach (string field in new[] { "error", "detail", "outcome", "done", "status", "reason", "state", "pos", "progress_idle_seconds", "stationary_seconds", "distance_pixels", "best_distance_pixels", "active_handle", "name_candidates", "requested_name", "targets", "source_rules", "source_error", "last_result", "navigation", "contact_escape", "trap_tiles", "recovery_skill", "placed", "wanted" })
                                 if (toolResult[field] != null) facts[field] = toolResult[field].DeepClone();
                             if (toolResult["cells"] is JsonArray cells && cells.Count > 0) facts["last_cell"] = cells[^1]?.DeepClone();
                             lastFailure = new JsonObject { ["tool"] = name, ["args"] = args.DeepClone(), ["evidence"] = facts };
@@ -503,7 +699,8 @@ public static class AgentScript
                         else if (lastFailure?["tool"]?.ToString() == name
                             && (name != "action_control" || JsonNode.DeepEquals(lastFailure["args"], args))) lastFailure = null;
                     }
-                    if (name == "decision_point" || toolResult?["host_yield"]?.GetValue<bool>() == true)
+                    if (name == "decision_point" && toolResult?["continue_script"]?.GetValue<bool>() != true
+                        || toolResult?["host_yield"]?.GetValue<bool>() == true)
                     {
                         if (name == "decision_point" && toolResult?["error"] != null)
                             throw hostFailure = new InvalidOperationException(toolResult.ToJsonString());
@@ -528,25 +725,46 @@ public static class AgentScript
                     if (text?.Length > 1000) logTruncations.Add(new JsonObject
                         { ["index"] = logs.Count, ["original_chars"] = text.Length, ["retained_chars"] = 1000 });
                     logs.Add(Clip(text ?? "null", 1000));
+                    if (text is { Length: <= 1000 }) AgentTools.RecordDecisionExecution(text);
                     DiagLog.Write("[script_log] " + Clip(text ?? "null", 1000));
                 }));
+                engine.SetValue("__gameIntent", new Action<string, bool>((json, observing) =>
+                {
+                    budget.Token.ThrowIfCancellationRequested();
+                    observingIntent = observing;
+                    if (json.Length == 0) return;
+                    var state = JsonNode.Parse(json).AsObject(); state["owner"] = intentOwner;
+                    CurrentIntent.Value = state["current"]?["id"]?.ToString();
+                    progress?.RecordIntents(state);
+                    lock (intentGate)
+                    {
+                        if (JsonNode.DeepEquals(intentStatus, state)) return;
+                        intentStatus = state;
+                    }
+                    DiagLog.Write("[local_intents] " + state.ToJsonString());
+                }));
+                engine.SetValue("__gameNavigationCondition", new Action<bool>(value => reactions.NavigationConditionMet = value));
                 engine.SetValue("__stepEnter", new Func<string, string>(id =>
                     ((reactions.Handling ? handlerProgress : progress) ?? throw new InvalidOperationException("step需要run_script.workflow。 ")).Enter(id).ToJsonString()));
                 engine.SetValue("__stepComplete", new Action<string, string>((id, json) =>
                     (reactions.Handling ? handlerProgress : progress).Complete(id, JsonNode.Parse(json)?["value"])));
-                engine.SetValue("__skillEnter", new Func<string, string, string, int>((name, input, key) =>
+                engine.SetValue("__skillEnter", new Func<string, int, string, string, int>((name, revision, input, key) =>
                 {
                     budget.Token.ThrowIfCancellationRequested();
                     int count = reactions.Handling ? ++handlerSkillCalls : ++mainSkillCalls;
                     if (count > 64) throw hostFailure = new InvalidOperationException($"单次脚本或事件的技能调用为{count}次，上限64次。");
-                    if (input.Length > 8000) throw hostFailure = new InvalidOperationException($"技能input为{input.Length}字符，上限8000字符。");
+                    if (input.Length > (reactions.Handling ? 32000 : 8000))
+                        throw hostFailure = new InvalidOperationException($"技能input为{input.Length}字符，上限{(reactions.Handling ? 32000 : 8000)}字符。");
                     if (skillCalls.Count >= 64 && skillCalls.All(call => call["status"]?.ToString() != "running")) skillCalls.Clear();
                     var saved = skills[name];
-                    skillCalls.Add(new JsonObject { ["name"] = name, ["revision"] = saved["revision"].DeepClone(),
+                    string executedCode = revision == saved["revision"].GetValue<int>() ? saved["code"].ToString() : saved["builtin_code"].ToString();
+                    var record = new JsonObject { ["name"] = name, ["revision"] = revision,
                         ["source_sha256"] = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
-                            System.Text.Encoding.UTF8.GetBytes(saved["code"].ToString()))),
-                        ["input"] = JsonNode.Parse(input), ["key"] = key, ["status"] = "running",
-                        ["started_ms"] = clock.ElapsedMilliseconds, ["tool_calls_before"] = calls });
+                            System.Text.Encoding.UTF8.GetBytes(executedCode))),
+                        ["key"] = key, ["status"] = "running", ["started_ms"] = clock.ElapsedMilliseconds, ["tool_calls_before"] = calls };
+                    if (input.Length <= 8000) record["input"] = JsonNode.Parse(input);
+                    else record["input_omitted_chars"] = input.Length;
+                    skillCalls.Add(record);
                     return skillCalls.Count - 1;
                 }));
                 engine.SetValue("__skillExit", new Action<int, string>((index, outcome) =>
@@ -559,18 +777,23 @@ public static class AgentScript
                 }));
                 string skillSource = string.Join(",", skills.Select(pair =>
                 {
-                    string code = pair.Value["code"].ToString();
-                    try { Engine.PrepareScript(ScriptLibrary.FunctionSource(code)); }
-                    catch (ScriptPreparationException error)
+                    string BuildFunction(string code, int revision)
                     {
-                        code = "throw new Error(" + System.Text.Json.JsonSerializer.Serialize(
-                            $"program_invalid_syntax: {pair.Key} revision={pair.Value["revision"]}: {error.Message}") + ");";
+                        try { Engine.PrepareScript(ScriptLibrary.FunctionSource(code)); }
+                        catch (ScriptPreparationException error)
+                        {
+                            code = "throw new Error(" + System.Text.Json.JsonSerializer.Serialize(
+                                $"program_invalid_syntax: {pair.Key} revision={revision}: {error.Message}") + ");";
+                        }
+                        return "function(input){\n" + code + "\n}";
                     }
-                    return System.Text.Json.JsonSerializer.Serialize(pair.Key) + ":{revision:" + pair.Value["revision"]
-                        + ",run:function(input){\n" + code + "\n}}";
+                    int revision = pair.Value["revision"].GetValue<int>();
+                    string builtin = pair.Value["builtin_code"] is JsonValue code ? ",builtin:" + BuildFunction(code.ToString(), 0) : "";
+                    return System.Text.Json.JsonSerializer.Serialize(pair.Key) + ":{revision:" + revision
+                        + ",run:" + BuildFunction(pair.Value["code"].ToString(), revision) + builtin + "}";
                 }));
                 string wrapper = """
-                    (function(call, log, enter, complete, enterSkill, exitSkill, register, setHandling) {
+                    (function(call, log, enter, complete, enterSkill, exitSkill, register, setHandling, setIntent, setNavigationCondition) {
                         delete globalThis.__gameTool;
                         delete globalThis.__gamePrint;
                         delete globalThis.__stepEnter;
@@ -579,26 +802,38 @@ public static class AgentScript
                         delete globalThis.__skillExit;
                         delete globalThis.__gameOn;
                         delete globalThis.__gameHandling;
+                        delete globalThis.__gameIntent;
+                        delete globalThis.__gameNavigationCondition;
                         const stringify = JSON.stringify;
                         const parse = JSON.parse;
                         const handlers = new Map();
                         let handling = false;
+                        let navigationCondition = null;
                         const dispatch = event => {
                             handling = true;
                             setHandling(true, '{}');
                             let value;
-                            try { value = handlers.get(event.kind)(event); return value; }
+                            try {
+                                if (event.kind === 'tick' && event.execution?.tool === 'nav_to' && navigationCondition?.()) {
+                                    setNavigationCondition(true);
+                                    value = {handled:true,condition_met:true};
+                                } else value = handlers.get(event.kind)(event);
+                                return value;
+                            }
                             finally { handling = false; setHandling(false, stringify(value) ?? '{}'); }
                         };
+                        const policyInheritance = new Map();
                         const on = (kind, handler, options = {}) => {
                             if (typeof handler !== 'function') throw new Error('on需要事件名和处理函数');
                             const previous = handlers.get(kind);
+                            const append = options.append === true && (!previous || policyInheritance.get(kind) === true);
+                            policyInheritance.set(kind, append);
                             handlers.set(kind, options.append && previous ? event => {
                                 const first = previous(event);
                                 if (first?.handled === false || first?.retry === true) return first;
                                 return {...first, ...handler(event)};
                             } : handler);
-                            register(kind, json => stringify(dispatch(parse(json))) ?? '{}');
+                            register(kind, json => stringify(dispatch(parse(json))) ?? '{}', append);
                         };
                         const tool = (name, args = {}) => {
                             if (name === 'step') throw new Error('step是JS内置函数，不是游戏API。请直接写step(id, () => valueOrAction)，不要写tool("step", ...)。修正调用并沿用原workflow，已完成步骤不会重做。');
@@ -611,6 +846,7 @@ public static class AgentScript
                             if (name !== 'get_state' || result === null || typeof result !== 'object') return result;
                             return new Proxy(result, {
                                 get(target, key, receiver) {
+                                    if (key === 'error' && !Reflect.has(target, key)) return null;
                                     if (typeof key === 'string' && key !== 'then' && key !== 'toJSON' && !Reflect.has(target, key))
                                         throw new Error('get_state.' + key + ' 不存在；请使用实际结构，根字段：' + Object.keys(target).join(','));
                                     return Reflect.get(target, key, receiver);
@@ -618,6 +854,24 @@ public static class AgentScript
                             });
                         };
                         const print = value => log(typeof value === 'string' ? value : stringify(value));
+                        const navigate_until = (args, ready) => {
+                            if (handling || navigationCondition) throw new Error('navigate_until needs the script main body');
+                            if (typeof ready !== 'function') throw new Error('navigate_until needs a readonly readiness predicate');
+                            const check = () => {
+                                setIntent('', true);
+                                try {
+                                    const value = ready();
+                                    if (typeof value !== 'boolean') throw new Error('navigation readiness must return boolean');
+                                    return value;
+                                } finally { setIntent('', false); }
+                            };
+                            if (check()) return {outcome:'condition_met',condition_met:true};
+                            if (!handlers.has('tick')) on('tick', () => ({handled:true}), {append:true});
+                            navigationCondition = check;
+                            setNavigationCondition(false);
+                            try { return tool('nav_to', args); }
+                            finally { navigationCondition = null; setNavigationCondition(false); }
+                        };
                         let stepPrefix = '';
                         const step = (id, action) => {
                             id = stepPrefix + id;
@@ -636,13 +890,14 @@ public static class AgentScript
                         const skill = (name, revision, input = {}, key = name) => {
                             if (!Object.hasOwn(programs, name)) throw new Error('unknown_saved_skill: ' + name);
                             const program = programs[name];
-                            if (program.revision !== revision) throw new Error('program_revision_conflict: ' + name + ' actual=' + program.revision);
+                            const run = program.revision === revision ? program.run : revision === 0 ? program.builtin : null;
+                            if (!run) throw new Error('program_revision_conflict: ' + name + ' actual=' + program.revision);
                             if (typeof key !== 'string' || !key.length) throw new Error('skill key needs a stable nonempty string');
                             const previous = stepPrefix;
                             stepPrefix += key + '/';
-                            const index = enterSkill(name, stringify(input), stepPrefix);
+                            const index = enterSkill(name, revision, stringify(input), stepPrefix);
                             try {
-                                const value = program.run(input);
+                                const value = run(input);
                                 if (value && typeof value.then === 'function') throw new Error('skill不支持Promise');
                                 const facts = {};
                                 if (value && typeof value === 'object')
@@ -652,6 +907,7 @@ public static class AgentScript
                                 return value;
                             } finally { stepPrefix = previous; }
                         };
+                    """ + "const intentMemory=" + (progress?.IntentMemory?.ToJsonString() ?? "{}") + ";\n" + IntentRuntime + """
                         const value = (function() {
                     """ + source + """
 
@@ -659,7 +915,7 @@ public static class AgentScript
                         if (value && typeof value.then === 'function') throw new Error('使用同步tool调用，不支持Promise返回');
                         const result = stringify({value});
                         return result;
-                    })(__gameTool, __gamePrint, __stepEnter, __stepComplete, __skillEnter, __skillExit, __gameOn, __gameHandling)
+                    })(__gameTool, __gamePrint, __stepEnter, __stepComplete, __skillEnter, __skillExit, __gameOn, __gameHandling, __gameIntent, __gameNavigationCondition)
                     """;
                 var output = engine.Evaluate(wrapper).AsString();
                 if (hostFailure != null) throw hostFailure;
@@ -667,8 +923,17 @@ public static class AgentScript
                 var parsed = JsonNode.Parse(output);
                 if (output.Length > 16000)
                 {
-                    int references = ReferenceActions(parsed);
-                    if (references == 0 || parsed.ToJsonString().Length > 16000)
+                    ReferenceActions(parsed);
+                    if (parsed.ToJsonString().Length > 16000 && parsed["value"] is JsonObject review
+                        && review["status"]?.ToString() == "needs_review")
+                    {
+                        var summary = new JsonObject { ["evidence_omitted"] = true };
+                        foreach (string field in new[] { "status", "reason", "error", "outcome", "handle", "task_node" })
+                            if (review[field] is JsonValue fact && fact.ToJsonString().Length <= 512)
+                                summary[field] = fact.DeepClone();
+                        parsed["value"] = summary;
+                    }
+                    if (parsed.ToJsonString().Length > 16000)
                         return Report(lastFailure == null ? "script_result_too_large" : "tool_failed",
                             "脚本主体已执行，但返回值超过16000字符，已省略；这不是任务完成或动作回滚。先用action_query/get_state/script_progress核对实际效果与原句柄，只返回所需字段，不要重跑已执行动作。",
                             omittedOutputChars: output.Length);
@@ -687,7 +952,7 @@ public static class AgentScript
         {
             if (wake != null)
                 return Report(lastFailure == null ? null : "tool_failed",
-                    lastFailure == null ? "宿主事件或主动决策点交回模型；未完成step需核对。"
+                    lastFailure == null ? "当前脚本段已让出控制；未完成step需核对。"
                         : "交回模型时仍有未解决的工具失败；读取failure，不得把请求或脚本文字当作执行成功。", new JsonObject
                 { ["status"] = "yield", ["wake"] = wake.DeepClone() });
             string cleanup = null;

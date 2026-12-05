@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.Json.Nodes;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
@@ -8,6 +9,39 @@ namespace TerraBlind.JevariaCombat;
 
 public sealed class GameMovement : IMovementDriver
 {
+    internal static JsonObject GrappleState(Player player, bool findAnchors)
+    {
+        float range = HookRange(player);
+        var anchors = new JsonArray();
+        var state = new JsonObject { ["equipped_type"] = player.miscEquips[4].type,
+            ["usable"] = range > 0, ["range_pixels"] = range, ["latched"] = player.grapCount > 0,
+            ["origin_x"] = ActExecutor.OriginCx(player), ["origin_y"] = ActExecutor.OriginCy(player),
+            ["anchors"] = anchors };
+        if (!findAnchors || range <= 0 || player.dead || player.grapCount > 0 || player.mount.Active || player.gravDir != 1) return state;
+        var seen = new HashSet<(int X, int Y)>();
+        foreach (var (horizontal, vertical) in new[] { (0, -1), (-1, -1), (1, -1), (-1, 0), (1, 0) })
+        {
+            if (!TryHookPoint(player, horizontal, vertical, vertical == 0, out var point)) continue;
+            int x = (int)(point.X / 16), y = (int)(point.Y / 16);
+            if (seen.Contains((x, y)) || VanillaContactRegion.Hazard(x, y)) continue;
+            Vector2 delta = point - player.Center;
+            float length = delta.Length();
+            bool clear = true;
+            for (float travelled = 8; travelled < length - 40; travelled += 8)
+            {
+                Vector2 position = player.position + delta * (travelled / length);
+                if (!VanillaContactRegion.SafeBody(position, player.width, player.height)
+                    || AgentTools.Control.ForbiddenAt(ControlBehavior.Navigation, (int)((position.X + player.width / 2f) / 16),
+                        (int)((position.Y + player.height - 2) / 16))) { clear = false; break; }
+            }
+            if (!clear) continue;
+            seen.Add((x, y));
+            anchors.Add(new JsonObject { ["x"] = x, ["y"] = y, ["distance_tiles"] = length / 16f,
+                ["horizontal"] = horizontal, ["vertical"] = vertical });
+        }
+        return state;
+    }
+
     private const float MountEntrySpeed = 4f;
     public static int EquippedVerticalMount(Player player) => player.miscEquips[3].type switch
     {
@@ -20,7 +54,8 @@ public sealed class GameMovement : IMovementDriver
     public const int LowerReserveCells = 4;
 
     public static bool Blocked(int horizontal, int vertical, BoundaryDistances solid,
-        BoundaryDistances world, Vector2 velocity, float reserveScale = 1f)
+        BoundaryDistances world, Vector2 velocity, float reserveScale = 1f, bool ordinaryHorizontal = false,
+        bool ordinaryUp = false)
     {
         float horizontalReserve = Math.Max(HorizontalReserveCells * 16f,
             Math.Abs(velocity.X) * 60f * 1.2f) +
@@ -30,11 +65,13 @@ public sealed class GameMovement : IMovementDriver
             5f * 16f + Math.Max(0f, -velocity.Y) * 18f;
         horizontalReserve *= reserveScale;
         upperReserve *= reserveScale;
-        return horizontal < 0 && (solid.Left <= horizontalReserve ||
+        float wallReserve = ordinaryHorizontal ? Math.Max(1f, horizontal * velocity.X + 1f) : horizontalReserve;
+        float ceilingReserve = ordinaryUp ? Math.Max(1f, 1f - velocity.Y) : upperReserve;
+        return horizontal < 0 && (solid.Left <= wallReserve ||
                 world.Left <= horizontalReserve + GameSensor.WorldEdgeCells * 16f) ||
-            horizontal > 0 && (solid.Right <= horizontalReserve ||
+            horizontal > 0 && (solid.Right <= wallReserve ||
                 world.Right <= horizontalReserve + GameSensor.WorldEdgeCells * 16f) ||
-            vertical < 0 && (solid.Up <= upperReserve ||
+            vertical < 0 && (solid.Up <= ceilingReserve ||
                 world.Up <= upperReserve + GameSensor.WorldEdgeCells * 16f) ||
             vertical > 0 && (solid.Down <= LowerReserveCells * 16f * reserveScale ||
                 world.Down <= (LowerReserveCells + GameSensor.WorldEdgeCells) * 16f);
@@ -63,7 +100,9 @@ public sealed class GameMovement : IMovementDriver
         {
             if (x == 0 && y == 0) continue;
             if (y > 0 && (honey || honeyBelow)) continue;
-            if (Blocked(x, y, solid, world, player.velocity, reserveScale)) continue;
+            if (y < 0 && verticalSize == Magnitude.Small && !honey && !CanRiseWithJump(player)) continue;
+            if (Blocked(x, y, solid, world, player.velocity, reserveScale, horizontalSize == Magnitude.Small,
+                verticalSize == Magnitude.Small)) continue;
             bool horizontalHook = horizontalSize == Magnitude.Medium;
             bool verticalHook = y < 0 && verticalSize >= Magnitude.Medium;
             bool upMount = y < 0 && verticalSize == Magnitude.Large;
@@ -92,8 +131,14 @@ public sealed class GameMovement : IMovementDriver
         return options;
     }
 
+    private static bool CanRiseWithJump(Player player) =>
+        player.velocity.Y * player.gravDir <= 0f
+        || player.AnyExtraJumpUsable() || player.wingTime > 0f;
+
     private ulong _hookSequence;
     private ulong _jumpSequence;
+    internal bool CommitGrapple { get; init; }
+    internal bool GrappleActive => _autoHookActive;
     private bool _autoHookActive;
     private bool _hookHeld;
     private bool _jumpHeld;
@@ -101,6 +146,9 @@ public sealed class GameMovement : IMovementDriver
     private ulong _hookIssuedTick;
     private ulong _hookLatchedTick;
     private ulong _hookCooldownUntil;
+    private ulong _hookDeadline;
+    private int _hookProjectile = -1;
+    private int _hookIdentity;
     private Vector2 _hookTarget;
     private bool _autoMountActive;
     private int _autoMountType = MountID.None;
@@ -109,6 +157,60 @@ public sealed class GameMovement : IMovementDriver
     private bool _mountFallSeen;
     private ulong _mountStartTick;
     private ulong _upMountSequence;
+
+    internal static void PreventHoneyPlatformDrop(Player player)
+    {
+        if (!player.controlDown || player.honeyWet || player.ignoreWater || player.gravDir != 1
+            || player.waterWalk || player.waterWalk2 || !GameSensor.HoneyBelow(player).HasValue) return;
+        bool up = Collision.up, down = Collision.down;
+        try
+        {
+            var step = new Vector2(player.velocity.X, Math.Max(1, player.velocity.Y + player.gravity));
+            float catchY = Collision.TileCollision(player.position, step, player.width, player.height, false, false).Y;
+            if (catchY < step.Y && Collision.TileCollision(player.position, step,
+                player.width, player.height, true, true).Y > catchY)
+                player.controlDown = false;
+        }
+        finally { Collision.up = up; Collision.down = down; }
+    }
+
+    internal static void PreventHoneyEdgeDrop(Player player)
+    {
+        if (player.ignoreWater || player.honeyWet || player.waterWalk || player.waterWalk2
+            || player.velocity.Y != 0 || player.gravDir != 1 || player.grapCount > 0 || player.mount.Active) return;
+        int input = (player.controlRight ? 1 : 0) - (player.controlLeft ? 1 : 0);
+        float speed = player.velocity.X;
+        float slowdown = player.runSlowdown;
+        if (input == 0 && speed == 0 || slowdown <= 0) return;
+        float projectedSpeed = speed + input * player.runAcceleration;
+        bool up = Collision.up, down = Collision.down;
+        try
+        {
+            bool Supported(float offset) => Collision.TileCollision(player.position + new Vector2(offset, 0),
+                Vector2.UnitY, player.width, player.height, false, false).Y < 1f;
+            bool UnsafeStop(float vx)
+            {
+                float travel = vx + vx * Math.Abs(vx) / (2 * slowdown);
+                for (float offset = Math.Min(8, Math.Abs(travel)); offset > 0; offset = Math.Min(offset + 8, Math.Abs(travel)))
+                {
+                    float dx = Math.Sign(vx) * offset;
+                    if (!Supported(dx))
+                    {
+                        var footprint = player.Hitbox;
+                        footprint.Offset((int)Math.Round(dx), 0);
+                        if (GameSensor.HoneyBelow(player, footprint).HasValue) return true;
+                    }
+                    if (offset == Math.Abs(travel)) break;
+                }
+                return false;
+            }
+            if (!Supported(0) || !UnsafeStop(projectedSpeed)) return;
+            bool brake = speed != 0 && UnsafeStop(speed);
+            player.controlLeft = brake && speed > 0;
+            player.controlRight = brake && speed < 0;
+        }
+        finally { Collision.up = up; Collision.down = down; }
+    }
 
     public ActionResult Apply(Player player, DodgeIntent intent, CombatSnapshot snapshot)
     {
@@ -122,6 +224,12 @@ public sealed class GameMovement : IMovementDriver
         Magnitude horizontalSize = intent.HorizontalSize;
         Magnitude verticalSize = intent.VerticalSize;
         string reason = "";
+        if (vertical < 0 && verticalSize == Magnitude.Small && !honey && !CanRiseWithJump(player))
+        {
+            vertical = 0;
+            verticalSize = Magnitude.None;
+            reason = "jump unavailable in air";
+        }
         if (honey && vertical >= 0)
         {
             vertical = -1;
@@ -144,12 +252,12 @@ public sealed class GameMovement : IMovementDriver
         BoundaryDistances world = new(box.Left, Main.maxTilesX * 16f - box.Right,
             box.Top, Main.maxTilesY * 16f - box.Bottom);
 
-        if (Blocked(-1, 0, solid, world, player.velocity, reserve))
+        if (Blocked(-1, 0, solid, world, player.velocity, reserve, horizontalSize == Magnitude.Small))
             if (horizontal < 0) { horizontal = 0; reason = "left blocked"; }
-        if (Blocked(1, 0, solid, world, player.velocity, reserve))
+        if (Blocked(1, 0, solid, world, player.velocity, reserve, horizontalSize == Magnitude.Small))
             if (horizontal > 0) { horizontal = 0; reason = "right blocked"; }
 
-        if (Blocked(0, -1, solid, world, player.velocity, reserve))
+        if (Blocked(0, -1, solid, world, player.velocity, reserve, ordinaryUp: verticalSize == Magnitude.Small))
         {
             if (vertical < 0) { vertical = 0; reason = "upper boundary"; }
         }
@@ -196,6 +304,7 @@ public sealed class GameMovement : IMovementDriver
         bool verticalHook = vertical < 0 && verticalSize >= Magnitude.Medium &&
             !_autoMountActive && (_autoHookActive || player.velocity.Y > -MountEntrySpeed);
         bool wantHook = !downMount && (horizontalHook || verticalHook);
+        bool grappleEnded = CommitGrapple && TrackGrapple(player);
         bool hookJump = _autoHookActive && _hookLatchedTick > 0 &&
             player.grapCount > 0 && Main.GameUpdateCount > _hookLatchedTick;
         bool hookFinished = _autoHookActive && _hookLatchedTick > 0 && player.grapCount == 0;
@@ -204,9 +313,10 @@ public sealed class GameMovement : IMovementDriver
             _hookLatchedTick = Main.GameUpdateCount;
             _jumpHeld = false;
             reason = "grapple latched";
+            if (CommitGrapple) LogGrapple("latched");
         }
         if (hookFinished) FinishAutoHook();
-        else if (_autoHookActive && _hookLatchedTick == 0 &&
+        else if (!CommitGrapple && _autoHookActive && _hookLatchedTick == 0 &&
             (!wantHook || Main.GameUpdateCount - _hookIssuedTick >= 45))
         {
             Release(player);
@@ -215,13 +325,14 @@ public sealed class GameMovement : IMovementDriver
         if (player.grapCount > 0 && !_autoHookActive)
             return new ActionResult(intent, DodgeIntent.Idle, "manual grapple");
 
-        if (wantHook && !_autoHookActive && !hookFinished && player.grapCount == 0 &&
+        if (wantHook && !_autoHookActive && !hookFinished && !grappleEnded && player.grapCount == 0 &&
             Main.GameUpdateCount >= _hookCooldownUntil && _hookSequence != snapshot.Sequence)
         {
             _hookSequence = snapshot.Sequence;
             if (snapshot.HasHook && TrySelectedHookPoint(player, plannedHook,
                 horizontalHook ? horizontal : 0, verticalHook ? vertical : 0,
-                horizontalHook && !verticalHook, out Vector2 hook))
+                horizontalHook && !verticalHook, out Vector2 hook)
+                && (!CommitGrapple || CanCommitGrapple(player, hook)))
             {
                 _autoHookActive = true;
                 _hookIssuedTick = Main.GameUpdateCount;
@@ -233,6 +344,7 @@ public sealed class GameMovement : IMovementDriver
                 player.controlHook = true;
                 _hookHeld = true;
                 reason = "grapple";
+                if (CommitGrapple) LogGrapple("issued");
             }
             else
             {
@@ -243,8 +355,8 @@ public sealed class GameMovement : IMovementDriver
         }
         else if (_autoHookActive && player.grapCount == 0)
         {
-            reason = "grapple";
-            _hookHeld = !_hookHeld;
+            reason = CommitGrapple ? "grapple in flight" : "grapple";
+            _hookHeld = !CommitGrapple && !_hookHeld;
             player.controlHook = _hookHeld;
             if (_hookHeld)
             {
@@ -258,6 +370,7 @@ public sealed class GameMovement : IMovementDriver
             player.controlHook = false;
             player.releaseJump = true;
             reason = "grapple jump cancel";
+            if (CommitGrapple) LogGrapple("jump_cancel");
         }
         if (wantHook && !_autoHookActive && !hookFinished &&
             (horizontalSize == Magnitude.Medium || verticalSize >= Magnitude.Medium))
@@ -320,7 +433,9 @@ public sealed class GameMovement : IMovementDriver
         float jump = Math.Max(Player.jumpSpeed + player.jumpSpeedBoost, Math.Max(0, -player.velocity.Y));
         float verticalReach = vertical < 0 ? jump * Player.jumpHeight + jump * jump / (2 * Math.Max(.01f, player.gravity)) + 16
             : Math.Max(16, Math.Abs(player.velocity.Y) * 12 + 16);
-        bool Allowed(float x, float y) => policy.BoundsAllowed(ControlBehavior.Dodge, x / 16, y / 16, player.width / 16f, player.height / 16f);
+        var origin = (player.position.X / 16, player.position.Y / 16);
+        bool Allowed(float x, float y) => policy.BoundsAllowed(ControlBehavior.Dodge, x / 16, y / 16, player.width / 16f, player.height / 16f,
+            returningFrom: origin);
         return Allowed(player.position.X + horizontal * horizontalReach, player.position.Y + vertical * verticalReach)
             && (hook is not Vector2 target || Allowed(target.X - player.width / 2f, target.Y - player.height / 2f));
     }
@@ -357,20 +472,85 @@ public sealed class GameMovement : IMovementDriver
         _jumpTicks = 0;
         DismountAuto(player);
         if (!_autoHookActive) return;
-        if (_hookLatchedTick > 0 && player.grapCount > 0)
-        {
-            player.releaseJump = true;
-            player.controlJump = true;
-        }
-        else player.RemoveAllGrapplingHooks();
+        if (CommitGrapple) LogGrapple("controller_released");
         FinishAutoHook();
     }
+
+    private bool CanCommitGrapple(Player player, Vector2 anchor)
+    {
+        Item item = player.QuickGrapple_GetItemToUse();
+        if (item == null || player.gravDir != 1f || item.shootSpeed <= 0f) return false;
+        if (FindOwnedHook(player.whoAmI) >= 0) return false;
+        Vector2 delta = anchor - player.Center;
+        float distance = delta.Length();
+        Vector2 direction = delta / distance;
+        int x = (int)(anchor.X / 16), y = (int)(anchor.Y / 16);
+        for (float step = 4; step < distance; step += 4)
+        {
+            Vector2 point = player.Center + direction * step;
+            int tx = (int)(point.X / 16), ty = (int)(point.Y / 16);
+            if (tx == x && ty == y) break;
+            if (!WorldGen.InWorld(tx, ty, 2)) return false;
+            Tile tile = Main.tile[tx, ty];
+            if (tile.HasUnactuatedTile && (Main.tileSolid[tile.TileType] || tile.TileType == TileID.MinecartTrack))
+                return false;
+        }
+        _hookDeadline = Main.GameUpdateCount + (ulong)Math.Clamp(MathF.Ceiling(distance / item.shootSpeed) + 6, 8, 180);
+        return true;
+    }
+
+    private bool TrackGrapple(Player player)
+    {
+        if (!_autoHookActive || _hookLatchedTick != 0) return false;
+        if (_hookProjectile < 0)
+        {
+            int slot = FindOwnedHook(player.whoAmI);
+            if (slot >= 0)
+            {
+                _hookProjectile = slot;
+                _hookIdentity = Main.projectile[slot].identity;
+                LogGrapple("spawned");
+            }
+        }
+        Projectile hook = TrackedHook(player);
+        if (hook?.ai[0] == 2f || player.grapCount > 0) return false;
+        string failed = hook?.ai[0] == 1f ? "retracting"
+            : hook == null && _hookProjectile >= 0 ? "disappeared"
+            : hook == null && Main.GameUpdateCount - _hookIssuedTick >= 3 ? "spawn_rejected"
+            : Main.GameUpdateCount >= _hookDeadline ? "timed_out" : null;
+        if (failed == null) return false;
+        LogGrapple(failed);
+        FinishAutoHook();
+        return true;
+    }
+
+    private static int FindOwnedHook(int owner)
+    {
+        for (int i = 0; i < Main.projectile.Length; i++)
+            if (IsOwnedHook(Main.projectile[i], owner)) return i;
+        return -1;
+    }
+
+    private static bool IsOwnedHook(Projectile hook, int owner) =>
+        hook.active && hook.owner == owner && Main.projHook[hook.type];
+
+    private Projectile TrackedHook(Player player)
+    {
+        if (_hookProjectile < 0) return null;
+        Projectile hook = Main.projectile[_hookProjectile];
+        return IsOwnedHook(hook, player.whoAmI) && hook.identity == _hookIdentity ? hook : null;
+    }
+
+    private void LogGrapple(string state) => global::TerraBlind.DiagLog.Write(
+        $"[pvp-grapple] attempt={_hookIssuedTick} state={state} anchor={_hookTarget} projectile={_hookProjectile}:{_hookIdentity}");
 
     private void FinishAutoHook()
     {
         _autoHookActive = false;
         _hookHeld = false;
         _hookLatchedTick = 0;
+        _hookProjectile = -1;
+        _hookIdentity = 0;
         _hookCooldownUntil = Main.GameUpdateCount + 2;
     }
 

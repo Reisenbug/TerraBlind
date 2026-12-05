@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -15,6 +16,7 @@ namespace TerraBlind;
 
 internal static class AgentImages
 {
+    internal static bool ReturnsImage(string name) => name is "terrain_map" or "ui_snapshot";
     static readonly ConcurrentDictionary<string, byte[]> images = new();
     static readonly ConcurrentQueue<string> order = new();
     internal static string Register(byte[] png)
@@ -115,11 +117,13 @@ public sealed class CodexAgent : IDisposable
     readonly Func<string, string, CodexConnection> _connect;
     CodexConnection _rpc;
     string _thread, _signature;
+    internal string SessionDirectory { get; set; }
     volatile string _activeTurn;
     internal bool HasActiveTurn => _activeTurn != null;
     JsonObject _usage;
     JsonObject _goal;
     readonly object _goalGate = new();
+    internal bool HasActiveManagedGoal { get { lock (_goalGate) return _goal?["status"]?.ToString() == "active"; } }
     string _goalRequest;
     string _deliveredGoal;
     int _deliveredGoalRevision = -1;
@@ -138,6 +142,7 @@ public sealed class CodexAgent : IDisposable
     }
     long GoalTokens => Math.Max(0, (_usage?["total"]?["totalTokens"]?.GetValue<long>() ?? 0) - _goalTokenBaseline);
     public JsonObject TokenUsage => (JsonObject)_usage?.DeepClone();
+    static bool MeasureGoal => Environment.GetEnvironmentVariable("TB_MEASURE_GOAL") == "1";
     public int UsageUpdates { get; private set; }
     public int TurnsStarted { get; private set; }
     public int ContextRevision { get; private set; }
@@ -268,20 +273,101 @@ public sealed class CodexAgent : IDisposable
 
     public CodexAgent(Func<string, string, CodexConnection> connect = null) => _connect = connect ?? Launch;
 
+    internal async Task<string> CheckLogin(string executable, string cwd, bool chinese, CancellationToken token)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(15));
+        bool started = false;
+        try
+        {
+            using var rpc = _connect(executable, cwd);
+            started = true;
+            bool loggedIn = await ReadAccount(rpc, deadline.Token).ConfigureAwait(false);
+            return loggedIn
+                ? (chinese ? "Codex 启动成功，账号已登录。" : "Codex started. You are signed in.")
+                : (chinese ? "Codex 尚未登录。请运行 codex login。" : "Codex is signed out. Run codex login.");
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        { return chinese ? "Codex 启动检查超时。" : "The Codex startup check timed out."; }
+        catch (OperationCanceledException) { return ""; }
+        catch (Exception error) when (error is System.ComponentModel.Win32Exception or IOException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            return started
+                ? (chinese ? "无法读取 Codex 登录状态，请检查 CLI 版本。" : "Could not read Codex login status. Check the CLI version.")
+                : (chinese ? "无法启动 Codex，请检查 CLI 安装和路径。" : "Could not start Codex. Check its installation and path.");
+        }
+    }
+
+    static async Task<bool> ReadAccount(CodexConnection rpc, CancellationToken token)
+    {
+        await rpc.Request("initialize", new JsonObject
+        {
+            ["clientInfo"] = new JsonObject { ["name"] = "terrablind", ["title"] = "TerraBlind", ["version"] = "1.0" },
+            ["capabilities"] = new JsonObject { ["experimentalApi"] = true }
+        }, token).ConfigureAwait(false);
+        await rpc.Send(new JsonObject { ["method"] = "initialized" }, token).ConfigureAwait(false);
+        var account = await rpc.Request("account/read", new JsonObject { ["refreshToken"] = false }, token).ConfigureAwait(false);
+        return account["account"] != null;
+    }
+
     public static string ResolveExecutable(string configured)
     {
         configured = string.IsNullOrWhiteSpace(configured) ? "codex" : configured.Trim();
-        if (configured != "codex") return configured;
+        bool windows = OperatingSystem.IsWindows();
+        if (configured != "codex")
+            return windows && IsWindowsNpmLauncher(configured)
+                ? WindowsNpmExecutable(configured, RuntimeInformation.OSArchitecture)
+                    ?? throw new FileNotFoundException("Could not find the Windows Codex binary for the npm launcher.")
+                : configured;
         string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         string[] known = { Environment.GetEnvironmentVariable("CODEX_HUD_CODEX_BIN"),
             Path.Combine(home, ".npm-global", "bin", "codex"), "/opt/homebrew/bin/codex", "/usr/local/bin/codex" };
-        foreach (string path in known) if (!string.IsNullOrEmpty(path) && File.Exists(path)) return NpmNativeExecutable(path);
+        foreach (string path in known)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) continue;
+            if (windows && IsWindowsNpmLauncher(path))
+            {
+                if (WindowsNpmExecutable(path, RuntimeInformation.OSArchitecture) is { } binary) return binary;
+                continue;
+            }
+            return NpmNativeExecutable(path);
+        }
         foreach (string directory in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))
         {
-            string path = Path.Combine(directory, OperatingSystem.IsWindows() ? "codex.exe" : "codex");
+            string path = Path.Combine(directory, windows ? "codex.exe" : "codex");
             if (File.Exists(path)) return NpmNativeExecutable(path);
+            if (windows && WindowsNpmExecutable(Path.Combine(directory, "codex.cmd"), RuntimeInformation.OSArchitecture) is { } binary)
+                return binary;
         }
+        if (windows && Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData) is { Length: > 0 } appData
+            && WindowsNpmExecutable(Path.Combine(appData, "npm", "codex.cmd"), RuntimeInformation.OSArchitecture) is { } installed)
+            return installed;
         throw new InvalidOperationException("未找到 Codex。请先安装并执行 codex login，或填写 Codex 可执行文件路径。");
+    }
+
+    static bool IsWindowsNpmLauncher(string path) => string.Equals(Path.GetFileName(path), "codex.cmd", StringComparison.OrdinalIgnoreCase);
+
+    internal static string WindowsNpmExecutable(string launcher, Architecture architecture)
+    {
+        if (!File.Exists(launcher)) return null;
+        string packages = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(launcher)), "node_modules", "@openai");
+        string root = Path.Combine(packages, "codex");
+        string Find(string platform, string target)
+        {
+            string relative = Path.Combine("vendor", target, "bin", "codex.exe");
+            foreach (string directory in new[] { Path.Combine(root, "node_modules", "@openai", platform), Path.Combine(packages, platform), root })
+            {
+                string path = Path.Combine(directory, relative);
+                if (File.Exists(path)) return path;
+            }
+            return null;
+        }
+        return architecture switch
+        {
+            Architecture.X64 => Find("codex-win32-x64", "x86_64-pc-windows-msvc"),
+            Architecture.Arm64 => Find("codex-win32-arm64", "aarch64-pc-windows-msvc") ?? Find("codex-win32-x64", "x86_64-pc-windows-msvc"),
+            _ => null
+        };
     }
 
     internal static string NpmNativeExecutable(string launcher)
@@ -298,23 +384,7 @@ public sealed class CodexAgent : IDisposable
     static CodexConnection Launch(string executable, string cwd)
     {
         Directory.CreateDirectory(cwd);
-        var start = new ProcessStartInfo(ResolveExecutable(executable))
-        {
-            WorkingDirectory = cwd, UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
-            StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = Encoding.UTF8
-        };
-        start.ArgumentList.Add("app-server"); start.ArgumentList.Add("--listen"); start.ArgumentList.Add("stdio://");
-        start.ArgumentList.Add("-c"); start.ArgumentList.Add("features.goals=true");
-        foreach (string feature in new[] { "shell_tool", "unified_exec", "plugins", "apps", "multi_agent", "multi_agent_v2", "memories",
-            "memory_tool", "code_mode", "view_image", "skill_search" })
-        { start.ArgumentList.Add("-c"); start.ArgumentList.Add($"features.{feature}=false"); }
-        start.ArgumentList.Add("-c"); start.ArgumentList.Add("features.skip_host_skill_discovery=true");
-        start.ArgumentList.Add("-c"); start.ArgumentList.Add("skills.include_instructions=false");
-        start.ArgumentList.Add("-c"); start.ArgumentList.Add("project_doc_max_bytes=0");
-        start.ArgumentList.Add("-c"); start.ArgumentList.Add("web_search=\"disabled\"");
-        if (!OperatingSystem.IsWindows()) start.Environment["PATH"] = (start.Environment["PATH"] ?? "") + ":/usr/local/bin:/opt/homebrew/bin";
-        ApplySystemProxy(start, HttpClient.DefaultProxy);
+        var start = StartInfo(executable, cwd);
         var process = Process.Start(start) ?? throw new IOException("无法启动 Codex。");
         _ = process.StandardError.ReadToEndAsync().ContinueWith(errors =>
         {
@@ -330,6 +400,28 @@ public sealed class CodexAgent : IDisposable
             try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
             process.Dispose();
         });
+    }
+
+    internal static ProcessStartInfo StartInfo(string executable, string cwd)
+    {
+        var start = new ProcessStartInfo(ResolveExecutable(executable))
+        {
+            WorkingDirectory = cwd, UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = Encoding.UTF8
+        };
+        start.ArgumentList.Add("app-server"); start.ArgumentList.Add("--listen"); start.ArgumentList.Add("stdio://");
+        start.ArgumentList.Add("-c"); start.ArgumentList.Add("features.goals=true");
+        foreach (string feature in new[] { "hooks", "shell_tool", "unified_exec", "plugins", "apps", "multi_agent", "multi_agent_v2", "memories",
+            "memory_tool", "code_mode", "view_image", "skill_search" })
+        { start.ArgumentList.Add("-c"); start.ArgumentList.Add($"features.{feature}=false"); }
+        start.ArgumentList.Add("-c"); start.ArgumentList.Add("features.skip_host_skill_discovery=true");
+        start.ArgumentList.Add("-c"); start.ArgumentList.Add("skills.include_instructions=false");
+        start.ArgumentList.Add("-c"); start.ArgumentList.Add("project_doc_max_bytes=0");
+        start.ArgumentList.Add("-c"); start.ArgumentList.Add("web_search=\"disabled\"");
+        if (!OperatingSystem.IsWindows()) start.Environment["PATH"] = (start.Environment["PATH"] ?? "") + ":/usr/local/bin:/opt/homebrew/bin";
+        ApplySystemProxy(start, HttpClient.DefaultProxy);
+        return start;
     }
 
     internal static void ApplySystemProxy(ProcessStartInfo start, IWebProxy proxy)
@@ -361,14 +453,7 @@ public sealed class CodexAgent : IDisposable
         deadline.CancelAfter(TimeSpan.FromSeconds(30));
         try
         {
-            await _rpc.Request("initialize", new JsonObject
-            {
-                ["clientInfo"] = new JsonObject { ["name"] = "terrablind", ["title"] = "TerraBlind", ["version"] = "1.0" },
-                ["capabilities"] = new JsonObject { ["experimentalApi"] = true }
-            }, deadline.Token);
-            await _rpc.Send(new JsonObject { ["method"] = "initialized" }, deadline.Token);
-            var account = await _rpc.Request("account/read", new JsonObject { ["refreshToken"] = false }, deadline.Token);
-            if (account["account"] == null) throw new InvalidOperationException("Codex 尚未登录，请在终端执行 codex login。");
+            if (!await ReadAccount(_rpc, deadline.Token)) throw new InvalidOperationException("Codex 尚未登录，请在终端执行 codex login。");
             var config = await _rpc.Request("config/read", new JsonObject { ["includeLayers"] = false }, deadline.Token);
             var overrides = new JsonObject();
             overrides["features.goals"] = false;
@@ -382,15 +467,19 @@ public sealed class CodexAgent : IDisposable
                 string description = function["description"]?.ToString() ?? "";
                 if (function["name"]?.ToString() is "get_state" or "game_api" or "run_script" or "ask")
                     description = "返回JSON文本(string)；外层访问字段先JSON.parse。\n" + description;
-                if (function["name"]?.ToString() == "terrain_map")
-                    description = "Codex exec返回字符串：JSON元数据后换行接data:image/图片URI。显示方式：const r=await tools.terrain_map(参数); const i=r.indexOf('\\ndata:image/'); if(i>=0){text(r.slice(0,i));image(r.slice(i+1).trim());}else text(r);\n" + description;
+                string name = function["name"]?.ToString();
+                if (AgentImages.ReturnsImage(name))
+                    description = "Codex exec返回字符串：JSON元数据后换行接data:image/图片URI。显示方式：const r=await tools." + name
+                        + "(参数); const i=r.indexOf('\\ndata:image/'); if(i>=0){text(r.slice(0,i));image(r.slice(i+1).trim());}else text(r);\n" + description;
                 dynamicTools.Add(new JsonObject { ["type"] = "function", ["name"] = function["name"].DeepClone(),
                     ["description"] = description,
                     ["inputSchema"] = function["parameters"].DeepClone() });
             }
+            string checkpoint = SessionDirectory == null ? null : Path.Combine(SessionDirectory, managedGoal ? "goal-thread" : "chat-thread");
+            string saved = checkpoint != null && File.Exists(checkpoint) ? File.ReadAllText(checkpoint).Trim() : null;
             var args = new JsonObject
             {
-                ["cwd"] = cwd, ["ephemeral"] = !managedGoal, ["environments"] = new JsonArray(),
+                ["cwd"] = cwd, ["ephemeral"] = !managedGoal && checkpoint == null, ["environments"] = new JsonArray(),
                 ["approvalPolicy"] = "never", ["sandbox"] = "read-only", ["serviceTier"] = "fast", ["baseInstructions"] = system,
                 ["developerInstructions"] = "这是 Terraria 游戏会话。只用宿主提供的游戏工具完成任务，通过 ask 向玩家提问。允许通过 script_program 编写和修改游戏行为 JavaScript，通过 run_script 执行；遵守宿主提供的脚本接口和当前任务授权。不要修改模组源码、直接读写文件或使用终端。"
                     + "外层Codex exec与游戏run_script是两个执行环境：外层只有注册的tools函数，get_state/game_api/run_script返回JSON字符串。例：const s=JSON.parse(await tools.get_state({})); text(s.player.hp); 不要把字符串当对象。"
@@ -398,18 +487,43 @@ public sealed class CodexAgent : IDisposable
                 ["dynamicTools"] = dynamicTools, ["config"] = overrides
             };
             if (!string.IsNullOrWhiteSpace(model)) args["model"] = model;
-            var thread = await _rpc.Request("thread/start", args, deadline.Token);
+            if (MeasureGoal)
+                DiagLog.Write("[agent-measure-setup] " + new JsonObject
+                {
+                    ["system"] = system, ["developer"] = args["developerInstructions"].DeepClone(),
+                    ["tools"] = dynamicTools.DeepClone()
+                }.ToJsonString());
+            JsonObject thread;
+            if (!string.IsNullOrEmpty(saved))
+            {
+                var resume = (JsonObject)args.DeepClone();
+                foreach (string key in new[] { "ephemeral", "environments", "dynamicTools" }) resume.Remove(key);
+                resume["threadId"] = saved;
+                resume["excludeTurns"] = true;
+                thread = await _rpc.Request("thread/resume", resume, deadline.Token);
+            }
+            else thread = await _rpc.Request("thread/start", args, deadline.Token);
             _thread = thread["thread"]?["id"]?.GetValue<string>() ?? throw new IOException("Codex 没有返回会话编号。");
-            DiagLog.Write($"[agent-thread] id={_thread} model={thread["model"]} service_tier={thread["serviceTier"]} instruction_sources={thread["instructionSources"]?.AsArray().Count ?? 0}");
+            if (checkpoint != null && _thread != saved) WriteSessionFile(checkpoint, _thread);
+            DiagLog.Write($"[agent-thread] id={_thread} resumed={!string.IsNullOrEmpty(saved)} model={thread["model"]} service_tier={thread["serviceTier"]} instruction_sources={thread["instructionSources"]?.AsArray().Count ?? 0}");
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         { Dispose(); throw new TimeoutException("Codex 初始化超时。"); }
         catch { Dispose(); throw; }
     }
 
+    internal static void WriteSessionFile(string path, string contents)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path));
+        string temp = path + ".tmp";
+        File.WriteAllText(temp, contents);
+        File.Move(temp, path, overwrite: true);
+    }
+
     public async Task RunAsync(string input, string executable, string cwd, string model, string system, JsonArray tools,
         Func<string, JsonObject, CancellationToken, Task<string>> execute, Action<string> say, CancellationToken token,
-        JsonObject goalOptions = null, Func<Task<string>> refreshContext = null, Func<Task<bool>> canCompact = null)
+        JsonObject goalOptions = null, Func<Task<string>> refreshContext = null, Func<Task<bool>> canCompact = null,
+        Func<Task<bool>> canStartCompaction = null, Func<bool> proposalAccepted = null)
     {
         string turn = null;
         var elapsed = Stopwatch.StartNew();
@@ -422,8 +536,17 @@ public sealed class CodexAgent : IDisposable
             {
                 if (_goalRequest != goalOptions["request"]?.ToString())
                 {
+                    bool rejoin = goalOptions["resume_previous"]?.GetValue<bool>() == true;
+                    if (rejoin)
+                    {
+                        await ReadGoal(token);
+                        if (_goal?["status"]?.ToString() is "complete" or "budgetLimited" or "usageLimited")
+                            throw new InvalidOperationException("The previous goal is " + _goal["status"] + ".");
+                    }
                     var args = new JsonObject { ["objective"] = goalOptions["objective"]?.DeepClone(), ["status"] = "active", ["origin"] = "user" };
                     if (goalOptions["tokenBudget"] != null) args["tokenBudget"] = goalOptions["tokenBudget"].DeepClone();
+                    if (rejoin && _goal?["objective"]?.ToString() == goalOptions["objective"]?.ToString())
+                    { args.Remove("objective"); args.Remove("tokenBudget"); }
                     if (_goal == null || _goal["objective"]?.ToString() != goalOptions["objective"]?.ToString()
                         || _goal["status"]?.ToString() == "complete")
                         _goalTokenBaseline = _usage?["total"]?["totalTokens"]?.GetValue<long>() ?? 0;
@@ -434,6 +557,7 @@ public sealed class CodexAgent : IDisposable
                 if (_goal?["status"]?.ToString() != "active") throw new InvalidOperationException("Codex目标当前不是active：" + _goal?["status"]);
                 input += GoalNotice();
             }
+            if (MeasureGoal) DiagLog.Write("[agent-measure-input] " + JsonValue.Create(input).ToJsonString());
             var started = await _rpc.Request("turn/start", new JsonObject
             {
                 ["threadId"] = _thread, ["effort"] = goalOptions == null ? "low" : "medium",
@@ -468,6 +592,7 @@ public sealed class CodexAgent : IDisposable
                         await Tool(message, tools, execute, token);
                         lastToolFinished = elapsed.ElapsedMilliseconds;
                         DiagLog.Write($"[agent-timing] phase=tool_returned turn={turn} tool={args["tool"]} elapsed_ms={lastToolFinished} tool_ms={lastToolFinished - toolStarted}");
+                        if (proposalAccepted?.Invoke() == true) return;
                     }
                     else await _rpc.Send(new JsonObject { ["id"] = message["id"].DeepClone(),
                         ["error"] = new JsonObject { ["code"] = -32601, ["message"] = "该游戏会话不支持此请求。" } }, token);
@@ -490,7 +615,8 @@ public sealed class CodexAgent : IDisposable
                         throw new GoalBudgetExceededException();
                     }
                     if (goalOptions != null && canCompact != null
-                        && usage["last"]?["inputTokens"]?.GetValue<int>() >= compactAtInput && await canCompact())
+                        && usage["last"]?["inputTokens"]?.GetValue<int>() >= compactAtInput
+                        && await (canStartCompaction ?? canCompact)())
                     {
                         DiagLog.Write("[agent_context_compaction] status=handoff background_action=true");
                         await Interrupt(turn);
@@ -590,7 +716,7 @@ public sealed class CodexAgent : IDisposable
             {
                 var result = JsonNode.Parse(output);
                 success = !AgentTools.Rejected(result as JsonObject);
-                if (success && name == "terrain_map") image = AgentImages.Take(result);
+                if (success && AgentImages.ReturnsImage(name)) image = AgentImages.Take(result);
                 output = AgentModelOutput.Project(name, result)?.ToJsonString(AgentTools.ModelJson) ?? "null";
             }
             catch (System.Text.Json.JsonException) { }
@@ -598,6 +724,13 @@ public sealed class CodexAgent : IDisposable
         catch (OperationCanceledException) { throw; }
         catch (Exception ex) { success = false; output = new JsonObject { ["error"] = ex.Message }.ToJsonString(AgentTools.ModelJson); }
         DiagLog.Write($"[agent-model-output] tool={request["params"]?["tool"]} chars={output.Length} success={success}");
+        if (MeasureGoal)
+            DiagLog.Write("[agent-measure-tool] " + new JsonObject
+            {
+                ["tool"] = request["params"]?["tool"]?.DeepClone(),
+                ["arguments"] = request["params"]?["arguments"]?.DeepClone(),
+                ["output"] = output, ["has_image"] = image != null
+            }.ToJsonString());
         var content = new JsonArray(new JsonObject { ["type"] = "inputText", ["text"] = output });
         if (image != null) content.Add(new JsonObject { ["type"] = "inputImage", ["imageUrl"] = image });
         await _rpc.Send(new JsonObject { ["id"] = request["id"].DeepClone(), ["result"] = new JsonObject

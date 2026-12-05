@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using Terraria;
+using Terraria.ID;
 
 namespace TerraBlind
 {
@@ -174,6 +175,73 @@ namespace TerraBlind
 			return false;
 		}
 
+		static NPC RecentContactThreat(Player player)
+		{
+			var damage = AgentTools.LastDamage;
+			var attacker = damage?["attacker"];
+			if (attacker?["via"]?.ToString() != "contact"
+				|| (long)Main.GameUpdateCount - (damage["tick"]?.GetValue<long>() ?? -1000) > 40)
+				return null;
+			int index = attacker["npc_index"]?.GetValue<int>() ?? -1;
+			if (index < 0 || index >= Main.maxNPCs) return null;
+			var npc = Main.npc[index];
+			if (!Hostile(npc) || npc.boss || BossPart(npc.type) || DodgeOnlyPart(npc.type)
+				|| npc.type != attacker["npc_type"]?.GetValue<int>()
+				|| Microsoft.Xna.Framework.Vector2.DistanceSquared(npc.Center, player.Center) > 64 * 64
+				|| !CombatLoadout.CanUse(player, player.HeldItem)
+				|| !FightCoordinator.CanHitTarget(player, player.HeldItem, npc.Center))
+				return null;
+			return npc;
+		}
+
+		static NPC ImminentContactThreat(Player player)
+		{
+			if (!CombatLoadout.CanUse(player, player.HeldItem)) return null;
+			NPC best = null;
+			int earliest = 12;
+			for (int i = 0; i < Main.maxNPCs; i++)
+			{
+				var npc = Main.npc[i];
+				if (!Hostile(npc) || npc.damage <= 0 || npc.boss || BossPart(npc.type) || DestroyerSegment(npc.type)
+					|| DodgeOnlyPart(npc.type) || !FightCoordinator.TempleTargetAllowed(player, npc)) continue;
+				var offset = npc.Center - player.Center;
+				if (offset.LengthSquared() > 128 * 128) continue;
+				var velocity = npc.velocity - player.velocity;
+				for (int frame = 0; frame < earliest; frame++)
+				{
+					var relative = offset + velocity * frame;
+					if (System.Math.Abs(relative.X) > (player.width + npc.width) * .5f
+						|| System.Math.Abs(relative.Y) > (player.height + npc.height) * .5f) continue;
+					if (FightCoordinator.CanHitTarget(player, player.HeldItem, npc.Center))
+					{ best = npc; earliest = frame; }
+					break;
+				}
+			}
+			return best;
+		}
+
+		static NPC ApproachingContactThreat(Player player)
+		{
+			Item weapon = player.HeldItem;
+			if (!CombatLoadout.CanUse(player, weapon) || player.itemAnimation != 0) return null;
+			NPC best = null;
+			float bestDistance = 144f * 144f;
+			for (int i = 0; i < Main.maxNPCs; i++)
+			{
+				var npc = Main.npc[i];
+				if (!Hostile(npc) || npc.damage <= 0 || npc.boss || BossPart(npc.type) ||
+					DestroyerSegment(npc.type) || DodgeOnlyPart(npc.type)) continue;
+				var offset = npc.Center - player.Center;
+				float distance = offset.LengthSquared();
+				if (distance >= bestDistance || Microsoft.Xna.Framework.Vector2.Dot(offset, npc.velocity - player.velocity) >= 0
+					|| !FightCoordinator.TempleTargetAllowed(player, npc)
+					|| !FightCoordinator.CanHitTarget(player, weapon, Aim(player, npc, weapon))) continue;
+				best = npc;
+				bestDistance = distance;
+			}
+			return best;
+		}
+
 		public static void Tick()
 		{
 			AimTarget = null;
@@ -181,26 +249,41 @@ namespace TerraBlind
 			var p = Main.LocalPlayer;
 			if (p == null || !p.active || p.dead || Manual.On) { Release(); return; }
 			if (FightCoordinator.HoldingFallProtection(p)) { Last = "fall protection"; return; }
-			if (BossOnField())
+			bool bossFight = BossOnField();
+			if (bossFight && (!Main.playerInventory || NativeAgent.Processing)
+				&& (p.statLife < p.statLifeMax2 * 0.5f || p.lavaWet)) p.QuickHeal();
+			var contactThreat = bossFight ? RecentContactThreat(p) ?? ImminentContactThreat(p) ?? ApproachingContactThreat(p) : null;
+			if (bossFight && contactThreat == null)
 			{
 				if (Dodge.TryAttackBoss(p, out var bossAim))
 				{
 					AimTarget = bossAim;
-					Last = "boss attack";
+					Last = Dodge.AttackState;
+					return;
 				}
-				return;
+				Last = Dodge.AttackState;
+				if (Last != "no firing solution" || p.HeldItem.shoot <= ProjectileID.None) return;
 			}
-			Dodge.EndBossAttack(p);
+			else if (!bossFight) Dodge.EndBossAttack(p);
 
-			int slot = CombatLoadout.Select(p);
+			int slot = bossFight ? p.selectedItem : CombatLoadout.Select(p);
 			if (slot < 0) { Last = "no weapon"; Release(); return; }
-			int n = Worst(p, p.inventory[slot], out int tcx, out int tcy, out int dist);
-			if (n < 0) { Last = "no enemies"; _target = -1; Release(); return; }
+			int tcx, tcy, dist;
+			int n;
+			if (contactThreat != null)
+			{
+				n = contactThreat.whoAmI;
+				tcx = (int)(contactThreat.Center.X / 16f); tcy = (int)(contactThreat.Center.Y / 16f);
+				dist = (int)(Microsoft.Xna.Framework.Vector2.Distance(p.Center, contactThreat.Center) / 16f);
+			}
+			else n = bossFight ? Pick(p, p.inventory[slot], false, out tcx, out tcy, out dist)
+				: Worst(p, p.inventory[slot], out tcx, out tcy, out dist);
+			if (n < 0) { if (!bossFight) Last = "no enemies"; _target = -1; Release(); return; }
 
 			// 【有目标就打,不问 Jev】。问的是"要不要停下赶路",boss 战里它对探测器和手答了 36% 的 Ignore,
 			// 武器就那么松着。boss 在场时连放置也打断:全程开火
-			bool bossFight = BossOnField();
-			_call = new CombatCall { Act = CombatAct.Fight, InterruptWork = bossFight, Confidence = 1f, Why = bossFight ? "boss present, just fight" : "enemy in range" };
+			_call = new CombatCall { Act = CombatAct.Fight, InterruptWork = bossFight, Confidence = 1f,
+				Why = contactThreat != null ? "nearby contact attacker" : bossFight ? "clear nearby threat while boss shot is blocked" : "enemy in range" };
 			string sig = "fight|" + n;
 			if (sig != _lastSig)
 			{
@@ -218,6 +301,8 @@ namespace TerraBlind
 			_target = n;
 
 			if (WorkBusy && !_call.InterruptWork) { Last = "placing, hold fire"; NoFire("在放置"); Release(); return; }
+			slot = CombatLoadout.ReadySlot(p, slot);
+			if (slot < 0) { Last = "waiting for a hotbar slot"; Release(); return; }
 			_noFire = "";
 
 			// 放置以外的持有者一律抢:寻路砸网砸罐、挖矿都能重来,挨打不能等
@@ -232,15 +317,20 @@ namespace TerraBlind
 
 			// 【自己按键,不走 ItemUseCoordinator】。那套是为挖和放做的:会把光标吸附到附近的 tile、
 			// 按挖掘距离判够不着。武器要的只是"对着这个坐标一直挥",怪那格通常是空气
-			if (slot >= 10) { Last = "weapon not in hotbar"; NoFire("武器不在热键栏"); return; }
 			p.selectedItem = slot;
 			Main.SmartCursorWanted_Mouse = false;
 			var aim = Aim(p, Main.npc[n], p.inventory[slot]);
 			AimTarget = aim;
 			Cursor.AimPx(aim.X, aim.Y);
+			if (DiagLog.Trace && bossFight && p.HeldItem.shoot == ProjectileID.ThornChakram && p.itemAnimation == 0)
+				DiagLog.Trc($"[contact-shot] target={n} type={Main.npc[n].type} owned={p.ownedProjectileCounts[ProjectileID.ThornChakram]} "
+					+ $"release={p.releaseUseItem} delay={p.delayUseItem} time={p.itemTime} aim={aim}");
 			// 【看 itemAnimation 不看 itemTime】。itemTime 是整个使用周期(星怒要等星星落完),
 			// 拿它当条件就是挥一下等一轮。动画结束就能再挥,这才是连挥
-			if (p.itemAnimation == 0) p.controlUseItem = true;
+			if (p.HeldItem.shoot == ProjectileID.ThornChakram)
+				p.controlUseItem = p.itemAnimation == 0 && p.releaseUseItem
+					&& p.ownedProjectileCounts[ProjectileID.ThornChakram] == 0;
+			else if (p.itemAnimation == 0) p.controlUseItem = true;
 			// 【比的是上次记过的目标,不是 _target】。_target 在上面已经改成 n 了,拿它比永远相等
 			if (_loggedTarget != n || !_swinging)
 			{
@@ -253,7 +343,12 @@ namespace TerraBlind
 		}
 
 		internal static Microsoft.Xna.Framework.Vector2 Aim(Player p, NPC npc, Item weapon)
-			=> UseLead ? Lead(p, npc, ShotSpeed(p, weapon)) : npc.Center;
+		{
+			if (!UseLead || Terraria.ID.ContentSamples.ProjectilesByType.TryGetValue(weapon.shoot, out var projectile)
+				&& projectile.aiStyle is Terraria.ID.ProjAIStyleID.ShortSword or Terraria.ID.ProjAIStyleID.Spear)
+				return npc.Center;
+			return Lead(p, npc, ShotSpeed(p, weapon));
+		}
 
 		static float ShotSpeed(Player p, Item weapon)
 		{

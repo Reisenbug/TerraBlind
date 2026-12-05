@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -19,16 +20,29 @@ static class CodexTests
 
     public static async Task Run()
     {
+        var child = CodexAgent.StartInfo("/usr/bin/true", "/tmp");
+        Check(child.ArgumentList.Contains("features.hooks=false") && child.ArgumentList.Contains("features.goals=true")
+            && child.ArgumentList.Contains("features.plugins=false") && child.ArgumentList.Contains("project_doc_max_bytes=0"),
+            "game Codex inherited startup hooks or lost its isolated goal configuration");
+        foreach (bool loggedIn in new[] { true, false })
+        {
+            var checkServer = new Server { LoggedIn = loggedIn };
+            using var check = new CodexAgent((_, _) => checkServer.Connect());
+            string result = await check.CheckLogin("mock", "/tmp", false, default);
+            Check(result.Contains(loggedIn ? "signed in" : "codex login")
+                && checkServer.AccountReadsWithoutRefresh == 1 && checkServer.Threads == 0 && checkServer.Stopped,
+                "backend check did not limit itself to local login status");
+        }
+        using (var unavailable = new CodexAgent((_, _) => throw new System.ComponentModel.Win32Exception()))
+            Check((await unavailable.CheckLogin("mock", "/tmp", false, default)).Contains("installation and path"),
+                "backend check did not explain an unavailable CLI");
         await InputOptimizations();
         await InTurnCompaction();
         PreparationContexts();
         await GoalProtocol();
+        await ResumeSavedConversation();
         await NativeGoalProtocol();
-        await NativeExecutionSteering();
-        await NativeExecutionSteering(script: true);
-        await NativeExecutionSteering(preparedReview: true);
-        await NativeExecutionSteering(preparedReview: true, rejectSteer: true);
-        await NativeExecutionSteering(preparedReview: true, preparationOnly: true);
+        await VerifiedGoalWithOldYield();
         await NativeBackgroundReview();
         var launch = new System.Diagnostics.ProcessStartInfo();
         launch.Environment.Clear();
@@ -174,16 +188,40 @@ static class CodexTests
         }
         finally { native.Unload(); Config.I.AgentUseCodex = false; Config.I.AgentApiKey = "test-key"; }
         Console.WriteLine("PASS: NativeAgent routes through Codex without API key and closes connection on world unload");
-        native = new NativeAgent(); hosted = new Server();
+        await CombatSupervision();
+    }
+
+    internal static async Task CombatSupervision()
+    {
+        var native = new NativeAgent(); var hosted = new Server();
         var self = Terraria.Main.LocalPlayer; var opponent = Terraria.Main.player[1];
         self.dead = opponent.dead = false; self.active = opponent.active = self.hostile = opponent.hostile = true;
         self.team = opponent.team = 0;
         self.inventory[0] = new Terraria.Item { type = 99, stack = 1, damage = 20, useStyle = 1, noMelee = true, shoot = 1, shootSpeed = 10 };
+        var priorAccessory = self.armor[3];
+        const string changedAdvice = "Keep distance, retreat behind cover when fire is blocked.";
+        JsonObject latestJevScene = null;
         Config.I.AgentUseCodex = Config.I.AiClient = true;
         Terraria.Main.netMode = Terraria.ID.NetmodeID.MultiplayerClient;
         native.Load();
         typeof(NativeAgent).GetField("_codex", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
             .SetValue(native, new CodexAgent((_, _) => hosted.Connect()));
+        hosted.ToolForInput = input =>
+        {
+            const string marker = "战况：";
+            int at = input.IndexOf(marker, StringComparison.Ordinal);
+            if (at < 0) return null;
+            var review = JsonNode.Parse(input[(at + marker.Length)..]);
+            if (review["player_messages"] is not JsonArray { Count: > 0 }) return null;
+            return ("run_script", new JsonObject
+            {
+                ["tool"] = "combat_update", ["args"] = new JsonObject
+                {
+                    ["session"] = review["session"].DeepClone(), ["expected_revision"] = review["directive"]["revision"].DeepClone(),
+                    ["instructions"] = new JsonObject { ["loadout"] = changedAdvice }
+                }
+            });
+        };
         hosted.AfterTool = count =>
         {
             _ = NativeAgent.OnMain(() =>
@@ -191,7 +229,8 @@ static class CodexTests
                 if (count == 1)
                 {
                     if (!PvpDuel.Start(1, 30, 0, 600, "持续交战", out string why,
-                        (_, _) => Task.FromResult(new PvpTactics.Decision("m1", "ranged")))) throw new Exception(why);
+                        (scene, _) => { latestJevScene = scene; return Task.FromResult(new PvpTactics.Decision("m1", "ranged")); }))
+                        throw new Exception(why);
                 }
                 return true;
             }, default);
@@ -199,31 +238,40 @@ static class CodexTests
         try
         {
             NativeAgent.Submit("持续交战并复盘");
+            void CombatFrame()
+            {
+                native.PostUpdateEverything();
+                if (PvpDuel.Active) PvpDuel.ApplyInputs(self);
+                Terraria.Main.GameUpdateCount++;
+            }
             async Task WaitParked(int turns)
             {
                 var until = DateTime.UtcNow.AddSeconds(5);
-                while (hosted.ToolResponses.Count < turns || NativeAgent.Status != "等待战斗指令（不调用模型）")
+                while (hosted.ToolResponses.Count < turns || NativeAgent.Status != "waiting for combat instructions")
                 {
                     Check(DateTime.UtcNow < until, "combat Agent failed to park after turn " + turns);
-                    native.PostUpdateEverything(); Terraria.Main.GameUpdateCount++;
+                    CombatFrame();
                     await Task.Delay(5);
                 }
             }
             await WaitParked(1);
             Terraria.Main.GameUpdateCount += 60 * 60 * 60;
-            for (int i = 0; i < 70; i++) { native.PostUpdateEverything(); await Task.Delay(5); }
+            for (int i = 0; i < 70; i++) { CombatFrame(); await Task.Delay(5); }
             Check(hosted.ToolResponses.Count == 1 && PvpDuel.Active, "elapsed game time caused a periodic model request");
             NativeAgent.Submit("别追近战");
             await WaitParked(2);
+            CombatFrame();
+            Check(latestJevScene?["directive"]["instructions"]["loadout"]?.GetValue<string>() == changedAdvice,
+                "explicit player instruction did not update Jev");
+            self.armor[3] = new Terraria.Item { type = 987, stack = 1, Name = "Fixture accessory" };
             Terraria.Collision.Clear = false;
-            for (int i = 0; i < 181; i++) native.PostUpdateEverything();
-            await WaitParked(3);
-            for (int i = 0; i < 100; i++) { native.PostUpdateEverything(); await Task.Delay(5); }
-            Check(hosted.ToolResponses.Count == 3, "persistent obstruction repeatedly requested automatic Agent help");
+            for (int i = 0; i < 181; i++) CombatFrame();
+            for (int i = 0; i < 100; i++) { CombatFrame(); await Task.Delay(5); }
+            Check(hosted.ToolResponses.Count == 2, "equipment changes or obstruction requested automatic Agent help");
             Terraria.Collision.Clear = true;
             PvpDuel.Stop();
             var deadline = DateTime.UtcNow.AddSeconds(8);
-            while (hosted.ToolResponses.Count < 2 || NativeAgent.Status != "idle")
+            while (NativeAgent.Status != "idle")
             {
                 Check(DateTime.UtcNow < deadline, "supervised combat timeout status=" + NativeAgent.Status + " responses=" + hosted.ToolResponses.Count
                     + " active=" + PvpDuel.Active + " outcome=" + PvpDuel.Outcome + " messages=" + string.Join(";", AgentChat.Messages.TakeLast(5)));
@@ -239,10 +287,11 @@ static class CodexTests
         finally
         {
             native.OnWorldUnload(); native.Unload();
+            self.armor[3] = priorAccessory;
             Config.I.AgentUseCodex = Config.I.AiClient = false;
             Terraria.Main.netMode = Terraria.ID.NetmodeID.SinglePlayer;
         }
-        Console.WriteLine("PASS: combat makes no periodic model calls, handles player follow-ups, permits one recovery and respects stop on the same Codex thread");
+        Console.WriteLine("PASS: combat sends opening and changed-loadout advice to Jev, with no periodic model calls, on the same Codex thread");
     }
 
     public static async Task InputOptimizations()
@@ -261,6 +310,25 @@ static class CodexTests
             Check(CodexAgent.NpmNativeExecutable(launcher) == launcher,
                 "native resolution discarded a launcher without an installed native package");
             Check(CodexAgent.ResolveExecutable(launcher) == launcher, "explicit Codex launcher preference was overridden");
+
+            string windowsLauncher = Path.Combine(packageRoot, "codex.cmd");
+            string windowsPackages = Path.Combine(packageRoot, "node_modules", "@openai");
+            string armBinary = Path.Combine(windowsPackages, "codex", "node_modules", "@openai", "codex-win32-arm64",
+                "vendor", "aarch64-pc-windows-msvc", "bin", "codex.exe");
+            string x64Binary = Path.Combine(windowsPackages, "codex-win32-x64", "vendor", "x86_64-pc-windows-msvc", "bin", "codex.exe");
+            File.WriteAllText(windowsLauncher, "fixture npm shim");
+            Check(CodexAgent.WindowsNpmExecutable(windowsLauncher, Architecture.X64) == null, "npm shim alone was treated as an executable");
+            Directory.CreateDirectory(Path.GetDirectoryName(armBinary));
+            Directory.CreateDirectory(Path.GetDirectoryName(x64Binary));
+            File.WriteAllText(armBinary, "fixture ARM64 executable");
+            File.WriteAllText(x64Binary, "fixture x64 executable");
+            Check(CodexAgent.WindowsNpmExecutable(windowsLauncher, Architecture.Arm64) == armBinary
+                && CodexAgent.WindowsNpmExecutable(windowsLauncher, Architecture.X64) == x64Binary,
+                "Windows npm resolution did not select the correct native architecture");
+            File.Delete(armBinary);
+            Check(CodexAgent.WindowsNpmExecutable(windowsLauncher, Architecture.Arm64) == x64Binary,
+                "Windows ARM64 did not find the x64 npm build when installed under an x64 runtime");
+            Console.WriteLine("PASS: Windows Codex npm layout selects a native executable without launching a command shell");
         }
         finally { if (Directory.Exists(packageRoot)) Directory.Delete(packageRoot, true); }
         await PromptContinuity();
@@ -268,7 +336,6 @@ static class CodexTests
         ContextChanges();
         ContextPatches();
         await HistoryCompaction();
-        await NativeBackgroundReview(compact: true);
         await NativeGoalProtocol(largeHistory: true);
         InputReplay();
     }
@@ -304,7 +371,7 @@ static class CodexTests
         string prompt = AgentScript.Instructions(system, Tools);
         Check(prompt.Contains(system) && prompt.Contains("game_api") && prompt.Contains("on_failure")
             && prompt.Contains("action_queue") && prompt.Contains("uncertain") && prompt.Contains("script_report")
-            && prompt.Contains("低血量仅唤醒观察") && !prompt.Contains("\"parameters\":"),
+            && prompt.Contains("低血量是可读事件") && !prompt.Contains("\"parameters\":"),
             "prompt cleanup lost executable, recovery or lookup contracts");
         Console.WriteLine("PASS: prompts retain runtime contracts; goals are sent on first/change/compaction without repeated accounting");
     }
@@ -622,20 +689,24 @@ static class CodexTests
 
     static async Task InTurnCompaction()
     {
-        foreach (var (executing, holdReply, ends) in new[] { (false, false, false), (true, true, false), (true, false, false), (true, true, true) })
+        foreach (var (executing, queued, holdReply, ends) in new[] {
+            (false, false, false, false), (true, false, false, false), (true, true, true, false),
+            (true, true, false, false), (true, true, true, true) })
         {
             var actions = new ActionTasks(async (_, _, ct) => { await Task.Delay(Timeout.Infinite, ct); return "{}"; },
                 _ => Task.FromResult(new JsonObject()), _ => Task.CompletedTask);
             var action = executing ? actions.Start("nav_to", new JsonObject(), default) : null;
+            if (queued) actions.Enqueue(action["handle"].ToString(), "nav_to", new JsonObject(), null, default);
             var server = new Server { InputTokens = CodexAgent.ContextTokenLimit + 1000,
-                HoldFinalReply = holdReply, HoldCompaction = executing, RejectIdleInterrupt = executing && !holdReply };
+                HoldFinalReply = holdReply, HoldCompaction = queued, RejectIdleInterrupt = queued && !holdReply };
             using var agent = new CodexAgent((_, _) => server.Connect());
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             var goal = new JsonObject { ["objective"] = "continue the current action", ["request"] = "compact-active-action" };
             var run = agent.RunAsync("continue", "", "", "fixture", "system", Tools,
                 (_, _, _) => Task.FromResult("{\"running\":true}"), _ => { }, timeout.Token, goal,
-                canCompact: () => Task.FromResult(actions.HasPrimaryControl));
-            if (executing)
+                canCompact: () => Task.FromResult(actions.HasPrimaryControl),
+                canStartCompaction: () => Task.FromResult(actions.HasQueuedSuccessor));
+            if (queued)
             {
                 while (server.Compactions == 0) await Task.Delay(5, timeout.Token);
                 Check(!run.IsCompleted && server.Interrupts == 1 && agent.GoalState["native"]["status"].ToString() == "active",
@@ -646,16 +717,16 @@ static class CodexTests
                 else server.FinishCompaction();
             }
             await run;
-            Check(server.Compactions == (executing ? 1 : 0) && server.Threads == 1
-                && server.Interrupts == (ends ? 2 : executing ? 1 : 0) && !agent.HasActiveTurn,
+            Check(server.Compactions == (queued ? 1 : 0) && server.Threads == 1
+                && server.Interrupts == (ends ? 2 : queued ? 1 : 0) && !agent.HasActiveTurn,
                 "in-turn compaction ignored action coverage, replaced the thread or retained active reasoning");
-            Check(agent.Compactions == (executing && !ends ? 1 : 0) && !server.Stopped
+            Check(agent.Compactions == (queued && !ends ? 1 : 0) && !server.Stopped
                 && agent.GoalState["native"]["status"].ToString() == "active"
                 && (!ends || agent.LastCompactionError == "background_action_ended"),
                 "ended action waited for held compaction or lost its unfinished goal/history connection");
             actions.Reset();
         }
-        Console.WriteLine("PASS: large active reasoning hands off history only under background execution, preserving its thread and active goal");
+        Console.WriteLine("PASS: background navigation without a queued successor lets the current model turn continue; a queued successor permits compaction");
     }
 
     static void PreparationContexts()
@@ -685,299 +756,68 @@ static class CodexTests
         Console.WriteLine("PASS: preparation follows node source and recovery revisions while standalone attempts remain independent");
     }
 
-    static async Task NativeExecutionSteering(bool script = false, bool preparedReview = false, bool rejectSteer = false, bool preparationOnly = false)
+    static async Task NativeBackgroundReview()
     {
         var native = new NativeAgent();
-        var server = new Server { HoldFinalReply = true, RejectSteer = rejectSteer };
-        var handler = HttpServerSystem.Handler;
-        bool fail = false;
-        int starts = 0;
-        string handle = null;
+        var server = new Server();
+        var oldHandler = HttpServerSystem.Handler;
         Config.I.AgentUseCodex = true;
         native.Load();
         typeof(NativeAgent).GetField("_codex", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
             .SetValue(native, new CodexAgent((_, _) => server.Connect()));
-        HttpServerSystem.Handler = (path, _) =>
-        {
-            if (path == "/nav_recede") starts++;
-            return (200, path == "/nav_recede_done" ? fail ? new JsonObject { ["done"] = false,
-                ["status"] = "failed", ["reason"] = "fixture_blocked", ["detail"] = new string('x', 10000) }.ToJsonString()
-                : "{\"done\":false}" : "{}");
-        };
+        string handle = null;
+        HttpServerSystem.Handler = (_, _) => (200, "{\"done\":false}");
         server.AfterTool = calls =>
         {
             if (calls != 1) return;
             _ = NativeAgent.OnMain(() =>
             {
-                AgentTools.Plan.Create(JsonNode.Parse("""
-                    {"goal":"prepare during a delayed reply","mode":"dag","steps":[
-                     {"id":"travel","description":"keep moving while preparing","depends_on":[],
-                      "script":"return step('move',()=>{const r=tool('nav_to',{x:900,y:100});if(!r.done)throw new Error('blocked');return r;});",
-                      "conditions":[{"kind":"permanent_health","count":9999}]}]}
-                    """).AsObject(), AgentTaskEvidence.Measure);
-                if (preparationOnly)
-                {
-                    var addition = JsonNode.Parse("""
-                        {"expected_revision":0,"reason":"future action is still a template lookup","add_nodes":[
-                         {"id":"collect","description":"execute the prepared collection","depends_on":["travel"],
-                          "script":"return tool('script_program',{operation:'get',name:'use_life_crystals'});",
-                          "conditions":[{"kind":"permanent_health","count":9999}]}]}
-                        """).AsObject();
-                    addition["expected_revision"] = AgentTools.Plan.Snapshot()["revision"].DeepClone();
-                    AgentTools.Plan.Revise(addition, AgentTaskEvidence.Measure);
-                }
-                ActionTasks.NodeContext.Value = "travel";
-                try { handle = AgentTools.Actions.Start(script ? "run_script" : "nav_to", script
-                    ? new JsonObject { ["task_node"] = "travel" } : new JsonObject { ["x"] = 900, ["y"] = 100 }, default)["handle"].ToString(); }
-                finally { ActionTasks.NodeContext.Value = null; }
+                handle = AgentTools.Actions.Start("nav_to", new JsonObject { ["x"] = 900, ["y"] = 100 }, default)["handle"].ToString();
                 return true;
             }, default);
         };
-        async Task Until(Func<bool> condition)
+        async Task PumpUntil(Func<bool> ready)
         {
-            var deadline = DateTime.UtcNow.AddSeconds(3);
-            while (!condition())
+            var deadline = DateTime.UtcNow.AddSeconds(8);
+            while (!ready())
             {
-                Check(DateTime.UtcNow < deadline, "active execution was not delivered before the delayed reply finished");
+                Check(DateTime.UtcNow < deadline, "script review fixture timed out");
                 native.PostUpdateEverything(); await Task.Delay(5);
             }
         }
-        try
-        {
-            NativeAgent.Submit("prepare the next operation while this one executes");
-            await Until(() => server.Steers.Count >= 1 && starts == 1);
-            Check(server.Inputs.Count == 1 && server.Interrupts == 0 && AgentTools.Actions.ActiveHandle == handle,
-                "preparation steering started another turn, paused or replaced the route");
-            Check(server.Steers[0]["input"][0]["text"].ToString().Contains("prepare_successor"),
-                "action start did not request preparation in the current reasoning turn");
-            var quiet = DateTime.UtcNow.AddMilliseconds(700);
-            while (DateTime.UtcNow < quiet) { native.PostUpdateEverything(); await Task.Delay(5); }
-            Check(rejectSteer || server.Steers.Count == 1, "unchanged action repeatedly steered the same delayed reply");
-            if (preparedReview)
-            {
-                server.FinishReply();
-                if (preparationOnly)
-                {
-                    await Until(() => server.Inputs.Count == 2);
-                    Check(server.Inputs[1].Contains("collect") && AgentTools.Actions.ActiveHandle == handle && starts == 1,
-                        "preparation of a read-only successor waited for arrival or replaced navigation");
-                    server.FinishReply();
-                    quiet = DateTime.UtcNow.AddMilliseconds(700);
-                    while (DateTime.UtcNow < quiet) { native.PostUpdateEverything(); await Task.Delay(5); }
-                    Check(server.Inputs.Count == 2, "unchanged preparation-only source caused an unbounded background review loop");
-                    Console.WriteLine("PASS: preparation-only successors receive a bounded review while the original action runs");
-                    return;
-                }
-                if (rejectSteer)
-                {
-                    await Until(() => server.Inputs.Count == 2);
-                    Check(AgentTools.Actions.ActiveHandle == handle && starts == 1,
-                        "fallback preparation replaced the action after steering was rejected");
-                    Console.WriteLine("PASS: rejected preparation steering retains the normal background preparation turn");
-                    return;
-                }
-                quiet = DateTime.UtcNow.AddMilliseconds(700);
-                while (DateTime.UtcNow < quiet) { native.PostUpdateEverything(); await Task.Delay(5); }
-                Check(server.Inputs.Count == 1 && AgentTools.Actions.ActiveHandle == handle && starts == 1,
-                    "accepted in-turn preparation was repeated in another model turn");
-                AgentTools.Watches.Emit("low_health", "new-health-after-preparation", new JsonObject { ["hp"] = 20 });
-                await Until(() => server.Inputs.Count == 2);
-                Check(server.Inputs[1].Contains("new-health-after-preparation") && AgentTools.Actions.ActiveHandle == handle && starts == 1,
-                    "preparation deduplication suppressed a new health observation or replaced the running action");
-                Console.WriteLine("PASS: accepted preparation avoids a duplicate turn while new health evidence still wakes the model");
-                return;
-            }
-            fail = true;
-            await Until(() => server.Steers.Count == 2);
-            Check(server.Steers[1]["input"][0]["text"].ToString().Contains("execution_gap")
-                && server.Inputs.Count == 1 && server.Interrupts == 0,
-                "failed execution waited for final text and a new reasoning turn before reporting its gap");
-            string failureNotice = server.Steers[1]["input"][0]["text"].ToString();
-            Check(failureNotice.Contains("fixture_blocked") && failureNotice.Contains("900") && failureNotice.Length < 2500,
-                "execution notice omitted the actual failed tool and target, or resent an oversized result: " + failureNotice[..Math.Min(500, failureNotice.Length)]);
-            Console.WriteLine("PASS: active-turn execution steering prepares successors and delivers uncovered failure before final reply");
-        }
-        finally
-        {
-            NativeAgent.Stop(); native.OnWorldUnload(); native.Unload();
-            Config.I.AgentUseCodex = false; HttpServerSystem.Handler = handler;
-            AgentTools.Plan.Reset(); AgentTools.Watches.Reset();
-        }
-    }
 
-    static async Task NativeBackgroundReview(bool compact = false)
-    {
-        var native = new NativeAgent();
-        var server = new Server { InputTokens = compact ? CodexAgent.ContextTokenLimit + 1000 : 0, HoldCompaction = compact };
-        var originalPosition = Terraria.Main.LocalPlayer.position;
-        int originalHealth = Terraria.Main.LocalPlayer.statLife;
-        Config.I.AgentUseCodex = true;
-        native.Load();
-        typeof(NativeAgent).GetField("_codex", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
-            .SetValue(native, new CodexAgent((_, _) => server.Connect()));
-        string handle = null, queued = null;
-        bool completeFirst = false;
-        server.AfterCompaction = () =>
-        {
-            _ = NativeAgent.OnMain(() =>
-            {
-                Check(AgentTools.Actions.ActiveHandle == handle, "history compaction replaced the running action");
-                Terraria.Main.LocalPlayer.statLife = 77;
-                AgentTools.Watches.Emit("inventory_full", "during-compaction", new JsonObject { ["fixture"] = true });
-                return true;
-            }, default);
-        };
-        Terraria.Main.LocalPlayer.position = new(1600, 1600);
-        HttpServerSystem.Handler = (path, payload) =>
-        {
-            if (compact && path == "/nav_recede" && JsonNode.Parse(payload)?["gx"]?.GetValue<int>() == 950) completeFirst = false;
-            return (200, completeFirst ? "{\"done\":true}" : "{\"done\":false}");
-        };
-        server.AfterTool = calls =>
-        {
-            if (calls == 1) _ = NativeAgent.OnMain(() =>
-            {
-                handle = AgentTools.Actions.Start("nav_to", new JsonObject { ["x"] = 900, ["y"] = 100 }, default)["handle"].ToString();
-                if (compact) queued = AgentTools.Actions.Enqueue(handle, "nav_to",
-                    new JsonObject { ["x"] = 950, ["y"] = 100 }, null, default)["handle"].ToString();
-                return true;
-            }, default);
-        };
         try
         {
             NativeAgent.Submit("/goal observe while navigation remains active");
-            var movement = System.Diagnostics.Stopwatch.StartNew();
-            bool handedOff = false;
-            void AdvanceMovement()
-            {
-                if (!compact || server.Compactions == 0)
-                    Terraria.Main.LocalPlayer.position.X = 1600 + (float)movement.Elapsed.TotalSeconds * 50;
-            }
-            var deadline = DateTime.UtcNow.AddSeconds(25);
-            while (server.Inputs.Count < 2)
-            {
-                Check(DateTime.UtcNow < deadline, "background observation waited for navigation completion");
-                AdvanceMovement();
-                native.PostUpdateEverything(); await Task.Delay(5);
-                if (compact && server.Compactions > 0 && !handedOff)
-                {
-                    Terraria.Main.LocalPlayer.position = new(900 * 16 - 10, 100 * 16 - 20);
-                    completeFirst = true;
-                    while (AgentTools.Actions.ActiveHandle != queued)
-                    {
-                        Check(DateTime.UtcNow < deadline, "prepared action waited for history compaction to finish");
-                        native.PostUpdateEverything(); await Task.Delay(5);
-                    }
-                    Check(server.Inputs.Count == 1, "another model turn was required for the prepared action");
-                    handedOff = true; handle = queued;
-                    server.FinishCompaction();
-                }
-            }
-            Check(server.Inputs[1].Contains("并行观察") && server.Inputs[1].Contains("on_failure") && AgentTools.Actions.ActiveHandle == handle,
-                $"model was not woken with the original active navigation handle expected={handle} active={AgentTools.Actions.ActiveHandle} input={server.Inputs[1][..Math.Min(1200, server.Inputs[1].Length)]}");
-            var action = AgentTools.Actions.Summary().First(a => a["handle"].ToString() == handle);
-            Check(action["status"].ToString() == "running" && action["attempt"].GetValue<int>() == 1,
-                "background review paused or restarted navigation");
-            if (compact)
-            {
-                Check(server.Compactions == 1 && server.Threads == 1 && server.Inputs[1].Contains("\"mode\":\"snapshot\"")
-                    && server.Inputs[1].Contains("\"hp\":77") && server.Inputs[1].Contains(handle)
-                    && (server.Inputs[1].Contains("\"key\":\"during-compaction\"")
-                        || AgentTools.Watches.Pending()["events"].AsArray().Any(e => e["key"]?.ToString() == "during-compaction")),
-                    "post-compaction state mismatch: compactions=" + server.Compactions + " threads=" + server.Threads
-                    + " pending=" + AgentTools.Watches.Pending() + " input=" + server.Inputs[1][..Math.Min(1800, server.Inputs[1].Length)]);
-                Check(handedOff, "compaction handoff scenario was skipped");
-                Console.WriteLine("PASS: prepared navigation starts during held compaction; refreshed input retains new handle, health and pending events");
-                return;
-            }
-            AgentTools.Watches.Configure(new JsonObject { ["events"] = new JsonArray("nearby_tile", "low_health", "nearby_chest"),
-                ["tile_types"] = new JsonArray(61), ["background_events"] = new JsonArray("nearby_chest") });
-            var localReader = AgentTools.Watches.BeginScriptDelivery();
-            AgentTools.Watches.Emit("nearby_tile", "script-owned-plant", new JsonObject { ["tile_type"] = 61 });
-            var quietUntil = DateTime.UtcNow.AddSeconds(60);
-            while (DateTime.UtcNow < quietUntil)
-            {
-                AdvanceMovement();
-                native.PostUpdateEverything(); await Task.Delay(5);
-                Check(server.Inputs.Count == 2, "unchanged background action caused another periodic model request: "
-                    + AgentTools.Actions.Summary().ToJsonString() + " input=" + server.Inputs.Last()[..Math.Min(1000, server.Inputs.Last().Length)]);
-            }
-            Check(AgentTools.Actions.ActiveHandle == handle && AgentTools.Watches.PendingCount == 1,
-                "model loop paused script-owned movement or consumed its event queue");
-            AgentTools.Watches.Take(); AgentTools.Watches.EndScriptDelivery(localReader);
-            AgentTools.Watches.Configure(new JsonObject { ["events"] = new JsonArray("nearby_tile", "low_health", "nearby_chest"),
-                ["tile_types"] = new JsonArray(61), ["passive_events"] = new JsonArray("nearby_tile"),
+            await PumpUntil(() => handle != null && server.Inputs.Count == 1);
+            AgentTools.Watches.Configure(new JsonObject { ["events"] = new JsonArray("nearby_chest", "low_health", "suffocating"),
                 ["background_events"] = new JsonArray("nearby_chest") });
-            for (int i = 0; i < 3; i++) AgentTools.Watches.Emit("nearby_tile", "passive-plant-" + i,
-                new JsonObject { ["tile_type"] = 61 });
-            var passiveUntil = DateTime.UtcNow.AddMilliseconds(700);
-            while (DateTime.UtcNow < passiveUntil)
-            { AdvanceMovement(); native.PostUpdateEverything(); await Task.Delay(5); }
-            Check(server.Inputs.Count == 2 && AgentTools.Actions.ActiveHandle == handle && AgentTools.Watches.PendingCount == 3,
-                "record-only plants woke the native model loop, interrupted navigation or lost their pending evidence");
-            AgentTools.Watches.Take();
-            async Task Pump(Task work)
-            {
-                var until = DateTime.UtcNow.AddSeconds(3);
-                while (!work.IsCompleted)
-                {
-                    Check(DateTime.UtcNow < until, "resumed-action fixture did not release input");
-                    AdvanceMovement();
-                    native.PostUpdateEverything(); await Task.Delay(5);
-                }
-                await work;
-            }
-            var resumed = Task.Run(async () =>
-            {
-                await AgentTools.Actions.Control(handle, "pause", null, default);
-                await AgentTools.Actions.Control(handle, "resume", new JsonObject { ["x"] = 901, ["y"] = 100 }, default);
-            });
-            await Pump(resumed);
-            deadline = DateTime.UtcNow.AddSeconds(20);
-            while (!server.Inputs.Skip(2).Any(input => input.Contains("并行观察")))
-            {
-                Check(DateTime.UtcNow < deadline, "resuming the same handle did not prepare its new execution attempt");
-                AdvanceMovement();
-                native.PostUpdateEverything(); await Task.Delay(5);
-            }
-            Check(AgentTools.Actions.ActiveHandle == handle
-                && AgentTools.Actions.Summary().First(a => a["handle"]?.ToString() == handle)["attempt"].GetValue<int>() == 2,
-                "background preparation replaced or restarted the resumed action");
-            Check(server.Inputs.Last().Contains("action_queue"), "resumed-action preparation omitted the existing continuation queue");
-            int preparedRequests = server.Inputs.Count;
-            AgentTools.Watches.Emit("low_health", "measured-low-health", new JsonObject { ["hp"] = 20 });
-            deadline = DateTime.UtcNow.AddSeconds(3);
-            while (server.Inputs.Count < preparedRequests + 1)
-            {
-                Check(DateTime.UtcNow < deadline, "low health did not wake the waiting model");
-                AdvanceMovement();
-                native.PostUpdateEverything(); await Task.Delay(5);
-            }
-            Check(AgentTools.Actions.ActiveHandle == handle, "health notification paused the ongoing action");
-            AgentTools.Watches.Emit("nearby_chest", "new-chest", new JsonObject
-            {
-                ["x"] = (int)(Terraria.Main.LocalPlayer.position.X / 16) + 3,
-                ["y"] = (int)(Terraria.Main.LocalPlayer.position.Y / 16)
-            });
-            deadline = DateTime.UtcNow.AddSeconds(3);
-            while (server.Inputs.Count < preparedRequests + 2)
-            {
-                Check(DateTime.UtcNow < deadline, "new passive resource did not wake the waiting model");
-                AdvanceMovement();
-                native.PostUpdateEverything(); await Task.Delay(5);
-            }
-            for (int i = 0; i < 50; i++) { AdvanceMovement(); native.PostUpdateEverything(); await Task.Delay(5); }
-            Check(server.Inputs.Count == preparedRequests + 2 && !AgentTools.Watches.HasAdvisories && AgentTools.Actions.ActiveHandle == handle,
-                $"reported resource repeatedly woke the model or stopped navigation inputs={server.Inputs.Count} expected={preparedRequests + 2} advisories={AgentTools.Watches.HasAdvisories} active={AgentTools.Actions.ActiveHandle} expected_handle={handle} pending={AgentTools.Watches.Pending()} last_input={server.Inputs.Last()[..Math.Min(1200, server.Inputs.Last().Length)]}");
+            AgentTools.Watches.Emit("nearby_chest", "chest", new JsonObject());
+            AgentTools.Watches.Emit("low_health", "low", new JsonObject());
+            AgentTools.Watches.Emit("suffocating", "danger", new JsonObject());
+            AgentTools.Watches.ExecutionFault(new JsonObject { ["reason"] = "fixture gap" });
+            AgentTools.Watches.Request("host-only observation");
+            var quietUntil = DateTime.UtcNow.AddMilliseconds(350);
+            await PumpUntil(() => DateTime.UtcNow >= quietUntil);
+            Check(server.Inputs.Count == 1 && server.Steers.Count == 0 && AgentTools.Actions.ActiveHandle == handle,
+                "a host observation requested the model or replaced the active action");
+
+            var review = AgentTools.Execute("run_script", new JsonObject { ["event_delivery"] = "script",
+                ["code"] = "return tool('decision_point',{reason:'script-requested',continue_action:'" + handle + "'});" }, default);
+            await PumpUntil(() => review.IsCompleted && server.Inputs.Count >= 2);
+            await review;
+            quietUntil = DateTime.UtcNow.AddMilliseconds(350);
+            await PumpUntil(() => DateTime.UtcNow >= quietUntil);
+            Check(server.Inputs.Count == 2 && server.Inputs[1].Contains("script-requested")
+                && AgentTools.Actions.ActiveHandle == handle && AgentTools.Watches.PendingCount > 0,
+                "script review did not preserve the active action or host observations");
+            Console.WriteLine("PASS: only explicit script review wakes Codex during active navigation");
         }
         finally
         {
             NativeAgent.Stop(); native.OnWorldUnload(); native.Unload();
-            Terraria.Main.LocalPlayer.position = originalPosition;
-            Terraria.Main.LocalPlayer.statLife = originalHealth;
-            HttpServerSystem.Handler = null; Config.I.AgentUseCodex = false;
+            HttpServerSystem.Handler = oldHandler; Config.I.AgentUseCodex = false;
         }
-        Console.WriteLine("PASS: host wakes model during navigation without pausing or restarting its handle");
     }
 
     static async Task NativeGoalProtocol(bool largeHistory = false)
@@ -1000,19 +840,90 @@ static class CodexTests
                     native.PostUpdateEverything(); await Task.Delay(5);
                 }
             }
-            await WaitCalls(3);
+            await WaitCalls(1);
+            var quietUntil = DateTime.UtcNow.AddMilliseconds(350);
+            while (DateTime.UtcNow < quietUntil) { native.PostUpdateEverything(); await Task.Delay(5); }
             if (largeHistory) Check(server.Compactions == 0, "idle goal handoff waited for compaction before starting its next action");
             Check(server.Goal["status"].ToString() == "active" && server.Threads == 1,
                 "model final reply completed missing game conditions or failed to preserve goal");
-            Check(NativeAgent.Status != "needs_repair" && NativeAgent.GoalState["host_tokens_used"].GetValue<long>() >= 300,
-                "goal stopped at the old no-progress bound or reset usage");
+            Check(server.Inputs.Count == 1 && server.ToolResponses.Count == 1,
+                $"unverified goal requested the model again: turns={server.Inputs.Count} status={NativeAgent.Status}");
             NativeAgent.Submit("stop");
             int calls = server.ToolResponses.Count;
             for (int i = 0; i < 30; i++) { native.PostUpdateEverything(); await Task.Delay(5); }
             Check(server.ToolResponses.Count == calls, "explicit stop failed to cancel goal continuation");
         }
         finally { native.OnWorldUnload(); native.Unload(); Config.I.AgentUseCodex = false; }
-        Console.WriteLine("PASS: unverified game goal continues beyond no-progress turns on the same thread until explicit stop");
+        Console.WriteLine("PASS: unverified game goal retains its state without requesting an unsolicited turn");
+    }
+
+    static async Task VerifiedGoalWithOldYield()
+    {
+        var native = new NativeAgent();
+        var server = new Server();
+        Config.I.AgentUseCodex = true;
+        native.Load();
+        typeof(NativeAgent).GetField("_codex", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+            .SetValue(native, new CodexAgent((_, _) => server.Connect()));
+        server.AfterTool = calls =>
+        {
+            if (calls != 1) return;
+            _ = NativeAgent.OnMain(() =>
+            {
+                AgentTools.Plan.Create(JsonNode.Parse("""
+                    {"goal":"verify existing health","mode":"dag","steps":[{"id":"health","description":"check health",
+                    "script":"return {};","depends_on":[],"conditions":[{"kind":"permanent_health","count":1}]}]}
+                    """).AsObject(), AgentTaskEvidence.Measure);
+                AgentTools.Plan.Advance("health", AgentTaskEvidence.Measure);
+                var old = new ScriptProgress();
+                old.Begin();
+                old.End(new JsonObject { ["value"] = new JsonObject { ["status"] = "yield" } });
+                AgentTools.Workflows["old-recovery"] = old;
+                return true;
+            }, default);
+        };
+        try
+        {
+            NativeAgent.Submit("/goal verify the host's health check");
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (server.Goal?["status"]?.ToString() != "complete" || NativeAgent.Processing)
+            {
+                Check(DateTime.UtcNow < deadline, "the verified fixture did not complete");
+                native.PostUpdateEverything(); await Task.Delay(5);
+            }
+            Check(NativeAgent.Status == "complete" && AgentTools.Workflows["old-recovery"].Yielded,
+                "a retained workflow's old yield overrode confirmed goal completion");
+            Console.WriteLine("PASS: a retained yield cannot override verified native goal completion");
+        }
+        finally { native.OnWorldUnload(); native.Unload(); Config.I.AgentUseCodex = false; }
+    }
+
+    static async Task ResumeSavedConversation()
+    {
+        var directory = Directory.CreateTempSubdirectory("tb-codex-resume-");
+        try
+        {
+            var firstServer = new Server();
+            var options = new JsonObject { ["objective"] = "Preserve the existing base", ["request"] = "first", ["tokenBudget"] = 1000 };
+            Task<string> Execute(string _, JsonObject __, CancellationToken token) => Task.FromResult("{}");
+            using (var first = new CodexAgent((_, _) => firstServer.Connect()) { SessionDirectory = directory.FullName })
+            {
+                await first.RunAsync("Start", "mock", "/tmp", "", "rules", Tools, Execute, _ => { }, default, options);
+                await first.SuspendGoal("paused", default);
+            }
+
+            var resumedServer = new Server { Goal = (JsonObject)firstServer.Goal.DeepClone() };
+            using var resumed = new CodexAgent((_, _) => resumedServer.Connect()) { SessionDirectory = directory.FullName };
+            options["request"] = "resume";
+            options["resume_previous"] = true;
+            await resumed.RunAsync("Current game state", "mock", "/tmp", "", "rules", Tools, Execute, _ => { }, default, options);
+            Check(resumedServer.Threads == 0 && resumedServer.ResumeArgs?["threadId"]?.ToString() == "thread"
+                && resumedServer.GoalSets == 1 && resumedServer.LastGoalArgs["objective"] == null
+                && resumedServer.LastGoalArgs["tokenBudget"] == null && resumedServer.Goal["status"].ToString() == "active",
+                "reopening did not reuse the saved thread and paused goal");
+            Console.WriteLine("PASS: re-entering a world resumes the saved Codex thread and keeps the prior native goal");
+        }
+        finally { directory.Delete(recursive: true); }
     }
 
     static async Task GoalProtocol()
@@ -1220,7 +1131,7 @@ static class CodexTests
         Console.WriteLine("PLANNING_PROBE_COMPLETE game_actions=0 report=" + root + "/planning.json");
     }
 
-    public static async Task ScriptModel(bool fullTools = false, string selectedModel = "")
+    public static async Task ScriptModel(bool fullTools = false, string selectedModel = "", bool timed = false)
     {
         if (Environment.GetEnvironmentVariable("TB_SCRIPT_ENTRY_CHECK") == "1")
         { await RuntimeTests.EntryModel(); return; }
@@ -1236,13 +1147,14 @@ static class CodexTests
         var entryTools = fullTools ? AgentScript.EntryTools(tools) : tools;
         if (fullTools) system = AgentScript.Instructions(system, tools);
         Console.WriteLine($"SCRIPT_MODEL artifacts={output} mock_world=true full_tools={fullTools} model={model} effort=low");
-        foreach (bool perItem in new[] { false, true })
+        foreach (bool perItem in timed ? new[] { true } : new[] { false, true })
         {
             using var agent = new CodexAgent();
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
             int stock = 0, scripts = 0, actionsInScript = 0, depth = 0, turns = 0;
             var announcements = new List<int>();
             var events = new JsonArray();
+            var elapsed = new System.Diagnostics.Stopwatch();
             void Validate(string name, JsonObject args)
             {
                 var definition = tools.FirstOrDefault(t => t["function"]["name"].ToString() == name)?["function"];
@@ -1254,7 +1166,8 @@ static class CodexTests
             {
                 Validate(name, args);
                 if (++turns > 100) throw new InvalidOperationException("验收调用预算已耗尽");
-                var entry = new JsonObject { ["tool"] = name, ["args"] = args.DeepClone(), ["inside_script"] = depth > 0 };
+                var entry = new JsonObject { ["tool"] = name, ["args"] = args.DeepClone(), ["inside_script"] = depth > 0,
+                    ["elapsed_ms"] = elapsed.ElapsedMilliseconds };
                 events.Add(entry);
                 string result;
                 if (name == "run_script")
@@ -1296,6 +1209,7 @@ static class CodexTests
                 : "收集10颗生命水晶放在背包里，不要使用。";
             try
             {
+                elapsed.Start();
                 await agent.RunAsync(goal, "", root, model, system, entryTools, Execute,
                     reply => events.Add(new JsonObject { ["reply"] = reply }), timeout.Token);
                 Check(stock == 10, "model did not reach the requested inventory");
@@ -1303,9 +1217,13 @@ static class CodexTests
                 Check(!perItem || announcements.SequenceEqual(Enumerable.Range(1, 10)), "model lost per-item collection/behavior order");
                 Console.WriteLine($"PASS: model execution per_item={perItem} stock={stock} scripts={scripts} mock_world=true");
             }
-            finally { File.WriteAllText(Path.Combine(output, perItem ? "per-item.json" : "collect.json"), events.ToJsonString()); }
+            finally
+            {
+                File.WriteAllText(Path.Combine(output, perItem ? "per-item.json" : "collect.json"), events.ToJsonString());
+                if (timed) Console.WriteLine($"SCRIPT_MODEL_METRICS elapsed_ms={elapsed.ElapsedMilliseconds} usage={agent.TokenUsage?.ToJsonString()}");
+            }
         }
-        Console.WriteLine("SCRIPT_MODEL_COMPLETE checks=2 mock_world=true");
+        Console.WriteLine($"SCRIPT_MODEL_COMPLETE checks={(timed ? 1 : 2)} mock_world=true");
     }
 
     public static async Task Smoke()
@@ -1358,11 +1276,14 @@ static class CodexTests
         public Action AfterCompaction;
         int _turn;
         public bool Stopped, LoggedIn = true, FailTurn, EmitCompaction, HoldFinalReply, RejectSteer, RejectIdleInterrupt;
+        public int AccountReadsWithoutRefresh;
         public string ToolName = "get_state";
+        public Func<string, (string Name, JsonObject Args)?> ToolForInput;
         public Action<int> AfterTool;
         public JsonObject ThreadArgs;
         public JsonObject Goal;
         public int GoalSets;
+        public JsonObject ResumeArgs, LastGoalArgs;
         public int RepeatedToolCalls = 1;
         public readonly List<JsonObject> ToolResponses = new();
         public readonly List<string> Inputs = new();
@@ -1404,10 +1325,16 @@ static class CodexTests
             string method = message["method"]?.ToString();
             if (method == "initialized") return;
             if (method == "initialize") Reply(message["id"], new JsonObject());
-            else if (method == "account/read") Reply(message["id"], new JsonObject { ["account"] = LoggedIn ? new JsonObject { ["type"] = "chatgpt" } : null });
+            else if (method == "account/read")
+            {
+                if (message["params"]?["refreshToken"]?.GetValue<bool>() == false) AccountReadsWithoutRefresh++;
+                Reply(message["id"], new JsonObject { ["account"] = LoggedIn ? new JsonObject { ["type"] = "chatgpt" } : null });
+            }
             else if (method == "config/read") Reply(message["id"], JsonNode.Parse("{\"config\":{\"mcp_servers\":{\"unrelated\":{}}}}").AsObject());
             else if (method == "thread/start")
             { Threads++; ThreadArgs = message["params"].AsObject(); Reply(message["id"], JsonNode.Parse("{\"thread\":{\"id\":\"thread\"}}").AsObject()); }
+            else if (method == "thread/resume")
+            { ResumeArgs = message["params"].AsObject(); Reply(message["id"], JsonNode.Parse("{\"thread\":{\"id\":\"thread\"}}").AsObject()); }
             else if (method == "thread/compact/start")
             {
                 Compactions++;
@@ -1421,6 +1348,7 @@ static class CodexTests
             }
             else if (method == "thread/goal/set")
             {
+                LastGoalArgs = message["params"].AsObject();
                 GoalSets++; Goal ??= new JsonObject();
                 foreach (var pair in message["params"].AsObject())
                     if (pair.Key is "objective" or "status" or "tokenBudget") Goal[pair.Key] = pair.Value?.DeepClone();
@@ -1430,14 +1358,17 @@ static class CodexTests
             else if (method == "turn/start")
             {
                 Efforts.Add(message["params"]["effort"].ToString());
-                Inputs.Add(message["params"]["input"][0]["text"].ToString());
+                string input = message["params"]["input"][0]["text"].ToString();
+                Inputs.Add(input);
                 _turn++;
                 Reply(message["id"], new JsonObject { ["turn"] = new JsonObject { ["id"] = "turn" + _turn } });
                 if (FailTurn) { Completed("failed"); return; }
                 if (EmitCompaction) Send(new JsonObject { ["method"] = "item/completed", ["params"] = new JsonObject
                     { ["threadId"] = "thread", ["turnId"] = "turn" + _turn, ["item"] = new JsonObject { ["type"] = "contextCompaction" } } });
+                var tool = ToolForInput?.Invoke(input);
                 Send(new JsonObject { ["method"] = "item/tool/call", ["id"] = "tool" + _turn, ["params"] = new JsonObject
-                { ["threadId"] = "thread", ["turnId"] = "turn" + _turn, ["callId"] = "call" + _turn, ["tool"] = ToolName, ["arguments"] = new JsonObject() } });
+                { ["threadId"] = "thread", ["turnId"] = "turn" + _turn, ["callId"] = "call" + _turn,
+                    ["tool"] = tool?.Name ?? ToolName, ["arguments"] = tool?.Args ?? new JsonObject() } });
             }
             else if (method == "turn/interrupt")
             {

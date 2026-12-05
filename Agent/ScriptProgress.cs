@@ -18,22 +18,127 @@ public sealed class ScriptProgress
     JsonObject last;
     JsonObject watchPolicy;
     string executedSource;
+    string blockedReplayStep;
+    JsonObject intentMemory;
+    internal JsonObject IntentMemory { get { lock (gate) return intentMemory?.DeepClone().AsObject(); } }
+    internal void RecordIntents(JsonObject state)
+    {
+        lock (gate) intentMemory = new JsonObject { ["completed"] = state["completed"]?.DeepClone(),
+            ["blocked"] = state["blocked"]?.DeepClone(), ["verified_actions"] = state["verified_actions"]?.DeepClone(),
+            ["prepared"] = state["prepared"]?.DeepClone(), ["prepared_at_ms"] = state["prepared_at_ms"]?.DeepClone(),
+            ["decision_context"] = state["decision_context"]?.DeepClone(), ["last_request"] = state["last_request"]?.DeepClone() };
+    }
     int stepCalls;
-    JsonObject navigationFailure;
+    bool uncheckpointedInput;
+    bool sourceHasUncheckpointedInput;
+    JsonObject navigationFailure, pendingNavigation;
     static readonly JsonSerializerOptions JsonOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     public int Completed { get { lock (gate) return steps.Values.Count(s => s["status"].ToString() == "completed"); } }
     public int Segment { get { lock (gate) return segment; } }
+    internal bool CanResumeCompletedSegment
+    {
+        get { lock (gate) return !running && !uncheckpointedInput && steps.Values.Any(step => step["segment"]?.GetValue<int>() == segment
+            && step["status"]?.ToString() == "completed"); }
+    }
     public bool Yielded { get { lock (gate) return !running && last?["value"] is JsonObject value && value["status"]?.ToString() is "yield" or "needs_review"; } }
     public bool ReviewRequested { get { lock (gate) return !running && last?["value"] is JsonObject value && value["wake"] is JsonObject; } }
+    internal bool AwaitingReview { get { lock (gate) return !running && IsReview(last?["value"]); } }
+    internal bool RequiresReconciliationFor(string source)
+    {
+        lock (gate) return executedSource == source && BlockedCheckpoint;
+    }
+
+    internal bool BlocksAutomaticReplay(string source)
+    {
+        lock (gate) return !running && executedSource == source && blockedReplayStep != null
+            && !ReplayCheckpointed;
+    }
+
+    bool BlockedCheckpoint => !running && blockedReplayStep != null
+        && steps.TryGetValue(blockedReplayStep, out var step) && step["status"]?.ToString() == "uncertain";
+
+    internal bool CanResumeReconciledScript(string source)
+    {
+        lock (gate) return !running && executedSource == source && blockedReplayStep != null
+            && ReplayCheckpointed;
+    }
+
+    bool ReplayCheckpointed => !sourceHasUncheckpointedInput && steps.Values.All(step => step["status"]?.ToString() == "completed");
+
+    static bool IsReview(JsonNode value) => value is JsonObject result
+        && (result["wake"] is JsonObject || result["status"]?.ToString() == "needs_review" || BackgroundReview(result));
+
+    internal static bool BackgroundReview(JsonObject value) => value?["status"]?.ToString() == "review_queued"
+        && value["continue_script"] is JsonValue proceed && proceed.TryGetValue<bool>(out bool continuing) && continuing
+        && value["event"] is JsonObject notice && notice["background_review"] is JsonValue background
+        && background.TryGetValue<bool>(out bool queued) && queued;
+
+    internal static JsonObject DeferredPayload(JsonObject value) => value["blocked"] as JsonObject ?? value["collection"] as JsonObject ?? value;
+
+    internal static bool RepairableDeferral(string outcome) => ActionTasks.SourceExhausted(outcome)
+        || outcome is "navigation_no_progress" or "no_route" or "no_actionable_target";
+
+    internal static bool TypedDeferral(JsonObject value) => value != null && value["wake"] == null
+        && (value["error"] == null && RepairableDeferral(DeferredPayload(value)["outcome"]?.ToString())
+            || value["error"]?.ToString() == "navigation_incomplete"
+                && value["outcome"]?.ToString() is "no_progress" or "no_route" or "navigation_no_progress");
+
+    bool Settled => !running && last?["error"] == null && steps.Values.All(step => step["status"]?.ToString() == "completed");
+
+    internal bool HasRevisedDeferredContinuation(string source)
+    {
+        lock (gate) return Settled && executedSource != null && source != executedSource && last?["value"] is JsonObject value
+            && (IsReview(value) || TypedDeferral(value));
+    }
+
+    internal JsonObject DeferredRepairEvidence()
+    {
+        lock (gate)
+        {
+            if (!Settled || last?["value"] is not JsonObject value || !TypedDeferral(value)) return null;
+            var blocked = DeferredPayload(value);
+            string reason = (blocked["reason"] ?? value["reason"])?.ToString();
+            return new JsonObject { ["outcome"] = blocked["outcome"].DeepClone(),
+                ["reason"] = reason?[..Math.Min(reason.Length, 256)],
+                ["completed_steps"] = new JsonArray(steps.Keys.Take(16).Select(id => (JsonNode)JsonValue.Create(id)).ToArray()) };
+        }
+    }
 
     internal static bool Failed(JsonObject result) => result["error"] != null || result["ok"]?.ToString() == "false"
-        || result["outcome"]?.ToString() is "interrupted" or "interrupted_by_death" or "no_progress";
+        || result["outcome"]?.ToString() is "interrupted" or "interrupted_by_death" or "no_progress" or "invariant_broken";
 
-    internal bool HasPreparedContinuation(string source)
+    internal bool IntentContinuationReady(string source)
     {
-        lock (gate) return !running && executedSource != null && source != executedSource
-            && last?["error"] == null && last?["failure"] == null
-            && last?["value"] is JsonObject value && value["status"]?.ToString() == "yield" && value["wake"] == null;
+        lock (gate) return !running && executedSource == source && intentMemory != null && last?["error"] == null
+            && last?["value"] is JsonObject value && value["status"]?.ToString() == "continue"
+            && value["reason"]?.ToString() == "intent_segment_complete" && value["wake"] == null;
+    }
+
+    internal bool HasPreparedContinuation(string source, JsonObject action = null)
+    {
+        lock (gate)
+        {
+            if (IntentContinuationReady(source)) return true;
+            if (running || executedSource == null || last?["error"] != null
+                || last?["value"] is not JsonObject value || value["status"]?.ToString() != "yield" || value["wake"] != null) return false;
+            if (source != executedSource) return last["failure"] == null;
+            if (action?["handle"]?.ToString() is not string handle || action["status"]?.ToString() != "completed"
+                || action["previous_attempt"]?["status"]?.ToString() != "failed"
+                || steps.Values.Any(step => step["status"]?.ToString() == "uncertain")) return false;
+            if (value["continue_after"] != null)
+                return value["continue_after"] is JsonValue expected && expected.TryGetValue<string>(out string expectedHandle)
+                    && expectedHandle == handle;
+
+            return value["handle"]?.ToString() == handle && value["reason"]?.ToString() == "navigation_no_progress"
+                && value["collection"] is JsonObject collection && collection["managed_handle"]?.ToString() == handle
+                && collection["outcome"]?.ToString() == "navigation_no_progress"
+                && collection["targets"] is JsonArray { Count: > 0 } targets
+                && targets.All(target => target?["inventory_delta"]?.ToString() == "0")
+                && action["tool"]?.ToString() == "gather" && action["result"]?["outcome"]?.ToString() == "enough"
+                && action["previous_attempt"]?["result"]?["outcome"]?.ToString() == "navigation_no_progress"
+                && last["tool_counts"] is JsonObject calls && calls["gather"]?.ToString() == "1"
+                && calls.All(call => call.Key is "gather" or "find_tiles" or "get_state");
+        }
     }
 
     public void Begin(string source = null)
@@ -41,7 +146,16 @@ public sealed class ScriptProgress
         lock (gate)
         {
             if (running) throw new InvalidOperationException("workflow正在执行，不能并发续接。");
+            if (executedSource != source)
+            {
+                intentMemory = null;
+                blockedReplayStep = null;
+                sourceHasUncheckpointedInput = false;
+            }
+            else if (!BlockedCheckpoint) blockedReplayStep = null;
             executedSource = source;
+            pendingNavigation = null;
+            uncheckpointedInput = false;
             running = true; segment++; revision++;
         }
     }
@@ -62,7 +176,10 @@ public sealed class ScriptProgress
                     return new JsonObject { ["execute"] = true };
                 }
                 if (saved["status"].ToString() != "completed")
+                {
+                    blockedReplayStep = id;
                     throw new InvalidOperationException("step_requires_reconciliation: " + id);
+                }
                 return new JsonObject { ["execute"] = false, ["value"] = saved["value"]?.DeepClone() };
             }
             if (steps.Count >= 128) throw new InvalidOperationException("workflow最多128个步骤。");
@@ -88,10 +205,22 @@ public sealed class ScriptProgress
         }
     }
 
+    internal void StartCall(string name, JsonObject args)
+    {
+        lock (gate)
+        {
+            bool insideStep = steps.Values.Any(s => s["status"]?.ToString() == "running");
+            if (!insideStep && (AgentControlSession.ActionTool(name) || name is "control" or "action_start" or "action_control" or "action_queue"))
+                uncheckpointedInput = sourceHasUncheckpointedInput = true;
+            pendingNavigation = name == "nav_to" && stepCalls == 0 && insideStep ? args.DeepClone().AsObject() : null;
+        }
+    }
+
     public void Record(string name, JsonObject args, string result)
     {
         lock (gate)
         {
+            pendingNavigation = null;
             if (steps.Values.Any(s => s["status"]?.ToString() == "running"))
             {
                 navigationFailure = null;
@@ -121,7 +250,14 @@ public sealed class ScriptProgress
                     step["repeatable_navigation"] = true;
                     step["failure"] = navigationFailure.DeepClone();
                 }
+                else if (pendingNavigation != null && result["error"]?.ToString() == "cancelled")
+                {
+                    step["repeatable_navigation"] = true;
+                    step["failure"] = new JsonObject { ["outcome"] = "cancelled", ["tool"] = "nav_to",
+                        ["args"] = pendingNavigation.DeepClone() };
+                }
             }
+            pendingNavigation = null;
             last = new JsonObject { ["error"] = result["error"]?.DeepClone(), ["detail"] = result["detail"]?.DeepClone(),
                 ["value"] = result["value"]?.DeepClone(), ["tool_counts"] = result["tool_counts"]?.DeepClone(),
                 ["tool_calls"] = result["tool_calls"]?.DeepClone(), ["elapsed_ms"] = result["elapsed_ms"]?.DeepClone(),
@@ -184,6 +320,7 @@ public sealed class ScriptProgress
             }
             return new JsonObject { ["revision"] = revision, ["segment"] = segment, ["running"] = running,
                 ["steps"] = saved, ["last_error"] = last?["error"]?.DeepClone(),
+                ["blocked_checkpoint"] = BlockedCheckpoint ? JsonValue.Create(blockedReplayStep) : null,
                 ["last_execution"] = execution,
                 ["watch_policy"] = watchPolicy?.DeepClone(),
                 ["detail_tool"] = "script_progress" };
