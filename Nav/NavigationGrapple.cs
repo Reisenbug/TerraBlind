@@ -10,7 +10,7 @@ using Terraria.ModLoader;
 
 namespace TerraBlind;
 
-internal static class NavigationGrapple
+internal static partial class NavigationGrapple
 {
     internal readonly record struct Movement(Point Anchor, Vector2 Aim, int Type, int Flight, int PullFrames, int Direction)
     {
@@ -37,6 +37,7 @@ internal static class NavigationGrapple
         internal bool WaitForApex;
         internal int PullFrames = 1, PullUpdates;
         internal bool Planned;
+        internal bool Corridor;
         internal bool HoldAnchor, Holding;
         internal bool ResetJumpInput;
         internal bool RecoveringPull;
@@ -692,10 +693,11 @@ internal static class NavigationGrapple
             return true;
         }
 
+        int flightDirection = pull.Planned || pull.Corridor ? 0 : pull.Direction;
         int index = pull.ProjectileIndex < 0 ? FindHook(player, pull.Type) : -1;
         if (index < 0 && pull.ProjectileIndex < 0 && tick == pull.ShotAt + 1
             && AgentTools.ControlAllows(ControlBehavior.Navigation, ControlChannels.ItemUse, delegated: true)
-            && SafeNextMotion(player, traps, pull.Planned ? 0 : pull.Direction, pull.HoldJump))
+            && SafeNextMotion(player, traps, flightDirection, pull.HoldJump))
         {
             Cursor.AimPx(pull.Aim.X, pull.Aim.Y);
             player.QuickGrapple();
@@ -736,7 +738,7 @@ internal static class NavigationGrapple
         }
         string abort = tick > pull.Deadline ? "deadline" : hook?.ai[0] == 1 ? "retracting"
             : hook == null && tick - pull.ShotAt > 2 ? "no_projectile"
-            : hook?.ai[0] != 2 && !SafeNextMotion(player, traps, pull.Planned ? 0 : pull.Direction, pull.HoldJump)
+            : hook?.ai[0] != 2 && !SafeNextMotion(player, traps, flightDirection, pull.HoldJump)
                 ? "unsafe_motion" : null;
         if (abort != null)
         {
@@ -744,7 +746,7 @@ internal static class NavigationGrapple
             Stop();
             return false;
         }
-        SetDirection(player, pull.Planned ? 0 : pull.Direction);
+        SetDirection(player, flightDirection);
         if (pull.HoldJump && player.jump > 0) player.controlJump = true;
         return true;
     }
@@ -839,6 +841,7 @@ internal static class NavigationGrapple
     internal static void Reset()
     {
         Stop();
+        corridor = null;
         attemptedAnchors.Clear();
         nextSearch = 0;
     }

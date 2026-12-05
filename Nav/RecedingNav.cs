@@ -251,6 +251,13 @@ namespace TerraBlind
 
         static void RecoverNoProgress(Player player, (int, int) cell, string reason)
         {
+            if (StateSpacePlanner.PreserveTerrain && NavigationGrapple.StartCorridor(player, _goalWx, _goalWy, HazardSnapshot))
+            {
+                _cycleEscapePending = false;
+                _haveLast = false;
+                StuckSentinel.Reset();
+                return;
+            }
             if ((reason == "local_route_cycle" || reason == "terrain_preserving_trap")
                 && player.velocity != Vector2.Zero)
             {
@@ -439,6 +446,7 @@ namespace TerraBlind
 
         internal static void InterruptForRecovery()
         {
+            NavigationGrapple.ResetCorridor();
             NavigationGrapple.Stop();
             LegacyNativePrediction.Reset();
             LegacyMovementLookahead.Reset();
@@ -601,6 +609,7 @@ namespace TerraBlind
             // 不 Stop 自己:导航是长期状态,停了整段就没了;等它放开接着走。
             if (!AxisLock.Take(Owner, Ax.Move | Ax.Jump | Ax.Vertical | Ax.Use, () => Active))
             {
+                NavigationGrapple.ResetCorridor();
                 NavigationGrapple.Stop();
                 LegacyMovementLookahead.Reset();
                 string blocker = AxisLock.Dump();
@@ -619,7 +628,7 @@ namespace TerraBlind
                 { RecoverHazard(p); return; }
                 if (TickHazardRecovery(p)) return;
             }
-            if (NavigationGrapple.Tick(p, HazardSnapshot)) return;
+            if (NavigationGrapple.TickCorridor(p, HazardSnapshot) || NavigationGrapple.Tick(p, HazardSnapshot)) return;
             if (_startupSegment)
             {
                 if (StateSpacePlanner.ExecRunning && !(StateSpacePlanner.ReplayAtHandoff && p.velocity.Y == 0)) return;
@@ -1009,6 +1018,8 @@ namespace TerraBlind
                 player.gravDir, player.grapCount, player.maxRunSpeed, player.jumpSpeedBoost);
             var stamp = (player.position, player.velocity, TerrainStamp(player), mobility, AgentTools.Control.Revision);
             if (_noStartupPath == stamp) return false;
+            if (StateSpacePlanner.PreserveTerrain && NavigationGrapple.StartCorridor(player, _goalWx, _goalWy, HazardSnapshot))
+                return true;
             long started = System.Diagnostics.Stopwatch.GetTimestamp();
             var segment = StateSpacePlanner.PlanStartupSegment(player, destination, HazardSnapshot);
             NavigationLatency.Search(System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds, "startup_segment");
