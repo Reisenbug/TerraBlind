@@ -975,16 +975,7 @@ internal static partial class NavigationGrapple
             && hook.identity == pull.ProjectileIdentity ? hook : null;
     }
 
-    internal static void Stop()
-    {
-        if (active is not { } pull) return;
-        if (OwnedProjectile(pull) is { } hook)
-        {
-            hook.ai[0] = 1;
-            hook.netUpdate = true;
-        }
-        active = null;
-    }
+    internal static void Stop() => active = null;
 
     internal static void Reset()
     {
