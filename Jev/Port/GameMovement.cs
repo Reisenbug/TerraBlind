@@ -472,14 +472,7 @@ public sealed class GameMovement : IMovementDriver
         _jumpTicks = 0;
         DismountAuto(player);
         if (!_autoHookActive) return;
-        if (_hookLatchedTick > 0 && player.grapCount > 0)
-        {
-            player.releaseJump = true;
-            player.controlJump = true;
-        }
-        else if (!CommitGrapple) player.RemoveAllGrapplingHooks();
-        else if (TrackedHook(player) is Projectile hook) Retract(hook);
-        if (CommitGrapple) LogGrapple("released");
+        if (CommitGrapple) LogGrapple("controller_released");
         FinishAutoHook();
     }
 
@@ -526,7 +519,6 @@ public sealed class GameMovement : IMovementDriver
             : hook == null && Main.GameUpdateCount - _hookIssuedTick >= 3 ? "spawn_rejected"
             : Main.GameUpdateCount >= _hookDeadline ? "timed_out" : null;
         if (failed == null) return false;
-        if (failed == "timed_out" && hook != null) Retract(hook);
         LogGrapple(failed);
         FinishAutoHook();
         return true;
@@ -547,12 +539,6 @@ public sealed class GameMovement : IMovementDriver
         if (_hookProjectile < 0) return null;
         Projectile hook = Main.projectile[_hookProjectile];
         return IsOwnedHook(hook, player.whoAmI) && hook.identity == _hookIdentity ? hook : null;
-    }
-
-    private static void Retract(Projectile hook)
-    {
-        hook.ai[0] = 1f;
-        hook.netUpdate = true;
     }
 
     private void LogGrapple(string state) => global::TerraBlind.DiagLog.Write(
