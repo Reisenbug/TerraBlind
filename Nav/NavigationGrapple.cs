@@ -91,17 +91,20 @@ internal static partial class NavigationGrapple
     internal static IEnumerable<(StateSpacePlanner.SSNode Node, List<PhysicsSimulator.ControlInput> Frames)>
         PlanEdges(Player player, Item item, StateSpacePlanner.SSNode from, PhysicsSimulator.Params physics,
             NavigationHazards.Trap[] traps, bool allowHanging, Predicate<StateSpacePlanner.SSNode> escapeExit = null,
-            IReadOnlyDictionary<(int, int), int> escapeField = null)
+            IReadOnlyDictionary<(int, int), int> escapeField = null, Func<bool> yieldBetweenFrames = null)
     {
+        // A null frame list lets a budgeted caller resume the same search on a later update.
         using var memo = MazeWand.OnMainThread ? new BodySafetyMemo() : null;
-        foreach (var edge in PlanEdgesCore(player, item, from, physics, traps, allowHanging, memo, escapeExit, escapeField, hangOnly: false))
+        foreach (var edge in PlanEdgesCore(player, item, from, physics, traps, allowHanging, memo, escapeExit, escapeField,
+            hangOnly: false, yieldBetweenFrames))
             yield return edge;
     }
 
     static IEnumerable<(StateSpacePlanner.SSNode Node, List<PhysicsSimulator.ControlInput> Frames)>
         PlanEdgesCore(Player player, Item item, StateSpacePlanner.SSNode from, PhysicsSimulator.Params physics,
             NavigationHazards.Trap[] traps, bool allowHanging, BodySafetyMemo bodySafety,
-        Predicate<StateSpacePlanner.SSNode> escapeExit, IReadOnlyDictionary<(int, int), int> escapeField, bool hangOnly)
+            Predicate<StateSpacePlanner.SSNode> escapeExit, IReadOnlyDictionary<(int, int), int> escapeField, bool hangOnly,
+            Func<bool> yieldBetweenFrames = null)
     {
         if (from.HookAnchor is not { } attached)
         {
@@ -117,9 +120,9 @@ internal static partial class NavigationGrapple
             }
             foreach (var launch in launches)
             foreach (var (node, frames) in PlanShots(player, item, launch.State, physics, traps, allowHanging, null,
-                launch.Prefix, launch.Direction, bodySafety, escapeExit, escapeField, hangOnly))
+                launch.Prefix, launch.Direction, bodySafety, escapeExit, escapeField, hangOnly, yieldBetweenFrames))
             {
-                if (launch.Prefix != null)
+                if (frames != null && launch.Prefix != null)
                 {
                     var first = frames[0];
                     first.Grapple = first.Grapple.Value with { JumpFromGround = true, ExtraJumpBeforeShot = launch.ExtraAt };
@@ -214,11 +217,14 @@ internal static partial class NavigationGrapple
                 if (ticks == (jumpHold + 1) / 2 || ticks == jumpHold)
                 {
                     foreach (var (node, frames) in PlanShots(player, item, state, physics, traps, allowHanging, attached,
-                        prefix, direction, bodySafety, escapeExit, escapeField, hangOnly))
+                        prefix, direction, bodySafety, escapeExit, escapeField, hangOnly, yieldBetweenFrames))
                     {
-                        var first = frames[0];
-                        first.Grapple = first.Grapple.Value with { JumpBeforeShot = ticks };
-                        frames[0] = first;
+                        if (frames != null)
+                        {
+                            var first = frames[0];
+                            first.Grapple = first.Grapple.Value with { JumpBeforeShot = ticks };
+                            frames[0] = first;
+                        }
                         yield return (node, frames);
                     }
                 }
@@ -234,7 +240,7 @@ internal static partial class NavigationGrapple
         PlanShots(Player player, Item item, PhysicsSimulator.State start, PhysicsSimulator.Params physics,
             NavigationHazards.Trap[] traps, bool allowHanging, Point? attached, List<PhysicsSimulator.ControlInput> prefix, int jumpDirection,
             BodySafetyMemo bodySafety, Predicate<StateSpacePlanner.SSNode> escapeExit,
-            IReadOnlyDictionary<(int, int), int> escapeField, bool hangOnly)
+            IReadOnlyDictionary<(int, int), int> escapeField, bool hangOnly, Func<bool> yieldBetweenFrames = null)
     {
         float range = JevariaCombat.GameMovement.GrappleState(player, findAnchors: false)["range_pixels"].GetValue<float>();
         if (range <= 0) yield break;
@@ -265,6 +271,7 @@ internal static partial class NavigationGrapple
                 .OrderBy(candidate => AnchorRouteCost(candidate.Anchor, player.height, escapeField));
         foreach (var (anchor, aim, time) in anchors)
         {
+            if (yieldBetweenFrames?.Invoke() == true) yield return default;
             if (anchor == attached || !tested.Add(anchor)) continue;
             var anchorCenter = AnchorCenter(anchor);
             if (hangOnly && anchorCenter.Y >= center.Y) continue;
@@ -277,6 +284,7 @@ internal static partial class NavigationGrapple
             var lastReleasePoint = Position(pulling);
             for (int hold = 1; hold <= pullLimit; hold++)
             {
+                if (yieldBetweenFrames?.Invoke() == true) yield return default;
                 Vector2 before = Position(pulling);
                 Vector2 force = anchorCenter - (before + latchOffset);
                 float distance = force.Length();
@@ -326,6 +334,7 @@ internal static partial class NavigationGrapple
                         coastFrames.Clear();
                         while (true)
                         {
+                            if (yieldBetweenFrames?.Invoke() == true) yield return default;
                             if (landing.Grounded)
                             {
                                 if (FallSafety.LandingDamage(player, Position(landing), fallStart) > 0)

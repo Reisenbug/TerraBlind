@@ -841,10 +841,10 @@ namespace TerraBlind
         // 只判底下有岩浆的话人连自己的桥都上不去
         static IEnumerable<(SSNode next, List<PhysicsSimulator.ControlInput> frames, float cost, bool pillar, List<(int, int)> digTiles)> Expand(
             PlanCtx ctx, SSNode cur, PhysicsSimulator.Params ph, float goalCx, float goalFeetY, int[] holdOptions, int platformTile, bool hasPickaxe,
-            Predicate<SSNode> escapeExit = null)
+            Predicate<SSNode> escapeExit = null, Func<bool> yieldBetweenFrames = null)
         {
             var laid = ctx.Laid != null && ctx.Laid.TryGetValue(cur, out var lz) ? lz : null;
-            using var preview = new PhysicsSimulator.PlatformPreview(laid);
+            using (new PhysicsSimulator.PlatformPreview(laid))
             foreach (var e in ExpandRaw(ctx, cur, ph, goalCx, goalFeetY, holdOptions, platformTile, hasPickaxe))
             {
                 var (ex, ey) = StandCell(e.next.Px, e.next.Py);
@@ -871,8 +871,9 @@ namespace TerraBlind
                 foreach (var (landing, frames) in NavigationGrapple.PlanEdges(ctx.GrapplePlayer, ctx.GrappleItem, cur, ph,
                              ctx.Hazards, allowHanging: ctx.EscapeCostLimit.HasValue,
                              escapeExit: escapeExit,
-                             escapeField: escapeExit != null ? ctx.DistField : null))
-                    yield return (landing, frames, frames.Count, false, null);
+                             escapeField: escapeExit != null ? ctx.DistField : null,
+                             yieldBetweenFrames: yieldBetweenFrames))
+                    yield return (landing, frames, frames?.Count ?? 0, false, null);
         }
 
         static IEnumerable<(SSNode next, List<PhysicsSimulator.ControlInput> frames, float cost, bool pillar, List<(int, int)> digTiles)> ExpandRaw(
