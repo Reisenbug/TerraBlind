@@ -21,6 +21,7 @@ public sealed class GameGather : IGatherWorld
     readonly Dictionary<int, (NPC Entity, int Generation)> observedNpcs = new();
     readonly Dictionary<int, (Item Entity, int Generation)> observedDrops = new();
     readonly HashSet<(int x, int y)> failedCrystalSites = new();
+    Dictionary<(int, int), int> drySurveyField;
     int dropGeneration;
     int npcGeneration;
     bool observedSources;
@@ -174,6 +175,7 @@ public sealed class GameGather : IGatherWorld
     async Task SurveyCrystals(JsonArray candidates, GatherTarget target, (int, int) origin,
         (int power, float swingFrames) miningTool, int needed, CancellationToken token)
     {
+        drySurveyField = null;
         int budget = MazeWand.FlatTripH(300);
         var stands = await Task.Run(() => MazeWand.OpenResourceApproaches(new[] { origin }, budget), token);
         stands.TryAdd(origin, (0, 0));
@@ -219,9 +221,13 @@ public sealed class GameGather : IGatherWorld
             var line = MazeWand.TraceDescent(field, origin.Item1, origin.Item2, miningTool);
             if (line.Count == 0 || !sources.Contains(line[^1])) return null;
             DiagLog.Write($"[crystal-route] origin={origin} stand={line[^1]} cost={cost} cells={line.Count}");
-            return new Dictionary<(int x, int y), (int junction, int cost)> { [line[^1]] = (0, cost) };
+            return new { Field = field, Stand = line[^1], Cost = cost };
         }, token);
-        if (route != null) await Scan(route, excavation: true, dryField: true);
+        if (route != null)
+        {
+            var approach = new Dictionary<(int x, int y), (int junction, int cost)> { [route.Stand] = (0, route.Cost) };
+            if (await Scan(approach, excavation: true, dryField: true)) drySurveyField = route.Field;
+        }
 
         IEnumerable<(int x, int y)> CrystalTiles(int xMin, int xMax, int yMin, int yMax)
         {
@@ -397,7 +403,7 @@ public sealed class GameGather : IGatherWorld
                             ? new JsonObject { ["outcome"] = "crystal_route_air_rescue" } : null);
                     var approach = await AgentTools.NavigateTreasure(destination, token, GoalReady,
                         excavation: candidate["excavation_approach_cost"] != null,
-                        dryField: candidate["dry_approach"]?.GetValue<bool>() == true);
+                        dryField: candidate["dry_approach"]?.GetValue<bool>() == true, surveyField: drySurveyField);
                     if (approach["outcome"]?.ToString() is "target_changed" or "target_satisfied") return approach;
                     ready = await NativeAgent.OnMain(CrystalReady, token);
                     if (ready == null)

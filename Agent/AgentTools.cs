@@ -5360,12 +5360,14 @@ public static partial class AgentTools
     }
 
     internal static async Task<JsonObject> NavigateTreasure(JsonObject args, CancellationToken token, Func<JsonObject> interruption = null,
-        bool local = false, int seconds = 0, bool excavation = false, bool dryField = false)
+        bool local = false, int seconds = 0, bool excavation = false, bool dryField = false,
+        Dictionary<(int, int), int> surveyField = null)
     {
         var restrictions = local ? new[] { ControlBehavior.Mining, ControlBehavior.Placement } : new[] { ControlBehavior.Mining };
         async Task<JsonObject> Approach()
         {
-            if (excavation) return await Navigate(args, token, seconds: seconds, interruption: interruption, dryField: dryField);
+            if (excavation) return await Navigate(args, token, seconds: seconds, interruption: interruption,
+                dryField: dryField, surveyField: surveyField);
             string rule = await NativeAgent.OnMain(() => Control.Deny(restrictions, ControlLifetime.Task,
                 null, "Use open terrain to approach treasure", (0, 0, Main.maxTilesX, Main.maxTilesY)), token);
             try { return await Navigate(args, token, seconds: local ? 3 : seconds, interruption: interruption, openTreasureRoute: true); }
@@ -5448,7 +5450,8 @@ public static partial class AgentTools
     }
 
     internal static async Task<JsonObject> Navigate(JsonObject args, CancellationToken token, int seconds = 0,
-        Func<JsonObject> interruption = null, bool openTreasureRoute = false, bool dryField = false)
+        Func<JsonObject> interruption = null, bool openTreasureRoute = false, bool dryField = false,
+        Dictionary<(int, int), int> surveyField = null)
     {
         string owner = ActionTasks.NodeContext.Value;
         bool followTeammate = Bool(args, "follow_teammate");
@@ -5527,7 +5530,7 @@ public static partial class AgentTools
                 if (!ControlAllows(ControlBehavior.Navigation, ControlChannels.All, delegated: true))
                     return new JsonObject { ["error"] = "agent_navigation_forbidden" };
                 RecedingNav.Start(gx, gy, dryField ? RecedingNav.Mode.Stand : RecedingNav.Mode.Reach,
-                    avoidPlates, boost, dryField: dryField);
+                    avoidPlates, boost, dryField: dryField, surveyField: surveyField);
                 RecedingNav.TrackHazards(acceptedTraps);
                 return new JsonObject { ["ok"] = true };
             }

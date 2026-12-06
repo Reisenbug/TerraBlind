@@ -1,5 +1,6 @@
 using Microsoft.Xna.Framework;
 using System;
+using System.Collections.Generic;
 using System.Text.Json.Nodes;
 using Terraria;
 
@@ -50,6 +51,7 @@ namespace TerraBlind
         public enum Mode { Snap, Mine, Stand, Reach }
         static Mode _mode;
         static bool _dryField;
+        static Dictionary<(int, int), int> _startupSurveyField;
         static int? _toolReachBoost;
         internal static (int X, int Y, Mode Mode)? DisplayGoal => Active ? (_goalWx, _goalWy, _mode) : null;
         internal static string MovementWaitOwner => _waitOn;
@@ -329,7 +331,7 @@ namespace TerraBlind
             => Start(goalWx, goalWy, mode, false);
 
         internal static void Start(int goalWx, int goalWy, Mode mode, bool avoidPressurePlates, int? toolReachBoost = null,
-            bool dryField = false)
+            bool dryField = false, Dictionary<(int, int), int> surveyField = null)
         {
             if (!AgentTools.ControlAllows(ControlBehavior.Navigation, ControlChannels.All, delegated: true))
             { LastStop = "agent_navigation_forbidden"; Stop(); return; }
@@ -366,6 +368,16 @@ namespace TerraBlind
             _braking = _standAlignmentTried = false;
             _goalWx = goalWx; _goalWy = goalWy; Active = true; LastStop = null; _haveLast = false; _lastTarget = null; _lastFrom = null;
             var player = Main.LocalPlayer;
+            _startupSurveyField = null;
+            if (dryField && surveyField != null && player != null && !MazeWand.FieldPickStale(surveyField))
+            {
+                var startCell = StateSpacePlanner.StandCell(player.position.X, player.position.Y);
+                if (surveyField.ContainsKey(startCell))
+                {
+                    _startupSurveyField = surveyField;
+                    DiagLog.Write($"[recede] using dry survey while routing from {startCell} to ({goalWx},{goalWy})");
+                }
+            }
             var world = Main.ActiveWorldFileData;
             cycle.Reset(keepBlocked: world != null && ReferenceEquals(world, _cycleWorld) && ReferenceEquals(player, _cyclePlayer));
             _cycleWorld = world;
@@ -433,6 +445,7 @@ namespace TerraBlind
             ResetHazards();
             ++_fieldGeneration;
             fieldJob = null;
+            _startupSurveyField = null;
             TrapEscape.Reset();
             LegacyNativePrediction.Reset();
             LegacyMovementLookahead.Reset();
@@ -657,6 +670,10 @@ namespace TerraBlind
                 DiagLog.Write($"[recede] field cache invalidated goal=({_goalWx},{_goalWy}); rebuilding in background");
                 QueueField(_goalWx, _goalWy);
             }
+            if (routeField != null) _startupSurveyField = null;
+            else if (_startupSurveyField is { } survey &&
+                survey.ContainsKey(StateSpacePlanner.StandCell(p.position.X, p.position.Y)))
+                routeField = survey;
             // 蜘蛛网压身体会把移动拖到爬(原版要 20-100 tick 才顶开),一镐就没,所以主动砸
             if (routeField != null && !VanillaNavigationDemo.Instance.NavigationOwned && !StateSpacePlanner.PreserveTerrain) SmashWeb(p);
             // 抢同一帧的 controlUseItem,网优先(网拖慢移动,罐子晚一帧无所谓)

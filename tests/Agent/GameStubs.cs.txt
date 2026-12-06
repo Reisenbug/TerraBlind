@@ -870,7 +870,7 @@ namespace TerraBlind
         public static int Starts;
         public static Mode LastMode;
         public static void Start(int x, int y, Mode mode = Mode.Reach, bool avoidPressurePlates = false, int? toolReachBoost = null,
-            bool dryField = false)
+            bool dryField = false, Dictionary<(int, int), int> surveyField = null)
         { Active = true; Starts++; LastMode = mode; }
         public static void Stop() => Active = false;
         internal static bool RetargetFollow(int x, int y) => Active;
