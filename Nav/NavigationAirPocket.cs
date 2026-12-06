@@ -394,7 +394,8 @@ public static class NavigationAirPocket
         if (!surfacing)
         {
             if (!submerged) return false;
-            if (failedSurfaceMoves != 0 && Vector2.DistanceSquared(player.position, failedSurfaceOrigin) >= 32 * 32)
+            if (failedSurfaceMoves != 0 && player.velocity.Y == 0
+                && Vector2.DistanceSquared(player.position, failedSurfaceOrigin) >= 32 * 32)
                 failedSurfaceMoves = 0;
             if (budget > EscapeReserveFrames + 110) return false;
             if (retry > 0 && budget > EscapeReserveFrames) return false;
