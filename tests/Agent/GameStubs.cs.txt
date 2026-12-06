@@ -749,7 +749,12 @@ namespace TerraBlind
         public static void AimPx(float x, float y) { X = x; Y = y; Terraria.Main.mouseX = (int)x; Terraria.Main.mouseY = (int)y; }
         public static void AimTile(int x, int y) => AimPx(x * 16 + 8, y * 16 + 8);
     }
-    public static class DigTable { public const int Unmineable = 100000; public static int CostFrames(int x, int y) => 1; }
+    public static class DigTable
+    {
+        public const int Unmineable = 100000;
+        public static int CostFrames(int x, int y) => 1;
+        public static int NominalMineFrames(int x, int y, int power, float swingFrames) => CostFrames(x, y);
+    }
     public static class Shop
     {
         public static long Money(Terraria.Player player) => player.coins;
@@ -853,6 +858,7 @@ namespace TerraBlind
     }
     public static class MazeWand
     {
+        internal static (int power, float swingFrames) ReadMiningTool() => default;
         public static bool BlockAnchor(int x, int y) => Terraria.Main.tile[x,y].WallType > 0
             || new[] { (x-1,y), (x+1,y), (x,y-1), (x,y+1) }.Any(cell =>
             {

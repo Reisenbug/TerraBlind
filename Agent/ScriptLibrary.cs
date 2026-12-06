@@ -679,20 +679,6 @@ public sealed class ScriptLibrary
               const c=tool('combat_assess',{radius:15,...(traveling?{passing_chests:true}:{})}),p=c.player;
               let agentReview=null;
               const handled=()=>({handled:true,agent_review:agentReview});
-              const recentHit=c.recent_damage?.kind==='hurt'&&c.tick-c.recent_damage.tick<=120
-                ?c.recent_damage.damage??0:0;
-              const nearbyHit=Math.max(0,...(c.targets??[]).filter(n=>n.distance_tiles<=4).map(n=>n.contact_damage??0));
-              const immediateHit=Math.max(recentHit,nearbyHit,c.fall_forecast?.damage??0);
-              if(!p.dead&&!c.boss_present&&immediateHit>0&&p.hp<=2*immediateHit){
-                const s=tool('get_state',{fields:['player','healing_items']});
-                if(s.player.potion_delay_ticks===0&&s.healing_items?.length){
-                  const healed=tool('game_input',{action:'quick_heal'});
-                  if(healed.health_delta>0){
-                    print({survival:'quick_heal',hp_before:p.hp,healed:healed.health_delta,immediate_hit:immediateHit});
-                    return handled();
-                  }
-                }
-              }
               if(['nav_to','idle','fight'].includes(currentTool)&&!c.boss_present
                   &&!c.projectiles?.length&&!c.targets?.some(n=>n.attackable&&n.contact_damage>0&&n.distance_tiles<=5)
                   &&!p.dead&&!p.suffocating&&(c.fall_forecast?.damage??0)<=0&&(lootPending||Date.now()-lastLootScan>=1000)){
@@ -1195,6 +1181,21 @@ public sealed class ScriptLibrary
             "内置即时防护决策，可直接调用revision=0；joint_reactions传combat_skill_revision。input含context、destination、instruction、last_request及interval_ms/max_age_ms；allow_cover:false可关闭施工候选。返回的intent可传入下一次调用，在原判断有效期内按当前物理候选续接；新判断、失效或拒绝时更新或清除。Jev联合选择移动、武器或掩护（侧墙、头顶挡块）；移动后台推演，掩护给出材料、格子、耗时及能截住的威胁，推演准备期间也可施工。放完逐格验证，当前动作保留掩护并在结束时释放保护。返回request_id、applied、choice和cover供去重及观察。",
             """
             const c=tool('combat_assess',{radius:25,terrain_radius:8,forecast:true,context:input.context,destination:input.destination});
+            const p=c.player;
+            const recentHit=c.recent_damage?.kind==='hurt'&&c.tick-c.recent_damage.tick<=120
+              ?c.recent_damage.damage??0:0;
+            const nearbyHit=Math.max(0,...(c.targets??[]).filter(n=>n.distance_tiles<=4).map(n=>n.contact_damage??0));
+            const immediateHit=Math.max(recentHit,nearbyHit,c.fall_forecast?.damage??0);
+            if(p&&!p.dead&&!c.boss_present&&immediateHit>0&&p.hp<=2*immediateHit){
+              const s=tool('get_state',{fields:['player','healing_items']});
+              if(s.player.potion_delay_ticks===0&&s.healing_items?.length){
+                const healed=tool('game_input',{action:'quick_heal'});
+                if(healed.health_delta>0){
+                  print({survival:'quick_heal',hp_before:p.hp,healed:healed.health_delta,immediate_hit:immediateHit});
+                  return {status:'healed',applied:true};
+                }
+              }
+            }
             const f=c.forecast;
             const movements=(f.movements??[]).map(({engine_ms,roundtrip_ms,queue_ms,...m})=>m);
             const baseline=movements.find(m=>m.id==='follow_route');
