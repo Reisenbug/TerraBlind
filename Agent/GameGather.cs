@@ -109,13 +109,29 @@ public sealed class GameGather : IGatherWorld
         return scene;
     }
 
-    async Task AddCrystalCandidates(JsonArray candidates, GatherTarget target, CancellationToken token)
+    async Task AddCrystalCandidates(JsonArray candidates, GatherTarget target, CancellationToken token, bool retryMoved = true)
     {
         var (origin, miningTool) = await NativeAgent.OnMain(() =>
         {
             var p = Main.LocalPlayer;
             return (StateSpacePlanner.StandCell(p.position.X, p.position.Y), MazeWand.ReadMiningTool());
         }, token);
+        int before = candidates.Count;
+        await SurveyCrystals(candidates, target, origin, miningTool, token);
+        if (!retryMoved || candidates.Count != before) return;
+        var current = await NativeAgent.OnMain(() =>
+        {
+            var p = Main.LocalPlayer;
+            return StateSpacePlanner.StandCell(p.position.X, p.position.Y);
+        }, token);
+        if (current == origin) return;
+        DiagLog.Write($"[crystal-route] survey_origin_moved from={origin} to={current}");
+        await AddCrystalCandidates(candidates, target, token, retryMoved: false);
+    }
+
+    async Task SurveyCrystals(JsonArray candidates, GatherTarget target, (int, int) origin,
+        (int power, float swingFrames) miningTool, CancellationToken token)
+    {
         int budget = MazeWand.FlatTripH(300);
         var stands = await Task.Run(() => MazeWand.OpenResourceApproaches(new[] { origin }, budget), token);
         stands.TryAdd(origin, (0, 0));
