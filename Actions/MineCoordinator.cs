@@ -271,6 +271,8 @@ namespace TerraBlind
 			}
 			if (_useTarget != (tx, ty) || p.itemAnimation > 0 || p.itemTime > 0)
 			{
+				if (DiagLog.Trace && _useTarget != (tx, ty) && req.MineTiles?.Count > 0)
+					DiagLog.Trc($"[mine-target] step=({req.StartWx},{req.StartWy})->({req.TargetWx},{req.TargetWy}) target=({tx},{ty}) planned={req.MineTiles.Contains((tx, ty))} expected={DigTable.CostFrames(tx, ty, p, p.inventory[slot])} animation={p.itemAnimation} item_time={p.itemTime}");
 				_useTarget = (tx, ty);
 				_noSwingFrames = 0;
 			}
