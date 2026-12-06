@@ -19,7 +19,8 @@ public static partial class AgentTools
     static (int Type, int Prefix)? cursorWorldItem;
     internal static bool CursorWorldInput => cursorWorldItem is { } expected && Main.playerInventory
         && !Main.mouseItem.IsAir && Main.mouseItem.type == expected.Type && Main.mouseItem.prefix == expected.Prefix;
-    internal static bool AutonomyActive => NativeAgent.Processing || Actions.HasPrimaryControl || ControlSession.Active;
+    internal static bool AutonomyActive => NativeAgent.Processing || Actions.HasPrimaryControl || ControlSession.Active
+        || Volatile.Read(ref actionScripts) > 0;
     internal static readonly System.Text.Json.JsonSerializerOptions ModelJson = new(System.Text.Json.JsonSerializerOptions.Default)
     { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     internal const int ApiRevision = 2;
