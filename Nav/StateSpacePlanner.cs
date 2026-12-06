@@ -3574,6 +3574,35 @@ namespace TerraBlind
             }
             var pickCell = bestCell;
             var b = best.Value;
+            if (b.dig is { Count: > 0 } && pickCell.Item2 == curCy && line.Count > 2
+                && line[1] == pickCell && !Commitment.Active && !RiskLayer.Enabled
+                && projectilePressure.Source == null && AgentNavigationIntent.RevisionFor(goalWx, goalWy) == 0)
+            {
+                int direction = pickCell.Item1 - curCx;
+                var tiles = new List<(int, int)>(b.dig);
+                for (int i = 1; i < line.Count; i++)
+                {
+                    var cell = line[i];
+                    if (cell != (curCx + direction * i, curCy)
+                        || !CanContinueLevelDig(p, cell.Item1, curCy)
+                        || RecedingNav.BlocksCycleEdge(p, current, cell))
+                        break;
+                    if (i == 1) continue;
+                    var next = DigThroughWall(ctx, direction, cell.Item1 - direction, curCy, curH);
+                    if (next is not { } dig || b.cost + dig.cost > MaxSegFrames
+                        || dig.tiles.Exists(t => AgentTools.Control.CheckAt(ControlBehavior.Mining, t.Item1, t.Item2) != null))
+                        break;
+                    var end = new Vector2(dig.node.Px, dig.node.Py);
+                    if (ctx.Hazards != null && !NavigationHazards.BodySafe(ctx.Hazards,
+                            new Vector2(b.node.Px, b.node.Py), end, p.width, p.height, requireClear: true))
+                        break;
+                    tiles.AddRange(dig.tiles);
+                    b = (dig.node, null, b.cost + dig.cost, false, tiles);
+                    pickCell = cell;
+                }
+                if (pickCell != bestCell)
+                    DiagLog.Write($"[recede-level-dig] from={current} first={bestCell} end={pickCell} tiles={tiles.Count}");
+            }
             var res = new SSResult { Found = true, GoalWx = pickCell.Item1, GoalWy = pickCell.Item2, StartPx = cur.Px, StartPy = cur.Py, CostFrames = b.cost, CurH = curH };
             res.Altered = (b.dig?.Count ?? 0) + (b.pillar ? 1 : 0) + (b.frames != null && b.frames.Exists(f => f.Place) ? 1 : 0);
             res.Steps = EdgeToSteps(cur, b.node, b.frames, b.pillar, b.dig);
@@ -3593,6 +3622,30 @@ namespace TerraBlind
                     + $" 东({curCx + 1})cost={MazeWand.StepCostPublic(curCx + 1, curCy, curCx, curCy)}"
                     + $" 上cost={MazeWand.StepCostPublic(curCx, curCy - 1, curCx, curCy)}");
             return res;
+        }
+
+        static bool CanContinueLevelDig(Player player, int x, int y)
+        {
+            if (!WorldGen.InWorld(x, y, 4)) return false;
+            if (!AgentTools.Control.BoundsAllowed(ControlBehavior.Navigation,
+                    x + .5f - player.width / 32f, y + 1f - player.height / 16f,
+                    player.width / 16f, player.height / 16f))
+                return false;
+            var floor = Main.tile[x, y + 1];
+            if (!DigSolid(x, y + 1) || floor.IsHalfBlock
+                || floor.Slope != Terraria.ID.SlopeType.Solid
+                || VanillaContactRegion.Hazard(x, y + 1))
+                return false;
+            for (int row = y - 2; row <= y; row++)
+            {
+                var tile = Main.tile[x, row];
+                if (tile.LiquidAmount > 0 || VanillaContactRegion.Hazard(x, row)
+                    || tile.HasUnactuatedTile && tile.TileType is Terraria.ID.TileID.PressurePlates
+                        or Terraria.ID.TileID.WeightedPressurePlate or Terraria.ID.TileID.LandMine
+                        or Terraria.ID.TileID.Explosives or Terraria.ID.TileID.Cobweb)
+                    return false;
+            }
+            return true;
         }
 
         // 离 (cx,cy) 最近的线格,在 near 附近的窗口里找。严格小于(取最先/最小 idx 的那个最小值):
