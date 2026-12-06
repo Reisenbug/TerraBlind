@@ -396,14 +396,14 @@ public static class NavigationAirPocket
             if (!submerged) return false;
             if (failedSurfaceMoves != 0 && Vector2.DistanceSquared(player.position, failedSurfaceOrigin) >= 32 * 32)
                 failedSurfaceMoves = 0;
-            if (budget > EscapeReserveFrames + 110 && stillFrames < 45) return false;
+            if (budget > EscapeReserveFrames + 110) return false;
             if (retry > 0 && budget > EscapeReserveFrames) return false;
             var exit = player.velocity.Y == 0 ? FindGroundedExit(player) : null;
             (int Pixels, int Frames) ascent = (!canSwim && player.velocity.Y == 0
                 || (failedSurfaceMoves & SurfaceMoveBit(0, jump: true)) != 0) ? default : AirRise(player, canSwim);
             if (ascent.Pixels > 0 && (exit == null || ascent.Frames <= exit.Value.Frames))
                 exit = (null, ascent.Frames, 0, true);
-            if (exit is not { } selected || budget > EscapeReserveFrames + selected.Frames && stillFrames < 45) return false;
+            if (exit is not { } selected || budget > EscapeReserveFrames + selected.Frames) return false;
             if (RecedingNav.Active) RecedingNav.InterruptForSurvival();
             surfacing = true;
             surfaceOrigin = player.position;
