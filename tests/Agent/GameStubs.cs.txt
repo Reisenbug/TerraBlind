@@ -836,6 +836,19 @@ namespace TerraBlind
             => vy * player.gravDir <= 0 ? (int)(position.Y / 16) : fallStart;
     }
 
+    internal sealed class NavigationHazards
+    {
+        internal readonly record struct Trap(int X, int Y, int Type, int FrameX, int FrameY);
+        internal NavigationHazards(JsonArray accepted) { }
+        internal void Observe(Player player) { }
+        internal bool TryDisarm(Player player, out Trap plate, out int slot, Trap? required = null)
+        {
+            plate = default;
+            slot = -1;
+            return false;
+        }
+    }
+
     public static class RecedingNav
     {
         public enum Mode { Reach, Snap }

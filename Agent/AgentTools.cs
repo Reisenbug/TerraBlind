@@ -5356,10 +5356,40 @@ public static partial class AgentTools
     internal static async Task<JsonObject> NavigateTreasure(JsonObject args, CancellationToken token, Func<JsonObject> interruption = null, bool local = false, int seconds = 0)
     {
         var restrictions = local ? new[] { ControlBehavior.Mining, ControlBehavior.Placement } : new[] { ControlBehavior.Mining };
-        string rule = await NativeAgent.OnMain(() => Control.Deny(restrictions, ControlLifetime.Task,
-            null, "Use open terrain to approach treasure", (0, 0, Main.maxTilesX, Main.maxTilesY)), token);
-        try { return await Navigate(args, token, seconds: local ? 3 : seconds, interruption: interruption, openTreasureRoute: true); }
-        finally { await NativeAgent.OnMain(() => { if (Control.Contains(rule)) Control.Release(rule); return true; }, default); }
+        async Task<JsonObject> Approach()
+        {
+            string rule = await NativeAgent.OnMain(() => Control.Deny(restrictions, ControlLifetime.Task,
+                null, "Use open terrain to approach treasure", (0, 0, Main.maxTilesX, Main.maxTilesY)), token);
+            try { return await Navigate(args, token, seconds: local ? 3 : seconds, interruption: interruption, openTreasureRoute: true); }
+            finally { await NativeAgent.OnMain(() => { if (Control.Contains(rule)) Control.Release(rule); return true; }, default); }
+        }
+        var arrival = await Approach();
+        if (local || !Bool(args, "avoid_pressure_plates") || Text(arrival, "error") != "navigation_near_trap"
+            || arrival["trap_tiles"] is not JsonArray traps) return arrival;
+
+        var started = await NativeAgent.OnMain(() =>
+        {
+            var player = Main.LocalPlayer;
+            if (player.dead || player.suffocating) return null;
+            var hazards = new NavigationHazards(null);
+            hazards.Observe(player);
+            foreach (var evidence in traps.OfType<JsonObject>())
+            {
+                if (Int(evidence, "type") != TileID.PressurePlates) continue;
+                var trap = new NavigationHazards.Trap(Int(evidence, "x"), Int(evidence, "y"),
+                    TileID.PressurePlates, Int(evidence, "frame_x"), Int(evidence, "frame_y"));
+                if (!hazards.TryDisarm(player, out _, out int slot, required: trap)) continue;
+                return CallOnMain("/item_use", new JsonObject { ["target_wx"] = trap.X, ["target_wy"] = trap.Y,
+                    ["slot"] = slot, ["strict"] = true }, token);
+            }
+            return null;
+        }, token);
+        if (started == null || Rejected(started)) return arrival;
+        var disarmed = await Wait("/item_use_status", "active", "/item_use_stop", 2, token);
+        if (Text(disarmed, "outcome") != "removed") return arrival;
+        var resumed = await Approach();
+        resumed["verified_pressure_plate_removal"] = disarmed;
+        return resumed;
     }
 
     internal static (int X, int Y)? FollowTarget()

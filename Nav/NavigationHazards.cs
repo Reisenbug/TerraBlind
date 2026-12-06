@@ -142,14 +142,15 @@ internal sealed class NavigationHazards
     internal static bool EditSafe(Trap[] traps, int x, int y)
         => !traps.Any(t => t.Type != TileID.PressurePlates && Math.Abs(x - t.X) <= 1 && y >= t.Y - 1 && y <= t.Y + 1);
 
-    internal bool TryDisarm(Player player, out Trap plate, out int slot)
+    internal bool TryDisarm(Player player, out Trap plate, out int slot, Trap? required = null)
     {
         plate = default; slot = -1;
         if (StateSpacePlanner.PreserveTerrain
             || !AgentTools.ControlAllows(ControlBehavior.Mining, ControlChannels.ItemUse, delegated: true)) return false;
         foreach (var trap in Nearby)
         {
-            if (trap.Type != TileID.PressurePlates || disarmAttempts.Contains(new Point(trap.X, trap.Y))
+            if (trap.Type != TileID.PressurePlates || required.HasValue && required.Value != trap
+                || disarmAttempts.Contains(new Point(trap.X, trap.Y))
                 || AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, trap.X, trap.Y)
                 || !EditSafe(Nearby, trap.X, trap.Y)) continue;
             int budget = DigTable.Unmineable;
