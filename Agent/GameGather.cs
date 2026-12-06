@@ -98,8 +98,42 @@ public sealed class GameGather : IGatherWorld
                     ["y"] = cell["y"].DeepClone(), ["distance"] = cell["dist"]?.DeepClone() ?? JsonValue.Create(0),
                     ["tile_type"] = cell["tile_type"]?.DeepClone(), ["frame_x"] = cell["frame_x"]?.DeepClone(), ["frame_y"] = cell["frame_y"]?.DeepClone() });
         }
+        if (scene["candidates"].AsArray().OfType<JsonObject>().Any(IsCrystalTile))
+            await NativeAgent.OnMain(() =>
+            {
+                var player = Main.LocalPlayer;
+                var pick = player.inventory.Where(i => !i.IsAir && i.pick > 0).OrderByDescending(i => i.pick).FirstOrDefault();
+                if (pick == null) return false;
+                var stands = LocalPickupStands(player);
+                var position = player.position;
+                foreach (var candidate in scene["candidates"].AsArray().OfType<JsonObject>().Where(IsCrystalTile))
+                {
+                    int x = candidate["x"].GetValue<int>(), y = candidate["y"].GetValue<int>();
+                    if (Reach.CanMine(player, x, y, pick))
+                    {
+                        candidate["open_approach_cost"] = 0;
+                        continue;
+                    }
+                    int best = int.MaxValue;
+                    try
+                    {
+                        foreach (var (stand, path) in stands)
+                        {
+                            if (path.cost >= best) continue;
+                            player.position = new(stand.x * 16 + 8 - player.width / 2f, (stand.y + 1) * 16 - player.height);
+                            if (Reach.CanMine(player, x, y, pick)) best = path.cost;
+                        }
+                    }
+                    finally { player.position = position; }
+                    if (best != int.MaxValue) candidate["open_approach_cost"] = best;
+                }
+                return true;
+            }, token);
         return scene;
     }
+
+    static bool IsCrystalTile(JsonObject candidate) => candidate["kind"].ToString() == "tile"
+        && candidate["item_type"].GetValue<int>() == Terraria.ID.ItemID.LifeCrystal;
 
     static JsonObject Candidate(int item, string kind, int who, float x, float y, Player p) => new()
     {

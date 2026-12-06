@@ -5200,6 +5200,11 @@ public static partial class AgentTools
         var route = await QueryDescent("/descent_main_route", new JsonObject { ["name"] = Text(args, "name"),
             ["offset"] = Int(args, "offset", 0), ["limit"] = Int(args, "limit", 256) }, token);
         if (Rejected(route) || route["found"]?.GetValue<bool>() != true) return route;
+        if (Text(route, "line_kind") == "cavern_descent")
+        {
+            route["treasures_status"] = "requires_local_survey";
+            return route;
+        }
         var query = new JsonObject { ["name"] = Text(args, "name") };
         foreach (string field in new[] { "dig_max", "walk_max", "dig_max2", "walk_max2" })
             if (args[field] != null) query[field] = args[field].DeepClone();
@@ -5337,12 +5342,12 @@ public static partial class AgentTools
         finally { await NativeAgent.OnMain(() => { restore(); return true; }, default); }
     }
 
-    internal static async Task<JsonObject> NavigateTreasure(JsonObject args, CancellationToken token, Func<JsonObject> interruption = null, bool local = false)
+    internal static async Task<JsonObject> NavigateTreasure(JsonObject args, CancellationToken token, Func<JsonObject> interruption = null, bool local = false, int seconds = 0)
     {
         var restrictions = local ? new[] { ControlBehavior.Mining, ControlBehavior.Placement } : new[] { ControlBehavior.Mining };
         string rule = await NativeAgent.OnMain(() => Control.Deny(restrictions, ControlLifetime.Task,
             null, "Use open terrain to approach treasure", (0, 0, Main.maxTilesX, Main.maxTilesY)), token);
-        try { return await Navigate(args, token, seconds: local ? 3 : 0, interruption: interruption, openTreasureRoute: true); }
+        try { return await Navigate(args, token, seconds: local ? 3 : seconds, interruption: interruption, openTreasureRoute: true); }
         finally { await NativeAgent.OnMain(() => { if (Control.Contains(rule)) Control.Release(rule); return true; }, default); }
     }
 
@@ -5403,6 +5408,13 @@ public static partial class AgentTools
             return null;
         }, token);
         if (region != null) return region;
+        if (!openTreasureRoute && Text(args, "mode") == "use" && await NativeAgent.OnMain(() =>
+        {
+            int x = Int(args, "x"), y = Int(args, "y");
+            return WorldGen.InWorld(x, y) && Main.tile[x, y].HasUnactuatedTile
+                && Main.tile[x, y].TileType == TileID.Heart;
+        }, token))
+            return await NavigateTreasure(args, token, interruption, seconds: seconds);
         JsonObject escapeBefore = null;
         bool avoidPlates = Bool(args, "avoid_pressure_plates");
         var acceptedTraps = avoidPlates ? null : args["accepted_traps"]?.AsArray();

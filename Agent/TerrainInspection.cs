@@ -240,10 +240,11 @@ public static class TerrainInspection
             ["trap_tiles"] = hazards, ["detail"] = "附近存在机关，导航已停止；这不证明所有离开方向都危险。用inspect_terrain检查，选择绕行、拆除或换目标。若决定接受这些已观察机关的风险，可将其x/y/type/frame_x/frame_y放入本次nav_to的accepted_traps；只影响此次导航的附近机关检查，不关闭其他安全检查。不要原样重试或挖落头顶巨石。" };
     }
 
-    public static JsonObject Read(int radius)
+    public static JsonObject Read(int radius) => Read(radius, Main.LocalPlayer);
+
+    internal static JsonObject Read(int radius, Player player)
     {
         if (radius is < 2 or > 12) throw new ArgumentException("radius须2..12格。");
-        var player = Main.LocalPlayer;
         int cx = (int)player.Center.X / 16, cy = (int)player.Center.Y / 16;
         int left = Math.Max(1, cx - radius), top = Math.Max(1, cy - radius);
         int right = Math.Min(Main.maxTilesX - 2, cx + radius), bottom = Math.Min(Main.maxTilesY - 2, cy + radius);

@@ -495,6 +495,7 @@ public static class AgentScript
         + "\n程序与技能：script_program list/get查询现有技能和runtime证据，save/patch修订同一程序，用program、expected_revision、workflow执行。"
         + "skill(name,expected_revision,input,key)读input，共享tool/print/step与100次工具预算；稳定key隔离本次调用的step，不同目标用不同key。启动时固定版本，新版下一段生效。skill_calls记录实际版本、哈希、参数、耗时；returned表示函数返回，完成另行验收。"
         + "\n导航：find_biome给群系方向和大致位置；实际路线结合当前位置与特殊知识。地下丛林使用find_descent/descent_route查证的高效主道。entrance是入口，line是路线形状。按任务选择有用途的目的地，例如入口、天然通道转折处或已确认的采集区。进入某个群系或深度层即可推进时，用navigate_until结合get_state的depth和player.biome_flags，到达条件后直接接下一动作。采集目标由gather验证可操作范围；逐格移动、挖掘、搭桥交给执行器。"
+        + "\n前期找生命水晶优先用early_descent看天然洞路和沿路stops。按可达性和路线取得成本选采集区，进洞后逐段扫描并顺路采集。gather报告目标无路线或无进展时，换天然通道或采集区；直接对同一水晶调用允许挖掘的nav_to会打穿地形。死亡后从复活位置重新比较尚未完成的资源区，保留已消耗水晶和已取得材料。"
         + "\n采集已定位的方块时，用gather指定实际tile_names和目标附近的source_area，让工具接近、挖掘并核对库存。若直接用use_item挖已知坐标，设置strict:true，并核对实际移除的坐标、方块类型及拾取结果。"
         + "\n事件：按已查证来源配置watch，方块/工作站用nearby_tile+tile_types，箱子nearby_chest，掉落物nearby_drop。workflow.watch_policy是上次设置记录，当前策略看get_state.watch。"
         + "passive_events只记录，background_events请求并行观察并保持行动；event_delivery:script用script_events消费，必要时jev_judge做本地判断。target_acquired是实际库存增长通知，当前动作继续；遵守玩家保留/使用要求，消费后更新剩余库存目标。"

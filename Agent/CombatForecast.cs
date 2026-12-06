@@ -476,17 +476,24 @@ public sealed class CombatForecast : ModSystem
         var reference = args["combat_candidate"].AsObject();
         if (reference["context"]?.ToString() != context || !retained.TryGetValue(reference["forecast_id"].GetValue<long>(), out var forecast)
             || forecast.HandoffFrames == 0) return null;
-        if (prepared?.Id == forecast.Id) return args;
         int age = checked((int)((long)Main.GameUpdateCount - forecast.Tick));
         if (age < 0 || age >= forecast.HandoffFrames)
-            return new JsonObject { ["error"] = "combat_handoff_window_closed", ["age_frames"] = age, ["handoff_frames"] = forecast.HandoffFrames };
+        {
+            if (prepared?.Id == forecast.Id) prepared = null;
+            return null;
+        }
         var result = forecast.Work.Result;
         var plan = result["plans"].AsArray().FirstOrDefault(p => p["id"].ToString() == reference["plan_id"]?.ToString());
         if (plan == null || plan["movement"].ToString() == "follow_route") return new JsonObject { ["error"] = "combat_candidate_missing" };
         var movement = result["movements"].AsArray().First(m => m["id"].ToString() == plan["movement"].ToString()).AsObject();
         if (movement["safe_landing"]?.GetValue<bool>() != true) return new JsonObject { ["error"] = "combat_candidate_landing_unresolved" };
         var invalid = CheckState(forecast, movement, out _);
-        if (invalid != null) return invalid;
+        if (invalid != null)
+        {
+            if (prepared?.Id == forecast.Id) prepared = null;
+            DiagLog.Write("[combat_handoff_reforecast] " + invalid["reason"]?.ToString());
+            return null;
+        }
         prepared = forecast;
         DiagLog.Write("[combat_candidate_reuse] " + new JsonObject { ["forecast_id"] = forecast.Id, ["age_frames"] = age,
             ["handoff_frames"] = forecast.HandoffFrames, ["plan_id"] = reference["plan_id"].DeepClone() });

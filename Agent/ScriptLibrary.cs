@@ -679,6 +679,20 @@ public sealed class ScriptLibrary
               const c=tool('combat_assess',{radius:15,...(traveling?{passing_chests:true}:{})}),p=c.player;
               let agentReview=null;
               const handled=()=>({handled:true,agent_review:agentReview});
+              const recentHit=c.recent_damage?.kind==='hurt'&&c.tick-c.recent_damage.tick<=120
+                ?c.recent_damage.damage??0:0;
+              const nearbyHit=Math.max(0,...(c.targets??[]).filter(n=>n.distance_tiles<=4).map(n=>n.contact_damage??0));
+              const immediateHit=Math.max(recentHit,nearbyHit,c.fall_forecast?.damage??0);
+              if(!p.dead&&!c.boss_present&&immediateHit>0&&p.hp<=2*immediateHit){
+                const s=tool('get_state',{fields:['player','healing_items']});
+                if(s.player.potion_delay_ticks===0&&s.healing_items?.length){
+                  const healed=tool('game_input',{action:'quick_heal'});
+                  if(healed.health_delta>0){
+                    print({survival:'quick_heal',hp_before:p.hp,healed:healed.health_delta,immediate_hit:immediateHit});
+                    return handled();
+                  }
+                }
+              }
               if(['nav_to','idle','fight'].includes(currentTool)&&!c.boss_present
                   &&!c.projectiles?.length&&!c.targets?.some(n=>n.attackable&&n.contact_damage>0&&n.distance_tiles<=5)
                   &&!p.dead&&!p.suffocating&&(c.fall_forecast?.damage??0)<=0&&(lootPending||Date.now()-lastLootScan>=1000)){
@@ -1206,6 +1220,22 @@ public sealed class ScriptLibrary
                 ||f.prefix_source!=='idle_inputs'&&m.route_progress_tiles-baseline.route_progress_tiles>=1.5;
             };
             const plans=f.status==='ready'?f.plans.filter(p=>p.movement==='follow_route'||usefulMove(p.movement)):[];
+            const move=(plan,forecast)=>tool('act',{steps:[{keys:['right'],until:{frames:1}}],combat_candidate:{
+              context:input.context,forecast_id:forecast,plan_id:plan.id}});
+            const recheck=error=>['combat_candidate_changed','combat_candidate_expired','combat_handoff_window_closed'].includes(error);
+            if(!c.boss_present&&baseline?.comparison_complete&&baseline.damage>=c.player.hp){
+              const escape=plans.filter(p=>p.movement!=='follow_route').map(p=>({plan:p,
+                damage:movements.find(m=>m.id===p.movement).damage}))
+                .filter(p=>p.damage<c.player.hp)
+                .sort((a,b)=>a.damage-b.damage||Number(b.plan.weapon_type>0)-Number(a.plan.weapon_type>0))[0];
+              if(escape){
+                const applied=move(escape.plan,f.id);
+                print({survival:'avoid_lethal_route',choice:escape.plan.id,hp:c.player.hp,
+                  route_damage:baseline.damage,escape_damage:escape.damage,
+                  result:applied.error??applied.outcome??applied.status});
+                if(!applied.error)return {status:applied.status,applied:applied.status!=='combat_preparing',intent:null};
+              }
+            }
             const covers=input.allow_cover===false?[]:c.cover_candidates??[];
             const baselineAction=f.prefix_source==='idle_inputs'
               ?'No movement input in the sampled baseline. Selecting this only keeps or changes the weapon.'
@@ -1237,8 +1267,6 @@ public sealed class ScriptLibrary
                     ranged_weapon:'Ask the Agent to obtain a practical ranged attack with usable ammunition for enemies beyond melee reach.',
                     equipment:'Ask the Agent to improve or equip the available loadout, armor or supplies.',
                     terrain:'Ask the Agent to change local terrain or the approach plan to make progress.'}}}});
-            const move=(plan,forecast)=>tool('act',{steps:[{keys:['right'],until:{frames:1}}],combat_candidate:{
-              context:input.context,forecast_id:forecast,plan_id:plan.id}});
             const failed=r.status==='failed';
             if(failed&&r.request_id!==input.last_request)
               print({decision:'combat',request:r.request_id,error:r.result.error,model_ms:r.result.elapsed_ms});
@@ -1253,7 +1281,7 @@ public sealed class ScriptLibrary
               print({decision:'combat',request,choice:continued.id,retained:true,status:r.status,
                 action:applied.error??applied.outcome,execution_forecast_id:applied.execution_forecast_id});
               return {status:r.status,request_id:request,choice:continued.id,retained:true,
-                applied:!applied.error,error:applied.error??null,intent:applied.error?null:prior};
+                applied:!applied.error,error:applied.error??null,intent:applied.error&&!recheck(applied.error)?null:prior};
             }
             const record={decision:'combat',request:r.request_id,request_age_ms:r.request_age_ms,ready_wait_ms:r.ready_wait_ms,model_ms:r.result.elapsed_ms};
             const choice=r.result.answers.response.choice;
@@ -1294,7 +1322,7 @@ public sealed class ScriptLibrary
             print({...record,choice:r.result.answers.response.choice,action:applied.error??applied.outcome??'follow_route',applied:!applied.error,
               reason:applied.reason,decision_forecast_id:applied.decision_forecast_id,execution_forecast_id:applied.execution_forecast_id});
             return {request_id:r.request_id,applied:!applied.error,choice,cover:cover?.id,outcome:applied.outcome,
-              weapon_type:plan?.weapon_type,error:applied.error??null,intent:applied.error?null:intent,
+              weapon_type:plan?.weapon_type,error:applied.error??null,intent:applied.error&&!recheck(applied.error)?null:intent,
               agent_review:applied.outcome==='cover_built'&&attention==='terrain'?null:agentReview};
             """);
         if (name == "opportunity_decision") return Template(name,

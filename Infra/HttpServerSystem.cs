@@ -3237,7 +3237,7 @@ namespace TerraBlind
 		// 按 biome 签名缓存:它和建场同量级(秒级),盖房前后各调一次就是两次同步卡顿
 		static string _ddKey, _ddWhy;
 		static DescentData _ddCache;
-		static readonly System.Collections.Generic.Dictionary<string, (int cost, System.Collections.Generic.List<(int x, int y)> line)> _mainDescentCache = new();
+		static readonly System.Collections.Generic.Dictionary<string, (int cost, System.Collections.Generic.List<(int x, int y)> line, bool shallow)> _mainDescentCache = new();
 		static int _ddWorldVersion;
 		static readonly object _ddLock = new object();
 
@@ -3370,7 +3370,7 @@ namespace TerraBlind
 			int limit = request["limit"]?.GetValue<int>() ?? 256;
 			if (offset < 0 || limit < 1 || limit > 512) return new() { ["error"] = "invalid_route_page" };
 			string key = string.Join(",", sig);
-			(int cost, System.Collections.Generic.List<(int x, int y)> line) cached;
+			(int cost, System.Collections.Generic.List<(int x, int y)> line, bool shallow) cached;
 			int worldVersion;
 			lock (_ddLock)
 			{
@@ -3380,8 +3380,10 @@ namespace TerraBlind
 			if (cached.line == null)
 			{
 				var data = ComputeDescent(sig, out string why);
+				bool shallow = data == null && why is "no_route" or "no_hell_sources";
+				if (shallow) data = ComputeDescentRaw(sig, out why, shallow: true);
 				if (data == null) return new() { ["found"] = false, ["reason"] = why };
-				var traced = (data.Cost, MainDescentLine(data));
+				var traced = (data.Cost, MainDescentLine(data), shallow);
 				if (traced.Item2.Count == 0) return new() { ["found"] = false, ["reason"] = "no_route" };
 				lock (_ddLock)
 				{
@@ -3395,9 +3397,11 @@ namespace TerraBlind
 				points.Add(new System.Text.Json.Nodes.JsonArray(line[i].x, line[i].y));
 			return new()
 			{
-				["found"] = true, ["line_kind"] = "main_descent", ["cost"] = cached.cost,
+				["found"] = true, ["line_kind"] = cached.shallow ? "cavern_descent" : "main_descent", ["cost"] = cached.cost,
 				["entrance"] = new System.Text.Json.Nodes.JsonObject { ["x"] = line[0].x, ["y"] = line[0].y },
-				["hell_x"] = line[^1].x, ["hell_y"] = line[^1].y,
+				["destination"] = new System.Text.Json.Nodes.JsonObject { ["x"] = line[^1].x, ["y"] = line[^1].y },
+				["hell_x"] = cached.shallow ? null : System.Text.Json.Nodes.JsonValue.Create(line[^1].x),
+				["hell_y"] = cached.shallow ? null : System.Text.Json.Nodes.JsonValue.Create(line[^1].y),
 				["line"] = points, ["line_len"] = line.Count, ["line_offset"] = offset,
 				["next_offset"] = offset + points.Count < line.Count ? System.Text.Json.Nodes.JsonValue.Create(offset + points.Count) : null
 			};
@@ -3739,7 +3743,7 @@ namespace TerraBlind
 			return r;
 		}
 
-		static DescentData ComputeDescentRaw(ushort[] sigTypes, out string failReason)
+		static DescentData ComputeDescentRaw(ushort[] sigTypes, out string failReason, bool shallow = false)
 		{
 			failReason = "";
 			var want = new System.Collections.Generic.HashSet<ushort>(sigTypes);
@@ -3803,10 +3807,13 @@ namespace TerraBlind
 			// 终点必须【脚下有方块】:原来只要是空格就算到,而这一带正是天花板层,
 			// 于是线停在半空,人导航完悬着。人占 3 格高,所以上面两格也得是空的。
 			var sources = new System.Collections.Generic.List<(int x, int y)>();
-			int hellTop = Main.maxTilesY - 190, hellBot = Main.maxTilesY - 150;
+			int destinationTop = shallow ? (int)Main.rockLayer : Main.maxTilesY - 190;
+			int destinationBottom = destinationTop + 40;
 			for (int x = sMinX; x <= sMaxX; x += 2)
-				for (int y = hellTop; y <= hellBot; y++)
+				for (int y = destinationTop; y <= destinationBottom; y++)
 				{
+					if (shallow && y < surf[x - sMinX] + 72) continue;
+					if (shallow && TerrainInspection.UndergroundDesertWall(x, y)) continue;
 					if (!Predicates.IsGround(x, y + 1)) continue;
 					bool room = true;
 					for (int br = 0; br < 3; br++)
@@ -3814,14 +3821,14 @@ namespace TerraBlind
 					if (!room) continue;
 					sources.Add((x, y));
 				}
-			if (sources.Count == 0) { failReason = "no_hell_sources"; return null; }
+			if (sources.Count == 0) { failReason = shallow ? "no_cavern_sources" : "no_hell_sources"; return null; }
 
 			int minY = surf[0];
 			for (int i = 1; i < w; i++) if (surf[i] < minY) minY = surf[i];
 			minY = System.Math.Max(0, minY - 10);
 			var field = MazeWand.BuildFieldMulti(sources,
 				System.Math.Max(0, sMinX - 60), System.Math.Min(Main.maxTilesX - 1, sMaxX + 60),
-				minY, Main.maxTilesY - 1);
+				minY, shallow ? destinationBottom : Main.maxTilesY - 1);
 			int bestX = -1, bestY = -1, bestH = int.MaxValue, cands = 0;
 			for (int i = 0; i < w; i += 2)
 			{

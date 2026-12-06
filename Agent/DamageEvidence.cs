@@ -26,11 +26,11 @@ public class AgentDamageEvidence : ModPlayer
 
     void Record(string kind, double damage, PlayerDeathReason source)
     {
-        if (Player.whoAmI != Main.myPlayer) return;
+        if (!NativeAgent.IsDamageSubject(Player)) return;
         NPC attacker = source.SourceNPCIndex >= 0 && source.SourceNPCIndex < Main.maxNPCs ? Main.npc[source.SourceNPCIndex] : null;
         if (attacker == null && source.SourceProjectileLocalIndex >= 0 && source.SourceProjectileLocalIndex < Main.maxProjectiles)
             attacker = Main.projectile[source.SourceProjectileLocalIndex].GetGlobalProjectile<AgentProjectileEvidence>().SourceNpc;
-        AgentTools.LastDamage = new JsonObject { ["kind"] = kind, ["tick"] = (long)Main.GameUpdateCount,
+        AgentTools.LastDamage = new JsonObject { ["kind"] = kind, ["tick"] = (long)Main.GameUpdateCount, ["player_slot"] = Player.whoAmI,
             ["damage"] = damage, ["hp_at_hook"] = Player.statLife,
             ["pos_tiles"] = new JsonObject { ["x"] = Player.Center.X / 16, ["y"] = Player.Center.Y / 16 },
             ["projectile_type"] = source.SourceProjectileType,
@@ -45,7 +45,7 @@ public class AgentDamageEvidence : ModPlayer
             AgentTools.LastDamage["death_text"] = source.GetDeathText(Player.name).ToString();
             AgentTools.LastDeath = (JsonObject)AgentTools.LastDamage.DeepClone();
         }
-        DiagLog.Write($"[agent_damage] kind={kind} damage={damage} hp={Player.statLife} x={Player.Center.X / 16:F2} y={Player.Center.Y / 16:F2} projectile_type={source.SourceProjectileType} projectile_index={source.SourceProjectileLocalIndex} npc_index={source.SourceNPCIndex} other={source.SourceOtherIndex}");
-        DiagLog.Write("[agent_damage_terrain] " + TerrainInspection.Read(12).ToJsonString());
+        DiagLog.Write("[agent_damage] " + AgentTools.LastDamage.ToJsonString());
+        DiagLog.Write("[agent_damage_terrain] " + TerrainInspection.Read(12, Player).ToJsonString());
     }
 }

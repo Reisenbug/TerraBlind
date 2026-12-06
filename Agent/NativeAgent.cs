@@ -171,6 +171,8 @@ public class NativeAgent : ModSystem
         || RecedingNav.Active || PvpDuel.Active || !MainQueue.IsEmpty;
 
     internal static bool CanControlHostedActor => HostedBot.Player == null || hostedActor == Main.LocalPlayer;
+    internal static bool IsDamageSubject(Player player) => hostedActor == null
+        ? ReferenceEquals(Main.LocalPlayer, player) : ReferenceEquals(hostedActor, player);
     internal static Player DefaultHostedTarget => HostedBot.Piloting ? HostedBot.ViewedPlayer : hostedActor ?? HostedBot.Player;
     internal static string HostedStatus(Player player)
     {
@@ -257,6 +259,7 @@ public class NativeAgent : ModSystem
         else if (!hostedConversations.TryGetValue(player, out _conversation))
             hostedConversations.Add(player, _conversation = new AgentConversation(_http));
         hostedActor = player;
+        AgentTools.LastDamage = AgentTools.LastDeath = null;
     }
 
     void RemoveQueuedTasks(Player player)
