@@ -2875,7 +2875,7 @@ namespace TerraBlind
                 int sfeet = (int)((p.position.Y + p.height) / 16f) - 1;
                 _stepPhase = StepPhase.Mining;
                 MineCoordinator.Start(new MineRequest { Dir = st.DigDir, StartWx = ccx, StartWy = sfeet, TargetWx = st.TargetCx, TargetWy = st.TargetCy,
-                    MineTiles = st.MineTiles, OnlyPlannedTiles = st.DigDir == MineDir.Down && st.MineTiles?.Count > 0 });
+                    MineTiles = st.MineTiles, OnlyPlannedTiles = st.DigDir != MineDir.Up && st.MineTiles?.Count > 0 });
             }
             // 同列的边也排除:WalkTick 只比 x,目标列就是脚下这列时 dx=0,第一帧自称到达,那几行垂直位移一步没做。
             // 同列纵向边 271 条错 114 条(42%),是其他边的 2.3 倍。排除 Down 同理。闭环不会按下键。
