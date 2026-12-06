@@ -146,20 +146,20 @@ public sealed class GameGather : IGatherWorld
         if (sources.Count == 0) return;
         var route = await Task.Run(() =>
         {
-            int routeBudget = MazeWand.FlatTripH(450);
             bool reached = false;
             bool StopAfterOrigin((int, int) cell, int cost)
             {
-                if (reached || token.IsCancellationRequested || cost > routeBudget) return true;
+                if (reached || token.IsCancellationRequested) return true;
                 reached = cell == origin;
                 return false;
             }
             var field = MazeWand.BuildFieldMulti(sources.ToList(), left, right, top, bottom, miningTool, StopAfterOrigin, dry: true);
             token.ThrowIfCancellationRequested();
-            if (!field.TryGetValue(origin, out int cost) || cost > routeBudget) return null;
+            if (!field.TryGetValue(origin, out int cost)) return null;
             var line = MazeWand.TraceDescent(field, origin.Item1, origin.Item2, miningTool);
-            return line.Count > 0 && sources.Contains(line[^1])
-                ? new Dictionary<(int x, int y), (int junction, int cost)> { [line[^1]] = (0, cost) } : null;
+            if (line.Count == 0 || !sources.Contains(line[^1])) return null;
+            DiagLog.Write($"[crystal-route] origin={origin} stand={line[^1]} cost={cost} cells={line.Count}");
+            return new Dictionary<(int x, int y), (int junction, int cost)> { [line[^1]] = (0, cost) };
         }, token);
         if (route != null) await Scan(route, excavation: true);
 
