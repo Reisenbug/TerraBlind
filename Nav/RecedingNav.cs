@@ -49,6 +49,7 @@ namespace TerraBlind
         // Reach = 目标悬空,站不上去也放不了东西,人挨着它伸手就算到
         public enum Mode { Snap, Mine, Stand, Reach }
         static Mode _mode;
+        static bool _dryField;
         static int? _toolReachBoost;
         internal static (int X, int Y, Mode Mode)? DisplayGoal => Active ? (_goalWx, _goalWy, _mode) : null;
         internal static string MovementWaitOwner => _waitOn;
@@ -86,6 +87,7 @@ namespace TerraBlind
         static void QueueField(int gx, int gy, int latencyRequest = 0)
         {
             int generation = ++_fieldGeneration;
+            bool dry = _dryField;
             var player = Main.LocalPlayer;
             int sx = player == null ? gx : (int)(player.Center.X / 16f);
             int sy = player == null ? gy : (int)(player.Bottom.Y / 16f) - 1;
@@ -96,7 +98,7 @@ namespace TerraBlind
                 long startedAt = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
-                    var field = MazeWand.GetField(gx, gy, sx, sy, miningTool);
+                    var field = MazeWand.GetField(gx, gy, sx, sy, miningTool, dry);
                     if (generation == _fieldGeneration) RecedingVis.SetField(gx, gy, field);
                     return true;
                 }
@@ -123,6 +125,7 @@ namespace TerraBlind
             // 换了尺子还留着就会把正常的一步误判成"没前进" → 一路 PUSH。所以重建时清掉。
             StateSpacePlanner.ResetFloor();
             int gx = _goalWx, gy = _goalWy;
+            bool dry = _dryField;
             var p = Main.LocalPlayer;
             int sx = p != null ? (int)(p.Center.X / 16f) : gx;
             int sy = p != null ? (int)((p.position.Y + p.height) / 16f) - 1 : gy;
@@ -130,7 +133,7 @@ namespace TerraBlind
             DiagLog.Write($"[recede] field REBUILD ({why}) anchor=({sx},{sy})");
             System.Threading.Tasks.Task.Run(() =>
             {
-                try { MazeWand.Rebuild(gx, gy, sx, sy, miningTool); }
+                try { MazeWand.Rebuild(gx, gy, sx, sy, miningTool, dry); }
                 catch (System.Exception e) { DiagLog.Write($"[recede] rebuild EXC {e.Message}"); }
                 finally { _rebuilding = false; }
             });
@@ -325,7 +328,8 @@ namespace TerraBlind
         public static void Start(int goalWx, int goalWy, Mode mode)
             => Start(goalWx, goalWy, mode, false);
 
-        internal static void Start(int goalWx, int goalWy, Mode mode, bool avoidPressurePlates, int? toolReachBoost = null)
+        internal static void Start(int goalWx, int goalWy, Mode mode, bool avoidPressurePlates, int? toolReachBoost = null,
+            bool dryField = false)
         {
             if (!AgentTools.ControlAllows(ControlBehavior.Navigation, ControlChannels.All, delegated: true))
             { LastStop = "agent_navigation_forbidden"; Stop(); return; }
@@ -339,7 +343,7 @@ namespace TerraBlind
             if (mode == Mode.Snap)
                 goalWy = StateSpacePlanner.SnapGoalToStandable(goalWx, goalWy);   // clicked air → fall to ground (same as navwand)
             if (Active && _goalWx == goalWx && _goalWy == goalWy && _mode == mode && AvoidPressurePlates == avoidPressurePlates
-                && _toolReachBoost == toolReachBoost) return;
+                && _toolReachBoost == toolReachBoost && _dryField == dryField) return;
             AvoidPressurePlates = avoidPressurePlates;
             PressurePlateStop = null;
             ResetHazards();
@@ -354,6 +358,7 @@ namespace TerraBlind
             VanillaNavBridge.Reset();
             StateSpacePlanner.StopNav();
             _mode = mode;
+            _dryField = dryField;
             _toolReachBoost = toolReachBoost;
             // 按【在不在地狱】开,不按模式开:Stand 那一段照样会掉熔岩,而掉了就是重开。
             StateSpacePlanner.PreciseMode = goalWy >= Main.UnderworldLayer
@@ -382,7 +387,7 @@ namespace TerraBlind
                 return;
             }
             QueueField(goalWx, goalWy, latencyRequest);
-            if (!VanillaNavBridge.Enabled && mode != Mode.Mine)
+            if (!dryField && !VanillaNavBridge.Enabled && mode != Mode.Mine)
                 LegacyMovementLookahead.PrepareDirectClimb(player, goalWx, goalWy);
             EventLog.W(Ev.Goal, $"new goal ({goalWx},{goalWy}) — building field");
             Chatter.Say($"[TerraBlind] receding nav → ({goalWx},{goalWy}) (building field…)");
@@ -646,7 +651,7 @@ namespace TerraBlind
             }
 
             bool fieldReady = FieldReady;
-            var routeField = fieldReady ? MazeWand.PeekFieldOrNull(_goalWx, _goalWy) : null;
+            var routeField = fieldReady ? MazeWand.PeekFieldOrNull(_goalWx, _goalWy, _dryField) : null;
             if (routeField == null && fieldReady)
             {
                 DiagLog.Write($"[recede] field cache invalidated goal=({_goalWx},{_goalWy}); rebuilding in background");
@@ -739,7 +744,7 @@ namespace TerraBlind
 
             if (routeField == null)
             {
-                if (!StateSpacePlanner.ExecRunning && !StartLocalSegment(p)
+                if (!StateSpacePlanner.ExecRunning && (_dryField || !StartLocalSegment(p))
                     && fieldJob is { IsCompletedSuccessfully: true, Result: false })
                 {
                     LastStop = "route_field_error";

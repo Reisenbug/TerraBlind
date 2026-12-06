@@ -856,7 +856,7 @@ namespace TerraBlind
 
     public static class RecedingNav
     {
-        public enum Mode { Reach, Snap }
+        public enum Mode { Reach, Snap, Stand }
         public static bool Active;
         public static bool FieldReady = true;
         public static string LastStop = "";
@@ -869,7 +869,8 @@ namespace TerraBlind
         internal static void InterruptForSurvival() => Interrupts++;
         public static int Starts;
         public static Mode LastMode;
-        public static void Start(int x, int y, Mode mode = Mode.Reach, bool avoidPressurePlates = false, int? toolReachBoost = null)
+        public static void Start(int x, int y, Mode mode = Mode.Reach, bool avoidPressurePlates = false, int? toolReachBoost = null,
+            bool dryField = false)
         { Active = true; Starts++; LastMode = mode; }
         public static void Stop() => Active = false;
         internal static bool RetargetFollow(int x, int y) => Active;

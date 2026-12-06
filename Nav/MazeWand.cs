@@ -165,9 +165,10 @@ namespace TerraBlind
 
         static (int gx, int gy) _cachedGoal = (int.MinValue, int.MinValue);
         static Dictionary<(int, int), int> _cachedField;
-        sealed class CostField((int power, float swingFrames) miningTool) : Dictionary<(int, int), int>
+        sealed class CostField((int power, float swingFrames) miningTool, bool dry = false) : Dictionary<(int, int), int>
         {
             internal readonly (int power, float swingFrames) MiningTool = miningTool;
+            internal readonly bool Dry = dry;
         }
 
         // 不重建就读活场。H 是唯一能解释路由决策的数,以前只有日志碰巧打印的地方看得见
@@ -203,11 +204,11 @@ namespace TerraBlind
         }
 
         internal static Dictionary<(int, int), int> GetField(int gx, int gy, int sx, int sy,
-            (int power, float swingFrames)? miningTool = null)
+            (int power, float swingFrames)? miningTool = null, bool dry = false)
         {
             RefreshControlRevision();
-            bool Matches(Dictionary<(int, int), int> candidate) => candidate != null
-                && (miningTool == null || candidate is CostField priced && priced.MiningTool == miningTool.Value);
+            bool Matches(Dictionary<(int, int), int> candidate) => candidate is CostField priced
+                && priced.Dry == dry && (miningTool == null || priced.MiningTool == miningTool.Value);
             if (_cachedGoal == (gx, gy) && Matches(_cachedField)) return _cachedField;
             if (_prevGoal == (gx, gy) && Matches(_prevField))
             {
@@ -218,16 +219,18 @@ namespace TerraBlind
                 return _cachedField;
             }
             _prevField = _cachedField; _prevGoal = _cachedGoal;
-            _cachedField = BuildCachedField(gx, gy, sx, sy, miningTool ?? ReadMiningTool());
+            _cachedField = BuildCachedField(gx, gy, sx, sy, miningTool ?? ReadMiningTool(), dry);
             _cachedGoal = (gx, gy);
             return _cachedField;
         }
         // 只读地问缓存,【绝不】就地建场。后台预扫要用。建场是秒级的,不能顺手触发
-        public static Dictionary<(int, int), int> PeekFieldOrNull(int gx, int gy)
+        public static Dictionary<(int, int), int> PeekFieldOrNull(int gx, int gy, bool? dry = null)
         {
             RefreshControlRevision();
-            if (_cachedField != null && _cachedGoal == (gx, gy)) return _cachedField;
-            if (_prevField != null && _prevGoal == (gx, gy)) return _prevField;
+            bool Matches(Dictionary<(int, int), int> field) => field != null
+                && (!dry.HasValue || field is CostField priced && priced.Dry == dry.Value);
+            if (_cachedGoal == (gx, gy) && Matches(_cachedField)) return _cachedField;
+            if (_prevGoal == (gx, gy) && Matches(_prevField)) return _prevField;
             return null;
         }
 
@@ -239,22 +242,22 @@ namespace TerraBlind
 
         // FRESHNESS swap-rebuild: build a NEW field for the same goal (call off the main thread) and swap the cache
         // reference when done, the old field keeps serving replans until the swap, never a null window.
-        internal static void Rebuild(int gx, int gy, int sx, int sy, (int power, float swingFrames) miningTool)
+        internal static void Rebuild(int gx, int gy, int sx, int sy, (int power, float swingFrames) miningTool, bool dry = false)
         {
-            var f = BuildCachedField(gx, gy, sx, sy, miningTool);
+            var f = BuildCachedField(gx, gy, sx, sy, miningTool, dry);
             _cachedField = f; _cachedGoal = (gx, gy);
         }
 
         static Dictionary<(int, int), int> BuildCachedField(int gx, int gy, int sx, int sy,
-            (int power, float swingFrames) miningTool)
+            (int power, float swingFrames) miningTool, bool dry)
         {
             bool directed = VanillaNavBridge.RegionsEnabled || System.Math.Max(System.Math.Abs(gx - sx), System.Math.Abs(gy - sy)) > 120;
-            var field = BuildField(gx, gy, sx, sy, false, directed, miningTool);
+            var field = BuildField(gx, gy, sx, sy, false, directed, miningTool, dry: dry);
             if (field.Count == 1 || field.ContainsKey((sx, sy))) return field;
             if (System.Math.Abs(gx - sx) + System.Math.Abs(gy - sy) < 384)
-                field = BuildField(gx, gy, sx, sy, true, true, miningTool, 120);
+                field = BuildField(gx, gy, sx, sy, true, true, miningTool, 120, dry);
             if (!field.ContainsKey((sx, sy)))
-                field = BuildField(gx, gy, sx, sy, true, true, miningTool);
+                field = BuildField(gx, gy, sx, sy, true, true, miningTool, dry: dry);
             return field;
         }
 
@@ -294,7 +297,7 @@ namespace TerraBlind
             => BuildField(gx, gy, sx, sy, bigMargin, stopAtStart, ReadMiningTool());
 
         static Dictionary<(int, int), int> BuildField(int gx, int gy, int sx, int sy, bool bigMargin, bool stopAtStart,
-            (int power, float swingFrames) miningTool, int maxMargin = FieldMargin)
+            (int power, float swingFrames) miningTool, int maxMargin = FieldMargin, bool dry = false)
         {
             // 只按【当前这把镐】给挖掘定价:一律按能挖算,线会直接穿过神庙(Picksaw 之前挖不动),
             // 边全被拒,只剩回头路,循环。
@@ -304,7 +307,7 @@ namespace TerraBlind
             int minX = System.Math.Max(0, System.Math.Min(sx, gx) - m), maxX = System.Math.Min(Main.maxTilesX - 1, System.Math.Max(sx, gx) + m);
             int minY = System.Math.Max(0, System.Math.Min(sy, gy) - m), maxY = System.Math.Min(Main.maxTilesY - 1, System.Math.Max(sy, gy) + m);
 
-            var dist = new Dictionary<(int, int), int>();
+            var dist = new CostField(miningTool, dry);
             var standCosts = new Dictionary<(int, int), int>();
             int standCacheHits = 0;
             var closed = new HashSet<(int, int)>();
@@ -336,6 +339,7 @@ namespace TerraBlind
                     int nx = cx + dxs[i], ny = cy + dys[i];
                     if (nx < minX || nx > maxX || ny < minY || ny > maxY) continue;
                     if (closed.Contains((nx, ny))) continue;
+                    if (dry && (nx != sx || ny != sy) && HeadInLiquid(nx, ny)) continue;
                     long stepStarted = System.Diagnostics.Stopwatch.GetTimestamp();
                     if (!cellPrepared)
                     {

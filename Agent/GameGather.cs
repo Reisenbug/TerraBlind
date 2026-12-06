@@ -221,7 +221,7 @@ public sealed class GameGather : IGatherWorld
             DiagLog.Write($"[crystal-route] origin={origin} stand={line[^1]} cost={cost} cells={line.Count}");
             return new Dictionary<(int x, int y), (int junction, int cost)> { [line[^1]] = (0, cost) };
         }, token);
-        if (route != null) await Scan(route, excavation: true);
+        if (route != null) await Scan(route, excavation: true, dryField: true);
 
         IEnumerable<(int x, int y)> CrystalTiles(int xMin, int xMax, int yMin, int yMax)
         {
@@ -254,7 +254,7 @@ public sealed class GameGather : IGatherWorld
                 && AgentTools.CrystalSight(new Vector2(px + player.width / 2f, py + player.height / 2f), x, y);
         }
 
-        Task<bool> Scan(Dictionary<(int x, int y), (int junction, int cost)> approaches, bool excavation) => NativeAgent.OnMain(() =>
+        Task<bool> Scan(Dictionary<(int x, int y), (int junction, int cost)> approaches, bool excavation, bool dryField = false) => NativeAgent.OnMain(() =>
         {
             var p = Main.LocalPlayer;
             if (StateSpacePlanner.StandCell(p.position.X, p.position.Y) != origin) return true;
@@ -286,6 +286,7 @@ public sealed class GameGather : IGatherWorld
                 candidate["frame_x"] = (int)tile.TileFrameX;
                 candidate["frame_y"] = (int)tile.TileFrameY;
                 candidate[excavation ? "excavation_approach_cost" : "open_approach_cost"] = best.cost;
+                if (dryField) candidate["dry_approach"] = true;
                 candidate["approach_x"] = best.x;
                 candidate["approach_y"] = best.y;
                 candidate["source_verified"] = true;
@@ -395,7 +396,8 @@ public sealed class GameGather : IGatherWorld
                         ?? (NavigationAirPocket.Recoveries != airRecoveries
                             ? new JsonObject { ["outcome"] = "crystal_route_air_rescue" } : null);
                     var approach = await AgentTools.NavigateTreasure(destination, token, GoalReady,
-                        excavation: candidate["excavation_approach_cost"] != null);
+                        excavation: candidate["excavation_approach_cost"] != null,
+                        dryField: candidate["dry_approach"]?.GetValue<bool>() == true);
                     if (approach["outcome"]?.ToString() is "target_changed" or "target_satisfied") return approach;
                     ready = await NativeAgent.OnMain(CrystalReady, token);
                     if (ready == null)
