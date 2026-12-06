@@ -3174,9 +3174,9 @@ static class ScriptTests
     {
         Console.WriteLine("DECISION_TEMPLATE_CHARS " + string.Join(' ', new[] { "decision_reactions", "joint_reactions", "joint_combat" }
             .Select(name => name + "=" + ScriptLibrary.Example(name)["code"].ToString().Length)));
-        foreach (string scenario in new[] { "pending", "follow", "move", "invalid", "unsafe", "replayed", "projectile_only", "fall_only", "idle_no_gain", "gain_cover", "lose_cover" })
+        foreach (string scenario in new[] { "pending", "follow", "move", "invalid", "unsafe", "replayed", "projectile_only", "fall_only", "idle_no_gain", "gain_cover", "lose_cover", "emergency_heal", "lethal_route" })
         {
-            int acted = 0, selected = 0, judged = 0;
+            int acted = 0, selected = 0, judged = 0, healed = 0;
             var input = new JsonObject { ["context"] = "journey", ["destination"] = new JsonObject { ["x"] = 50, ["y"] = 20 },
                 ["last_request"] = scenario == "replayed" ? 1 : 0 };
             var combat = JsonNode.Parse("""
@@ -3218,11 +3218,28 @@ static class ScriptTests
                 if (scenario == "projectile_only") combat["projectiles"] = new JsonArray(new JsonObject { ["damage"] = 20 });
                 else combat["fall_forecast"] = new JsonObject { ["damage"] = 50, ["frames"] = 20 };
             }
+            if (scenario is "emergency_heal" or "lethal_route")
+            {
+                combat["player"]["hp"] = 7;
+                combat["targets"][0]["distance_tiles"] = 2;
+            }
             var report = await AgentScript.Run("const input=" + input.ToJsonString() + ";\n" + ScriptLibrary.Example("joint_combat")["code"],
                 5, (_, _) => { }, (name, args, _) =>
                 {
                     JsonObject result;
                     if (name == "combat_assess") result = combat;
+                    else if (name == "get_state")
+                    {
+                        result = new JsonObject { ["player"] = new JsonObject {
+                            ["potion_delay_ticks"] = scenario == "lethal_route" ? 60 : 0 },
+                            ["healing_items"] = scenario == "emergency_heal" ? new JsonArray(1) : new JsonArray() };
+                    }
+                    else if (name == "game_input")
+                    {
+                        Check(args["action"].ToString() == "quick_heal", "lethal contact must use native quick heal");
+                        healed++;
+                        result = new JsonObject { ["health_delta"] = 50 };
+                    }
                     else if (name == "jev_judge")
                     {
                         judged++;
@@ -3258,8 +3275,9 @@ static class ScriptTests
                     }
                     return Task.FromResult(result.ToJsonString());
                 }, _ => Task.CompletedTask, default);
-            Check(report["ok"].GetValue<bool>() && judged == (scenario == "pending" ? 0 : 1)
-                && acted == (scenario is "move" or "invalid" or "projectile_only" or "fall_only" or "gain_cover" or "lose_cover" ? 1 : 0) && selected == (scenario == "follow" ? 1 : 0),
+            Check(report["ok"].GetValue<bool>() && judged == (scenario is "pending" or "emergency_heal" or "lethal_route" ? 0 : 1)
+                && acted == (scenario is "move" or "invalid" or "projectile_only" or "fall_only" or "gain_cover" or "lose_cover" or "lethal_route" ? 1 : 0)
+                && healed == (scenario == "emergency_heal" ? 1 : 0) && selected == (scenario == "follow" ? 1 : 0),
                 "joint policy waited, replayed effects or ignored an unavailable candidate: " + scenario + " " + report);
             if (scenario == "invalid") Check(report["value"]["applied"].GetValue<bool>() == false,
                 "host rejection was reported as an applied movement");
