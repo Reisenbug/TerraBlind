@@ -119,9 +119,80 @@ public sealed class GameGather : IGatherWorld
         var stands = await Task.Run(() => MazeWand.OpenResourceApproaches(new[] { origin }, budget), token);
         stands.TryAdd(origin, (0, 0));
         if (await Scan(stands, excavation: false) || miningTool.power <= 0) return;
-        var excavated = await Task.Run(() => MazeWand.ExcavatedResourceApproaches(origin, budget, miningTool), token);
+        var excavated = await Task.Run(() => MazeWand.ExcavatedResourceApproaches(origin, MazeWand.FlatTripH(120), miningTool), token);
         foreach (var stand in stands.Keys) excavated.Remove(stand);
-        await Scan(excavated, excavation: true);
+        if (await Scan(excavated, excavation: true)) return;
+
+        int left = Math.Max(4, origin.Item1 - 160), right = Math.Min(Main.maxTilesX - 5, origin.Item1 + 160);
+        int top = Math.Max(4, origin.Item2 - 80), bottom = Math.Min(Main.maxTilesY - 5, origin.Item2 + 160);
+        var sources = await NativeAgent.OnMain(() =>
+        {
+            var player = Main.LocalPlayer;
+            var pick = player.inventory.Take(50).Where(item => !item.IsAir && item.pick > 0).MaxBy(item => item.pick);
+            var sites = new HashSet<(int x, int y)>();
+            if (pick == null || StateSpacePlanner.StandCell(player.position.X, player.position.Y) != origin) return sites;
+            foreach (var (x, y) in CrystalTiles(left, right, top, bottom))
+            {
+                if (AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, x, y)) continue;
+                int rx = Player.tileRangeX + pick.tileBoost + 2;
+                int ry = Player.tileRangeY + pick.tileBoost + 3;
+                for (int sx = Math.Max(left, x - rx); sx <= Math.Min(right, x + rx); sx++)
+                for (int sy = Math.Max(top, y - ry); sy <= Math.Min(bottom, y + ry); sy++)
+                    if (!MazeWand.HeadInLiquid(sx, sy) && CellKind.Stands(sx, sy)
+                        && CanMineFrom(player, pick, (sx, sy), x, y, current: false)) sites.Add((sx, sy));
+            }
+            return sites;
+        }, token);
+        if (sources.Count == 0) return;
+        var route = await Task.Run(() =>
+        {
+            int routeBudget = MazeWand.FlatTripH(450);
+            bool reached = false;
+            bool StopAfterOrigin((int, int) cell, int cost)
+            {
+                if (reached || token.IsCancellationRequested || cost > routeBudget) return true;
+                reached = cell == origin;
+                return false;
+            }
+            var field = MazeWand.BuildFieldMulti(sources.ToList(), left, right, top, bottom, miningTool, StopAfterOrigin, dry: true);
+            token.ThrowIfCancellationRequested();
+            if (!field.TryGetValue(origin, out int cost) || cost > routeBudget) return null;
+            var line = MazeWand.TraceDescent(field, origin.Item1, origin.Item2, miningTool);
+            return line.Count > 0 && sources.Contains(line[^1])
+                ? new Dictionary<(int x, int y), (int junction, int cost)> { [line[^1]] = (0, cost) } : null;
+        }, token);
+        if (route != null) await Scan(route, excavation: true);
+
+        IEnumerable<(int x, int y)> CrystalTiles(int xMin, int xMax, int yMin, int yMax)
+        {
+            if (_area is { } area)
+            {
+                xMin = Math.Max(xMin, area.X);
+                xMax = (int)Math.Min(xMax, (long)area.X + area.Width - 1);
+                yMin = Math.Max(yMin, area.Y);
+                yMax = (int)Math.Min(yMax, (long)area.Y + area.Height - 1);
+            }
+            for (int x = xMin; x <= xMax; x++)
+            for (int y = yMin; y <= yMax; y++)
+            {
+                var tile = Main.tile[x, y];
+                if (tile.HasUnactuatedTile && tile.TileType == TileID.Heart
+                    && (target.TileFrameX is int fx ? tile.TileFrameX == fx : tile.TileFrameX % 36 == 0)
+                    && (target.TileFrameY is int fy ? tile.TileFrameY == fy : tile.TileFrameY % 36 == 0)) yield return (x, y);
+            }
+        }
+
+        static bool CanMineFrom(Player player, Item pick, (int x, int y) stand, int x, int y, bool current)
+        {
+            float px = current ? player.position.X : stand.x * 16 + 8 - player.width / 2f;
+            float py = current ? player.position.Y : (stand.y + 1) * 16 - player.height;
+            float tolerance = current ? 0 : 8;
+            int rx = Math.Max(0, Player.tileRangeX + pick.tileBoost);
+            int ry = Math.Max(0, Player.tileRangeY + pick.tileBoost);
+            return x >= (px + tolerance) / 16f - rx && x <= (px - tolerance + player.width) / 16f + rx - 1
+                && y >= (py + tolerance) / 16f - ry && y <= (py - tolerance + player.height) / 16f + ry - 2
+                && AgentTools.CrystalSight(new Vector2(px + player.width / 2f, py + player.height / 2f), x, y);
+        }
 
         Task<bool> Scan(Dictionary<(int x, int y), (int junction, int cost)> approaches, bool excavation) => NativeAgent.OnMain(() =>
         {
@@ -137,34 +208,16 @@ public sealed class GameGather : IGatherWorld
             int right = Math.Min(Main.maxTilesX - 2, approaches.Keys.Max(stand => stand.x) + standMarginX);
             int top = Math.Max(1, approaches.Keys.Min(stand => stand.y) - standMarginY);
             int bottom = Math.Min(Main.maxTilesY - 2, approaches.Keys.Max(stand => stand.y) + standMarginY);
-            if (_area is { } area)
-            {
-                left = Math.Max(left, area.X);
-                right = (int)Math.Min(right, (long)area.X + area.Width - 1);
-                top = Math.Max(top, area.Y);
-                bottom = (int)Math.Min(bottom, (long)area.Y + area.Height - 1);
-            }
             var found = new List<(int cost, JsonObject candidate)>();
-            for (int x = left; x <= right; x++)
-            for (int y = top; y <= bottom; y++)
+            foreach (var (x, y) in CrystalTiles(left, right, top, bottom))
             {
                 var tile = Main.tile[x, y];
-                if (!tile.HasUnactuatedTile || tile.TileType != TileID.Heart
-                    || (target.TileFrameX is int fx ? tile.TileFrameX != fx : tile.TileFrameX % 36 != 0)
-                    || (target.TileFrameY is int fy ? tile.TileFrameY != fy : tile.TileFrameY % 36 != 0)) continue;
                 var best = (x: 0, y: 0, cost: int.MaxValue);
                 for (int sx = x - standMarginX; sx <= x + standMarginX; sx++)
                 for (int sy = y - standMarginY; sy <= y + standMarginY; sy++)
                 {
                     if (!approaches.TryGetValue((sx, sy), out var path) || path.cost >= best.cost) continue;
-                    float px = path.cost == 0 ? p.position.X : sx * 16 + 8 - p.width / 2f;
-                    float py = path.cost == 0 ? p.position.Y : (sy + 1) * 16 - p.height;
-                    float tolerance = path.cost == 0 ? 0 : 8;
-                    if (x < (px + tolerance) / 16f - rx || x > (px - tolerance + p.width) / 16f + rx - 1
-                        || y < (py + tolerance) / 16f - ry || y > (py - tolerance + p.height) / 16f + ry - 2)
-                        continue;
-                    if (AgentTools.CrystalSight(new Vector2(px + p.width / 2f, py + p.height / 2f), x, y))
-                        best = (sx, sy, path.cost);
+                    if (CanMineFrom(p, pick, (sx, sy), x, y, current: path.cost == 0)) best = (sx, sy, path.cost);
                 }
                 if (best.cost == int.MaxValue) continue;
                 var candidate = Candidate(target.ItemType, "tile", 0, x, y, p);

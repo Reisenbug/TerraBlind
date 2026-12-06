@@ -875,6 +875,10 @@ namespace TerraBlind
         public static bool BlockAnchor(int x, int y) => Terraria.Main.tile[x,y].WallType > 0
             || new[] { (x-1,y), (x+1,y), (x,y-1), (x,y+1) }.Any(cell =>
             {
+    internal static class CellKind
+    {
+        internal static bool Stands(int x, int y) => false;
+    }
                 var tile = Terraria.Main.tile[cell.Item1,cell.Item2];
                 return tile.HasTile && (Terraria.Main.tileSolid[tile.TileType] || Terraria.Main.tileSolidTop[tile.TileType]);
             });
@@ -894,6 +898,12 @@ namespace TerraBlind
     {
         public static bool IsActive => false;
         public static int TestOriginCx = 12, TestOriginCy = 34;
+        internal static bool HeadInLiquid(int x, int y) => false;
+        internal static Dictionary<(int x, int y), int> BuildFieldMulti(List<(int x, int y)> sources,
+            int minX, int maxX, int minY, int maxY, (int power, float swingFrames) miningTool,
+            Func<(int x, int y), int, bool> stopBefore = null, bool dry = false) => new();
+        internal static List<(int x, int y)> TraceDescent(Dictionary<(int x, int y), int> field, int x, int y,
+            (int power, float swingFrames) miningTool) => new();
         public static int OriginCx(Terraria.Player player) => TestOriginCx;
         public static int OriginCy(Terraria.Player player) => TestOriginCy;
     }
