@@ -241,6 +241,9 @@ public class AgentContactEscape : ModSystem
             if (touching && damage != null && damage["tick"].GetValue<long>() == attemptedDamageTick) return;
             if (damage != null) attemptedDamageTick = damage["tick"].GetValue<long>();
             clearing = !touching ? ClearTile(player, predicted.x, predicted.y) : null;
+            if (!touching && clearing == null && RecedingNav.Active && !player.wet && predicted.type == TileID.JungleThorns
+                && player.statLife > 2 * TerrainInspection.ContactDamage(player, predicted.x, predicted.y))
+                return;
             direction = clearing != null ? 0 : SafeSide(player, -1) ? -1 : SafeSide(player, 1) ? 1 : 0;
             clearing ??= direction == 0 ? ClearContact(player) : null;
             if (direction == 0 && clearing == null)
