@@ -19,6 +19,7 @@ public sealed class GameGather : IGatherWorld
     readonly bool _passingPickup;
     readonly Dictionary<int, (NPC Entity, int Generation)> observedNpcs = new();
     readonly Dictionary<int, (Item Entity, int Generation)> observedDrops = new();
+    readonly HashSet<(int x, int y)> failedCrystalSites = new();
     int dropGeneration;
     int npcGeneration;
     bool observedSources;
@@ -194,7 +195,7 @@ public sealed class GameGather : IGatherWorld
             for (int y = yMin; y <= yMax; y++)
             {
                 var tile = Main.tile[x, y];
-                if (tile.HasUnactuatedTile && tile.TileType == TileID.Heart
+                if (tile.HasUnactuatedTile && tile.TileType == TileID.Heart && !failedCrystalSites.Contains((x, y))
                     && (target.TileFrameX is int fx ? tile.TileFrameX == fx : tile.TileFrameX % 36 == 0)
                     && (target.TileFrameY is int fy ? tile.TileFrameY == fy : tile.TileFrameY % 36 == 0)) yield return (x, y);
             }
@@ -366,7 +367,12 @@ public sealed class GameGather : IGatherWorld
                             : await AgentTools.NavigateTreasure(destination, token, GoalReady);
                     if (approach["outcome"]?.ToString() is "target_changed" or "target_satisfied") return approach;
                     ready = await NativeAgent.OnMain(CrystalReady, token);
-                    if (ready == null) return new JsonObject { ["error"] = "cannot_reach_collect_target", ["navigation"] = approach };
+                    if (ready == null)
+                    {
+                        if (approach["reason"]?.ToString() is "repeated_action_failure" or "local_escape_search_budget" or "walled_in")
+                            failedCrystalSites.Add((x, y));
+                        return new JsonObject { ["error"] = "cannot_reach_collect_target", ["navigation"] = approach };
+                    }
                 }
                 if (ready["outcome"]?.ToString() != "crystal_in_reach") return ready;
             }
