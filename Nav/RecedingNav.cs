@@ -993,6 +993,9 @@ namespace TerraBlind
             _altered += res.Altered;
             if (res.Steps.Exists(step => step.Dig || step.Pillar || step.Bridge
                 || step.MineTiles?.Count > 0 || step.Frames?.Exists(frame => frame.Place) == true))
+            if (_mode != Mode.Mine && p.ZoneOverworldHeight && _goalWy <= cell.Item2
+                && res.Steps[0] is { Dig: true, DigDir: MineDir.Down } && StartLocalSegment(p)) return;
+
                 VanillaNavBridge.TerrainAction();
             if (_altered >= RebuildAltered)
                 RebuildFieldAsync($"altered {_altered} tiles");
