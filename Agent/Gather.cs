@@ -120,7 +120,7 @@ public static class Gather
                     .Where(c => attempts.GetValueOrDefault(c["id"].ToString()) < 2)
                     .OrderByDescending(c => c["kind"].ToString() == "drop")
                     .ThenByDescending(c => c["open_approach_cost"] != null)
-                    .ThenBy(c => c["open_approach_cost"]?.GetValue<int>() ?? int.MaxValue)
+                    .ThenBy(c => (c["open_approach_cost"] ?? c["excavation_approach_cost"])?.GetValue<int>() ?? int.MaxValue)
                     .ThenBy(c => c["distance"].GetValue<float>() + (c["kind"].ToString() == "drop" ? -1000 : c["kind"].ToString() == "npc" ? -20 : 0))
                     .FirstOrDefault();
                 if (candidate == null)

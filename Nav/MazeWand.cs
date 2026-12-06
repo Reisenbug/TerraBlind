@@ -483,20 +483,32 @@ namespace TerraBlind
 
         internal static Dictionary<(int x, int y), (int junction, int cost)> OpenResourceApproaches(
             IReadOnlyList<(int x, int y)> spine, int budget)
+            => ResourceApproaches(spine, budget, null);
+
+        internal static Dictionary<(int x, int y), (int junction, int cost)> ExcavatedResourceApproaches(
+            (int x, int y) origin, int budget, (int power, float swingFrames) miningTool)
+            => ResourceApproaches(new[] { origin }, budget, miningTool);
+
+        static Dictionary<(int x, int y), (int junction, int cost)> ResourceApproaches(
+            IReadOnlyList<(int x, int y)> spine, int budget, (int power, float swingFrames)? miningTool)
         {
             var costs = new Dictionary<(int x, int y), (int junction, int cost)>();
             var queue = new PriorityQueue<(int x, int y), int>();
-            var open = new Dictionary<(int, int), bool>();
-            bool Passable((int x, int y) cell)
+            var terrainCosts = new Dictionary<(int, int), (int fixedCost, int digFrames, int extraDigFrames)>();
+            (int fixedCost, int digFrames, int extraDigFrames) Terrain((int x, int y) cell)
             {
-                if (open.TryGetValue(cell, out bool cached)) return cached;
+                if (terrainCosts.TryGetValue(cell, out var cached)) return cached;
                 var (x, y) = cell;
-                var terrain = WorldGen.InWorld(x, y, 4) ? PrepareStepCost(x, y, default) : (Impassable, 0, 0);
-                return open[cell] = terrain.Item1 < 0 && terrain.Item2 == 0
-                    && !TerrainInspection.UndergroundDesertWall(x, y);
+                bool eligible = WorldGen.InWorld(x, y, 4) && !TerrainInspection.UndergroundDesertWall(x, y);
+                if (eligible && miningTool.HasValue)
+                    eligible = !Predicates.IsAnyLiquid(x, y) && !Predicates.IsAnyLiquid(x, y - 1)
+                        && !Predicates.IsAnyLiquid(x, y - 2);
+                return terrainCosts[cell] = eligible ? PrepareStepCost(x, y, miningTool.GetValueOrDefault()) : (Impassable, 0, 0);
             }
+            bool Passable((int fixedCost, int digFrames, int extraDigFrames) terrain)
+                => terrain.fixedCost < 0 && (miningTool.HasValue || terrain.digFrames == 0);
             for (int i = 0; i < spine.Count; i++)
-                if (Passable(spine[i]) && costs.TryAdd(spine[i], (i, 0))) queue.Enqueue(spine[i], 0);
+                if (Passable(Terrain(spine[i])) && costs.TryAdd(spine[i], (i, 0))) queue.Enqueue(spine[i], 0);
 
             var neighbors = new[] { (1, 0), (-1, 0), (0, 1), (0, -1) };
             while (queue.TryDequeue(out var cell, out int cost))
@@ -506,16 +518,19 @@ namespace TerraBlind
                 foreach (var (dx, dy) in neighbors)
                 {
                     var next = (x: cell.x + dx, y: cell.y + dy);
-                    if (!Passable(next)) continue;
-                    int nextCost = cost + (dx != 0 ? MoveSide + AirCost(next.x, next.y, dx) : MoveDown + MoveUp)
-                        + MediumExtra(next.x, next.y);
+                    var terrain = Terrain(next);
+                    if (!Passable(terrain)) continue;
+                    int edge = terrain.digFrames > 0 ? StepCost(next.x, next.y, cell.x, cell.y, terrain)
+                        : (dx != 0 ? MoveSide + AirCost(next.x, next.y, dx) : MoveDown + MoveUp) + MediumExtra(next.x, next.y);
+                    if (edge == Impassable) continue;
+                    int nextCost = cost + edge;
                     if (nextCost > budget || costs.TryGetValue(next, out var previous) && previous.cost <= nextCost) continue;
                     costs[next] = (source.junction, nextCost);
                     queue.Enqueue(next, nextCost);
                 }
             }
             foreach (var cell in new List<(int x, int y)>(costs.Keys))
-                if (!CellKind.Stands(cell.x, cell.y)) costs.Remove(cell);
+                if (Terrain(cell).digFrames > 0 || !CellKind.Stands(cell.x, cell.y)) costs.Remove(cell);
             return costs;
         }
 
