@@ -5369,23 +5369,40 @@ public static partial class AgentTools
         if (local || !Bool(args, "avoid_pressure_plates") || Text(arrival, "error") != "navigation_near_trap"
             || arrival["trap_tiles"] is not JsonArray traps) return arrival;
 
-        var started = await NativeAgent.OnMain(() =>
+        JsonObject started;
+        float previousBottom = float.NegativeInfinity;
+        while (true)
         {
-            var player = Main.LocalPlayer;
-            if (player.dead || player.suffocating) return null;
-            var hazards = new NavigationHazards(null);
-            hazards.Observe(player);
-            foreach (var evidence in traps.OfType<JsonObject>())
+            var attempt = await NativeAgent.OnNextUpdate(() =>
             {
-                if (Int(evidence, "type") != TileID.PressurePlates) continue;
-                var trap = new NavigationHazards.Trap(Int(evidence, "x"), Int(evidence, "y"),
-                    TileID.PressurePlates, Int(evidence, "frame_x"), Int(evidence, "frame_y"));
-                if (!hazards.TryDisarm(player, out _, out int slot, required: trap)) continue;
-                return CallOnMain("/item_use", new JsonObject { ["target_wx"] = trap.X, ["target_wy"] = trap.Y,
-                    ["slot"] = slot, ["strict"] = true }, token);
-            }
-            return null;
-        }, token);
+                var player = Main.LocalPlayer;
+                if (player.dead || player.suffocating) return (Start: (JsonObject)null, Descending: false);
+                var hazards = new NavigationHazards(null);
+                hazards.Observe(player);
+                bool descending = false;
+                float bottom = player.Bottom.Y;
+                foreach (var evidence in traps.OfType<JsonObject>())
+                {
+                    if (Int(evidence, "type") != TileID.PressurePlates) continue;
+                    var trap = new NavigationHazards.Trap(Int(evidence, "x"), Int(evidence, "y"),
+                        TileID.PressurePlates, Int(evidence, "frame_x"), Int(evidence, "frame_y"));
+                    if (hazards.TryDisarm(player, out _, out int slot, required: trap))
+                    {
+                        DiagLog.Write($"[treasure-route] disarm tile=({trap.X},{trap.Y}) position={player.position} velocity={player.velocity}");
+                        return (Start: CallOnMain("/item_use", new JsonObject { ["target_wx"] = trap.X, ["target_wy"] = trap.Y,
+                            ["slot"] = slot, ["strict"] = true }, token), Descending: false);
+                    }
+                    descending |= player.velocity.Y > 0 && bottom > previousBottom && bottom < trap.Y * 16
+                        && player.inventory.Take(10).Any(pick => !pick.IsAir && pick.pick > 0
+                            && Reach.CanMine(player, trap.X, (int)(player.Center.Y / 16), pick)
+                            && !Reach.CanMine(player, trap.X, trap.Y, pick));
+                }
+                previousBottom = bottom;
+                return (Start: (JsonObject)null, Descending: descending);
+            }, token);
+            started = attempt.Start;
+            if (!attempt.Descending) break;
+        }
         if (started == null || Rejected(started)) return arrival;
         var disarmed = await Wait("/item_use_status", "active", "/item_use_stop", 2, token);
         if (Text(disarmed, "outcome") != "removed") return arrival;
