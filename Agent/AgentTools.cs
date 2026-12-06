@@ -5053,14 +5053,21 @@ public static partial class AgentTools
         return result;
     }
 
-    static Task<JsonObject> QueryDescent(string path, JsonObject args, CancellationToken token) => Task.Run(() =>
+    static async Task<JsonObject> QueryDescent(string path, JsonObject args, CancellationToken token)
     {
-        token.ThrowIfCancellationRequested();
-        var response = HttpServerSystem.Dispatch(path, args.ToJsonString(ModelJson));
-        var result = JsonNode.Parse(response.Body).AsObject();
-        if (response.Status >= 400 && result["error"] == null) result["error"] = $"status {response.Status}";
-        return result;
-    }, token);
+        var tool = await NativeAgent.OnMain(() => MazeWand.ReadMiningTool(), token);
+        var query = args.DeepClone().AsObject();
+        query["pick_power"] = tool.power;
+        query["pick_swing_frames"] = tool.swingFrames;
+        return await Task.Run(() =>
+        {
+            token.ThrowIfCancellationRequested();
+            var response = HttpServerSystem.Dispatch(path, query.ToJsonString(ModelJson));
+            var result = JsonNode.Parse(response.Body).AsObject();
+            if (response.Status >= 400 && result["error"] == null) result["error"] = $"status {response.Status}";
+            return result;
+        }, token);
+    }
 
     static async Task<JsonObject> EarlyDescent(JsonObject args, CancellationToken token)
     {
@@ -5068,10 +5075,10 @@ public static partial class AgentTools
         string[] candidates = biome == "" ? new[] { "forest", "snow", "jungle" } : new[] { biome };
         if (candidates.Any(name => name is not ("forest" or "snow" or "jungle")))
             return new JsonObject { ["error"] = "invalid_early_descent_biome" };
-        var origin = await NativeAgent.OnMain(() => (x: ActExecutor.OriginCx(Main.LocalPlayer),
-            y: ActExecutor.OriginCy(Main.LocalPlayer)), token);
+        var (origin, miningTool) = await NativeAgent.OnMain(() => ((x: ActExecutor.OriginCx(Main.LocalPlayer),
+            y: ActExecutor.OriginCy(Main.LocalPlayer)), MazeWand.ReadMiningTool()), token);
         var routes = await Task.WhenAll(candidates.Select(async name => (name, route: await QueryDescent("/descent_main_route",
-            new JsonObject { ["name"] = name, ["limit"] = 512 }, token))));
+            new JsonObject { ["name"] = name, ["limit"] = 512, ["cavern"] = true }, token))));
         return await Task.Run(() =>
         {
             static bool BlocksBody(int x, int y)
@@ -5133,7 +5140,7 @@ public static partial class AgentTools
                 if (spine.Count > 0 && Int(waypoints[^1].AsObject(), "junction") < spine.Count - 1)
                     waypoints.Add(new JsonObject { ["x"] = spine[^1].x, ["y"] = spine[^1].y, ["junction"] = spine.Count - 1 });
                 int approach = Math.Abs(ex - origin.x) + Math.Abs(ey - origin.y);
-                int digFrames = dig.Sum(tile => DigTable.CostFrames(tile.Item1, tile.Item2));
+                int digFrames = dig.Sum(tile => DigTable.NominalMineFrames(tile.Item1, tile.Item2, miningTool.power, miningTool.swingFrames));
                 var findingsForRoute = new JsonObject { ["biome"] = name, ["reason"] = reason, ["estimated_dig_tiles"] = dig.Count,
                     ["approach_tiles"] = approach, ["depth_target"] = targetDepth,
                     ["score"] = approach * 3 + index * 3 + digFrames, ["nominal_dig_frames"] = digFrames,

@@ -2385,7 +2385,8 @@ namespace TerraBlind
 				if (sigTypes == null) { body = "{\"error\":\"unknown_biome\",\"name\":\"" + JsonEsc(biome) + "\"}"; status = 400; }
 				else
 				{
-					var dd = ComputeDescent(sigTypes, out string why);
+					var request = System.Text.Json.Nodes.JsonNode.Parse(reqBody).AsObject();
+					var dd = ComputeDescent(sigTypes, out string why, DescentMiningTool(request));
 					body = dd == null
 						? "{\"found\":false,\"reason\":\"" + JsonEsc(why) + "\"}"
 						: "{\"found\":true,\"x\":" + dd.EntX + ",\"y\":" + dd.EntY + ",\"cost\":" + dd.Cost + ",\"entrances\":" + dd.Cands + "}";
@@ -3110,6 +3111,7 @@ namespace TerraBlind
 		class DescentData
 		{
 			public int EntX, EntY, Cost, Cands;
+			public (int power, float swingFrames) MiningTool;
 			public System.Collections.Generic.Dictionary<(int, int), int> Field;
 		}
 
@@ -3360,7 +3362,14 @@ namespace TerraBlind
 		}
 
 		static System.Collections.Generic.List<(int x, int y)> MainDescentLine(DescentData data)
-			=> MazeWand.TraceDescent(data.Field, data.EntX, data.EntY);
+			=> MazeWand.TraceDescent(data.Field, data.EntX, data.EntY, data.MiningTool);
+
+		static (int power, float swingFrames) DescentMiningTool(System.Text.Json.Nodes.JsonObject request)
+			=> request["pick_power"]?.GetValue<int>() is int power && request["pick_swing_frames"]?.GetValue<float>() is float frames
+				? (power, frames) : MazeWand.ReadMiningTool();
+
+		static string DescentKey(ushort[] sig, (int power, float swingFrames) miningTool)
+			=> FormattableString.Invariant($"{string.Join(",", sig)}:{miningTool.power}:{miningTool.swingFrames:R}");
 
 		static System.Text.Json.Nodes.JsonObject MainDescentRoute(System.Text.Json.Nodes.JsonObject request)
 		{
@@ -3369,7 +3378,9 @@ namespace TerraBlind
 			int offset = request["offset"]?.GetValue<int>() ?? 0;
 			int limit = request["limit"]?.GetValue<int>() ?? 256;
 			if (offset < 0 || limit < 1 || limit > 512) return new() { ["error"] = "invalid_route_page" };
-			string key = string.Join(",", sig);
+			var miningTool = DescentMiningTool(request);
+			bool cavernRequested = request["cavern"]?.GetValue<bool>() == true;
+			string key = DescentKey(sig, miningTool) + ":" + cavernRequested;
 			(int cost, System.Collections.Generic.List<(int x, int y)> line, bool shallow) cached;
 			int worldVersion;
 			lock (_ddLock)
@@ -3379,9 +3390,10 @@ namespace TerraBlind
 			}
 			if (cached.line == null)
 			{
-				var data = ComputeDescent(sig, out string why);
-				bool shallow = data == null && why is "no_route" or "no_hell_sources";
-				if (shallow) data = ComputeDescentRaw(sig, out why, shallow: true);
+				string why = null;
+				var data = cavernRequested ? null : ComputeDescent(sig, out why, miningTool);
+				bool shallow = cavernRequested || data == null && why is ("no_route" or "no_hell_sources");
+				if (shallow) data = ComputeDescentRaw(sig, miningTool, out why, shallow: true);
 				if (data == null) return new() { ["found"] = false, ["reason"] = why };
 				var traced = (data.Cost, MainDescentLine(data), shallow);
 				if (traced.Item2.Count == 0) return new() { ["found"] = false, ["reason"] = "no_route" };
@@ -3723,16 +3735,18 @@ namespace TerraBlind
 					}
 			return "{\"found\":false,\"reason\":\"no_route\"}";
 		}
-		static DescentData ComputeDescent(ushort[] sigTypes, out string failReason)
+		static DescentData ComputeDescent(ushort[] sigTypes, out string failReason,
+			(int power, float swingFrames)? tool = null)
 		{
-			string key = string.Join(",", sigTypes);
+			var miningTool = tool ?? MazeWand.ReadMiningTool();
+			string key = DescentKey(sigTypes, miningTool);
 			int worldVersion;
 			lock (_ddLock)
 			{
 				if (_ddKey == key) { failReason = _ddWhy; return _ddCache; }
 				worldVersion = _ddWorldVersion;
 			}
-			var r = ComputeDescentRaw(sigTypes, out string why);
+			var r = ComputeDescentRaw(sigTypes, miningTool, out string why);
 			lock (_ddLock)
 			{
 				if (worldVersion != _ddWorldVersion) { failReason = "world_changed"; return null; }
@@ -3743,7 +3757,8 @@ namespace TerraBlind
 			return r;
 		}
 
-		static DescentData ComputeDescentRaw(ushort[] sigTypes, out string failReason, bool shallow = false)
+		static DescentData ComputeDescentRaw(ushort[] sigTypes, (int power, float swingFrames) miningTool,
+			out string failReason, bool shallow = false)
 		{
 			failReason = "";
 			var want = new System.Collections.Generic.HashSet<ushort>(sigTypes);
@@ -3828,7 +3843,7 @@ namespace TerraBlind
 			minY = System.Math.Max(0, minY - 10);
 			var field = MazeWand.BuildFieldMulti(sources,
 				System.Math.Max(0, sMinX - 60), System.Math.Min(Main.maxTilesX - 1, sMaxX + 60),
-				minY, shallow ? destinationBottom : Main.maxTilesY - 1);
+				minY, shallow ? destinationBottom : Main.maxTilesY - 1, miningTool);
 			int bestX = -1, bestY = -1, bestH = int.MaxValue, cands = 0;
 			for (int i = 0; i < w; i += 2)
 			{
@@ -3848,7 +3863,7 @@ namespace TerraBlind
 			}
 			if (bestX < 0) { failReason = "no_route"; return null; }
 			DiagLog.Write($"[descent-ent] 入口({bestX},{bestY})H{bestH} 候选{cands} 窗口{sMinX}..{sMaxX}");
-			return new DescentData { EntX = bestX, EntY = bestY, Cost = bestH, Cands = cands, Field = field };
+			return new DescentData { EntX = bestX, EntY = bestY, Cost = bestH, Cands = cands, Field = field, MiningTool = miningTool };
 		}
 
 		// one step of /act. Keys are flags; cursor is rel (follows the player each frame) or at (origin frozen at step

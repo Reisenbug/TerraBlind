@@ -397,9 +397,11 @@ namespace TerraBlind
         // 多源 Dijkstra,每个源 cost 0。下地狱的代价是拓扑的不是逐列的:S 形洞穴从顶上进,
         // 比任何一处直挖都便宜。
         public static Dictionary<(int, int), int> BuildFieldMulti(System.Collections.Generic.List<(int x, int y)> sources, int minX, int maxX, int minY, int maxY)
-        {
-            var miningTool = ReadMiningTool();
+            => BuildFieldMulti(sources, minX, maxX, minY, maxY, ReadMiningTool());
 
+        internal static Dictionary<(int, int), int> BuildFieldMulti(List<(int x, int y)> sources,
+            int minX, int maxX, int minY, int maxY, (int power, float swingFrames) miningTool)
+        {
             var dist = new CostField(miningTool);
             var closed = new HashSet<(int, int)>();
             var pq = new PriorityQueue<(int x, int y), (int cost, int x, int y)>();
@@ -443,9 +445,9 @@ namespace TerraBlind
         public static int StepCostPublic(int cx, int cy, int nx, int ny, int pickPower)
             => StepCost(cx, cy, nx, ny, PrepareStepCost(cx, cy, ReadMiningTool(pickPower)));
 
-        internal static List<(int x, int y)> TraceDescent(Dictionary<(int, int), int> field, int x, int y)
+        internal static List<(int x, int y)> TraceDescent(Dictionary<(int, int), int> field, int x, int y,
+            (int power, float swingFrames) miningTool)
         {
-            var miningTool = ReadMiningTool();
             var line = new List<(int x, int y)>();
             var cell = (x, y);
             var neighbors = new[] { (1, 0), (-1, 0), (0, 1), (0, -1) };
