@@ -5296,7 +5296,7 @@ public static partial class AgentTools
         return choice;
     }
 
-    static bool CrystalSight(Microsoft.Xna.Framework.Vector2 from, int x, int y) => Collision.CanHitLine(from, 1, 1,
+    internal static bool CrystalSight(Microsoft.Xna.Framework.Vector2 from, int x, int y) => Collision.CanHitLine(from, 1, 1,
         new Microsoft.Xna.Framework.Vector2(x * 16 + 8, y * 16 + 8), 1, 1);
 
     static async Task CollectPassingCrystal(PassingCrystal crystal, string owner, CancellationToken token)

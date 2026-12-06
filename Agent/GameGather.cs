@@ -5,7 +5,9 @@ using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Xna.Framework;
 using Terraria;
+using Terraria.ID;
 
 namespace TerraBlind;
 
@@ -87,6 +89,11 @@ public sealed class GameGather : IGatherWorld
         foreach (var target in _targets.Where(t => scene["counts"][t.ItemType.ToString()].GetValue<int>() < t.Count))
         foreach (string tile in target.Tiles)
         {
+            if (target.ItemType == ItemID.LifeCrystal && tile.Equals("Heart", StringComparison.OrdinalIgnoreCase))
+            {
+                await AddCrystalCandidates(scene["candidates"].AsArray(), target, token);
+                continue;
+            }
             var found = await AgentTools.FindTiles(new JsonObject { ["name"] = tile, ["n"] = 12, ["max_dist"] = 2000,
                 ["source_area"] = _area?.Snapshot(), ["frame_x"] = target.TileFrameX, ["frame_y"] = target.TileFrameY }, token);
             if (found["error"] != null)
@@ -98,42 +105,59 @@ public sealed class GameGather : IGatherWorld
                     ["y"] = cell["y"].DeepClone(), ["distance"] = cell["dist"]?.DeepClone() ?? JsonValue.Create(0),
                     ["tile_type"] = cell["tile_type"]?.DeepClone(), ["frame_x"] = cell["frame_x"]?.DeepClone(), ["frame_y"] = cell["frame_y"]?.DeepClone() });
         }
-        if (scene["candidates"].AsArray().OfType<JsonObject>().Any(IsCrystalTile))
-            await NativeAgent.OnMain(() =>
-            {
-                var player = Main.LocalPlayer;
-                var pick = player.inventory.Where(i => !i.IsAir && i.pick > 0).OrderByDescending(i => i.pick).FirstOrDefault();
-                if (pick == null) return false;
-                var stands = LocalPickupStands(player);
-                var position = player.position;
-                foreach (var candidate in scene["candidates"].AsArray().OfType<JsonObject>().Where(IsCrystalTile))
-                {
-                    int x = candidate["x"].GetValue<int>(), y = candidate["y"].GetValue<int>();
-                    if (Reach.CanMine(player, x, y, pick))
-                    {
-                        candidate["open_approach_cost"] = 0;
-                        continue;
-                    }
-                    int best = int.MaxValue;
-                    try
-                    {
-                        foreach (var (stand, path) in stands)
-                        {
-                            if (path.cost >= best) continue;
-                            player.position = new(stand.x * 16 + 8 - player.width / 2f, (stand.y + 1) * 16 - player.height);
-                            if (Reach.CanMine(player, x, y, pick)) best = path.cost;
-                        }
-                    }
-                    finally { player.position = position; }
-                    if (best != int.MaxValue) candidate["open_approach_cost"] = best;
-                }
-                return true;
-            }, token);
         return scene;
     }
 
-    static bool IsCrystalTile(JsonObject candidate) => candidate["kind"].ToString() == "tile"
-        && candidate["item_type"].GetValue<int>() == Terraria.ID.ItemID.LifeCrystal;
+    async Task AddCrystalCandidates(JsonArray candidates, GatherTarget target, CancellationToken token)
+    {
+        var origin = await NativeAgent.OnMain(() =>
+        {
+            var p = Main.LocalPlayer;
+            return StateSpacePlanner.StandCell(p.position.X, p.position.Y);
+        }, token);
+        var stands = await Task.Run(() => MazeWand.OpenResourceApproaches(new[] { origin },
+            budget: MazeWand.FlatTripH(300)), token);
+        stands.TryAdd(origin, (0, 0));
+        await NativeAgent.OnMain(() =>
+        {
+            var p = Main.LocalPlayer;
+            if (StateSpacePlanner.StandCell(p.position.X, p.position.Y) != origin) return false;
+            var pick = p.inventory.Where(i => !i.IsAir && i.pick > 0).OrderByDescending(i => i.pick).FirstOrDefault();
+            if (pick == null) return false;
+            int rx = Math.Max(0, Player.tileRangeX + pick.tileBoost);
+            int ry = Math.Max(0, Player.tileRangeY + pick.tileBoost);
+            var recorded = new HashSet<(int, int)>();
+            var original = p.position;
+            foreach (var (stand, path) in stands.OrderBy(entry => entry.Value.cost))
+            {
+                if (recorded.Count >= 12) break;
+                float px = path.cost == 0 ? original.X : stand.x * 16 + 8 - p.width / 2f;
+                float py = path.cost == 0 ? original.Y : (stand.y + 1) * 16 - p.height;
+                var sight = new Vector2(px + p.width / 2f, py + p.height / 2f);
+                for (int x = Math.Max(_area?.X ?? 0, (int)Math.Ceiling(px / 16f - rx)); x <= (px + p.width) / 16f + rx - 1; x++)
+                for (int y = Math.Max(_area?.Y ?? 0, (int)Math.Ceiling(py / 16f - ry)); y <= (py + p.height) / 16f + ry - 2; y++)
+                {
+                    if (!WorldGen.InWorld(x, y) || recorded.Contains((x, y))
+                        || _area is { } area && (x >= area.X + area.Width || y >= area.Y + area.Height)) continue;
+                    var cell = Main.tile[x, y];
+                    if (!cell.HasUnactuatedTile || cell.TileType != TileID.Heart
+                        || (target.TileFrameX is int fx ? cell.TileFrameX != fx : cell.TileFrameX % 36 != 0)
+                        || (target.TileFrameY is int fy ? cell.TileFrameY != fy : cell.TileFrameY % 36 != 0)
+                        || !AgentTools.CrystalSight(sight, x, y)) continue;
+                    recorded.Add((x, y));
+                    var candidate = Candidate(target.ItemType, "tile", 0, x, y, p);
+                    candidate["id"] = $"{target.ItemType}:tile:{x}:{y}";
+                    candidate["tile_type"] = TileID.Heart;
+                    candidate["frame_x"] = (int)cell.TileFrameX;
+                    candidate["frame_y"] = (int)cell.TileFrameY;
+                    candidate["open_approach_cost"] = path.cost;
+                    candidate["source_verified"] = true;
+                    candidates.Add(candidate);
+                }
+            }
+            return true;
+        }, token);
+    }
 
     static JsonObject Candidate(int item, string kind, int who, float x, float y, Player p) => new()
     {
