@@ -2665,6 +2665,7 @@ namespace TerraBlind
         static ExecStep _ssPrevStep;       // the edge being executed, for plan-vs-exec frame-count diagnosis
         static int _lastExecFrameCount;    // how many frames ApplyControls replayed for the current edge
         public static bool StepsActive => _ssSteps != null && _ssStepIdx < _ssSteps.Count;
+        internal static ExecStep DownwardExcavation => StepsActive && _ssSteps[_ssStepIdx] is { Dig: true, DigDir: MineDir.Down } step ? step : null;
 
         public static void StopSteps()
         {

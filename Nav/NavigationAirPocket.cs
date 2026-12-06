@@ -28,6 +28,7 @@ public static class NavigationAirPocket
     static float destinationX;
     static int plannedFrames;
     internal const int EscapeReserveFrames = 150;
+    static StateSpacePlanner.ExecStep surveyedDescent;
     public static int Recoveries { get; private set; }
 
     internal static bool NeedsEmergencyItem(Player player, bool submerged)
@@ -77,6 +78,7 @@ public static class NavigationAirPocket
         brakingForPocket = false;
         failedSurfaceMoves = 0;
         pocketApproach = null;
+        surveyedDescent = null;
         dig.Clear();
         seal.Clear();
         clearShell.Clear();
@@ -97,8 +99,12 @@ public static class NavigationAirPocket
         }
         stillFrames = submerged && player.velocity.LengthSquared() < 0.04f ? stillFrames + 1 : 0;
         bool reachedPocketSite = false;
+        var descent = RecedingNav.Active ? StateSpacePlanner.DownwardExcavation : null;
+        bool newDescent = submerged && player.velocity.Y == 0 && descent != null && descent != surveyedDescent;
+        if (newDescent) surveyedDescent = descent;
         if (pocketApproach is Vector2 ledge && ApplyPocketApproach(player, ledge, submerged, budget, out reachedPocketSite)) return true;
         if (!active && ApplySurface(player, submerged, budget)) return true;
+        bool resumePocket = brakingForPocket;
         if (brakingForPocket)
         {
             if (submerged && budget > 120 && player.velocity != Vector2.Zero)
@@ -110,7 +116,7 @@ public static class NavigationAirPocket
         }
         if (!active)
         {
-            if (retry > 0) { retry--; return false; }
+            if (retry > 0 && !newDescent && !resumePocket) { retry--; return false; }
             if (!submerged) return false;
             if (!AgentTools.ControlAllows(ControlBehavior.Mining, ControlChannels.ItemUse, delegated: true)) return false;
             slot = -1;
@@ -118,22 +124,31 @@ public static class NavigationAirPocket
                 if (player.inventory[i].pick > 0 && (slot < 0 || player.inventory[i].pick > player.inventory[slot].pick)) slot = i;
             bool canSeal = AgentTools.ControlAllows(ControlBehavior.Placement, ControlChannels.ItemUse, delegated: true);
             bool grounded = player.velocity.Y == 0;
+            bool preserveAirSite = resumePocket;
+            if (newDescent)
+            {
+                var landing = new Vector2(descent.DigStandCx < 0 ? player.position.X : descent.TargetCx * 16 + 8 - player.width / 2f,
+                    (descent.TargetCy + 1) * 16 - player.height);
+                int localHorizon = Math.Min(budget, 96);
+                preserveAirSite = Collision.DrownCollision(landing, player.width, player.height, player.gravDir)
+                    && GroundedAirTravelFrames(player, player.position, localHorizon) > localHorizon;
+            }
             if (slot < 0 || !grounded || (!canSeal || !FindSealedPocket(player)) && !FindPocket(player))
             {
                 retry = 15;
                 bool straddling = (int)MathF.Ceiling(player.Right.X / 16) - (int)(player.Left.X / 16) > 2;
-                if (slot >= 0 && canSeal && (stillFrames >= 45 || straddling || budget <= EscapeReserveFrames + 110)
-                    && TryFindPocketApproach(player, budget, out var target, out int frames))
+                if (slot >= 0 && canSeal && (preserveAirSite || stillFrames >= 45 || straddling || budget <= EscapeReserveFrames + 110)
+                    && TryFindPocketApproach(player, budget, preserveAirSite, out var target, out int frames))
                 {
                     if (RecedingNav.Active) RecedingNav.InterruptForSurvival();
                     pocketApproach = target;
                     pocketApproachFrames = frames;
-                    DiagLog.Write($"[survival-air] moving_to_pocket_site pos={player.position} target={target} budget_frames={budget}");
+                    DiagLog.Write($"[survival-air] moving_to_pocket_site pos={player.position} target={target} budget_frames={budget} before_descent={preserveAirSite}");
                     return ApplyPocketApproach(player, target, submerged, budget, out _);
                 }
                 return false;
             }
-            if (!reachedPocketSite && budget > plannedFrames + EscapeReserveFrames)
+            if (!reachedPocketSite && !preserveAirSite && budget > plannedFrames + EscapeReserveFrames)
             {
                 dig.Clear(); seal.Clear(); clearShell.Clear(); sealedPocket = false;
                 retry = Math.Clamp((budget - plannedFrames - EscapeReserveFrames) / 2, 1, 15);
@@ -262,7 +277,7 @@ public static class NavigationAirPocket
         return true;
     }
 
-    static bool TryFindPocketApproach(Player player, int budget, out Vector2 target, out int travelFrames)
+    static bool TryFindPocketApproach(Player player, int budget, bool preserveAirSite, out Vector2 target, out int travelFrames)
     {
         target = default;
         travelFrames = 0;
@@ -314,7 +329,7 @@ public static class NavigationAirPocket
                     bool usable = FindSealedPocketWithin(player, budget - approach);
                     dig.Clear(); seal.Clear(); clearShell.Clear(); sealedPocket = false;
                     int total = approach + plannedFrames;
-                    if (!usable || total >= best || budget > total + EscapeReserveFrames) continue;
+                    if (!usable || total >= best || !preserveAirSite && budget > total + EscapeReserveFrames) continue;
                     best = total;
                     target = site;
                     travelFrames = approach;
@@ -474,17 +489,35 @@ public static class NavigationAirPocket
     }
 
     static (Vector2 Position, int Frames)? FindGroundedAir(Player player, int direction, bool jump, int maxFrames = 96)
+        => FindGroundedAir(player, player.position, player.velocity, direction, jump, maxFrames);
+
+    internal static int GroundedAirTravelFrames(Player player, Vector2 landing, int maxFrames)
+    {
+        int best = maxFrames + 1;
+        for (int direction = -1; direction <= 1; direction++)
+        {
+            if (direction != 0 && FindGroundedAir(player, landing, Vector2.Zero, direction, jump: false,
+                Math.Min(maxFrames, best - 1)) is { } walk) best = walk.Frames;
+            if (FindGroundedAir(player, landing, Vector2.Zero, direction, jump: true,
+                Math.Min(maxFrames, best - 1)) is { } jump) best = jump.Frames;
+        }
+        return best;
+    }
+
+    static (Vector2 Position, int Frames)? FindGroundedAir(Player player, Vector2 origin, Vector2 velocity,
+        int direction, bool jump, int maxFrames)
     {
         bool up = Collision.up, down = Collision.down, stair = Collision.stair, stairFall = Collision.stairFall;
         bool honey = Collision.honey, shimmer = Collision.shimmer;
         var parameters = PhysicsSimulator.Params.FromPlayer(player);
         var state = new PhysicsSimulator.State
         {
-            Px = player.position.X, Py = player.position.Y, Vx = player.velocity.X, Vy = player.velocity.Y,
-            Grounded = true, WasWet = player.wet, JumpFramesLeft = jump ? parameters.JumpHeight : 0
+            Px = origin.X, Py = origin.Y, Vx = velocity.X, Vy = velocity.Y,
+            Grounded = true, WasWet = Collision.WetCollision(origin, player.width, player.height)
         };
+        if (jump) state.JumpFramesLeft = PhysicsSimulator.JumpHeightAt(state, parameters);
         var input = new PhysicsSimulator.ControlInput { Left = direction < 0, Right = direction > 0, Jump = jump };
-        int fallStart = (int)(player.position.Y / 16);
+        int fallStart = (int)(origin.Y / 16);
         (Vector2 Position, int Frames)? firstAir = null;
         try
         {
@@ -502,6 +535,7 @@ public static class NavigationAirPocket
                 fallStart = FallSafety.ResetDistance(player, position, fallStart, state.Vy, frame);
                 if ((jump || state.Grounded) && !Collision.DrownCollision(position, player.width, player.height, player.gravDir))
                 {
+                    if (Collision.SolidCollision(position, player.width, player.height)) break;
                     if (jump) return (position, frame);
                     firstAir ??= (position, frame);
                     if (Math.Abs(position.X - firstAir.Value.Position.X) >= player.width
