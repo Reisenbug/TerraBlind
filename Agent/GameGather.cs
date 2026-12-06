@@ -329,9 +329,12 @@ public sealed class GameGather : IGatherWorld
                 var ready = await NativeAgent.OnMain(CrystalReady, token);
                 if (ready == null)
                 {
+                    int airRecoveries = await NativeAgent.OnMain(() => NavigationAirPocket.Recoveries, token);
                     var destination = new JsonObject { ["x"] = approachX.GetValue<int>(), ["y"] = approachY.GetValue<int>(),
                         ["mode"] = "stand", ["avoid_pressure_plates"] = true };
-                    JsonObject GoalReady() => Satisfied() ?? CrystalReady();
+                    JsonObject GoalReady() => Satisfied() ?? CrystalReady()
+                        ?? (NavigationAirPocket.Recoveries != airRecoveries
+                            ? new JsonObject { ["outcome"] = "crystal_route_air_rescue" } : null);
                     var approach = candidate["excavation_approach_cost"] != null
                         ? await AgentTools.Navigate(destination, token, interruption: GoalReady)
                         : await AgentTools.NavigateTreasure(destination, token, GoalReady);
@@ -339,7 +342,8 @@ public sealed class GameGather : IGatherWorld
                     ready = await NativeAgent.OnMain(CrystalReady, token);
                     if (ready == null)
                     {
-                        if (approach["reason"]?.ToString() is "repeated_action_failure" or "local_escape_search_budget" or "walled_in")
+                        if (approach["outcome"]?.ToString() == "crystal_route_air_rescue"
+                            || approach["reason"]?.ToString() is "repeated_action_failure" or "local_escape_search_budget" or "walled_in")
                             failedCrystalSites.Add((x, y));
                         return new JsonObject { ["error"] = "cannot_reach_collect_target", ["navigation"] = approach };
                     }

@@ -849,6 +849,11 @@ namespace TerraBlind
         }
     }
 
+    public static class NavigationAirPocket
+    {
+        public static int Recoveries => 0;
+    }
+
     public static class RecedingNav
     {
         public enum Mode { Reach, Snap }
