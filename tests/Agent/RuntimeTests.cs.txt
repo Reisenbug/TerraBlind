@@ -1383,6 +1383,16 @@ static class RuntimeTests
         recovery.Record("recipe", new JsonObject { ["name"] = "fixture" }, "{\"recipes\":[]}");
         Check(recovery.Denied("gather", args) && !recovery.Denied("gather", different),
             "success on another request or a read-only query erased the actual failing request's retry limit");
+        recovery.Reset();
+        const string emptySurvey = "{\"outcome\":\"source_unavailable\",\"actions\":0}";
+        for (int i = 0; i < 3; i++) recovery.Record("gather", args, emptySurvey, (31, 22));
+        Check(recovery.Denied("gather", args, (31, 22)) && !recovery.Denied("gather", args, (58, 39)),
+            "an exhausted survey blocked exploration at a new position or allowed repeating the old position");
+        recovery.Record("gather", args, collected, (58, 39));
+        Check(recovery.Denied("gather", args, (31, 22)), "collecting at a new position erased the old survey's retry limit");
+        const string failedApproach = "{\"outcome\":\"source_unavailable\",\"actions\":1}";
+        for (int i = 0; i < 3; i++) recovery.Record("gather", different, failedApproach, (31, 22));
+        Check(recovery.Denied("gather", different, (58, 39)), "a different survey origin bypassed a repeated attempted collection failure");
         Console.WriteLine("PASS: successful actions reset only their own consecutive failures while real repeated failures remain blocked");
     }
 

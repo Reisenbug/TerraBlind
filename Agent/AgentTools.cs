@@ -2736,8 +2736,11 @@ public static partial class AgentTools
             }
         }
         bool readsHousing = ReadsHousing(name, args);
+        (int X, int Y)? surveyOrigin = name == "gather" && args["source_area"] == null
+            ? await NativeAgent.OnMain(() => (ActExecutor.OriginCx(Main.LocalPlayer), ActExecutor.OriginCy(Main.LocalPlayer)), token)
+            : null;
         if (!ObservationTool(name, args) && !readsHousing && Recovery.Revision > 0
-            && await NativeAgent.OnMain(() => Recovery.Denied(name, args), token))
+            && await NativeAgent.OnMain(() => Recovery.Denied(name, args, surveyOrigin), token))
             return new JsonObject { ["error"] = "repeated_failure_blocked", ["detail"] = "相同参数已失败3次，必须修正方案。",
                 ["recovery"] = await NativeAgent.OnMain(Recovery.Snapshot, token) }.ToJsonString();
         bool needsLivingPlayer = AgentControlSession.ActionTool(name) && !readsHousing
@@ -2823,7 +2826,7 @@ public static partial class AgentTools
                 output = await NativeAgent.OnMain(() =>
                 {
                     Plan.Record(name, output, action, taskNode);
-                    Recovery.Record(name, args, output);
+                    Recovery.Record(name, args, output, surveyOrigin);
                     try
                     {
                         var facts = JsonNode.Parse(output);

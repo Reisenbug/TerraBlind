@@ -13,10 +13,17 @@ public sealed class AgentRecovery
     JsonObject latest;
     int revision, offered, rounds;
     public int Revision => revision;
-    public bool Denied(string tool, JsonObject args) => attempts.GetValueOrDefault(tool + ":" + args.ToJsonString()) >= 3;
+    public bool Denied(string tool, JsonObject args, (int X, int Y)? surveyOrigin = null)
+    {
+        string key = tool + ":" + args.ToJsonString();
+        return attempts.GetValueOrDefault(key) >= 3
+            || surveyOrigin is { } origin && attempts.GetValueOrDefault(SurveyKey(key, origin)) >= 3;
+    }
+
+    static string SurveyKey(string key, (int X, int Y) origin) => $"{key}@{origin.X},{origin.Y}";
     public bool Exhausted => latest != null && (latest["attempts"].GetValue<int>() >= 3 || rounds >= 3);
 
-    public void Record(string tool, JsonObject args, string output)
+    public void Record(string tool, JsonObject args, string output, (int X, int Y)? surveyOrigin = null)
     {
         JsonObject result;
         try { result = JsonNode.Parse(output) as JsonObject; }
@@ -25,13 +32,23 @@ public sealed class AgentRecovery
         bool failed = result["error"] != null || result["ok"]?.ToString() == "false" || result["accepted"]?.ToString() == "false"
             || result["status"]?.ToString() is "failed" or "stopped_short"
             || result["outcome"]?.ToString() is "source_unavailable" or "no_progress" or "stalled" or "stuck" or "timeout";
+        string key = tool + ":" + args.ToJsonString();
         if (!failed)
         {
-            attempts.Remove(tool + ":" + args.ToJsonString());
+            attempts.Remove(key);
+            if (surveyOrigin is { } origin) attempts.Remove(SurveyKey(key, origin));
             if (latest?["tool"]?.ToString() == tool) { latest = null; rounds = 0; }
             return;
         }
-        string key = tool + ":" + args.ToJsonString();
+        bool emptySurvey = tool == "gather" && args["source_area"] == null && surveyOrigin.HasValue
+            && result["outcome"]?.ToString() == "source_unavailable" && result["actions"]?.GetValue<int>() == 0;
+        if (emptySurvey)
+        {
+            var origin = surveyOrigin.Value;
+            key = SurveyKey(key, origin);
+            if (latest?["evidence"]?["survey_origin"] is JsonObject previousOrigin
+                && (previousOrigin["x"].GetValue<int>() != origin.X || previousOrigin["y"].GetValue<int>() != origin.Y)) rounds = 0;
+        }
         if (tool == "gather" && result["targets"] is JsonArray targets)
         {
             bool progressed = false;
@@ -48,6 +65,7 @@ public sealed class AgentRecovery
         int count = attempts.GetValueOrDefault(key) + 1;
         attempts[key] = count;
         var evidence = Evidence(result);
+        if (emptySurvey) evidence["survey_origin"] = new JsonObject { ["x"] = surveyOrigin.Value.X, ["y"] = surveyOrigin.Value.Y };
         latest = new JsonObject { ["tool"] = tool, ["args"] = args.DeepClone(), ["evidence"] = evidence,
             ["attempts"] = count, ["revision"] = ++revision };
         if (result["source_error"] is JsonObject sourceError)
