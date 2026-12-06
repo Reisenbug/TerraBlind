@@ -1333,9 +1333,13 @@ namespace TerraBlind
         {
             var r0 = DigDownFrom(ctx, cur.Px, ccx, ccy, curH);
             var player = Main.LocalPlayer;
+            int airBudget = NavigationAirPocket.BreathBudget(player);
             if (player.gravDir == 1 && !player.gills && !player.accMerman && Collision.DrownCollision(new Vector2(cur.Px, cur.Py),
-                player.width, player.height, player.gravDir) && FindSubmergedExit() is { } exit)
-                return exit;
+                player.width, player.height, player.gravDir))
+            {
+                var exit = FindSubmergedExit();
+                if (exit.HasValue || airBudget <= NavigationAirPocket.EscapeReserveFrames + (r0?.cost ?? 0)) return exit;
+            }
             if (r0.HasValue) return r0;
             // 原地不行:按【格】往两边试,近的优先。偏移后人站在那一格的格心
             for (int off = 1; off <= DigShiftScan; off++)
@@ -1364,8 +1368,14 @@ namespace TerraBlind
 
             (SSNode node, List<(int wx, int wy)> tiles, float cost)? FindSubmergedExit()
             {
-                var best = r0;
                 float fastest = r0 is { } start ? TimeToAir(cur.Px, start.node.Py, start.cost) : float.PositiveInfinity;
+                (SSNode node, List<(int wx, int wy)> tiles, float cost)? best = null;
+                if (r0 is { } direct && float.IsFinite(fastest))
+                {
+                    direct.node.Px = cur.Px;
+                    direct.node.ExactDigFooting = true;
+                    best = direct;
+                }
                 var visited = new HashSet<(int, int, int, int)>();
                 foreach (int direction in new[] { gdir, -gdir })
                 {
@@ -1398,11 +1408,11 @@ namespace TerraBlind
 
             float TimeToAir(float px, float py, float frames)
             {
-                for (float y = cur.Py; y <= py; y += 4)
-                    if (!Collision.DrownCollision(new Vector2(px, y),
-                        player.width, player.height, player.gravDir))
-                        return frames + y - cur.Py;
-                return float.PositiveInfinity;
+                var landing = new Vector2(px, py);
+                if (Collision.DrownCollision(landing, player.width, player.height, player.gravDir)
+                    || Collision.SolidCollision(landing, player.width, player.height)) return float.PositiveInfinity;
+                float arrival = frames + Math.Max(0, py - cur.Py);
+                return arrival <= airBudget ? arrival : float.PositiveInfinity;
             }
         }
 

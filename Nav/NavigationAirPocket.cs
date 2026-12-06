@@ -27,7 +27,7 @@ public static class NavigationAirPocket
     static int slot, blockSlot, savedSlot, idle, elapsed, retry, stillFrames, dryFrames, shelfY;
     static float destinationX;
     static int plannedFrames;
-    const int EscapeReserveFrames = 150;
+    internal const int EscapeReserveFrames = 150;
     public static int Recoveries { get; private set; }
 
     internal static bool NeedsEmergencyItem(Player player, bool submerged)
@@ -701,7 +701,7 @@ public static class NavigationAirPocket
         bool Anchored(int x, int y) => StopsWater(x, y) || planned.Contains(new Point(x, y));
     }
 
-    static int BreathBudget(Player player) => Math.Max(0, player.breath * Math.Max(1, player.breathCDMax) - player.breathCD);
+    internal static int BreathBudget(Player player) => Math.Max(0, player.breath * Math.Max(1, player.breathCDMax) - player.breathCD);
 
     static bool CanDig(Player player, int x, int y)
         => Reach.CanMine(player, x, y, player.inventory[slot])
