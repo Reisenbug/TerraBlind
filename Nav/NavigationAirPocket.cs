@@ -250,14 +250,14 @@ public static class NavigationAirPocket
     static bool ApplyPocketApproach(Player player, Vector2 target, bool submerged, int budget, out bool reached)
     {
         var delta = target - player.position;
-        reached = submerged && Math.Abs(delta.Y) <= 2 && Math.Abs(delta.X) <= 2 && player.velocity == Vector2.Zero;
+        reached = submerged && Math.Abs(delta.Y) < 16 && Math.Abs(delta.X) <= 2 && player.velocity == Vector2.Zero;
         if (!submerged || budget <= 120 || pocketApproachFrames-- <= 0 || delta.Y < -2 || reached)
         {
             pocketApproach = null;
             retry = 0;
             return false;
         }
-        bool dropping = delta.Y > 2;
+        bool dropping = delta.Y > 2 && (player.velocity.Y != 0 || StandingOnPlatform(player));
         bool coasting = false;
         if (!dropping && player.velocity.Y == 0 && Math.Sign(delta.X) == Math.Sign(player.velocity.X))
         {
@@ -275,6 +275,19 @@ public static class NavigationAirPocket
         player.controlRight = !dropping && !coasting && delta.X > 2;
         player.controlUp = player.controlUseItem = player.controlJump = false;
         return true;
+    }
+
+    static bool StandingOnPlatform(Player player)
+    {
+        int floor = (int)((player.Bottom.Y + 1) / 16);
+        int left = (int)(player.Left.X / 16);
+        int right = (int)((player.Right.X - 1) / 16);
+        for (int x = left; x <= right; x++)
+        {
+            var tile = Main.tile[x, floor];
+            if (tile.HasUnactuatedTile && Main.tileSolidTop[tile.TileType]) return true;
+        }
+        return false;
     }
 
     static bool TryFindPocketApproach(Player player, int budget, bool preserveAirSite, out Vector2 target, out int travelFrames)
