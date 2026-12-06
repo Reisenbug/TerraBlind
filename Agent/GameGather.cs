@@ -358,8 +358,18 @@ public sealed class GameGather : IGatherWorld
                     ready = await NativeAgent.OnMain(CrystalReady, token);
                     if (ready == null)
                     {
+                        if (approach["error"]?.ToString() == "navigation_contact_escape"
+                            && approach["contact_escape"] is JsonObject cleared
+                            && cleared["status"]?.ToString() == "controls_released"
+                            && cleared["contact_clear"]?.GetValue<bool>() == true
+                            && cleared["grounded"]?.GetValue<bool>() == true)
+                        {
+                            approach["outcome"] = "no_progress";
+                            approach["reason"] = "crystal_route_contact_cleared";
+                        }
                         if (approach["outcome"]?.ToString() == "crystal_route_air_rescue"
-                            || approach["reason"]?.ToString() is "repeated_action_failure" or "local_escape_search_budget" or "walled_in")
+                            || approach["reason"]?.ToString() is "repeated_action_failure" or "local_escape_search_budget"
+                                or "walled_in" or "crystal_route_contact_cleared")
                             failedCrystalSites.Add((x, y));
                         return new JsonObject { ["error"] = "cannot_reach_collect_target", ["navigation"] = approach };
                     }
