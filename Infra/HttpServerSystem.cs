@@ -3841,18 +3841,37 @@ namespace TerraBlind
 			int minY = surf[0];
 			for (int i = 1; i < w; i++) if (surf[i] < minY) minY = surf[i];
 			minY = System.Math.Max(0, minY - 10);
-			var field = MazeWand.BuildFieldMulti(sources,
-				System.Math.Max(0, sMinX - 60), System.Math.Min(Main.maxTilesX - 1, sMaxX + 60),
-				minY, shallow ? destinationBottom : Main.maxTilesY - 1, miningTool);
-			int bestX = -1, bestY = -1, bestH = int.MaxValue, cands = 0;
+			var entrances = new System.Collections.Generic.List<(int x, int y)>();
 			for (int i = 0; i < w; i += 2)
 			{
-				int ex = sMinX + i, ey = surf[i] - 1;
-				// 窗口只是签名的横向跨度,丛林几百格宽,里面每一列都是候选。
-				// 只按 H 挑就会落在丛林左半边而不是主道 --- 脚下得真是签名方块才算数。
+				int ex = sMinX + i;
 				var st = Main.tile[ex, surf[i]];
-				if (!st.HasTile || !want.Contains(st.TileType)) continue;
-				cands++;
+				if (st.HasTile && want.Contains(st.TileType)) entrances.Add((ex, surf[i] - 1));
+			}
+			if (entrances.Count == 0) { failReason = "no_route"; return null; }
+
+			var primary = new System.Collections.Generic.HashSet<(int, int)>(entrances);
+			var unresolvedFallbacks = new System.Collections.Generic.HashSet<(int, int)>();
+			int bestPrimaryCost = int.MaxValue;
+			bool ShallowResultKnown((int x, int y) cell, int cost)
+			{
+				if (cost > bestPrimaryCost && unresolvedFallbacks.Count == 0) return true;
+				if (primary.Remove(cell))
+				{
+					unresolvedFallbacks.Remove(cell);
+					bestPrimaryCost = System.Math.Min(bestPrimaryCost, cost);
+				}
+				else if (cost <= bestPrimaryCost && primary.Contains((cell.x, cell.y + 1)))
+					unresolvedFallbacks.Add((cell.x, cell.y + 1));
+				return false;
+			}
+			var field = MazeWand.BuildFieldMulti(sources,
+				System.Math.Max(0, sMinX - 60), System.Math.Min(Main.maxTilesX - 1, sMaxX + 60),
+				minY, shallow ? destinationBottom : Main.maxTilesY - 1, miningTool, shallow ? ShallowResultKnown : null);
+			int bestX = -1, bestY = -1, bestH = int.MaxValue;
+			foreach (var (ex, standY) in entrances)
+			{
+				int ey = standY;
 				// the stand cell over a pit mouth is air, the field prices it; try one higher as fallback
 				if (!field.TryGetValue((ex, ey), out int h))
 				{
@@ -3862,8 +3881,8 @@ namespace TerraBlind
 				if (h < bestH) { bestH = h; bestX = ex; bestY = ey; }
 			}
 			if (bestX < 0) { failReason = "no_route"; return null; }
-			DiagLog.Write($"[descent-ent] 入口({bestX},{bestY})H{bestH} 候选{cands} 窗口{sMinX}..{sMaxX}");
-			return new DescentData { EntX = bestX, EntY = bestY, Cost = bestH, Cands = cands, Field = field, MiningTool = miningTool };
+			DiagLog.Write($"[descent-ent] 入口({bestX},{bestY})H{bestH} 候选{entrances.Count} 窗口{sMinX}..{sMaxX}");
+			return new DescentData { EntX = bestX, EntY = bestY, Cost = bestH, Cands = entrances.Count, Field = field, MiningTool = miningTool };
 		}
 
 		// one step of /act. Keys are flags; cursor is rel (follows the player each frame) or at (origin frozen at step

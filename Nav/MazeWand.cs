@@ -400,7 +400,8 @@ namespace TerraBlind
             => BuildFieldMulti(sources, minX, maxX, minY, maxY, ReadMiningTool());
 
         internal static Dictionary<(int, int), int> BuildFieldMulti(List<(int x, int y)> sources,
-            int minX, int maxX, int minY, int maxY, (int power, float swingFrames) miningTool)
+            int minX, int maxX, int minY, int maxY, (int power, float swingFrames) miningTool,
+            System.Func<(int x, int y), int, bool> stopBefore = null)
         {
             var dist = new CostField(miningTool);
             var closed = new HashSet<(int, int)>();
@@ -410,12 +411,14 @@ namespace TerraBlind
             int[] dxs = { 1, -1, 0, 0 };
             int[] dys = { 0, 0, 1, -1 };
             var sw = System.Diagnostics.Stopwatch.StartNew();
+            bool truncated = false;
             while (pq.Count > 0)
             {
                 pq.TryDequeue(out var cur, out var priority);
                 var (cx, cy) = cur;
                 int cost = priority.cost;
                 if (!closed.Add((cx, cy))) continue;
+                if (stopBefore?.Invoke(cur, cost) == true) { closed.Remove(cur); truncated = true; break; }
 
                 var cellCost = PrepareStepCost(cx, cy, miningTool);
                 for (int i = 0; i < 4; i++)
@@ -433,6 +436,12 @@ namespace TerraBlind
                     dist[(nx, ny)] = nc;
                     pq.Enqueue((nx, ny), (nc, nx, ny));
                 }
+            }
+            if (truncated)
+            {
+                var unsettled = new List<(int, int)>();
+                foreach (var cell in dist.Keys) if (!closed.Contains(cell)) unsettled.Add(cell);
+                foreach (var cell in unsettled) dist.Remove(cell);
             }
             DiagLog.Write($"[descent-field] sources={sources.Count} dist={dist.Count} ms={sw.Elapsed.TotalMilliseconds:0}");
             return dist;
