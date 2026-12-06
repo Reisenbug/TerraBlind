@@ -5209,9 +5209,9 @@ public static partial class AgentTools
         int treasureOffset = Int(args, "treasure_offset", 0), treasureLimit = Int(args, "treasure_limit", 16);
         if (treasureOffset < 0 || treasureLimit is < 1 or > 32) throw new ArgumentException("宝藏分页需要非负offset和1..32的limit。");
         var route = await QueryDescent("/descent_main_route", new JsonObject { ["name"] = Text(args, "name"),
-            ["offset"] = Int(args, "offset", 0), ["limit"] = Int(args, "limit", 256) }, token);
+            ["offset"] = Int(args, "offset", 0), ["limit"] = Int(args, "limit", 256), ["dry"] = Bool(args, "dry") }, token);
         if (Rejected(route) || route["found"]?.GetValue<bool>() != true) return route;
-        if (Text(route, "line_kind") == "cavern_descent")
+        if (Bool(args, "dry") || Text(route, "line_kind") == "cavern_descent")
         {
             route["treasures_status"] = "requires_local_survey";
             return route;

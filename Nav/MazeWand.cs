@@ -401,7 +401,7 @@ namespace TerraBlind
 
         internal static Dictionary<(int, int), int> BuildFieldMulti(List<(int x, int y)> sources,
             int minX, int maxX, int minY, int maxY, (int power, float swingFrames) miningTool,
-            System.Func<(int x, int y), int, bool> stopBefore = null)
+            System.Func<(int x, int y), int, bool> stopBefore = null, bool dry = false)
         {
             var dist = new CostField(miningTool);
             var closed = new HashSet<(int, int)>();
@@ -433,6 +433,7 @@ namespace TerraBlind
                     if (stand == Impassable) continue;
                     int nc = cost + sc + stand;
                     if (dist.TryGetValue((nx, ny), out int old) && nc >= old) continue;
+                    if (dry && HeadInLiquid(nx, ny)) continue;
                     dist[(nx, ny)] = nc;
                     pq.Enqueue((nx, ny), (nc, nx, ny));
                 }
@@ -453,6 +454,13 @@ namespace TerraBlind
             => StepCost(cx, cy, nx, ny, PrepareStepCost(cx, cy, ReadMiningTool()));
         public static int StepCostPublic(int cx, int cy, int nx, int ny, int pickPower)
             => StepCost(cx, cy, nx, ny, PrepareStepCost(cx, cy, ReadMiningTool(pickPower)));
+
+        internal static bool HeadInLiquid(int x, int standY)
+        {
+            if (!WorldGen.InWorld(x, standY - 2, 1)) return true;
+            var tile = Main.tile[x, standY - 2];
+            return tile.LiquidAmount >= 128 && (!tile.HasUnactuatedTile || !Main.tileSolid[tile.TileType]);
+        }
 
         internal static List<(int x, int y)> TraceDescent(Dictionary<(int, int), int> field, int x, int y,
             (int power, float swingFrames) miningTool)

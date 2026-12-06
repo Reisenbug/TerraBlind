@@ -3380,7 +3380,8 @@ namespace TerraBlind
 			if (offset < 0 || limit < 1 || limit > 512) return new() { ["error"] = "invalid_route_page" };
 			var miningTool = DescentMiningTool(request);
 			bool cavernRequested = request["cavern"]?.GetValue<bool>() == true;
-			string key = DescentKey(sig, miningTool) + ":" + cavernRequested;
+			bool dry = request["dry"]?.GetValue<bool>() == true;
+			string key = DescentKey(sig, miningTool) + ":" + cavernRequested + ":" + dry;
 			(int cost, System.Collections.Generic.List<(int x, int y)> line, bool shallow) cached;
 			int worldVersion;
 			lock (_ddLock)
@@ -3391,9 +3392,10 @@ namespace TerraBlind
 			if (cached.line == null)
 			{
 				string why = null;
-				var data = cavernRequested ? null : ComputeDescent(sig, out why, miningTool);
+				var data = cavernRequested ? null : dry ? ComputeDescentRaw(sig, miningTool, out why, dry: true)
+					: ComputeDescent(sig, out why, miningTool);
 				bool shallow = cavernRequested || data == null && why is ("no_route" or "no_hell_sources");
-				if (shallow) data = ComputeDescentRaw(sig, miningTool, out why, shallow: true);
+				if (shallow) data = ComputeDescentRaw(sig, miningTool, out why, shallow: true, dry: dry);
 				if (data == null) return new() { ["found"] = false, ["reason"] = why };
 				var traced = (data.Cost, MainDescentLine(data), shallow);
 				if (traced.Item2.Count == 0) return new() { ["found"] = false, ["reason"] = "no_route" };
@@ -3410,6 +3412,7 @@ namespace TerraBlind
 			return new()
 			{
 				["found"] = true, ["line_kind"] = cached.shallow ? "cavern_descent" : "main_descent", ["cost"] = cached.cost,
+				["dry"] = dry,
 				["entrance"] = new System.Text.Json.Nodes.JsonObject { ["x"] = line[0].x, ["y"] = line[0].y },
 				["destination"] = new System.Text.Json.Nodes.JsonObject { ["x"] = line[^1].x, ["y"] = line[^1].y },
 				["hell_x"] = cached.shallow ? null : System.Text.Json.Nodes.JsonValue.Create(line[^1].x),
@@ -3758,7 +3761,7 @@ namespace TerraBlind
 		}
 
 		static DescentData ComputeDescentRaw(ushort[] sigTypes, (int power, float swingFrames) miningTool,
-			out string failReason, bool shallow = false)
+			out string failReason, bool shallow = false, bool dry = false)
 		{
 			failReason = "";
 			var want = new System.Collections.Generic.HashSet<ushort>(sigTypes);
@@ -3853,7 +3856,7 @@ namespace TerraBlind
 			var primary = new System.Collections.Generic.HashSet<(int, int)>(entrances);
 			var unresolvedFallbacks = new System.Collections.Generic.HashSet<(int, int)>();
 			int bestPrimaryCost = int.MaxValue;
-			bool ShallowResultKnown((int x, int y) cell, int cost)
+			bool EntranceResultKnown((int x, int y) cell, int cost)
 			{
 				if (cost > bestPrimaryCost && unresolvedFallbacks.Count == 0) return true;
 				if (primary.Remove(cell))
@@ -3867,7 +3870,8 @@ namespace TerraBlind
 			}
 			var field = MazeWand.BuildFieldMulti(sources,
 				System.Math.Max(0, sMinX - 60), System.Math.Min(Main.maxTilesX - 1, sMaxX + 60),
-				minY, shallow ? destinationBottom : Main.maxTilesY - 1, miningTool, shallow ? ShallowResultKnown : null);
+				minY, shallow ? destinationBottom : Main.maxTilesY - 1, miningTool,
+				shallow || dry ? EntranceResultKnown : null, dry);
 			int bestX = -1, bestY = -1, bestH = int.MaxValue;
 			foreach (var (ex, standY) in entrances)
 			{

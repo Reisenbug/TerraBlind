@@ -194,6 +194,7 @@
           },
           "offset": { "type": "integer", "minimum": 0, "description": "主道格点偏移，默认0" },
           "limit": { "type": "integer", "minimum": 1, "maximum": 512, "description": "主道格点数量，默认256" },
+          "dry": { "type": "boolean", "description": "按角色头部所在行避开深水格，返回规划参考线。采集任务可用此路线绕开长潜水；宝藏用现场采集查询，转折和过水以实机为准。" },
           "treasure_offset": { "type": "integer", "minimum": 0, "description": "后台宝藏列表偏移，默认0" },
           "treasure_limit": { "type": "integer", "minimum": 1, "maximum": 32, "description": "宝藏列表数量，默认16" },
           "dig_max": {
