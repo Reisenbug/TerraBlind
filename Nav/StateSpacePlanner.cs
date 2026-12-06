@@ -3579,7 +3579,8 @@ namespace TerraBlind
                 && projectilePressure.Source == null && AgentNavigationIntent.RevisionFor(goalWx, goalWy) == 0)
             {
                 int direction = pickCell.Item1 - curCx;
-                var tiles = new List<(int, int)>(b.dig);
+                var tiles = new List<(int, int)>();
+                float cost = 0;
                 for (int i = 1; i < line.Count; i++)
                 {
                     var cell = line[i];
@@ -3587,18 +3588,31 @@ namespace TerraBlind
                         || !CanContinueLevelDig(p, cell.Item1, curCy)
                         || RecedingNav.BlocksCycleEdge(p, current, cell))
                         break;
-                    if (i == 1) continue;
                     var next = DigThroughWall(ctx, direction, cell.Item1 - direction, curCy, curH);
-                    if (next is not { } dig || b.cost + dig.cost > MaxSegFrames
-                        || dig.tiles.Exists(t => AgentTools.Control.CheckAt(ControlBehavior.Mining, t.Item1, t.Item2) != null))
+                    if (next is not { } dig) break;
+                    if (i == 1)
+                        foreach (var tile in b.dig)
+                            if (!dig.tiles.Contains(tile))
+                            {
+                                dig.tiles.Insert(0, tile);
+                                dig.cost += DigTable.CostFrames(tile.Item1, tile.Item2);
+                            }
+                    if (cost + dig.cost > MaxSegFrames || dig.tiles.Exists(t =>
+                            !LavaSafety.CanMine(t.Item1, t.Item2)
+                            || AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, t.Item1, t.Item2)
+                            || ctx.Hazards != null && !NavigationHazards.EditSafe(ctx.Hazards, t.Item1, t.Item2)))
                         break;
                     var end = new Vector2(dig.node.Px, dig.node.Py);
                     if (ctx.Hazards != null && !NavigationHazards.BodySafe(ctx.Hazards,
                             new Vector2(b.node.Px, b.node.Py), end, p.width, p.height, requireClear: true))
                         break;
                     tiles.AddRange(dig.tiles);
-                    b = (dig.node, null, b.cost + dig.cost, false, tiles);
-                    pickCell = cell;
+                    cost += dig.cost;
+                    if (i > 1)
+                    {
+                        b = (dig.node, null, cost, false, tiles);
+                        pickCell = cell;
+                    }
                 }
                 if (pickCell != bestCell)
                     DiagLog.Write($"[recede-level-dig] from={current} first={bestCell} end={pickCell} tiles={tiles.Count}");
