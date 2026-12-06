@@ -156,31 +156,13 @@ public sealed class GameGather : IGatherWorld
             }
             var field = MazeWand.BuildFieldMulti(sources.ToList(), left, right, top, bottom, miningTool, StopAfterOrigin, dry: true);
             token.ThrowIfCancellationRequested();
-            if (!field.TryGetValue(origin, out int cost)) return (Line: null, Cost: 0);
+            if (!field.TryGetValue(origin, out int cost)) return null;
             var line = MazeWand.TraceDescent(field, origin.Item1, origin.Item2, miningTool);
-            if (line.Count == 0 || !sources.Contains(line[^1])) return (Line: null, Cost: 0);
+            if (line.Count == 0 || !sources.Contains(line[^1])) return null;
             DiagLog.Write($"[crystal-route] origin={origin} stand={line[^1]} cost={cost} cells={line.Count}");
-            return (Line: line, Cost: cost);
+            return new Dictionary<(int x, int y), (int junction, int cost)> { [line[^1]] = (0, cost) };
         }, token);
-        if (route.Line is { } line)
-        {
-            var waypoints = await NativeAgent.OnMain(() =>
-            {
-                var result = new JsonArray();
-                int last = 0;
-                for (int i = 1; i < line.Count - 1; i++)
-                {
-                    var (x, y) = line[i];
-                    if (i - last < 24 || !CellKind.Stands(x, y) || MazeWand.HeadInLiquid(x, y)) continue;
-                    result.Add(new JsonObject { ["x"] = x, ["y"] = y });
-                    last = i;
-                }
-                DiagLog.Write($"[crystal-route] waypoints={result.ToJsonString()}");
-                return result;
-            }, token);
-            await Scan(new Dictionary<(int x, int y), (int junction, int cost)> { [line[^1]] = (0, route.Cost) },
-                excavation: true, waypoints);
-        }
+        if (route != null) await Scan(route, excavation: true);
 
         IEnumerable<(int x, int y)> CrystalTiles(int xMin, int xMax, int yMin, int yMax)
         {
@@ -213,8 +195,7 @@ public sealed class GameGather : IGatherWorld
                 && AgentTools.CrystalSight(new Vector2(px + player.width / 2f, py + player.height / 2f), x, y);
         }
 
-        Task<bool> Scan(Dictionary<(int x, int y), (int junction, int cost)> approaches, bool excavation,
-            JsonArray waypoints = null) => NativeAgent.OnMain(() =>
+        Task<bool> Scan(Dictionary<(int x, int y), (int junction, int cost)> approaches, bool excavation) => NativeAgent.OnMain(() =>
         {
             var p = Main.LocalPlayer;
             if (StateSpacePlanner.StandCell(p.position.X, p.position.Y) != origin) return true;
@@ -248,7 +229,6 @@ public sealed class GameGather : IGatherWorld
                 candidate[excavation ? "excavation_approach_cost" : "open_approach_cost"] = best.cost;
                 candidate["approach_x"] = best.x;
                 candidate["approach_y"] = best.y;
-                if (waypoints is { Count: > 0 }) candidate["approach_waypoints"] = waypoints.DeepClone();
                 candidate["source_verified"] = true;
                 found.Add((best.cost, candidate));
             }
@@ -352,19 +332,9 @@ public sealed class GameGather : IGatherWorld
                     var destination = new JsonObject { ["x"] = approachX.GetValue<int>(), ["y"] = approachY.GetValue<int>(),
                         ["mode"] = "stand", ["avoid_pressure_plates"] = true };
                     JsonObject GoalReady() => Satisfied() ?? CrystalReady();
-                    JsonObject approach = null;
-                    if (candidate["approach_waypoints"] is JsonArray waypoints)
-                        foreach (var waypoint in waypoints.OfType<JsonObject>())
-                        {
-                            approach = await AgentTools.Navigate(new JsonObject { ["x"] = waypoint["x"].DeepClone(),
-                                ["y"] = waypoint["y"].DeepClone(), ["mode"] = "travel", ["avoid_pressure_plates"] = true },
-                                token, interruption: GoalReady);
-                            if (approach["done"]?.GetValue<bool>() != true) break;
-                        }
-                    if (approach == null || approach["done"]?.GetValue<bool>() == true)
-                        approach = candidate["excavation_approach_cost"] != null
-                            ? await AgentTools.Navigate(destination, token, interruption: GoalReady)
-                            : await AgentTools.NavigateTreasure(destination, token, GoalReady);
+                    var approach = candidate["excavation_approach_cost"] != null
+                        ? await AgentTools.Navigate(destination, token, interruption: GoalReady)
+                        : await AgentTools.NavigateTreasure(destination, token, GoalReady);
                     if (approach["outcome"]?.ToString() is "target_changed" or "target_satisfied") return approach;
                     ready = await NativeAgent.OnMain(CrystalReady, token);
                     if (ready == null)
