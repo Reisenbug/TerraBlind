@@ -1,5 +1,6 @@
 using Microsoft.Xna.Framework;
 using System.Collections.Generic;
+using System.Threading;
 using Terraria;
 using Terraria.ID;
 using Terraria.ModLoader;
@@ -490,17 +491,21 @@ namespace TerraBlind
         }
 
         internal static Dictionary<(int x, int y), (int junction, int cost)> OpenResourceApproaches(
-            IReadOnlyList<(int x, int y)> spine, int budget)
-            => ResourceApproaches(spine, budget, null);
+            IReadOnlyList<(int x, int y)> spine, int budget, IReadOnlyCollection<(int x, int y)> destinations = null,
+            CancellationToken token = default)
+            => ResourceApproaches(spine, budget, null, destinations, token);
 
         internal static Dictionary<(int x, int y), (int junction, int cost)> ExcavatedResourceApproaches(
             (int x, int y) origin, int budget, (int power, float swingFrames) miningTool)
             => ResourceApproaches(new[] { origin }, budget, miningTool);
 
         static Dictionary<(int x, int y), (int junction, int cost)> ResourceApproaches(
-            IReadOnlyList<(int x, int y)> spine, int budget, (int power, float swingFrames)? miningTool)
+            IReadOnlyList<(int x, int y)> spine, int budget, (int power, float swingFrames)? miningTool,
+            IReadOnlyCollection<(int x, int y)> destinations = null, CancellationToken token = default)
         {
             var costs = new Dictionary<(int x, int y), (int junction, int cost)>();
+            var pending = destinations == null ? null : new HashSet<(int x, int y)>(destinations);
+            var settled = destinations == null ? null : new Dictionary<(int x, int y), (int junction, int cost)>();
             var queue = new PriorityQueue<(int x, int y), int>();
             var terrainCosts = new Dictionary<(int, int), (int fixedCost, int digFrames, int extraDigFrames)>();
             (int fixedCost, int digFrames, int extraDigFrames) Terrain((int x, int y) cell)
@@ -521,8 +526,14 @@ namespace TerraBlind
             var neighbors = new[] { (1, 0), (-1, 0), (0, 1), (0, -1) };
             while (queue.TryDequeue(out var cell, out int cost))
             {
+                token.ThrowIfCancellationRequested();
                 var source = costs[cell];
                 if (source.cost != cost) continue;
+                if (pending?.Remove(cell) == true)
+                {
+                    settled.Add(cell, source);
+                    if (pending.Count == 0) break;
+                }
                 foreach (var (dx, dy) in neighbors)
                 {
                     var next = (x: cell.x + dx, y: cell.y + dy);
@@ -537,6 +548,7 @@ namespace TerraBlind
                     queue.Enqueue(next, nextCost);
                 }
             }
+            if (settled != null) return settled;
             foreach (var cell in new List<(int x, int y)>(costs.Keys))
                 if (Terrain(cell).digFrames > 0 || !CellKind.Stands(cell.x, cell.y)) costs.Remove(cell);
             return costs;

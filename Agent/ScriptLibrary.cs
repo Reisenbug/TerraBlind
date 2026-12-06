@@ -1835,7 +1835,8 @@ public sealed class ScriptLibrary
               let crystal=state.inventory_slots.find(i=>i.type===29&&i.stack>0);
               if(!crystal){
                 if(!config.gather_args) return {status:'missing_crystals',permanent_health:state.permanent_max_health,target:config.target_health};
-                const collection=tool('gather',config.gather_args);
+                const collection=tool('gather',{...config.gather_args,
+                  crystal_route_count:Math.ceil((config.target_health-state.permanent_max_health)/20)});
                 state=observe();
                 if(state.permanent_max_health>=config.target_health) break;
                 crystal=state.inventory_slots.find(i=>i.type===29&&i.stack>0);

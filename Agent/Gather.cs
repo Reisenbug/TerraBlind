@@ -36,6 +36,38 @@ public interface IGatherWorld
 
 public static class Gather
 {
+    internal static int[] RankCrystalRoutes(int[] entries, int[,] legs, int needed)
+    {
+        int count = entries.Length;
+        var cache = new Dictionary<(int visited, int last), (int count, int cost)>();
+        (int count, int cost) Continue(int visited, int last, int remaining)
+        {
+            if (remaining == 0) return (0, 0);
+            if (cache.TryGetValue((visited, last), out var best)) return best;
+            for (int next = 0; next < count; next++)
+            {
+                int bit = 1 << next;
+                int edge = legs[last, next];
+                if ((visited & bit) != 0 || edge == int.MaxValue) continue;
+                var tail = Continue(visited | bit, next, remaining - 1);
+                int nextCount = tail.count + 1, nextCost = tail.cost + edge;
+                if (nextCount > best.count || nextCount == best.count && nextCost < best.cost)
+                    best = (nextCount, nextCost);
+            }
+            return cache[(visited, last)] = best;
+        }
+
+        return Enumerable.Range(0, count).Select(first =>
+            {
+                var tail = Continue(1 << first, first, Math.Min(needed, count) - 1);
+                return (first, tail.count, cost: entries[first] + tail.cost);
+            })
+            .OrderByDescending(route => route.count)
+            .ThenBy(route => route.cost)
+            .ThenBy(route => entries[route.first])
+            .Select(route => route.first).ToArray();
+    }
+
     public static JsonArray DescribeSources(GatherTarget[] targets) => new(targets.Select(t => (JsonNode)new JsonObject
     {
         ["item_type"] = t.ItemType, ["tile_names"] = new JsonArray(t.Tiles.Select(v => (JsonNode)JsonValue.Create(v)).ToArray()),
@@ -119,6 +151,7 @@ public static class Gather
                     .Where(c => !combatBlocked.ContainsKey(c["id"].ToString()))
                     .Where(c => attempts.GetValueOrDefault(c["id"].ToString()) < 2)
                     .OrderByDescending(c => c["kind"].ToString() == "drop")
+                    .ThenBy(c => c["crystal_route_rank"]?.GetValue<int>() ?? int.MaxValue)
                     .ThenByDescending(c => c["open_approach_cost"] != null)
                     .ThenBy(c => (c["open_approach_cost"] ?? c["excavation_approach_cost"])?.GetValue<int>() ?? int.MaxValue)
                     .ThenBy(c => c["distance"].GetValue<float>() + (c["kind"].ToString() == "drop" ? -1000 : c["kind"].ToString() == "npc" ? -20 : 0))

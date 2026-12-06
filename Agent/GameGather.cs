@@ -17,18 +17,21 @@ public sealed class GameGather : IGatherWorld
     readonly GatherArea _area;
     readonly bool _approachObservedEnemies;
     readonly bool _passingPickup;
+    readonly int _crystalRouteCount;
     readonly Dictionary<int, (NPC Entity, int Generation)> observedNpcs = new();
     readonly Dictionary<int, (Item Entity, int Generation)> observedDrops = new();
     readonly HashSet<(int x, int y)> failedCrystalSites = new();
     int dropGeneration;
     int npcGeneration;
     bool observedSources;
-    public GameGather(GatherTarget[] targets, GatherArea area = null, bool approachObservedEnemies = false, bool passingPickup = false)
+    public GameGather(GatherTarget[] targets, GatherArea area = null, bool approachObservedEnemies = false,
+        bool passingPickup = false, int crystalRouteCount = 0)
     {
         _targets = targets;
         _area = area;
         _approachObservedEnemies = approachObservedEnemies;
         _passingPickup = passingPickup;
+        _crystalRouteCount = crystalRouteCount;
     }
 
     public Task<JsonObject> Observe(CancellationToken token) => Observe(token, reactive: true);
@@ -92,7 +95,8 @@ public sealed class GameGather : IGatherWorld
         {
             if (target.ItemType == ItemID.LifeCrystal && tile.Equals("Heart", StringComparison.OrdinalIgnoreCase))
             {
-                await AddCrystalCandidates(scene["candidates"].AsArray(), target, token);
+                int needed = target.Count - scene["counts"][target.ItemType.ToString()].GetValue<int>();
+                await AddCrystalCandidates(scene["candidates"].AsArray(), target, Math.Max(needed, _crystalRouteCount), token);
                 continue;
             }
             var found = await AgentTools.FindTiles(new JsonObject { ["name"] = tile, ["n"] = 12, ["max_dist"] = 2000,
@@ -109,16 +113,51 @@ public sealed class GameGather : IGatherWorld
         return scene;
     }
 
-    async Task AddCrystalCandidates(JsonArray candidates, GatherTarget target, CancellationToken token, bool retryMoved = true)
+    async Task AddCrystalCandidates(JsonArray candidates, GatherTarget target, int needed, CancellationToken token, bool retryMoved = true)
     {
         var (origin, miningTool) = await NativeAgent.OnMain(() =>
         {
             var p = Main.LocalPlayer;
             return (StateSpacePlanner.StandCell(p.position.X, p.position.Y), MazeWand.ReadMiningTool());
         }, token);
-        int before = candidates.Count;
-        await SurveyCrystals(candidates, target, origin, miningTool, token);
-        if (!retryMoved || candidates.Count != before) return;
+        var found = new JsonArray();
+        await SurveyCrystals(found, target, origin, miningTool, needed, token);
+        if (found.Count > 0)
+        {
+            var shortlist = found.OfType<JsonObject>()
+                .GroupBy(c => c["id"].GetValue<string>())
+                .Select(group => group.OrderBy(Cost).First())
+                .OrderBy(c => needed == 1 && c["open_approach_cost"] == null)
+                .ThenBy(Cost)
+                .Take(12).ToArray();
+            if (needed > 1 && shortlist.Length > 1)
+            {
+                var watch = Stopwatch.StartNew();
+                var stands = shortlist.Select(c => (c["approach_x"].GetValue<int>(), c["approach_y"].GetValue<int>())).ToArray();
+                var entries = shortlist.Select(Cost).ToArray();
+                var ranking = await Task.Run(() =>
+                {
+                    var legs = new int[stands.Length, stands.Length];
+                    foreach (var group in Enumerable.Range(0, stands.Length).GroupBy(i => stands[i]))
+                    {
+                        var goals = stands.Where(stand => stand != group.Key).Distinct().ToArray();
+                        var costs = goals.Length == 0 ? null : MazeWand.OpenResourceApproaches(new[] { group.Key },
+                            MazeWand.FlatTripH(300), goals, token);
+                        foreach (int from in group)
+                            for (int to = 0; to < stands.Length; to++)
+                                legs[from, to] = stands[to] == group.Key ? 0 :
+                                    costs.TryGetValue(stands[to], out var edge) ? edge.cost : int.MaxValue;
+                    }
+                    return Gather.RankCrystalRoutes(entries, legs, needed);
+                }, token);
+                for (int i = 0; i < ranking.Length; i++) shortlist[ranking[i]]["crystal_route_rank"] = i;
+                var first = shortlist[ranking[0]];
+                DiagLog.Write($"[crystal-route] batch_needed={needed} candidates={shortlist.Length} first=({first["x"]},{first["y"]}) first_cost={Cost(first)} search_ms={watch.Elapsed.TotalMilliseconds:0.###}");
+            }
+            foreach (var candidate in shortlist) candidates.Add(candidate.DeepClone());
+            return;
+        }
+        if (!retryMoved) return;
         var current = await NativeAgent.OnMain(() =>
         {
             var p = Main.LocalPlayer;
@@ -126,19 +165,23 @@ public sealed class GameGather : IGatherWorld
         }, token);
         if (current == origin) return;
         DiagLog.Write($"[crystal-route] survey_origin_moved from={origin} to={current}");
-        await AddCrystalCandidates(candidates, target, token, retryMoved: false);
+        await AddCrystalCandidates(candidates, target, needed, token, retryMoved: false);
+
+        static int Cost(JsonObject candidate)
+            => (candidate["open_approach_cost"] ?? candidate["excavation_approach_cost"]).GetValue<int>();
     }
 
     async Task SurveyCrystals(JsonArray candidates, GatherTarget target, (int, int) origin,
-        (int power, float swingFrames) miningTool, CancellationToken token)
+        (int power, float swingFrames) miningTool, int needed, CancellationToken token)
     {
         int budget = MazeWand.FlatTripH(300);
         var stands = await Task.Run(() => MazeWand.OpenResourceApproaches(new[] { origin }, budget), token);
         stands.TryAdd(origin, (0, 0));
-        if (await Scan(stands, excavation: false) || miningTool.power <= 0) return;
+        bool hasOpen = await Scan(stands, excavation: false);
+        if (miningTool.power <= 0 || hasOpen && needed == 1) return;
         var excavated = await Task.Run(() => MazeWand.ExcavatedResourceApproaches(origin, MazeWand.FlatTripH(120), miningTool), token);
         foreach (var stand in stands.Keys) excavated.Remove(stand);
-        if (await Scan(excavated, excavation: true)) return;
+        if (await Scan(excavated, excavation: true) || hasOpen) return;
 
         int left = Math.Max(4, origin.Item1 - 160), right = Math.Min(Main.maxTilesX - 5, origin.Item1 + 160);
         int top = Math.Max(4, origin.Item2 - 80), bottom = Math.Min(Main.maxTilesY - 5, origin.Item2 + 160);

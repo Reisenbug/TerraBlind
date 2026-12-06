@@ -3911,7 +3911,8 @@ public static partial class AgentTools
                     || (long)sourceArea.Y + sourceArea.Height > Main.maxTilesY)) throw new ArgumentException("source_area超出世界边界。");
                 Gather.Validate(targets, sourceArea);
                 bool passingPickup = AgentScript.CurrentReactions.Value is { Kind: "tick", ExecutionTool: "nav_to" };
-                var gatherWorld = new GameGather(targets, sourceArea, Bool(args, "approach_observed_enemies"), passingPickup);
+                var gatherWorld = new GameGather(targets, sourceArea, Bool(args, "approach_observed_enemies"), passingPickup,
+                    Int(args, "crystal_route_count", 0));
                 if (name == "gather_observe")
                 {
                     result = await gatherWorld.Observe(token, reactive: false);

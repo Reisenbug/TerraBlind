@@ -4128,6 +4128,7 @@ static class ScriptTests
             }
             Check(pauses == 1 && detourStarts == 1 && resumes == 1, "detour replayed completed effects or failed to restore route");
             int health = 100, crystals = 3, uses = 0, crystalCollections = 0;
+            var crystalRouteCounts = new List<int>();
             bool crystalSourceAvailable = true;
             string interruptionPoint = null;
             CancellationTokenSource interruptCrystal = null;
@@ -4152,6 +4153,7 @@ static class ScriptTests
                 if (name == "gather")
                 {
                     crystalCollections++;
+                    crystalRouteCounts.Add(args["crystal_route_count"].GetValue<int>());
                     if (!crystalSourceAvailable) return Task.FromResult("{\"outcome\":\"source_unavailable\"}");
                     crystals++;
                     CrystalInterrupt("after_pickup", token);
@@ -4168,7 +4170,8 @@ static class ScriptTests
             string collectCrystalCode = "return skill('use_life_crystals',1,{target_health:220,gather_args:{targets:[{item_type:29,count:1,tile_names:['Heart']}]}},'health');";
             var collectedCrystals = await AgentScript.Run(collectCrystalCode, 30, (_, _) => { }, CrystalTool, _ => Task.CompletedTask, default, new ScriptProgress(), programs: library.Callable());
             Check(collectedCrystals["value"]?["status"]?.ToString() == "target_met" && health == 220
-                && uses == 6 && crystalCollections == 3, "crystal skill failed to continue collection and use in one script");
+                && uses == 6 && crystalCollections == 3 && crystalRouteCounts.SequenceEqual(new[] { 3, 2, 1 }),
+                "crystal skill failed to plan for the remaining crystals while collecting and using one at a time");
             health = 200; crystalSourceAvailable = false;
             var unavailableCrystal = await AgentScript.Run(collectCrystalCode, 30, (_, _) => { }, CrystalTool, _ => Task.CompletedTask, default, new ScriptProgress(), programs: library.Callable());
             Check(unavailableCrystal["value"]?["collection"]?["outcome"]?.ToString() == "source_unavailable"

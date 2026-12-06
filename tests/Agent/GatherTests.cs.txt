@@ -14,6 +14,17 @@ static class GatherTests
 
     public static async Task Run()
     {
+        int missing = int.MaxValue;
+        var crystalEntries = new[] { 5, 8, 10 };
+        var crystalLegs = new[,] { { 0, 20, missing }, { missing, 0, 2 }, { missing, 3, 0 } };
+        Check(Gather.RankCrystalRoutes(crystalEntries, crystalLegs, 1)[0] == 0,
+            "single crystal should use the cheapest entrance");
+        Check(Gather.RankCrystalRoutes(crystalEntries, crystalLegs, 2)[0] == 1,
+            "two crystals should use the cheaper combined route, even when the first leg costs more");
+        Check(Gather.RankCrystalRoutes(crystalEntries, crystalLegs, 3)[0] == 0,
+            "three crystals should start where all three can be reached within the directed graph");
+        Check(Gather.RankCrystalRoutes(new[] { 5, 8 }, new[,] { { 0, 0 }, { 0, 0 } }, 10)[0] == 0,
+            "distinct crystals mined from the same stand should both count when the local survey cannot meet demand");
         foreach (bool emittedFirst in new[] { false, true })
         {
             var verifiedWatch = new AgentWatch(); verifiedWatch.EnsureDefaults();
