@@ -902,7 +902,9 @@ namespace TerraBlind
             if (StateSpacePlanner.ExecRunning) return;
             // freshness triggers (see RebuildFieldAsync). Off-field must wait for the swap, no compass here, and
             // letting StepAlongField run would fake a "walled_in" out of a coverage hole.
-            if (MazeWand.FieldPickStale(routeField))
+            if (_altered >= RebuildAltered)
+                RebuildFieldAsync($"altered {_altered} tiles");
+            else if (MazeWand.FieldPickStale(routeField))
                 RebuildFieldAsync("pick change");
             if (!routeField.ContainsKey(cell))
             {
@@ -997,9 +999,6 @@ namespace TerraBlind
                 && res.Steps[0] is { Dig: true, DigDir: MineDir.Down } && StartLocalSegment(p)) return;
 
                 VanillaNavBridge.TerrainAction();
-            if (_altered >= RebuildAltered)
-                RebuildFieldAsync($"altered {_altered} tiles");
-
             BeginAttempt(p);
             if (res.Steps.Exists(step => step.Frames is { Count: > 0 } frames && frames[0].Grapple.HasValue)
                 || !LegacyNativePrediction.Start(p, res, _goalWx, _goalWy)) DispatchLegacy(res, cell);
