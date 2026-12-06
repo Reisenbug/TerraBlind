@@ -5353,11 +5353,13 @@ public static partial class AgentTools
         finally { await NativeAgent.OnMain(() => { restore(); return true; }, default); }
     }
 
-    internal static async Task<JsonObject> NavigateTreasure(JsonObject args, CancellationToken token, Func<JsonObject> interruption = null, bool local = false, int seconds = 0)
+    internal static async Task<JsonObject> NavigateTreasure(JsonObject args, CancellationToken token, Func<JsonObject> interruption = null,
+        bool local = false, int seconds = 0, bool excavation = false)
     {
         var restrictions = local ? new[] { ControlBehavior.Mining, ControlBehavior.Placement } : new[] { ControlBehavior.Mining };
         async Task<JsonObject> Approach()
         {
+            if (excavation) return await Navigate(args, token, seconds: seconds, interruption: interruption);
             string rule = await NativeAgent.OnMain(() => Control.Deny(restrictions, ControlLifetime.Task,
                 null, "Use open terrain to approach treasure", (0, 0, Main.maxTilesX, Main.maxTilesY)), token);
             try { return await Navigate(args, token, seconds: local ? 3 : seconds, interruption: interruption, openTreasureRoute: true); }

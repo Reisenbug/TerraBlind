@@ -351,9 +351,8 @@ public sealed class GameGather : IGatherWorld
                     JsonObject GoalReady() => Satisfied() ?? CrystalReady()
                         ?? (NavigationAirPocket.Recoveries != airRecoveries
                             ? new JsonObject { ["outcome"] = "crystal_route_air_rescue" } : null);
-                    var approach = candidate["excavation_approach_cost"] != null
-                        ? await AgentTools.Navigate(destination, token, interruption: GoalReady)
-                        : await AgentTools.NavigateTreasure(destination, token, GoalReady);
+                    var approach = await AgentTools.NavigateTreasure(destination, token, GoalReady,
+                        excavation: candidate["excavation_approach_cost"] != null);
                     if (approach["outcome"]?.ToString() is "target_changed" or "target_satisfied") return approach;
                     ready = await NativeAgent.OnMain(CrystalReady, token);
                     if (ready == null)
