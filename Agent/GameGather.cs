@@ -134,8 +134,11 @@ public sealed class GameGather : IGatherWorld
                 float px = path.cost == 0 ? original.X : stand.x * 16 + 8 - p.width / 2f;
                 float py = path.cost == 0 ? original.Y : (stand.y + 1) * 16 - p.height;
                 var sight = new Vector2(px + p.width / 2f, py + p.height / 2f);
-                for (int x = Math.Max(_area?.X ?? 0, (int)Math.Ceiling(px / 16f - rx)); x <= (px + p.width) / 16f + rx - 1; x++)
-                for (int y = Math.Max(_area?.Y ?? 0, (int)Math.Ceiling(py / 16f - ry)); y <= (py + p.height) / 16f + ry - 2; y++)
+                float arrivalTolerance = path.cost == 0 ? 0 : 8;
+                for (int x = Math.Max(_area?.X ?? 0, (int)Math.Ceiling((px + arrivalTolerance) / 16f - rx));
+                    x <= (px - arrivalTolerance + p.width) / 16f + rx - 1; x++)
+                for (int y = Math.Max(_area?.Y ?? 0, (int)Math.Ceiling((py + arrivalTolerance) / 16f - ry));
+                    y <= (py - arrivalTolerance + p.height) / 16f + ry - 2; y++)
                 {
                     if (!WorldGen.InWorld(x, y) || recorded.Contains((x, y))
                         || _area is { } area && (x >= area.X + area.Width || y >= area.Y + area.Height)) continue;
@@ -147,10 +150,12 @@ public sealed class GameGather : IGatherWorld
                     recorded.Add((x, y));
                     var candidate = Candidate(target.ItemType, "tile", 0, x, y, p);
                     candidate["id"] = $"{target.ItemType}:tile:{x}:{y}";
-                    candidate["tile_type"] = TileID.Heart;
+                    candidate["tile_type"] = (int)TileID.Heart;
                     candidate["frame_x"] = (int)cell.TileFrameX;
                     candidate["frame_y"] = (int)cell.TileFrameY;
                     candidate["open_approach_cost"] = path.cost;
+                    candidate["approach_x"] = stand.x;
+                    candidate["approach_y"] = stand.y;
                     candidate["source_verified"] = true;
                     candidates.Add(candidate);
                 }
@@ -235,6 +240,31 @@ public sealed class GameGather : IGatherWorld
                     && (candidate["frame_y"] == null || tile.TileFrameY == candidate["frame_y"].GetValue<int>());
             }, token);
             if (!unchanged) return new JsonObject { ["error"] = "target_changed" };
+            if (candidate["approach_x"] is JsonValue approachX && candidate["approach_y"] is JsonValue approachY)
+            {
+                JsonObject CrystalReady()
+                {
+                    var p = Main.LocalPlayer;
+                    if (p.dead || p.suffocating) return null;
+                    var tile = Main.tile[x, y];
+                    if (!tile.HasUnactuatedTile || tile.TileType != TileID.Heart)
+                        return new JsonObject { ["outcome"] = "target_changed" };
+                    var pick = p.inventory.Take(50).Where(i => !i.IsAir && i.pick > 0).MaxBy(i => i.pick);
+                    return pick != null && Reach.CanMine(p, x, y, pick) && AgentTools.CrystalSight(p.Center, x, y)
+                        ? new JsonObject { ["outcome"] = "crystal_in_reach" } : null;
+                }
+                var ready = await NativeAgent.OnMain(CrystalReady, token);
+                if (ready == null)
+                {
+                    var approach = await AgentTools.NavigateTreasure(new JsonObject { ["x"] = approachX.GetValue<int>(),
+                        ["y"] = approachY.GetValue<int>(), ["mode"] = "stand", ["avoid_pressure_plates"] = true },
+                        token, () => Satisfied() ?? CrystalReady());
+                    if (approach["outcome"]?.ToString() is "target_changed" or "target_satisfied") return approach;
+                    ready = await NativeAgent.OnMain(CrystalReady, token);
+                    if (ready == null) return new JsonObject { ["error"] = "cannot_reach_collect_target", ["navigation"] = approach };
+                }
+                if (ready["outcome"]?.ToString() != "crystal_in_reach") return ready;
+            }
             var existing = await NativeAgent.OnMain(() => Main.item.Take(Main.maxItems)
                 .Where(item => item.active && item.type == requested.ItemType).ToHashSet(ReferenceEqualityComparer.Instance), token);
             var removal = await AgentTools.CollectTarget(x, y, token, false, completion: Satisfied)
