@@ -5242,7 +5242,7 @@ public static partial class AgentTools
     sealed record PassingCrystal(int X, int Y, int StandX, int StandY, int Cost, int Slot);
 
     static PassingCrystal FindPassingCrystal(Player player, string owner, HashSet<(int, int)> attempted, bool arrived,
-        ref bool reportedBlocked, bool idle = false)
+        ref bool reportedBlocked, bool idle = false, (int x, int y)? destination = null)
     {
         if (player.dead || player.suffocating || Manual.On || ContactEscapeActive || player.wet
             || player.velocity.Y != 0
@@ -5269,9 +5269,6 @@ public static partial class AgentTools
         if (!player.ItemSpace(crystal).CanTakeItem) return null;
 
         long started = Stopwatch.GetTimestamp();
-        var stands = arrived ? new Dictionary<(int x, int y), (int junction, int cost)> { [origin] = (0, 0) }
-            : MazeWand.OpenResourceApproaches(new[] { origin }, budget: MazeWand.FlatTripH(radius));
-        stands.TryAdd(origin, (0, 0));
         var currentPosition = player.position;
         bool CanMineFrom((int x, int y) stand, (int X, int Y) target)
         {
@@ -5285,6 +5282,14 @@ public static partial class AgentTools
             }
             finally { player.position = currentPosition; }
         }
+        if (destination is { } finish && finish != origin)
+        {
+            targets.RemoveAll(target => CanMineFrom(finish, target) && !CanMineFrom(origin, target));
+            if (targets.Count == 0) return null;
+        }
+        var stands = arrived ? new Dictionary<(int x, int y), (int junction, int cost)> { [origin] = (0, 0) }
+            : MazeWand.OpenResourceApproaches(new[] { origin }, budget: MazeWand.FlatTripH(radius));
+        stands.TryAdd(origin, (0, 0));
         var choice = (from target in targets
                       from stand in stands
                       where CanMineFrom(stand.Key, target)
@@ -5542,7 +5547,8 @@ public static partial class AgentTools
                 var player = Main.LocalPlayer;
                 if (player.velocity.Y != 0 || !arrived && Main.GameUpdateCount < nextCrystalScan) return null;
                 nextCrystalScan = Main.GameUpdateCount + 15;
-                var crystal = FindPassingCrystal(player, owner, crystalAttempts, arrived, ref reportedBlockedCrystal);
+                var crystal = FindPassingCrystal(player, owner, crystalAttempts, arrived, ref reportedBlockedCrystal,
+                    destination: !arrived && Bool(request, "stand") ? (gx, gy) : null);
                 if (crystal != null) crystalAttempts.Add((crystal.X, crystal.Y));
                 return crystal;
             }, token);
