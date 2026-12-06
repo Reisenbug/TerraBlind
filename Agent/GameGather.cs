@@ -115,11 +115,11 @@ public sealed class GameGather : IGatherWorld
             var p = Main.LocalPlayer;
             return (StateSpacePlanner.StandCell(p.position.X, p.position.Y), MazeWand.ReadMiningTool());
         }, token);
-        var stands = await Task.Run(() => MazeWand.OpenResourceApproaches(new[] { origin },
-            budget: MazeWand.FlatTripH(300)), token);
+        int budget = MazeWand.FlatTripH(300);
+        var stands = await Task.Run(() => MazeWand.OpenResourceApproaches(new[] { origin }, budget), token);
         stands.TryAdd(origin, (0, 0));
         if (await Scan(stands, excavation: false) || miningTool.power <= 0) return;
-        var excavated = await Task.Run(() => MazeWand.ExcavatedResourceApproaches(origin, MazeWand.FlatTripH(120), miningTool), token);
+        var excavated = await Task.Run(() => MazeWand.ExcavatedResourceApproaches(origin, budget, miningTool), token);
         foreach (var stand in stands.Keys) excavated.Remove(stand);
         await Scan(excavated, excavation: true);
 
@@ -128,44 +128,58 @@ public sealed class GameGather : IGatherWorld
             var p = Main.LocalPlayer;
             if (StateSpacePlanner.StandCell(p.position.X, p.position.Y) != origin) return true;
             var pick = p.inventory.Where(i => !i.IsAir && i.pick > 0).OrderByDescending(i => i.pick).FirstOrDefault();
-            if (pick == null) return true;
+            if (pick == null || approaches.Count == 0) return false;
             int rx = Math.Max(0, Player.tileRangeX + pick.tileBoost);
             int ry = Math.Max(0, Player.tileRangeY + pick.tileBoost);
-            var recorded = new HashSet<(int, int)>();
-            var original = p.position;
-            foreach (var (stand, path) in approaches.OrderBy(entry => entry.Value.cost))
+            int standMarginX = rx + (p.width + 15) / 16;
+            int standMarginY = ry + (p.height + 15) / 16;
+            int left = Math.Max(1, approaches.Keys.Min(stand => stand.x) - standMarginX);
+            int right = Math.Min(Main.maxTilesX - 2, approaches.Keys.Max(stand => stand.x) + standMarginX);
+            int top = Math.Max(1, approaches.Keys.Min(stand => stand.y) - standMarginY);
+            int bottom = Math.Min(Main.maxTilesY - 2, approaches.Keys.Max(stand => stand.y) + standMarginY);
+            if (_area is { } area)
             {
-                if (recorded.Count >= 12) break;
-                float px = path.cost == 0 ? original.X : stand.x * 16 + 8 - p.width / 2f;
-                float py = path.cost == 0 ? original.Y : (stand.y + 1) * 16 - p.height;
-                var sight = new Vector2(px + p.width / 2f, py + p.height / 2f);
-                float arrivalTolerance = path.cost == 0 ? 0 : 8;
-                for (int x = Math.Max(_area?.X ?? 0, (int)Math.Ceiling((px + arrivalTolerance) / 16f - rx));
-                    x <= (px - arrivalTolerance + p.width) / 16f + rx - 1; x++)
-                for (int y = Math.Max(_area?.Y ?? 0, (int)Math.Ceiling((py + arrivalTolerance) / 16f - ry));
-                    y <= (py - arrivalTolerance + p.height) / 16f + ry - 2; y++)
-                {
-                    if (!WorldGen.InWorld(x, y) || recorded.Contains((x, y))
-                        || _area is { } area && (x >= area.X + area.Width || y >= area.Y + area.Height)) continue;
-                    var cell = Main.tile[x, y];
-                    if (!cell.HasUnactuatedTile || cell.TileType != TileID.Heart
-                        || (target.TileFrameX is int fx ? cell.TileFrameX != fx : cell.TileFrameX % 36 != 0)
-                        || (target.TileFrameY is int fy ? cell.TileFrameY != fy : cell.TileFrameY % 36 != 0)
-                        || !AgentTools.CrystalSight(sight, x, y)) continue;
-                    recorded.Add((x, y));
-                    var candidate = Candidate(target.ItemType, "tile", 0, x, y, p);
-                    candidate["id"] = $"{target.ItemType}:tile:{x}:{y}";
-                    candidate["tile_type"] = (int)TileID.Heart;
-                    candidate["frame_x"] = (int)cell.TileFrameX;
-                    candidate["frame_y"] = (int)cell.TileFrameY;
-                    candidate[excavation ? "excavation_approach_cost" : "open_approach_cost"] = path.cost;
-                    candidate["approach_x"] = stand.x;
-                    candidate["approach_y"] = stand.y;
-                    candidate["source_verified"] = true;
-                    candidates.Add(candidate);
-                }
+                left = Math.Max(left, area.X);
+                right = (int)Math.Min(right, (long)area.X + area.Width - 1);
+                top = Math.Max(top, area.Y);
+                bottom = (int)Math.Min(bottom, (long)area.Y + area.Height - 1);
             }
-            return recorded.Count > 0;
+            var found = new List<(int cost, JsonObject candidate)>();
+            for (int x = left; x <= right; x++)
+            for (int y = top; y <= bottom; y++)
+            {
+                var tile = Main.tile[x, y];
+                if (!tile.HasUnactuatedTile || tile.TileType != TileID.Heart
+                    || (target.TileFrameX is int fx ? tile.TileFrameX != fx : tile.TileFrameX % 36 != 0)
+                    || (target.TileFrameY is int fy ? tile.TileFrameY != fy : tile.TileFrameY % 36 != 0)) continue;
+                var best = (x: 0, y: 0, cost: int.MaxValue);
+                for (int sx = x - standMarginX; sx <= x + standMarginX; sx++)
+                for (int sy = y - standMarginY; sy <= y + standMarginY; sy++)
+                {
+                    if (!approaches.TryGetValue((sx, sy), out var path) || path.cost >= best.cost) continue;
+                    float px = path.cost == 0 ? p.position.X : sx * 16 + 8 - p.width / 2f;
+                    float py = path.cost == 0 ? p.position.Y : (sy + 1) * 16 - p.height;
+                    float tolerance = path.cost == 0 ? 0 : 8;
+                    if (x < (px + tolerance) / 16f - rx || x > (px - tolerance + p.width) / 16f + rx - 1
+                        || y < (py + tolerance) / 16f - ry || y > (py - tolerance + p.height) / 16f + ry - 2)
+                        continue;
+                    if (AgentTools.CrystalSight(new Vector2(px + p.width / 2f, py + p.height / 2f), x, y))
+                        best = (sx, sy, path.cost);
+                }
+                if (best.cost == int.MaxValue) continue;
+                var candidate = Candidate(target.ItemType, "tile", 0, x, y, p);
+                candidate["id"] = $"{target.ItemType}:tile:{x}:{y}";
+                candidate["tile_type"] = (int)TileID.Heart;
+                candidate["frame_x"] = (int)tile.TileFrameX;
+                candidate["frame_y"] = (int)tile.TileFrameY;
+                candidate[excavation ? "excavation_approach_cost" : "open_approach_cost"] = best.cost;
+                candidate["approach_x"] = best.x;
+                candidate["approach_y"] = best.y;
+                candidate["source_verified"] = true;
+                found.Add((best.cost, candidate));
+            }
+            foreach (var entry in found.OrderBy(entry => entry.cost).Take(12)) candidates.Add(entry.candidate);
+            return found.Count > 0;
         }, token);
     }
 
