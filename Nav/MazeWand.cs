@@ -409,7 +409,25 @@ namespace TerraBlind
             System.Func<(int x, int y), int, bool> stopBefore = null, bool dry = false)
         {
             var dist = new CostField(miningTool);
-            var closed = new HashSet<(int, int)>();
+            int stride = maxX - minX + 3;
+            int rows = maxY - minY + 4;
+            int Index(int x, int y) => (y - minY + 3) * stride + x - minX + 1;
+            var closed = new bool[stride * rows];
+            var kinds = new byte[closed.Length];
+            var digCosts = new int[closed.Length];
+            Cell KindAt(int x, int y)
+            {
+                ref byte kind = ref kinds[Index(x, y)];
+                if (kind == 0) kind = (byte)((int)CellKind.Of(x, y) + 1);
+                return (Cell)(kind - 1);
+            }
+            int MineFrames(int x, int y)
+            {
+                ref int cached = ref digCosts[Index(x, y)];
+                if (cached == 0) cached = DigTable.NominalMineFrames(x, y, miningTool.power, miningTool.swingFrames) + 1;
+                return cached - 1;
+            }
+            System.Func<int, int, int> mineFrames = MineFrames;
             var pq = new PriorityQueue<(int x, int y), (int cost, int x, int y)>();
             foreach (var (sx0, sy0) in sources) { dist[(sx0, sy0)] = 0; pq.Enqueue((sx0, sy0), (0, sx0, sy0)); }
 
@@ -422,19 +440,23 @@ namespace TerraBlind
                 pq.TryDequeue(out var cur, out var priority);
                 var (cx, cy) = cur;
                 int cost = priority.cost;
-                if (!closed.Add((cx, cy))) continue;
-                if (stopBefore?.Invoke(cur, cost) == true) { closed.Remove(cur); truncated = true; break; }
+                int index = Index(cx, cy);
+                if (closed[index]) continue;
+                if (stopBefore?.Invoke(cur, cost) == true) { truncated = true; break; }
+                closed[index] = true;
 
-                var cellCost = PrepareStepCost(cx, cy, miningTool);
+                var cellCost = PrepareStepCost(cx, cy, miningTool, mineFrames);
+                Cell? cellKind = cellCost.fixedCost < 0 && cellCost.digFrames == 0 && !VanillaNavBridge.Enabled
+                    ? KindAt(cx, cy) : null;
                 for (int i = 0; i < 4; i++)
                 {
                     int nx = cx + dxs[i], ny = cy + dys[i];
                     if (nx < minX || nx > maxX || ny < minY || ny > maxY) continue;
-                    if (closed.Contains((nx, ny))) continue;
-                    int sc = StepCost(cx, cy, nx, ny, cellCost);
+                    if (closed[Index(nx, ny)]) continue;
+                    int sc = StepCost(cx, cy, nx, ny, cellCost, cellKind);
                     if (sc == Impassable) continue;   // 挖不动 → 这条边不存在,别入队(直接相加会溢出)
                     // 和 BuildField 同一条:站不住的格不该发 H
-                    int stand = StandPenalty(nx, ny);
+                    int stand = StandPenalty(KindAt(nx, ny));
                     if (stand == Impassable) continue;
                     int nc = cost + sc + stand;
                     if (dist.TryGetValue((nx, ny), out int old) && nc >= old) continue;
@@ -446,7 +468,7 @@ namespace TerraBlind
             if (truncated)
             {
                 var unsettled = new List<(int, int)>();
-                foreach (var cell in dist.Keys) if (!closed.Contains(cell)) unsettled.Add(cell);
+                foreach (var cell in dist.Keys) if (!closed[Index(cell.Item1, cell.Item2)]) unsettled.Add(cell);
                 foreach (var cell in unsettled) dist.Remove(cell);
             }
             DiagLog.Write($"[descent-field] sources={sources.Count} dist={dist.Count} ms={sw.Elapsed.TotalMilliseconds:0}");
@@ -560,9 +582,11 @@ namespace TerraBlind
 
         // 人要【站在】这一格得先付多少。站得住=0;站不住就得自己造落脚点,那是真代价。
         // 判据只此一份(CellKind),不在这儿另编。
-        static int StandPenalty(int x, int y)
+        static int StandPenalty(int x, int y) => StandPenalty(CellKind.Of(x, y));
+
+        static int StandPenalty(Cell kind)
         {
-            switch (CellKind.Of(x, y))
+            switch (kind)
             {
                 case Cell.Stand: return 0;
                 case Cell.Build: return JPlaceUp;
@@ -598,7 +622,7 @@ namespace TerraBlind
         }
 
         static (int fixedCost, int digFrames, int extraDigFrames) PrepareStepCost(
-            int cx, int cy, (int power, float swingFrames) miningTool)
+            int cx, int cy, (int power, float swingFrames) miningTool, System.Func<int, int, int> mineFrames = null)
         {
             for (int row = 0; row < 3; row++)
             {
@@ -637,13 +661,15 @@ namespace TerraBlind
             {
                 bool solid = r == 0 ? PathPlanner.IsBlockPublic(cx, cy) : SolidAnyShape(cx, cy - r);
                 if (!solid) continue;
-                int frames = DigTable.NominalMineFrames(cx, cy - r, miningTool.power, miningTool.swingFrames);
+                int frames = mineFrames?.Invoke(cx, cy - r)
+                    ?? DigTable.NominalMineFrames(cx, cy - r, miningTool.power, miningTool.swingFrames);
                 if (frames >= DigTable.Unmineable) return (Impassable, 0, 0);
                 digFrames += frames;
             }
             if (digFrames > 0 || !ColumnOpen(cx - 1, cy) && !ColumnOpen(cx + 1, cy))
             {
-                int sideFrames = System.Math.Min(ColumnMiningFrames(cx - 1, cy, miningTool), ColumnMiningFrames(cx + 1, cy, miningTool));
+                int sideFrames = System.Math.Min(ColumnMiningFrames(cx - 1, cy, miningTool, mineFrames),
+                    ColumnMiningFrames(cx + 1, cy, miningTool, mineFrames));
                 if (digFrames > 0) return (-1, digFrames, sideFrames);
                 if (sideFrames < DigTable.Unmineable) return (-1, sideFrames, 0);
                 if (!CellKind.Stands(cx, cy)) return (Impassable, 0, 0);
@@ -651,7 +677,7 @@ namespace TerraBlind
             return (-1, 0, 0);
         }
 
-        static int StepCost(int cx, int cy, int nx, int ny, (int fixedCost, int digFrames, int extraDigFrames) cellCost)
+        static int StepCost(int cx, int cy, int nx, int ny, (int fixedCost, int digFrames, int extraDigFrames) cellCost, Cell? cellKind = null)
         {
             if (cellCost.fixedCost >= 0) return cellCost.fixedCost;
             bool horizontal = cx != nx;
@@ -666,7 +692,7 @@ namespace TerraBlind
                 return (horizontal ? MoveSide : cy > ny ? MoveDown : MoveUp) + MediumExtra(cx, cy);
             // 进这一格要不要自己造落脚点,由 CellKind 一处说了算。原来三个方向各判各的
             // (往下 DropLands、往上 nearSupport、横向不判),同一格在不同方向价钱不一样。
-            var kind = CellKind.Of(cx, cy);
+            var kind = cellKind ?? CellKind.Of(cx, cy);
             // 造落脚点的价和方向无关:铺一块平台就是一块平台的钱
             int buildCost = kind == Cell.Build ? JPlaceUp : kind == Cell.Pillar ? PillarUp : 0;
 
@@ -747,7 +773,7 @@ namespace TerraBlind
         static bool ColumnOpen(int c, int cy)
             => !PathPlanner.IsBlockPublic(c, cy) && !SolidAnyShape(c, cy - 1) && !SolidAnyShape(c, cy - 2);
 
-        static int ColumnMiningFrames(int c, int cy, (int power, float swingFrames) miningTool)
+        static int ColumnMiningFrames(int c, int cy, (int power, float swingFrames) miningTool, System.Func<int, int, int> mineFrames)
         {
             int total = 0;
             for (int r = 0; r < 3; r++)
@@ -755,7 +781,8 @@ namespace TerraBlind
                 int y = cy - r;
                 if (!SolidAnyShape(c, y)) continue;
                 if (AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, c, y)) return DigTable.Unmineable;
-                int frames = DigTable.NominalMineFrames(c, y, miningTool.power, miningTool.swingFrames);
+                int frames = mineFrames?.Invoke(c, y)
+                    ?? DigTable.NominalMineFrames(c, y, miningTool.power, miningTool.swingFrames);
                 if (frames >= DigTable.Unmineable) return DigTable.Unmineable;
                 total += frames;
             }
