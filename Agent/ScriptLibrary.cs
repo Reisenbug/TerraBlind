@@ -1239,6 +1239,9 @@ public sealed class ScriptLibrary
               }
             }
             const coverOptions=input.allow_cover===false?[]:c.cover_candidates??[];
+            const threatsPassThroughCover=c.targets.some(n=>n.ignores_tiles&&n.contact_damage>0)
+              &&!c.targets.some(n=>!n.ignores_tiles&&n.contact_damage>0||n.ranged_attack)
+              &&!c.projectiles.some(shot=>shot.tile_collision!==false);
             const recovery=input.recover_in_shelter&&coverOptions.some(cover=>cover.kind==='shelter')
               ?tool('get_state',{fields:['healing_items']}).healing_items??[]:null;
             const pick=recovery?.length&&p.potion_delay_ticks===0&&p.hp<p.max_hp
@@ -1270,9 +1273,9 @@ public sealed class ScriptLibrary
                 comparison_frames:f.comparison_frames,
                 scope:f.scope,known_route_frames:f.known_route_frames,prefix_source:f.prefix_source,walk_intent:f.walk_intent,
                 control_contract:{movement_intention_max_age_ms:input.max_age_ms??2000,fresh_physics_before_each_execution:true},
-                movements,plans,covers,healing_items:recovery},
+                movements,plans,covers,healing_items:recovery,threats_pass_through_cover:threatsPassThroughCover},
               questions:{response:{type:'choice',instructions:
-                'Which immediate movement, weapon or cover construction best advances state.instruction given the current danger? Judge HP, recent damage, healing cooldown, attack reach, damage after defense, terrain and retreat cost. Compare killing an enemy, trapping it, closing a shelter to recover, building a partial barrier, and avoiding it when offered. Use the placement cells and build time. A self shelter buys time against threats stopped by blocks but can trap the player with enemies that pass through tiles. Trap mobile enemies only if they are likely to stay inside during construction. Prefer finishing the fight or continuing the objective when safer or faster. Each weapon plan lists reachable targets by who. Weapon type 0 uses automatic weapon selection. terrain_cover.gained and lost describe changing enemy sight lines. Movement and weapon intent may continue within control_contract using fresh physics. fall_forecast uses its stated assumptions.',criteria},
+                'Which immediate movement, weapon or cover construction best advances state.instruction given the current danger? Judge HP, recent damage, healing cooldown, attack reach, damage after defense, terrain and retreat cost. Compare killing an enemy, trapping it, closing a shelter to recover, building a partial barrier, and avoiding it when offered. When threats_pass_through_cover is true, the current attackers can reach the player through new walls. Favor a reachable attack or a movement that creates separation. Use the placement cells and build time. Trap mobile enemies only if they are likely to stay inside during construction. Prefer finishing the fight or continuing the objective when safer or faster. Each weapon plan lists reachable targets by who. Weapon type 0 uses automatic weapon selection. terrain_cover.gained and lost describe changing enemy sight lines. Movement and weapon intent may continue within control_contract using fresh physics. fall_forecast uses its stated assumptions.',criteria},
                 threat:{type:'choice',instructions:
                   'How dangerous are the present enemies and shots if the player keeps doing the current task with current controls? Compare HP and healing cooldown with actual recent hits and estimated incoming damage, exposure, enemy HP and defense, mobility, and whether the available weapon can neutralize the threat in time. Use estimated_contact_damage and estimated_player_damage as HP loss per hit, including ranged_attack before a shot exists. contact_damage is the raw attack value. Consider repeated hits, poison_on_hit_chance and other effects independently of HP loss.',
                   criteria:{low:'Continuing is likely to cost little health or time.',
@@ -1336,7 +1339,8 @@ public sealed class ScriptLibrary
                 terrain:c.terrain?{origin:c.terrain.origin,rows:c.terrain.rows,legend:c.terrain.legend,player_bounds:c.terrain.player_bounds}:null,
                 selected_plan:plan,model_ms:r.result.elapsed_ms}}:null;
             let applied;
-            if(cover?.cells) applied=skill('build_combat_enclosure',0,{
+            if(cover&&threatsPassThroughCover) applied={error:'current_threats_pass_through_cover'};
+            else if(cover?.cells) applied=skill('build_combat_enclosure',0,{
               cover,scene:{player:c.player,targets:c.targets.map(({weapons,...n})=>n)},destination:input.destination,
               pick,recover_in_shelter:input.recover_in_shelter},cover.id);
             else if(cover){

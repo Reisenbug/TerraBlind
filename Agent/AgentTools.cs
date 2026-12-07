@@ -6253,6 +6253,7 @@ public static partial class AgentTools
                      select (left, right, top, bottom);
         JsonObject best = null;
         int bestCount = int.MaxValue;
+        bool bestHasExit = false;
         foreach (var (left, right, top, bottom) in frames)
         {
             var perimeter = new List<(int X, int Y)>();
@@ -6260,7 +6261,8 @@ public static partial class AgentTools
             for (int x = left; x <= right; x++)
                 if ((x == left || x == right || y == top || y == bottom) && !Solid(x, y))
                     perimeter.Add((x, y));
-            if (perimeter.Count == 0 || perimeter.Count >= bestCount || perimeter.Count > material.stack
+            if (perimeter.Count == 0 || perimeter.Count > material.stack
+                || (target != null || bestHasExit) && perimeter.Count >= bestCount
                 || perimeter.Any(cell => !canFill(cell.X, cell.Y))) continue;
             var interior = new Microsoft.Xna.Framework.Rectangle((left + 1) * 16, (top + 1) * 16,
                 (right - left - 1) * 16, (bottom - top - 1) * 16);
@@ -6294,6 +6296,8 @@ public static partial class AgentTools
                             ["cells"] = new JsonArray(openingRows.Select(y => (JsonNode)new JsonArray(x, y)).ToArray()) });
                 }
             }
+            bool hasExit = exits.Count > 0;
+            if (!hasExit && bestHasExit || hasExit == bestHasExit && ordered.Count >= bestCount) continue;
             best = new JsonObject {
                 ["id"] = $"{kind}_{left}_{top}_{right}_{bottom}_{material.type}_{target?.whoAmI ?? -1}",
                 ["kind"] = kind, ["target"] = target?.whoAmI, ["target_type"] = target?.type,
@@ -6304,7 +6308,8 @@ public static partial class AgentTools
                 ["cells"] = new JsonArray(ordered.Select(cell => (JsonNode)new JsonArray(cell.X, cell.Y)).ToArray())
             };
             bestCount = ordered.Count;
-            if (bestCount == 1) break;
+            bestHasExit = hasExit;
+            if (bestCount == 1 && (target != null || bestHasExit)) break;
         }
         return best;
     }

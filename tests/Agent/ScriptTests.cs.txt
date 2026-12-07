@@ -1598,6 +1598,16 @@ static class ScriptTests
                 "trap must close the existing pocket in one placement when a smaller rectangle needs more blocks: " + pocket);
             slime.velocity.Y = -4;
             Check(Read().All(c => c["kind"]?.ToString() != "trap"), "airborne enemy was offered as a grounded trap");
+            slime.active = false;
+            p.position.X -= 16;
+            for (int x = 45; x <= 56; x++)
+            for (int y = 44; y < 50; y++)
+                Terraria.Main.tile[x, y].HasUnactuatedTile = false;
+            Terraria.Main.tile[48, 48].HasUnactuatedTile = true;
+            Terraria.Main.tile[53, 48].HasUnactuatedTile = true;
+            var shelterWithExit = Read().First(c => c["kind"]?.ToString() == "shelter");
+            Check(shelterWithExit["exits"].AsArray().Count > 0,
+                "shelter must prefer a recoverable enclosure when terrain obstructs both exits at the smallest footprint");
         }
         finally
         {
@@ -1705,7 +1715,7 @@ static class ScriptTests
 
     static async Task CoverDecisionContracts()
     {
-        foreach (string scenario in new[] { "build", "changed", "partial", "unverified", "disabled" })
+        foreach (string scenario in new[] { "build", "changed", "partial", "unverified", "disabled", "phasing" })
         {
             int builds = 0, reads = 0;
             var cover = JsonNode.Parse("""
@@ -1717,6 +1727,7 @@ static class ScriptTests
                  "forecast":{"status":"pending","reason":"worker_warming"}}
                 """).AsObject();
             combat["cover_candidates"] = new JsonArray(cover.DeepClone());
+            if (scenario == "phasing") combat["targets"][0]["ignores_tiles"] = true;
             var result = await AgentScript.Run("const input=" + new JsonObject { ["context"] = "cover-test",
                 ["destination"] = new JsonObject { ["x"] = 30, ["y"] = 20 }, ["allow_cover"] = scenario != "disabled" }.ToJsonString()
                 + ";\n" + ScriptLibrary.Example("joint_combat")["code"], 5, (_, _) => { }, (name, args, _) =>
@@ -1731,6 +1742,7 @@ static class ScriptTests
                     {
                         Check(args["questions"]["response"]["criteria"]?["keep_current"] != null
                             && args["state"]["covers"]?.AsArray().Count == 1
+                            && args["state"]["threats_pass_through_cover"]?.GetValue<bool>() == (scenario == "phasing")
                             && args["questions"]["threat"]["criteria"]["critical"] != null
                             && args["questions"]["priority_threat"]["criteria"]["npc_7"] != null,
                             "combat decision omitted continuing, concrete cells or the threat assessment");
@@ -1752,13 +1764,15 @@ static class ScriptTests
                     }
                     return Task.FromResult(response.ToJsonString());
                 }, _ => Task.CompletedTask, default);
-            Check(result["ok"].GetValue<bool>() && reads == 1 && builds == (scenario == "disabled" ? 0 : 1)
+            Check(result["ok"].GetValue<bool>() && reads == 1 && builds == (scenario is "disabled" or "phasing" ? 0 : 1)
                 && (result["value"]["applied"]?.GetValue<bool>() == true) == (scenario is "build" or "changed"),
                 "cover rescanned candidates, accepted unverified construction or needed a movement forecast: " + scenario + " " + result);
             if (scenario != "disabled") Check(result["value"]["threat"]?.ToString() == "high"
                 && result["value"]["priority_threat"]?.ToString() == "npc_7", "combat decision dropped its threat assessment");
             if (scenario == "build") Check(result["value"]["agent_review"] == null,
                 "verified cover redundantly woke the Agent to prepare terrain already handled locally");
+            if (scenario == "phasing") Check(result["value"]["error"]?.ToString() == "current_threats_pass_through_cover",
+                "ineffective cover was accepted against a phasing attacker");
         }
         var shelter = JsonNode.Parse("""
             {"id":"shelter","kind":"shelter","bounds":[9,8,12,13],"item":"9","item_name":"Wood","cost":2,"tile_type":30,
