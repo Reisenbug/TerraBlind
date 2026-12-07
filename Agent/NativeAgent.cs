@@ -28,7 +28,18 @@ public class NativeAgent : ModSystem
     sealed record InstructionAction(string Name, string Description, string Receipt, Func<JsonObject> Apply,
         bool CanPlanNext = false);
     readonly Queue<(Player Actor, string Text)> hostedTasks = new();
-    readonly Dictionary<Player, CancellationTokenSource> instructionDecisions = new();
+    sealed class InstructionRace
+    {
+        public readonly CancellationTokenSource Request = new();
+        public readonly bool Parallel;
+        public CancellationToken? Planner;
+        public bool AgentCommitted;
+
+        public InstructionRace(bool parallel) => Parallel = parallel;
+    }
+
+    readonly Dictionary<Player, InstructionRace> instructionDecisions = new();
+    InstructionRace _pendingRace;
     readonly Dictionary<Player, AgentConversation> hostedConversations = new();
     readonly Dictionary<string, Queue<HostedNote>> hostedInboxes = new();
     readonly Dictionary<string, Queue<string>> pausedHostedTasks = new();
@@ -308,7 +319,7 @@ public class NativeAgent : ModSystem
         var self = _instance;
         if (self == null) return;
         if (player != null && HostedBot.GetPlayer(player.whoAmI) != player) return;
-        if (player != null && self.instructionDecisions.Remove(player, out var pending)) pending.Cancel();
+        if (player != null && self.instructionDecisions.Remove(player, out var pending)) pending.Request.Cancel();
         if (player != null && text.Trim() is "stop" or "停止")
         {
             self.StopHostedInstruction(player);
@@ -353,7 +364,12 @@ public class NativeAgent : ModSystem
                     ["bot_above_world_surface"] = player.Bottom.Y / 16 <= Main.worldSurface,
                     ["human_distance_tiles"] = Microsoft.Xna.Framework.Vector2.Distance(player.Center, Main.LocalPlayer.Center) / 16
                 };
-                var decision = new CancellationTokenSource();
+                var decision = new InstructionRace(self.CanStartInstructionMovement(player));
+                if (decision.Parallel)
+                {
+                    self.DispatchInstruction(player, text);
+                    self._pendingRace = decision;
+                }
                 self.instructionDecisions.Add(player, decision);
                 _ = self.DecideHostedInstruction(player, text, backend, facts, choices, decision);
                 return;
@@ -390,7 +406,7 @@ public class NativeAgent : ModSystem
             HostedBot.RunAsActor(player, () => { Cancel(); hostedIntent = null; });
     }
 
-    IEnumerable<InstructionAction> AvailableInstructionActions(Player player, string text)
+    IEnumerable<InstructionAction> AvailableInstructionActions(Player player, string text, bool planning = false, CancellationToken? planner = null)
     {
         bool active = CanPauseHostedWork(player);
         bool paused = HasPausedHostedWork(player);
@@ -406,11 +422,11 @@ public class NativeAgent : ModSystem
         if (paused && !active)
             yield return new("resume", "The player only asks to resume this bot's saved work, without modifying it.",
                 "Resuming saved work.", () => { Submit(player, "resume"); return new JsonObject { ["status"] = "requested_resume" }; });
-        if (!CanStartInstructionMovement(player)) yield break;
+        if (!CanStartInstructionMovement(player, planning)) yield break;
         yield return new("approach_player", "The player asks this bot to come to the sender's current location, without continuing to follow after arrival.",
-            "I'm coming to you.", () => StartInstructionMovement(player, text, follow: false), CanPlanNext: true);
+            "I'm coming to you.", () => StartInstructionMovement(player, text, follow: false, planner), CanPlanNext: true);
         yield return new("follow_player", "The player explicitly asks this bot to start continuously following the sender now.",
-            "I'm following you.", () => StartInstructionMovement(player, text, follow: true), CanPlanNext: true);
+            "I'm following you.", () => StartInstructionMovement(player, text, follow: true, planner), CanPlanNext: true);
         if (player.Bottom.Y / 16 > Main.worldSurface) yield break;
         foreach (var (biome, inside) in new[]
         {
@@ -426,19 +442,20 @@ public class NativeAgent : ModSystem
                 {
                     ["code"] = $"const p = tool('find_biome', {{name:'{biome}'}}); "
                         + "if (!p.found) return p; return tool('nav_to', {x:p.x,y:p.y,mode:'travel'});"
-                }), CanPlanNext: true);
+                }, planner), CanPlanNext: true);
         }
     }
 
     async Task DecideHostedInstruction(Player player, string text, DecisionBackend backend, JsonObject facts,
-        JsonObject choices, CancellationTokenSource request)
+        JsonObject choices, InstructionRace race)
     {
+        var request = race.Request;
         string choice = null;
         var clock = System.Diagnostics.Stopwatch.StartNew();
         try
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(request.Token);
-            deadline.CancelAfter(TimeSpan.FromSeconds(2));
+            deadline.CancelAfter(TimeSpan.FromSeconds(race.Parallel ? 5 : 2));
             var result = await ScriptDecision.Judge(_http, backend, new JsonObject
             {
                 ["state"] = facts,
@@ -460,23 +477,47 @@ public class NativeAgent : ModSystem
         {
             bool canceled = request.IsCancellationRequested;
             request.Dispose();
-            if (!instructionDecisions.TryGetValue(player, out var current) || current != request) return;
+            if (!instructionDecisions.TryGetValue(player, out var current) || current != race) return;
             instructionDecisions.Remove(player);
             if (canceled || Main.gameMenu || !Config.I.AgentEnabled || HostedBot.GetPlayer(player.whoAmI) != player) return;
             DiagLog.Write($"[agent-instruction-decision] actor={player.whoAmI} choice={choice ?? "agent"} elapsed_ms={clock.ElapsedMilliseconds}");
             const string thenAgent = "_then_agent";
             bool needsPlan = choice?.EndsWith(thenAgent, StringComparison.Ordinal) == true;
             string name = needsPlan ? choice[..^thenAgent.Length] : choice;
-            var action = AvailableInstructionActions(player, text).FirstOrDefault(candidate => candidate.Name == name
-                && (!needsPlan || candidate.CanPlanNext));
-            if (action?.Apply() is not JsonObject receipt)
+            JsonObject receipt = null;
+            InstructionAction action = null;
+            lock (race)
             {
-                DispatchInstruction(player, text);
+                bool plannerRunning = race.Planner is { IsCancellationRequested: false } token && _cancel?.Token == token
+                    && _running?.IsCompleted == false && hostedActor == player;
+                if (race.Parallel && (race.AgentCommitted || !plannerRunning && _pendingRace != race))
+                {
+                    if (choice is not (null or "agent"))
+                        DiagLog.Write($"[agent-instruction-decision] ignored={choice} agent_committed={race.AgentCommitted}");
+                    return;
+                }
+                if (choice != null && choices.ContainsKey(choice))
+                    action = AvailableInstructionActions(player, text, race.Parallel, race.Planner).FirstOrDefault(candidate => candidate.Name == name
+                        && (!needsPlan || candidate.CanPlanNext));
+                if (action != null)
+                {
+                    if (race.Parallel && !needsPlan) Cancel();
+                    receipt = action.Apply();
+                }
+            }
+            if (receipt == null)
+            {
+                if (!race.Parallel) DispatchInstruction(player, text);
                 return;
             }
             AgentPanel.Record(player.whoAmI, false, action.Receipt ?? receipt["status"]?.ToString());
             if (needsPlan)
             {
+                if (race.Planner.HasValue)
+                {
+                    DiagLog.Write($"[agent-instruction-decision] parallel_action={name} handle={receipt["handle"]}");
+                    return;
+                }
                 _goalOptions = null;
                 hostedIntent = text;
                 _pending = text + "\n首个动作已提交。保留仍在运行的动作，立即用 task_plan 登记后续步骤；"
@@ -487,30 +528,47 @@ public class NativeAgent : ModSystem
         });
     }
 
-    bool CanStartInstructionMovement(Player player)
-        => !HostedLaneBusy && hostedTasks.Count == 0 && !AgentTools.Actions.HasPrimaryControl && !Manual.On
+    bool CanStartInstructionMovement(Player player, bool planning = false)
+        => (planning || !HostedLaneBusy) && hostedTasks.Count == 0
+            && !AgentTools.Actions.HasActive && !AgentTools.ControlSession.Active && !RecedingNav.Active && !PvpDuel.Active && !Manual.On
             && !(HostedBot.Piloting && HostedBot.ViewedPlayer == player) && !player.dead && !Main.LocalPlayer.dead;
 
-    JsonObject StartInstructionMovement(Player player, string instruction, bool follow)
+    static bool CommitsFirstAction(string tool, JsonObject args)
+    {
+        if (tool == "run_script")
+        {
+            if (args["code"] is JsonValue code) return !AgentScript.PreparationOnly(code.ToString());
+            if (args["tool"] is JsonValue name)
+                return CommitsFirstAction(name.ToString(), args["args"] as JsonObject ?? new JsonObject());
+            return true;
+        }
+        return AgentControlSession.ActionTool(tool) || tool is "task_plan" or "task_plan_patch" or "follow_teammate"
+            or "action_start" or "action_control" or "ask" or "set_combat" or "combat_start" or "duel_player";
+    }
+
+    JsonObject StartInstructionMovement(Player player, string instruction, bool follow, CancellationToken? planner)
         => StartInstructionAction(player, instruction, "nav_to", () =>
         {
             if (AgentTools.FollowTarget() is not { } target) return null;
             return follow ? new JsonObject { ["persistent_follow"] = true }
                 : new JsonObject { ["x"] = target.X, ["y"] = target.Y, ["mode"] = "interact" };
-        });
+        }, planner);
 
-    JsonObject StartInstructionAction(Player player, string instruction, string tool, Func<JsonObject> buildArgs)
+    JsonObject StartInstructionAction(Player player, string instruction, string tool, Func<JsonObject> buildArgs, CancellationToken? planner)
     {
         SwitchHostedActor(player);
         JsonObject receipt = null;
         HostedBot.RunAsActor(player, () =>
         {
             if (buildArgs() is not { } args) return;
-            _goalOptions = null;
-            _cancel?.Dispose();
-            _cancel = new CancellationTokenSource();
-            AgentTools.NewTask(instruction, allowPassingChestLoot: AllowsPassingChestLoot(instruction));
-            AgentTools.Plan.SetObjective(null, AgentCatalog.BossNames);
+            if (planner is not { IsCancellationRequested: false })
+            {
+                _goalOptions = null;
+                _cancel?.Dispose();
+                _cancel = new CancellationTokenSource();
+                AgentTools.NewTask(instruction, allowPassingChestLoot: AllowsPassingChestLoot(instruction));
+                AgentTools.Plan.SetObjective(null, AgentCatalog.BossNames);
+            }
             receipt = AgentTools.Actions.Start(tool, args, _cancel.Token);
             hostedIntent = instruction;
             Status = "background action running";
@@ -702,6 +760,7 @@ public class NativeAgent : ModSystem
     void Cancel()
     {
         _pending = null;
+        _pendingRace = null;
         _instructionHandoff = null;
         bool stopActions = _running != null && !_running.IsCompleted && _cancel?.IsCancellationRequested == false;
         _cancel?.Cancel();
@@ -1456,6 +1515,7 @@ public class NativeAgent : ModSystem
         if (_pending == null || _running != null && !_running.IsCompleted) return;
         if (Main.gameMenu || !Main.LocalPlayer.active) return;
         string goal = _pending; _pending = null;
+        var race = _pendingRace; _pendingRace = null;
         bool keepFirstAction = ReferenceEquals(goal, _instructionHandoff);
         _instructionHandoff = null;
         bool exploring = goal == ExploreCommand || goal == ExploreCommand + HostedResumeNote;
@@ -1493,6 +1553,7 @@ public class NativeAgent : ModSystem
             AgentTools.NewTask(goal, allowPassingChestLoot: AllowsPassingChestLoot(goal));
         }
         var token = _cancel.Token;
+        if (race != null) race.Planner = token;
         openingModelCall = goalOptions?["resume_previous"]?.GetValue<bool>() != true;
         auditedPositionKnown = false;
         announcedGoalStages.Clear();
@@ -1567,11 +1628,15 @@ public class NativeAgent : ModSystem
                 async Task<string> ExecuteFromModel(string tool, JsonObject args, CancellationToken ct)
                 {
                     ReceivedModelReply();
+                    if (race != null && CommitsFirstAction(tool, args))
+                        lock (race) race.AgentCommitted = true;
                     modelPhase = "tool:" + tool;
                     try { return await AttachScriptReview(await AgentTools.Execute(tool, args, ct), goalOptions != null, ct); }
                     finally { modelPhase = "awaiting_model"; }
                 }
-                string input = goal + (goalOptions?["resume_previous"]?.GetValue<bool>() == true
+                string input = goal + (race != null
+                    ? "\nDecision 可能并行启动第一步。执行前检查后台动作；若已有符合目标的动作，保留其句柄，登记后续 DAG 并用 action_queue 续接。"
+                    : "") + (goalOptions?["resume_previous"]?.GetValue<bool>() == true
                     ? "\n已重新进入存档。先用当前游戏状态核对以前的进度，按实际缺口继续原目标。" : "")
                     + "\n现状：" + state;
                 while (true)
@@ -1772,7 +1837,7 @@ public class NativeAgent : ModSystem
 
     public override void OnWorldUnload()
     {
-        foreach (var request in instructionDecisions.Values) request.Cancel();
+        foreach (var request in instructionDecisions.Values) request.Request.Cancel();
         instructionDecisions.Clear();
         AgentTools.ResetTeammateTrail();
         SaveGoalDag();
@@ -1806,7 +1871,7 @@ public class NativeAgent : ModSystem
 
     public override void Unload()
     {
-        foreach (var request in instructionDecisions.Values) request.Cancel();
+        foreach (var request in instructionDecisions.Values) request.Request.Cancel();
         instructionDecisions.Clear();
         _scriptWarmup?.Cancel();
         _scriptWarmup?.Dispose();
