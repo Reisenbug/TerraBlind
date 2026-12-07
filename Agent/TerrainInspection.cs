@@ -108,10 +108,17 @@ public static class TerrainInspection
         var sampled = new HashSet<(int, int)>();
         var approachCells = new HashSet<(int, int)>();
         double halfWidth = player.width / 32.0, halfHeight = player.height / 32.0;
+        bool needsAir = !player.gills && !player.accMerman;
+        bool submergedCorridor = false;
         int steps = Math.Max(1, (int)Math.Ceiling(approach * 2));
         for (int step = 0; step <= steps; step++)
         {
             double cx = sx + (tx - sx) * step / steps, cy = sy + (ty - sy) * step / steps;
+            if (needsAir && !submergedCorridor)
+            {
+                var sample = new Vector2((float)((cx - halfWidth) * 16), (float)((cy - halfHeight) * 16));
+                submergedCorridor = Collision.DrownCollision(sample, player.width, player.height, player.gravDir);
+            }
             for (int ix = (int)Math.Floor(cx - halfWidth); ix <= (int)Math.Floor(cx + halfWidth - 0.001); ix++)
                 for (int iy = (int)Math.Floor(cy - halfHeight); iy <= (int)Math.Floor(cy + halfHeight - 0.001); iy++)
                     if (ix >= 1 && iy >= 1 && ix < Main.maxTilesX - 1 && iy < Main.maxTilesY - 1)
@@ -178,9 +185,10 @@ public static class TerrainInspection
         return new JsonObject { ["ok"] = true, ["tick"] = (long)Main.GameUpdateCount, ["elapsed_ms"] = clock.Elapsed.TotalMilliseconds,
             ["target"] = targetState,
             ["approach_direct_distance"] = approach, ["direct_corridor_solid_cells"] = solids,
+            ["direct_corridor_needs_air"] = submergedCorridor,
             ["hazards"] = hazards, ["liquids"] = liquids, ["sampled_cells"] = sampled.Count, ["route_relation"] = relation,
             ["reachable"] = null, ["travel_time_ms"] = null, ["required_mining_cells"] = null,
-            ["limitations"] = "只检查当前方块、直线人物扫掠范围及目标周边4格。liquids报告种类及0..255水量，不等于危险判定；未判断头部浸没、呼吸余量、停留时长或液体对当前装备的影响。附近有水不等于必须涉水或溺水。挡路格数不是必挖数量；未模拟跳跃、落差、绕路、敌人、射出的机关或返程，不证明安全可达。由Agent/JS决定接近、跳过或进一步调查。" };
+            ["limitations"] = "只检查当前方块、直线人物扫掠范围及目标周边4格。direct_corridor_needs_air表示采样到头部浸没且角色无法水下呼吸。liquids报告种类及0..255水量。未估算呼吸余量或停留时长；挡路格数不是必挖数量；未模拟跳跃、落差、绕路、敌人、射出的机关或返程，不证明安全可达。由Agent/JS决定接近、跳过或进一步调查。" };
     }
 
     internal static JsonObject BlockRegion(int x, int y, int width, int height)

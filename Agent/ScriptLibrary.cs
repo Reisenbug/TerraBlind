@@ -620,7 +620,7 @@ public sealed class ScriptLibrary
               if(chest.in_reach||input.attempted?.includes(key)
                 ||tried!==undefined&&(pixels==null||pixels+(input.player?.size_pixels?.width??16)>=tried))continue;
               const route=tool('opportunity_assess',{x:chest.x,y:chest.y,destination:input.destination});
-              if(!route.ok||!route.route_relation
+              if(!route.ok||!route.route_relation||route.direct_corridor_needs_air===true
                   ||route.hazards?.some(h=>h.on_direct_corridor&&['lava','trap_tile','falling_block','burning_contact'].includes(h.kind)))continue;
               const extra=route.route_relation.extra_direct_distance;
               choices.push({chest,key,extra,distance:route.approach_direct_distance});
