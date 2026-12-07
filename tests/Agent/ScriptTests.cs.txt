@@ -1586,6 +1586,16 @@ static class ScriptTests
                 && trap["target"].GetValue<int>() == slime.whoAmI
                 && trap["bounds"][0].GetValue<int>() >= shelter["bounds"][2].GetValue<int>(),
                 "enclosure planning omitted the roof, trapped the wrong target or enclosed the player with the enemy");
+            p.position.X += 16;
+            for (int x = 52; x <= 56; x++) Terraria.Main.tile[x, 46].HasUnactuatedTile = true;
+            for (int y = 47; y < 50; y++)
+            {
+                Terraria.Main.tile[52, y].HasUnactuatedTile = true;
+                Terraria.Main.tile[56, y].HasUnactuatedTile = y != 48;
+            }
+            var pocket = Read().First(c => c["kind"]?.ToString() == "trap");
+            Check(JsonNode.DeepEquals(pocket["cells"], new JsonArray(new JsonArray(56, 48))),
+                "trap must close the existing pocket in one placement when a smaller rectangle needs more blocks: " + pocket);
             slime.velocity.Y = -4;
             Check(Read().All(c => c["kind"]?.ToString() != "trap"), "airborne enemy was offered as a grounded trap");
         }

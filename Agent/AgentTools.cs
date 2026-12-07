@@ -6251,6 +6251,8 @@ public static partial class AgentTools
                      from bottom in Enumerable.Range(baseRow, 3)
                      orderby (right - left) + (bottom - top)
                      select (left, right, top, bottom);
+        JsonObject best = null;
+        int bestCount = int.MaxValue;
         foreach (var (left, right, top, bottom) in frames)
         {
             var perimeter = new List<(int X, int Y)>();
@@ -6258,7 +6260,7 @@ public static partial class AgentTools
             for (int x = left; x <= right; x++)
                 if ((x == left || x == right || y == top || y == bottom) && !Solid(x, y))
                     perimeter.Add((x, y));
-            if (perimeter.Count == 0 || perimeter.Count > material.stack
+            if (perimeter.Count == 0 || perimeter.Count >= bestCount || perimeter.Count > material.stack
                 || perimeter.Any(cell => !canFill(cell.X, cell.Y))) continue;
             var interior = new Microsoft.Xna.Framework.Rectangle((left + 1) * 16, (top + 1) * 16,
                 (right - left - 1) * 16, (bottom - top - 1) * 16);
@@ -6292,7 +6294,7 @@ public static partial class AgentTools
                             ["cells"] = new JsonArray(openingRows.Select(y => (JsonNode)new JsonArray(x, y)).ToArray()) });
                 }
             }
-            return new JsonObject {
+            best = new JsonObject {
                 ["id"] = $"{kind}_{left}_{top}_{right}_{bottom}_{material.type}_{target?.whoAmI ?? -1}",
                 ["kind"] = kind, ["target"] = target?.whoAmI, ["target_type"] = target?.type,
                 ["item_name"] = material.Name, ["item"] = material.type.ToString(),
@@ -6301,8 +6303,10 @@ public static partial class AgentTools
                 ["bounds"] = new JsonArray(left, top, right, bottom),
                 ["cells"] = new JsonArray(ordered.Select(cell => (JsonNode)new JsonArray(cell.X, cell.Y)).ToArray())
             };
+            bestCount = ordered.Count;
+            if (bestCount == 1) break;
         }
-        return null;
+        return best;
     }
 
     static async Task<JsonObject> BuildBridge(JsonObject args, CancellationToken token)
