@@ -4393,8 +4393,8 @@ namespace TerraBlind
             int fcy = feetCy + 2;
             if (!CanPlaceReal(fcx, fcy))
             { DiagLog.Write($"[ss-rescue] 想拍砖止住但({fcx},{fcy})放不了 vy={p.velocity.Y:0.#} 脚{feetCy}"); return false; }
+            if (!EmitPlace(p, fcx, fcy)) return false;
             DiagLog.Write($"[ss-rescue] plunge {why} realVy={p.velocity.Y:0.#} feet={feetCy} → place ({fcx},{fcy})");
-            EmitPlace(p, fcx, fcy);
             _rescueCooldownLeft = RescueCooldown;
             return true;
         }
@@ -4471,24 +4471,19 @@ namespace TerraBlind
             if (_execIdx % 15 == 0)
                 DiagLog.Trc($"[ss-exec] frame={_execIdx}/{_execFrames.Count} expect=({f.Px:0.#},{f.Py:0.#}) actual=({p.position.X:0.#},{p.position.Y:0.#}) drift={drift:0.#}");
 
-            // 【起跳前把手空出来】。跳放的放置窗口只有弧线上的那一帧,而 itemTime 是上一次用物品的冷却:
-            // 用时倍率还原成原版后一次放置要 15 帧,人跳到窗口那一帧手还在挥,EmitPlace 直接 return,
-            // 平台永远不出现。人从平台位置穿过去摔回起点,下一轮又选中同一条边,再摔。
-            // 现场:(1418,319)→(1420,317) 计划落 317 行,实际落 323 行,连一条 [place] 都没有;
-            // 而 itemTime=1 的那几次(提速时代)全是 OK。这就是"跳两三下才前进"的由来。
-            // 在【地上】等冷却是免费的:弧线一模一样,只是整体后移几帧,落点/H/cost 全不变。
-            // 空中不能等。每等一帧多掉一帧,那是另一个坑,下面 _placeStall 那段已经写明。
-            // 等也要有上限:itemTime 万一因为别的东西一直不归零,这条 return 会把人无声钉死。
-            // 原版最慢的东西也就几十帧,60 帧还没空说明不是在等冷却,照常起跳(大不了这次跳放失败重规划)
-            if (_execIdx == 0 && p.itemTime > 0 && p.velocity.Y == 0f
-                && _jpWaitFrames < JpWaitCap && _execFrames.Exists(fr => fr.Place))
+            if (_execIdx == 0 && p.velocity.Y == 0f && !PlacementInputReady(p)
+                && _execFrames.Exists(fr => fr.Place))
             {
+                p.controlUseItem = false;
                 if (_jpWaitFrames++ == 0)
-                    EventLog.W(Ev.Place, $"HOLD 起跳前等手空 itemTime={p.itemTime}");
+                    EventLog.W(Ev.Place, $"HOLD before jump-place itemTime={p.itemTime} anim={p.itemAnimation} release={p.releaseUseItem}");
+                if (_jpWaitFrames >= JpWaitCap)
+                {
+                    EventLog.W(Ev.Place, "ABORT jump-place: item use never released");
+                    PlaceFailed();
+                }
                 return;
             }
-            if (_jpWaitFrames >= JpWaitCap)
-                EventLog.W(Ev.Place, $"HOLD 等了{JpWaitCap}帧手还没空 itemTime={p.itemTime},照常起跳");
             _jpWaitFrames = 0;
 
             // 执行器自报没进展:同一帧号停住 = 推进条件永远满足不了(jumpPlace 放完人掉到新平台上,
@@ -4659,8 +4654,17 @@ namespace TerraBlind
             return false;
         }
 
-        static void EmitPlace(Player p, int cx, int cy)
+        static bool PlacementInputReady(Player p) => p.itemTime <= 0 && p.itemAnimation <= 0 && p.releaseUseItem;
+
+        static bool EmitPlace(Player p, int cx, int cy)
         {
+            if (!PlacementInputReady(p))
+            {
+                p.controlUseItem = false;
+                if (_placeStall == 1)
+                    EventLog.W(Ev.Place, $"WAIT ({cx},{cy}) itemTime={p.itemTime} anim={p.itemAnimation} release={p.releaseUseItem}");
+                return false;
+            }
             // the two silent-return paths made a never-materializing platform undiagnosable (the (2959,262) 16-leg
             // stall: 60 ticks/leg of TilePlaced=false with zero telemetry). Log the reason once per stall period.
             // 【岩浆格改放方块】。平台放得进去(按键那帧 Concessions 会抹掉液体),
@@ -4678,20 +4682,13 @@ namespace TerraBlind
             if (slot < 0)
             {
                 if (_placeStall == 1) EventLog.W(Ev.Place, $"STALL ({cx},{cy}) 热键栏没有{(lavaCell ? "方块也没平台" : "平台")}");
-                return;
+                return false;
             }
             p.selectedItem = slot;
-            Main.SmartCursorWanted_Mouse = false; // SmartCursor would retarget the cursor away from PlaceCx/Cy
-            if (p.itemTime > 0)
-            {
-                // 空中每帧都撞在这里直接 return,帧却照常推进。手没挥完平台就永远不出现。
-                // 静默返回让它看起来像"根本没试过"(死循环 9 个周期,[place] 一条没有)。
-                if (_placeStall == 1) EventLog.W(Ev.Place, $"WAIT ({cx},{cy}) itemTime={p.itemTime} 挥手中");
-                return; // mid-swing; wait for cooldown before re-firing
-            }
             if (_placeStall == 1) DiagLog.Write($"[ss-place] emit tile=({cx},{cy}) slot={slot} stack={p.inventory[slot].stack} item={p.inventory[slot].Name}");
             Cursor.AimTile(cx, cy);
             p.controlUseItem = true;
+            return true;
         }
     }
 }
