@@ -1915,22 +1915,57 @@ public sealed class ScriptLibrary
             return {status:'collected_route_resumed',collection:result.result,route:resumed};
             """);
         if (name == "use_life_crystals") return Template(name,
-            "内置生命水晶技能，可直接调用revision=0，通过skill(name,revision,{target_health,gather_args},key)传入目标与可选采集配置。入参采用当前世界已查证的来源和区域。所属DAG后台节点连续采集、使用生命水晶并核对永久生命；每颗使用后继续下一颗，采集需要审阅时返回证据。仅使用背包水晶时提供target_health即可。",
+            "用skill(name,0,{target_health,gather_args,route_biome},key)连续采集并使用生命水晶。route_biome可选forest、snow或jungle，且不能和固定source_area并用。指定后只找开阔或短挖水晶，找不到就沿天然主道继续探查。只吃背包水晶时仅填target_health。",
             """
             const config = typeof input==='undefined'?null:input;
             if(!config||!Number.isInteger(config.target_health)||config.target_health<100||config.target_health>400)
               throw new Error('Pass input.target_health between 100 and 400');
             const observe=()=>tool('get_state',{fields:['player','inventory_slots','permanent_max_health']});
+            const biome=config.route_biome;
+            if(biome&&(!config.gather_args||config.gather_args.source_area))
+              throw new Error('route_biome requires gather_args without a fixed source_area');
+            let line=[],cursor=0,loaded=false,nextOffset=null;
+            const advance=player=>{
+              if(!loaded){
+                const route=tool('descent_route',{name:biome,dry:true,limit:512});
+                if(!route.found||!route.line?.length)return {error:'natural_route_unavailable',biome};
+                loaded=true;
+                line=route.line;
+                nextOffset=route.next_offset;
+                const x=player.pos.x/16,y=(player.pos.y+(player.size_pixels?.height??42))/16-1;
+                let best=Infinity;
+                for(let i=0;i<line.length;i++){
+                  const delta=Math.abs(line[i][0]-x)+Math.abs(line[i][1]-y);
+                  if(delta<=best){best=delta;cursor=i;}
+                }
+              }
+              if(cursor>=line.length-1){
+                if(nextOffset==null)return {error:'natural_route_exhausted',biome};
+                const page=tool('descent_route',{name:biome,dry:true,limit:512,offset:nextOffset});
+                if(!page.line?.length||page.line_offset!==nextOffset)return {error:'natural_route_page_unavailable',biome};
+                nextOffset=page.next_offset;
+                line=page.line;
+                cursor=0;
+              }
+              cursor=Math.min(cursor+28,line.length-1);
+              const [x,y]=line[cursor];
+              return tool('nav_to',{x,y,mode:'travel',avoid_pressure_plates:true});
+            };
             let state=observe();
             while(state.permanent_max_health<config.target_health){
               let crystal=state.inventory_slots.find(i=>i.type===29&&i.stack>0);
               if(!crystal){
                 if(!config.gather_args) return {status:'missing_crystals',permanent_health:state.permanent_max_health,target:config.target_health};
-                const collection=tool('gather',{...config.gather_args,
+                const collection=tool('gather',{...config.gather_args,...(biome?{natural_crystal_routes:true}:{}),
                   crystal_route_count:Math.ceil((config.target_health-state.permanent_max_health)/20)});
                 state=observe();
                 if(state.permanent_max_health>=config.target_health) break;
                 crystal=state.inventory_slots.find(i=>i.type===29&&i.stack>0);
+                if(!crystal&&biome&&['source_unavailable','navigation_no_progress','early_underground_desert_destination'].includes(collection.outcome)){
+                  const travel=advance(state.player);
+                  if(travel.done===true){state=observe();continue;}
+                  return {status:'needs_review',travel,collection,permanent_health:state.permanent_max_health};
+                }
                 if(!crystal&&collection.outcome!=='enough') return {status:'needs_review',collection,permanent_health:state.permanent_max_health};
                 if(!crystal) return {status:'needs_review',reason:'collection_inventory_changed',collection};
               }

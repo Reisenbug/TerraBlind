@@ -412,7 +412,7 @@ public static class AgentScript
         programs["parameters"]["properties"]["operation"]["enum"].AsArray().Add("example");
         programs["description"] = programs["description"].ToString()
             + "list包含内置技能模板(template:true,revision:0)和已保存技能；callable:true可直接skill(name,revision,input)调用。get读取源码，可按任务修改并save为新修订；其余模板填写config后保存调用。模板标识不代表实机验收。task_reactions注册沿途采集、背包和默认自保；gather_route按已查证路点续采；use_life_crystals验证永久生命增长；craft_batch按目标库存连续制作，可使用已知station或在材料、条件齐备时查找附近所需制作站；combat_approach选择有射界的实际站位。"
-            + "example返回可编辑JS示例，name为空列出名称；采集分散资源时先让gather_observe比较可达路线并让gather选择来源。find_tiles的dist用于定位。只有明确指定某个方块或已确认该处路线好走才锁定source_area；连续收集并使用生命水晶直接调用use_life_crystals，gather_args保留目标和搜索范围，把多个水晶的顺序交给原生路线估算。当前区域代价太高时，沿天然主道换区再查。inventory_full时按本任务库存策略腾位，再重试。sample_tile_variants演示按现场变体试采、保存所得及同句柄恢复。";
+            + "example返回可编辑JS示例，name为空列出名称；采集分散资源时先让gather_observe比较可达路线并让gather选择来源。find_tiles的dist用于定位。只有明确指定某个方块或已确认该处路线好走才锁定source_area。探索途中连续采生命水晶并使用时，给use_life_crystals传route_biome和不锁定source_area的gather_args。原生采集比较近路，找不到就沿主洞继续移动。inventory_full时按本任务库存策略腾位，再重试。sample_tile_variants演示按现场变体试采、保存所得及同句柄恢复。";
         var events = tools.First(t => t["function"]?["name"]?.ToString() == "script_events")["function"];
         events["parameters"]["properties"]["max_events"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1,
             ["maximum"] = 16, ["description"] = "每次读取数量，默认4。remaining_events表示队列剩余数；可继续读取，未读事件不会丢弃。" };

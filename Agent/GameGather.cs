@@ -18,6 +18,7 @@ public sealed class GameGather : IGatherWorld
     readonly bool _approachObservedEnemies;
     readonly bool _passingPickup;
     readonly int _crystalRouteCount;
+    readonly bool _naturalCrystalRoutes;
     readonly Dictionary<int, (NPC Entity, int Generation)> observedNpcs = new();
     readonly Dictionary<int, (Item Entity, int Generation)> observedDrops = new();
     readonly HashSet<(int x, int y)> failedCrystalSites = new();
@@ -26,13 +27,14 @@ public sealed class GameGather : IGatherWorld
     int npcGeneration;
     bool observedSources;
     public GameGather(GatherTarget[] targets, GatherArea area = null, bool approachObservedEnemies = false,
-        bool passingPickup = false, int crystalRouteCount = 0)
+        bool passingPickup = false, int crystalRouteCount = 0, bool naturalCrystalRoutes = false)
     {
         _targets = targets;
         _area = area;
         _approachObservedEnemies = approachObservedEnemies;
         _passingPickup = passingPickup;
         _crystalRouteCount = crystalRouteCount;
+        _naturalCrystalRoutes = naturalCrystalRoutes;
     }
 
     public Task<JsonObject> Observe(CancellationToken token) => Observe(token, reactive: true);
@@ -183,7 +185,7 @@ public sealed class GameGather : IGatherWorld
         if (miningTool.power <= 0 || hasOpen && needed == 1) return;
         var excavated = await Task.Run(() => MazeWand.ExcavatedResourceApproaches(origin, MazeWand.FlatTripH(120), miningTool), token);
         foreach (var stand in stands.Keys) excavated.Remove(stand);
-        if (await Scan(excavated, excavation: true) || hasOpen) return;
+        if (await Scan(excavated, excavation: true) || hasOpen || _naturalCrystalRoutes) return;
 
         int left = Math.Max(4, origin.Item1 - 160), right = Math.Min(Main.maxTilesX - 5, origin.Item1 + 160);
         int top = Math.Max(4, origin.Item2 - 80), bottom = Math.Min(Main.maxTilesY - 5, origin.Item2 + 160);

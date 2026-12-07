@@ -3916,7 +3916,7 @@ public static partial class AgentTools
                 Gather.Validate(targets, sourceArea);
                 bool passingPickup = AgentScript.CurrentReactions.Value is { Kind: "tick", ExecutionTool: "nav_to" };
                 var gatherWorld = new GameGather(targets, sourceArea, Bool(args, "approach_observed_enemies"), passingPickup,
-                    Int(args, "crystal_route_count", 0));
+                    Int(args, "crystal_route_count", 0), Bool(args, "natural_crystal_routes"));
                 if (name == "gather_observe")
                 {
                     result = await gatherWorld.Observe(token, reactive: false);
