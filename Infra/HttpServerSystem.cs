@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Linq;
 using System.Net;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -430,7 +431,12 @@ namespace TerraBlind
 
 		private void Handle(HttpListenerContext ctx)
 		{
-			var result = Dispatch(ctx.Request.Url.AbsolutePath, ReadBody(ctx), ctx.Request.QueryString);
+			string path = ctx.Request.Url.AbsolutePath;
+			string payload = ReadBody(ctx);
+			var query = ctx.Request.QueryString;
+			var result = path == "/item_info"
+				? Main.RunOnMainThread(() => Dispatch(path, payload, query)).WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult()
+				: Dispatch(path, payload, query);
 			byte[] bytes = Encoding.UTF8.GetBytes(result.Body);
 			ctx.Response.StatusCode = result.Status;
 			ctx.Response.ContentType = ctx.Request.Url.AbsolutePath == "/jev" ? "text/html; charset=utf-8" : "application/json";
@@ -2296,9 +2302,9 @@ namespace TerraBlind
 				}
 				else if (pl != null && inM.Success)
 				{
-					string want = inM.Groups[1].Value.ToLowerInvariant();
-					foreach (var cand in pl.inventory)
-						if (cand != null && !cand.IsAir && (cand.Name ?? "").ToLowerInvariant() == want) { it = cand; break; }
+					string want = inM.Groups[1].Value;
+					it = pl.inventory.Concat(pl.armor).FirstOrDefault(candidate => candidate != null && !candidate.IsAir
+						&& string.Equals(candidate.Name, want, StringComparison.OrdinalIgnoreCase));
 				}
 				if (it == null || it.IsAir) { body = "{\"found\":false}"; }
 				else
@@ -2323,6 +2329,8 @@ namespace TerraBlind
 					isb.Append(",\"healLife\":").Append(it.healLife);
 					isb.Append(",\"healMana\":").Append(it.healMana);
 					isb.Append(",\"useStyle\":").Append(it.useStyle);
+					if (it.ModItem is { } modItem)
+						isb.Append(",\"source_mod\":\"").Append(JsonEsc(modItem.Mod.Name)).Append('"');
 					isb.Append(",\"tooltip\":\"").Append(JsonEsc(ItemTooltipText(it))).Append('"');
 					isb.Append('}');
 					body = isb.ToString();
@@ -4129,10 +4137,28 @@ namespace TerraBlind
 		static string JsonUnesc(string s) =>
 			s.Replace("\\n", "\n").Replace("\\r", "\r").Replace("\\t", "\t").Replace("\\\"", "\"").Replace("\\\\", "\\");
 
-		// Vanilla tooltip text for an item, lines joined by " | ". This is what the mouseover box shows, the only
-		// reliable way to tell same-named / confusable items apart (BOMB=summon vs 炸弹=destroy tiles).
 		static string ItemTooltipText(Item it)
 		{
+			try
+			{
+				int capacity = 30 + (it.ToolTip?.Lines ?? 0);
+				var names = new string[capacity];
+				var lines = new string[capacity];
+				var modifiers = new bool[capacity];
+				var badModifiers = new bool[capacity];
+				int logo = -1, research = -1, count = 1;
+				Main.MouseText_DrawItemTooltip_GetLinesInfo(it, ref logo, ref research, it.knockBack,
+					ref count, lines, modifiers, badModifiers, names, out int prefixIndex);
+				var tooltips = ItemLoader.ModifyTooltips(it, ref count, names, ref lines, ref modifiers, ref badModifiers,
+					ref logo, out _, prefixIndex);
+				return string.Join(" | ", tooltips.Where(line => line.Mod != "Terraria"
+					|| line.Name.StartsWith("Tooltip", StringComparison.Ordinal))
+					.Select(line => line.Text).Where(line => !string.IsNullOrWhiteSpace(line)));
+			}
+			catch (Exception error)
+			{
+				DiagLog.Write($"[item-info] tooltip fallback type={it.type} error={error.GetType().Name}");
+			}
 			try
 			{
 				var tt = it.ToolTip ?? Lang.GetTooltip(it.type);

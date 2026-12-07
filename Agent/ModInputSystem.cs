@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Terraria;
 using Terraria.GameInput;
+using Terraria.Localization;
 using Terraria.ModLoader;
 
 namespace TerraBlind;
@@ -23,6 +24,7 @@ public sealed class ModInputSystem : ModSystem
         public readonly CancellationToken Token = token;
         public readonly TaskCompletionSource<JsonObject> Done = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int Held;
+        public ulong PressedTick;
         public ulong LastDispatch = ulong.MaxValue;
     }
 
@@ -63,7 +65,23 @@ public sealed class ModInputSystem : ModSystem
             && (string.IsNullOrEmpty(mod) || key.StartsWith(mod + "/", StringComparison.Ordinal)))
             .OrderBy(key => key, StringComparer.Ordinal).ToArray();
         offset = Math.Max(0, offset);
-        return new JsonObject { ["keys"] = new JsonArray(keys.Skip(offset).Take(40).Select(key => (JsonNode)JsonValue.Create(key)).ToArray()),
+        var page = keys.Skip(offset).Take(40).ToArray();
+        var profile = PlayerInput.CurrentProfile;
+        JsonArray AssignedKeys(InputMode mode, string key) =>
+            profile != null && profile.InputModes.TryGetValue(mode, out var keys) && keys.KeyStatus.TryGetValue(key, out var assigned)
+                ? new JsonArray(assigned.Select(value => (JsonNode)JsonValue.Create(value)).ToArray())
+                : new JsonArray();
+        var bindings = new JsonArray();
+        foreach (string key in page)
+        {
+            int separator = key.IndexOf('/');
+            var label = Language.GetTextValue($"Mods.{key[..separator]}.Keybinds.{key[(separator + 1)..]}.DisplayName");
+            if (label.StartsWith("Mods.", StringComparison.Ordinal)) label = key[(separator + 1)..];
+            bindings.Add(new JsonObject { ["key"] = key, ["label"] = label,
+                ["keyboard"] = AssignedKeys(InputMode.Keyboard, key),
+                ["gamepad"] = AssignedKeys(InputMode.XBoxGamepad, key) });
+        }
+        return new JsonObject { ["keys"] = new JsonArray(page.Select(key => (JsonNode)JsonValue.Create(key)).ToArray()), ["bindings"] = bindings,
             ["offset"] = offset, ["total"] = keys.Length };
     }
 
@@ -199,9 +217,16 @@ public sealed class ModInputSystem : ModSystem
             current[key] = physical; old[key] = physicalOld;
             pressed[key] = physicalPress; released[key] = physicalRelease;
         }
-        if (hold) { request.Held++; return; }
+        if (hold)
+        {
+            if (request.Held == 0) request.PressedTick = Main.GameUpdateCount;
+            request.Held++;
+            return;
+        }
         pending = null;
         request.Done.TrySetResult(new JsonObject { ["ok"] = !aborted, ["key"] = key, ["frames"] = request.Held,
+            ["dispatch_started_tick"] = request.Held > 0 ? JsonValue.Create(request.PressedTick) : null,
+            ["dispatch_ended_tick"] = Main.GameUpdateCount,
             ["outcome"] = aborted ? "interrupted" : "dispatched" });
     }
 }
