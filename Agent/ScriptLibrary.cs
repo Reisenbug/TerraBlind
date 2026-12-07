@@ -1184,7 +1184,7 @@ public sealed class ScriptLibrary
             const p=c.player;
             const recentHit=c.recent_damage?.kind==='hurt'&&c.tick-c.recent_damage.tick<=120
               ?c.recent_damage.damage??0:0;
-            const nearbyHit=Math.max(0,...(c.targets??[]).filter(n=>n.distance_tiles<=4).map(n=>n.contact_damage??0));
+            const nearbyHit=Math.max(0,...(c.targets??[]).filter(n=>n.distance_tiles<=4).map(n=>n.estimated_contact_damage??n.contact_damage??0));
             const immediateHit=Math.max(recentHit,nearbyHit,c.fall_forecast?.damage??0);
             if(p&&!p.dead&&!c.boss_present&&immediateHit>0&&p.hp<=2*immediateHit){
               const s=tool('get_state',{fields:['player','healing_items']});
@@ -1266,7 +1266,7 @@ public sealed class ScriptLibrary
               questions:{response:{type:'choice',instructions:
                 'Which immediate movement, weapon or cover construction best advances state.instruction given the current danger? Judge the enemies and shots by current HP, recent damage, healing cooldown, attack reach, expected damage after defense, terrain and retreat cost. An enemy can be dangerous before it fires. Each weapon plan lists reachable targets by who. Weapon type 0 uses automatic weapon selection. terrain_cover.gained and lost list enemies whose sight lines change compared with continuing. Weigh exposure, landing outcomes and task progress. Use the coordinates and build time in state.covers to judge whether a short barrier, closing an existing gap or a taller wall helps in time. Enemies may jump over or go around cover. Movement and weapon intent may continue within control_contract using fresh physics. fall_forecast uses its stated assumptions.',criteria},
                 threat:{type:'choice',instructions:
-                  'How dangerous are the present enemies and shots if the player keeps doing the current task with current controls? Compare HP and healing cooldown with actual recent hits and estimated incoming damage, exposure, enemy HP and defense, mobility, and whether the available weapon can neutralize the threat in time. Consider repeated hits and the situation even before a ranged enemy fires.',
+                  'How dangerous are the present enemies and shots if the player keeps doing the current task with current controls? Compare HP and healing cooldown with actual recent hits and estimated incoming damage, exposure, enemy HP and defense, mobility, and whether the available weapon can neutralize the threat in time. Use estimated_contact_damage and estimated_player_damage as HP loss per hit, including ranged_attack before a shot exists. contact_damage is the raw attack value. Consider repeated hits, poison_on_hit_chance and other effects independently of HP loss.',
                   criteria:{low:'Continuing is likely to cost little health or time.',
                     elevated:'The threat can cause meaningful damage or disrupt progress.',
                     high:'Continuing under the same exposure risks major health loss or makes progress difficult.',

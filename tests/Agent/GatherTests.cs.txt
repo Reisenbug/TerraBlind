@@ -14,6 +14,7 @@ static class GatherTests
 
     public static async Task Run()
     {
+        CombatDamageObservation();
         int missing = int.MaxValue;
         var crystalEntries = new[] { 5, 8, 10 };
         var crystalLegs = new[,] { { 0, 20, missing }, { missing, 0, 2 }, { missing, 3, 0 } };
@@ -304,6 +305,53 @@ static class GatherTests
         TempleTargets();
         WeaponSuitability();
         await PickupCapacity();
+    }
+
+    static void CombatDamageObservation()
+    {
+        var player = Main.LocalPlayer;
+        var npcs = Main.npc;
+        var projectiles = Main.projectile;
+        int defense = player.statDefense;
+        float endurance = player.endurance;
+        int poisoned = Terraria.ID.BuffID.Poisoned;
+        bool poisonImmune = player.buffImmune[poisoned];
+        try
+        {
+            Main.npc = new[] { new NPC { active = true, type = Terraria.ID.NPCID.SpikedJungleSlime,
+                damage = 28, position = new(player.Center.X, player.Center.Y) } };
+            Main.projectile = Array.Empty<Projectile>();
+            player.statDefense = 0;
+            player.endurance = 0;
+            player.buffImmune[poisoned] = false;
+            var target = AgentTools.CombatAssessment(25)["targets"][0];
+            Check(target["estimated_contact_damage"].GetValue<int>() == 28
+                && target["ranged_attack"]["estimated_player_damage"].GetValue<int>() == 26,
+                "combat assessment omitted known damage before a spike spawned");
+            player.statDefense = 100;
+            target = AgentTools.CombatAssessment(25)["targets"][0];
+            Check(target["contact_damage"].GetValue<int>() == 28 && target["estimated_contact_damage"].GetValue<int>() == 1
+                && target["ranged_attack"]["estimated_player_damage"].GetValue<int>() == 1
+                && target["ranged_attack"]["poison_on_hit_chance"].GetValue<float>() == .625f,
+                "strong armor did not reduce the expected damage to one or suppressed the separate poison risk");
+            player.buffImmune[poisoned] = true;
+            Main.projectile = new[] { new Projectile { active = true, hostile = true, type = Terraria.ID.ProjectileID.JungleSpike,
+                damage = 13, Center = player.Center } };
+            var scene = AgentTools.CombatAssessment(25);
+            Check(scene["targets"][0]["ranged_attack"]["poison_on_hit_chance"].GetValue<float>() == 0
+                && scene["projectiles"][0]["estimated_player_damage"].GetValue<int>() == 1
+                && scene["projectiles"][0]["poison_on_hit_chance"].GetValue<float>() == 0,
+                "an in-flight spike disagreed with the predicted attack or ignored poison immunity");
+        }
+        finally
+        {
+            Main.npc = npcs;
+            Main.projectile = projectiles;
+            player.statDefense = defense;
+            player.endurance = endurance;
+            player.buffImmune[poisoned] = poisonImmune;
+        }
+        Console.WriteLine("COMBAT_DAMAGE_OBSERVATION_PASS unarmored=28/26 armored=1/1 includes_poison_immunity=true");
     }
 
     static void TempleTargets()

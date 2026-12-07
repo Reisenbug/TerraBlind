@@ -5952,6 +5952,7 @@ public static partial class AgentTools
     {
         if (radius is < 1 or > 60) throw new ArgumentException("radius需要1..60格。");
         var p = Main.LocalPlayer;
+        float jungleSpikePoisonChance = p.buffImmune[BuffID.Poisoned] ? 0f : .625f;
         JsonArray SelfBlast(Item weapon)
         {
             int type = weapon.shoot;
@@ -5984,6 +5985,7 @@ public static partial class AgentTools
                 .Select(shot => (JsonNode)new JsonObject { ["type"] = shot.type, ["damage"] = shot.damage,
                     ["tile_collision"] = shot.tileCollide,
                     ["estimated_player_damage"] = FightCoordinator.EstimateProjectileDamage(p, shot),
+                    ["poison_on_hit_chance"] = shot.type == ProjectileID.JungleSpike ? jungleSpikePoisonChance : (float?)null,
                     ["x"] = shot.Center.X / 16, ["y"] = shot.Center.Y / 16,
                     ["width_tiles"] = shot.width / 16f, ["height_tiles"] = shot.height / 16f,
                     ["vx_pixels_per_tick"] = shot.velocity.X * (shot.extraUpdates + 1),
@@ -5992,6 +5994,13 @@ public static partial class AgentTools
             {
                 ["who"] = n.whoAmI, ["type"] = n.type, ["hp"] = n.life, ["max_hp"] = n.lifeMax,
                 ["contact_damage"] = n.damage, ["defense"] = n.defense,
+                ["estimated_contact_damage"] = FightCoordinator.EstimateIncomingDamage(p, n.damage),
+                ["ranged_attack"] = n.type == NPCID.SpikedJungleSlime ? new JsonObject
+                {
+                    ["projectile_type"] = ProjectileID.JungleSpike,
+                    ["estimated_player_damage"] = FightCoordinator.EstimateIncomingDamage(p, 13 * 2),
+                    ["poison_on_hit_chance"] = jungleSpikePoisonChance
+                } : null,
                 ["ignores_tiles"] = n.noTileCollide, ["ignores_gravity"] = n.noGravity,
                 ["name"] = Lang.GetNPCNameValue(n.type),
                 ["x"] = n.Center.X / 16, ["y"] = n.Center.Y / 16,

@@ -195,6 +195,7 @@ namespace Terraria
     public class Player
     {
         public int statDefense;
+        public bool[] buffImmune = new bool[400];
         public float endurance;
         public (float Value, int unused) DefenseEffectiveness = (.5f, 0);
         public (bool isSleeping, int unused) sleeping;
@@ -480,7 +481,7 @@ namespace Terraria.ID
             public static bool[] Explosive = new bool[1200], RocketsSkipDamageForPlayers = new bool[1200];
         }
     }
-    public static class BuffID { public const int ObsidianSkin = 1; }
+    public static class BuffID { public const int ObsidianSkin = 1, Poisoned = 20; }
     public static class ItemUseStyleID { public const int DrinkLiquid = 9; }
     public static class LiquidID { public const int Water = 0, Lava = 1, Honey = 2, Shimmer = 3; }
     public static class TileID

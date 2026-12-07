@@ -114,8 +114,11 @@ namespace TerraBlind
                         && FallSafety.LandingDamage(player, player.position, player.fallStart) > 0);
 
         internal static int EstimateProjectileDamage(Player player, Projectile shot)
-            => Math.Max(1, (int)((shot.damage * 2f
-                - Math.Max(0, player.statDefense - shot.ArmorPenetration) * player.DefenseEffectiveness.Value)
+            => EstimateIncomingDamage(player, shot.damage * 2f, shot.ArmorPenetration);
+
+        internal static int EstimateIncomingDamage(Player player, float sourceDamage, int armorPenetration = 0)
+            => sourceDamage <= 0 ? 0 : Math.Max(1, (int)((sourceDamage
+                - Math.Max(0, player.statDefense - armorPenetration) * player.DefenseEffectiveness.Value)
                 * (1f - player.endurance)));
 
         internal static (NPC Source, double Damage) ProjectilePressure(Player player)
