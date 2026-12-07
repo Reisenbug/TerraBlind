@@ -93,6 +93,7 @@ internal static class LegacyNativePrediction
             snapshot = VanillaFrame.Capture(player, area, true);
             anchor = VanillaPrediction.Observe(player, false);
             plan = candidate;
+            fieldGoalX = goalX; fieldGoalY = goalY;
             cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(2));
             var request = new JsonObject {
                 ["command"] = "replay", ["snapshot"] = snapshot.DeepClone(), ["detailed"] = false,
@@ -330,15 +331,33 @@ internal static class LegacyNativePrediction
             string outcome = (result["outcome"] ?? result["status"])?.GetValue<string>();
             int startingHealth = anchor["hp"].GetValue<int>();
             int healthFloor = startingHealth - DamageBudget(plan, startingHealth);
-            bool valid = outcome == "complete" && samples.Count == frames.Count
+            bool validReplay = outcome == "complete" && samples.Count == frames.Count
                 && (result["placed"] == null || result["placed"].GetValue<bool>() && result["supported"].GetValue<bool>())
                 && samples.All(frame => frame["hp"].GetValue<int>() >= healthFloor)
                 && !last["dead"].GetValue<bool>()
                 && (samples.All(frame => frame["hp"].GetValue<int>() >= startingHealth)
-                    || last["grounded"]?.GetValue<bool>() == true)
-                && Math.Abs(last["x"].GetValue<float>() - frames[^1].Px) <= 16
+                    || last["grounded"]?.GetValue<bool>() == true);
+            bool agrees = validReplay && Math.Abs(last["x"].GetValue<float>() - frames[^1].Px) <= 16
                 && Math.Abs(last["y"].GetValue<float>() - frames[^1].Py) <= 16;
-            if (!valid)
+            if (validReplay && !agrees && result["placed"] == null)
+            {
+                var landing = new Vector2(last["x"].GetValue<float>(), last["y"].GetValue<float>());
+                var from = StateSpacePlanner.StandCell(player.position.X, player.position.Y);
+                var to = StateSpacePlanner.StandCell(landing.X, landing.Y);
+                var field = MazeWand.PeekFieldOrNull(fieldGoalX, fieldGoalY);
+                if (last["vy"].GetValue<float>() == 0
+                    && VanillaContactRegion.Supported(landing, player.width, player.height)
+                    && field != null && field.TryGetValue(from, out int startCost)
+                    && field.TryGetValue(to, out int endCost) && endCost < startCost
+                    && !RecedingNav.BlocksCycleEdge(player, from, to))
+                {
+                    DiagLog.Write($"[legacy-native-corrected-landing] from={from} planned=({plan.GoalWx},{plan.GoalWy}) actual={to} cost={startCost}->{endCost}");
+                    (plan.GoalWx, plan.GoalWy) = to;
+                    (plan.Steps[0].TargetCx, plan.Steps[0].TargetCy) = to;
+                    agrees = true;
+                }
+            }
+            if (!agrees)
             {
                 Rejected = true;
                 UnsupportedPlacement = outcome == "complete" && result["placed"]?.GetValue<bool>() == true
