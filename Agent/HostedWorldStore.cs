@@ -22,17 +22,21 @@ public sealed class HostedWorldStore : ModSystem
         .GetMethod("SaveData", BindingFlags.Static | BindingFlags.NonPublic, null, new[] { typeof(Player) }, null)
         .CreateDelegate<Func<Player, TagCompound>>();
     TagCompound pending;
+    string pendingEnemyObservations;
     bool restored;
 
     public override void LoadWorldData(TagCompound tag)
     {
         pending = tag.GetCompound("roster");
+        pendingEnemyObservations = tag.GetString("enemy_observations");
         restored = false;
     }
 
     public override void OnWorldUnload()
     {
         pending = null;
+        pendingEnemyObservations = null;
+        AgentTools.RestoreEnemyObservations("");
         restored = false;
         drops.Clear();
     }
@@ -41,6 +45,8 @@ public sealed class HostedWorldStore : ModSystem
     {
         if (restored || pending == null || Main.netMode != NetmodeID.SinglePlayer || Main.gameMenu || !Main.LocalPlayer.active) return;
         restored = true;
+        AgentTools.RestoreEnemyObservations(pendingEnemyObservations);
+        pendingEnemyObservations = null;
         HostedBot.RestoreRoster(pending);
         pending["drops"] = RestoreDrops(pending.GetList<TagCompound>("drops"));
         NativeAgent.RestoreHostedWork(pending.GetString("work"));
@@ -50,6 +56,8 @@ public sealed class HostedWorldStore : ModSystem
 
     public override void SaveWorldData(TagCompound tag)
     {
+        string observations = pendingEnemyObservations ?? AgentTools.SaveEnemyObservations();
+        if (!string.IsNullOrEmpty(observations)) tag["enemy_observations"] = observations;
         if (HostedBot.Player == null && drops.Count == 0 && pending is not { Count: > 0 }) return;
         if (Main.netMode != NetmodeID.SinglePlayer || Main.dedServ)
         {

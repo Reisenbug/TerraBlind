@@ -11,8 +11,8 @@ public sealed class ScriptLibrary
     readonly string directory;
     public ScriptLibrary(string directory) => this.directory = directory;
     internal static string FunctionSource(string code) => "(function(input) {\n" + code + "\n});";
-    static readonly string[] Templates = { "navigate_observe", "collect_detour", "passing_chest", "passing_plant", "use_life_crystals", "sample_tile_variants", "observe_boss_control", "recover_pressure_plate", "recover_navigation", "safety_reactions", "combat_approach", "combat_loadout", "inventory_space", "gather_route", "hunt_drops", "reactive_travel", "task_reactions", "decision_travel", "decision_reactions", "joint_reactions", "joint_combat", "tactical_reactions", "travel_maneuver", "travel_intent", "resource_intents", "craft_batch", "restock_ammo", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations", "climb_existing_rope", "opportunity_decision" };
-    static readonly string[] BuiltIns = { "recover_navigation", "inventory_space", "travel_intent", "joint_combat", "safety_reactions", "passing_chest", "passing_plant", "task_reactions", "combat_approach", "combat_loadout", "gather_route", "hunt_drops", "use_life_crystals", "resource_intents", "craft_batch", "restock_ammo", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations", "climb_existing_rope", "opportunity_decision" };
+    static readonly string[] Templates = { "navigate_observe", "collect_detour", "passing_chest", "passing_plant", "use_life_crystals", "sample_tile_variants", "observe_boss_control", "recover_pressure_plate", "recover_navigation", "safety_reactions", "combat_approach", "combat_loadout", "inventory_space", "gather_route", "hunt_drops", "reactive_travel", "task_reactions", "decision_travel", "decision_reactions", "joint_reactions", "joint_combat", "build_combat_enclosure", "tactical_reactions", "travel_maneuver", "travel_intent", "resource_intents", "craft_batch", "restock_ammo", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations", "climb_existing_rope", "opportunity_decision" };
+    static readonly string[] BuiltIns = { "recover_navigation", "inventory_space", "travel_intent", "joint_combat", "build_combat_enclosure", "safety_reactions", "passing_chest", "passing_plant", "task_reactions", "combat_approach", "combat_loadout", "gather_route", "hunt_drops", "use_life_crystals", "resource_intents", "craft_batch", "restock_ammo", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations", "climb_existing_rope", "opportunity_decision" };
     internal static string BuiltinIndex => string.Join("\n", BuiltIns.Select(name =>
         name + "@0: " + Example(name)["detail"].ToString().Split('。')[0]));
 
@@ -818,6 +818,7 @@ public sealed class ScriptLibrary
                 const goal=tool('get_state',{fields:['codex_goal']}).codex_goal;
                 const intent=skill(selectedProgram,movementProgram.revision,{context:movementContext+':'+(idle?'idle:':'route:')+destination.x+':'+destination.y,
                   destination,execution:action,allow_cover:!construction,allow_navigation:feedbackNavigation,
+                  recover_in_shelter:true,
                   instruction:goal?.native?.objective??'Continue the current task while staying alive.',last_request:movementRequest,intent:movementIntent});
                 movementRequest=intent.request_id??movementRequest;
                 movementIntent=intent.intent??null;
@@ -1237,7 +1238,13 @@ public sealed class ScriptLibrary
                 if(!applied.error)return {status:applied.status,applied:applied.status!=='combat_preparing',intent:null};
               }
             }
-            const covers=input.allow_cover===false?[]:(c.cover_candidates??[]).slice(0,Math.max(0,63-plans.length));
+            const coverOptions=input.allow_cover===false?[]:c.cover_candidates??[];
+            const recovery=input.recover_in_shelter&&coverOptions.some(cover=>cover.kind==='shelter')
+              ?tool('get_state',{fields:['healing_items']}).healing_items??[]:null;
+            const pick=recovery?.length&&p.potion_delay_ticks===0&&p.hp<p.max_hp
+              ?tool('inventory_review').inventory.find(item=>item.pick>0):null;
+            const covers=coverOptions.filter(cover=>!input.recover_in_shelter||cover.kind!=='shelter'||pick&&cover.exits?.length)
+              .slice(0,Math.max(0,63-plans.length));
             const baselineAction=f.prefix_source==='idle_inputs'
               ?'No movement input in the sampled baseline. Selecting this only keeps or changes the weapon.'
               :'Keep the movement input observed in the sampled baseline.';
@@ -1263,7 +1270,7 @@ public sealed class ScriptLibrary
                 comparison_frames:f.comparison_frames,
                 scope:f.scope,known_route_frames:f.known_route_frames,prefix_source:f.prefix_source,walk_intent:f.walk_intent,
                 control_contract:{movement_intention_max_age_ms:input.max_age_ms??2000,fresh_physics_before_each_execution:true},
-                movements,plans,covers},
+                movements,plans,covers,healing_items:recovery},
               questions:{response:{type:'choice',instructions:
                 'Which immediate movement, weapon or cover construction best advances state.instruction given the current danger? Judge HP, recent damage, healing cooldown, attack reach, damage after defense, terrain and retreat cost. Compare killing an enemy, trapping it, closing a shelter to recover, building a partial barrier, and avoiding it when offered. Use the placement cells and build time. A self shelter buys time against threats stopped by blocks but can trap the player with enemies that pass through tiles. Trap mobile enemies only if they are likely to stay inside during construction. Prefer finishing the fight or continuing the objective when safer or faster. Each weapon plan lists reachable targets by who. Weapon type 0 uses automatic weapon selection. terrain_cover.gained and lost describe changing enemy sight lines. Movement and weapon intent may continue within control_contract using fresh physics. fall_forecast uses its stated assumptions.',criteria},
                 threat:{type:'choice',instructions:
@@ -1325,33 +1332,9 @@ public sealed class ScriptLibrary
                 terrain:c.terrain?{origin:c.terrain.origin,rows:c.terrain.rows,legend:c.terrain.legend,player_bounds:c.terrain.player_bounds}:null,
                 selected_plan:plan,model_ms:r.result.elapsed_ms}}:null;
             let applied;
-            if(cover?.cells){
-              const inside=scene=>{
-                const [left,top,right,bottom]=cover.bounds;
-                const enemy=cover.kind==='trap'?scene.targets.find(n=>n.who===cover.target&&n.type===cover.target_type):null;
-                const player=scene.player;
-                const actor=cover.kind==='trap'?enemy&&{x:enemy.x-enemy.width_tiles/2,y:enemy.y-enemy.height_tiles/2,
-                  w:enemy.width_tiles,h:enemy.height_tiles}:player&&{x:player.pos.x/16,y:player.pos.y/16,
-                  w:player.size_pixels.width/16,h:player.size_pixels.height/16};
-                return actor&&actor.x>=left+1&&actor.x+actor.w<=right&&actor.y>=top+1&&actor.y+actor.h<=bottom;
-              };
-              if(!inside(c)) applied={error:'enclosure_occupant_moved'};
-              else{
-                const placed=[];
-                for(const [x,y] of cover.cells){
-                  const built=tool('place_at',{item:cover.item,x,y,n:1,preserve_for_action:true,local:true});
-                  const cell=built.cells?.[0];
-                  if(!built.ok||built.placed!==1||!cell?.verified||cell.world?.[0]!==x||cell.world?.[1]!==y){
-                    applied={error:built.error??'cover_not_verified',reason:built.outcome};
-                    break;
-                  }
-                  placed.push([x,y]);
-                }
-                if(!applied)applied=inside(tool('combat_assess',{radius:25}))
-                  ?{outcome:'cover_built'}:{error:'enclosure_occupant_escaped'};
-                applied.placed=placed;
-              }
-            }
+            if(cover?.cells) applied=skill('build_combat_enclosure',0,{
+              cover,scene:{player:c.player,targets:c.targets.map(({weapons,...n})=>n)},destination:input.destination,
+              pick,recover_in_shelter:input.recover_in_shelter},cover.id);
             else if(cover){
               const built=tool('place_at',cover.action);
               const verified=built.ok===true&&built.placed===cover.cost&&built.cells?.length===cover.cost
@@ -1369,9 +1352,64 @@ public sealed class ScriptLibrary
             if(applied.status==='combat_preparing')return {status:applied.status,request_id:r.request_id,intent,applied:false,agent_review:agentReview};
             print({...record,choice:r.result.answers.response.choice,action:applied.error??applied.outcome??'follow_route',applied:!applied.error,
               reason:applied.reason,decision_forecast_id:applied.decision_forecast_id,execution_forecast_id:applied.execution_forecast_id});
-            return {request_id:r.request_id,applied:!applied.error,choice,cover:cover?.id,cover_kind:cover?.kind,placed:applied.placed,outcome:applied.outcome,threat,priority_threat:priorityThreat,
+            return {request_id:r.request_id,applied:!applied.error,choice,cover:cover?.id,cover_kind:cover?.kind,
+              placed:applied.placed,opened:applied.opened,healed:applied.healed,outcome:applied.outcome,threat,priority_threat:priorityThreat,
               weapon_type:plan?.weapon_type,error:applied.error??null,intent:applied.error&&!recheck(applied.error)?null:intent,
               agent_review:applied.outcome==='cover_built'&&attention==='terrain'?null:agentReview};
+            """);
+        if (name == "build_combat_enclosure") return Template(name,
+            "Execute a sampled enclosure, verify its occupant and placed cells, and optionally heal and open its reserved exit. Call with cover, scene, destination and an optional pick slot for recovery.",
+            """
+            const {cover,scene:c,pick}=input;
+            if(!cover?.cells||!cover.bounds||!c?.player)return {error:"missing_enclosure_plan"};
+            let applied;
+            const autoRecovery=input.recover_in_shelter&&cover.kind==='shelter';
+            const exit=autoRecovery&&(cover.exits?.find(e=>e.direction===Math.sign(input.destination?.x-(c.player.pos.x/16)))??cover.exits?.[0]);
+            const inside=scene=>{
+              const [left,top,right,bottom]=cover.bounds;
+              const enemy=cover.kind==='trap'?scene.targets.find(n=>n.who===cover.target&&n.type===cover.target_type):null;
+              const player=scene.player;
+              const actor=cover.kind==='trap'?enemy&&{x:enemy.x-enemy.width_tiles/2,y:enemy.y-enemy.height_tiles/2,
+                w:enemy.width_tiles,h:enemy.height_tiles}:player&&{x:player.pos.x/16,y:player.pos.y/16,
+                w:player.size_pixels.width/16,h:player.size_pixels.height/16};
+              return actor&&actor.x>=left+1&&actor.x+actor.w<=right&&actor.y>=top+1&&actor.y+actor.h<=bottom;
+            };
+            if(autoRecovery&&(!pick||!exit)) applied={error:'shelter_recovery_unavailable'};
+            else if(!inside(c)) applied={error:'enclosure_occupant_moved'};
+            else{
+              const placed=[];
+              for(const [x,y] of cover.cells){
+                const opening=exit?.cells.some(([ex,ey])=>ex===x&&ey===y);
+                const built=tool('place_at',{item:cover.item,x,y,n:1,preserve_for_action:!opening,local:true});
+                const cell=built.cells?.[0];
+                if(!built.ok||built.placed!==1||!cell?.verified||cell.world?.[0]!==x||cell.world?.[1]!==y){
+                  applied={error:built.error??'cover_not_verified',reason:built.outcome};
+                  break;
+                }
+                placed.push([x,y]);
+              }
+              if(!applied)applied=inside(tool('combat_assess',{radius:25}))
+                ?{outcome:'cover_built'}:{error:'enclosure_occupant_escaped'};
+              if(autoRecovery){
+                if(applied.outcome==='cover_built') applied.healed=tool('game_input',{action:'quick_heal'}).health_delta??0;
+                const opened=[];
+                for(const [x,y] of exit.cells.filter(([ex,ey])=>placed.some(([px,py])=>px===ex&&py===ey))){
+                  const read=()=>tool('block_region',{x,y,width:1,height:1});
+                  const before=read();
+                  if(!before.ok||before.cells?.[0]&&before.cells[0].type!==cover.tile_type){
+                    applied.error='shelter_exit_changed';break;
+                  }
+                  if(!before.cells?.length)continue;
+                  const used=tool('use_item',{slot:pick.slot,x,y,strict:true,duration_ticks:30});
+                  const after=read();
+                  if(!after.ok||after.cells?.length) {applied.error=used.error??'shelter_exit_blocked';break;}
+                  opened.push([x,y]);
+                }
+                applied.opened=opened;
+              }
+              applied.placed=placed;
+            }
+            return applied;
             """);
         if (name == "opportunity_decision") return Template(name,
             "Evaluate a detected travel opportunity in the background. Task drops trade travel time and survivable damage for progress, and can be retained while threats pass.",

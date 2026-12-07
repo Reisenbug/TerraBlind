@@ -3287,10 +3287,13 @@ public static partial class AgentTools
                         return observation;
                     }
                     var scene = CombatAssessment(Int(args, "radius", 25));
-                    scene["cover_candidates"] = CoverCandidates(Main.LocalPlayer);
                     if (Bool(args, "passing_chests")) scene["passing_chests"] = PassingChestCandidates(Main.LocalPlayer);
                     if (args["terrain_radius"] != null) scene["terrain"] = TerrainInspection.Read(Int(args, "terrain_radius"));
-                    if (Bool(args, "forecast")) scene["forecast"] = CombatForecast.Poll(args, scene);
+                    if (Bool(args, "forecast"))
+                    {
+                        scene["forecast"] = CombatForecast.Poll(args, scene);
+                        scene["cover_candidates"] = CoverCandidates(Main.LocalPlayer);
+                    }
                     return scene;
                 }, token)).ToJsonString();
             case "nav_intent":
@@ -5952,6 +5955,7 @@ public static partial class AgentTools
     {
         internal ulong LastTick;
         internal int Samples;
+        internal int AscentSamples;
         internal float MaxHorizontalSpeed, MaxAscentSpeed;
         internal int HitProjectileType;
     }
@@ -5959,31 +5963,73 @@ public static partial class AgentTools
     static int enemyObservationWorld;
     static readonly Dictionary<int, EnemyObservation> enemyObservations = new();
 
-    static JsonObject ObserveEnemyBehavior(NPC enemy)
+    internal static string SaveEnemyObservations()
     {
-        if (enemyObservationWorld != Main.worldID)
+        lock (enemyObservations)
+        {
+            if (enemyObservationWorld != Main.worldID || enemyObservations.Count == 0) return "";
+            var entries = enemyObservations.Select(entry => new JsonObject {
+                ["type"] = entry.Key, ["samples"] = entry.Value.Samples, ["ascent_samples"] = entry.Value.AscentSamples,
+                ["horizontal"] = entry.Value.MaxHorizontalSpeed, ["ascent"] = entry.Value.MaxAscentSpeed,
+                ["projectile"] = entry.Value.HitProjectileType
+            });
+            return new JsonArray(entries.ToArray()).ToJsonString();
+        }
+    }
+
+    internal static void RestoreEnemyObservations(string saved)
+    {
+        lock (enemyObservations)
         {
             enemyObservationWorld = Main.worldID;
             enemyObservations.Clear();
+            if (string.IsNullOrEmpty(saved)) return;
+            try
+            {
+                if (JsonNode.Parse(saved) is not JsonArray entries) return;
+                foreach (var entry in entries.OfType<JsonObject>())
+                {
+                    int type = Int(entry, "type", -1);
+                    int samples = Int(entry, "samples");
+                    if (type < 0 || samples <= 0) continue;
+                    enemyObservations[type] = new EnemyObservation {
+                        LastTick = ulong.MaxValue, Samples = samples, AscentSamples = Int(entry, "ascent_samples"),
+                        MaxHorizontalSpeed = entry["horizontal"]?.GetValue<float>() ?? 0,
+                        MaxAscentSpeed = entry["ascent"]?.GetValue<float>() ?? 0,
+                        HitProjectileType = Int(entry, "projectile")
+                    };
+                }
+            }
+            catch (JsonException) { enemyObservations.Clear(); }
+            catch (InvalidOperationException) { enemyObservations.Clear(); }
         }
-        if (!enemyObservations.TryGetValue(enemy.type, out var observed))
-            enemyObservations[enemy.type] = observed = new EnemyObservation();
-        if (observed.Samples == 0 || observed.LastTick != Main.GameUpdateCount)
+    }
+
+    static JsonObject ObserveEnemyBehavior(NPC enemy)
+    {
+        lock (enemyObservations)
         {
-            observed.Samples++;
-            observed.LastTick = Main.GameUpdateCount;
+            if (enemyObservationWorld != Main.worldID) RestoreEnemyObservations("");
+            if (!enemyObservations.TryGetValue(enemy.type, out var observed))
+                enemyObservations[enemy.type] = observed = new EnemyObservation();
+            if (observed.Samples == 0 || observed.LastTick != Main.GameUpdateCount)
+            {
+                observed.Samples++;
+                if (enemy.velocity.Y < 0) observed.AscentSamples++;
+                observed.LastTick = Main.GameUpdateCount;
+            }
             observed.MaxHorizontalSpeed = Math.Max(observed.MaxHorizontalSpeed, Math.Abs(enemy.velocity.X));
             observed.MaxAscentSpeed = Math.Max(observed.MaxAscentSpeed, -enemy.velocity.Y);
+            if (LastDamage?["attacker"] is JsonObject attacker && Text(attacker, "via") == "projectile"
+                && Int(attacker, "npc_type", -1) == enemy.type)
+                observed.HitProjectileType = Int(LastDamage, "projectile_type", observed.HitProjectileType);
+            return new JsonObject {
+                ["engine_ai_style"] = enemy.aiStyle, ["sample_ticks"] = observed.Samples, ["ascent_samples"] = observed.AscentSamples,
+                ["max_observed_horizontal_speed"] = observed.MaxHorizontalSpeed,
+                ["max_observed_ascent_speed"] = observed.MaxAscentSpeed,
+                ["confirmed_hit_projectile_type"] = observed.HitProjectileType > 0 ? observed.HitProjectileType : (int?)null
+            };
         }
-        if (LastDamage?["attacker"] is JsonObject attacker && Text(attacker, "via") == "projectile"
-            && Int(attacker, "npc_type", -1) == enemy.type)
-            observed.HitProjectileType = Int(LastDamage, "projectile_type", observed.HitProjectileType);
-        return new JsonObject {
-            ["engine_ai_style"] = enemy.aiStyle, ["sample_ticks"] = observed.Samples,
-            ["max_observed_horizontal_speed"] = observed.MaxHorizontalSpeed,
-            ["max_observed_ascent_speed"] = observed.MaxAscentSpeed,
-            ["confirmed_hit_projectile_type"] = observed.HitProjectileType > 0 ? observed.HitProjectileType : (int?)null
-        };
     }
 
     internal static JsonObject CombatAssessment(int radius)
@@ -6228,10 +6274,27 @@ public static partial class AgentTools
             }
             if (perimeter.Count != 0) continue;
             string kind = target == null ? "shelter" : "trap";
+            var exits = new JsonArray();
+            if (target == null)
+            {
+                int feet = (body.Bottom - 1) / 16;
+                var openingRows = Enumerable.Range(body.Top / 16, feet - body.Top / 16 + 1).ToArray();
+                foreach (int side in new[] { -1, 1 })
+                {
+                    int x = side < 0 ? left : right;
+                    int outer = x + side;
+                    if (openingRows.All(y => ordered.Contains((x, y)) && WorldGen.InWorld(outer, y)
+                        && (!Main.tile[outer, y].HasUnactuatedTile || !Main.tileSolid[Main.tile[outer, y].TileType]))
+                        && Solid(outer, feet + 1))
+                        exits.Add(new JsonObject { ["direction"] = side,
+                            ["cells"] = new JsonArray(openingRows.Select(y => (JsonNode)new JsonArray(x, y)).ToArray()) });
+                }
+            }
             return new JsonObject {
                 ["id"] = $"{kind}_{left}_{top}_{right}_{bottom}_{material.type}_{target?.whoAmI ?? -1}",
                 ["kind"] = kind, ["target"] = target?.whoAmI, ["target_type"] = target?.type,
                 ["item_name"] = material.Name, ["item"] = material.type.ToString(),
+                ["tile_type"] = material.createTile, ["exits"] = exits,
                 ["cost"] = ordered.Count, ["estimated_use_ticks"] = Math.Max(1, material.useTime) * ordered.Count,
                 ["bounds"] = new JsonArray(left, top, right, bottom),
                 ["cells"] = new JsonArray(ordered.Select(cell => (JsonNode)new JsonArray(cell.X, cell.Y)).ToArray())

@@ -310,6 +310,7 @@ static class GatherTests
     static void CombatDamageObservation()
     {
         var player = Main.LocalPlayer;
+        string previousBehavior = AgentTools.SaveEnemyObservations();
         var npcs = Main.npc;
         var projectiles = Main.projectile;
         int defense = player.statDefense;
@@ -318,8 +319,9 @@ static class GatherTests
         bool poisonImmune = player.buffImmune[poisoned];
         try
         {
+            AgentTools.RestoreEnemyObservations("");
             Main.npc = new[] { new NPC { active = true, type = Terraria.ID.NPCID.SpikedJungleSlime,
-                damage = 28, position = new(player.Center.X, player.Center.Y) } };
+                damage = 28, position = new(player.Center.X, player.Center.Y), velocity = new(3, -4) } };
             Main.projectile = Array.Empty<Projectile>();
             player.statDefense = 0;
             player.endurance = 0;
@@ -328,12 +330,22 @@ static class GatherTests
             Check(target["estimated_contact_damage"].GetValue<int>() == 28
                 && target["ranged_attack"]["estimated_player_damage"].GetValue<int>() == 26,
                 "combat assessment omitted known damage before a spike spawned");
+            var savedBehavior = AgentTools.SaveEnemyObservations();
+            AgentTools.RestoreEnemyObservations("");
+            AgentTools.RestoreEnemyObservations(savedBehavior);
+            Main.npc[0] = new NPC { active = true, type = Terraria.ID.NPCID.SpikedJungleSlime,
+                damage = 28, position = new(player.Center.X, player.Center.Y) };
             player.statDefense = 100;
             target = AgentTools.CombatAssessment(25)["targets"][0];
             Check(target["contact_damage"].GetValue<int>() == 28 && target["estimated_contact_damage"].GetValue<int>() == 1
                 && target["ranged_attack"]["estimated_player_damage"].GetValue<int>() == 1
                 && target["ranged_attack"]["poison_on_hit_chance"].GetValue<float>() == .625f,
                 "strong armor did not reduce the expected damage to one or suppressed the separate poison risk");
+            var behavior = target["observed_behavior"];
+            Check(behavior["sample_ticks"].GetValue<int>() == 2 && behavior["ascent_samples"].GetValue<int>() == 1
+                && behavior["max_observed_horizontal_speed"].GetValue<float>() == 3
+                && behavior["max_observed_ascent_speed"].GetValue<float>() == 4,
+                "a replacement enemy lost observed behavior after the world summary was restored");
             player.buffImmune[poisoned] = true;
             Main.projectile = new[] { new Projectile { active = true, hostile = true, type = Terraria.ID.ProjectileID.JungleSpike,
                 damage = 13, Center = player.Center } };
@@ -350,6 +362,7 @@ static class GatherTests
             player.statDefense = defense;
             player.endurance = endurance;
             player.buffImmune[poisoned] = poisonImmune;
+            AgentTools.RestoreEnemyObservations(previousBehavior);
         }
         Console.WriteLine("COMBAT_DAMAGE_OBSERVATION_PASS unarmored=28/26 armored=1/1 includes_poison_immunity=true");
     }

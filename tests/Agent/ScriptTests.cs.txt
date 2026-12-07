@@ -1750,6 +1750,71 @@ static class ScriptTests
             if (scenario == "build") Check(result["value"]["agent_review"] == null,
                 "verified cover redundantly woke the Agent to prepare terrain already handled locally");
         }
+        var shelter = JsonNode.Parse("""
+            {"id":"shelter","kind":"shelter","bounds":[9,8,12,13],"item":"9","item_name":"Wood","cost":2,"tile_type":30,
+             "exits":[{"direction":1,"cells":[[12,12]]}],"cells":[[12,12],[11,8]]}
+            """);
+        var order = new List<string>();
+        bool doorPresent = false;
+        var recover = await AgentScript.Run(
+            "const input={context:'shelter-recovery',destination:{x:16,y:12},recover_in_shelter:true};"
+            + ScriptLibrary.Example("joint_combat")["code"], 5, (_, _) => { }, (name, args, _) =>
+            {
+                JsonObject response;
+                switch (name)
+                {
+                    case "combat_assess":
+                        response = JsonNode.Parse("""
+                            {"player":{"hp":40,"max_hp":100,"potion_delay_ticks":0,"pos":{"x":161,"y":145},
+                             "size_pixels":{"width":20,"height":42}},
+                             "targets":[{"who":7,"contact_damage":5,"distance_tiles":8,"weapons":[]}],"projectiles":[],
+                             "forecast":{"status":"pending"}}
+                            """).AsObject();
+                        response["cover_candidates"] = new JsonArray(shelter.DeepClone());
+                        break;
+                    case "get_state":
+                        response = JsonNode.Parse("""{"healing_items":[{"base_heal_life":50}]}""").AsObject();
+                        break;
+                    case "inventory_review":
+                        response = JsonNode.Parse("""{"inventory":[{"slot":1,"pick":35}]}""").AsObject();
+                        break;
+                    case "jev_judge":
+                        response = JsonNode.Parse("""
+                            {"status":"ready","request_id":1,"result":{"answers":{"response":{"choice":"shelter"}}}}
+                            """).AsObject();
+                        response["input_state"] = args["state"].DeepClone();
+                        break;
+                    case "place_at":
+                        bool door = args["x"].GetValue<int>() == 12;
+                        Check(args["preserve_for_action"].GetValue<bool>() != door, "the shelter protected its own exit");
+                        if (door) doorPresent = true;
+                        order.Add(door ? "door" : "roof");
+                        response = new JsonObject { ["ok"] = true, ["placed"] = 1,
+                            ["cells"] = new JsonArray(new JsonObject { ["verified"] = true,
+                                ["world"] = new JsonArray(args["x"].DeepClone(), args["y"].DeepClone()) }) };
+                        break;
+                    case "game_input":
+                        order.Add("heal");
+                        response = new JsonObject { ["health_delta"] = 50 };
+                        break;
+                    case "block_region":
+                        response = new JsonObject { ["ok"] = true, ["cells"] = doorPresent
+                            ? new JsonArray(new JsonObject { ["type"] = 30 }) : new JsonArray() };
+                        break;
+                    default:
+                        Check(name == "use_item" && args["slot"].GetValue<int>() == 1
+                            && args["x"].GetValue<int>() == 12 && args["y"].GetValue<int>() == 12,
+                            "the shelter tried to mine a cell it did not build for its exit");
+                        order.Add("open");
+                        doorPresent = false;
+                        response = new JsonObject();
+                        break;
+                }
+                return Task.FromResult(response.ToJsonString());
+            }, _ => Task.CompletedTask, default, programs: new JsonArray(ScriptLibrary.Example("build_combat_enclosure")));
+        Check(recover["ok"]?.GetValue<bool>() == true && recover["value"]["healed"]?.GetValue<int>() == 50
+            && recover["value"]["opened"]?.AsArray().Count == 1 && order.SequenceEqual(new[] { "door", "roof", "heal", "open" }),
+            "shelter recovery did not close, heal and open in order: " + recover);
         Console.WriteLine("PASS: combat decision reports threat and verifies the selected placement without rescanning candidates");
     }
 
@@ -5436,8 +5501,8 @@ static class ScriptTests
             var focusedCombat = await Call("combat_assess", new JsonObject
                 { ["radius"] = 25, ["fields"] = new JsonArray("player", "cover_candidates") });
             Check(focusedCombat.Count == 2 && JsonNode.DeepEquals(focusedCombat["player"], fullCombat["player"])
-                && JsonNode.DeepEquals(focusedCombat["cover_candidates"], fullCombat["cover_candidates"]),
-                "focused combat changed the player record or cover proof: " + focusedCombat);
+                && focusedCombat["cover_candidates"] is JsonArray && fullCombat["cover_candidates"] == null,
+                "ordinary combat observations included construction candidates or the explicit projection lost them: " + focusedCombat);
             var tickOnly = await Call("combat_assess", new JsonObject { ["fields"] = new JsonArray("tick") });
             Check(tickOnly.Count == 1 && tickOnly["tick"]?.GetValue<ulong>() == Terraria.Main.GameUpdateCount,
                 "current tick query returned a full battle scene or stale time: " + tickOnly);
