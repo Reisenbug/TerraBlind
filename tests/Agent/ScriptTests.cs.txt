@@ -1715,7 +1715,29 @@ static class ScriptTests
 
     static async Task CoverDecisionContracts()
     {
-        foreach (string scenario in new[] { "build", "changed", "partial", "unverified", "disabled", "phasing" })
+        var scene = JsonNode.Parse("""
+            {"player":{"pos":{"x":160.0,"y":160.0},"size_pixels":{"width":20,"height":42}},
+             "targets":[{"who":2,"x":4.0,"y":11.0,"observed_behavior":{"confirmed_hit_projectile_type":176}}],
+             "projectiles":[{"type":176,"tile_collision":true,"estimated_player_damage":25,"x":4.0,"y":11.0,
+               "vx_pixels_per_tick":4.0,"vy_pixels_per_tick":0.0,"width_tiles":0.5,"height_tiles":0.5},
+              {"type":999,"tile_collision":false,"estimated_player_damage":99,"x":4.0,"y":11.0,
+               "vx_pixels_per_tick":4.0,"vy_pixels_per_tick":0.0,"width_tiles":0.5,"height_tiles":0.5}]}
+            """).AsObject();
+        var coverOptions = JsonNode.Parse("""
+            [{"id":"miss","cost":1,"estimated_use_ticks":1,"action":{"x":8,"y":13,"n":1,"step_y":-1}},
+             {"id":"slow","cost":1,"estimated_use_ticks":15,"action":{"x":8,"y":11,"n":1,"step_y":-1}},
+             {"id":"fast","cost":1,"estimated_use_ticks":10,"action":{"x":8,"y":11,"n":1,"step_y":-1}},
+             {"id":"past_player","cost":1,"estimated_use_ticks":1,"action":{"x":12,"y":11,"n":1,"step_y":-1}}]
+            """).AsArray();
+        var ranked = TerrainInspection.CoverDecisionOptions(coverOptions, scene);
+        var effect = ranked[0]["cover_geometry"];
+        Check(ranked.Count == 3 && ranked[0]["id"].ToString() == "fast"
+            && effect["ranged_lines"][0].GetValue<int>() == 2 && effect["incoming_shots"].AsArray().Count == 1
+            && effect["incoming_shots"][0]["wall_contact_ticks"].GetValue<int>() == 15
+            && effect["incoming_shots"][0]["player_contact_ticks"].GetValue<int>() == 23
+            && ranked.Skip(1).All(c => c["cover_geometry"]["incoming_shots"].AsArray().Count == 0),
+            "cover options split equivalent materials, ignored learned ranged behavior or counted a shot that reaches the player first");
+        foreach (string scenario in new[] { "build", "changed", "stale", "partial", "unverified", "disabled", "phasing" })
         {
             int builds = 0, reads = 0;
             var cover = JsonNode.Parse("""
@@ -1736,6 +1758,7 @@ static class ScriptTests
                     if (name == "combat_assess")
                     {
                         response = combat.DeepClone().AsObject();
+                        if (scenario == "stale") response["cover_candidates"][0]["id"] = "moved";
                         if (++reads > 1 && scenario == "changed") response["cover_candidates"] = new JsonArray();
                     }
                     else if (name == "jev_judge")
@@ -1751,6 +1774,7 @@ static class ScriptTests
                                 {"elapsed_ms":30,"answers":{"response":{"choice":"cover_right_12_20_9"},"attention":{"choice":"terrain"},
                                  "threat":{"choice":"high"},"priority_threat":{"choice":"npc_7"}}}
                                 """) };
+                        if (scenario == "stale") response["input_state"]["covers"][0]["id"] = "cover_right_12_20_9";
                     }
                     else
                     {
@@ -1764,7 +1788,7 @@ static class ScriptTests
                     }
                     return Task.FromResult(response.ToJsonString());
                 }, _ => Task.CompletedTask, default);
-            Check(result["ok"].GetValue<bool>() && reads == 1 && builds == (scenario is "disabled" or "phasing" ? 0 : 1)
+            Check(result["ok"].GetValue<bool>() && reads == 1 && builds == (scenario is "disabled" or "phasing" or "stale" ? 0 : 1)
                 && (result["value"]["applied"]?.GetValue<bool>() == true) == (scenario is "build" or "changed"),
                 "cover rescanned candidates, accepted unverified construction or needed a movement forecast: " + scenario + " " + result);
             if (scenario != "disabled") Check(result["value"]["threat"]?.ToString() == "high"

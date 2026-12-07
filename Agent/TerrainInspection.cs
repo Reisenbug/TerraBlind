@@ -12,6 +12,81 @@ namespace TerraBlind;
 
 public static class TerrainInspection
 {
+    internal static JsonArray CoverDecisionOptions(JsonArray candidates, JsonObject scene)
+    {
+        const int horizon = 60;
+        if (candidates.Count == 0) return candidates;
+        var player = scene["player"];
+        var size = player["size_pixels"];
+        var start = new Vector2(Number(player["pos"], "x"), Number(player["pos"], "y")) / 16;
+        var end = start + new Vector2(size["width"].GetValue<int>(), size["height"].GetValue<int>()) / 16;
+        var center = (start + end) / 2;
+        var ranged = scene["targets"].AsArray()
+            .Where(n => n["ranged_attack"] != null || n["observed_behavior"]?["confirmed_hit_projectile_type"] != null)
+            .Select(n => (Id: n["who"].GetValue<int>(), Point: PointOf(n))).ToArray();
+        var shots = scene["projectiles"].AsArray().Where(p => p["tile_collision"]?.GetValue<bool>() == true)
+            .Select(p =>
+            {
+                var origin = PointOf(p);
+                var velocity = new Vector2(Number(p, "vx_pixels_per_tick"), Number(p, "vy_pixels_per_tick")) / 16;
+                var half = new Vector2(Number(p, "width_tiles"), Number(p, "height_tiles")) / 2;
+                var hit = RayEntry(origin, velocity, start - half, end + half, horizon);
+                return (Source: p, Origin: origin, Velocity: velocity, Half: half, Hit: hit);
+            }).Where(p => float.IsFinite(p.Hit)).ToArray();
+        var distinct = candidates.AsArray().OfType<JsonObject>().GroupBy(Geometry)
+            .Select(group => group.MinBy(c => c["estimated_use_ticks"].GetValue<int>()));
+        var ranked = distinct.Select(cover =>
+        {
+            var action = cover["action"];
+            var cells = action == null
+                ? cover["cells"].AsArray().Select(p => new Vector2(p[0].GetValue<int>(), p[1].GetValue<int>())).ToArray()
+                : Enumerable.Range(0, cover["cost"].GetValue<int>()).Select(i =>
+                    new Vector2(action["x"].GetValue<int>(), action["y"].GetValue<int>() + i * action["step_y"].GetValue<int>())).ToArray();
+            var lines = new JsonArray(ranged.Where(enemy => cells.Any(cell =>
+                float.IsFinite(RayEntry(enemy.Point, center - enemy.Point, cell, cell + Vector2.One, 1))))
+                .Select(enemy => (JsonNode)JsonValue.Create(enemy.Id)).ToArray());
+            var intercepted = new JsonArray();
+            foreach (var shot in shots)
+            {
+                float wall = cells.Min(cell => RayEntry(shot.Origin, shot.Velocity,
+                    cell - shot.Half, cell + Vector2.One + shot.Half, shot.Hit));
+                if (!float.IsFinite(wall)) continue;
+                intercepted.Add(new JsonObject { ["type"] = shot.Source["type"].DeepClone(),
+                    ["wall_contact_ticks"] = (int)wall, ["player_contact_ticks"] = (int)shot.Hit,
+                    ["damage"] = shot.Source["estimated_player_damage"].DeepClone() });
+            }
+            cover["cover_geometry"] = new JsonObject { ["ranged_lines"] = lines, ["incoming_shots"] = intercepted };
+            return (Option: cover, Shots: intercepted.Count, Lines: lines.Count);
+        }).OrderByDescending(c => c.Shots).ThenByDescending(c => c.Lines)
+            .ThenByDescending(c => c.Option["kind"] != null)
+            .ThenBy(c => c.Option["estimated_use_ticks"].GetValue<int>())
+            .Take(63).Select(c => (JsonNode)c.Option).ToArray();
+        candidates.Clear();
+        return new JsonArray(ranked);
+
+        static Vector2 PointOf(JsonNode point) => new(Number(point, "x"), Number(point, "y"));
+        static float Number(JsonNode point, string key) => point[key].GetValue<float>();
+        static string Geometry(JsonObject cover) => cover["action"] is JsonNode a
+            ? $"{a["x"]}:{a["y"]}:{a["n"]}:{a["step_y"]}"
+            : $"{cover["kind"]}:{cover["target"]}:{cover["cells"].ToJsonString()}";
+    }
+
+    static float RayEntry(Vector2 start, Vector2 velocity, Vector2 low, Vector2 high, float until)
+    {
+        float enter = 0;
+        return Clip(start.X, velocity.X, low.X, high.X, ref enter, ref until)
+            && Clip(start.Y, velocity.Y, low.Y, high.Y, ref enter, ref until) ? enter : float.PositiveInfinity;
+
+        static bool Clip(float origin, float velocity, float low, float high, ref float enter, ref float exit)
+        {
+            if (velocity == 0) return origin >= low && origin <= high;
+            float a = (low - origin) / velocity, b = (high - origin) / velocity;
+            enter = Math.Max(enter, Math.Min(a, b));
+            exit = Math.Min(exit, Math.Max(a, b));
+            return enter <= exit;
+        }
+    }
+
     internal static JsonObject MovementExposure(JsonObject scene, JsonObject movement)
     {
         var player = scene["player"];

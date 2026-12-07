@@ -1287,7 +1287,7 @@ public sealed class ScriptLibrary
                   end_distance_tiles:Object.fromEntries((exposure?.targets??[]).map(t=>[t.who,t.end_distance_tiles]))})),
                 plans,covers,healing_items:recovery,threats_pass_through_cover:threatsPassThroughCover},
               questions:{response:{type:'choice',instructions:
-                'Choose how to advance safely. Compare HP, healing cooldown, recent hits, weapon reach, terrain, travel and build time. Wall-passing foes ignore cover. Trap a mobile foe if it can stay inside. Plans refer to targets by who and weapon 0 means automatic. Check fall_forecast assumptions.',criteria},
+                'Choose how to advance safely. Compare HP, healing cooldown, recent hits, weapon reach, terrain, travel and build time. Cover geometry shows current ranged enemy center lines and straight-line shot estimates. Check whether blocks can be placed by wall_contact_ticks, and account for gaps and enemy movement. Prefer a feasible barrier or retreat over continuing into repeated damaging shots when the current attack cannot reach. Wall-passing foes ignore cover. Trap a mobile foe if it can stay inside. Plans refer to targets by who and weapon 0 means automatic. Check fall_forecast assumptions.',criteria},
                 threat:{type:'choice',instructions:
                   'Rate danger if current controls continue. Compare healing, exposure, weapon time to kill and actual hits. Use estimated_contact_damage and estimated_player_damage for HP loss, including ranged_attack before it fires. Consider repeated hits and poison separately.',
                   criteria:{low:'Little health or time at risk.',elevated:'Meaningful damage or disruption.',
@@ -1337,7 +1337,7 @@ public sealed class ScriptLibrary
             const choice=r.result.answers.response.choice;
             const chosenCover=r.input_state.covers?.find(p=>p.id===choice);
             const trap=chosenCover?.kind==='trap'?chosenCover:null;
-            const cover=trap?liveTrap(trap):chosenCover;
+            const cover=trap?liveTrap(trap):chosenCover&&coverOptions.find(p=>p.id===choice);
             const plan=r.input_state.plans.find(p=>p.id===choice);
             const intent=trap||plan?.movement_available&&plan.movement!=='follow_route'?{
               context:input.context,choice,trap:trap&&{target:trap.target,target_type:trap.target_type,item:trap.item},
@@ -1363,7 +1363,7 @@ public sealed class ScriptLibrary
               applied=verified?{outcome:'cover_built',protections:built.cells.map(c=>c.mining_protection).filter(Boolean)}
                 :{error:built.error??'cover_not_verified',reason:built.outcome};
             }
-            else if(chosenCover?.kind==='trap') applied={error:'enclosure_occupant_moved'};
+            else if(chosenCover) applied={error:trap?'enclosure_occupant_moved':'cover_candidate_changed'};
             else if(choice==='keep_current') applied={};
             else if(!plan?.movement_available) applied={error:'landing_unresolved'};
             else if(!plans.some(p=>p.id===choice&&p.movement_available)) applied={error:'combat_candidate_changed'};

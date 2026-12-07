@@ -3298,9 +3298,7 @@ public static partial class AgentTools
                     if (Bool(args, "forecast"))
                     {
                         scene["forecast"] = CombatForecast.Poll(args, scene);
-                        var cover = CoverCandidates(Main.LocalPlayer);
-                        while (cover.Count > 63) cover.RemoveAt(cover.Count - 1);
-                        scene["cover_candidates"] = cover;
+                        scene["cover_candidates"] = TerrainInspection.CoverDecisionOptions(CoverCandidates(Main.LocalPlayer), scene);
                     }
                     return scene;
                 }, token)).ToJsonString();
