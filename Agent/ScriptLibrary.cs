@@ -1919,15 +1919,21 @@ public sealed class ScriptLibrary
             return {status:'collected_route_resumed',collection:result.result,route:resumed};
             """);
         if (name == "use_life_crystals") return Template(name,
-            "用skill(name,0,{target_health,gather_args,route_biome},key)连续采集并使用生命水晶。route_biome可选forest、snow或jungle，且不能和固定source_area并用。指定后只找开阔或短挖水晶，找不到就沿天然主道继续探查。只吃背包水晶时仅填target_health。",
+            "用skill(name,0,{target_health,gather_args,route_biome},key)连续采集并使用生命水晶。route_biome可选forest、snow或jungle，且不能和固定source_area并用。指定后只找开阔或短挖水晶，找不到就沿天然主道继续探查。采集默认使用原版普通生命水晶方块 Heart。只吃背包水晶时仅填target_health。",
             """
             const config = typeof input==='undefined'?null:input;
             if(!config||!Number.isInteger(config.target_health)||config.target_health<100||config.target_health>400)
               throw new Error('Pass input.target_health between 100 and 400');
             const observe=()=>tool('get_state',{fields:['player','inventory_slots','permanent_max_health']});
             const biome=config.route_biome;
-            if(biome&&(!config.gather_args||config.gather_args.source_area))
-              throw new Error('route_biome requires gather_args without a fixed source_area');
+            if(biome&&config.gather_args?.source_area)
+              throw new Error('route_biome cannot use a fixed source_area');
+            const gatherArgs=biome||config.gather_args?{...config.gather_args,
+              targets:(config.gather_args?.targets??[{item_type:29,count:1}]).map(target=>{
+                if(target.item_type!==29)return target;
+                return {...target,tile_names:(target.tile_names??['Heart']).map(name=>
+                  name.toLowerCase().replaceAll(' ','')==='lifecrystal'?'Heart':name)};
+              })}:null;
             let line=[],cursor=0,loaded=false,nextOffset=null;
             const advance=player=>{
               if(!loaded){
@@ -1959,8 +1965,8 @@ public sealed class ScriptLibrary
             while(state.permanent_max_health<config.target_health){
               let crystal=state.inventory_slots.find(i=>i.type===29&&i.stack>0);
               if(!crystal){
-                if(!config.gather_args) return {status:'missing_crystals',permanent_health:state.permanent_max_health,target:config.target_health};
-                const collection=tool('gather',{...config.gather_args,...(biome?{natural_crystal_routes:true}:{}),
+                if(!gatherArgs) return {status:'missing_crystals',permanent_health:state.permanent_max_health,target:config.target_health};
+                const collection=tool('gather',{...gatherArgs,...(biome?{natural_crystal_routes:true}:{}),
                   crystal_route_count:Math.ceil((config.target_health-state.permanent_max_health)/20)});
                 state=observe();
                 if(state.permanent_max_health>=config.target_health) break;

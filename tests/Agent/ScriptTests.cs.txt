@@ -4318,33 +4318,37 @@ static class ScriptTests
                 && crystalCollections == 5 && crystals == 0 && uses == 7,
                 "crystal recovery must resume from inventory and health without repeating pickup or consumption");
             Console.WriteLine("PASS: crystal skill resumes after pickup or consumption without replaying verified effects");
-            health = 200;
-            crystalSourceAvailable = false;
-            int descents = 0;
-            var caveCode = "return skill('use_life_crystals',1,{target_health:220,route_biome:'jungle',gather_args:{targets:[{item_type:29,count:1,tile_names:['Heart']}]}},'health');";
-            var caveCrystal = await AgentScript.Run(caveCode, 30, (_, _) => { }, (name, args, token) =>
+            foreach (string source in new[] { "", ",gather_args:{targets:[{item_type:29,count:1,tile_names:['LifeCrystal']}]}" })
             {
-                if (name == "gather") Check(args["natural_crystal_routes"]?.GetValue<bool>() == true,
-                    "cave collection allowed a long dry tunnel");
-                if (name == "descent_route")
+                health = 200;
+                crystalSourceAvailable = false;
+                int descents = 0;
+                var caveCode = "return skill('use_life_crystals',1,{target_health:220,route_biome:'jungle'" + source + "},'health');";
+                var caveCrystal = await AgentScript.Run(caveCode, 30, (_, _) => { }, (name, args, token) =>
                 {
-                    Check(args["name"]?.ToString() == "jungle" && args["dry"]?.GetValue<bool>() == true,
-                        "cave collection requested an unrelated route");
-                    var line = new JsonArray(Enumerable.Range(19, 40).Select(y => (JsonNode)new JsonArray(10, y)).ToArray());
-                    return Task.FromResult(new JsonObject { ["found"] = true, ["line"] = line }.ToJsonString());
-                }
-                if (name == "nav_to")
-                {
-                    Check(args["x"]?.GetValue<int>() == 10 && args["y"]?.GetValue<int>() > 20,
-                        "cave collection backtracked instead of investigating deeper");
-                    descents++;
-                    crystalSourceAvailable = true;
-                    return Task.FromResult("""{"done":true}""");
-                }
-                return CrystalTool(name, args, token);
-            }, _ => Task.CompletedTask, default, programs: library.Callable());
-            Check(caveCrystal["value"]?["status"]?.ToString() == "target_met" && health == 220 && descents == 1,
-                "missing cave crystal stopped the task instead of advancing and checking again");
+                    if (name == "gather") Check(args["natural_crystal_routes"]?.GetValue<bool>() == true
+                        && args["targets"][0]["tile_names"][0]?.ToString() == "Heart",
+                        "cave collection must use the unambiguous Heart tile and avoid a long dry tunnel");
+                    if (name == "descent_route")
+                    {
+                        Check(args["name"]?.ToString() == "jungle" && args["dry"]?.GetValue<bool>() == true,
+                            "cave collection requested an unrelated route");
+                        var line = new JsonArray(Enumerable.Range(19, 40).Select(y => (JsonNode)new JsonArray(10, y)).ToArray());
+                        return Task.FromResult(new JsonObject { ["found"] = true, ["line"] = line }.ToJsonString());
+                    }
+                    if (name == "nav_to")
+                    {
+                        Check(args["x"]?.GetValue<int>() == 10 && args["y"]?.GetValue<int>() > 20,
+                            "cave collection backtracked instead of investigating deeper");
+                        descents++;
+                        crystalSourceAvailable = true;
+                        return Task.FromResult("""{"done":true}""");
+                    }
+                    return CrystalTool(name, args, token);
+                }, _ => Task.CompletedTask, default, programs: library.Callable());
+                Check(caveCrystal["value"]?["status"]?.ToString() == "target_met" && health == 220 && descents == 1,
+                    "missing cave crystal stopped the task instead of advancing and checking again");
+            }
             string recipe = ScriptLibrary.Example("sample_tile_variants")["code"].ToString();
             int recipeCalls = 0, recipeItems = 0, recipeResumes = 0;
             Task<string> RecipeTool(string name, JsonObject args, CancellationToken token)
