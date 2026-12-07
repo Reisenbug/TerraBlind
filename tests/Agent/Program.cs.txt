@@ -41,6 +41,7 @@ static class Tests
 
     static async Task Main(string[] args)
     {
+        if (args.Contains("--learned-follow")) { await LearnedFollow(); return; }
         if (args.Length == 2 && args[0] == "--task-casebook")
         {
             var bundle = JsonNode.Parse(System.IO.File.ReadAllText(args[1])).AsObject();
@@ -168,6 +169,7 @@ static class Tests
         await DeepSeekToolRounds();
         CatalogTests.Run();
         await ScriptTests.Run();
+        await LearnedFollow();
         await ActionTests.Run();
         await RoutingBenchmark.Check();
         TaskPlanTests.Run();
@@ -181,7 +183,61 @@ static class Tests
         InventoryTests.Run();
         await WatchTests.Run();
         SurfaceBiomeTests.Run();
-        Console.WriteLine("AGENT_CHECKS_COMPLETE groups=94");
+        Console.WriteLine("AGENT_CHECKS_COMPLETE groups=95");
+    }
+
+    static async Task LearnedFollow()
+    {
+        var directory = System.IO.Directory.CreateTempSubdirectory("tb-learned-follow-");
+        try
+        {
+            var library = new ScriptLibrary(directory.FullName);
+            library.Save("demonstrated_slide", "return tool('interact',{x:input.x,y:input.y,track_mode:'boost'});", 0);
+            library.Save("unrelated_program", "return tool('get_state',{});", 0);
+            var skills = library.LearnedFollowSkills();
+            Check(skills.Count == 1 && skills[0]["name"]?.ToString() == "demonstrated_slide",
+                "the observed effect must select a saved skill independently of its name");
+
+            foreach (string choice in new[] { "follow", "skill" })
+            {
+                int requests = 0, uses = 0;
+                var code = "skill('learned_follow_travel',0,{instruction:'keep up',skills:"
+                    + skills.ToJsonString() + "});return tool('nav_to',{});";
+                var result = await AgentScript.Run(code, 5, (_, _) => { }, async (name, invocation, token) =>
+                {
+                    switch (name)
+                    {
+                        case "nav_to":
+                            var tick = JsonNode.Parse("""{"kind":"tick","execution":{"tool":"nav_to","args":{"follow_teammate":true,"x":44,"y":60}}}""").AsObject();
+                            await AgentScript.CurrentReactions.Value.Dispatch(tick, token);
+                            Check(uses == 0, "pending judgment must keep the navigation");
+                            await AgentScript.CurrentReactions.Value.Dispatch(tick, token);
+                            await AgentScript.CurrentReactions.Value.Dispatch(tick, token);
+                            return """{"done":true}""";
+                        case "combat_assess":
+                            return """{"player":{"hp":100},"rail_routes":[{"x":29,"y":60,"direction":1,"ride_tiles":12}]}""";
+                        case "get_state":
+                            return """{"teammate":{"id":1,"dx":224,"dy":0}}""";
+                        case "jev_judge":
+                            if (++requests == 1) return """{"status":"pending"}""";
+                            return new JsonObject { ["status"] = "ready", ["request_id"] = 1,
+                                ["result"] = new JsonObject { ["answers"] = new JsonObject
+                                { ["movement"] = new JsonObject { ["choice"] = choice } } } }.ToJsonString();
+                        case "interact":
+                            Check(invocation["x"].GetValue<int>() == 30 && invocation["y"].GetValue<int>() == 60,
+                                "saved skill did not use the live rail anchor");
+                            uses++;
+                            return """{"verified":true,"outcome":"rail_boost_observed"}""";
+                        default:
+                            throw new InvalidOperationException("Unexpected learned-follow tool: " + name);
+                    }
+                }, _ => Task.CompletedTask, default, programs: library.Callable());
+                Check(result["ok"].GetValue<bool>() && uses == (choice == "skill" ? 1 : 0),
+                    "learned movement must execute only after selection, once per opportunity: " + result);
+            }
+            Console.WriteLine("PASS: learned follow movement keeps navigation pending and uses a saved skill only when selected");
+        }
+        finally { directory.Delete(recursive: true); }
     }
 
     static async Task CheckApiSetupAndFailures()

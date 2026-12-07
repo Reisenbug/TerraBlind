@@ -12,7 +12,7 @@ public sealed class ScriptLibrary
     public ScriptLibrary(string directory) => this.directory = directory;
     internal static string FunctionSource(string code) => "(function(input) {\n" + code + "\n});";
     static readonly string[] Templates = { "navigate_observe", "collect_detour", "passing_chest", "passing_plant", "use_life_crystals", "sample_tile_variants", "observe_boss_control", "recover_pressure_plate", "recover_navigation", "safety_reactions", "combat_approach", "combat_loadout", "inventory_space", "gather_route", "hunt_drops", "reactive_travel", "task_reactions", "decision_travel", "decision_reactions", "joint_reactions", "joint_combat", "build_combat_enclosure", "tactical_reactions", "travel_maneuver", "travel_intent", "resource_intents", "craft_batch", "restock_ammo", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations", "climb_existing_rope", "opportunity_decision" };
-    static readonly string[] BuiltIns = { "recover_navigation", "inventory_space", "travel_intent", "joint_combat", "build_combat_enclosure", "safety_reactions", "passing_chest", "passing_plant", "task_reactions", "combat_approach", "combat_loadout", "gather_route", "hunt_drops", "use_life_crystals", "resource_intents", "craft_batch", "restock_ammo", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations", "climb_existing_rope", "opportunity_decision" };
+    static readonly string[] BuiltIns = { "recover_navigation", "inventory_space", "travel_intent", "joint_combat", "build_combat_enclosure", "safety_reactions", "passing_chest", "passing_plant", "task_reactions", "combat_approach", "combat_loadout", "gather_route", "hunt_drops", "use_life_crystals", "resource_intents", "craft_batch", "restock_ammo", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations", "climb_existing_rope", "opportunity_decision", "learned_follow_travel" };
     internal static string BuiltinIndex => string.Join("\n", BuiltIns.Select(name =>
         name + "@0: " + Example(name)["detail"].ToString().Split('。')[0]));
 
@@ -25,6 +25,44 @@ public sealed class ScriptLibrary
 
     public static JsonObject Example(string name)
     {
+        if (name == "learned_follow_travel") return Template(name,
+            "Consider a saved movement skill during follow navigation and keep following while the decision is pending.",
+            """
+            const {skills,instruction}=input;
+            let lastRequest=null, tried=null;
+            on('tick',event=>{
+              const destination=event.execution?.args;
+              if(event.execution?.tool!=='nav_to'||!destination?.follow_teammate)return {};
+              const movement=tool('combat_assess',{radius:8});
+              const p=movement.player;
+              const teammate=tool('get_state',{fields:['teammate']}).teammate;
+              if(!p||!teammate)return {};
+              const direction=Math.sign(teammate.dx);
+              const rail=movement.rail_routes?.find(r=>r.direction===direction);
+              if(!rail){tried=null;return {};}
+              const trackSkill=skills.find(s=>s.effect==='rail_boost');
+              if(!trackSkill)return {};
+              const context=[teammate.id,rail.y,direction,trackSkill.name,trackSkill.revision].join(':');
+              if(context===tried)return {};
+              const x=rail.x+direction,y=rail.y;
+              const decision=tool('jev_judge',{channel:'learned_follow',context,interval_ms:2500,max_age_ms:3000,
+                state:{instruction,teammate,destination,player:p,rail:{...rail,anchor:{x,y}},
+                  fall_forecast:movement.fall_forecast,targets:movement.targets,projectiles:movement.projectiles},
+                questions:{movement:{type:'choice',
+                  instructions:'Which action makes this bot catch up sooner while respecting the player instruction? Use the observed route, gap, velocity, horizontal boost and risk. Choose follow if the boost does not offer a likely time advantage or would take the bot away from the route.',
+                  criteria:{follow:'Continue the existing navigation.',skill:'Use the saved rail boost on the reachable track ahead for horizontal momentum, then continue following.'}}}});
+              if(decision.status!=='ready'||decision.request_id===lastRequest)return {};
+              lastRequest=decision.request_id;
+              const choice=decision.result?.answers?.movement?.choice;
+              print({decision:'learned_follow',skill:trackSkill.name,choice,anchor:{x,y},gap_tiles:teammate.dx/16});
+              if(choice!=='skill')return {};
+              tried=context;
+              const receipt=skill(trackSkill.name,trackSkill.revision,{x,y});
+              print({decision:'learned_follow',skill:trackSkill.name,receipt});
+              return {handled:true};
+            },{append:true});
+            return {};
+            """);
         if (name == "climb_existing_rope") return Template(name,
             "从相邻列抓住已存在的绳索并爬升，按实际抓绳和位移验收。传入x和tiles，可指定tile_name。Align with an existing rope, verify the latch and climb.",
             """
@@ -2076,7 +2114,7 @@ public sealed class ScriptLibrary
                 if (includeRuntime && File.Exists(runtime)) entry["runtime"] = JsonNode.Parse(File.ReadAllText(runtime));
                 return entry;
             }
-            if (Templates.Contains(name))
+            if (Templates.Contains(name) || BuiltIns.Contains(name))
             {
                 var example = Example(name);
                 example["found"] = true; example["revision"] = 0; example["template"] = true;
@@ -2092,7 +2130,7 @@ public sealed class ScriptLibrary
         lock (gate)
         {
             var saved = Directory.Exists(directory) ? Directory.EnumerateFiles(directory, "*.json").Select(Path.GetFileNameWithoutExtension) : Enumerable.Empty<string>();
-            return new JsonArray(Templates.Concat(saved).Distinct().OrderBy(name => name)
+            return new JsonArray(Templates.Concat(BuiltIns).Concat(saved).Distinct().OrderBy(name => name)
                 .Select(name =>
                 {
                     var entry = Get(name); entry.Remove("code");
@@ -2119,6 +2157,25 @@ public sealed class ScriptLibrary
                         program["builtin_code"] = Example(name)["code"].DeepClone();
                     return (JsonNode)program;
                 }).ToArray());
+    }
+
+    internal JsonArray LearnedFollowSkills()
+    {
+        lock (gate)
+        {
+            var skills = new JsonArray();
+            if (!Directory.Exists(directory)) return skills;
+            foreach (string file in Directory.EnumerateFiles(directory, "*.json").OrderBy(path => path, StringComparer.Ordinal))
+            {
+                var entry = Get(Path.GetFileNameWithoutExtension(file), includeRuntime: false);
+                string source = entry["code"]?.ToString() ?? "";
+                if (!System.Text.RegularExpressions.Regex.IsMatch(source,
+                    """\btool\s*\(\s*['"]interact['"]\s*,\s*\{[^}]*\btrack_mode\s*:\s*['"]boost['"]""")) continue;
+                skills.Add(new JsonObject { ["name"] = entry["name"].DeepClone(), ["revision"] = entry["revision"].DeepClone(),
+                    ["effect"] = "rail_boost" });
+            }
+            return skills;
+        }
     }
 
     public void RecordCalls(JsonArray calls, string world)

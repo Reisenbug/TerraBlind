@@ -1596,6 +1596,12 @@ public class NativeAgent : ModSystem
             string skillsDirectory = Path.Combine(cwd, "programs");
             if (Directory.Exists(skillsDirectory))
             {
+                var movementSkills = new ScriptLibrary(skillsDirectory).LearnedFollowSkills();
+                if (movementSkills.Count > 0)
+                    safetyPolicy += "skill('learned_follow_travel',0," + new JsonObject
+                    {
+                        ["instruction"] = goal, ["skills"] = movementSkills
+                    }.ToJsonString() + ");";
                 var savedSkills = Directory.EnumerateFiles(skillsDirectory, "*.json")
                     .Select(Path.GetFileNameWithoutExtension).OrderBy(name => name, StringComparer.Ordinal).ToArray();
                 if (savedSkills.Length > 0)
