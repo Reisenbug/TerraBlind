@@ -1936,18 +1936,19 @@ public sealed class ScriptLibrary
               })}:null;
             let line=[],cursor=0,loaded=false,nextOffset=null;
             const advance=player=>{
+              let previous=loaded?cursor:null;
               if(!loaded){
                 const route=tool('descent_route',{name:biome,dry:true,limit:512});
                 if(!route.found||!route.line?.length)return {error:'natural_route_unavailable',biome};
                 loaded=true;
                 line=route.line;
                 nextOffset=route.next_offset;
-                const x=player.pos.x/16,y=(player.pos.y+(player.size_pixels?.height??42))/16-1;
-                let best=Infinity;
-                for(let i=0;i<line.length;i++){
-                  const delta=Math.abs(line[i][0]-x)+Math.abs(line[i][1]-y);
-                  if(delta<=best){best=delta;cursor=i;}
-                }
+              }
+              const x=player.pos.x/16,y=(player.pos.y+(player.size_pixels?.height??42))/16-1;
+              let best=Infinity;
+              for(let i=cursor;i<line.length;i++){
+                const delta=Math.abs(line[i][0]-x)+Math.abs(line[i][1]-y);
+                if(delta<=best){best=delta;cursor=i;}
               }
               if(cursor>=line.length-1){
                 if(nextOffset==null)return {error:'natural_route_exhausted',biome};
@@ -1956,10 +1957,11 @@ public sealed class ScriptLibrary
                 nextOffset=page.next_offset;
                 line=page.line;
                 cursor=0;
+                previous=null;
               }
-              cursor=Math.min(cursor+28,line.length-1);
-              const [x,y]=line[cursor];
-              return tool('nav_to',{x,y,mode:'travel',avoid_pressure_plates:true});
+              cursor=Math.min(Math.max((previous??cursor)+28,cursor),line.length-1);
+              const [goalX,goalY]=line[cursor];
+              return tool('nav_to',{x:goalX,y:goalY,mode:'travel',avoid_pressure_plates:true});
             };
             let state=observe();
             while(state.permanent_max_health<config.target_health){
