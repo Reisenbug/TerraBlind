@@ -24,7 +24,6 @@ public sealed class ModInputSystem : ModSystem
         public readonly TaskCompletionSource<JsonObject> Done = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int Held;
         public ulong LastDispatch = ulong.MaxValue;
-        public TriggersPack HostedTriggers;
     }
 
     static PressRequest pending;
@@ -33,7 +32,9 @@ public sealed class ModInputSystem : ModSystem
     sealed class MouseTwoInput
     {
         public bool Held;
+        public ulong LastDispatch = ulong.MaxValue;
         public readonly TriggersPack Triggers = new();
+        public TriggersPack NeutralTriggers;
 
         public MouseTwoInput() => Triggers.Initialize();
     }
@@ -91,15 +92,16 @@ public sealed class ModInputSystem : ModSystem
         { return new JsonObject { ["error"] = "mod_input_timeout" }; }
     }
 
-    internal static void DispatchHostedInput(Player player)
+    internal static void CompleteHostedInputFrame(Player player)
     {
-        if (pending is not { } request || request.Player != player) return;
-        if (request.HostedTriggers == null)
+        var input = hostedMouse.GetOrCreateValue(player);
+        if (input.LastDispatch == Main.GameUpdateCount) return;
+        if (input.NeutralTriggers == null)
         {
-            request.HostedTriggers = new TriggersPack();
-            request.HostedTriggers.Initialize();
+            input.NeutralTriggers = new TriggersPack();
+            input.NeutralTriggers.Initialize();
         }
-        Dispatch(player, request.HostedTriggers);
+        Dispatch(player, input.NeutralTriggers);
     }
 
     static void ApplyHostedMouseTwo(On_Player.orig_ItemCheck_ManageRightClickFeatures original, Player player)
@@ -160,6 +162,8 @@ public sealed class ModInputSystem : ModSystem
 
     static void Apply(ReadTriggers original, Player player, TriggersSet triggers)
     {
+        if (!Main.hasFocus && player == Main.LocalPlayer && HostedBot.IsHosted(player))
+            hostedMouse.GetOrCreateValue(player).LastDispatch = Main.GameUpdateCount;
         var request = pending;
         if (request == null || request.Player != player || player != Main.LocalPlayer
             || request.LastDispatch == Main.GameUpdateCount) { original(player, triggers); return; }

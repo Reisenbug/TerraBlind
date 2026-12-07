@@ -327,8 +327,8 @@ public sealed class HostedBot : ModSystem
         if (Find(player) is { } bot)
             RunAsActor(bot, () =>
             {
-                if (!Main.hasFocus) ModInputSystem.DispatchHostedInput(player);
                 original(player, slot);
+                if (!Main.hasFocus && !player.dead) ModInputSystem.CompleteHostedInputFrame(player);
             }, !InputLabWorld.Active && IsPiloted(player));
         else if (Piloting && player == Main.LocalPlayer)
         {
