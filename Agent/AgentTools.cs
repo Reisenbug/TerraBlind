@@ -2237,10 +2237,16 @@ public static partial class AgentTools
     static Player trailPlayer;
     static TrailPoint lastTrailObservation, lastTrailPoint;
     static int trailRevision;
+    readonly record struct DemonstrationFrame(ulong Tick, float X, float Y, float Vx, float Vy,
+        int AimX, int AimY, int Item, int Input, int Hook, bool Cart);
+    static readonly Queue<DemonstrationFrame> teammateDemonstration = new();
+    static DemonstrationFrame lastDemonstrationFrame;
 
     internal static void ResetTeammateTrail()
     {
         teammateTrail.Clear();
+        teammateDemonstration.Clear();
+        lastDemonstrationFrame = default;
         trailPlayer = null;
         trailRevision++;
     }
@@ -2262,6 +2268,19 @@ public static partial class AgentTools
             ResetTeammateTrail();
             trailPlayer = player;
         }
+        int hookIndex = player.grappling[0];
+        var hook = hookIndex >= 0 && hookIndex < Main.projectile.Length ? Main.projectile[hookIndex] : null;
+        int hookType = hook is { active: true } && hook.owner == player.whoAmI ? hook.type : 0;
+        int input = (player.controlJump ? 1 : 0) | (player.controlUseTile ? 2 : 0) | (player.controlUseItem ? 4 : 0);
+        var demo = new DemonstrationFrame(next.Tick, next.X, next.Y, player.velocity.X, next.Vy,
+            Player.tileTargetX, Player.tileTargetY, player.HeldItem.type, input, hookType, player.mount.Active && player.mount.Cart);
+        if (teammateDemonstration.Count == 0 || demo.Input != lastDemonstrationFrame.Input
+            || demo.Hook != lastDemonstrationFrame.Hook || demo.Cart != lastDemonstrationFrame.Cart)
+        {
+            teammateDemonstration.Enqueue(demo);
+            if (teammateDemonstration.Count > 48) teammateDemonstration.Dequeue();
+        }
+        lastDemonstrationFrame = demo;
         bool sample = teammateTrail.Count == 0 || DistanceSquared(next, lastTrailPoint) >= 24 * 24
             || (next.Vy == 0) != (lastTrailObservation.Vy == 0);
         lastTrailObservation = next;
@@ -2278,6 +2297,20 @@ public static partial class AgentTools
         ["latest"] = trailPlayer == null ? null : SerializePoint(lastTrailObservation),
         ["points"] = new JsonArray(teammateTrail.Select(point => (JsonNode)SerializePoint(point)).ToArray())
     };
+
+    static JsonObject TeammateDemonstrationState()
+    {
+        return new JsonObject
+        {
+            ["player_id"] = trailPlayer?.whoAmI,
+            ["columns"] = "tick,x_px,y_px,vx_px_per_tick,vy_px_per_tick,aim_tile_x,aim_tile_y,held_item_type,input_mask,latched_projectile_type,minecart",
+            ["input_mask"] = "1=jump, 2=right click, 4=left click",
+            ["track_hook_type"] = ProjectileID.TrackHook,
+            ["samples"] = new JsonArray(teammateDemonstration.Select(frame => (JsonNode)new JsonArray(
+                frame.Tick, frame.X, frame.Y, frame.Vx, frame.Vy, frame.AimX, frame.AimY,
+                frame.Item, frame.Input, frame.Hook, frame.Cart)).ToArray())
+        };
+    }
 
     static JsonObject TeammateState()
     {
@@ -2337,6 +2370,8 @@ public static partial class AgentTools
             return new JsonObject { ["codex_goal"] = NativeAgent.GoalState, ["snapshot_tick"] = Main.GameUpdateCount }.ToJsonString(ModelJson);
         if (selected is ["teammate_trail"])
             return new JsonObject { ["teammate_trail"] = TeammateTrailState(), ["snapshot_tick"] = Main.GameUpdateCount }.ToJsonString(ModelJson);
+        if (selected is ["teammate_demonstration"])
+            return new JsonObject { ["teammate_demonstration"] = TeammateDemonstrationState(), ["snapshot_tick"] = Main.GameUpdateCount }.ToJsonString(ModelJson);
         bool Includes(string field) => selected == null || selected.Contains(field);
         JsonObject snapshot = null;
         JsonObject ReadSnapshot()
@@ -2437,6 +2472,7 @@ public static partial class AgentTools
         if (Includes("other_players")) state["other_players"] = OtherPlayers();
         if (selected?.Contains("teammate") == true) state["teammate"] = TeammateState();
         if (selected?.Contains("teammate_trail") == true) state["teammate_trail"] = TeammateTrailState();
+        if (selected?.Contains("teammate_demonstration") == true) state["teammate_demonstration"] = TeammateDemonstrationState();
         if (Includes("combat")) state["combat"] = PvpDuel.Report();
         if (Includes("inventory_slots")) state["inventory_slots"] = PvpInventory.Snapshot();
         if (selected?.Contains("inventory_counts") == true)
