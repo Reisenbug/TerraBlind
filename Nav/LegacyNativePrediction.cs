@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Xna.Framework;
 using Terraria;
+using Terraria.ID;
 
 namespace TerraBlind;
 
@@ -109,7 +110,9 @@ internal static class LegacyNativePrediction
                 request["place_slot"] = placeSlot;
                 request["tile_x"] = placements[0].X; request["tile_y"] = placements[0].Y;
             }
-            pending = VanillaNavigationDemo.Instance.Observe(request, cancellation.Token);
+            pending = placements.Length == 0 && player.HasBuff(BuffID.Poisoned)
+                ? ReplayPoisonedTravel(request, player.statLife, cancellation.Token)
+                : VanillaNavigationDemo.Instance.Observe(request, cancellation.Token);
             DiagLog.Write($"[legacy-native-start] frames={frames.Count} placement={placements.Length == 1} target=({candidate.GoalWx},{candidate.GoalWy})");
             return true;
         }
@@ -118,6 +121,31 @@ internal static class LegacyNativePrediction
             DiagLog.Write("[legacy-native-unavailable] " + error.Message);
             Reset(); return false;
         }
+    }
+
+    static async Task<JsonObject> ReplayPoisonedTravel(JsonObject replay, int startingHealth, CancellationToken token)
+    {
+        var controls = replay["controls"].AsArray();
+        var batch = await VanillaNavigationDemo.Instance.Observe(new JsonObject {
+            ["command"] = "combat_replays", ["snapshot"] = replay["snapshot"].DeepClone(), ["trace_damage"] = true,
+            ["branches"] = new JsonArray(
+                new JsonObject { ["id"] = "travel", ["controls"] = controls.DeepClone() },
+                new JsonObject { ["id"] = "stay", ["controls"] = new JsonArray(Enumerable.Range(0, controls.Count)
+                    .Select(_ => (JsonNode)JsonValue.Create(0)).ToArray()) })
+        }, token);
+        var branches = batch["branches"].AsArray();
+        var travel = branches.First(branch => branch["id"].ToString() == "travel").AsObject();
+        var stay = branches.First(branch => branch["id"].ToString() == "stay").AsObject();
+        if (travel["outcome"]?.ToString() == "complete" && stay["outcome"]?.ToString() == "complete"
+            && travel["hurt_events"] is JsonArray { Count: 0 } && stay["hurt_events"] is JsonArray { Count: 0 }
+            && travel["health_frames"] is JsonArray routeHealth && routeHealth.Count == controls.Count
+            && stay["health_frames"] is JsonArray stayHealth && stayHealth.Count == controls.Count
+            && routeHealth.Zip(stayHealth).All(pair => Breathes(pair.First) && Breathes(pair.Second)
+                && pair.First["hp"].GetValue<int>() >= pair.Second["hp"].GetValue<int>()))
+            travel["verified_passive_loss"] = Math.Max(0, startingHealth - routeHealth.Min(frame => frame["hp"].GetValue<int>()));
+        return travel;
+
+        static bool Breathes(JsonNode frame) => frame["breath"].GetValue<int>() > 0 && !frame["suffocating"].GetValue<bool>();
     }
 
     static bool StartPillar(Player player, StateSpacePlanner.SSResult candidate, int goalX, int goalY, bool allowItemCooldown)
@@ -330,12 +358,13 @@ internal static class LegacyNativePrediction
             var last = samples.Count > 0 ? samples[^1] : null;
             string outcome = (result["outcome"] ?? result["status"])?.GetValue<string>();
             int startingHealth = anchor["hp"].GetValue<int>();
-            int healthFloor = startingHealth - DamageBudget(plan, startingHealth);
+            int passiveLoss = result["verified_passive_loss"]?.GetValue<int>() ?? 0;
+            int healthFloor = startingHealth - Math.Max(passiveLoss, DamageBudget(plan, startingHealth));
             bool validReplay = outcome == "complete" && samples.Count == frames.Count
                 && (result["placed"] == null || result["placed"].GetValue<bool>() && result["supported"].GetValue<bool>())
                 && samples.All(frame => frame["hp"].GetValue<int>() >= healthFloor)
                 && !last["dead"].GetValue<bool>()
-                && (samples.All(frame => frame["hp"].GetValue<int>() >= startingHealth)
+                && (samples.All(frame => frame["hp"].GetValue<int>() >= startingHealth - passiveLoss)
                     || last["grounded"]?.GetValue<bool>() == true);
             bool agrees = validReplay && Math.Abs(last["x"].GetValue<float>() - frames[^1].Px) <= 16
                 && Math.Abs(last["y"].GetValue<float>() - frames[^1].Py) <= 16;
@@ -379,7 +408,9 @@ internal static class LegacyNativePrediction
             plan.NativeVerified = true;
             plan.Steps[0].LandPx = frames[^1].Px; plan.Steps[0].LandPy = frames[^1].Py;
             ready = plan;
-            if (last["hp"].GetValue<int>() < startingHealth)
+            if (passiveLoss > 0)
+                DiagLog.Write($"[legacy-native-passive-loss] hp={startingHealth}->{last["hp"]} shared_loss={passiveLoss} target=({plan.GoalWx},{plan.GoalWy})");
+            else if (last["hp"].GetValue<int>() < startingHealth)
                 DiagLog.Write($"[legacy-native-escape-health] hp={startingHealth}->{last["hp"]} floor={healthFloor} target=({plan.GoalWx},{plan.GoalWy})");
             DiagLog.Write($"[legacy-native-accepted] frames={frames.Count} compute_ms={result["elapsed_ms"]} queue_ms={result["queue_ms"]} write_ms={result["write_ms"]} response_wait_ms={result["response_wait_ms"]} total_ms={System.Diagnostics.Stopwatch.GetElapsedTime(requestedAt).TotalMilliseconds:0.###}");
         }
