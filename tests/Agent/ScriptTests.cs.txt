@@ -3430,6 +3430,45 @@ static class ScriptTests
             if (scenario == "invalid") Check(report["value"]["applied"].GetValue<bool>() == false,
                 "host rejection was reported as an applied movement");
         }
+        var deferredTrap = JsonNode.Parse("""
+            {"id":"old-trap","kind":"trap","item":"9","target":2,"target_type":1,
+             "bounds":[10,10,13,13],"cells":[[10,12]]}
+            """);
+        var liveTrap = JsonNode.Parse("""
+            {"id":"fresh-trap","kind":"trap","item":"9","target":2,"target_type":1,
+             "bounds":[11,10,14,13],"cells":[[11,12]]}
+            """);
+        var cover = JsonNode.Parse("""{"id":"barrier","cost":1,"action":{"x":9,"y":12,"step_y":-1}}""");
+        int probes = 0, placements = 0;
+        var trapResult = await AgentScript.Run("""
+            const context='trap-reacquire',destination={x:15,y:12};
+            const first=skill('joint_combat',0,{context,destination,max_age_ms:5000});
+            if(first.applied||!first.intent||first.error!=='enclosure_occupant_moved')throw new Error('stale trap was used or lost');
+            return skill('joint_combat',0,{context,destination,last_request:first.request_id,intent:first.intent});
+            """, 5, (_, _) => { }, (name, args, _) =>
+        {
+            if (name == "combat_assess")
+            {
+                var options = new JsonArray(cover.DeepClone());
+                if (++probes > 1) options.Add(liveTrap.DeepClone());
+                return Task.FromResult(new JsonObject {
+                    ["player"] = new JsonObject { ["hp"] = 100 }, ["projectiles"] = new JsonArray(),
+                    ["targets"] = new JsonArray(new JsonObject { ["who"] = 2, ["type"] = 1, ["weapons"] = new JsonArray(),
+                        ["contact_damage"] = 7, ["x"] = 12.8, ["y"] = 12, ["width_tiles"] = 1, ["height_tiles"] = 1 }),
+                    ["cover_candidates"] = options, ["forecast"] = new JsonObject { ["status"] = "unavailable" }
+                }.ToJsonString());
+            }
+            if (name == "jev_judge") return Task.FromResult(probes == 1 ? new JsonObject { ["status"] = "ready", ["request_id"] = 1,
+                ["input_state"] = new JsonObject { ["covers"] = new JsonArray(deferredTrap.DeepClone()), ["plans"] = new JsonArray() },
+                ["result"] = JsonNode.Parse("""{"answers":{"response":{"choice":"old-trap"}}}""") }.ToJsonString()
+                : """{"status":"pending"}""");
+            Check(name == "place_at" && args["x"].GetValue<int>() == 11, "stale trap geometry reached placement");
+            placements++;
+            return Task.FromResult("""{"ok":true,"placed":1,"cells":[{"verified":true,"world":[11,12]}]}""");
+        }, _ => Task.CompletedTask, default, programs: new JsonArray(ScriptLibrary.Example("joint_combat"), ScriptLibrary.Example("build_combat_enclosure")));
+        Check(trapResult["value"]?["cover"]?.ToString() == "fresh-trap" && placements == 1,
+            "trap decision did not reacquire the live grounded candidate: " + trapResult);
+        Console.WriteLine("PASS: joint combat reuses a trap decision with newly validated geometry while the next decision is pending");
         Console.WriteLine("PASS: joint combat skill shares movement/weapon candidates, continues while pending, deduplicates and preserves host rejection");
     }
 
