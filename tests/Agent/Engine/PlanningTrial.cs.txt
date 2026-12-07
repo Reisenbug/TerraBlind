@@ -158,7 +158,7 @@ public sealed class JungleRailAscent : ModSystem
         return best ?? throw new InvalidOperationException("no_natural_jungle_shaft_with_wall_anchor");
     }
 
-    static Projectile TrackHook(Player p)
+    internal static Projectile TrackHook(Player p)
     {
         int i = p.grappling[0];
         if (i < 0 || i >= Main.projectile.Length) return null;
@@ -4507,6 +4507,173 @@ public sealed class CrossingDiscovery : ModSystem
             report["error"] = error.ToString(); Flush();
             throw;
         }
+    }
+}
+
+public sealed class RailBoostForecastTrial : ModSystem
+{
+    public override void OnWorldLoad()
+    {
+        if (Environment.GetEnvironmentVariable("TB_RAIL_SKILL") != "forecast") return;
+        VanillaFrame.RequireWorker();
+        var output = Path.Combine(Main.SavePath, "rail-forecast-result.json");
+        try
+        {
+            var coords = Environment.GetEnvironmentVariable("TB_RAIL_FORECAST_START").Split(',').Select(int.Parse).ToArray();
+            var origin = new Point(coords[0], coords[1]);
+            var result = Forecast(origin);
+            File.WriteAllText(output, result.ToJsonString());
+        }
+        catch (Exception error)
+        {
+            File.WriteAllText(output, new JsonObject { ["ok"] = false, ["error"] = error.ToString() }.ToJsonString());
+        }
+    }
+
+    static JsonObject Forecast(Point origin)
+    {
+        var source = new Player { whoAmI = 0, active = true };
+        source.position = new Vector2(origin.X * 16 + 8 - source.width / 2f, origin.Y * 16 - source.height);
+        source.fallStart = source.fallStart2 = origin.Y;
+        source.releaseJump = true;
+        source.inventory[0] = new Item(ItemID.MinecartTrack, 99);
+        if (Collision.SolidCollision(source.position, source.width, source.height))
+            throw new InvalidOperationException("rail_forecast_start_overlaps_terrain");
+        var region = new Rectangle(origin.X - 32, origin.Y - 32, 64, 64);
+        var snapshot = VanillaFrame.Capture(source, region);
+        var worker = new VanillaFrame.WorkerState(snapshot);
+        int previousMode = Main.netMode, previousPlayer = Main.myPlayer;
+        try
+        {
+            Main.netMode = NetmodeID.SinglePlayer;
+            Main.myPlayer = source.whoAmI;
+            var walkLeft = Replay(worker, null, VanillaKeys.Left);
+            var walkRight = Replay(worker, null, VanillaKeys.Right);
+            var candidateClock = Stopwatch.StartNew();
+            var candidates = CandidateReplays(worker, source);
+            double candidateMilliseconds = candidateClock.Elapsed.TotalMilliseconds;
+            var leftBoost = BestExisting(candidates, origin.X, -1);
+            var rightBoost = BestExisting(candidates, origin.X, 1);
+            var left = Anchor(leftBoost);
+            var right = Anchor(rightBoost);
+            var leftRepeat = Replay(worker, left, VanillaKeys.Left);
+            var rightRepeat = Replay(worker, right, VanillaKeys.Right);
+            var placement = candidates.FirstOrDefault(trial => trial["placed"].GetValue<bool>() && trial["boosted"].GetValue<bool>());
+            var boardRecovery = Replay(worker, right, VanillaKeys.None, cancelHook: false);
+            return new JsonObject
+            {
+                ["ok"] = leftBoost["boosted"].GetValue<bool>() && rightBoost["boosted"].GetValue<bool>()
+                    && JsonNode.DeepEquals(leftBoost, leftRepeat) && JsonNode.DeepEquals(rightBoost, rightRepeat)
+                    && placement?["boosted"]?.GetValue<bool>() == true && boardRecovery["dismounted"].GetValue<bool>(),
+                ["seed"] = Main.ActiveWorldFileData.SeedText,
+                ["origin"] = new JsonArray(origin.X, origin.Y),
+                ["candidate_evaluation_ms"] = candidateMilliseconds,
+                ["walk_left"] = walkLeft, ["walk_right"] = walkRight,
+                ["left"] = leftBoost, ["right"] = rightBoost,
+                ["place_then_boost"] = placement?.DeepClone(), ["board_recovery"] = boardRecovery,
+                ["candidates"] = new JsonArray(candidates.Select(trial => trial.DeepClone()).ToArray())
+            };
+        }
+        finally
+        {
+            Main.netMode = previousMode;
+            Main.myPlayer = previousPlayer;
+        }
+    }
+
+    static Point Anchor(JsonObject trial)
+        => new(trial["anchor"][0].GetValue<int>(), trial["anchor"][1].GetValue<int>());
+
+    static JsonObject BestExisting(List<JsonObject> candidates, int x, int direction)
+        => candidates.Where(trial => !trial["placed"].GetValue<bool>() && trial["boosted"].GetValue<bool>()
+                && Math.Sign(Anchor(trial).X - x) == direction)
+            .OrderByDescending(trial => direction * trial["end"][0].GetValue<float>()).FirstOrDefault()
+            ?? throw new InvalidOperationException($"no_verified_natural_track_boost:{direction}");
+
+    static List<JsonObject> CandidateReplays(VanillaFrame.WorkerState worker, Player source)
+    {
+        var center = source.Center.ToTileCoordinates();
+        var candidates = new List<(Point Cell, bool Place)>();
+        for (int x = center.X - Player.tileRangeX - 1; x <= center.X + Player.tileRangeX + 1; x++)
+        for (int y = center.Y - Player.tileRangeY - 1; y <= center.Y + Player.tileRangeY + 1; y++)
+        {
+            if (!source.IsInTileInteractionRange(x, y, TileReachCheckSettings.Simple)) continue;
+            var tile = Main.tile[x, y];
+            if (tile.HasUnactuatedTile && tile.TileType == TileID.MinecartTrack)
+                candidates.Add((new Point(x, y), false));
+            else if (!tile.HasTile && Reach.CanPlace(source, x, y))
+                candidates.Add((new Point(x, y), true));
+        }
+        var results = new List<JsonObject>();
+        foreach (var (cell, place) in candidates)
+        {
+            var walk = cell.X < center.X ? VanillaKeys.Left : cell.X > center.X ? VanillaKeys.Right : VanillaKeys.None;
+            var trial = Replay(worker, cell, walk, place);
+            if (!place || trial["placed"].GetValue<bool>() && trial["interacted"].GetValue<bool>()) results.Add(trial);
+        }
+        return results;
+    }
+
+    static JsonObject Replay(VanillaFrame.WorkerState worker, Point? anchor, VanillaKeys move, bool place = false, bool cancelHook = true)
+    {
+        var p = worker.Restore();
+        Main.netMode = NetmodeID.SinglePlayer;
+        Main.myPlayer = p.whoAmI;
+        var frames = new JsonArray();
+        void RecordFrame() => frames.Add(new JsonArray(p.Center.X, p.Center.Y, p.velocity.X, p.velocity.Y));
+        bool placed = false, interacted = false;
+        int placementFrames = 0;
+        if (anchor is Point point)
+        {
+            if (place && !Main.tile[point.X, point.Y].HasTile)
+            {
+                VanillaPrediction.Advance(p, VanillaKeys.None, 0, point);
+                placed = Main.tile[point.X, point.Y].HasUnactuatedTile
+                    && Main.tile[point.X, point.Y].TileType == TileID.MinecartTrack;
+                placementFrames = 1;
+                if (!placed) return new JsonObject { ["placed"] = false };
+                RecordFrame();
+            }
+            if ((!place || placed) && p.IsInTileInteractionRange(point.X, point.Y, TileReachCheckSettings.Simple))
+            {
+                Main.mouseRightRelease = p.releaseUseTile = p.tileInteractAttempted = true;
+                p.tileInteractionHappened = false;
+                p.TileInteractionsCheck(point.X, point.Y);
+                interacted = p.tileInteractionHappened;
+            }
+        }
+        var start = p.Center;
+        var before = p.velocity;
+        int jumpedAt = -1, hookAt = -1;
+        bool boarded = false, dismounted = false, boosted = false;
+        for (int frame = placementFrames; frame < 30; frame++)
+        {
+            var hook = JungleRailAscent.TrackHook(p);
+            if (hook != null && hookAt < 0) hookAt = frame;
+            bool jump = cancelHook && jumpedAt < 0 && hook != null && p.releaseJump && !p.Hitbox.Intersects(hook.Hitbox);
+            if (jump) jumpedAt = frame;
+            VanillaPrediction.Advance(p, jump ? move | VanillaKeys.Jump : move);
+            for (int i = 0; i < Main.projectile.Length; i++)
+                if (Main.projectile[i].active && Main.projectile[i].owner == p.whoAmI) Main.projectile[i].Update(i);
+            if (p.mount.Active && p.mount.Cart)
+            {
+                boarded = true;
+                p.mount.Dismount(p);
+                dismounted = !p.mount.Active;
+            }
+            if (jump && anchor is Point target)
+                boosted = JungleRailAscent.TrackHook(p) == null
+                    && Vector2.Dot(new Vector2(target.X * 16 + 8, target.Y * 16 + 8) - start, p.velocity - before) > 0;
+            RecordFrame();
+        }
+        return new JsonObject
+        {
+            ["anchor"] = anchor is Point track ? new JsonArray(track.X, track.Y) : null,
+            ["placed"] = placed, ["interacted"] = interacted, ["hook_frame"] = hookAt, ["jump_frame"] = jumpedAt,
+            ["boarded"] = boarded, ["dismounted"] = dismounted,
+            ["boosted"] = interacted && boosted && !boarded,
+            ["end"] = new JsonArray(p.Center.X, p.Center.Y), ["frames"] = frames
+        };
     }
 }
 
