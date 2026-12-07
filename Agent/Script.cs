@@ -327,7 +327,7 @@ public static class AgentScript
         tools.Add(new JsonObject { ["type"] = "function", ["function"] = new JsonObject
         {
             ["name"] = "combat_assess",
-            ["description"] = "只读观察附近敌怪、弹幕和武器。forecast:true配合context和destination后台推演移动，并提供可放置的掩体候选。只查掩体用fields:['cover_candidates']。所有移动在同一comparison_frames内比较伤害、直线目标距离变化、匀速威胁相交和射界；follow_route只预测已知控制段。safe_landing另检查换位动作的完整落地过程。act携combat_candidate引用表达移动与武器意图；宿主保持原动作运行，同时从当前位置重算该动作，通过校验后交接并逐帧检测偏离。follow_route组合用set_combat更新武器。",
+            ["description"] = "只读观察附近敌怪、弹幕和武器。forecast:true配合context和destination后台推演移动，并提供决策可比较的掩体候选。完整掩体列表用fields:['cover_candidates']。所有移动在同一comparison_frames内比较伤害、直线目标距离变化、匀速威胁相交和射界；follow_route只预测已知控制段。safe_landing另检查换位动作的完整落地过程。act携combat_candidate引用表达移动与武器意图；宿主保持原动作运行，同时从当前位置重算该动作，通过校验后交接并逐帧检测偏离。follow_route组合用set_combat更新武器。",
             ["parameters"] = new JsonObject { ["type"] = "object", ["properties"] = new JsonObject
                 { ["radius"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1, ["maximum"] = 60 },
                   ["fields"] = new JsonObject { ["type"] = "array", ["minItems"] = 1,
@@ -711,7 +711,8 @@ public static class AgentScript
                     budget.Token.ThrowIfCancellationRequested();
                     entry["elapsed_ms"] = clock.ElapsedMilliseconds - started;
                     entry["result"] = Clip(result, 800);
-                    if (result.Length > 256000) throw new InvalidOperationException("工具结果超过256000字符，请缩小查询范围。");
+                    if (result.Length > 256000)
+                        throw new InvalidOperationException($"{name}返回{result.Length}字符，超过256000字符，请缩小查询范围。");
                     try { JsonNode.Parse(result); return result; }
                     catch (System.Text.Json.JsonException) { return JsonValue.Create(result).ToJsonString(); }
                 }));

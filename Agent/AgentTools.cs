@@ -3292,7 +3292,7 @@ public static partial class AgentTools
                     if (Bool(args, "forecast"))
                     {
                         scene["forecast"] = CombatForecast.Poll(args, scene);
-                        scene["cover_candidates"] = CoverCandidates(Main.LocalPlayer);
+                        scene["cover_candidates"] = CoverCandidates(Main.LocalPlayer, 63);
                     }
                     return scene;
                 }, token)).ToJsonString();
@@ -6161,7 +6161,7 @@ public static partial class AgentTools
         return routes;
     }
 
-    static JsonArray CoverCandidates(Player player)
+    static JsonArray CoverCandidates(Player player, int limit = int.MaxValue)
     {
         if (player.dead || !ControlAllows(ControlBehavior.Placement, ControlChannels.ItemUse, delegated: true))
             return new JsonArray();
@@ -6203,8 +6203,8 @@ public static partial class AgentTools
                 {
                     if (!Fits(x, y) || !MazeWand.BlockAnchor(x, y)) continue;
                     float distance = Microsoft.Xna.Framework.Vector2.DistanceSquared(player.Center, new(x * 16 + 8, y * 16 + 8));
-                    int limit = Math.Min(item.stack, Math.Min(200, y - top + 1));
-                    for (int count = 1; count <= limit && Fits(x, y - count + 1); count++)
+                    int maxHeight = Math.Min(item.stack, Math.Min(200, y - top + 1));
+                    for (int count = 1; count <= maxHeight && Fits(x, y - count + 1); count++)
                     {
                         var option = new JsonObject {
                             ["id"] = $"cover_{x}_{y}_{count}_{item.type}",
@@ -6220,7 +6220,7 @@ public static partial class AgentTools
         }
         finally { player.selectedItem = previous; }
         return new JsonArray(enclosures.OrderBy(v => Int(v, "cost")).Select(v => (JsonNode)v)
-            .Concat(candidates.OrderBy(v => v.Distance).ThenBy(v => v.Count).Select(v => v.Option)).ToArray());
+            .Concat(candidates.OrderBy(v => v.Distance).ThenBy(v => v.Count).Select(v => v.Option)).Take(limit).ToArray());
     }
 
     static JsonObject CoverEnclosure(Item material, Microsoft.Xna.Framework.Rectangle body, NPC target, NPC[] nearby,
