@@ -240,8 +240,12 @@ public sealed class ScriptDecisionChannels
             {
                 description = $"Build cover · {cover["item_name"]} × {cover["cost"]}";
                 descriptionZh = $"建造掩护 · {cover["item_name"]} × {cover["cost"]}";
-                basis = $"Block threats on the {cover["side"]} side";
-                basisZh = $"遮挡 {cover["side"]} 侧的威胁";
+                (basis, basisZh) = cover["kind"]?.ToString() switch
+                {
+                    "shelter" => ("Enclose the player to recover", "围住玩家以便恢复"),
+                    "trap" => ("Enclose the selected enemy", "围住选中的敌怪"),
+                    _ => ("Build a barrier at the selected cells", "在选中的格子放置挡墙")
+                };
             }
             else if (Find(state["plans"], "id", choice) is { } plan)
             {
@@ -338,7 +342,8 @@ public sealed class ScriptDecisionChannels
             throw new ArgumentException("interval_ms和max_age_ms需要100..30000。");
         lock (gate)
         {
-            if (channels.TryGetValue(name, out var current) && (current.Context != context || !JsonNode.DeepEquals(current.Questions, questions)))
+            if (channels.TryGetValue(name, out var current) &&
+                (current.Context != context || name != "combat" && !JsonNode.DeepEquals(current.Questions, questions)))
             { Retire(current); channels.Remove(name); current = null; }
             if (current == null)
             {
@@ -380,6 +385,7 @@ public sealed class ScriptDecisionChannels
             {
                 var request = new JsonObject { ["state"] = args["state"].DeepClone(), ["questions"] = questions.DeepClone() };
                 current.Input = (JsonObject)request["state"].DeepClone();
+                current.Questions = (JsonObject)request["questions"].DeepClone();
                 current.Started = Stopwatch.GetTimestamp(); current.Sequence = ++sequence;
                 var lifetime = current.Lifetime.Token;
                 current.CompletedAt = 0;

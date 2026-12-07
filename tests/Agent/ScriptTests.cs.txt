@@ -1573,6 +1573,21 @@ static class ScriptTests
                 "cover generation discarded a partial wall or repeated completed cells");
             Terraria.Main.tile[50, 44].WallType = 64;
             Check(Includes(Read(), 50, 44, 1), "cover generation discarded an anchored overhead cell");
+            p.inventory[8].stack = 20;
+            p.velocity = default;
+            var slime = Terraria.Main.npc[0];
+            slime.aiStyle = Terraria.ID.NPCAIStyleID.Slime;
+            slime.noTileCollide = false;
+            slime.position = new(856, 780);
+            var enclosures = Read();
+            var shelter = enclosures.First(c => c["kind"]?.ToString() == "shelter");
+            var trap = enclosures.First(c => c["kind"]?.ToString() == "trap");
+            Check(shelter["cells"].AsArray().Any(cell => cell[1].GetValue<int>() == shelter["bounds"][1].GetValue<int>())
+                && trap["target"].GetValue<int>() == slime.whoAmI
+                && trap["bounds"][0].GetValue<int>() >= shelter["bounds"][2].GetValue<int>(),
+                "enclosure planning omitted the roof, trapped the wrong target or enclosed the player with the enemy");
+            slime.velocity.Y = -4;
+            Check(Read().All(c => c["kind"]?.ToString() != "trap"), "airborne enemy was offered as a grounded trap");
         }
         finally
         {
@@ -3106,6 +3121,33 @@ static class ScriptTests
         answered["input_state"]["x"] = -100;
         Check(channels.Poll(first, Judge)["input_state"]["x"].GetValue<int>() == 10,
             "script mutated retained decision evidence");
+        var combat = new ScriptDecisionChannels();
+        var combatStarted = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var combatAnswer = new TaskCompletionSource<JsonObject>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int combatCalls = 0;
+        Task<JsonObject> JudgeCombat(JsonObject _, CancellationToken token)
+        {
+            Interlocked.Increment(ref combatCalls);
+            combatStarted.TrySetResult(token);
+            return combatAnswer.Task.WaitAsync(token);
+        }
+        var oldCover = Request("combat");
+        combat.Poll(oldCover, JudgeCombat);
+        using var combatDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var combatToken = await combatStarted.Task.WaitAsync(combatDeadline.Token);
+        var movedCover = oldCover.DeepClone().AsObject();
+        movedCover["state"]["x"] = 20;
+        movedCover["questions"]["choice"]["criteria"].AsObject().Remove("retreat");
+        movedCover["questions"]["choice"]["criteria"]["hop"] = "Hop over the new obstacle";
+        for (int i = 0; i < 10; i++) combat.Poll(movedCover, JudgeCombat);
+        Check(combatCalls == 1 && !combatToken.IsCancellationRequested, "changing cover options restarted in-flight combat");
+        combatAnswer.SetResult(JsonNode.Parse("""{"answers":{"choice":{"choice":"retreat"}}}""").AsObject());
+        while (combat.CompletionVersion == 0) await Task.Delay(1, combatDeadline.Token);
+        var combatReply = combat.Poll(movedCover, JudgeCombat);
+        Check(combatReply["input_state"]["x"].GetValue<int>() == 10
+            && combatReply["result"]["answers"]["choice"]["choice"].ToString() == "retreat",
+            "combat reply lost the scene and options from its original request");
+        combat.Reset();
         first["interval_ms"] = 100;
         first["max_age_ms"] = 100;
         await Task.Delay(130);

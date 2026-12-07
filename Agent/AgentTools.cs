@@ -5948,6 +5948,44 @@ public static partial class AgentTools
         ["extra_jump_available"] = p.AnyExtraJumpUsable(), ["wing_time"] = p.wingTime
     };
 
+    sealed class EnemyObservation
+    {
+        internal ulong LastTick;
+        internal int Samples;
+        internal float MaxHorizontalSpeed, MaxAscentSpeed;
+        internal int HitProjectileType;
+    }
+
+    static int enemyObservationWorld;
+    static readonly Dictionary<int, EnemyObservation> enemyObservations = new();
+
+    static JsonObject ObserveEnemyBehavior(NPC enemy)
+    {
+        if (enemyObservationWorld != Main.worldID)
+        {
+            enemyObservationWorld = Main.worldID;
+            enemyObservations.Clear();
+        }
+        if (!enemyObservations.TryGetValue(enemy.type, out var observed))
+            enemyObservations[enemy.type] = observed = new EnemyObservation();
+        if (observed.Samples == 0 || observed.LastTick != Main.GameUpdateCount)
+        {
+            observed.Samples++;
+            observed.LastTick = Main.GameUpdateCount;
+            observed.MaxHorizontalSpeed = Math.Max(observed.MaxHorizontalSpeed, Math.Abs(enemy.velocity.X));
+            observed.MaxAscentSpeed = Math.Max(observed.MaxAscentSpeed, -enemy.velocity.Y);
+        }
+        if (LastDamage?["attacker"] is JsonObject attacker && Text(attacker, "via") == "projectile"
+            && Int(attacker, "npc_type", -1) == enemy.type)
+            observed.HitProjectileType = Int(LastDamage, "projectile_type", observed.HitProjectileType);
+        return new JsonObject {
+            ["engine_ai_style"] = enemy.aiStyle, ["sample_ticks"] = observed.Samples,
+            ["max_observed_horizontal_speed"] = observed.MaxHorizontalSpeed,
+            ["max_observed_ascent_speed"] = observed.MaxAscentSpeed,
+            ["confirmed_hit_projectile_type"] = observed.HitProjectileType > 0 ? observed.HitProjectileType : (int?)null
+        };
+    }
+
     internal static JsonObject CombatAssessment(int radius)
     {
         if (radius is < 1 or > 60) throw new ArgumentException("radius需要1..60格。");
@@ -6002,6 +6040,7 @@ public static partial class AgentTools
                     ["poison_on_hit_chance"] = jungleSpikePoisonChance
                 } : null,
                 ["ignores_tiles"] = n.noTileCollide, ["ignores_gravity"] = n.noGravity,
+                ["observed_behavior"] = ObserveEnemyBehavior(n),
                 ["name"] = Lang.GetNPCNameValue(n.type),
                 ["x"] = n.Center.X / 16, ["y"] = n.Center.Y / 16,
                 ["width_tiles"] = n.width / 16f, ["height_tiles"] = n.height / 16f,
@@ -6082,6 +6121,9 @@ public static partial class AgentTools
             return new JsonArray();
 
         var candidates = new List<(JsonObject Option, float Distance, int Count)>();
+        var enclosures = new List<JsonObject>();
+        var nearby = Main.npc.Where(n => n != null && n.active && !n.friendly && !n.townNPC && n.life > 0
+            && Microsoft.Xna.Framework.Vector2.DistanceSquared(n.Center, player.Center) <= 25 * 16 * 25 * 16).ToArray();
         var materials = player.inventory.Take(58).Select((item, slot) => (item, slot))
             .Where(v => !v.item.IsAir && v.item.stack > 0 && v.item.createTile >= 0
                 && Main.tileSolid[v.item.createTile] && !Main.tileSolidTop[v.item.createTile])
@@ -6101,6 +6143,14 @@ public static partial class AgentTools
                 bool Fits(int x, int y) => WorldGen.InWorld(x, y) && !Main.tile[x, y].HasTile
                     && !TacticalCoverProtected(x, y) && !Control.ForbiddenAt(ControlBehavior.Placement, x, y)
                     && !PlaceAction.BlockedByStationaryActor(item.type.ToString(), x, y);
+                bool CanFill(int x, int y) => x >= left && x <= right && y >= top && y <= bottom && Fits(x, y);
+                if (player.gravDir == 1 && player.velocity.Y == 0
+                    && CoverEnclosure(item, player.Hitbox, null, nearby, CanFill) is { } shelter)
+                    enclosures.Add(shelter);
+                foreach (var enemy in nearby.Where(n => !n.boss && !n.noGravity && !n.noTileCollide
+                    && n.aiStyle == NPCAIStyleID.Slime && n.velocity.Y == 0))
+                    if (CoverEnclosure(item, enemy.Hitbox, enemy, nearby, CanFill) is { } trap)
+                        enclosures.Add(trap);
 
                 for (int x = left; x <= right; x++)
                 for (int y = top; y <= bottom; y++)
@@ -6123,8 +6173,71 @@ public static partial class AgentTools
             }
         }
         finally { player.selectedItem = previous; }
-        return new JsonArray(candidates.OrderBy(v => v.Distance).ThenBy(v => v.Count)
-            .Select(v => (JsonNode)v.Option).ToArray());
+        return new JsonArray(enclosures.OrderBy(v => Int(v, "cost")).Select(v => (JsonNode)v)
+            .Concat(candidates.OrderBy(v => v.Distance).ThenBy(v => v.Count).Select(v => v.Option)).ToArray());
+    }
+
+    static JsonObject CoverEnclosure(Item material, Microsoft.Xna.Framework.Rectangle body, NPC target, NPC[] nearby,
+        Func<int, int, bool> canFill)
+    {
+        int nearLeft = body.Left / 16 - 1, nearRight = (body.Right - 1) / 16 + 1;
+        int nearTop = body.Top / 16 - 1, baseRow = (body.Bottom - 1) / 16 + 1;
+        bool Solid(int x, int y)
+        {
+            if (!WorldGen.InWorld(x, y)) return false;
+            var tile = Main.tile[x, y];
+            return tile.HasUnactuatedTile && Main.tileSolid[tile.TileType] && !Main.tileSolidTop[tile.TileType]
+                && !tile.IsHalfBlock && (int)tile.Slope == 0;
+        }
+        bool HasFloor(int x)
+        {
+            if (!WorldGen.InWorld(x, baseRow)) return false;
+            var tile = Main.tile[x, baseRow];
+            return tile.HasUnactuatedTile && (Main.tileSolid[tile.TileType] || Main.tileSolidTop[tile.TileType]);
+        }
+        if (!Enumerable.Range(nearLeft + 1, nearRight - nearLeft - 1).Any(HasFloor)) return null;
+
+        var frames = from left in Enumerable.Range(nearLeft - 2, 3)
+                     from right in Enumerable.Range(nearRight, 3)
+                     from top in Enumerable.Range(nearTop - 2, 3)
+                     from bottom in Enumerable.Range(baseRow, 3)
+                     orderby (right - left) + (bottom - top)
+                     select (left, right, top, bottom);
+        foreach (var (left, right, top, bottom) in frames)
+        {
+            var perimeter = new List<(int X, int Y)>();
+            for (int y = bottom; y >= top; y--)
+            for (int x = left; x <= right; x++)
+                if ((x == left || x == right || y == top || y == bottom) && !Solid(x, y))
+                    perimeter.Add((x, y));
+            if (perimeter.Count == 0 || perimeter.Count > material.stack
+                || perimeter.Any(cell => !canFill(cell.X, cell.Y))) continue;
+            var interior = new Microsoft.Xna.Framework.Rectangle((left + 1) * 16, (top + 1) * 16,
+                (right - left - 1) * 16, (bottom - top - 1) * 16);
+            if (target != null && interior.Intersects(Main.LocalPlayer.Hitbox)
+                || nearby.Any(n => n != target && !n.noTileCollide && interior.Intersects(n.Hitbox))) continue;
+
+            var ordered = new List<(int X, int Y)>();
+            while (perimeter.Count > 0)
+            {
+                int next = perimeter.FindIndex(cell => MazeWand.BlockAnchor(cell.X, cell.Y)
+                    || ordered.Any(built => Math.Abs(built.X - cell.X) + Math.Abs(built.Y - cell.Y) == 1));
+                if (next < 0) break;
+                ordered.Add(perimeter[next]);
+                perimeter.RemoveAt(next);
+            }
+            if (perimeter.Count != 0) continue;
+            string kind = target == null ? "shelter" : "trap";
+            return new JsonObject {
+                ["id"] = $"{kind}_{left}_{top}_{right}_{bottom}_{material.type}_{target?.whoAmI ?? -1}",
+                ["kind"] = kind, ["target"] = target?.whoAmI, ["target_type"] = target?.type,
+                ["item_name"] = material.Name, ["item"] = material.type.ToString(),
+                ["cost"] = ordered.Count, ["estimated_use_ticks"] = Math.Max(1, material.useTime) * ordered.Count,
+                ["bounds"] = new JsonArray(left, top, right, bottom),
+                ["cells"] = new JsonArray(ordered.Select(cell => (JsonNode)new JsonArray(cell.X, cell.Y)).ToArray())
+            };
+        }
+        return null;
     }
 
     static async Task<JsonObject> BuildBridge(JsonObject args, CancellationToken token)

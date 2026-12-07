@@ -1247,7 +1247,8 @@ public sealed class ScriptLibrary
               ...Object.fromEntries(plans.map(p=>[p.id,{movement:p.movement,weapon_type:p.weapon_type,
                 terrain_cover:coverChange(movements.find(m=>m.id===p.movement)),
                 ...(p.movement==='follow_route'?{effect:baselineAction}:{})}])),
-              ...Object.fromEntries(covers.map(p=>[p.id,'Build the placement listed under this id in state.covers.']))};
+              ...Object.fromEntries(covers.map(p=>[p.id,p.kind==='shelter'?'Close a shelter around the player.':
+                p.kind==='trap'?'Enclose the indicated grounded enemy.':'Build the barrier listed in state.covers.']))};
             const weapons=[...new Map(c.targets.flatMap(n=>n.weapons).map(
               ({line_or_reach_passed,estimated_damage_after_defense,estimated_damage_per_second,...w})=>[w.type,w])).values()];
             const threats={none:'No enemy is a material threat right now.',
@@ -1264,7 +1265,7 @@ public sealed class ScriptLibrary
                 control_contract:{movement_intention_max_age_ms:input.max_age_ms??2000,fresh_physics_before_each_execution:true},
                 movements,plans,covers},
               questions:{response:{type:'choice',instructions:
-                'Which immediate movement, weapon or cover construction best advances state.instruction given the current danger? Judge the enemies and shots by current HP, recent damage, healing cooldown, attack reach, expected damage after defense, terrain and retreat cost. An enemy can be dangerous before it fires. Each weapon plan lists reachable targets by who. Weapon type 0 uses automatic weapon selection. terrain_cover.gained and lost list enemies whose sight lines change compared with continuing. Weigh exposure, landing outcomes and task progress. Use the coordinates and build time in state.covers to judge whether a short barrier, closing an existing gap or a taller wall helps in time. Enemies may jump over or go around cover. Movement and weapon intent may continue within control_contract using fresh physics. fall_forecast uses its stated assumptions.',criteria},
+                'Which immediate movement, weapon or cover construction best advances state.instruction given the current danger? Judge HP, recent damage, healing cooldown, attack reach, damage after defense, terrain and retreat cost. Compare killing an enemy, trapping it, closing a shelter to recover, building a partial barrier, and avoiding it when offered. Use the placement cells and build time. A self shelter buys time against threats stopped by blocks but can trap the player with enemies that pass through tiles. Trap mobile enemies only if they are likely to stay inside during construction. Prefer finishing the fight or continuing the objective when safer or faster. Each weapon plan lists reachable targets by who. Weapon type 0 uses automatic weapon selection. terrain_cover.gained and lost describe changing enemy sight lines. Movement and weapon intent may continue within control_contract using fresh physics. fall_forecast uses its stated assumptions.',criteria},
                 threat:{type:'choice',instructions:
                   'How dangerous are the present enemies and shots if the player keeps doing the current task with current controls? Compare HP and healing cooldown with actual recent hits and estimated incoming damage, exposure, enemy HP and defense, mobility, and whether the available weapon can neutralize the threat in time. Use estimated_contact_damage and estimated_player_damage as HP loss per hit, including ranged_attack before a shot exists. contact_damage is the raw attack value. Consider repeated hits, poison_on_hit_chance and other effects independently of HP loss.',
                   criteria:{low:'Continuing is likely to cost little health or time.',
@@ -1324,7 +1325,34 @@ public sealed class ScriptLibrary
                 terrain:c.terrain?{origin:c.terrain.origin,rows:c.terrain.rows,legend:c.terrain.legend,player_bounds:c.terrain.player_bounds}:null,
                 selected_plan:plan,model_ms:r.result.elapsed_ms}}:null;
             let applied;
-            if(cover){
+            if(cover?.cells){
+              const inside=scene=>{
+                const [left,top,right,bottom]=cover.bounds;
+                const enemy=cover.kind==='trap'?scene.targets.find(n=>n.who===cover.target&&n.type===cover.target_type):null;
+                const player=scene.player;
+                const actor=cover.kind==='trap'?enemy&&{x:enemy.x-enemy.width_tiles/2,y:enemy.y-enemy.height_tiles/2,
+                  w:enemy.width_tiles,h:enemy.height_tiles}:player&&{x:player.pos.x/16,y:player.pos.y/16,
+                  w:player.size_pixels.width/16,h:player.size_pixels.height/16};
+                return actor&&actor.x>=left+1&&actor.x+actor.w<=right&&actor.y>=top+1&&actor.y+actor.h<=bottom;
+              };
+              if(!inside(c)) applied={error:'enclosure_occupant_moved'};
+              else{
+                const placed=[];
+                for(const [x,y] of cover.cells){
+                  const built=tool('place_at',{item:cover.item,x,y,n:1,preserve_for_action:true,local:true});
+                  const cell=built.cells?.[0];
+                  if(!built.ok||built.placed!==1||!cell?.verified||cell.world?.[0]!==x||cell.world?.[1]!==y){
+                    applied={error:built.error??'cover_not_verified',reason:built.outcome};
+                    break;
+                  }
+                  placed.push([x,y]);
+                }
+                if(!applied)applied=inside(tool('combat_assess',{radius:25}))
+                  ?{outcome:'cover_built'}:{error:'enclosure_occupant_escaped'};
+                applied.placed=placed;
+              }
+            }
+            else if(cover){
               const built=tool('place_at',cover.action);
               const verified=built.ok===true&&built.placed===cover.cost&&built.cells?.length===cover.cost
                 &&built.cells.every((cell,i)=>cell.verified===true&&cell.world?.[0]===cover.action.x
@@ -1341,7 +1369,7 @@ public sealed class ScriptLibrary
             if(applied.status==='combat_preparing')return {status:applied.status,request_id:r.request_id,intent,applied:false,agent_review:agentReview};
             print({...record,choice:r.result.answers.response.choice,action:applied.error??applied.outcome??'follow_route',applied:!applied.error,
               reason:applied.reason,decision_forecast_id:applied.decision_forecast_id,execution_forecast_id:applied.execution_forecast_id});
-            return {request_id:r.request_id,applied:!applied.error,choice,cover:cover?.id,outcome:applied.outcome,threat,priority_threat:priorityThreat,
+            return {request_id:r.request_id,applied:!applied.error,choice,cover:cover?.id,cover_kind:cover?.kind,placed:applied.placed,outcome:applied.outcome,threat,priority_threat:priorityThreat,
               weapon_type:plan?.weapon_type,error:applied.error??null,intent:applied.error&&!recheck(applied.error)?null:intent,
               agent_review:applied.outcome==='cover_built'&&attention==='terrain'?null:agentReview};
             """);
