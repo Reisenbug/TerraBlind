@@ -6268,6 +6268,11 @@ public static partial class AgentTools
             if (target != null && interior.Intersects(Main.LocalPlayer.Hitbox)
                 || nearby.Any(n => n != target && !n.noTileCollide && interior.Intersects(n.Hitbox))) continue;
 
+            if (target != null)
+            {
+                int nearWall = Main.LocalPlayer.Center.X < body.Center.X ? left : right;
+                perimeter = perimeter.OrderBy(cell => cell.Y == top ? 0 : cell.X == nearWall ? 1 : 2).ToList();
+            }
             var ordered = new List<(int X, int Y)>();
             while (perimeter.Count > 0)
             {
