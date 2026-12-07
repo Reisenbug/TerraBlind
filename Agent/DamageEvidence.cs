@@ -44,7 +44,10 @@ public class AgentDamageEvidence : ModPlayer
         {
             AgentTools.LastDamage["death_text"] = source.GetDeathText(Player.name).ToString();
             AgentTools.LastDeath = (JsonObject)AgentTools.LastDamage.DeepClone();
+            AgentTools.LastProjectileDamage = null;
         }
+        else if (AgentTools.LastDamage["attacker"]?["via"]?.ToString() == "projectile")
+            AgentTools.LastProjectileDamage = AgentTools.LastDamage;
         DiagLog.Write("[agent_damage] " + AgentTools.LastDamage.ToJsonString());
         DiagLog.Write("[agent_damage_terrain] " + TerrainInspection.Read(12, Player).ToJsonString());
     }

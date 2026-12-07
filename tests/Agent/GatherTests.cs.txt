@@ -913,6 +913,8 @@ static class GatherTests
         var p = Main.LocalPlayer;
         var oldNpcs = Main.npc; var oldShots = Main.projectile; var oldWeapon = p.inventory[0];
         int oldSlot = p.selectedItem; var oldVelocity = p.velocity; bool oldDodge = AgentPermissions.Dodge;
+        var oldDamage = AgentTools.LastDamage; var oldProjectile = AgentTools.LastProjectileDamage;
+        int oldLife = p.statLife; var oldTick = Main.GameUpdateCount;
         bool hadSample = Terraria.ID.ContentSamples.ProjectilesByType.TryGetValue(77, out var oldSample);
         try
         {
@@ -939,11 +941,24 @@ static class GatherTests
             Terraria.ID.ContentSamples.ProjectilesByType[77].tileCollide = false;
             FightCoordinator.Tick(p);
             Check(p.controlUseItem, "wall-passing projectile was incorrectly blocked by line-of-sight guard");
+
+            Terraria.ID.ContentSamples.ProjectilesByType[77].tileCollide = true;
+            p.statLife = 15; Main.GameUpdateCount = 7017;
+            AgentTools.LastProjectileDamage = new JsonObject { ["kind"] = "hurt", ["tick"] = 6852L,
+                ["player_slot"] = p.whoAmI, ["damage"] = 30d, ["projectile_type"] = 77,
+                ["attacker"] = new JsonObject { ["npc_index"] = 0, ["npc_type"] = target.type, ["via"] = "projectile" } };
+            AgentTools.LastDamage = new JsonObject { ["kind"] = "hurt", ["tick"] = 6965L, ["damage"] = 29d,
+                ["attacker"] = new JsonObject { ["npc_index"] = 1, ["via"] = "contact" } };
+            Check(FightCoordinator.ProjectilePressure(p).Source == target, "contact damage erased a still-lethal shooter");
+            Main.GameUpdateCount = 7153;
+            Check(FightCoordinator.ProjectilePressure(p).Source == null, "expired projectile pressure held the route");
         }
         finally
         {
             FightCoordinator.Stop(); Main.npc = oldNpcs; Main.projectile = oldShots;
             p.inventory[0] = oldWeapon; p.selectedItem = oldSlot; p.velocity = oldVelocity;
+            p.statLife = oldLife; Main.GameUpdateCount = oldTick;
+            AgentTools.LastDamage = oldDamage; AgentTools.LastProjectileDamage = oldProjectile;
             AgentPermissions.Dodge = oldDodge; Collision.LineTest = null; p.controlUseItem = false;
             if (hadSample) Terraria.ID.ContentSamples.ProjectilesByType[77] = oldSample;
             else Terraria.ID.ContentSamples.ProjectilesByType.Remove(77);

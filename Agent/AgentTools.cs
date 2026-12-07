@@ -1685,7 +1685,7 @@ public static partial class AgentTools
     internal static readonly AgentRecovery Recovery = new();
     internal static readonly AgentControlPolicy Control = new();
     internal static readonly AgentControlSession ControlSession = new(Control);
-    internal static JsonObject LastDamage, LastDeath, LastContactEscape, LastAutomaticHeal;
+    internal static JsonObject LastDamage, LastProjectileDamage, LastDeath, LastContactEscape, LastAutomaticHeal;
     internal static bool ContactEscapeActive;
     internal static bool AllowTaskRecall { get; private set; } = true;
 
@@ -6022,9 +6022,8 @@ public static partial class AgentTools
             }
             observed.MaxHorizontalSpeed = Math.Max(observed.MaxHorizontalSpeed, Math.Abs(enemy.velocity.X));
             observed.MaxAscentSpeed = Math.Max(observed.MaxAscentSpeed, -enemy.velocity.Y);
-            if (LastDamage?["attacker"] is JsonObject attacker && Text(attacker, "via") == "projectile"
-                && Int(attacker, "npc_type", -1) == enemy.type)
-                observed.HitProjectileType = Int(LastDamage, "projectile_type", observed.HitProjectileType);
+            if (LastProjectileDamage?["attacker"] is JsonObject attacker && Int(attacker, "npc_type", -1) == enemy.type)
+                observed.HitProjectileType = Int(LastProjectileDamage, "projectile_type", observed.HitProjectileType);
             return new JsonObject {
                 ["engine_ai_style"] = enemy.aiStyle, ["sample_ticks"] = observed.Samples, ["ascent_samples"] = observed.AscentSamples,
                 ["max_observed_horizontal_speed"] = observed.MaxHorizontalSpeed,

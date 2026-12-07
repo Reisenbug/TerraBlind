@@ -123,8 +123,8 @@ namespace TerraBlind
 
         internal static (NPC Source, double Damage) ProjectilePressure(Player player)
         {
-            var hit = AgentTools.LastDamage;
-            if (hit?["kind"]?.ToString() != "hurt" || hit["attacker"]?["via"]?.ToString() != "projectile") return default;
+            var hit = AgentTools.LastProjectileDamage;
+            if (hit?["player_slot"]?.GetValue<int>() != player.whoAmI) return default;
             long age = (long)Main.GameUpdateCount - hit["tick"].GetValue<long>();
             double damage = hit["damage"].GetValue<double>();
             if (age is < 0 or > 300 || damage <= 0 || player.statLife > 2 * damage) return default;

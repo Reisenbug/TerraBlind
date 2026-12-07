@@ -259,7 +259,7 @@ public class NativeAgent : ModSystem
         else if (!hostedConversations.TryGetValue(player, out _conversation))
             hostedConversations.Add(player, _conversation = new AgentConversation(_http));
         hostedActor = player;
-        AgentTools.LastDamage = AgentTools.LastDeath = null;
+        AgentTools.LastDamage = AgentTools.LastProjectileDamage = AgentTools.LastDeath = null;
     }
 
     void RemoveQueuedTasks(Player player)
@@ -1610,7 +1610,7 @@ public class NativeAgent : ModSystem
         AgentTools.Control.ReplaceHousing(Array.Empty<(int, int, int, int)>());
         AgentTools.ClearHousingConstruction();
         AgentTools.ControlSession.Reset();
-        AgentTools.LastDamage = AgentTools.LastDeath = AgentTools.LastContactEscape = AgentTools.LastAutomaticHeal = null;
+        AgentTools.LastDamage = AgentTools.LastProjectileDamage = AgentTools.LastDeath = AgentTools.LastContactEscape = AgentTools.LastAutomaticHeal = null;
         AgentTools.ContactEscapeActive = false;
         CombatLoadout.SetPreference(0, 0, false);
         AgentTaskEvidence.Reset();
