@@ -1200,6 +1200,7 @@ public sealed class ScriptLibrary
             const f=c.forecast;
             const movements=(f.movements??[]).map(({engine_ms,roundtrip_ms,queue_ms,...m})=>m);
             const baseline=movements.find(m=>m.id==='follow_route');
+            const coastFallback=f.prefix_source==='released_input_fallback';
             const terrainTargets=new Set(c.targets.filter(n=>n.contact_damage>0&&!n.ignores_tiles).map(n=>n.who));
             const coverChange=m=>{
               const gained=[],lost=[];
@@ -1219,13 +1220,13 @@ public sealed class ScriptLibrary
               const cover=coverChange(m);
               return m.damage<baseline.damage||m.hurt_events.length<baseline.hurt_events.length||overlap(baseline)-overlap(m)>=2
                 ||cover.gained.length>cover.lost.length
-                ||f.prefix_source!=='idle_inputs'&&m.route_progress_tiles-baseline.route_progress_tiles>=1.5;
+                ||!coastFallback&&f.prefix_source!=='idle_inputs'&&m.route_progress_tiles-baseline.route_progress_tiles>=1.5;
             };
             const plans=f.status==='ready'?f.plans.filter(p=>p.movement==='follow_route'||usefulMove(p.movement)):[];
             const move=(plan,forecast)=>tool('act',{steps:[{keys:['right'],until:{frames:1}}],combat_candidate:{
               context:input.context,forecast_id:forecast,plan_id:plan.id}});
             const recheck=error=>['combat_candidate_changed','combat_candidate_expired','combat_handoff_window_closed'].includes(error);
-            if(!c.boss_present&&baseline?.comparison_complete&&baseline.damage>=c.player.hp){
+            if(!c.boss_present&&!coastFallback&&baseline?.comparison_complete&&baseline.damage>=c.player.hp){
               const escape=plans.filter(p=>p.movement!=='follow_route').map(p=>({plan:p,
                 damage:movements.find(m=>m.id===p.movement).damage}))
                 .filter(p=>p.damage<c.player.hp)
@@ -1248,7 +1249,9 @@ public sealed class ScriptLibrary
               ?tool('inventory_review').inventory.find(item=>item.pick>0):null;
             const covers=coverOptions.filter(cover=>!input.recover_in_shelter||cover.kind!=='shelter'||pick&&cover.exits?.length)
               .slice(0,Math.max(0,63-plans.length));
-            const baselineAction=f.prefix_source==='idle_inputs'
+            const baselineAction=coastFallback
+              ?'Continue the current action. The comparison baseline models only known inputs followed by releasing movement; actual navigation after those inputs is unknown.'
+              :f.prefix_source==='idle_inputs'
               ?'No movement input in the sampled baseline. Selecting this only keeps or changes the weapon.'
               :'Keep the movement input observed in the sampled baseline.';
             if(c.boss_present||plans.length+covers.length<1) return {status:f.status,reason:f.reason};
@@ -1275,7 +1278,7 @@ public sealed class ScriptLibrary
                 control_contract:{movement_intention_max_age_ms:input.max_age_ms??2000,fresh_physics_before_each_execution:true},
                 movements,plans,covers,healing_items:recovery,threats_pass_through_cover:threatsPassThroughCover},
               questions:{response:{type:'choice',instructions:
-                'Which immediate movement, weapon or cover construction best advances state.instruction given the current danger? Judge HP, recent damage, healing cooldown, attack reach, damage after defense, terrain and retreat cost. Compare killing an enemy, trapping it, closing a shelter to recover, building a partial barrier, and avoiding it when offered. When threats_pass_through_cover is true, the current attackers can reach the player through new walls. Favor a reachable attack or a movement that creates separation. Use the placement cells and build time. Trap mobile enemies only if they are likely to stay inside during construction. Prefer finishing the fight or continuing the objective when safer or faster. Each weapon plan lists reachable targets by who. Weapon type 0 uses automatic weapon selection. terrain_cover.gained and lost describe changing enemy sight lines. Movement and weapon intent may continue within control_contract using fresh physics. fall_forecast uses its stated assumptions.',criteria},
+                'Choose what best advances the task now. Compare HP, recent hits, healing cooldown, weapon reach, damage after defense, sight lines and retreat cost. A wall cannot stop a threat that passes through it. Compare separation, an attack, a wall, a shelter to heal, and a trap. Account for build time and whether a moving enemy will stay inside. Continue when safer or faster. Plans identify reachable targets by who, weapon 0 is automatic. Check fall_forecast assumptions.',criteria},
                 threat:{type:'choice',instructions:
                   'How dangerous are the present enemies and shots if the player keeps doing the current task with current controls? Compare HP and healing cooldown with actual recent hits and estimated incoming damage, exposure, enemy HP and defense, mobility, and whether the available weapon can neutralize the threat in time. Use estimated_contact_damage and estimated_player_damage as HP loss per hit, including ranged_attack before a shot exists. contact_damage is the raw attack value. Consider repeated hits, poison_on_hit_chance and other effects independently of HP loss.',
                   criteria:{low:'Continuing is likely to cost little health or time.',

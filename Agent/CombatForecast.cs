@@ -119,12 +119,11 @@ public sealed class CombatForecast : ModSystem
             var walk = StateSpacePlanner.PeekWalkIntent();
             if (prefix.Length < 6 && walk != null)
                 prefix = Enumerable.Repeat(walk.Value.Direction > 0 ? 2 : 1, requestedPrefix).ToArray();
-            if (prefix.Length == 0 && !RecedingNav.Active && !ActExecutor.IsActive)
-                prefix = new int[24];
+            int recordedPrefixLength = prefix.Length;
+            bool coastFallback = recordedPrefixLength < 6;
+            if (coastFallback) Array.Resize(ref prefix, 24);
             if (!VanillaNavigationDemo.Instance.WorkerReady)
                 unavailable = new JsonObject { ["status"] = "unavailable", ["reason"] = "worker_warming" };
-            else if (prefix.Length < 6)
-                unavailable = new JsonObject { ["status"] = "unavailable", ["reason"] = "queued_movement_too_short", ["known_frames"] = prefix.Length };
             else
             {
                 try
@@ -137,11 +136,12 @@ public sealed class CombatForecast : ModSystem
                     long id = ++sequence, tick = (long)Main.GameUpdateCount;
                     var frozen = scene.DeepClone().AsObject();
                     var goal = destination.DeepClone().AsObject();
-                    int handoff = args["route_handoff"]?.GetValue<bool>() == true ? Math.Min(16, prefix.Length) : 0;
+                    int handoff = !coastFallback && args["route_handoff"]?.GetValue<bool>() == true ? Math.Min(16, prefix.Length) : 0;
                     unavailable = null;
                     pending = new Forecast(id, tick, snapshot, frozen, prefix, goal,
                         Generate(id, tick, snapshot, frozen, prefix, goal, walk, NeedsLavaCoastCheck(player),
-                            Stopwatch.GetElapsedTime(started).TotalMilliseconds, lifetime.Token, handoffFrames: handoff),
+                            Stopwatch.GetElapsedTime(started).TotalMilliseconds, lifetime.Token, handoffFrames: handoff,
+                            fallbackKnownFrames: coastFallback ? recordedPrefixLength : null),
                         VanillaPrediction.Observe(player, false), handoff);
                     var submitted = pending;
                     _ = submitted.Work.ContinueWith(_ =>
@@ -248,7 +248,7 @@ public sealed class CombatForecast : ModSystem
     static async Task<JsonObject> Generate(long id, long tick, JsonObject snapshot, JsonObject scene, int[] prefix,
         JsonObject destination, (int Direction, float TargetX, float ArrivalPixels)? walk, bool nearLava,
         double captureMs, CancellationToken token,
-        string executionName = null, int handoffFrames = 0)
+        string executionName = null, int handoffFrames = 0, int? fallbackKnownFrames = null)
     {
         var clock = Stopwatch.StartNew();
         var movements = new JsonArray();
@@ -316,10 +316,11 @@ public sealed class CombatForecast : ModSystem
                 var target = n.DeepClone().AsObject(); target.Remove("weapons"); return (JsonNode)target; }).ToArray()),
             ["sample_projectiles"] = scene["projectiles"].DeepClone(),
             ["snapshot_area"] = snapshot["area"].DeepClone(),
-            ["prefix_source"] = walk != null ? "closed_loop_walk_intent" : prefix.All(k => k == 0) ? "idle_inputs" : "queued_controls",
+            ["prefix_source"] = fallbackKnownFrames.HasValue ? "released_input_fallback" : walk != null ? "closed_loop_walk_intent"
+                : prefix.All(k => k == 0) ? "idle_inputs" : "queued_controls",
             ["walk_intent"] = walk == null ? null : new JsonObject { ["direction"] = walk.Value.Direction,
                 ["target_x_pixels"] = walk.Value.TargetX, ["arrival_pixels"] = walk.Value.ArrivalPixels },
-            ["known_route_frames"] = prefix.Length, ["capture_ms"] = captureMs, ["compute_ms"] = clock.Elapsed.TotalMilliseconds,
+            ["known_route_frames"] = fallbackKnownFrames ?? prefix.Length, ["capture_ms"] = captureMs, ["compute_ms"] = clock.Elapsed.TotalMilliseconds,
             ["handoff_frames"] = handoffFrames,
             ["lava_coast_check"] = nearLava,
             ["known_route_controls"] = new JsonArray(prefix.Select(k => (JsonNode)JsonValue.Create(k)).ToArray()),
@@ -329,7 +330,7 @@ public sealed class CombatForecast : ModSystem
             ["batch_roundtrip_ms"] = batch["roundtrip_ms"]?.DeepClone(), ["batch_queue_ms"] = batch["queue_ms"]?.DeepClone(),
             ["movements"] = movements,
             ["scope"] = execution ? "Fresh execution proof: observed movement prefix, selected input for 24 frames, then release until landing or until settled on ground near lava."
-                : "All comparison metrics cover the same comparison_frames starting now, bounded by known route inputs and handoff_frames+24. Baseline replays queued keys or the current walk intent until its arrival threshold; later navigation is unknown. With no navigation, the idle baseline assumes released movement; live reflex inputs may differ. Alternatives first replay handoff_frames route inputs, then their input for 24 frames; safe_landing checks the longer landing continuation. Fresh execution proof reserves its movement prefix. damage includes ongoing health decay; hurt_events records new native hurts. Entity motion is a constant-velocity hypothesis." };
+                : "All comparison metrics cover the same comparison_frames starting now, bounded by known route inputs and handoff_frames+24. Baseline replays queued keys or the current walk intent until its arrival threshold; later navigation is unknown. The released-input fallback replays any short known prefix, then assumes released movement. Alternatives first replay handoff_frames route inputs, then their input for 24 frames; safe_landing checks the longer landing continuation. Fresh execution proof checks live state before applying. damage includes ongoing health decay; hurt_events records new native hurts. Entity motion is a constant-velocity hypothesis." };
     }
 
     internal static (int Frame, string Reason) EvaluateLanding(JsonObject branch, int initialHp, int minimum)
@@ -539,10 +540,8 @@ public sealed class CombatForecast : ModSystem
                 var walk = StateSpacePlanner.PeekWalkIntent();
                 int[] prefix = StateSpacePlanner.PeekMovementControls(12);
                 if (prefix.Length < 6 && walk != null) prefix = Enumerable.Repeat(walk.Value.Direction > 0 ? 2 : 1, 12).ToArray();
-                if (prefix.Length == 0 && !RecedingNav.Active) prefix = new int[12];
-                if (prefix.Length == 0) return (Job: (Forecast)null,
-                    Error: new JsonObject { ["error"] = "combat_candidate_no_handoff_prefix",
-                        ["observed"] = VanillaPrediction.Observe(player, false) });
+                int recordedPrefixLength = prefix.Length;
+                if (recordedPrefixLength < 6) Array.Resize(ref prefix, 12);
                 try
                 {
                     long captureStarted = Stopwatch.GetTimestamp();
@@ -555,7 +554,8 @@ public sealed class CombatForecast : ModSystem
                     refreshLifetime = CancellationTokenSource.CreateLinkedTokenSource(token, lifetime.Token);
                     var job = new Forecast(freshId, tick, snapshot, scene, prefix, original.Destination,
                         Generate(freshId, tick, snapshot, scene, prefix, original.Destination, walk, NeedsLavaCoastCheck(player),
-                            Stopwatch.GetElapsedTime(captureStarted).TotalMilliseconds, refreshLifetime.Token, plan["movement"].ToString()), anchor);
+                            Stopwatch.GetElapsedTime(captureStarted).TotalMilliseconds, refreshLifetime.Token, plan["movement"].ToString(),
+                            fallbackKnownFrames: recordedPrefixLength < 6 ? recordedPrefixLength : null), anchor);
                     reservedUntilTick = tick + prefix.Length;
                     return (Job: job, Error: (JsonObject)null);
                 }
