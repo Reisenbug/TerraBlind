@@ -4408,6 +4408,21 @@ static class ScriptTests
                 && crystalCollections == 5 && crystals == 0 && uses == 7,
                 "crystal recovery must resume from inventory and health without repeating pickup or consumption");
             Console.WriteLine("PASS: crystal skill resumes after pickup or consumption without replaying verified effects");
+            int observations = 0;
+            var longCrystalRun = await AgentScript.Run("""
+                for(let i=0;i<130;i++) tool('get_state',{fields:['permanent_max_health']});
+                return 'finished';
+                """, 30, (_, _) => { }, (_, _, _) =>
+                    Task.FromResult(++observations <= 50 ? "{\"permanent_max_health\":200}" : "{\"permanent_max_health\":220}"),
+                _ => Task.CompletedTask, default);
+            Check(longCrystalRun["ok"].GetValue<bool>() && longCrystalRun["tool_calls"].GetValue<int>() == 130,
+                "verified permanent health growth must keep a productive script running beyond 100 total calls");
+            var stalledCrystalRun = await AgentScript.Run("""
+                for(let i=0;i<130;i++) tool('get_state',{fields:['permanent_max_health']});
+                """, 30, (_, _) => { }, (_, _, _) => Task.FromResult("{\"permanent_max_health\":220}"),
+                _ => Task.CompletedTask, default);
+            Check(!stalledCrystalRun["ok"].GetValue<bool>() && stalledCrystalRun["tool_calls"].GetValue<int>() == 100,
+                "repeated observations of identical health must not renew the tool budget");
             foreach (string source in new[] { "", ",gather_args:{targets:[{item_type:29,count:1,tile_names:['LifeCrystal']}]}" })
             {
                 health = 200;

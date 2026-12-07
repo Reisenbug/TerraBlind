@@ -493,7 +493,7 @@ public static class AgentScript
         + "按库存补足数量的采集在step外执行。先查实际库存，未达标才调用gather或采集skill；受阻返回含原句柄和失败原因的结构化结果，恢复后重新查库存与剩余量。step用于需要跨段保存的独立效果，核验后才保存。"
         + "player.biome_flags是原生群系独立标志，多个可同时为true；player.biome保留旧显示名称，判定混合群系用biome_flags，ground_tiles给出脚下实际方块坐标和类型。"
         + "\n程序与技能：script_program list/get查询现有技能和runtime证据，save/patch修订同一程序，用program、expected_revision、workflow执行。"
-        + "skill(name,expected_revision,input,key)读input，共享tool/print/step与100次工具预算；稳定key隔离本次调用的step，不同目标用不同key。启动时固定版本，新版下一段生效。skill_calls记录实际版本、哈希、参数、耗时；returned表示函数返回，完成另行验收。"
+        + "skill(name,expected_revision,input,key)读input，共享tool/print/step与100次工具预算；get_state确认永久血量创新高后刷新主脚本预算。稳定key隔离本次调用的step，不同目标用不同key。启动时固定版本，新版下一段生效。skill_calls记录实际版本、哈希、参数、耗时；returned表示函数返回，完成另行验收。"
         + "\n导航：find_biome给群系方向和大致位置；实际路线结合当前位置与特殊知识。地下丛林使用find_descent/descent_route查证的高效主道。entrance是入口，line是路线形状。按任务选择有用途的目的地，例如入口、天然通道转折处或已确认的采集区。进入某个群系或深度层即可推进时，用navigate_until结合get_state的depth和player.biome_flags，到达条件后直接接下一动作。采集目标由gather验证可操作范围；逐格移动、挖掘、搭桥交给执行器。"
         + "\n前期找生命水晶优先用early_descent看天然洞路和沿路stops。按可达性和路线取得成本选采集区，进洞后逐段扫描并顺路采集。gather报告目标无路线或无进展时，换天然通道或采集区；直接对同一水晶调用允许挖掘的nav_to会打穿地形。死亡后从复活位置重新比较尚未完成的资源区，保留已消耗水晶和已取得材料。"
         + "\n采集已定位的方块时，用gather指定实际tile_names和目标附近的source_area，让工具接近、挖掘并核对库存。若直接用use_item挖已知坐标，设置strict:true，并核对实际移除的坐标、方块类型及拾取结果。"
@@ -549,6 +549,7 @@ public static class AgentScript
         var skills = (programs ?? new JsonArray()).ToDictionary(p => p["name"].ToString(), p => p.AsObject());
         int calls = 0;
         int mainCalls = 0, handlerCalls = 0, reactionCount = 0;
+        int? highestPermanentHealth = null;
         int mainSkillCalls = 0, handlerSkillCalls = 0;
         ScriptProgress handlerProgress = null;
         Reactions session = null;
@@ -686,6 +687,14 @@ public static class AgentScript
                     catch (System.Text.Json.JsonException) { }
                     if (toolResult != null)
                     {
+                        if (!reactions.Handling && name == "get_state"
+                            && toolResult["permanent_max_health"] is JsonValue healthValue
+                            && healthValue.TryGetValue<int>(out int health))
+                        {
+                            if (health > highestPermanentHealth) mainCalls = 0;
+                            if (highestPermanentHealth == null || health > highestPermanentHealth)
+                                highestPermanentHealth = health;
+                        }
                         if (ScriptProgress.Failed(toolResult))
                         {
                             var facts = new JsonObject();
