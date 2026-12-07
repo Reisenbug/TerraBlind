@@ -733,6 +733,7 @@ namespace TerraBlind
                 // 局部坐标就全偏一格。收到半格,并且要求真落地。
                 if (AlreadyAtDestination(p))
                 {
+                    if (_mode == Mode.Stand && NavigationGrapple.ReleaseForGroundAlignment(p)) return;
                     DiagLog.Write($"[recede] reached goal mode={_mode} goal=({_goalWx},{_goalWy}) dx={cx - gx:0.#} dy={fy - gy:0.#} body=({ActExecutor.OriginCx(p)},{ActExecutor.OriginCy(p)})");
                     LastStop = "done"; Stop(); Chatter.Say("[TerraBlind] receding nav done"); return;
                 }
@@ -740,14 +741,17 @@ namespace TerraBlind
                 if (_mode == Mode.Stand && !VanillaNavBridge.Enabled && !_standAlignmentTried && p.velocity.Y == 0f
                     && System.MathF.Abs(fy - gy) <= StandDistPx
                     && System.MathF.Abs(cx - gx) <= 16f
-                    && VanillaContactRegion.ConnectedSupport(p.position, standTarget, p.width, p.height)
-                    && SettleAt.Start(_goalWx, out _))
+                    && VanillaContactRegion.ConnectedSupport(p.position, standTarget, p.width, p.height))
                 {
-                    InterruptForRecovery();
-                    if (VanillaNavigationDemo.Instance.NavigationOwned) VanillaNavigationDemo.Instance.Stop();
-                    _braking = _standAlignmentTried = true;
-                    DiagLog.Write($"[recede] align with stand goal=({_goalWx},{_goalWy}) dx={cx - gx:0.##} dy={fy - gy:0.##}");
-                    return;
+                    if (NavigationGrapple.ReleaseForGroundAlignment(p)) return;
+                    if (p.grapCount == 0 && SettleAt.Start(_goalWx, out _))
+                    {
+                        InterruptForRecovery();
+                        if (VanillaNavigationDemo.Instance.NavigationOwned) VanillaNavigationDemo.Instance.Stop();
+                        _braking = _standAlignmentTried = true;
+                        DiagLog.Write($"[recede] align with stand goal=({_goalWx},{_goalWy}) dx={cx - gx:0.##} dy={fy - gy:0.##}");
+                        return;
+                    }
                 }
             }
 

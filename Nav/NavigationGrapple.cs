@@ -51,9 +51,53 @@ internal static partial class NavigationGrapple
         internal Vector2 NextHoldPosition;
         internal ulong ShotAt, Deadline, ReleasedAt;
         internal int ProjectileIndex = -1, ProjectileIdentity;
+        internal HookAttempt Attempt;
     }
 
     static Pull active;
+    readonly record struct HookAttempt(int Player, int Type, Point Launch, Point Anchor, int Direction, int Vertical);
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<HookAttempt, (object World, int Terrain)> failedShots = new();
+
+    static HookAttempt AttemptAt(Player player, int type, Vector2 center, Point anchor, float vx, float vy)
+        => new(player.whoAmI, type, center.ToTileCoordinates(), anchor, Math.Sign(vx), Math.Sign(vy));
+
+    static bool FailedShot(Player player, int type, Vector2 center, Point anchor, float vx, float vy)
+    {
+        var attempt = AttemptAt(player, type, center, anchor, vx, vy);
+        return failedShots.TryGetValue(attempt, out var failure)
+            && ReferenceEquals(Main.ActiveWorldFileData, failure.World)
+            && ShotTerrain(attempt) == failure.Terrain;
+    }
+
+    static int ShotTerrain(HookAttempt attempt)
+    {
+        var hash = new HashCode();
+        var start = attempt.Launch.ToVector2() * 16 + new Vector2(8, 8);
+        var end = AnchorCenter(attempt.Anchor);
+        int samples = Math.Max(1, (int)Math.Ceiling(Vector2.Distance(start, end) / 8));
+        for (int i = 0; i <= samples; i++)
+        {
+            var cell = Vector2.Lerp(start, end, i / (float)samples).ToTileCoordinates();
+            for (int y = cell.Y - 1; y <= cell.Y + 1; y++)
+            for (int x = cell.X - 1; x <= cell.X + 1; x++)
+            {
+                if (!WorldGen.InWorld(x, y)) continue;
+                var tile = Main.tile[x, y];
+                hash.Add(tile.HasUnactuatedTile);
+                if (tile.HasUnactuatedTile) { hash.Add(tile.TileType); hash.Add(tile.Slope); hash.Add(tile.IsHalfBlock); }
+            }
+        }
+        return hash.ToHashCode();
+    }
+
+    static void NoteFailedShot(Pull pull, string reason)
+    {
+        if (pull.FallCatch || Main.ActiveWorldFileData is not { } world) return;
+        if (failedShots.Count >= 64)
+            foreach (var key in failedShots.Keys) { failedShots.TryRemove(key, out _); break; }
+        failedShots[pull.Attempt] = (world, ShotTerrain(pull.Attempt));
+        DiagLog.Write($"[nav-grapple-feedback] reason={reason} launch={pull.Attempt.Launch} anchor={pull.Anchor}");
+    }
     static readonly HashSet<Point> attemptedAnchors = new();
     static ulong nextSearch;
     sealed class BodySafetyMemo : IDisposable
@@ -79,6 +123,18 @@ internal static partial class NavigationGrapple
     internal static bool PlannedActive => active?.Planned == true;
     internal static bool Holding => active?.Holding == true;
     internal static bool PlannedReleased { get; private set; }
+
+    internal static bool ReleaseForGroundAlignment(Player player)
+    {
+        if (active is not { ReleasedAt: 0 } pull || pull.Player != player || player.grapCount == 0
+            || OwnedProjectile(pull)?.ai[0] != 2) return false;
+        pull.HoldAnchor = false;
+        pull.Holding = false;
+        pull.PullFrames = 0;
+        pull.Next = null;
+        DiagLog.Write($"[nav-grapple] state=release_for_stand anchor={pull.Anchor}");
+        return true;
+    }
 
     internal static Item EquippedHook(Player player)
     {
@@ -272,7 +328,7 @@ internal static partial class NavigationGrapple
         foreach (var (anchor, aim, time) in anchors)
         {
             if (yieldBetweenFrames?.Invoke() == true) yield return default;
-            if (anchor == attached || !tested.Add(anchor)) continue;
+            if (anchor == attached || !tested.Add(anchor) || FailedShot(player, item.shoot, center, anchor, start.Vx, start.Vy)) continue;
             var anchorCenter = AnchorCenter(anchor);
             if (hangOnly && anchorCenter.Y >= center.Y) continue;
             if (time > flight.Count) continue;
@@ -480,6 +536,7 @@ internal static partial class NavigationGrapple
             WaitForApex = movement.WaitForApex,
             HoldPosition = holdPosition,
             Aim = movement.Aim,
+            Attempt = AttemptAt(player, movement.Type, player.Center, movement.Anchor, player.velocity.X, player.velocity.Y),
             Deadline = Main.GameUpdateCount + (ulong)(movement.Flight + movement.PullFrames + 6)
         };
         SetDirection(player, 0);
@@ -519,7 +576,8 @@ internal static partial class NavigationGrapple
 
         foreach (var (anchor, candidateAim, time) in PlannedAnchors(player.Center, range, item.shootSpeed))
         {
-            if (!tested.Add(anchor) || attemptedAnchors.Contains(anchor)) continue;
+            if (!tested.Add(anchor) || attemptedAnchors.Contains(anchor)
+                || FailedShot(player, item.shoot, player.Center, anchor, player.velocity.X, player.velocity.Y)) continue;
             var anchored = travel[time];
             var latch = Position(anchored);
             var target = AnchorCenter(anchor) - (player.Center - player.position);
@@ -562,6 +620,7 @@ internal static partial class NavigationGrapple
                 || travel[i].Grounded && FallSafety.LandingDamage(player, Position(travel[i]), player.fallStart) > 0) return false;
 
         active = new Pull { Player = player, Anchor = best, Direction = direction, Type = item.shoot, HoldJump = input.Jump, Aim = aim,
+            Attempt = AttemptAt(player, item.shoot, player.Center, best, player.velocity.X, player.velocity.Y),
             ShotAt = Main.GameUpdateCount, PullFrames = bestHold, Deadline = Main.GameUpdateCount + (ulong)(bestFlight + bestHold + 6) };
         attemptedAnchors.Add(best);
         SetDirection(player, direction);
@@ -764,6 +823,7 @@ internal static partial class NavigationGrapple
                 pull.HoldAnchor = false;
                 pull.Direction = 0;
                 pull.Deadline = tick + 2;
+                NoteFailedShot(pull, actualAnchor != pull.Anchor ? "wrong_anchor" : "blocked_pull");
                 DiagLog.Write($"[nav-grapple] state=blocked_pull anchor={pull.Anchor} actual_anchor={actualAnchor} pos={player.position} expected_hold={pull.HoldPosition}; jump to release");
             }
             else if (stalled && pull.HoldAnchor)
@@ -781,6 +841,7 @@ internal static partial class NavigationGrapple
                 ? "unsafe_motion" : null;
         if (abort != null)
         {
+            if (abort == "retracting" && pull.PullUpdates == 0) NoteFailedShot(pull, abort);
             DiagLog.Write($"[nav-grapple] state=aborted anchor={pull.Anchor} elapsed={tick - pull.ShotAt} reason={abort}");
             Stop();
             return false;
