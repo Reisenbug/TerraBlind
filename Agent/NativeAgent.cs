@@ -26,7 +26,7 @@ public class NativeAgent : ModSystem
     static Player hostedActor;
     sealed record HostedNote(string From, string Name, string Text);
     sealed record InstructionAction(string Name, string Description, string Receipt, Func<JsonObject> Apply,
-        bool CanPlanNext = false);
+        bool CanPlanNext = false, bool KeepPlanning = false);
     readonly Queue<(Player Actor, string Text)> hostedTasks = new();
     sealed class InstructionRace
     {
@@ -426,7 +426,8 @@ public class NativeAgent : ModSystem
         yield return new("approach_player", "The player asks this bot to come to the sender's current location, without continuing to follow after arrival.",
             "I'm coming to you.", () => StartInstructionMovement(player, text, follow: false, planner), CanPlanNext: true);
         yield return new("follow_player", "The player explicitly asks this bot to start continuously following the sender now.",
-            "I'm following you.", () => StartInstructionMovement(player, text, follow: true, planner), CanPlanNext: true);
+            "I'm following you.", () => StartInstructionMovement(player, text, follow: true, planner),
+            CanPlanNext: true, KeepPlanning: true);
         if (player.Bottom.Y / 16 > Main.worldSurface) yield break;
         foreach (var (biome, inside) in new[]
         {
@@ -501,6 +502,7 @@ public class NativeAgent : ModSystem
                         && (!needsPlan || candidate.CanPlanNext));
                 if (action != null)
                 {
+                    needsPlan |= action.KeepPlanning;
                     if (race.Parallel && !needsPlan) Cancel();
                     receipt = action.Apply();
                 }
@@ -1586,7 +1588,21 @@ public class NativeAgent : ModSystem
             + "长动作使用event_delivery:'script'让脚本接收事件，自行处理或明确请求审阅。"
             + "顺路开箱开启时，行进中会直接搜刮原版交互范围内的合格箱子。需要短途接近时，由脚本判断并调用collect_treasure。";
         if (HostedBot.IsActor)
-            system += "\nFor a direct request to follow the human teammate, call follow_teammate immediately. For custom cooperation scripts, get_state({fields:['teammate']}) reads the human teammate's live position, velocity, health and offset. Read teammate_trail when choosing a waypoint. For a single-player duel with the human, read teammate.id and other_players, then use combat_start with that ID once the human enables PvP and is on an opposing team or no team. other_players identifies other bots; bot_message reads or sends their notes.";
+        {
+            system += "\nFor a direct request to follow the human teammate, start follow_teammate promptly if a follow action is not already running. "
+                + "Keep following while you check whether a saved skill improves the requested pace or safety. "
+                + "For recurring opportunities during continuous travel, use a task_policy tick to check current prerequisites and execute a skill only when it helps; continue the original follow afterwards. "
+                + "Use get_state({fields:['teammate','teammate_trail']}) for the current teammate and their recent route. For a single-player duel with the human, read teammate.id and other_players, then use combat_start with that ID once the human enables PvP and is on an opposing team or no team. other_players identifies other bots; bot_message reads or sends their notes.";
+            string skillsDirectory = Path.Combine(cwd, "programs");
+            if (Directory.Exists(skillsDirectory))
+            {
+                var savedSkills = Directory.EnumerateFiles(skillsDirectory, "*.json")
+                    .Select(Path.GetFileNameWithoutExtension).OrderBy(name => name, StringComparer.Ordinal).ToArray();
+                if (savedSkills.Length > 0)
+                    system += "\nSaved player skills: " + string.Join(", ", savedSkills)
+                        + ". Read a relevant skill with script_program get to check its parameters before using it.";
+            }
+        }
         var entrySchemas = AgentScript.EntryTools(_schemas);
         Progress(useCodex ? "Connecting to Codex." : "Connecting to the model.", "waiting for model", visible: false);
         DiagLog.Write($"[agent] backend={(useCodex ? "codex" : "api")} model={(useCodex ? codexModel : model)} api_revision={AgentTools.ApiRevision} assembly={typeof(NativeAgent).Assembly.ManifestModule.ModuleVersionId}");
@@ -1635,7 +1651,7 @@ public class NativeAgent : ModSystem
                     finally { modelPhase = "awaiting_model"; }
                 }
                 string input = goal + (race != null
-                    ? "\nDecision 可能并行启动第一步。执行前检查后台动作；若已有符合目标的动作，保留其句柄，登记后续 DAG 并用 action_queue 续接。"
+                    ? "\nDecision 可能并行启动第一步。执行前检查后台动作；若已有符合目标的动作，保留其句柄。持续行为可用 task_policy 补充；有明确后续步骤时登记 DAG 并用 action_queue 续接。"
                     : "") + (goalOptions?["resume_previous"]?.GetValue<bool>() == true
                     ? "\n已重新进入存档。先用当前游戏状态核对以前的进度，按实际缺口继续原目标。" : "")
                     + "\n现状：" + state;
