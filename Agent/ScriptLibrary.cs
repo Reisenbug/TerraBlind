@@ -1217,10 +1217,11 @@ public sealed class ScriptLibrary
               const m=movements.find(candidate=>candidate.id===movement);
               if(!baseline?.comparison_complete||!m?.comparison_complete||m.safe_landing!==true||m.damage>baseline.damage
                 ||m.hurt_events.length>baseline.hurt_events.length)return false;
+              if(coastFallback)return true;
               const cover=coverChange(m);
               return m.damage<baseline.damage||m.hurt_events.length<baseline.hurt_events.length||overlap(baseline)-overlap(m)>=2
                 ||cover.gained.length>cover.lost.length
-                ||!coastFallback&&f.prefix_source!=='idle_inputs'&&m.route_progress_tiles-baseline.route_progress_tiles>=1.5;
+                ||f.prefix_source!=='idle_inputs'&&m.route_progress_tiles-baseline.route_progress_tiles>=1.5;
             };
             const plans=f.status==='ready'?f.plans.filter(p=>p.movement==='follow_route'||usefulMove(p.movement)):[];
             const move=(plan,forecast)=>tool('act',{steps:[{keys:['right'],until:{frames:1}}],combat_candidate:{
@@ -1270,13 +1271,15 @@ public sealed class ScriptLibrary
             const request={channel:'combat',context:input.context,interval_ms:input.interval_ms??750,
               max_age_ms:input.max_age_ms??2000,state:{instruction:input.instruction??'',destination:input.destination,execution:input.execution,
                 current_tick:c.tick,current_player_pixels:c.player,targets:c.targets.map(({weapons,...n})=>n),projectiles:c.projectiles,
-                sample_targets:f.sample_targets,sample_projectiles:f.sample_projectiles,
                 weapons,recent_damage:c.recent_damage,terrain:c.terrain,fall_forecast:c.fall_forecast,
                 forecast_id:f.id,sample_tick:f.sample_tick,age_frames:f.age_frames,sample_player_pixels:f.sample_player,
                 comparison_frames:f.comparison_frames,
                 scope:f.scope,known_route_frames:f.known_route_frames,prefix_source:f.prefix_source,walk_intent:f.walk_intent,
                 control_contract:{movement_intention_max_age_ms:input.max_age_ms??2000,fresh_physics_before_each_execution:true},
-                movements,plans,covers,healing_items:recovery,threats_pass_through_cover:threatsPassThroughCover},
+                movements:movements.map(({path_samples_pixels,target_distances_tiles,exposure,linear_threat_overlap,...m})=>({
+                  ...m,overlap_frames:overlap({linear_threat_overlap}),
+                  end_distance_tiles:Object.fromEntries((exposure?.targets??[]).map(t=>[t.who,t.end_distance_tiles]))})),
+                plans,covers,healing_items:recovery,threats_pass_through_cover:threatsPassThroughCover},
               questions:{response:{type:'choice',instructions:
                 'Choose what best advances the task now. Compare HP, recent hits, healing cooldown, weapon reach, damage after defense, sight lines and retreat cost. A wall cannot stop a threat that passes through it. Compare separation, an attack, a wall, a shelter to heal, and a trap. Account for build time and whether a moving enemy will stay inside. Continue when safer or faster. Plans identify reachable targets by who, weapon 0 is automatic. Check fall_forecast assumptions.',criteria},
                 threat:{type:'choice',instructions:
@@ -1296,7 +1299,7 @@ public sealed class ScriptLibrary
             const payloadLength=value=>JSON.stringify(value).replace(/[^\x20-\x7e]|[<>&'+]/g,'\\u0000').length;
             const payload={model:'jev-latest',state:request.state,questions:request.questions};
             let length=payloadLength(payload);
-            while(covers.length&&length>24000){
+            while(covers.length&&length>23000){
               const removed=covers.pop();
               length-=payloadLength(removed)+payloadLength({[removed.id]:criteria[removed.id]});
               delete criteria[removed.id];

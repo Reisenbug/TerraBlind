@@ -3295,7 +3295,7 @@ static class ScriptTests
     {
         Console.WriteLine("DECISION_TEMPLATE_CHARS " + string.Join(' ', new[] { "decision_reactions", "joint_reactions", "joint_combat" }
             .Select(name => name + "=" + ScriptLibrary.Example(name)["code"].ToString().Length)));
-        foreach (string scenario in new[] { "pending", "follow", "move", "invalid", "unsafe", "replayed", "projectile_only", "fall_only", "idle_no_gain", "gain_cover", "lose_cover", "emergency_heal", "lethal_route", "unrecorded_route" })
+        foreach (string scenario in new[] { "pending", "follow", "move", "invalid", "unsafe", "replayed", "projectile_only", "fall_only", "idle_no_gain", "gain_cover", "lose_cover", "emergency_heal", "lethal_route", "unrecorded_route", "unrecorded_route_equal_damage" })
         {
             int acted = 0, selected = 0, judged = 0, healed = 0;
             var input = new JsonObject { ["context"] = "journey", ["destination"] = new JsonObject { ["x"] = 50, ["y"] = 20 },
@@ -3311,11 +3311,21 @@ static class ScriptTests
                 """).AsObject();
             if (scenario == "pending") combat["forecast"]["status"] = "pending";
             if (scenario == "unsafe") combat["forecast"]["plans"][1]["movement_available"] = false;
-            if (scenario == "unrecorded_route")
+            if (scenario is "unrecorded_route" or "unrecorded_route_equal_damage")
             {
                 combat["player"]["hp"] = 10;
                 combat["forecast"]["prefix_source"] = "released_input_fallback";
                 combat["forecast"]["known_route_frames"] = 0;
+                if (scenario == "unrecorded_route_equal_damage")
+                {
+                    combat["forecast"]["movements"][0]["damage"] = 0;
+                    combat["forecast"]["movements"][0]["hurt_events"] = new JsonArray();
+                    combat["forecast"]["sample_targets"] = new JsonArray(new string('校', 1500));
+                    combat["forecast"]["sample_projectiles"] = new JsonArray(new string('校', 1500));
+                    combat["forecast"]["movements"][1]["path_samples_pixels"] = new JsonArray(new string('校', 1500));
+                    combat["forecast"]["movements"][1]["exposure"] = new JsonObject { ["targets"] = new JsonArray(
+                        new JsonObject { ["who"] = 1, ["end_distance_tiles"] = 6 }) };
+                }
             }
             if (scenario is "gain_cover" or "lose_cover")
             {
@@ -3379,10 +3389,18 @@ static class ScriptTests
                             Check(args["questions"]["response"]["criteria"]["left_weapon_279"] == null
                                 && args["questions"]["response"]["criteria"]["follow_route_weapon_279"]["effect"].ToString().Contains("No movement input"),
                                 "a nearby enemy with equal forecast harm caused idle sidestepping");
-                        if (scenario == "unrecorded_route")
+                        if (scenario is "unrecorded_route" or "unrecorded_route_equal_damage")
                             Check(args["questions"]["response"]["criteria"]["follow_route_weapon_279"]["effect"].ToString().Contains("actual navigation")
                                 && args["state"]["known_route_frames"].GetValue<int>() == 0,
                                 "unrecorded travel must still offer an escape without claiming the baseline predicts navigation");
+                        if (scenario == "unrecorded_route_equal_damage")
+                        {
+                            var payload = new JsonObject { ["model"] = "jev-latest", ["state"] = args["state"].DeepClone(),
+                                ["questions"] = args["questions"].DeepClone() };
+                            Check(payload.ToJsonString().Length <= 24000
+                                && args["state"]["movements"][1]["end_distance_tiles"]["1"].GetValue<int>() == 6,
+                                "combat transport exceeded the host limit or removed separation evidence");
+                        }
                         if (scenario is "gain_cover" or "lose_cover")
                         {
                             string change = scenario == "gain_cover" ? "gained" : "lost";
@@ -3407,7 +3425,7 @@ static class ScriptTests
                     return Task.FromResult(result.ToJsonString());
                 }, _ => Task.CompletedTask, default);
             Check(report["ok"].GetValue<bool>() && judged == (scenario is "pending" or "emergency_heal" or "lethal_route" ? 0 : 1)
-                && acted == (scenario is "move" or "invalid" or "projectile_only" or "fall_only" or "gain_cover" or "lose_cover" or "lethal_route" or "unrecorded_route" ? 1 : 0)
+                && acted == (scenario is "move" or "invalid" or "projectile_only" or "fall_only" or "gain_cover" or "lose_cover" or "lethal_route" or "unrecorded_route" or "unrecorded_route_equal_damage" ? 1 : 0)
                 && healed == (scenario == "emergency_heal" ? 1 : 0) && selected == (scenario == "follow" ? 1 : 0),
                 "joint policy waited, replayed effects or ignored an unavailable candidate: " + scenario + " " + report);
             if (scenario == "invalid") Check(report["value"]["applied"].GetValue<bool>() == false,
