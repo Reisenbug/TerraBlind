@@ -1317,7 +1317,11 @@ public sealed class ScriptLibrary
             const priorityThreat=r.result.answers.priority_threat?.choice;
             const record={decision:'combat',request:r.request_id,request_age_ms:r.request_age_ms,ready_wait_ms:r.ready_wait_ms,model_ms:r.result.elapsed_ms,threat,priority_threat:priorityThreat};
             const choice=r.result.answers.response.choice;
-            const cover=r.input_state.covers?.find(p=>p.id===choice);
+            const chosenCover=r.input_state.covers?.find(p=>p.id===choice);
+            const cover=chosenCover?.kind==='trap'
+              ?coverOptions.find(p=>p.kind==='trap'&&p.target===chosenCover.target
+                &&p.target_type===chosenCover.target_type&&p.item===chosenCover.item)
+              :chosenCover;
             const plan=r.input_state.plans.find(p=>p.id===choice);
             const intent=plan?.movement_available&&plan.movement!=='follow_route'?{
               context:input.context,choice,expires:Date.now()+Math.max(0,(input.max_age_ms??2000)-(r.request_age_ms??0))}:null;
@@ -1343,6 +1347,7 @@ public sealed class ScriptLibrary
               applied=verified?{outcome:'cover_built',protections:built.cells.map(c=>c.mining_protection).filter(Boolean)}
                 :{error:built.error??'cover_not_verified',reason:built.outcome};
             }
+            else if(chosenCover?.kind==='trap') applied={error:'enclosure_occupant_moved'};
             else if(choice==='keep_current') applied={};
             else if(!plan?.movement_available) applied={error:'landing_unresolved'};
             else if(!plans.some(p=>p.id===choice&&p.movement_available)) applied={error:'combat_candidate_changed'};
@@ -1355,7 +1360,8 @@ public sealed class ScriptLibrary
             return {request_id:r.request_id,applied:!applied.error,choice,cover:cover?.id,cover_kind:cover?.kind,
               placed:applied.placed,opened:applied.opened,healed:applied.healed,outcome:applied.outcome,threat,priority_threat:priorityThreat,
               weapon_type:plan?.weapon_type,error:applied.error??null,intent:applied.error&&!recheck(applied.error)?null:intent,
-              agent_review:applied.outcome==='cover_built'&&attention==='terrain'?null:agentReview};
+              agent_review:attention==='terrain'&&(applied.outcome==='cover_built'||chosenCover?.kind==='trap'
+                &&['enclosure_occupant_moved','enclosure_occupant_escaped'].includes(applied.error))?null:agentReview};
             """);
         if (name == "build_combat_enclosure") return Template(name,
             "Execute a sampled enclosure, verify its occupant and placed cells, and optionally heal and open its reserved exit. Call with cover, scene, destination and an optional pick slot for recovery.",
