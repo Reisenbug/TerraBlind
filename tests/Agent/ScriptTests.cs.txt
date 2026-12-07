@@ -3621,6 +3621,35 @@ static class ScriptTests
             Console.WriteLine("PASS: exposure uses actor centers, equal comparison frames and actual terrain rays with explicit motion assumptions");
         }
         finally { Terraria.Collision.LineTest = lineTest; }
+
+        var previousNpcs = Terraria.Main.npc;
+        var previousProjectiles = Terraria.Main.projectile;
+        bool navigationWasActive = RecedingNav.Active;
+        try
+        {
+            var player = new Terraria.Player { position = new(800, 800), statLife = 11, height = 42, controlRight = true };
+            var threat = new Terraria.NPC
+            {
+                whoAmI = 0, type = 43, active = true, damage = 34, width = 30, height = 30,
+                noTileCollide = true, position = new(816.64f, 867.51f), velocity = new(-1.725f, 1.635f)
+            };
+            Terraria.Main.npc = new[] { threat };
+            Terraria.Main.projectile = Array.Empty<Terraria.Projectile>();
+            RecedingNav.Active = true;
+            FightCoordinator.PreserveContactEscape(player, threat.whoAmI, threat.type);
+            var near = FightCoordinator.Evade(player);
+            Check(near.Apply, "navigation must not take movement back while the lethal threat can still intercept");
+            threat.position = new(1100, 1100);
+            Check(!FightCoordinator.Evade(player).Apply, "escape control must release outside the threat's interception range");
+            Console.WriteLine("PASS: lethal contact escape checks separation before returning movement to navigation");
+        }
+        finally
+        {
+            FightCoordinator.ClearContactEscape();
+            RecedingNav.Active = navigationWasActive;
+            Terraria.Main.npc = previousNpcs;
+            Terraria.Main.projectile = previousProjectiles;
+        }
     }
 
     static async Task TestTravelManeuver()

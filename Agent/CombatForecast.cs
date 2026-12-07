@@ -40,6 +40,7 @@ public sealed class CombatForecast : ModSystem
     static void Close()
     {
         if (executing != null && ActExecutor.IsActive && AgentTools.ControlSession.OwnsDirectMovement) ActExecutor.Stop();
+        FightCoordinator.ClearContactEscape();
         executing = null; executingMovement = null; executionAbort = null;
         Reset();
     }
@@ -73,6 +74,8 @@ public sealed class CombatForecast : ModSystem
         if (index < 0 || index >= trace.Count) return;
         var player = Main.LocalPlayer;
         var contact = LiveLethalContact(player, trace, index + 1);
+        if (contact != null)
+            FightCoordinator.PreserveContactEscape(player, contact["npc"].GetValue<int>(), contact["type"].GetValue<int>());
         string reason = "lethal_npc_contact", mismatch = null;
         if (contact == null && VanillaAsyncMovement.StateMatches(player, trace[index].AsObject(), true, out reason, out mismatch)
             && VanillaFrame.ContextMatches(executing.Snapshot, player, out reason, trace, firstFrame: index, frameCount: 6))
@@ -695,7 +698,10 @@ public sealed class CombatForecast : ModSystem
         if (!VanillaFrame.ContextMatches(forecast.Snapshot, player, out reason, trajectory, firstFrame: offset))
             return new JsonObject { ["error"] = "combat_candidate_changed", ["reason"] = reason };
         if (LiveLethalContact(player, trajectory, offset) is JsonObject contact)
+        {
+            FightCoordinator.PreserveContactEscape(player, contact["npc"].GetValue<int>(), contact["type"].GetValue<int>());
             return new JsonObject { ["error"] = "combat_candidate_lethal_contact", ["contact"] = contact };
+        }
         return null;
     }
 

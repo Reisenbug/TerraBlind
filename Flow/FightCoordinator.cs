@@ -22,6 +22,7 @@ namespace TerraBlind
         private static bool _usingItem;
         private static bool _evading;
         private static bool _evadeJumpHeld;
+        private static (int Player, int Index, int Type)? _lethalContact;
         private static int _animationSlot = -1;
         private static Vector2 _animationAim;
         private static NPC _animationTarget;
@@ -121,6 +122,21 @@ namespace TerraBlind
                 - Math.Max(0, player.statDefense - armorPenetration) * player.DefenseEffectiveness.Value)
                 * (1f - player.endurance)));
 
+        internal static void PreserveContactEscape(Player player, int index, int type)
+            => _lethalContact = (player.whoAmI, index, type);
+
+        internal static void ClearContactEscape() => _lethalContact = null;
+
+        static NPC ContactThreat(Player p)
+        {
+            if (_lethalContact is not { } threat || threat.Player != p.whoAmI) return null;
+            var enemy = threat.Index >= 0 && threat.Index < Main.npc.Length ? Main.npc[threat.Index] : null;
+            if (!p.dead && enemy is { active: true, friendly: false } && enemy.type == threat.Type
+                && EstimateIncomingDamage(p, enemy.damage) >= p.statLife) return enemy;
+            ClearContactEscape();
+            return null;
+        }
+
         internal static (NPC Source, double Damage) ProjectilePressure(Player player)
         {
             var hit = AgentTools.LastProjectileDamage;
@@ -205,6 +221,13 @@ namespace TerraBlind
                     if (path == null || CanIntercept(npc.Center, npc.velocity, npc.width, npc.height, margin, path))
                         enemies.Add((npc, path));
                 }
+            var critical = ContactThreat(p);
+            if (critical != null && !enemies.Exists(enemy => enemy.Enemy == critical))
+            {
+                ClearContactEscape();
+                DiagLog.Write($"[agent_contact_evade] released npc={critical.whoAmI} safe_separation=true");
+                critical = null;
+            }
             int currentDirection = p.controlRight ? 1 : p.controlLeft ? -1 : 0;
             bool canStartExtraJump = p.velocity.Y * p.gravDir > 0 && p.AnyExtraJumpUsable();
             bool canStartJump = p.velocity.Y == 0 && p.releaseJump || canStartExtraJump;
@@ -296,14 +319,16 @@ namespace TerraBlind
                         Vector2 point = path == null ? npc.Center + npc.velocity * frame : path[frame - 1];
                         float gap = Math.Max(Math.Abs(point.X - position.X) - (p.width + npc.width) / 2f,
                             Math.Abs(point.Y - position.Y) - (p.height + npc.height) / 2f);
-                        if (gap < 4)
+                        float margin = npc.boss ? 32 : 16;
+                        if (npc == critical) score += (25 - frame) * margin / (1 + Math.Max(0, gap));
+                        if (gap < (npc == critical ? margin : 4))
                         {
                             projectedHit = true;
-                            score += (25 - frame) * (100 + npc.damage);
+                            score += (25 - frame) * (100 + npc.damage
+                                + (npc == critical ? 100 + margin - gap : 0));
                         }
                         else
                         {
-                            float margin = npc.boss ? 32 : 16;
                             if (gap < margin) score += (25 - frame) * (margin - gap);
                         }
                     }
@@ -315,7 +340,7 @@ namespace TerraBlind
             }
             (int Direction, bool Jump, bool Apply) best = (currentDirection, currentJump, holdEvade);
             float bestRisk = Risk(currentDirection, currentJump, out bool routeHit);
-            if (RecedingNav.Active && !holdEvade && !routeHit && float.IsFinite(bestRisk)
+            if (critical == null && RecedingNav.Active && !holdEvade && !routeHit && float.IsFinite(bestRisk)
                 && (LegacyNativePrediction.HoldingAnchor || StateSpacePlanner.IsActive && (currentDirection != 0 || currentJump))) return best;
             foreach (int direction in new[] { -1, 0, 1 })
             foreach (bool jump in new[] { false, true })
@@ -324,7 +349,7 @@ namespace TerraBlind
                 float risk = Risk(direction, jump, out _);
                 if (risk < bestRisk) { bestRisk = risk; best = (direction, jump, true); }
             }
-            return best;
+            return critical != null && float.IsFinite(bestRisk) ? (best.Direction, best.Jump, true) : best;
         }
 
         static Vector2[] TerrainLimitedEnemyPath(NPC npc)
@@ -468,7 +493,7 @@ namespace TerraBlind
                 && !AgentTools.ControlSession.OwnsDirectMovement
                 && !BridgeStart.ReservesMovement
                 && !FeedbackControl.IsApplying
-                && (!CombatForecast.ReservesRoutePrefix || ProjectilePressure(p).Source != null)
+                && (!CombatForecast.ReservesRoutePrefix || ProjectilePressure(p).Source != null || ContactThreat(p) != null)
                 && AgentPermissions.CanDodge(delegated: true))
             {
                 bool bossMovement = false;
