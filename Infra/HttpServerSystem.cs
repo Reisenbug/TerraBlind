@@ -1792,14 +1792,26 @@ namespace TerraBlind
 					{
 						char c = rb[i2];
 						if (c == '{') { if (depth == 0) start = i2; depth++; }
-						else if (c == '}') { depth--; if (depth == 0 && start >= 0) { steps.Add(ParseActStep(rb.Substring(start, i2 - start + 1))); start = -1; } }
+						else if (c == '}')
+						{
+							depth--;
+							if (depth == 0 && start >= 0)
+							{
+								var step = ParseActStep(rb.Substring(start, i2 - start + 1), out err);
+								if (err != null) break;
+								steps.Add(step);
+								start = -1;
+							}
+						}
 						else if (c == ']' && depth == 0) break;
 					}
-					if (steps.Count == 0) err = "no_steps";
-					foreach (var st in steps)
-						if (st == null || st.UntilKind.Length == 0) { err = "step_missing_until"; break; }
+					if (err == null)
+					{
+						if (steps.Count == 0) err = "no_steps";
+						else if (steps.Any(step => step.UntilKind.Length == 0)) err = "step_missing_until";
+					}
 				}
-				if (err != null) { body = "{\"ok\":false,\"reason\":\"" + err + "\"}"; status = 400; }
+				if (err != null) { body = new JsonObject { ["ok"] = false, ["reason"] = err }.ToJsonString(); status = 400; }
 				else
 				{
 					var toM = System.Text.RegularExpressions.Regex.Match(rb, "\"timeout_frames\":(\\d+)");
@@ -3899,9 +3911,26 @@ namespace TerraBlind
 
 		// one step of /act. Keys are flags; cursor is rel (follows the player each frame) or at (origin frozen at step
 		// start); until is mandatory and names the progress quantity the executor watches for stalling.
-		static ActStep ParseActStep(string o)
+		static ActStep ParseActStep(string o, out string error)
 		{
 			var s = new ActStep();
+			error = null;
+			if (o.Contains("\"when\"") || o.Contains("\"state\""))
+			{
+				var args = JsonNode.Parse(o).AsObject();
+				if (args.ContainsKey("when"))
+				{
+					if (args["when"] == null) error = "expected_nonempty_condition";
+					else InputFrameCondition.TryParse(args["when"], out s.When, out error);
+					if (error != null) return s;
+				}
+				if (args["until"] is JsonObject until && until.ContainsKey("state"))
+				{
+					if (until.Count != 1 || until["state"] == null) error = "invalid_state_until";
+					else InputFrameCondition.TryParse(until["state"], out s.UntilState, out error);
+					if (error != null) return s;
+				}
+			}
 			bool Key(string k) => o.Contains("\"" + k + "\"");
 			if (Key("left")) s.Left = true;
 			if (Key("right")) s.Right = true;
@@ -3937,7 +3966,8 @@ namespace TerraBlind
 			var umDx = umAny.Success ? System.Text.RegularExpressions.Regex.Match(umAny.Groups[1].Value, "\"dx\":(-?\\d+)") : System.Text.RegularExpressions.Match.Empty;
 			var umDy = umAny.Success ? System.Text.RegularExpressions.Regex.Match(umAny.Groups[1].Value, "\"dy\":(-?\\d+)") : System.Text.RegularExpressions.Match.Empty;
 			var uy = System.Text.RegularExpressions.Regex.Match(o, "\"tile\":\\{\"rel\":\\[(-?\\d+),(-?\\d+)\\],\"has\":(true|false)\\}");
-			if (upPlaced) { s.UntilKind = "placed"; }
+			if (s.UntilState != null) { s.UntilKind = "state"; }
+			else if (upPlaced) { s.UntilKind = "placed"; }
 			else if (uf.Success) { s.UntilKind = "frames"; s.UntilN = int.Parse(uf.Groups[1].Value); }
 			else if (ut.Success) { s.UntilKind = "times"; s.UntilN = int.Parse(ut.Groups[1].Value); }
 			else if (uc.Success) { s.UntilKind = "consumed"; s.UntilItemType = int.Parse(uc.Groups[1].Value); s.UntilN = int.Parse(uc.Groups[2].Value); }

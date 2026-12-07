@@ -26,6 +26,7 @@ namespace TerraBlind
 		public bool UntilTileHas;             // tile: wait for present(true)/absent(false)
 		public string InvKind = "";           // on_rope | cursor_in_reach | on_ground   ("" = none)
 		public bool InvWant;
+		internal InputFrameCondition When, UntilState;
 	}
 
 	public class ActExecutor : ModSystem
@@ -39,6 +40,9 @@ namespace TerraBlind
 		private static int _i;
 		private static int _stepFrames, _totalFrames, _timeout;
 		private static int _lastProgress, _stallFor;
+		private static bool _stepStarted;
+		private static string _waitingCondition;
+		private static ulong? _conditionTick;
 		private static int _times;                       // swings issued this step
 		private static int _startStack;                  // consumed: stack at step start
 		private static int _startCx, _startCy;           // moved: origin cell at step start
@@ -62,7 +66,7 @@ namespace TerraBlind
 		{
 			if (_steps == null) return false;
 			var step = _steps[_i];
-			return step.UseItem && step.UntilKind == "frames" && !step.UseTile && !step.Throw
+			return step.UseItem && step.UntilKind == "frames" && (step.When == null || _stepStarted) && !step.UseTile && !step.Throw
 				&& !step.Hook && !step.Mount && !step.AutoSelect && step.InvKind.Length == 0
 				&& CombatLoadout.Usable(player.HeldItem);
 		}
@@ -97,6 +101,7 @@ namespace TerraBlind
 			_steps = steps; _i = 0;
 			_timeout = timeoutFrames > 0 ? timeoutFrames : DefaultTimeout;
 			_totalFrames = 0;
+			_conditionTick = null;
 			Outcome = "running";
 			_why.Clear();
 			BeginStep();
@@ -111,6 +116,8 @@ namespace TerraBlind
 		private static void BeginStep()
 		{
 			_stepFrames = 0; _stallFor = 0; _times = 0; _lastProgress = int.MinValue;
+			_stepStarted = false;
+			_waitingCondition = null;
 			var p = Main.LocalPlayer;
 			if (p == null) return;
 			_startCx = OriginCx(p); _startCy = OriginCy(p);
@@ -150,8 +157,13 @@ namespace TerraBlind
 			if (!AgentTools.ControlAllows(ControlBehavior.Direct, channels, delegated: true))
 			{ _why.Add("agent_control_forbidden"); Finish("control_forbidden"); return; }
 
-			_stepFrames++; _totalFrames++;
-			if (_totalFrames > _timeout) { Finish("timeout"); return; }
+			_totalFrames++;
+			if (_totalFrames > _timeout)
+			{
+				if (_waitingCondition != null) _why.Add("unmet_condition:" + _waitingCondition);
+				Finish("timeout");
+				return;
+			}
 			if (s.HasCursor)
 			{
 				long x = (long)(s.CursorFrozen ? _frozenCx : OriginCx(p)) + s.CurDx;
@@ -164,12 +176,32 @@ namespace TerraBlind
 				}
 				_curWx = (int)x; _curWy = (int)y;
 			}
+			int cursorX = s.HasCursor ? _curWx : -1;
+			int cursorY = s.HasCursor ? _curWy : -1;
+			if (!_stepStarted)
+			{
+				_waitingCondition = s.When?.FirstUnmet(p, cursorX, cursorY);
+				if (_waitingCondition != null) return;
+				if (s.When != null) _conditionTick = Main.GameUpdateCount;
+				_stepStarted = true;
+			}
 			if (s.InvKind.Length > 0 && CheckInv(p, s.InvKind) != s.InvWant)
 			{
 				_why.Add("invariant_" + s.InvKind);
 				Finish("invariant_broken");
 				return;
 			}
+			if (s.UntilState is { } untilState)
+			{
+				_waitingCondition = untilState.FirstUnmet(p, cursorX, cursorY);
+				if (_waitingCondition == null)
+				{
+					_conditionTick = Main.GameUpdateCount;
+					Advance();
+					return;
+				}
+			}
+			_stepFrames++;
 
 			// SLOT, selectedItem only holds 0-9, so a backpack slot must be swapped into the hotbar first (same trick
 			// as ItemUseCoordinator: prefer an empty hotbar slot, else displace slot 0).
@@ -219,7 +251,7 @@ namespace TerraBlind
 			// NO-PROGRESS, the progress number for this until-kind hasn't moved for StallFrames. Every kind exposes a
 			// monotone counter (consumed / moved / times / frames) precisely so stalling is measurable rather than
 			// guessed at. frames-based steps can't stall by definition and are skipped.
-			if (s.UntilKind == "frames") return;
+			if (s.UntilKind == "frames" || s.UntilState != null) return;
 			if (prog == _lastProgress) { if (++_stallFor >= StallFrames) { Diagnose(p, s); Finish("no_progress"); } }
 			else { _lastProgress = prog; _stallFor = 0; }
 		}
@@ -388,6 +420,8 @@ namespace TerraBlind
 			  .Append(",\"steps\":").Append(_steps != null ? _steps.Count : 0)
 			  .Append(",\"frames\":").Append(_totalFrames);
 			if (_hasRepeat) sb.Append(",\"laps\":").Append(_laps).Append(",\"max_laps\":").Append(_repMax);
+			if (_conditionTick is ulong matched) sb.Append(",\"condition_tick\":").Append(matched);
+			if (_waitingCondition != null) sb.Append(",\"unmet_condition\":\"").Append(_waitingCondition).Append('"');
 
 			sb.Append(",\"why\":[");
 			for (int i = 0; i < _why.Count; i++) { if (i > 0) sb.Append(','); sb.Append('"').Append(_why[i]).Append('"'); }

@@ -13,7 +13,7 @@
   {"type":"function","function":{"name":"block_region","description":"读取附近至多8×8格的前景方块。坐标相对区域左上角；shape为full、half或unsupported。Read foreground blocks in a nearby rectangle up to 8×8. Returns relative positions and shapes; omitted cells are empty.","parameters":{"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"width":{"type":"integer","minimum":1,"maximum":8},"height":{"type":"integer","minimum":1,"maximum":8}},"required":["x","y","width","height"]}}},
 {"type":"function","function":{"name":"craft_into_inventory","description":"用名称name或物品编号item_type调用原版配方连续制作，成品直接收进背包。先核对空间，手持光标物品时拒绝；意外未入包的成品保留在光标。需要逐次控制光标时用craft_recipe。","parameters":{"type":"object","properties":{"name":{"type":"string"},"item_type":{"type":"integer","minimum":1},"amount":{"type":"integer","minimum":1,"maximum":9999}},"required":[]}}},
 {"type":"function","function":{"name":"mod_input_list","description":"列出已加载Mod注册的语义按键。可按Mod内部名筛选，每页40项；key用于mod_input。","parameters":{"type":"object","properties":{"mod":{"type":"string"},"offset":{"type":"integer","minimum":0}}}}},
-{"type":"function","function":{"name":"mod_input","description":"触发已注册的Mod按键，按key指定ModName/KeyName，可保持1..120个输入更新，结束时释放。返回输入是否派发，不代表Mod效果已发生。","parameters":{"type":"object","properties":{"key":{"type":"string"},"frames":{"type":"integer","minimum":1,"maximum":120}},"required":["key"]}}},
+{"type":"function","function":{"name":"mod_input","description":"触发已注册的Mod按键(key为ModName/KeyName)。when存在时执行器逐tick检查，满足当帧按键，例如 when:{\"falling\":true}。release_when满足当帧松键，frames是最长按住帧数。回执给出派发时的状态和tick，不代表Mod效果已发生。条件字段与act的when相同。","parameters":{"type":"object","properties":{"key":{"type":"string"},"frames":{"type":"integer","minimum":1,"maximum":120},"when":{"type":"object","description":"所有条件同时满足才按下。例如 falling:true、min_vy:0.3、on_ground:false。缺省立即派发。"},"release_when":{"type":"object","description":"按下后所有条件同时满足则提前松键。例如 item_ready:true。"},"wait_frames":{"type":"integer","minimum":1,"maximum":300,"description":"等待when的最长tick数，默认120。"}},"required":["key"]}}},
 {"type":"function","function":{"name":"housing","description":"原版房屋操作。list重新验收已记录房间和NPC住址，返回空房/住户、无家可归的NPC和当前可入住类型；remember保存房间内部x/y。check验证原版分配条件，assign使用x/y和npc/npc_type，evict撤销分配。联机返回requested时查询实际状态。","parameters":{"type":"object","properties":{"action":{"type":"string","enum":["list","remember","check","assign","evict"]},"x":{"type":"integer"},"y":{"type":"integer"},"npc":{"type":"integer"},"npc_type":{"type":"integer"}},"required":["action"]}}},
 {"type":"function","function":{"name":"early_descent","description":"比较森林、雪地、丛林的下降主道前段，返回地下沙漠与开挖量筛选后的推荐route、waypoints和拒绝证据。填写biome时只查一类。","parameters":{"type":"object","properties":{"biome":{"type":"string","enum":["forest","snow","jungle"]}}}}},
 {"type":"function","function":{"name":"find_pyramids","description":"检索带砂岩砖地面和砂岩砖墙的原版金字塔宝箱，返回最近优先的世界格坐标。Locate pyramid chests by native structure tiles. Loot is discovered by opening the chest.","parameters":{"type":"object","properties":{}}}},
@@ -666,9 +666,13 @@
                   "type": "boolean",
                   "description": "true=持续使用手上的物品"
                 },
+                "when": {
+                  "type": "object",
+                  "description": "所有条件同时满足才在该tick应用这步输入。布尔条件 falling/on_ground/on_rope/grappled/track_hook_pulling/minecart/jump_released/cursor_in_reach/channeling/item_ready。数值条件 min_或max_ 加 vx/vy/x/feet_y/jump_speed_boost，位置和速度使用像素。例：when:{track_hook_pulling:true,minecart:false,jump_released:true}。"
+                },
                 "until": {
                   "type": "object",
-                  "description": "结束条件,必填"
+                  "description": "结束条件，必填。可填 {state:{...}} 使用与when相同的条件，条件满足当帧停止该步输入。"
                 },
                 "invariant": {
                   "type": "object",

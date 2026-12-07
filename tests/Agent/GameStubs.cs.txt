@@ -630,7 +630,8 @@ namespace TerraBlind
     public static class ModInputSystem
     {
         public static JsonObject List(string mod, int offset) => new() { ["keys"] = new JsonArray() };
-        public static Task<JsonObject> Press(string key, int frames, CancellationToken token)
+        public static Task<JsonObject> Press(string key, int frames, CancellationToken token,
+            JsonNode when = null, JsonNode releaseWhen = null, int waitFrames = 120)
             => Task.FromResult(new JsonObject { ["ok"] = true, ["key"] = key, ["frames"] = frames, ["outcome"] = "dispatched" });
     }
     public static class TerrainMap

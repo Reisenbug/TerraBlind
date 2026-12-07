@@ -16,16 +16,20 @@ public sealed class ModInputSystem : ModSystem
     delegate void ReadTriggers(Player player, TriggersSet triggers);
     delegate void ReadTriggersHook(ReadTriggers original, Player player, TriggersSet triggers);
 
-    sealed class PressRequest(string key, int frames, int world, Player player, CancellationToken token)
+    sealed class PressRequest(string key, int frames, int world, Player player, CancellationToken token,
+        InputFrameCondition when, InputFrameCondition releaseWhen, int waitFrames)
     {
         public readonly string Key = key;
         public readonly int Frames = frames, World = world;
         public readonly Player Player = player;
         public readonly CancellationToken Token = token;
+        public readonly InputFrameCondition When = when, ReleaseWhen = releaseWhen;
+        public readonly ulong WaitDeadline = Main.GameUpdateCount + (ulong)waitFrames;
         public readonly TaskCompletionSource<JsonObject> Done = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int Held;
         public ulong PressedTick;
         public ulong LastDispatch = ulong.MaxValue;
+        public JsonObject PressedState;
     }
 
     static PressRequest pending;
@@ -85,8 +89,15 @@ public sealed class ModInputSystem : ModSystem
             ["offset"] = offset, ["total"] = keys.Length };
     }
 
-    internal static async Task<JsonObject> Press(string key, int frames, CancellationToken token)
+    internal static async Task<JsonObject> Press(string key, int frames, CancellationToken token,
+        JsonNode when = null, JsonNode releaseWhen = null, int waitFrames = 120)
     {
+        if (!InputFrameCondition.TryParse(when, out var pressCondition, out string pressError))
+            return new JsonObject { ["error"] = "invalid_input_condition", ["field"] = "when", ["detail"] = pressError };
+        if (!InputFrameCondition.TryParse(releaseWhen, out var releaseCondition, out string releaseError))
+            return new JsonObject { ["error"] = "invalid_input_condition", ["field"] = "release_when", ["detail"] = releaseError };
+        if (waitFrames is < 1 or > 300)
+            return new JsonObject { ["error"] = "invalid_wait_frames" };
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromSeconds(8));
         try
@@ -99,7 +110,8 @@ public sealed class ModInputSystem : ModSystem
                 if (pending != null) return (Request: (PressRequest)null, Error: "mod_input_busy");
                 if (Manual.On || !AgentNetwork.CanAutomate || Main.gameMenu)
                     return (Request: (PressRequest)null, Error: "mod_input_unavailable");
-                var request = new PressRequest(key, frames, Main.worldID, Main.LocalPlayer, deadline.Token);
+                var request = new PressRequest(key, frames, Main.worldID, Main.LocalPlayer, deadline.Token,
+                    pressCondition, releaseCondition, waitFrames);
                 pending = request;
                 return (Request: request, Error: (string)null);
             }, deadline.Token);
@@ -202,7 +214,21 @@ public sealed class ModInputSystem : ModSystem
         bool aborted = request.Token.IsCancellationRequested || Manual.On || player.dead
             || request.World != Main.worldID || !AgentNetwork.CanAutomate;
         bool heldBefore = request.Held > 0;
-        bool hold = !aborted && request.Held < request.Frames;
+        if (!aborted && !heldBefore && request.When?.FirstUnmet(player) is { } unmet)
+        {
+            if (Main.GameUpdateCount >= request.WaitDeadline)
+            {
+                pending = null;
+                request.Done.TrySetResult(new JsonObject { ["error"] = "mod_input_condition_timeout",
+                    ["unmet"] = unmet, ["observed"] = InputState(player) });
+            }
+            original(player, triggers);
+            return;
+        }
+        bool releaseMatched = !aborted && heldBefore && request.ReleaseWhen is { } release
+            && release.FirstUnmet(player) == null;
+        bool hold = !aborted && !releaseMatched && request.Held < request.Frames;
+        if (hold && !heldBefore && request.When != null) request.PressedState = InputState(player);
         bool physicalOld = old[key], physicalPress = pressed[key], physicalRelease = released[key];
         try
         {
@@ -224,9 +250,22 @@ public sealed class ModInputSystem : ModSystem
             return;
         }
         pending = null;
-        request.Done.TrySetResult(new JsonObject { ["ok"] = !aborted, ["key"] = key, ["frames"] = request.Held,
+        var receipt = new JsonObject { ["ok"] = !aborted, ["key"] = key, ["frames"] = request.Held,
             ["dispatch_started_tick"] = request.Held > 0 ? JsonValue.Create(request.PressedTick) : null,
             ["dispatch_ended_tick"] = Main.GameUpdateCount,
-            ["outcome"] = aborted ? "interrupted" : "dispatched" });
+            ["outcome"] = aborted ? "interrupted" : "dispatched" };
+        if (request.PressedState != null) receipt["press_state"] = request.PressedState;
+        if (request.ReleaseWhen != null)
+        {
+            receipt["release_condition_met"] = releaseMatched;
+            receipt["release_state"] = InputState(player);
+        }
+        request.Done.TrySetResult(receipt);
     }
+
+    static JsonObject InputState(Player player) => new()
+    {
+        ["tick"] = Main.GameUpdateCount, ["x"] = player.position.X, ["feet_y"] = player.Bottom.Y,
+        ["vx"] = player.velocity.X, ["vy"] = player.velocity.Y, ["jump_speed_boost"] = player.jumpSpeedBoost
+    };
 }

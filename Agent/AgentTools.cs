@@ -4135,7 +4135,8 @@ public static partial class AgentTools
             case "mod_input_list":
                 return (await NativeAgent.OnMain(() => ModInputSystem.List(Text(args, "mod"), Int(args, "offset")), token)).ToJsonString();
             case "mod_input":
-                result = await ModInputSystem.Press(Text(args, "key"), Int(args, "frames", 1), token);
+                result = await ModInputSystem.Press(Text(args, "key"), Int(args, "frames", 1), token,
+                    args["when"], args["release_when"], Int(args, "wait_frames", 120));
                 break;
             case "craft_recipes":
                 return (await NativeAgent.OnMain(() => CraftAtCursor(args, execute: false), token)).ToJsonString();
@@ -4696,6 +4697,7 @@ public static partial class AgentTools
                 bool cursorInput = args["expected_cursor"] is JsonObject;
                 if (cursorInput && (args["steps"] is not JsonArray { Count: 1 } cursorSteps || cursorSteps[0] is not JsonObject cursorStep
                     || !Bool(cursorStep, "use") || Int(cursorStep["until"] as JsonObject ?? new JsonObject(), "frames") != 1
+                    || cursorStep["when"] != null
                     || cursorStep["slot"] != null || cursorStep["at"] == null && cursorStep["rel"] == null
                     || args["repeat"] != null || args["combat_candidate"] != null))
                     return "{\"error\":\"cursor_use_needs_one_aimed_frame\"}";
@@ -4704,6 +4706,7 @@ public static partial class AgentTools
                 if (!cursorInput && args["steps"] is JsonArray { Count: 1 } directSteps && directSteps[0] is JsonObject direct
                     && direct["at"] is JsonArray { Count: 2 } tileOffset && Bool(direct, "use")
                     && direct["until"]?["frames"] is JsonValue && direct["rel"] == null
+                    && direct["when"] == null
                     && (direct["keys"] is null or JsonArray { Count: 0 }) && args["repeat"] == null)
                 {
                     result = await NativeAgent.OnMain(() =>
