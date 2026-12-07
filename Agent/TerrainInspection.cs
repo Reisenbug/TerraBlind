@@ -87,6 +87,24 @@ public static class TerrainInspection
         }
     }
 
+    internal static int FirstContactFrame(Vector2 playerCenter, Vector2 combinedHalfSize,
+        Vector2 enemyCenter, Vector2 enemyVelocity, IEnumerable<Vector2> playerPath, int immuneFrames)
+    {
+        int frame = 0;
+        var relative = playerCenter - enemyCenter;
+        foreach (var position in playerPath)
+        {
+            var next = position - (enemyCenter + enemyVelocity * ++frame);
+            if (frame > immuneFrames)
+            {
+                float entry = RayEntry(relative, next - relative, -combinedHalfSize, combinedHalfSize, 1);
+                if (float.IsFinite(entry)) return frame;
+            }
+            relative = next;
+        }
+        return 0;
+    }
+
     internal static JsonObject MovementExposure(JsonObject scene, JsonObject movement)
     {
         var player = scene["player"];

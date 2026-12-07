@@ -3588,6 +3588,16 @@ static class ScriptTests
 
     static void TestMovementExposure()
     {
+        var center = new Microsoft.Xna.Framework.Vector2(0, 0);
+        var contactSize = new Microsoft.Xna.Framework.Vector2(25, 36);
+        var enemyCenter = new Microsoft.Xna.Framework.Vector2(48, 0);
+        var enemyVelocity = new Microsoft.Xna.Framework.Vector2(-3, 0);
+        var advance = Enumerable.Range(1, 6).Select(frame => new Microsoft.Xna.Framework.Vector2(frame * 3, 0));
+        var retreat = advance.Select(pos => new Microsoft.Xna.Framework.Vector2(-pos.X, pos.Y));
+        Check(TerrainInspection.FirstContactFrame(center, contactSize, enemyCenter, enemyVelocity, advance, 0) == 4
+            && TerrainInspection.FirstContactFrame(center, contactSize, enemyCenter, enemyVelocity, retreat, 0) == 0
+            && TerrainInspection.FirstContactFrame(center, contactSize, enemyCenter, enemyVelocity, advance, 6) == 0,
+            "contact forecast must distinguish approaching a lethal enemy, moving away, and active immunity");
         var lineTest = Terraria.Collision.LineTest;
         var rays = new List<(Microsoft.Xna.Framework.Vector2 From, Microsoft.Xna.Framework.Vector2 To)>();
         try

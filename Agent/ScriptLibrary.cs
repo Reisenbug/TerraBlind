@@ -1215,9 +1215,9 @@ public sealed class ScriptLibrary
             const overlap=m=>(m.linear_threat_overlap?.npc_object_frames??0)+(m.linear_threat_overlap?.projectile_object_frames??0);
             const usefulMove=movement=>{
               const m=movements.find(candidate=>candidate.id===movement);
-              if(!baseline?.comparison_complete||!m?.comparison_complete||m.safe_landing!==true||m.damage>baseline.damage
+              if(!baseline?.comparison_complete||!m?.comparison_complete||m.safe_landing!==true||m.lethal_contact||m.damage>baseline.damage
                 ||m.hurt_events.length>baseline.hurt_events.length)return false;
-              if(coastFallback)return true;
+              if(coastFallback||baseline.lethal_contact)return true;
               const cover=coverChange(m);
               return m.damage<baseline.damage||m.hurt_events.length<baseline.hurt_events.length||overlap(baseline)-overlap(m)>=2
                 ||cover.gained.length>cover.lost.length
@@ -1227,7 +1227,7 @@ public sealed class ScriptLibrary
             const move=(plan,forecast)=>tool('act',{steps:[{keys:['right'],until:{frames:1}}],combat_candidate:{
               context:input.context,forecast_id:forecast,plan_id:plan.id}});
             const recheck=error=>['combat_candidate_changed','combat_candidate_expired','combat_handoff_window_closed'].includes(error);
-            if(!c.boss_present&&!coastFallback&&baseline?.comparison_complete&&baseline.damage>=c.player.hp){
+            if(!c.boss_present&&!coastFallback&&baseline?.comparison_complete&&(baseline.damage>=c.player.hp||baseline.lethal_contact)){
               const escape=plans.filter(p=>p.movement!=='follow_route').map(p=>({plan:p,
                 damage:movements.find(m=>m.id===p.movement).damage}))
                 .filter(p=>p.damage<c.player.hp)
@@ -1235,7 +1235,7 @@ public sealed class ScriptLibrary
               if(escape){
                 const applied=move(escape.plan,f.id);
                 print({survival:'avoid_lethal_route',choice:escape.plan.id,hp:c.player.hp,
-                  route_damage:baseline.damage,escape_damage:escape.damage,
+                  route_damage:baseline.damage,lethal_contact:baseline.lethal_contact,escape_damage:escape.damage,
                   result:applied.error??applied.outcome??applied.status});
                 if(!applied.error)return {status:applied.status,applied:applied.status!=='combat_preparing',intent:null};
               }
@@ -1287,7 +1287,7 @@ public sealed class ScriptLibrary
                   end_distance_tiles:Object.fromEntries((exposure?.targets??[]).map(t=>[t.who,t.end_distance_tiles]))})),
                 plans,covers,healing_items:recovery,threats_pass_through_cover:threatsPassThroughCover},
               questions:{response:{type:'choice',instructions:
-                'Choose how to advance safely. Compare HP, healing cooldown, recent hits, weapon reach, terrain, travel and build time. Cover geometry shows current ranged enemy center lines and straight-line shot estimates. Check whether blocks can be placed by wall_contact_ticks, and account for gaps and enemy movement. Prefer a feasible barrier or retreat over continuing into repeated damaging shots when the current attack cannot reach. Wall-passing foes ignore cover. Trap a mobile foe if it can stay inside. Plans refer to targets by who and weapon 0 means automatic. Check fall_forecast assumptions.',criteria},
+                'Choose how to advance safely. Compare HP, recovery, weapon reach and terrain. Movement damage is terrain and status only; lethal_contact uses enemy hitboxes and current velocity. For cover compare build time, wall_contact_ticks and gaps. Wall-passing foes ignore cover. Trap foes that can stay inside. Target IDs are who; weapon 0 means automatic.',criteria},
                 threat:{type:'choice',instructions:
                   'Rate danger if current controls continue. Compare healing, exposure, weapon time to kill and actual hits. Use estimated_contact_damage and estimated_player_damage for HP loss, including ranged_attack before it fires. Consider repeated hits and poison separately.',
                   criteria:{low:'Little health or time at risk.',elevated:'Meaningful damage or disruption.',

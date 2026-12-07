@@ -71,15 +71,19 @@ public sealed class CombatForecast : ModSystem
         int index = checked((int)((long)Main.GameUpdateCount - executing.Tick)) - 1;
         var trace = executingMovement["trajectory"].AsArray();
         if (index < 0 || index >= trace.Count) return;
-        if (VanillaAsyncMovement.StateMatches(Main.LocalPlayer, trace[index].AsObject(), true, out var reason, out var mismatch)
-            && VanillaFrame.ContextMatches(executing.Snapshot, Main.LocalPlayer, out reason, trace, firstFrame: index, frameCount: 6))
+        var player = Main.LocalPlayer;
+        var contact = LiveLethalContact(player, trace, index + 1);
+        string reason = "lethal_npc_contact", mismatch = null;
+        if (contact == null && VanillaAsyncMovement.StateMatches(player, trace[index].AsObject(), true, out reason, out mismatch)
+            && VanillaFrame.ContextMatches(executing.Snapshot, player, out reason, trace, firstFrame: index, frameCount: 6))
         {
             if (!ActExecutor.IsActive) { executing = null; executingMovement = null; }
             return;
         }
         executionAbort = new JsonObject { ["forecast_id"] = executing.Id,
             ["frame"] = index, ["reason"] = reason, ["difference"] = mismatch,
-            ["observed"] = VanillaPrediction.Observe(Main.LocalPlayer, false), ["expected"] = trace[index].DeepClone() };
+            ["observed"] = VanillaPrediction.Observe(player, false), ["expected"] = trace[index].DeepClone(),
+            ["contact"] = contact };
         DiagLog.Write("[combat_candidate_abort] " + executionAbort.ToJsonString());
         ActExecutor.Stop(); executing = null; executingMovement = null;
     }
@@ -305,6 +309,7 @@ public sealed class CombatForecast : ModSystem
                 ["controls"] = new JsonArray(controls.Take(count).Select(k => (JsonNode)JsonValue.Create(k)).ToArray()),
                 ["trajectory"] = new JsonArray(trace.Take(count).Select(f => f.DeepClone()).ToArray()) };
             movement["linear_threat_overlap"] = ThreatOverlap(scene, trace, compared);
+            movement["lethal_contact"] = ObservedLethalContact(scene, trace.Take(compared));
             movement["path_samples_pixels"] = new JsonArray(trace.Take(compared).Select((f, i) => (f, i))
                 .Where(e => e.i % 6 == 0 || e.i + 1 == compared).Select(e => (JsonNode)new JsonArray(e.i + 1,
                     Number(e.f["x"]), Number(e.f["y"]))).ToArray());
@@ -329,8 +334,8 @@ public sealed class CombatForecast : ModSystem
             ["batch_prepare_ms"] = batch["prepare_ms"]?.DeepClone(), ["batch_engine_ms"] = batch["total_ms"]?.DeepClone(),
             ["batch_roundtrip_ms"] = batch["roundtrip_ms"]?.DeepClone(), ["batch_queue_ms"] = batch["queue_ms"]?.DeepClone(),
             ["movements"] = movements,
-            ["scope"] = execution ? "Fresh execution proof: observed movement prefix, selected input for 24 frames, then release until landing or until settled on ground near lava."
-                : "All comparison metrics cover the same comparison_frames starting now, bounded by known route inputs and handoff_frames+24. Baseline replays queued keys or the current walk intent until its arrival threshold; later navigation is unknown. The released-input fallback replays any short known prefix, then assumes released movement. Alternatives first replay handoff_frames route inputs, then their input for 24 frames; safe_landing checks the longer landing continuation. Fresh execution proof checks live state before applying. damage includes ongoing health decay; hurt_events records new native hurts. Entity motion is a constant-velocity hypothesis." };
+            ["scope"] = execution ? "Movement replay: observed prefix, selected input for 24 frames, then release until landing or settling near lava. NPCs and projectiles are absent from the replay."
+                : "Equal comparison windows bounded by known route inputs and handoff_frames+24. Baseline follows queued inputs; released-input fallback coasts after the known prefix. Alternatives use the shared prefix and then their own input. safe_landing also checks the landing continuation. damage and hurt_events come from terrain and status in a replay without NPCs or projectiles; contact estimates use observed entity hitboxes and constant velocity." };
     }
 
     internal static (int Frame, string Reason) EvaluateLanding(JsonObject branch, int initialHp, int minimum)
@@ -392,6 +397,49 @@ public sealed class CombatForecast : ModSystem
             ["first_frame"] = first > 0 ? first : null, ["assumption"] = "constant entity velocity; overlaps are not confirmed damage" };
     }
 
+    static IEnumerable<Vector2> Centers(IEnumerable<JsonNode> frames, Vector2 half)
+        => frames.Select(frame => new Vector2(frame["x"].GetValue<float>(), frame["y"].GetValue<float>()) + half);
+
+    static JsonObject ObservedLethalContact(JsonObject scene, IEnumerable<JsonNode> frames)
+    {
+        var player = scene["player"];
+        var half = new Vector2(player["size_pixels"]["width"].GetValue<int>(), player["size_pixels"]["height"].GetValue<int>()) / 2;
+        var center = new Vector2(player["pos"]["x"].GetValue<float>(), player["pos"]["y"].GetValue<float>()) + half;
+        foreach (var enemy in scene["targets"].AsArray())
+        {
+            int damage = enemy["estimated_contact_damage"].GetValue<int>();
+            if (damage < player["hp"].GetValue<int>()) continue;
+            var enemyCenter = new Vector2(enemy["x"].GetValue<float>(), enemy["y"].GetValue<float>()) * 16;
+            var enemyHalf = new Vector2(enemy["width_tiles"].GetValue<float>(), enemy["height_tiles"].GetValue<float>()) * 8;
+            var velocity = new Vector2(enemy["vx_pixels_per_tick"].GetValue<float>(), enemy["vy_pixels_per_tick"].GetValue<float>());
+            int frame = TerrainInspection.FirstContactFrame(center, half + enemyHalf, enemyCenter, velocity, Centers(frames, half), 0);
+            if (frame > 0) return ContactEvidence(enemy["who"].GetValue<int>(), enemy["type"].GetValue<int>(), damage, frame);
+        }
+        return null;
+    }
+
+    static JsonObject LiveLethalContact(Player player, JsonArray trace, int first)
+    {
+        const int forwardFrames = 6;
+        int immune = player.immune ? player.immuneTime : 0;
+        if (player.dead || immune >= forwardFrames || first >= trace.Count) return null;
+        var half = new Vector2(player.width, player.height) / 2;
+        var path = Centers(trace.Skip(first).Take(forwardFrames), half).ToArray();
+        foreach (var npc in Main.npc)
+        {
+            if (npc == null || !npc.active || npc.friendly || npc.damage <= 0 || npc.life <= 0) continue;
+            int damage = FightCoordinator.EstimateIncomingDamage(player, npc.damage);
+            if (damage < player.statLife) continue;
+            var combinedHalf = half + new Vector2(npc.width, npc.height) / 2;
+            int frame = TerrainInspection.FirstContactFrame(player.Center, combinedHalf, npc.Center, npc.velocity, path, immune);
+            if (frame > 0) return ContactEvidence(npc.whoAmI, npc.type, damage, frame);
+        }
+        return null;
+    }
+
+    static JsonObject ContactEvidence(int npc, int type, int damage, int frame)
+        => new() { ["npc"] = npc, ["type"] = type, ["estimated_damage"] = damage, ["first_frame"] = frame };
+
     static double Distance(double x, double y, JsonObject goal)
         => Math.Sqrt(Math.Pow(x - Number(goal["x"]), 2) + Math.Pow(y - Number(goal["y"]), 2));
 
@@ -450,7 +498,8 @@ public sealed class CombatForecast : ModSystem
                     ["movement"] = movement["id"].DeepClone(), ["weapon_type"] = type, ["weapon_name"] = weapon?.Name,
                     ["armor_penetration"] = weapon == null ? null : player.GetWeaponArmorPenetration(weapon),
                     ["movement_available"] = movement["id"].ToString() == "follow_route"
-                        || movement["safe_landing"].GetValue<bool>() && AgentPermissions.CanDodge(delegated: true),
+                        || movement["safe_landing"].GetValue<bool>() && movement["lethal_contact"] == null
+                            && AgentPermissions.CanDodge(delegated: true),
                     ["target_checks"] = targetChecks, ["target_motion"] = "constant-velocity hypothesis" });
             }
         }
@@ -645,6 +694,8 @@ public sealed class CombatForecast : ModSystem
                 ["observed"] = VanillaPrediction.Observe(player, false), ["expected"] = expected?.DeepClone() };
         if (!VanillaFrame.ContextMatches(forecast.Snapshot, player, out reason, trajectory, firstFrame: offset))
             return new JsonObject { ["error"] = "combat_candidate_changed", ["reason"] = reason };
+        if (LiveLethalContact(player, trajectory, offset) is JsonObject contact)
+            return new JsonObject { ["error"] = "combat_candidate_lethal_contact", ["contact"] = contact };
         return null;
     }
 
