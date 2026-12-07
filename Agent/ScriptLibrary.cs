@@ -1178,7 +1178,7 @@ public sealed class ScriptLibrary
             return {registered:true};
             """);
         if (name == "joint_combat") return Template(name,
-            "内置即时防护决策，可直接调用revision=0；joint_reactions传combat_skill_revision。input含context、destination、instruction、last_request及interval_ms/max_age_ms；allow_cover:false可关闭施工候选。返回的intent可传入下一次调用，在原判断有效期内按当前物理候选续接；新判断、失效或拒绝时更新或清除。Jev联合选择移动、武器或掩护（侧墙、头顶挡块）；移动后台推演，掩护给出材料、格子、耗时及能截住的威胁，推演准备期间也可施工。放完逐格验证，当前动作保留掩护并在结束时释放保护。返回request_id、applied、choice和cover供去重及观察。",
+            "内置即时防护决策，可直接调用revision=0；joint_reactions传combat_skill_revision。input含context、destination、instruction、last_request及interval_ms/max_age_ms；allow_cover:false可关闭施工候选。返回的intent可传入下一次调用，在原判断有效期内按当前物理候选续接；新判断、失效或拒绝时更新或清除。Jev结合状态返回threat和priority_threat，并联合选择移动、武器或掩护。移动后台推演，掩护给出材料、格子和耗时，推演准备期间也可施工。放完逐格验证，当前动作保留掩护并在结束时释放保护。返回request_id、applied、choice和cover供去重及观察。",
             """
             const c=tool('combat_assess',{radius:25,terrain_radius:8,forecast:true,context:input.context,destination:input.destination});
             const p=c.player;
@@ -1237,20 +1237,23 @@ public sealed class ScriptLibrary
                 if(!applied.error)return {status:applied.status,applied:applied.status!=='combat_preparing',intent:null};
               }
             }
-            const covers=input.allow_cover===false?[]:c.cover_candidates??[];
+            const covers=input.allow_cover===false?[]:(c.cover_candidates??[]).slice(0,Math.max(0,63-plans.length));
             const baselineAction=f.prefix_source==='idle_inputs'
               ?'No movement input in the sampled baseline. Selecting this only keeps or changes the weapon.'
               :'Keep the movement input observed in the sampled baseline.';
             if(c.boss_present||plans.length+covers.length<1) return {status:f.status,reason:f.reason};
-            if(!c.targets.some(n=>n.contact_damage>0)&&!c.projectiles.length&&(c.fall_forecast?.damage??0)<=0) return {status:'no_threat'};
+            if(!c.targets.length&&!c.projectiles.length&&(c.fall_forecast?.damage??0)<=0) return {status:'no_threat'};
             const criteria={...(plans.length+covers.length<2||!plans.length?{keep_current:baselineAction}:{}),
               ...Object.fromEntries(plans.map(p=>[p.id,{movement:p.movement,weapon_type:p.weapon_type,
                 terrain_cover:coverChange(movements.find(m=>m.id===p.movement)),
                 ...(p.movement==='follow_route'?{effect:baselineAction}:{})}])),
-              ...Object.fromEntries(covers.map(p=>[p.id,{build:p.action,side:p.side,cost:p.cost,item:p.item_name}]))};
+              ...Object.fromEntries(covers.map(p=>[p.id,'Build the placement listed under this id in state.covers.']))};
             const weapons=[...new Map(c.targets.flatMap(n=>n.weapons).map(
               ({line_or_reach_passed,estimated_damage_after_defense,estimated_damage_per_second,...w})=>[w.type,w])).values()];
-            const r=tool('jev_judge',{channel:'combat',context:input.context,interval_ms:input.interval_ms??750,
+            const threats={none:'No enemy is a material threat right now.',
+              ...Object.fromEntries(c.targets.filter(n=>n.who!=null).map(n=>['npc_'+n.who,n.name??'Observed hostile NPC']))};
+            if(c.projectiles.length)threats.projectiles='Incoming shots are the most urgent threat; their source may be unknown.';
+            const request={channel:'combat',context:input.context,interval_ms:input.interval_ms??750,
               max_age_ms:input.max_age_ms??2000,state:{instruction:input.instruction??'',destination:input.destination,execution:input.execution,
                 current_tick:c.tick,current_player_pixels:c.player,targets:c.targets.map(({weapons,...n})=>n),projectiles:c.projectiles,
                 sample_targets:f.sample_targets,sample_projectiles:f.sample_projectiles,
@@ -1261,13 +1264,31 @@ public sealed class ScriptLibrary
                 control_contract:{movement_intention_max_age_ms:input.max_age_ms??2000,fresh_physics_before_each_execution:true},
                 movements,plans,covers},
               questions:{response:{type:'choice',instructions:
-                'Which immediate movement, weapon or cover construction best prevents damage while advancing state.instruction? Compare estimated_player_damage and recent_damage with current HP. Check whether a weapon can hit the recent attacker before exposing the player again. Each weapon plan lists reachable targets by who and estimated damage per hit and per second after that target\'s defense and the weapon\'s armor penetration. Weapon type 0 continues movement with automatic combat selection. Prefer existing terrain cover when incoming hits would be costly. terrain_cover.gained and lost list enemies whose sight lines change compared with continuing. Weigh that exposure alongside movement and landing outcomes, usable attacks and progress. Check which threats a new wall would actually block and how long it takes. Mobile enemies can go around cover. Movement and weapon intent may continue within control_contract using fresh physics. fall_forecast uses its stated assumptions.',criteria},
+                'Which immediate movement, weapon or cover construction best advances state.instruction given the current danger? Judge the enemies and shots by current HP, recent damage, healing cooldown, attack reach, expected damage after defense, terrain and retreat cost. An enemy can be dangerous before it fires. Each weapon plan lists reachable targets by who. Weapon type 0 uses automatic weapon selection. terrain_cover.gained and lost list enemies whose sight lines change compared with continuing. Weigh exposure, landing outcomes and task progress. Use the coordinates and build time in state.covers to judge whether a short barrier, closing an existing gap or a taller wall helps in time. Enemies may jump over or go around cover. Movement and weapon intent may continue within control_contract using fresh physics. fall_forecast uses its stated assumptions.',criteria},
+                threat:{type:'choice',instructions:
+                  'How dangerous are the present enemies and shots if the player keeps doing the current task with current controls? Compare HP and healing cooldown with actual recent hits and estimated incoming damage, exposure, enemy HP and defense, mobility, and whether the available weapon can neutralize the threat in time. Consider repeated hits and the situation even before a ranged enemy fires.',
+                  criteria:{low:'Continuing is likely to cost little health or time.',
+                    elevated:'The threat can cause meaningful damage or disrupt progress.',
+                    high:'Continuing under the same exposure risks major health loss or makes progress difficult.',
+                    critical:'Continuing is likely to be lethal before the player can recover or remove the threat.'}},
+                ...(Object.keys(threats).length>1?{priority_threat:{type:'choice',
+                  instructions:'Which nearby enemy or incoming shots contribute most to the danger you rated? NPC keys refer to targets by who. Consider repeated ranged attacks, mobility, terrain, and time to neutralize the enemy with the current weapon.',criteria:threats}}:{}),
                 attention:{type:'choice',instructions:
                   'Do the available controls suffice to make useful progress, or should the Agent revise equipment or terrain preparation? Current actions continue during review. Consider the task, incoming damage, weapon reach, ammo and the measured candidate outcomes.',
                   criteria:{continue:'Continue with current preparation and control.',
                     ranged_weapon:'Ask the Agent to obtain a practical ranged attack with usable ammunition for enemies beyond melee reach.',
                     equipment:'Ask the Agent to improve or equip the available loadout, armor or supplies.',
-                    terrain:'Ask the Agent to change local terrain or the approach plan to make progress.'}}}});
+                    terrain:'Ask the Agent to change local terrain or the approach plan to make progress.'}}}};
+            const payloadLength=value=>JSON.stringify(value).replace(/[^\x20-\x7e]|[<>&'+]/g,'\\u0000').length;
+            const payload={model:'jev-latest',state:request.state,questions:request.questions};
+            let length=payloadLength(payload);
+            while(covers.length&&length>24000){
+              const removed=covers.pop();
+              length-=payloadLength(removed)+payloadLength({[removed.id]:criteria[removed.id]});
+              delete criteria[removed.id];
+            }
+            if(Object.keys(criteria).length<2)return {status:'no_available_combat_choice'};
+            const r=tool('jev_judge',request);
             const failed=r.status==='failed';
             if(failed&&r.request_id!==input.last_request)
               print({decision:'combat',request:r.request_id,error:r.result.error,model_ms:r.result.elapsed_ms});
@@ -1284,7 +1305,9 @@ public sealed class ScriptLibrary
               return {status:r.status,request_id:request,choice:continued.id,retained:true,
                 applied:!applied.error,error:applied.error??null,intent:applied.error&&!recheck(applied.error)?null:prior};
             }
-            const record={decision:'combat',request:r.request_id,request_age_ms:r.request_age_ms,ready_wait_ms:r.ready_wait_ms,model_ms:r.result.elapsed_ms};
+            const threat=r.result.answers.threat?.choice;
+            const priorityThreat=r.result.answers.priority_threat?.choice;
+            const record={decision:'combat',request:r.request_id,request_age_ms:r.request_age_ms,ready_wait_ms:r.ready_wait_ms,model_ms:r.result.elapsed_ms,threat,priority_threat:priorityThreat};
             const choice=r.result.answers.response.choice;
             const cover=r.input_state.covers?.find(p=>p.id===choice);
             const plan=r.input_state.plans.find(p=>p.id===choice);
@@ -1302,16 +1325,12 @@ public sealed class ScriptLibrary
                 selected_plan:plan,model_ms:r.result.elapsed_ms}}:null;
             let applied;
             if(cover){
-              const fresh=tool('combat_assess',{radius:25,fields:['cover_candidates']}).cover_candidates?.find(p=>p.id===cover.id);
-              if(!fresh) applied={error:'cover_candidate_changed'};
-              else{
-                const built=tool('place_at',fresh.action);
-                const verified=built.ok===true&&built.placed===fresh.cost&&built.cells?.length===fresh.cost
-                  &&built.cells.every((cell,i)=>cell.verified===true&&cell.world?.[0]===fresh.action.x
-                    &&cell.world?.[1]===fresh.action.y+i*fresh.action.step_y);
-                applied=verified?{outcome:'cover_built',protections:built.cells.map(c=>c.mining_protection).filter(Boolean)}
-                  :{error:built.error??'cover_not_verified',reason:built.outcome};
-              }
+              const built=tool('place_at',cover.action);
+              const verified=built.ok===true&&built.placed===cover.cost&&built.cells?.length===cover.cost
+                &&built.cells.every((cell,i)=>cell.verified===true&&cell.world?.[0]===cover.action.x
+                  &&cell.world?.[1]===cover.action.y+i*cover.action.step_y);
+              applied=verified?{outcome:'cover_built',protections:built.cells.map(c=>c.mining_protection).filter(Boolean)}
+                :{error:built.error??'cover_not_verified',reason:built.outcome};
             }
             else if(choice==='keep_current') applied={};
             else if(!plan?.movement_available) applied={error:'landing_unresolved'};
@@ -1322,7 +1341,7 @@ public sealed class ScriptLibrary
             if(applied.status==='combat_preparing')return {status:applied.status,request_id:r.request_id,intent,applied:false,agent_review:agentReview};
             print({...record,choice:r.result.answers.response.choice,action:applied.error??applied.outcome??'follow_route',applied:!applied.error,
               reason:applied.reason,decision_forecast_id:applied.decision_forecast_id,execution_forecast_id:applied.execution_forecast_id});
-            return {request_id:r.request_id,applied:!applied.error,choice,cover:cover?.id,outcome:applied.outcome,
+            return {request_id:r.request_id,applied:!applied.error,choice,cover:cover?.id,outcome:applied.outcome,threat,priority_threat:priorityThreat,
               weapon_type:plan?.weapon_type,error:applied.error??null,intent:applied.error&&!recheck(applied.error)?null:intent,
               agent_review:applied.outcome==='cover_built'&&attention==='terrain'?null:agentReview};
             """);

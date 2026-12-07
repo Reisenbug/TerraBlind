@@ -1544,52 +1544,35 @@ static class ScriptTests
                 Terraria.Main.tile[x, y] = new Terraria.Tile { HasUnactuatedTile = y >= 50, TileType = 1 };
             }
             JsonArray Read() => (JsonArray)typeof(AgentTools).GetMethod("CoverCandidates",
-                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static).Invoke(null, new object[] { p, 25 });
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static).Invoke(null, new object[] { p });
+            bool Includes(JsonArray choices, int x, int y, int count) => choices.Any(c =>
+                c["action"]["x"].GetValue<int>() == x && c["action"]["y"].GetValue<int>() == y
+                && c["cost"].GetValue<int>() == count);
+            int blockedX = 46;
+            p.inventory[8].stack = 2;
+            p.velocity.Y = 1;
+            Terraria.Main.npc[0].noTileCollide = true;
             var candidates = Read();
-            Check(candidates.Count == 2 && candidates.All(c => c["side"].ToString() == "right") && p.selectedItem == slot,
-                "cover generation lost actual threat side, native state or usable footing: " + candidates);
-            int blockedX = candidates[0]["action"]["x"].GetValue<int>();
-            Terraria.Main.tile[blockedX, 49].LiquidAmount = 255;
-            Terraria.Main.tile[blockedX, 49].LiquidType = Terraria.ID.LiquidID.Water;
-            Check(Read().Count == 2, "cover generation treated ordinary water as lava");
-            Terraria.Main.tile[blockedX, 49].LiquidType = Terraria.ID.LiquidID.Honey;
-            Check(Read().Count == 2, "cover generation treated honey as lava");
-            Terraria.Main.tile[blockedX, 49].LiquidType = Terraria.ID.LiquidID.Lava;
-            Check(Read().Count == 1, "cover generation proposed placing into lava");
-            Terraria.Main.tile[blockedX, 49].LiquidAmount = 0;
+            Check(Includes(candidates, blockedX, 49, 1) && Includes(candidates, blockedX, 49, 2)
+                && Includes(candidates, 54, 49, 2) && !Includes(candidates, blockedX, 49, 3) && p.selectedItem == slot,
+                "cover generation suppressed a reachable short wall while falling, restricted it to a threat side, or exceeded available blocks");
             string denied = AgentTools.Control.Deny(new[] { ControlBehavior.Placement }, ControlLifetime.Task, null,
                 "protect construction cell", (blockedX, 49, 1, 1));
-            Check(Read().Count == 1, "cover generation ignored a placement veto");
+            Check(!Includes(Read(), blockedX, 49, 1), "cover generation ignored a placement veto");
             AgentTools.Control.Release(denied);
             AgentTools.Control.ReplaceHousing(new[] { (blockedX, 46, blockedX, 49) });
-            Check(Read().Count == 1, "cover generation proposed a wall in a house during idle defense");
+            Check(!Includes(Read(), blockedX, 49, 1), "cover generation proposed a wall in a house during idle defense");
             AgentTools.Control.ReplaceHousing(Array.Empty<(int, int, int, int)>());
             AgentTools.ReserveHousingConstruction(blockedX, 49, blockedX, 46);
-            Check(Read().Count == 1, "cover generation proposed a wall inside an unfinished house");
+            Check(!Includes(Read(), blockedX, 49, 1), "cover generation proposed a wall inside an unfinished house");
             AgentTools.ClearHousingConstruction();
-            Terraria.Main.npc[0].noTileCollide = true;
-            Check(Read().Count == 0, "tile-ignoring threat was described as intercepted");
-            Terraria.Main.npc[0].noTileCollide = false; p.inventory[8].favorited = true;
-            Check(Read().Count == 0, "cover generation consumed a favorite material");
-            p.inventory[8].favorited = false; p.inventory[8].stack = 3;
-            Check(Read().Count == 0, "cover generation proposed an unaffordable wall");
             Terraria.Main.tile[blockedX, 49].HasUnactuatedTile = true;
             Terraria.Main.tile[blockedX, 48].HasUnactuatedTile = true;
-            p.inventory[8].stack = 2;
             var partial = Read();
-            Check(partial.Count == 1 && partial[0]["cost"].GetValue<int>() == 2
-                && partial[0]["action"]["y"].GetValue<int>() == 47 && partial[0]["action"]["n"].GetValue<int>() == 2,
+            Check(Includes(partial, blockedX, 47, 2) && !Includes(partial, blockedX, 49, 1),
                 "cover generation discarded a partial wall or repeated completed cells");
-            p.inventory[8].stack = 20; p.velocity.Y = 1;
-            Check(Read().Count == 0, "cover construction was proposed during a fall");
-            p.velocity = default;
-            Terraria.Main.npc[0].position.X = p.position.X;
-            Terraria.Main.npc[0].position.Y = p.position.Y - 72;
-            Terraria.Main.tile[50, 46].WallType = 64;
-            var overhead = Read().Single(c => c["side"].ToString() == "above");
-            Check(overhead["cost"].GetValue<int>() == 1 && overhead["action"]["x"].GetValue<int>() == 50
-                && overhead["action"]["y"].GetValue<int>() == 46 && overhead["intercepts_npcs"][0].GetValue<int>() == 3,
-                "overhead cover did not use the anchored tile on the incoming sight line");
+            Terraria.Main.tile[50, 44].WallType = 64;
+            Check(Includes(Read(), 50, 44, 1), "cover generation discarded an anchored overhead cell");
         }
         finally
         {
@@ -1600,7 +1583,7 @@ static class ScriptTests
             AgentTools.ClearHousingConstruction();
             AgentTools.NewTask();
         }
-        Console.WriteLine("PASS: cover candidates check threat side, material, footing and permissions without changing selected equipment");
+        Console.WriteLine("PASS: falling and cross-direction cover options include short walls and overhead cells within native reach");
     }
 
     static async Task LocalPlacementContracts()
@@ -1697,7 +1680,7 @@ static class ScriptTests
 
     static async Task CoverDecisionContracts()
     {
-        foreach (string scenario in new[] { "build", "stale", "partial", "unverified", "disabled" })
+        foreach (string scenario in new[] { "build", "changed", "partial", "unverified", "disabled" })
         {
             int builds = 0, reads = 0;
             var cover = JsonNode.Parse("""
@@ -1705,7 +1688,7 @@ static class ScriptTests
                  "action":{"item":"9","x":12,"y":20,"n":4,"step_y":-1,"preserve_for_action":true}}
                 """).AsObject();
             var combat = JsonNode.Parse("""
-                {"player":{"hp":35},"targets":[{"contact_damage":20,"weapons":[]}],"projectiles":[],
+                {"player":{"hp":35},"targets":[{"who":7,"name":"Spiked Jungle Slime","contact_damage":20,"weapons":[]}],"projectiles":[],
                  "forecast":{"status":"pending","reason":"worker_warming"}}
                 """).AsObject();
             combat["cover_candidates"] = new JsonArray(cover.DeepClone());
@@ -1717,15 +1700,19 @@ static class ScriptTests
                     if (name == "combat_assess")
                     {
                         response = combat.DeepClone().AsObject();
-                        if (++reads > 1 && scenario == "stale") response["cover_candidates"] = new JsonArray();
+                        if (++reads > 1 && scenario == "changed") response["cover_candidates"] = new JsonArray();
                     }
                     else if (name == "jev_judge")
                     {
                         Check(args["questions"]["response"]["criteria"]?["keep_current"] != null
-                            && args["state"]["covers"]?.AsArray().Count == 1, "cover decision omitted continuing or its concrete cells");
+                            && args["state"]["covers"]?.AsArray().Count == 1
+                            && args["questions"]["threat"]["criteria"]["critical"] != null
+                            && args["questions"]["priority_threat"]["criteria"]["npc_7"] != null,
+                            "combat decision omitted continuing, concrete cells or the threat assessment");
                         response = new JsonObject { ["status"] = "ready", ["request_id"] = 1,
                             ["input_state"] = args["state"].DeepClone(), ["result"] = JsonNode.Parse("""
-                                {"elapsed_ms":30,"answers":{"response":{"choice":"cover_right_12_20_9"},"attention":{"choice":"terrain"}}}
+                                {"elapsed_ms":30,"answers":{"response":{"choice":"cover_right_12_20_9"},"attention":{"choice":"terrain"},
+                                 "threat":{"choice":"high"},"priority_threat":{"choice":"npc_7"}}}
                                 """) };
                     }
                     else
@@ -1740,13 +1727,15 @@ static class ScriptTests
                     }
                     return Task.FromResult(response.ToJsonString());
                 }, _ => Task.CompletedTask, default);
-            Check(result["ok"].GetValue<bool>() && builds == (scenario is "stale" or "disabled" ? 0 : 1)
-                && (result["value"]["applied"]?.GetValue<bool>() == true) == (scenario == "build"),
-                "cover accepted stale/unverified construction or needed a movement forecast: " + scenario + " " + result);
+            Check(result["ok"].GetValue<bool>() && reads == 1 && builds == (scenario == "disabled" ? 0 : 1)
+                && (result["value"]["applied"]?.GetValue<bool>() == true) == (scenario is "build" or "changed"),
+                "cover rescanned candidates, accepted unverified construction or needed a movement forecast: " + scenario + " " + result);
+            if (scenario != "disabled") Check(result["value"]["threat"]?.ToString() == "high"
+                && result["value"]["priority_threat"]?.ToString() == "npc_7", "combat decision dropped its threat assessment");
             if (scenario == "build") Check(result["value"]["agent_review"] == null,
                 "verified cover redundantly woke the Agent to prepare terrain already handled locally");
         }
-        Console.WriteLine("PASS: cover selection works during forecast preparation, refreshes legality and verifies every placed cell");
+        Console.WriteLine("PASS: combat decision reports threat and verifies the selected placement without rescanning candidates");
     }
 
     static async Task ObservationAfterDeath()

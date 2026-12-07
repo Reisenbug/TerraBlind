@@ -3281,12 +3281,13 @@ public static partial class AgentTools
                             {
                                 "tick" => JsonValue.Create(Main.GameUpdateCount),
                                 "player" => CombatPlayer(player),
-                                "cover_candidates" => CoverCandidates(player, radius),
+                                "cover_candidates" => CoverCandidates(player),
                                 _ => throw new ArgumentException("未知combat_assess字段：" + field)
                             };
                         return observation;
                     }
                     var scene = CombatAssessment(Int(args, "radius", 25));
+                    scene["cover_candidates"] = CoverCandidates(Main.LocalPlayer);
                     if (Bool(args, "passing_chests")) scene["passing_chests"] = PassingChestCandidates(Main.LocalPlayer);
                     if (args["terrain_radius"] != null) scene["terrain"] = TerrainInspection.Read(Int(args, "terrain_radius"));
                     if (Bool(args, "forecast")) scene["forecast"] = CombatForecast.Poll(args, scene);
@@ -5937,6 +5938,7 @@ public static partial class AgentTools
     static JsonObject CombatPlayer(Player p) => new()
     {
         ["hp"] = p.statLife, ["max_hp"] = p.statLifeMax2,
+        ["potion_delay_ticks"] = p.potionDelay,
         ["near_recall_destination"] = NearRecallDestination(p),
         ["life_regen_raw"] = p.lifeRegen, ["suffocating"] = p.suffocating,
         ["pos"] = new JsonObject { ["x"] = p.position.X, ["y"] = p.position.Y },
@@ -5970,7 +5972,6 @@ public static partial class AgentTools
                 ["walk_direction"] = StateSpacePlanner.PeekWalkIntent()?.Direction,
                 ["keys"] = "Bitmask: 1=left, 2=right, 4=jump, 8=up, 16=down. These are queued route inputs, not newly simulated predictions." },
             ["fall_forecast"] = NavigationSurvival.AssessFall(p),
-            ["cover_candidates"] = CoverCandidates(p, radius),
             ["preferred_weapon_type"] = CombatLoadout.PreferredType,
             ["contextual_weapon"] = CombatLoadout.ContextualPreference,
             ["navigation_options"] = AgentNavigationIntent.Options(),
@@ -5981,6 +5982,7 @@ public static partial class AgentTools
                 && Microsoft.Xna.Framework.Vector2.Distance(shot.Center, p.Center) <= radius * 16)
                 .OrderBy(shot => Microsoft.Xna.Framework.Vector2.Distance(shot.Center, p.Center)).Take(12)
                 .Select(shot => (JsonNode)new JsonObject { ["type"] = shot.type, ["damage"] = shot.damage,
+                    ["tile_collision"] = shot.tileCollide,
                     ["estimated_player_damage"] = FightCoordinator.EstimateProjectileDamage(p, shot),
                     ["x"] = shot.Center.X / 16, ["y"] = shot.Center.Y / 16,
                     ["width_tiles"] = shot.width / 16f, ["height_tiles"] = shot.height / 16f,
@@ -5988,7 +5990,8 @@ public static partial class AgentTools
                     ["vy_pixels_per_tick"] = shot.velocity.Y * (shot.extraUpdates + 1) }).ToArray()),
             ["targets"] = new JsonArray(targets.Select(n => (JsonNode)new JsonObject
             {
-                ["who"] = n.whoAmI, ["type"] = n.type, ["hp"] = n.life, ["contact_damage"] = n.damage, ["defense"] = n.defense,
+                ["who"] = n.whoAmI, ["type"] = n.type, ["hp"] = n.life, ["max_hp"] = n.lifeMax,
+                ["contact_damage"] = n.damage, ["defense"] = n.defense,
                 ["ignores_tiles"] = n.noTileCollide, ["ignores_gravity"] = n.noGravity,
                 ["name"] = Lang.GetNPCNameValue(n.type),
                 ["x"] = n.Center.X / 16, ["y"] = n.Center.Y / 16,
@@ -6064,109 +6067,55 @@ public static partial class AgentTools
         return routes;
     }
 
-    static JsonArray CoverCandidates(Player player, int radius)
+    static JsonArray CoverCandidates(Player player)
     {
-        var result = new JsonArray();
-        if (player.dead || player.gravDir != 1 || player.velocity.Y != 0
-            || !ControlAllows(ControlBehavior.Placement, ControlChannels.ItemUse, delegated: true)) return result;
-        var materials = player.inventory.Take(50).Select((item, slot) => (item, slot))
-            .Where(v => !v.item.IsAir && !v.item.favorited && v.item.stack > 0 && v.item.createTile >= 0
+        if (player.dead || !ControlAllows(ControlBehavior.Placement, ControlChannels.ItemUse, delegated: true))
+            return new JsonArray();
+
+        var candidates = new List<(JsonObject Option, float Distance, int Count)>();
+        var materials = player.inventory.Take(58).Select((item, slot) => (item, slot))
+            .Where(v => !v.item.IsAir && v.item.stack > 0 && v.item.createTile >= 0
                 && Main.tileSolid[v.item.createTile] && !Main.tileSolidTop[v.item.createTile])
-            .OrderByDescending(v => v.item.stack).Take(2).ToArray();
-        if (materials.Length == 0) return result;
-        int bottom = (int)Math.Ceiling(player.Bottom.Y / 16f) - 1;
+            .DistinctBy(v => v.item.type);
         int previous = player.selectedItem;
-        bool ClearLine(Microsoft.Xna.Framework.Vector2 target)
-            => Collision.CanHitLine(player.Center, 1, 1, target, 1, 1);
-        var enemies = Main.npc.Where(n => n != null && n.active && !n.friendly && !n.townNPC && n.damage > 0
-            && !n.noTileCollide && Microsoft.Xna.Framework.Vector2.Distance(n.Center, player.Center) <= radius * 16
-            && ClearLine(n.Center)).ToArray();
-        var shots = Main.projectile.Where(s => s != null && s.active && s.hostile && s.damage > 0 && s.tileCollide
-            && Microsoft.Xna.Framework.Vector2.Distance(s.Center, player.Center) <= radius * 16
-            && Microsoft.Xna.Framework.Vector2.Dot(s.velocity, player.Center - s.Center) > 0 && ClearLine(s.Center)).ToArray();
-        if (enemies.Length + shots.Length == 0) return result;
-
-        bool Fits(int x, int y) => WorldGen.InWorld(x, y) && !TacticalCoverProtected(x, y) && !Main.tile[x, y].HasTile
-            && (Main.tile[x, y].LiquidAmount == 0 || Main.tile[x, y].LiquidType != Terraria.ID.LiquidID.Lava)
-            && Reach.CanPlace(player, x, y) && !Control.ForbiddenAt(ControlBehavior.Placement, x, y);
-        void AddCover(string side, Item item, int x, int y, int count, int existing, NPC[] blocked, Projectile[] intercepted) =>
-            result.Add(new JsonObject { ["id"] = $"cover_{side}_{x}_{y}_{count}_{item.type}",
-                ["side"] = side, ["item_type"] = item.type, ["item_name"] = item.Name,
-                ["available"] = item.stack, ["existing_cells"] = existing, ["cost"] = count, ["estimated_use_ticks"] = Math.Max(1, item.useTime) * count,
-                ["action"] = new JsonObject { ["item"] = item.type.ToString(), ["x"] = x, ["y"] = y,
-                    ["n"] = count, ["step_y"] = -1, ["preserve_for_action"] = true, ["local"] = true },
-                ["intercepts_npcs"] = new JsonArray(blocked.Select(n => (JsonNode)JsonValue.Create(n.whoAmI)).ToArray()),
-                ["intercepts_projectiles"] = new JsonArray(intercepted.Select(s => (JsonNode)JsonValue.Create(s.whoAmI)).ToArray()),
-                ["scope"] = "Predicted terrain occlusion at the current position. Enemies can move around cover. Placement and effects require verification." });
-
         try
         {
-            int top = (int)(player.position.Y / 16);
-            int center = (int)(player.Center.X / 16);
             foreach (var (item, slot) in materials)
             {
                 player.selectedItem = slot;
-                var overhead = (from y in Enumerable.Range(top - 3, 3)
-                                from x in Enumerable.Range(center - 2, 5)
-                                where Fits(x, y) && MazeWand.BlockAnchor(x, y)
-                                let row = y * 16 + 8
-                                let blocked = enemies.Where(n => n.Center.Y < y * 16
-                                    && (int)((n.Center.X + (row - n.Center.Y) / (player.Center.Y - n.Center.Y)
-                                        * (player.Center.X - n.Center.X)) / 16) == x).ToArray()
-                                let intercepted = shots.Where(s => s.Center.Y < y * 16 && s.velocity.Y > 0
-                                    && (int)((s.Center.X + (row - s.Center.Y) / s.velocity.Y * s.velocity.X) / 16) == x
-                                    && Math.Abs(s.Center.X + (player.Center.Y - s.Center.Y) / s.velocity.Y * s.velocity.X
-                                        - player.Center.X) < (player.width + s.width) / 2f).ToArray()
-                                where blocked.Length + intercepted.Length > 0
-                                orderby intercepted.Length descending, blocked.Length descending, y descending,
-                                    Math.Abs(x - center)
-                                select (x, y, blocked, intercepted)).FirstOrDefault();
-                if (overhead.blocked != null)
-                    AddCover("above", item, overhead.x, overhead.y, 1, 0, overhead.blocked, overhead.intercepted);
-            }
-            foreach (var (item, slot) in materials)
-            foreach (int side in new[] { -1, 1 })
-            foreach (int gap in new[] { 2, 3 })
-            {
-                int x = side < 0 ? (int)(player.position.X / 16) - gap : (int)((player.position.X + player.width - 1) / 16) + gap;
-                if (!WorldGen.InWorld(x, bottom + 1) || !WorldGen.InWorld(x, bottom - 3)) continue;
-                var footing = Main.tile[x, bottom + 1];
-                bool hasFooting = footing.HasUnactuatedTile && Main.tileSolid[footing.TileType] && !Main.tileSolidTop[footing.TileType];
-                player.selectedItem = slot;
-                int existing = Enumerable.Range(0, 4).TakeWhile(i => Main.tile[x, bottom - i].HasUnactuatedTile
-                    && Main.tile[x, bottom - i].TileType == item.createTile).Count();
-                int cost = 4 - existing;
-                if (cost == 0) continue;
-                bool Crosses(Microsoft.Xna.Framework.Vector2 target, int start, int count)
+                int rx = Player.tileRangeX + item.tileBoost + player.blockRange;
+                int ry = Player.tileRangeY + item.tileBoost + player.blockRange;
+                int left = (int)Math.Ceiling(player.position.X / 16f - rx);
+                int right = (int)Math.Floor((player.position.X + player.width) / 16f + rx - 1f);
+                int top = (int)Math.Ceiling(player.position.Y / 16f - ry);
+                int bottom = (int)Math.Floor((player.position.Y + player.height) / 16f + ry - 2f);
+                bool Fits(int x, int y) => WorldGen.InWorld(x, y) && !Main.tile[x, y].HasTile
+                    && !TacticalCoverProtected(x, y) && !Control.ForbiddenAt(ControlBehavior.Placement, x, y)
+                    && !PlaceAction.BlockedByStationaryActor(item.type.ToString(), x, y);
+
+                for (int x = left; x <= right; x++)
+                for (int y = top; y <= bottom; y++)
                 {
-                    float dx = target.X - player.Center.X;
-                    if (Math.Abs(dx) < 1) return false;
-                    float t = (x * 16 + 8 - player.Center.X) / dx;
-                    float y = player.Center.Y + t * (target.Y - player.Center.Y);
-                    return t > 0 && t < 1 && y >= (start - count + 1) * 16 && y < (start + 1) * 16;
-                }
-                var possible = new List<(int Start, int Count, int CoveredBase)>();
-                if (hasFooting && item.stack >= cost && Enumerable.Range(existing, cost).All(i => Fits(x, bottom - i)))
-                    possible.Add((bottom - existing, cost, existing));
-                else if (!hasFooting || Enumerable.Range(existing, cost).Any(i => Main.tile[x, bottom - i].HasTile))
-                    for (int y = bottom; y >= bottom - 3; y--)
+                    if (!Fits(x, y) || !MazeWand.BlockAnchor(x, y)) continue;
+                    float distance = Microsoft.Xna.Framework.Vector2.DistanceSquared(player.Center, new(x * 16 + 8, y * 16 + 8));
+                    int limit = Math.Min(item.stack, Math.Min(200, y - top + 1));
+                    for (int count = 1; count <= limit && Fits(x, y - count + 1); count++)
                     {
-                        if (!Fits(x, y) || !MazeWand.BlockAnchor(x, y)) continue;
-                        for (int count = 1; count <= item.stack && y - count + 1 >= bottom - 3 && Fits(x, y - count + 1); count++)
-                            possible.Add((y, count, 0));
+                        var option = new JsonObject {
+                            ["id"] = $"cover_{x}_{y}_{count}_{item.type}",
+                            ["item_name"] = item.Name, ["cost"] = count,
+                            ["estimated_use_ticks"] = Math.Max(1, item.useTime) * count,
+                            ["action"] = new JsonObject { ["item"] = item.type.ToString(), ["x"] = x, ["y"] = y,
+                                ["n"] = count, ["step_y"] = -1, ["preserve_for_action"] = true, ["local"] = true }
+                        };
+                        candidates.Add((option, distance, count));
                     }
-                if (possible.Count == 0) continue;
-                var cover = possible.Select(span => (span.Start, span.Count,
-                        Npcs: enemies.Where(n => Crosses(n.Center, span.Start + span.CoveredBase, span.Count + span.CoveredBase)).ToArray(),
-                        Shots: shots.Where(s => Crosses(s.Center, span.Start + span.CoveredBase, span.Count + span.CoveredBase)).ToArray()))
-                    .Where(c => c.Npcs.Length + c.Shots.Length > 0)
-                    .OrderByDescending(c => c.Npcs.Length + c.Shots.Length).ThenBy(c => c.Count).FirstOrDefault();
-                if (cover.Count == 0) continue;
-                AddCover(side < 0 ? "left" : "right", item, x, cover.Start, cover.Count, existing, cover.Npcs, cover.Shots);
+                }
             }
         }
         finally { player.selectedItem = previous; }
-        return result;
+        return new JsonArray(candidates.OrderBy(v => v.Distance).ThenBy(v => v.Count)
+            .Select(v => (JsonNode)v.Option).ToArray());
     }
 
     static async Task<JsonObject> BuildBridge(JsonObject args, CancellationToken token)

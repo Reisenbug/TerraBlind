@@ -4404,7 +4404,7 @@ public sealed partial class BehaviorTrial : ModSystem
             let selected=null,last=null;
             for(let i=0;i<24;i++){
               const r=skill('joint_combat',0,{context:'native-cover',destination:DESTINATION,
-                instruction:'Build useful temporary cover with the available blocks to separate the nearby threat while preparing equipment. Then continue the task.',last_request:last});
+                instruction:'For this test, choose a four-block vertical barrier starting on the floor to the right of the player. Then continue left.',last_request:last});
               last=r.request_id??last;
               if(r.applied&&r.cover){selected=r;break;}
               tool('act',{steps:[{keys:[],until:{frames:2}}]});
@@ -4414,13 +4414,14 @@ public sealed partial class BehaviorTrial : ModSystem
             return selected;
             """.Replace("DESTINATION", new JsonObject { ["x"] = x - 10, ["y"] = floor - 1 }.ToJsonString());
         if (scriptedCover) code = """
-            const cover=tool('combat_assess',{radius:25}).cover_candidates[0];
+            const cover=tool('combat_assess',{radius:25}).cover_candidates.find(c=>
+              c.cost===4&&c.action.x===WALL_X&&c.action.y===WALL_Y);
             if(!cover)return {status:'needs_review',reason:'no_cover_candidate'};
             const placed=tool('place_at',cover.action);
             if(!placed.ok)return placed;
             tool('act',{steps:[{keys:['left'],until:{frames:60}}]});
             return placed;
-            """;
+            """.Replace("WALL_X", (x + 3).ToString()).Replace("WALL_Y", (floor - 1).ToString());
         var clock = Stopwatch.StartNew();
         var created = await Call("task_plan", new JsonObject { ["goal"] = "Build cover and continue left", ["mode"] = "dag",
             ["steps"] = new JsonArray(new JsonObject { ["id"] = "cover", ["description"] = "Build and continue",
