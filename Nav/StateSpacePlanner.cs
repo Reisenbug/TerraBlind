@@ -3185,7 +3185,8 @@ namespace TerraBlind
             return null;
         }
 
-        internal static SSResult StepAlongField(int goalWx, int goalWy, Dictionary<(int, int), int> field)
+        internal static SSResult StepAlongField(int goalWx, int goalWy, Dictionary<(int, int), int> field,
+            bool includePlacement = true)
         {
             var p = Main.LocalPlayer;
             if (p == null || !p.active) return null;
@@ -3200,7 +3201,7 @@ namespace TerraBlind
             }
             int platformTile = -1;
             int slot = NavCoordinator.FindPlatformSlot(p);
-            if (slot >= 0) platformTile = p.inventory[slot].createTile;
+            if (includePlacement && slot >= 0) platformTile = p.inventory[slot].createTile;
             bool hasPick = false;
             for (int i = 0; i < 10; i++) { var it = p.inventory[i]; if (it != null && !it.IsAir && it.pick > 0) { hasPick = true; break; } }
 

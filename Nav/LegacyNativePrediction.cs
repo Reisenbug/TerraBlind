@@ -25,6 +25,7 @@ internal static class LegacyNativePrediction
     static long deferredTick;
     static bool deferredItemCooldown;
     internal static bool Rejected { get; private set; }
+    internal static bool UnsupportedPlacement { get; private set; }
 
     internal static void Reset()
     {
@@ -244,6 +245,7 @@ internal static class LegacyNativePrediction
     {
         ready = null;
         Rejected = false;
+        UnsupportedPlacement = false;
         if (deferred != null)
         {
             if (deferredTick == Main.GameUpdateCount) return true;
@@ -339,6 +341,8 @@ internal static class LegacyNativePrediction
             if (!valid)
             {
                 Rejected = true;
+                UnsupportedPlacement = outcome == "complete" && result["placed"]?.GetValue<bool>() == true
+                    && result["supported"]?.GetValue<bool>() == false;
                 var from = StateSpacePlanner.StandCell(player.position.X, player.position.Y);
                 StateSpacePlanner.PenalizeEdges(new[] { (from.Item1, from.Item2, plan.GoalWx, plan.GoalWy) }, 200f);
                 int minHp = samples.Count > 0 ? samples.Min(frame => frame["hp"].GetValue<int>()) : -1;

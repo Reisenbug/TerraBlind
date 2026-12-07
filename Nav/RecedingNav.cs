@@ -199,6 +199,7 @@ namespace TerraBlind
         static (Vector2 Position, Vector2 Velocity, int Terrain, int Mobility, long Policy)? _noStartupPath;
         static Vector2 _attemptStart;
         static int _attemptTerrain, _noProgressSteps;
+        static Vector2? _unsupportedPlacementOrigin;
         static bool _failureRecoveryPending, _failureRecoveryTried, _cycleEscapePending;
         static string _settlingRecoveryReason;
         static long _cycleEscapeStartedAt;
@@ -355,6 +356,7 @@ namespace TerraBlind
             _startupWalkReported = _startupSegment = false;
             _noStartupPath = null;
             _noProgressSteps = 0; _failureRecoveryPending = false; _failureRecoveryTried = false; _cycleEscapePending = false;
+            _unsupportedPlacementOrigin = null;
             LegacyNativePrediction.Reset();
             LegacyMovementLookahead.Reset();
             VanillaNavBridge.Reset();
@@ -788,8 +790,12 @@ namespace TerraBlind
                     StuckSentinel.Reset();
                     DispatchLegacy(nativePlan, StateSpacePlanner.StandCell(p.position.X, p.position.Y));
                 }
-                else if (LegacyNativePrediction.Rejected && RecordAttempt(p, false))
-                    RecoverNoProgress(p, StateSpacePlanner.StandCell(p.position.X, p.position.Y), "native_prediction_rejected");
+                else if (LegacyNativePrediction.Rejected)
+                {
+                    if (LegacyNativePrediction.UnsupportedPlacement) _unsupportedPlacementOrigin = p.position;
+                    if (RecordAttempt(p, false))
+                        RecoverNoProgress(p, StateSpacePlanner.StandCell(p.position.X, p.position.Y), "native_prediction_rejected");
+                }
                 return;
             }
 
@@ -959,7 +965,20 @@ namespace TerraBlind
             if (TrapEscape.WaitingAtAnchor(p)) { StuckSentinel.Reset(); return; }
             Trap.JustTrapped = false;
             long stepStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-            var res = StateSpacePlanner.StepAlongField(_goalWx, _goalWy, routeField);
+            StateSpacePlanner.SSResult res = null;
+            if (_unsupportedPlacementOrigin == p.position)
+            {
+                res = StateSpacePlanner.StepAlongField(_goalWx, _goalWy, routeField, includePlacement: false);
+                if (res?.Steps.Count > 0)
+                    DiagLog.Write($"[recede-placement-alternative] from={cell} to=({res.GoalWx},{res.GoalWy})");
+                else
+                {
+                    res = null;
+                    Trap.JustTrapped = false;
+                }
+            }
+            else _unsupportedPlacementOrigin = null;
+            res ??= StateSpacePlanner.StepAlongField(_goalWx, _goalWy, routeField);
             NavigationLatency.Search(System.Diagnostics.Stopwatch.GetElapsedTime(stepStarted).TotalMilliseconds, "first_segment");
             if (res?.BlockedByHazard == true && hazards != null)
             { RecoverHazard(p); return; }
