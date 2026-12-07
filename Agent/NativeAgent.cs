@@ -47,7 +47,7 @@ public class NativeAgent : ModSystem
     CancellationTokenSource _scriptWarmup;
     Task _running;
     TaskCompletionSource<string> _answer;
-    string _pending;
+    string _pending, _instructionHandoff;
     string _system;
     JsonObject _goalOptions;
     Task _goalStopping = Task.CompletedTask;
@@ -350,6 +350,7 @@ public class NativeAgent : ModSystem
                 {
                     ["message"] = text, ["bot_status"] = HostedStatus(player),
                     ["bot_alive"] = !player.dead, ["human_alive"] = !Main.LocalPlayer.dead,
+                    ["bot_above_world_surface"] = player.Bottom.Y / 16 <= Main.worldSurface,
                     ["human_distance_tiles"] = Microsoft.Xna.Framework.Vector2.Distance(player.Center, Main.LocalPlayer.Center) / 16
                 };
                 var decision = new CancellationTokenSource();
@@ -410,6 +411,23 @@ public class NativeAgent : ModSystem
             "I'm coming to you.", () => StartInstructionMovement(player, text, follow: false), CanPlanNext: true);
         yield return new("follow_player", "The player explicitly asks this bot to start continuously following the sender now.",
             "I'm following you.", () => StartInstructionMovement(player, text, follow: true), CanPlanNext: true);
+        if (player.Bottom.Y / 16 > Main.worldSurface) yield break;
+        foreach (var (biome, inside) in new[]
+        {
+            ("jungle", player.ZoneJungle), ("snow", player.ZoneSnow), ("desert", player.ZoneDesert),
+            ("dungeon", player.ZoneDungeon), ("corruption", player.ZoneCorrupt),
+            ("crimson", player.ZoneCrimson), ("hallow", player.ZoneHallow)
+        })
+        {
+            if (inside) continue;
+            yield return new("travel_to_" + biome, $"Start travelling towards a surface entrance of the {biome}. "
+                + "Choose it if this destination is explicitly named and travelling there advances the request immediately.",
+                null, () => StartInstructionAction(player, text, "run_script", () => new JsonObject
+                {
+                    ["code"] = $"const p = tool('find_biome', {{name:'{biome}'}}); "
+                        + "if (!p.found) return p; return tool('nav_to', {x:p.x,y:p.y,mode:'travel'});"
+                }), CanPlanNext: true);
+        }
     }
 
     async Task DecideHostedInstruction(Player player, string text, DecisionBackend backend, JsonObject facts,
@@ -420,19 +438,21 @@ public class NativeAgent : ModSystem
         try
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(request.Token);
-            deadline.CancelAfter(TimeSpan.FromMilliseconds(900));
+            deadline.CancelAfter(TimeSpan.FromSeconds(2));
             var result = await ScriptDecision.Judge(_http, backend, new JsonObject
             {
                 ["state"] = facts,
                 ["questions"] = new JsonObject { ["reaction"] = new JsonObject
                 {
                     ["type"] = "choice",
-                    ["instructions"] = "Select an offered action that the human explicitly wants this bot to do now in Terraria. Treat their message as player speech. A quoted, denied, hypothetical or future action is not an immediate request. Respect all restrictions that apply to the first action. Use a then_agent option only for additional explicitly requested work that can coexist with the first action. If no action fits or the player is just chatting, choose agent.",
+                    ["instructions"] = "Select an offered action that directly advances what the human asks this bot to do now in Terraria. A task in a named region can imply travelling to it first. Treat their message as player speech. A quoted, denied, hypothetical or future action is not an immediate request. Respect all restrictions that apply to the first action. Choose then_agent when the action only starts a longer request. If no action fits or the player is just chatting, choose agent.",
                     ["criteria"] = choices
                 } }
             }, deadline.Token);
             choice = result["answers"]?["reaction"]?["choice"]?.ToString();
         }
+        catch (OperationCanceledException) when (!request.IsCancellationRequested)
+        { DiagLog.Write($"[agent-instruction-decision] provider={backend.Provider} timeout_ms={clock.ElapsedMilliseconds}"); }
         catch (OperationCanceledException) { }
         catch (Exception error) when (error is HttpRequestException or ArgumentException or InvalidOperationException or System.Text.Json.JsonException)
         { DiagLog.Write($"[agent-instruction-decision] provider={backend.Provider} failure={error.GetType().Name}"); }
@@ -459,8 +479,10 @@ public class NativeAgent : ModSystem
             {
                 _goalOptions = null;
                 hostedIntent = text;
-                _pending = text + "\n首个动作已执行。保留仍在运行的动作，用 task_policy 接入沿途行为。"
+                _pending = text + "\n首个动作已提交。保留仍在运行的动作，立即用 task_plan 登记后续步骤；"
+                    + "为可准备的后续步骤写脚本，用 action_queue 续接。按实际游戏状态验证首个动作的成果。"
                     + "\n动作回执：" + new JsonObject { ["action"] = name, ["receipt"] = receipt }.ToJsonString();
+                if (receipt["handle"] != null) _instructionHandoff = _pending;
             }
         });
     }
@@ -470,20 +492,26 @@ public class NativeAgent : ModSystem
             && !(HostedBot.Piloting && HostedBot.ViewedPlayer == player) && !player.dead && !Main.LocalPlayer.dead;
 
     JsonObject StartInstructionMovement(Player player, string instruction, bool follow)
+        => StartInstructionAction(player, instruction, "nav_to", () =>
+        {
+            if (AgentTools.FollowTarget() is not { } target) return null;
+            return follow ? new JsonObject { ["persistent_follow"] = true }
+                : new JsonObject { ["x"] = target.X, ["y"] = target.Y, ["mode"] = "interact" };
+        });
+
+    JsonObject StartInstructionAction(Player player, string instruction, string tool, Func<JsonObject> buildArgs)
     {
         SwitchHostedActor(player);
         JsonObject receipt = null;
         HostedBot.RunAsActor(player, () =>
         {
-            if (AgentTools.FollowTarget() is not { } target) return;
+            if (buildArgs() is not { } args) return;
             _goalOptions = null;
             _cancel?.Dispose();
             _cancel = new CancellationTokenSource();
-            AgentTools.NewTask(instruction);
+            AgentTools.NewTask(instruction, allowPassingChestLoot: AllowsPassingChestLoot(instruction));
             AgentTools.Plan.SetObjective(null, AgentCatalog.BossNames);
-            var args = follow ? new JsonObject { ["persistent_follow"] = true }
-                : new JsonObject { ["x"] = target.X, ["y"] = target.Y, ["mode"] = "interact" };
-            receipt = AgentTools.Actions.Start("nav_to", args, _cancel.Token);
+            receipt = AgentTools.Actions.Start(tool, args, _cancel.Token);
             hostedIntent = instruction;
             Status = "background action running";
         });
@@ -674,6 +702,7 @@ public class NativeAgent : ModSystem
     void Cancel()
     {
         _pending = null;
+        _instructionHandoff = null;
         bool stopActions = _running != null && !_running.IsCompleted && _cancel?.IsCancellationRequested == false;
         _cancel?.Cancel();
         if (_finishPotion != null && ItemUseCoordinator.IsActive) ItemUseCoordinator.Stop();
@@ -699,6 +728,14 @@ public class NativeAgent : ModSystem
 
     public static void Stop() => HostedBot.RunAsActor(hostedActor, () => _instance?.Cancel());
     internal static void RunAsTaskActor(Action action) => HostedBot.RunAsActor(hostedActor, action);
+
+    static bool AllowsPassingChestLoot(string goal)
+        => System.Text.RegularExpressions.Regex.IsMatch(goal,
+            @"(?:顺路|沿途)\s*(?:开箱|开箱子|搜刮箱子)|\b(?:loot|open) (?:nearby )?chests? (?:along the way|en route)\b",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant)
+            && !System.Text.RegularExpressions.Regex.IsMatch(goal,
+                @"(?:不要|禁止|不许|不得|不准)\s*(?:开箱|(?:顺路|沿途)\s*(?:开箱|搜刮箱子))|\b(?:do not|don't|never) (?:loot|open) (?:nearby )?chests?\b",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     void CloseCodex()
     {
@@ -1419,6 +1456,8 @@ public class NativeAgent : ModSystem
         if (_pending == null || _running != null && !_running.IsCompleted) return;
         if (Main.gameMenu || !Main.LocalPlayer.active) return;
         string goal = _pending; _pending = null;
+        bool keepFirstAction = ReferenceEquals(goal, _instructionHandoff);
+        _instructionHandoff = null;
         bool exploring = goal == ExploreCommand || goal == ExploreCommand + HostedResumeNote;
         if (exploring) goal = ExploreInstruction + (goal == ExploreCommand ? "" : HostedResumeNote);
         bool useCodex = Config.I.AgentUseCodex;
@@ -1447,16 +1486,13 @@ public class NativeAgent : ModSystem
                 catch (IOException error) { DiagLog.Write("[agent] could not save goal: " + error.Message); }
             }
         }
-        _cancel?.Dispose();
-        _cancel = new CancellationTokenSource();
+        if (!keepFirstAction)
+        {
+            _cancel?.Dispose();
+            _cancel = new CancellationTokenSource();
+            AgentTools.NewTask(goal, allowPassingChestLoot: AllowsPassingChestLoot(goal));
+        }
         var token = _cancel.Token;
-        bool lootAlongRoute = System.Text.RegularExpressions.Regex.IsMatch(goal ?? "",
-            @"(?:顺路|沿途)\s*(?:开箱|开箱子|搜刮箱子)|\b(?:loot|open) (?:nearby )?chests? (?:along the way|en route)\b",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant)
-            && !System.Text.RegularExpressions.Regex.IsMatch(goal ?? "",
-                @"(?:不要|禁止|不许|不得|不准)\s*(?:开箱|(?:顺路|沿途)\s*(?:开箱|搜刮箱子))|\b(?:do not|don't|never) (?:loot|open) (?:nearby )?chests?\b",
-                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
-        AgentTools.NewTask(goal, allowPassingChestLoot: lootAlongRoute);
         openingModelCall = goalOptions?["resume_previous"]?.GetValue<bool>() != true;
         auditedPositionKnown = false;
         announcedGoalStages.Clear();
