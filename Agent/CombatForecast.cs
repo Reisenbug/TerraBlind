@@ -648,8 +648,12 @@ public sealed class CombatForecast : ModSystem
         return null;
     }
 
-    public static JsonObject Prepare(JsonObject args)
+    internal static JsonObject ValidatePrepared(JsonObject args) => ValidatePrepared(args, out _);
+
+    static JsonObject ValidatePrepared(JsonObject args,
+        out (Forecast Forecast, JsonNode Plan, JsonObject Movement, int Offset, int WeaponType) input)
     {
+        input = default;
         var reference = args["combat_candidate"].AsObject();
         if (reference["context"]?.ToString() != context || prepared?.Id != reference["forecast_id"].GetValue<long>())
             return new JsonObject { ["error"] = "combat_forecast_replaced" };
@@ -657,17 +661,26 @@ public sealed class CombatForecast : ModSystem
         var result = forecast.Work.Result;
         var plan = result["plans"].AsArray().FirstOrDefault(p => p["id"].ToString() == reference["plan_id"]?.ToString());
         if (plan == null || plan["movement"].ToString() == "follow_route") return new JsonObject { ["error"] = "combat_candidate_missing" };
-        var movement = result["movements"].AsArray().First(m => m["id"].ToString() == plan["movement"].ToString());
+        var movement = result["movements"].AsArray().First(m => m["id"].ToString() == plan["movement"].ToString()).AsObject();
         if (!movement["safe_landing"].GetValue<bool>()) return new JsonObject { ["error"] = "combat_candidate_landing_unresolved" };
-        var invalid = CheckState(forecast, movement.AsObject(), out int offset);
+        var invalid = CheckState(forecast, movement, out int offset);
         if (invalid != null) return invalid;
         if (forecast.HandoffFrames > 0 && offset >= forecast.HandoffFrames)
             return new JsonObject { ["error"] = "combat_handoff_window_closed", ["age_frames"] = offset, ["handoff_frames"] = forecast.HandoffFrames };
-        var trajectory = movement["trajectory"].AsArray();
         var player = Main.LocalPlayer;
         int type = plan["weapon_type"].GetValue<int>();
         if (type > 0 && !player.inventory.Take(50).Any(w => w.type == type && CombatLoadout.CanUse(player, w)))
             return new JsonObject { ["error"] = "combat_candidate_weapon_unavailable" };
+        input = (forecast, plan, movement, offset, type);
+        return null;
+    }
+
+    public static JsonObject Prepare(JsonObject args)
+    {
+        var invalid = ValidatePrepared(args, out var input);
+        if (invalid != null) return invalid;
+        var (forecast, plan, movement, offset, type) = input;
+        var trajectory = movement["trajectory"].AsArray();
         var steps = new JsonArray();
         foreach (int keys in movement["controls"].AsArray().Skip(offset).Select(k => k.GetValue<int>()))
         {
@@ -679,7 +692,7 @@ public sealed class CombatForecast : ModSystem
             else steps.Add(new JsonObject { ["keys"] = names, ["until"] = new JsonObject { ["frames"] = 1 } });
         }
         CombatLoadout.ChooseContextually(type);
-        executing = forecast; executingMovement = movement.AsObject(); executionAbort = null;
+        executing = forecast; executingMovement = movement; executionAbort = null;
         prepared = null;
         var payload = args.DeepClone().AsObject(); payload["steps"] = steps;
         DiagLog.Write("[combat_candidate_apply] " + new JsonObject { ["forecast_id"] = forecast.Id,

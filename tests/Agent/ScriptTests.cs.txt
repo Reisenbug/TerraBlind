@@ -165,8 +165,7 @@ static class ScriptTests
         await ReactiveHostIntegration(itemUse: true);
         await ReactiveHostIntegration(candidateMode: "ready");
         await ReactiveHostIntegration(candidateMode: "rejected");
-        await ReactiveHostIntegration(candidateMode: "no_prefix");
-        await ReactiveHostIntegration(candidateMode: "no_prefix_rejected");
+        await ReactiveHostIntegration(candidateMode: "stale");
         await ReactiveHostIntegration(longDetour: true);
         await PendingCombatNavigation();
         await PendingCombatNavigation(rejected: true);
@@ -4005,8 +4004,7 @@ static class ScriptTests
         await CombatApproach();
         await ReactiveHostIntegration(candidateMode: "ready");
         await ReactiveHostIntegration(candidateMode: "rejected");
-        await ReactiveHostIntegration(candidateMode: "no_prefix");
-        await ReactiveHostIntegration(candidateMode: "no_prefix_rejected");
+        await ReactiveHostIntegration(candidateMode: "stale");
         await ReactiveFightIntegration();
         await ReactiveGatherFightIntegration();
         await ReactiveGatherFightIntegration(quickEnd: true);
@@ -6007,9 +6005,8 @@ static class ScriptTests
         bool readingWhileMoving = false, actingAfterStop = false;
         var actedDuringAnimation = new List<bool>();
         string original = null;
-        int refreshes = 0;
-        bool missingPrefix = candidateMode?.StartsWith("no_prefix") == true;
-        bool rejected = candidateMode is "rejected" or "no_prefix_rejected";
+        int refreshes = 0, checks = 0;
+        bool rejected = candidateMode is "rejected" or "stale";
         try
         {
             AgentTools.NewTask(); AgentTools.Plan.Reset();
@@ -6020,21 +6017,22 @@ static class ScriptTests
                 {
                     if (args["combat_candidate"]["forecast_id"].GetValue<int>() == 2) return args;
                     refreshes++;
-                    if (refreshes == 1)
-                    {
-                        Check(RecedingNav.Active && stops == 0 && AgentTools.ControlSession.Tool == "nav_to",
-                            "candidate recomputation paused navigation before receiving its proof");
-                        await Task.Delay(30, token);
-                        Check(RecedingNav.Active && stops == 0 && AgentTools.ControlSession.Tool == "nav_to",
-                            "candidate recomputation lost the original movement owner");
-                        if (missingPrefix) return new JsonObject { ["error"] = "combat_candidate_no_handoff_prefix" };
-                    }
-                    else Check(missingPrefix && refreshes == 2 && !RecedingNav.Active && stops == 1
-                        && AgentTools.ControlSession.Tool == null, "missing-prefix retry lacked an actual navigation handoff");
-                    if (rejected) return new JsonObject { ["error"] = "fixture_candidate_rejected" };
+                    Check(refreshes == 1 && RecedingNav.Active && stops == 0 && AgentTools.ControlSession.Tool == "nav_to",
+                        "candidate recomputation replaced the active route or replayed its proof");
+                    await Task.Delay(30, token);
+                    Check(RecedingNav.Active && stops == 0 && AgentTools.ControlSession.Tool == "nav_to",
+                        "candidate recomputation lost the original movement owner");
+                    if (candidateMode == "rejected") return new JsonObject { ["error"] = "fixture_candidate_rejected" };
                     var refreshed = args.DeepClone().AsObject();
                     refreshed["combat_candidate"]["forecast_id"] = 2;
                     return refreshed;
+                };
+                CombatForecast.ValidatePreparedHandler = args =>
+                {
+                    checks++;
+                    Check(RecedingNav.Active && stops == 0 && args["combat_candidate"]["forecast_id"].GetValue<int>() == 2,
+                        "handoff validation happened after stopping navigation or checked the original decision");
+                    return candidateMode == "stale" ? new JsonObject { ["error"] = "combat_candidate_changed" } : null;
                 };
                 CombatForecast.PrepareHandler = args => args;
             }
@@ -6102,13 +6100,14 @@ static class ScriptTests
             }
             var result = JsonNode.Parse(await task);
             Check(result["ok"]?.GetValue<bool>() == true && result["value"]?["done"]?.GetValue<bool>() == true
-                && starts == (missingPrefix || !rejected ? 2 : 1) && readingWhileMoving && actingAfterStop == !rejected,
+                && starts == (rejected ? 1 : 2) && stops == (rejected ? 0 : 1) && readingWhileMoving && actingAfterStop == !rejected,
                 "production reaction dispatch failed query/movement handoff: " + result + " starts=" + starts + " stops=" + stops);
             if (longDetour) Check(detour.ElapsedMilliseconds >= 8200 && polls == 4 && stops == 1,
                 "long detour was immediately mistaken for stationary navigation");
             Check(actedDuringAnimation.SequenceEqual(rejected ? Array.Empty<bool>() : itemUse ? new[] { true, false } : new[] { true }),
                 "reaction movement waited for attack animation or item use interrupted it: itemUse=" + itemUse);
-            Check(refreshes == (candidateMode == null ? 0 : missingPrefix ? 2 : 1), "candidate proof was repeated or skipped");
+            Check(refreshes == (candidateMode == null ? 0 : 1) && checks == (candidateMode is "ready" or "stale" ? 1 : 0),
+                "candidate proof or handoff validation was repeated or skipped");
             var action = AgentTools.Actions.Summary().First(a => a["handle"]?.ToString() == original);
             Check(action["attempt"].GetValue<int>() == 1 && action["status"].ToString() == "completed" && !AgentTools.ControlSession.Active,
                 "reaction replaced the original action or leaked its controls");
@@ -6126,6 +6125,7 @@ static class ScriptTests
             player.itemAnimation = animation;
             HttpServerSystem.Handler = http; agent.Unload();
             CombatForecast.RefreshHandler = null; CombatForecast.PrepareHandler = null;
+            CombatForecast.ValidatePreparedHandler = null;
         }
     }
 

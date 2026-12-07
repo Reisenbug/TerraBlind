@@ -135,7 +135,7 @@ public static class AgentScript
         internal string Kind { get; private set; }
         internal string ExecutionTool { get; private set; }
         internal volatile bool NavigationConditionMet;
-        public Func<string, JsonObject, CancellationToken, Task> BeforeAction;
+        public Func<string, JsonObject, CancellationToken, Task<JsonObject>> BeforeAction;
         public bool TryEnter()
         {
             lock (gate)

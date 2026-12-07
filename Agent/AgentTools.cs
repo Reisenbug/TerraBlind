@@ -2906,18 +2906,10 @@ public static partial class AgentTools
                 ["detail"] = "事件中直接调用nav_to/gather/use_item等，宿主交接并恢复原动作。任务句柄控制交回Agent执行。" }.ToJsonString();
         if (name == "act" && args["combat_candidate"] != null)
         {
-            var requested = args;
             args = reactions?.Handling == true && reactions.Kind == "tick"
                 ? PrepareCombatReaction(args, ReferenceEquals(reactions, taskPolicy?.Reactions) ? taskPolicy.Lifetime.Token : root)
                 : await CombatForecast.Refresh(args, () => CombatAssessment(25), token);
             if (Text(args, "status") == "combat_preparing") return args.ToJsonString();
-            if (Text(args, "error") == "combat_candidate_no_handoff_prefix"
-                && reactions?.Handling == true && reactions.BeforeAction != null && !idlePolicy.Value)
-            {
-                await reactions.BeforeAction(name, requested, token);
-                DiagLog.Write("[combat_handoff_pause] " + requested["combat_candidate"].ToJsonString());
-                args = await CombatForecast.Refresh(requested, () => CombatAssessment(25), token);
-            }
             if (Rejected(args)) return args.ToJsonString();
         }
         if (reactions?.Handling == true)
@@ -2925,7 +2917,11 @@ public static partial class AgentTools
             if (!AgentControlSession.ActionTool(name) || ReadsHousing(name, args)) return await Execute(name, args, token);
             if (!idlePolicy.Value)
             {
-                if (reactions.BeforeAction != null) await reactions.BeforeAction(name, args, token);
+                if (reactions.BeforeAction != null)
+                {
+                    var stale = await reactions.BeforeAction(name, args, token);
+                    if (stale != null) return stale.ToJsonString();
+                }
                 return await Execute(name, args, token);
             }
             var claim = await NativeAgent.OnMain(() =>
@@ -3167,7 +3163,7 @@ public static partial class AgentTools
         var previous = reactions.BeforeAction;
         reactions.BeforeAction = async (name, args, ct) =>
         {
-            if (name == "fight") return;
+            if (name == "fight") return null;
             bool changesRoute = name is "nav_to" or "gather" or "mine" or "mine_vein" or "chop_wood" or "use_item"
                 or "place_at" or "build_bridge" or "act" or "collect_treasure" or "build_house" or "hell_run" or "combat_reposition";
             changesRoute |= name == "interact" && Text(args, "track_mode") is "ride" or "boost";
@@ -3175,11 +3171,21 @@ public static partial class AgentTools
             if (navigating && changesRoute && needsItem && !paused && pause != null)
                 while (await NativeAgent.OnMain(() => !Main.LocalPlayer.dead && Main.LocalPlayer.itemAnimation > 0, ct))
                     await NativeAgent.NextUpdate(ct);
+            if (!paused && pause != null && name == "act" && args["combat_candidate"] != null)
+            {
+                var stale = await NativeAgent.OnMain(() => CombatForecast.ValidatePrepared(args), ct);
+                if (stale != null)
+                {
+                    DiagLog.Write("[combat_handoff_rejected] " + stale.ToJsonString());
+                    return stale;
+                }
+            }
             if (changesRoute && !paused && pause != null) { await pause(ct); paused = true; }
             if (needsItem || construction && paused)
                 while (await NativeAgent.OnMain(() => !Main.LocalPlayer.dead
                     && (Main.LocalPlayer.itemAnimation > 0 || construction && paused && Main.LocalPlayer.itemTime > 0), ct)) await NativeAgent.NextUpdate(ct);
             if (restore == null) restore = await NativeAgent.OnMain(ControlSession.SuspendPrimary, ct);
+            return null;
         };
         try
         {
