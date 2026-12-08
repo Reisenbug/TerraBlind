@@ -1737,6 +1737,28 @@ static class ScriptTests
             && effect["incoming_shots"][0]["player_contact_ticks"].GetValue<int>() == 23
             && ranked.Skip(1).All(c => c["cover_geometry"]["incoming_shots"].AsArray().Count == 0),
             "cover options split equivalent materials, ignored learned ranged behavior or counted a shot that reaches the player first");
+        var deadlineOptions = JsonNode.Parse("""
+            [{"id":"late_stack","cost":2,"estimated_use_ticks":40,"action":{"x":8,"y":12,"n":2,"step_y":-1}},
+             {"id":"direct","cost":1,"estimated_use_ticks":20,"action":{"x":8,"y":11,"n":1,"step_y":-1}}]
+            """).AsArray();
+        var deadline = TerrainInspection.CoverDecisionOptions(deadlineOptions, scene);
+        Check(deadline[0]["id"].ToString() == "direct"
+            && deadline[0]["cover_geometry"]["incoming_shots"][0]["estimated_cell_ready_ticks"].GetValue<int>() == 1
+            && deadline[1]["cover_geometry"]["incoming_shots"].AsArray().Count == 0,
+            "cover credited an interception before the projectile-height cell could be placed");
+        var immediate = await AgentScript.Run("const input={context:'imminent-shot'};"
+            + ScriptLibrary.Example("joint_combat")["code"], 5, (_, _) => { }, (name, args, _) =>
+            {
+                if (name == "combat_assess") return Task.FromResult("""
+                    {"player":{"hp":100},"targets":[],"cover_candidates":[
+                      {"id":"direct","cost":1,"action":{"item":"9","x":8,"y":11,"n":1,"local":true},
+                       "cover_geometry":{"incoming_shots":[{"damage":25,"wall_contact_ticks":7}]}}]}
+                    """);
+                Check(name == "place_at" && args["x"].GetValue<int>() == 8 && args["y"].GetValue<int>() == 11,
+                    "a confirmed projectile blocker waited for a model or placed the wrong tile");
+                return Task.FromResult("""{"ok":true,"placed":1,"cells":[{"verified":true,"world":[8,11]}]}""");
+            }, _ => Task.CompletedTask, default);
+        Check(immediate["value"]?["status"]?.ToString() == "projectile_cover", "the early placement did not return a verified result");
         foreach (string scenario in new[] { "build", "changed", "stale", "partial", "unverified", "disabled", "phasing" })
         {
             int builds = 0, reads = 0;

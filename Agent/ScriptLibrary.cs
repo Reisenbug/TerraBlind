@@ -1235,6 +1235,16 @@ public sealed class ScriptLibrary
                 }
               }
             }
+            const intercept=input.allow_cover===false||c.boss_present?null:c.cover_candidates?.find(cover=>
+              cover.cost===1&&cover.action&&cover.cover_geometry?.incoming_shots?.length);
+            if(intercept){
+              const built=tool('place_at',intercept.action);
+              const cell=built.cells?.[0];
+              const blocked=built.ok===true&&built.placed===1&&cell?.verified===true
+                &&cell.world?.[0]===intercept.action.x&&cell.world?.[1]===intercept.action.y;
+              print({survival:'projectile_cover',choice:intercept.id,applied:blocked,outcome:built.error??built.outcome});
+              if(blocked)return {status:'projectile_cover',applied:true,choice:intercept.id,cover:intercept.id};
+            }
             const f=c.forecast;
             const movements=(f.movements??[]).map(({engine_ms,roundtrip_ms,queue_ms,...m})=>m);
             const baseline=movements.find(m=>m.id==='follow_route');

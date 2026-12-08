@@ -21,6 +21,7 @@ public static class TerrainInspection
         var start = new Vector2(Number(player["pos"], "x"), Number(player["pos"], "y")) / 16;
         var end = start + new Vector2(size["width"].GetValue<int>(), size["height"].GetValue<int>()) / 16;
         var center = (start + end) / 2;
+        int firstUseTicks = 1 + Math.Max(0, Main.LocalPlayer.itemTime);
         var ranged = scene["targets"].AsArray()
             .Where(n => n["ranged_attack"] != null || n["observed_behavior"]?["confirmed_hit_projectile_type"] != null)
             .Select(n => (Id: n["who"].GetValue<int>(), Point: PointOf(n))).ToArray();
@@ -46,13 +47,25 @@ public static class TerrainInspection
                 float.IsFinite(RayEntry(enemy.Point, center - enemy.Point, cell, cell + Vector2.One, 1))))
                 .Select(enemy => (JsonNode)JsonValue.Create(enemy.Id)).ToArray());
             var intercepted = new JsonArray();
+            int useTicks = cover["estimated_use_ticks"].GetValue<int>() / cells.Length;
             foreach (var shot in shots)
             {
-                float wall = cells.Min(cell => RayEntry(shot.Origin, shot.Velocity,
-                    cell - shot.Half, cell + Vector2.One + shot.Half, shot.Hit));
+                float wall = float.PositiveInfinity;
+                int readyTicks = 0;
+                for (int i = 0; i < cells.Length; i++)
+                {
+                    var cell = cells[i];
+                    float contact = RayEntry(shot.Origin, shot.Velocity,
+                        cell - shot.Half, cell + Vector2.One + shot.Half, shot.Hit);
+                    int ready = firstUseTicks + i * useTicks;
+                    if (ready >= contact || contact >= wall) continue;
+                    wall = contact;
+                    readyTicks = ready;
+                }
                 if (!float.IsFinite(wall)) continue;
                 intercepted.Add(new JsonObject { ["type"] = shot.Source["type"].DeepClone(),
                     ["wall_contact_ticks"] = (int)wall, ["player_contact_ticks"] = (int)shot.Hit,
+                    ["estimated_cell_ready_ticks"] = readyTicks,
                     ["damage"] = shot.Source["estimated_player_damage"].DeepClone() });
             }
             cover["cover_geometry"] = new JsonObject { ["ranged_lines"] = lines, ["incoming_shots"] = intercepted };
