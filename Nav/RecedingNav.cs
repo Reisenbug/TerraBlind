@@ -95,13 +95,14 @@ namespace TerraBlind
             int sx = player == null ? gx : (int)(player.Center.X / 16f);
             int sy = player == null ? gy : (int)(player.Bottom.Y / 16f) - 1;
             var miningTool = MazeWand.ReadMiningTool();
+            bool preferOpenSurface = PrefersOpenSurface(sy, gy);
             long queuedAt = System.Diagnostics.Stopwatch.GetTimestamp();
             fieldJob = System.Threading.Tasks.Task.Run(() =>
             {
                 long startedAt = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
-                    var field = MazeWand.GetField(gx, gy, sx, sy, miningTool, dry);
+                    var field = MazeWand.GetField(gx, gy, sx, sy, miningTool, dry, preferOpenSurface);
                     if (generation == _fieldGeneration) RecedingVis.SetField(gx, gy, field);
                     return true;
                 }
@@ -134,12 +135,13 @@ namespace TerraBlind
             int sx = p != null ? (int)(p.Center.X / 16f) : gx;
             int sy = p != null ? (int)((p.position.Y + p.height) / 16f) - 1 : gy;
             var miningTool = MazeWand.ReadMiningTool();
+            bool preferOpenSurface = PrefersOpenSurface(sy, gy);
             DiagLog.Write($"[recede] field REBUILD ({why}) anchor=({sx},{sy})");
             System.Threading.Tasks.Task.Run(() =>
             {
                 try
                 {
-                    var field = MazeWand.Rebuild(gx, gy, sx, sy, miningTool, dry);
+                    var field = MazeWand.Rebuild(gx, gy, sx, sy, miningTool, dry, preferOpenSurface);
                     if (generation == _fieldGeneration) RecedingVis.SetField(gx, gy, field);
                 }
                 catch (System.Exception e) { DiagLog.Write($"[recede] rebuild EXC {e.Message}"); }
@@ -202,6 +204,9 @@ namespace TerraBlind
         internal static ulong LastDrivenTick { get; private set; }
         static long _startedAt;
         static bool _startupWalkReported, _startupSegment;
+        static bool _openSurfaceFailed;
+        static bool PrefersOpenSurface(int startY, int goalY)
+            => !_openSurfaceFailed && _mode == Mode.Reach && startY <= Main.worldSurface && goalY <= Main.worldSurface;
         static (Vector2 Position, Vector2 Velocity, int Terrain, int Mobility, long Policy)? _noStartupPath;
         static Vector2 _attemptStart;
         static int _attemptTerrain, _noProgressSteps;
@@ -264,6 +269,7 @@ namespace TerraBlind
 
         static void RecoverNoProgress(Player player, (int, int) cell, string reason)
         {
+            if (FallBackFromOpenSurface(reason)) return;
             if (StateSpacePlanner.PreserveTerrain && NavigationGrapple.TryStartClimb(player, _goalWx, HazardSnapshot))
             {
                 StuckSentinel.Reset();
@@ -319,6 +325,18 @@ namespace TerraBlind
             Stop();
         }
 
+        static bool FallBackFromOpenSurface(string reason)
+        {
+            if (_openSurfaceFailed || !FieldReady || StateSpacePlanner.PreserveTerrain
+                || !MazeWand.UsesOpenSurface(MazeWand.PeekFieldOrNull(_goalWx, _goalWy, _dryField))) return false;
+            _openSurfaceFailed = true;
+            InterruptForRecovery();
+            StuckSentinel.Reset();
+            QueueField(_goalWx, _goalWy);
+            DiagLog.Write($"[recede-open-surface-fallback] goal=({_goalWx},{_goalWy}) reason={reason}");
+            return true;
+        }
+
         static void PollFailureRecovery()
         {
             if (TrapEscape.Poll())
@@ -361,6 +379,7 @@ namespace TerraBlind
             int latencyRequest = NavigationLatency.Begin(requestedAt, goalWx, goalWy);
             NavigationGrapple.Reset();
             _startupWalkReported = _startupSegment = false;
+            _openSurfaceFailed = false;
             _noStartupPath = null;
             _noProgressSteps = 0; _failureRecoveryPending = false; _failureRecoveryTried = false; _cycleEscapePending = false;
             _unsupportedPlacementOrigin = null;
@@ -838,6 +857,7 @@ namespace TerraBlind
                 // 黑曜石那种"每步降 3 分却走不出去"的局面够不上 Trap,A* 从头到尾没被叫过。
                 // 现场:(1040,953) 下面一整片黑曜石,场知道要绕(往右挖穿几格或从左边走),
                 // 可那收益要走十几格才兑现,贪心只看下一步,在 1036~1044 来回蹭到判死。
+                if (FallBackFromOpenSurface("stuck")) return;
                 var scell = ActExecutor.OriginCx(p);
                 var sfield = MazeWand.PeekFieldOrNull(_goalWx, _goalWy);
                 int scy = ActExecutor.OriginCy(p);
@@ -1067,7 +1087,11 @@ namespace TerraBlind
                 if (TrapEscape.Busy) StuckSentinel.Reset();
             }
             if (res == null || res.Steps.Count == 0)
-            { DiagLog.Write($"[recede] STOP at {cell}: no physics edge at all (unbreakable seal — a human couldn't pass either)"); LastStop = "walled_in"; Stop(); Chatter.Say("[TerraBlind] receding: walled in"); return; }
+            {
+                if (FallBackFromOpenSurface("walled_in")) return;
+                DiagLog.Write($"[recede] STOP at {cell}: no physics edge at all");
+                LastStop = "walled_in"; Stop(); Chatter.Say("[TerraBlind] receding: walled in"); return;
+            }
 
             _altered += res.Altered;
             if (res.Steps.Exists(step => step.Dig || step.Pillar || step.Bridge
@@ -1107,6 +1131,9 @@ namespace TerraBlind
             if (_noStartupPath == stamp) return false;
             if (StateSpacePlanner.PreserveTerrain && NavigationGrapple.StartCorridor(player, _goalWx, _goalWy, HazardSnapshot))
                 return true;
+            if (!FieldReady && player.velocity.Y == 0f && PrefersOpenSurface(ActExecutor.OriginCy(player), _goalWy))
+                return false;
+
             long started = System.Diagnostics.Stopwatch.GetTimestamp();
             var segment = StateSpacePlanner.PlanStartupSegment(player, destination, HazardSnapshot);
             NavigationLatency.Search(System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds, "startup_segment");

@@ -169,6 +169,7 @@ namespace TerraBlind
         {
             internal readonly (int power, float swingFrames) MiningTool = miningTool;
             internal readonly bool Dry = dry;
+            internal bool OpenSurface;
         }
 
         // 不重建就读活场。H 是唯一能解释路由决策的数,以前只有日志碰巧打印的地方看得见
@@ -204,11 +205,12 @@ namespace TerraBlind
         }
 
         internal static Dictionary<(int, int), int> GetField(int gx, int gy, int sx, int sy,
-            (int power, float swingFrames)? miningTool = null, bool dry = false)
+            (int power, float swingFrames)? miningTool = null, bool dry = false, bool preferOpenSurface = false)
         {
             RefreshControlRevision();
             bool Matches(Dictionary<(int, int), int> candidate) => candidate is CostField priced
-                && priced.Dry == dry && (miningTool == null || priced.MiningTool == miningTool.Value);
+                && priced.Dry == dry && (miningTool == null || priced.MiningTool == miningTool.Value
+                    || preferOpenSurface && priced.OpenSurface);
             if (_cachedGoal == (gx, gy) && Matches(_cachedField)) return _cachedField;
             if (_prevGoal == (gx, gy) && Matches(_prevField))
             {
@@ -219,7 +221,7 @@ namespace TerraBlind
                 return _cachedField;
             }
             _prevField = _cachedField; _prevGoal = _cachedGoal;
-            _cachedField = BuildCachedField(gx, gy, sx, sy, miningTool ?? ReadMiningTool(), dry);
+            _cachedField = BuildCachedField(gx, gy, sx, sy, miningTool ?? ReadMiningTool(), dry, preferOpenSurface);
             _cachedGoal = (gx, gy);
             return _cachedField;
         }
@@ -243,17 +245,26 @@ namespace TerraBlind
         // FRESHNESS swap-rebuild: build a NEW field for the same goal (call off the main thread) and swap the cache
         // reference when done, the old field keeps serving replans until the swap, never a null window.
         internal static Dictionary<(int, int), int> Rebuild(int gx, int gy, int sx, int sy,
-            (int power, float swingFrames) miningTool, bool dry = false)
+            (int power, float swingFrames) miningTool, bool dry = false, bool preferOpenSurface = false)
         {
-            var f = BuildCachedField(gx, gy, sx, sy, miningTool, dry);
+            var f = BuildCachedField(gx, gy, sx, sy, miningTool, dry, preferOpenSurface);
             _cachedField = f; _cachedGoal = (gx, gy);
             return f;
         }
 
         static Dictionary<(int, int), int> BuildCachedField(int gx, int gy, int sx, int sy,
-            (int power, float swingFrames) miningTool, bool dry)
+            (int power, float swingFrames) miningTool, bool dry, bool preferOpenSurface)
         {
             bool directed = VanillaNavBridge.RegionsEnabled || System.Math.Max(System.Math.Abs(gx - sx), System.Math.Abs(gy - sy)) > 120;
+            if (preferOpenSurface && miningTool.power > 0 && ColumnOpen(gx, gy)
+                && BuildField(gx, gy, sx, sy, false, directed, default, dry: dry,
+                    startFrontierAllowance: FlatTripH(8)) is CostField open
+                && open.TryGetValue((sx, sy), out int cost))
+            {
+                open.OpenSurface = true;
+                DiagLog.Write($"[recede-open-surface] from=({sx},{sy}) goal=({gx},{gy}) cost={cost}");
+                return open;
+            }
             var field = BuildField(gx, gy, sx, sy, false, directed, miningTool, dry: dry);
             if (field.Count == 1 || field.ContainsKey((sx, sy))) return field;
             if (System.Math.Abs(gx - sx) + System.Math.Abs(gy - sy) < 384)
@@ -266,7 +277,9 @@ namespace TerraBlind
         // the field priced digs with the pick power captured at build time, a pick upgrade mid-nav makes those
         // prices lies (walls it now chews through still priced near-impassable).
         internal static bool FieldPickStale(Dictionary<(int, int), int> field)
-            => field is CostField priced && ReadMiningTool() != priced.MiningTool;
+            => field is CostField priced && !priced.OpenSurface && ReadMiningTool() != priced.MiningTool;
+
+        internal static bool UsesOpenSurface(Dictionary<(int, int), int> field) => field is CostField { OpenSurface: true };
 
         static (int power, float swingFrames) MiningToolFor(Dictionary<(int, int), int> field)
             => field is CostField priced ? priced.MiningTool : ReadMiningTool();
@@ -299,7 +312,7 @@ namespace TerraBlind
             => BuildField(gx, gy, sx, sy, bigMargin, stopAtStart, ReadMiningTool());
 
         static Dictionary<(int, int), int> BuildField(int gx, int gy, int sx, int sy, bool bigMargin, bool stopAtStart,
-            (int power, float swingFrames) miningTool, int maxMargin = FieldMargin, bool dry = false)
+            (int power, float swingFrames) miningTool, int maxMargin = FieldMargin, bool dry = false, int startFrontierAllowance = 0)
         {
             // 只按【当前这把镐】给挖掘定价:一律按能挖算,线会直接穿过神庙(Picksaw 之前挖不动),
             // 边全被拒,只剩回头路,循环。
@@ -325,13 +338,19 @@ namespace TerraBlind
             double cpuStart = NavigationLatency.ThreadCpuMilliseconds();
             var pauseStart = System.GC.GetTotalPauseDuration();
             long stepTicks = 0, standTicks = 0;
+            int frontierLimit = int.MaxValue;
             while (pq.Count > 0)
             {
                 pq.TryDequeue(out var cur, out var priority);
+                if (priority.cost > frontierLimit) break;
                 var (cx, cy) = cur;
                 int cost = dist[cur];
                 if (!closed.Add((cx, cy))) continue;
-                if (stopAtStart && cx == sx && cy == sy) break;
+                if (stopAtStart && cx == sx && cy == sy)
+                {
+                    if (startFrontierAllowance == 0) break;
+                    frontierLimit = priority.cost + startFrontierAllowance;
+                }
 
                 (int fixedCost, int digFrames, int extraDigFrames) cellCost = default;
                 bool cellPrepared = false;

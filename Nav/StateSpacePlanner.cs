@@ -3276,7 +3276,8 @@ namespace TerraBlind
             int slot = NavCoordinator.FindPlatformSlot(p);
             if (includePlacement && slot >= 0) platformTile = p.inventory[slot].createTile;
             bool hasPick = false;
-            for (int i = 0; i < 10; i++) { var it = p.inventory[i]; if (it != null && !it.IsAir && it.pick > 0) { hasPick = true; break; } }
+            if (!MazeWand.UsesOpenSurface(field))
+                for (int i = 0; i < 10; i++) { var it = p.inventory[i]; if (it != null && !it.IsAir && it.pick > 0) { hasPick = true; break; } }
 
             Trap.FootBlockCol = -1;   // 这一周期重新算。留着上一周期的会在早就走开的地方触发换站位
             var cur = new SSNode { Px = p.position.X, Py = p.position.Y, Vx = p.velocity.X, Vy = 0f, Grounded = true };
