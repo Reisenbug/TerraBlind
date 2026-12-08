@@ -5633,6 +5633,34 @@ static class RuntimeTests
                     && Game.chest[0].item[0].stack == 3 && Game.LocalPlayer.chest == -1
                     && RecedingNav.Active && AgentTools.Actions.ActiveHandle == handle,
                     "passing chest observation depended on automatic looting or interrupted navigation: " + chestObservation);
+                var origin = Game.LocalPlayer.position;
+                var savedOtherChest = Game.chest[1];
+                var savedApproaches = MazeWand.ResourceApproachTest;
+                var savedInteract = Reach.InteractTest;
+                try
+                {
+                    Game.LocalPlayer.position = new(10 * 16, 29 * 16);
+                    Reach.InteractTest = (_, _, _) => false;
+                    Game.chest[1] = new Terraria.Chest { x = 30, y = 34 };
+                    Game.chest[1].item[0] = new Terraria.Item { type = 999, stack = 1 };
+                    MazeWand.ResourceApproachTest = (_, budget) =>
+                    {
+                        Check(budget > MazeWand.FlatTripH(15), "chest discovery was clipped to the combat radius");
+                        return new() { [(30, 34)] = (0, budget - 1) };
+                    };
+                    var found = JsonNode.Parse(await Execute(AgentTools.Execute("combat_assess", new JsonObject
+                        { ["passing_chests"] = true, ["radius"] = 15 }, default)))["passing_chests"].AsArray();
+                    Check(found.Any(chest => chest["x"]?.GetValue<int>() == 30 && chest["route_cost"]?.GetValue<int>() > 0)
+                        && !found.Any(chest => chest["x"]?.GetValue<int>() == 12),
+                        "chest discovery dropped an accessible farther chest or kept a closer chest without a walking approach");
+                }
+                finally
+                {
+                    Game.LocalPlayer.position = origin;
+                    Game.chest[1] = savedOtherChest;
+                    MazeWand.ResourceApproachTest = savedApproaches;
+                    Reach.InteractTest = savedInteract;
+                }
                 AgentTools.LootPassingChest();
                 Check(opens == 0, "route looting ran without script authorization");
                 AgentTools.Watches.Configure(new JsonObject { ["events"] = new JsonArray("nearby_chest"), ["loot_chests_in_reach"] = true });

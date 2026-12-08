@@ -652,24 +652,43 @@ public sealed class ScriptLibrary
             const choices=[],skipped=[];
             for(const chest of input.chests){
               const key=chest.x+':'+chest.y;
-              if(chest.in_reach||input.attempted?.includes(key)||Object.hasOwn(input.tried??{},key))continue;
+              if((chest.in_reach&&!input.context)||input.attempted?.includes(key)||Object.hasOwn(input.tried??{},key))continue;
               const route=tool('opportunity_assess',{x:chest.x,y:chest.y,destination:input.destination});
               if(!route.ok||!route.route_relation)continue;
-              if(route.direct_corridor_needs_air===true
-                  ||route.hazards?.some(h=>h.on_direct_corridor&&['lava','trap_tile','falling_block','burning_contact'].includes(h.kind))){
+              const unsafe=!chest.in_reach&&(route.direct_corridor_needs_air===true
+                  ||route.hazards?.some(h=>h.on_direct_corridor&&['lava','trap_tile','falling_block','burning_contact'].includes(h.kind)));
+              if(unsafe&&!input.context){
                 skipped.push(chest);
                 continue;
               }
               const extra=route.route_relation.extra_direct_distance;
-              choices.push({chest,key,extra,distance:route.approach_direct_distance});
+              choices.push({chest,key,extra,distance:route.approach_direct_distance,unsafe,route});
             }
-            choices.sort((a,b)=>a.extra-b.extra||a.distance-b.distance);
+            choices.sort((a,b)=>(a.chest.route_cost??Infinity)-(b.chest.route_cost??Infinity)||a.extra-b.extra||a.distance-b.distance);
             const choice=choices[0];
             for(const chest of skipped.slice(0,3))
               print({decision:'chest',x:chest.x,y:chest.y,choice:'pass',reason:'unsafe_approach'});
             if(!choice)return {key:null};
-            const {chest,key}=choice;
-            print({decision:'chest',x:chest.x,y:chest.y,choice:'take',reason:'passing_detour'});
+            const {chest,key,route,unsafe}=choice;
+            let reason='passing_detour';
+            if(input.context){
+              const {player,targets,projectiles,fall_forecast,boss_present}=tool('combat_assess',{radius:15});
+              const r=skill('opportunity_decision',0,{scene:{instruction:input.goal,destination:input.destination,
+                combat:{player,fall_forecast,boss_present,
+                  targets:targets?.map(({name,distance_tiles,contact_damage})=>({name,distance_tiles,contact_damage})),
+                  projectiles:projectiles?.map(({type,damage,distance_tiles,velocity})=>({type,damage,distance_tiles,velocity}))}},
+                opportunity:{chest:true,point:chest},assessment:route,config:{},context:input.context+':'+key,primary:'nav_to'});
+              if(r.take==null&&!r.unavailable)return {key:null};
+              const unsafeFallback=unsafe||boss_present===true||projectiles?.length>0
+                ||targets?.some(n=>n.attackable&&n.contact_damage>0&&n.distance_tiles<=5)||(fall_forecast?.damage??0)>0;
+              if(r.take===false)return {key,attempt:true};
+              if(r.unavailable&&unsafeFallback){
+                print({decision:'chest',x:chest.x,y:chest.y,choice:'pass',reason:'unsafe_approach'});
+                return {key,attempt:null};
+              }
+              if(r.take===true)reason='model_choice';
+            }
+            if(reason!=='model_choice')print({decision:'chest',x:chest.x,y:chest.y,choice:'take',reason});
             const result=tool('collect_treasure',{x:chest.x,y:chest.y,passing:true});
             const outcome=result.error??result.outcome;
             print({opportunity:'passing_chest',x:chest.x,y:chest.y,verified:result.new_chest_loot_verified===true,
@@ -728,11 +747,10 @@ public sealed class ScriptLibrary
                 if(ammo?.units===0){skill('restock_ammo',0,ammo);ammo=null;return handled();}
                 for(const [generation,at] of recentLoot) if(lastLootScan-at>=12000) recentLoot.delete(generation);
                 if(traveling&&c.passing_chests?.length){
-                  const result=skill('passing_chest',0,{chests:c.passing_chests,tried:attemptedChests,destination:action.args});
-                  if(result.key){
-                    if(result.attempt!=null)attemptedChests[result.key]=result.attempt;
-                    return handled();
-                  }
+                  const r=skill('passing_chest',0,{chests:c.passing_chests,tried:attemptedChests,
+                    destination:action.args,goal:event.goal,context:movementContext});
+                  if(r.attempt)attemptedChests[r.key]=true;
+                  if(r.verified||r.retryable)return handled();
                 }
                 const drops=(tool('nearby_drops',{radius:25}).drops??[]).filter(d=>d.can_pickup&&d.pickup_approach
                   &&!(d.liquid_type===1&&d.liquid_amount>0));
@@ -1511,14 +1529,15 @@ public sealed class ScriptLibrary
               questions.lethal_now={type:'noul',instructions:'Would collecting now expose this player to a credible lethal hit or sequence before they could retreat or heal? Consider health, mitigation, observed threats and terrain.'};
               questions.worth_returning={type:'noul',instructions:'Should the player keep this needed item as a pending pickup if they continue the primary action now? Evaluate its value and return effort after current shots pass or health improves. A temporary danger alone does not make the item disposable.'};
             } else decisionState={...scene,opportunity,assessment,resources:config.resources,
-              collection_budget:{approach_tiles:config.max_detour_tiles,extra_distance_tiles:config.max_detour_tiles},
+              collection_budget:config.max_detour_tiles==null?undefined:
+                {approach_tiles:config.max_detour_tiles,extra_distance_tiles:config.max_detour_tiles},
               inventory:tool('get_state',{fields:['inventory_counts']}).inventory_counts};
             const r=tool('jev_judge',{channel:'opportunity',context,state:decisionState,questions,
               interval_ms:config.decision_interval_ms??750,max_age_ms:config.decision_max_age_ms??2000});
             if(r.status==='pending'||r.request_id===last) return {};
             if(r.status==='failed'){
               print({decision:'opportunity',request:r.request_id,error:r.result.error});
-              return {request:r.request_id};
+              return {request:r.request_id,unavailable:true};
             }
             const action=r.result.answers.response.choice,lethal=r.result.answers.lethal_now?.noul;
             const worthReturning=r.result.answers.worth_returning?.noul;
@@ -1530,7 +1549,7 @@ public sealed class ScriptLibrary
             const readyToReturn=loot&&primary==='idle'&&opportunity.deferred!=null&&worthReturning>.5;
             const take=(action==='take'||readyToReturn)&&!(lethal>.5);
             const defer=!take&&worthReturning>.5;
-            if(opportunity.chest&&(!take||assessment.approach_direct_distance<=config.max_detour_tiles))
+            if(opportunity.chest&&(!take||config.max_detour_tiles==null||assessment.approach_direct_distance<=config.max_detour_tiles))
               print({decision:'chest',x:opportunity.point.x,y:opportunity.point.y,choice:take?'take':'pass',reason:'model_choice'});
             print({decision:'opportunity',request:r.request_id,choice:action,lethal_now:lethal,worth_returning:worthReturning,
               action:defer?'retain':take?'collect':'pass',request_age_ms:r.request_age_ms,model_ms:r.result.elapsed_ms});

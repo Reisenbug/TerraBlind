@@ -442,6 +442,9 @@ public static partial class AgentTools
     static readonly Dictionary<(int, int), long> routeChestRetries = new();
     static bool routeLootEnabled;
     internal static JsonObject LastRouteLoot;
+    const int ChestSurveyTravelTiles = 32;
+    const int ChestSurveyInterval = 30;
+    static readonly Dictionary<Player, (int Budget, long Tick, List<(Chest Chest, int Cost)> Chests)> chestSurveys = new();
 
     static bool PassingChestEligible(Chest chest)
         => chest != null && WorldGen.InWorld(chest.x, chest.y) && chest.item.Any(i => !i.IsAir)
@@ -449,21 +452,63 @@ public static partial class AgentTools
             && !Chest.IsLocked(chest.x, chest.y)
             && Main.tile[chest.x, chest.y].TileType is not (TileID.FakeContainers or TileID.FakeContainers2);
 
+    internal static List<(Chest Chest, int Cost)> SurveyChests(Player player, int travelTiles = ChestSurveyTravelTiles)
+    {
+        long now = Main.GameUpdateCount;
+        int budget = MazeWand.FlatTripH(Math.Max(travelTiles, ChestSurveyTravelTiles));
+        if (chestSurveys.TryGetValue(player, out var cached) && cached.Budget == budget
+            && now >= cached.Tick && now - cached.Tick < ChestSurveyInterval) return cached.Chests;
+        var origin = StateSpacePlanner.StandCell(player.position.X, player.position.Y);
+        int radius = budget + Math.Max(Player.tileRangeX, Player.tileRangeY) + 2;
+        var nearby = Main.chest.Where(chest => chest != null && WorldGen.InWorld(chest.x, chest.y, 2)
+            && Math.Abs(chest.x - origin.Item1) <= radius && Math.Abs(chest.y - origin.Item2) <= radius);
+        var reached = new List<(Chest Chest, int Cost)>();
+        var approaches = new List<(Chest Chest, (int x, int y) Stand)>();
+        foreach (var chest in nearby)
+        {
+            if (Reach.CanInteract(player, chest.x, chest.y))
+            {
+                reached.Add((chest, 0));
+                continue;
+            }
+            for (int x = chest.x - Player.tileRangeX; x <= chest.x + Player.tileRangeX + 1; x++)
+            for (int y = chest.y - Player.tileRangeY; y <= chest.y + Player.tileRangeY + 1; y++)
+            {
+                int feetY = (int)MathF.Ceiling(((y + .5f) * 16 + player.height * .5f) / 16) - 1;
+                if (Math.Abs(x - origin.Item1) + Math.Abs(feetY - origin.Item2) <= budget)
+                    approaches.Add((chest, (x, feetY)));
+            }
+        }
+        if (approaches.Count != 0)
+        {
+            var stands = MazeWand.OpenResourceApproaches(new[] { origin }, budget,
+                approaches.Select(approach => approach.Stand).ToHashSet());
+            foreach (var group in approaches.GroupBy(approach => approach.Chest))
+            {
+                var chest = group.Key;
+                var target = new Microsoft.Xna.Framework.Vector2(chest.x * 16 + 16, chest.y * 16 + 16);
+                int best = int.MaxValue;
+                foreach (var (_, cell) in group)
+                    if (stands.TryGetValue(cell, out var route) && route.cost < best
+                        && Collision.CanHitLine(new Microsoft.Xna.Framework.Vector2(cell.x * 16 + 8,
+                            (cell.y + 1) * 16 - player.height * .5f), 1, 1, target, 1, 1))
+                        best = route.cost;
+                if (best != int.MaxValue) reached.Add((chest, best));
+            }
+        }
+        reached.Sort((a, b) => a.Cost.CompareTo(b.Cost));
+        chestSurveys[player] = (budget, now, reached);
+        return reached;
+    }
+
     static JsonArray PassingChestCandidates(Player player, int radius)
     {
         var result = new JsonArray();
         if (!player.active || Main.netMode != Terraria.ID.NetmodeID.SinglePlayer) return result;
-        var center = player.Center / 16f;
-        foreach (var chest in Main.chest.Where(c => c != null)
-            .Select(c => (Chest: c, Distance: Microsoft.Xna.Framework.Vector2.DistanceSquared(center,
-                new Microsoft.Xna.Framework.Vector2(c.x + 1, c.y + 1))))
-            .Where(c => c.Distance <= radius * radius).OrderBy(c => c.Distance))
-        {
-            var c = chest.Chest;
-            if (PassingChestEligible(c))
-                result.Add(new JsonObject { ["x"] = c.x, ["y"] = c.y,
-                    ["in_reach"] = Reach.CanInteract(player, c.x, c.y) });
-        }
+        foreach (var (chest, cost) in SurveyChests(player, radius))
+            if (PassingChestEligible(chest))
+                result.Add(new JsonObject { ["x"] = chest.x, ["y"] = chest.y, ["route_cost"] = cost,
+                    ["in_reach"] = Reach.CanInteract(player, chest.x, chest.y) });
         return result;
     }
 
@@ -2007,6 +2052,7 @@ public static partial class AgentTools
         idleCrystalAttempts.Clear(); idleCrystalUses.Clear(); nextIdleCrystalScan = 0;
         LastContinuation = ExecutionContinuity = LastRouteLoot = null;
         chestDecisions.Clear();
+        chestSurveys.Clear();
         routeChests.Clear(); routeChestRetries.Clear(); routeLootEnabled = false; gapStarted = null;
         gapReported = gapLimitExceeded = primaryObserved = false; Watches.Reset();
         Watches.DefaultRouteLoot = allowPassingChestLoot;

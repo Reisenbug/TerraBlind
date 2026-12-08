@@ -12,7 +12,6 @@ namespace TerraBlind;
 
 public sealed class HostedBotChestOverlay : ModSystem
 {
-    const int SurveyRange = 20;
     const int SurveyInterval = 30;
     const int ObservationLifetime = 3 * SurveyInterval;
     readonly Dictionary<Point, long> observed = new();
@@ -52,38 +51,17 @@ public sealed class HostedBotChestOverlay : ModSystem
         foreach (var (point, expires) in observed.ToArray())
             if (now >= expires) observed.Remove(point);
 
-        var origin = StateSpacePlanner.StandCell(bot.position.X, bot.position.Y);
-        int budget = MazeWand.FlatTripH(SurveyRange);
-        int radius = budget + Math.Max(Player.tileRangeX, Player.tileRangeY) + 2;
+        foreach (var (chest, _) in AgentTools.SurveyChests(bot))
+            observed[new Point(chest.x, chest.y)] = now + ObservationLifetime;
+        nearby.AddRange(observed.Keys);
+        bool ownsTask = NativeAgent.TaskActor == bot;
         foreach (var chest in Main.chest)
         {
             if (chest == null || !WorldGen.InWorld(chest.x, chest.y, 2)
-                || Math.Abs(chest.x - origin.Item1) > radius || Math.Abs(chest.y - origin.Item2) > radius) continue;
-            nearby.Add(new Point(chest.x, chest.y));
-        }
-        if (nearby.Count == 0) return;
-
-        Dictionary<(int x, int y), (int junction, int cost)> stands = null;
-        bool ownsTask = NativeAgent.TaskActor == bot;
-        foreach (var chest in nearby)
-        {
-            if ((ownsTask && AgentTools.ControlSession.TargetsChest(chest.X, chest.Y))
-                || AgentTools.TryGetChestDecision(bot, chest.X, chest.Y, out _, out _)) continue;
-            var at = new Vector2(chest.X * 16 + 16, chest.Y * 16 + 16);
-            const int maxSightDistance = SurveyRange * 16;
-            bool seen = (Reach.CanInteract(bot, chest.X, chest.Y)
-                || Vector2.DistanceSquared(bot.Center, at) <= maxSightDistance * maxSightDistance)
-                && Collision.CanHitLine(bot.Center, 1, 1, at, 1, 1);
-            for (int x = chest.X - Player.tileRangeX; !seen && x <= chest.X + Player.tileRangeX + 1; x++)
-            for (int y = chest.Y - Player.tileRangeY; !seen && y <= chest.Y + Player.tileRangeY + 1; y++)
-            {
-                stands ??= MazeWand.OpenResourceApproaches(new[] { origin }, budget);
-                float centerY = (y + .5f) * 16;
-                int feetY = (int)MathF.Ceiling((centerY + bot.height * .5f) / 16) - 1;
-                seen = stands.ContainsKey((x, feetY))
-                    && Collision.CanHitLine(new Vector2(x * 16 + 8, (feetY + 1) * 16 - bot.height * .5f), 1, 1, at, 1, 1);
-            }
-            if (seen) observed[chest] = now + ObservationLifetime;
+                || observed.ContainsKey(new Point(chest.x, chest.y))) continue;
+            if (ownsTask && AgentTools.ControlSession.TargetsChest(chest.x, chest.y)
+                || AgentTools.TryGetChestDecision(bot, chest.x, chest.y, out _, out _))
+                nearby.Add(new Point(chest.x, chest.y));
         }
     }
 
