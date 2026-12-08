@@ -3642,6 +3642,9 @@ static class RuntimeTests
             {"hp":100,"bosses":[{"who":0,"type":222,"hp":3400,"x":20,"y":30}]}
             """).AsObject();
         bossWatch.Observe(bossScene);
+        Check(!bossWatch.HasModelInterrupting && !bossWatch.InterruptsAction("combat", scriptDelivery: true)
+            && bossWatch.ScriptBlocker("combat", preparedHandoff: true) == null,
+            "Boss appearance interrupted the script between summoning and entering combat");
         var bossNotice = bossWatch.Take(1);
         Check(bossNotice.Count == 1 && bossNotice[0]["kind"].ToString() == "boss_appeared"
             && bossNotice[0]["wake_deferred"] == null && bossNotice[0]["evidence"]["type"].GetValue<int>() == 222

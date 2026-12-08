@@ -161,7 +161,7 @@ public sealed class AgentWatch
         && e["kind"]?.ToString() != "honey_slowdown"
         && e["kind"]?.ToString() != "inventory_full"
         && e["kind"]?.ToString() != "tactical_review"
-        && e["kind"]?.ToString() != "boss_warning"
+        && e["kind"]?.ToString() is not ("boss_warning" or "boss_appeared")
         && e["kind"]?.ToString() != "ammo_low"
         && e["kind"]?.ToString() is not ("action_finished" or "target_acquired")
         && !(e["kind"]?.ToString() == "nearby_chest" && e["key"]?.ToString() == currentChestTarget)
