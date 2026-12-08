@@ -51,10 +51,21 @@ public sealed class ProjectileAim : IAttackDriver
         Status = "no firing solution";
         Item weapon = player.HeldItem;
         int type = snapshot.ShotProjectileType;
-        if (type == ProjectileID.None || snapshot.ShotSpeed <= 0f) return false;
+        Vector2 origin = player.MountedCenter;
+        Vector2 ClosestBossPoint()
+        {
+            Vector2 halfSize = snapshot.Boss.Size * .5f;
+            return Vector2.Clamp(origin, snapshot.Boss.Center - halfSize, snapshot.Boss.Center + halfSize);
+        }
+        if (type == ProjectileID.None)
+        {
+            if (!FightCoordinator.CanHitTargetFrom(player, weapon, origin, ClosestBossPoint())) return false;
+            ApplyAim(player, weapon, target);
+            return true;
+        }
+        if (snapshot.ShotSpeed <= 0f) return false;
         ContentSamples.ProjectilesByType.TryGetValue(type, out var shot);
         if (shot?.aiStyle == ProjAIStyleID.Flail) return TryFlail(player, snapshot.Boss, shot, out target);
-        Vector2 origin = player.MountedCenter;
         if (weapon.type == ItemID.DartPistol)
         {
             int facing = snapshot.Boss.Center.X >= origin.X ? 1 : -1;
@@ -69,14 +80,21 @@ public sealed class ProjectileAim : IAttackDriver
             float lifetime = shot is { timeLeft: > 0 } ? shot.timeLeft / (float)(shot.extraUpdates + 1) : float.PositiveInfinity;
             if (type == ProjectileID.ThornChakram)
                 lifetime = Math.Min(lifetime, 30f / ((shot?.extraUpdates ?? 0) + 1));
-            if (!Intercept.TrySolve(origin, snapshot.Boss.Center, snapshot.Boss.Velocity, snapshot.ShotSpeed, out target, lifetime)
-                || !FightCoordinator.CanHitTargetFrom(player, weapon, origin, target)) return false;
+            bool CanReach(Vector2 hitPoint, out Vector2 aim)
+                => Intercept.TrySolve(origin, hitPoint, snapshot.Boss.Velocity, snapshot.ShotSpeed, out aim, lifetime)
+                    && FightCoordinator.CanHitTargetFrom(player, weapon, origin, aim);
+            if (!CanReach(snapshot.Boss.Center, out target) && !CanReach(ClosestBossPoint(), out target)) return false;
         }
+        ApplyAim(player, weapon, target);
+        return true;
+    }
+
+    private void ApplyAim(Player player, Item weapon, Vector2 target)
+    {
         Cursor.AimPx(target.X, target.Y);
         player.controlUseItem = WantsUseInput(player, weapon);
-        Status = player.controlUseItem ? "firing" : type == ProjectileID.ThornChakram
+        Status = player.controlUseItem ? "firing" : weapon.shoot == ProjectileID.ThornChakram
             ? "waiting for chakram release" : "releasing attack input";
-        return true;
     }
 
     internal static bool WantsUseInput(Player player, Item weapon)

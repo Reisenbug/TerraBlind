@@ -323,7 +323,6 @@ namespace TerraBlind
 			_sensor.Observe(p);
 			var live = _sensor.Capture(p, (ulong)_appliedSequence, ToIntent(_appliedAction), 0);
 			if (live == null) return false;
-			if (_movementReason == "grapple") return false;
 			bool attacking = _attack.TryAttack(p, live, out target);
 			AttackState = _attack.Status;
 			return attacking;

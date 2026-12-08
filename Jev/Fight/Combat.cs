@@ -252,6 +252,12 @@ namespace TerraBlind
 			bool bossFight = BossOnField();
 			if (bossFight && (!Main.playerInventory || NativeAgent.Processing)
 				&& (p.statLife < p.statLifeMax2 * 0.5f || p.lavaWet)) p.QuickHeal();
+			if (bossFight && (p.controlHook || ItemUseCoordinator.IsActive))
+			{
+				Release();
+				Last = p.controlHook ? "hook cursor in use" : "item action in use";
+				return;
+			}
 			var contactThreat = bossFight ? RecentContactThreat(p) ?? ImminentContactThreat(p) ?? ApproachingContactThreat(p) : null;
 			if (bossFight && contactThreat == null)
 			{
