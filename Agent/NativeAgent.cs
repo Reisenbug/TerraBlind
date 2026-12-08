@@ -569,7 +569,7 @@ public class NativeAgent : ModSystem
                 _goalOptions = null;
                 _cancel?.Dispose();
                 _cancel = new CancellationTokenSource();
-                AgentTools.NewTask(instruction, allowPassingChestLoot: AllowsPassingChestLoot(instruction));
+                AgentTools.NewTask(instruction);
                 AgentTools.Plan.SetObjective(null, AgentCatalog.BossNames);
             }
             receipt = AgentTools.Actions.Start(tool, args, _cancel.Token);
@@ -790,14 +790,6 @@ public class NativeAgent : ModSystem
 
     public static void Stop() => HostedBot.RunAsActor(hostedActor, () => _instance?.Cancel());
     internal static void RunAsTaskActor(Action action) => HostedBot.RunAsActor(hostedActor, action);
-
-    static bool AllowsPassingChestLoot(string goal)
-        => System.Text.RegularExpressions.Regex.IsMatch(goal,
-            @"(?:顺路|沿途)\s*(?:开箱|开箱子|搜刮箱子)|\b(?:loot|open) (?:nearby )?chests? (?:along the way|en route)\b",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant)
-            && !System.Text.RegularExpressions.Regex.IsMatch(goal,
-                @"(?:不要|禁止|不许|不得|不准)\s*(?:开箱|(?:顺路|沿途)\s*(?:开箱|搜刮箱子))|\b(?:do not|don't|never) (?:loot|open) (?:nearby )?chests?\b",
-                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     void CloseCodex()
     {
@@ -1553,7 +1545,7 @@ public class NativeAgent : ModSystem
         {
             _cancel?.Dispose();
             _cancel = new CancellationTokenSource();
-            AgentTools.NewTask(goal, allowPassingChestLoot: AllowsPassingChestLoot(goal));
+            AgentTools.NewTask(goal);
         }
         var token = _cancel.Token;
         if (race != null) race.Planner = token;
@@ -1607,7 +1599,9 @@ public class NativeAgent : ModSystem
         system += "\n只有脚本显式调用decision_point或返回agent_review才会再次请求主模型。"
             + "工具回执含script_review时，在这轮用它的证据更新计划，保留running_action继续执行。"
             + "长动作使用event_delivery:'script'让脚本接收事件，自行处理或明确请求审阅。"
-            + "顺路开箱开启时，行进中会直接搜刮原版交互范围内的合格箱子。需要短途接近时，由脚本判断并调用collect_treasure。";
+            + "按玩家指令和当前任务决定是否顺路开箱。可用combat_assess的passing_chests查看候选，或在task_policy里用watch订阅nearby_chest。"
+            + "要让角色在行进中直接搜刮交互范围内的合格箱子，需在watch显式设置loot_chests_in_reach:true并订阅nearby_chest。"
+            + "需要绕路时由脚本按收益和风险判断，再调用collect_treasure。";
         if (goalOptions != null)
             system += "\n遇到失败要在当前游戏内自行恢复。用回执的movement_trace辨认实际按键与位移，结合当前地形、血量和任务判断。"
                 + "先执行可用的脱险或继续推进的动作；确需改策略时，后台准备同一节点的替代代码。"

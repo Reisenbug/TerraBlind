@@ -427,13 +427,11 @@ public static partial class AgentTools
             && !Chest.IsLocked(chest.x, chest.y)
             && Main.tile[chest.x, chest.y].TileType is not (TileID.FakeContainers or TileID.FakeContainers2);
 
-    static JsonArray PassingChestCandidates(Player player)
+    static JsonArray PassingChestCandidates(Player player, int radius)
     {
         var result = new JsonArray();
-        if (!Watches.LootChestsInReach || player.dead || Manual.On
-            || Main.netMode != Terraria.ID.NetmodeID.SinglePlayer || player.chest >= 0) return result;
+        if (!player.active || Main.netMode != Terraria.ID.NetmodeID.SinglePlayer) return result;
         var center = player.Center / 16f;
-        int radius = Math.Min(Watches.Radius, 60);
         foreach (var chest in Main.chest.Where(c => c != null)
             .Select(c => (Chest: c, Distance: Microsoft.Xna.Framework.Vector2.DistanceSquared(center,
                 new Microsoft.Xna.Framework.Vector2(c.x + 1, c.y + 1))))
@@ -3328,8 +3326,9 @@ public static partial class AgentTools
                             };
                         return observation;
                     }
-                    var scene = CombatAssessment(Int(args, "radius", 25));
-                    if (Bool(args, "passing_chests")) scene["passing_chests"] = PassingChestCandidates(Main.LocalPlayer);
+                    int sceneRadius = Int(args, "radius", 25);
+                    var scene = CombatAssessment(sceneRadius);
+                    if (Bool(args, "passing_chests")) scene["passing_chests"] = PassingChestCandidates(Main.LocalPlayer, sceneRadius);
                     if (args["terrain_radius"] != null) scene["terrain"] = TerrainInspection.Read(Int(args, "terrain_radius"));
                     if (Bool(args, "forecast"))
                     {
