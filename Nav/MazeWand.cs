@@ -289,6 +289,9 @@ namespace TerraBlind
         public static List<(int, int)> TraceFrom(Dictionary<(int, int), int> field, int sx, int sy, int gx, int gy)
             => DescendPath(field, sx, sy, gx, gy, quiet: true).Item1;
 
+        internal static List<(int, int)> TraceFrom(Dictionary<(int, int), int> field, int sx, int sy, int gx, int gy, int maxSteps)
+            => DescendPath(field, sx, sy, gx, gy, quiet: true, maxSteps: maxSteps).Item1;
+
         // 场推荐的下一格 = 使 StepCost(这一步) + field[邻居] 最小的那个,也就是 Dijkstra 最优跳。
         // 不是"H 最低的邻居"。那个判据会被诱上一根很贵的柱子掉进井里。没有更好的邻居返回 (0,0)。
         public static (int dx, int dy) FieldDir(Dictionary<(int, int), int> field, int cx, int cy)
@@ -327,7 +330,13 @@ namespace TerraBlind
             int standCacheHits = 0;
             var closed = new HashSet<(int, int)>();
             var pq = new PriorityQueue<(int x, int y), (int cost, int x, int y)>();
-            int Estimate(int x, int y) => stopAtStart ? System.Math.Abs(x - sx) * MoveSide + System.Math.Abs(y - sy) * MoveDown : 0;
+            bool openSurface = startFrontierAllowance > 0;
+            int Estimate(int x, int y)
+            {
+                if (!stopAtStart) return 0;
+                int verticalCost = openSurface && y < sy ? MoveUp : MoveDown;
+                return System.Math.Abs(x - sx) * MoveSide + System.Math.Abs(y - sy) * verticalCost;
+            }
             dist[(gx, gy)] = 0;
             pq.Enqueue((gx, gy), (Estimate(gx, gy), gx, gy));
 
@@ -338,6 +347,7 @@ namespace TerraBlind
             double cpuStart = NavigationLatency.ThreadCpuMilliseconds();
             var pauseStart = System.GC.GetTotalPauseDuration();
             long stepTicks = 0, standTicks = 0;
+            int dominatedEdges = 0;
             int frontierLimit = int.MaxValue;
             while (pq.Count > 0)
             {
@@ -361,6 +371,13 @@ namespace TerraBlind
                     if (nx < minX || nx > maxX || ny < minY || ny > maxY) continue;
                     if (closed.Contains((nx, ny))) continue;
                     if (dry && (nx != sx || ny != sy) && HeadInLiquid(nx, ny)) continue;
+                    bool known = dist.TryGetValue((nx, ny), out int old);
+                    if (known && openSurface && standCosts.TryGetValue((nx, ny), out int knownStand)
+                        && cost + (i < 2 ? MoveSide : cy > ny ? MoveDown : MoveUp) + knownStand >= old)
+                    {
+                        dominatedEdges++;
+                        continue;
+                    }
                     long stepStarted = System.Diagnostics.Stopwatch.GetTimestamp();
                     if (!cellPrepared)
                     {
@@ -382,7 +399,7 @@ namespace TerraBlind
                     else standCacheHits++;
                     if (stand == Impassable) continue;
                     int nc = cost + sc + stand;
-                    if (dist.TryGetValue((nx, ny), out int old) && nc >= old) continue;
+                    if (known && nc >= old) continue;
                     dist[(nx, ny)] = nc;
                     pq.Enqueue((nx, ny), (nc + Estimate(nx, ny), nx, ny));
                 }
@@ -416,7 +433,7 @@ namespace TerraBlind
             catch { }
             bool mainThread = System.Threading.Thread.CurrentThread.ManagedThreadId == _mainThreadId;
             EventLog.W(Ev.Field, $"goal=({gx},{gy}) {sw.Elapsed.TotalMilliseconds:0}ms cells={dist.Count} {(mainThread ? "MAIN" : "bg")}");
-            DiagLog.Write($"[field-timing] goal=({gx},{gy}) elapsed_ms={sw.Elapsed.TotalMilliseconds:0.###} cells={dist.Count} stand_checks={standCosts.Count} stand_cache_hits={standCacheHits} main={mainThread}");
+            DiagLog.Write($"[field-timing] goal=({gx},{gy}) elapsed_ms={sw.Elapsed.TotalMilliseconds:0.###} cells={dist.Count} stand_checks={standCosts.Count} stand_cache_hits={standCacheHits} dominated_edges={dominatedEdges} main={mainThread}");
             return dist;
         }
 
@@ -867,7 +884,8 @@ namespace TerraBlind
             return (int)(depthW + spanExtra);
         }
 
-        static (List<(int, int)>, int) DescendPath(Dictionary<(int, int), int> field, int sx, int sy, int gx, int gy, bool quiet = false)
+        static (List<(int, int)>, int) DescendPath(Dictionary<(int, int), int> field, int sx, int sy, int gx, int gy,
+            bool quiet = false, int maxSteps = 20000)
         {
             var path = new List<(int, int)>();
             int breaks = 0;
@@ -876,17 +894,18 @@ namespace TerraBlind
             var miningTool = MiningToolFor(field);
 
             var seen = new HashSet<(int, int)>();
-            for (int step = 0; step < 20000; step++)
+            var neighbors = new[] { (1, 0), (-1, 0), (0, 1), (0, -1) };
+            for (int step = 0; step < maxSteps; step++)
             {
                 path.Add(cur);
-                if (cur == (gx, gy)) break;
+                if (cur == (gx, gy) || step + 1 == maxSteps) break;
                 if (!seen.Add(cur)) break;
                 // pick the neighbor that reconstructs the Dijkstra-optimal path: minimize (cost OF this step) +
                 // (neighbor's remaining cost to goal). Using only field[n] ignores the step cost, so the greedy walk
                 // can slide onto a cheap-looking neighbor via an expensive edge (e.g. a horizontal hop into deep air)
                 //, drawing a route the field never actually priced that way.
                 int bestTotal = int.MaxValue; var best = cur;
-                foreach (var (dx, dy) in new[] { (1, 0), (-1, 0), (0, 1), (0, -1) })
+                foreach (var (dx, dy) in neighbors)
                 {
                     var n = (cur.Item1 + dx, cur.Item2 + dy);
                     if (!field.TryGetValue(n, out int dn)) continue;

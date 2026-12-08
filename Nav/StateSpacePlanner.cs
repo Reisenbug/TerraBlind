@@ -3380,9 +3380,7 @@ namespace TerraBlind
                 DiagLog.Write(nb.ToString());
             }
 
-            // 线每次从【当前格】重新描。老做法冻结 start→goal 再用 _lineIdx 单调投影,那是能扛过现实变化的记忆:
-            // 摔一跤/被击退/传送之后,投影还咬定人在它上次看见的地方,dev 项就把人往过期路线上拽。
-            var line = MazeWand.TraceFrom(field, curCx, curCy, goalWx, goalWy);
+            var line = MazeWand.TraceFrom(field, curCx, curCy, goalWx, goalWy, LineWindow + 1);
             var dS = LineDir(line, 0, ArcShort);
             var dM = LineDir(line, 0, ArcMid);
             var dL = LineDir(line, 0, ArcLong);
@@ -3854,7 +3852,7 @@ namespace TerraBlind
         static (int idx, int dist) NearestLineIdx(List<(int, int)> line, int cx, int cy, int near)
         {
             if (line == null || line.Count == 0) return (0, int.MaxValue);
-            int lo = System.Math.Max(0, near - 120), hi = System.Math.Min(line.Count - 1, near + 120);
+            int lo = System.Math.Max(0, near - LineWindow), hi = System.Math.Min(line.Count - 1, near + LineWindow);
             int bestI = lo, bestD = int.MaxValue;
             for (int i = lo; i <= hi; i++)
             {
@@ -3882,7 +3880,7 @@ namespace TerraBlind
 
         // 多尺度弧长 + 混合权重:中尺度是主力,短的修近处障碍,长的防中尺度绕远。三个点积互相校验,拐弯处彼此矛盾 → 对齐值缩小 → 退回纯 g+H。
         // AlignScale 故意取小:对齐是【近似平局】时的仲裁,不是能推翻明显 H 下降的力。取 120 时它能否决 H 低 42 的落点,把人钉在等 H 蹭里。
-        const int ArcShort = 6, ArcMid = 20, ArcLong = 80;
+        const int ArcShort = 6, ArcMid = 20, ArcLong = 80, LineWindow = 120;
         const float WShort = 0.3f, WMid = 1.0f, WLong = 0.4f, AlignScale = 18f;
         // 落点离线每格的单价。调到:偏几格几乎不花钱(允许短暂外出),但深偏(10+ 格进坑)明显被压价。
         const float DeviCost = 0.5f;   // coefficient of the super-linear (dist^1.5) line-deviation penalty, TIE-BREAKER size (must lose to a real H descent, else it vetoes a big-drop walk in favor of a one-cell dig)
