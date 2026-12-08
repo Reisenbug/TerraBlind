@@ -5562,7 +5562,11 @@ public static partial class AgentTools
         JsonObject escapeBefore = null;
         bool avoidPlates = Bool(args, "avoid_pressure_plates");
         var acceptedTraps = avoidPlates ? null : args["accepted_traps"]?.AsArray();
-        escapeBefore = await NativeAgent.OnMain(() => LastContactEscape, token);
+        uint motionSince = await NativeAgent.OnMain(() =>
+        {
+            escapeBefore = LastContactEscape;
+            return Main.GameUpdateCount;
+        }, token);
         var request = await NativeAgent.OnMain(() =>
         {
             int x = Int(args, "x"), y = Int(args, "y");
@@ -5846,7 +5850,11 @@ public static partial class AgentTools
                 result["mode_adjustment"] = "non_solid_target_use_reach_then_use_tool";
             if (Bool(result, "done") && !arrived)
             { result["done"] = false; result["status"] = "stopped_short"; result["dist"] = distance; }
-            if (!Bool(result, "done") && !Bool(result, "condition_met") && !Rejected(result)) result["error"] = "navigation_incomplete";
+            if (!Bool(result, "done") && !Bool(result, "condition_met"))
+            {
+                if (!Rejected(result)) result["error"] = "navigation_incomplete";
+                if (NavigationMotionTrace.Read(p, motionSince) is { } motion) result["movement_trace"] = motion;
+            }
             return result;
         }, token);
     }

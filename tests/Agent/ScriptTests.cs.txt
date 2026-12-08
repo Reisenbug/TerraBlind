@@ -5330,6 +5330,37 @@ static class ScriptTests
         Check(pressure["ok"].GetValue<bool>() && pressure["value"]["done"].GetValue<bool>() && repaired == 1 && tries == 2,
             "prepared pressure plate repair failed to retry in the same script");
 
+        var routeReports = new List<JsonObject>();
+        int stalledAttempts = 0;
+        var localReview = await AgentScript.Run("""
+            on('action_failed',event=>({
+              handled:true,
+              agent_review:{key:'failed-route',reason:'Write a different route from the measured stall',
+                evidence:{destination:event.args,trace:event.result.movement_trace}}
+            }));
+            return tool('nav_to',{x:21,y:30});
+            """, 5, (_, _) => { }, (name, args, _) =>
+        {
+            if (name == "nav_to")
+            {
+                stalledAttempts++;
+                return Task.FromResult("""
+                    {"error":"navigation_incomplete","outcome":"no_progress","reason":"local_oscillation",
+                     "movement_trace":{"columns":"start_tick,down_ticks","samples":[[210,9],[219,0]]}}
+                    """);
+            }
+            Check(name == "decision_point", "local failure handler called an unexpected tool: " + name);
+            routeReports.Add(args);
+            return Task.FromResult("""{"status":"review_queued","continue_script":true}""");
+        }, _ => Task.CompletedTask, default);
+        Check(stalledAttempts == 1 && routeReports.Count == 1
+            && routeReports[0]["reason"]?.ToString() == "Write a different route from the measured stall"
+            && routeReports[0]["evidence"]?["destination"]?["x"]?.GetValue<int>() == 21
+            && routeReports[0]["evidence"]?["trace"]?["samples"]?[1]?[1]?.GetValue<int>() == 0
+            && localReview["failure"]?["evidence"]?["reason"]?.ToString() == "local_oscillation"
+            && localReview["failure"]?["evidence"]?["movement_trace"]?["samples"]?[0]?[0]?.GetValue<int>() == 210,
+            "local failure review lost evidence, masked the underlying failure, or replayed the navigation: " + localReview);
+
         int observations = 0;
         string reactionState = new JsonObject { ["payload"] = new string('x', 20000) }.ToJsonString();
         var sustained = await AgentScript.Run("on('tick',()=>{let n=0;for(let i=0;i<20;i++)n+=i;tool('get_state');return {handled:true,n};});return tool('nav_to');",

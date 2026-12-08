@@ -1583,11 +1583,36 @@ public class NativeAgent : ModSystem
               return tool('__inventory_maintenance',{});
             },{append:true});
             """;
+        if (goalOptions != null)
+            safetyPolicy += """
+                const reportedRoutes=new Set();
+                on('action_failed',event=>{
+                  const result=event.result;
+                  const nav=result.navigation??result.last_result?.result?.navigation??result;
+                  if(!nav.movement_trace?.samples?.length) return {};
+                  const target=nav.target??event.args;
+                  const key=JSON.stringify([event.task_node,event.tool,target.x??null,target.y??null,nav.reason??nav.error??nav.outcome]);
+                  if(reportedRoutes.has(key)) return {};
+                  const state=tool('get_state',{fields:['player']});
+                  if(state.player.hp<=0) return {};
+                  reportedRoutes.add(key);
+                  const terrain=tool('inspect_terrain',{radius:10});
+                  tool('decision_point',{reason:'A route attempt failed after actual movement inputs. Repair this part of the current task in the live world.',
+                    evidence:{node:event.task_node,tool:event.tool,target:{x:target.x,y:target.y},attempt:{outcome:nav.outcome,
+                      error:nav.error,reason:nav.reason,trace:nav.movement_trace},player:state.player,terrain}});
+                  return {handled:true};
+                },{append:true});
+                """;
         string system = AgentScript.Instructions(_system + "\n回复语言风格：" + Config.I.AgentPersona, _schemas);
         system += "\n只有脚本显式调用decision_point或返回agent_review才会再次请求主模型。"
             + "工具回执含script_review时，在这轮用它的证据更新计划，保留running_action继续执行。"
             + "长动作使用event_delivery:'script'让脚本接收事件，自行处理或明确请求审阅。"
             + "顺路开箱开启时，行进中会直接搜刮原版交互范围内的合格箱子。需要短途接近时，由脚本判断并调用collect_treasure。";
+        if (goalOptions != null)
+            system += "\n遇到失败要在当前游戏内自行恢复。用回执的movement_trace辨认实际按键与位移，结合当前地形、血量和任务判断。"
+                + "先执行可用的脱险或继续推进的动作；确需改策略时，后台准备同一节点的替代代码。"
+                + "通过act或mod_input试可观察验证的短段控制，也可换入口或绕路；用实时状态验证再续接原目标。"
+                + "已验证的DAG节点和工作流进度保持原样。若同样的做法已失败，按新的现场证据改变下一次尝试。";
         if (HostedBot.IsActor)
         {
             system += "\nFor a direct request to follow the human teammate, start follow_teammate promptly if a follow action is not already running. "

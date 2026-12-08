@@ -700,7 +700,7 @@ public static class AgentScript
                         if (ScriptProgress.Failed(toolResult))
                         {
                             var facts = new JsonObject();
-                            foreach (string field in new[] { "error", "detail", "outcome", "done", "status", "reason", "state", "pos", "progress_idle_seconds", "stationary_seconds", "distance_pixels", "best_distance_pixels", "active_handle", "name_candidates", "requested_name", "targets", "source_rules", "source_error", "last_result", "navigation", "contact_escape", "trap_tiles", "recovery_skill", "placed", "wanted" })
+                            foreach (string field in new[] { "error", "detail", "outcome", "done", "status", "reason", "state", "pos", "progress_idle_seconds", "stationary_seconds", "distance_pixels", "best_distance_pixels", "route_cost", "best_route_cost", "movement_trace", "active_handle", "name_candidates", "requested_name", "targets", "source_rules", "source_error", "last_result", "navigation", "contact_escape", "trap_tiles", "recovery_skill", "placed", "wanted" })
                                 if (toolResult[field] != null) facts[field] = toolResult[field].DeepClone();
                             if (toolResult["cells"] is JsonArray cells && cells.Count > 0) facts["last_cell"] = cells[^1]?.DeepClone();
                             lastFailure = new JsonObject { ["tool"] = name, ["args"] = args.DeepClone(), ["evidence"] = facts };
@@ -855,6 +855,10 @@ public static class AgentScript
                                 (result.error || result.ok === false || ['interrupted','interrupted_by_death','no_progress','inventory_full'].includes(result.outcome))) {
                                 const decision = dispatch({kind:'action_failed',tool:name,args,result});
                                 if (decision?.retry === true) result = parse(call(name, stringify(args)));
+                                else if (decision?.agent_review) {
+                                    const {reason, evidence} = decision.agent_review;
+                                    call('decision_point', stringify({reason,evidence}));
+                                }
                             }
                             if (name !== 'get_state' || result === null || typeof result !== 'object') return result;
                             return new Proxy(result, {

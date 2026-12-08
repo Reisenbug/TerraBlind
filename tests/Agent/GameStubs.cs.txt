@@ -860,6 +860,11 @@ namespace TerraBlind
         public static int Recoveries => 0;
     }
 
+    public static class NavigationMotionTrace
+    {
+        internal static JsonObject Read(Terraria.Player player, uint since) => null;
+    }
+
     public static class RecedingNav
     {
         public enum Mode { Reach, Snap, Stand }
