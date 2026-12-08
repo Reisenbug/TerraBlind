@@ -1873,6 +1873,9 @@ public static partial class AgentTools
     static (bool Attack, bool Dodge, float Reserve)? bossBefore;
     static bool? requestedBossControl;
     static (long Invocation, bool? Requested, bool Attack, bool Dodge, bool AutoDodge, bool AutoAttack)? scriptBossOverride;
+    static (int Actor, string Node, string Notes)? bossTactics;
+    internal static string BossTactics => bossTactics is { } tactics && tactics.Actor == Main.LocalPlayer.whoAmI
+        && (string.IsNullOrEmpty(tactics.Node) || tactics.Node == Plan.CurrentNodeId) ? tactics.Notes : null;
 
     static void RestoreScriptBossControl(long invocation)
     {
@@ -2027,6 +2030,7 @@ public static partial class AgentTools
 
     public static void NewTask(string instruction, bool allowPassingChestLoot)
     {
+        bossTactics = null;
         AllowTaskRecall = instruction == null || !System.Text.RegularExpressions.Regex.IsMatch(instruction,
             @"(?:不要|不能|禁止|不许|不得)\s*回城|\b(?:no|never|don't|do not|must not)\s+recall\b",
             System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
@@ -2076,6 +2080,7 @@ public static partial class AgentTools
             Combat.Enabled = previous.Attack; Dodge.Enabled = previous.Dodge; Dodge.MovementReserveScale = previous.Reserve; bossBefore = null;
         }
         requestedBossControl = null;
+        bossTactics = null;
         bossAttackBlocked = null;
         StopInputs();
     }
@@ -2733,6 +2738,7 @@ public static partial class AgentTools
             ["inventory_open"] = Main.playerInventory,
             ["input_gate"] = Manual.On ? "manual" : Main.gameMenu ? "game_menu" : Main.playerInventory && !NativeAgent.Processing ? "inventory_open" : null,
             ["movement_reserve_scale"] = Dodge.MovementReserveScale,
+            ["tactical_notes"] = BossTactics,
             ["honey_slowed"] = Main.LocalPlayer.honeyWet && !Main.LocalPlayer.ignoreWater,
             ["movement_snapshot"] = movement != null ? new JsonObject
             {
@@ -4489,6 +4495,8 @@ public static partial class AgentTools
                     double? reserve = args["movement_reserve_scale"]?.GetValue<double>();
                     if (reserve is double scale && (!double.IsFinite(scale) || scale < .05 || scale > 1))
                         return new JsonObject { ["error"] = "movement_reserve_scale_needs_0_05_to_1" };
+                    string tactics = args["boss_tactics"]?.GetValue<string>()?.Trim();
+                    if (tactics?.Length > 1200) return new JsonObject { ["error"] = "boss_tactics_exceeds_1200_characters" };
                     if (args["weapon_type"] != null || args["ammo_fallback_type"] != null)
                     {
                         var player = Main.LocalPlayer;
@@ -4530,6 +4538,8 @@ public static partial class AgentTools
                         bossBefore ??= (Combat.Enabled, Dodge.Enabled, Dodge.MovementReserveScale);
                         Dodge.MovementReserveScale = (float)requestedReserve;
                     }
+                    if (tactics != null)
+                        bossTactics = tactics.Length == 0 ? null : (Main.LocalPlayer.whoAmI, weaponNode, tactics);
                     if (args["auto_dodge"] != null) AgentPermissions.Dodge = Bool(args, "auto_dodge");
                     if (args["auto_attack"] != null) AgentPermissions.Attack = Bool(args, "auto_attack");
                     if (!AgentPermissions.Attack) { Combat.Stop(); FightCoordinator.Stop(); PlayerCombat.Stop(); }

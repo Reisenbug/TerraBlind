@@ -512,6 +512,9 @@ namespace TerraBlind
 		static string Facts(Player p, NPC boss)
 		{
 			string notes = FieldBooks(boss);
+			if (AgentTools.BossTactics is string tactics)
+				notes += $"\nAgent's locally tested tactics (world tile coordinates, y increases downward): {tactics}"
+					+ $"\nCurrent feet (world tiles): x={p.Center.X / 16:0.0}, y={p.Bottom.Y / 16:0.0}.";
 			if (_snapshot.HoneyWet || _snapshot.HoneyBelowPixels.HasValue)
 			{
 				var left = Port.GameSensor.DryLandingOffset(p, -1);
@@ -556,6 +559,7 @@ namespace TerraBlind
 			 + "Check nearby contact enemies along with boss parts and shots. Avoid moving into a cluster of contact enemies, even when the boss is far away. "
 			 + "Frames until contact assumes our current velocities stay constant; use enemy health to identify its phase. "
 			 + "Keep an escape route: do not run into a wall, floor or ceiling, or toward another threat. "
+			 + "Prefer the described fighting area and its verified routes when they remain usable. Leave it if needed to avoid an immediate threat, then return when safe. "
 			 + "When safe choices are similar, favor a usable firing distance or angle for the current weapon, using the last attack state as feedback. "
 			 + "If the weapon has no firing solution and a move has dry footing to an open firing angle, take it when the movement avoids imminent attacks. "
 			 + "Follow the boss notes. Each axis has its own magnitude. Small is ordinary movement, "
