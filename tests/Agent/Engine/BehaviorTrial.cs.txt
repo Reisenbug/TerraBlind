@@ -77,17 +77,25 @@ public sealed class HostedQueenShotTrace : GlobalProjectile
 
 public sealed class HostedQueenWeaponTrace : GlobalItem
 {
-    internal static int Uses, FirstUseTick, LastUseTick, WidestGapTicks;
+    internal static int Uses, BowUses, FirstUseTick, LastUseTick, WidestGapTicks;
+    static readonly Dictionary<int, int> usesByType = new();
+
+    internal static JsonObject UsesByType() => new(usesByType.Select(entry =>
+        KeyValuePair.Create(entry.Key.ToString(), (JsonNode)JsonValue.Create(entry.Value))));
+
     public override bool IsLoadingEnabled(Mod mod) => BehaviorTrial.HostedQueenRun
-        && Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN_WEAPON") != null;
+        && (HostedQueenNoBow.Enabled || Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN_WEAPON") != null);
 
     public override void UseAnimation(Item item, Player player)
     {
-        if (player != HostedBot.Player || item.type != CombatLoadout.PreferredType || !NPC.AnyNPCs(NPCID.QueenBee)) return;
+        if (player != HostedBot.Player || !NPC.AnyNPCs(NPCID.QueenBee) || !CombatLoadout.Usable(item)
+            || !HostedQueenNoBow.Enabled && item.type != CombatLoadout.PreferredType) return;
         int tick = (int)Main.GameUpdateCount;
         if (Uses == 0) FirstUseTick = tick;
         else WidestGapTicks = Math.Max(WidestGapTicks, tick - LastUseTick);
         Uses++;
+        if (item.useAmmo == AmmoID.Arrow) BowUses++;
+        usesByType[item.type] = usesByType.GetValueOrDefault(item.type) + 1;
         LastUseTick = tick;
         Console.WriteLine($"HOSTED_QUEEN_WEAPON_USE tick={tick} item={item.type} use_time={item.useTime} use_animation={item.useAnimation}");
     }
@@ -8084,6 +8092,8 @@ public sealed partial class BehaviorTrial : ModSystem
                     ["surface_spawn"] = HostedQueenProof.SurfaceSpawn, ["surface_kill"] = HostedQueenProof.SurfaceKill,
                     ["human_damage"] = HostedQueenProof.HumanDamage, ["chakram_damage"] = HostedQueenProof.ChakramDamage,
                     ["weapon_uses"] = HostedQueenWeaponTrace.Uses, ["first_use_tick"] = HostedQueenWeaponTrace.FirstUseTick,
+                    ["weapon_uses_by_type"] = HostedQueenWeaponTrace.UsesByType(),
+                    ["boss_bow_uses"] = HostedQueenWeaponTrace.BowUses,
                     ["last_use_tick"] = HostedQueenWeaponTrace.LastUseTick, ["widest_use_gap_ticks"] = HostedQueenWeaponTrace.WidestGapTicks,
                     ["nav"] = RecedingNav.Active, ["nav_reason"] = RecedingNav.LastStop,
                     ["plan"] = state["task_plan"]?["status"]?.DeepClone(),
@@ -8111,6 +8121,8 @@ public sealed partial class BehaviorTrial : ModSystem
                 {
                     if (HostedQueenProof.SurfaceRequired && !HostedQueenProof.SurfaceKill)
                         throw new InvalidOperationException("Queen Bee was defeated outside the surface Jungle: " + report.ToJsonString());
+                    if (HostedQueenNoBow.Enabled && (HostedQueenWeaponTrace.Uses == 0 || HostedQueenWeaponTrace.BowUses > 0))
+                        throw new InvalidOperationException("Queen Bee trial requires native non-bow weapon use and zero bow use: " + report.ToJsonString());
                     File.WriteAllText(Path.Combine(Main.SavePath, "hosted-queen-result.json"), report.ToJsonString());
                     Console.WriteLine("HOSTED_QUEEN_PASS " + report.ToJsonString());
                     return;
