@@ -228,6 +228,8 @@ public static class Gather
                     attempts[id] = 0;
                 if (last["result"]?["outcome"]?.ToString() is "combat_obstructed" or "combat_out_of_range" or "combat_no_progress")
                 {
+                    if (attempts[id] < 2 && last["result"]["line_lost_after_target_moved"]?.GetValue<bool>() == true)
+                        continue;
                     combatBlocked[id] = last["result"]["outcome"].ToString();
                     blockedSources.Add(new JsonObject { ["candidate"] = candidate.DeepClone(),
                         ["reason"] = combatBlocked[id], ["attempts"] = attempts[id], ["result"] = last["result"].DeepClone() });

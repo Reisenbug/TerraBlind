@@ -87,6 +87,14 @@ static class GatherTests
         result = await Gather.Run(Targets, 5, world, default);
         Check(result["ok"].GetValue<bool>() && world.Actions.SequenceEqual(new[] { "tile", "npc" }),
             "candidate reachability was not refreshed while other collection continued");
+        world = new World { MovingSightLosses = 1 };
+        result = await Gather.Run(Targets, 5, world, default);
+        Check(result["ok"].GetValue<bool>() && world.Actions.Count(action => action == "npc") == 2,
+            "gather did not make another approach when an enemy moved behind cover");
+        world = new World { MovingSightLosses = 3 };
+        result = await Gather.Run(Targets, 5, world, default);
+        Check(result["outcome"]?.ToString() == "combat_obstructed" && world.Actions.Count(action => action == "npc") == 2,
+            "gather kept retrying repeated sight loss");
         Console.WriteLine("PASS: unreachable sources retain evidence while executable targets continue and reachability is reobserved");
         var largeCollection = new ProbeWorld { GainEvery = 1 };
         var largeResult = await Gather.Run(new[] { new GatherTarget(10, 65, new[] { "test tile" }, Array.Empty<int>()) },
@@ -1380,7 +1388,7 @@ static class GatherTests
         public bool LostMiningReach, RecoverOnRetry, PickupBlocked, FullDuringAction, TypeSpaceBlocked;
         public bool FarEnemy, EnemyApproaches, FirstNavigationStalled;
         public bool NavigationIsolated;
-        public int MiningDamage, DesertDestinations;
+        public int MiningDamage, DesertDestinations, MovingSightLosses;
         public CancellationTokenSource Cancel;
         public int Stops, Observations;
         readonly Dictionary<int, int> counts = new() { [10] = 0, [20] = 0 };
@@ -1422,6 +1430,11 @@ static class GatherTests
             if (OutsideMiningRange) return new JsonObject { ["error"] = "collect_target_out_of_mining_range",
                 ["x"] = 10, ["y"] = 0, ["navigation"] = new JsonObject { ["done"] = true, ["status"] = "done" } };
             if (Obstructed && candidate["kind"].ToString() == "npc") return new JsonObject { ["outcome"] = "combat_obstructed", ["target_x"] = 30, ["target_y"] = 20 };
+            if (candidate["kind"].ToString() == "npc" && MovingSightLosses > 0)
+            {
+                MovingSightLosses--;
+                return new JsonObject { ["outcome"] = "combat_obstructed", ["line_lost_after_target_moved"] = true };
+            }
             if (Unsafe) return new JsonObject { ["error"] = "cannot_reach_collect_target",
                 ["navigation"] = new JsonObject { ["outcome"] = "unsafe", ["error"] = "navigation_near_trap",
                     ["trap_tiles"] = new JsonArray(new JsonObject { ["x"] = 12, ["y"] = 34 }) } };

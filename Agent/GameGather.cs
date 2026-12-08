@@ -586,14 +586,18 @@ public sealed class GameGather : IGatherWorld
         {
             var player = Main.LocalPlayer;
             bool present = Valid();
+            var target = present ? Main.npc[who].Center / 16f : default;
+            bool clear = present && Collision.CanHitLine(player.Center, 4, 4, Main.npc[who].Center, 4, 4);
             return new JsonObject { ["target_present"] = present, ["hp_before"] = hpBefore,
                 ["hp_after"] = present ? Main.npc[who].life : 0, ["self_dead"] = player.dead,
                 ["no_actionable_target"] = FightCoordinator.EndedWithoutTarget,
-                ["clear_line"] = present && Collision.CanHitLine(player.Center, 4, 4, Main.npc[who].Center, 4, 4),
+                ["clear_line"] = clear,
+                ["line_lost_after_target_moved"] = present && !clear && candidate["clear_line"]?.GetValue<bool>() == true
+                    && ((int)target.X != candidate["x"].GetValue<int>() || (int)target.Y != candidate["y"].GetValue<int>()),
                 ["requires_clear_line"] = FightCoordinator.NeedsClearLine(player.HeldItem),
                 ["weapon_type"] = player.HeldItem.type,
-                ["target_x"] = present ? Main.npc[who].Center.X / 16f : null,
-                ["target_y"] = present ? Main.npc[who].Center.Y / 16f : null };
+                ["target_x"] = present ? target.X : null,
+                ["target_y"] = present ? target.Y : null };
         }
         JsonObject TerminalCombatState() => !Valid() || Main.LocalPlayer.dead || FightCoordinator.EndedWithoutTarget ? CombatState() : null;
         var reaction = new JsonObject { ["tool"] = "fight", ["owner_tool"] = "gather",
