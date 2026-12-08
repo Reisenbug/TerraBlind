@@ -174,7 +174,7 @@ public static class NavigationAirPocket
         dryFrames = submerged ? 0 : dryFrames + 1;
         if (dryFrames == 1)
             DiagLog.Write($"[survival-air] first_air frames={elapsed} breath={player.breath} dig={dig.Count} seal={seal.Count} pos={player.position}");
-        if (!submerged && player.breath >= player.breathMax)
+        if (!submerged && player.breath >= player.breathMax && player.velocity.Y == 0 && VanillaTerrainPlan.HasSupport(player))
         {
             Recoveries++;
             DiagLog.Write($"[survival-air] recovered frames={elapsed} hp={player.statLife}");
@@ -379,16 +379,19 @@ public static class NavigationAirPocket
 
     static bool TryPlaceShelf(Player player)
     {
-        if (player.Bottom.Y > shelfY * 16) return false;
+        int y = Math.Max(shelfY, (int)MathF.Ceiling(player.Bottom.Y / 16f));
         int x = (int)(player.Center.X / 16);
-        if (Main.tile[x, shelfY].HasTile || !MazeWand.PlatformAnchor(x, shelfY)
-            || AgentTools.Control.CheckAt(ControlBehavior.Placement, x, shelfY) != null) return false;
+        var landing = new Vector2(player.position.X, y * 16f - player.height);
+        if (!WorldGen.InWorld(x, y, 1) || Main.tile[x, y].HasTile || !MazeWand.PlatformAnchor(x, y)
+            || Collision.DrownCollision(landing, player.width, player.height, player.gravDir)
+            || AgentTools.Control.CheckAt(ControlBehavior.Placement, x, y) != null) return false;
         int platform = Array.FindIndex(player.inventory, 0, 10, item => !item.IsAir && item.type == ItemID.WoodPlatform);
-        if (platform < 0) return false;
-        player.selectedItem = platform;
-        if (!Reach.CanPlace(player, x, shelfY)) return false;
+        int support = platform >= 0 ? platform : blockSlot;
+        if (support < 0 || player.inventory[support].IsAir) return false;
+        player.selectedItem = support;
+        if (!Reach.CanPlace(player, x, y)) return false;
         player.delayUseItem = player.mouseInterface = false;
-        Cursor.AimTile(x, shelfY);
+        Cursor.AimTile(x, y);
         player.controlUseItem = true;
         return true;
     }
