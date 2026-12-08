@@ -608,6 +608,7 @@ public static class AgentScript
                     options.Constraints.MaxArraySize = 100000;
                     options.Constraints.RegexTimeout = TimeSpan.FromMilliseconds(100);
                 });
+                engine.SetValue("__gameJsonLength", new Func<string, int>(json => JsonNode.Parse(json).ToJsonString().Length));
                 engine.SetValue("__gameOn", new Action<string, Jint.Native.JsValue, bool>((kind, handler, append) =>
                 {
                     if (kind is not ("nearby_tile" or "nearby_chest" or "nearby_drop" or "nearby_npc_killed"

@@ -1342,7 +1342,7 @@ public sealed class ScriptLibrary
                     ranged_weapon:'Obtain a usable ranged weapon and ammo.',
                     equipment:'Improve or equip gear or supplies.',
                     terrain:'Change terrain or approach.'}}}};
-            const payloadLength=value=>JSON.stringify(value).replace(/[^\x20-\x7e]|[<>&'+]/g,'\\u0000').length;
+            const payloadLength=value=>__gameJsonLength(JSON.stringify(value));
             const payload={model:'jev-latest',state:request.state,questions:request.questions};
             let length=payloadLength(payload);
             while(covers.length&&length>23000){
