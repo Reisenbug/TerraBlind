@@ -1240,10 +1240,8 @@ public sealed class ScriptLibrary
             if(intercept){
               const built=tool('place_at',intercept.action);
               const cell=built.cells?.[0];
-              const blocked=built.ok===true&&built.placed===1&&cell?.verified===true
-                &&cell.world?.[0]===intercept.action.x&&cell.world?.[1]===intercept.action.y;
-              print({survival:'projectile_cover',choice:intercept.id,applied:blocked,outcome:built.error??built.outcome});
-              if(blocked)return {status:'projectile_cover',applied:true,choice:intercept.id,cover:intercept.id};
+              if(built.ok&&cell?.verified&&cell.world?.[0]===intercept.action.x&&cell.world?.[1]===intercept.action.y)
+                return {status:'projectile_cover',applied:true,choice:intercept.id,cover:intercept.id};
             }
             const f=c.forecast;
             const movements=(f.movements??[]).map(({engine_ms,roundtrip_ms,queue_ms,...m})=>m);
@@ -1304,10 +1302,10 @@ public sealed class ScriptLibrary
             const covers=coverOptions.filter(cover=>!input.recover_in_shelter||cover.kind!=='shelter'||pick&&cover.exits?.length)
               .slice(0,Math.max(0,63-plans.length));
             const baselineAction=coastFallback
-              ?'Continue the current action. The comparison baseline models only known inputs followed by releasing movement; actual navigation after those inputs is unknown.'
+              ?'Continue; only known inputs followed by release are simulated.'
               :f.prefix_source==='idle_inputs'
-              ?'No movement input in the sampled baseline. Selecting this only keeps or changes the weapon.'
-              :'Keep the movement input observed in the sampled baseline.';
+              ?'Stay still; keep or change weapon.'
+              :'Keep sampled movement.';
             if(c.boss_present) return {status:'boss_control'};
             if(plans.length+covers.length<1)return {status:f.status,reason:f.reason,intent:prior?.trap?prior:null};
             if(!c.targets.length&&!c.projectiles.length&&(c.fall_forecast?.damage??0)<=0) return {status:'no_threat'};
@@ -1335,19 +1333,19 @@ public sealed class ScriptLibrary
                   end_distance_tiles:Object.fromEntries((exposure?.targets??[]).map(t=>[t.who,t.end_distance_tiles]))})),
                 plans,covers,healing_items:recovery,threats_pass_through_cover:threatsPassThroughCover},
               questions:{response:{type:'choice',instructions:
-                'Choose how to advance safely. Compare HP, recovery, weapon reach and terrain. Movement damage is terrain and status only; lethal_contact uses enemy hitboxes and current velocity. For cover compare build time, wall_contact_ticks and gaps. Wall-passing foes ignore cover. Trap foes that can stay inside. Target IDs are who; weapon 0 means automatic.',criteria},
+                'Advance safely. Compare HP, recovery, weapon reach and terrain. Movement damage excludes enemies; lethal_contact uses hitboxes and velocity. Compare cover readiness, wall_contact_ticks and gaps. Wall-passing foes ignore cover. Trap only contained foes. Targets use who; weapon 0 is automatic.',criteria},
                 threat:{type:'choice',instructions:
-                  'Rate danger if current controls continue. Compare healing, exposure, weapon time to kill and actual hits. Use estimated_contact_damage and estimated_player_damage for HP loss, including ranged_attack before it fires. Consider repeated hits and poison separately.',
+                  'Rate danger if current inputs continue. Consider healing, exposure, time to kill, estimated contact/projectile damage, attacks before firing, repeated hits and poison.',
                   criteria:{low:'Little health or time at risk.',elevated:'Meaningful damage or disruption.',
                     high:'Major HP loss or progress impeded.',critical:'Likely lethal before recovery.'}},
                 ...(Object.keys(threats).length>1?{priority_threat:{type:'choice',
-                  instructions:'Which foe or shot contributes most to this danger? Compare terrain, repeated shots, mobility and time to kill.',criteria:threats}}:{}),
+                  instructions:'Pick the main threat using cover, repeat hits, mobility and time to kill.',criteria:threats}}:{}),
                 attention:{type:'choice',instructions:
-                  'Can current controls and gear advance the task? Review runs while actions continue.',
-                  criteria:{continue:'Continue with current preparation and control.',
-                    ranged_weapon:'Ask the Agent to obtain a practical ranged attack with usable ammunition for enemies beyond melee reach.',
-                    equipment:'Ask the Agent to improve or equip the available loadout, armor or supplies.',
-                    terrain:'Ask the Agent to change local terrain or the approach plan to make progress.'}}}};
+                  'Can current gear and controls advance? Review runs in parallel.',
+                  criteria:{continue:'Keep current approach.',
+                    ranged_weapon:'Obtain a usable ranged weapon and ammo.',
+                    equipment:'Improve or equip gear or supplies.',
+                    terrain:'Change terrain or approach.'}}}};
             const payloadLength=value=>JSON.stringify(value).replace(/[^\x20-\x7e]|[<>&'+]/g,'\\u0000').length;
             const payload={model:'jev-latest',state:request.state,questions:request.questions};
             let length=payloadLength(payload);

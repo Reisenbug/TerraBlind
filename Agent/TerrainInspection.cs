@@ -21,19 +21,22 @@ public static class TerrainInspection
         var start = new Vector2(Number(player["pos"], "x"), Number(player["pos"], "y")) / 16;
         var end = start + new Vector2(size["width"].GetValue<int>(), size["height"].GetValue<int>()) / 16;
         var center = (start + end) / 2;
+        var playerVelocity = player["velocity"] is JsonNode v
+            ? new Vector2(Number(v, "x"), Number(v, "y")) / 16 : Vector2.Zero;
         int firstUseTicks = 1 + Math.Max(0, Main.LocalPlayer.itemTime);
         var ranged = scene["targets"].AsArray()
             .Where(n => n["ranged_attack"] != null || n["observed_behavior"]?["confirmed_hit_projectile_type"] != null)
-            .Select(n => (Id: n["who"].GetValue<int>(), Point: PointOf(n))).ToArray();
+            .Select(n => (Id: n["who"].GetValue<int>(), Point: PointOf(n)))
+            .Where(enemy => ClearLine(enemy.Point, center)).ToArray();
         var shots = scene["projectiles"].AsArray().Where(p => p["tile_collision"]?.GetValue<bool>() == true)
             .Select(p =>
             {
                 var origin = PointOf(p);
                 var velocity = new Vector2(Number(p, "vx_pixels_per_tick"), Number(p, "vy_pixels_per_tick")) / 16;
                 var half = new Vector2(Number(p, "width_tiles"), Number(p, "height_tiles")) / 2;
-                var hit = RayEntry(origin, velocity, start - half, end + half, horizon);
+                var hit = RayEntry(origin, velocity - playerVelocity, start - half, end + half, horizon);
                 return (Source: p, Origin: origin, Velocity: velocity, Half: half, Hit: hit);
-            }).Where(p => float.IsFinite(p.Hit)).ToArray();
+            }).Where(p => float.IsFinite(p.Hit) && ClearLine(p.Origin, p.Origin + p.Velocity * p.Hit)).ToArray();
         var distinct = candidates.AsArray().OfType<JsonObject>().GroupBy(Geometry)
             .Select(group => group.MinBy(c => c["estimated_use_ticks"].GetValue<int>()));
         var ranked = distinct.Select(cover =>
@@ -79,6 +82,7 @@ public static class TerrainInspection
 
         static Vector2 PointOf(JsonNode point) => new(Number(point, "x"), Number(point, "y"));
         static float Number(JsonNode point, string key) => point[key].GetValue<float>();
+        static bool ClearLine(Vector2 from, Vector2 to) => Collision.CanHitLine(from * 16, 1, 1, to * 16, 1, 1);
         static string Geometry(JsonObject cover) => cover["action"] is JsonNode a
             ? $"{a["x"]}:{a["y"]}:{a["n"]}:{a["step_y"]}"
             : $"{cover["kind"]}:{cover["target"]}:{cover["cells"].ToJsonString()}";

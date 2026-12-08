@@ -1746,6 +1746,11 @@ static class ScriptTests
             && deadline[0]["cover_geometry"]["incoming_shots"][0]["estimated_cell_ready_ticks"].GetValue<int>() == 1
             && deadline[1]["cover_geometry"]["incoming_shots"].AsArray().Count == 0,
             "cover credited an interception before the projectile-height cell could be placed");
+        var moving = scene.DeepClone().AsObject();
+        moving["player"]["velocity"] = new JsonObject { ["x"] = 5f, ["y"] = 0f };
+        var moved = TerrainInspection.CoverDecisionOptions(deadline.DeepClone().AsArray(), moving);
+        Check(moved.All(option => option["cover_geometry"]["incoming_shots"].AsArray().Count == 0),
+            "cover still intercepted a shot that cannot catch the moving player");
         var immediate = await AgentScript.Run("const input={context:'imminent-shot'};"
             + ScriptLibrary.Example("joint_combat")["code"], 5, (_, _) => { }, (name, args, _) =>
             {
