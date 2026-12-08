@@ -1632,7 +1632,10 @@ public class NativeAgent : ModSystem
             system += "\n遇到失败要在当前游戏内自行恢复。先核对失败工具、回执和眼下的状态；导航回执有实测轨迹时，结合按键、位移、地形和血量判断。"
                 + "先执行可用的脱险或继续推进的动作；确需改策略时，后台准备同一节点的替代代码。"
                 + "通过act或mod_input试可观察验证的短段控制，也可换入口或绕路；用实时状态验证再续接原目标。"
-                + "已验证的DAG节点和工作流进度保持原样。若同样的做法已失败，按新的现场证据改变下一次尝试。";
+                + "已验证的DAG节点和工作流进度保持原样。若同样的做法已失败，按新的现场证据改变下一次尝试。"
+                + "任务要求选择合适装备时，参考攻略与原版数据，对照当前持有和能顺路取得的选择。"
+                + "比较实际战斗效果、取得耗时与使用条件（例如配套弹药、消耗、场地和目标能力），再投入材料。"
+                + "把选择的理由连同取舍写入计划；发现更好的机会或实测效果不符时重新比较。";
         if (HostedBot.IsActor)
         {
             system += "\nFor a direct request to follow the human teammate, start follow_teammate promptly if a follow action is not already running. "
