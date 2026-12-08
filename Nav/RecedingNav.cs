@@ -54,6 +54,7 @@ namespace TerraBlind
         static Dictionary<(int, int), int> _startupSurveyField;
         static int? _toolReachBoost;
         internal static (int X, int Y, Mode Mode)? DisplayGoal => Active ? (_goalWx, _goalWy, _mode) : null;
+        internal static Player DisplayActor => Active ? _cyclePlayer : null;
         internal static string MovementWaitOwner => _waitOn;
         const float GoalDistPx = 24f;
         const float StandDistPx = 8f;    // 建房契约要求脚踩准那一格,±24px 会站到隔壁列
@@ -126,6 +127,7 @@ namespace TerraBlind
             // 重建的 box 锚在当前位置,格子的 H 会整体变(有的格子新进场,有的出场)。地板记的是旧场的数,
             // 换了尺子还留着就会把正常的一步误判成"没前进" → 一路 PUSH。所以重建时清掉。
             StateSpacePlanner.ResetFloor();
+            int generation = _fieldGeneration;
             int gx = _goalWx, gy = _goalWy;
             bool dry = _dryField;
             var p = Main.LocalPlayer;
@@ -135,7 +137,11 @@ namespace TerraBlind
             DiagLog.Write($"[recede] field REBUILD ({why}) anchor=({sx},{sy})");
             System.Threading.Tasks.Task.Run(() =>
             {
-                try { MazeWand.Rebuild(gx, gy, sx, sy, miningTool, dry); }
+                try
+                {
+                    var field = MazeWand.Rebuild(gx, gy, sx, sy, miningTool, dry);
+                    if (generation == _fieldGeneration) RecedingVis.SetField(gx, gy, field);
+                }
                 catch (System.Exception e) { DiagLog.Write($"[recede] rebuild EXC {e.Message}"); }
                 finally { _rebuilding = false; }
             });

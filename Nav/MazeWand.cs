@@ -242,10 +242,12 @@ namespace TerraBlind
 
         // FRESHNESS swap-rebuild: build a NEW field for the same goal (call off the main thread) and swap the cache
         // reference when done, the old field keeps serving replans until the swap, never a null window.
-        internal static void Rebuild(int gx, int gy, int sx, int sy, (int power, float swingFrames) miningTool, bool dry = false)
+        internal static Dictionary<(int, int), int> Rebuild(int gx, int gy, int sx, int sy,
+            (int power, float swingFrames) miningTool, bool dry = false)
         {
             var f = BuildCachedField(gx, gy, sx, sy, miningTool, dry);
             _cachedField = f; _cachedGoal = (gx, gy);
+            return f;
         }
 
         static Dictionary<(int, int), int> BuildCachedField(int gx, int gy, int sx, int sy,
