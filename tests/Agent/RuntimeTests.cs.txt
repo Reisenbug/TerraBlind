@@ -120,6 +120,13 @@ static class RuntimeTests
                             .Contains("StatementsCountOverflowException") == true,
                         "exhausted script did not reach the goal's action_failed policy: " + reviews.ToJsonString());
                     Console.WriteLine("PASS: a managed node script fault supplies the original exception to its recovery policy");
+                    var segment = await Call("run_script", new JsonObject { ["task_node"] = "workshop", ["background"] = false,
+                        ["code"] = "tool('act',{steps:[{keys:['left'],until:{frames:1}}]});return {done:true,status:'done'};" });
+                    reviews = AgentTools.Watches.TakeScriptReviews();
+                    Check(segment["handoff"]?["status"]?.ToString() == "verify_and_continue"
+                        && reviews.Count == 1
+                        && reviews[0]?["reported_evidence"]?["result"]?["error"]?.ToString() == "unverified_node_without_successor",
+                        "a completed segment silently left its unverified goal without a successor: " + reviews.ToJsonString());
                 }
                 finally
                 {

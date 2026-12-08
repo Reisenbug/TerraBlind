@@ -3956,6 +3956,20 @@ public static partial class AgentTools
                                 ["task_node"] = result["task_node"]?.DeepClone(), ["handoff"] = handoff.DeepClone() });
                         return handoff;
                     }, token);
+                    if (managedNode && transientWorkflow && localRecovery == null
+                        && Text(result["handoff"].AsObject(), "status") == "verify_and_continue"
+                        && FinishedActionNeedsContinuation(result) && taskPolicy?.Reactions is { } handoffPolicy
+                        && handoffPolicy.Has("action_failed") && await NativeAgent.OnMain(() =>
+                            Plan.Snapshot()["ready_steps"].AsArray().Any(step => step?.ToString() == scriptOwner)
+                            && !Watches.HasScriptReviews, token))
+                    {
+                        await DispatchActionFailure(handoffPolicy, scriptOwner, "run_script",
+                            new JsonObject { ["phase"] = "node_handoff", ["position"] = result["value"]?["state"]?["pos"]?.DeepClone(),
+                                ["tool_counts"] = result["tool_counts"]?.DeepClone() },
+                            new JsonObject { ["error"] = "unverified_node_without_successor",
+                                ["detail"] = "The last action succeeded. This goal node is still unfinished and has no successor running." },
+                            token, waitForHandler: true);
+                    }
                 }
                 break;
             case "watch":
