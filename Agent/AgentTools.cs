@@ -143,15 +143,37 @@ public static partial class AgentTools
 
     internal static ScriptDecisionChannels.Display LatestDecision => DecisionChannels.Latest;
 
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<(Player Actor, int X, int Y),
+        (string Choice, string Reason, long Tick)> chestDecisions = new();
+
+    internal static bool TryGetChestDecision(Player actor, int x, int y, out string choice, out string reason)
+    {
+        choice = reason = null;
+        if (!chestDecisions.TryGetValue((actor, x, y), out var decision)
+            || Main.GameUpdateCount < decision.Tick || Main.GameUpdateCount - decision.Tick > 600) return false;
+        (choice, reason) = (decision.Choice, decision.Reason);
+        return true;
+    }
+
     internal static void RecordDecisionExecution(string diagnostic)
     {
         if (!diagnostic.StartsWith("{\"decision\":", StringComparison.Ordinal)) return;
         try
         {
-            if (JsonNode.Parse(diagnostic) is not JsonObject record || record["request"] is not JsonValue request
+            if (JsonNode.Parse(diagnostic) is not JsonObject record) return;
+            string channel = record["decision"]?.ToString();
+            if (channel == "chest" && NativeAgent.TaskActor is Player actor
+                && record["x"] is JsonValue tileX && tileX.TryGetValue<int>(out int x)
+                && record["y"] is JsonValue tileY && tileY.TryGetValue<int>(out int y)
+                && record["choice"]?.ToString() is ("take" or "pass") and var choice)
+            {
+                string reason = record["reason"]?.ToString() ?? "";
+                chestDecisions[(actor, x, y)] = (choice, reason[..Math.Min(reason.Length, 120)], Main.GameUpdateCount);
+                return;
+            }
+            if (record["request"] is not JsonValue request
                 || !request.TryGetValue<long>(out long id) || record["applied"] is not JsonValue applied
                 || !applied.TryGetValue<bool>(out bool success)) return;
-            string channel = record["decision"]?.ToString();
             if (channel is "combat" or "loadout")
                 DecisionChannels.RecordExecution(channel, id, success ? "applied" : "rejected");
         }
@@ -484,6 +506,7 @@ public static partial class AgentTools
             LastRouteLoot = new JsonObject { ["x"] = chest.x, ["y"] = chest.y,
                 ["outcome"] = reason, ["verified_transfer"] = verified, ["tick"] = (ulong)Main.GameUpdateCount,
                 ["route_handle"] = Actions.ActiveHandle };
+            if (verified) chestDecisions[(p, chest.x, chest.y)] = ("looted", "verified_transfer", Main.GameUpdateCount);
             DiagLog.Write("[route_loot] " + LastRouteLoot.ToJsonString());
             if (verified && reason == "looted") routeChests.Add((chest.x, chest.y));
             return;
@@ -1981,6 +2004,7 @@ public static partial class AgentTools
         idleWalks.Clear();
         idleCrystalAttempts.Clear(); idleCrystalUses.Clear(); nextIdleCrystalScan = 0;
         LastContinuation = ExecutionContinuity = LastRouteLoot = null;
+        chestDecisions.Clear();
         routeChests.Clear(); routeChestRetries.Clear(); routeLootEnabled = false; gapStarted = null;
         gapReported = gapLimitExceeded = primaryObserved = false; Watches.Reset();
         Watches.DefaultRouteLoot = allowPassingChestLoot;

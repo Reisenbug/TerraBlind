@@ -649,20 +649,27 @@ public sealed class ScriptLibrary
         if (name == "passing_chest") return Template(name,
             "Inspect a short chest detour and verify loot before continuing the route.",
             """
-            const choices=[];
+            const choices=[],skipped=[];
             for(const chest of input.chests){
               const key=chest.x+':'+chest.y;
               if(chest.in_reach||input.attempted?.includes(key)||Object.hasOwn(input.tried??{},key))continue;
               const route=tool('opportunity_assess',{x:chest.x,y:chest.y,destination:input.destination});
-              if(!route.ok||!route.route_relation||route.direct_corridor_needs_air===true
-                  ||route.hazards?.some(h=>h.on_direct_corridor&&['lava','trap_tile','falling_block','burning_contact'].includes(h.kind)))continue;
+              if(!route.ok||!route.route_relation)continue;
+              if(route.direct_corridor_needs_air===true
+                  ||route.hazards?.some(h=>h.on_direct_corridor&&['lava','trap_tile','falling_block','burning_contact'].includes(h.kind))){
+                skipped.push(chest);
+                continue;
+              }
               const extra=route.route_relation.extra_direct_distance;
               choices.push({chest,key,extra,distance:route.approach_direct_distance});
             }
             choices.sort((a,b)=>a.extra-b.extra||a.distance-b.distance);
             const choice=choices[0];
+            for(const chest of skipped.slice(0,3))
+              print({decision:'chest',x:chest.x,y:chest.y,choice:'pass',reason:'unsafe_approach'});
             if(!choice)return {key:null};
             const {chest,key}=choice;
+            print({decision:'chest',x:chest.x,y:chest.y,choice:'take',reason:'passing_detour'});
             const result=tool('collect_treasure',{x:chest.x,y:chest.y,passing:true});
             const outcome=result.error??result.outcome;
             print({opportunity:'passing_chest',x:chest.x,y:chest.y,verified:result.new_chest_loot_verified===true,
@@ -1523,6 +1530,8 @@ public sealed class ScriptLibrary
             const readyToReturn=loot&&primary==='idle'&&opportunity.deferred!=null&&worthReturning>.5;
             const take=(action==='take'||readyToReturn)&&!(lethal>.5);
             const defer=!take&&worthReturning>.5;
+            if(opportunity.chest&&(!take||assessment.approach_direct_distance<=config.max_detour_tiles))
+              print({decision:'chest',x:opportunity.point.x,y:opportunity.point.y,choice:take?'take':'pass',reason:'model_choice'});
             print({decision:'opportunity',request:r.request_id,choice:action,lethal_now:lethal,worth_returning:worthReturning,
               action:defer?'retain':take?'collect':'pass',request_age_ms:r.request_age_ms,model_ms:r.result.elapsed_ms});
             if(loot&&take&&opportunity.point.generation!=null){
