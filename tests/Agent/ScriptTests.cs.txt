@@ -4509,16 +4509,19 @@ static class ScriptTests
                 health = 200;
                 crystalSourceAvailable = false;
                 int descents = 0;
+                bool localCave = source.Length == 0;
                 var caveCode = "return skill('use_life_crystals',1,{target_health:240,route_biome:'jungle'" + source + "},'health');";
                 var caveCrystal = await AgentScript.Run(caveCode, 30, (_, _) => { }, (name, args, token) =>
                 {
                     if (name == "gather") Check(args["natural_crystal_routes"]?.GetValue<bool>() == true
                         && args["targets"][0]["tile_names"][0]?.ToString() == "Heart",
                         "cave collection must use the unambiguous Heart tile and avoid a long dry tunnel");
+                    if (name == "early_descent") return Task.FromResult(localCave
+                        ? """{"found":true,"route":{"waypoints":[{"x":10,"y":38},{"x":10,"y":100}]}}""" : """{"found":false}""");
                     if (name == "descent_route")
                     {
-                        Check(args["name"]?.ToString() == "jungle" && args["dry"]?.GetValue<bool>() == true,
-                            "cave collection requested an unrelated route");
+                        Check(!localCave && args["name"]?.ToString() == "jungle" && args["dry"]?.GetValue<bool>() == true,
+                            "cave collection requested a distant descent with a local continuation available");
                         var line = new JsonArray(Enumerable.Range(19, 120).Select(y => (JsonNode)new JsonArray(10, y)).ToArray());
                         return Task.FromResult(new JsonObject { ["found"] = true, ["line"] = line }.ToJsonString());
                     }

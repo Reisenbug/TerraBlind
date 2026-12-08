@@ -1989,8 +1989,16 @@ public sealed class ScriptLibrary
                 return {...target,tile_names:(target.tile_names??['Heart']).map(name=>
                   name.toLowerCase().replaceAll(' ','')==='lifecrystal'?'Heart':name)};
               })}:null;
-            let line=[],cursor=0,loaded=false,nextOffset=null;
+            let cave=null,line=[],cursor=0,loaded=false,nextOffset=null;
             const advance=player=>{
+              const x=player.pos.x/16,y=(player.pos.y+(player.size_pixels?.height??42))/16-1;
+              const navigate=(gx,gy)=>tool('nav_to',{x:gx,y:gy,mode:'travel',avoid_pressure_plates:true});
+              if(cave===null)cave=tool('early_descent',{biome}).route?.waypoints??[];
+              while(cave.length){
+                const point=cave.shift();
+                if(point.y<Math.floor(y)||Math.abs(point.x-x)+Math.abs(point.y-y)<2)continue;
+                return navigate(point.x,point.y);
+              }
               let previous=loaded?cursor:null;
               if(!loaded){
                 const route=tool('descent_route',{name:biome,dry:true,limit:512});
@@ -1998,8 +2006,15 @@ public sealed class ScriptLibrary
                 loaded=true;
                 line=route.line;
                 nextOffset=route.next_offset;
+                if(route.resume?.from?.below_surface){
+                  const join=route.resume.local_join;
+                  if(!join)return {error:'no_open_descent_join',biome,resume:route.resume};
+                  const start=join.offset-(route.line_offset??0);
+                  if(!line[start])return {error:'natural_route_page_unavailable',biome,resume:route.resume};
+                  cursor=start;
+                  if(Math.abs(join.x-x)+Math.abs(join.y-y)>=2)return navigate(join.x,join.y);
+                }
               }
-              const x=player.pos.x/16,y=(player.pos.y+(player.size_pixels?.height??42))/16-1;
               let best=Infinity;
               for(let i=cursor;i<line.length;i++){
                 const delta=Math.abs(line[i][0]-x)+Math.abs(line[i][1]-y);
@@ -2016,7 +2031,7 @@ public sealed class ScriptLibrary
               }
               cursor=Math.min(Math.max((previous??cursor)+28,cursor),line.length-1);
               const [goalX,goalY]=line[cursor];
-              return tool('nav_to',{x:goalX,y:goalY,mode:'travel',avoid_pressure_plates:true});
+              return navigate(goalX,goalY);
             };
             let state=observe();
             while(state.permanent_max_health<config.target_health){
