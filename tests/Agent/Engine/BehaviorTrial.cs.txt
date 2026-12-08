@@ -196,6 +196,8 @@ public sealed partial class BehaviorTrial : ModSystem
     static bool FullQueenRun => Environment.GetEnvironmentVariable("TB_QUEEN_FULL_RUN") == "1";
     internal static bool HostedQueenRun => Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN") == "1";
     static readonly string HostedAcceptanceGoal = Environment.GetEnvironmentVariable("TB_HOSTED_ACCEPTANCE_GOAL");
+    static readonly bool ManualNavScene = Environment.GetEnvironmentVariable("TB_MANUAL_NAV_SCENE") == "1";
+    StreamWriter manualNavTrace;
     static bool HostedQueenSetupCheck => HostedQueenRun && Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN_SETUP_CHECK") == "1";
     delegate void BreathDraw();
     delegate void BreathDrawHook(BreathDraw original);
@@ -682,7 +684,7 @@ public sealed partial class BehaviorTrial : ModSystem
     }
     public override void PreUpdatePlayers()
     {
-        if (!enabled || Main.gameMenu || Manual.On
+        if (!enabled || Main.gameMenu || Manual.On || ManualNavScene
             || FullQueenRun && Environment.GetEnvironmentVariable("TB_ISOLATE_PHYSICAL_INPUT") != "1") return;
         if (Environment.GetEnvironmentVariable("TB_HOSTED_DROWNING_CHECK") == "blocked_input"
             && ItemUseCoordinator.IsActive && HostedBot.Player is { } bot)
@@ -704,6 +706,11 @@ public sealed partial class BehaviorTrial : ModSystem
     public override void PostUpdateEverything()
     {
         if (!enabled || finished) return;
+        if (ManualNavScene)
+        {
+            if (!Main.gameMenu && Main.LocalPlayer.active) RecordManualNavScene(Main.LocalPlayer);
+            return;
+        }
         Main.musicVolume = 0;
         if (string.IsNullOrWhiteSpace(HostedAcceptanceGoal)) Main.soundVolume = Main.ambientVolume = 0;
         Main.autoPause = false;
@@ -924,6 +931,36 @@ public sealed partial class BehaviorTrial : ModSystem
             else if (ok || !FullQueenRun) Environment.Exit(ok ? 0 : 1);
         }
     }
+    void RecordManualNavScene(Player player)
+    {
+        if (manualNavTrace == null)
+        {
+            Config.I.AgentEnabled = false;
+            Config.I.AgentFreezeWhileThinking = false;
+            Main.autoPause = false;
+            Main.musicVolume = 0;
+            Main.FrameSkipMode = Terraria.Enums.FrameSkipMode.On;
+            player.position = new Vector2(35179.54f, 4198f);
+            player.velocity = Vector2.Zero;
+            player.fallStart = player.fallStart2 = (int)(player.position.Y / 16f);
+            player.inventory[3] = new Item(ItemID.Wood, 9999);
+            player.inventory[4] = new Item(ItemID.WoodPlatform, 999);
+            player.selectedItem = 1;
+            manualNavTrace = new StreamWriter(Path.Combine(Main.SavePath, "manual-navigation.jsonl")) { AutoFlush = true };
+            Main.NewText("Recording your movement. Start (2198, 264). Continue right past the wall.", Color.LightGreen);
+            Console.WriteLine($"MANUAL_NAV_READY seed={Main.ActiveWorldFileData.SeedText} pos={player.position} frame_skip={Main.FrameSkipMode}");
+        }
+        if (!player.dead) player.AddBuff(BuffID.Shine, 120, quiet: true);
+        manualNavTrace.WriteLine(new JsonObject
+        {
+            ["tick"] = Main.GameUpdateCount, ["pos"] = new JsonArray(player.position.X, player.position.Y),
+            ["velocity"] = new JsonArray(player.velocity.X, player.velocity.Y), ["hp"] = player.statLife,
+            ["left"] = player.controlLeft, ["right"] = player.controlRight, ["up"] = player.controlUp,
+            ["down"] = player.controlDown, ["jump"] = player.controlJump, ["use"] = player.controlUseItem,
+            ["item"] = player.HeldItem.type, ["aim"] = new JsonArray(Main.MouseWorld.X, Main.MouseWorld.Y)
+        }.ToJsonString());
+    }
+
     async Task PassingCrystalTrial()
     {
         foreach (string scenario in new[] { "open", "wall", "mid-route" })
