@@ -93,6 +93,15 @@ public sealed class HostedQueenWeaponTrace : GlobalItem
     }
 }
 
+public sealed class HostedQueenNoBow : GlobalItem
+{
+    internal static bool Enabled => Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN_NO_BOW") == "1";
+    internal static bool IsBow(Item item) => item.useAmmo == AmmoID.Arrow;
+
+    public override bool IsLoadingEnabled(Mod mod) => BehaviorTrial.HostedQueenRun && Enabled;
+    public override bool CanUseItem(Item item, Player player) => player != HostedBot.Player || !IsBow(item);
+}
+
 public sealed class HostedQueenDeathGate : ModPlayer
 {
     internal static bool Armed;
@@ -7956,6 +7965,12 @@ public sealed partial class BehaviorTrial : ModSystem
             var bot = setup.Bot;
             HostedQueenDeathGate.Armed = !freshProgression && !acceptance
                 || Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN_FIRST_DEATH") == "1";
+            if (HostedQueenNoBow.Enabled)
+            {
+                var bows = bot.inventory.Where(HostedQueenNoBow.IsBow).ToArray();
+                Console.WriteLine("HOSTED_QUEEN_NO_BOW removed=" + string.Join(",", bows.Select(item => item.Name)));
+                foreach (Item bow in bows) bow.TurnToAir();
+            }
             if (Environment.GetEnvironmentVariable("TB_BOSS_INPUT_TRACE") == "1") DiagLog.Trace = true;
             if (combatOnly)
             {
