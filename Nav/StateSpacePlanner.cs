@@ -1872,39 +1872,35 @@ namespace TerraBlind
                 // 走到【刚好不再压住 baseCol】,不是走到新砖格心:格心那个位置身体还骑在原来那列上,
                 // 落点标签没变被自环删掉,而 bridge 的意义正是脱离原列(腾出干净的头顶去 pillar/跳放)。
                 float standPxTarget = dir > 0 ? (baseCol + 1) * 16f : baseCol * 16f - PhysicsSimulator.PlayerW;
-                float targetCenterPx = standPxTarget + PhysicsSimulator.PlayerW / 2f;
                 var frames = new List<PhysicsSimulator.ControlInput>();
-                bool settled = false;
                 for (int f = 0; f < MaxSegFrames; f++)
                 {
-                    float centerNow = s.Px + PhysicsSimulator.PlayerW / 2f;
-                    bool past = dir > 0 ? centerNow >= targetCenterPx : centerNow <= targetCenterPx;
-                    // approach: press dir until center reaches target cell; then brake (press opposite) to settle.
+                    bool past = dir * (s.Px - standPxTarget) >= 0;
                     var input = new PhysicsSimulator.ControlInput
                     {
                         Right = !past ? dir > 0 : s.Vx < -0.05f,
                         Left = !past ? dir < 0 : s.Vx > 0.05f,
                     };
+                    var before = s;
                     s = PhysicsSimulator.Step(s, input, ph);
                     input.Px = s.Px; input.Py = s.Py;
+                    input.Vx = s.Vx; input.Vy = s.Vy;
                     frames.Add(input);
-                    if (past && MathF.Abs(s.Vx) < 0.1f) { settled = true; break; } // settled on the new tile
+                    float feet = s.Py + PhysicsSimulator.PlayerH;
+                    if (s.Grounded && dir * (s.Px - standPxTarget) >= 0 && MathF.Abs(s.Vx) < 0.1f
+                        && MathF.Abs(feet - placeCy * 16f) < 0.1f
+                        && s.Px < (placeCx + 1) * 16f && s.Px + PhysicsSimulator.PlayerW > placeCx * 16f)
+                    {
+                        var first = frames[0];
+                        first.Place = true; first.PlaceCx = placeCx; first.PlaceCy = placeCy;
+                        frames[0] = first;
+                        return (new SSNode { Px = s.Px, Py = s.Py, Vx = s.Vx, Vy = s.Vy, Grounded = true }, frames);
+                    }
+                    if (s.Px == before.Px && s.Py == before.Py && s.Vx == before.Vx && s.Vy == before.Vy
+                        && s.Grounded == before.Grounded && s.WasWet == before.WasWet)
+                        break;
                 }
-                if (frames.Count == 0) return null;
-                // 【刹不停就跑满 1200 帧,而这 1200 帧全进了价签】。落点是几何确定的(见下),
-                // 刹车那段只是凑帧数,凑不出来边照样对 --- 实测这条边定价 1230 帧,执行只花 7 帧。
-                // 先记下来定罪是哪条边、刹到多少停不下,别急着毙边:它是好边,坏的是价钱。
-                if (!settled)
-                    EventLog.W(Ev.Fail, $"BRIDGE-FUSE ({placeCx},{placeCy}) dir={dir} 刹不停跑满{frames.Count}帧 vx={s.Vx:0.###} 目标px={targetCenterPx:0.#} 现在={s.Px + PhysicsSimulator.PlayerW / 2f:0.#}");
-                // 落点是【几何上确定】的:平台放在 (placeCx,placeCy),人就站在它上面,不需要相信近似模拟器的 Grounded。
-                // 老的 "!s.Grounded → null" 会在模拟器把某帧误读成腾空时,杀掉坑边一条完全好用的桥。
-                var f0 = frames[0];                            // place on the first frame (before stepping over)
-                f0.Place = true; f0.PlaceCx = placeCx; f0.PlaceCy = placeCy;
-                frames[0] = f0;
-                float standPx = standPxTarget;
-                float standPy = placeCy * 16f - PhysicsSimulator.PlayerH;   // feet on top of the new tile (row placeCy)
-                var node = new SSNode { Px = standPx, Py = standPy, Vx = 0f, Vy = 0f, Grounded = true };
-                return (node, frames);
+                return null;
             }
         }
 
