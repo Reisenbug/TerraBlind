@@ -63,9 +63,12 @@ public sealed class HostedBotChestOverlay : ModSystem
         }
         if (nearby.Count == 0) return;
 
-        var stands = MazeWand.OpenResourceApproaches(new[] { origin }, budget);
+        Dictionary<(int x, int y), (int junction, int cost)> stands = null;
+        bool ownsTask = NativeAgent.TaskActor == bot;
         foreach (var chest in nearby)
         {
+            if ((ownsTask && AgentTools.ControlSession.TargetsChest(chest.X, chest.Y))
+                || AgentTools.TryGetChestDecision(bot, chest.X, chest.Y, out _, out _)) continue;
             var at = new Vector2(chest.X * 16 + 16, chest.Y * 16 + 16);
             const int maxSightDistance = SurveyRange * 16;
             bool seen = (Reach.CanInteract(bot, chest.X, chest.Y)
@@ -74,6 +77,7 @@ public sealed class HostedBotChestOverlay : ModSystem
             for (int x = chest.X - Player.tileRangeX; !seen && x <= chest.X + Player.tileRangeX + 1; x++)
             for (int y = chest.Y - Player.tileRangeY; !seen && y <= chest.Y + Player.tileRangeY + 1; y++)
             {
+                stands ??= MazeWand.OpenResourceApproaches(new[] { origin }, budget);
                 float centerY = (y + .5f) * 16;
                 int feetY = (int)MathF.Ceiling((centerY + bot.height * .5f) / 16) - 1;
                 seen = stands.ContainsKey((x, feetY))
