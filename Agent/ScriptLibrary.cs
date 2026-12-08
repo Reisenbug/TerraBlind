@@ -650,13 +650,9 @@ public sealed class ScriptLibrary
             "Inspect a short chest detour and verify loot before continuing the route.",
             """
             const choices=[];
-            const distance=chest=>input.player?.pos
-              ?Math.hypot((chest.x+1)*16-input.player.pos.x,(chest.y+1)*16-input.player.pos.y):null;
             for(const chest of input.chests){
               const key=chest.x+':'+chest.y;
-              const tried=input.tried?.[key], pixels=distance(chest);
-              if(chest.in_reach||input.attempted?.includes(key)
-                ||tried!==undefined&&(pixels==null||pixels+(input.player?.size_pixels?.width??16)>=tried))continue;
+              if(chest.in_reach||input.attempted?.includes(key)||Object.hasOwn(input.tried??{},key))continue;
               const route=tool('opportunity_assess',{x:chest.x,y:chest.y,destination:input.destination});
               if(!route.ok||!route.route_relation||route.direct_corridor_needs_air===true
                   ||route.hazards?.some(h=>h.on_direct_corridor&&['lava','trap_tile','falling_block','burning_contact'].includes(h.kind)))continue;
@@ -673,7 +669,7 @@ public sealed class ScriptLibrary
               outcome});
             const retryable=['survival_escape_reobserve','navigation_contact_escape','interrupted_by_death'].includes(outcome);
             const verified=result.new_chest_loot_verified===true;
-            return {key,verified,retryable,attempt:retryable?null:verified?0:distance(chest)};
+            return {key,verified,retryable,attempt:retryable?null:true};
             """);
         if (name == "passing_plant") return Template(name, "Gather a nearby usable plant variant needed by the current plan.",
             """
@@ -725,7 +721,7 @@ public sealed class ScriptLibrary
                 if(ammo?.units===0){skill('restock_ammo',0,ammo);ammo=null;return handled();}
                 for(const [generation,at] of recentLoot) if(lastLootScan-at>=12000) recentLoot.delete(generation);
                 if(traveling&&c.passing_chests?.length){
-                  const result=skill('passing_chest',0,{chests:c.passing_chests,tried:attemptedChests,player:p,destination:action.args});
+                  const result=skill('passing_chest',0,{chests:c.passing_chests,tried:attemptedChests,destination:action.args});
                   if(result.key){
                     if(result.attempt!=null)attemptedChests[result.key]=result.attempt;
                     return handled();

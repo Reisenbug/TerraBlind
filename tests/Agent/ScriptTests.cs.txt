@@ -32,8 +32,12 @@ static class ScriptTests
     {
         var calls = new List<int>();
         var result = await AgentScript.Run("""
-            return skill('passing_chest',0,{destination:{x:40,y:20},attempted:[],
-              chests:[{x:7,y:20,in_reach:true},{x:12,y:20},{x:14,y:20},{x:15,y:20},{x:17,y:20}]});
+            const input={destination:{x:40,y:20},tried:{},
+              chests:[{x:7,y:20,in_reach:true},{x:12,y:20},{x:14,y:20},{x:15,y:20},{x:17,y:20}]};
+            const first=skill('passing_chest',0,input);
+            input.tried[first.key]=first.attempt;
+            input.chests=[{x:15,y:20}];
+            return {first,repeated:skill('passing_chest',0,input)};
             """, 5, (_, _) => { }, (name, args, _) =>
         {
             int x = args["x"].GetValue<int>();
@@ -48,11 +52,12 @@ static class ScriptTests
                     ["hazards"] = x == 17 ? new JsonArray(new JsonObject { ["kind"] = "lava", ["on_direct_corridor"] = true }) : new JsonArray() }.ToJsonString());
             }
             Check(name == "collect_treasure" && x == 15 && args["passing"].GetValue<bool>(), "passing chest bypassed the bounded approach or chose the larger detour");
-            return Task.FromResult("{\"new_chest_loot_verified\":true}");
+            return Task.FromResult("{\"outcome\":\"timeout\",\"error\":\"navigation_incomplete\"}");
         }, _ => Task.CompletedTask, default, programs: new JsonArray(ScriptLibrary.Example("passing_chest")));
-        Check(calls.SequenceEqual(new[] { 12, 14, 15, 17 }) && result["value"]?["verified"]?.GetValue<bool>() == true,
-            "passing chest skipped a short detour because the straight line hit terrain: " + result);
-        Console.WriteLine("PASS: passing chest selects a bounded terrain-aware detour");
+        Check(calls.SequenceEqual(new[] { 12, 14, 15, 17 }) && result["value"]?["first"]?["attempt"]?.GetValue<bool>() == true
+            && result["value"]?["repeated"]?["key"] == null,
+            "passing chest missed the short detour or repeated its failed approach: " + result);
+        Console.WriteLine("PASS: passing chest selects a bounded terrain-aware detour and does not repeat failed approaches");
     }
 
     static async Task OpenAiDecisions()
