@@ -242,7 +242,8 @@ public static class Gather
         {
             if (!token.IsCancellationRequested) await world.Stop(token);
         }
-        scene = await world.Observe(token);
+        if (actions != 0 || outcome != "source_unavailable")
+            scene = await world.Observe(token);
         bool enough = targets.All(t => Count(t) >= t.Count);
         var combatCandidate = blockedSources.LastOrDefault(source => source["reason"]?.ToString() == outcome)?["candidate"]
             ?? (last?["candidate"]?["kind"]?.ToString() == "npc" ? last["candidate"] : scene?["candidates"]?.AsArray()
@@ -252,6 +253,8 @@ public static class Gather
         return new JsonObject { ["ok"] = enough, ["outcome"] = enough ? "enough" : outcome,
             ["detail"] = outcome == "source_area_exhausted"
                 ? "本轮已获得部分目标物品，指定source_area内当前已无符合筛选条件的候选。保留实际库存进度，选择下一处来源或调整source_area后继续剩余目标。"
+                : outcome == "source_unavailable"
+                    ? "当前观测与采集约束下没有候选。坐标搜索命中不代表存在可执行的采集站位。改用新的入口、来源或观测区域。"
                 : outcome == "inventory_full" ? "目标物品当前无法装入背包。使用inventory_review核对物品，整理出空间后续接剩余目标；实际库存进度已保留。" : null,
             ["item_space"] = scene["item_space"]?.DeepClone(),
             ["source_rules"] = DescribeSources(targets),

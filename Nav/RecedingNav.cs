@@ -26,6 +26,8 @@ namespace TerraBlind
         static bool retreating, approachingPlate, detourAfterMove, searchingAroundHazard;
         static long hazardSearchStarted;
         internal static bool HazardRecoveryActive => disarming.HasValue || retreating || searchingAroundHazard;
+        internal static bool ExecutingSegmentInto(IReadOnlyDictionary<(int, int), int> field)
+            => Active && StateSpacePlanner.IsActive && _lastTarget is { } landing && field.ContainsKey(landing);
         internal static NavigationHazards.Trap[] HazardSnapshot => hazards?.Known;
         internal static bool TracksHazard(int x, int y, int type)
         {

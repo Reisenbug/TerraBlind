@@ -3413,11 +3413,19 @@ public static partial class AgentTools
             var decision = await reactions.Dispatch(notice, token);
             JsonObject review = null;
             if (decision?["agent_review"] is JsonObject request)
-                review = await NativeAgent.OnMain(() => Text(notice, "kind") == "action_failed"
-                    && notice["task_node"]?.ToString() is string node
-                    ? Watches.RequestActionRepair(Text(request, "key"), Text(request, "reason"), request["evidence"] as JsonObject, node)
-                    : Watches.RequestTacticalReview(Text(request, "key"), Text(request, "reason"),
-                        request["evidence"] as JsonObject, scriptReview: true), token);
+                review = await NativeAgent.OnMain(() =>
+                {
+                    string node = notice["task_node"]?.ToString();
+                    string key = Text(request, "key"), reason = Text(request, "reason");
+                    var evidence = request["evidence"] as JsonObject;
+                    if (node != null && (Text(notice, "kind") == "action_failed"
+                        || notice["execution"]?["tool"]?.ToString() == "idle" && RequiresContinuousGoal
+                        && node == Plan.CurrentNodeId && !Actions.HasPrimaryControl && !ControlSession.PrimaryActive
+                        && Plan.Snapshot()["steps"].AsArray().FirstOrDefault(step => step["id"]?.ToString() == node) is JsonObject step
+                        && DeferredNode(step)))
+                        return Watches.RequestActionRepair(key, reason, evidence, node);
+                    return Watches.RequestTacticalReview(key, reason, evidence, scriptReview: true);
+                }, token);
             if (notice["kind"]?.ToString() != "action_failed" && decision?["handled"]?.GetValue<bool>() != true)
             {
                 reactions.Remove(notice["kind"].ToString());
@@ -5948,21 +5956,24 @@ public static partial class AgentTools
                     DiagLog.Write($"[agent_navigation_phase] phase={(planning ? "building_field" : "executing")} elapsed_seconds={elapsed:0.###}");
                 }
                 var field = planning ? null : MazeWand.PeekFieldOrNull(gx, gy);
+                if (player.suffocating)
+                    return new JsonObject { ["error"] = "navigation_suffocating", ["outcome"] = "unsafe",
+                        ["hp"] = player.statLife, ["pos"] = new JsonObject { ["x"] = player.position.X, ["y"] = player.position.Y },
+                        ["detail"] = "原生人物已窒息；停止路线，先脱困再恢复。" };
                 if (!planning && !CanReach(player))
                 {
+                    var cell = StateSpacePlanner.StandCell(player.position.X, player.position.Y);
                     if (openTreasureRoute && field != null
-                        && !field.ContainsKey(StateSpacePlanner.StandCell(player.position.X, player.position.Y)))
+                        && !field.ContainsKey(cell) && !RecedingNav.ExecutingSegmentInto(field))
                         return new JsonObject { ["error"] = "no_open_treasure_route", ["outcome"] = "no_progress",
+                            ["reason"] = "no_open_route_from_current_cell",
+                            ["current_cell"] = new JsonObject { ["x"] = cell.Item1, ["y"] = cell.Item2 },
                             ["target"] = new JsonObject { ["x"] = gx, ["y"] = gy } };
                     if (field?.Count == 1 && field.ContainsKey((gx, gy)))
                         return new JsonObject { ["error"] = "navigation_goal_isolated", ["outcome"] = "no_route",
                             ["reason"] = "goal_has_no_traversable_neighbor", ["field_cells"] = field.Count,
                             ["target"] = new JsonObject { ["x"] = gx, ["y"] = gy }, ["elapsed_seconds"] = elapsed };
                 }
-                if (player.suffocating)
-                    return new JsonObject { ["error"] = "navigation_suffocating", ["outcome"] = "unsafe",
-                        ["hp"] = player.statLife, ["pos"] = new JsonObject { ["x"] = player.position.X, ["y"] = player.position.Y },
-                        ["detail"] = "原生人物已窒息；停止路线，先脱困再恢复。" };
                 if (RecedingNav.HazardRecoveryActive)
                 {
                     progress.Pause(ProgressSeconds());
@@ -6051,12 +6062,26 @@ public static partial class AgentTools
             if (result["outcome"] == null && Text(result, "reason") is
                 "local_escape_search_budget" or "repeated_action_failure" or "local_cycle_no_stable_start" or "walled_in")
                 result["outcome"] = "no_progress";
-            int distance = Math.Max(Math.Abs(ActExecutor.OriginCx(p) - Int(args, "x")), Math.Abs(ActExecutor.OriginCy(p) - Int(args, "y")));
-            bool arrived = Bool(request, "reach") ? CanReach(p) : distance <= 6;
-            if (Bool(request, "reach") && (Bool(args, "exact") || Text(args, "mode") == "mine"))
+            int footX = ActExecutor.OriginCx(p), footY = ActExecutor.OriginCy(p);
+            int distance = Math.Max(Math.Abs(footX - gx), Math.Abs(footY - gy));
+            bool reachMode = Bool(request, "reach");
+            string requestedMode = Text(args, "mode");
+            string mode = requestedMode.Length > 0 ? requestedMode
+                : Bool(args, "stand") ? "stand" : Bool(args, "exact") ? "mine" : "reach";
+            bool arrived = reachMode ? CanReach(p) : distance <= 6;
+            if (reachMode && (Bool(args, "exact") || requestedMode == "mine"))
                 result["mode_adjustment"] = "non_solid_target_use_reach_then_use_tool";
             if (Bool(result, "done") && !arrived)
             { result["done"] = false; result["status"] = "stopped_short"; result["dist"] = distance; }
+            result["arrival"] = new JsonObject
+            {
+                ["mode"] = mode,
+                ["check"] = reachMode ? boost.HasValue ? "tool_reach" : "interaction_reach" : "endpoint_distance",
+                ["target"] = new JsonObject { ["x"] = gx, ["y"] = gy },
+                ["feet"] = new JsonObject { ["x"] = footX, ["y"] = footY },
+                ["distance_tiles"] = distance,
+                ["at_target_tile"] = distance == 0
+            };
             if (!Bool(result, "done") && !Bool(result, "condition_met"))
             {
                 if (!Rejected(result)) result["error"] = "navigation_incomplete";
@@ -6845,37 +6870,90 @@ public static partial class AgentTools
     internal static async Task<string> ReadWiki(string name, JsonObject args, CancellationToken token, HttpClient client = null)
     {
         bool search = name == "wiki_search";
-        string query = search
-            ? "action=query&list=search&srsearch=" + Uri.EscapeDataString(Text(args, "query")) + "&srlimit=5"
-            : "action=parse&prop=text&disablelimitreport=1&redirects=1&page=" + Uri.EscapeDataString(Text(args, "title"));
-        token.ThrowIfCancellationRequested();
-        string text = null;
-        lock (wikiResponses)
-            if (wikiResponses.TryGetValue(query, out var cached) && Stopwatch.GetElapsedTime(cached.FetchedAt).TotalMinutes < 5)
-                text = cached.Text;
-        bool fetched = text == null;
-        if (fetched)
+        async Task<JsonNode> Fetch(string query)
         {
+            token.ThrowIfCancellationRequested();
+            lock (wikiResponses)
+                if (wikiResponses.TryGetValue(query, out var cached) && Stopwatch.GetElapsedTime(cached.FetchedAt).TotalMinutes < 5)
+                    return JsonNode.Parse(cached.Text);
             using var request = new HttpRequestMessage(HttpMethod.Get, "https://terraria.wiki.gg/api.php?format=json&" + query);
             request.Headers.UserAgent.ParseAdd("TerraBlind/1.0");
             using var response = await (client ?? Wiki).SendAsync(request, token);
             response.EnsureSuccessStatusCode();
-            text = await response.Content.ReadAsStringAsync(token);
+            string text = await response.Content.ReadAsStringAsync(token);
+            var data = JsonNode.Parse(text);
+            if (text.Length <= 512_000 && (data?["query"]?["search"] is JsonArray || data?["parse"]?["text"]?["*"] != null))
+                lock (wikiResponses)
+                {
+                    if (wikiResponses.Count >= 32 && !wikiResponses.ContainsKey(query))
+                        wikiResponses.Remove(wikiResponses.MinBy(pair => pair.Value.FetchedAt).Key);
+                    wikiResponses[query] = (Stopwatch.GetTimestamp(), text);
+                }
+            return data;
         }
-        var data = JsonNode.Parse(text);
-        string html = search ? null : data?["parse"]?["text"]?["*"]?.GetValue<string>();
-        var matches = search ? data?["query"]?["search"] : null;
-        if (fetched && text.Length <= 512_000 && (matches is JsonArray || html != null))
-            lock (wikiResponses)
+
+        if (search)
+        {
+            var matches = await Fetch("action=query&list=search&srsearch=" + Uri.EscapeDataString(Text(args, "query")) + "&srlimit=5");
+            return (matches?["query"]?["search"] ?? matches).ToJsonString();
+        }
+
+        string title = Text(args, "title");
+        string requestedSection = Text(args, "section").Trim();
+        int offset = Int(args, "offset");
+        const string parse = "action=parse&disablelimitreport=1&redirects=1";
+        string pageQuery = "&page=" + Uri.EscapeDataString(title);
+        string articleQuery = parse + "&prop=text%7Csections%7Crevid" + pageQuery;
+        var article = (await Fetch(articleQuery))?["parse"];
+        string html = article?["text"]?["*"]?.GetValue<string>();
+        if (html == null) return new JsonObject { ["error"] = "wiki_not_found", ["title"] = title }.ToJsonString();
+        var sections = (article["sections"] as JsonArray ?? new JsonArray()).OfType<JsonObject>()
+            .Where(entry => entry["index"] != null)
+            .Select(entry => new JsonObject
             {
-                if (wikiResponses.Count >= 32 && !wikiResponses.ContainsKey(query))
-                    wikiResponses.Remove(wikiResponses.MinBy(pair => pair.Value.FetchedAt).Key);
-                wikiResponses[query] = (Stopwatch.GetTimestamp(), text);
+                ["index"] = entry["index"].ToString(),
+                ["title"] = WikiPlainText(entry["line"]?.ToString() ?? "").Trim(),
+                ["anchor"] = entry["anchor"]?.DeepClone()
+            }).ToArray();
+        const int sectionLimit = 32;
+        JsonArray SectionList(IEnumerable<JsonObject> entries) => new(entries.Take(sectionLimit)
+            .Select(entry => entry.DeepClone()).ToArray());
+        JsonObject section = null;
+        if (requestedSection.Length > 0)
+        {
+            var matching = sections.Where(entry => string.Equals(entry["index"].ToString(), requestedSection, StringComparison.Ordinal)).ToArray();
+            if (matching.Length == 0)
+                matching = sections.Where(entry => string.Equals(entry["title"].ToString(), requestedSection, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(entry["anchor"]?.ToString(), requestedSection, StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (matching.Length != 1)
+                return new JsonObject { ["error"] = matching.Length == 0 ? "wiki_section_not_found" : "wiki_section_ambiguous",
+                    ["title"] = title, ["requested_section"] = requestedSection,
+                    ["sections"] = SectionList(matching.Length == 0 ? sections : matching) }.ToJsonString();
+            section = matching[0];
+            string sectionQuery = parse + "&prop=text%7Crevid" + pageQuery + "&section=" + Uri.EscapeDataString(section["index"].ToString());
+            var content = (await Fetch(sectionQuery))?["parse"];
+            html = content?["text"]?["*"]?.GetValue<string>();
+            if (html == null)
+                return new JsonObject { ["error"] = "wiki_section_unavailable", ["title"] = title, ["section"] = section.DeepClone() }.ToJsonString();
+            if (article["revid"] != null && content["revid"] != null && !JsonNode.DeepEquals(article["revid"], content["revid"]))
+            {
+                lock (wikiResponses)
+                {
+                    wikiResponses.Remove(articleQuery);
+                    wikiResponses.Remove(sectionQuery);
+                }
+                return new JsonObject { ["error"] = "wiki_revision_changed", ["title"] = title, ["section"] = section.DeepClone() }.ToJsonString();
             }
-        if (search) return (matches ?? data).ToJsonString();
-        if (html == null) return new JsonObject { ["error"] = "wiki_not_found", ["title"] = Text(args, "title") }.ToJsonString();
-        var page = WikiPage(Text(args, "title"), html);
-        await ObserveWikiTiles(page, token);
+        }
+        var page = WikiPage(title, html, offset);
+        string canonicalTitle = article["title"]?.ToString() ?? title;
+        page["url"] = "https://terraria.wiki.gg/wiki/" + Uri.EscapeDataString(canonicalTitle.Replace(' ', '_'))
+            + (section?["anchor"] is JsonValue anchor ? "#" + Uri.EscapeDataString(anchor.ToString()) : "");
+        page["revision"] = article["revid"]?.DeepClone();
+        page["section"] = section?.DeepClone();
+        page["sections"] = SectionList(sections);
+        page["sections_truncated"] = sections.Length > sectionLimit;
+        if (offset == 0 && page["error"] == null) await ObserveWikiTiles(page, token);
         return page.ToJsonString();
     }
 
@@ -6919,14 +6997,21 @@ public static partial class AgentTools
         return page;
     }
 
-    internal static JsonObject WikiPage(string title, string html)
+    static string WikiPlainText(string value) => System.Net.WebUtility.HtmlDecode(
+        System.Text.RegularExpressions.Regex.Replace(value, "<[^>]+>", " "));
+
+    internal static JsonObject WikiPage(string title, string html, int offset = 0)
     {
-        string Plain(string value) => System.Net.WebUtility.HtmlDecode(System.Text.RegularExpressions.Regex.Replace(value, "<[^>]+>", " "));
+        string plain = WikiPlainText(html);
+        if (offset < 0 || offset > plain.Length || offset < plain.Length && char.IsLowSurrogate(plain[offset]))
+            return new JsonObject { ["title"] = title, ["error"] = "wiki_offset_out_of_range", ["text_length"] = plain.Length };
+        int end = offset + Math.Min(plain.Length - offset, 6000);
+        if (end < plain.Length && char.IsLowSurrogate(plain[end])) end--;
         var ids = new JsonArray();
         int total = 0;
         foreach (System.Text.RegularExpressions.Match entry in System.Text.RegularExpressions.Regex.Matches(html, @"<li\b[^>]*>(.*?)</li>", System.Text.RegularExpressions.RegexOptions.Singleline))
         {
-            string label = System.Text.RegularExpressions.Regex.Replace(Plain(entry.Groups[1].Value), @"\s+", " ").Trim();
+            string label = System.Text.RegularExpressions.Regex.Replace(WikiPlainText(entry.Groups[1].Value), @"\s+", " ").Trim();
             var match = System.Text.RegularExpressions.Regex.Match(label, @"^Internal (Item|Tile|NPC|Projectile) ID\s*:\s*(\d+)(?:\s*\((\d+)\))?$");
             if (!match.Success || !int.TryParse(match.Groups[2].Value, out int type)) continue;
             int? style = null;
@@ -6943,10 +7028,10 @@ public static partial class AgentTools
                 ["catalog_matches"] = AgentCatalog.Query(constants, type.ToString())["matches"].DeepClone(),
                 ["wiki_style"] = style, ["label"] = label });
         }
-        string plain = Plain(html);
         return new JsonObject { ["title"] = title, ["listed_ids"] = ids, ["listed_ids_truncated"] = total > 32,
             ["listed_ids_detail"] = "仅提取页面明确列出的Internal ID，catalog_matches是本机原版编号目录对应名称，不是运行时掉落验证；wiki_style不是frame_x/frame_y。来源条件仍需阅读正文，变体需现场查证。未匹配的格式不会猜测，空列表不证明没有编号。",
-            ["text"] = plain[..Math.Min(plain.Length, 6000)], ["text_truncated"] = plain.Length > 6000 };
+            ["text"] = plain[offset..end], ["offset"] = offset, ["text_length"] = plain.Length,
+            ["text_truncated"] = end < plain.Length, ["next_offset"] = end < plain.Length ? end : null };
     }
 }
 

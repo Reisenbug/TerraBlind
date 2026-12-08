@@ -107,13 +107,22 @@
     "type": "function",
     "function": {
       "name": "wiki_page",
-      "description": "读 Terraria wiki 某个页面的正文(纯文本,含数据表如掉落率/伤害/配方)。title 用 wiki_search 返回的准确标题。若页面明确列出Tile ID，同时返回nearby_listed_tiles：对应类型在玩家附近的坐标、变体及自身发光，便于辨认采集对象而非生长基底；不自动采集，不证明掉落。",
+      "description": "读 Terraria wiki 正文(纯文本,含数据表)。title 用 wiki_search 返回的准确标题。返回 sections 章节目录，可直接读 Weapons / Recipes 等章；有 next_offset 时传回 offset 续读同一范围。首段若列出 Tile ID，还会返回附近的实际坐标、变体及发光样本，不自动采集或证明掉落。",
       "parameters": {
         "type": "object",
         "properties": {
           "title": {
             "type": "string",
             "description": "页面标题(准确,如 'King Slime')"
+          },
+          "section": {
+            "type": "string",
+            "description": "可选，sections 返回的准确章节标题、锚点或 index"
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "可选，续读时传上一次返回的 next_offset，保持 title 和 section 相同"
           }
         },
         "required": [

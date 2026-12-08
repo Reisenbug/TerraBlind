@@ -127,6 +127,26 @@ static class RuntimeTests
                         && reviews.Count == 1
                         && reviews[0]?["reported_evidence"]?["result"]?["error"]?.ToString() == "unverified_node_without_successor",
                         "a completed segment silently left its unverified goal without a successor: " + reviews.ToJsonString());
+
+                    for (int i = 0; i < 6; i++) AgentTools.Watches.RequestTacticalReview("tactical:" + i, "optional", null);
+                    Check(AgentTools.Watches.RequestTacticalReview("over-limit", "optional", null)["status"]?.ToString() == "deferred",
+                        "fixture did not exhaust the tactical budget");
+                    var deferred = (Dictionary<string, int>)typeof(AgentTools).GetField("deferredNodes",
+                        BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+                    deferred[AgentTools.Plan.Script("workshop")["workflow"].ToString()] = AgentTools.Plan.ExecutionRevision("workshop");
+                    await Call("task_policy", new JsonObject { ["operation"] = "set", ["expected_revision"] = 1,
+                        ["keep_alive"] = true, ["code"] = """
+                            on('tick',()=>({handled:true,agent_review:{key:'retreat-complete',
+                              reason:'Continue the deferred task after retreat.',evidence:{retreat_complete:true}}}));
+                            """ });
+                    var idleReview = AgentTools.ReactWhileIdle(default);
+                    await PumpUntil(() => idleReview.IsCompleted);
+                    await idleReview;
+                    reviews = AgentTools.Watches.TakeScriptReviews();
+                    Check(reviews.Count == 1 && reviews[0]?["task_node"]?.ToString() == "workshop"
+                        && reviews[0]?["reported_evidence"]?["retreat_complete"]?.GetValue<bool>() == true,
+                        "exhausted tactical budget discarded the deferred node's explicit recovery request: " + reviews.ToJsonString());
+                    Console.WriteLine("PASS: deferred node recovery reaches the agent after tactical budget exhaustion");
                 }
                 finally
                 {
@@ -154,9 +174,14 @@ static class RuntimeTests
             }
             var previousField = MazeWand.Field;
             var previousReach = Reach.InteractTest;
+            var previousLanding = RecedingNav.TestSegmentLanding;
+            bool previousSuffocating = p.suffocating;
             try
             {
                 int starts = 0, stops = 0, loot = 0;
+                int navPolls = 0;
+                bool simulateJump = false;
+                RecedingNav.TestSegmentLanding = null;
                 MazeWand.Field = new System.Collections.Generic.Dictionary<(int, int), int> { [(100, 120)] = 0 };
                 Reach.InteractTest = (_, _, _) => false;
                 HttpServerSystem.Handler = (path, _) =>
@@ -170,16 +195,44 @@ static class RuntimeTests
                     }
                     if (path == "/nav_recede_stop") stops++;
                     if (path == "/collect_treasure") loot++;
-                    return (200, path == "/nav_recede_done" ? """{"nav":true,"done":false}""" : """{"ok":true}""");
+                    if (path == "/nav_recede_done")
+                    {
+                        navPolls++;
+                        if (!simulateJump || navPolls == 1) return (200, """{"nav":true,"done":false}""");
+                        RecedingNav.TestSegmentLanding = null;
+                        Reach.InteractTest = (_, _, _) => true;
+                        return (200, """{"done":true}""");
+                    }
+                    return (200, """{"ok":true}""");
                 };
                 var blocked = await Call("collect_treasure", new JsonObject { ["x"] = 100, ["y"] = 120 });
                 Check(starts == 1 && stops == 1 && loot == 0 && blocked["error"]?.ToString() == "no_open_treasure_route"
                     && !AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, 20, 20),
                     "an enclosed treasure continued tunneling or leaked its scoped mining restriction");
+
+                navPolls = 0;
+                simulateJump = true;
+                MazeWand.Field[(97, 120)] = 40;
+                RecedingNav.TestSegmentLanding = (97, 120);
+                p.velocity = new(0, -4.61f);
+                await Call("collect_treasure", new JsonObject { ["x"] = 100, ["y"] = 120 });
+                Check(starts == 2 && navPolls >= 2 && stops == 1 && loot == 1,
+                    "the off-field check cut short an active jump landing in the open treasure field");
+
+                navPolls = 0;
+                Reach.InteractTest = (_, _, _) => false;
+                RecedingNav.TestSegmentLanding = (97, 120);
+                p.suffocating = true;
+                var unsafeApproach = await Call("collect_treasure", new JsonObject { ["x"] = 101, ["y"] = 120 });
+                Check(unsafeApproach["error"]?.ToString() == "navigation_suffocating" && navPolls == 1 && stops == 2 && loot == 1,
+                    "preserving a committed landing masked immediate danger");
             }
             finally
             {
                 MazeWand.Field = previousField; Reach.InteractTest = previousReach; HttpServerSystem.Handler = handler;
+                RecedingNav.TestSegmentLanding = previousLanding;
+                p.velocity = savedVelocity;
+                p.suffocating = previousSuffocating;
             }
             for (int i = 0; i < 4; i++)
                 await Call("housing", new JsonObject { ["action"] = "remember", ["x"] = 100 + i * 5, ["y"] = 120 });
@@ -4650,6 +4703,7 @@ static class RuntimeTests
                 Check(transport.Requests == 1 && firstPage["text"].ToString().Contains("frame=(54,0)")
                     && secondPage["text"].ToString().Contains("frame=(72,0)"),
                     "Wiki response was fetched again or live tile evidence was cached");
+                await WikiSectionsAndPagination();
             }
             finally
             {
@@ -6150,7 +6204,66 @@ static class RuntimeTests
         Console.WriteLine("PASS: event delivery and model review preserve movement; explicit pause stops it");
     }
 
-    sealed class WikiFixtureHandler : HttpMessageHandler
+    internal static async Task WikiSectionsAndPagination()
+    {
+        const string recommendation = "Use a ranged weapon that can clear the summoned enemies.";
+        string introduction = new string('a', 5997) + "\U0001F41D";
+        string guide = introduction + "<h3>Weapons</h3>" + recommendation;
+        int sectionRevision = 123;
+        var transport = new WikiFixtureHandler(query =>
+        {
+            if (query.Contains("section=7"))
+            {
+                Check(query.Contains("page=Fixture-long-"), "Wiki section request changed the requested page");
+                return new JsonObject { ["parse"] = new JsonObject
+                    { ["revid"] = sectionRevision, ["text"] = new JsonObject { ["*"] = recommendation } } }.ToJsonString();
+            }
+            return new JsonObject { ["parse"] = new JsonObject { ["title"] = "Guide:Fixture",
+                ["revid"] = 123, ["text"] = new JsonObject { ["*"] = guide },
+                ["sections"] = new JsonArray(
+                    new JsonObject { ["index"] = "7", ["line"] = "<span>Weapons</span>", ["anchor"] = "Weapons" },
+                    new JsonObject { ["index"] = "8", ["line"] = "Duplicate", ["anchor"] = "Duplicate" },
+                    new JsonObject { ["index"] = "9", ["line"] = "Duplicate", ["anchor"] = "Duplicate_2" }) } }.ToJsonString();
+        });
+        using var client = new HttpClient(transport);
+        string title = "Fixture-long-" + Guid.NewGuid().ToString("N");
+        async Task<JsonNode> Read(JsonObject args)
+        {
+            args["title"] = title;
+            return JsonNode.Parse(await Execute(AgentTools.ReadWiki("wiki_page", args, default, client)));
+        }
+        var first = await Read(new JsonObject());
+        Check(first["next_offset"].GetValue<int>() == 6000 && first["text_truncated"].GetValue<bool>()
+            && !first["text"].ToString().Contains(recommendation) && first["sections"][0]["title"].ToString() == "Weapons",
+            "the first page did not expose a later section and a usable pagination cursor");
+        var next = await Read(new JsonObject { ["offset"] = first["next_offset"].DeepClone() });
+        Check(next["text"].ToString().Contains(recommendation) && next["next_offset"] == null && transport.Requests == 1,
+            "Wiki continuation lost the post-limit recommendations or re-fetched the article");
+        var weapons = await Read(new JsonObject { ["section"] = "weapons" });
+        Check(weapons["text"].ToString() == recommendation && weapons["section"]["index"].ToString() == "7"
+            && weapons["url"].ToString().EndsWith("#Weapons") && transport.Requests == 2,
+            "Wiki section request did not return the requested chapter and its provenance");
+        var ambiguous = await Read(new JsonObject { ["section"] = "Duplicate" });
+        var missing = await Read(new JsonObject { ["section"] = "Misspelled" });
+        var invalidOffset = await Read(new JsonObject { ["offset"] = 100000 });
+        Check(ambiguous["error"].ToString() == "wiki_section_ambiguous" && ambiguous["sections"].AsArray().Count == 2
+            && missing["error"].ToString() == "wiki_section_not_found"
+            && invalidOffset["error"].ToString() == "wiki_offset_out_of_range",
+            "Wiki lookup did not report ambiguous, missing or out-of-range requests");
+        var unicode = AgentTools.WikiPage("Fixture", new string('a', 5999) + "\U0001F41D");
+        Check(unicode["next_offset"].GetValue<int>() == 5999, "Wiki pagination split a Unicode character");
+        title += "-updated";
+        sectionRevision = 124;
+        var changed = await Read(new JsonObject { ["section"] = "Weapons" });
+        Check(changed["error"].ToString() == "wiki_revision_changed", "Wiki used section numbering from a different revision");
+        sectionRevision = 123;
+        var retried = await Read(new JsonObject { ["section"] = "Weapons" });
+        Check(retried["text"].ToString() == recommendation && transport.Requests == 6,
+            "a Wiki revision change did not refresh the article and section requests");
+        Console.WriteLine("PASS: wiki sections and pagination recover recommendations beyond the first 6000 characters");
+    }
+
+    sealed class WikiFixtureHandler(Func<string, string> reply = null) : HttpMessageHandler
     {
         internal int Requests;
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
@@ -6158,7 +6271,8 @@ static class RuntimeTests
             Requests++;
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new StringContent("""{"parse":{"text":{"*":"<li>Internal Tile ID: 1 (4)</li>"}}}""")
+                Content = new StringContent(reply?.Invoke(request.RequestUri.Query)
+                    ?? """{"parse":{"text":{"*":"<li>Internal Tile ID: 1 (4)</li>"}}}""")
             });
         }
     }
@@ -6654,10 +6768,28 @@ static class RuntimeTests
             VanillaNavBridge.Enabled = false;
             Game.LocalPlayer.itemAnimation = 3; Game.LocalPlayer.itemTime = 8;
             var stand = AgentTools.Navigate(new JsonObject { ["x"] = 12, ["y"] = 34, ["mode"] = "stand" }, default);
-            Check((await Execute(stand))["done"]?.GetValue<bool>() == true && starts == 2
+            var standResult = await Execute(stand);
+            Check(standResult["done"]?.GetValue<bool>() == true && starts == 2
                 && Game.LocalPlayer.itemAnimation == 3 && Game.LocalPlayer.itemTime == 8
                 && !FightCoordinator.NavigationSnapshotPending, "legacy stand approach waited for an unused native snapshot or interrupted the animation");
+            Check(standResult["arrival"]?["mode"]?.ToString() == "stand"
+                && standResult["arrival"]?["at_target_tile"]?.GetValue<bool>() == true,
+                "exact standing did not expose its actual footing");
             Game.LocalPlayer.itemAnimation = Game.LocalPlayer.itemTime = 0;
+            var nearby = await Execute(AgentTools.Navigate(new JsonObject { ["x"] = 17, ["y"] = 34, ["mode"] = "travel" }, default));
+            Check(nearby["done"]?.GetValue<bool>() == true && nearby["arrival"]?["mode"]?.ToString() == "travel"
+                && nearby["arrival"]?["check"]?.ToString() == "interaction_reach"
+                && nearby["arrival"]?["target"]?["x"]?.GetValue<int>() == 17
+                && nearby["arrival"]?["feet"]?["x"]?.GetValue<int>() == 12
+                && nearby["arrival"]?["distance_tiles"]?.GetValue<int>() == 5
+                && nearby["arrival"]?["at_target_tile"]?.GetValue<bool>() == false,
+                "within-reach navigation hid the difference between its destination and real footing");
+            Game.LocalPlayer.inventory[heldSlot].pick = 35;
+            var toolReach = await Execute(AgentTools.Navigate(new JsonObject
+            { ["x"] = 17, ["y"] = 34, ["mode"] = "use", ["tool_slot"] = heldSlot }, default));
+            Check(toolReach["done"]?.GetValue<bool>() == true && toolReach["arrival"]?["mode"]?.ToString() == "use"
+                && toolReach["arrival"]?["check"]?.ToString() == "tool_reach",
+                "tool-range navigation omitted its effective arrival check");
             foreach (string outcome in new[] { "failed", "stopped_short", "done" })
             {
                 AgentTools.Watches.Reset(); AgentTools.Recovery.Reset(); AgentTools.Workflows.Remove(workflow);

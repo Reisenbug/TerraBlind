@@ -874,6 +874,9 @@ namespace TerraBlind
         internal static bool ComputingRoute;
         internal static JsonObject PressurePlateStop;
         internal static bool HazardRecoveryActive => false;
+        internal static (int, int)? TestSegmentLanding;
+        internal static bool ExecutingSegmentInto(IReadOnlyDictionary<(int, int), int> field)
+            => TestSegmentLanding is { } landing && field.ContainsKey(landing);
         internal static JsonArray NavigationAcceptedTraps;
         internal static void TrackHazards(JsonArray accepted) => NavigationAcceptedTraps = accepted;
         public static int Interrupts;

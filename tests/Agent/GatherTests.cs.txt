@@ -177,7 +177,7 @@ static class GatherTests
             "continuing in the next source area restarted a fulfilled target or lost retained inventory progress");
         world = new World { Drop = true };
         result = await Gather.Run(Targets, 5, world, default, new GatherArea(30, 0, 1, 1));
-        Check(world.Actions.Count == 0 && result["outcome"].ToString() == "source_unavailable",
+        Check(world.Actions.Count == 0 && world.Observations == 1 && result["outcome"].ToString() == "source_unavailable",
             "empty selected source silently fell back to a nearby rejected drop");
         Console.WriteLine("PASS: selected source area overrides default candidate priorities without fallback or false success");
 
@@ -1382,13 +1382,14 @@ static class GatherTests
         public bool NavigationIsolated;
         public int MiningDamage, DesertDestinations;
         public CancellationTokenSource Cancel;
-        public int Stops;
+        public int Stops, Observations;
         readonly Dictionary<int, int> counts = new() { [10] = 0, [20] = 0 };
         public readonly List<string> Actions = new();
         public bool PickupDeferred;
         public Task<JsonObject> Observe(CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
+            Observations++;
             JsonObject Candidate(int type, string kind) => new() { ["id"] = type.ToString(), ["item_type"] = type, ["kind"] = kind, ["distance"] = 2f,
                 ["who"] = kind == "npc" ? 7 : null, ["npc_type"] = kind == "npc" ? 42 : null,
                 ["x"] = type, ["y"] = 0, ["can_pickup"] = Drop && type == 10 ? JsonValue.Create(!PickupBlocked) : null,

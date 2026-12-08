@@ -12,7 +12,7 @@ public sealed class ScriptLibrary
     public ScriptLibrary(string directory) => this.directory = directory;
     internal static string FunctionSource(string code) => "(function(input) {\n" + code + "\n});";
     static readonly string[] Templates = { "navigate_observe", "collect_detour", "passing_chest", "passing_plant", "use_life_crystals", "sample_tile_variants", "observe_boss_control", "recover_pressure_plate", "recover_navigation", "safety_reactions", "combat_approach", "combat_loadout", "inventory_space", "gather_route", "hunt_drops", "reactive_travel", "task_reactions", "decision_travel", "decision_reactions", "joint_reactions", "joint_combat", "build_combat_enclosure", "tactical_reactions", "travel_maneuver", "travel_intent", "resource_intents", "craft_batch", "restock_ammo", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations", "climb_existing_rope", "opportunity_decision" };
-    static readonly string[] BuiltIns = { "recover_navigation", "inventory_space", "travel_intent", "joint_combat", "build_combat_enclosure", "safety_reactions", "passing_chest", "passing_plant", "task_reactions", "combat_approach", "combat_loadout", "gather_route", "hunt_drops", "use_life_crystals", "resource_intents", "craft_batch", "restock_ammo", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations", "climb_existing_rope", "opportunity_decision", "learned_follow_travel" };
+    static readonly string[] BuiltIns = { "recover_navigation", "inventory_space", "travel_intent", "joint_combat", "build_combat_enclosure", "safety_reactions", "passing_chest", "passing_plant", "task_reactions", "combat_approach", "combat_loadout", "gather_route", "hunt_drops", "use_life_crystals", "resource_intents", "craft_batch", "restock_ammo", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations", "climb_existing_rope", "opportunity_decision", "review_goal_progress", "learned_follow_travel" };
     internal static string BuiltinIndex => string.Join("\n", BuiltIns.Select(name =>
         name + "@0: " + Example(name)["detail"].ToString().Split('。')[0]));
 
@@ -731,7 +731,7 @@ public sealed class ScriptLibrary
             const useMinecart=options.use_minecart!==false,allowRecall=options.allow_recall!==false;
             const feedbackIdle=options.feedback_idle===true,feedbackNavigation=options.feedback_navigation===true;
             let movementProgramName=null;
-            let progressRequest=null,progressPollAt=0,progressPending=false,lastProgressReview=null;
+            let progressPollAt=0,progress={};
             const movementContext='survival-combat:'+Date.now();
             on('ammo_low',e=>({handled:!!(ammo=e.evidence)}));
             on('tick',event=>{
@@ -883,33 +883,11 @@ public sealed class ScriptLibrary
                 movementIntent=intent.intent??null;
                 agentReview=intent.agent_review??null;
               }
-              if(!c.boss_present&&event.goal?.status==='active'&&(progressPending||Date.now()-progressPollAt>=1000)){
-                progressPending=false;
+              if(!c.boss_present&&event.goal?.status==='active'&&(progress.pending||Date.now()-progressPollAt>=1000)){
                 progressPollAt=Date.now();
-                const s=tool('get_state',{fields:['task_plan','inventory_slots','equipment_slots']}),plan=s.task_plan;
-                if(plan?.status==='active'){
-                  const facts={objective:event.goal.objective,elapsed_seconds:event.goal.elapsed_seconds,previous_review_request:lastProgressReview,
-                    coordinates:'Player pos uses world pixels. Position conditions and navigation x/y use world tiles (16 pixels). x increases right and y down.',
-                    plan_revision:plan.revision,current_step:plan.current_step,player:p,execution:action,
-                    steps:plan.steps.map(({id,description,status,conditions,best_actual})=>({id,description,status,conditions,best_actual})),
-                    inventory:s.inventory_slots.filter(i=>i.type>0).map(({type,name,stack})=>({type,name,stack})),
-                    equipment:s.equipment_slots.filter(i=>i.slot<10&&i.type>0).map(({type,name,slot})=>({type,name,slot}))};
-                  const r=tool('jev_judge',{channel:'task_progress',context:'task-progress',interval_ms:10000,max_age_ms:30000,
-                    state:facts,questions:{response:{type:'choice',instructions:
-                      'Should the Agent revise the plan? Weigh actual progress, gear, remaining requirements, elapsed time and changes since the last review. A new review costs a slow reasoning step while execution continues.',
-                      criteria:{continue:'Continue execution or the existing review.',review:'New evidence warrants a change in preparation or recovery.'}}}});
-                  progressPending=r.in_flight??(r.status==='pending');
-                  if(r.status==='ready'&&r.request_id!==progressRequest){
-                    progressRequest=r.request_id;
-                    const choice=r.result.answers.response.choice;
-                    print({decision:'task_progress',request:r.request_id,choice,elapsed_seconds:r.input_state.elapsed_seconds,model_ms:r.result.elapsed_ms});
-                    if(choice==='review'&&r.input_state.plan_revision===plan.revision&&r.input_state.current_step===plan.current_step){
-                      lastProgressReview={elapsed_seconds:event.goal.elapsed_seconds,current_step:plan.current_step,plan_revision:plan.revision};
-                      agentReview={key:'task-progress:'+plan.current_step+':'+plan.revision,
-                        reason:'Reassess current preparation against the original objective and elapsed time',evidence:r.input_state};
-                    }
-                  }
-                }
+                progress=skill('review_goal_progress',0,{goal:event.goal,player:p,prior:{id:progress.id,last:progress.last},
+                  execution:{tool:currentTool,phase:action?.phase,x:action?.args?.x,y:action?.args?.y}});
+                agentReview=progress.review??agentReview;
               }
               const damageTick=c.recent_damage?.tick;
               if(!allowRecall||c.boss_present||p.near_recall_destination||p.hp>p.max_hp*.30
@@ -1500,6 +1478,52 @@ public sealed class ScriptLibrary
               applied.placed=placed;
             }
             return applied;
+            """);
+        if (name == "review_goal_progress") return Template(name,
+            "Compare the active approach with alternatives using measured goal progress and failures.",
+            """
+            const {goal,player,prior,execution}=input;
+            const s=tool('get_state',{fields:['task_plan','inventory_slots','equipment_slots','recovery','execution_continuity']});
+            const plan=s.task_plan;
+            const next={id:prior.id,last:prior.last,pending:false};
+            if(plan?.status!=='active')return next;
+            const continuity=s.execution_continuity;
+            const stalled=execution.tool==='idle'&&continuity?.reason==='no_executable_action'&&continuity.before_first_action===false;
+            const ready=(plan.ready_steps??[]).filter(id=>id!==plan.current_step);
+            const failures=s.recovery?.failure_history?.slice(-3)??[];
+            const criteria={
+              switch_approach:'Revise the current step to use a different entry, source, foothold or equipment plan.',
+              review:'The current evidence needs a strategic decision before selecting a successor.'};
+            if(!stalled)criteria.continue='Continue the executable action if its measured progress justifies the remaining time and risk.';
+            if(ready.length)criteria.advance_ready_step='Advance one of the listed ready steps while this approach is blocked.';
+            const facts={objective:goal.objective,elapsed_seconds:goal.elapsed_seconds,previous_review_request:prior.last,
+              coordinates:'Player pos uses world pixels. Position conditions and navigation x/y use world tiles (16 pixels). x increases right and y down.',
+              plan_revision:plan.revision,progress_revision:plan.progress_revision,current_step:plan.current_step,
+              player,execution,continuity,ready_steps:ready,failures,latest_failure:s.recovery?.latest,
+              steps:plan.steps.map(({id,description,status,conditions,best_actual})=>({id,description,status,conditions,best_actual})),
+              inventory:s.inventory_slots.filter(i=>i.type>0).map(({type,name,stack})=>({type,name,stack})),
+              equipment:s.equipment_slots.filter(i=>i.slot<10&&i.type>0).map(({type,name,slot})=>({type,name,slot}))};
+            const r=tool('jev_judge',{channel:'task_progress',context:'task-progress',interval_ms:10000,max_age_ms:30000,
+              state:facts,questions:{response:{type:'choice',instructions:
+                'Compare time and risk remaining to finish the objective. Arrival, motion and tool completion are only progress when they improve the observed goal, position, access or inventory. Avoid retrying the same failed approach without changed conditions.',
+                criteria}}});
+            next.pending=r.in_flight??(r.status==='pending');
+            if(r.status!=='ready'||r.request_id===prior.id)return next;
+            next.id=r.request_id;
+            const choice=r.result.answers.response.choice, sample=r.input_state;
+            print({decision:'task_progress',request:r.request_id,choice,elapsed_seconds:sample.elapsed_seconds,model_ms:r.result.elapsed_ms});
+            if(choice==='continue'||!Object.hasOwn(criteria,choice)||sample.plan_revision!==plan.revision
+              ||sample.progress_revision!==plan.progress_revision||sample.current_step!==plan.current_step
+              ||sample.continuity?.started_tick!==continuity?.started_tick)return next;
+            next.last={elapsed_seconds:goal.elapsed_seconds,current_step:plan.current_step,plan_revision:plan.revision};
+            const evidence={choice,...sample};
+            if(JSON.stringify(evidence).length>7200){delete evidence.inventory;delete evidence.equipment;}
+            if(JSON.stringify(evidence).length>7200){delete evidence.failures;delete evidence.steps;}
+            const position=sample.latest_failure?.evidence?.candidate??sample.latest_failure?.evidence?.survey_origin;
+            const key=['task-progress',plan.current_step,plan.revision,plan.progress_revision,choice,continuity?.started_tick,
+              sample.latest_failure?.tool,position?.x,position?.y].join(':');
+            next.review={key,reason:'Reassess the approach using observed progress, alternatives and remaining risk.',evidence};
+            return next;
             """);
         if (name == "opportunity_decision") return Template(name,
             "Evaluate a detected travel opportunity in the background. Task drops trade travel time and survivable damage for progress, and can be retained while threats pass.",
