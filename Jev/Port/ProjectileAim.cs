@@ -73,11 +73,17 @@ public sealed class ProjectileAim : IAttackDriver
                 || !FightCoordinator.CanHitTargetFrom(player, weapon, origin, target)) return false;
         }
         Cursor.AimPx(target.X, target.Y);
-        player.controlUseItem = type != ProjectileID.ThornChakram || player.releaseUseItem
-            && player.ownedProjectileCounts[type] == 0;
-        Status = player.controlUseItem ? "firing" : "waiting for chakram release";
+        player.controlUseItem = WantsUseInput(player, weapon);
+        Status = player.controlUseItem ? "firing" : type == ProjectileID.ThornChakram
+            ? "waiting for chakram release" : "releasing attack input";
         return true;
     }
+
+    internal static bool WantsUseInput(Player player, Item weapon)
+        => weapon.shoot == ProjectileID.ThornChakram
+            ? player.itemAnimation == 0 && player.releaseUseItem
+                && player.ownedProjectileCounts[ProjectileID.ThornChakram] == 0
+            : weapon.channel || player.itemAnimation > 0 || player.CanAutoReuseItem(weapon) || player.releaseUseItem;
 
     static bool TryThrown(Vector2 origin, CombatEntity boss, Projectile shot, float speed, out Vector2 aim)
     {
