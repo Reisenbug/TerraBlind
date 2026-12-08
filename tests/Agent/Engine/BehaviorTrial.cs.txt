@@ -195,6 +195,7 @@ public sealed partial class BehaviorTrial : ModSystem
     static bool ProgressionTrial => Environment.GetEnvironmentVariable("TB_PROGRESSION_TRIAL") == "1";
     static bool FullQueenRun => Environment.GetEnvironmentVariable("TB_QUEEN_FULL_RUN") == "1";
     internal static bool HostedQueenRun => Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN") == "1";
+    static readonly string HostedAcceptanceGoal = Environment.GetEnvironmentVariable("TB_HOSTED_ACCEPTANCE_GOAL");
     static bool HostedQueenSetupCheck => HostedQueenRun && Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN_SETUP_CHECK") == "1";
     delegate void BreathDraw();
     delegate void BreathDrawHook(BreathDraw original);
@@ -703,7 +704,9 @@ public sealed partial class BehaviorTrial : ModSystem
     public override void PostUpdateEverything()
     {
         if (!enabled || finished) return;
-        Main.soundVolume = Main.musicVolume = Main.ambientVolume = 0; Main.autoPause = false;
+        Main.musicVolume = 0;
+        if (string.IsNullOrWhiteSpace(HostedAcceptanceGoal)) Main.soundVolume = Main.ambientVolume = 0;
+        Main.autoPause = false;
         while (queue.TryDequeue(out var work)) work();
         if (Main.gameMenu || !Main.LocalPlayer.active) return;
         sampleAirPocket?.Invoke();
@@ -7476,15 +7479,23 @@ public sealed partial class BehaviorTrial : ModSystem
         var setup = await OnMain(() =>
         {
             bool resumed = HostedBot.Player != null;
-            if (NPC.downedQueenBee || (freshProgression ? resumed : jungleSpawn?["found"]?.GetValue<bool>() != true)
+            if (NPC.downedQueenBee || (freshProgression || acceptance ? resumed : jungleSpawn?["found"]?.GetValue<bool>() != true)
                 || !resumed && !HostedBot.Create())
                 throw new InvalidOperationException("fresh world and a single hosted actor required");
             var human = Main.LocalPlayer;
             var bot = HostedBot.Player;
             if (Main.player.Count(player => player.active) != 2)
                 throw new InvalidOperationException("hosted queen trial requires exactly one bot and one observing player");
-            if (freshProgression) HostedQueenDeathGate.Observer = human;
-            if (!resumed && !freshProgression)
+            if (freshProgression || acceptance) HostedQueenDeathGate.Observer = human;
+            if (acceptance)
+            {
+                bot.inventory[3] = new Item(ItemID.Wood, 9999);
+                int[] starting = { ItemID.CopperShortsword, ItemID.CopperPickaxe, ItemID.CopperAxe, ItemID.Wood };
+                if (bot.statLife != 100 || bot.ConsumedLifeCrystals != 0 || bot.armor.Any(item => !item.IsAir)
+                    || !bot.inventory.Where(item => !item.IsAir).Select(item => item.type).SequenceEqual(starting))
+                    throw new InvalidOperationException("a new unmodified Bot at spawn is required");
+            }
+            if (!resumed && !freshProgression && !acceptance)
             {
                 int x = jungleSpawn["x"].GetValue<int>(), y = jungleSpawn["y"].GetValue<int>() + 1;
                 var start = new Vector2(x * 16 + 8 - bot.width / 2f, y * 16 - bot.height);
@@ -7585,6 +7596,7 @@ public sealed partial class BehaviorTrial : ModSystem
             var status = await Call("boss_status", new JsonObject());
             if (!await OnMain(() => HostedBot.Piloting && setup.Bot.HasBuff(BuffID.Shine) && !Main.playerInventory)
                 || status["inventory_open"]?.GetValue<bool>() != true)
+        bool acceptance = !string.IsNullOrWhiteSpace(HostedAcceptanceGoal);
                 throw new InvalidOperationException("hosted trial did not start piloted, lit, and showing the bot inventory");
             await OnMain(() =>
             {
@@ -7616,6 +7628,7 @@ public sealed partial class BehaviorTrial : ModSystem
         {
             await NavigationHazardCases(setup.Bot, hazardCases);
             return;
+            if (acceptance) Main.autoPause = false;
         }
         if (airPocketRegions is "1" or "inspect" or "extended" or "all" or "inspect_all")
         {
@@ -7685,7 +7698,7 @@ public sealed partial class BehaviorTrial : ModSystem
         int deathsBeforeFight = await OnMain(() =>
         {
             var bot = setup.Bot;
-            HostedQueenDeathGate.Armed = !freshProgression;
+            HostedQueenDeathGate.Armed = !freshProgression && !acceptance;
             if (Environment.GetEnvironmentVariable("TB_BOSS_INPUT_TRACE") == "1") DiagLog.Trace = true;
             if (combatOnly)
             {
@@ -7733,7 +7746,7 @@ public sealed partial class BehaviorTrial : ModSystem
                 }
                 else NativeAgent.Submit("/goal 用荆棘旋刃击败已经在蜂巢里的蜂王。立刻战斗。");
             }
-            else NativeAgent.Submit(freshProgression ? progressionObjective
+            else NativeAgent.Submit(acceptance ? "/goal " + HostedAcceptanceGoal : freshProgression ? progressionObjective
                 : setup.Resumed && Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN_REPLAN") != "1" ? "resume" : objective);
             return bot.numberOfDeathsPVE;
         });
@@ -7750,7 +7763,7 @@ public sealed partial class BehaviorTrial : ModSystem
                 { ["fields"] = new JsonArray("agent", "task_plan", "execution_continuity", "action_frame_audit") });
                 var report = await OnMain(() => new JsonObject
                 {
-                    ["ms"] = clock.ElapsedMilliseconds, ["actor"] = setup.Bot.whoAmI, ["human"] = setup.Human.whoAmI,
+                    ["ms"] = clock.ElapsedMilliseconds, ["tick"] = Main.GameUpdateCount, ["actor"] = setup.Bot.whoAmI, ["human"] = setup.Human.whoAmI,
                     ["observed_actor"] = state["agent"]?["player_id"]?.DeepClone(), ["status"] = NativeAgent.Status,
                     ["x"] = setup.Bot.Center.X / 16f, ["y"] = setup.Bot.Center.Y / 16f,
                     ["permanent_hp"] = 100 + setup.Bot.ConsumedLifeCrystals * 20,
@@ -7775,7 +7788,7 @@ public sealed partial class BehaviorTrial : ModSystem
                 journal.WriteLine(report.ToJsonString());
                 if (combatOnly && report["active_queens"].GetValue<int>() > 1)
                     throw new InvalidOperationException("expected a single Queen Bee in the combat-only trial: " + report.ToJsonString());
-                if (!freshProgression && (report["dead"].GetValue<bool>() || report["deaths"].GetValue<int>() > deathsBeforeFight))
+                if (!freshProgression && !acceptance && (report["dead"].GetValue<bool>() || report["deaths"].GetValue<int>() > deathsBeforeFight))
                     throw new InvalidOperationException("bot died in Queen Bee trial: " + report.ToJsonString());
                 if (requireContinuousAction && report["action_frame_audit"]?["gaps_over_2s"]?.GetValue<int>() != 0)
                     throw new InvalidOperationException("continuity audit missing or action pause exceeded two seconds: " + report.ToJsonString());
@@ -7786,7 +7799,9 @@ public sealed partial class BehaviorTrial : ModSystem
                 if (report["observed_actor"]?.GetValue<int>() != setup.Bot.whoAmI)
                     throw new InvalidOperationException("agent state observed the wrong player");
                 if (!freshProgression && report["queen_defeated"].GetValue<bool>() && HostedQueenProof.Kills > 0
-                    && HostedQueenProof.HumanDamage == 0)
+                    && HostedQueenProof.HumanDamage == 0
+                    && (!acceptance || HostedQueenProof.BotDamage > 0 && report["permanent_hp"].GetValue<int>() >= 300
+                        && state["task_plan"]?["status"]?.ToString() == "completed"))
                 {
                     File.WriteAllText(Path.Combine(Main.SavePath, "hosted-queen-result.json"), report.ToJsonString());
                     Console.WriteLine("HOSTED_QUEEN_PASS " + report.ToJsonString());
