@@ -843,7 +843,7 @@ namespace TerraBlind
         // 只判底下有岩浆的话人连自己的桥都上不去
         static IEnumerable<(SSNode next, List<PhysicsSimulator.ControlInput> frames, float cost, bool pillar, List<(int, int)> digTiles)> Expand(
             PlanCtx ctx, SSNode cur, PhysicsSimulator.Params ph, float goalCx, float goalFeetY, int[] holdOptions, int platformTile, bool hasPickaxe,
-            Predicate<SSNode> escapeExit = null, Func<bool> yieldBetweenFrames = null)
+            Predicate<SSNode> escapeExit = null, Func<bool> yieldBetweenFrames = null, Vector2? preferredOpening = null)
         {
             var laid = ctx.Laid != null && ctx.Laid.TryGetValue(cur, out var lz) ? lz : null;
             using (new PhysicsSimulator.PlatformPreview(laid))
@@ -874,7 +874,7 @@ namespace TerraBlind
                              ctx.Hazards, allowHanging: ctx.EscapeCostLimit.HasValue,
                              escapeExit: escapeExit,
                              escapeField: escapeExit != null ? ctx.DistField : null,
-                             yieldBetweenFrames: yieldBetweenFrames))
+                             yieldBetweenFrames: yieldBetweenFrames, preferredOpening: preferredOpening))
                     yield return (landing, frames, frames?.Count ?? 0, false, null);
         }
 
