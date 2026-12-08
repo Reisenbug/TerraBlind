@@ -480,6 +480,10 @@
           "local": {
             "type": "boolean",
             "description": "就地放置，需给出x/y；位置失效或放置失败返回实际结果。适用于即时施工，保留原生动画和逐格验证。"
+          },
+          "combat_cover": {
+            "type": "boolean",
+            "description": "配合 local 放置掩体，每一格落块前复核玩家和怪物碰撞箱占用。"
           }
         },
         "required": [

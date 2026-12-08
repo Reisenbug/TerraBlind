@@ -6212,6 +6212,7 @@ public static partial class AgentTools
 
         var candidates = new List<(JsonObject Option, float Distance, int Count)>();
         var enclosures = new List<JsonObject>();
+        var occupants = TerrainInspection.CoverOccupants().ToArray();
         var nearby = Main.npc.Where(n => n != null && n.active && !n.friendly && !n.townNPC && n.life > 0
             && Microsoft.Xna.Framework.Vector2.DistanceSquared(n.Center, player.Center) <= 25 * 16 * 25 * 16).ToArray();
         var materials = player.inventory.Take(58).Select((item, slot) => (item, slot))
@@ -6232,7 +6233,7 @@ public static partial class AgentTools
                 int bottom = (int)Math.Floor((player.position.Y + player.height) / 16f + ry - 2f);
                 bool Fits(int x, int y) => WorldGen.InWorld(x, y) && !Main.tile[x, y].HasTile
                     && !TacticalCoverProtected(x, y) && !Control.ForbiddenAt(ControlBehavior.Placement, x, y)
-                    && !PlaceAction.BlockedByStationaryActor(item.type.ToString(), x, y);
+                    && !TerrainInspection.CoverCellOccupied(occupants, x, y);
                 bool CanFill(int x, int y) => x >= left && x <= right && y >= top && y <= bottom && Fits(x, y);
                 if (player.gravDir == 1 && player.velocity.Y == 0
                     && CoverEnclosure(item, player.Hitbox, null, nearby, CanFill) is { } shelter)
@@ -6255,7 +6256,7 @@ public static partial class AgentTools
                             ["item_name"] = item.Name, ["cost"] = count,
                             ["estimated_use_ticks"] = Math.Max(1, item.useTime) * count,
                             ["action"] = new JsonObject { ["item"] = item.type.ToString(), ["x"] = x, ["y"] = y,
-                                ["n"] = count, ["step_y"] = -1, ["preserve_for_action"] = true, ["local"] = true }
+                                ["n"] = count, ["step_y"] = -1, ["preserve_for_action"] = true, ["local"] = true, ["combat_cover"] = true }
                         };
                         candidates.Add((option, distance, count));
                     }
@@ -6466,6 +6467,7 @@ public static partial class AgentTools
     {
         string protectAction = Bool(args, "preserve_for_action") ? Actions.ActiveHandle : null;
         bool local = Bool(args, "local");
+        bool cover = local && Bool(args, "combat_cover");
         if (local && (args["x"] == null || args["y"] == null)) throw new ArgumentException("local放置需要明确世界格坐标x/y。");
         int count = Math.Clamp(Int(args, "n", 1), 1, 200);
         int placed = 0;
@@ -6477,6 +6479,9 @@ public static partial class AgentTools
                 payload["world"] = new JsonArray(Int(args, "x") + i * Int(args, "step_x"), Int(args, "y") + i * Int(args, "step_y"));
             var result = await NativeAgent.OnMain(() =>
             {
+                if (cover && payload["world"] is JsonArray cell && TerrainInspection.CoverCellOccupied(
+                    TerrainInspection.CoverOccupants(), cell[0].GetValue<int>(), cell[1].GetValue<int>()))
+                    return new JsonObject { ["error"] = "cover_cell_actor_overlap", ["outcome"] = "blocked", ["world"] = cell.DeepClone(), ["verified"] = false };
                 if (local && payload["world"] is JsonArray target
                     && PlaceAction.BlockedByStationaryActor(Text(payload, "item"), target[0].GetValue<int>(), target[1].GetValue<int>()))
                     return new JsonObject { ["error"] = "placement_player_overlap", ["outcome"] = "blocked", ["reason"] = "player_overlap",
@@ -6536,8 +6541,10 @@ public static partial class AgentTools
             if (Text(result, "outcome") != "done") break;
             placed++;
         }
-        return new JsonObject { ["ok"] = placed == count, ["outcome"] = placed == count ? "done" : placed > 0 ? "partial" : "stuck",
+        var response = new JsonObject { ["ok"] = placed == count, ["outcome"] = placed == count ? "done" : placed > 0 ? "partial" : "stuck",
             ["placed"] = placed, ["wanted"] = count, ["cells"] = cells };
+        if (cover && cells.LastOrDefault()?["error"] is JsonNode error) response["error"] = error.DeepClone();
+        return response;
     }
 
     internal static JsonObject PlacementProgress(NavigationProgress progress, double elapsed, JsonObject placement)

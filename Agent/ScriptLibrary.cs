@@ -1302,9 +1302,9 @@ public sealed class ScriptLibrary
             const covers=coverOptions.filter(cover=>!input.recover_in_shelter||cover.kind!=='shelter'||pick&&cover.exits?.length)
               .slice(0,Math.max(0,63-plans.length));
             const baselineAction=coastFallback
-              ?'Continue; only known inputs followed by release are simulated.'
+              ?'Simulate known inputs followed by release; actual navigation is unknown.'
               :f.prefix_source==='idle_inputs'
-              ?'Stay still; keep or change weapon.'
+              ?'No movement input; keep or change weapon.'
               :'Keep sampled movement.';
             if(c.boss_present) return {status:'boss_control'};
             if(plans.length+covers.length<1)return {status:f.status,reason:f.reason,intent:prior?.trap?prior:null};
@@ -1449,7 +1449,7 @@ public sealed class ScriptLibrary
               const placed=[];
               for(const [x,y] of cover.cells){
                 const opening=exit?.cells.some(([ex,ey])=>ex===x&&ey===y);
-                const built=tool('place_at',{item:cover.item,x,y,n:1,preserve_for_action:!opening,local:true});
+                const built=tool('place_at',{item:cover.item,x,y,n:1,preserve_for_action:!opening,local:true,combat_cover:true});
                 const cell=built.cells?.[0];
                 if(!built.ok||built.placed!==1||!cell?.verified||cell.world?.[0]!==x||cell.world?.[1]!==y){
                   applied={error:built.error??'cover_not_verified',reason:built.outcome};

@@ -12,6 +12,20 @@ namespace TerraBlind;
 
 public static class TerrainInspection
 {
+    internal static IEnumerable<Rectangle> CoverOccupants()
+    {
+        foreach (var player in Main.player)
+            if (player is { active: true, dead: false }) yield return player.Hitbox;
+        foreach (var npc in Main.npc)
+            if (npc is { active: true, life: > 0 }) yield return npc.Hitbox;
+    }
+
+    internal static bool CoverCellOccupied(IEnumerable<Rectangle> occupants, int x, int y)
+    {
+        var cell = new Rectangle(x * 16, y * 16, 16, 16);
+        return occupants.Any(actor => actor.Intersects(cell));
+    }
+
     internal static JsonArray CoverDecisionOptions(JsonArray candidates, JsonObject scene)
     {
         const int horizon = 60;

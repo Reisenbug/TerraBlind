@@ -1751,6 +1751,12 @@ static class ScriptTests
         var moved = TerrainInspection.CoverDecisionOptions(deadline.DeepClone().AsArray(), moving);
         Check(moved.All(option => option["cover_geometry"]["incoming_shots"].AsArray().Count == 0),
             "cover still intercepted a shot that cannot catch the moving player");
+        var occupants = new[] { new Microsoft.Xna.Framework.Rectangle(127, 160, 20, 42),
+            new Microsoft.Xna.Framework.Rectangle(151, 171, 32, 24) };
+        Check(TerrainInspection.CoverCellOccupied(occupants, 8, 11)
+            && TerrainInspection.CoverCellOccupied(occupants, 10, 11)
+            && !TerrainInspection.CoverCellOccupied(occupants, 12, 11),
+            "cover eligibility ignored a player or enemy overlap");
         var immediate = await AgentScript.Run("const input={context:'imminent-shot'};"
             + ScriptLibrary.Example("joint_combat")["code"], 5, (_, _) => { }, (name, args, _) =>
             {
