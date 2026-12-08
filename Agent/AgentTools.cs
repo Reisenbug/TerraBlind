@@ -1459,20 +1459,22 @@ public static partial class AgentTools
                         returned = JsonNode.Parse(result) as JsonObject;
                     }
                 }
+                if (failedAction != null && RequiresContinuousGoal
+                    && returned?["error"]?.ToString() is "script_failed" or "script_timeout"
+                    && taskPolicy?.Reactions is { } repairPolicy && repairPolicy.Has("action_failed"))
+                {
+                    string detail = Text(returned, "detail");
+                    await DispatchActionFailure(repairPolicy, next, "run_script",
+                        new JsonObject { ["phase"] = "saved_recovery" }, new JsonObject
+                        {
+                            ["error"] = returned["error"].DeepClone(), ["detail"] = detail[..Math.Min(detail.Length, 700)],
+                            ["original_failure"] = RecoveryScriptFailure(failedAction)
+                        }, token, waitForHandler: true);
+                }
                 await NativeAgent.OnMain(() =>
                 {
                     report["status"] = "returned"; report["ok"] = returned?["ok"]?.DeepClone();
                     report["error"] = returned?["error"]?.DeepClone();
-                    if (failedAction != null && RequiresContinuousGoal && !Main.LocalPlayer.dead
-                        && returned?["error"]?.ToString() is "script_failed" or "script_timeout")
-                    {
-                        string detail = Text(returned, "detail");
-                        Watches.RequestActionRepair($"recovery-script:{next}:{Plan.ExecutionRevision(next)}",
-                            "The saved recovery script failed. Correct it using the original action and recovery error.",
-                            new JsonObject { ["original_failure"] = RecoveryScriptFailure(failedAction),
-                                ["recovery_error"] = returned["error"].DeepClone(),
-                                ["recovery_detail"] = detail[..Math.Min(detail.Length, 700)] }, next);
-                    }
                     if (followup && returned?["handle"]?.ToString() is string started)
                     {
                         report["started_handle"] = started;
@@ -3231,10 +3233,7 @@ public static partial class AgentTools
             if (policy?.Has("action_failed") != true || local?.Active == true && local.Has("action_failed")) return output;
             if (JsonNode.Parse(output) is not JsonObject failed || !ScriptProgress.Failed(failed)
                 || failed["task_policy_recovery"] != null) return output;
-            string node = ActionTasks.NodeContext.Value;
-            var decision = await ServiceReaction(policy, () => NativeAgent.OnMain(() => new JsonObject { ["kind"] = "action_failed",
-                ["tool"] = name, ["args"] = args.DeepClone(), ["result"] = failed.DeepClone(), ["task_node"] = node,
-                ["task_revision"] = node == null ? null : JsonValue.Create(Plan.ExecutionRevision(node)) }, token), token);
+            var decision = await DispatchActionFailure(policy, ActionTasks.NodeContext.Value, name, args, failed, token);
             if (decision?["retry"]?.GetValue<bool>() == true)
             {
                 output = await Execute(name, args, token);
@@ -3245,6 +3244,13 @@ public static partial class AgentTools
         }
         finally { if (primary) lock (idleInputGate) pendingPrimaryActions--; }
     }
+
+    static Task<JsonObject> DispatchActionFailure(AgentScript.Reactions policy, string node, string tool,
+        JsonObject args, JsonObject result, CancellationToken token, bool waitForHandler = false)
+        => ServiceReaction(policy, () => NativeAgent.OnMain(() => new JsonObject { ["kind"] = "action_failed",
+            ["tool"] = tool, ["args"] = args.DeepClone(), ["result"] = result.DeepClone(), ["task_node"] = node,
+            ["task_revision"] = node == null ? null : JsonValue.Create(Plan.ExecutionRevision(node)) }, token), token,
+            waitForHandler: waitForHandler);
 
     internal static async Task ReactWhileIdle(CancellationToken token)
     {
@@ -3308,9 +3314,14 @@ public static partial class AgentTools
     }
 
     static async Task<JsonObject> ServiceReaction(AgentScript.Reactions reactions, Func<Task<JsonObject>> read,
-        CancellationToken token, Func<CancellationToken, Task> pause = null, Func<CancellationToken, Task> resume = null)
+        CancellationToken token, Func<CancellationToken, Task> pause = null, Func<CancellationToken, Task> resume = null,
+        bool waitForHandler = false)
     {
-        if (!reactions.TryEnter()) return null;
+        while (!reactions.TryEnter())
+        {
+            if (!waitForHandler || !reactions.Active) return null;
+            await NativeAgent.NextUpdate(token);
+        }
         bool paused = false;
         bool construction = false;
         bool navigating = false;

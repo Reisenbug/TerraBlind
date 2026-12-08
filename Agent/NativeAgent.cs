@@ -112,12 +112,13 @@ public class NativeAgent : ModSystem
           const snapshot=tool('get_state',{fields:['player']});
           const player=Object.hasOwn(snapshot,'player')?snapshot.player:result.state;
           if(player?.dead||player?.hp<=0) return {};
-          const {task_plan,state,combat_after_action,navigation,movement_trace,last_result,...receipt}=result;
+          const {task_plan,state,combat_after_action,navigation,movement_trace,last_result,original_failure,...receipt}=result;
           const evidence={node,tool:action,args:bounded(args,1000)??{excerpt:argsText.slice(0,700)},
             result:bounded(receipt,1800)??{error:String(result.error??'').slice(0,200),
               reason:String(result.reason??'').slice(0,200),outcome:result.outcome,
               detail:String(result.detail??'').slice(0,360),last_cell:bounded(result.cells?.slice(-1)?.[0],400)},
             player:bounded(player,850)??(player?{pos:player.pos,hp:player.hp}:undefined)};
+          if(original_failure) evidence.original_failure=bounded(original_failure,5800);
           if(nested?.candidate) evidence.candidate=bounded(nested.candidate,300);
           if(nav){
             evidence.navigation={target:nav.target??nested?.candidate??{x:args?.x,y:args?.y},
