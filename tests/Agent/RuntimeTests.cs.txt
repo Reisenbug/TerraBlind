@@ -5172,8 +5172,10 @@ static class RuntimeTests
                         "the idle scheduler invented an action without supporting evidence");
                     continue;
                 }
-                Check(AgentTools.LastContinuation?["status"]?.ToString() == (scenario == "prepared_node" ? "starting" : "dispatched")
-                    && (scenario == "prepared_node" || moved != 0),
+                var continuation = AgentTools.LastContinuation;
+                Check(scenario == "prepared_node"
+                    ? continuation?["task_node"]?.ToString() == "scout" && continuation["started_handle"] is JsonValue
+                    : continuation?["status"]?.ToString() == "dispatched" && moved != 0,
                     "an available fallback was not dispatched on the first update: " + scenario);
                 await PumpUntil(() => moved != 0 || destinations.Count > 1);
                 Check(scenario == "prepared_node" ? destinations.SequenceEqual(new[] { 30, 38 })
