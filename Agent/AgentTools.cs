@@ -5129,10 +5129,11 @@ public static partial class AgentTools
         string[] candidates = biome == "" ? new[] { "forest", "snow", "jungle" } : new[] { biome };
         if (candidates.Any(name => name is not ("forest" or "snow" or "jungle")))
             return new JsonObject { ["error"] = "invalid_early_descent_biome" };
-        var (origin, miningTool) = await NativeAgent.OnMain(() => ((x: ActExecutor.OriginCx(Main.LocalPlayer),
-            y: ActExecutor.OriginCy(Main.LocalPlayer)), MazeWand.ReadMiningTool()), token);
+        var (origin, miningTool) = await NativeAgent.OnMain(() => (DescentOrigin(), MazeWand.ReadMiningTool()), token);
+        int originX = Int(origin, "x"), originY = Int(origin, "y");
+        bool underground = Bool(origin, "below_surface");
         var routes = await Task.WhenAll(candidates.Select(async name => (name, route: await QueryDescent("/descent_main_route",
-            new JsonObject { ["name"] = name, ["limit"] = 512, ["cavern"] = true }, token))));
+            new JsonObject { ["name"] = name, ["limit"] = 512, ["cavern"] = true, ["origin"] = origin.DeepClone() }, token))));
         return await Task.Run(() =>
         {
             static bool BlocksBody(int x, int y)
@@ -5151,6 +5152,18 @@ public static partial class AgentTools
                 }
                 var entrance = line[0];
                 int ex = entrance[0].GetValue<int>(), ey = entrance[1].GetValue<int>();
+                var join = route["resume"]?["local_join"] as JsonObject;
+                if (underground)
+                {
+                    int offset = join == null ? -1 : Int(join, "offset");
+                    if (offset < 0 || offset >= line.Count)
+                    {
+                        findings.Add(new JsonObject { ["biome"] = name, ["reason"] = "no_open_descent_join",
+                            ["resume"] = route["resume"]?.DeepClone() });
+                        continue;
+                    }
+                    line = new JsonArray(line.Skip(offset).Select(point => point.DeepClone()).ToArray());
+                }
                 int targetDepth = Math.Min((int)Main.rockLayer, ey + 72);
                 int surveyDepth = Math.Min((int)Main.rockLayer + 64, ey + 144);
                 var dig = new HashSet<(int, int)>();
@@ -5193,11 +5206,13 @@ public static partial class AgentTools
                 if (!reached) reason ??= "short_descent";
                 if (spine.Count > 0 && Int(waypoints[^1].AsObject(), "junction") < spine.Count - 1)
                     waypoints.Add(new JsonObject { ["x"] = spine[^1].x, ["y"] = spine[^1].y, ["junction"] = spine.Count - 1 });
-                int approach = Math.Abs(ex - origin.x) + Math.Abs(ey - origin.y);
+                int approach = underground ? Math.Abs(Int(join, "x") - originX) + Math.Abs(Int(join, "y") - originY)
+                    : Math.Abs(ex - originX) + Math.Abs(ey - originY);
+                int approachCost = underground ? Int(join, "open_path_cost") : approach * 3;
                 int digFrames = dig.Sum(tile => DigTable.NominalMineFrames(tile.Item1, tile.Item2, miningTool.power, miningTool.swingFrames));
                 var findingsForRoute = new JsonObject { ["biome"] = name, ["reason"] = reason, ["estimated_dig_tiles"] = dig.Count,
                     ["approach_tiles"] = approach, ["depth_target"] = targetDepth,
-                    ["score"] = approach * 3 + index * 3 + digFrames, ["nominal_dig_frames"] = digFrames,
+                    ["score"] = approachCost + index * 3 + digFrames, ["nominal_dig_frames"] = digFrames,
                     ["waypoints"] = waypoints };
                 if (reason == null) AddEarlyResourceStops(findingsForRoute, spine);
                 findings.Add(findingsForRoute);
@@ -5206,7 +5221,7 @@ public static partial class AgentTools
                 .OrderByDescending(candidate => candidate["resource_yield"].GetValue<double>())
                 .ThenBy(candidate => Int(candidate, "score")).FirstOrDefault();
             return new JsonObject { ["found"] = best != null, ["route"] = best?.DeepClone(),
-                ["origin"] = new JsonObject { ["x"] = origin.x, ["y"] = origin.y },
+                ["origin"] = origin,
                 ["candidates"] = new JsonArray(findings.Select(candidate => (JsonNode)candidate).ToArray()) };
         }, token);
     }
@@ -5254,18 +5269,20 @@ public static partial class AgentTools
         DiagLog.Write($"[early-resource-route] biome={route["biome"]} cells={approaches.Count} stops={ordered.Length} cost={cost} elapsed_ms={watch.ElapsedMilliseconds}");
     }
 
+    static JsonObject DescentOrigin()
+    {
+        var player = Main.LocalPlayer;
+        var (x, y) = StateSpacePlanner.StandCell(player.position.X, player.position.Y);
+        return new JsonObject { ["x"] = x, ["y"] = y,
+            ["below_surface"] = player.ZoneDirtLayerHeight || player.ZoneRockLayerHeight || player.ZoneUnderworldHeight,
+            ["radius"] = Watches.Radius };
+    }
+
     static async Task<JsonObject> DescentRoute(JsonObject args, CancellationToken token)
     {
         int treasureOffset = Int(args, "treasure_offset", 0), treasureLimit = Int(args, "treasure_limit", 16);
         if (treasureOffset < 0 || treasureLimit is < 1 or > 32) throw new ArgumentException("宝藏分页需要非负offset和1..32的limit。");
-        var origin = await NativeAgent.OnMain(() =>
-        {
-            var player = Main.LocalPlayer;
-            var (x, y) = StateSpacePlanner.StandCell(player.position.X, player.position.Y);
-            return new JsonObject { ["x"] = x, ["y"] = y,
-                ["below_surface"] = player.ZoneDirtLayerHeight || player.ZoneRockLayerHeight || player.ZoneUnderworldHeight,
-                ["radius"] = Watches.Radius };
-        }, token);
+        var origin = await NativeAgent.OnMain(DescentOrigin, token);
         var route = await QueryDescent("/descent_main_route", new JsonObject { ["name"] = Text(args, "name"),
             ["offset"] = Int(args, "offset", 0), ["limit"] = Int(args, "limit", 256), ["dry"] = Bool(args, "dry"),
             ["origin"] = origin }, token);
