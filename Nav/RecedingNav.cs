@@ -199,7 +199,7 @@ namespace TerraBlind
         static (Vector2 Position, Vector2 Velocity, int Terrain, int Mobility, long Policy)? _noStartupPath;
         static Vector2 _attemptStart;
         static int _attemptTerrain, _noProgressSteps;
-        static uint _lastEdgeStartedAt;
+        static uint _lastEdgeEvasionRevision;
         static Vector2? _unsupportedPlacementOrigin;
         static bool _failureRecoveryPending, _failureRecoveryTried, _cycleEscapePending;
         static string _settlingRecoveryReason;
@@ -906,7 +906,7 @@ namespace TerraBlind
                     + $"px={p.position.X:0.#},{p.position.Y:0.#} cols[{bl}..{br}] feet={feetRow} under={(under == "" ? "空" : under.Trim())}{gap}");
                 StateSpacePlanner.ReportLanding(f.Item1, f.Item2, t.Item1, t.Item2, cell.Item1, cell.Item2, hit);
                 if (!hit && StateSpacePlanner.ExecFailCode is "local_edge_drift" or "local_edge_stuck"
-                    && FightCoordinator.LastEvasionTick < _lastEdgeStartedAt && !p.immune
+                    && FightCoordinator.EvasionRevision == _lastEdgeEvasionRevision && !p.immune
                     && _lastEdgeContext == EdgeContext(p, f, t))
                 {
                     cycle.Reject(f, t, _lastEdgeContext);
@@ -1157,7 +1157,7 @@ namespace TerraBlind
                 }
             }
             _lastFrom = cell; _lastTarget = target; _haveLast = true;
-            _lastEdgeStartedAt = Main.GameUpdateCount;
+            _lastEdgeEvasionRevision = FightCoordinator.EvasionRevision;
             _lastEdgeContext = EdgeContext(player, cell, target);
             _lastPillar = res.Steps.Count > 0 && res.Steps[0].Pillar;
             _lastLandPx = res.Steps.Count > 0 ? res.Steps[0].LandPx : 0f;

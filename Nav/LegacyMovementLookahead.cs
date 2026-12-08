@@ -94,11 +94,12 @@ internal static class LegacyMovementLookahead
             if (field.TryGetValue((x, y), out int cost)) { guidance.Add(x); guidance.Add(y); guidance.Add(cost); }
         if (field.TryGetValue((current.GoalWx, current.GoalWy), out spliceEndCost))
         {
-            for (int i = frames.Count - 1; i >= 30 && frames[i - 1].Vy == 0 && !frames[i].Place; i--)
+            for (int i = frames.Count - 1; i >= 30 && frames[i - 1].Vy == 0; i--)
             {
                 var before = frames[i - 1];
-                if (before.Vx > 0 && frames[i].Right || before.Vx < 0 && frames[i].Left) continue;
-                if (before.Vx == 0 || frames[i].Jump || frames[i].Down) continue;
+                float remaining = end.X - before.Px;
+                if (Math.Abs(remaining) > player.width || before.Py != end.Y) break;
+                if (remaining * before.Vx <= 0 || frames[i].Jump || frames[i].Down) continue;
                 spliceFrame = i;
             }
         }
