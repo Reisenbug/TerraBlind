@@ -78,6 +78,24 @@ static class RuntimeTests
                 var shortage = await Call("build_house", args);
                 Check(calls.Count == 0 && shortage["reason"]?.ToString() == "missing_torches: have 0, need 4",
                     "missing torches let a remote house approach start");
+                Check(ScriptProgress.Failed(shortage.AsObject()), "native construction rejection was reported as success");
+                var policy = await AgentScript.Run(NativeAgent.GoalFailureReviewPolicy + "\nreturn tool('fixture_failure');", 5,
+                    (_, _) => { }, async (tool, _, token) =>
+                    {
+                        if (tool == "get_state") return "{\"player\":{\"hp\":100}}";
+                        var failure = new JsonObject { ["kind"] = "action_failed", ["task_node"] = "hosted-build",
+                            ["tool"] = "build_house", ["args"] = args.DeepClone(), ["result"] = shortage.DeepClone() };
+                        var reactions = AgentScript.CurrentReactions.Value;
+                        var review = await reactions.Dispatch(failure, token);
+                        Check((await reactions.Dispatch(failure, token))["agent_review"] == null,
+                            "unchanged native rejection queued duplicate advice");
+                        return review.ToJsonString();
+                    }, _ => Task.CompletedTask, default);
+                var repair = policy["value"]?["agent_review"];
+                Check(repair?["evidence"]?["node"]?.ToString() == "hosted-build"
+                    && repair["evidence"]["result"]["reason"].ToString() == shortage["reason"].ToString(),
+                    "goal script lost the native construction rejection: " + policy);
+                Console.WriteLine("PASS: a rejected native construction supplies one actionable review to its goal node");
                 HouseBuilder.TestHasTorches = true;
                 var missed = await Call("build_house", args);
                 Check(calls.SequenceEqual(new[] { "approach" }) && missed["error"]?.ToString() == "house_site_approach_failed",
@@ -2420,7 +2438,9 @@ static class RuntimeTests
                     : AgentTools.Actions.Start("nav_to", new JsonObject { ["x"] = 12, ["y"] = 34 }, default)["handle"].ToString();
                 ActionTasks.NodeContext.Value = null;
                 await PumpUntil(() => starts == 1);
-                string recovery = "if(failure.result.detail.length!==20000)throw new Error('truncated failure');"
+                string recovery = "if(!failure.evidence_truncated||failure.result.detail.length>=20000"
+                    + "||JSON.stringify(failure).length>=6000)throw new Error('unbounded recovery input');"
+                    + "if(tool('action_query',{handle:failure.handle}).result.detail.length!==20000)throw new Error('lost original evidence');"
                     + (mode == "unhandled" ? "return {status:'needs_review',reason:'uncovered_failure'};"
                         : "tool('act',{steps:[{keys:['right'],until:{frames:1}}]});"
                             + "const resumed=tool('action_control',{handle:failure.handle,action:'resume'});"

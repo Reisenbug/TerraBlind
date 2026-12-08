@@ -321,14 +321,14 @@ public sealed class ActionTasks
             entry.ExecutionEnded = System.Diagnostics.Stopwatch.GetTimestamp();
             try { result = JsonNode.Parse(output); }
             catch (System.Text.Json.JsonException) { result = JsonValue.Create(output); }
-            status = result is JsonObject value && (value["error"] != null || value["ok"]?.ToString() == "false"
+            status = result is JsonObject value && (ScriptProgress.Rejected(value)
                 || entry.Tool == "run_script" && value["value"] is JsonObject returned
                     && ((returned["status"]?.ToString() == "yield"
                             && value["verified_yield"]?.GetValue<bool>() != true
                             && (value["resume_saved_node"] is not JsonValue continuation
                                 || !continuation.TryGetValue<bool>(out bool resume) || !resume))
                         || returned["status"]?.ToString() is "needs_review" or "failed" or "stopped_short"
-                        || returned["wake"] != null || returned["error"] != null || returned["ok"]?.ToString() == "false"
+                        || returned["wake"] != null || ScriptProgress.Rejected(returned)
                         || returned["done"]?.ToString() == "false"
                         || FailedOutcome(returned))
                 || entry.Tool == "nav_to" && value["done"]?.ToString() == "false"

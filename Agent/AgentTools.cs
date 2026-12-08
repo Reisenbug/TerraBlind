@@ -1408,20 +1408,7 @@ public static partial class AgentTools
                     }, token);
                     recoveryProgress = new ScriptProgress();
                     recoveryContext.Value = (recoveryWorkflow, recoveryProgress);
-                    string failureSource = recoveryReceipt == null
-                        ? "tool('action_query',{handle:" + JsonValue.Create(handle).ToJsonString() + "})"
-                        : new JsonObject { ["handle"] = handle, ["tool"] = "run_script", ["status"] = "failed",
-                            ["result"] = new JsonObject { ["error"] = recoveryReceipt["error"]?.DeepClone(),
-                                ["value"] = recoveryReceipt["value"]?.DeepClone(),
-                                ["failure"] = recoveryReceipt["failure"]?.DeepClone() } }.ToJsonString();
-                    args["code"] = "const failure=(()=>{const action=" + failureSource + ";"
-                        + "const child=action.tool==='run_script'?action.result?.failure:null;"
-                        + "if(child?.evidence?.executed!==false&&child?.args&&child?.evidence)"
-                        + "return {...action,tool:child.tool,args:child.args,result:child.evidence,script_action:action};"
-                        + "if(action.tool!=='run_script'||!action.result)return action;"
-                        + "const {trace,reactions,skill_calls,task_plan,...result}=action.result;"
-                        + "return {...action,result};})();\n"
-                        + recovery;
+                    args["code"] = "const failure=" + RecoveryScriptFailure(failedAction).ToJsonString(ModelJson) + ";\n" + recovery;
                     args["workflow"] = recoveryWorkflow;
                 }
                 string result = await Execute("run_script", args, token);
@@ -1453,6 +1440,16 @@ public static partial class AgentTools
                 {
                     report["status"] = "returned"; report["ok"] = returned?["ok"]?.DeepClone();
                     report["error"] = returned?["error"]?.DeepClone();
+                    if (failedAction != null && RequiresContinuousGoal && !Main.LocalPlayer.dead
+                        && returned?["error"]?.ToString() is "script_failed" or "script_timeout")
+                    {
+                        string detail = Text(returned, "detail");
+                        Watches.RequestActionRepair($"recovery-script:{next}:{Plan.ExecutionRevision(next)}",
+                            "The saved recovery script failed. Correct it using the original action and recovery error.",
+                            new JsonObject { ["original_failure"] = RecoveryScriptFailure(failedAction),
+                                ["recovery_error"] = returned["error"].DeepClone(),
+                                ["recovery_detail"] = detail[..Math.Min(detail.Length, 700)] }, next);
+                    }
                     if (followup && returned?["handle"]?.ToString() is string started)
                     {
                         report["started_handle"] = started;
@@ -1597,6 +1594,104 @@ public static partial class AgentTools
                 recoveryContext.Value = null;
             }
         }, token);
+    }
+
+    internal static JsonObject RecoveryScriptFailure(JsonObject action)
+    {
+        const int maximum = 5800;
+        const int budget = maximum - 64;
+        var failure = new JsonObject();
+        foreach (string key in new[] { "handle", "tool", "status", "attempt", "task_node" })
+            failure[key] = action[key]?.DeepClone();
+        var result = action["result"] as JsonObject;
+        var child = Text(action, "tool") == "run_script" ? result?["failure"] as JsonObject : null;
+        var evidence = child?["evidence"] as JsonObject;
+        bool wrapped = evidence != null && evidence["executed"]?.ToString() != "false"
+            && child?["args"] is JsonObject;
+        JsonNode originalArgs = action["args"];
+        if (wrapped)
+        {
+            failure["script_action"] = failure.DeepClone();
+            failure["tool"] = child["tool"]?.DeepClone();
+            originalArgs = child["args"];
+            result = evidence;
+        }
+        bool truncated = false;
+        void Add(string key, JsonNode value, int allowance)
+        {
+            if (value == null) return;
+            int available = Math.Min(allowance, budget - failure.ToJsonString(ModelJson).Length - key.Length - 5);
+            var copy = CopyRecoveryEvidence(value, available, key, ref truncated);
+            if (copy != null) failure[key] = copy;
+        }
+        Add("args", originalArgs, 1000);
+        Add("result", result, 4900);
+        Add("observation", action["observation"], 600);
+        if (truncated || wrapped)
+            failure["evidence_truncated"] = true;
+        return failure;
+    }
+
+    static JsonNode CopyRecoveryEvidence(JsonNode source, int available, string key, ref bool truncated)
+    {
+        if (available < 4) { truncated = true; return null; }
+        if (source is JsonObject obj)
+        {
+            var result = new JsonObject();
+            foreach (var (name, value) in obj.OrderBy(pair => pair.Key switch
+            {
+                "error" or "reason" or "outcome" or "accepted" or "status" or "done" or "tool" or "target"
+                    or "columns" or "origin" or "rows" or "pos" => 0,
+                "navigation" or "movement_trace" or "trace" or "terrain" or "trap_tiles" or "contact_escape" or "value"
+                    or "last_result" or "result" or "candidate" or "recovery_skill" => 1,
+                _ => 2
+            }))
+            {
+                if (name is "reactions" or "skill_calls" or "task_plan" or "combat_after_action"
+                    || name == "trace" && value is JsonArray)
+                { truncated = true; continue; }
+                if (value == null) continue;
+                int remaining = available - result.ToJsonString(ModelJson).Length - JsonValue.Create(name).ToJsonString(ModelJson).Length - 2;
+                if (name is "movement_trace" or "trace") remaining = Math.Min(remaining, 2400);
+                if (name == "terrain") remaining = Math.Min(remaining, 1300);
+                var copy = CopyRecoveryEvidence(value, remaining, name, ref truncated);
+                if (copy != null) result[name] = copy;
+            }
+            return result;
+        }
+        if (source is JsonArray array)
+        {
+            if (array.ToJsonString(ModelJson).Length <= available) return array.DeepClone();
+            var result = new JsonArray();
+            bool recent = key == "samples";
+            foreach (var element in recent ? array.Reverse() : array)
+            {
+                int remaining = available - result.ToJsonString(ModelJson).Length - 1;
+                if (element == null || element.ToJsonString(ModelJson).Length > remaining) break;
+                if (recent) result.Insert(0, element.DeepClone());
+                else result.Add(element.DeepClone());
+            }
+            truncated = true;
+            return result;
+        }
+        int length = source.ToJsonString(ModelJson).Length;
+        if (source is JsonValue valueNode && valueNode.TryGetValue<string>(out string text)
+            && (key == "detail" && text.Length > 500 || length > available))
+        {
+            truncated = true;
+            int count = Math.Min(text.Length, Math.Min(key == "detail" ? 500 : available, available - 3));
+            while (count > 0)
+            {
+                if (char.IsHighSurrogate(text[count - 1])) count--;
+                var shortened = JsonValue.Create(text[..count] + "…");
+                if (shortened.ToJsonString(ModelJson).Length <= available) return shortened;
+                count /= 2;
+            }
+            return null;
+        }
+        if (length <= available) return source.DeepClone();
+        truncated = true;
+        return null;
     }
 
     static JsonObject StartBackgroundNode(JsonObject args, CancellationToken token)
@@ -3112,8 +3207,10 @@ public static partial class AgentTools
             if (policy?.Has("action_failed") != true || local?.Active == true && local.Has("action_failed")) return output;
             if (JsonNode.Parse(output) is not JsonObject failed || !ScriptProgress.Failed(failed)
                 || failed["task_policy_recovery"] != null) return output;
-            var decision = await ServiceReaction(policy, () => Task.FromResult(new JsonObject { ["kind"] = "action_failed",
-                ["tool"] = name, ["args"] = args.DeepClone(), ["result"] = failed.DeepClone(), ["task_node"] = ActionTasks.NodeContext.Value }), token);
+            string node = ActionTasks.NodeContext.Value;
+            var decision = await ServiceReaction(policy, () => NativeAgent.OnMain(() => new JsonObject { ["kind"] = "action_failed",
+                ["tool"] = name, ["args"] = args.DeepClone(), ["result"] = failed.DeepClone(), ["task_node"] = node,
+                ["task_revision"] = node == null ? null : JsonValue.Create(Plan.ExecutionRevision(node)) }, token), token);
             if (decision?["retry"]?.GetValue<bool>() == true)
             {
                 output = await Execute(name, args, token);
@@ -3235,8 +3332,11 @@ public static partial class AgentTools
             var decision = await reactions.Dispatch(notice, token);
             JsonObject review = null;
             if (decision?["agent_review"] is JsonObject request)
-                review = await NativeAgent.OnMain(() => Watches.RequestTacticalReview(Text(request, "key"),
-                    Text(request, "reason"), request["evidence"] as JsonObject, scriptReview: true), token);
+                review = await NativeAgent.OnMain(() => Text(notice, "kind") == "action_failed"
+                    && notice["task_node"]?.ToString() is string node
+                    ? Watches.RequestActionRepair(Text(request, "key"), Text(request, "reason"), request["evidence"] as JsonObject, node)
+                    : Watches.RequestTacticalReview(Text(request, "key"), Text(request, "reason"),
+                        request["evidence"] as JsonObject, scriptReview: true), token);
             if (notice["kind"]?.ToString() != "action_failed" && decision?["handled"]?.GetValue<bool>() != true)
             {
                 reactions.Remove(notice["kind"].ToString());

@@ -93,6 +93,49 @@ public class NativeAgent : ModSystem
         return messages;
     }
     static string status = "idle";
+    internal const string GoalFailureReviewPolicy = """
+        const reportedFailures=new Set();
+        const bounded=(value,limit)=>JSON.stringify(value??null).length<=limit ? value : undefined;
+        on('action_failed',event=>{
+          const {task_node:node,tool:action,args,result}=event;
+          if(!node||event.opportunistic===true||args?.passing===true||!result) return {};
+          const nested=result.last_result;
+          const nav=result.navigation??nested?.result?.navigation??(action==='nav_to'?result:null);
+          const argsText=JSON.stringify(args??{});
+          const argumentKey=argsText.length<=1400?argsText:[argsText.slice(0,700),argsText.length,argsText.slice(-700)];
+          const signature=JSON.stringify([node,event.task_revision??null,action,argumentKey,
+            result.error,result.reason,result.outcome,nav?.reason,nav?.target??nested?.candidate]);
+          let fingerprint=2166136261;
+          for(let i=0;i<signature.length;i++) fingerprint=Math.imul(fingerprint^signature.charCodeAt(i),16777619);
+          const key='goal-action:'+String(fingerprint>>>0);
+          if(reportedFailures.has(key)) return {};
+          const snapshot=tool('get_state',{fields:['player']});
+          const player=Object.hasOwn(snapshot,'player')?snapshot.player:result.state;
+          if(player?.dead||player?.hp<=0) return {};
+          const {task_plan,state,combat_after_action,navigation,movement_trace,last_result,...receipt}=result;
+          const evidence={node,tool:action,args:bounded(args,1000)??{excerpt:argsText.slice(0,700)},
+            result:bounded(receipt,1800)??{error:String(result.error??'').slice(0,200),
+              reason:String(result.reason??'').slice(0,200),outcome:result.outcome,
+              detail:String(result.detail??'').slice(0,360),last_cell:bounded(result.cells?.slice(-1)?.[0],400)},
+            player:bounded(player,850)??(player?{pos:player.pos,hp:player.hp}:undefined)};
+          if(nested?.candidate) evidence.candidate=bounded(nested.candidate,300);
+          if(nav){
+            evidence.navigation={target:nav.target??nested?.candidate??{x:args?.x,y:args?.y},
+              error:nav.error,reason:nav.reason,outcome:nav.outcome,route_cost:nav.route_cost,best_route_cost:nav.best_route_cost,
+              trace:nav.movement_trace?{columns:nav.movement_trace.columns,samples:nav.movement_trace.samples?.slice(-12)}:undefined};
+            const terrain=tool('inspect_terrain',{radius:10});
+            evidence.terrain={origin:terrain.origin,player_bounds:terrain.player_bounds,rows:terrain.rows,legend:terrain.legend,
+              trap_tiles:bounded(terrain.trap_tiles?.slice(0,4),420),shaped_tiles:bounded(terrain.shaped_tiles?.slice(0,8),560)};
+          }
+          if(JSON.stringify(evidence).length>7400&&evidence.navigation?.trace) evidence.navigation.trace.samples=evidence.navigation.trace.samples?.slice(-6);
+          if(JSON.stringify(evidence).length>7400) delete evidence.terrain;
+          if(JSON.stringify(evidence).length>7400&&evidence.navigation) delete evidence.navigation.trace;
+          reportedFailures.add(key);
+          return {handled:true,agent_review:{key,
+            reason:'Repair the failed action in the current goal using the observed game state.',evidence}};
+        },{append:true});
+        """;
+
     internal static JsonObject TakeScriptReviewRequest(bool managedGoal, CancellationToken token)
     {
         if (!AgentTools.Watches.HasScriptReviews) return null;
@@ -1575,26 +1618,7 @@ public class NativeAgent : ModSystem
               return tool('__inventory_maintenance',{});
             },{append:true});
             """;
-        if (goalOptions != null)
-            safetyPolicy += """
-                const reportedRoutes=new Set();
-                on('action_failed',event=>{
-                  const result=event.result;
-                  const nav=result.navigation??result.last_result?.result?.navigation??result;
-                  if(!nav.movement_trace?.samples?.length) return {};
-                  const target=nav.target??event.args;
-                  const key=JSON.stringify([event.task_node,event.tool,target.x??null,target.y??null,nav.reason??nav.error??nav.outcome]);
-                  if(reportedRoutes.has(key)) return {};
-                  const state=tool('get_state',{fields:['player']});
-                  if(state.player.hp<=0) return {};
-                  reportedRoutes.add(key);
-                  const terrain=tool('inspect_terrain',{radius:10});
-                  tool('decision_point',{reason:'A route attempt failed after actual movement inputs. Repair this part of the current task in the live world.',
-                    evidence:{node:event.task_node,tool:event.tool,target:{x:target.x,y:target.y},attempt:{outcome:nav.outcome,
-                      error:nav.error,reason:nav.reason,trace:nav.movement_trace},player:state.player,terrain}});
-                  return {handled:true};
-                },{append:true});
-                """;
+        if (goalOptions != null) safetyPolicy += GoalFailureReviewPolicy;
         string system = AgentScript.Instructions(_system + "\n回复语言风格：" + Config.I.AgentPersona, _schemas);
         system += "\n只有脚本显式调用decision_point或返回agent_review才会再次请求主模型。"
             + "工具回执含script_review时，在这轮用它的证据更新计划，保留running_action继续执行。"
@@ -1603,7 +1627,7 @@ public class NativeAgent : ModSystem
             + "要让角色在行进中直接搜刮交互范围内的合格箱子，需在watch显式设置loot_chests_in_reach:true并订阅nearby_chest。"
             + "需要绕路时由脚本按收益和风险判断，再调用collect_treasure。";
         if (goalOptions != null)
-            system += "\n遇到失败要在当前游戏内自行恢复。用回执的movement_trace辨认实际按键与位移，结合当前地形、血量和任务判断。"
+            system += "\n遇到失败要在当前游戏内自行恢复。先核对失败工具、回执和眼下的状态；导航回执有实测轨迹时，结合按键、位移、地形和血量判断。"
                 + "先执行可用的脱险或继续推进的动作；确需改策略时，后台准备同一节点的替代代码。"
                 + "通过act或mod_input试可观察验证的短段控制，也可换入口或绕路；用实时状态验证再续接原目标。"
                 + "已验证的DAG节点和工作流进度保持原样。若同样的做法已失败，按新的现场证据改变下一次尝试。";

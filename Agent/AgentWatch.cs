@@ -592,6 +592,14 @@ public sealed class AgentWatch
         return (JsonObject)value.DeepClone();
     }
 
+    internal JsonObject RequestActionRepair(string key, string reason, JsonObject evidence, string node)
+    {
+        if (string.IsNullOrWhiteSpace(key) || key.Length > 500)
+            throw new ArgumentException("恢复审阅需要稳定key。");
+        if (!seen.Add("action_repair:" + key)) return new JsonObject { ["status"] = "already_requested" };
+        return RequestForNode(reason, evidence, node, backgroundReview: true);
+    }
+
     internal JsonObject RequestTacticalReview(string key, string reason, JsonObject evidence, bool scriptReview = false)
     {
         if (string.IsNullOrWhiteSpace(key) || key.Length > 500 || string.IsNullOrWhiteSpace(reason)

@@ -5361,6 +5361,37 @@ static class ScriptTests
             && localReview["failure"]?["evidence"]?["movement_trace"]?["samples"]?[0]?[0]?.GetValue<int>() == 210,
             "local failure review lost evidence, masked the underlying failure, or replayed the navigation: " + localReview);
 
+        var tileRows = new JsonArray("###", "#.#");
+        var samples = new JsonArray(Enumerable.Range(0, 200).Select(tick => (JsonNode)new JsonArray(tick, 210, 12, 480)).ToArray());
+        var navEvidence = new JsonObject
+        {
+            ["error"] = "navigation_incomplete", ["reason"] = "local_oscillation", ["detail"] = new string('x', 12000),
+            ["terrain"] = new JsonObject { ["origin"] = new JsonArray(20, 30), ["rows"] = tileRows },
+            ["movement_trace"] = new JsonObject { ["columns"] = "tick,x,down_ticks,y", ["samples"] = samples }
+        };
+        var action = new JsonObject
+        {
+            ["handle"] = "original-route", ["tool"] = "run_script", ["status"] = "failed", ["attempt"] = 3,
+            ["args"] = new JsonObject { ["code"] = new string('x', 4000) },
+            ["result"] = new JsonObject { ["failure"] = new JsonObject { ["tool"] = "nav_to",
+                ["args"] = new JsonObject { ["x"] = 21, ["y"] = 30 }, ["evidence"] = navEvidence } }
+        };
+        var compact = AgentTools.RecoveryScriptFailure(action);
+        Check(compact.ToJsonString().Length < 6000 && compact["evidence_truncated"]?.GetValue<bool>() == true
+            && compact["script_action"]?["handle"]?.ToString() == "original-route"
+            && compact["tool"]?.ToString() == "nav_to" && compact["args"]?["y"]?.GetValue<int>() == 30
+            && JsonNode.DeepEquals(compact["result"]?["terrain"]?["rows"], tileRows)
+            && compact["result"]?["movement_trace"]?["samples"]?.AsArray().Last()?[0]?.GetValue<int>() == 199
+            && navEvidence["detail"]?.ToString().Length == 12000,
+            "recovery projection lost current route evidence or modified the original action: " + compact);
+        var boundedSkill = await AgentScript.Run("const failure=" + compact.ToJsonString(AgentTools.ModelJson)
+            + ";return skill('recover_navigation',0,failure);", 5, (_, _) => { },
+            (_, _, _) => throw new Exception("unsupported local recovery attempted input"),
+            _ => Task.CompletedTask, default, programs: new JsonArray(ScriptLibrary.Example("recover_navigation")));
+        Check(boundedSkill["ok"]?.GetValue<bool>() == true
+            && boundedSkill["value"]?["reason"]?.ToString() == "uncovered_failure",
+            "saved recovery could not pass its bounded failure into a skill: " + boundedSkill);
+
         int observations = 0;
         string reactionState = new JsonObject { ["payload"] = new string('x', 20000) }.ToJsonString();
         var sustained = await AgentScript.Run("on('tick',()=>{let n=0;for(let i=0;i<20;i++)n+=i;tool('get_state');return {handled:true,n};});return tool('nav_to');",
