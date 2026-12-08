@@ -351,7 +351,7 @@ public static class NavigationSurvival
         if (FallSafety.Immune(player) || player.gravDir != 1 || player.AnyExtraJumpUsable()
             || player.itemAnimation > 0 || player.itemTime > 0) return false;
         var projected = ProjectLanding(player, 60);
-        if (projected.Damage <= 0) return false;
+        if (!projected.Landed || projected.Damage <= 0) return false;
         float nextVelocity = System.Math.Min(player.velocity.Y + player.gravity, player.maxFallSpeed);
         float followingVelocity = System.Math.Min(nextVelocity + player.gravity, player.maxFallSpeed);
         int y = (int)System.Math.Ceiling((player.Bottom.Y + nextVelocity + followingVelocity) / 16);
@@ -428,8 +428,9 @@ public static class NavigationSurvival
             velocity.Y += player.gravity * player.gravDir;
             if (velocity.Y * player.gravDir > player.maxFallSpeed)
                 velocity.Y = player.maxFallSpeed * player.gravDir;
+            bool down = player.controlDown;
             var allowed = Collision.TileCollision(position, velocity, player.width, player.height,
-                false, false, (int)player.gravDir);
+                down, down, (int)player.gravDir);
             if (player.gravDir == 1 && (player.waterWalk || player.waterWalk2))
                 allowed = Collision.WaterCollision(position, allowed, player.width, player.height, player.controlDown, false, player.waterWalk);
             position += allowed;
