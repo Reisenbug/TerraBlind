@@ -147,6 +147,17 @@ static class RuntimeTests
                         && reviews[0]?["reported_evidence"]?["retreat_complete"]?.GetValue<bool>() == true,
                         "exhausted tactical budget discarded the deferred node's explicit recovery request: " + reviews.ToJsonString());
                     Console.WriteLine("PASS: deferred node recovery reaches the agent after tactical budget exhaustion");
+                    deferred.Clear();
+                    AgentTools.ExecutionContinuity = new JsonObject { ["current_node"] = "workshop",
+                        ["reason"] = "no_executable_action", ["before_first_action"] = false };
+                    await Call("task_policy", new JsonObject { ["operation"] = "set", ["expected_revision"] = 2,
+                        ["code"] = "on('tick',()=>({handled:true,agent_review:{key:'stalled',reason:'Choose another approach.'}}));" });
+                    idleReview = AgentTools.ReactWhileIdle(default);
+                    await PumpUntil(() => idleReview.IsCompleted);
+                    await idleReview;
+                    reviews = AgentTools.Watches.TakeScriptReviews();
+                    Check(reviews.Count == 1 && reviews[0]?["task_node"]?.ToString() == "workshop",
+                        "the scripted switch request was dropped while the goal was idle: " + reviews.ToJsonString());
                 }
                 finally
                 {

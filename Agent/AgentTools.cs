@@ -3418,11 +3418,14 @@ public static partial class AgentTools
                     string node = notice["task_node"]?.ToString();
                     string key = Text(request, "key"), reason = Text(request, "reason");
                     var evidence = request["evidence"] as JsonObject;
-                    if (node != null && (Text(notice, "kind") == "action_failed"
-                        || notice["execution"]?["tool"]?.ToString() == "idle" && RequiresContinuousGoal
-                        && node == Plan.CurrentNodeId && !Actions.HasPrimaryControl && !ControlSession.PrimaryActive
+                    bool blockedGoal = node != null && notice["execution"]?["tool"]?.ToString() == "idle"
+                        && RequiresContinuousGoal && node == Plan.CurrentNodeId
+                        && !Actions.HasPrimaryControl && !ControlSession.PrimaryActive
                         && Plan.Snapshot()["steps"].AsArray().FirstOrDefault(step => step["id"]?.ToString() == node) is JsonObject step
-                        && DeferredNode(step)))
+                        && (DeferredNode(step) || ExecutionContinuity?["reason"]?.ToString() == "no_executable_action"
+                            && ExecutionContinuity["current_node"]?.ToString() == node
+                            && ExecutionContinuity["before_first_action"]?.GetValue<bool>() == false);
+                    if (node != null && (Text(notice, "kind") == "action_failed" || blockedGoal))
                         return Watches.RequestActionRepair(key, reason, evidence, node);
                     return Watches.RequestTacticalReview(key, reason, evidence, scriptReview: true);
                 }, token);
