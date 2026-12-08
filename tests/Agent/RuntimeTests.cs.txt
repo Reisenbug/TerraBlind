@@ -3574,6 +3574,14 @@ static class RuntimeTests
             Check(huntingScene["candidates"].AsArray().Any(c => c["kind"]?.ToString() == "npc"
                 && c["distance"].GetValue<float>() > 40 && c["blocked_reason"] == null),
                 "active hunting filtered an observed enemy before attempting to approach");
+            observationArgs.Remove("source_area");
+            sources = JsonNode.Parse(await Execute(AgentTools.Execute("gather_observe", observationArgs, default)));
+            Check(sources["candidates"].AsArray().Single(c => c["kind"].ToString() == "npc" && c["who"].GetValue<int>() == 0)["blocked_reason"] == null,
+                "gather tool required optional pursuit to approach an explicitly requested source");
+            observationArgs["approach_observed_enemies"] = false;
+            sources = JsonNode.Parse(await Execute(AgentTools.Execute("gather_observe", observationArgs, default)));
+            Check(sources["candidates"].AsArray().Single(c => c["kind"].ToString() == "npc" && c["who"].GetValue<int>() == 0)["blocked_reason"]?.ToString() == "combat_out_of_range",
+                "gather tool ignored an explicit local-only request");
             Game.npc[0].position = nearbyPosition;
             bool clear = Terraria.Collision.Clear;
             try
