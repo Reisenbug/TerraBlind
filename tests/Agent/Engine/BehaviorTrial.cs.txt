@@ -22,8 +22,17 @@ namespace Engine;
 public sealed class HostedQueenProof : GlobalNPC
 {
     internal static int BotDamage, HumanDamage, ChakramDamage, Kills;
+    internal static bool SurfaceSpawn, SurfaceKill;
+    internal static bool SurfaceRequired => Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN_SURFACE") == "1";
 
     public override bool IsLoadingEnabled(Mod mod) => BehaviorTrial.HostedQueenRun;
+
+    public override void OnSpawn(NPC npc, IEntitySource source)
+    {
+        if (npc.type != NPCID.QueenBee || !SurfaceRequired || HostedBot.Player is not Player bot) return;
+        SurfaceSpawn = bot.ZoneJungle && bot.ZoneOverworldHeight;
+        Console.WriteLine($"HOSTED_QUEEN_SURFACE_SPAWN tick={Main.GameUpdateCount} valid={SurfaceSpawn} bot_pos={bot.Center / 16f}");
+    }
 
     public override void OnHitByProjectile(NPC npc, Projectile projectile, NPC.HitInfo hit, int damageDone)
     {
@@ -48,7 +57,9 @@ public sealed class HostedQueenProof : GlobalNPC
 
     public override void OnKill(NPC npc)
     {
-        if (npc.type == NPCID.QueenBee) Kills++;
+        if (npc.type != NPCID.QueenBee) return;
+        Kills++;
+        SurfaceKill = HostedBot.Player is { ZoneJungle: true, ZoneOverworldHeight: true };
     }
 }
 
@@ -7943,7 +7954,8 @@ public sealed partial class BehaviorTrial : ModSystem
         int deathsBeforeFight = await OnMain(() =>
         {
             var bot = setup.Bot;
-            HostedQueenDeathGate.Armed = !freshProgression && !acceptance;
+            HostedQueenDeathGate.Armed = !freshProgression && !acceptance
+                || Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN_FIRST_DEATH") == "1";
             if (Environment.GetEnvironmentVariable("TB_BOSS_INPUT_TRACE") == "1") DiagLog.Trace = true;
             if (combatOnly)
             {
@@ -8017,7 +8029,9 @@ public sealed partial class BehaviorTrial : ModSystem
             {
                 bool hasPausedWork = (bool)typeof(NativeAgent).GetMethod("HasPausedHostedWork", HiddenStatic)
                     .Invoke(null, new object[] { bot });
-                NativeAgent.Submit(hasPausedWork ? "resume" : "/goal resume");
+                bool replan = !string.IsNullOrWhiteSpace(HostedAcceptanceGoal)
+                    && Environment.GetEnvironmentVariable("TB_HOSTED_ACCEPTANCE_REPLAN") == "1";
+                NativeAgent.Submit(replan ? "/goal " + HostedAcceptanceGoal : hasPausedWork ? "resume" : "/goal resume");
                 if (NativeAgent.Status != "queued")
                     throw new InvalidOperationException("saved acceptance goal was not queued");
             }
@@ -8055,6 +8069,7 @@ public sealed partial class BehaviorTrial : ModSystem
                     ["queen_alive"] = NPC.AnyNPCs(NPCID.QueenBee), ["queen_defeated"] = NPC.downedQueenBee,
                     ["active_queens"] = Main.npc.Count(npc => npc.active && npc.type == NPCID.QueenBee),
                     ["native_queen_kills"] = HostedQueenProof.Kills, ["bot_damage"] = HostedQueenProof.BotDamage,
+                    ["surface_spawn"] = HostedQueenProof.SurfaceSpawn, ["surface_kill"] = HostedQueenProof.SurfaceKill,
                     ["human_damage"] = HostedQueenProof.HumanDamage, ["chakram_damage"] = HostedQueenProof.ChakramDamage,
                     ["weapon_uses"] = HostedQueenWeaponTrace.Uses, ["first_use_tick"] = HostedQueenWeaponTrace.FirstUseTick,
                     ["last_use_tick"] = HostedQueenWeaponTrace.LastUseTick, ["widest_use_gap_ticks"] = HostedQueenWeaponTrace.WidestGapTicks,
@@ -8065,8 +8080,10 @@ public sealed partial class BehaviorTrial : ModSystem
                 journal.WriteLine(report.ToJsonString());
                 if (combatOnly && report["active_queens"].GetValue<int>() > 1)
                     throw new InvalidOperationException("expected a single Queen Bee in the combat-only trial: " + report.ToJsonString());
-                if (!freshProgression && !acceptance && (report["dead"].GetValue<bool>() || report["deaths"].GetValue<int>() > deathsBeforeFight))
+                if (HostedQueenDeathGate.Armed && (report["dead"].GetValue<bool>() || report["deaths"].GetValue<int>() > deathsBeforeFight))
                     throw new InvalidOperationException("bot died in Queen Bee trial: " + report.ToJsonString());
+                if (HostedQueenProof.SurfaceRequired && report["queen_alive"].GetValue<bool>() && !HostedQueenProof.SurfaceSpawn)
+                    throw new InvalidOperationException("Queen Bee fight started outside the surface Jungle: " + report.ToJsonString());
                 if (requireContinuousAction && report["action_frame_audit"]?["gaps_over_2s"]?.GetValue<int>() != 0)
                     throw new InvalidOperationException("continuity audit missing or action pause exceeded two seconds: " + report.ToJsonString());
                 if (maximumLongGapMs >= 0 && report["action_frame_audit"]?["long_gaps_total_ms"] is not JsonValue)
@@ -8080,6 +8097,8 @@ public sealed partial class BehaviorTrial : ModSystem
                     && (!acceptance || HostedQueenProof.BotDamage > 0 && report["permanent_hp"].GetValue<int>() >= 300
                         && state["task_plan"]?["status"]?.ToString() == "completed"))
                 {
+                    if (HostedQueenProof.SurfaceRequired && !HostedQueenProof.SurfaceKill)
+                        throw new InvalidOperationException("Queen Bee was defeated outside the surface Jungle: " + report.ToJsonString());
                     File.WriteAllText(Path.Combine(Main.SavePath, "hosted-queen-result.json"), report.ToJsonString());
                     Console.WriteLine("HOSTED_QUEEN_PASS " + report.ToJsonString());
                     return;
