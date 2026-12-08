@@ -961,9 +961,24 @@ public sealed partial class BehaviorTrial : ModSystem
         }.ToJsonString());
     }
 
-    async Task RecordedPillarNavigation(bool local)
+    async Task RecordedPillarNavigation(bool local, string inputPath)
     {
+        JsonObject[] replay = null;
         var origin = new Vector2(35179.44f, 4374f);
+        if (inputPath != null)
+        {
+            var recorded = File.ReadLines(inputPath).Select(line => JsonNode.Parse(line).AsObject()).ToArray();
+            string[] controls = { "left", "right", "up", "down", "jump", "use" };
+            int first = Array.FindIndex(recorded, frame => controls.Any(key => frame[key].GetValue<bool>()));
+            if (first < 1) throw new InvalidOperationException("the recorded pillar inputs require a frame before movement");
+            var start = recorded[first - 1]["pos"].AsArray();
+            origin = new Vector2(start[0].GetValue<float>(), start[1].GetValue<float>());
+            replay = recorded[first..];
+            uint firstTick = replay[0]["tick"].GetValue<uint>();
+            if (replay.Where((frame, index) => frame["tick"].GetValue<uint>() != firstTick + index
+                || frame["item"].GetValue<int>() != ItemID.WoodPlatform).Any())
+                throw new InvalidOperationException("the pillar replay requires contiguous frames with the original platform equipped");
+        }
         var target = local ? (X: 2220, Y: 238) : (X: 3028, Y: 287);
         const int left = 2150, top = 225, width = 111, height = 61;
         const int crossingX = 2215, crossingY = 240;
@@ -972,6 +987,9 @@ public sealed partial class BehaviorTrial : ModSystem
         var samples = new JsonArray();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(28));
         using var route = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
+        var replayDone = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int replayIndex = -1;
+        uint? lastReplayTick = null;
         long crossedTick = -1;
         var elapsed = Stopwatch.StartNew();
         double crossedMs = -1;
@@ -982,22 +1000,44 @@ public sealed partial class BehaviorTrial : ModSystem
                 throw new InvalidOperationException("the recorded pillar trial requires the original unobstructed start");
             NativeAgent.Stop(); Halt.All(); AgentTools.NewTask(); MazeWand.InvalidateField();
             Manual.On = Combat.Enabled = Dodge.Enabled = false;
-            Config.I.AgentEnabled = true;
+            Config.I.AgentEnabled = replay == null;
             Config.I.AgentFreezeWhileThinking = false;
             Main.playerInventory = false;
             Main.FrameSkipMode = Terraria.Enums.FrameSkipMode.On;
             player.inventory[1].SetDefaults(ItemID.CopperPickaxe);
             player.inventory[3] = new Item(ItemID.Wood, 9999);
             player.inventory[4] = new Item(ItemID.WoodPlatform, 999);
-            player.selectedItem = 1;
+            player.selectedItem = replay == null ? 1 : 4;
             player.position = origin;
             player.velocity = Vector2.Zero;
             player.fallStart = player.fallStart2 = (int)(origin.Y / 16f);
             player.AddBuff(BuffID.Shine, 36000, quiet: true);
             for (int x = 0; x < width; x++)
             for (int y = 0; y < height; y++) before[x, y] = TileType(left + x, top + y);
+            if (replay != null) BoundaryInputPlayer.Drive = p =>
+            {
+                uint tick = Main.GameUpdateCount;
+                if (tick != lastReplayTick)
+                {
+                    replayIndex++;
+                    lastReplayTick = tick;
+                }
+                if (replayIndex >= replay.Length) return;
+                var frame = replay[replayIndex];
+                p.controlLeft = frame["left"].GetValue<bool>();
+                p.controlRight = frame["right"].GetValue<bool>();
+                p.controlUp = frame["up"].GetValue<bool>();
+                p.controlDown = frame["down"].GetValue<bool>();
+                p.controlJump = frame["jump"].GetValue<bool>();
+                p.controlUseItem = frame["use"].GetValue<bool>();
+                if (!p.controlUseItem) return;
+                var aim = frame["aim"].AsArray();
+                Cursor.AimPx(aim[0].GetValue<float>(), aim[1].GetValue<float>());
+                p.delayUseItem = p.mouseInterface = false;
+            };
             sampleAirPocket = () =>
             {
+                if (replay != null && replayIndex == replay.Length - 1) replayDone.TrySetResult(true);
                 bool crossed = crossedTick < 0 && !player.dead
                     && player.Center.X >= crossingX * 16 && player.Center.Y <= crossingY * 16;
                 if (crossed || Main.GameUpdateCount % 12 == 0)
@@ -1008,7 +1048,7 @@ public sealed partial class BehaviorTrial : ModSystem
                 if (!crossed) return;
                 crossedTick = Main.GameUpdateCount;
                 crossedMs = elapsed.Elapsed.TotalMilliseconds;
-                if (!local) route.Cancel();
+                if (!local && replay == null) route.Cancel();
             };
             elapsed.Restart();
             Console.WriteLine($"RECORDED_PILLAR_START seed={Main.ActiveWorldFileData.SeedText} pos={player.position} target={target}");
@@ -1017,18 +1057,26 @@ public sealed partial class BehaviorTrial : ModSystem
         JsonObject result;
         try
         {
-            result = JsonNode.Parse(await AgentTools.Execute("nav_to", new JsonObject
-            { ["x"] = target.X, ["y"] = target.Y, ["mode"] = "travel" }, route.Token)).AsObject();
+            if (replay == null)
+                result = JsonNode.Parse(await AgentTools.Execute("nav_to", new JsonObject
+                { ["x"] = target.X, ["y"] = target.Y, ["mode"] = "travel" }, route.Token)).AsObject();
+            else
+            {
+                await replayDone.Task.WaitAsync(route.Token);
+                result = new JsonObject { ["outcome"] = "input_replayed", ["input_frames"] = replay.Length };
+            }
         }
         catch (OperationCanceledException) when (route.IsCancellationRequested)
         { result = new JsonObject { ["outcome"] = crossedTick >= 0 ? "crossed" : "timeout" }; }
         var report = await OnMain(() =>
         {
             sampleAirPocket = null;
+            if (replay != null) BoundaryInputPlayer.Drive = null;
             var player = Main.LocalPlayer;
             string stop = RecedingNav.LastStop;
             if (RecedingNav.Active) RecedingNav.Stop();
             int mined = 0, minedSolid = 0, placed = 0;
+            var platforms = new JsonArray();
             for (int x = 0; x < width; x++)
             for (int y = 0; y < height; y++)
             {
@@ -1040,6 +1088,7 @@ public sealed partial class BehaviorTrial : ModSystem
                     if (Main.tileSolid[before[x, y]] && !Main.tileSolidTop[before[x, y]]) minedSolid++;
                 }
                 if (after >= 0) placed++;
+                if (after == TileID.Platforms) platforms.Add(new JsonArray(left + x, top + y));
             }
             return new JsonObject { ["crossed"] = crossedTick >= 0, ["crossed_ms"] = crossedMs,
                 ["crossed_ticks"] = crossedTick < 0 ? -1 : crossedTick - startTick,
@@ -1047,15 +1096,26 @@ public sealed partial class BehaviorTrial : ModSystem
                 ["stop"] = stop, ["position"] = new JsonArray(player.position.X, player.position.Y),
                 ["terrain_region"] = new JsonArray(left, top, width, height),
                 ["mined"] = mined, ["mined_solid"] = minedSolid, ["placed"] = placed,
-                ["platform_used"] = 999 - player.CountItem(ItemID.WoodPlatform),
+                ["platform_used"] = 999 - player.CountItem(ItemID.WoodPlatform), ["platform_tiles"] = platforms,
+                ["input_replay"] = replay != null,
                 ["dead"] = player.dead, ["result"] = result, ["samples"] = samples };
         });
         File.WriteAllText(Path.Combine(Main.SavePath, "recorded-pillar.json"), report.ToJsonString());
         Console.WriteLine($"RECORDED_PILLAR crossed={report["crossed"]} ticks={report["crossed_ticks"]} mined={report["mined"]} placed={report["placed"]} stop={report["stop"]}");
         if (!report["crossed"].GetValue<bool>() || report["dead"].GetValue<bool>())
             throw new InvalidOperationException("recorded pillar navigation did not cross alive");
+        if (replay != null && (report["platform_used"].GetValue<int>() == 0 || report["platform_tiles"].AsArray().Count == 0))
+            throw new InvalidOperationException("the replay did not consume and place a platform");
         if (!local && report["mined_solid"].GetValue<int>() != 0)
             throw new InvalidOperationException("recorded pillar navigation excavated the obstacle instead of taking the open route");
+        if (!local && replay == null)
+        {
+            var newPlatforms = report["platform_tiles"].AsArray()
+                .Select(tile => (X: (int)tile[0], Y: (int)tile[1])).ToHashSet();
+            if (newPlatforms.Any(tile => newPlatforms.Contains((tile.X, tile.Y + 1))
+                && newPlatforms.Contains((tile.X, tile.Y + 2))))
+                throw new InvalidOperationException("recorded pillar navigation stacked platforms instead of making spaced footholds");
+        }
     }
 
     async Task PassingCrystalTrial()
@@ -1216,7 +1276,7 @@ public sealed partial class BehaviorTrial : ModSystem
     {
         string pillar = Environment.GetEnvironmentVariable("TB_RECORDED_PILLAR");
         if (pillar is "1" or "local")
-        { await RecordedPillarNavigation(pillar == "local"); return; }
+        { await RecordedPillarNavigation(pillar == "local", Environment.GetEnvironmentVariable("TB_RECORDED_PILLAR_INPUT")); return; }
         if (Environment.GetEnvironmentVariable("TB_CAVE_SEAL_PROBE") == "1") { await CaveSealTrial(); return; }
         if (Environment.GetEnvironmentVariable("TB_CRYSTAL_DAG_HANDOFF") == "1") { await FrameResourceTrial(); return; }
         if (Environment.GetEnvironmentVariable("TB_THINKING_PAUSE_TRIAL") == "1"

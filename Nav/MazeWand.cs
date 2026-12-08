@@ -759,7 +759,7 @@ namespace TerraBlind
         const int DropProbe = 24;   // 比一次自由落体够用的深度;探太深每格都做会拖垮 110 万格的场
 
         // 放得住吗。【判据跟着料走】:
-        //   平台 -> PlatformAnchor:本格背景墙,或四邻背景墙/可附着方块
+        //   平台 -> PlatformAnchor:原版还允许借周围有前景图格的地方落台。
         //   方块 -> BlockAnchor:只认【四邻】的实心,背景墙【也认】(严格在邻域,不在墙)
         public static bool AnchorFor(int x, int y)
             => !IsLava(x, y) && PlatformAnchor(x, y);
@@ -788,7 +788,15 @@ namespace TerraBlind
             return false;
         }
 
-        public static bool PlatformAnchor(int x, int y) => VanillaTerrainPlan.HasPlatformAnchor(x, y);
+        public static bool PlatformAnchor(int x, int y)
+        {
+            if (!WorldGen.InWorld(x, y, 1)) return false;
+            if (VanillaTerrainPlan.HasPlatformAnchor(x, y)) return true;
+            for (int nx = x - 1; nx <= x + 1; nx++)
+                for (int ny = y - 1; ny <= y + 1; ny++)
+                    if (Main.tile[nx, ny].HasTile) return true;
+            return false;
+        }
 
         // 3 body rows of column c are open at stand height cy (feet row keeps the slope/half footing exemption)
         static bool ColumnOpen(int c, int cy)

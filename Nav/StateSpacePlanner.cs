@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
@@ -1026,6 +1027,14 @@ namespace TerraBlind
                     anyVertJumpPlace = true;
                     yield return (jp.Value.node, jp.Value.frames, jp.Value.frames.Count + JumpPlaceCost, false, null);
                 }
+                if (MazeWand.UsesOpenSurface(ctx.DistField))
+                    foreach (int offset in new[] { -1, 1 })
+                    {
+                        var jp = JumpPlace(ctx, cur, offset, BuildHoldOptions()[^1], ph, platformTile, ccx + offset);
+                        if (!jp.HasValue || ccy - StandCell(jp.Value.node.Px, jp.Value.node.Py).cy < VertPlaceMinRise) continue;
+                        anyVertJumpPlace = true;
+                        yield return (jp.Value.node, jp.Value.frames, jp.Value.frames.Count + JumpPlaceCost, false, null);
+                    }
                 if (!anyVertJumpPlace)
                     foreach (int dir in new[] { -1, 1 })
                     {
@@ -1251,6 +1260,67 @@ namespace TerraBlind
                     && crossing.frames.Count < timeLeft && AtBank(crossing.node)
                     && Safe(anchor.Value, crossing.node, crossing.frames)) return true;
             return false;
+        }
+
+        static int ClimbLead(PlanCtx ctx, SSNode start, PhysicsSimulator.Params ph, float gx, float gy,
+            int platformTile, List<(SSNode node, List<PhysicsSimulator.ControlInput> frames)> leads, int original)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var origin = StandCell(start.Px, start.Py);
+            var beam = new List<(SSNode node, List<(int, int)> placed, int ticks, int lead, float score)>();
+            int winner = original;
+            float best = float.PositiveInfinity;
+            for (int i = 0; i < leads.Count; i++)
+                Observe(start, leads[i].node, leads[i].frames, null, 0, i, beam);
+            var holds = BuildHoldOptions();
+            for (int depth = 0; depth < 3 && beam.Count > 0; depth++)
+            {
+                var next = new List<(SSNode, List<(int, int)>, int, int, float)>();
+                var seen = new HashSet<(int, int, int)>();
+                foreach (var state in beam.OrderBy(state => state.score))
+                {
+                    if (clock.Elapsed.TotalMilliseconds >= 12 || seen.Count >= 6) break;
+                    using var terrain = new PhysicsSimulator.PlatformPreview(state.placed);
+                    var cell = StandCell(state.node.Px, state.node.Py);
+                    if (!seen.Add((cell.cx, cell.cy, Math.Sign(state.node.Vx)))) continue;
+                    foreach (var edge in Expand(ctx, state.node, ph, gx, gy, holds, platformTile, false))
+                        Observe(state.node, edge.next, edge.frames, state.placed, state.ticks, state.lead, next);
+                }
+                beam = next;
+            }
+            DiagLog.Trc($"[recede-climb-lookahead] from={origin} chosen={winner} original={original} ms={clock.Elapsed.TotalMilliseconds:0.##}");
+            return winner;
+
+            void Observe(SSNode from, SSNode to, List<PhysicsSimulator.ControlInput> frames, List<(int, int)> prior,
+                int ticks, int lead, List<(SSNode, List<(int, int)>, int, int, float)> list)
+            {
+                if (!to.Grounded || frames is not { Count: > 0 } || frames[0].Grapple.HasValue) return;
+                var placement = frames.Find(frame => frame.Place);
+                var placed = prior;
+                if (placement.Place)
+                {
+                    if (!frames.Exists(frame => frame.Jump) || to.Py >= from.Py) return;
+                    int supportRow = (int)((to.Py + PhysicsSimulator.PlayerH) / 16f);
+                    if (supportRow != placement.PlaceCy || to.Px + PhysicsSimulator.PlayerW <= placement.PlaceCx * 16
+                        || to.Px >= (placement.PlaceCx + 1) * 16) return;
+                    placed = prior == null ? new List<(int, int)>() : new(prior);
+                    placed.Add((placement.PlaceCx, placement.PlaceCy));
+                }
+                using var terrain = new PhysicsSimulator.PlatformPreview(placed);
+                var cell = StandCell(to.Px, to.Py);
+                if (cell.cy > origin.cy || cell == StandCell(from.Px, from.Py)
+                    || !ctx.DistField.TryGetValue(cell, out int h)
+                    || !FallSafety.SafeTrajectory(ctx.GrapplePlayer, new Vector2(from.Px, from.Py), frames)) return;
+                ticks += frames.Count;
+                float effort = (ticks + (placed?.Count ?? 0) * JumpPlaceCost) * DigFramesToH;
+                float score = h + effort;
+                list.Add((to, placed, ticks, lead, score));
+                if (cell.cy < origin.cy && score < best)
+                {
+                    best = score;
+                    winner = lead;
+                }
+            }
         }
 
         const int ChasmProbeDepth = 6;   // a column with no landing within this many rows below the stance is a chasm ledge (≈ max jump-back-out height)
@@ -1648,7 +1718,7 @@ namespace TerraBlind
         }
 
         static (SSNode node, List<PhysicsSimulator.ControlInput> frames)? JumpPlace(
-            PlanCtx ctx, SSNode cur, int dir, int hold, PhysicsSimulator.Params ph, int platformTile)
+            PlanCtx ctx, SSNode cur, int dir, int hold, PhysicsSimulator.Params ph, int platformTile, int? aimColumn = null)
         {
             if (hold == 0) return null; // need to leave the ground
 
@@ -1666,7 +1736,17 @@ namespace TerraBlind
             // the apex blocks the ascent / can't be reached. simulate the free arc, track the apex foot cell.
             int apexFootCx = int.MinValue, apexFootCy = 0;
             float minPy = float.MaxValue;
-            for (int f = 0; f < MaxSegFrames; f++)
+            float? aimPx = aimColumn * 16f + 8f - PhysicsSimulator.PlayerW / 2f;
+            if (aimPx.HasValue)
+            {
+                var arc = SimulateSegment(cur, dir, hold, ph, landingPx: aimPx);
+                if (!arc.HasValue) return null;
+                var apex = arc.Value.frames.MinBy(frame => frame.Py);
+                minPy = apex.Py;
+                apexFootCy = (int)((minPy + PhysicsSimulator.PlayerH) / 16f);
+                apexFootCx = aimColumn.Value;
+            }
+            else for (int f = 0; f < MaxSegFrames; f++)
             {
                 var input = new PhysicsSimulator.ControlInput { Right = dir > 0, Left = dir < 0, Jump = f < hold };
                 s = PhysicsSimulator.Step(s, input, ph);
@@ -1680,28 +1760,29 @@ namespace TerraBlind
             }
             if (apexFootCx == int.MinValue) { ctx.JpNoSpot++; return null; }
 
-            // 从弧顶脚下【那一格的下面】往下扫(平台放在弧顶脚所在格接不住人,人会穿过去掉回原地)。
+            // 从弧顶脚底能落上的最高一行开始，再试较低的落脚点。
             // 列的顺序:弧顶列优先,再左右邻列。斜坡上能锚住的格通常偏向坡面一列,只扫自己那列会一无所获。
             int startFootCy = (int)((cur.Py + PhysicsSimulator.PlayerH) / 16f);
             int placeCx = int.MinValue, placeCy = 0;
             int spots = 0, simulated = 0, rising = 0, brakedCount = 0;
             (SSNode node, List<PhysicsSimulator.ControlInput> frames)? seg = null;
-            foreach (int pcxTry in new[] { apexFootCx, apexFootCx + 1, apexFootCx - 1 })
+            int firstRow = (int)MathF.Ceiling((minPy + PhysicsSimulator.PlayerH) / 16f);
+            foreach (int pcxTry in aimColumn.HasValue ? new[] { apexFootCx } : new[] { apexFootCx, apexFootCx + 1, apexFootCx - 1 })
             {
-                for (int py = apexFootCy + 1; py <= apexFootCy + PlatformMaxDropTiles; py++)
+                for (int py = firstRow; py <= apexFootCy + PlatformMaxDropTiles; py++)
                 {
                     if (!CanPlaceReal(pcxTry, py)) continue;
                     if (!ClearOfBody(minPy, pcxTry, py)) continue;
                     spots++;
-                    var trySeg = SimulateWithPlatform(cur, dir, hold, ph, pcxTry, py, platformTile);
+                    using var preview = new PhysicsSimulator.PlatformPreview(new[] { (pcxTry, py) });
+                    var trySeg = SimulateSegment(cur, dir, hold, ph, landingPx: aimPx);
                     if (!trySeg.HasValue || !trySeg.Value.node.Grounded) continue;
                     simulated++;
                     int landFc = (int)((trySeg.Value.node.Py + PhysicsSimulator.PlayerH) / 16f);
                     if (landFc >= startFootCy) continue; // landed at/below start = fell back, not a rise
                     rising++;
-                    using var preview = new PhysicsSimulator.PlatformPreview(new[] { (pcxTry, py) });
                     var braked = AppendBrake(trySeg.Value.node, trySeg.Value.frames, ph);
-                    if (!braked.HasValue && dir != 0)
+                    if (!braked.HasValue && dir != 0 && !aimPx.HasValue)
                     {
                         var aimed = SimulateSegment(cur, dir, hold, ph, pcxTry * 16f + 8f - PhysicsSimulator.PlayerW / 2f);
                         if (aimed.HasValue && aimed.Value.node.Grounded
@@ -1845,7 +1926,7 @@ namespace TerraBlind
             var t = Main.tile[wx, wy];
             if (t.HasTile && !Main.tileCut[t.TileType]) return false;
             if (Predicates.IsLava(wx, wy)) return false;
-            return VanillaTerrainPlan.HasPlatformAnchor(wx, wy)
+            return MazeWand.PlatformAnchor(wx, wy)
                 || PhysicsSimulator.PreviewPlatform(wx - 1, wy) || PhysicsSimulator.PreviewPlatform(wx + 1, wy)
                 || PhysicsSimulator.PreviewPlatform(wx, wy - 1) || PhysicsSimulator.PreviewPlatform(wx, wy + 1);
         }
@@ -3585,6 +3666,24 @@ namespace TerraBlind
                 int chosen = AgentNavigationIntent.Select(goalWx, goalWy, tactical, baseline);
                 if (chosen >= 0 && jigglePool[chosen].cell != shuttleReturn)
                 { var c = jigglePool[chosen]; best = c.edge; bestCell = c.cell; bestTotal = c.total; }
+            }
+            if (best != null && MazeWand.UsesOpenSurface(field) && platformTile >= 0 && bestCell.Item2 < curCy
+                && (best.Value.pillar || best.Value.frames?.Exists(frame => frame.Place) == true)
+                && !Commitment.Active && !RiskLayer.Enabled && projectilePressure.Source == null
+                && AgentNavigationIntent.RevisionFor(goalWx, goalWy) == 0)
+            {
+                var climbing = jigglePool.Where(candidate => candidate.cell.Item2 <= curCy && candidate.edge.frames is { Count: > 0 })
+                    .GroupBy(candidate => (candidate.cell, candidate.edge.frames.Exists(frame => frame.Place)))
+                    .Select(group => group.OrderBy(candidate => candidate.total).First()).ToList();
+                int original = climbing.FindIndex(candidate => candidate.edge.Equals(best.Value));
+                int lead = ClimbLead(ctx, cur, ph, gx, gy, platformTile,
+                    climbing.Select(candidate => (candidate.edge.node, candidate.edge.frames)).ToList(), original);
+                if (lead >= 0 && lead != original)
+                {
+                    best = climbing[lead].edge;
+                    bestCell = climbing[lead].cell;
+                    bestTotal = climbing[lead].total;
+                }
             }
             if (_visited.Add((curCx, curCy))) _visitedQ.Enqueue((curCx, curCy));
             while (_visitedQ.Count > VisitedLen) _visited.Remove(_visitedQ.Dequeue());
