@@ -64,6 +64,24 @@ public sealed class HostedQueenShotTrace : GlobalProjectile
     }
 }
 
+public sealed class HostedQueenWeaponTrace : GlobalItem
+{
+    internal static int Uses, FirstUseTick, LastUseTick, WidestGapTicks;
+    public override bool IsLoadingEnabled(Mod mod) => BehaviorTrial.HostedQueenRun
+        && Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN_WEAPON") != null;
+
+    public override void UseAnimation(Item item, Player player)
+    {
+        if (player != HostedBot.Player || item.type != CombatLoadout.PreferredType || !NPC.AnyNPCs(NPCID.QueenBee)) return;
+        int tick = (int)Main.GameUpdateCount;
+        if (Uses == 0) FirstUseTick = tick;
+        else WidestGapTicks = Math.Max(WidestGapTicks, tick - LastUseTick);
+        Uses++;
+        LastUseTick = tick;
+        Console.WriteLine($"HOSTED_QUEEN_WEAPON_USE tick={tick} item={item.type} use_time={item.useTime} use_animation={item.useAnimation}");
+    }
+}
+
 public sealed class HostedQueenDeathGate : ModPlayer
 {
     internal static bool Armed;
@@ -95,6 +113,8 @@ public sealed class HostedQueenDeathGate : ModPlayer
             ["tick"] = Main.GameUpdateCount,
             ["bot"] = Player.whoAmI,
             ["npc_index"] = source.SourceNPCIndex,
+            ["bot_damage"] = HostedQueenProof.BotDamage,
+            ["weapon_uses"] = HostedQueenWeaponTrace.Uses,
             ["x"] = Player.Center.X / 16f,
             ["y"] = Player.Center.Y / 16f
         };
@@ -712,7 +732,8 @@ public sealed partial class BehaviorTrial : ModSystem
             return;
         }
         Main.musicVolume = 0;
-        if (string.IsNullOrWhiteSpace(HostedAcceptanceGoal)) Main.soundVolume = Main.ambientVolume = 0;
+        if (string.IsNullOrWhiteSpace(HostedAcceptanceGoal)
+            && Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN_WEAPON") == null) Main.soundVolume = Main.ambientVolume = 0;
         Main.autoPause = false;
         while (queue.TryDequeue(out var work)) work();
         if (Main.gameMenu || !Main.LocalPlayer.active) return;
@@ -7674,6 +7695,7 @@ public sealed partial class BehaviorTrial : ModSystem
         bool acceptance = acceptanceResume || !string.IsNullOrWhiteSpace(HostedAcceptanceGoal);
         bool freshProgression = Environment.GetEnvironmentVariable("TB_HOSTED_FRESH_PROGRESSION") == "1";
         bool combatOnly = Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN_COMBAT_ONLY") == "1";
+        string comparisonWeapon = Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN_WEAPON");
         bool coverHoney = combatOnly && Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN_SOLID_COVER") == "1";
         if (acceptanceResume && (freshProgression || combatOnly))
             throw new InvalidOperationException("acceptance resume requires the original goal and world state");
@@ -7925,8 +7947,30 @@ public sealed partial class BehaviorTrial : ModSystem
             if (Environment.GetEnvironmentVariable("TB_BOSS_INPUT_TRACE") == "1") DiagLog.Trace = true;
             if (combatOnly)
             {
-                if (!setup.Resumed || bot.dead || bot.ConsumedLifeCrystals < 10 || bot.CountItem(ItemID.ThornChakram) == 0)
+                if (!setup.Resumed || bot.ConsumedLifeCrystals < 10
+                    || comparisonWeapon == null && (bot.dead || bot.CountItem(ItemID.ThornChakram) == 0))
                     throw new InvalidOperationException("combat-only trial requires the prepared hive checkpoint");
+                int weapon = ItemID.ThornChakram;
+                if (comparisonWeapon != null)
+                {
+                    if (!ItemID.Search.TryGetId(comparisonWeapon, out weapon))
+                        throw new InvalidOperationException("unknown comparison weapon: " + comparisonWeapon);
+                    int slot = Array.FindIndex(bot.inventory, item => item.type == ItemID.GoldBow);
+                    if (slot < 0) throw new InvalidOperationException("comparison requires the saved Gold Bow");
+                    bot.inventory[slot] = new Item(weapon);
+                    bot.selectedItem = slot;
+                    // The recorded first live combat position for this checkpoint.
+                    var position = new Vector2(3005.4978f * 16 - bot.width / 2f, 378.6875f * 16 - bot.height / 2f);
+                    if (Collision.SolidCollision(position, bot.width, bot.height))
+                        throw new InvalidOperationException("the recorded combat start is now obstructed");
+                    bot.Teleport(position);
+                    bot.velocity = Vector2.Zero;
+                    bot.dead = false;
+                    bot.respawnTimer = 0;
+                    bot.statLife = bot.statLifeMax2;
+                    bot.AddBuff(BuffID.Shine, 120, quiet: true);
+                    Console.WriteLine($"HOSTED_QUEEN_WEAPON_COMPARISON weapon={weapon} slot={slot} start={position} hp={bot.statLife}");
+                }
                 if (coverHoney)
                 {
                     int startX = (int)(bot.Center.X / 16f), startY = (int)(bot.Bottom.Y / 16f);
@@ -7962,7 +8006,7 @@ public sealed partial class BehaviorTrial : ModSystem
                     typeof(HostedBot).GetMethod("RunAsActor", HiddenStatic, null,
                         new[] { typeof(Player), typeof(Action) }, null)
                         .Invoke(null, new object[] { bot, (Action)(() => Main.playerInventory = false) });
-                    CombatLoadout.PreferredType = ItemID.ThornChakram;
+                    CombatLoadout.PreferredType = weapon;
                     Dodge.MovementReserveScale = .25f;
                     Dodge.Enabled = Combat.Enabled = true;
                     Console.WriteLine("HOSTED_QUEEN_JEV_ONLY no_codex_goal=true");
@@ -8012,6 +8056,8 @@ public sealed partial class BehaviorTrial : ModSystem
                     ["active_queens"] = Main.npc.Count(npc => npc.active && npc.type == NPCID.QueenBee),
                     ["native_queen_kills"] = HostedQueenProof.Kills, ["bot_damage"] = HostedQueenProof.BotDamage,
                     ["human_damage"] = HostedQueenProof.HumanDamage, ["chakram_damage"] = HostedQueenProof.ChakramDamage,
+                    ["weapon_uses"] = HostedQueenWeaponTrace.Uses, ["first_use_tick"] = HostedQueenWeaponTrace.FirstUseTick,
+                    ["last_use_tick"] = HostedQueenWeaponTrace.LastUseTick, ["widest_use_gap_ticks"] = HostedQueenWeaponTrace.WidestGapTicks,
                     ["nav"] = RecedingNav.Active, ["nav_reason"] = RecedingNav.LastStop,
                     ["plan"] = state["task_plan"]?["status"]?.DeepClone(),
                     ["continuity"] = state["execution_continuity"]?.DeepClone(), ["action_frame_audit"] = state["action_frame_audit"]?.DeepClone()
