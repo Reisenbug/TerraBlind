@@ -20,6 +20,18 @@ internal sealed class NavigationCycleGuard
     internal bool TryGetBlockedContext((int, int) from, (int, int) target, out int context)
         => blocked.TryGetValue(new Edge(from, target), out context);
 
+    internal void Reject((int, int) from, (int, int) target, int context)
+        => RememberBlocked(new Edge(from, target), context);
+
+    void RememberBlocked(Edge edge, int context)
+    {
+        blocked[edge] = context;
+        if (blocked.Count <= 512) return;
+        using var oldest = blocked.Keys.GetEnumerator();
+        oldest.MoveNext();
+        blocked.Remove(oldest.Current);
+    }
+
     internal bool Landed((int, int) from, (int, int) target, (int, int) landing, int context)
     {
         if (path.Count > 0 && path[^1].Landing != from) path.Clear();
@@ -28,14 +40,8 @@ internal sealed class NavigationCycleGuard
         int repeated = path.FindLastIndex(step => step.Edge.From == landing);
         if (repeated >= 0)
         {
-            for (int i = repeated; i < path.Count; i++) blocked[path[i].Edge] = path[i].Context;
-            blocked[edge] = context;
-            while (blocked.Count > 512)
-            {
-                using var oldest = blocked.Keys.GetEnumerator();
-                oldest.MoveNext();
-                blocked.Remove(oldest.Current);
-            }
+            for (int i = repeated; i < path.Count; i++) RememberBlocked(path[i].Edge, path[i].Context);
+            RememberBlocked(edge, context);
             path.RemoveRange(repeated, path.Count - repeated);
             return true;
         }

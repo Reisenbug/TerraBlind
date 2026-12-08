@@ -199,6 +199,7 @@ namespace TerraBlind
         static (Vector2 Position, Vector2 Velocity, int Terrain, int Mobility, long Policy)? _noStartupPath;
         static Vector2 _attemptStart;
         static int _attemptTerrain, _noProgressSteps;
+        static uint _lastEdgeStartedAt;
         static Vector2? _unsupportedPlacementOrigin;
         static bool _failureRecoveryPending, _failureRecoveryTried, _cycleEscapePending;
         static string _settlingRecoveryReason;
@@ -861,13 +862,20 @@ namespace TerraBlind
                 return;
             }
 
-            if (StateSpacePlanner.ExecRunning && !StateSpacePlanner.ReplayAtHandoff) return;
+            bool splicing = LegacyMovementLookahead.CanSplice;
+            if (StateSpacePlanner.ExecRunning && !StateSpacePlanner.ReplayAtHandoff && !splicing) return;
             if (p.velocity.Y != 0f) return;                   // wait until landed + settled
             var prepared = LegacyMovementLookahead.Take(p, _goalWx, _goalWy);
             if (StateSpacePlanner.ExecRunning && prepared == null) return;
 
             // one label function everywhere: same rounding AND same body-fit snap as the planner's landing labels.
             var cell = StateSpacePlanner.StandCell(p.position.X, p.position.Y);
+            if (splicing)
+            {
+                if (!BlocksCycleEdge(p, cell, (prepared.GoalWx, prepared.GoalWy)))
+                    DispatchLegacy(prepared, cell);
+                return;
+            }
             if (_haveLast && _lastFrom.HasValue && _lastTarget.HasValue)
             {
                 StateSpacePlanner.DecayMiss();
@@ -897,6 +905,13 @@ namespace TerraBlind
                     + $"{(nearbyLanding ? "HIT nearby support" : hit ? "HIT" : $"MISS d=({dxc},{dyc})")}{(_lastPillar ? " pillar" : "")} "
                     + $"px={p.position.X:0.#},{p.position.Y:0.#} cols[{bl}..{br}] feet={feetRow} under={(under == "" ? "空" : under.Trim())}{gap}");
                 StateSpacePlanner.ReportLanding(f.Item1, f.Item2, t.Item1, t.Item2, cell.Item1, cell.Item2, hit);
+                if (!hit && StateSpacePlanner.ExecFailCode is "local_edge_drift" or "local_edge_stuck"
+                    && FightCoordinator.LastEvasionTick < _lastEdgeStartedAt && !p.immune
+                    && _lastEdgeContext == EdgeContext(p, f, t))
+                {
+                    cycle.Reject(f, t, _lastEdgeContext);
+                    DiagLog.Write($"[recede-edge-rejected] from={f} target={t} actual={cell} reason={StateSpacePlanner.ExecFailCode}");
+                }
                 if (cycle.Landed(f, t, cell, _lastEdgeContext))
                 {
                     DiagLog.Write($"[recede-cycle] from={f} planned={t} landed={cell}");
@@ -1142,6 +1157,7 @@ namespace TerraBlind
                 }
             }
             _lastFrom = cell; _lastTarget = target; _haveLast = true;
+            _lastEdgeStartedAt = Main.GameUpdateCount;
             _lastEdgeContext = EdgeContext(player, cell, target);
             _lastPillar = res.Steps.Count > 0 && res.Steps[0].Pillar;
             _lastLandPx = res.Steps.Count > 0 ? res.Steps[0].LandPx : 0f;

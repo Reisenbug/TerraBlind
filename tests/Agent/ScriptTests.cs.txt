@@ -2632,6 +2632,10 @@ static class ScriptTests
         cycle.Reset(keepBlocked: true);
         Check(cycle.TryGetBlockedContext(low, platform, out int retained) && retained == 41
             && !cycle.TryGetBlockedContext(low, exit, out _), "a new route should retain failed edges and leave unused exits available");
+        cycle.Reject(low, slope, 44);
+        cycle.Reset(keepBlocked: true);
+        Check(cycle.TryGetBlockedContext(low, slope, out int rejected) && rejected == 44
+            && !cycle.TryGetBlockedContext(low, exit, out _), "a rejected movement should survive replanning without blocking another exit");
         cycle.Reset();
         Check(!cycle.Landed(low, platform, platform, 41) && !cycle.TryGetBlockedContext(platform, low, out _)
             && cycle.Landed(platform, slope, low, 42) && cycle.TryGetBlockedContext(platform, slope, out _)

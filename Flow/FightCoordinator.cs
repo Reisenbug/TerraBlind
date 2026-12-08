@@ -476,6 +476,8 @@ namespace TerraBlind
 
         public static void Tick(Player p) => Tick(p, AgentTools.AutonomyActive);
 
+        internal static uint LastEvasionTick { get; private set; }
+
         internal static void Tick(Player p, bool processing, bool primaryItemUse = false)
         {
             AimTarget = null;
@@ -504,6 +506,7 @@ namespace TerraBlind
                 var evade = Evade(p, projectilesOnly: bossMovement);
                 if (evade.Apply)
                 {
+                    LastEvasionTick = Main.GameUpdateCount;
                     p.controlLeft = evade.Direction < 0;
                     p.controlRight = evade.Direction > 0;
                     bool escapingHoney = Dodge.OwnsMovement && p.honeyWet && !p.ignoreWater && p.controlUp;

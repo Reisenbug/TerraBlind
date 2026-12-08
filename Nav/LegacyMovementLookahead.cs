@@ -17,8 +17,11 @@ internal static class LegacyMovementLookahead
     static long started;
     static long intentRevision;
     static int dashType;
+    static int spliceFrame, spliceEndCost;
     internal static bool DirectClimbPending { get; private set; }
     internal static bool Computing => pending is { IsCompleted: false } && cancellation?.IsCancellationRequested == false;
+    internal static bool CanSplice => spliceFrame > 0 && pending is { IsCompletedSuccessfully: true }
+        && StateSpacePlanner.AtReplayFrame(spliceFrame);
 
     internal static void Reset()
     {
@@ -28,6 +31,7 @@ internal static class LegacyMovementLookahead
             _ = pending.ContinueWith(task => { _ = task.Exception; source?.Dispose(); }, TaskScheduler.Default);
         else source?.Dispose();
         pending = null; cancellation = null; context = null; dashType = 0; DirectClimbPending = false;
+        spliceFrame = 0;
     }
 
     internal static void PrepareDirectClimb(Player player, int goalX, int goalY)
@@ -64,9 +68,7 @@ internal static class LegacyMovementLookahead
     {
         Reset();
         if (!VanillaNavigationDemo.Instance.WorkerReady || Main.netMode != 0
-            || current.Steps.Count != 1 || current.Altered != 0
-            || Math.Abs(player.Center.X / 16 - goalX) > 120
-            || Math.Abs(player.Bottom.Y / 16 - goalY) > 120) return;
+            || current.Steps.Count != 1 || current.Altered != 0) return;
         try { StartCore(player, current, goalX, goalY); }
         catch (Exception error) { Reset(); DiagLog.Write("[recede-lookahead-miss] " + error.Message); }
     }
@@ -78,7 +80,8 @@ internal static class LegacyMovementLookahead
         var field = MazeWand.PeekFieldOrNull(goalX, goalY);
         if (field == null) return;
         var goal = new Vector2(goalX * 16 + 8 - player.width / 2f, (goalY + 1) * 16 - player.height);
-        var area = VanillaLocalPlanner.SnapshotArea(player, goal);
+        var end = new Vector2(frames[^1].Px, frames[^1].Py);
+        var area = VanillaLocalPlanner.SnapshotArea(player, end, leadFrames: frames.Count);
         if (frames.Any(frame => !area.Contains((int)(frame.Px / 16), (int)(frame.Py / 16))
             || !area.Contains((int)((frame.Px + player.width) / 16), (int)((frame.Py + player.height) / 16)))) return;
         started = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -89,13 +92,24 @@ internal static class LegacyMovementLookahead
         for (int x = area.Left; x < area.Right; x++)
         for (int y = area.Top; y < area.Bottom; y++)
             if (field.TryGetValue((x, y), out int cost)) { guidance.Add(x); guidance.Add(y); guidance.Add(cost); }
-        var prefix = new JsonArray(frames.Select(frame => JsonValue.Create(
+        if (field.TryGetValue((current.GoalWx, current.GoalWy), out spliceEndCost))
+        {
+            for (int i = frames.Count - 1; i >= 30 && frames[i - 1].Vy == 0 && !frames[i].Place; i--)
+            {
+                var before = frames[i - 1];
+                if (before.Vx > 0 && frames[i].Right || before.Vx < 0 && frames[i].Left) continue;
+                if (before.Vx == 0 || frames[i].Jump || frames[i].Down) continue;
+                spliceFrame = i;
+            }
+        }
+        int prefixLength = spliceFrame > 0 ? spliceFrame : frames.Count;
+        var prefix = new JsonArray(frames.Take(prefixLength).Select(frame => JsonValue.Create(
             (frame.Left ? 1 : 0) | (frame.Right ? 2 : 0) | (frame.Jump ? 4 : 0) | (frame.Down ? 16 : 0))).ToArray());
         var request = new JsonObject { ["command"] = "plan", ["snapshot"] = context.DeepClone(),
             ["prefix"] = prefix, ["x"] = goal.X, ["y"] = goal.Y,
             ["guidance"] = VanillaFrame.PackInts(guidance.ToArray()), ["terminal"] = false };
         float remainingX = goal.X - frames[^1].Px;
-        if (player.dashType > 0 && player.dashDelay >= 0 && player.dashDelay < frames.Count
+        if (spliceFrame == 0 && player.dashType > 0 && player.dashDelay >= 0 && player.dashDelay < frames.Count
             && Math.Sign(remainingX) == Math.Sign(frames[^1].Vx)
             && Math.Abs(remainingX) > Math.Max(player.maxRunSpeed, player.accRunSpeed) * 30
             && frames[^1].Vy == 0)
@@ -107,13 +121,15 @@ internal static class LegacyMovementLookahead
         }
         cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         pending = VanillaNavigationDemo.Instance.Observe(request, cancellation.Token);
-        if (dashType != 0) current.RequireFrameReplay = true;
-        DiagLog.Write($"[recede-lookahead-start] prefix={frames.Count} capture_ms={System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}");
+        if (dashType != 0 || spliceFrame > 0) current.RequireFrameReplay = true;
+        DiagLog.Write($"[recede-lookahead-start] prefix={prefixLength} segment={frames.Count} capture_ms={System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}");
     }
 
     internal static StateSpacePlanner.SSResult Take(Player player, int goalX, int goalY)
     {
         if (pending == null) return null;
+        bool splicing = CanSplice;
+        if (spliceFrame > 0 && !splicing) { Reset(); return null; }
         try
         {
             if (intentRevision != AgentNavigationIntent.RevisionFor(goalX, goalY))
@@ -147,6 +163,7 @@ internal static class LegacyMovementLookahead
             int before = 0, after = 0;
             if (!DirectClimbPending && (field == null || MazeWand.FieldPickStale(field)
                 || !field.TryGetValue(from, out before) || !field.TryGetValue(cell, out after) || after >= before)) return null;
+            if (splicing && after >= spliceEndCost) return null;
             var frames = new List<PhysicsSimulator.ControlInput>();
             for (int i = 0; i < useful; i++)
             {
@@ -165,6 +182,8 @@ internal static class LegacyMovementLookahead
                 DiagLog.Write($"[recede-lookahead-dash] from={from} to={cell} frames={frames.Count} route_gain={before - after} peak_vx={frames.Max(frame => Math.Abs(frame.Vx)):0.##}");
             if (DirectClimbPending)
                 DiagLog.Write($"[recede-climb] from={from} to={cell} frames={frames.Count} selected={result["selected"]}");
+            if (splicing)
+                DiagLog.Write($"[recede-splice] from={from} to={cell} prefix_frames={spliceFrame} cost={before}->{after} old_end={spliceEndCost}");
             DiagLog.Write($"[recede-lookahead-hit] frames={frames.Count} trimmed_idle_frames={samples.Count - useful} total_ms={System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###} compute_ms={result["request_compute_ms"]}");
             return next;
         }
