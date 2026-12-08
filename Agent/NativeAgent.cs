@@ -104,7 +104,8 @@ public class NativeAgent : ModSystem
           const argsText=JSON.stringify(args??{});
           const argumentKey=argsText.length<=1400?argsText:[argsText.slice(0,700),argsText.length,argsText.slice(-700)];
           const signature=JSON.stringify([node,event.task_revision??null,action,argumentKey,
-            result.error,result.reason,result.outcome,nav?.reason,nav?.target??nested?.candidate]);
+            result.error,result.reason,result.outcome,nav?.reason,nav?.target??nested?.candidate,
+            action==='run_script'?String(result.detail??'').slice(0,360):null]);
           let fingerprint=2166136261;
           for(let i=0;i<signature.length;i++) fingerprint=Math.imul(fingerprint^signature.charCodeAt(i),16777619);
           const key='goal-action:'+String(fingerprint>>>0);

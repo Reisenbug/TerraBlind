@@ -3793,6 +3793,19 @@ public static partial class AgentTools
                 if (program != null)
                     result["program"] = new JsonObject { ["name"] = program["name"].DeepClone(), ["revision"] = program["revision"].DeepClone() };
                 if (Text(args, "task_node") != "") result["task_node"] = args["task_node"].DeepClone();
+                if (managedNode && localRecovery == null
+                    && Text(result, "error") is "script_failed" or "script_timeout"
+                    && taskPolicy?.Reactions is { } failurePolicy && failurePolicy.Has("action_failed"))
+                {
+                    var receipt = new JsonObject { ["error"] = result["error"].DeepClone(),
+                        ["detail"] = result["detail"]?.DeepClone(), ["tool_calls"] = result["tool_calls"]?.DeepClone(),
+                        ["input_effects"] = result["input_effects"]?.DeepClone() };
+                    if (result["failure"] is JsonObject childFailure)
+                        receipt["original_failure"] = RecoveryScriptFailure(new JsonObject
+                        { ["tool"] = "run_script", ["result"] = new JsonObject { ["failure"] = childFailure.DeepClone() } });
+                    await DispatchActionFailure(failurePolicy, scriptOwner, "run_script",
+                        new JsonObject { ["phase"] = "node_script" }, receipt, token, waitForHandler: true);
+                }
                 if (result["workflow"]?["blocked_checkpoint"] is JsonValue checkpoint)
                     result["reconciliation"] = new JsonObject { ["workflow"] = Text(args, "workflow"),
                         ["step"] = checkpoint.DeepClone(), ["expected_revision"] = result["workflow"]["revision"].DeepClone(),
