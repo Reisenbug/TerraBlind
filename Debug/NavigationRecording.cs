@@ -6,7 +6,9 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text.Json.Nodes;
 using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Graphics;
 using Terraria;
+using Terraria.Localization;
 using Terraria.ModLoader;
 
 namespace TerraBlind;
@@ -20,7 +22,7 @@ public sealed class NavigationRecording : ModSystem
     static JsonObject metadata, before, input;
     static readonly Dictionary<(int x, int y), TileState> tiles = new();
     static Rectangle initialArea;
-    static Vector2 goal;
+    static Vector2? goal;
     static string controller;
     static int count;
     static double overheadMs;
@@ -73,23 +75,26 @@ public sealed class NavigationRecording : ModSystem
         return hooks;
     }
 
-    public static void Start(string mode, int gx, int gy)
+    public static void Start(string mode, Vector2? destination = null)
     {
         if (Active) throw new InvalidOperationException("已有录制正在进行。先 /navrecord stop。");
         if (Main.netMode != Terraria.ID.NetmodeID.SinglePlayer || Main.gameMenu || Main.LocalPlayer.dead)
             throw new InvalidOperationException("录制目前仅支持单人世界中的存活角色。");
-        if (!Predicates.InBounds(gx, gy)) throw new InvalidOperationException("终点超出世界。");
         if (mode is not "human" and not "bot") throw new InvalidOperationException("控制者必须是 human 或 bot。");
+        if (destination is { } target && !Predicates.InBounds((int)target.X, (int)target.Y))
+            throw new InvalidOperationException("终点超出世界。");
+        if (mode == "bot" && destination == null) throw new InvalidOperationException("Bot 录制需要终点。");
         if (mode == "human" && (RecedingNav.Active || VanillaNavigationDemo.Active))
             throw new InvalidOperationException("先 /halt 停止自动控制，再录制人工操作。");
         var p = Main.LocalPlayer;
-        controller = mode; goal = new Vector2(gx, gy); count = 0; overheadMs = 0; LastReason = null;
+        controller = mode; goal = destination; count = 0; overheadMs = 0; LastReason = null;
         pauseTimeline.Clear(); lastFocus = Main.hasFocus; lastPause = Main.gamePaused;
         pauseTimeline.Add(new JsonObject { ["wall_ms"] = 0, ["focused"] = lastFocus, ["paused"] = lastPause });
         before = input = null; damage = new(); tiles.Clear();
         LastDirectory = Path.Combine(Main.SavePath, "NavigationRecordings", DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fff") + "-" + mode);
         Directory.CreateDirectory(LastDirectory);
         int cx = (int)(p.Center.X / 16), cy = (int)(p.Bottom.Y / 16);
+        int gx = (int)(goal?.X ?? cx), gy = (int)(goal?.Y ?? cy);
         int left = Math.Max(0, Math.Min(cx, gx) - 160), top = Math.Max(0, Math.Min(cy, gy) - 32);
         initialArea = new Rectangle(left, top, Math.Min(Main.maxTilesX, Math.Max(cx, gx) + 161) - left,
             Math.Min(Main.maxTilesY, Math.Max(cy, gy) + 33) - top);
@@ -105,7 +110,7 @@ public sealed class NavigationRecording : ModSystem
         metadata = new JsonObject { ["schema"] = 2, ["controller"] = mode, ["utc_start"] = DateTime.UtcNow.ToString("O"),
             ["world"] = Main.ActiveWorldFileData.Path, ["seed"] = Main.ActiveWorldFileData.SeedText,
             ["world_width"] = Main.maxTilesX, ["world_height"] = Main.maxTilesY, ["game_mode"] = Main.GameMode,
-            ["goal_x"] = gx, ["goal_y"] = gy, ["goal_tolerance_tiles"] = 1.5,
+            ["goal_x"] = (int?)goal?.X, ["goal_y"] = (int?)goal?.Y, ["goal_tolerance_tiles"] = goal.HasValue ? 1.5 : (double?)null,
             ["start"] = VanillaPrediction.Observe(p), ["width"] = p.width, ["height"] = p.height,
             ["inventory"] = Items(p.inventory), ["armor"] = Items(p.armor), ["misc_equips"] = Items(p.miscEquips),
             ["initial_area"] = new JsonArray(initialArea.X, initialArea.Y, initialArea.Width, initialArea.Height),
@@ -131,7 +136,7 @@ public sealed class NavigationRecording : ModSystem
         metadata["end"] = VanillaPrediction.Observe(p);
         metadata["end_inventory"] = Items(p.inventory); metadata["end_armor"] = Items(p.armor);
         metadata["pause_timeline"] = pauseTimeline.DeepClone();
-        metadata["reached"] = !p.dead && Vector2.Distance(new Vector2(p.Center.X / 16, p.Bottom.Y / 16), goal) <= 1.5f;
+        metadata["reached"] = ReachedGoal(p);
         File.WriteAllText(Path.Combine(LastDirectory, "metadata.json"), metadata.ToJsonString());
         before = input = null; tiles.Clear();
         Main.NewText($"录制已保存：{clock.Elapsed.TotalSeconds:0.000}s / {count}帧；{LastDirectory}", Color.LightGreen);
@@ -175,6 +180,28 @@ public sealed class NavigationRecording : ModSystem
             ["other"] = info.DamageSource.SourceOtherIndex });
     }
 
+    static bool ReachedGoal(Player player) => goal is { } destination && !player.dead
+        && Vector2.Distance(new Vector2(player.Center.X / 16, player.Bottom.Y / 16), destination) <= 1.5f;
+
+    static JsonObject ObserveThreats(Player player)
+    {
+        const int observationRadius = 40 * 16;
+        bool Nearby(Vector2 center) => Vector2.DistanceSquared(center, player.Center) <= observationRadius * observationRadius;
+        var enemies = new JsonArray();
+        foreach (var npc in Main.npc)
+            if (npc.active && !npc.friendly && npc.damage > 0 && Nearby(npc.Center))
+                enemies.Add(new JsonObject { ["slot"] = npc.whoAmI, ["type"] = npc.type, ["life"] = npc.life,
+                    ["damage"] = npc.damage, ["x"] = npc.Center.X, ["y"] = npc.Center.Y,
+                    ["vx"] = npc.velocity.X, ["vy"] = npc.velocity.Y });
+        var shots = new JsonArray();
+        foreach (var shot in Main.projectile)
+            if (shot.active && shot.hostile && shot.damage > 0 && Nearby(shot.Center))
+                shots.Add(new JsonObject { ["slot"] = shot.whoAmI, ["type"] = shot.type,
+                    ["damage"] = shot.damage, ["tile_collide"] = shot.tileCollide, ["x"] = shot.Center.X, ["y"] = shot.Center.Y,
+                    ["vx"] = shot.velocity.X * (shot.extraUpdates + 1), ["vy"] = shot.velocity.Y * (shot.extraUpdates + 1) });
+        return new JsonObject { ["npcs"] = enemies, ["projectiles"] = shots };
+    }
+
     public override void PostUpdateEverything()
     {
         if (!Active || before == null) return;
@@ -188,7 +215,7 @@ public sealed class NavigationRecording : ModSystem
                 ["before"] = TileJson(pair.Value), ["after"] = TileJson(after) });
         }
         var demo = VanillaNavigationDemo.Instance;
-        frames.WriteLine(new JsonObject { ["frame"] = count++, ["game_frame"] = Main.GameUpdateCount,
+        var frame = new JsonObject { ["frame"] = count++, ["game_frame"] = Main.GameUpdateCount,
             ["wall_ms"] = clock.Elapsed.TotalMilliseconds, ["before"] = before, ["input"] = input,
             ["after"] = VanillaPrediction.Observe(p), ["hooks_after"] = Hooks(p), ["terrain_changes"] = changes,
             ["damage"] = damage,
@@ -199,18 +226,28 @@ public sealed class NavigationRecording : ModSystem
             ["compute_ms"] = demo.PlannerResult?["request_compute_ms"]?.DeepClone(),
             ["roundtrip_ms"] = demo.PlannerResult?["roundtrip_ms"]?.DeepClone(),
             ["queued"] = demo.LastControl.Queued, ["plan"] = demo.LastControl.Plan,
-            ["plan_index"] = demo.LastControl.Index, ["rejection"] = demo.PlannerRejection }.ToJsonString());
+            ["plan_index"] = demo.LastControl.Index, ["rejection"] = demo.PlannerRejection };
+        if (goal == null) frame["threats"] = ObserveThreats(p);
+        frames.WriteLine(frame.ToJsonString());
         if (count % 60 == 0) frames.Flush();
         before = input = null;
         if (!initialArea.Contains(p.Center.ToTileCoordinates())) metadata["left_initial_area"] = true;
         overheadMs += Stopwatch.GetElapsedTime(began).TotalMilliseconds;
         if (p.dead) Stop("dead");
-        else if (Vector2.Distance(new Vector2(p.Center.X / 16, p.Bottom.Y / 16), goal) <= 1.5f) Stop("goal");
+        else if (ReachedGoal(p)) Stop("goal");
         else if (controller == "human" && (RecedingNav.Active || VanillaNavigationDemo.Active)) Stop("automation_started_during_human_recording");
     }
 
     public override void OnWorldUnload() { if (Active) Stop("world_unload"); }
     public override void Unload() { On_Main.Update -= UpdateClock; if (Active) Stop("mod_unload"); }
+
+    public override void PostDrawInterface(SpriteBatch batch)
+    {
+        if (!Active || goal != null) return;
+        bool chinese = Language.ActiveCulture.Name == "zh-Hans";
+        string label = chinese ? "● 正在录制示范  /navrecord stop" : "● Recording demonstration  /navrecord stop";
+        Utils.DrawBorderString(batch, label, new Vector2(24, 116), Color.OrangeRed, .8f);
+    }
 }
 
 public sealed class NavigationRecordingPlayer : ModPlayer
@@ -223,16 +260,24 @@ public sealed class NavigationRecordingCommand : ModCommand
 {
     public override string Command => "navrecord";
     public override CommandType Type => CommandType.Chat;
-    public override string Description => "/navrecord start human|bot X Y；/navrecord stop";
+    public override string Description => "/navrecord start human [X Y] | /navrecord start bot X Y | /navrecord stop";
     public override void Action(CommandCaller caller, string input, string[] args)
     {
         try
         {
             if (args.Length == 1 && args[0] == "stop")
             { caller.Reply(NavigationRecording.Stop("manual_stop") ?? "没有录制记录。"); return; }
+            if (args.Length == 2 && args[0] == "start" && args[1] == "human")
+            {
+                NavigationRecording.Start("human");
+                caller.Reply(Language.ActiveCulture.Name == "zh-Hans"
+                    ? "正在逐帧录制你的操作。输入 /navrecord stop 保存。"
+                    : "Recording your inputs and results. Use /navrecord stop to save.");
+                return;
+            }
             if (args.Length != 4 || args[0] != "start" || !int.TryParse(args[2], out int gx) || !int.TryParse(args[3], out int gy))
                 throw new InvalidOperationException(Description);
-            NavigationRecording.Start(args[1], gx, gy);
+            NavigationRecording.Start(args[1], new Vector2(gx, gy));
             if (args[1] == "bot")
             {
                 Halt.All(); NativeAgent.Stop(); VanillaNavBridge.Enabled = true;
