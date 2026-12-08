@@ -5591,6 +5591,15 @@ static class RuntimeTests
                 string handle = AgentTools.Actions.Start("nav_to", new JsonObject { ["x"] = 20, ["y"] = 34 }, default)["handle"].ToString();
                 ActionTasks.NodeContext.Value = null;
                 await PumpUntil(() => RecedingNav.Active);
+                AgentTools.Watches.Configure(new JsonObject { ["events"] = new JsonArray(), ["loot_chests_in_reach"] = false });
+                var chestObservation = JsonNode.Parse(await Execute(AgentTools.Execute("combat_assess", new JsonObject
+                    { ["passing_chests"] = true, ["radius"] = 60 }, default)));
+                Check(!AgentTools.Watches.LootChestsInReach
+                    && chestObservation?["passing_chests"] is JsonArray candidates
+                    && candidates.Any(chest => chest?["x"]?.GetValue<int>() == 12 && chest?["y"]?.GetValue<int>() == 34)
+                    && Game.chest[0].item[0].stack == 3 && Game.LocalPlayer.chest == -1
+                    && RecedingNav.Active && AgentTools.Actions.ActiveHandle == handle,
+                    "passing chest observation depended on automatic looting or interrupted navigation: " + chestObservation);
                 AgentTools.LootPassingChest();
                 Check(opens == 0, "route looting ran without script authorization");
                 AgentTools.Watches.Configure(new JsonObject { ["events"] = new JsonArray("nearby_chest"), ["loot_chests_in_reach"] = true });
@@ -5630,15 +5639,6 @@ static class RuntimeTests
                 var receipt = await Execute(AgentTools.Actions.Query(chestHandle, 0, default));
                 Check(opens == 2 && receipt["result"]?["new_chest_loot_verified"]?.GetValue<bool>() == true
                     && !AgentTools.ControlSession.TargetsChest(24, 34), "explicit chest lost its transfer or retained its reservation: " + receipt);
-                AgentTools.Watches.Configure(new JsonObject { ["events"] = new JsonArray(), ["loot_chests_in_reach"] = false });
-                var chestObservation = JsonNode.Parse(await Execute(AgentTools.Execute("combat_assess", new JsonObject
-                    { ["passing_chests"] = true, ["radius"] = 60 }, default)));
-                Check(!AgentTools.Watches.LootChestsInReach
-                    && chestObservation?["passing_chests"] is JsonArray candidates
-                    && candidates.Any(chest => chest?["x"]?.GetValue<int>() == 12 && chest?["y"]?.GetValue<int>() == 34)
-                    && Game.chest[0].item[0].stack == 3 && Game.LocalPlayer.chest == -1
-                    && RecedingNav.Active && AgentTools.Actions.ActiveHandle == handle,
-                    "passing chest observation depended on automatic looting or interrupted navigation: " + chestObservation);
                 Console.WriteLine("PASS: explicit chest keeps its verified loot during opportunistic navigation");
             }
             finally
