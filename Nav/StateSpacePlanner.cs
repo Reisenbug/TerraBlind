@@ -184,6 +184,7 @@ namespace TerraBlind
             internal bool BlockedByHazard;
             internal bool RequireFrameReplay;
             internal bool StartupSegment;
+            internal bool ControlledDive;
             internal int? EscapeRouteCost;
             public List<(float px, float py)> Explored = new();
             public int GoalWx, GoalWy; // goal after snapping to a standable cell
@@ -2260,6 +2261,10 @@ namespace TerraBlind
         }
 
         static bool StartupStepSafe(Player player, Vector2 previous, Vector2 next, NavigationHazards.Trap[] traps)
+            => LocalStepSafe(player, previous, next, traps, allowLiquid: false);
+
+        static bool LocalStepSafe(Player player, Vector2 previous, Vector2 next, NavigationHazards.Trap[] traps,
+            bool allowLiquid)
         {
             if (!VanillaContactRegion.SafeBody(next, player.width, player.height)
                 || traps != null && !NavigationHazards.BodySafe(traps, previous, next, player.width, player.height)
@@ -2270,12 +2275,72 @@ namespace TerraBlind
             for (int y = (int)(next.Y / 16); y <= bottom; y++)
             {
                 var tile = Main.tile[x, y];
-                if (tile.LiquidAmount > 0 || tile.HasUnactuatedTile && tile.TileType is
+                if (!allowLiquid && tile.LiquidAmount > 0 || tile.HasUnactuatedTile && tile.TileType is
                     Terraria.ID.TileID.PressurePlates or Terraria.ID.TileID.WeightedPressurePlate
                     or Terraria.ID.TileID.LandMine or Terraria.ID.TileID.RollingCactus
                     or Terraria.ID.TileID.Cobweb or Terraria.ID.TileID.HoneyBlock) return false;
             }
             return true;
+        }
+
+        internal static SSResult PlanControlledDive(Player player, int goalWx, int goalWy,
+            Dictionary<(int, int), int> routeField, NavigationHazards.Trap[] traps)
+        {
+            if (!player.wet || !player.ShouldFloatInWater || player.honeyWet || player.lavaWet || player.shimmerWet
+                || player.dead || player.gravDir != 1f || player.grapCount > 0
+                || player.width != PhysicsSimulator.PlayerW || player.height != PhysicsSimulator.PlayerH) return null;
+
+            var from = StandCell(player.position.X, player.position.Y);
+            if (goalWy <= from.cy || !routeField.TryGetValue(from, out int startCost)) return null;
+            int breath = player.gills || player.accMerman ? int.MaxValue : NavigationAirPocket.BreathBudget(player);
+            int frameLimit = Math.Min(48, breath - NavigationAirPocket.EscapeReserveFrames);
+            if (frameLimit <= 0) return null;
+
+            var start = player.position;
+            var physics = PhysicsSimulator.Params.FromPlayer(player);
+            var origin = new PhysicsSimulator.State { Px = start.X, Py = start.Y, Vx = player.velocity.X,
+                Vy = player.velocity.Y, WasWet = true };
+            bool up = Collision.up, down = Collision.down, stair = Collision.stair, stairFall = Collision.stairFall;
+            bool honey = Collision.honey, shimmer = Collision.shimmer;
+            SSResult result = null;
+            int bestCost = startCost;
+            int toward = goalWx < from.cx ? -1 : 1;
+            try
+            {
+                foreach (int direction in new[] { 0, toward, -toward })
+                {
+                    var state = origin;
+                    var frames = new List<PhysicsSimulator.ControlInput>(frameLimit);
+                    for (int frame = 0; frame < frameLimit; frame++)
+                    {
+                        var previous = new Vector2(state.Px, state.Py);
+                        var input = new PhysicsSimulator.ControlInput { Down = true, Left = direction < 0, Right = direction > 0 };
+                        state = PhysicsSimulator.Step(state, input, physics);
+                        var next = new Vector2(state.Px, state.Py);
+                        if (!LocalStepSafe(player, previous, next, traps, allowLiquid: true)) break;
+                        input.Px = state.Px; input.Py = state.Py; input.Vx = state.Vx; input.Vy = state.Vy;
+                        frames.Add(input);
+                        var to = StandCell(state.Px, state.Py);
+                        if (to.cy <= from.cy || to.cy > goalWy || state.Py - start.Y < 8f
+                            || !routeField.TryGetValue(to, out int cost) || cost >= bestCost) continue;
+                        if (!state.Grounded && !Collision.WetCollision(next, player.width, player.height)) break;
+                        if (RecedingNav.BlocksCycleEdge(player, from, to)
+                            || !FallSafety.SafeTrajectory(player, start, frames)) continue;
+                        bestCost = cost;
+                        result = new SSResult { Found = true, StartPx = start.X, StartPy = start.Y, GoalWx = to.cx,
+                            GoalWy = to.cy, CurH = startCost, CostFrames = frames.Count,
+                            RequireFrameReplay = true, ControlledDive = true };
+                        result.Steps.Add(new ExecStep { Frames = new(frames), TargetCx = to.cx, TargetCy = to.cy,
+                            LandPx = state.Px, LandPy = state.Py });
+                    }
+                }
+            }
+            finally
+            {
+                Collision.up = up; Collision.down = down; Collision.stair = stair; Collision.stairFall = stairFall;
+                Collision.honey = honey; Collision.shimmer = shimmer;
+            }
+            return result;
         }
 
         // 走下崖边顺着重力落到真地板。不挖,任意深度,全程按住 gdir(人下落时就是一直按着方向)。
@@ -2745,6 +2810,12 @@ namespace TerraBlind
             if (_ssDispatched)
             {
                 if (busy) return;
+                if (_ssPrevStep?.Bridge == true && BridgeBuilder.Outcome != "done")
+                {
+                    _execFailCode = BridgeBuilder.Outcome == "stuck" ? "local_edge_stuck" : "local_edge_drift";
+                    DiagLog.Write($"[ss-steps] bridge failed outcome={BridgeBuilder.Outcome} reason={BridgeBuilder.Reason} position={p.position}; reselect route");
+                    StopSteps(); DiagLog.EndRun(); return;
+                }
                 if (_stepPhase == StepPhase.Aligning)
                 {
                     if (SettleAt.Outcome != "done")
@@ -2775,7 +2846,10 @@ namespace TerraBlind
             }
             if (_ssDispatched)
             {
-                if (p.velocity.Y != 0f && !NavigationGrapple.Holding) return;
+                if (p.velocity.Y != 0f && !NavigationGrapple.Holding && _lastExecResult?.ControlledDive != true) return;
+                if (_lastExecResult?.ControlledDive == true)
+                    DiagLog.Write($"[recede-dive-finish] planned=({_ssPrevStep.TargetCx},{_ssPrevStep.TargetCy}) actual={StandCell(p.position.X, p.position.Y)}"
+                        + $" depth_px={p.position.Y - _lastExecResult.StartPy:0.##}");
                 // 诊断:计划帧数 vs 执行实际重放了多少帧。差 ~1 说明落地/推进的时机差一帧(= 那 ~3px = vx*1帧 的接缝漂移)。
                 if (_ssPrevStep != null && _ssPrevStep.Frames != null && _ssPrevStep.Frames.Count > 0)
                 {
@@ -2792,7 +2866,8 @@ namespace TerraBlind
                     _execDone = true; DiagLog.EndRun(); return;
                 }
             }
-            if (busy || p.velocity.Y != 0f && !NavigationGrapple.Holding && _lastExecResult?.StartupSegment != true) return;
+            if (busy || p.velocity.Y != 0f && !NavigationGrapple.Holding
+                && _lastExecResult?.StartupSegment != true && _lastExecResult?.ControlledDive != true) return;
 
             var st = _ssSteps[_ssStepIdx];
             if (_ssStepIdx > 0 && _ssStepIdx == _ssSteps.Count - 1 && _ssPrevStep?.Dig == true
@@ -3258,6 +3333,18 @@ namespace TerraBlind
                 && projectilePressure.Source == null && !RiskLayer.Enabled && !Commitment.Active
                 && AgentNavigationIntent.RevisionFor(goalWx, goalWy) == 0;
             var routeCells = preferGrappleProgress ? new HashSet<(int, int)>(line) : null;
+            Vector2? preferredOpening = null;
+            if (preferGrappleProgress)
+            {
+                float range = JevariaCombat.GameMovement.GrappleState(p, findAnchors: false)["range_pixels"].GetValue<float>();
+                foreach (var (x, y) in line)
+                {
+                    if (y < curCy + (p.height + 15) / 16) continue;
+                    var opening = new Vector2(x * 16 + 8, (y + 1) * 16 - p.height / 2f);
+                    if (Vector2.DistanceSquared(p.Center, opening) <= range * range) preferredOpening = opening;
+                    break;
+                }
+            }
             bool OnwardGrappleLanding(SSNode landing)
             {
                 var cell = StandCell(landing.Px, landing.Py);
@@ -3266,7 +3353,8 @@ namespace TerraBlind
                     && routeCells.Contains(cell);
             }
             foreach (var (next, frames, cost, pillar, digTiles) in Expand(ctx, cur, ph, gx, gy, BuildHoldOptions(),
-                         platformTile, hasPick, preferGrappleProgress ? OnwardGrappleLanding : null))
+                         platformTile, hasPick, preferGrappleProgress ? OnwardGrappleLanding : null,
+                         preferredOpening: preferredOpening))
             {
                 // 落点按【停稳后】的状态标记,不按最后一帧计划:跳跃可能停在格内 0.7px 处、残余 vx 又把人滑回边界另一侧,
                 // 计划"到达"了一个静止态永远不占的格 ((800,937) 幽灵)。但改造地形的边必须【不】做自由落体沉降。它们的砖还没挖/放。

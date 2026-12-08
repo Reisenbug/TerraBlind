@@ -223,6 +223,14 @@ namespace TerraBlind
 			// 前面那格还没铺出来 --- 人一步跨出桥面边缘就掉下去(现场:桥面1051,人掉到1073)。
 			// 踩不住就站着挥,铺出来了自然走得过去
 			bool advance = (!inReach || ShouldAdvance(p)) && NextStepStandable(p);
+			if (_exactSegment && handReady && !inReach && !advance && p.velocity.Y == 0f
+				&& ActExecutor.OriginCy(p) != _rowWy - 1 && VanillaTerrainPlan.HasSupport(p))
+			{
+				Reason = "bridge_footing_changed";
+				DiagLog.Write($"[bridge] footing changed origin=({ActExecutor.OriginCx(p)},{ActExecutor.OriginCy(p)}) next=({_targetWx},{_rowWy})");
+				Finish("bad_stand");
+				return;
+			}
 			if (advance)
 			{
 				if (_dir > 0) p.controlRight = true; else p.controlLeft = true;

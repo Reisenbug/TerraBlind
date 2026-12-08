@@ -165,7 +165,7 @@
     "type": "function",
     "function": {
       "name": "find_descent",
-      "description": "找某群系既有下降代价最低道路的地表主入口，返回{found,x,y,cost}。多源Dijkstra从地狱层向上计算，考虑真实洞穴形状及移动、挖掘代价。进入地下丛林可利用主道的前段；结合当前位置选择代价较低的入口或途中接入点。具体主道用descent_route查询。biome名同find_biome。",
+      "description": "找某群系既有下降代价最低道路的地表主入口，返回{found,x,y,cost}。多源Dijkstra从地狱层向上计算，考虑真实洞穴形状及移动、挖掘代价。已在地下时用descent_route的resume选途中接入点或继续当前天然洞道。biome名同find_biome。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -184,7 +184,7 @@
     "type": "function",
     "function": {
       "name": "descent_route",
-      "description": "快速返回既有原始主道：entrance为入口，line从入口开始，line_kind=main_descent。主道用于判断从哪里接入、去哪个洞口或地下区域。选好一个有意义的实际目的地后，发起一次nav_to，行动层自行分段。只有必须经过的洞口或绕障位置才单独设为中转点。Use the line to choose an entrance or destination. Use one nav_to for continuous travel and add a waypoint only when the route must pass through it. line按offset/limit分页，line_len是总格数，next_offset非空时继续取后段。取得入口即可启动导航；宝藏支线在后台计算，treasures_status=running/busy时稍后用相同参数查询，ready后返回宝藏分页。宝藏坐标、支线接驳点line_x/line_y和dig/walk供Agent评估拾取收益，tier表示代价分类。",
+      "description": "返回主道的地表entrance、line及按本次真实角色位置计算的resume。地表出发时可选择entrance；在地下先读resume.local_join，存在时它是当前深度或更深处有开放路径的接入点，包含全线offset及open_path_cost；无接入点时优先从当前洞道继续，resume.first_at_depth仅是参考深度，未保证可达。续跑或支线回来时重新查询resume，不要先回地表入口。line以offset/limit分页，next_offset非空可续页；用join的offset查询其后的路段。选择实际目的地后发起一次nav_to，只有必须经过的洞口或绕障位置才手动设为中转点。宝藏支线在后台计算，treasures_status=running/busy时稍后查询，ready返回分页，含支线接驳点line_x/line_y及dig/walk。",
       "parameters": {
         "type": "object",
         "properties": {

@@ -5258,8 +5258,17 @@ public static partial class AgentTools
     {
         int treasureOffset = Int(args, "treasure_offset", 0), treasureLimit = Int(args, "treasure_limit", 16);
         if (treasureOffset < 0 || treasureLimit is < 1 or > 32) throw new ArgumentException("宝藏分页需要非负offset和1..32的limit。");
+        var origin = await NativeAgent.OnMain(() =>
+        {
+            var player = Main.LocalPlayer;
+            var (x, y) = StateSpacePlanner.StandCell(player.position.X, player.position.Y);
+            return new JsonObject { ["x"] = x, ["y"] = y,
+                ["below_surface"] = player.ZoneDirtLayerHeight || player.ZoneRockLayerHeight || player.ZoneUnderworldHeight,
+                ["radius"] = Watches.Radius };
+        }, token);
         var route = await QueryDescent("/descent_main_route", new JsonObject { ["name"] = Text(args, "name"),
-            ["offset"] = Int(args, "offset", 0), ["limit"] = Int(args, "limit", 256), ["dry"] = Bool(args, "dry") }, token);
+            ["offset"] = Int(args, "offset", 0), ["limit"] = Int(args, "limit", 256), ["dry"] = Bool(args, "dry"),
+            ["origin"] = origin }, token);
         if (Rejected(route) || route["found"]?.GetValue<bool>() != true) return route;
         if (Bool(args, "dry") || Text(route, "line_kind") == "cavern_descent")
         {

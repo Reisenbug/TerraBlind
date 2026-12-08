@@ -864,6 +864,17 @@ namespace TerraBlind
 
             bool splicing = LegacyMovementLookahead.CanSplice;
             if (StateSpacePlanner.ExecRunning && !StateSpacePlanner.ReplayAtHandoff && !splicing) return;
+            if (!StateSpacePlanner.ExecRunning && p.wet && p.ShouldFloatInWater && _mode != Mode.Mine)
+            {
+                var dive = StateSpacePlanner.PlanControlledDive(p, _goalWx, _goalWy, routeField, HazardSnapshot);
+                if (dive != null)
+                {
+                    LegacyMovementLookahead.Reset();
+                    DispatchLegacy(dive, StateSpacePlanner.StandCell(p.position.X, p.position.Y));
+                    DiagLog.Write($"[recede-controlled-dive] target=({dive.GoalWx},{dive.GoalWy}) frames={dive.CostFrames}");
+                    return;
+                }
+            }
             if (p.velocity.Y != 0f) return;                   // wait until landed + settled
             var prepared = LegacyMovementLookahead.Take(p, _goalWx, _goalWy);
             if (StateSpacePlanner.ExecRunning && prepared == null) return;
@@ -1163,7 +1174,7 @@ namespace TerraBlind
             _lastLandPx = res.Steps.Count > 0 ? res.Steps[0].LandPx : 0f;
             _lastLandPy = res.Steps.Count > 0 ? res.Steps[0].LandPy : 0f;
             StateSpacePlanner.DispatchRecedingEdge(res);
-            if (StateSpacePlanner.ExecRunning)
+            if (StateSpacePlanner.ExecRunning && !res.ControlledDive)
                 LegacyMovementLookahead.Start(Main.LocalPlayer, res, _goalWx, _goalWy);
         }
 

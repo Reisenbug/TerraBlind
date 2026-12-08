@@ -3429,7 +3429,7 @@ namespace TerraBlind
 			var points = new System.Text.Json.Nodes.JsonArray();
 			for (int i = offset; i < line.Count && i < offset + limit; i++)
 				points.Add(new System.Text.Json.Nodes.JsonArray(line[i].x, line[i].y));
-			return new()
+			var route = new JsonObject
 			{
 				["found"] = true, ["line_kind"] = cached.shallow ? "cavern_descent" : "main_descent", ["cost"] = cached.cost,
 				["dry"] = dry,
@@ -3440,6 +3440,44 @@ namespace TerraBlind
 				["line"] = points, ["line_len"] = line.Count, ["line_offset"] = offset,
 				["next_offset"] = offset + points.Count < line.Count ? System.Text.Json.Nodes.JsonValue.Create(offset + points.Count) : null
 			};
+			if (request["origin"] is JsonObject origin)
+				route["resume"] = DescentResume(line, origin);
+			return route;
+		}
+
+		static JsonObject DescentResume(System.Collections.Generic.List<(int x, int y)> line, JsonObject origin)
+		{
+			var start = (x: origin["x"].GetValue<int>(), y: origin["y"].GetValue<int>());
+			bool underground = origin["below_surface"]?.GetValue<bool>() == true;
+			int depthOffset = underground ? line.FindIndex(p => p.y >= start.y) : 0;
+			JsonObject Anchor(int i) => i < 0 ? null : new JsonObject
+				{ ["x"] = line[i].x, ["y"] = line[i].y, ["offset"] = i };
+			var result = new JsonObject
+			{
+				["from"] = new JsonObject { ["x"] = start.x, ["y"] = start.y, ["below_surface"] = underground },
+				["first_at_depth"] = Anchor(depthOffset), ["local_join"] = null
+			};
+			if (!underground || depthOffset < 0 || !WorldGen.InWorld(start.x, start.y, 4)) return result;
+
+			int radius = Math.Clamp(origin["radius"]?.GetValue<int>() ?? 30, 1, 60);
+			var candidates = Enumerable.Range(depthOffset, line.Count - depthOffset).Where(i =>
+			{
+				var p = line[i];
+				return p.y >= start.y && Math.Abs(p.x - start.x) + p.y - start.y <= radius
+					&& (p == start || CellKind.Stands(p.x, p.y));
+			}).ToArray();
+			if (candidates.Length == 0) return result;
+
+			var approaches = MazeWand.OpenResourceApproaches(new[] { start }, MazeWand.FlatTripH(radius),
+				candidates.Select(i => line[i]).ToArray());
+			approaches[start] = (0, 0);
+			int best = candidates.Where(i => approaches.ContainsKey(line[i]))
+				.OrderBy(i => approaches[line[i]].cost).ThenByDescending(i => i).FirstOrDefault(-1);
+			if (best < 0) return result;
+			var join = Anchor(best);
+			join["open_path_cost"] = approaches[line[best]].cost;
+			result["local_join"] = join;
+			return result;
 		}
 
 		static string DescentRouteJson(ushort[] sigTypes, string reqBody)
