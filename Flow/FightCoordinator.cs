@@ -559,7 +559,7 @@ namespace TerraBlind
             bool placing = PlaceAction.IsRunning || PlaceCoordinator.IsActive || PlaceWalls.IsRunning
                 || p.HeldItem.createTile >= 0 && (primaryItemUse || p.itemTime > 0);
             int closeWeapon = -1;
-            NPC closeThreat = mining && !placing ? FindNearest(p, !IsActive, out closeWeapon, closeOnly: true) : null;
+            NPC closeThreat = mining && !placing ? FindNearest(p, !IsActive, out closeWeapon, out _, closeOnly: true) : null;
             bool miningAction = AgentTools.ControlSession.Active
                 && AgentControlSession.Behavior(AgentTools.ControlSession.Tool) == ControlBehavior.Mining;
             bool itemBusy = placing || mining && !_attackNext && closeThreat == null || !mining && (primaryItemUse || ItemUseCoordinator.IsActive
@@ -583,11 +583,18 @@ namespace TerraBlind
                 return;
             }
             int weaponSlot = closeWeapon;
-            NPC target = closeThreat ?? FindNearest(p, idle, out weaponSlot);
+            bool delegatedBossInRange = false;
+            NPC target = closeThreat ?? FindNearest(p, idle, out weaponSlot, out delegatedBossInRange);
             if (target != null) weaponSlot = CombatLoadout.ReadySlot(p, weaponSlot);
 
             if (target == null || weaponSlot < 0)
             {
+                if (delegatedBossInRange)
+                {
+                    _framesLeft = TimeoutFrames;
+                    _usingItem = _idleDefense = false;
+                    return;
+                }
                 if (!mining) p.controlUseItem = false;
                 else RememberAnimation(p, false);
                 _idleDefense = false;
@@ -617,9 +624,12 @@ namespace TerraBlind
             RememberAnimation(p, true);
         }
 
-        private static NPC FindNearest(Player p, bool idle, out int weaponSlot, bool closeOnly = false)
+        private static NPC FindNearest(Player p, bool idle, out int weaponSlot, out bool delegatedBossInRange, bool closeOnly = false)
         {
             weaponSlot = -1;
+            delegatedBossInRange = false;
+            bool delegatingBoss = !idle && !closeOnly && _endWithoutTarget && (_types != null || _actionTarget != null)
+                && Dodge.Enabled && Combat.Enabled && !PvpDuel.Active && !PlayerCombat.Active;
             float pcx = p.position.X + p.width / 2f;
             float pcy = p.position.Y + p.height / 2f;
             float maxDist = (idle ? 20f : _maxDistTiles) * 16f;
@@ -654,6 +664,7 @@ namespace TerraBlind
                 bool recentAttacker = age >= 0 && age <= 300 && attacker?["npc_index"]?.GetValue<int>() == i
                     && attacker?["npc_type"]?.GetValue<int>() == npc.type;
                 if (attackerOnly && !recentAttacker) continue;
+                if (delegatingBoss && npc.boss) delegatedBossInRange = true;
                 int slot = CombatLoadout.Select(p, npc, allowPickaxeFallback: true,
                     allowAlternative: idle && recentAttacker && age <= 60 && attacker?["via"]?.ToString() == "contact");
                 if (slot < 0) continue;

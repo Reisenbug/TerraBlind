@@ -3663,6 +3663,8 @@ static class RuntimeTests
         bossWatch.Observe(new JsonObject { ["bosses"] = new JsonArray() }); bossWatch.Observe(bossScene);
         Check(bossWatch.Take().Single()["kind"].ToString() == "boss_appeared", "a later Boss encounter inherited the prior encounter's acknowledgement");
         var beforeBoss = Game.npc[0];
+        var beforeBossFight = (Attack: Combat.Enabled, Dodge: Dodge.Enabled, Permission: AgentPermissions.Attack,
+            Inventory: Game.LocalPlayer.inventory, UseItem: Game.LocalPlayer.controlUseItem);
         try
         {
             Game.npc[0] = new Terraria.NPC { active = true, boss = true, type = 222, whoAmI = 0,
@@ -3676,8 +3678,27 @@ static class RuntimeTests
             Agent.PostUpdateEverything();
             Check(AgentTools.Watches.Take().Any(e => e["kind"].ToString() == "boss_appeared"
                 && e["evidence"]["hp"].GetValue<int>() == 3400), "native observer omitted the nearby Boss and its real health");
+            Combat.Enabled = Dodge.Enabled = AgentPermissions.Attack = true;
+            Game.LocalPlayer.inventory = Enumerable.Range(0, 58).Select(_ => new Terraria.Item()).ToArray();
+            FightCoordinator.Stop();
+            Game.LocalPlayer.controlUseItem = true;
+            FightCoordinator.StartAction(65, new[] { 222 });
+            for (int frame = 0; frame < 400; frame++)
+                FightCoordinator.Tick(Game.LocalPlayer, processing: false);
+            Check(FightCoordinator.IsActive && !FightCoordinator.EndedWithoutTarget && Game.LocalPlayer.controlUseItem,
+                "a live in-range delegated Boss lost the fight scope or its delegated item input");
+            Game.npc[0].position.X += 2000;
+            FightCoordinator.Tick(Game.LocalPlayer, processing: false);
+            Check(!FightCoordinator.IsActive && FightCoordinator.EndedWithoutTarget,
+                "delegated Boss pursuit ignored the requested fight range");
         }
-        finally { Game.npc[0] = beforeBoss; AgentTools.Watches.Reset(); }
+        finally
+        {
+            FightCoordinator.Stop();
+            (Combat.Enabled, Dodge.Enabled, AgentPermissions.Attack, Game.LocalPlayer.inventory, Game.LocalPlayer.controlUseItem) = beforeBossFight;
+            Game.npc[0] = beforeBoss;
+            AgentTools.Watches.Reset();
+        }
         int observedHp = Game.LocalPlayer.statLife, observedMaximum = Game.LocalPlayer.statLifeMax2;
         try
         {
