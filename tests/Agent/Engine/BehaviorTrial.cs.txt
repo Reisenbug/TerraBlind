@@ -7895,7 +7895,7 @@ public sealed partial class BehaviorTrial : ModSystem
             await NavigationHazardCases(setup.Bot, hazardCases);
             return;
         }
-        if (airPocketRegions is "1" or "inspect" or "extended" or "all" or "inspect_all")
+        if (airPocketRegions is "1" or "inspect" or "extended" or "all" or "inspect_all" or "recorded_jungle_flood")
         {
             await AirPocketRegions(setup.Bot, airPocketRegions);
             return;
@@ -8425,6 +8425,17 @@ public sealed partial class BehaviorTrial : ModSystem
         var sites = await OnMain(() =>
         {
             var result = new List<(string Name, int X, int Floor, float Offset, int Drop, int Breath)>();
+            if (mode == "recorded_jungle_flood")
+            {
+                const int left = 3027, floor = 508;
+                const float recordedX = 48433.773f;
+                var position = new Vector2(recordedX, floor * 16 - bot.height);
+                if (Main.ActiveWorldFileData.SeedText != "1664305935" || Collision.SolidCollision(position, bot.width, bot.height)
+                    || !Collision.DrownCollision(position, bot.width, bot.height, bot.gravDir))
+                    throw new Exception("recorded jungle flood requires the original submerged checkpoint");
+                result.Add((mode, left, floor, recordedX - (left * 16 + (32 - bot.width) / 2f), 0, 82));
+                return result;
+            }
             void Find(string name, int fromX, int toX, int fromY, int toY, bool ocean = false, int ground = -1,
                 float offset = 0, int drop = 0, int breath = 200)
             {
@@ -8485,7 +8496,7 @@ public sealed partial class BehaviorTrial : ModSystem
                 bot.inventory[1] = new Item(ItemID.Wood, 999);
                 bot.selectedItem = 0;
                 if (bot.dead) bot.Spawn(PlayerSpawnContext.ReviveFromDeath);
-                bot.statLife = 100;
+                bot.statLife = site.Name == "recorded_jungle_flood" ? 203 : 100;
                 bot.position = new Vector2(site.X * 16 + (32 - bot.width) / 2f + site.Offset, site.Floor * 16 - bot.height - site.Drop);
                 bot.velocity = Vector2.Zero;
                 bot.fallStart = bot.fallStart2 = (int)(bot.position.Y / 16);
