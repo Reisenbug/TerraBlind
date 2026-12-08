@@ -96,6 +96,37 @@ static class RuntimeTests
                     && repair["evidence"]["result"]["reason"].ToString() == shortage["reason"].ToString(),
                     "goal script lost the native construction rejection: " + policy);
                 Console.WriteLine("PASS: a rejected native construction supplies one actionable review to its goal node");
+                var codexField = typeof(NativeAgent).GetField("_codex", BindingFlags.Instance | BindingFlags.NonPublic);
+                var priorCodex = codexField.GetValue(Agent);
+                using var managed = new CodexAgent();
+                typeof(CodexAgent).GetField("_goal", BindingFlags.Instance | BindingFlags.NonPublic)
+                    .SetValue(managed, new JsonObject { ["status"] = "active" });
+                try
+                {
+                    codexField.SetValue(Agent, managed);
+                    AgentTools.Plan.Create(JsonNode.Parse("""
+                        {"goal":"finish workshop","mode":"dag","steps":[{"id":"workshop","description":"continue building",
+                        "conditions":[{"kind":"item","type":36,"count":100}],"script":"return {};",
+                        "on_failure":"return {status:'needs_review'};"}]}
+                        """).AsObject(), _ => 0);
+                    await Call("task_policy", new JsonObject { ["operation"] = "set", ["expected_revision"] = 0,
+                        ["code"] = NativeAgent.GoalFailureReviewPolicy });
+                    var fault = await Call("run_script", new JsonObject { ["task_node"] = "workshop",
+                        ["background"] = false, ["code"] = "for(let i=0;i<100000;i++){}" });
+                    var reviews = AgentTools.Watches.TakeScriptReviews();
+                    Check(fault["error"]?.ToString() == "script_failed"
+                        && reviews.Count == 1 && reviews[0]?["task_node"]?.ToString() == "workshop"
+                        && reviews[0]?["reported_evidence"]?["result"]?["detail"]?.ToString()
+                            .Contains("StatementsCountOverflowException") == true,
+                        "exhausted script did not reach the goal's action_failed policy: " + reviews.ToJsonString());
+                    Console.WriteLine("PASS: a managed node script fault supplies the original exception to its recovery policy");
+                }
+                finally
+                {
+                    codexField.SetValue(Agent, priorCodex);
+                    AgentTools.NewTask();
+                    AgentTools.Plan.Reset();
+                }
                 HouseBuilder.TestHasTorches = true;
                 var missed = await Call("build_house", args);
                 Check(calls.SequenceEqual(new[] { "approach" }) && missed["error"]?.ToString() == "house_site_approach_failed",
