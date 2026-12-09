@@ -160,6 +160,11 @@ public sealed class GameSensor : ICombatSensor
     public static float? HoneyBelow(Player player) => HoneyBelow(player, player.Hitbox);
 
     internal static float? HoneyBelow(Player player, Rectangle footprint)
+        => LiquidBelow(player, footprint, LiquidID.Honey);
+
+    internal static float? WaterBelow(Player player) => LiquidBelow(player, player.Hitbox, LiquidID.Water);
+
+    static float? LiquidBelow(Player player, Rectangle footprint, int liquidType)
     {
         if (player.ignoreWater) return null;
         float? nearest = null;
@@ -169,7 +174,7 @@ public sealed class GameSensor : ICombatSensor
         {
             Tile tile = Main.tile[x, y];
             if (tile.HasTile && !tile.IsActuated && Main.tileSolid[tile.TileType] && !Main.tileSolidTop[tile.TileType]) break;
-            if (tile.LiquidType != LiquidID.Honey || tile.LiquidAmount == 0) continue;
+            if (tile.LiquidType != liquidType || tile.LiquidAmount == 0) continue;
             float distance = Math.Max(0, (y + 1) * 16 - tile.LiquidAmount * 16f / 255 - footprint.Bottom);
             nearest = nearest.HasValue ? Math.Min(nearest.Value, distance) : distance;
             break;

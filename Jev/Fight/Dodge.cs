@@ -513,13 +513,19 @@ namespace TerraBlind
 			if (AgentTools.BossTactics is string tactics)
 				notes += $"\nAgent's locally tested tactics (world tile coordinates, y increases downward): {tactics}"
 					+ $"\nCurrent feet (world tiles): x={p.Center.X / 16:0.0}, y={p.Bottom.Y / 16:0.0}.";
-			if (_snapshot.HoneyWet || _snapshot.HoneyBelowPixels.HasValue)
+			float? waterBelow = Port.GameSensor.WaterBelow(p);
+			bool submerged = p.wet && Collision.DrownCollision(p.position, p.width, p.height, p.gravDir);
+			if (waterBelow.HasValue || submerged)
+				notes += $"\nWater surface below feet (tiles): {(waterBelow / 16)?.ToString("0.0") ?? "none seen"}. "
+					+ $"Head submerged: {submerged}; air: {p.breath}/{p.breathMax}; can breathe underwater: {p.gills || p.accMerman}. "
+					+ "Account for the water when choosing a landing. If submerged and losing air, make progress toward air or solid dry footing while dodging.";
+			if (_snapshot.HoneyWet || _snapshot.HoneyBelowPixels.HasValue || waterBelow.HasValue || submerged)
 			{
 				var left = Port.GameSensor.DryLandingOffset(p, -1);
 				var right = Port.GameSensor.DryLandingOffset(p, 1);
 				string Describe(Vector2? offset) => offset is Vector2 o ? $"dx={o.X:0}, dy={o.Y:0}" : "none seen";
 				notes += $"\nNearby dry landings (tile offsets from feet, negative dy is up; reachability untested): "
-					+ $"left {Describe(left)}; right {Describe(right)}. When escaping honey, steer toward a usable dry landing.";
+					+ $"left {Describe(left)}; right {Describe(right)}. When escaping liquid, steer toward a usable dry landing.";
 			}
 			return Port.DecisionFacts.State(_snapshot, notes, AgentTools.Control.Snapshot(),
 				Combat.Enabled && AgentPermissions.Attack ? AttackState : null,
