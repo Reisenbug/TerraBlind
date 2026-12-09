@@ -292,6 +292,24 @@ namespace TerraBlind
         internal static List<(int, int)> TraceFrom(Dictionary<(int, int), int> field, int sx, int sy, int gx, int gy, int maxSteps)
             => DescendPath(field, sx, sy, gx, gy, quiet: true, maxSteps: maxSteps).Item1;
 
+        internal static (int Cells, int MiningFrames) UpcomingExcavation(Dictionary<(int, int), int> field,
+            (int X, int Y) start, (int X, int Y) goal)
+        {
+            if (field == null || !field.ContainsKey(start)) return default;
+            var path = TraceFrom(field, start.X, start.Y, goal.X, goal.Y, maxSteps: 128);
+            var tool = MiningToolFor(field);
+            int mining = 0;
+            for (int i = 1; i < path.Count; i++)
+            {
+                var (x, y) = path[i];
+                var cost = PrepareStepCost(x, y, tool);
+                mining += cost.digFrames;
+                if (x == path[i - 1].Item1 && cost.extraDigFrames < DigTable.Unmineable)
+                    mining += cost.extraDigFrames;
+            }
+            return (path.Count - 1, mining);
+        }
+
         // 场推荐的下一格 = 使 StepCost(这一步) + field[邻居] 最小的那个,也就是 Dijkstra 最优跳。
         // 不是"H 最低的邻居"。那个判据会被诱上一根很贵的柱子掉进井里。没有更好的邻居返回 (0,0)。
         public static (int dx, int dy) FieldDir(Dictionary<(int, int), int> field, int cx, int cy)

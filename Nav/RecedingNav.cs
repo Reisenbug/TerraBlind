@@ -56,6 +56,9 @@ namespace TerraBlind
         static Dictionary<(int, int), int> _startupSurveyField;
         static int? _toolReachBoost;
         internal static (int X, int Y, Mode Mode)? DisplayGoal => Active ? (_goalWx, _goalWy, _mode) : null;
+        internal static (int Cells, int MiningFrames) UpcomingExcavation(Player player)
+            => Active && FieldReady ? MazeWand.UpcomingExcavation(MazeWand.PeekFieldOrNull(_goalWx, _goalWy, _dryField),
+                StateSpacePlanner.StandCell(player.position.X, player.position.Y), (_goalWx, _goalWy)) : default;
         internal static Player DisplayActor => Active ? _cyclePlayer : null;
         internal static string MovementWaitOwner => _waitOn;
         const float GoalDistPx = 24f;

@@ -986,7 +986,7 @@ public class NativeAgent : ModSystem
         }
         else if (role == "potions")
         {
-            Ask("potion", "Which potion saves time or reduces meaningful risk during the work already underway or about to start? Consider the goal, current step, navigation target and remaining_navigation_work. Use mining speed before substantial excavation, even during the approach to a mining target, or when the step and recent mining indicate ongoing excavation. A known open segment does not rule out digging later. Being underground or seeing an unknown segment is not by itself evidence of upcoming digging. Save mining buffs on ordinary travel or when excavation is unsubstantiated. Use healing and mana when the restored amount matters. Judge other effects, including modded effects, from their actual effect and the objective. Choose keep if no effect is useful yet.",
+            Ask("potion", "Which potion saves time or reduces meaningful risk during the work already underway or about to start? Read remaining_navigation_work for the local movement segment and route_lookahead for estimated digging farther along the route. Use mining speed before substantial excavation, while still on the approach, or when the goal, step and recent mining indicate ongoing excavation. Being underground or seeing an unknown segment is not by itself evidence of upcoming digging. Save mining buffs on ordinary travel or when excavation is unsubstantiated. Use healing and mana when the restored amount matters. Judge other effects, including modded effects, from their actual effect and the objective. Choose keep if no effect is useful yet.",
                 facts["potions"].AsArray().Select(item => ($"slot_{item["slot"]}",
                     $"Drink slot {item["slot"]}: {item["name"]} (effect {item["buff"]} for {item["buff_ticks"]} ticks, heal {item["heal_life"]}, mana {item["heal_mana"]}).")));
         }
@@ -1151,6 +1151,7 @@ public class NativeAgent : ModSystem
                 facts["potions"] = potions;
                 var work = StateSpacePlanner.RemainingRouteWork;
                 var navigation = RecedingNav.DisplayGoal;
+                var lookahead = RecedingNav.UpcomingExcavation(player);
                 bool mining = MineCoordinator.IsActive;
                 bool underground = player.Bottom.Y / 16 > Main.worldSurface;
                 if (navigation is { } target)
@@ -1162,8 +1163,10 @@ public class NativeAgent : ModSystem
                 facts["remaining_navigation_work"] = new JsonObject { ["known"] = work.Known,
                     ["movement_frames"] = work.MovementFrames, ["mining_tiles"] = work.MiningTiles,
                     ["mining_frames"] = work.MiningFrames };
+                facts["route_lookahead"] = lookahead.Cells > 0 ? new JsonObject { ["route_cells_traced"] = lookahead.Cells,
+                    ["estimated_mining_frames"] = lookahead.MiningFrames } : null;
                 facts["placing"] = PlaceAnywhere.IsRunning;
-                var stamp = $"{AgentTools.Plan.CurrentNodeId}:{activity}:{navigation}:{player.statLife / 10}:{player.statMana / 10}:{player.wet}:{player.HeldItem.type}:{underground}:{mining}:{work.Known}:{work.MiningTiles > 0}:{potions}";
+                var stamp = $"{AgentTools.Plan.CurrentNodeId}:{activity}:{navigation}:{player.statLife / 10}:{player.statMana / 10}:{player.wet}:{player.HeldItem.type}:{underground}:{mining}:{work.Known}:{work.MiningTiles > 0}:{lookahead.Cells > 0}:{lookahead.MiningFrames > 0}:{potions}";
                 Offer("potions", stamp, facts,
                     DrinkPotion(potions, AgentTools.Actions.ActiveNode, activity, finish => _finishPotion = finish,
                         workStillRelevant: () => navigation == RecedingNav.DisplayGoal
@@ -1445,10 +1448,10 @@ public class NativeAgent : ModSystem
                 || AgentTools.ControlSession.Tool != activity || p.dead) return new JsonObject();
             var potion = p.inventory[source];
             if (potion.type != ReadNumber(expected["type"]) || potion.prefix != ReadNumber(expected["prefix"])
-                || potion.buffType != ReadNumber(expected["buff_type"]) || !CanDrink(p, potion)
-                || potion.buffType > 0 && workStillRelevant?.Invoke() == false)
+                || potion.buffType != ReadNumber(expected["buff_type"]) || !CanDrink(p, potion))
                 return new JsonObject();
             if (InventoryBusy() || MineCoordinator.IsActive) return null;
+            if (potion.buffType > 0 && workStillRelevant?.Invoke() == false) return new JsonObject();
             selected = p.selectedItem;
             hotbar = source < 10 ? source : Enumerable.Range(0, 10).FirstOrDefault(i => p.inventory[i].IsAir, selected);
             if (hotbar is < 0 or >= 10) { hotbar = -1; return new JsonObject(); }

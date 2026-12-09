@@ -870,6 +870,7 @@ namespace TerraBlind
     {
         public enum Mode { Reach, Snap, Stand, Mine }
         internal static (int X, int Y, Mode Mode)? DisplayGoal => null;
+        internal static (int Cells, int MiningFrames) UpcomingExcavation(Terraria.Player player) => default;
         public static bool Active;
         public static bool FieldReady = true;
         public static string LastStop = "";
