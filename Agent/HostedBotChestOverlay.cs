@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Terraria;
@@ -12,17 +11,16 @@ namespace TerraBlind;
 
 public sealed class HostedBotChestOverlay : ModSystem
 {
-    const int SurveyInterval = 30;
-    const int ObservationLifetime = 3 * SurveyInterval;
-    readonly Dictionary<Point, long> observed = new();
-    readonly List<Point> nearby = new();
+    readonly record struct Marker(string Kind, string Name, int Quantity, string Status, string Reason);
+
+    const int RefreshInterval = 15;
+    readonly Dictionary<Point, Marker> nearby = new();
     Player viewed;
-    long nextSurvey;
+    long nextRefresh;
 
     public override void OnWorldUnload()
     {
         viewed = null;
-        observed.Clear();
         nearby.Clear();
     }
 
@@ -33,35 +31,40 @@ public sealed class HostedBotChestOverlay : ModSystem
         if (bot == null || !bot.active || bot.dead)
         {
             viewed = null;
-            observed.Clear();
             nearby.Clear();
             return;
         }
         long now = Main.GameUpdateCount;
-        if (bot == viewed && now < nextSurvey) return;
-        if (bot != viewed) observed.Clear();
+        if (bot == viewed && now < nextRefresh) return;
         viewed = bot;
-        nextSurvey = now + SurveyInterval;
-        Survey(bot, now);
+        nextRefresh = now + RefreshInterval;
+        Refresh(bot);
     }
 
-    void Survey(Player bot, long now)
+    void Refresh(Player bot)
     {
         nearby.Clear();
-        foreach (var (point, expires) in observed.ToArray())
-            if (now >= expires) observed.Remove(point);
+        foreach (var entry in ExplorationOpportunities.Visible(bot))
+        {
+            var c = entry.Candidate;
+            var point = new Point(c.X, c.Y);
+            var marker = new Marker(c.Kind, c.Name, c.Quantity, entry.Status, entry.Reason);
+            if (marker.Status == "hazard" || !nearby.ContainsKey(point))
+                nearby[point] = marker;
+        }
 
-        foreach (var (chest, _) in AgentTools.SurveyChests(bot))
-            observed[new Point(chest.x, chest.y)] = now + ObservationLifetime;
-        nearby.AddRange(observed.Keys);
         bool ownsTask = NativeAgent.TaskActor == bot;
         foreach (var chest in Main.chest)
         {
-            if (chest == null || !WorldGen.InWorld(chest.x, chest.y, 2)
-                || observed.ContainsKey(new Point(chest.x, chest.y))) continue;
-            if (ownsTask && AgentTools.ControlSession.TargetsChest(chest.x, chest.y)
-                || AgentTools.TryGetChestDecision(bot, chest.x, chest.y, out _, out _))
-                nearby.Add(new Point(chest.x, chest.y));
+            if (chest == null || !WorldGen.InWorld(chest.x, chest.y, 2)) continue;
+            var point = new Point(chest.x, chest.y);
+            bool going = ownsTask && AgentTools.ControlSession.TargetsChest(chest.x, chest.y);
+            bool decided = AgentTools.TryGetChestDecision(bot, chest.x, chest.y, out var choice, out var reason);
+            if (!going && !decided) continue;
+            if (nearby.TryGetValue(point, out var existing) && existing.Status is not ("discovered" or "judging" or "take" or "later")
+                && choice != "looted" && !going) continue;
+            nearby[point] = new Marker("chest", existing.Name ?? string.Empty, 1,
+                going ? "executing" : choice == "looted" ? "collected" : choice, reason);
         }
     }
 
@@ -71,45 +74,86 @@ public sealed class HostedBotChestOverlay : ModSystem
             || viewed != HostedBot.ViewedPlayer || nearby.Count == 0) return;
         var batch = Main.spriteBatch;
         var pixel = TextureAssets.MagicPixel.Value;
-        bool ownsTask = NativeAgent.TaskActor == viewed;
+        var mouse = Main.MouseWorld - Main.screenPosition;
+        Marker hovered = default;
+        Vector2 hoveredPosition = default;
+        float hoveredDistance = float.PositiveInfinity;
         batch.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.PointClamp,
             DepthStencilState.None, RasterizerState.CullNone, null, Main.GameViewMatrix.TransformationMatrix);
-        foreach (var point in nearby)
+        foreach (var (point, marker) in nearby)
         {
-            if (!Main.tile[point.X, point.Y].HasTile) continue;
-            bool going = ownsTask && AgentTools.ControlSession.TargetsChest(point.X, point.Y);
-            string choice = AgentTools.TryGetChestDecision(viewed, point.X, point.Y, out var picked, out var reason) ? picked : "pending";
-            bool opened = choice == "looted";
-            if (!going && choice == "pending" && !observed.ContainsKey(point)) continue;
             var screen = new Vector2(point.X * 16, point.Y * 16) - Main.screenPosition;
-            var box = new Rectangle((int)screen.X - 2, (int)screen.Y - 2, 36, 36);
-            var color = going || opened || choice == "take" ? new Color(73, 237, 145)
-                : choice == "pass" ? new Color(242, 173, 82) : new Color(117, 183, 239);
+            int size = marker.Kind == "chest" ? 36 : 20;
+            var box = new Rectangle((int)screen.X - 2, (int)screen.Y - 2, size, size);
+            var color = MarkerColor(marker.Status);
             batch.Draw(pixel, box, color * .18f);
             batch.Draw(pixel, new Rectangle(box.X, box.Y, box.Width, 2), color);
             batch.Draw(pixel, new Rectangle(box.X, box.Bottom - 2, box.Width, 2), color);
             batch.Draw(pixel, new Rectangle(box.X, box.Y, 2, box.Height), color);
             batch.Draw(pixel, new Rectangle(box.Right - 2, box.Y, 2, box.Height), color);
 
-            var mouse = Main.MouseWorld;
-            if (!box.Contains((mouse - Main.screenPosition).ToPoint())) continue;
-            bool chinese = Language.ActiveCulture.Name.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
-            string detail = (choice, reason) switch
-            {
-                ("take", "low_cost") => chinese ? "顺路，去开箱" : "On the way, opening",
-                ("take", "useful_loot") => chinese ? "可能有用，去开箱" : "Potential upgrade, opening",
-                ("pass", "detour_cost") => chinese ? "绕路代价高，暂不打开" : "Skipping: costly detour",
-                ("pass", "unsafe_approach") => chinese ? "接近有危险，暂不打开" : "Skipping: unsafe approach",
-                ("pass", "low_value") => chinese ? "当前收益低，暂不打开" : "Skipping: low benefit",
-                _ => null
-            };
-            string label = going ? (chinese ? "正在前往这个箱子" : "Heading to this chest")
-                : opened ? (chinese ? "已从箱子取出物品" : "Looted this chest")
-                : detail ?? (choice == "take" ? (chinese ? "已选择开箱" : "Selected for opening")
-                : choice == "pass" ? (chinese ? "决定暂不打开" : "Decided to skip this chest")
-                : (chinese ? "发现箱子，尚未决定" : "Chest spotted, awaiting a decision"));
-            Utils.DrawBorderString(batch, label, screen - new Vector2(0, 22), color, .8f);
+            if (!box.Contains(mouse.ToPoint())) continue;
+            float distance = Vector2.DistanceSquared(mouse, box.Center.ToVector2());
+            if (distance >= hoveredDistance) continue;
+            hovered = marker;
+            hoveredPosition = screen - new Vector2(0, 22);
+            hoveredDistance = distance;
         }
+        if (float.IsFinite(hoveredDistance))
+            Utils.DrawBorderString(batch, Label(hovered), hoveredPosition, MarkerColor(hovered.Status), .8f);
         batch.End();
+    }
+
+    static Color MarkerColor(string status) => status switch
+    {
+        "hazard" or "failed" => new Color(252, 100, 91),
+        "take" or "executing" or "collected" => new Color(73, 237, 145),
+        "later" or "pass" => new Color(242, 173, 82),
+        _ => new Color(179, 194, 204)
+    };
+
+    static string Label(Marker marker)
+    {
+        bool chinese = Language.ActiveCulture.Name.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
+        string name = (marker.Kind, marker.Name) switch
+        {
+            ("chest", null or "" or "Containers" or "Containers2") => chinese ? "箱子" : "Chest",
+            ("pot", "Pots" or "PotsSuspended") => chinese ? "罐子" : "Pot",
+            ("statue", "Statues") => chinese ? "雕像" : "Statue",
+            (_, var observedName) => observedName
+        };
+        string status = marker.Status switch
+        {
+            "judging" => chinese ? "正在判断" : "Evaluating",
+            "take" => chinese ? "准备获取" : "Selected",
+            "later" => chinese ? "暂缓获取" : "Deferred",
+            "pass" => chinese ? "已略过" : "Skipped",
+            "hazard" => chinese ? "有危险" : "Hazard",
+            "executing" => chinese ? "正在处理" : "In progress",
+            "collected" => chinese ? "已获取" : "Collected",
+            "failed" => chinese ? "未能获取" : "Collection failed",
+            "left_range" => chinese ? "已离开观察范围" : "Out of observation range",
+            _ => chinese ? "发现，等待判断" : "Spotted, awaiting evaluation"
+        };
+        string reason = marker.Reason switch
+        {
+            "low_cost" or "on_route" => chinese ? "顺路" : "On the way",
+            "useful_loot" or "useful_upgrade" => chinese ? "可能有用" : "Potential upgrade",
+            "temporary_risk" => chinese ? "目前有风险" : "Temporary risk",
+            "competing_work" => chinese ? "优先处理当前任务" : "Current task takes priority",
+            "detour_cost" => chinese ? "绕路代价高" : "Costly detour",
+            "unsafe_approach" => chinese ? "接近有危险" : "Unsafe approach",
+            "low_value" => chinese ? "当前收益低" : "Low benefit",
+            "observed_route_hazard" => chinese ? "路线附近有危险" : "Hazard near the route",
+            "no_open_approach" => chinese ? "未找到可直接到达的站位" : "No open approach found",
+            "locked" => chinese ? "上锁" : "Locked",
+            "decision_unavailable" => chinese ? "暂时无法作出判断" : "Decision unavailable",
+            "verified_transfer" => chinese ? "已核对入包" : "Inventory transfer verified",
+            "no_verified_effect" => chinese ? "未确认获取" : "Collection not verified",
+            null or "" or "outside_observation" or "model_choice" or "passing_detour" => "",
+            _ => marker.Reason
+        };
+        string quantity = marker.Quantity > 1 ? $" ×{marker.Quantity}" : "";
+        return string.IsNullOrEmpty(reason) ? $"{name}{quantity} · {status}" : $"{name}{quantity} · {status} · {reason}";
     }
 }

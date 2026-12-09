@@ -736,7 +736,7 @@ public sealed class ScriptLibrary
             on('ammo_low',e=>({handled:!!(ammo=e.evidence)}));
             on('tick',event=>{
               const action=event.execution, currentTool=action?.tool, traveling=currentTool==='nav_to';
-              const c=tool('combat_assess',{radius:15,...(traveling?{passing_chests:true}:{})}),p=c.player;
+              const c=tool('combat_assess',{radius:15,...(traveling&&!event.exploration_opportunities?{passing_chests:true}:{})}),p=c.player;
               let agentReview=null;
               const handled=()=>({handled:true,agent_review:agentReview});
               if(['nav_to','idle','fight'].includes(currentTool)&&!c.boss_present
@@ -746,13 +746,29 @@ public sealed class ScriptLibrary
                 lastLootScan=Date.now();
                 if(ammo?.units===0){skill('restock_ammo',0,ammo);ammo=null;return handled();}
                 for(const [generation,at] of recentLoot) if(lastLootScan-at>=12000) recentLoot.delete(generation);
-                if(traveling&&c.passing_chests?.length){
+                const ambient=event.exploration_opportunities?tool('__exploration_opportunity',{}):{};
+                if(ambient.id){
+                  let result={error:'opportunity_execution_interrupted'};
+                  try{
+                    if(ambient.kind==='chest') result=tool('collect_treasure',{x:ambient.x,y:ambient.y,passing:true});
+                    else if(ambient.item_type!=null){
+                      const target={item_type:ambient.item_type,count:ambient.count_before+1};
+                      if(ambient.tile_name) target.tile_names=[ambient.tile_name];
+                      result=tool('gather',{targets:[target],source_area:{x:ambient.x-1,y:ambient.y-1,width:3,height:3},seconds:12});
+                    }else result=tool('mine',{dir:ambient.mine_dir,target_x:ambient.x,target_y:ambient.y});
+                  }finally{
+                    tool('__exploration_opportunity',{id:ambient.id,result:{outcome:result.outcome,error:result.error,
+                      new_chest_loot_verified:result.new_chest_loot_verified}});
+                  }
+                  return handled();
+                }
+                if(!ambient.active&&traveling&&c.passing_chests?.length){
                   const r=skill('passing_chest',0,{chests:c.passing_chests,tried:attemptedChests,
                     destination:action.args,goal:event.goal,context:movementContext});
                   if(r.attempt)attemptedChests[r.key]=true;
                   if(r.verified||r.retryable)return handled();
                 }
-                const drops=(tool('nearby_drops',{radius:25}).drops??[]).filter(d=>d.can_pickup&&d.pickup_approach
+                const drops=(ambient.active?[]:tool('nearby_drops',{radius:25}).drops??[]).filter(d=>d.can_pickup&&d.pickup_approach
                   &&!(d.liquid_type===1&&d.liquid_amount>0));
                 const s=traveling||drops.length?tool('get_state',{fields:['task_loot_needs','inventory_counts']}):null;
                 const needs=s&&Object.hasOwn(s,'task_loot_needs')?s.task_loot_needs:null;

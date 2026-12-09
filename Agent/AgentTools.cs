@@ -264,7 +264,7 @@ public static partial class AgentTools
             policy.Report = await AgentScript.Run("(function(){\n" + policy.Code + "\n})();return tool('__task_policy_wait');", 120,
                 (name, args) =>
                 {
-                    if (name is not ("__task_policy_wait" or "__inventory_maintenance"))
+                    if (name is not ("__task_policy_wait" or "__inventory_maintenance" or "__exploration_opportunity"))
                         NativeAgent.ValidateTool(name, args);
                 },
                 async (name, args, token) =>
@@ -293,6 +293,13 @@ public static partial class AgentTools
                             }
                             return "{}";
                         }, token);
+                    }
+                    if (name == "__exploration_opportunity")
+                    {
+                        if (!scope.Handling) throw new InvalidOperationException("Opportunity execution requires an active task policy event.");
+                        return await NativeAgent.OnMain(() => !ReferenceEquals(taskPolicy, policy) ? "{}"
+                            : (args["id"]?.ToString() is string id ? ExplorationOpportunities.Finish(id, args["result"])
+                                : ExplorationOpportunities.Take()).ToJsonString(), token);
                     }
                     if (name == "watch")
                     {
@@ -517,45 +524,70 @@ public static partial class AgentTools
         if (!Watches.LootChestsInReach)
         { routeLootEnabled = false; return; }
         if (!routeLootEnabled) { routeChests.Clear(); routeChestRetries.Clear(); routeLootEnabled = true; }
+        if (!CanLootPassingChest(allowIdle)) return;
+        var p = Main.LocalPlayer;
+        foreach (var chest in Main.chest)
+        {
+            if (!PassingChestEligible(chest) || !Reach.CanInteract(p, chest.x, chest.y)
+                || routeChests.Contains((chest.x, chest.y))
+                || routeChestRetries.TryGetValue((chest.x, chest.y), out long retry) && Main.GameUpdateCount < retry) continue;
+            routeChestRetries[(chest.x, chest.y)] = Main.GameUpdateCount + 120L;
+            TransferPassingChest(chest);
+            return;
+        }
+    }
+
+    static bool CanLootPassingChest(bool allowIdle)
+    {
         var p = Main.LocalPlayer;
         bool canLootWhileIdle = allowIdle && !ControlSession.PrimaryActive && !ActExecutor.IsActive && !RecedingNav.Active
             && !Watches.HasRecoveryBlocker && !Actions.CurrentNodeWork().Paused && p.itemAnimation == 0;
         bool navigating = ControlSession.PrimaryActive && ControlSession.Tool == "nav_to";
-        if (!(Actions.HasPrimaryControl || navigating || canLootWhileIdle) || !Plan.Incomplete || Main.netMode != Terraria.ID.NetmodeID.SinglePlayer
-            || p.dead || Manual.On || p.chest >= 0 || TreasureGrab.IsRunning || ContactEscapeActive
-            || !ControlAllows(ControlBehavior.Workflow, ControlChannels.ItemUse, delegated: true)) return;
-        foreach (var chest in Main.chest)
+        return (Actions.HasPrimaryControl || navigating || canLootWhileIdle) && Plan.Incomplete
+            && Main.netMode == Terraria.ID.NetmodeID.SinglePlayer && !p.dead && !Manual.On
+            && p.chest < 0 && !TreasureGrab.IsRunning && !ContactEscapeActive
+            && ControlAllows(ControlBehavior.Workflow, ControlChannels.ItemUse, delegated: true);
+    }
+
+    internal static JsonObject TryLootObservedChest(int x, int y)
+    {
+        var player = Main.LocalPlayer;
+        if (!CanLootPassingChest(allowIdle: true) || player.itemAnimation > 0 || player.itemTime > 0 || player.chest != -1
+            || ItemUseCoordinator.IsActive || CombatForecast.ReservesRoutePrefix || StateSpacePlanner.ReservesItemUse
+            || ControlSession.OwnsItemUse && ControlSession.Tool != "nav_to"
+            || AxisLock.Held(Ax.Use).Length != 0 || !Reach.CanInteract(player, x, y)) return null;
+        var chest = Main.chest.FirstOrDefault(c => c != null && c.x == x && c.y == y);
+        return PassingChestEligible(chest) ? TransferPassingChest(chest) : null;
+    }
+
+    static JsonObject TransferPassingChest(Chest chest)
+    {
+        var p = Main.LocalPlayer;
+        var before = AgentTaskEvidence.ObserveChest(chest.x, chest.y);
+        bool inventoryOpen = Main.playerInventory;
+        int opened = TreasureGrab.OpenAt(chest.x, chest.y, out string reason);
+        bool verified = false;
+        try
         {
-            if (chest == null || !Reach.CanInteract(p, chest.x, chest.y) || routeChests.Contains((chest.x, chest.y))
-                || !PassingChestEligible(chest)
-                || routeChestRetries.TryGetValue((chest.x, chest.y), out long retry) && Main.GameUpdateCount < retry) continue;
-            routeChestRetries[(chest.x, chest.y)] = Main.GameUpdateCount + 120L;
-            var before = AgentTaskEvidence.ObserveChest(chest.x, chest.y);
-            bool inventoryOpen = Main.playerInventory;
-            int opened = TreasureGrab.OpenAt(chest.x, chest.y, out string reason);
-            bool verified = false;
-            try
+            if (opened >= 0)
             {
-                if (opened >= 0)
-                {
-                    Terraria.UI.ChestUI.LootAll();
-                    verified = AgentTaskEvidence.VerifyChest(before);
-                    reason = !verified ? "no_inventory_transfer" : chest.item.Any(i => !i.IsAir) ? "partial" : "looted";
-                }
+                Terraria.UI.ChestUI.LootAll();
+                verified = AgentTaskEvidence.VerifyChest(before);
+                reason = !verified ? "no_inventory_transfer" : chest.item.Any(i => !i.IsAir) ? "partial" : "looted";
             }
-            finally
-            {
-                if (opened >= 0) TreasureGrab.CloseChest();
-                Main.playerInventory = inventoryOpen;
-            }
-            LastRouteLoot = new JsonObject { ["x"] = chest.x, ["y"] = chest.y,
-                ["outcome"] = reason, ["verified_transfer"] = verified, ["tick"] = (ulong)Main.GameUpdateCount,
-                ["route_handle"] = Actions.ActiveHandle };
-            if (verified) chestDecisions[(p, chest.x, chest.y)] = ("looted", "verified_transfer", Main.GameUpdateCount);
-            DiagLog.Write("[route_loot] " + LastRouteLoot.ToJsonString());
-            if (verified && reason == "looted") routeChests.Add((chest.x, chest.y));
-            return;
         }
+        finally
+        {
+            if (opened >= 0) TreasureGrab.CloseChest();
+            Main.playerInventory = inventoryOpen;
+        }
+        LastRouteLoot = new JsonObject { ["x"] = chest.x, ["y"] = chest.y,
+            ["outcome"] = reason, ["verified_transfer"] = verified, ["tick"] = (ulong)Main.GameUpdateCount,
+            ["route_handle"] = Actions.ActiveHandle };
+        if (verified) chestDecisions[(p, chest.x, chest.y)] = ("looted", "verified_transfer", Main.GameUpdateCount);
+        DiagLog.Write("[route_loot] " + LastRouteLoot.ToJsonString());
+        if (verified && reason == "looted") routeChests.Add((chest.x, chest.y));
+        return LastRouteLoot;
     }
     internal static JsonObject ExecutionContinuity;
     static ulong? gapStarted;
@@ -2560,6 +2592,8 @@ public static partial class AgentTools
         if (Includes("terrain")) state["terrain"] = TerrainInspection.Read(6);
         if (Includes("invasion")) state["invasion"] = InvasionStatus();
         var healthPlayer = Main.LocalPlayer;
+        if (selected?.Contains("opportunities") == true)
+            state["opportunities"] = ExplorationOpportunities.Snapshot(healthPlayer);
         if (Includes("upcoming_boss")) state["upcoming_boss"] = NativeAgent.UpcomingBoss(healthPlayer);
         if (Includes("enemies") && ReadSnapshot()["enemies"] is JsonArray enemies)
             foreach (var enemy in enemies.OfType<JsonObject>())
@@ -3358,6 +3392,8 @@ public static partial class AgentTools
                 {
                     notice["execution"] = context?.DeepClone();
                     notice["task_node"] = ActionTasks.NodeContext.Value;
+                    if (ReferenceEquals(reactions, global) && ExplorationOpportunities.Active)
+                        notice["exploration_opportunities"] = true;
                 }
                 return notice;
             }, token, pause, resume);

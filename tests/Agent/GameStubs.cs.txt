@@ -965,6 +965,24 @@ namespace TerraBlind
         public static bool CanMine(Terraria.Player player, int x, int y, Terraria.Item item) => CanMine(player, x, y);
         public static bool CanMine(Terraria.Player player, int x, int y, int boost) => CanMine(player, x, y);
     }
+    internal static class ExplorationOpportunities
+    {
+        internal static bool Active => false;
+        internal static void Tick(Terraria.Player player, string objective, System.Net.Http.HttpClient http,
+            CancellationToken token, bool allowActions) { }
+        internal static void Reset() { }
+        internal static JsonArray Snapshot(Terraria.Player player) => new();
+        internal static JsonObject Take() => new();
+        internal static JsonObject Finish(string id, JsonNode result) => new();
+    }
+
+    internal enum Ax { Use }
+
+    internal static class AxisLock
+    {
+        internal static string Held(Ax axis) => "";
+    }
+
     public static class TreasureGrab
     {
         public static bool IsRunning;

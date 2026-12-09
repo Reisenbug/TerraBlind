@@ -1495,6 +1495,9 @@ public class NativeAgent : ModSystem
             if (worldAdvanced)
             {
                 AgentTools.ObserveBossControl(Processing);
+                if (_goalOptions != null && !PvpDuel.Active)
+                    ExplorationOpportunities.Tick(Main.LocalPlayer, _goalOptions["objective"]?.ToString(), _http,
+                        _cancel.Token, goalRunning && !openingModelCall && AgentTools.Plan.Incomplete);
                 if (AgentTools.Watches.LootChestsInReach)
                     AgentTools.LootPassingChest(allowIdle: goalRunning && !openingModelCall);
                 RecordActionFrame(goalRunning);
@@ -1920,6 +1923,7 @@ public class NativeAgent : ModSystem
 
     public override void OnWorldUnload()
     {
+        ExplorationOpportunities.Reset();
         foreach (var request in instructionDecisions.Values) request.Request.Cancel();
         instructionDecisions.Clear();
         AgentTools.ResetTeammateTrail();

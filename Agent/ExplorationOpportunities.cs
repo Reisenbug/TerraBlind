@@ -1,0 +1,293 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Net.Http;
+using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
+using Terraria;
+
+namespace TerraBlind;
+
+internal sealed record OpportunityView(OpportunityCandidate Candidate, string Status, string Reason);
+
+internal static class ExplorationOpportunities
+{
+    sealed class Entry(OpportunityCandidate candidate, ulong tick)
+    {
+        internal OpportunityCandidate Candidate = candidate;
+        internal string Status = "";
+        internal string Reason = "";
+        internal ulong Changed = tick;
+        internal ulong LastSeen = tick;
+        internal ulong RetryAt;
+        internal bool Present = true;
+        internal int CountBefore;
+    }
+
+    sealed record Batch(Entry[] Entries, Task<JsonObject> Response, CancellationTokenSource Lifetime);
+
+    static readonly Dictionary<string, Entry> entries = new();
+    static Player actor;
+    static int world;
+    static CancellationToken goal;
+    static ulong nextSurvey, nextRequest;
+    static Batch pending;
+    static bool canExecute;
+    internal static bool Active => actor != null && !goal.IsCancellationRequested;
+
+    static void Note(Entry entry, string status, string reason, string provider = null)
+    {
+        if (entry.Status == status && entry.Reason == reason) return;
+        entry.Status = status;
+        entry.Reason = reason;
+        entry.Changed = Main.GameUpdateCount;
+        var target = entry.Candidate;
+        DiagLog.Write("[exploration_opportunity] " + new JsonObject
+        {
+            ["id"] = target.Id, ["kind"] = target.Kind, ["name"] = target.Name,
+            ["x"] = target.X, ["y"] = target.Y, ["status"] = status, ["reason"] = reason,
+            ["provider"] = provider, ["cost"] = target.RouteCost
+        }.ToJsonString());
+    }
+
+    internal static void Reset()
+    {
+        if (pending is { } work)
+        {
+            pending = null;
+            work.Lifetime.Cancel();
+            _ = work.Response.ContinueWith(task =>
+            {
+                _ = task.Exception;
+                work.Lifetime.Dispose();
+            }, TaskScheduler.Default);
+        }
+        entries.Clear();
+        actor = null;
+        nextSurvey = nextRequest = 0;
+        canExecute = false;
+    }
+
+    internal static IEnumerable<OpportunityView> Visible(Player player) => Active && player == actor && Main.worldID == world
+        ? entries.Values.Where(e => e.Present).Select(e => new OpportunityView(e.Candidate, e.Status, e.Reason))
+        : Enumerable.Empty<OpportunityView>();
+
+    internal static JsonArray Snapshot(Player player) => new(Visible(player)
+        .Select(view =>
+        {
+            var result = Facts(view.Candidate);
+            result["status"] = view.Status;
+            result["reason"] = view.Reason;
+            return (JsonNode)result;
+        }).ToArray());
+
+    static JsonObject Facts(OpportunityCandidate c) => new()
+    {
+        ["id"] = c.Id, ["kind"] = c.Kind, ["name"] = c.Name, ["x"] = c.X, ["y"] = c.Y,
+        ["quantity"] = c.Quantity, ["route_cost"] = c.RouteCost, ["reachability"] = c.Reachability,
+        ["in_reach"] = c.InReach, ["locked"] = c.Locked, ["blocked"] = c.BlockedReason,
+        ["item_type"] = c.ItemType, ["tile_type"] = c.TileType
+    };
+
+    internal static void Tick(Player player, string objective, HttpClient http, CancellationToken token, bool allowActions)
+    {
+        if (actor != player || world != Main.worldID || goal != token)
+        {
+            Reset();
+            actor = player;
+            world = Main.worldID;
+            goal = token;
+        }
+        canExecute = allowActions && !Manual.On && !player.dead && !player.suffocating;
+        if (player.dead || Manual.On || player != Main.LocalPlayer) return;
+        ulong now = Main.GameUpdateCount;
+        if (now >= nextSurvey)
+        {
+            nextSurvey = now + 24;
+            foreach (var c in OpportunitySurvey.Read(player))
+            {
+                if (!entries.TryGetValue(c.Id, out var e))
+                    entries.Add(c.Id, e = new Entry(c, now));
+                bool changed = e.Candidate.InReach != c.InReach || e.Candidate.RouteCost.HasValue != c.RouteCost.HasValue
+                    || e.Candidate.BlockedReason != c.BlockedReason;
+                e.Candidate = c;
+                e.LastSeen = now;
+                e.Present = true;
+                if (c.Hazard) Note(e, "hazard", "observed_route_hazard");
+                else if (e.Status is "" or "left_range" || changed && e.Status is ("later" or "pass" or "failed"))
+                    Note(e, "discovered", "observed");
+            }
+            foreach (var e in entries.Values)
+            {
+                if (!e.Present || e.LastSeen == now || e.Status == "executing"
+                    || e.Status == "collected" && now - e.Changed < 180) continue;
+                e.Present = false;
+                if (e.Status != "collected") Note(e, "left_range", "outside_observation");
+            }
+            foreach (var key in entries.Where(pair => !pair.Value.Present && now - pair.Value.LastSeen > 900)
+                .Select(pair => pair.Key).ToArray()) entries.Remove(key);
+        }
+        if (pending is { Response.IsCompleted: true } work)
+        {
+            pending = null;
+            JsonObject result = null;
+            try { result = work.Response.GetAwaiter().GetResult(); }
+            catch (Exception error) { DiagLog.Write("[exploration_decision_error] " + error.Message); }
+            finally { work.Lifetime.Dispose(); }
+            for (int i = 0; i < work.Entries.Length; i++)
+            {
+                var e = work.Entries[i];
+                if (!e.Present || e.Status != "judging") continue;
+                string choice = result?["answers"]?[$"candidate_{i}"]?["choice"]?.ToString();
+                if (choice == null)
+                {
+                    bool immediate = AgentTools.Watches.LootChestsInReach && e.Candidate.Kind == "chest" && e.Candidate.InReach
+                        && e.Candidate.BlockedReason == null && SafeToAct(player);
+                    Note(e, immediate ? "take" : "later", "decision_unavailable", "fallback");
+                    e.RetryAt = now + 180;
+                    continue;
+                }
+                int split = choice.IndexOf('_');
+                Note(e, choice[..split], choice[(split + 1)..], result["provider"]?.ToString());
+                e.RetryAt = now + 180;
+                if (e.Status == "take" && (e.Candidate.BlockedReason != null || !e.Candidate.RouteCost.HasValue))
+                    Note(e, "later", e.Candidate.BlockedReason ?? "no_open_approach");
+            }
+        }
+        if (canExecute)
+        {
+            var chest = entries.Values.FirstOrDefault(e => e.Present && e.Status == "take"
+                && e.Candidate is { Kind: "chest", InReach: true, BlockedReason: null });
+            if (chest != null && SafeToAct(player)
+                && AgentTools.TryLootObservedChest(chest.Candidate.X, chest.Candidate.Y) is JsonObject receipt)
+            {
+                Note(chest, "executing", chest.Reason);
+                bool verified = receipt["verified_transfer"]?.GetValue<bool>() == true;
+                Note(chest, verified ? "collected" : "failed", verified ? "verified_transfer"
+                    : receipt["outcome"]?.ToString() ?? "no_verified_effect");
+            }
+        }
+        if (pending != null || now < nextRequest) return;
+        var batch = entries.Values.Where(e => e.Present && (e.Status == "discovered"
+                || e.Status == "later" && now >= e.RetryAt && e.Candidate.BlockedReason == null && e.Reason != "no_open_approach"))
+            .OrderBy(e => e.Status == "discovered" ? 0 : 1).ThenBy(e => e.Changed)
+            .ThenBy(e => e.Candidate.RouteCost ?? int.MaxValue).Take(8).ToArray();
+        if (batch.Length == 0) return;
+
+        var route = RecedingNav.DisplayGoal;
+        var context = new JsonObject
+        {
+            ["objective"] = objective, ["step"] = AgentTools.Plan.CurrentDescription,
+            ["destination"] = route is { } d ? new JsonArray(d.X, d.Y) : null,
+            ["x"] = player.Center.X / 16, ["y"] = player.Center.Y / 16,
+            ["hp"] = player.statLife, ["max_hp"] = player.statLifeMax2, ["defense"] = (int)player.statDefense,
+            ["safe_to_interrupt"] = SafeToAct(player),
+            ["free_slots"] = player.inventory.Take(50).Count(i => i.IsAir),
+            ["equipment"] = Equipment.Snapshot(),
+            ["inventory"] = new JsonArray(player.inventory.Take(50).Where(i => !i.IsAir)
+                .Select(i => (JsonNode)new JsonObject { ["type"] = i.type, ["name"] = i.Name, ["count"] = i.stack }).ToArray()),
+            ["nearby_hazards"] = new JsonArray(entries.Values.Where(e => e.Present && e.Candidate.Hazard)
+                .OrderBy(e => e.Candidate.RouteCost ?? int.MaxValue).Take(12)
+                .Select(e => (JsonNode)Facts(e.Candidate)).ToArray()),
+            ["route_cost_units"] = "Relative estimates for an open approach. Null means no open approach observed; excavation may be required.",
+            ["candidates"] = new JsonArray(batch.Select(e => (JsonNode)Facts(e.Candidate)).ToArray())
+        };
+        var questions = new JsonObject();
+        for (int i = 0; i < batch.Length; i++)
+        {
+            questions[$"candidate_{i}"] = new JsonObject
+            {
+                ["type"] = "choice",
+                ["instructions"] = $"Assess candidates[{i}] independently for this objective. Favor a safe, accessible chest or useful resource on the route. Consider inventory, upgrades, danger, and travel needed to get back to the objective. Defer likely valuable objects if current work or danger is temporary.",
+                ["criteria"] = new JsonObject
+                {
+                    ["take_on_route"] = "Collect now with little extra work",
+                    ["take_useful_upgrade"] = "Collect now because the benefit justifies the detour",
+                    ["later_temporary_risk"] = "Retain while danger or access makes collection impractical",
+                    ["later_competing_work"] = "Retain for a better moment during the current task",
+                    ["pass_detour_cost"] = "Skip because the expected work outweighs the benefit",
+                    ["pass_low_value"] = "Skip because the benefit to this player is low"
+                }
+            };
+            Note(batch[i], "judging", "decision_pending");
+        }
+        nextRequest = now + 30;
+        var backend = DecisionBackend.Select();
+        var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
+        lifetime.CancelAfter(TimeSpan.FromSeconds(8));
+        pending = new Batch(batch, ScriptDecision.Judge(http, backend,
+            new JsonObject { ["state"] = context, ["questions"] = questions }, lifetime.Token), lifetime);
+    }
+
+    static bool SafeToAct(Player p) => !p.dead && !p.suffocating && !p.lavaWet && !AgentTools.ContactEscapeActive
+        && !Main.npc.Any(n => n is { active: true, friendly: false, damage: > 0 }
+            && (n.boss || Microsoft.Xna.Framework.Vector2.DistanceSquared(n.Center, p.Center) < 96 * 96))
+        && FightCoordinator.ProjectilePressure(p).Source == null;
+
+    static bool Available(Entry entry)
+    {
+        var c = entry.Candidate;
+        if (!WorldGen.InWorld(c.X, c.Y)) return false;
+        if (c.Kind == "chest")
+            return Main.chest.Any(chest => chest != null && chest.x == c.X && chest.y == c.Y
+                && chest.item.Any(item => !item.IsAir)) && !Chest.IsLocked(c.X, c.Y);
+        if (c.EntityIndex is int index)
+            return Main.item[index] is { active: true } item && item.type == c.ItemType
+                && Math.Abs(item.Center.X / 16 - c.X) <= 3 && Math.Abs(item.Center.Y / 16 - c.Y) <= 3;
+        var tile = Main.tile[c.X, c.Y];
+        return tile.HasUnactuatedTile && tile.TileType == c.TileType
+            && tile.TileFrameX == c.FrameX && tile.TileFrameY == c.FrameY;
+    }
+
+    internal static JsonObject Take()
+    {
+        var idle = new JsonObject { ["active"] = actor != null && actor == Main.LocalPlayer && !goal.IsCancellationRequested };
+        if (!canExecute || actor != Main.LocalPlayer || !SafeToAct(actor)
+            || !AgentTools.ControlAllows(ControlBehavior.Workflow, ControlChannels.ItemUse, delegated: true))
+            return idle;
+        foreach (var e in entries.Values.Where(e => e.Present && e.Status == "take"
+                && e.Candidate is not { Kind: "chest", InReach: true })
+            .OrderBy(e => e.Candidate.RouteCost ?? int.MaxValue).ThenBy(e => e.Changed))
+        {
+            var c = e.Candidate;
+            if (c.BlockedReason != null) { Note(e, "later", c.BlockedReason); continue; }
+            if (!Available(e))
+            {
+                Note(e, "failed", "no_longer_available");
+                continue;
+            }
+            if (c.Kind != "chest" && c.Kind != "drop" && !AgentTools.ControlAllows(ControlBehavior.Mining, ControlChannels.ItemUse, delegated: true))
+                continue;
+            if (c.ItemType is int type) e.CountBefore = actor.CountItem(type);
+            var result = Facts(c);
+            result["active"] = true;
+            result["count_before"] = e.CountBefore;
+            result["approach"] = c.Approach is { } a ? new JsonArray(a.X, a.Y) : null;
+            if (c.TileType is int tile) result["tile_name"] = Terraria.ID.TileID.Search.GetName(tile);
+            float dx = c.X + .5f - actor.Center.X / 16, dy = c.Y + .5f - actor.Center.Y / 16;
+            result["mine_dir"] = Math.Abs(dx) >= Math.Abs(dy) ? dx >= 0 ? "right" : "left" : dy >= 0 ? "down" : "up";
+            Note(e, "executing", e.Reason);
+            return result;
+        }
+        return idle;
+    }
+
+    internal static JsonObject Finish(string id, JsonNode result)
+    {
+        if (actor != Main.LocalPlayer || !entries.TryGetValue(id, out var e) || e.Status != "executing")
+            return new JsonObject();
+        var c = e.Candidate;
+        bool verified = c.Kind == "chest" ? result?["new_chest_loot_verified"]?.GetValue<bool>() == true
+            : c.ItemType is int type ? actor.CountItem(type) > e.CountBefore
+            : result?["outcome"]?.ToString() is "done" or "removed" && !Available(e);
+        if (!verified && result?["outcome"]?.ToString() == "input_yielded_to_primary")
+        {
+            Note(e, "take", "competing_work");
+            return new JsonObject { ["verified"] = false };
+        }
+        Note(e, verified ? "collected" : "failed", verified ? "verified_transfer"
+            : result?["error"]?.ToString() ?? "no_verified_effect");
+        return new JsonObject { ["verified"] = verified };
+    }
+}
