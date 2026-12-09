@@ -3514,7 +3514,11 @@ public static partial class AgentTools
         if (name == "get_state") return await State(token, Bool(args, "include_tiles"), Bool(args, "include_watch_history"), args["fields"] as JsonArray);
         if (name == "say")
         {
-            await NativeAgent.OnMain(() => { AgentChat.Say(AgentConversation.VisibleText(Text(args, "text"))); return true; }, token);
+            await NativeAgent.OnMain(() =>
+            {
+                AgentChat.Say(AgentConversation.VisibleText(Text(args, "text")), attention: Bool(args, "attention"));
+                return true;
+            }, token);
             return "{\"ok\":true}";
         }
         if (name == "ask") return new JsonObject { ["player_answer"] = await NativeAgent.Ask(AgentConversation.VisibleText(Text(args, "question")), token) }.ToJsonString();

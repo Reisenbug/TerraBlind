@@ -2048,7 +2048,7 @@ public class NativeAgent : ModSystem
         {
             _instance._answer = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             Status = "waiting for answer";
-            AgentChat.Say(question);
+            AgentChat.Say(question, attention: true);
             return _instance._answer.Task;
         }, token);
         return await answer.WaitAsync(token);

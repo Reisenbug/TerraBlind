@@ -8007,7 +8007,16 @@ static class RuntimeTests
             joined += chunk;
         }
         Check(joined == new string('测', 2000), "reply splitting lost text");
+        ModPacket.Sent.Clear();
+        Check(AgentNetwork.RelayAgentReply("能给我点武器吗？", attention: true), "AI attention message was not relayed");
+        using (var reader = new BinaryReader(new MemoryStream(ModPacket.Sent.Single().Data)))
+            Check(reader.ReadByte() == 7 && reader.ReadString() == "能给我点武器吗？", "AI attention message lost its packet type");
         Game.netMode = NetmodeID.Server; Game.dedServ = true;
+        Receive(7, 1, writer => writer.Write("能给我点武器吗？"));
+        var alert = ModPacket.Sent.Last();
+        using (var reader = new BinaryReader(new MemoryStream(alert.Data)))
+            Check(alert.Recipient == 0 && reader.ReadByte() == 8 && reader.ReadString() == "AI[1] 能给我点武器吗？",
+                "AI attention did not return to the owner with its packet type");
         Receive(3, 1, writer => writer.Write("任务完成"));
         var reply = ModPacket.Sent.Last();
         using (var reader = new BinaryReader(new MemoryStream(reply.Data)))

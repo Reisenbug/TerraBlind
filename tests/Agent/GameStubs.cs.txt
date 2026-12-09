@@ -658,7 +658,7 @@ namespace TerraBlind
     public static class AgentChat
     {
         public static readonly List<string> Messages = new();
-        public static void Say(string text) => Messages.Add(text);
+        public static void Say(string text, bool attention = false) => Messages.Add(text);
         public static void Display(string text) => Terraria.Main.NewText(text);
     }
     public static class AgentPanel
@@ -667,7 +667,7 @@ namespace TerraBlind
         public static void ScheduleRosterRefresh() => RosterRefreshes++;
         public static void Record(int bot, bool sent, string text) { }
         public static bool MatchesReply(string text, string request, int bot) => true;
-        public static bool Receive(string text, string request) => false;
+        public static bool Receive(string text, string request, bool attention = false) => false;
         public static void RequestTimeout() { }
         public static void Notice(string text) { }
     }

@@ -9,7 +9,7 @@ namespace TerraBlind
 {
 	public class AgentNetwork : ModSystem
 	{
-		enum Message : byte { Register, Request, Execute, Result, Reply, Unregister, RosterChanged }
+		enum Message : byte { Register, Request, Execute, Result, Reply, Unregister, RosterChanged, AttentionResult, AttentionReply }
 		static readonly Dictionary<int, int> Owners = new();
 		static bool rosterChanged;
 		static bool _registered;
@@ -136,23 +136,23 @@ namespace TerraBlind
 			var packet = Packet(Message.Execute);
 			packet.Write(owner); packet.Write(command); packet.Send(bot);
 		}
-		static void Reply(int player, string text)
+		static void Reply(int player, string text, bool attention = false)
 		{
 			Log($"reply to={player} chars={text.Length}");
-			var packet = Packet(Message.Reply);
+			var packet = Packet(attention ? Message.AttentionReply : Message.Reply);
 			packet.Write(text); packet.Send(player);
 		}
-		static void Report(string text)
+		static void Report(string text, bool attention = false)
 		{
-			var packet = Packet(Message.Result);
+			var packet = Packet(attention ? Message.AttentionResult : Message.Result);
 			packet.Write(text); packet.Send();
 		}
 
-		public static bool RelayAgentReply(string text)
+		public static bool RelayAgentReply(string text, bool attention = false)
 		{
 			if (Main.netMode != NetmodeID.MultiplayerClient || !Config.I.AiClient || _owner < 0) return false;
 			for (int offset = 0; offset < text.Length; offset += 900)
-				Report(text.Substring(offset, System.Math.Min(900, text.Length - offset)));
+				Report(text.Substring(offset, System.Math.Min(900, text.Length - offset)), attention && offset == 0);
 			return true;
 		}
 
@@ -178,11 +178,11 @@ namespace TerraBlind
 					}
 					return;
 				}
-				if (type == Message.Result)
+				if (type is Message.Result or Message.AttentionResult)
 				{
 					string result = reader.ReadString();
 					if (result.Length <= 1024 && Owners.TryGetValue(sender, out int owner) && owner >= 0)
-						Reply(owner, $"AI[{sender}] {result}");
+						Reply(owner, $"AI[{sender}] {result}", type == Message.AttentionResult);
 					return;
 				}
 				if (type != Message.Request) return;
@@ -220,10 +220,10 @@ namespace TerraBlind
 			if (Main.netMode != NetmodeID.MultiplayerClient) return;
 			if (type == Message.RosterChanged && !Config.I.AiClient)
 				Main.QueueMainThreadAction(AgentPanel.ScheduleRosterRefresh);
-			if (type == Message.Reply)
+			if (type is Message.Reply or Message.AttentionReply)
 			{
 				string text = reader.ReadString();
-				Main.QueueMainThreadAction(() => ReceiveReply(text));
+				Main.QueueMainThreadAction(() => ReceiveReply(text, type == Message.AttentionReply));
 			}
 			if (type == Message.Execute && Config.I.AiClient)
 			{
@@ -233,17 +233,17 @@ namespace TerraBlind
 			}
 		}
 
-		static void ReceiveReply(string text)
+		static void ReceiveReply(string text, bool attention)
 		{
 			if (Main.netMode != NetmodeID.MultiplayerClient || Main.gameMenu) return;
 			string request = "";
 			bool fromPanel = false;
-			if (_awaitingReply && AgentPanel.MatchesReply(text, _requestAction, _requestBot))
+			if (!attention && _awaitingReply && AgentPanel.MatchesReply(text, _requestAction, _requestBot))
 			{
 				_awaitingReply = false;
 				request = _requestAction; fromPanel = _fromPanel;
 			}
-			bool handled = AgentPanel.Receive(text, request);
+			bool handled = AgentPanel.Receive(text, request, attention);
 			if (!handled && fromPanel) AgentPanel.Notice(text);
 			else if (!handled || request == "list" && !fromPanel) AgentChat.Display(text);
 		}

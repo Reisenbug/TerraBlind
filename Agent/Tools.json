@@ -745,12 +745,16 @@
     "type": "function",
     "function": {
       "name": "say",
-      "description": "对玩家说话(中文,简短,像队友)。开始/关键进展/完成/失败都说一句。这不是提问——不需要回答用 say,需要回答用 ask。",
+      "description": "简短地和队友说话，使用玩家的语言。普通进度留在对话面板。需要玩家及时注意或配合时设 attention:true，例如请求一把武器、约玩家过来交换物品，或询问他眼下需要什么。say 后仍可继续行动，只有必须等答复才能推进时用 ask。Speak briefly in the player's language. Set attention:true for actionable teammate messages. Use ask only when work must wait for an answer.",
       "parameters": {
         "type": "object",
         "properties": {
           "text": {
             "type": "string"
+          },
+          "attention": {
+            "type": "boolean",
+            "description": "在左下角提醒玩家。Show this actionable message in game chat."
           }
         },
         "required": [

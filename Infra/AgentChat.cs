@@ -30,10 +30,11 @@ namespace TerraBlind
 	public class AgentChat : ModSystem
 	{
 		public static readonly ConcurrentQueue<string> Instructions = new();
-		static readonly ConcurrentQueue<(string text, bool bot, int sender)> _say = new();
+		static readonly ConcurrentQueue<(string text, bool bot, int sender, bool attention)> _say = new();
 
 		// bot=true 是脚本硬编的进度播报,false 是 LLM 自己写的话。颜色分开,不然分不清哪句是"想"出来的
-		public static void Say(string text, bool bot = false) => _say.Enqueue((text, bot, HostedBot.IsActor ? Main.myPlayer : -1));
+		public static void Say(string text, bool bot = false, bool attention = false)
+			=> _say.Enqueue((text, bot, HostedBot.IsActor ? Main.myPlayer : -1, attention));
 
 		internal static void SubmitLocal(string text) => SubmitLocal(text, NativeAgent.DefaultHostedTarget);
 
@@ -59,12 +60,23 @@ namespace TerraBlind
 				if (line != null) Main.NewText(line, r, g, b);
 		}
 
+		internal static void DisplayAttention(int sender, string text)
+		{
+			if (string.IsNullOrWhiteSpace(text)) return;
+			string name = sender >= 0 && sender < Main.maxPlayers ? Main.player[sender]?.name : null;
+			Display($"<{(string.IsNullOrWhiteSpace(name) ? "TB" : name)}> {text}", 255, 220, 140);
+		}
+
 		public override void PostUpdateEverything()
 		{
 			while (_say.TryDequeue(out var t))
 			{
-				if (AgentNetwork.RelayAgentReply(t.text)) continue;
-				if (Config.I.AgentEnabled) AgentPanel.Record(t.sender, false, t.text);
+				if (AgentNetwork.RelayAgentReply(t.text, t.attention)) continue;
+				if (Config.I.AgentEnabled)
+				{
+					AgentPanel.Record(t.sender, false, t.text);
+					if (t.attention) DisplayAttention(t.sender, t.text);
+				}
 				else if (t.bot) Display($"<TB> {t.text}", 140, 170, 200);
 				else Display($"<TB> {t.text}", 90, 230, 120);
 			}

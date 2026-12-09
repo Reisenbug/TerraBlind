@@ -92,7 +92,7 @@ public sealed class AgentPanel : ModSystem
         messageVersion++;
     }
 
-    internal static bool Receive(string text, string request)
+    internal static bool Receive(string text, string request, bool attention = false)
     {
         if (request == "list" && ReadRoster(text))
         {
@@ -109,6 +109,12 @@ public sealed class AgentPanel : ModSystem
         int end = text.IndexOf("] ", StringComparison.Ordinal);
         if (end < 3 || !int.TryParse(text.AsSpan(3, end - 3), out int id)) return false;
         string content = text[(end + 2)..];
+        if (attention)
+        {
+            Record(id, false, content);
+            AgentChat.DisplayAttention(id, content);
+            return true;
+        }
         if (content.StartsWith("流程=", StringComparison.Ordinal))
         {
             statuses[id] = content;
