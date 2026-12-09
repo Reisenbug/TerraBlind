@@ -123,18 +123,26 @@ namespace TerraBlind
 		{
 			OwnsMovement = false;
 			AppliedDecisionDirection = null;
-			if (!Enabled || !AgentPermissions.Dodge) { Release(); return; }
+			if (!Enabled || !AgentPermissions.Dodge) { BossArena.StopReturn(); Release(); return; }
 			var p = Main.LocalPlayer;
 			if (p != null && p.active && p.dead) FightEnd("死亡");
-			if (p == null || !p.active || p.dead) { Release(); return; }
+			if (p == null || !p.active || p.dead) { BossArena.StopReturn(); Release(); return; }
 			if (FightCoordinator.HoldingFallProtection(p)) { Gate("fall protection"); return; }
-			if (Manual.On) { Gate("人工"); Release(); return; }
+			if (Manual.On) { BossArena.StopReturn(); Gate("人工"); Release(); return; }
 			if (Main.gameMenu || Main.playerInventory && !NativeAgent.Processing) { Gate("paused"); _movement.Release(p); return; }
 			bool manualInput = p.controlLeft || p.controlRight || p.controlUp || p.controlDown
 				|| p.controlJump || p.controlHook || p.controlMount;
 			if (scriptAttack) manualInput = false;
 
 			var boss = Boss(p, out int dist);
+			if (boss == null || !allowMovement || manualInput) BossArena.StopReturn();
+			if (BossArena.Tick(p, boss != null && allowMovement && !manualInput))
+			{
+				AxisLock.Release(Owner);
+				_movement.Release(p);
+				Gate("returning to arena");
+				return;
+			}
 			if (boss == null) { FightEnd("boss 没了(击败或离场)"); Gate("no boss"); Release(); return; }
 			if (!_inFight) FightStart();
 			_sensor.Observe(p);
@@ -197,6 +205,8 @@ namespace TerraBlind
 				_movement.Release(p);
 				_movementReason = "";
 				_appliedAction = DodgeAction.Idle;
+				if (!manualInput && !RecedingNav.Active && !AgentTools.ControlSession.PrimaryActive
+					&& AxisLock.Held(Ax.Move).Length == 0) Port.GameMovement.BrakeAtArenaEdge(p);
 				Gate(manualInput ? "movement already supplied" : "awaiting fresh dodge intent");
 				return;
 			}
@@ -492,7 +502,7 @@ namespace TerraBlind
 			return 40;
 		}
 
-		public static void Stop() { _pending = null; Release(); Last = "stopped"; }
+		public static void Stop() { _pending = null; BossArena.StopReturn(); Release(); Last = "stopped"; }
 
 		static void Release()
 		{

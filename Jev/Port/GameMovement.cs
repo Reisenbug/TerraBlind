@@ -244,6 +244,7 @@ public sealed class GameMovement : IMovementDriver
         if (!WithinAgentRegion(player, horizontal, vertical, plannedHook))
         {
             Release(player);
+            BrakeAtArenaEdge(player);
             return new ActionResult(intent, DodgeIntent.Idle, "agent spatial constraint");
         }
         float reserve = honey ? Math.Min(snapshot.MovementReserveScale, .025f) : snapshot.MovementReserveScale;
@@ -385,6 +386,12 @@ public sealed class GameMovement : IMovementDriver
         bool canJump = !_autoHookActive || player.grapCount == 0;
         player.controlLeft = horizontal < 0;
         player.controlRight = horizontal > 0;
+        if (BrakeAtArenaEdge(player))
+        {
+            horizontal = player.controlLeft ? -1 : 1;
+            horizontalSize = Magnitude.Small;
+            reason = "braking at arena boundary";
+        }
         player.controlUp = player.grapCount == 0 && vertical < 0;
         player.controlDown = player.grapCount == 0 && vertical > 0;
         bool useExtraJump = canJump && vertical < 0 &&
@@ -428,6 +435,8 @@ public sealed class GameMovement : IMovementDriver
     {
         var policy = AgentTools.Control;
         if (!policy.HasSpatial(ControlBehavior.Dodge) || horizontal == 0 && vertical == 0) return true;
+        int brake = ArenaBrakeDirection(player);
+        if (brake != 0 && horizontal != brake && hook == null) return false;
         float speed = Math.Max(Math.Abs(player.velocity.X), Math.Max(player.maxRunSpeed, player.accRunSpeed));
         float horizontalReach = Math.Max(16, Math.Max(speed * 12, speed * speed / (2 * Math.Max(.01f, player.runSlowdown)) + 16));
         float jump = Math.Max(Player.jumpSpeed + player.jumpSpeedBoost, Math.Max(0, -player.velocity.Y));
@@ -438,6 +447,27 @@ public sealed class GameMovement : IMovementDriver
             returningFrom: origin);
         return Allowed(player.position.X + horizontal * horizontalReach, player.position.Y + vertical * verticalReach)
             && (hook is not Vector2 target || Allowed(target.X - player.width / 2f, target.Y - player.height / 2f));
+    }
+
+    static int ArenaBrakeDirection(Player player)
+    {
+        var policy = AgentTools.Control;
+        float speed = player.velocity.X;
+        if (speed == 0 || !policy.HasSpatial(ControlBehavior.Dodge) || !policy.BoundsAllowed(ControlBehavior.Dodge,
+            player.position.X / 16f, player.position.Y / 16f, player.width / 16f, player.height / 16f)) return 0;
+        float travel = speed + speed * Math.Abs(speed) / (2 * Math.Max(.01f, player.runSlowdown));
+        if (policy.BoundsAllowed(ControlBehavior.Dodge, (player.position.X + travel) / 16f,
+            player.position.Y / 16f, player.width / 16f, player.height / 16f)) return 0;
+        return speed > 0 ? -1 : 1;
+    }
+
+    internal static bool BrakeAtArenaEdge(Player player)
+    {
+        int direction = ArenaBrakeDirection(player);
+        if (direction == 0) return false;
+        player.controlLeft = direction < 0;
+        player.controlRight = direction > 0;
+        return true;
     }
 
     private static (int Horizontal, int Vertical) Components(DodgeDirection direction) => direction switch

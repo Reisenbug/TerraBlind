@@ -122,6 +122,17 @@ class Program
         Check(!TerraBlind.PvpTerrain.ValidStance(self, stanceX, stanceY), "removed support accepted for recovery");
         Check(!TerraBlind.PvpTerrain.ValidStance(self, float.NaN, stanceY), "nonfinite recovery coordinate accepted");
         CheckCover(self, target);
+        var policy = TerraBlind.AgentTools.Control;
+        self.position.X = 100 * 16;
+        self.width = 20;
+        self.velocity.X = 3f;
+        self.runSlowdown = .2f;
+        policy.ArenaRight = 102f;
+        Check(GameMovement.BrakeAtArenaEdge(self) && self.controlLeft && !self.controlRight,
+            "the arena boundary ignored momentum before the player crossed it");
+        self.position.X += 32;
+        Check(!GameMovement.BrakeAtArenaEdge(self), "the boundary brake took over from out-of-bounds recovery");
+        policy.ArenaRight = null;
         Console.WriteLine("PVP_PORT_CHECKS_COMPLETE real_engine_objects=true gameplay_loop=false");
     }
 
@@ -190,10 +201,11 @@ namespace TerraBlind
     public enum ControlBehavior { Dodge, Navigation }
     public sealed class TestControl
     {
-        public bool HasSpatial(ControlBehavior behavior) => false;
+        public float? ArenaRight;
+        public bool HasSpatial(ControlBehavior behavior) => ArenaRight.HasValue;
         public bool ForbiddenAt(ControlBehavior behavior, int x, int y) => false;
         public bool BoundsAllowed(ControlBehavior behavior, float x, float y, float width, float height,
-            (float X, float Y) returningFrom) => true;
+            (float X, float Y)? returningFrom = null) => ArenaRight is not float right || x + width <= right;
     }
     public static class AgentTools { public static TestControl Control { get; } = new(); }
     public static class ActExecutor

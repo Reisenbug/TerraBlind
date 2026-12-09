@@ -32,6 +32,13 @@ public sealed class AgentControlPolicy
     internal bool IsClaim(string id) => rules.TryGetValue(id, out var rule) && rule.Channels != ControlChannels.None;
     public bool HasSpatial(ControlBehavior behavior) => ProtectsHousing(behavior) || spatialRules.Any(rule => rule.Behaviors.Contains(behavior));
 
+    internal IEnumerable<(int X, int Y, int Width, int Height)> Confinements(ControlBehavior behavior)
+    {
+        foreach (var rule in spatialRules)
+            if (rule.Outside && rule.Behaviors.Contains(behavior) && rule.Region is { } region)
+                yield return region;
+    }
+
     internal bool InHousing(int x, int y)
     {
         foreach (var house in houses)
