@@ -705,8 +705,58 @@ static class RuntimeTests
         }
     }
 
+    static async Task GrappleMaintenance()
+    {
+        var player = Game.LocalPlayer;
+        var original = (player.inventory[25], player.miscEquips[4], player.itemAnimation);
+        try
+        {
+            player.inventory[25] = new Terraria.Item { type = 8100, stack = 1 };
+            player.miscEquips[4] = new Terraria.Item();
+            var empty = Equipment.EmptyGrappleSlot();
+            var hook = new JsonObject { ["slot"] = 25, ["type"] = 8100, ["stack"] = 1, ["prefix"] = 0, ["name"] = "Test hook" };
+            var second = new JsonObject { ["slot"] = 26, ["type"] = 8101, ["stack"] = 1, ["prefix"] = 0, ["name"] = "Second hook" };
+            var answer = await NativeAgent.JudgeInventory("grapple", new JsonObject { ["grapples"] = new JsonArray(hook.DeepClone(), second) },
+                (request, _) =>
+                {
+                    var options = request["questions"]["grapple"]["criteria"].AsObject();
+                    Check(options.ContainsKey("slot_25") && options.ContainsKey("slot_26"), "grapple alternatives did not reach Decision");
+                    return Task.FromResult(JsonNode.Parse("""{"answers":{"grapple":{"choice":"slot_25"}}}""").AsObject());
+                }, default);
+            Check(answer?["grapple_slot"]?.GetValue<int>() == 25, "Decision's grapple choice was lost");
+            Equipment.GrappleTest = item => item.type == 8100;
+            int swaps = 0;
+            Equipment.SwapTest = args =>
+            {
+                Check(args["inventory_slot"].GetValue<int>() == 25 && args["equipment_slot"].GetValue<int>() == Equipment.GrappleSlot
+                    && JsonNode.DeepEquals(args["expected_inventory"], hook) && JsonNode.DeepEquals(args["expected_equipment"], empty),
+                    "grapple equip lost its observed slot fingerprints");
+                swaps++;
+                player.miscEquips[4] = player.inventory[25];
+                player.inventory[25] = new Terraria.Item();
+                return JsonNode.Parse("""{"ok":true,"after":{"equipment":{"name":"Test hook"}}}""").AsObject();
+            };
+            player.itemAnimation = 1;
+            Check(NativeAgent.ApplyGrapple(hook, empty) == null && swaps == 0, "automatic hook equip interrupted an animation");
+            player.itemAnimation = 0;
+            Check(NativeAgent.ApplyGrapple(hook, empty)?["equipped_grapple"]?.ToString() == "Test hook" && swaps == 1,
+                "automatic hook equip did not use the normal equipment path");
+            player.inventory[25] = new Terraria.Item { type = 8100, stack = 1 };
+            Check(NativeAgent.ApplyGrapple(hook, empty)?.Count == 0 && swaps == 1,
+                "a stale proposal replaced the existing grapple");
+        }
+        finally
+        {
+            (player.inventory[25], player.miscEquips[4], player.itemAnimation) = original;
+            Equipment.GrappleTest = null;
+            Equipment.SwapTest = null;
+        }
+        Console.WriteLine("GRAPPLE_MAINTENANCE_PASS alternatives=true item_lock=true no_replacement=true");
+    }
+
     static async Task ParallelProposals()
     {
+        await GrappleMaintenance();
         var jobs = new ParallelAgentWork();
         var roles = new[] { "inventory:equip", "inventory:cleanup", "dag:route", "dag:build" };
         var starts = roles.Select(_ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).ToArray();
@@ -3243,6 +3293,14 @@ static class RuntimeTests
             var workflows = AgentTools.Workflows.Keys.ToHashSet();
             try
             {
+                const string outgoing = """{"observed":true}""";
+                AgentTools.Watches.RequestForNode("Recover the finished approach", null, "travel");
+                var idleReply = JsonNode.Parse(await Execute(NativeAgent.AttachScriptReview(outgoing, true, default)));
+                Check(idleReply["observed"]?.GetValue<bool>() == true
+                    && idleReply["script_review"]?["reviews"]?.AsArray().Single()["reason"]?.ToString() == "Recover the finished approach"
+                    && idleReply["script_review"]?["running_action"] == null
+                    && await NativeAgent.AttachScriptReview(outgoing, true, default) == outgoing,
+                    "explicit review waited for a second model turn after the game action had already stopped: " + idleReply);
                 Game.LocalPlayer.inventory[49] = new Terraria.Item();
                 var reviewRoot = travelRoot.DeepClone().AsObject();
                 reviewRoot["script"] = "tool('decision_point',{reason:'Prepare the next route'});" + reviewRoot["script"];
@@ -3270,7 +3328,6 @@ static class RuntimeTests
                     && JsonNode.DeepEquals(preparation["expected_revision"], planReply["revision"])
                     && AgentTools.Actions.PrimaryHandle == launch["handle"]?.ToString(),
                     "starting background work did not return the outstanding preparation: " + launch);
-                const string outgoing = """{"observed":true}""";
                 var reply = JsonNode.Parse(await Execute(NativeAgent.AttachScriptReview(outgoing, true, default)));
                 Check(reply["observed"]?.GetValue<bool>() == true
                     && reply["script_review"]?["reviews"]?.AsArray().Single()["reason"]?.ToString() == "Prepare the next route"

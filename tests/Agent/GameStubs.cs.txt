@@ -810,8 +810,15 @@ namespace TerraBlind
         public static JevariaCombat.CombatSnapshot Snapshot; public static void Stop() { Last = "stopped"; } }
     public static class Equipment
     {
+        internal const int GrappleSlot = 10;
+        internal static Func<Terraria.Item, bool> GrappleTest;
+        internal static Func<JsonObject, JsonObject> SwapTest;
+        internal static bool IsGrapple(Terraria.Item item) => GrappleTest?.Invoke(item) == true;
+        internal static JsonObject EmptyGrappleSlot() => Terraria.Main.LocalPlayer.miscEquips[4].IsAir
+            ? new JsonObject { ["type"] = 0, ["prefix"] = 0, ["stack"] = 0 } : null;
+        internal static JsonArray CarriedGrapples() => new();
         public static JsonArray Snapshot() => new();
-        public static JsonObject Swap(JsonObject args) => new() { ["error"] = "equipment_requires_engine" };
+        public static JsonObject Swap(JsonObject args) => SwapTest?.Invoke(args) ?? new() { ["error"] = "equipment_requires_engine" };
     }
     public static class NpcDialogue
     {
