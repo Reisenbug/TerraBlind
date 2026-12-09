@@ -1628,9 +1628,9 @@ public class NativeAgent : ModSystem
         system += "\n只有脚本显式调用decision_point或返回agent_review才会再次请求主模型。"
             + "工具回执含script_review时，在这轮用它的证据更新计划，保留running_action继续执行。"
             + "长动作使用event_delivery:'script'让脚本接收事件，自行处理或明确请求审阅。"
-            + "开荒或继续发育时，即使玩家只给了最终目标，也默认顺手拿能明显节省总时间的升级。天然路线旁、安全且顺手可开的箱子默认开，遇到绕路或风险再比较收益。可用combat_assess的passing_chests查看候选，或在task_policy里用watch订阅nearby_chest。"
-            + "要让角色在行进中直接搜刮交互范围内的合格箱子，需在watch显式设置loot_chests_in_reach:true并订阅nearby_chest。"
-            + "需要绕路时由脚本按收益和风险判断，再调用collect_treasure。";
+            + "开荒或继续发育时，即使玩家只给了最终目标，也默认顺手拿能明显节省总时间的升级。"
+            + "宿主会按本地路线代价持续发现机会并在后台交给Decision，无需订阅。用get_state({fields:['opportunities']})查看候选、选择和执行结果。"
+            + "需要额外观察特定材料、或针对特定路线注册脚本事件时再用watch；已有机会判断在前进过程中继续。";
         if (goalOptions != null)
             system += "\n开荒时用equipment_list和库存确认缺的机动装备。没有钩爪时，把沿路能挖到的宝石、钩爪成品及其材料视为高价值机会。先看已有材料和可达来源，用recipe核对哪种钩爪最省时间；够材料就制作并用equip_item装到钩爪槽，核对装备。已有合用的钩爪或开采代价很高，就继续主线。"
                 + "把确认有用的材料缺口交给沿途策略，用task_policy扩展nearby_tile/nearby_drop并保留原策略。出发后继续走，看到机会再让Decision按当前主线、装备收益、来回成本和威胁决定；药水时机交给背包Decision，持续赶路、挖掘、施工或开打时优先用能马上省时间或降风险的现有药水。用成功回执、库存、装备和增益核实效果。"

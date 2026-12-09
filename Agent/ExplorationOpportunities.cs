@@ -31,6 +31,7 @@ internal static class ExplorationOpportunities
     static Player actor;
     static int world;
     static CancellationToken goal;
+    static (string Node, int Grapple, int Defense, bool PackFull) relevance;
     static ulong nextSurvey, nextRequest;
     static Batch pending;
     static bool canExecute;
@@ -65,6 +66,7 @@ internal static class ExplorationOpportunities
         }
         entries.Clear();
         actor = null;
+        relevance = default;
         nextSurvey = nextRequest = 0;
         canExecute = false;
     }
@@ -105,6 +107,10 @@ internal static class ExplorationOpportunities
         if (now >= nextSurvey)
         {
             nextSurvey = now + 24;
+            var current = (AgentTools.Plan.CurrentNodeId, player.miscEquips[4].type, (int)player.statDefense,
+                !player.inventory.Take(50).Any(item => item.IsAir));
+            bool contextChanged = current != relevance;
+            relevance = current;
             foreach (var c in OpportunitySurvey.Read(player))
             {
                 if (!entries.TryGetValue(c.Id, out var e))
@@ -115,7 +121,9 @@ internal static class ExplorationOpportunities
                 e.LastSeen = now;
                 e.Present = true;
                 if (c.Hazard) Note(e, "hazard", "observed_route_hazard");
-                else if (e.Status is "" or "left_range" || changed && e.Status is ("later" or "pass" or "failed"))
+                else if (e.Status is "" or "left_range"
+                    || changed && e.Status is ("later" or "pass" or "failed")
+                    || contextChanged && e.Status is ("later" or "pass"))
                     Note(e, "discovered", "observed");
             }
             foreach (var e in entries.Values)

@@ -61,7 +61,7 @@ public sealed class HostedBotChestOverlay : ModSystem
             bool going = ownsTask && AgentTools.ControlSession.TargetsChest(chest.x, chest.y);
             bool decided = AgentTools.TryGetChestDecision(bot, chest.x, chest.y, out var choice, out var reason);
             if (!going && !decided) continue;
-            if (nearby.TryGetValue(point, out var existing) && existing.Status is not ("discovered" or "judging" or "take" or "later")
+            if (nearby.TryGetValue(point, out var existing)
                 && choice != "looted" && !going) continue;
             nearby[point] = new Marker("chest", existing.Name ?? string.Empty, 1,
                 going ? "executing" : choice == "looted" ? "collected" : choice, reason);
