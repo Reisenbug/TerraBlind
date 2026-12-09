@@ -146,6 +146,7 @@ public sealed class HostedBotChestOverlay : ModSystem
             "low_value" => chinese ? "当前收益低" : "Low benefit",
             "observed_route_hazard" => chinese ? "路线附近有危险" : "Hazard near the route",
             "no_open_approach" => chinese ? "未找到可直接到达的站位" : "No open approach found",
+            "no_route_estimate" => chinese ? "搜索范围内没有路线估价" : "No route estimate within search budget",
             "locked" => chinese ? "上锁" : "Locked",
             "decision_unavailable" => chinese ? "暂时无法作出判断" : "Decision unavailable",
             "verified_transfer" => chinese ? "已核对入包" : "Inventory transfer verified",

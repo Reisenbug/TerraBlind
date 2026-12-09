@@ -116,7 +116,7 @@ internal static class ExplorationOpportunities
                 if (!entries.TryGetValue(c.Id, out var e))
                     entries.Add(c.Id, e = new Entry(c, now));
                 bool changed = e.Candidate.InReach != c.InReach || e.Candidate.RouteCost.HasValue != c.RouteCost.HasValue
-                    || e.Candidate.BlockedReason != c.BlockedReason;
+                    || e.Candidate.RequiresExcavation != c.RequiresExcavation || e.Candidate.BlockedReason != c.BlockedReason;
                 e.Candidate = c;
                 e.LastSeen = now;
                 e.Present = true;
@@ -160,7 +160,7 @@ internal static class ExplorationOpportunities
                 Note(e, choice[..split], choice[(split + 1)..], result["provider"]?.ToString());
                 e.RetryAt = now + 180;
                 if (e.Status == "take" && (e.Candidate.BlockedReason != null || !e.Candidate.RouteCost.HasValue))
-                    Note(e, "later", e.Candidate.BlockedReason ?? "no_open_approach");
+                    Note(e, "later", e.Candidate.BlockedReason ?? "no_route_estimate");
             }
         }
         if (canExecute)
@@ -178,7 +178,7 @@ internal static class ExplorationOpportunities
         }
         if (pending != null || now < nextRequest) return;
         var batch = entries.Values.Where(e => e.Present && (e.Status == "discovered"
-                || e.Status == "later" && now >= e.RetryAt && e.Candidate.BlockedReason == null && e.Reason != "no_open_approach"))
+                || e.Status == "later" && now >= e.RetryAt && e.Candidate.BlockedReason == null && e.Reason != "no_route_estimate"))
             .OrderBy(e => e.Status == "discovered" ? 0 : 1).ThenBy(e => e.Changed)
             .ThenBy(e => e.Candidate.RouteCost ?? int.MaxValue).Take(8).ToArray();
         if (batch.Length == 0) return;
@@ -198,7 +198,7 @@ internal static class ExplorationOpportunities
             ["nearby_hazards"] = new JsonArray(entries.Values.Where(e => e.Present && e.Candidate.Hazard)
                 .OrderBy(e => e.Candidate.RouteCost ?? int.MaxValue).Take(12)
                 .Select(e => (JsonNode)Facts(e.Candidate)).ToArray()),
-            ["route_cost_units"] = "Relative estimates for an open approach. Null means no open approach observed; excavation may be required.",
+            ["route_cost_units"] = "Relative navigation cost, including digging for excavation_route_estimate. Null means no approach estimated in the current search budget.",
             ["candidates"] = new JsonArray(batch.Select(e => (JsonNode)Facts(e.Candidate)).ToArray())
         };
         var questions = new JsonObject();
@@ -260,6 +260,7 @@ internal static class ExplorationOpportunities
         {
             var c = e.Candidate;
             if (c.BlockedReason != null) { Note(e, "later", c.BlockedReason); continue; }
+            if (!c.RouteCost.HasValue) { Note(e, "later", "no_route_estimate"); continue; }
             if (!Available(e))
             {
                 Note(e, "failed", "no_longer_available");

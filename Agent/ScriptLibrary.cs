@@ -750,6 +750,10 @@ public sealed class ScriptLibrary
                 if(ambient.id){
                   let result={error:'opportunity_execution_interrupted'};
                   try{
+                    if(ambient.reachability==='excavation_route_estimate'&&ambient.approach){
+                      result=tool('nav_to',{x:ambient.approach[0],y:ambient.approach[1],mode:'stand',avoid_pressure_plates:true});
+                      if(!result.done)return handled();
+                    }
                     if(ambient.kind==='chest') result=tool('collect_treasure',{x:ambient.x,y:ambient.y,passing:true});
                     else if(ambient.item_type!=null){
                       const target={item_type:ambient.item_type,count:ambient.count_before+1};

@@ -13,10 +13,12 @@ namespace TerraBlind;
 
 internal sealed record OpportunityCandidate(string Id, string Kind, int X, int Y, string Name, int? RouteCost,
     bool InReach, int? TileType, int? ItemType, int Quantity, (int X, int Y)? Approach, bool Locked = false,
-    int? EntityIndex = null, int? FrameX = null, int? FrameY = null, string BlockedReason = null)
+    int? EntityIndex = null, int? FrameX = null, int? FrameY = null, string BlockedReason = null,
+    bool RequiresExcavation = false)
 {
     internal bool Hazard => Kind == "hazard";
-    internal string Reachability => InReach ? "in_reach" : RouteCost.HasValue ? "open_route_estimate" : "no_open_approach";
+    internal string Reachability => InReach ? "in_reach" : RequiresExcavation ? "excavation_route_estimate"
+        : RouteCost.HasValue ? "open_route_estimate" : "no_route_estimate";
 }
 
 internal static class OpportunitySurvey
@@ -50,7 +52,12 @@ internal static class OpportunitySurvey
     static IReadOnlyList<OpportunityCandidate> Scan(Player player)
     {
         var origin = StateSpacePlanner.StandCell(player.position.X, player.position.Y);
-        var stands = MazeWand.OpenResourceApproaches(new[] { origin }, MazeWand.FlatTripH(TravelBudget));
+        int budget = MazeWand.FlatTripH(TravelBudget);
+        var stands = MazeWand.OpenResourceApproaches(new[] { origin }, budget);
+        Dictionary<(int x, int y), (int junction, int cost)> excavated = null;
+        var pick = player.inventory.Where(item => !item.IsAir && item.pick > 0).MaxBy(item => item.pick);
+        Dictionary<(int x, int y), (int junction, int cost)> ExcavationStands()
+            => excavated ??= MazeWand.ExcavatedResourceApproaches(origin, budget, MazeWand.ReadMiningTool());
         int rx = Math.Max(TravelBudget, Main.screenWidth / 32);
         int ry = Math.Max(TravelBudget, Main.screenHeight / 32);
         int left = origin.Item1 - rx, right = origin.Item1 + rx;
@@ -72,12 +79,15 @@ internal static class OpportunitySurvey
             var tile = Main.tile[chest.x, chest.y];
             if (!tile.HasTile) continue;
             bool inReach = Reach.CanInteract(player, chest.x, chest.y);
-            var access = inReach ? (Cost: (int?)0, Stand: ((int X, int Y)?)origin) : ChestApproach(chest);
             bool locked = Chest.IsLocked(chest.x, chest.y);
             string blocked = locked ? "locked" : AgentTools.Control.InHousing(chest.x, chest.y) ? "protected_location" : null;
+            var access = inReach ? (Cost: (int?)0, Stand: ((int X, int Y)?)origin) : ChestApproach(chest, stands);
+            bool digging = !access.Cost.HasValue && pick != null && blocked == null;
+            if (digging) access = ChestApproach(chest, ExcavationStands());
             result.Add(new($"chest:{chest.x}:{chest.y}", "chest", chest.x, chest.y,
                 TileName(chest.x, chest.y, tile.TileType), access.Cost, inReach, tile.TileType, null,
-                1, access.Stand, Locked: locked, FrameX: tile.TileFrameX, FrameY: tile.TileFrameY, BlockedReason: blocked));
+                1, access.Stand, Locked: locked, FrameX: tile.TileFrameX, FrameY: tile.TileFrameY, BlockedReason: blocked,
+                RequiresExcavation: digging && access.Cost.HasValue));
         }
 
         for (int index = 0; index < Main.maxItems; index++)
@@ -94,7 +104,6 @@ internal static class OpportunitySurvey
                 EntityIndex: index, BlockedReason: blocked));
         }
 
-        var pick = player.inventory.Where(item => !item.IsAir && item.pick > 0).MaxBy(item => item.pick);
         var visited = new HashSet<Point>();
         for (int x = left; x <= right; x++)
         for (int y = top; y <= bottom; y++)
@@ -123,11 +132,16 @@ internal static class OpportunitySurvey
             Point target = point;
             (int X, int Y)? approach = null;
             bool inReach = false;
+            bool requiresExcavation = false;
             foreach (var member in cells)
             {
-                var access = FindApproach(member, kind == "hazard");
+                var access = FindApproach(member, kind == "hazard", stands);
+                bool digging = !access.Cost.HasValue && (group || itemType.HasValue) && pick != null
+                    && !AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, member.X, member.Y);
+                if (digging) access = FindApproach(member, false, ExcavationStands());
                 if (access.Cost is not { } cost || bestCost is { } best && best <= cost) continue;
                 (target, bestCost, approach, inReach) = (member, cost, access.Stand, access.InReach);
+                requiresExcavation = digging;
             }
             var targetTile = Main.tile[target.X, target.Y];
             string name = itemType is { } known ? Lang.GetItemNameValue(known) : TileName(target.X, target.Y, tile.TileType);
@@ -135,7 +149,8 @@ internal static class OpportunitySurvey
                 ? "protected_location" : pick == null && kind is ("gem" or "life_crystal" or "resource") ? "no_pickaxe" : null;
             result.Add(new($"{kind}:{tile.TileType}:{x}:{y}", kind, target.X, target.Y, name,
                 bestCost, inReach, tile.TileType, itemType, cells.Count, approach,
-                FrameX: targetTile.TileFrameX, FrameY: targetTile.TileFrameY, BlockedReason: blocked));
+                FrameX: targetTile.TileFrameX, FrameY: targetTile.TileFrameY, BlockedReason: blocked,
+                RequiresExcavation: requiresExcavation));
         }
         return result;
 
@@ -143,7 +158,8 @@ internal static class OpportunitySurvey
 
         Vector2 StandCenter(int x, int y) => new(x * 16 + 8, (y + 1) * 16 - player.height / 2f);
 
-        (int? Cost, (int X, int Y)? Stand) ChestApproach(Chest chest)
+        (int? Cost, (int X, int Y)? Stand) ChestApproach(Chest chest,
+            Dictionary<(int x, int y), (int junction, int cost)> field)
         {
             int bestCost = int.MaxValue;
             (int X, int Y)? best = null;
@@ -152,7 +168,7 @@ internal static class OpportunitySurvey
             for (int cy = chest.y - Player.tileRangeY; cy <= chest.y + Player.tileRangeY + 1; cy++)
             {
                 int sy = (int)MathF.Ceiling(cy + .5f + player.height / 32f) - 1;
-                if (!stands.TryGetValue((sx, sy), out var route) || route.cost == 0 || route.cost >= bestCost) continue;
+                if (!field.TryGetValue((sx, sy), out var route) || route.cost == 0 || route.cost >= bestCost) continue;
                 if (!Collision.CanHitLine(StandCenter(sx, sy), 1, 1, target, 1, 1)) continue;
                 bestCost = route.cost;
                 best = (sx, sy);
@@ -160,7 +176,8 @@ internal static class OpportunitySurvey
             return (best.HasValue ? bestCost : null, best);
         }
 
-        (int? Cost, (int X, int Y)? Stand, bool InReach) FindApproach(Point target, bool hazard)
+        (int? Cost, (int X, int Y)? Stand, bool InReach) FindApproach(Point target, bool hazard,
+            Dictionary<(int x, int y), (int junction, int cost)> field)
         {
             Vector2 targetCenter = new(target.X * 16 + 8, target.Y * 16 + 8);
             if (!hazard && pick != null && Reach.CanMine(player, target.X, target.Y, pick)
@@ -173,7 +190,7 @@ internal static class OpportunitySurvey
             for (int sx = target.X - reachX - 1; sx <= target.X + reachX + 1; sx++)
             for (int sy = target.Y - reachY; sy <= target.Y + reachY + 3; sy++)
             {
-                if (!stands.TryGetValue((sx, sy), out var route) || route.cost >= bestCost) continue;
+                if (!field.TryGetValue((sx, sy), out var route) || route.cost >= bestCost) continue;
                 Vector2 center = StandCenter(sx, sy);
                 if (Math.Abs(center.X - targetCenter.X) > reachX * 16
                     || Math.Abs(center.Y - targetCenter.Y) > reachY * 16
