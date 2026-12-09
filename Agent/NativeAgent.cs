@@ -1743,7 +1743,7 @@ public class NativeAgent : ModSystem
                 + "通过act或mod_input试可观察验证的短段控制，也可换入口或绕路；用实时状态验证再续接原目标。"
                 + "导航结束后看arrival.feet和arrival.check；进入房间或跨过障碍要验证实际位置，进入交互范围只能证明距离合适。"
                 + "已验证的DAG节点和工作流进度保持原样。若同样的做法已失败，按新的现场证据改变下一次尝试。"
-                + "批量采集时用gather选择来源，或先用同参数的gather_observe按可达站位和路线代价排序。find_tiles仅定位，不能把它的坐标列表直接循环交给导航。"
+                + "批量采集时用gather选择来源，或先用同参数的gather_observe按可达站位和路线代价排序。各步骤的地点要求独立；只有采集本身限定了地点才限制来源。find_tiles仅定位，不能把它的坐标列表直接循环交给导航。"
                 + "怪物掉落用显式npc_types的gather接近已观测的活怪、攻击并捡掉落；当前射界被挡时先找可交战站位。单独用fight只负责附近交战。"
                 + "若no_open_treasure_route显示no_open_route_from_current_cell且人没离开原处，先停止这批目标，沿已知通路换入口，再从新位置重估。source_unavailable时推进到新的天然通道前沿或改找另一种来源。"
                 + "能控制开战时，先选战场和入场路线，按当前装备需要的走位检查地形，按缺口施工。天然地形够用就直接用。"

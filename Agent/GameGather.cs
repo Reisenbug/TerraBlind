@@ -400,7 +400,8 @@ public sealed class GameGather : IGatherWorld
                     int airRecoveries = await NativeAgent.OnMain(() => NavigationAirPocket.Recoveries, token);
                     var destination = new JsonObject { ["x"] = approachX.GetValue<int>(), ["y"] = approachY.GetValue<int>(),
                         ["mode"] = "stand", ["avoid_pressure_plates"] = true };
-                    JsonObject GoalReady() => Satisfied() ?? CrystalReady()
+                    JsonObject GoalReady() => Satisfied()
+                        ?? (StateSpacePlanner.ReservesItemUse ? null : CrystalReady())
                         ?? (NavigationAirPocket.Recoveries != airRecoveries
                             ? new JsonObject { ["outcome"] = "crystal_route_air_rescue" } : null);
                     var approach = await AgentTools.NavigateTreasure(destination, token, GoalReady,

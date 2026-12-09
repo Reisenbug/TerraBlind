@@ -5814,10 +5814,10 @@ public static partial class AgentTools
         JsonObject escapeBefore = null;
         bool avoidPlates = Bool(args, "avoid_pressure_plates");
         var acceptedTraps = avoidPlates ? null : args["accepted_traps"]?.AsArray();
-        uint motionSince = await NativeAgent.OnMain(() =>
+        var (motionSince, startDeaths) = await NativeAgent.OnMain(() =>
         {
             escapeBefore = LastContactEscape;
-            return Main.GameUpdateCount;
+            return (Main.GameUpdateCount, Main.LocalPlayer.numberOfDeathsPVE);
         }, token);
         var request = await NativeAgent.OnMain(() =>
         {
@@ -5826,6 +5826,8 @@ public static partial class AgentTools
             string mode = Text(args, "mode");
             int? toolReachBoost = null;
             if (mode.Length > 0)
+        bool DiedSinceRouteStart() => Main.LocalPlayer.dead || Main.LocalPlayer.numberOfDeathsPVE != startDeaths;
+        JsonObject InterruptedByDeath() => new() { ["error"] = "navigation_interrupted_by_death", ["outcome"] = "interrupted_by_death" };
             {
                 if (mode is not ("travel" or "mine" or "interact" or "stand" or "use"))
                     throw new ArgumentException("mode must be travel, mine, interact, stand, or use");
@@ -5857,6 +5859,7 @@ public static partial class AgentTools
         Task<JsonObject> StartRoute(CancellationToken ct) => NativeAgent.OnMain(() =>
         {
             if (boost.HasValue || dryField)
+            if (DiedSinceRouteStart()) return InterruptedByDeath();
             {
                 if (!ControlAllows(ControlBehavior.Navigation, ControlChannels.All, delegated: true))
                     return new JsonObject { ["error"] = "agent_navigation_forbidden" };
@@ -5935,7 +5938,8 @@ public static partial class AgentTools
             async Task ResumeRoute(CancellationToken ct)
             {
                 var restarted = await StartRoute(ct);
-                if (Rejected(restarted)) throw new InvalidOperationException(restarted.ToJsonString());
+                if (Rejected(restarted) && Text(restarted, "outcome") != "interrupted_by_death")
+                    throw new InvalidOperationException(restarted.ToJsonString());
             }
             async Task TryPassingCrystal(bool arrived)
             {
@@ -6096,6 +6100,7 @@ public static partial class AgentTools
                 if (result["error"] == null) result["error"] = "navigation_contact_escape";
                 result["contact_escape"] = LastContactEscape.DeepClone();
             }
+            if (DiedSinceRouteStart()) result = InterruptedByDeath();
             if (result["outcome"] == null && Text(result, "reason") is
                 "local_escape_search_budget" or "repeated_action_failure" or "local_cycle_no_stable_start" or "walled_in")
                 result["outcome"] = "no_progress";
