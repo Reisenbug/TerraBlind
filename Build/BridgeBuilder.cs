@@ -200,9 +200,15 @@ namespace TerraBlind
 			}
 			if (_placed + _already >= _want) { Finish("done"); return; }
 			if (handReady && _exactSegment && (AgentTools.Control.ForbiddenAt(ControlBehavior.Placement, _targetWx, _rowWy)
-				|| Predicates.IsLava(_targetWx, _rowWy) || Predicates.IsGround(_targetWx, _rowWy)))
+				|| Predicates.IsLava(_targetWx, _rowWy)))
 			{
 				Reason = "bridge_cell_unavailable";
+				Finish("blocked");
+				return;
+			}
+			if (handReady && _exactSegment && (Predicates.IsGround(_targetWx, _rowWy) || PlaceSpot.Blocks(_targetWx, _rowWy)))
+			{
+				Reason = "occupied";
 				Finish("blocked");
 				return;
 			}

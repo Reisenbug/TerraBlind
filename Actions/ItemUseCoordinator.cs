@@ -331,14 +331,14 @@ namespace TerraBlind
 			return HasAnchor(x, y) ? "rejected" : "rejected_no_anchor_hint";
 		}
 
-		internal static string PlatformPlacementBlocker(Item item, int x, int y, bool checkActors = true)
+		internal static string PlatformPlacementBlocker(Item item, int x, int y)
 		{
 			int type = item.createTile;
 			if (type < 0 || type >= TileID.Count || !TileID.Sets.Platforms[type]
 				|| TileObjectData.CustomPlace(type, item.placeStyle)) return null;
 			if (!WorldGen.InWorld(x, y, 1)) return "out_of_bounds";
 			var target = Main.tile[x, y];
-			if (checkActors && !target.HasTile && Main.tileSolid[type] && !Collision.EmptyTile(x, y, ignoreTiles: true))
+			if (!target.HasTile && Main.tileSolid[type] && !Collision.EmptyTile(x, y, ignoreTiles: true))
 				return "actor_overlap";
 			if (target.HasTile || MazeWand.PlatformAnchor(x, y)) return null;
 			return "no_anchor";
