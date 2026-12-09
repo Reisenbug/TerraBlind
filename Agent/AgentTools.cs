@@ -1184,7 +1184,8 @@ public static partial class AgentTools
     {
         if (Watches.BlocksPreparedHandoffFor(node)) return null;
         int goal = Plan.PassingHealthTarget(node, AgentTaskEvidence.Measure);
-        if (goal <= player.statLifeMax || goal > 400) return null;
+        if (player.statLifeMax >= 400) return null;
+        int targetHealth = Math.Min(400, goal > player.statLifeMax ? goal : player.statLifeMax + 20);
         int inBag = player.inventory.Take(50).Where(i => !i.IsAir && i.type == ItemID.LifeCrystal).Sum(i => i.stack);
         var useKey = (node, player.statLifeMax, inBag);
         PassingCrystal crystal = null;
@@ -1200,7 +1201,7 @@ public static partial class AgentTools
             crystal = FindPassingCrystal(player, node, idleCrystalAttempts, arrived: false, ref blocked, idle: true);
             if (crystal == null) return null;
         }
-        var config = new JsonObject { ["target_health"] = crystal == null ? goal : Math.Min(goal, player.statLifeMax + 20) };
+        var config = new JsonObject { ["target_health"] = crystal == null ? targetHealth : Math.Min(targetHealth, player.statLifeMax + 20) };
         if (crystal != null)
             config["gather_args"] = new JsonObject
             {
@@ -5577,7 +5578,8 @@ public static partial class AgentTools
             || Main.netMode != NetmodeID.SinglePlayer || !idle && ControlSession.Tool != "nav_to"
             || !ControlAllows(ControlBehavior.Mining, ControlChannels.ItemUse, delegated: true)) return null;
         int goal = Plan.PassingHealthTarget(owner, AgentTaskEvidence.Measure);
-        if (goal <= player.statLifeMax || player.statLifeMax >= 400) return null;
+        if (player.statLifeMax >= 400 || goal == 0 && !Plan.Incomplete) return null;
+        bool inReachOnly = arrived || goal <= player.statLifeMax;
         int slot = Enumerable.Range(0, 50).Where(i => !player.inventory[i].IsAir && player.inventory[i].pick > 0)
             .OrderByDescending(i => player.inventory[i].pick).FirstOrDefault(-1);
         if (slot < 0) return null;
@@ -5615,7 +5617,7 @@ public static partial class AgentTools
             targets.RemoveAll(target => CanMineFrom(finish, target) && !CanMineFrom(origin, target));
             if (targets.Count == 0) return null;
         }
-        var stands = arrived ? new Dictionary<(int x, int y), (int junction, int cost)> { [origin] = (0, 0) }
+        var stands = inReachOnly ? new Dictionary<(int x, int y), (int junction, int cost)> { [origin] = (0, 0) }
             : MazeWand.OpenResourceApproaches(new[] { origin }, budget: MazeWand.FlatTripH(radius));
         stands.TryAdd(origin, (0, 0));
         var choice = (from target in targets
@@ -5636,7 +5638,7 @@ public static partial class AgentTools
     internal static bool CrystalSight(Microsoft.Xna.Framework.Vector2 from, int x, int y) => Collision.CanHitLine(from, 1, 1,
         new Microsoft.Xna.Framework.Vector2(x * 16 + 8, y * 16 + 8), 1, 1);
 
-    static async Task CollectPassingCrystal(PassingCrystal crystal, string owner, CancellationToken token)
+    static async Task CollectPassingCrystal(PassingCrystal crystal, CancellationToken token)
     {
         int x = crystal.X, y = crystal.Y;
         bool InReach()
@@ -5674,7 +5676,7 @@ public static partial class AgentTools
             {
                 var player = Main.LocalPlayer;
                 int slot = Array.FindIndex(player.inventory, item => item.type == ItemID.LifeCrystal && !item.IsAir);
-                return slot < 0 || player.dead || player.statLifeMax >= Plan.PassingHealthTarget(owner, AgentTaskEvidence.Measure)
+                return slot < 0 || player.dead || player.statLifeMax >= 400
                     ? null : new JsonObject { ["target_wx"] = (int)(player.Center.X / 16), ["target_wy"] = (int)(player.Center.Y / 16),
                         ["slot"] = slot, ["duration_ticks"] = 30 };
             }, token);
@@ -5819,6 +5821,8 @@ public static partial class AgentTools
             escapeBefore = LastContactEscape;
             return (Main.GameUpdateCount, Main.LocalPlayer.numberOfDeathsPVE);
         }, token);
+        bool DiedSinceRouteStart() => Main.LocalPlayer.dead || Main.LocalPlayer.numberOfDeathsPVE != startDeaths;
+        JsonObject InterruptedByDeath() => new() { ["error"] = "navigation_interrupted_by_death", ["outcome"] = "interrupted_by_death" };
         var request = await NativeAgent.OnMain(() =>
         {
             int x = Int(args, "x"), y = Int(args, "y");
@@ -5826,8 +5830,6 @@ public static partial class AgentTools
             string mode = Text(args, "mode");
             int? toolReachBoost = null;
             if (mode.Length > 0)
-        bool DiedSinceRouteStart() => Main.LocalPlayer.dead || Main.LocalPlayer.numberOfDeathsPVE != startDeaths;
-        JsonObject InterruptedByDeath() => new() { ["error"] = "navigation_interrupted_by_death", ["outcome"] = "interrupted_by_death" };
             {
                 if (mode is not ("travel" or "mine" or "interact" or "stand" or "use"))
                     throw new ArgumentException("mode must be travel, mine, interact, stand, or use");
@@ -5858,8 +5860,8 @@ public static partial class AgentTools
             ? Reach.CanMine(player, gx, gy, range) : Reach.CanInteract(player, gx, gy);
         Task<JsonObject> StartRoute(CancellationToken ct) => NativeAgent.OnMain(() =>
         {
-            if (boost.HasValue || dryField)
             if (DiedSinceRouteStart()) return InterruptedByDeath();
+            if (boost.HasValue || dryField)
             {
                 if (!ControlAllows(ControlBehavior.Navigation, ControlChannels.All, delegated: true))
                     return new JsonObject { ["error"] = "agent_navigation_forbidden" };
@@ -5893,7 +5895,7 @@ public static partial class AgentTools
             }, token);
         }
         var firstCrystal = await ProbeCrystal(arrived: false);
-        if (firstCrystal != null) await CollectPassingCrystal(firstCrystal, owner, token);
+        if (firstCrystal != null) await CollectPassingCrystal(firstCrystal, token);
         var progress = new NavigationProgress(requireApproach: true);
         var progressClock = Stopwatch.StartNew();
         var progressFrozenAtStart = NativeAgent.FrozenTime();
@@ -5946,7 +5948,7 @@ public static partial class AgentTools
                 var crystal = await ProbeCrystal(arrived);
                 if (crystal == null) return;
                 await PauseRoute(token);
-                try { await CollectPassingCrystal(crystal, owner, token); }
+                try { await CollectPassingCrystal(crystal, token); }
                 finally
                 {
                     if (!arrived && !token.IsCancellationRequested && !await NativeAgent.OnMain(() => Main.LocalPlayer.dead, token))
@@ -6088,6 +6090,7 @@ public static partial class AgentTools
         return await NativeAgent.OnMain(() =>
         {
             var p = Main.LocalPlayer;
+            if (DiedSinceRouteStart()) result = InterruptedByDeath();
             if (followTeammate && Bool(result, "done") && FollowTarget() is { } leader
                 && !Reach.CanInteract(p, leader.X, leader.Y))
                 return new JsonObject { ["done"] = false, ["error"] = "teammate_moved", ["x"] = leader.X, ["y"] = leader.Y };
@@ -6100,7 +6103,6 @@ public static partial class AgentTools
                 if (result["error"] == null) result["error"] = "navigation_contact_escape";
                 result["contact_escape"] = LastContactEscape.DeepClone();
             }
-            if (DiedSinceRouteStart()) result = InterruptedByDeath();
             if (result["outcome"] == null && Text(result, "reason") is
                 "local_escape_search_budget" or "repeated_action_failure" or "local_cycle_no_stable_start" or "walled_in")
                 result["outcome"] = "no_progress";

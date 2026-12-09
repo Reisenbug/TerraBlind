@@ -57,7 +57,7 @@ internal static class OpportunitySurvey
         Dictionary<(int x, int y), (int junction, int cost)> excavated = null;
         var pick = player.inventory.Where(item => !item.IsAir && item.pick > 0).MaxBy(item => item.pick);
         Dictionary<(int x, int y), (int junction, int cost)> ExcavationStands()
-            => excavated ??= MazeWand.ExcavatedResourceApproaches(origin, budget, MazeWand.ReadMiningTool());
+            => excavated ??= MazeWand.ExcavatedResourceApproaches(origin, MazeWand.FlatTripH(TravelBudget * 2), MazeWand.ReadMiningTool());
         int rx = Math.Max(TravelBudget, Main.screenWidth / 32);
         int ry = Math.Max(TravelBudget, Main.screenHeight / 32);
         int left = origin.Item1 - rx, right = origin.Item1 + rx;

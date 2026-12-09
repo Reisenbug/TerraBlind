@@ -22,6 +22,7 @@ public sealed class AgentTaskPlan
     internal bool HasDag => _dag;
     internal string CurrentNodeId => _cursor < _steps.Count ? _steps[_cursor]["id"]?.ToString() : null;
     internal string CurrentDescription => _cursor < _steps.Count ? _steps[_cursor]["description"]?.ToString() : null;
+    internal string Objective => _goal;
     public int Progress => _progress;
     internal int ExecutionRevision(string id) => (_steps.FirstOrDefault(step => step["id"]?.ToString() == id)?["revisions"] as JsonArray)?.Count ?? 0;
     internal int PassingHealthTarget(string owner, Func<JsonObject, int> measure)
