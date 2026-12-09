@@ -713,6 +713,7 @@ namespace TerraBlind
     {
         public static bool IsActive;
         public static bool PreserveTerrain, ReservesItemUse;
+        internal static (bool Known, int MovementFrames, int MiningTiles, int MiningFrames) RemainingRouteWork => default;
         public static int[] MovementControls = Array.Empty<int>();
         internal static (int X, int Y) StandCell(float x, float y) => ((int)x / 16, (int)y / 16);
         internal static int[] PeekMovementControls(int maxFrames, bool traceUnavailable = true) => MovementControls.Take(maxFrames).ToArray();
@@ -867,7 +868,8 @@ namespace TerraBlind
 
     public static class RecedingNav
     {
-        public enum Mode { Reach, Snap, Stand }
+        public enum Mode { Reach, Snap, Stand, Mine }
+        internal static (int X, int Y, Mode Mode)? DisplayGoal => null;
         public static bool Active;
         public static bool FieldReady = true;
         public static string LastStop = "";

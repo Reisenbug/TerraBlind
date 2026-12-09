@@ -69,6 +69,7 @@ public class NativeAgent : ModSystem
     CancellationToken _inventoryLifetime;
     int _inventoryFingerprint, _inventoryDecisionRevision;
     ulong _inventoryObserveTick, _inventoryReviewTick, _potionReviewTick, _chestReviewRevision, _inventoryRetryTick;
+    ulong _lastInventoryMiningTick;
     string _inventoryDecisionIssue;
     string _inventoryActivity, _inventoryNode;
     (int Container, int X, int Y)? _lastStorage;
@@ -985,7 +986,7 @@ public class NativeAgent : ModSystem
         }
         else if (role == "potions")
         {
-            Ask("potion", "Which potion saves time or reduces meaningful risk during the work already underway or about to start? Use relevant buffs proactively while they still help: mobility on sustained travel, mining during substantial digging, building during construction, exploration in caves, and combat before engagement. Use healing and mana when the restored amount matters. Choose keep if there is little useful work left for this effect or a better use is coming soon. Judge modded or unusual effects from their actual description and the objective.",
+            Ask("potion", "Which potion saves time or reduces meaningful risk during the work already underway or about to start? Consider the goal, current step, navigation target and remaining_navigation_work. Use mining speed before substantial excavation, even during the approach to a mining target, or when the step and recent mining indicate ongoing excavation. A known open segment does not rule out digging later. Being underground or seeing an unknown segment is not by itself evidence of upcoming digging. Save mining buffs on ordinary travel or when excavation is unsubstantiated. Use healing and mana when the restored amount matters. Judge other effects, including modded effects, from their actual effect and the objective. Choose keep if no effect is useful yet.",
                 facts["potions"].AsArray().Select(item => ($"slot_{item["slot"]}",
                     $"Drink slot {item["slot"]}: {item["name"]} (effect {item["buff"]} for {item["buff_ticks"]} ticks, heal {item["heal_life"]}, mana {item["heal_mana"]}).")));
         }
@@ -997,11 +998,11 @@ public class NativeAgent : ModSystem
             for (int index = 0; index < Math.Max(1, chunks.Length); index++)
             {
                 var options = index < chunks.Length
-                    ? chunks[index].Select(item => ($"slot_{item["slot"]}", $"Discard slot {item["slot"]}: {item["stack"]} × {item["name"]}.")).ToList()
+                    ? chunks[index].Select(item => ($"slot_{item["slot"]}", $"Clear one slot by discarding the entire stack in slot {item["slot"]}: {item["stack"]} × {item["name"]}.")).ToList()
                     : new List<(string, string)>();
                 if (index == 0 && facts["storage"] != null)
                     options.Add(("store", "Quick-stack into the available personal storage described in state; keeps the items recoverable."));
-                Ask("trash_" + index, "Which action best helps the current goal? Prefer equipping upgrades, using relevant consumables, or merging into reachable personal storage before discarding. Preserve hard-to-replace collectibles, future recipe materials and enough of a practical building block. Judge surplus by current progression, substitutes and time to replace it. Choose keep when unsure.", options);
+                Ask("trash_" + index, "Which action best helps the current goal? A discard must free the entire slot. If any part of the stack is worth keeping, keep it together. A count above the current recipe requirement is not a reason to discard a stack. Prefer equipping upgrades, using relevant consumables, or merging into reachable personal storage. Consider future recipes, substitutes and time to replace a stack. Choose keep when unsure.", options);
             }
         }
         if (questions.Count == 0) return new JsonObject();
@@ -1059,8 +1060,10 @@ public class NativeAgent : ModSystem
             _inventoryDecisionRevision++;
             _inventoryDecisionIssue = null;
             _inventoryActivity = _inventoryNode = null;
+            _lastInventoryMiningTick = 0;
             _lastStorage = null;
         }
+        if (MineCoordinator.IsActive) _lastInventoryMiningTick = now;
         if (now < _inventoryObserveTick && chestRevision == _chestReviewRevision) return;
         _inventoryObserveTick = now + 60;
         var backend = DecisionBackend.Select();
@@ -1146,11 +1149,27 @@ public class NativeAgent : ModSystem
             {
                 var facts = Scene();
                 facts["potions"] = potions;
-                facts["mining"] = MineCoordinator.IsActive;
+                var work = StateSpacePlanner.RemainingRouteWork;
+                var navigation = RecedingNav.DisplayGoal;
+                bool mining = MineCoordinator.IsActive;
+                bool underground = player.Bottom.Y / 16 > Main.worldSurface;
+                if (navigation is { } target)
+                    facts["navigation_target"] = new JsonObject { ["x"] = target.X, ["y"] = target.Y,
+                        ["arrival"] = target.Mode == RecedingNav.Mode.Mine ? "excavate_target_tile" : "reach_destination" };
+                facts["mining"] = mining;
+                facts["ticks_since_active_mining"] = _lastInventoryMiningTick == 0 ? null : JsonValue.Create(now - _lastInventoryMiningTick);
+                facts["underground"] = underground;
+                facts["remaining_navigation_work"] = new JsonObject { ["known"] = work.Known,
+                    ["movement_frames"] = work.MovementFrames, ["mining_tiles"] = work.MiningTiles,
+                    ["mining_frames"] = work.MiningFrames };
                 facts["placing"] = PlaceAnywhere.IsRunning;
-                var stamp = $"{AgentTools.Plan.CurrentNodeId}:{activity}:{player.statLife / 10}:{player.statMana / 10}:{player.wet}:{player.HeldItem.type}:{potions}";
+                var stamp = $"{AgentTools.Plan.CurrentNodeId}:{activity}:{navigation}:{player.statLife / 10}:{player.statMana / 10}:{player.wet}:{player.HeldItem.type}:{underground}:{mining}:{work.Known}:{work.MiningTiles > 0}:{potions}";
                 Offer("potions", stamp, facts,
-                    DrinkPotion(potions, AgentTools.Actions.ActiveNode, activity, finish => _finishPotion = finish));
+                    DrinkPotion(potions, AgentTools.Actions.ActiveNode, activity, finish => _finishPotion = finish,
+                        workStillRelevant: () => navigation == RecedingNav.DisplayGoal
+                            && underground == (player.Bottom.Y / 16 > Main.worldSurface)
+                            && (navigation?.Mode == RecedingNav.Mode.Mine || MineCoordinator.IsActive
+                                || (work.Known, work.MiningTiles > 0) == RouteWorkState())));
             }
         }
         var storageSite = PersonalStorageSite(player);
@@ -1185,6 +1204,12 @@ public class NativeAgent : ModSystem
         cleanup["storage"] = storage?.Facts;
         Offer("cleanup", revision + ":" + cleanup["storage"], cleanup,
             answer => answer["store"]?.GetValue<bool>() == true ? ApplyPersonalStorage(storage) : ApplyCleanup(bag, candidates, answer));
+    }
+
+    static (bool Known, bool Mining) RouteWorkState()
+    {
+        var work = StateSpacePlanner.RemainingRouteWork;
+        return (work.Known, work.MiningTiles > 0);
     }
 
     sealed record PersonalStorage(int Container, int X, int Y, JsonObject Facts);
@@ -1383,10 +1408,12 @@ public class NativeAgent : ModSystem
             return (JsonNode)new JsonObject { ["slot"] = slot, ["type"] = item.type, ["prefix"] = item.prefix,
                 ["name"] = item.Name, ["count"] = group.Sum(s => p.inventory[s].stack),
                 ["heal_life"] = item.healLife, ["heal_mana"] = item.healMana,
-                ["buff"] = item.buffType > 0 ? Lang.GetBuffName(item.buffType) : null, ["buff_ticks"] = item.buffTime };
+                ["buff_type"] = item.buffType, ["buff"] = item.buffType > 0 ? Lang.GetBuffName(item.buffType) : null,
+                ["buff_ticks"] = item.buffTime };
         }).ToArray());
 
-    internal static Func<JsonObject, JsonObject> DrinkPotion(JsonArray candidates, string owner, string activity, Action<Action> setFinish = null)
+    internal static Func<JsonObject, JsonObject> DrinkPotion(JsonArray candidates, string owner, string activity,
+        Action<Action> setFinish = null, Func<bool> workStillRelevant = null)
     {
         int source = -1, hotbar = -1, selected = -1, type = 0, count = 0, buff = 0;
         Item displaced = null;
@@ -1417,7 +1444,9 @@ public class NativeAgent : ModSystem
             if (expected == null || source is < 0 or >= 50 || AgentTools.Actions.ActiveNode != owner
                 || AgentTools.ControlSession.Tool != activity || p.dead) return new JsonObject();
             var potion = p.inventory[source];
-            if (potion.type != ReadNumber(expected["type"]) || potion.prefix != ReadNumber(expected["prefix"]) || !CanDrink(p, potion))
+            if (potion.type != ReadNumber(expected["type"]) || potion.prefix != ReadNumber(expected["prefix"])
+                || potion.buffType != ReadNumber(expected["buff_type"]) || !CanDrink(p, potion)
+                || potion.buffType > 0 && workStillRelevant?.Invoke() == false)
                 return new JsonObject();
             if (InventoryBusy() || MineCoordinator.IsActive) return null;
             selected = p.selectedItem;
@@ -1487,8 +1516,10 @@ public class NativeAgent : ModSystem
             _lastAutomaticTrash = trash = result["trash"].DeepClone();
             removed.Add(new JsonObject { ["name"] = original["name"]?.DeepClone(), ["stack"] = original["stack"].DeepClone() });
         }
-        return removed.Count > 0 ? new JsonObject { ["trashed"] = removed, ["slots_freed"] = removed.Count,
-            ["previous_free_slots"] = now["empty_slots"].AsArray().Count } : new JsonObject();
+        int previousFreeSlots = now["empty_slots"].AsArray().Count;
+        return removed.Count > 0 ? new JsonObject { ["trashed"] = removed,
+            ["slots_freed"] = Main.LocalPlayer.inventory.Take(50).Count(item => item.IsAir) - previousFreeSlots,
+            ["previous_free_slots"] = previousFreeSlots } : new JsonObject();
     }
 
     internal static JsonObject ApplySuccessor(string id, string stamp, JsonObject answer, bool repair = false)

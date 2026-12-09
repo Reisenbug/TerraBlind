@@ -211,6 +211,7 @@ namespace TerraBlind
             public float LandPx, LandPy;   // 规划落点的像素值:格号是取整后的结论,查落点偏差要看这个
             public List<PhysicsSimulator.ControlInput> Frames;
             public List<(int wx, int wy)> MineTiles;
+            internal List<(int wx, int wy)> PlannedHeadroom;
             // 【重跑要用原始的 dir/hold】:从被改写过的 Frames 里数 Jump 会越数越短
             // (54→24→11),最后跳一半帧就用尽,人在空中没了输入直接掉下去
             public int JumpHold = -1;
@@ -558,13 +559,9 @@ namespace TerraBlind
                     {
                         // dig-up composite: expand into alternating "mine up 2 rows" / "pillar +2" sub-steps.
                         // revSteps is reversed afterwards, so append the forward sequence backwards.
-                        var (prevCx, prevCy) = StandCell(e.prev.Px, e.prev.Py);
+                        var (_, prevCy) = StandCell(e.prev.Px, e.prev.Py);
                         var sub = new List<ExecStep>();
-                        for (int feetY = prevCy - 2; feetY >= kcy; feetY -= 2)
-                        {
-                            sub.Add(new ExecStep { Dig = true, DigDir = MineDir.Up, TargetCx = kcx, TargetCy = feetY });
-                            sub.Add(new ExecStep { Pillar = true, TargetCx = kcx, TargetCy = feetY });
-                        }
+                        AppendDigUpSteps(sub, kcx, prevCy, kcy, e.digTiles);
                         for (int si = sub.Count - 1; si >= 0; si--) revSteps.Add(sub[si]);
                     }
                     else if (e.pillar)
@@ -2811,6 +2808,52 @@ namespace TerraBlind
         public static bool StepsActive => _ssSteps != null && _ssStepIdx < _ssSteps.Count;
         internal static ExecStep DownwardExcavation => StepsActive && _ssSteps[_ssStepIdx] is { Dig: true, DigDir: MineDir.Down } step ? step : null;
 
+        internal static (bool Known, int MovementFrames, int MiningTiles, int MiningFrames) RemainingRouteWork
+        {
+            get
+            {
+                var replay = _execFrames;
+                int replayFrames = replay == null ? 0 : Math.Max(0, replay.Count - _execIdx);
+                if (!StepsActive) return (replayFrames > 0, replayFrames, 0, 0);
+
+                var player = Main.LocalPlayer;
+                if (player == null || !player.active) return default;
+                int x = (int)(player.Center.X / 16f);
+                int y = (int)((player.position.Y + player.height - 1f) / 16f);
+                int movement = 0, mining = 0;
+                HashSet<(int wx, int wy)> miningTiles = null;
+                for (int i = _ssStepIdx; i < _ssSteps.Count; i++)
+                {
+                    var step = _ssSteps[i];
+                    bool current = i == _ssStepIdx && _ssDispatched;
+                    if (current && replay != null)
+                        movement += replayFrames;
+                    else if (current && _walkActive)
+                        movement += (int)Math.Ceiling(Math.Abs(step.TargetCx * 16f + 8f - player.Center.X) / 2f);
+                    else if (step.Frames is { } frames)
+                        movement += frames.Count;
+                    else if (step.Bridge)
+                        movement += (int)Math.Ceiling(BridgeFrames(Math.Abs(step.TargetCx - x)));
+                    else if (step.Pillar)
+                        movement += (int)(Math.Max(0, y - step.TargetCy) * PillarFramesPerCell);
+
+                    var plannedMining = step.MineTiles ?? step.PlannedHeadroom;
+                    if (plannedMining != null)
+                        foreach (var tile in plannedMining)
+                        {
+                            if (!DigSolid(tile.wx, tile.wy)
+                                || !(miningTiles ??= new()).Add(tile)) continue;
+                            int framesToMine = DigTable.CostFrames(tile.wx, tile.wy);
+                            if (framesToMine < DigTable.Unmineable) mining += framesToMine;
+                        }
+
+                    if (!step.Dig || step.DigDir != MineDir.Up)
+                        (x, y) = (step.TargetCx, step.TargetCy);
+                }
+                return (true, movement, miningTiles?.Count ?? 0, mining);
+            }
+        }
+
         public static void StopSteps()
         {
             if (_stepPhase == StepPhase.Aligning) SettleAt.Stop();
@@ -3888,6 +3931,16 @@ namespace TerraBlind
         // 但改造地形真的贵得多(时间、毁掉的方块),V 编码不了,这笔费就是那个"怎么到的"。帧数→H:MoveSide=3 每 ~5.3 帧一格。
         const float DigFramesToH = 0.5f;
 
+        static void AppendDigUpSteps(List<ExecStep> steps, int cx, int fromY, int targetY, List<(int wx, int wy)> dig)
+        {
+            for (int feetY = fromY - 2; feetY >= targetY; feetY -= 2)
+            {
+                steps.Add(new ExecStep { Dig = true, DigDir = MineDir.Up, TargetCx = cx, TargetCy = feetY,
+                    PlannedHeadroom = dig.FindAll(tile => tile.wy == feetY - 1 || tile.wy == feetY - 2) });
+                steps.Add(new ExecStep { Pillar = true, TargetCx = cx, TargetCy = feetY });
+            }
+        }
+
         // one Expand edge → its ExecStep(s). Mirrors the retrace conversion: pillar-composite (dig-up), pillar, dig,
         // or frame edge. dig-up composite splits into alternating mine/pillar sub-steps the executor can drive.
         static List<ExecStep> EdgeToSteps(SSNode from, SSNode to, List<PhysicsSimulator.ControlInput> frames, bool pillar, List<(int,int)> dig)
@@ -3898,13 +3951,7 @@ namespace TerraBlind
             var (fcx, fcy) = StandCell(from.Px, from.Py);
             var steps = new List<ExecStep>();
             if (pillar && dig != null)
-            {
-                for (int feetY = fcy - 2; feetY >= tcy; feetY -= 2)
-                {
-                    steps.Add(new ExecStep { Dig = true, DigDir = MineDir.Up, TargetCx = tcx, TargetCy = feetY });
-                    steps.Add(new ExecStep { Pillar = true, TargetCx = tcx, TargetCy = feetY });
-                }
-            }
+                AppendDigUpSteps(steps, tcx, fcy, tcy, dig);
             else if (pillar)
                 steps.Add(new ExecStep { Pillar = true, TargetCx = tcx, TargetCy = tcy, Frames = null });
             else if (dig != null)

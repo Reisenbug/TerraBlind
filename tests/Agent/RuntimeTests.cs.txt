@@ -733,7 +733,7 @@ static class RuntimeTests
 
         AgentTools.Plan.Create(JsonNode.Parse("""
             {"goal":"Find a site then build","mode":"dag","steps":[
-            {"id":"route","description":"Find route","depends_on":[],"script":"return {};","conditions":[{"kind":"permanent_health","count":200},{"kind":"item","type":446,"count":1}]},
+            {"id":"route","description":"Find route","depends_on":[],"script":"return {};","conditions":[{"kind":"permanent_health","count":200},{"kind":"item","type":446,"count":30}]},
             {"id":"build","description":"Prepare construction","depends_on":["route"],"script":"return {};","conditions":[{"kind":"item","type":444,"count":1}]}]}
             """).AsObject(), AgentTaskEvidence.Measure);
         try
@@ -757,7 +757,7 @@ static class RuntimeTests
                 player.inventory[21] = new Terraria.Item { type = 444, stack = 2 };
                 player.inventory[22] = new Terraria.Item { type = 5254, stack = 1, createTile = Terraria.ID.TileID.Painting2X3 };
                 player.inventory[23] = new Terraria.Item { type = 445, stack = 4 };
-                player.inventory[24] = new Terraria.Item { type = 446, stack = 36 };
+                player.inventory[24] = new Terraria.Item { type = 446, stack = 80, Name = "Diamond" };
                 player.trashItem = Game.mouseItem = new Terraria.Item();
                 var answer = new JsonObject { ["trash_slots"] = new JsonArray(20, 21, 22, 23) };
                 var roomyBag = PvpInventory.Review();
@@ -809,7 +809,7 @@ static class RuntimeTests
                     "completed-supply test did not advance the prerequisite while a consumer remained unfinished");
                 var afterVerification = PvpInventory.Review();
                 Check(Agent.ApplyCleanup(afterVerification, afterVerification["inventory"].AsArray().OfType<JsonObject>().ToArray(),
-                    new JsonObject { ["trash_slots"] = new JsonArray(24) }).Count == 0 && player.inventory[24].stack == 36,
+                    new JsonObject { ["trash_slots"] = new JsonArray(24) }).Count == 0 && player.inventory[24].stack == 80,
                     "cleanup discarded verified task supplies while a dependent step was still running");
 
                 var previousHotbar = player.inventory[0];
@@ -832,7 +832,12 @@ static class RuntimeTests
                                 "inventory worker did not send an unlisted potion to Jev");
                             return Task.FromResult(JsonNode.Parse("""{"answers":{"potion":{"choice":"slot_25","probabilities":{"slot_25":0.95}}}}""").AsObject());
                         }, default);
-                    var apply = NativeAgent.DrinkPotion(potions, AgentTools.Actions.ActiveNode, AgentTools.ControlSession.Tool);
+                    bool workStillRelevant = false;
+                    var apply = NativeAgent.DrinkPotion(potions, AgentTools.Actions.ActiveNode, AgentTools.ControlSession.Tool,
+                        workStillRelevant: () => workStillRelevant);
+                    Check(apply(drink).Count == 0 && !ItemUseCoordinator.IsActive && player.inventory[25].stack == 2,
+                        "a stale work proposal used a buff potion");
+                    workStillRelevant = true;
                     Check(drink?["potion_slot"]?.GetValue<int>() == 25 && apply(drink) == null
                         && ItemUseCoordinator.IsActive && player.inventory[0].type == 888,
                         "potion proposal failed to start native item use");
