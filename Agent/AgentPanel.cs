@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -185,8 +186,9 @@ public sealed class AgentPanel : ModSystem
         static readonly Color Frame = new(84, 111, 156);
         static readonly Color Accent = new(79, 168, 155);
         const int PanelWidth = 378, PanelHeight = 446, ChatBottom = 381;
+        static readonly TimeSpan InventoryReceiptDisplay = TimeSpan.FromSeconds(10);
         UIPanel window, chatSurface, removalConfirm;
-        UIText headline, healthText, taskText, status, decisionText, decisionBasis, removalTitle;
+        UIText headline, healthText, taskText, status, decisionText, decisionBasis, inventoryText, removalTitle;
         HealthBar healthBar;
         UITextPanel<string> binding, toggle, view, remove, previous, next, pilot, add, teleport, opacityButton, pauseResume;
         UITextPanel<string> apiCheckButton;
@@ -194,13 +196,13 @@ public sealed class AgentPanel : ModSystem
         CancellationTokenSource apiCheckCancellation;
         UIList chat;
         UIScrollbar chatScrollbar;
-        (bool Task, bool Decision, bool Basis, bool PauseControl)? summaryLayout;
+        (bool Task, bool Decision, bool Basis, bool Inventory, bool PauseControl)? summaryLayout;
         DraftField draft;
         Player removalTarget;
         int selected = -1, shownBot = int.MinValue, shownVersion = -1;
         Vector2? windowPosition, dragOffset;
         double refreshActivityAt, highlightUntil;
-        string lastActivity, lastDecision, compactLabel;
+        string lastActivity, lastDecision, compactLabel, inventoryDetail = "";
         int opacity = 100;
         Bot Current => bots.FirstOrDefault(bot => bot.Id == selected && Main.player[bot.Id].active && Main.player[bot.Id].name == bot.Name);
         Player CurrentHosted => HostedBot.GetPlayer(selected) ?? HostedBot.Player;
@@ -302,6 +304,9 @@ public sealed class AgentPanel : ModSystem
                 TextColor = new Color(202, 211, 224) };
             Place(decisionBasis, 2, 180, 348, 34);
             window.Append(decisionBasis);
+            inventoryText = SummaryLine(214);
+            inventoryText.IgnoresMouseInteraction = false;
+            inventoryText.TextColor = new Color(180, 210, 222);
             chatSurface = new UIPanel { BackgroundColor = new Color(10, 16, 31, 164), BorderColor = new Color(48, 64, 92) };
             chatSurface.SetPadding(8);
             Place(chatSurface, 0, 222, 353, 159);
@@ -568,6 +573,8 @@ public sealed class AgentPanel : ModSystem
             SetVisible(pilot, hosted != null);
             SetVisible(remove, hosted != null);
             UpdateActivity(hosted, bot, time.TotalGameTime.TotalMilliseconds);
+            if (inventoryText.Parent != null && inventoryText.IsMouseHovering && inventoryDetail.Length > 0)
+                Main.instance.MouseText(inventoryDetail);
             int conversation = Multiplayer ? bot?.Id ?? -2 : hosted?.whoAmI ?? -1;
             if (shownVersion == messageVersion && shownBot == conversation) return;
             float scroll = chat.ViewPosition;
@@ -644,9 +651,6 @@ public sealed class AgentPanel : ModSystem
                 }
             }
             var latest = localActor ? AgentTools.LatestDecision : null;
-            if (localActor && decision.Length == 0 && NativeAgent.LatestParallelReceipt is { Receipt: { } inventory, At: var at }
-                && (latest == null || at >= latest.At))
-                (decision, basis) = InventoryDecision(inventory);
             if (decision.Length == 0 && latest is { } report)
             {
                 string label = report.Outcome switch
@@ -670,18 +674,34 @@ public sealed class AgentPanel : ModSystem
             decisionText.SetText(decision);
             decisionText.TextColor = new Color(235, 207, 136);
             decisionBasis.SetText(basis);
+            string inventorySummary = "";
+            inventoryDetail = "";
+            if (localActor && NativeAgent.LatestParallelReceipt is { Receipt: { } inventory, At: var at }
+                && inventory["worker"]?.ToString().StartsWith("inventory:", StringComparison.Ordinal) == true
+                && Stopwatch.GetElapsedTime(at) < InventoryReceiptDisplay)
+                (inventorySummary, inventoryDetail) = InventoryDecision(inventory);
+            if (activeActor && inventorySummary.Length == 0)
+                inventorySummary = NativeAgent.InventoryDecisionIssue switch
+                {
+                    "decision_not_configured" => T("Set up Decision for automatic management", "自动管理需配置 Decision"),
+                    "decision_unavailable" => T("Automatic management waiting for Decision", "自动管理等待 Decision 恢复"),
+                    _ => ""
+                };
+            inventoryText.SetText(inventorySummary.Length == 0 ? "" : T("Inventory · ", "背包 · ") + inventorySummary);
+            SetVisible(inventoryText, inventorySummary.Length > 0);
             bool canPause = hosted != null && NativeAgent.CanPauseHostedWork(hosted);
             bool canResume = hosted != null && NativeAgent.HasPausedHostedWork(hosted);
             bool showTaskControl = canPause || canResume || (hosted != null && NativeAgent.CanStartHostedExploration(hosted));
             SetVisible(pauseResume, showTaskControl);
             if (showTaskControl)
                 pauseResume.SetText(canPause ? T("Pause", "暂停") : canResume ? T("Resume", "继续") : T("Explore", "自由发育"));
-            LayoutSummary(task != null, decision.Length != 0, !string.IsNullOrEmpty(basis), showTaskControl);
+            LayoutSummary(task != null, decision.Length != 0, !string.IsNullOrEmpty(basis),
+                inventorySummary.Length > 0, showTaskControl);
         }
 
-        void LayoutSummary(bool hasTask, bool hasDecision, bool hasBasis, bool hasPauseControl)
+        void LayoutSummary(bool hasTask, bool hasDecision, bool hasBasis, bool hasInventory, bool hasPauseControl)
         {
-            var layout = (hasTask, hasDecision, hasBasis, hasPauseControl);
+            var layout = (hasTask, hasDecision, hasBasis, hasInventory, hasPauseControl);
             if (summaryLayout == layout) return;
             summaryLayout = layout;
             int y = 117 + (hasTask ? 21 : 0);
@@ -693,6 +713,8 @@ public sealed class AgentPanel : ModSystem
             if (hasDecision) y += 21;
             decisionBasis.Top.Set(y, 0);
             if (hasBasis) y += 34;
+            inventoryText.Top.Set(y, 0);
+            if (hasInventory) y += 21;
             int top = y + 8;
             float scroll = chat.ViewPosition;
             bool atBottom = scroll >= chat.GetTotalHeight() - chat.GetInnerDimensions().Height - 8;

@@ -65,14 +65,19 @@ public class NativeAgent : ModSystem
     Task _idleReaction = Task.CompletedTask;
     readonly ParallelAgentWork _parallel = new();
     JsonNode _lastAutomaticTrash;
-    Guid _inventoryPolicy;
-    ulong _inventoryReviewTick, _potionReviewTick, _chestReviewRevision;
+    Player _inventoryActor;
+    CancellationToken _inventoryLifetime;
+    int _inventoryFingerprint, _inventoryDecisionRevision;
+    ulong _inventoryObserveTick, _inventoryReviewTick, _potionReviewTick, _chestReviewRevision, _inventoryRetryTick;
+    string _inventoryDecisionIssue;
+    string _inventoryActivity, _inventoryNode;
     (int Container, int X, int Y)? _lastStorage;
     ulong _preparationTick;
     string preparingActionAttempt;
     Action _finishPotion;
     internal static JsonArray ParallelReceipts => _instance?._parallel.Receipts() ?? new JsonArray();
     internal static (JsonObject Receipt, long At) LatestParallelReceipt => _instance?._parallel.LatestReceipt ?? default;
+    internal static string InventoryDecisionIssue => _instance?._inventoryDecisionIssue;
     internal static Task IdleReaction => _instance?._idleReaction ?? Task.CompletedTask;
     internal static JsonObject GoalState => _instance?._codex?.GoalState;
     internal static bool ContinuousGoalActive => GoalState?["native"]?["status"]?.ToString() is string status
@@ -816,6 +821,8 @@ public class NativeAgent : ModSystem
         _finishPotion?.Invoke();
         _finishPotion = null;
         _parallel.Reset();
+        _inventoryActor = null;
+        _inventoryDecisionIssue = null;
         if (_goalStopping.IsCompleted && _codex?.GoalState?["native"]?["status"]?.ToString() == "active")
         {
             var codex = _codex;
@@ -1040,25 +1047,90 @@ public class NativeAgent : ModSystem
             : answers.Any(pair => Pick(pair.Key, pair.Value) == null) ? null : new JsonObject();
     }
 
-    internal static void RequestInventoryMaintenance(Guid policy,
-        Func<JsonObject, CancellationToken, Task<JsonObject>> judge, CancellationToken lifetime)
+    void ObserveInventory(Player player, CancellationToken token)
     {
-        if (_instance is { } agent && !lifetime.IsCancellationRequested && Config.I.AgentEnabled
-            && AgentNetwork.CanAutomate && !Manual.On && !PvpDuel.Active && Main.LocalPlayer is { active: true, dead: false })
-            agent.OfferInventoryMaintenance(policy, judge, lifetime);
-    }
-
-    void OfferInventoryMaintenance(Guid policy, Func<JsonObject, CancellationToken, Task<JsonObject>> judge, CancellationToken token)
-    {
+        if (!player.active || player.dead || Manual.On || PvpDuel.Active || token.IsCancellationRequested) return;
         ulong now = Main.GameUpdateCount, chestRevision = AgentTaskEvidence.ChestRevision;
-        if (_inventoryPolicy != policy)
+        if (_inventoryActor != player || _inventoryLifetime != token)
         {
-            _inventoryPolicy = policy;
-            _inventoryReviewTick = _potionReviewTick = 0;
+            _inventoryActor = player;
+            _inventoryLifetime = token;
+            _inventoryObserveTick = _inventoryReviewTick = _potionReviewTick = _inventoryRetryTick = 0;
+            _inventoryDecisionRevision++;
+            _inventoryDecisionIssue = null;
+            _inventoryActivity = _inventoryNode = null;
             _lastStorage = null;
         }
-        var player = Main.LocalPlayer;
-        string activity = AgentTools.ControlSession.Tool;
+        if (now < _inventoryObserveTick && chestRevision == _chestReviewRevision) return;
+        _inventoryObserveTick = now + 60;
+        var backend = DecisionBackend.Select();
+        if (string.IsNullOrWhiteSpace(backend.Key))
+        {
+            _chestReviewRevision = chestRevision;
+            SetInventoryDecisionIssue("decision_not_configured");
+            return;
+        }
+        if (_inventoryRetryTick > now) return;
+        if (_inventoryRetryTick != 0 || _inventoryDecisionIssue == "decision_not_configured")
+        {
+            _inventoryRetryTick = 0;
+            _inventoryDecisionRevision++;
+            _inventoryReviewTick = _potionReviewTick = 0;
+        }
+
+        var state = new HashCode();
+        foreach (var item in player.inventory.Take(50).Concat(player.armor.Take(10)))
+        {
+            state.Add(item.type);
+            state.Add(item.stack);
+            state.Add(item.prefix);
+            state.Add(item.favorited);
+        }
+        int fingerprint = state.ToHashCode();
+        string activity = AgentTools.ControlSession.Tool, node = AgentTools.Plan.CurrentNodeId;
+        if (fingerprint != _inventoryFingerprint || chestRevision != _chestReviewRevision || node != _inventoryNode)
+            _inventoryReviewTick = _potionReviewTick = 0;
+        else if (activity != _inventoryActivity)
+            _potionReviewTick = 0;
+        _inventoryFingerprint = fingerprint;
+        _inventoryActivity = activity;
+        _inventoryNode = node;
+        OfferInventoryMaintenance(player, backend, token, now, chestRevision, activity);
+    }
+
+    void SetInventoryDecisionIssue(string issue)
+    {
+        if (_inventoryDecisionIssue == issue) return;
+        _inventoryDecisionIssue = issue;
+        DiagLog.Write("[inventory_maintenance] " + (issue ?? "decision_restored"));
+    }
+
+    void OfferInventoryMaintenance(Player player, DecisionBackend backend, CancellationToken token, ulong now, ulong chestRevision,
+        string activity)
+    {
+        void Offer(string role, string revision, JsonObject facts, Func<JsonObject, JsonObject> apply)
+            => _parallel.Offer("inventory:" + role, _inventoryDecisionRevision + ":" + revision, async ct =>
+            {
+                try
+                {
+                    return await JudgeInventory(role, facts,
+                        (request, cancellation) => ScriptDecision.Judge(_http, backend, request, cancellation), ct)
+                        ?? new JsonObject { ["decision_unavailable"] = true };
+                }
+                catch (Exception) when (!ct.IsCancellationRequested)
+                { return new JsonObject { ["decision_unavailable"] = true }; }
+            }, answer =>
+            {
+                if (Main.LocalPlayer != player || _inventoryLifetime != token) return new JsonObject();
+                if (answer["decision_unavailable"]?.GetValue<bool>() == true)
+                {
+                    SetInventoryDecisionIssue("decision_unavailable");
+                    _inventoryRetryTick = Main.GameUpdateCount + 600;
+                    return new JsonObject();
+                }
+                if (_inventoryRetryTick == 0) SetInventoryDecisionIssue(null);
+                return apply(answer);
+            }, token);
         JsonObject Scene() => new()
         {
             ["objective"] = _goalOptions?["objective"]?.DeepClone(), ["step"] = AgentTools.Plan.CurrentDescription,
@@ -1076,9 +1148,9 @@ public class NativeAgent : ModSystem
                 facts["potions"] = potions;
                 facts["mining"] = MineCoordinator.IsActive;
                 facts["placing"] = PlaceAnywhere.IsRunning;
-                var stamp = $"{policy}:{activity}:{player.statLife / 10}:{player.statMana / 10}:{player.wet}:{player.HeldItem.type}:{potions}";
-                _parallel.Offer("inventory:potions", stamp, ct => JudgeInventory("potions", facts, judge, ct),
-                    DrinkPotion(potions, AgentTools.Actions.ActiveNode, activity, finish => _finishPotion = finish), token);
+                var stamp = $"{AgentTools.Plan.CurrentNodeId}:{activity}:{player.statLife / 10}:{player.statMana / 10}:{player.wet}:{player.HeldItem.type}:{potions}";
+                Offer("potions", stamp, facts,
+                    DrinkPotion(potions, AgentTools.Actions.ActiveNode, activity, finish => _finishPotion = finish));
             }
         }
         var storageSite = PersonalStorageSite(player);
@@ -1089,18 +1161,20 @@ public class NativeAgent : ModSystem
         var bag = PvpInventory.Review();
         int free = bag["empty_slots"].AsArray().Count;
         _inventoryReviewTick = now + (free <= CleanupFreeSlots ? 120UL : 1800UL);
+        if (_parallel.Pending("inventory:equip") || _parallel.Pending("inventory:cleanup"))
+            _inventoryReviewTick = now + 60;
         var items = bag["inventory"].AsArray().OfType<JsonObject>().ToArray();
-        string revision = $"{policy}:{chestRevision}:{player.selectedItem}:{bag}";
+        string revision = $"{AgentTools.Plan.CurrentNodeId}:{chestRevision}:{player.selectedItem}:{bag}";
         var scene = Scene();
         scene["bag"] = bag;
         scene["selected_slot"] = player.selectedItem;
         if (items.Any(item => item["accessory"]?.GetValue<bool>() == true || item["armor_slot"] != null))
-            _parallel.Offer("inventory:equip", revision, ct => JudgeInventory("equip", scene, judge, ct), answer =>
+            Offer("equip", revision, scene, answer =>
             {
                 var receipt = ApplyEquipment(bag, answer);
                 if (receipt?.Count > 0) _inventoryReviewTick = 0;
                 return receipt;
-            }, token);
+            });
         var protectedTypes = ProtectedItems(AgentTools.Plan.Snapshot());
         var candidates = free <= CleanupFreeSlots ? items.Where(item => DiscardCandidate(item, protectedTypes)).ToArray()
             : Array.Empty<JsonObject>();
@@ -1109,8 +1183,8 @@ public class NativeAgent : ModSystem
         var cleanup = (JsonObject)scene.DeepClone();
         cleanup["candidates"] = new JsonArray(candidates.Select(item => item["slot"].DeepClone()).ToArray());
         cleanup["storage"] = storage?.Facts;
-        _parallel.Offer("inventory:cleanup", revision + ":" + cleanup["storage"], ct => JudgeInventory("cleanup", cleanup, judge, ct),
-            answer => answer["store"]?.GetValue<bool>() == true ? ApplyPersonalStorage(storage) : ApplyCleanup(bag, candidates, answer), token);
+        Offer("cleanup", revision + ":" + cleanup["storage"], cleanup,
+            answer => answer["store"]?.GetValue<bool>() == true ? ApplyPersonalStorage(storage) : ApplyCleanup(bag, candidates, answer));
     }
 
     sealed record PersonalStorage(int Container, int X, int Y, JsonObject Facts);
@@ -1368,7 +1442,8 @@ public class NativeAgent : ModSystem
         var p = Main.LocalPlayer;
         return p.itemAnimation != 0 || p.itemTime != 0 || p.chest != -1 && !(allowPersonalStorage && p.chest is >= -5 and <= -2) || !Main.mouseItem.IsAir
             || AgentTools.ContactEscapeActive || ItemUseCoordinator.IsActive || PlaceAnywhere.IsRunning
-            || StateSpacePlanner.ReservesItemUse || !AgentTools.ControlAllows(ControlBehavior.Workflow, ControlChannels.ItemUse, delegated: true)
+            || StateSpacePlanner.ReservesItemUse || AxisLock.Held(Ax.Use).Length != 0
+            || !AgentTools.ControlAllows(ControlBehavior.Workflow, ControlChannels.ItemUse, delegated: true)
             || AgentTools.ControlSession.Tool is "act" or "mine" or "mine_vein" or "use_item" or "build_house" or "build_bridge" or "place_at" or "craft_recipe" or "slot_click" or "npc_chat";
     }
 
@@ -1500,6 +1575,9 @@ public class NativeAgent : ModSystem
                         _cancel.Token, goalRunning && !openingModelCall && AgentTools.Plan.Incomplete);
                 if (AgentTools.Watches.LootChestsInReach)
                     AgentTools.LootPassingChest(allowIdle: goalRunning && !openingModelCall);
+                if (goalRunning && _goalOptions != null || AgentTools.Actions.HasActive || AgentTools.ControlSession.Active
+                    || AgentTools.TaskPolicyKeepsAlive)
+                    ObserveInventory(Main.LocalPlayer, _cancel.Token);
                 RecordActionFrame(goalRunning);
             }
         }
@@ -1615,14 +1693,6 @@ public class NativeAgent : ModSystem
         string safetyPolicy = AgentTools.AllowTaskRecall
             ? "skill('safety_reactions',0);"
             : "skill('safety_reactions',0,{allow_recall:false});";
-        safetyPolicy += """
-            let inventoryCheck=0;
-            on('tick',()=>{
-              if(Date.now()<inventoryCheck)return {};
-              inventoryCheck=Date.now()+1000;
-              return tool('__inventory_maintenance',{});
-            },{append:true});
-            """;
         if (goalOptions != null) safetyPolicy += GoalFailureReviewPolicy;
         string system = AgentScript.Instructions(_system + "\n回复语言风格：" + Config.I.AgentPersona, _schemas);
         system += "\n只有脚本显式调用decision_point或返回agent_review才会再次请求主模型。"
@@ -1981,7 +2051,9 @@ internal sealed class ParallelAgentWork
     internal (JsonObject Receipt, long At) LatestReceipt { get; private set; }
 
     internal bool CanOffer(string key, string revision) => running.Count < Capacity
-        && !running.Any(job => job.Key == key) && (!attempted.TryGetValue(key, out var previous) || previous != revision);
+        && !Pending(key) && (!attempted.TryGetValue(key, out var previous) || previous != revision);
+
+    internal bool Pending(string key) => running.Any(job => job.Key == key);
 
     internal void CancelSuperseded(string key, string revision)
     {

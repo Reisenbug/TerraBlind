@@ -280,20 +280,7 @@ public static partial class AgentTools
                         return "{}";
                     }
                     if (name == "__inventory_maintenance")
-                    {
-                        if (!scope.Handling) throw new InvalidOperationException("Inventory maintenance requires an active task policy event.");
-                        return await NativeAgent.OnMain(() =>
-                        {
-                            if (ReferenceEquals(taskPolicy, policy))
-                            {
-                                var backend = DecisionBackend.Select();
-                                if (!string.IsNullOrWhiteSpace(backend.Key))
-                                    NativeAgent.RequestInventoryMaintenance(policy.Id,
-                                        (request, ct) => ScriptDecision.Judge(HarvestHttp, backend, request, ct), policy.Lifetime.Token);
-                            }
-                            return "{}";
-                        }, token);
-                    }
+                        return "{}";
                     if (name == "__exploration_opportunity")
                     {
                         if (!scope.Handling) throw new InvalidOperationException("Opportunity execution requires an active task policy event.");
