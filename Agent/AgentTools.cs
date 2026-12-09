@@ -1150,7 +1150,8 @@ public static partial class AgentTools
             || BossMovementHasControl || Combat.Enabled && Combat.AimTarget != null) return;
         if (StartUntriedReadyNode(token)) return;
         var plan = Plan.Snapshot();
-        var healthNodes = plan["ready_steps"].AsArray().Select(step => step.ToString());
+        var healthNodes = plan["ready_steps"].AsArray().Select(step => step.ToString())
+            .OrderByDescending(node => Plan.PassingHealthTarget(node, AgentTaskEvidence.Measure) > p.statLifeMax);
         var option = healthNodes.Select(node => IdleHealthOption(node, p)).FirstOrDefault(candidate => candidate != null)
             ?? IdleWalkOptions(plan, p).FirstOrDefault();
         if (option == null)
