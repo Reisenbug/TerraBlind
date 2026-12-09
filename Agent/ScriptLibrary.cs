@@ -675,7 +675,7 @@ public sealed class ScriptLibrary
               const {player,targets,projectiles,fall_forecast,boss_present}=tool('combat_assess',{radius:15});
               const r=skill('opportunity_decision',0,{scene:{instruction:input.goal,destination:input.destination,
                 combat:{player,fall_forecast,boss_present,
-                  targets:targets?.map(({name,distance_tiles,contact_damage})=>({name,distance_tiles,contact_damage})),
+                  targets:targets?.map(({name,distance_tiles,contact_damage,attackable})=>({name,distance_tiles,contact_damage,attackable})),
                   projectiles:projectiles?.map(({type,damage,distance_tiles,velocity})=>({type,damage,distance_tiles,velocity}))}},
                 opportunity:{chest:true,point:chest},assessment:route,config:{},context:input.context+':'+key,primary:'nav_to'});
               if(r.take==null&&!r.unavailable)return {key:null};
@@ -1538,6 +1538,13 @@ public sealed class ScriptLibrary
             const choice={type:'choice',instructions:'Is this opportunity worth collecting on this journey, given the resource goals, route and threats?',
               criteria:{take:'Collect this opportunity within the approach budget, then resume.',pass:'Continue the journey and release this opportunity.'}};
             const questions={response:choice};
+            if(opportunity.chest){
+              choice.instructions='Open an unopened chest by default when it is safe and on the route or a quick detour. Unknown contents can materially accelerate early progression, especially with weak gear. Compare the observed route cost, extra travel, danger, inventory room and urgency of the current objective. Skip when the time or risk outweighs the likely gain.';
+              questions.reason={type:'choice',instructions:'What is the main reason for your response, based on observed facts?',criteria:{
+                low_cost:'Very little extra travel or work.',useful_loot:'Potential loot can accelerate the current progression.',
+                detour_cost:'Extra travel, obstacles or current urgency outweigh the likely gain.',
+                unsafe_approach:'The available approach is dangerous.',low_value:'The likely benefit is low for the current loadout or bag.'}};
+            }
             if(loot){
               const facts=tool('get_state',{fields:['player','buffs','healing_items']});
               const enemies=targets.map(({weapons,...enemy})=>({...enemy,weapons:weapons.filter(w=>w.has_ammo&&w.mana_available)
@@ -1552,10 +1559,14 @@ public sealed class ScriptLibrary
               choice.criteria.pass='Keep executing the primary action if active. Otherwise stay available for other work.';
               questions.lethal_now={type:'noul',instructions:'Would collecting now expose this player to a credible lethal hit or sequence before they could retreat or heal? Consider health, mitigation, observed threats and terrain.'};
               questions.worth_returning={type:'noul',instructions:'Should the player keep this needed item as a pending pickup if they continue the primary action now? Evaluate its value and return effort after current shots pass or health improves. A temporary danger alone does not make the item disposable.'};
-            } else decisionState={...scene,opportunity,assessment,resources:config.resources,
-              collection_budget:config.max_detour_tiles==null?undefined:
-                {approach_tiles:config.max_detour_tiles,extra_distance_tiles:config.max_detour_tiles},
-              inventory:tool('get_state',{fields:['inventory_counts']}).inventory_counts};
+            } else {
+              const bag=opportunity.chest?tool('inventory_review',{}):null;
+              decisionState={...scene,opportunity,assessment,resources:config.resources,
+                collection_budget:config.max_detour_tiles==null?undefined:
+                  {approach_tiles:config.max_detour_tiles,extra_distance_tiles:config.max_detour_tiles},
+                inventory:tool('get_state',{fields:['inventory_counts']}).inventory_counts,
+                ...(bag?{free_slots:bag.empty_slots?.length,equipment:tool('equipment_list',{})}:{})};
+            }
             const r=tool('jev_judge',{channel:'opportunity',context,state:decisionState,questions,
               interval_ms:config.decision_interval_ms??750,max_age_ms:config.decision_max_age_ms??2000});
             if(r.status==='pending'||r.request_id===last) return {};
@@ -1574,7 +1585,8 @@ public sealed class ScriptLibrary
             const take=(action==='take'||readyToReturn)&&!(lethal>.5);
             const defer=!take&&worthReturning>.5;
             if(opportunity.chest&&(!take||config.max_detour_tiles==null||assessment.approach_direct_distance<=config.max_detour_tiles))
-              print({decision:'chest',x:opportunity.point.x,y:opportunity.point.y,choice:take?'take':'pass',reason:'model_choice'});
+              print({decision:'chest',x:opportunity.point.x,y:opportunity.point.y,choice:take?'take':'pass',
+                reason:r.result.answers.reason?.choice??'model_choice'});
             print({decision:'opportunity',request:r.request_id,choice:action,lethal_now:lethal,worth_returning:worthReturning,
               action:defer?'retain':take?'collect':'pass',request_age_ms:r.request_age_ms,model_ms:r.result.elapsed_ms});
             if(loot&&take&&opportunity.point.generation!=null){

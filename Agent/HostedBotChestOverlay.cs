@@ -94,12 +94,20 @@ public sealed class HostedBotChestOverlay : ModSystem
             var mouse = Main.MouseWorld;
             if (!box.Contains((mouse - Main.screenPosition).ToPoint())) continue;
             bool chinese = Language.ActiveCulture.Name.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
+            string detail = (choice, reason) switch
+            {
+                ("take", "low_cost") => chinese ? "顺路，去开箱" : "On the way, opening",
+                ("take", "useful_loot") => chinese ? "可能有用，去开箱" : "Potential upgrade, opening",
+                ("pass", "detour_cost") => chinese ? "绕路代价高，暂不打开" : "Skipping: costly detour",
+                ("pass", "unsafe_approach") => chinese ? "接近有危险，暂不打开" : "Skipping: unsafe approach",
+                ("pass", "low_value") => chinese ? "当前收益低，暂不打开" : "Skipping: low benefit",
+                _ => null
+            };
             string label = going ? (chinese ? "正在前往这个箱子" : "Heading to this chest")
                 : opened ? (chinese ? "已从箱子取出物品" : "Looted this chest")
-                : choice == "take" ? (chinese ? "已选择开箱" : "Selected for opening")
-                : reason == "unsafe_approach" ? (chinese ? "暂不打开：接近有危险" : "Skipping: unsafe approach")
+                : detail ?? (choice == "take" ? (chinese ? "已选择开箱" : "Selected for opening")
                 : choice == "pass" ? (chinese ? "决定暂不打开" : "Decided to skip this chest")
-                : (chinese ? "发现箱子，尚未决定" : "Chest spotted, awaiting a decision");
+                : (chinese ? "发现箱子，尚未决定" : "Chest spotted, awaiting a decision"));
             Utils.DrawBorderString(batch, label, screen - new Vector2(0, 22), color, .8f);
         }
         batch.End();

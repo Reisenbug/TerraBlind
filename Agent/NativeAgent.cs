@@ -978,9 +978,9 @@ public class NativeAgent : ModSystem
         }
         else if (role == "potions")
         {
-            Ask("potion", "Which potion should the player drink now? Choose keep if its effect will be more useful later. Use healing and mana potions when the restored amount is useful. Movement, mining, building, exploration and combat buffs should match the current work. For special effects, check the objective.",
+            Ask("potion", "Which potion saves time or reduces meaningful risk during the work already underway or about to start? Use relevant buffs proactively while they still help: mobility on sustained travel, mining during substantial digging, building during construction, exploration in caves, and combat before engagement. Use healing and mana when the restored amount matters. Choose keep if there is little useful work left for this effect or a better use is coming soon. Judge modded or unusual effects from their actual description and the objective.",
                 facts["potions"].AsArray().Select(item => ($"slot_{item["slot"]}",
-                    $"Drink slot {item["slot"]}: {item["name"]} (effect {item["buff"]}, heal {item["heal_life"]}, mana {item["heal_mana"]}).")));
+                    $"Drink slot {item["slot"]}: {item["name"]} (effect {item["buff"]} for {item["buff_ticks"]} ticks, heal {item["heal_life"]}, mana {item["heal_mana"]}).")));
         }
         else
         {
@@ -1625,11 +1625,13 @@ public class NativeAgent : ModSystem
         system += "\n只有脚本显式调用decision_point或返回agent_review才会再次请求主模型。"
             + "工具回执含script_review时，在这轮用它的证据更新计划，保留running_action继续执行。"
             + "长动作使用event_delivery:'script'让脚本接收事件，自行处理或明确请求审阅。"
-            + "按玩家指令和当前任务决定是否顺路开箱。可用combat_assess的passing_chests查看候选，或在task_policy里用watch订阅nearby_chest。"
+            + "开荒或继续发育时，即使玩家只给了最终目标，也默认顺手拿能明显节省总时间的升级。天然路线旁、安全且顺手可开的箱子默认开，遇到绕路或风险再比较收益。可用combat_assess的passing_chests查看候选，或在task_policy里用watch订阅nearby_chest。"
             + "要让角色在行进中直接搜刮交互范围内的合格箱子，需在watch显式设置loot_chests_in_reach:true并订阅nearby_chest。"
             + "需要绕路时由脚本按收益和风险判断，再调用collect_treasure。";
         if (goalOptions != null)
-            system += "\n遇到失败要在当前游戏内自行恢复。先核对失败工具、回执和眼下的状态；导航回执有实测轨迹时，结合按键、位移、地形和血量判断。"
+            system += "\n开荒时用equipment_list和库存确认缺的机动装备。没有钩爪时，把沿路能挖到的宝石、钩爪成品及其材料视为高价值机会。先看已有材料和可达来源，用recipe核对哪种钩爪最省时间；够材料就制作并用equip_item装到钩爪槽，核对装备。已有合用的钩爪或开采代价很高，就继续主线。"
+                + "把确认有用的材料缺口交给沿途策略，用task_policy扩展nearby_tile/nearby_drop并保留原策略。出发后继续走，看到机会再让Decision按当前主线、装备收益、来回成本和威胁决定；药水时机交给背包Decision，持续赶路、挖掘、施工或开打时优先用能马上省时间或降风险的现有药水。用成功回执、库存、装备和增益核实效果。"
+                + "\n遇到失败要在当前游戏内自行恢复。先核对失败工具、回执和眼下的状态；导航回执有实测轨迹时，结合按键、位移、地形和血量判断。"
                 + "先执行可用的脱险或继续推进的动作；确需改策略时，后台准备同一节点的替代代码。"
                 + "通过act或mod_input试可观察验证的短段控制，也可换入口或绕路；用实时状态验证再续接原目标。"
                 + "导航结束后看arrival.feet和arrival.check；进入房间或跨过障碍要验证实际位置，进入交互范围只能证明距离合适。"
