@@ -166,7 +166,7 @@ public class NativeAgent : ModSystem
         if (!managedGoal || !AgentTools.Watches.HasScriptReviews) return Task.FromResult(output);
         return OnMain(() =>
         {
-            if (!AgentTools.Watches.HasScriptReviews || AgentTools.Actions.PrimaryHandle == null) return output;
+            if (!AgentTools.Watches.HasScriptReviews) return output;
             JsonObject reply;
             try { reply = JsonNode.Parse(output) as JsonObject; }
             catch (System.Text.Json.JsonException) { return output; }
@@ -984,6 +984,11 @@ public class NativeAgent : ModSystem
             }
             Ask("equip", "Which option clearly improves survivability or mobility for the current goal? Read the carried and equipped item facts; preserve unusual or goal-critical effects.", options);
         }
+        else if (role == "grapple")
+        {
+            Ask("grapple", "Choose a carried grapple for the empty grapple slot. A latched hook helps resist knockback and improves traversal. Choose among compatible hooks based on the goal, or keep the slot empty if a user restriction requires it.",
+                facts["grapples"].AsArray().Select(item => ($"slot_{item["slot"]}", $"Equip slot {item["slot"]}: {item["name"]}.")));
+        }
         else if (role == "potions")
         {
             Ask("potion", "Which potion saves time or reduces meaningful risk during the work already underway or about to start? Read remaining_navigation_work for the local movement segment and route_lookahead for estimated digging farther along the route. Use mining speed before substantial excavation, while still on the approach, or when the goal, step and recent mining indicate ongoing excavation. Being underground or seeing an unknown segment is not by itself evidence of upcoming digging. Save mining buffs on ordinary travel or when excavation is unsubstantiated. Use healing and mana when the restored amount matters. Judge other effects, including modded effects, from their actual effect and the objective. Choose keep if no effect is useful yet.",
@@ -1028,12 +1033,12 @@ public class NativeAgent : ModSystem
             return choice == null ? null : choices.TryGetValue(choice, out var selected)
                 ? new JsonObject { ["inventory_slot"] = selected.Source, ["equipment_slot"] = selected.Equipment } : new JsonObject();
         }
-        if (role == "potions")
+        if (role is "grapple" or "potions")
         {
-            string choice = Pick("potion", answers["potion"]);
+            string question = role == "grapple" ? "grapple" : "potion";
+            string choice = Pick(question, answers[question]);
             return choice == null ? null : choice.StartsWith("slot_", StringComparison.Ordinal)
-                && questions["potion"]?["criteria"]?[choice] != null && int.TryParse(choice[5..], out int slot)
-                ? new JsonObject { ["potion_slot"] = slot } : new JsonObject();
+                && int.TryParse(choice[5..], out int slot) ? new JsonObject { [question + "_slot"] = slot } : new JsonObject();
         }
         if (Pick("trash_0", answers["trash_0"]) == "store")
             return new JsonObject { ["store"] = true };
@@ -1066,6 +1071,14 @@ public class NativeAgent : ModSystem
         if (MineCoordinator.IsActive) _lastInventoryMiningTick = now;
         if (now < _inventoryObserveTick && chestRevision == _chestReviewRevision) return;
         _inventoryObserveTick = now + 60;
+        var grappleSlot = Equipment.EmptyGrappleSlot();
+        var grapples = grappleSlot == null ? null : Equipment.CarriedGrapples();
+        if (grapples?.Count == 1 && ApplyGrapple(grapples[0].AsObject(), grappleSlot) is { Count: > 0 } equippedHook)
+        {
+            _inventoryReviewTick = 0;
+            DiagLog.Write("[inventory_grapple] " + equippedHook.ToJsonString());
+            grapples = null;
+        }
         var backend = DecisionBackend.Select();
         if (string.IsNullOrWhiteSpace(backend.Key))
         {
@@ -1098,7 +1111,7 @@ public class NativeAgent : ModSystem
         _inventoryFingerprint = fingerprint;
         _inventoryActivity = activity;
         _inventoryNode = node;
-        OfferInventoryMaintenance(player, backend, token, now, chestRevision, activity);
+        OfferInventoryMaintenance(player, backend, token, now, chestRevision, activity, grappleSlot, grapples);
     }
 
     void SetInventoryDecisionIssue(string issue)
@@ -1109,7 +1122,7 @@ public class NativeAgent : ModSystem
     }
 
     void OfferInventoryMaintenance(Player player, DecisionBackend backend, CancellationToken token, ulong now, ulong chestRevision,
-        string activity)
+        string activity, JsonObject grappleSlot, JsonArray grapples)
     {
         void Offer(string role, string revision, JsonObject facts, Func<JsonObject, JsonObject> apply)
             => _parallel.Offer("inventory:" + role, _inventoryDecisionRevision + ":" + revision, async ct =>
@@ -1141,6 +1154,16 @@ public class NativeAgent : ModSystem
             ["mana"] = player.statMana, ["max_mana"] = player.statManaMax2, ["wet"] = player.wet,
             ["held_item"] = player.HeldItem.Name
         };
+        if (grapples?.Count > 1)
+        {
+            var facts = Scene();
+            facts["grapples"] = grapples;
+            Offer("grapple", $"{_inventoryNode}:{grapples}", facts, answer =>
+            {
+                var selected = grapples.OfType<JsonObject>().FirstOrDefault(item => ReadNumber(item["slot"]) == ReadNumber(answer["grapple_slot"]));
+                return selected == null ? new JsonObject() : ApplyGrapple(selected, grappleSlot);
+            });
+        }
         if (now >= _potionReviewTick)
         {
             _potionReviewTick = now + 60;
@@ -1243,7 +1266,7 @@ public class NativeAgent : ModSystem
         var storedTypes = contents.Where(item => !item.IsAir).Select(item => item.type).ToHashSet();
         var matches = player.inventory.Skip(10).Take(40)
             .Where(item => !item.IsAir && !item.favorited && storedTypes.Contains(item.type)).ToArray();
-        if (matches.Any(item => protectedTypes.Contains(item.type))) return null;
+        if (matches.Any(item => protectedTypes.Contains(item.type) || Equipment.IsGrapple(item))) return null;
         long coins = Terraria.Utils.CoinsCount(out _, player.inventory);
         int emptySlots = contents.Count(item => item.IsAir);
         if (emptySlots == 0 && !matches.Any(item => contents.Any(stored => stored.type == item.type
@@ -1389,7 +1412,8 @@ public class NativeAgent : ModSystem
             && ReadNumber(item["damage"]) <= 0 && ReadNumber(item["pick"]) <= 0 && ReadNumber(item["axe"]) <= 0 && ReadNumber(item["hammer"]) <= 0
             && ReadNumber(item["create_tile"]) is not (TileID.Painting3X3 or TileID.Painting4X3 or TileID.Painting6X4 or TileID.Painting2X3 or TileID.Painting3X2)
             && !protectedTypes.Contains(ReadNumber(item["type"])) && ReadNumber(item["type"]) is not (>= 71 and <= 74)
-            && !IsPotion(Main.LocalPlayer.inventory[ReadNumber(item["slot"])]);
+            && !IsPotion(Main.LocalPlayer.inventory[ReadNumber(item["slot"])])
+            && !Equipment.IsGrapple(Main.LocalPlayer.inventory[ReadNumber(item["slot"])]);
 
     static bool IsPotion(Item item) => !item.IsAir && item.consumable
         && (item.potion || item.healLife > 0 || item.healMana > 0 || item.buffType > 0
@@ -1477,6 +1501,20 @@ public class NativeAgent : ModSystem
             || StateSpacePlanner.ReservesItemUse || AxisLock.Held(Ax.Use).Length != 0
             || !AgentTools.ControlAllows(ControlBehavior.Workflow, ControlChannels.ItemUse, delegated: true)
             || AgentTools.ControlSession.Tool is "act" or "mine" or "mine_vein" or "use_item" or "build_house" or "build_bridge" or "place_at" or "craft_recipe" or "slot_click" or "npc_chat";
+    }
+
+    internal static JsonObject ApplyGrapple(JsonObject observed, JsonObject emptySlot)
+    {
+        int source = ReadNumber(observed["slot"]);
+        var player = Main.LocalPlayer;
+        if (source is < 0 or >= 50 || source == player.selectedItem || player.inventory[source].favorited || player.dead
+            || emptySlot == null || !JsonNode.DeepEquals(Equipment.EmptyGrappleSlot(), emptySlot)
+            || !Equipment.IsGrapple(player.inventory[source])) return new JsonObject();
+        if (InventoryBusy()) return null;
+        var result = Equipment.Swap(new JsonObject { ["inventory_slot"] = source, ["equipment_slot"] = Equipment.GrappleSlot,
+            ["expected_inventory"] = observed.DeepClone(), ["expected_equipment"] = emptySlot.DeepClone() });
+        return result["ok"]?.GetValue<bool>() == true
+            ? new JsonObject { ["equipped_grapple"] = result["after"]?["equipment"]?["name"]?.DeepClone() } : new JsonObject();
     }
 
     internal static JsonObject ApplyEquipment(JsonObject bag, JsonObject answer)
@@ -1730,13 +1768,13 @@ public class NativeAgent : ModSystem
         if (goalOptions != null) safetyPolicy += GoalFailureReviewPolicy;
         string system = AgentScript.Instructions(_system + "\n回复语言风格：" + Config.I.AgentPersona, _schemas);
         system += "\n只有脚本显式调用decision_point或返回agent_review才会再次请求主模型。"
-            + "工具回执含script_review时，在这轮用它的证据更新计划，保留running_action继续执行。"
+            + "工具回执含script_review时，在这轮用它的证据更新计划。有running_action则让该动作继续，否则优先发出可执行的恢复动作。"
             + "长动作使用event_delivery:'script'让脚本接收事件，自行处理或明确请求审阅。"
             + "开荒或继续发育时，即使玩家只给了最终目标，也默认顺手拿能明显节省总时间的升级。"
             + "宿主会按本地路线代价持续发现机会并在后台交给Decision，无需订阅。用get_state({fields:['opportunities']})查看候选、选择和执行结果。"
             + "需要额外观察特定材料、或针对特定路线注册脚本事件时再用watch；已有机会判断在前进过程中继续。";
         if (goalOptions != null)
-            system += "\n开荒时用equipment_list和库存确认缺的机动装备。没有钩爪时，把沿路能挖到的宝石、钩爪成品及其材料视为高价值机会。先看已有材料和可达来源，用recipe核对哪种钩爪最省时间；够材料就制作并用equip_item装到钩爪槽，核对装备。已有合用的钩爪或开采代价很高，就继续主线。"
+            system += "\n开荒时用equipment_list和库存确认缺的机动装备。钩爪能提高日常移动效率，抓牢时也可抵抗击退。没有钩爪时，把沿路能挖到的宝石、钩爪成品及其材料视为高价值机会。先看已有材料和可达来源，用recipe核对哪种钩爪最省时间；靠顺路资源能凑齐就优先去取，够材料就制作并用equip_item装到钩爪槽，核对装备。已有合用的钩爪或开采代价很高，就继续主线。"
                 + "把确认有用的材料缺口交给沿途策略，用task_policy扩展nearby_tile/nearby_drop并保留原策略。出发后继续走，看到机会再让Decision按当前主线、装备收益、来回成本和威胁决定；药水时机交给背包Decision，持续赶路、挖掘、施工或开打时优先用能马上省时间或降风险的现有药水。用成功回执、库存、装备和增益核实效果。"
                 + "\n遇到失败要在当前游戏内自行恢复。先核对失败工具、回执和眼下的状态；导航回执有实测轨迹时，结合按键、位移、地形和血量判断。"
                 + "先执行可用的脱险或继续推进的动作；确需改策略时，后台准备同一节点的替代代码。"

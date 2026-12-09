@@ -31,6 +31,9 @@ public static class NavigationAirPocket
     static StateSpacePlanner.ExecStep surveyedDescent;
     public static int Recoveries { get; private set; }
 
+    internal static bool AllowsDefense(Player player) => !player.controlUseItem
+        && (!active || dig.Count == 0 && seal.Count == 0 && clearShell.Count == 0);
+
     internal static bool NeedsEmergencyItem(Player player, bool submerged)
     {
         int budget = BreathBudget(player);
@@ -180,6 +183,13 @@ public static class NavigationAirPocket
             DiagLog.Write($"[survival-air] recovered frames={elapsed} hp={player.statLife}");
             Reset(player);
             return true;
+        }
+        if (elapsed > plannedFrames && player.breath >= player.breathMax
+            && dig.Count == 0 && clearShell.Count == 0 && seal.Count == 0)
+        {
+            DiagLog.Write($"[survival-air] refilled frames={elapsed} breath={player.breath} submerged={submerged}");
+            Reset(player);
+            return false;
         }
         if (!submerged)
         {

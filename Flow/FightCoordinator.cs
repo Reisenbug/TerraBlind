@@ -478,7 +478,7 @@ namespace TerraBlind
 
         internal static uint EvasionRevision { get; private set; }
 
-        internal static void Tick(Player p, bool processing, bool primaryItemUse = false)
+        internal static void Tick(Player p, bool processing, bool primaryItemUse = false, bool allowMovement = true)
         {
             AimTarget = null;
             if (HoldingFallProtection(p))
@@ -490,7 +490,7 @@ namespace TerraBlind
             }
             bool evading = false;
             bool holdingJump = false;
-            if ((processing || IsActive) && !p.dead && !Manual.On && AgentNetwork.CanAutomate
+            if (allowMovement && (processing || IsActive) && !p.dead && !Manual.On && AgentNetwork.CanAutomate
                 && !PvpDuel.Active && !PlayerCombat.Active && !AgentTools.ContactEscapeActive
                 && !AgentTools.ControlSession.OwnsDirectMovement
                 && !BridgeStart.ReservesMovement

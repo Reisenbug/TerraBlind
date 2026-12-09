@@ -14,7 +14,7 @@ namespace TerraBlind;
 internal sealed record OpportunityCandidate(string Id, string Kind, int X, int Y, string Name, int? RouteCost,
     bool InReach, int? TileType, int? ItemType, int Quantity, (int X, int Y)? Approach, bool Locked = false,
     int? EntityIndex = null, int? FrameX = null, int? FrameY = null, string BlockedReason = null,
-    bool RequiresExcavation = false)
+    bool RequiresExcavation = false, Rectangle? Footprint = null)
 {
     internal bool Hazard => Kind == "hazard";
     internal string Reachability => InReach ? "in_reach" : RequiresExcavation ? "excavation_route_estimate"
@@ -87,7 +87,7 @@ internal static class OpportunitySurvey
             result.Add(new($"chest:{chest.x}:{chest.y}", "chest", chest.x, chest.y,
                 TileName(chest.x, chest.y, tile.TileType), access.Cost, inReach, tile.TileType, null,
                 1, access.Stand, Locked: locked, FrameX: tile.TileFrameX, FrameY: tile.TileFrameY, BlockedReason: blocked,
-                RequiresExcavation: digging && access.Cost.HasValue));
+                RequiresExcavation: digging && access.Cost.HasValue, Footprint: ObjectFootprint(chest.x, chest.y, tile)));
         }
 
         for (int index = 0; index < Main.maxItems; index++)
@@ -110,14 +110,13 @@ internal static class OpportunitySurvey
         {
             var tile = Main.tile[x, y];
             if (!tile.HasUnactuatedTile || !Describe(x, y, tile, out string kind, out int? itemType)) continue;
-            if (tile.TileType == TileID.SmallPiles && tile.TileFrameX % 36 != 0) continue;
-            var point = new Point(x, y);
-            if (!visited.Add(point)) continue;
             bool group = !Main.tileFrameImportant[tile.TileType] && (kind == "gem" || TileID.Sets.Ore[tile.TileType]);
-            if (!group && tile.TileType != TileID.SmallPiles && Main.tileFrameImportant[tile.TileType] && TileObjectData.GetTileData(tile) != null
-                && !TileObjectData.IsTopLeft(tile)) continue;
-            var cells = new List<Point> { point };
+            var footprint = group ? null : ObjectFootprint(x, y, tile);
+            var point = footprint?.Location ?? new Point(x, y);
+            if (!visited.Add(point)) continue;
+            var cells = new List<Point> { new(x, y) };
             if (group)
+            {
                 for (int i = 0; i < cells.Count; i++)
                     foreach (var offset in Neighbors)
                     {
@@ -127,9 +126,24 @@ internal static class OpportunitySurvey
                         if (sibling.HasUnactuatedTile && sibling.TileType == tile.TileType && visited.Add(next))
                             cells.Add(next);
                     }
+            }
+            else if (footprint is { } bounds)
+            {
+                for (int column = bounds.Left; column < bounds.Right; column++)
+                for (int row = bounds.Top; row < bounds.Bottom; row++)
+                {
+                    if (column == x && row == y || !WorldGen.InWorld(column, row)) continue;
+                    var member = Main.tile[column, row];
+                    if (member.HasUnactuatedTile && member.TileType == tile.TileType
+                        && ObjectFootprint(column, row, member) == bounds
+                        && Describe(column, row, member, out var memberKind, out var memberItem)
+                        && memberKind == kind && memberItem == itemType)
+                        cells.Add(new Point(column, row));
+                }
+            }
 
             int? bestCost = null;
-            Point target = point;
+            Point target = cells[0];
             (int X, int Y)? approach = null;
             bool inReach = false;
             bool requiresExcavation = false;
@@ -147,10 +161,10 @@ internal static class OpportunitySurvey
             string name = itemType is { } known ? Lang.GetItemNameValue(known) : TileName(target.X, target.Y, tile.TileType);
             string blocked = AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, target.X, target.Y)
                 ? "protected_location" : pick == null && kind is ("gem" or "life_crystal" or "resource") ? "no_pickaxe" : null;
-            result.Add(new($"{kind}:{tile.TileType}:{x}:{y}", kind, target.X, target.Y, name,
-                bestCost, inReach, tile.TileType, itemType, cells.Count, approach,
+            result.Add(new($"{kind}:{tile.TileType}:{point.X}:{point.Y}", kind, target.X, target.Y, name,
+                bestCost, inReach, tile.TileType, itemType, group ? cells.Count : 1, approach,
                 FrameX: targetTile.TileFrameX, FrameY: targetTile.TileFrameY, BlockedReason: blocked,
-                RequiresExcavation: requiresExcavation));
+                RequiresExcavation: requiresExcavation, Footprint: footprint));
         }
         return result;
 
@@ -202,6 +216,22 @@ internal static class OpportunitySurvey
         }
     }
 
+    static Rectangle? ObjectFootprint(int x, int y, Tile tile)
+    {
+        if (!Main.tileFrameImportant[tile.TileType]) return null;
+        if (TileObjectData.GetTileData(tile) is { } data)
+        {
+            if (data.Width == 1 && data.Height == 1) return null;
+            var anchor = TileObjectData.TopLeft(x, y);
+            return new Rectangle(anchor.X, anchor.Y, data.Width, data.Height);
+        }
+        if (tile.TileType is TileID.Pots or TileID.PotsSuspended)
+            return new Rectangle(x - tile.TileFrameX / 18 % 2, y - tile.TileFrameY / 18 % 2, 2, 2);
+        if (tile.TileType == TileID.SmallPiles && tile.TileFrameY == 18)
+            return new Rectangle(x - tile.TileFrameX / 18 % 2, y, 2, 1);
+        return null;
+    }
+
     static string TileName(int x, int y, int type)
     {
         string name = Main.dedServ ? null : Lang.GetMapObjectName(MapHelper.CreateMapTile(x, y, 255).Type);
@@ -216,6 +246,7 @@ internal static class OpportunitySurvey
         itemType = type switch
         {
             TileID.Heart => ItemID.LifeCrystal, TileID.LifeFruit => ItemID.LifeFruit,
+            TileID.JunglePlants when tile.TileFrameX == 144 => ItemID.JungleSpores,
             TileID.Amethyst => ItemID.Amethyst, TileID.Topaz => ItemID.Topaz, TileID.Sapphire => ItemID.Sapphire,
             TileID.Emerald => ItemID.Emerald, TileID.Ruby => ItemID.Ruby, TileID.Diamond => ItemID.Diamond,
             TileID.AmberStoneBlock => ItemID.Amber,
@@ -231,6 +262,7 @@ internal static class OpportunitySurvey
         kind = type switch
         {
             TileID.Heart => "life_crystal",
+            TileID.JunglePlants when itemType == ItemID.JungleSpores => "resource",
             TileID.Amethyst or TileID.Topaz or TileID.Sapphire or TileID.Emerald or TileID.Ruby
                 or TileID.Diamond or TileID.ExposedGems or TileID.AmberStoneBlock => "gem",
             TileID.Pots or TileID.PotsSuspended => "pot",

@@ -14,6 +14,23 @@ public static class Equipment
     static JsonObject ItemState(Item item) => new()
     { ["type"] = item.type, ["prefix"] = item.prefix, ["stack"] = item.stack, ["name"] = item.Name };
 
+    internal static bool IsGrapple(Item item) => !item.IsAir
+        && ItemSlot.PickItemMovementAction(Main.LocalPlayer.miscEquips, ItemSlot.Context.EquipGrapple, GrappleIndex, item) == 1;
+
+    internal static JsonObject EmptyGrappleSlot() => Main.LocalPlayer.miscEquips[GrappleIndex] is { IsAir: true } item
+        ? ItemState(item) : null;
+
+    internal static JsonArray CarriedGrapples() => new(Enumerable.Range(0, 50)
+        .Where(slot => slot != Main.LocalPlayer.selectedItem
+            && !Main.LocalPlayer.inventory[slot].favorited && IsGrapple(Main.LocalPlayer.inventory[slot]))
+        .Select(slot =>
+        {
+            var item = Main.LocalPlayer.inventory[slot];
+            var fact = ItemState(item);
+            fact["slot"] = slot;
+            return (JsonNode)fact;
+        }).ToArray());
+
     public static JsonArray Snapshot() => new(Enumerable.Range(0, GrappleSlot + 1).Select(slot =>
     {
         bool grapple = slot == GrappleSlot;

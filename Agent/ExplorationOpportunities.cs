@@ -9,7 +9,7 @@ using Terraria;
 
 namespace TerraBlind;
 
-internal sealed record OpportunityView(OpportunityCandidate Candidate, string Status, string Reason);
+internal sealed record OpportunityView(OpportunityCandidate Candidate, string Status, string Reason, string MarkerStatus);
 
 internal static class ExplorationOpportunities
 {
@@ -17,6 +17,7 @@ internal static class ExplorationOpportunities
     {
         internal OpportunityCandidate Candidate = candidate;
         internal string Status = "";
+        internal string MarkerStatus = "";
         internal string Reason = "";
         internal ulong Changed = tick;
         internal ulong LastSeen = tick;
@@ -42,6 +43,8 @@ internal static class ExplorationOpportunities
         if (entry.Status == status && entry.Reason == reason) return;
         entry.Status = status;
         entry.Reason = reason;
+        if (status is not ("discovered" or "judging" or "left_range"))
+            entry.MarkerStatus = status;
         entry.Changed = Main.GameUpdateCount;
         var target = entry.Candidate;
         DiagLog.Write("[exploration_opportunity] " + new JsonObject
@@ -72,7 +75,7 @@ internal static class ExplorationOpportunities
     }
 
     internal static IEnumerable<OpportunityView> Visible(Player player) => Active && player == actor && Main.worldID == world
-        ? entries.Values.Where(e => e.Present).Select(e => new OpportunityView(e.Candidate, e.Status, e.Reason))
+        ? entries.Values.Where(e => e.Present).Select(e => new OpportunityView(e.Candidate, e.Status, e.Reason, e.MarkerStatus))
         : Enumerable.Empty<OpportunityView>();
 
     internal static JsonArray Snapshot(Player player) => new(Visible(player)
@@ -207,7 +210,7 @@ internal static class ExplorationOpportunities
             questions[$"candidate_{i}"] = new JsonObject
             {
                 ["type"] = "choice",
-                ["instructions"] = $"Assess candidates[{i}] independently for this objective. Favor a safe, accessible chest or useful resource on the route. Consider inventory, upgrades, danger, and travel needed to get back to the objective. Defer likely valuable objects if current work or danger is temporary.",
+                ["instructions"] = $"Assess candidates[{i}] independently for this objective. Favor a safe, accessible chest or useful resource on the route. Consider inventory, upgrades, danger, and travel needed to get back to the objective. If the grapple slot is empty, weigh accessible gems that finish or materially advance one hook recipe as mobility and knockback protection. Count only gems of the required kind. Defer likely valuable objects if current work or danger is temporary.",
                 ["criteria"] = new JsonObject
                 {
                     ["take_on_route"] = "Collect now with little extra work",

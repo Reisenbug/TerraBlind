@@ -599,7 +599,8 @@ public sealed class AgentPanel : ModSystem
             string current = Multiplayer ? bot == null ? "" : statuses.GetValueOrDefault(bot.Id, "")
                 : hosted == null ? NativeAgent.Status : NativeAgent.HostedStatus(hosted);
             bool localActor = !Multiplayer && (hosted == null || hosted == NativeAgent.DefaultHostedTarget);
-            bool activeActor = localActor && current is not ("idle" or "queued") && !current.StartsWith("paused", StringComparison.Ordinal);
+            bool activeActor = localActor && current != "queued" && !current.StartsWith("paused", StringComparison.Ordinal)
+                && (current != "idle" || RecedingNav.Active || Dodge.Enabled || FightCoordinator.IsActive);
             string task = activeActor ? AgentTools.Plan.CurrentDescription : null;
             string activity = PlayerStatus(current);
             if (!Multiplayer && (current is "idle" or "failed"))
@@ -613,18 +614,33 @@ public sealed class AgentPanel : ModSystem
             string details = "", decision = "", basis = "";
             if (activeActor && ThinkingPause.Frozen)
                 activity = T("Game paused for planning", "游戏已暂停，等待规划");
+            else if (activeActor && AgentTools.ContactEscapeActive)
+                activity = T("Moving away from danger", "正在离开危险地形");
+            else if (activeActor && BridgeBuilder.IsRunning)
+                activity = T($"Building a bridge · {BridgeBuilder.Placed} placed", $"正在搭桥 · 已放 {BridgeBuilder.Placed} 格");
+            else if (activeActor && MineCoordinator.IsActive)
+                activity = T("Breaking blocks", "正在挖开方块");
             else if (activeActor && RecedingNav.DisplayGoal is { } destination)
             {
-                activity = !RecedingNav.FieldReady ? T("Finding a route", "正在算路")
+                activity = BossArena.Returning ? T("Returning to the arena", "正在返回战斗区")
+                    : !RecedingNav.FieldReady ? T("Finding a route", "正在算路")
                     : ThinkingPause.IsStationary ? T("Working through the route", "正在处理眼前的路")
-                    : T("Traveling", "正在赶路");
+                    : T("Traveling to", "正在前往");
                 details = $" ({destination.X}, {destination.Y})";
             }
+            else if (activeActor && (Combat.AimTarget.HasValue || FightCoordinator.OwnsUseInput)
+                && (hosted ?? Main.LocalPlayer) is { } fighter && !fighter.HeldItem.IsAir)
+                activity = T($"Attacking with {fighter.HeldItem.Name}", $"正在用{fighter.HeldItem.Name}攻击");
+            else if (activeActor && Dodge.Enabled && Combat.BossOnField())
+                activity = T("Fighting a boss", "正在与 Boss 交战");
+            else if (activeActor && AgentTools.ControlSession.Tool is string tool)
+                activity = PlayerStatus("running " + tool);
             if (activeActor && ThinkingPause.IsStationary && ThinkingPause.StationarySeconds >= 2)
                 details += T($" · Still {ThinkingPause.StationarySeconds:0}s", $" · 原地 {ThinkingPause.StationarySeconds:0} 秒");
             if (localActor && Dodge.Enabled && Dodge.OwnsMovement && Dodge.AppliedDecisionDirection is Dir direction)
             {
-                decision = T("Dodging " + direction.ToString().ToLowerInvariant(), "正在走位 · " + Direction(direction));
+                decision = direction == Dir.Stay ? T("Holding position for this attack", "这次攻击先稳住位置")
+                    : T("Dodging " + direction.ToString().ToLowerInvariant(), "正在走位 · " + Direction(direction));
                 if (JevHud.Enabled) decision += $" · {Dodge.LatencyMs} ms";
                 if (Dodge.Snapshot is { } fight)
                 {
@@ -651,7 +667,8 @@ public sealed class AgentPanel : ModSystem
                 }
             }
             var latest = localActor ? AgentTools.LatestDecision : null;
-            if (decision.Length == 0 && latest is { } report)
+            if (decision.Length == 0 && activeActor && latest is { } report
+                && Stopwatch.GetElapsedTime(report.At) < InventoryReceiptDisplay)
             {
                 string label = report.Outcome switch
                 {
@@ -673,7 +690,7 @@ public sealed class AgentPanel : ModSystem
             status.TextColor = now < highlightUntil ? new Color(155, 238, 212) : Accent;
             decisionText.SetText(decision);
             decisionText.TextColor = new Color(235, 207, 136);
-            decisionBasis.SetText(basis);
+            decisionBasis.SetText(string.IsNullOrWhiteSpace(basis) ? "" : T("Why · ", "原因 · ") + basis);
             string inventorySummary = "";
             inventoryDetail = "";
             if (localActor && NativeAgent.LatestParallelReceipt is { Receipt: { } inventory, At: var at }
@@ -728,6 +745,10 @@ public sealed class AgentPanel : ModSystem
 
         static (string, string) InventoryDecision(JsonObject receipt)
         {
+            if (receipt["equipped_grapple"] is { } grapple)
+                return (T($"Equipped {grapple}", $"装备了{grapple}"),
+                    T("The grapple slot was empty. A latched hook also resists knockback.",
+                        "钩爪栏原来是空的。勾住以后还能防击退。"));
             if (receipt["equipped"] is { } equipped)
             {
                 string equipmentBasis = receipt["replaced"] is { } old
@@ -786,6 +807,12 @@ public sealed class AgentPanel : ModSystem
             "running gather" => T("Collecting resources", "正在采集"),
             "running mine" => T("Mining", "正在挖掘"),
             "running place_at" => T("Placing blocks", "正在放置"),
+            "running build_bridge" => T("Building a bridge", "正在搭桥"),
+            "running build_house" => T("Building a house", "正在建房"),
+            "running craft_recipe" or "running craft_into_inventory" => T("Crafting an item", "正在制作物品"),
+            "running collect_treasure" or "running loot_all" => T("Collecting loot", "正在拿战利品"),
+            "running use_item" => T("Using an item", "正在使用物品"),
+            "running fight" => T("Fighting nearby enemies", "正在打附近的怪"),
             "running act" or "running run_script" => T("Carrying out the plan", "正在执行计划"),
             "idle" or "" => T("Ready", "待命"),
             "failed" => T("Task stopped", "任务停止"),

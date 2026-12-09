@@ -11,7 +11,8 @@ namespace TerraBlind;
 
 public sealed class HostedBotChestOverlay : ModSystem
 {
-    readonly record struct Marker(string Kind, string Name, int Quantity, string Status, string Reason);
+    readonly record struct Marker(string Kind, string Name, int Quantity, string Status, string Reason, string MarkerStatus,
+        Rectangle Bounds);
 
     const int RefreshInterval = 15;
     readonly Dictionary<Point, Marker> nearby = new();
@@ -47,8 +48,9 @@ public sealed class HostedBotChestOverlay : ModSystem
         foreach (var entry in ExplorationOpportunities.Visible(bot))
         {
             var c = entry.Candidate;
-            var point = new Point(c.X, c.Y);
-            var marker = new Marker(c.Kind, c.Name, c.Quantity, entry.Status, entry.Reason);
+            var bounds = c.Footprint ?? new Rectangle(c.X, c.Y, 1, 1);
+            var point = bounds.Location;
+            var marker = new Marker(c.Kind, c.Name, c.Quantity, entry.Status, entry.Reason, entry.MarkerStatus, bounds);
             if (marker.Status == "hazard" || !nearby.ContainsKey(point))
                 nearby[point] = marker;
         }
@@ -63,8 +65,9 @@ public sealed class HostedBotChestOverlay : ModSystem
             if (!going && !decided) continue;
             if (nearby.TryGetValue(point, out var existing)
                 && choice != "looted" && !going) continue;
-            nearby[point] = new Marker("chest", existing.Name ?? string.Empty, 1,
-                going ? "executing" : choice == "looted" ? "collected" : choice, reason);
+            string status = going ? "executing" : choice == "looted" ? "collected" : choice;
+            nearby[point] = new Marker("chest", existing.Name ?? string.Empty, 1, status, reason, status,
+                existing.Bounds.IsEmpty ? new Rectangle(point.X, point.Y, 2, 2) : existing.Bounds);
         }
     }
 
@@ -80,17 +83,23 @@ public sealed class HostedBotChestOverlay : ModSystem
         float hoveredDistance = float.PositiveInfinity;
         batch.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.PointClamp,
             DepthStencilState.None, RasterizerState.CullNone, null, Main.GameViewMatrix.TransformationMatrix);
-        foreach (var (point, marker) in nearby)
+        foreach (var marker in nearby.Values)
         {
-            var screen = new Vector2(point.X * 16, point.Y * 16) - Main.screenPosition;
-            int size = marker.Kind == "chest" ? 36 : 20;
-            var box = new Rectangle((int)screen.X - 2, (int)screen.Y - 2, size, size);
-            var color = MarkerColor(marker.Status);
-            batch.Draw(pixel, box, color * .18f);
-            batch.Draw(pixel, new Rectangle(box.X, box.Y, box.Width, 2), color);
-            batch.Draw(pixel, new Rectangle(box.X, box.Bottom - 2, box.Width, 2), color);
-            batch.Draw(pixel, new Rectangle(box.X, box.Y, 2, box.Height), color);
-            batch.Draw(pixel, new Rectangle(box.Right - 2, box.Y, 2, box.Height), color);
+            var bounds = marker.Bounds;
+            var screen = new Vector2(bounds.X * 16, bounds.Y * 16) - Main.screenPosition;
+            var box = new Rectangle((int)screen.X - 2, (int)screen.Y - 2, bounds.Width * 16 + 4, bounds.Height * 16 + 4);
+            var color = MarkerColor(marker.MarkerStatus);
+            int corner = Math.Min(box.Width, box.Height) / 4;
+            for (int i = 0; i < 4; i++)
+            {
+                bool right = (i & 1) != 0, bottom = (i & 2) != 0;
+                int left = right ? box.Right - corner : box.Left;
+                int top = bottom ? box.Bottom - corner : box.Top;
+                int edgeX = right ? box.Right - 2 : box.Left;
+                int edgeY = bottom ? box.Bottom - 2 : box.Top;
+                batch.Draw(pixel, new Rectangle(left, edgeY, corner, 2), color);
+                batch.Draw(pixel, new Rectangle(edgeX, top, 2, corner), color);
+            }
 
             if (!box.Contains(mouse.ToPoint())) continue;
             float distance = Vector2.DistanceSquared(mouse, box.Center.ToVector2());
@@ -100,7 +109,7 @@ public sealed class HostedBotChestOverlay : ModSystem
             hoveredDistance = distance;
         }
         if (float.IsFinite(hoveredDistance))
-            Utils.DrawBorderString(batch, Label(hovered), hoveredPosition, MarkerColor(hovered.Status), .8f);
+            Utils.DrawBorderString(batch, Label(hovered), hoveredPosition, MarkerColor(hovered.MarkerStatus), .8f);
         batch.End();
     }
 
@@ -124,6 +133,7 @@ public sealed class HostedBotChestOverlay : ModSystem
         };
         string status = marker.Status switch
         {
+            "judging" when marker.MarkerStatus != "" => chinese ? "正在复核" : "Re-evaluating",
             "judging" => chinese ? "正在判断" : "Evaluating",
             "take" => chinese ? "准备获取" : "Selected",
             "later" => chinese ? "暂缓获取" : "Deferred",
@@ -151,7 +161,7 @@ public sealed class HostedBotChestOverlay : ModSystem
             "decision_unavailable" => chinese ? "暂时无法作出判断" : "Decision unavailable",
             "verified_transfer" => chinese ? "已核对入包" : "Inventory transfer verified",
             "no_verified_effect" => chinese ? "未确认获取" : "Collection not verified",
-            null or "" or "outside_observation" or "model_choice" or "passing_detour" => "",
+            null or "" or "observed" or "decision_pending" or "outside_observation" or "model_choice" or "passing_detour" => "",
             _ => marker.Reason
         };
         string quantity = marker.Quantity > 1 ? $" ×{marker.Quantity}" : "";

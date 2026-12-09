@@ -1,6 +1,7 @@
 using Terraria;
 using Terraria.ID;
 using Terraria.ModLoader;
+using Terraria.ObjectData;
 
 namespace TerraBlind
 {
@@ -83,8 +84,9 @@ namespace TerraBlind
 		}
 
 		// 这一趟是挖还是放,自己知道。两者 vanilla 的距离公式不同(放多一项 blockRange)
-		static bool InReachNow(Player p)
-			=> _placeType >= 0 ? Reach.CanPlace(p, SnappedWx, SnappedWy) : Reach.CanMine(p, SnappedWx, SnappedWy);
+		static bool InReachNow(Player p, int slot)
+			=> _placeType >= 0 ? Reach.CanPlace(p, SnappedWx, SnappedWy, p.inventory[slot])
+				: Reach.CanMine(p, SnappedWx, SnappedWy, p.inventory[slot]);
 
 		public static void ApplyControls()
 		{
@@ -228,6 +230,8 @@ namespace TerraBlind
 					// 放置不吸附:给的坐标就是要填的那格。登记期望出现的 tile,放置才有可观测结果
 					if (_watchType < 0 && it.createTile >= 0)
 					{
+						if (!WorldGen.InWorld(req.TargetWx, req.TargetWy, 1))
+						{ Outcome = "no_swing"; Reason = "out_of_bounds"; _active = null; return; }
 						_placeType = it.createTile;
 						SnappedWx = req.TargetWx; SnappedWy = req.TargetWy;
 						// 只有【同类型】才算已经放过了:草和藤蔓那格照样放得进去,不挥等于白白少放一次
@@ -250,7 +254,7 @@ namespace TerraBlind
 					}
 
 					// 够不着就是挥空(原版会把目标钳回来),挖脚下还会把人挪走让批量作废。直接报,别耗宽限窗口
-					if ((_watchType >= 0 || _placeType >= 0) && !InReachNow(p))
+					if ((_watchType >= 0 || _placeType >= 0) && !InReachNow(p, slot))
 					{
 						Outcome = _placeType >= 0 ? "no_swing" : "no_progress";
 						Reason = "out_of_reach"; _active = null; return;
@@ -262,7 +266,7 @@ namespace TerraBlind
 			// 每帧复查,但给宽限。挖矿本来就会小幅位移,一出界就放弃太脆。
 			if ((_watchType >= 0 || _placeType >= 0) && SnappedWx >= 0)
 			{
-				if (InReachNow(p))
+				if (InReachNow(p, slot))
 					_outOfReachFrames = 0;
 				else if (++_outOfReachFrames >= ReachLostGrace)
 				{
@@ -278,6 +282,12 @@ namespace TerraBlind
 			{
 				Outcome = "no_progress"; Reason = "lava_risk"; _active = null;
 				p.controlUseItem = false; return;
+			}
+			if (_placeType >= 0 && PlatformPlacementBlocker(p.inventory[slot], req.TargetWx, req.TargetWy) is string blockage)
+			{
+				Outcome = "not_placed"; Reason = blockage; _active = null;
+				DiagLog.Write($"[item_use] refused platform at ({req.TargetWx},{req.TargetWy}) before swing: {blockage}");
+				return;
 			}
 			float worldX = req.TargetWx * 16f + 8f;
 			float worldY = req.TargetWy * 16f + 8f;
@@ -310,15 +320,28 @@ namespace TerraBlind
 		{
 			int x = req.TargetWx, y = req.TargetWy;
 			if (!InBounds(x, y)) return "out_of_bounds";
-			var it = p.inventory[p.selectedItem];
+			var it = p.inventory[req.Slot];
 			if (it == null || it.IsAir) return "empty_hand";
 			if (it.createTile != _placeType) return "wrong_item";
 			if (it.stack <= 0) return "out_of_stock";
-			if (!Reach.CanPlace(p, x, y)) return "out_of_reach";
+			if (!Reach.CanPlace(p, x, y, it)) return "out_of_reach";
 			var t = Main.tile[x, y];
 			if (t.HasTile) return "occupied";
 			// 挥了、格子空、够得着、东西对、有货,却没出现。原版自己拒的。如实报,附个不具约束力的提示
 			return HasAnchor(x, y) ? "rejected" : "rejected_no_anchor_hint";
+		}
+
+		internal static string PlatformPlacementBlocker(Item item, int x, int y, bool checkActors = true)
+		{
+			int type = item.createTile;
+			if (type < 0 || type >= TileID.Count || !TileID.Sets.Platforms[type]
+				|| TileObjectData.CustomPlace(type, item.placeStyle)) return null;
+			if (!WorldGen.InWorld(x, y, 1)) return "out_of_bounds";
+			var target = Main.tile[x, y];
+			if (checkActors && !target.HasTile && Main.tileSolid[type] && !Collision.EmptyTile(x, y, ignoreTiles: true))
+				return "actor_overlap";
+			if (target.HasTile || MazeWand.PlatformAnchor(x, y)) return null;
+			return "no_anchor";
 		}
 
 		// 绳子只能从已有绳子或天花板往下接,对着半空放是静默失败。以前这种情况会误报成功

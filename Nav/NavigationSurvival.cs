@@ -100,8 +100,11 @@ public static class NavigationSurvival
         player.controlLeft = lavaRedirect < 0;
     }
 
-    public static bool Apply(Player player)
+    public static bool Apply(Player player) => Apply(player, out _);
+
+    internal static bool Apply(Player player, out bool allowDefense)
     {
+        allowDefense = false;
         if (!(RecedingNav.Active || AgentTools.AutonomyActive) || player.dead || Manual.On
             || !AgentTools.ControlAllows(ControlBehavior.Survival, ControlChannels.All, delegated: true))
         {
@@ -110,7 +113,11 @@ public static class NavigationSurvival
             NavigationAirPocket.Reset(player);
             return false;
         }
-        if (NavigationAirPocket.Apply(player)) return true;
+        if (NavigationAirPocket.Apply(player))
+        {
+            allowDefense = NavigationAirPocket.AllowsDefense(player);
+            return true;
+        }
         if (NavigationGrapple.TickFallCatch(player, RecedingNav.HazardSnapshot)) return true;
         if (FallSafety.Immune(player))
         {

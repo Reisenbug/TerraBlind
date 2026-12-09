@@ -44,6 +44,7 @@ namespace TerraBlind
 
 		// 放:vanilla Player.cs:38990,比挖多一项 blockRange
 		public static bool CanPlace(Player p, int tx, int ty) => Box(p, tx, ty, HeldBoost(p), p.blockRange);
+		internal static bool CanPlace(Player p, int tx, int ty, Item item) => Box(p, tx, ty, item.tileBoost, p.blockRange);
 
 		// 手上那件的 tileBoost。手是空的就按 0。没东西可用,范围谈不上加成
 		static int HeldBoost(Player p)

@@ -207,12 +207,16 @@ namespace TerraBlind
 				return;
 			}
 
+			var material = p.inventory[_slot];
+			if (handReady && (material.IsAir || material.createTile != _tileType))
+			{ Reason = "bridge_material_unavailable"; Finish("no_item"); return; }
+
 			// 3) 手空着且够得着 → 这一帧就挥
-			bool inReach = Reach.CanPlace(p, _targetWx, _rowWy);
+			bool inReach = Reach.CanPlace(p, _targetWx, _rowWy, material);
 			if (handReady && !ItemUseCoordinator.IsActive && !_swingIssued && inReach)
 			{
-				if (_exactSegment && (p.inventory[_slot].IsAir || p.inventory[_slot].createTile != _tileType))
-				{ Reason = "bridge_material_unavailable"; Finish("no_item"); return; }
+				if (ItemUseCoordinator.PlatformPlacementBlocker(material, _targetWx, _rowWy) is string blockage)
+				{ Reason = blockage; Finish("blocked"); return; }
 				ItemUseCoordinator.Start(new ItemUseRequest
 				{ TargetWx = _targetWx, TargetWy = _rowWy, Slot = _slot, DurationTicks = 0, Strict = false });
 				_swingIssued = true;

@@ -564,7 +564,17 @@ namespace TerraBlind
 				Player.controlUseTile &= !Player.mouseInterface && PlayerInput.Triggers.Current.MouseRight;
 				return;
 			}
-			if (Player == Main.LocalPlayer && AgentNetwork.CanAutomate && NavigationSurvival.Apply(Player)) return;
+			if (Player == Main.LocalPlayer && AgentNetwork.CanAutomate && NavigationSurvival.Apply(Player, out bool allowDefense))
+			{
+				if (allowDefense && !PvpDuel.Active && !PlayerCombat.Active
+					&& !ItemUseCoordinator.IsActive && AgentPermissions.CanAttack(delegated: true))
+				{
+					AxisLock.Sweep();
+					Combat.Tick(Combat.BossOnField());
+					FightCoordinator.Tick(Player, AgentTools.AutonomyActive, Player.controlUseItem, allowMovement: false);
+				}
+				return;
+			}
 			if (Player == Main.LocalPlayer && AgentNetwork.CanAutomate && !Manual.On
 				&& AgentTools.ContactEscapeActive && ItemUseCoordinator.IsActive)
 			{

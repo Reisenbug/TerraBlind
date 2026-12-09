@@ -21,6 +21,8 @@ internal static class BossArena
     static bool OwnsRoute => returnGoal is { } target && RecedingNav.DisplayActor == actor
         && RecedingNav.DisplayGoal is { } route && (route.X, route.Y) == target && route.Mode == RecedingNav.Mode.Stand;
 
+    internal static bool Returning => OwnsRoute;
+
     internal static void StopReturn()
     {
         if (returnGoal == null) return;
