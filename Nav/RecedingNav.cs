@@ -661,7 +661,7 @@ namespace TerraBlind
             // 【别人正拿着控制权就这一帧不动】。岩浆堤放一格要 90 帧,期间寻路把人挪走
             // 就 out_of_reach 作废(日志 29503 开填、29625"被挪开了"),两边都白干。
             // 不 Stop 自己:导航是长期状态,停了整段就没了;等它放开接着走。
-            if (!AxisLock.Take(Owner, Ax.Move | Ax.Jump | Ax.Vertical | Ax.Use, () => Active))
+            if (!AxisLock.Take(Owner, Ax.Move | Ax.Jump | Ax.Vertical, () => Active))
             {
                 NavigationGrapple.ResetClimb();
                 NavigationGrapple.ResetCorridor();

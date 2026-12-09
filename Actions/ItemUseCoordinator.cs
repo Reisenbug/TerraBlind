@@ -19,6 +19,8 @@ namespace TerraBlind
 		private static volatile ItemUseRequest _active;
 		private static int _ticksLeft;
 		private static bool _snapped;    // has this request already snapped its target this session?
+		private const string InputOwner = "item-use";
+		internal static void ReleaseInput() => AxisLock.Release(InputOwner);
 		private static int _watchType = -1;  // TileType of the collect target we're watching; -1 = not watching
 		// PLACEMENT has its own eye, mirroring the collect one. Collect watches a tile DISAPPEAR; placement watches
 		// the target cell GAIN the tile this item creates (item.createTile, the placement counterpart of pick/axe/
@@ -284,6 +286,7 @@ namespace TerraBlind
 				Outcome = "no_progress"; Reason = "combat_constraint"; _active = null;
 				p.controlUseItem = false; return;
 			}
+			if (!AxisLock.Take(InputOwner, Ax.Use)) return;
 			Cursor.AimPx(worldX, worldY);
 			p.selectedItem = slot;
 

@@ -554,6 +554,7 @@ namespace TerraBlind
 
 		void ApplyAgentControls()
 		{
+			if (Player == Main.LocalPlayer) ItemUseCoordinator.ReleaseInput();
 			if (Player == Main.LocalPlayer && AgentNetwork.CanAutomate && !Manual.On && Main.hasFocus
 				&& ((Main.mouseItem != null && !Main.mouseItem.IsAir && !AgentTools.CursorWorldInput)
 					|| Player.mouseInterface && (Main.mouseLeft || Main.mouseRight)))
@@ -577,17 +578,20 @@ namespace TerraBlind
 			{
 				Player.controlUseItem = false;
 			}
+			if (Player == Main.LocalPlayer && AgentNetwork.CanAutomate && !Manual.On) AxisLock.Sweep();
 			bool frameProgram = Player == Main.LocalPlayer && FrameProgram.Apply(Player);
 			bool feedbackNavigation = !frameProgram && Player == Main.LocalPlayer && AgentNetwork.CanAutomate && !Manual.On
 				&& FeedbackControl.ApplyNavigation(Player);
 			if (frameProgram || feedbackNavigation) Dodge.YieldMovement();
-			if (!feedbackNavigation && !frameProgram) ApplyPrimaryControls();
+			bool bossAttack = false;
+			if (!feedbackNavigation && !frameProgram) ApplyPrimaryControls(out bossAttack);
 			if (Player == Main.LocalPlayer && AgentNetwork.CanAutomate && !Manual.On)
 			{
 				if (!feedbackNavigation && !frameProgram) FeedbackControl.Apply(Player);
-				if (frameProgram && !Player.controlUseItem && Dodge.Enabled && Combat.Enabled
-					&& !PvpDuel.Active && !PlayerCombat.Active && AgentPermissions.CanAttack(delegated: true))
-					Combat.Tick();
+				if (bossAttack || frameProgram && Dodge.Enabled && Combat.Enabled
+					&& !PvpDuel.Active && !PlayerCombat.Active && AgentPermissions.CanAttack(delegated: true)
+					&& Combat.BossOnField())
+					Combat.Tick(bossFight: true);
 				if ((NativeAgent.Processing || FightCoordinator.IsActive) && (Player.controlUseItem || beforePrimary)
 					&& Player.itemAnimation == 0 && Player.itemTime == 0 && CombatLoadout.Usable(Player.HeldItem)
 					&& Main.GameUpdateCount - _primaryWeaponTraceTick >= 16)
@@ -618,8 +622,9 @@ namespace TerraBlind
 			}
 		}
 
-		void ApplyPrimaryControls()
+		void ApplyPrimaryControls(out bool bossAttack)
 		{
+			bossAttack = false;
 			MazeWand.MarkMainThread();
 			if (Player == Main.LocalPlayer && AgentNetwork.CanAutomate && AgentTools.Control.HasClaims)
 			{
@@ -704,10 +709,6 @@ namespace TerraBlind
 			}
 			_prevVy = Player.velocity.Y;
 
-			// 锁的清算点:所有 Tick 都从这条链上走,所以在链头收回死持有者的锁。
-			// 锁本身【跨帧】,这里不清活着的那些
-			AxisLock.Sweep();
-
 			// 【看门狗】。下面一串原语任一在跑就 return,被截的那个连心跳都不响,整段全黑
 			// 必须埋在链头(所有 return 之前),轮到自己的 Tick 时清零;不清零就是被上游截了
 			if (TreasureGrab.IsRunning && _grabTickedAt > 0 && Main.GameUpdateCount - _grabTickedAt > 120)
@@ -734,7 +735,8 @@ namespace TerraBlind
 			else
 			{
 				Dodge.Tick();
-				Combat.Tick();
+				bossAttack = !PlayerCombat.Active && Combat.BossOnField();
+				if (!bossAttack) Combat.Tick(bossFight: false);
 				if (PlayerCombat.Active) { PlayerCombat.Tick(Player); return; }
 			}
 

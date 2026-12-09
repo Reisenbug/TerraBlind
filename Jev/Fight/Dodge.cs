@@ -137,7 +137,6 @@ namespace TerraBlind
 			var boss = Boss(p, out int dist);
 			if (boss == null) { FightEnd("boss 没了(击败或离场)"); Gate("no boss"); Release(); return; }
 			if (!_inFight) FightStart();
-			if (allowMovement && !scriptAttack) SelectWeapon(p);
 			_sensor.Observe(p);
 
 			var done = _pending;

@@ -168,7 +168,7 @@ namespace TerraBlind
 			return true;
 		}
 
-		static bool BossOnField()
+		internal static bool BossOnField()
 		{
 			for (int i = 0; i < Main.maxNPCs; i++)
 				if (Main.npc[i] != null && Main.npc[i].active && Main.npc[i].boss) return true;
@@ -242,22 +242,34 @@ namespace TerraBlind
 			return best;
 		}
 
-		public static void Tick()
+		public static void Tick() => Tick(BossOnField());
+
+		internal static void Tick(bool bossFight)
 		{
 			AimTarget = null;
 			if (!Enabled || !AgentPermissions.Attack) { Release(); return; }
 			var p = Main.LocalPlayer;
 			if (p == null || !p.active || p.dead || Manual.On) { Release(); return; }
 			if (FightCoordinator.HoldingFallProtection(p)) { Last = "fall protection"; return; }
-			bool bossFight = BossOnField();
 			if (bossFight && (!Main.playerInventory || NativeAgent.Processing)
 				&& (p.statLife < p.statLifeMax2 * 0.5f || p.lavaWet)) p.QuickHeal();
-			if (bossFight && (p.controlHook || ItemUseCoordinator.IsActive))
+			if (bossFight)
 			{
-				Release();
-				Last = p.controlHook ? "hook cursor in use" : "item action in use";
+				if (p.controlHook || p.controlUseItem || p.controlUseTile || !AxisLock.Take(Owner, Ax.Use))
+				{
+					Release();
+					Last = "item input in use";
+					return;
+				}
+				try { ApplyAttack(p, bossFight); }
+				finally { AxisLock.Release(Owner); }
 				return;
 			}
+			ApplyAttack(p, bossFight);
+		}
+
+		static void ApplyAttack(Player p, bool bossFight)
+		{
 			var contactThreat = bossFight ? RecentContactThreat(p) ?? ImminentContactThreat(p) ?? ApproachingContactThreat(p) : null;
 			if (bossFight && contactThreat == null)
 			{
@@ -286,8 +298,6 @@ namespace TerraBlind
 				: Worst(p, p.inventory[slot], out tcx, out tcy, out dist);
 			if (n < 0) { if (!bossFight) Last = "no enemies"; _target = -1; Release(); return; }
 
-			// 【有目标就打,不问 Jev】。问的是"要不要停下赶路",boss 战里它对探测器和手答了 36% 的 Ignore,
-			// 武器就那么松着。boss 在场时连放置也打断:全程开火
 			_call = new CombatCall { Act = CombatAct.Fight, InterruptWork = bossFight, Confidence = 1f,
 				Why = contactThreat != null ? "nearby contact attacker" : bossFight ? "clear nearby threat while boss shot is blocked" : "enemy in range" };
 			string sig = "fight|" + n;
@@ -307,19 +317,14 @@ namespace TerraBlind
 			_target = n;
 
 			if (WorkBusy && !_call.InterruptWork) { Last = "placing, hold fire"; NoFire("在放置"); Release(); return; }
+			if (!bossFight && !AxisLock.Take(Owner, Ax.Use, () => Enabled))
+			{
+				Last = "item input in use";
+				return;
+			}
 			slot = CombatLoadout.ReadySlot(p, slot);
 			if (slot < 0) { Last = "waiting for a hotbar slot"; Release(); return; }
 			_noFire = "";
-
-			// 放置以外的持有者一律抢:寻路砸网砸罐、挖矿都能重来,挨打不能等
-			if (!AxisLock.Take(Owner, Ax.Use, () => Enabled))
-			{
-				string h = AxisLock.Held(Ax.Use);
-				AxisLock.Release(h);
-				if (!AxisLock.Take(Owner, Ax.Use, () => Enabled))
-				{ Last = "Use axis taken"; DiagLog.Write($"[combat] 不挥:抢不到 Use {AxisLock.Dump()}"); return; }
-				DiagLog.Write($"[combat] 抢过 Use(原持有 {h})");
-			}
 
 			// 【自己按键,不走 ItemUseCoordinator】。那套是为挖和放做的:会把光标吸附到附近的 tile、
 			// 按挖掘距离判够不着。武器要的只是"对着这个坐标一直挥",怪那格通常是空气
