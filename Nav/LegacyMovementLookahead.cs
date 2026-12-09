@@ -23,6 +23,10 @@ internal static class LegacyMovementLookahead
     internal static bool CanSplice => spliceFrame > 0 && pending is { IsCompletedSuccessfully: true }
         && StateSpacePlanner.AtReplayFrame(spliceFrame);
 
+    static bool CanForecast(Player player) => Main.netMode == 0 && VanillaNavigationDemo.Instance?.WorkerReady == true
+        && !player.mount.Active && player.grapCount == 0 && player.grappling[0] < 0
+        && (player.itemAnimation <= 0 && player.itemTime <= 0 || player.HeldItem.pick > 0 || player.HeldItem.createTile >= 0);
+
     internal static void Reset()
     {
         cancellation?.Cancel();
@@ -36,7 +40,7 @@ internal static class LegacyMovementLookahead
 
     internal static void PrepareDirectClimb(Player player, int goalX, int goalY)
     {
-        if (!VanillaNavigationDemo.Instance.WorkerReady || Main.netMode != 0 || player.velocity != Vector2.Zero
+        if (!CanForecast(player) || player.velocity != Vector2.Zero
             || !player.releaseJump || !player.AnyExtraJumpUsable() || player.wet || player.gravDir != 1f) return;
         var goal = new Vector2(goalX * 16 + 8 - player.width / 2f, (goalY + 1) * 16 - player.height);
         var physics = PhysicsSimulator.Params.FromPlayer(player);
@@ -67,8 +71,7 @@ internal static class LegacyMovementLookahead
     internal static void Start(Player player, StateSpacePlanner.SSResult current, int goalX, int goalY)
     {
         Reset();
-        if (!VanillaNavigationDemo.Instance.WorkerReady || Main.netMode != 0
-            || current.Steps.Count != 1 || current.Altered != 0) return;
+        if (!CanForecast(player) || current.Steps.Count != 1 || current.Altered != 0) return;
         try { StartCore(player, current, goalX, goalY); }
         catch (Exception error) { Reset(); DiagLog.Write("[recede-lookahead-miss] " + error.Message); }
     }

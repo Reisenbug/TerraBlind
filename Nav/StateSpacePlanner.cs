@@ -3411,6 +3411,7 @@ namespace TerraBlind
             float gx = goalWx * 16f + 8f, gy = (goalWy + 1) * 16f;
             // 四邻真相行:场想从这儿往哪降,那里物理上到底是什么。Dijkstra 保证必有一个邻居 H 更低;
             // 当没有候选够得到它,这一行就当场定罪那个静默拒绝的生成器,不用再考古一轮。
+            if (DiagLog.Trace)
             {
                 var nb = new System.Text.StringBuilder($"[recede-nbrs] at=({curCx},{curCy})H={curH}");
                 foreach (var (tag, nx, ny) in new[] { ("E", curCx + 1, curCy), ("W", curCx - 1, curCy), ("U", curCx, curCy - 1), ("D", curCx, curCy + 1) })
@@ -3449,7 +3450,7 @@ namespace TerraBlind
                     && (!LegacyNativePrediction.CanVerify(p)
                         || frames.Count > LegacyNativePrediction.MaxReplayFrames
                             && TrimFrozenTail(frames).Count > LegacyNativePrediction.MaxReplayFrames);
-            var _candLog = new System.Text.StringBuilder();
+            var _candLog = DiagLog.Trace ? new System.Text.StringBuilder() : null;
             var _swCycle = System.Diagnostics.Stopwatch.StartNew();
             var projectilePressure = FightCoordinator.ProjectilePressure(p);
             bool preferGrappleProgress = PreserveTerrain && ctx.GrappleItem != null && curH != int.MaxValue
@@ -3531,7 +3532,7 @@ namespace TerraBlind
                     : isPlace ? "place"
                     : frames.Exists(f => f.Jump) ? "jump" : "walk";
                 cands.Add(new Cand { Cx = ncx, Cy = ncy, H = nH, Cost = (int)g, Kind = kind, Descends = nH < curH });
-                _candLog.Append($" {kind}→({ncx},{ncy})H{nH}g{g:0.#}t{total:0.#}{(nH < curH ? "↓" : "")}");
+                _candLog?.Append($" {kind}→({ncx},{ncy})H{nH}g{g:0.#}t{total:0.#}{(nH < curH ? "↓" : "")}");
                 if (total < bestTotal)
                 { bestTotal = total; best = (next, frames, cost, pillar, digTiles); bestCell = (ncx, ncy); }
                 // 最便宜的【降 H】候选。只用来对照记账,不参与选边。见下面 NOUP 那段
@@ -3730,13 +3731,8 @@ namespace TerraBlind
             while (_visitedQ.Count > VisitedLen) _visited.Remove(_visitedQ.Dequeue());
             _lastCands = cands; _lastAt = (curCx, curCy, curH); _lastGoal = (goalWx, goalWy);
             RecedingVis.SetDecision(curCx, curCy, curH, goalWx, goalWy, cands, best != null ? bestCell : ((int, int)?)null, best != null ? curH - bestTotal : 0f, dS, dM, dL);
-            // 只打【上升类】候选:全打太长,而"该 pillar 却在一格一格跳"要看的正是这些
-            {
-                string up = _candLog.ToString();
-                if (up.Contains("pillar") || up.Contains("place→"))
-                    DiagLog.Write($"[recede-cands] from=({curCx},{curCy})H={curH} n={cands.Count}:{_candLog}");
-            }
-            DiagLog.Trc($"[recede-cands] from=({curCx},{curCy})H={curH} n={cands.Count} expandMs={_swCycle.Elapsed.TotalMilliseconds:0.0}:{_candLog}");
+            if (_candLog != null)
+                DiagLog.Write($"[recede-cands] from=({curCx},{curCy})H={curH} n={cands.Count} expandMs={_swCycle.Elapsed.TotalMilliseconds:0.0}:{_candLog}");
 
             if (DiagLog.Trace && (cands.Count <= 2 || !cands.Exists(c => c.Descends)))
             {

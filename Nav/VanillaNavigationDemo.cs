@@ -20,7 +20,7 @@ public sealed class VanillaNavigationDemo : ModSystem
         bool Terminal, Vector2 Goal, Vector2 PlanGoal, Vector2 Anchor);
     public ControlFrame LastControl { get; private set; }
     public static VanillaNavigationDemo Instance => ModContent.GetInstance<VanillaNavigationDemo>();
-    public static bool Active => Instance.running;
+    public static bool Active => Instance?.running == true;
     public string Status { get; private set; } = "未启动";
     public bool Reached { get; private set; }
     public bool NavigationOwned { get; private set; }
