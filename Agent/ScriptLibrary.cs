@@ -1540,10 +1540,12 @@ public sealed class ScriptLibrary
             const questions={response:choice};
             if(opportunity.chest){
               choice.instructions='Open an unopened chest by default when it is safe and on the route or a quick detour. Unknown contents can materially accelerate early progression, especially with weak gear. Compare the observed route cost, extra travel, danger, inventory room and urgency of the current objective. Skip when the time or risk outweighs the likely gain.';
-              questions.reason={type:'choice',instructions:'What is the main reason for your response, based on observed facts?',criteria:{
-                low_cost:'Very little extra travel or work.',useful_loot:'Potential loot can accelerate the current progression.',
-                detour_cost:'Extra travel, obstacles or current urgency outweigh the likely gain.',
-                unsafe_approach:'The available approach is dangerous.',low_value:'The likely benefit is low for the current loadout or bag.'}};
+              choice.criteria={
+                take_low_cost:'Open it. Very little extra travel or work.',
+                take_useful_loot:'Open it. Potential loot can accelerate the current progression.',
+                pass_detour_cost:'Skip it. Extra travel, obstacles or current urgency outweigh the likely gain.',
+                pass_unsafe_approach:'Skip it. The available approach is dangerous.',
+                pass_low_value:'Skip it. The likely benefit is low for the current loadout or bag.'};
             }
             if(loot){
               const facts=tool('get_state',{fields:['player','buffs','healing_items']});
@@ -1574,19 +1576,21 @@ public sealed class ScriptLibrary
               print({decision:'opportunity',request:r.request_id,error:r.result.error});
               return {request:r.request_id,unavailable:true};
             }
-            const action=r.result.answers.response.choice,lethal=r.result.answers.lethal_now?.noul;
+            const response=r.result.answers.response.choice;
+            const [action,...reason]=response.split('_');
+            const lethal=r.result.answers.lethal_now?.noul;
             const worthReturning=r.result.answers.worth_returning?.noul;
             const sampledRisk=r.input_state?.risk_revision;
             if(loot&&sampledRisk!=null&&sampledRisk!==threat){
               print({decision:'opportunity',request:r.request_id,choice:action,worth_returning:worthReturning,action:'refresh_risk'});
               return {request:r.request_id,deferred:worthReturning>.5?sampledRisk:undefined};
             }
-            const readyToReturn=loot&&primary==='idle'&&opportunity.deferred!=null&&worthReturning>.5;
+            const readyToReturn=loot===true&&primary==='idle'&&opportunity.deferred!=null&&worthReturning>.5;
             const take=(action==='take'||readyToReturn)&&!(lethal>.5);
             const defer=!take&&worthReturning>.5;
             if(opportunity.chest&&(!take||config.max_detour_tiles==null||assessment.approach_direct_distance<=config.max_detour_tiles))
               print({decision:'chest',x:opportunity.point.x,y:opportunity.point.y,choice:take?'take':'pass',
-                reason:r.result.answers.reason?.choice??'model_choice'});
+                reason:reason.join('_')||'model_choice'});
             print({decision:'opportunity',request:r.request_id,choice:action,lethal_now:lethal,worth_returning:worthReturning,
               action:defer?'retain':take?'collect':'pass',request_age_ms:r.request_age_ms,model_ms:r.result.elapsed_ms});
             if(loot&&take&&opportunity.point.generation!=null){
