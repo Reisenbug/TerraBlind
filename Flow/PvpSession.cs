@@ -10,21 +10,48 @@ namespace TerraBlind;
 
 public static partial class PvpDuel
 {
-    static readonly Queue<JsonObject> events = new();
-    static readonly Dictionary<string, (ulong Tick, JsonObject Entry)> recentEvents = new();
-    static long eventSequence, requestRevision;
-    static int sessionTarget;
-    static long actionCounter, actionLease, actionSession;
+    sealed class ActorStateTactics
+    {
+        public readonly Queue<JsonObject> events = new();
+        public readonly Dictionary<string, (ulong Tick, JsonObject Entry)> recentEvents = new();
+        public long eventSequence;
+        public long requestRevision;
+        public int sessionTarget;
+        public long actionCounter;
+        public long actionLease;
+        public long actionSession;
+        public JsonObject latestScene;
+        public JsonObject loadout;
+        public long loadoutRevision;
+        public long supervisedLoadoutRevision;
+        public readonly PvpHistory history = new();
+        public int obstructedFrames;
+        public long Session;
+        public PvpDirective Directive;
+    }
+
+    static readonly HostedAgentState<ActorStateTactics> actorStatesTactics = new();
+    static ActorStateTactics BotStateTactics => actorStatesTactics.For(NativeAgent.TaskActor);
+
+    static Queue<JsonObject> events => BotStateTactics.events;
+    static Dictionary<string, (ulong Tick, JsonObject Entry)> recentEvents => BotStateTactics.recentEvents;
+    static ref long eventSequence => ref BotStateTactics.eventSequence;
+    static ref long requestRevision => ref BotStateTactics.requestRevision;
+    static ref int sessionTarget => ref BotStateTactics.sessionTarget;
+    static ref long actionCounter => ref BotStateTactics.actionCounter;
+    static ref long actionLease => ref BotStateTactics.actionLease;
+    static ref long actionSession => ref BotStateTactics.actionSession;
     public static bool ExternalAction => actionLease != 0;
-    static JsonObject latestScene;
-    static JsonObject loadout;
-    static long loadoutRevision, supervisedLoadoutRevision;
-    static readonly PvpHistory history = new();
-    static int obstructedFrames;
-    public static long Session { get; private set; }
+    static ref JsonObject latestScene => ref BotStateTactics.latestScene;
+    static ref JsonObject loadout => ref BotStateTactics.loadout;
+    static ref long loadoutRevision => ref BotStateTactics.loadoutRevision;
+    static ref long supervisedLoadoutRevision => ref BotStateTactics.supervisedLoadoutRevision;
+    static PvpHistory history => BotStateTactics.history;
+    static ref int obstructedFrames => ref BotStateTactics.obstructedFrames;
+    public static long Session { get => BotStateTactics.Session; private set => BotStateTactics.Session = value; }
     public static long EventSequence => eventSequence;
     public static bool RecoveryRequired => obstructedFrames >= 180;
-    public static PvpDirective Directive { get; private set; }
+    public static PvpDirective Directive { get => BotStateTactics.Directive; private set => BotStateTactics.Directive = value; }
 
     internal static void TraceShot(string phase, Projectile shot)
     {

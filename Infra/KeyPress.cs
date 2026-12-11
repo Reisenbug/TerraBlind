@@ -11,12 +11,24 @@ namespace TerraBlind
 	public class KeyPress : ModSystem
 	{
 		// 每个元素是一帧按不按
-		static readonly ConcurrentQueue<(string Key, bool[] Frames)> _inbox = new();
-		static readonly List<(string Key, bool[] Frames, int At)> _running = new();
+		sealed class ActorState
+		{
+		    public readonly ConcurrentQueue<(string Key, bool[] Frames)> _inbox = new();
+		    public readonly List<(string Key, bool[] Frames, int At)> _running = new();
+		    public volatile string KeysJson = "[]";
+		    public int _logLeft;
+		    public string _logKey = "";
+		}
+
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		static ConcurrentQueue<(string Key, bool[] Frames)> _inbox => BotState._inbox;
+		static List<(string Key, bool[] Frames, int At)> _running => BotState._running;
 		// 所有按键名,主线程拍的快照
-		public static volatile string KeysJson = "[]";
-		static int _logLeft;
-		static string _logKey = "";
+		public static string KeysJson { get => BotState.KeysJson; set => BotState.KeysJson = value; }
+		static ref int _logLeft => ref BotState._logLeft;
+		static ref string _logKey => ref BotState._logKey;
 
 		public static void Tap(string key) => _inbox.Enqueue((key, new[] { true }));
 		public static void Hold(string key, int frames)

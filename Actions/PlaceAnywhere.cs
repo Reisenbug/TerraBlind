@@ -13,28 +13,55 @@ namespace TerraBlind
 	public static class PlaceAnywhere
 	{
 		private enum Ph { Idle, Step, Move, Done }
-		private static Ph _ph = Ph.Idle;
+		sealed class ActorState
+		{
+		    public Ph _ph = Ph.Idle;
+		    public string _item = "";
+		    public int _tx;
+		    public int _ty;
+		    public List<(int x, int y)> _chain = new();
+		    public int _idx;
+		    public int _frames;
+		    public int _cellFrames;
+		    public readonly HashSet<(int, int)> _bad = new();
+		    public int _rebuilds;
+		    public uint _failureRevision;
+		    public int _lastPx = int.MinValue;
+		    public int _blockedFrames;
+		    public bool _asideNav;
+		    public string _where = "";
+		    public int _heartbeat;
+		    public string Outcome = "idle";
+		    public string Reason = "";
+		}
 
-		private static string _item = "";
-		private static int _tx, _ty;
-		private static List<(int x, int y)> _chain = new();
-		private static int _idx;
-		private static int _frames, _cellFrames;
-		private static readonly HashSet<(int, int)> _bad = new();
-		private static int _rebuilds;
-		private static uint _failureRevision;
-		private static int _lastPx = int.MinValue;   // 上一帧人在哪一列,判"推了却没挪窝"
-		private static int _blockedFrames;
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		private static ref Ph _ph => ref BotState._ph;
+
+		private static ref string _item => ref BotState._item;
+		private static ref int _tx => ref BotState._tx;
+		private static ref int _ty => ref BotState._ty;
+		private static ref List<(int x, int y)> _chain => ref BotState._chain;
+		private static ref int _idx => ref BotState._idx;
+		private static ref int _frames => ref BotState._frames;
+		private static ref int _cellFrames => ref BotState._cellFrames;
+		private static HashSet<(int, int)> _bad => BotState._bad;
+		private static ref int _rebuilds => ref BotState._rebuilds;
+		private static ref uint _failureRevision => ref BotState._failureRevision;
+		private static ref int _lastPx => ref BotState._lastPx;   // 上一帧人在哪一列,判"推了却没挪窝"
+		private static ref int _blockedFrames => ref BotState._blockedFrames;
 
 		private const int MaxFrames = 60 * 90;
 		private const int MaxCellFrames = 150;
 		private const int MaxRebuilds = 8;
 		private const int RowGap = 4;   // 行差超过这个,横向走位就不可能够到
 		private const int JumpSettleFrames = 25;   // 一次跳约20帧落地,过了就别再等
-		private static bool _asideNav;   // 这次让位是不是起了寻路(决定要不要看 LastStop)
+		private static ref bool _asideNav => ref BotState._asideNav;   // 这次让位是不是起了寻路(决定要不要看 LastStop)
 		// 每条无声 return 留个名字,60 帧汇报一次。人不动时唯一能查的就是"卡在哪一条"
-		private static string _where = "";
-		private static int _heartbeat;
+		private static ref string _where => ref BotState._where;
+		private static ref int _heartbeat => ref BotState._heartbeat;
 		const int HeartbeatEvery = 60;
 		private const int MaxAsideCols = 5;   // 让位最多往外找几列。再远就够不着了(tileRangeX=5)
 		private const int AsideRows = 3;
@@ -43,8 +70,8 @@ namespace TerraBlind
 		private const int BlockedAt = 20;   // 朝目标推了这么多帧还没换列 = 被顶住了
 
 		public static bool IsRunning => _ph != Ph.Idle && _ph != Ph.Done;
-		public static string Outcome = "idle";
-		public static string Reason = "";
+		public static ref string Outcome => ref BotState.Outcome;
+		public static ref string Reason => ref BotState.Reason;
 
 		public static bool Start(string itemName, int tx, int ty, out string why)
 		{

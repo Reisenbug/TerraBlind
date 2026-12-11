@@ -20,18 +20,44 @@ namespace TerraBlind
 	public static class PillarUp
 	{
 		private enum Ph { Idle, StepAside, Fill, JumpRise, Done }
-		private static Ph _ph = Ph.Idle;
+		sealed class ActorState
+		{
+		    public Ph _ph = Ph.Idle;
+		    public string _item = "";
+		    public int _slot = -1;
+		    public int _tileType = -1;
+		    public int _colCx;
+		    public int _want;
+		    public int _placed;
+		    public int _wy;
+		    public int _baseWy;
+		    public int _frames;
+		    public int _phaseFrames;
+		    public int _wyStuckFrames;
+		    public int _lastWy;
+		    public bool _grounded;
+		    public string Outcome = "idle";
+		    public string Reason = "";
+		}
 
-		private static string _item = "";
-		private static int _slot = -1, _tileType = -1;
-		private static int _colCx;             // the column being built, fixed for the run
-		private static int _want, _placed;
-		private static int _wy;                // the cell the cursor is currently on (world Y), decreasing upward
-		private static int _baseWy;            // ground level: the lowest cell of the column
-		private static int _frames, _phaseFrames;
-		private static int _wyStuckFrames;     // frames the cursor cell has NOT advanced (real no-progress)
-		private static int _lastWy;
-		private static bool _grounded;         // have the feet touched down so the ground row is valid?
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		private static ref Ph _ph => ref BotState._ph;
+
+		private static ref string _item => ref BotState._item;
+		private static ref int _slot => ref BotState._slot;
+		private static ref int _tileType => ref BotState._tileType;
+		private static ref int _colCx => ref BotState._colCx;             // the column being built, fixed for the run
+		private static ref int _want => ref BotState._want;
+		private static ref int _placed => ref BotState._placed;
+		private static ref int _wy => ref BotState._wy;                // the cell the cursor is currently on (world Y), decreasing upward
+		private static ref int _baseWy => ref BotState._baseWy;            // ground level: the lowest cell of the column
+		private static ref int _frames => ref BotState._frames;
+		private static ref int _phaseFrames => ref BotState._phaseFrames;
+		private static ref int _wyStuckFrames => ref BotState._wyStuckFrames;     // frames the cursor cell has NOT advanced (real no-progress)
+		private static ref int _lastWy => ref BotState._lastWy;
+		private static ref bool _grounded => ref BotState._grounded;         // have the feet touched down so the ground row is valid?
 
 		private const int MaxPhaseFrames = 240;   // a single fill/jump phase can't outlast this, structural bound
 		// If the cursor cell hasn't advanced for this long, the column simply cannot grow (target unreachable even by
@@ -40,8 +66,8 @@ namespace TerraBlind
 		private const int NoProgressFrames = 180;
 
 		public static bool IsRunning => _ph == Ph.StepAside || _ph == Ph.Fill || _ph == Ph.JumpRise;
-		public static string Outcome = "idle";   // idle running done no_item blocked stuck
-		public static string Reason = "";
+		public static ref string Outcome => ref BotState.Outcome;   // idle running done no_item blocked stuck
+		public static ref string Reason => ref BotState.Reason;
 		public static int Placed => _placed;
 
 		// col < 0 → build in the player's own column (they will step aside to clear it). col >= 0 → build in THAT

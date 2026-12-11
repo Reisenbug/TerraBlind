@@ -11,11 +11,17 @@ namespace TerraBlind;
 public class AgentTaskEvidence : GlobalNPC
 {
     static readonly Dictionary<int, int> Kills = new();
-    static readonly HashSet<(int X, int Y)> LootedChests = new();
-    static readonly HashSet<(int X, int Y)> UnlockedLootedChests = new();
-    internal static ulong ChestRevision { get; private set; }
-    internal static void NoteChestTransfer() => ChestRevision++;
-    internal static void Reset() { Kills.Clear(); LootedChests.Clear(); UnlockedLootedChests.Clear(); ChestRevision = 0; }
+    sealed class ChestEvidence
+    {
+        public readonly HashSet<(int X, int Y)> Looted = new(), Unlocked = new();
+        public ulong Revision;
+    }
+
+    static readonly HostedAgentState<ChestEvidence> chests = new();
+    static ChestEvidence Chests => chests.For(NativeAgent.TaskActor);
+    internal static ulong ChestRevision => Chests.Revision;
+    internal static void NoteChestTransfer() => Chests.Revision++;
+    internal static void Reset() { Kills.Clear(); Chests.Looted.Clear(); Chests.Unlocked.Clear(); Chests.Revision = 0; }
 
     internal sealed record ChestObservation(int X, int Y, bool Locked, Dictionary<int, int> Contents, Dictionary<int, int> Inventory);
     static Dictionary<int, int> Counts(IEnumerable<Item> items) => items.Where(i => i != null && !i.IsAir)
@@ -36,8 +42,8 @@ public class AgentTaskEvidence : GlobalNPC
             && after.Inventory.GetValueOrDefault(item.Key) > before.Inventory.GetValueOrDefault(item.Key));
         if (!transferred) return false;
         NoteChestTransfer();
-        if (!LootedChests.Add((before.X, before.Y))) return false;
-        if (before.Locked && !after.Locked) UnlockedLootedChests.Add((before.X, before.Y));
+        if (!Chests.Looted.Add((before.X, before.Y))) return false;
+        if (before.Locked && !after.Locked) Chests.Unlocked.Add((before.X, before.Y));
         return true;
     }
 
@@ -46,11 +52,15 @@ public class AgentTaskEvidence : GlobalNPC
         if (Main.netMode == NetmodeID.SinglePlayer)
         {
             Kills[npc.type] = Kills.GetValueOrDefault(npc.type) + 1;
-            if (Config.I.AgentEnabled && AgentNetwork.CanAutomate && AgentTools.Watches.Subscribed("nearby_npc_killed")
-                && Microsoft.Xna.Framework.Vector2.Distance(npc.Center, Main.LocalPlayer.Center) / 16 <= AgentTools.Watches.Radius)
-                AgentTools.Watches.Emit("nearby_npc_killed", npc.type + ":" + Kills[npc.type], new JsonObject
-                { ["npc_type"] = npc.type, ["x"] = npc.Center.X / 16, ["y"] = npc.Center.Y / 16,
-                    ["killer_verified"] = false, ["drops_verified"] = false });
+            if (!Config.I.AgentEnabled) return;
+            NativeAgent.RunForTaskActors(() =>
+            {
+                if (AgentNetwork.CanAutomate && AgentTools.Watches.Subscribed("nearby_npc_killed")
+                    && Microsoft.Xna.Framework.Vector2.Distance(npc.Center, Main.LocalPlayer.Center) / 16 <= AgentTools.Watches.Radius)
+                    AgentTools.Watches.Emit("nearby_npc_killed", npc.type + ":" + Kills[npc.type], new JsonObject
+                    { ["npc_type"] = npc.type, ["x"] = npc.Center.X / 16, ["y"] = npc.Center.Y / 16,
+                        ["killer_verified"] = false, ["drops_verified"] = false });
+            });
         }
     }
 
@@ -73,7 +83,7 @@ public class AgentTaskEvidence : GlobalNPC
             "npc_kills" when Main.netMode == NetmodeID.SinglePlayer => Kills.GetValueOrDefault(type),
             "npc_kills" => throw new InvalidOperationException("当前本次击杀证据仅支持单人游戏；联机需要服务器确认，不能用历史Boss进度代替。"),
             "chests_looted" when Main.netMode == NetmodeID.SinglePlayer => condition["initially_locked"]?.GetValue<bool>() == true
-                ? UnlockedLootedChests.Count : LootedChests.Count,
+                ? Chests.Unlocked.Count : Chests.Looted.Count,
             "chests_looted" => throw new InvalidOperationException("开箱转移证据目前仅支持单人游戏。"),
             _ => throw new InvalidOperationException("未知完成条件。")
         };

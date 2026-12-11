@@ -13,18 +13,87 @@ namespace TerraBlind
     // one DispatchPlan does. Window A* is still complete within its budget (not greedy), it can back up locally.
     public static class RecedingNav
     {
-        public static bool Active;
+        sealed class ActorState
+        {
+            public bool Active;
+            public string LastStop;
+            public bool AvoidPressurePlates;
+            public JsonObject PressurePlateStop;
+            public NavigationHazards hazards;
+            public NavigationHazards.Trap? disarming;
+            public int disarmSlot;
+            public int disarmPreviousSlot;
+            public uint disarmAt;
+            public bool retreating;
+            public bool approachingPlate;
+            public bool detourAfterMove;
+            public bool searchingAroundHazard;
+            public long hazardSearchStarted;
+            public string _waitOn = "";
+            public int _goalWx;
+            public int _goalWy;
+            public int _descentSteps;
+            public Mode _mode;
+            public bool _dryField;
+            public Dictionary<(int, int), int> _startupSurveyField;
+            public int? _toolReachBoost;
+            public int? _arrivalRadius;
+            public bool _braking;
+            public bool _standAlignmentTried;
+            public (int, int)? _lastFrom;
+            public (int, int)? _lastTarget;
+            public bool _haveLast;
+            public bool _lastPillar;
+            public float _lastLandPx;
+            public float _lastLandPy;
+            public readonly NavigationCycleGuard cycle = new();
+            public Terraria.IO.WorldFileData _cycleWorld;
+            public Player _cyclePlayer;
+            public int _lastEdgeContext;
+            public int _altered;
+            public volatile bool _rebuilding;
+            public (int, int) _offFieldCell = (int.MinValue, int.MinValue);
+            public int _offFieldTries;
+            public System.Threading.Tasks.Task<bool> fieldJob;
+            public int _fieldGeneration;
+            public ulong LastDrivenTick;
+            public long _startedAt;
+            public bool _startupWalkReported;
+            public bool _startupSegment;
+            public bool _openSurfaceFailed;
+            public (Vector2 Position, Vector2 Velocity, int Terrain, int Mobility, long Policy)? _noStartupPath;
+            public Vector2 _attemptStart;
+            public int _attemptTerrain;
+            public int _noProgressSteps;
+            public uint _lastEdgeEvasionRevision;
+            public Vector2? _unsupportedPlacementOrigin;
+            public bool _failureRecoveryPending;
+            public bool _failureRecoveryTried;
+            public bool _cycleEscapePending;
+            public string _settlingRecoveryReason;
+            public long _cycleEscapeStartedAt;
+            public long _failureRecoveryStartedAt;
+        }
+
+        static readonly HostedAgentState<ActorState> actorStates = new();
+        static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+        public static ref bool Active => ref BotState.Active;
         // outcome of the last run, for the HTTP bridge: null while running/never-ran,
         // "done" | "walled_in" | "loop_unresolved" | "stopped" after it ends.
-        public static string LastStop;
-        static bool AvoidPressurePlates;
-        internal static JsonObject PressurePlateStop { get; private set; }
-        static NavigationHazards hazards;
-        static NavigationHazards.Trap? disarming;
-        static int disarmSlot, disarmPreviousSlot;
-        static uint disarmAt;
-        static bool retreating, approachingPlate, detourAfterMove, searchingAroundHazard;
-        static long hazardSearchStarted;
+        public static ref string LastStop => ref BotState.LastStop;
+        static ref bool AvoidPressurePlates => ref BotState.AvoidPressurePlates;
+        internal static JsonObject PressurePlateStop { get => BotState.PressurePlateStop; private set => BotState.PressurePlateStop = value; }
+        static ref NavigationHazards hazards => ref BotState.hazards;
+        static ref NavigationHazards.Trap? disarming => ref BotState.disarming;
+        static ref int disarmSlot => ref BotState.disarmSlot;
+        static ref int disarmPreviousSlot => ref BotState.disarmPreviousSlot;
+        static ref uint disarmAt => ref BotState.disarmAt;
+        static ref bool retreating => ref BotState.retreating;
+        static ref bool approachingPlate => ref BotState.approachingPlate;
+        static ref bool detourAfterMove => ref BotState.detourAfterMove;
+        static ref bool searchingAroundHazard => ref BotState.searchingAroundHazard;
+        static ref long hazardSearchStarted => ref BotState.hazardSearchStarted;
         internal static bool HazardRecoveryActive => disarming.HasValue || retreating || searchingAroundHazard;
         internal static bool ExecutingSegmentInto(IReadOnlyDictionary<(int, int), int> field)
             => Active && StateSpacePlanner.IsActive && _lastTarget is { } landing && field.ContainsKey(landing);
@@ -42,19 +111,21 @@ namespace TerraBlind
             if (Active) hazards = new NavigationHazards(accepted);
         }
         const string Owner = "recede";
-        static string _waitOn = "";   // 上一次被谁挡的,变了才打日志
-        static int _goalWx, _goalWy;
-        static int _descentSteps;
+        static ref string _waitOn => ref BotState._waitOn;   // 上一次被谁挡的,变了才打日志
+        static ref int _goalWx => ref BotState._goalWx;
+        static ref int _goalWy => ref BotState._goalWy;
+        static ref int _descentSteps => ref BotState._descentSteps;
         // 三种目标语义:
         //   Snap。悬空目标掉到下面的地面,到达=人站在那格上。走路默认。
         //   Mine。不 snap,到达=目标格被挖空。挖矿:目标是岩石里的矿,身体(2x3)根本站不上去。
         //   Stand。不 snap,到达=人站在那格上。房址:目标本来就悬空,必须真站上去。
         // Reach = 目标悬空,站不上去也放不了东西,人挨着它伸手就算到
         public enum Mode { Snap, Mine, Stand, Reach }
-        static Mode _mode;
-        static bool _dryField;
-        static Dictionary<(int, int), int> _startupSurveyField;
-        static int? _toolReachBoost;
+        static ref Mode _mode => ref BotState._mode;
+        static ref bool _dryField => ref BotState._dryField;
+        static ref Dictionary<(int, int), int> _startupSurveyField => ref BotState._startupSurveyField;
+        static ref int? _toolReachBoost => ref BotState._toolReachBoost;
+        static ref int? _arrivalRadius => ref BotState._arrivalRadius;
         internal static (int X, int Y, Mode Mode)? DisplayGoal => Active ? (_goalWx, _goalWy, _mode) : null;
         internal static (int Cells, int MiningFrames) UpcomingExcavation(Player player)
             => Active && FieldReady ? MazeWand.UpcomingExcavation(MazeWand.PeekFieldOrNull(_goalWx, _goalWy, _dryField),
@@ -63,18 +134,19 @@ namespace TerraBlind
         internal static string MovementWaitOwner => _waitOn;
         const float GoalDistPx = 24f;
         const float StandDistPx = 8f;    // 建房契约要求脚踩准那一格,±24px 会站到隔壁列
-        static bool _braking;   // 位置到了,正在刹停
-        static bool _standAlignmentTried;
-        static (int, int)? _lastFrom;    // cell the last edge started FROM (to key the attention mismatch report)
-        static (int, int)? _lastTarget;  // cell the last edge planned to land on (compared to the real landing)
-        static bool _haveLast;
-        static bool _lastPillar;         // pillar 边只承诺往上,判到没到时要放宽行号
-        static float _lastLandPx, _lastLandPy;   // 上条边【规划】的像素落点,MISS 时和真实落点比
+        static ref bool _braking => ref BotState._braking;   // 位置到了,正在刹停
+        static ref bool _standAlignmentTried => ref BotState._standAlignmentTried;
+        static ref (int, int)? _lastFrom => ref BotState._lastFrom;    // cell the last edge started FROM (to key the attention mismatch report)
+        static ref (int, int)? _lastTarget => ref BotState._lastTarget;  // cell the last edge planned to land on (compared to the real landing)
+        static ref bool _haveLast => ref BotState._haveLast;
+        static ref bool _lastPillar => ref BotState._lastPillar;         // pillar 边只承诺往上,判到没到时要放宽行号
+        static ref float _lastLandPx => ref BotState._lastLandPx;
+        static ref float _lastLandPy => ref BotState._lastLandPy;   // 上条边【规划】的像素落点,MISS 时和真实落点比
 
-        static readonly NavigationCycleGuard cycle = new();
-        static Terraria.IO.WorldFileData _cycleWorld;
-        static Player _cyclePlayer;
-        static int _lastEdgeContext;
+        static NavigationCycleGuard cycle => BotState.cycle;
+        static ref Terraria.IO.WorldFileData _cycleWorld => ref BotState._cycleWorld;
+        static ref Player _cyclePlayer => ref BotState._cyclePlayer;
+        static ref int _lastEdgeContext => ref BotState._lastEdgeContext;
 
         public static void Toggle()
         {
@@ -86,12 +158,12 @@ namespace TerraBlind
 
         // 场会过期:自己挖/放的多了、换镐、人走出 flood box。三者都触发后台重建,旧场先顶着用
         const int RebuildAltered = 40;      // our altered tiles before a background re-flood (coarse; big-方向 shifts need dozens of tiles)
-        static int _altered;
-        static volatile bool _rebuilding;
+        static ref int _altered => ref BotState._altered;
+        static bool _rebuilding { get => BotState._rebuilding; set => BotState._rebuilding = value; }
         // 同一格重建过还在场外 = 那格 Dijkstra 根本到不了(不是场旧了)。再建多少次都一样,
         // 而 off-field 分支直接 return,人连安全逃逸步都跑不到。每 50 帧烧 420ms 建场,永不停。
-        static (int, int) _offFieldCell = (int.MinValue, int.MinValue);
-        static int _offFieldTries;
+        static ref (int, int) _offFieldCell => ref BotState._offFieldCell;
+        static ref int _offFieldTries => ref BotState._offFieldTries;
         static void QueueField(int gx, int gy, int latencyRequest = 0)
         {
             int generation = ++_fieldGeneration;
@@ -202,26 +274,30 @@ namespace TerraBlind
                 }
         }
 
-        static System.Threading.Tasks.Task<bool> fieldJob;
+        static ref System.Threading.Tasks.Task<bool> fieldJob => ref BotState.fieldJob;
         internal static bool ComputingRoute => Active && (fieldJob is { IsCompleted: false } || TrapEscape.Computing);
-        static int _fieldGeneration;
+        static ref int _fieldGeneration => ref BotState._fieldGeneration;
         internal static bool FieldReady => fieldJob is { IsCompletedSuccessfully: true, Result: true };
-        internal static ulong LastDrivenTick { get; private set; }
-        static long _startedAt;
-        static bool _startupWalkReported, _startupSegment;
-        static bool _openSurfaceFailed;
+        internal static ulong LastDrivenTick { get => BotState.LastDrivenTick; private set => BotState.LastDrivenTick = value; }
+        static ref long _startedAt => ref BotState._startedAt;
+        static ref bool _startupWalkReported => ref BotState._startupWalkReported;
+        static ref bool _startupSegment => ref BotState._startupSegment;
+        static ref bool _openSurfaceFailed => ref BotState._openSurfaceFailed;
         static bool PrefersOpenSurface(int startY, int goalY)
             => !_openSurfaceFailed && _mode == Mode.Reach && startY <= Main.worldSurface && goalY <= Main.worldSurface;
-        static (Vector2 Position, Vector2 Velocity, int Terrain, int Mobility, long Policy)? _noStartupPath;
-        static Vector2 _attemptStart;
-        static int _attemptTerrain, _noProgressSteps;
-        static uint _lastEdgeEvasionRevision;
-        static Vector2? _unsupportedPlacementOrigin;
-        static bool _failureRecoveryPending, _failureRecoveryTried, _cycleEscapePending;
-        static string _settlingRecoveryReason;
-        static long _cycleEscapeStartedAt;
+        static ref (Vector2 Position, Vector2 Velocity, int Terrain, int Mobility, long Policy)? _noStartupPath => ref BotState._noStartupPath;
+        static ref Vector2 _attemptStart => ref BotState._attemptStart;
+        static ref int _attemptTerrain => ref BotState._attemptTerrain;
+        static ref int _noProgressSteps => ref BotState._noProgressSteps;
+        static ref uint _lastEdgeEvasionRevision => ref BotState._lastEdgeEvasionRevision;
+        static ref Vector2? _unsupportedPlacementOrigin => ref BotState._unsupportedPlacementOrigin;
+        static ref bool _failureRecoveryPending => ref BotState._failureRecoveryPending;
+        static ref bool _failureRecoveryTried => ref BotState._failureRecoveryTried;
+        static ref bool _cycleEscapePending => ref BotState._cycleEscapePending;
+        static ref string _settlingRecoveryReason => ref BotState._settlingRecoveryReason;
+        static ref long _cycleEscapeStartedAt => ref BotState._cycleEscapeStartedAt;
         const double LocalRecoveryBudgetSeconds = 1.5;
-        static long _failureRecoveryStartedAt;
+        static ref long _failureRecoveryStartedAt => ref BotState._failureRecoveryStartedAt;
 
         static int TerrainStamp(Player player)
             => TerrainStamp(((int)(player.Center.X / 16f), (int)(player.Center.Y / 16f)));

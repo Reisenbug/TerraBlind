@@ -18,20 +18,38 @@ namespace TerraBlind
 			public bool Anchor;   // 拐角补的那一格,不是线本身
 		}
 
-		private static List<Cell> _plan = new List<Cell>();
-		private static int _idx;
-		private static string _item = "";
-		private static int _frames, _cellFrames;
-		private static bool _running;
+		sealed class ActorState
+		{
+		    public List<Cell> _plan = new List<Cell>();
+		    public int _idx;
+		    public string _item = "";
+		    public int _frames;
+		    public int _cellFrames;
+		    public bool _running;
+		    public int _skips;
+		    public string Outcome = "idle";
+		    public string Reason = "";
+		    public int Placed;
+		}
+
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		private static ref List<Cell> _plan => ref BotState._plan;
+		private static ref int _idx => ref BotState._idx;
+		private static ref string _item => ref BotState._item;
+		private static ref int _frames => ref BotState._frames;
+		private static ref int _cellFrames => ref BotState._cellFrames;
+		private static ref bool _running => ref BotState._running;
 
 		private const int MaxCellFrames = 240;
 		private const int MaxSkips = 4;
-		private static int _skips;
+		private static ref int _skips => ref BotState._skips;
 
 		public static bool IsRunning => _running;
-		public static string Outcome = "idle";
-		public static string Reason = "";
-		public static int Placed;
+		public static ref string Outcome => ref BotState.Outcome;
+		public static ref string Reason => ref BotState.Reason;
+		public static ref int Placed => ref BotState.Placed;
 		public static IReadOnlyList<Cell> Plan => _plan;
 		public static int Index => _idx;
 

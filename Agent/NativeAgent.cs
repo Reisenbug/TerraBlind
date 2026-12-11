@@ -24,11 +24,10 @@ public class NativeAgent : ModSystem
     static readonly ConcurrentQueue<Action> FrameQueue = new();
     static readonly ConcurrentQueue<Action> WorldFrameQueue = new();
     static NativeAgent _instance;
-    static Player hostedActor;
     sealed record HostedNote(string From, string Name, string Text);
     sealed record InstructionAction(string Name, string Description, string Receipt, Func<JsonObject> Apply,
         bool CanPlanNext = false, bool KeepPlanning = false);
-    readonly Queue<(Player Actor, string Text)> hostedTasks = new();
+    readonly ConcurrentDictionary<Player, NativeAgent> hostedSessions = new();
     sealed class InstructionRace
     {
         public readonly CancellationTokenSource Request = new();
@@ -41,7 +40,6 @@ public class NativeAgent : ModSystem
 
     readonly Dictionary<Player, InstructionRace> instructionDecisions = new();
     InstructionRace _pendingRace;
-    readonly Dictionary<Player, AgentConversation> hostedConversations = new();
     readonly Dictionary<string, Queue<HostedNote>> hostedInboxes = new();
     readonly Dictionary<string, Queue<string>> pausedHostedTasks = new();
     string hostedIntent;
@@ -77,29 +75,30 @@ public class NativeAgent : ModSystem
     ulong _preparationTick;
     string preparingActionAttempt;
     Action _finishPotion;
-    internal static JsonArray ParallelReceipts => _instance?._parallel.Receipts() ?? new JsonArray();
-    internal static (JsonObject Receipt, long At) LatestParallelReceipt => _instance?._parallel.LatestReceipt ?? default;
-    internal static string InventoryDecisionIssue => _instance?._inventoryDecisionIssue;
-    internal static Task IdleReaction => _instance?._idleReaction ?? Task.CompletedTask;
-    internal static JsonObject GoalState => _instance?._codex?.GoalState;
+    static NativeAgent Current => _instance?.Session(TaskActor);
+    internal static JsonArray ParallelReceipts => Current?._parallel.Receipts() ?? new JsonArray();
+    internal static (JsonObject Receipt, long At) LatestParallelReceipt => Current?._parallel.LatestReceipt ?? default;
+    internal static string InventoryDecisionIssue => Current?._inventoryDecisionIssue;
+    internal static Task IdleReaction => Current?._idleReaction ?? Task.CompletedTask;
+    internal static JsonObject GoalState => Current?._codex?.GoalState;
     internal static bool ContinuousGoalActive => GoalState?["native"]?["status"]?.ToString() is string status
         ? status == "active"
-        : Processing && _instance?._goalOptions?["resume_previous"]?.GetValue<bool>() == true;
+        : Processing && Current?._goalOptions?["resume_previous"]?.GetValue<bool>() == true;
     DateTime _lastFeedback;
     DateTime _lastWatch;
     readonly HashSet<(int X, int Y)> tracedNearbyChests = new();
     JsonArray _schemas;
     readonly ConcurrentQueue<string> _combatMessages = new();
     readonly ConcurrentQueue<string> _policyMessages = new();
-    internal static bool CombatMessagesPending => _instance?._combatMessages.IsEmpty == false;
+    internal static bool CombatMessagesPending => Current?._combatMessages.IsEmpty == false;
     internal static JsonArray TakeCombatMessages()
     {
         var messages = new JsonArray();
-        if (_instance != null)
-            while (_instance._combatMessages.TryDequeue(out string message)) messages.Add(message);
+        if (Current is { } session)
+            while (session._combatMessages.TryDequeue(out string message)) messages.Add(message);
         return messages;
     }
-    static string status = "idle";
+    string status = "idle";
     internal const string GoalFailureReviewPolicy = """
         const reportedFailures=new Set();
         const bounded=(value,limit)=>JSON.stringify(value??null).length<=limit ? value : undefined;
@@ -181,16 +180,17 @@ public class NativeAgent : ModSystem
     {
         get
         {
+            string status = Current?.status ?? "idle";
             if (status != "waiting for decision") return status;
             string tool = AgentTools.ControlSession.PrimaryActive ? AgentTools.ControlSession.Tool : AgentTools.Actions.PrimaryTool;
             return tool == null ? status : "running " + tool;
         }
-        private set => status = value;
+        private set { if (Current is { } session) session.status = value; }
     }
-    internal static bool Processing => _instance?._running?.IsCompleted == false
-        && _instance._cancel?.IsCancellationRequested == false && _instance._answer == null;
-    internal static bool WorkPending => _instance?._pending != null || Processing;
-    internal static string ModelPhase => _instance?.modelPhase ?? "local";
+    bool IsProcessing => _running?.IsCompleted == false && _cancel?.IsCancellationRequested == false && _answer == null;
+    internal static bool Processing => Current?.IsProcessing == true;
+    internal static bool WorkPending => Current?._pending != null || Processing;
+    internal static string ModelPhase => Current?.modelPhase ?? "local";
     internal static bool AwaitingDecision => Processing && ModelPhase == "awaiting_model";
     internal static Func<TimeSpan> FrozenTime = () => TimeSpan.Zero;
     internal static int WorldWaiters;
@@ -234,46 +234,66 @@ public class NativeAgent : ModSystem
 
     bool HostedLaneBusy => _pending != null || _running?.IsCompleted == false || !_idleReaction.IsCompleted
         || AgentTools.Actions.HasActive || AgentTools.ControlSession.Active
-        || RecedingNav.Active || PvpDuel.Active || !MainQueue.IsEmpty;
+        || RecedingNav.Active || PvpDuel.Active;
 
-    internal static bool CanControlHostedActor => HostedBot.Player == null || hostedActor == Main.LocalPlayer;
-    internal static Player TaskActor => HostedAgentContext.Actor ?? hostedActor;
-    internal static bool IsDamageSubject(Player player) => hostedActor == null
-        ? ReferenceEquals(Main.LocalPlayer, player) : ReferenceEquals(hostedActor, player);
-    internal static Player DefaultHostedTarget => HostedBot.Piloting ? HostedBot.ViewedPlayer : hostedActor ?? HostedBot.Player;
+    NativeAgent Session(Player player) => player == null ? this : hostedSessions.GetValueOrDefault(player);
+
+    NativeAgent GetOrCreateSession(Player player)
+    {
+        if (player == null) return this;
+        return hostedSessions.GetOrAdd(player, _ => new NativeAgent
+        {
+            _http = _http, _system = _system, _schemas = _schemas,
+            _conversation = new AgentConversation(_http)
+        });
+    }
+
+    internal static bool CanControlHostedActor => HostedBot.Player == null || HostedAgentContext.Actor == Main.LocalPlayer;
+    internal static Player TaskActor => HostedAgentContext.IsSet ? HostedAgentContext.Actor : DefaultHostedTarget;
+    internal static bool IsDamageSubject(Player player) => HostedBot.Player == null
+        ? ReferenceEquals(Main.LocalPlayer, player) : HostedBot.GetPlayer(player.whoAmI) == player;
+    internal static Player DefaultHostedTarget => HostedBot.ViewedPlayer ?? HostedBot.Player;
     internal static string HostedStatus(Player player)
     {
-        if (player == hostedActor && Status != "idle") return Status;
-        if (_instance?.hostedTasks.Any(task => task.Actor == player) == true) return "queued";
+        if (_instance?.Session(player)?.status is { } status && status != "idle")
+        {
+            if (status != "waiting for decision") return status;
+            using var context = new HostedAgentContext(player);
+            return Status;
+        }
         return HasPausedHostedWork(player) ? "paused" : "idle";
     }
 
     internal static bool HasPausedHostedWork(Player player) => HostedBot.Identity(player) is { } id
         && _instance?.pausedHostedTasks.ContainsKey(id) == true;
 
-    internal static bool CanPauseHostedWork(Player player) => _instance is { } self && HostedBot.Identity(player) != null
-        && ((player == hostedActor && self.ResumableHostedInstruction() != null)
-            || self.hostedTasks.Any(task => task.Actor == player));
+    internal static bool CanPauseHostedWork(Player player)
+    {
+        if (HostedBot.Identity(player) == null || _instance?.Session(player) is not { } session) return false;
+        using var context = new HostedAgentContext(player);
+        return session.ResumableHostedInstruction() != null;
+    }
 
     internal static bool PauseHostedWork(Player player)
     {
         if (_instance is not { } self || HostedBot.Identity(player) is not { } id) return false;
-        string current = player == hostedActor ? self.ResumableHostedInstruction() : null;
+        var session = self.Session(player);
+        if (session == null) return false;
+        using var context = new HostedAgentContext(player);
+        string current = session.ResumableHostedInstruction();
+        if (current == null) return false;
         var paused = new Queue<string>();
-        if (current != null) paused.Enqueue(current);
-        foreach (var task in self.hostedTasks.Where(task => task.Actor == player)) paused.Enqueue(task.Text);
-        if (paused.Count == 0) return false;
+        paused.Enqueue(current);
         if (self.pausedHostedTasks.TryGetValue(id, out var previous))
             foreach (string text in previous) paused.Enqueue(text);
         self.pausedHostedTasks[id] = paused;
-        self.RemoveQueuedTasks(player);
-        if (current != null)
-            HostedBot.RunAsActor(player, () =>
-            {
-                self.SaveGoalDag();
-                self.Cancel();
-                self.hostedIntent = null;
-            });
+        self.CancelInstructionRace(player);
+        HostedBot.RunAsActor(player, () =>
+        {
+            session.SaveGoalDag();
+            session.Cancel();
+            session.hostedIntent = null;
+        });
         return true;
     }
 
@@ -281,7 +301,7 @@ public class NativeAgent : ModSystem
     {
         if (hostedIntent == null || !(_pending != null
             || _running?.IsCompleted == false && _cancel?.IsCancellationRequested == false
-            || AgentTools.Actions.HasActive || PvpDuel.Active || Status is "paused" or "needs_repair"))
+            || AgentTools.Actions.HasActive || PvpDuel.Active || status is "paused" or "needs_repair"))
             return null;
         return _goalOptions != null && _pending == null && _codex != null ? "/goal resume" : hostedIntent;
     }
@@ -291,7 +311,7 @@ public class NativeAgent : ModSystem
         var self = _instance;
         if (self == null || HostedBot.Player == null && self.HostedLaneBusy) return null;
         var player = HostedBot.Spawn();
-        if (player != null && hostedActor == null) self.SwitchHostedActor(player);
+        if (player != null) self.GetOrCreateSession(player);
         if (player != null) HostedBot.PilotByDefault(player);
         return player;
     }
@@ -300,42 +320,27 @@ public class NativeAgent : ModSystem
     {
         var self = _instance;
         if (self == null || HostedBot.GetPlayer(player.whoAmI) != player) return "missing";
-        if (hostedActor == player && self.HostedLaneBusy) return "busy";
+        using var context = new HostedAgentContext(player);
+        var session = self.Session(player);
         string id = HostedBot.Identity(player);
         string result = "drops_full";
         HostedBot.RunAsActor(player, () =>
         {
             if (!HostedBot.Remove(player, dropItems)) return;
-            self.hostedConversations.Remove(player);
+            session?.Cancel(releaseInputs: false);
+            session?.CloseCodex();
+            self.hostedSessions.TryRemove(player, out _);
             self.hostedInboxes.Remove(id);
             self.pausedHostedTasks.Remove(id);
-            self.RemoveQueuedTasks(player);
-            if (hostedActor == player) self.SwitchHostedActor(HostedBot.Player);
+            self.CancelInstructionRace(player);
             result = "removed";
         });
         return result;
     }
 
-    void SwitchHostedActor(Player player)
+    void CancelInstructionRace(Player player)
     {
-        if (hostedActor == player) return;
-        HostedBot.RunAsActor(hostedActor, () => { Cancel(); AgentTools.Stop(); CloseCodex(); });
-        _goalOptions = null;
-        hostedIntent = null;
-        if (player == null) _conversation = new AgentConversation(_http);
-        else if (!hostedConversations.TryGetValue(player, out _conversation))
-            hostedConversations.Add(player, _conversation = new AgentConversation(_http));
-        hostedActor = player;
-        AgentTools.LastDamage = AgentTools.LastProjectileDamage = AgentTools.LastDeath = null;
-    }
-
-    void RemoveQueuedTasks(Player player)
-    {
-        for (int i = hostedTasks.Count; i > 0; i--)
-        {
-            var task = hostedTasks.Dequeue();
-            if (task.Actor != player) hostedTasks.Enqueue(task);
-        }
+        if (instructionDecisions.Remove(player, out var race)) race.Request.Cancel();
     }
 
     public static void Submit(string text) => Submit(DefaultHostedTarget, text);
@@ -357,12 +362,12 @@ public class NativeAgent : ModSystem
 
     bool SavePausedExploration()
     {
-        if (HostedBot.Identity(hostedActor) is not { } id) return false;
+        if (HostedBot.Identity(HostedAgentContext.Actor) is not { } id || _instance is not { } host) return false;
         var paused = new Queue<string>();
         paused.Enqueue(ExploreCommand);
-        if (pausedHostedTasks.TryGetValue(id, out var previous))
+        if (host.pausedHostedTasks.TryGetValue(id, out var previous))
             foreach (string task in previous) paused.Enqueue(task);
-        pausedHostedTasks[id] = paused;
+        host.pausedHostedTasks[id] = paused;
         hostedIntent = null;
         return true;
     }
@@ -372,7 +377,7 @@ public class NativeAgent : ModSystem
         var self = _instance;
         if (self == null) return;
         if (player != null && HostedBot.GetPlayer(player.whoAmI) != player) return;
-        if (player != null && self.instructionDecisions.Remove(player, out var pending)) pending.Request.Cancel();
+        if (player != null) self.CancelInstructionRace(player);
         if (player != null && text.Trim() is "stop" or "停止")
         {
             self.StopHostedInstruction(player);
@@ -394,16 +399,17 @@ public class NativeAgent : ModSystem
             if (!text.StartsWith("/goal ", StringComparison.Ordinal) && !text.StartsWith("goal ", StringComparison.Ordinal)
                 && !text.EndsWith(HostedResumeNote, StringComparison.Ordinal)) text += HostedResumeNote;
         }
+        var session = self.GetOrCreateSession(player);
         if (!resume && player != null && Config.I.AgentEnabled && Main.netMode == NetmodeID.SinglePlayer
             && !string.IsNullOrWhiteSpace(text) && text.Length <= 400 && !text.TrimStart().StartsWith("/", StringComparison.Ordinal)
             && !text.StartsWith("goal ", StringComparison.Ordinal) && text.Trim() != "status"
-            && !(player == hostedActor && self._answer != null))
+            && session._answer == null)
         {
             var backend = DecisionBackend.Select();
             if (!string.IsNullOrWhiteSpace(backend.Key))
             {
                 var choices = new JsonObject { ["agent"] = "No offered action safely addresses an immediate request. Let the normal agent handle the message." };
-                foreach (var action in self.AvailableInstructionActions(player, text))
+                foreach (var action in session.AvailableInstructionActions(player, text))
                 {
                     choices[action.Name] = action.Description;
                     if (action.CanPlanNext)
@@ -417,14 +423,14 @@ public class NativeAgent : ModSystem
                     ["bot_above_world_surface"] = player.Bottom.Y / 16 <= Main.worldSurface,
                     ["human_distance_tiles"] = Microsoft.Xna.Framework.Vector2.Distance(player.Center, Main.LocalPlayer.Center) / 16
                 };
-                var decision = new InstructionRace(self.CanStartInstructionMovement(player));
+                var decision = new InstructionRace(session.CanStartInstructionMovement(player));
                 if (decision.Parallel)
                 {
                     self.DispatchInstruction(player, text);
-                    self._pendingRace = decision;
+                    session._pendingRace = decision;
                 }
                 self.instructionDecisions.Add(player, decision);
-                _ = self.DecideHostedInstruction(player, text, backend, facts, choices, decision);
+                _ = session.DecideHostedInstruction(player, text, backend, facts, choices, decision);
                 return;
             }
         }
@@ -433,30 +439,17 @@ public class NativeAgent : ModSystem
 
     void DispatchInstruction(Player player, string text)
     {
-        if (player != null && player != hostedActor)
-        {
-            if (text.Trim() == "status")
-            {
-                AgentPanel.Record(player.whoAmI, false, HostedStatus(player));
-                return;
-            }
-            if (HostedLaneBusy || hostedTasks.Count > 0)
-            {
-                hostedTasks.Enqueue((player, text));
-                AgentPanel.Record(player.whoAmI, false, "Queued while another bot is working.");
-                return;
-            }
-            SwitchHostedActor(player);
-        }
         HostedBot.RunAsActor(player, () => SubmitForActor(text));
     }
 
     void StopHostedInstruction(Player player)
     {
-        RemoveQueuedTasks(player);
-        if (HostedBot.Identity(player) is { } id) pausedHostedTasks.Remove(id);
-        if (player == hostedActor)
-            HostedBot.RunAsActor(player, () => { Cancel(); hostedIntent = null; });
+        var host = _instance;
+        if (host == null || player == null) return;
+        host.CancelInstructionRace(player);
+        if (HostedBot.Identity(player) is { } id) host.pausedHostedTasks.Remove(id);
+        if (host.Session(player) is { } session)
+            HostedBot.RunAsActor(player, () => { session.Cancel(); session.hostedIntent = null; });
     }
 
     IEnumerable<InstructionAction> AvailableInstructionActions(Player player, string text, bool planning = false, CancellationToken? planner = null)
@@ -468,7 +461,7 @@ public class NativeAgent : ModSystem
         if (active || paused)
             yield return new("stop", "The player explicitly asks to abandon this bot's current or suspended work now. Discard that work and release control.",
                 "Stopped.", () => { StopHostedInstruction(player); return new JsonObject { ["status"] = "stopped" }; },
-                CanPlanNext: player == hostedActor);
+                CanPlanNext: true);
         if (active)
             yield return new("pause", "The player asks this bot to pause or wait in place for now and keep its current instruction for later.",
                 "Paused.", () => PauseHostedWork(player) ? new JsonObject { ["status"] = "paused" } : null);
@@ -531,62 +524,72 @@ public class NativeAgent : ModSystem
         {
             bool canceled = request.IsCancellationRequested;
             request.Dispose();
-            if (!instructionDecisions.TryGetValue(player, out var current) || current != race) return;
-            instructionDecisions.Remove(player);
+            var host = _instance;
+            if (host == null || !host.instructionDecisions.TryGetValue(player, out var current) || current != race) return;
+            host.instructionDecisions.Remove(player);
             if (canceled || Main.gameMenu || !Config.I.AgentEnabled || HostedBot.GetPlayer(player.whoAmI) != player) return;
-            DiagLog.Write($"[agent-instruction-decision] actor={player.whoAmI} choice={choice ?? "agent"} elapsed_ms={clock.ElapsedMilliseconds}");
-            const string thenAgent = "_then_agent";
-            bool needsPlan = choice?.EndsWith(thenAgent, StringComparison.Ordinal) == true;
-            string name = needsPlan ? choice[..^thenAgent.Length] : choice;
-            JsonObject receipt = null;
-            InstructionAction action = null;
-            lock (race)
-            {
-                bool plannerRunning = race.Planner is { IsCancellationRequested: false } token && _cancel?.Token == token
-                    && _running?.IsCompleted == false && hostedActor == player;
-                if (race.Parallel && (race.AgentCommitted || !plannerRunning && _pendingRace != race))
-                {
-                    if (choice is not (null or "agent"))
-                        DiagLog.Write($"[agent-instruction-decision] ignored={choice} agent_committed={race.AgentCommitted}");
-                    return;
-                }
-                if (choice != null && choices.ContainsKey(choice))
-                    action = AvailableInstructionActions(player, text, race.Parallel, race.Planner).FirstOrDefault(candidate => candidate.Name == name
-                        && (!needsPlan || candidate.CanPlanNext));
-                if (action != null)
-                {
-                    needsPlan |= action.KeepPlanning;
-                    if (race.Parallel && !needsPlan) Cancel();
-                    receipt = action.Apply();
-                }
-            }
-            if (receipt == null)
-            {
-                if (!race.Parallel) DispatchInstruction(player, text);
-                return;
-            }
-            AgentPanel.Record(player.whoAmI, false, action.Receipt ?? receipt["status"]?.ToString());
-            if (needsPlan)
-            {
-                if (race.Planner.HasValue)
-                {
-                    DiagLog.Write($"[agent-instruction-decision] parallel_action={name} handle={receipt["handle"]}");
-                    return;
-                }
-                _goalOptions = null;
-                hostedIntent = text;
-                _pending = text + "\n首个动作已提交。保留仍在运行的动作，立即用 task_plan 登记后续步骤；"
-                    + "为可准备的后续步骤写脚本，用 action_queue 续接。按实际游戏状态验证首个动作的成果。"
-                    + "\n动作回执：" + new JsonObject { ["action"] = name, ["receipt"] = receipt }.ToJsonString();
-                if (receipt["handle"] != null) _instructionHandoff = _pending;
-            }
+            HostedBot.RunAsActor(player, () => ApplyInstructionChoice(player, text, choices, race, choice, clock.ElapsedMilliseconds));
         });
     }
 
+    void ApplyInstructionChoice(Player player, string text, JsonObject choices, InstructionRace race, string choice, long elapsed)
+    {
+        DiagLog.Write($"[agent-instruction-decision] actor={player.whoAmI} choice={choice ?? "agent"} elapsed_ms={elapsed}");
+        const string thenAgent = "_then_agent";
+        bool needsPlan = choice?.EndsWith(thenAgent, StringComparison.Ordinal) == true;
+        string name = needsPlan ? choice[..^thenAgent.Length] : choice;
+        JsonObject receipt = null;
+        InstructionAction action = null;
+        lock (race)
+        {
+            bool plannerRunning = race.Planner is { IsCancellationRequested: false } token && _cancel?.Token == token
+                && _running?.IsCompleted == false;
+            if (race.Parallel && (race.AgentCommitted || !plannerRunning && _pendingRace != race))
+            {
+                if (choice is not (null or "agent"))
+                    DiagLog.Write($"[agent-instruction-decision] ignored={choice} agent_committed={race.AgentCommitted}");
+                return;
+            }
+            if (choice != null && choices.ContainsKey(choice))
+                action = AvailableInstructionActions(player, text, race.Parallel, race.Planner).FirstOrDefault(candidate => candidate.Name == name
+                    && (!needsPlan || candidate.CanPlanNext));
+            if (action != null)
+            {
+                needsPlan |= action.KeepPlanning;
+                if (race.Parallel && !needsPlan) Cancel();
+                receipt = action.Apply();
+            }
+        }
+        if (receipt == null)
+        {
+            if (!race.Parallel) DispatchInstruction(player, text);
+            return;
+        }
+        AgentPanel.Record(player.whoAmI, false, action.Receipt ?? receipt["status"]?.ToString());
+        if (needsPlan)
+        {
+            if (race.Planner.HasValue)
+            {
+                DiagLog.Write($"[agent-instruction-decision] parallel_action={name} handle={receipt["handle"]}");
+                return;
+            }
+            _goalOptions = null;
+            hostedIntent = text;
+            _pending = text + "\n首个动作已提交。保留仍在运行的动作，立即用 task_plan 登记后续步骤；"
+                + "为可准备的后续步骤写脚本，用 action_queue 续接。按实际游戏状态验证首个动作的成果。"
+                + "\n动作回执：" + new JsonObject { ["action"] = name, ["receipt"] = receipt }.ToJsonString();
+            if (receipt["handle"] != null) _instructionHandoff = _pending;
+        }
+    }
+
     bool CanStartInstructionMovement(Player player, bool planning = false)
-        => (planning || !HostedLaneBusy) && hostedTasks.Count == 0
+    {
+        using var context = new HostedAgentContext(player);
+        return (planning || !HostedLaneBusy)
             && !AgentTools.Actions.HasActive && !AgentTools.ControlSession.Active && !RecedingNav.Active && !PvpDuel.Active && !Manual.On
-            && !(HostedBot.Piloting && HostedBot.ViewedPlayer == player) && !player.dead && !Main.LocalPlayer.dead;
+            && !(HostedBot.Piloting && HostedBot.ViewedPlayer == player) && !player.dead
+            && (HostedBot.IsActor || !Main.LocalPlayer.dead);
+    }
 
     static bool CommitsFirstAction(string tool, JsonObject args)
     {
@@ -611,7 +614,6 @@ public class NativeAgent : ModSystem
 
     JsonObject StartInstructionAction(Player player, string instruction, string tool, Func<JsonObject> buildArgs, CancellationToken? planner)
     {
-        SwitchHostedActor(player);
         JsonObject receipt = null;
         HostedBot.RunAsActor(player, () =>
         {
@@ -683,16 +685,17 @@ public class NativeAgent : ModSystem
         if (self == null) return "";
         var work = new JsonObject();
         foreach (string id in self.hostedInboxes.Keys.Concat(self.pausedHostedTasks.Keys)
-            .Concat(self.hostedTasks.Select(task => HostedBot.Identity(task.Actor)))
-            .Append(HostedBot.Identity(hostedActor)).Where(id => id != null).Distinct())
+            .Concat(self.hostedSessions.Keys.Select(HostedBot.Identity)).Where(id => id != null).Distinct())
         {
             var notes = new JsonArray();
             if (self.hostedInboxes.TryGetValue(id, out var inbox))
                 foreach (var note in inbox) notes.Add(new JsonObject { ["from"] = note.From, ["name"] = note.Name, ["text"] = note.Text });
             var tasks = new JsonArray();
-            if (HostedBot.Identity(hostedActor) == id && self.ResumableHostedInstruction() is { } current)
-                tasks.Add(current);
-            foreach (var task in self.hostedTasks.Where(task => HostedBot.Identity(task.Actor) == id)) tasks.Add(task.Text);
+            if (HostedBot.GetPlayer(id) is { } player && self.Session(player) is { } session)
+            {
+                using var context = new HostedAgentContext(player);
+                if (session.ResumableHostedInstruction() is { } current) tasks.Add(current);
+            }
             if (self.pausedHostedTasks.TryGetValue(id, out var paused))
                 foreach (string task in paused) tasks.Add(task);
             if (notes.Count != 0 || tasks.Count != 0) work[id] = new JsonObject { ["inbox"] = notes, ["tasks"] = tasks };
@@ -718,7 +721,7 @@ public class NativeAgent : ModSystem
     {
         if (!AgentNetwork.CanAutomate) { AgentChat.Say("Use /ai <player> task <instruction> to contact the AI player."); return; }
         if (!Config.I.AgentEnabled) { AgentChat.Say("The built-in agent is disabled."); return; }
-        var self = _instance;
+        var self = Current;
         if (self == null) return;
         if (string.IsNullOrWhiteSpace(text)) { AgentChat.Say("Enter an instruction."); return; }
         if (text.Trim() is "stop" or "停止") { self.Cancel(); self.hostedIntent = null; AgentChat.Say("Stopped."); return; }
@@ -821,20 +824,23 @@ public class NativeAgent : ModSystem
     internal static void Progress(string text, string status, bool visible = true)
     {
         Status = status;
-        if (_instance != null) _instance._lastFeedback = DateTime.UtcNow;
+        if (Current is { } session) session._lastFeedback = DateTime.UtcNow;
         DiagLog.Write("[agent] " + status + " " + text);
         if (visible) AgentChat.Say(text);
     }
 
-    void Cancel()
+    void Cancel(bool releaseInputs = true)
     {
         _pending = null;
         _pendingRace = null;
         _instructionHandoff = null;
         bool stopActions = _running != null && !_running.IsCompleted && _cancel?.IsCancellationRequested == false;
         _cancel?.Cancel();
-        if (_finishPotion != null && ItemUseCoordinator.IsActive) ItemUseCoordinator.Stop();
-        _finishPotion?.Invoke();
+        if (releaseInputs)
+        {
+            if (_finishPotion != null && ItemUseCoordinator.IsActive) ItemUseCoordinator.Stop();
+            _finishPotion?.Invoke();
+        }
         _finishPotion = null;
         _parallel.Reset();
         _inventoryActor = null;
@@ -849,15 +855,27 @@ public class NativeAgent : ModSystem
                 catch (Exception error) { DiagLog.Write("[agent] goal pause failed: " + error.Message); }
             });
         }
-        if (stopActions || PvpDuel.Active || AgentTools.Actions.HasActive || AgentTools.HasBossControlOverride) AgentTools.Stop();
+        if (releaseInputs && (stopActions || PvpDuel.Active || AgentTools.Actions.HasActive || AgentTools.HasBossControlOverride))
+            AgentTools.Stop();
         while (_combatMessages.TryDequeue(out _)) { }
         while (_policyMessages.TryDequeue(out _)) { }
         _answer?.TrySetCanceled(); _answer = null;
         Status = "idle";
     }
 
-    public static void Stop() => HostedBot.RunAsActor(hostedActor, () => _instance?.Cancel());
-    internal static void RunAsTaskActor(Action action) => HostedBot.RunAsActor(hostedActor, action);
+    public static void Stop() => HostedBot.RunAsActor(TaskActor, () => Current?.Cancel());
+
+    internal static void RunForTaskActors(Action action)
+    {
+        if (_instance is not { } host || host.hostedSessions.IsEmpty)
+        {
+            HostedBot.RunAsActor(TaskActor, action);
+            return;
+        }
+        foreach (var player in host.hostedSessions.Keys)
+            if (HostedBot.GetPlayer(player.whoAmI) == player)
+                HostedBot.RunAsActor(player, action);
+    }
 
     void CloseCodex()
     {
@@ -872,15 +890,32 @@ public class NativeAgent : ModSystem
         if (InputLabWorld.Active) return;
         if (!Main.gameMenu && Main.netMode == NetmodeID.SinglePlayer && HostedBot.Player != null)
             AgentTools.ObserveTeammateTrail(Main.LocalPlayer);
-        if (hostedActor == null && HostedBot.Player != null)
-            SwitchHostedActor(HostedBot.Player);
-        if (hostedTasks.Count > 0 && !HostedLaneBusy && Config.I.AgentEnabled)
+        UpdateSessions(worldAdvanced: true);
+    }
+
+    void UpdateSessions(bool worldAdvanced)
+    {
+        if (Main.dedServ) return;
+        if (Config.I.AgentEnabled && (HostedBot.Player != null || AgentNetwork.CanAutomate))
         {
-            var next = hostedTasks.Dequeue();
-            SwitchHostedActor(next.Actor);
-            HostedBot.RunAsActor(next.Actor, () => SubmitForActor(next.Text));
+            int frameWaiters = FrameQueue.Count;
+            for (int i = 0; i < frameWaiters && FrameQueue.TryDequeue(out var waiter); i++) waiter();
+            if (worldAdvanced)
+            {
+                int worldWaiters = WorldFrameQueue.Count;
+                for (int i = 0; i < worldWaiters && WorldFrameQueue.TryDequeue(out var waiter); i++) waiter();
+            }
+            int mainActions = MainQueue.Count;
+            for (int i = 0; i < mainActions && MainQueue.TryDequeue(out var action); i++) action();
         }
-        RunAsTaskActor(() => UpdateAgent(true));
+        if (HostedBot.Player == null)
+        {
+            UpdateAgent(worldAdvanced);
+            return;
+        }
+        foreach (var entry in hostedSessions.ToArray())
+            if (HostedBot.GetPlayer(entry.Key.whoAmI) == entry.Key)
+                HostedBot.RunAsActor(entry.Key, () => entry.Value.UpdateAgent(worldAdvanced));
     }
 
     void RecordActionFrame(bool goalRunning)
@@ -1616,7 +1651,7 @@ public class NativeAgent : ModSystem
 
     public override void UpdateUI(Microsoft.Xna.Framework.GameTime gameTime)
     {
-        if (Main.gamePaused) HostedBot.RunAsActor(hostedActor, () => UpdateAgent(false));
+        if (Main.gamePaused) UpdateSessions(worldAdvanced: false);
     }
 
     void UpdateAgent(bool worldAdvanced)
@@ -1628,14 +1663,6 @@ public class NativeAgent : ModSystem
             CloseCodex();
             return;
         }
-        int frameWaiters = FrameQueue.Count;
-        for (int i = 0; i < frameWaiters && FrameQueue.TryDequeue(out var waiter); i++) waiter();
-        if (worldAdvanced)
-        {
-            int worldWaiters = WorldFrameQueue.Count;
-            for (int i = 0; i < worldWaiters && WorldFrameQueue.TryDequeue(out var waiter); i++) waiter();
-        }
-        while (MainQueue.TryDequeue(out var action)) action();
         if (worldAdvanced && !Main.gameMenu)
         {
             var player = Main.LocalPlayer;
@@ -2021,7 +2048,7 @@ public class NativeAgent : ModSystem
 
     static void EnqueueActorUpdate(ConcurrentQueue<Action> queue, Action action, Action detached = null)
     {
-        var actor = HostedAgentContext.Actor;
+        var actor = TaskActor;
         queue.Enqueue(actor == null ? action : () =>
         {
             if (HostedBot.GetPlayer(actor.whoAmI) == actor) HostedBot.RunAsActor(actor, action);
@@ -2072,10 +2099,11 @@ public class NativeAgent : ModSystem
     {
         Task<string> answer = await OnMain(() =>
         {
-            _instance._answer = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var session = Current;
+            session._answer = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             Status = "waiting for answer";
             AgentChat.Say(question, attention: true);
-            return _instance._answer.Task;
+            return session._answer.Task;
         }, token);
         return await answer.WaitAsync(token);
     }
@@ -2091,6 +2119,8 @@ public class NativeAgent : ModSystem
 
     public override void OnWorldUnload()
     {
+        RetireHostedSessions();
+        using var context = new HostedAgentContext(null);
         ExplorationOpportunities.Reset();
         foreach (var request in instructionDecisions.Values) request.Request.Cancel();
         instructionDecisions.Clear();
@@ -2098,10 +2128,7 @@ public class NativeAgent : ModSystem
         SaveGoalDag();
         Cancel();
         tracedNearbyChests.Clear();
-        hostedActor = null;
-        hostedTasks.Clear();
         hostedInboxes.Clear();
-        hostedConversations.Clear();
         pausedHostedTasks.Clear();
         hostedIntent = null;
         AgentTools.ClearTaskPolicy(true);
@@ -2126,6 +2153,8 @@ public class NativeAgent : ModSystem
 
     public override void Unload()
     {
+        RetireHostedSessions();
+        using var context = new HostedAgentContext(null);
         foreach (var request in instructionDecisions.Values) request.Request.Cancel();
         instructionDecisions.Clear();
         _scriptWarmup?.Cancel();
@@ -2136,19 +2165,39 @@ public class NativeAgent : ModSystem
         _instance = null;
         while (MainQueue.TryDequeue(out _)) { }
     }
+
+    void RetireHostedSessions()
+    {
+        foreach (var entry in hostedSessions.ToArray())
+        {
+            using var context = new HostedAgentContext(entry.Key);
+            if (HostedBot.GetPlayer(entry.Key.whoAmI) == entry.Key)
+                HostedBot.RunAsActor(entry.Key, () =>
+                {
+                    entry.Value.SaveGoalDag();
+                    entry.Value.Cancel();
+                });
+            else entry.Value.Cancel(releaseInputs: false);
+            entry.Value.CloseCodex();
+        }
+        hostedSessions.Clear();
+    }
 }
 
 internal sealed class HostedAgentContext : IDisposable
 {
-    static readonly AsyncLocal<Player> current = new();
-    readonly Player previous;
+    static readonly AsyncLocal<HostedAgentContext> current = new();
+    readonly HostedAgentContext previous;
+    readonly Player actor;
 
-    internal static Player Actor => current.Value;
+    internal static Player Actor => current.Value?.actor;
+    internal static bool IsSet => current.Value != null;
 
     internal HostedAgentContext(Player actor)
     {
+        this.actor = actor;
         previous = current.Value;
-        current.Value = actor;
+        current.Value = this;
     }
 
     public void Dispose() => current.Value = previous;
@@ -2248,7 +2297,15 @@ internal sealed class ParallelAgentWork
 
 public static class AgentPermissions
 {
-    static bool dodge = true, attack = true;
+    sealed class Permissions
+    {
+        public bool Dodge = true, Attack = true;
+    }
+
+    static readonly HostedAgentState<Permissions> actors = new();
+    static Permissions Current => actors.For(NativeAgent.TaskActor);
+    static ref bool dodge => ref Current.Dodge;
+    static ref bool attack => ref Current.Attack;
     public static bool CanDodge(bool delegated = false) => dodge && AgentTools.ControlAllows(ControlBehavior.Dodge, ControlChannels.Movement, delegated);
     public static bool CanAttack(bool delegated = false) => attack && AgentTools.ControlAllows(ControlBehavior.Attack, ControlChannels.ItemUse, delegated);
     public static bool Dodge { get => CanDodge(); set => dodge = value; }

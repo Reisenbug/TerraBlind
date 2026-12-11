@@ -6,12 +6,25 @@ namespace TerraBlind
 {
     public class WalkCoordinator : ModSystem
     {
-        private static readonly object _lock = new object();
-        private static bool _active = false;
-        private static bool _dirRight = true;
-        private static float _extraTiles = 2f;
-        private static int _extraFrames = 0;
-        private static bool _foundEdge = false;
+        sealed class ActorState
+        {
+            public readonly object _lock = new object();
+            public bool _active = false;
+            public bool _dirRight = true;
+            public float _extraTiles = 2f;
+            public int _extraFrames = 0;
+            public bool _foundEdge = false;
+        }
+
+        static readonly HostedAgentState<ActorState> actorStates = new();
+        static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+        private static object _lock => BotState._lock;
+        private static ref bool _active => ref BotState._active;
+        private static ref bool _dirRight => ref BotState._dirRight;
+        private static ref float _extraTiles => ref BotState._extraTiles;
+        private static ref int _extraFrames => ref BotState._extraFrames;
+        private static ref bool _foundEdge => ref BotState._foundEdge;
 
         public static bool IsActive { get { lock (_lock) { return _active; } } }
         public static bool Done { get { lock (_lock) { return !_active && _foundEdge; } } }

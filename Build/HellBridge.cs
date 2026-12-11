@@ -12,22 +12,50 @@ namespace TerraBlind
 	public static class HellBridge
 	{
 		private enum Ph { Idle, Down, LayFar, LayNear, House, Done }
-		private static Ph _ph = Ph.Idle;
+		sealed class ActorState
+		{
+		    public Ph _ph = Ph.Idle;
+		    public string _item = "";
+		    public int _dir = 1;
+		    public int _deckY;
+		    public int _startX;
+		    public int _houseX;
+		    public int _houseY;
+		    public int _workI;
+		    public int _workX;
+		    public int _workY;
+		    public int _frames;
+		    public int _laid;
+		    public string _lastBlock = "";
+		    public System.Collections.Generic.List<(int x, int y)> _line;
+		    public int _visTick;
+		    public string Outcome = "idle";
+		    public string Reason = "";
+		}
 
-		private static string _item = "";
-		private static int _dir = 1;
-		private static int _deckY, _startX;
-		private static int _houseX, _houseY;
-		private static int _workI, _workX, _workY;
-		private static int _frames;
-		private static int _laid;        // 累计铺了多少格(跨换料)
-		private static string _lastBlock = "";
-		private static System.Collections.Generic.List<(int x, int y)> _line;
-		private static int _visTick;
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		private static ref Ph _ph => ref BotState._ph;
+
+		private static ref string _item => ref BotState._item;
+		private static ref int _dir => ref BotState._dir;
+		private static ref int _deckY => ref BotState._deckY;
+		private static ref int _startX => ref BotState._startX;
+		private static ref int _houseX => ref BotState._houseX;
+		private static ref int _houseY => ref BotState._houseY;
+		private static ref int _workI => ref BotState._workI;
+		private static ref int _workX => ref BotState._workX;
+		private static ref int _workY => ref BotState._workY;
+		private static ref int _frames => ref BotState._frames;
+		private static ref int _laid => ref BotState._laid;        // 累计铺了多少格(跨换料)
+		private static ref string _lastBlock => ref BotState._lastBlock;
+		private static ref System.Collections.Generic.List<(int x, int y)> _line => ref BotState._line;
+		private static ref int _visTick => ref BotState._visTick;
 
 		public static bool IsRunning => _ph != Ph.Idle && _ph != Ph.Done;
-		public static string Outcome = "idle";
-		public static string Reason = "";
+		public static ref string Outcome => ref BotState.Outcome;
+		public static ref string Reason => ref BotState.Reason;
 
 		// 桥面要用【方块】不是平台:平台踩得住但雷管停不住。会掉的沙子类不行(TileID.Sets.Falling),
 		// 剩下的实心方块都行,背包里挑数量最多的那摞。

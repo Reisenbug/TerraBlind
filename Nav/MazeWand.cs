@@ -163,8 +163,20 @@ namespace TerraBlind
         // 后台线程动 p.inventory 会和主线程撞车。IsBackground 判的是线程池属性,不是这个语义。
         public static bool OnMainThread => System.Threading.Thread.CurrentThread.ManagedThreadId == _mainThreadId;
 
-        static (int gx, int gy) _cachedGoal = (int.MinValue, int.MinValue);
-        static Dictionary<(int, int), int> _cachedField;
+        sealed class ActorState
+        {
+            public (int gx, int gy) _cachedGoal = (int.MinValue, int.MinValue);
+            public Dictionary<(int, int), int> _cachedField;
+            public (int gx, int gy) _prevGoal = (int.MinValue, int.MinValue);
+            public Dictionary<(int, int), int> _prevField;
+            public long _controlRevision = -1;
+        }
+
+        static readonly HostedAgentState<ActorState> actorStates = new();
+        static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+        static ref (int gx, int gy) _cachedGoal => ref BotState._cachedGoal;
+        static ref Dictionary<(int, int), int> _cachedField => ref BotState._cachedField;
         sealed class CostField((int power, float swingFrames) miningTool, bool dry = false) : Dictionary<(int, int), int>
         {
             internal readonly (int power, float swingFrames) MiningTool = miningTool;
@@ -184,9 +196,9 @@ namespace TerraBlind
         }
         // 第二个槽:同时有两个目标是活的(receding 朝承诺点、执行器问真目标)。单槽的话两边互相驱逐,
         // 每二十帧就在主线程重建一次 500ms 的场,永远停不下来。
-        static (int gx, int gy) _prevGoal = (int.MinValue, int.MinValue);
-        static Dictionary<(int, int), int> _prevField;
-        static long _controlRevision = -1;
+        static ref (int gx, int gy) _prevGoal => ref BotState._prevGoal;
+        static ref Dictionary<(int, int), int> _prevField => ref BotState._prevField;
+        static ref long _controlRevision => ref BotState._controlRevision;
 
         static void RefreshControlRevision()
         {

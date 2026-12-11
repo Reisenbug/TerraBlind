@@ -9,21 +9,39 @@ namespace TerraBlind
 	// planner (unlike the legacy NavCoordinator direction explore which used old pathing).
 	public class ExploreCoordinator : ModSystem
 	{
-		private static volatile bool _active;
-		private static int _sign;
-		private static int _failStreak;
-		private static string _failCode;
-		private static bool _dispatched;          // a leg is currently being executed by StateSpacePlanner
+		sealed class ActorState
+		{
+		    public volatile bool _active;
+		    public int _sign;
+		    public int _failStreak;
+		    public string _failCode;
+		    public bool _dispatched;
+		    public volatile System.Threading.Tasks.Task _bgTask;
+		    public volatile StateSpacePlanner.SSResult _bgResult;
+		    public int _bgFromCx;
+		    public int _bgFromCy;
+		    public bool _bgLaunched;
+		}
+
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		private static bool _active { get => BotState._active; set => BotState._active = value; }
+		private static ref int _sign => ref BotState._sign;
+		private static ref int _failStreak => ref BotState._failStreak;
+		private static ref string _failCode => ref BotState._failCode;
+		private static ref bool _dispatched => ref BotState._dispatched;          // a leg is currently being executed by StateSpacePlanner
 
 		// LOOKAHEAD: while the current leg walks, a background thread plans the NEXT leg from the current leg's
 		// PREDICTED landing. On arrival, if the prediction matched reality the cached plan dispatches with zero
 		// stop-and-replan stall (the stall the user saw at odd terrain). Mismatch / not-ready → fall back to
 		// planning fresh from the real position. Re-entrancy (PlanCtx) makes the background Plan safe to run
 		// concurrently with the foreground executor's own distField.
-		private static volatile System.Threading.Tasks.Task _bgTask;
-		private static volatile StateSpacePlanner.SSResult _bgResult;   // set by the bg thread when its Plan finishes
-		private static int _bgFromCx, _bgFromCy;   // the predicted landing cell the bg plan started from (for validation)
-		private static bool _bgLaunched;           // a bg plan was kicked off for the in-flight leg
+		private static System.Threading.Tasks.Task _bgTask { get => BotState._bgTask; set => BotState._bgTask = value; }
+		private static StateSpacePlanner.SSResult _bgResult { get => BotState._bgResult; set => BotState._bgResult = value; }   // set by the bg thread when its Plan finishes
+		private static ref int _bgFromCx => ref BotState._bgFromCx;
+		private static ref int _bgFromCy => ref BotState._bgFromCy;   // the predicted landing cell the bg plan started from (for validation)
+		private static ref bool _bgLaunched => ref BotState._bgLaunched;           // a bg plan was kicked off for the in-flight leg
 		private const int LandMatchTol = 2;        // predicted vs real landing within this many cells → cache is valid
 
 		// goal-selection values copied from the legacy PathPlanner.Plan(sign) (which picked good surface goals).

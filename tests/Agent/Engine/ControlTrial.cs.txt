@@ -2798,7 +2798,8 @@ public sealed class ControlTrial : ModSystem
         Task<bool> Order(Player player, string text) => OnMain(() =>
         {
             string id = $"#{player.whoAmI}";
-            new AgentChatCommand().Action(null, "/tb " + id + " " + text, new[] { id, text });
+            string instruction = text == "resume" ? text : "/ " + text;
+            new AgentChatCommand().Action(null, "/tb " + id + " " + instruction, new[] { id, instruction });
             return true;
         });
         async Task<(HttpListenerContext Request, JsonArray Messages)> Receive()
@@ -2831,18 +2832,35 @@ public sealed class ControlTrial : ModSystem
         var first = await Receive();
         Check(Input(first.Messages).Contains("First bot") && Input(first.Messages).Contains(b.name), "first command or peer roster was missing");
         await Order(b, "Second bot, read your inbox and reply.");
-        await Reply(first.Request, $"return tool('bot_message',{{operation:'send',player_id:{b.whoAmI},text:'Bridge is ready'}});");
-        var sent = await Receive();
-        Check(Receipt(sent.Messages)["ok"]?.GetValue<bool>() == true, "first bot could not send a message");
-        await Reply(sent.Request);
         var second = await Receive();
-        Check(Input(second.Messages).Contains("Second bot"), "queued command did not switch to the second bot");
+        Check(Input(second.Messages).Contains("Second bot") && !second.Messages.Any(message =>
+            message["role"]?.ToString() == "user" && message["content"]?.ToString().Contains("First bot,") == true),
+            "second bot was blocked by the first or inherited its dialogue");
+        var origins = await OnMain(() => (First: a.Center.X, Second: b.Center.X, Human: human.Center.X));
+        await Reply(first.Request, $"const sent=tool('bot_message',{{operation:'send',player_id:{b.whoAmI},text:'Take the east side'}});"
+            + "const movement=tool('act',{steps:[{keys:['left'],until:{frames:27}}]}); return {sent,movement};");
+        var unread = typeof(NativeAgent).GetMethod("HostedUnread", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+        for (int frame = 0; frame < 30 && !await OnMain(() => (int)unread.Invoke(null, new object[] { b }) > 0); frame++)
+            await DelayFrames(1);
         await Reply(second.Request, "const inbox=tool('bot_message',{operation:'read'});"
-            + $"const ack=tool('bot_message',{{operation:'send',player_id:{a.whoAmI},text:'Received'}}); return {{inbox,ack}};");
-        var response = await Receive();
+            + "if (!inbox.messages.some(note=>note.text==='Take the east side')) return {inbox,error:'missing assignment'};"
+            + "const movement=tool('act',{steps:[{keys:['right'],until:{frames:27}}]});"
+            + $"const ack=tool('bot_message',{{operation:'send',player_id:{a.whoAmI},text:'Received'}}); return {{movement,inbox,ack}};");
+        int overlaps = 0;
+        for (int frame = 0; frame < 55; frame++)
+        {
+            await DelayFrames(1);
+            if (await OnMain(() => a.velocity.X < -.1f && b.velocity.X > .1f)) overlaps++;
+        }
+        var one = await Receive();
+        var two = await Receive();
+        var sent = Input(one.Messages).Contains("First bot") ? one : two;
+        var response = Input(one.Messages).Contains("Second bot") ? one : two;
+        Check(Receipt(sent.Messages)["sent"]["ok"]?.GetValue<bool>() == true, "first bot could not send a message");
+        await Reply(sent.Request);
         var report = Receipt(response.Messages);
         Check(report["inbox"]["messages"].AsArray().Single()["from"].GetValue<int>() == a.whoAmI
-            && report["inbox"]["messages"][0]["text"].ToString() == "Bridge is ready"
+            && report["inbox"]["messages"][0]["text"].ToString() == "Take the east side"
             && report["ack"]["ok"].GetValue<bool>(), "second bot inbox or reply was wrong");
         await Reply(response.Request);
         await Order(a, "First bot, read the reply.");
@@ -2853,7 +2871,54 @@ public sealed class ControlTrial : ModSystem
             && Receipt(result.Messages)["messages"][0]["text"].ToString() == "Received", "first bot did not receive the reply");
         await Reply(result.Request);
         await DelayFrames(12);
-        Console.WriteLine($"HOSTED_GROUP_MESSAGES_PASS first={a.whoAmI} second={b.whoAmI} queued_command=true round_trip=true");
+        Console.WriteLine($"HOSTED_GROUP_MESSAGES_PASS first={a.whoAmI} second={b.whoAmI} parallel_requests=true round_trip=true simultaneous_motion_samples={overlaps} first_px={motion.First:F1} second_px={motion.Second:F1} human_px={motion.Human:F1}");
+
+        var navigation = await OnMain(() => (West: (int)(origins.First / 16) - 5,
+            East: (int)(origins.First / 16) + 5, Y: (int)((human.Bottom.Y - 1) / 16)));
+        Task Navigate(HttpListenerContext request, int x) =>
+            Reply(request, $"return tool('nav_to',{{x:{x},y:{navigation.Y},mode:'stand'}});");
+        await Order(a, "Navigation A, head east.");
+        await Order(b, "Navigation B, head west.");
+        var navOne = await Receive();
+        var navTwo = await Receive();
+        var aRequest = Input(navOne.Messages).Contains("Navigation A") ? navOne : navTwo;
+        var bRequest = Input(navOne.Messages).Contains("Navigation B") ? navOne : navTwo;
+        await Navigate(aRequest.Request, navigation.East);
+        await Navigate(bRequest.Request, navigation.West);
+        var runAs = typeof(HostedBot).GetMethod("RunAsActor", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic,
+            null, new[] { typeof(Player), typeof(Action) }, null);
+        bool RouteActive(Player player)
+        {
+            bool active = false;
+            runAs.Invoke(null, new object[] { player, (Action)(() => active = RecedingNav.Active) });
+            return active;
+        }
+        bool parallelRoutes = false;
+        for (int frame = 0; frame < 90 && !parallelRoutes; frame++)
+        {
+            await DelayFrames(1);
+            parallelRoutes = await OnMain(() => RouteActive(a) && RouteActive(b));
+        }
+        Check(parallelRoutes, "both bots never owned their own navigation route at the same time");
+        var pause = typeof(NativeAgent).GetMethod("PauseHostedWork", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+        Check(await OnMain(() => (bool)pause.Invoke(null, new object[] { a }) && !RouteActive(a) && RouteActive(b)),
+            "pausing the first bot did not leave the second bot's route active");
+        var west = await Receive();
+        Check(Input(west.Messages).Contains("Navigation B")
+            && await OnMain(() => Math.Abs(b.Center.X / 16 - navigation.West - .5) < 2),
+            "second bot did not reach its own destination after the first paused");
+        await Reply(west.Request);
+        await Order(a, "resume");
+        var resumed = await Receive();
+        Check(Input(resumed.Messages).Contains("Navigation A") && Input(resumed.Messages).Contains("Resuming"),
+            "resume did not restore the first bot's own instruction");
+        await Navigate(resumed.Request, navigation.East);
+        var east = await Receive();
+        Check(await OnMain(() => Math.Abs(a.Center.X / 16 - navigation.East - .5) < 2),
+            "first bot did not reach its own destination after resume");
+        await Reply(east.Request);
+        await DelayFrames(15);
+        Console.WriteLine("HOSTED_GROUP_NAVIGATION_PASS parallel_routes=true pause_isolated=true resumed_destination=true");
 
         await OnMain(() =>
         {
@@ -2877,12 +2942,33 @@ public sealed class ControlTrial : ModSystem
             }) });
             b.bank4.item[0] = new Item(ItemID.Emerald, 9);
             human.bank.item[0] = new Item(ItemID.Emerald, 10);
+            Config.I.TypeSafeKey = "";
+            Lighting.Mode = Terraria.Graphics.Light.LightMode.Retro;
+            Main.musicVolume = 0;
             var world = Main.item.Take(Main.maxItems).ToArray();
             for (int i = 0; i < world.Length; i++) Main.item[i] = new Item(ItemID.DirtBlock) { active = true };
             try
             {
-                Check(RemoveHosted(a, dropItems: true) == "drops_full" && a.active && a.bank4.item[3].stack == 6,
-                    "full world caused a partial removal");
+            var ground = (from x in Enumerable.Range(Main.spawnTileX - 200, 400)
+                          from y in Enumerable.Range(Math.Max(12, Main.spawnTileY - 40), 88)
+                          where WorldGen.InWorld(x, y, 15)
+                          where Enumerable.Range(x - 6, 13).All(column => WorldGen.SolidTile(column, y)
+                              && Enumerable.Range(y - 4, 4).All(row => !WorldGen.SolidTile(column, row)
+                                  && Main.tile[column, row].LiquidAmount == 0))
+                          orderby Math.Abs(x - Main.spawnTileX) + Math.Abs(y - Main.spawnTileY)
+                          select new Point(x, y)).FirstOrDefault();
+            Check(ground != Point.Zero, "could not find natural open ground for concurrent movement");
+            foreach (var player in new[] { first, second, owner })
+            {
+                float x = (ground.X + (player == owner ? 3 : 0)) * 16 + 8;
+                player.Bottom = new Vector2(x, ground.Y * 16);
+                player.velocity = Vector2.Zero;
+                player.fallStart = ground.Y;
+                player.AddBuff(BuffID.Shine, 36000);
+            }
+                string removal = RemoveHosted(a, dropItems: true);
+                Check(removal == "drops_full" && a.active && a.bank4.item[3].stack == 6,
+                    "full world did not safely deny removal: " + removal);
             }
             finally { Array.Copy(world, Main.item, world.Length); }
             int prefix = a.inventory[4].prefix;
@@ -2934,6 +3020,10 @@ public sealed class ControlTrial : ModSystem
         Check(await OnMain(() => HostedBot.Piloting && !Main.playerInventory)
             && inventory["inventory_open"]?.GetValue<bool>() == true, "new bot did not start in control view with its own inventory");
         await Click("add");
+        var motion = await OnMain(() => (First: origins.First - a.Center.X, Second: b.Center.X - origins.Second,
+            Human: Math.Abs(human.Center.X - origins.Human)));
+        Check(overlaps > 0 && motion.First > 12 && motion.Second > 12 && motion.Human < 1,
+            $"physical controls overlapped incorrectly: shared frames={overlaps} movement={motion}");
         var first = await OnMain(() => HostedBot.Player);
         await Click("previous");
         await Click("remove");

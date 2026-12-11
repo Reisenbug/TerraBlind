@@ -6,17 +6,34 @@ namespace TerraBlind
 {
     public class JumpCoordinator : ModSystem
     {
-        private static readonly object _lock = new object();
-        private static bool _active = false;
-        private static bool _dirRight = true;
-        private static float _launchX = 0f;
-        private static float _targetX = 0f;
-        private static bool _jumped = false;
-        private static int _jumpFramesLeft = 0;
-        private static bool _replayMode = false;
+        sealed class ActorState
+        {
+            public readonly object _lock = new object();
+            public bool _active = false;
+            public bool _dirRight = true;
+            public float _launchX = 0f;
+            public float _targetX = 0f;
+            public bool _jumped = false;
+            public int _jumpFramesLeft = 0;
+            public bool _replayMode = false;
+            public int PredictedLandWx = -1;
+            public int PredictedLandWy = -1;
+        }
 
-        public static int PredictedLandWx = -1;
-        public static int PredictedLandWy = -1;
+        static readonly HostedAgentState<ActorState> actorStates = new();
+        static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+        private static object _lock => BotState._lock;
+        private static ref bool _active => ref BotState._active;
+        private static ref bool _dirRight => ref BotState._dirRight;
+        private static ref float _launchX => ref BotState._launchX;
+        private static ref float _targetX => ref BotState._targetX;
+        private static ref bool _jumped => ref BotState._jumped;
+        private static ref int _jumpFramesLeft => ref BotState._jumpFramesLeft;
+        private static ref bool _replayMode => ref BotState._replayMode;
+
+        public static ref int PredictedLandWx => ref BotState.PredictedLandWx;
+        public static ref int PredictedLandWy => ref BotState.PredictedLandWy;
 
         public static bool IsActive { get { lock (_lock) { return _active; } } }
 

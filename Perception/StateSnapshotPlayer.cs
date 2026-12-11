@@ -21,32 +21,59 @@ namespace TerraBlind
 		private int _jumpFramesLeft;
 		private int _autoJumpCooldown;
 		private float _prevVy;
-		private static int _bridgeStartTick;   // 测铺路用时:开工那一帧,铺完报一次
-		public static bool JumpPlaceEnabled = false;
-		static bool _uiBlocking;
-		static uint _uiBlockFrom;
-		public static bool WalkTraceEnabled = false;
+		sealed class ActorState
+		{
+		    public int _bridgeStartTick;
+		    public bool JumpPlaceEnabled = false;
+		    public bool _uiBlocking;
+		    public uint _uiBlockFrom;
+		    public bool WalkTraceEnabled = false;
+		    public volatile SiteResult _site;
+		    public (int x, int y)? _pendingHouse;
+		    public int _houseNavTries;
+		    public uint _grabTickedAt;
+		    public bool _hellHouseStarted;
+		    public (int x, int y)? _pendingStand;
+		    public System.Collections.Generic.List<(int x, int y)> _pendingDeck;
+		    public int _deckFrom;
+		    public bool _wofAfterDeck;
+		    public HellConstruction _hellConstruction;
+		    public HellConstruction _pausedConstruction;
+		    public string HellRecoveryFailure;
+		    public bool HellConstructionResumed;
+		    public int _deckStarve;
+		}
+
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		private static ref int _bridgeStartTick => ref BotState._bridgeStartTick;   // 测铺路用时:开工那一帧,铺完报一次
+		public static ref bool JumpPlaceEnabled => ref BotState.JumpPlaceEnabled;
+		static ref bool _uiBlocking => ref BotState._uiBlocking;
+		static ref uint _uiBlockFrom => ref BotState._uiBlockFrom;
+		public static ref bool WalkTraceEnabled => ref BotState.WalkTraceEnabled;
 		private bool _jumpPlaceFired;
 		// 后台扫房址的结果。画图和 nav 都只能在主线程碰,所以后台只放结论,下一帧再消费。
 		private class SiteResult { public bool Got; public int Bx, By, Scanned, Fx, Fy; }
-		private static volatile SiteResult _site;
+		private static SiteResult _site { get => BotState._site; set => BotState._site = value; }
 		// H 选好的房址:nav 走完就在这儿开工。站位由 HouseBuilder.Ph.Lift 自己对齐,不要求按键时站对。
-		private static (int x, int y)? _pendingHouse;
-		private static int _houseNavTries;
+		private static ref (int x, int y)? _pendingHouse => ref BotState._pendingHouse;
+		private static ref int _houseNavTries => ref BotState._houseNavTries;
 		// [ 测试:导航到桥起点之后,把那一格弄成放得出方块的(四周全空就先造个锚)
 		// 放完第一格之后要站上去的那一格(桥面),站位是它上面一行
-		private static uint _grabTickedAt;
-		private static bool _hellHouseStarted;
-		private static (int x, int y)? _pendingStand;
-		private static System.Collections.Generic.List<(int x, int y)> _pendingDeck;
-		private static int _deckFrom;   // 房子沿线挪过之后,桥要从房子右端接着铺
-		private static bool _wofAfterDeck;   // 桥铺完接着走肉山那一套
+		private static ref uint _grabTickedAt => ref BotState._grabTickedAt;
+		private static ref bool _hellHouseStarted => ref BotState._hellHouseStarted;
+		private static ref (int x, int y)? _pendingStand => ref BotState._pendingStand;
+		private static ref System.Collections.Generic.List<(int x, int y)> _pendingDeck => ref BotState._pendingDeck;
+		private static ref int _deckFrom => ref BotState._deckFrom;   // 房子沿线挪过之后,桥要从房子右端接着铺
+		private static ref bool _wofAfterDeck => ref BotState._wofAfterDeck;   // 桥铺完接着走肉山那一套
 		internal sealed record HellConstruction(List<(int x, int y)> Line, int DeckFrom, int Direction, string Phase,
 			bool Replanned = false, int? DeckCursor = null, (int x, int y)? RecoveryFooting = null);
-		private static HellConstruction _hellConstruction, _pausedConstruction;
-		internal static string HellRecoveryFailure { get; private set; }
-		internal static bool HellConstructionResumed { get; private set; }
-		private static int _deckStarve;      // 铺桥期间 DeckBuilder.Tick 连着几帧没轮到
+		private static ref HellConstruction _hellConstruction => ref BotState._hellConstruction;
+		private static ref HellConstruction _pausedConstruction => ref BotState._pausedConstruction;
+		internal static string HellRecoveryFailure { get => BotState.HellRecoveryFailure; private set => BotState.HellRecoveryFailure = value; }
+		internal static bool HellConstructionResumed { get => BotState.HellConstructionResumed; private set => BotState.HellConstructionResumed = value; }
+		private static ref int _deckStarve => ref BotState._deckStarve;      // 铺桥期间 DeckBuilder.Tick 连着几帧没轮到
 
 		public override void ProcessTriggers(Terraria.GameInput.TriggersSet triggersSet)
 		{

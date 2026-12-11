@@ -27,15 +27,58 @@ namespace TerraBlind
 			FixStruct, FixCraft, Fix, Reclaim, Done
 		}
 
-		private static Ph _ph = Ph.Idle;
-		private static int _dir = 1;
-		private static int _x0, _ay;              // 房子矩形的左下角(选址给的)
-		private static int _floorRow;             // 地板实际所在行
-		private static int _rooms = 1;
-		private static int _waited, _hopTries, _liftTries, _liftBefore;
-		private static int _roomIdx;              // 正在处理第几间(支柱/铺墙都按间走)
-		private static int _roofRow;              // python: roof_row = 上到柱顶后实际站位的 cy+1
-		private static int _torchWx, _torchWy;
+		sealed class ActorState
+		{
+		    public Ph _ph = Ph.Idle;
+		    public int _dir = 1;
+		    public int _x0;
+		    public int _ay;
+		    public int _floorRow;
+		    public int _rooms = 1;
+		    public int _waited;
+		    public int _hopTries;
+		    public int _liftTries;
+		    public int _liftBefore;
+		    public int _roomIdx;
+		    public int _roofRow;
+		    public int _torchWx;
+		    public int _torchWy;
+		    public Ph _retryPh = Ph.Idle;
+		    public int _retryN;
+		    public bool _liftColumnApproach;
+		    public string Outcome = "idle";
+		    public string Reason = "";
+		    public readonly List<(int wx, int wy, int item)> _fixList = new();
+		    public readonly List<(int wx, int wy)> _fixTiles = new();
+		    public readonly List<(int wx, int wy)> _fixWalls = new();
+		    public readonly List<(int wx, int wy)> _fixDig = new();
+		    public readonly List<(int wx, int wy)> _clearList = new();
+		    public int _fixTileIdx;
+		    public int _digTries;
+		    public bool _fixTried;
+		    public int _fixRounds;
+		    public int _fixStall;
+		    public int _lastLack;
+		    public int _reclaimTries;
+		}
+
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		private static ref Ph _ph => ref BotState._ph;
+		private static ref int _dir => ref BotState._dir;
+		private static ref int _x0 => ref BotState._x0;
+		private static ref int _ay => ref BotState._ay;              // 房子矩形的左下角(选址给的)
+		private static ref int _floorRow => ref BotState._floorRow;             // 地板实际所在行
+		private static ref int _rooms => ref BotState._rooms;
+		private static ref int _waited => ref BotState._waited;
+		private static ref int _hopTries => ref BotState._hopTries;
+		private static ref int _liftTries => ref BotState._liftTries;
+		private static ref int _liftBefore => ref BotState._liftBefore;
+		private static ref int _roomIdx => ref BotState._roomIdx;              // 正在处理第几间(支柱/铺墙都按间走)
+		private static ref int _roofRow => ref BotState._roofRow;              // python: roof_row = 上到柱顶后实际站位的 cy+1
+		private static ref int _torchWx => ref BotState._torchWx;
+		private static ref int _torchWy => ref BotState._torchWy;
 		// 房间内的一格,用来给 NPC 指派住房(moveRoom 要房间【里面】的坐标,火把那格正好)
 		public static int TorchWx => _torchWx;
 		public static int TorchWy => _torchWy;
@@ -88,8 +131,8 @@ namespace TerraBlind
 		public const int SupportH = 8;            // 支柱高 (H_SUP):顶到屋顶【下面】一行,9 会和屋顶撞在同一行
 		private const int MaxHopTries = 12;
 		private const int MaxRetry = 3;           // 同一相位的原语失败重试几次
-		private static Ph _retryPh = Ph.Idle;
-		private static int _retryN;
+		private static ref Ph _retryPh => ref BotState._retryPh;
+		private static ref int _retryN => ref BotState._retryN;
 
 		// 原语没做成【不等于房子失败】。原语内部已经走过 unstick 栈了(Stuck→Unstick.Handle),
 		// 栈放弃才回到这儿。世界已经被栈改过(补了料/挖开了/让了位),同一步第二次往往就成。
@@ -109,12 +152,12 @@ namespace TerraBlind
 			return true;
 		}
 		private const int MaxLift = 40;
-	private static bool _liftColumnApproach;
+	private static ref bool _liftColumnApproach => ref BotState._liftColumnApproach;
 		private const int StepTimeout = 60 * 120;
 
 		public static bool IsRunning => _ph != Ph.Idle && _ph != Ph.Done;
-		public static string Outcome = "idle";
-		public static string Reason = "";
+		public static ref string Outcome => ref BotState.Outcome;
+		public static ref string Reason => ref BotState.Reason;
 
 		public static int Width => RoomWidth * _rooms;         // bridge 铺几格(python: H_LEN=20)
 
@@ -835,12 +878,12 @@ namespace TerraBlind
 
 		// 完工验收:每一格都实地看过。缺什么报什么坐标。"placed=4" 是挥了四次工具,不是四张椅子落了地。
 		// 缺的家具:补的时候要知道往哪放什么,所以和文字报告分开存
-		static readonly List<(int wx, int wy, int item)> _fixList = new();
+		static List<(int wx, int wy, int item)> _fixList => BotState._fixList;
 		// 结构缺格分两类:方块类(地板/屋顶/柱子)交给 PlaceAnywhere,背景墙交给 PlaceWalls
-		static readonly List<(int wx, int wy)> _fixTiles = new();
-		static readonly List<(int wx, int wy)> _fixWalls = new();
-		static readonly List<(int wx, int wy)> _fixDig = new();   // 内腔里不该有的块,要挖掉
-		static readonly List<(int wx, int wy)> _clearList = new();  // 开工前要清掉的格(绿框范围内)
+		static List<(int wx, int wy)> _fixTiles => BotState._fixTiles;
+		static List<(int wx, int wy)> _fixWalls => BotState._fixWalls;
+		static List<(int wx, int wy)> _fixDig => BotState._fixDig;   // 内腔里不该有的块,要挖掉
+		static List<(int wx, int wy)> _clearList => BotState._clearList;  // 开工前要清掉的格(绿框范围内)
 
 		// 扫绿框:和 VisualizeBox(_x0,_ay, RoomWidth*_rooms+1, PillarH+1, dir) 画的【完全同一个矩形】。
 		// 上次写成 PillarTop.._ay 少了一行、列也没跟 _dir 走,地表 20 格宽的房子把实地挖了。
@@ -863,14 +906,16 @@ namespace TerraBlind
 			DiagLog.Write($"[house] 清场扫描 角({_x0},{_ay}) {w}x{h} dir={_dir} → {_clearList.Count} 格要清");
 		}
 
-		static int _fixTileIdx;
-		static int _digTries;
+		static ref int _fixTileIdx => ref BotState._fixTileIdx;
+		static ref int _digTries => ref BotState._digTries;
 		const int MaxDigTries = 60 * 10;   // 一格挖 10 秒还不掉,那就是挖不动
-		static bool _fixTried;   // 保留给 Start 清零用
-		static int _fixRounds, _fixStall, _lastLack;
+		static ref bool _fixTried => ref BotState._fixTried;   // 保留给 Start 清零用
+		static ref int _fixRounds => ref BotState._fixRounds;
+		static ref int _fixStall => ref BotState._fixStall;
+		static ref int _lastLack => ref BotState._lastLack;
 		const int FixRoundsMax = 12;   // 一间房最多缺几处就补几轮,给足余量
 		const int FixStallMax = 2;     // 连着两轮一处都没补上=真卡住了
-		static int _reclaimTries;
+		static ref int _reclaimTries => ref BotState._reclaimTries;
 		const int MaxReclaim = 6;
 
 		// 结构验收就这一份:所有部件都是"一条线段上每一格都得有东西"。

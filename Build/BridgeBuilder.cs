@@ -25,32 +25,66 @@ namespace TerraBlind
 	public static class BridgeBuilder
 	{
 		private enum Ph { Idle, Lay, Done }
-		private static Ph _ph = Ph.Idle;
+		sealed class ActorState
+		{
+		    public Ph _ph = Ph.Idle;
+		    public string _item = "";
+		    public int _slot = -1;
+		    public int _tileType;
+		    public bool _exactSegment;
+		    public int _dir = 1;
+		    public int _want;
+		    public int _placed;
+		    public int _already;
+		    public int _targetWx;
+		    public int _rowWy;
+		    public int _lastOriginCx;
+		    public int _walkStall;
+		    public bool _swingIssued;
+		    public int _reachStall;
+		    public int _digStall;
+		    public int _frames;
+		    public int _sinceProgress;
+		    public int _lastDone;
+		    public string Outcome = "idle";
+		    public string Reason = "";
+		}
 
-		private static string _item = "";
-		private static int _slot = -1;
-		private static int _tileType;
-		private static bool _exactSegment;
-		private static int _dir = 1;           // +1 right, -1 left
-		private static int _want, _placed, _already;
-		private static int _targetWx, _rowWy;  // cell being placed into; the row the bridge runs along
-		private static int _lastOriginCx, _walkStall;
-		private static bool _swingIssued;
-		private static int _reachStall;          // 手够不着、脚又走不动 = 真卡住了
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		private static ref Ph _ph => ref BotState._ph;
+
+		private static ref string _item => ref BotState._item;
+		private static ref int _slot => ref BotState._slot;
+		private static ref int _tileType => ref BotState._tileType;
+		private static ref bool _exactSegment => ref BotState._exactSegment;
+		private static ref int _dir => ref BotState._dir;           // +1 right, -1 left
+		private static ref int _want => ref BotState._want;
+		private static ref int _placed => ref BotState._placed;
+		private static ref int _already => ref BotState._already;
+		private static ref int _targetWx => ref BotState._targetWx;
+		private static ref int _rowWy => ref BotState._rowWy;  // cell being placed into; the row the bridge runs along
+		private static ref int _lastOriginCx => ref BotState._lastOriginCx;
+		private static ref int _walkStall => ref BotState._walkStall;
+		private static ref bool _swingIssued => ref BotState._swingIssued;
+		private static ref int _reachStall => ref BotState._reachStall;          // 手够不着、脚又走不动 = 真卡住了
 
 		private const int WalkStallLimit = 120;
-		private static int _digStall;
+		private static ref int _digStall => ref BotState._digStall;
 		private const int DigStallLimit = 60 * 20;   // 挖 20 秒还没通,那就是真过不去
 		private const int ReachStallLimit = 240;
 		// 上面那几个计数器只在【人没挪列】时才涨,人来回蹭两列就全被清零。于是整套一格
 		// 没铺也永远不超时。所以另记两笔:总帧数,和"上次铺成到现在过了多久"
-		private static int _frames, _sinceProgress, _lastDone;
+		private static ref int _frames => ref BotState._frames;
+		private static ref int _sinceProgress => ref BotState._sinceProgress;
+		private static ref int _lastDone => ref BotState._lastDone;
 		private const int MaxFrames = 60 * 120;
 		private const int NoProgressLimit = 60 * 15;
 
 		public static bool IsRunning => _ph == Ph.Lay;
-		public static string Outcome = "idle";   // idle running done no_item blocked stuck
-		public static string Reason = "";
+		public static ref string Outcome => ref BotState.Outcome;   // idle running done no_item blocked stuck
+		public static ref string Reason => ref BotState.Reason;
 		public static int Placed => _placed;
 		public static int NextWx => _targetWx;   // 停在哪一格没铺。换料续铺要从这儿接上
 		public static int RowWy => _rowWy;

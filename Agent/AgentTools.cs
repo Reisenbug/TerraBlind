@@ -16,7 +16,92 @@ namespace TerraBlind;
 
 public static partial class AgentTools
 {
-    static (int Type, int Prefix)? cursorWorldItem;
+    sealed class ActorState
+    {
+        public (int Type, int Prefix)? cursorWorldItem;
+        public RailBoost railBoost;
+        public volatile TaskPolicyInstance taskPolicy;
+        public readonly object combatPreparationGate = new();
+        public CombatPreparation combatPreparation;
+        public long combatPreparationVersion;
+        public int taskPolicyRevision;
+        public int taskPolicyEpoch;
+        public readonly HashSet<string> continuedActions = new();
+        public readonly Dictionary<string, string> recoveredActions = new();
+        public readonly Dictionary<string, int> deferredNodes = new();
+        public Task continuation = Task.CompletedTask;
+        public int executingScripts;
+        public int actionScripts;
+        public string pendingNode;
+        public (JsonObject Report, JsonObject Args, int Revision, CancellationToken Token)? recoveryReplacement;
+        public JsonObject LastContinuation;
+        public PreparedFollowup preparedFollowup;
+        public (string Attempt, bool CleanHandoff, bool RecoverableFailure) lastInlineHandoff;
+        public int uncoveredActionFrames;
+        public int consecutiveUncoveredActionFrames;
+        public int longestUncoveredActionRun;
+        public ulong? lastAuditedActionFrame;
+        public long? lastActionFrameAt;
+        public bool lastActionFrameOpening;
+        public long? actionGapStartedAt;
+        public bool actionGapOverOneSecond;
+        public bool actionGapOverBudget;
+        public int actionGapsOverOneSecond;
+        public int actionGapsOverTwoSeconds;
+        public double longestActionGapMs;
+        public long gapPreviousEnd;
+        public long gapNextReady;
+        public long gapNextDispatch;
+        public long gapNextStart;
+        public bool previousFrameComputingRoute;
+        public bool previousFrameAwaitingModel;
+        public long gapModelTicks;
+        public long gapRouteTicks;
+        public long gapMissingFrameTicks;
+        public long closedGapModelTicks;
+        public long closedGapRouteTicks;
+        public long closedGapMissingFrameTicks;
+        public double totalLongActionGapMs;
+        public readonly HashSet<(int, int)> routeChests = new();
+        public readonly Dictionary<(int, int), long> routeChestRetries = new();
+        public bool routeLootEnabled;
+        public JsonObject LastRouteLoot;
+        public JsonObject ExecutionContinuity;
+        public ulong? gapStarted;
+        public long gapTimestamp;
+        public bool gapReported;
+        public bool gapLimitExceeded;
+        public bool primaryObserved;
+        public long emptyIdleGap;
+        public readonly HashSet<(string Node, int X, int Y)> idleWalks = new();
+        public readonly HashSet<(int X, int Y)> idleCrystalAttempts = new();
+        public readonly HashSet<(string Node, int Health, int Inventory)> idleCrystalUses = new();
+        public ulong nextIdleCrystalScan;
+        public JsonObject LastDamage;
+        public JsonObject LastProjectileDamage;
+        public JsonObject LastDeath;
+        public JsonObject LastContactEscape;
+        public JsonObject LastAutomaticHeal;
+        public bool ContactEscapeActive;
+        public bool AllowTaskRecall = true;
+        public (bool Attack, bool Dodge, float Reserve)? bossBefore;
+        public bool? requestedBossControl;
+        public (long Invocation, bool? Requested, bool Attack, bool Dodge, bool AutoDodge, bool AutoAttack)? scriptBossOverride;
+        public (int Actor, string Node, string Notes)? bossTactics;
+        public (int Boss, int Weapon, ulong Since, bool Reported)? bossAttackBlocked;
+        public readonly Dictionary<string, int> Tracking = new();
+        public readonly Dictionary<string, HashSet<int>> PreparationMaterials = new();
+        public int WorldFramesRequired;
+        public int QueriesInFlight;
+        public readonly object idleInputGate = new();
+        public TaskCompletionSource<bool> idleInput;
+        public int pendingPrimaryActions;
+    }
+
+    static readonly HostedAgentState<ActorState> actorStates = new();
+    static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+    static ref (int Type, int Prefix)? cursorWorldItem => ref BotState.cursorWorldItem;
     internal static bool CursorWorldInput => cursorWorldItem is { } expected && Main.playerInventory
         && !Main.mouseItem.IsAir && Main.mouseItem.type == expected.Type && Main.mouseItem.prefix == expected.Prefix;
     internal static bool AutonomyActive => NativeAgent.Processing || Actions.HasPrimaryControl || ControlSession.Active
@@ -34,7 +119,7 @@ public static partial class AgentTools
         internal float BeforeSpeed { get; } = beforeSpeed;
         internal ulong Started { get; } = started;
     }
-    static RailBoost railBoost;
+    static ref RailBoost railBoost => ref BotState.railBoost;
 
     internal static void ApplyRailBoost(Player player)
     {
@@ -119,13 +204,14 @@ public static partial class AgentTools
             if (Reactions == null) Finish(); else Reactions.Retire(Finish);
         }
     }
-    static volatile TaskPolicyInstance taskPolicy;
+    static TaskPolicyInstance taskPolicy { get => BotState.taskPolicy; set => BotState.taskPolicy = value; }
     sealed record CombatPreparation(string Key, CancellationTokenSource Lifetime, Task<JsonObject> Work, AgentScript.Reactions Owner);
-    static readonly object combatPreparationGate = new();
-    static CombatPreparation combatPreparation;
-    static long combatPreparationVersion;
+    static object combatPreparationGate => BotState.combatPreparationGate;
+    static ref CombatPreparation combatPreparation => ref BotState.combatPreparation;
+    static ref long combatPreparationVersion => ref BotState.combatPreparationVersion;
     internal static ScriptDecisionChannels DecisionChannels => Execution.Decisions;
-    static int taskPolicyRevision, taskPolicyEpoch;
+    static ref int taskPolicyRevision => ref BotState.taskPolicyRevision;
+    static ref int taskPolicyEpoch => ref BotState.taskPolicyEpoch;
     internal static bool TaskPolicyKeepsAlive
         => taskPolicy is { KeepAlive: true, Reactions: { Active: true } reactions } && reactions.Has("tick");
 
@@ -418,40 +504,51 @@ public static partial class AgentTools
     static ActorExecution Execution => executions.For(NativeAgent.TaskActor);
     internal static AgentTaskPlan Plan => Execution.Plan;
     internal static Dictionary<string, ScriptProgress> Workflows => Execution.Workflows;
-    static readonly HashSet<string> continuedActions = new();
-    static readonly Dictionary<string, string> recoveredActions = new();
-    static readonly Dictionary<string, int> deferredNodes = new();
-    static Task continuation = Task.CompletedTask;
-    static int executingScripts;
-    static int actionScripts;
+    static HashSet<string> continuedActions => BotState.continuedActions;
+    static Dictionary<string, string> recoveredActions => BotState.recoveredActions;
+    static Dictionary<string, int> deferredNodes => BotState.deferredNodes;
+    static ref Task continuation => ref BotState.continuation;
+    static ref int executingScripts => ref BotState.executingScripts;
+    static ref int actionScripts => ref BotState.actionScripts;
     internal static bool HasRunningScriptOrAction => Actions.HasActive || ControlSession.PrimaryActive
         || !continuation.IsCompleted || Volatile.Read(ref executingScripts) > 0;
     static readonly AsyncLocal<(string Id, ScriptProgress Progress)?> recoveryContext = new();
     static readonly AsyncLocal<bool> preparedDispatch = new();
-    static string pendingNode;
-    static (JsonObject Report, JsonObject Args, int Revision, CancellationToken Token)? recoveryReplacement;
-    internal static JsonObject LastContinuation;
+    static ref string pendingNode => ref BotState.pendingNode;
+    static ref (JsonObject Report, JsonObject Args, int Revision, CancellationToken Token)? recoveryReplacement => ref BotState.recoveryReplacement;
+    internal static ref JsonObject LastContinuation => ref BotState.LastContinuation;
     sealed record PreparedFollowup(string ActionKey, string Node, string Revision, string Code, string OnFailure, long PublishedAt);
-    static PreparedFollowup preparedFollowup;
-    static (string Attempt, bool CleanHandoff, bool RecoverableFailure) lastInlineHandoff;
-    static int uncoveredActionFrames, consecutiveUncoveredActionFrames, longestUncoveredActionRun;
-    static ulong? lastAuditedActionFrame;
-    static long? lastActionFrameAt;
-    static bool lastActionFrameOpening;
-    static long? actionGapStartedAt;
-    static bool actionGapOverOneSecond;
-    static bool actionGapOverBudget;
-    static int actionGapsOverOneSecond, actionGapsOverTwoSeconds;
-    static double longestActionGapMs;
-    static long gapPreviousEnd, gapNextReady, gapNextDispatch, gapNextStart;
-    static bool previousFrameComputingRoute, previousFrameAwaitingModel;
-    static long gapModelTicks, gapRouteTicks, gapMissingFrameTicks;
-    static long closedGapModelTicks, closedGapRouteTicks, closedGapMissingFrameTicks;
-    static double totalLongActionGapMs;
-    static readonly HashSet<(int, int)> routeChests = new();
-    static readonly Dictionary<(int, int), long> routeChestRetries = new();
-    static bool routeLootEnabled;
-    internal static JsonObject LastRouteLoot;
+    static ref PreparedFollowup preparedFollowup => ref BotState.preparedFollowup;
+    static ref (string Attempt, bool CleanHandoff, bool RecoverableFailure) lastInlineHandoff => ref BotState.lastInlineHandoff;
+    static ref int uncoveredActionFrames => ref BotState.uncoveredActionFrames;
+    static ref int consecutiveUncoveredActionFrames => ref BotState.consecutiveUncoveredActionFrames;
+    static ref int longestUncoveredActionRun => ref BotState.longestUncoveredActionRun;
+    static ref ulong? lastAuditedActionFrame => ref BotState.lastAuditedActionFrame;
+    static ref long? lastActionFrameAt => ref BotState.lastActionFrameAt;
+    static ref bool lastActionFrameOpening => ref BotState.lastActionFrameOpening;
+    static ref long? actionGapStartedAt => ref BotState.actionGapStartedAt;
+    static ref bool actionGapOverOneSecond => ref BotState.actionGapOverOneSecond;
+    static ref bool actionGapOverBudget => ref BotState.actionGapOverBudget;
+    static ref int actionGapsOverOneSecond => ref BotState.actionGapsOverOneSecond;
+    static ref int actionGapsOverTwoSeconds => ref BotState.actionGapsOverTwoSeconds;
+    static ref double longestActionGapMs => ref BotState.longestActionGapMs;
+    static ref long gapPreviousEnd => ref BotState.gapPreviousEnd;
+    static ref long gapNextReady => ref BotState.gapNextReady;
+    static ref long gapNextDispatch => ref BotState.gapNextDispatch;
+    static ref long gapNextStart => ref BotState.gapNextStart;
+    static ref bool previousFrameComputingRoute => ref BotState.previousFrameComputingRoute;
+    static ref bool previousFrameAwaitingModel => ref BotState.previousFrameAwaitingModel;
+    static ref long gapModelTicks => ref BotState.gapModelTicks;
+    static ref long gapRouteTicks => ref BotState.gapRouteTicks;
+    static ref long gapMissingFrameTicks => ref BotState.gapMissingFrameTicks;
+    static ref long closedGapModelTicks => ref BotState.closedGapModelTicks;
+    static ref long closedGapRouteTicks => ref BotState.closedGapRouteTicks;
+    static ref long closedGapMissingFrameTicks => ref BotState.closedGapMissingFrameTicks;
+    static ref double totalLongActionGapMs => ref BotState.totalLongActionGapMs;
+    static HashSet<(int, int)> routeChests => BotState.routeChests;
+    static Dictionary<(int, int), long> routeChestRetries => BotState.routeChestRetries;
+    static ref bool routeLootEnabled => ref BotState.routeLootEnabled;
+    internal static ref JsonObject LastRouteLoot => ref BotState.LastRouteLoot;
     const int ChestSurveyTravelTiles = 32;
     const int ChestSurveyInterval = 30;
     static readonly Dictionary<Player, (int Budget, long Tick, List<(Chest Chest, int Cost)> Chests)> chestSurveys = new();
@@ -592,19 +689,21 @@ public static partial class AgentTools
         if (verified && reason == "looted") routeChests.Add((chest.x, chest.y));
         return LastRouteLoot;
     }
-    internal static JsonObject ExecutionContinuity;
-    static ulong? gapStarted;
-    static long gapTimestamp;
-    static bool gapReported, gapLimitExceeded, primaryObserved;
+    internal static ref JsonObject ExecutionContinuity => ref BotState.ExecutionContinuity;
+    static ref ulong? gapStarted => ref BotState.gapStarted;
+    static ref long gapTimestamp => ref BotState.gapTimestamp;
+    static ref bool gapReported => ref BotState.gapReported;
+    static ref bool gapLimitExceeded => ref BotState.gapLimitExceeded;
+    static ref bool primaryObserved => ref BotState.primaryObserved;
     const int ExecutionGapLimitMs = 2000;
     internal static bool BossMovementHasControl => Dodge.Enabled && AgentPermissions.Dodge
         && Dodge.OwnsMovement;
     sealed record IdleOption(string Node, string Description, Action<CancellationToken> Start);
-    static long emptyIdleGap;
-    static readonly HashSet<(string Node, int X, int Y)> idleWalks = new();
-    static readonly HashSet<(int X, int Y)> idleCrystalAttempts = new();
-    static readonly HashSet<(string Node, int Health, int Inventory)> idleCrystalUses = new();
-    static ulong nextIdleCrystalScan;
+    static ref long emptyIdleGap => ref BotState.emptyIdleGap;
+    static HashSet<(string Node, int X, int Y)> idleWalks => BotState.idleWalks;
+    static HashSet<(int X, int Y)> idleCrystalAttempts => BotState.idleCrystalAttempts;
+    static HashSet<(string Node, int Health, int Inventory)> idleCrystalUses => BotState.idleCrystalUses;
+    static ref ulong nextIdleCrystalScan => ref BotState.nextIdleCrystalScan;
 
     internal static void ContinueActionFrame(CancellationToken token, bool allowIdleAction)
     {
@@ -1885,9 +1984,13 @@ public static partial class AgentTools
     internal static AgentRecovery Recovery => Execution.Recovery;
     internal static AgentControlPolicy Control => Execution.Control;
     internal static AgentControlSession ControlSession => Execution.ControlSession;
-    internal static JsonObject LastDamage, LastProjectileDamage, LastDeath, LastContactEscape, LastAutomaticHeal;
-    internal static bool ContactEscapeActive;
-    internal static bool AllowTaskRecall { get; private set; } = true;
+    internal static ref JsonObject LastDamage => ref BotState.LastDamage;
+    internal static ref JsonObject LastProjectileDamage => ref BotState.LastProjectileDamage;
+    internal static ref JsonObject LastDeath => ref BotState.LastDeath;
+    internal static ref JsonObject LastContactEscape => ref BotState.LastContactEscape;
+    internal static ref JsonObject LastAutomaticHeal => ref BotState.LastAutomaticHeal;
+    internal static ref bool ContactEscapeActive => ref BotState.ContactEscapeActive;
+    internal static bool AllowTaskRecall { get => BotState.AllowTaskRecall; private set => BotState.AllowTaskRecall = value; }
 
     internal static bool IsRecallItem(int type) => type is Terraria.ID.ItemID.RecallPotion or Terraria.ID.ItemID.MagicMirror
         or Terraria.ID.ItemID.IceMirror or Terraria.ID.ItemID.CellPhone or Terraria.ID.ItemID.Shellphone
@@ -1907,10 +2010,10 @@ public static partial class AgentTools
         long age = tick - damage["tick"].GetValue<long>();
         return age is >= 0 and <= 2 ? damage : null;
     }
-    static (bool Attack, bool Dodge, float Reserve)? bossBefore;
-    static bool? requestedBossControl;
-    static (long Invocation, bool? Requested, bool Attack, bool Dodge, bool AutoDodge, bool AutoAttack)? scriptBossOverride;
-    static (int Actor, string Node, string Notes)? bossTactics;
+    static ref (bool Attack, bool Dodge, float Reserve)? bossBefore => ref BotState.bossBefore;
+    static ref bool? requestedBossControl => ref BotState.requestedBossControl;
+    static ref (long Invocation, bool? Requested, bool Attack, bool Dodge, bool AutoDodge, bool AutoAttack)? scriptBossOverride => ref BotState.scriptBossOverride;
+    static ref (int Actor, string Node, string Notes)? bossTactics => ref BotState.bossTactics;
     internal static string BossTactics => bossTactics is { } tactics && tactics.Actor == Main.LocalPlayer.whoAmI
         && (string.IsNullOrEmpty(tactics.Node) || tactics.Node == Plan.CurrentNodeId) ? tactics.Notes : null;
 
@@ -1924,7 +2027,7 @@ public static partial class AgentTools
         AgentPermissions.Dodge = saved.AutoDodge;
         AgentPermissions.Attack = saved.AutoAttack;
     }
-    static (int Boss, int Weapon, ulong Since, bool Reported)? bossAttackBlocked;
+    static ref (int Boss, int Weapon, ulong Since, bool Reported)? bossAttackBlocked => ref BotState.bossAttackBlocked;
     internal static bool HasBossControlOverride => bossBefore != null;
     static NPC NearbyBoss(Player player) => Main.npc.FirstOrDefault(npc => npc is { active: true, boss: true, life: > 0 }
         && Math.Abs(npc.Center.X - player.Center.X) + Math.Abs(npc.Center.Y - player.Center.Y) <= 200 * 16);
@@ -2016,8 +2119,8 @@ public static partial class AgentTools
             Plan.Select(next);
             return true;
         }, token));
-    static readonly Dictionary<string, int> Tracking = new();
-    static readonly Dictionary<string, HashSet<int>> PreparationMaterials = new();
+    static Dictionary<string, int> Tracking => BotState.Tracking;
+    static Dictionary<string, HashSet<int>> PreparationMaterials => BotState.PreparationMaterials;
     internal static IReadOnlyCollection<int> MaterialsFor(string node) => PreparationMaterials.TryGetValue(node, out var items)
         ? items : Array.Empty<int>();
     internal static void RememberPreparationMaterials(string node, JsonArray recipes)
@@ -2562,7 +2665,7 @@ public static partial class AgentTools
         return result;
     }
 
-    internal static int WorldFramesRequired;
+    internal static ref int WorldFramesRequired => ref BotState.WorldFramesRequired;
 
     public static Task<string> State(CancellationToken token, bool includeTiles = false, bool includeWatchHistory = false) =>
         State(token, includeTiles, includeWatchHistory, null);
@@ -2933,7 +3036,7 @@ public static partial class AgentTools
     }
 
     static long invocationSequence;
-    internal static int QueriesInFlight;
+    internal static ref int QueriesInFlight => ref BotState.QueriesInFlight;
     static readonly AsyncLocal<long> scriptInvocation = new();
     static bool ReadsHousing(string name, JsonObject args) => name == "housing" && Text(args, "action") is "list" or "check";
     static bool ObservationTool(string name, JsonObject args = null) => name is "get_state" or "game_api" or "game_catalog" or "find_tiles" or "inspect_terrain" or "block_region"
@@ -3277,10 +3380,10 @@ public static partial class AgentTools
         }
     }
 
-    static readonly object idleInputGate = new();
+    static object idleInputGate => BotState.idleInputGate;
     static readonly AsyncLocal<bool> idlePolicy = new();
-    static TaskCompletionSource<bool> idleInput;
-    static int pendingPrimaryActions;
+    static ref TaskCompletionSource<bool> idleInput => ref BotState.idleInput;
+    static ref int pendingPrimaryActions => ref BotState.pendingPrimaryActions;
     static async Task<string> ExecuteWithTaskPolicy(string name, JsonObject args, CancellationToken token)
     {
         bool primary = name != "fight" && AgentControlSession.ActionTool(name) && !ReadsHousing(name, args)

@@ -15,25 +15,51 @@ public sealed class CombatForecast : ModSystem
 {
     sealed record Forecast(long Id, long Tick, JsonObject Snapshot, JsonObject Scene, int[] Prefix,
         JsonObject Destination, Task<JsonObject> Work, JsonObject Anchor = null, int HandoffFrames = 0);
-    static readonly Dictionary<long, Forecast> retained = new();
-    static CancellationTokenSource lifetime = new();
-    static Forecast pending, ready;
-    static Forecast prepared;
-    static Forecast executing;
-    static JsonObject executingMovement;
-    static JsonObject executionAbort;
-    static string context;
-    static long sequence, lastAttempt;
-    static long completionVersion;
+    sealed class ActorState
+    {
+        public readonly Dictionary<long, Forecast> retained = new();
+        public CancellationTokenSource lifetime = new();
+        public Forecast pending;
+        public Forecast ready;
+        public Forecast prepared;
+        public Forecast executing;
+        public JsonObject executingMovement;
+        public JsonObject executionAbort;
+        public string context;
+        public long sequence;
+        public long lastAttempt;
+        public long completionVersion;
+        public int refreshing;
+        public long reservedUntilTick;
+        public JsonObject unavailable;
+        public JsonObject deferredArgs;
+        public long deferredTick;
+    }
+
+    static readonly HostedAgentState<ActorState> actorStates = new();
+    static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+    static Dictionary<long, Forecast> retained => BotState.retained;
+    static ref CancellationTokenSource lifetime => ref BotState.lifetime;
+    static ref Forecast pending => ref BotState.pending;
+    static ref Forecast ready => ref BotState.ready;
+    static ref Forecast prepared => ref BotState.prepared;
+    static ref Forecast executing => ref BotState.executing;
+    static ref JsonObject executingMovement => ref BotState.executingMovement;
+    static ref JsonObject executionAbort => ref BotState.executionAbort;
+    static ref string context => ref BotState.context;
+    static ref long sequence => ref BotState.sequence;
+    static ref long lastAttempt => ref BotState.lastAttempt;
+    static ref long completionVersion => ref BotState.completionVersion;
     internal static long CompletionVersion => Interlocked.Read(ref completionVersion);
-    static int refreshing;
-    static long reservedUntilTick;
+    static ref int refreshing => ref BotState.refreshing;
+    static ref long reservedUntilTick => ref BotState.reservedUntilTick;
     internal static bool ReservesRoutePrefix => (long)Main.GameUpdateCount < reservedUntilTick
         || prepared != null && (long)Main.GameUpdateCount - prepared.Tick
             < (prepared.HandoffFrames > 0 ? prepared.HandoffFrames : prepared.Prefix.Length);
-    static JsonObject unavailable;
-    static JsonObject deferredArgs;
-    static long deferredTick;
+    static ref JsonObject unavailable => ref BotState.unavailable;
+    static ref JsonObject deferredArgs => ref BotState.deferredArgs;
+    static ref long deferredTick => ref BotState.deferredTick;
 
     public override void OnWorldUnload() => Close();
     public override void Unload() => Close();
@@ -51,10 +77,7 @@ public sealed class CombatForecast : ModSystem
         reservedUntilTick = 0;
     }
 
-    public override void PostUpdateEverything()
-    {
-        if (deferredArgs != null || executing != null) NativeAgent.RunAsTaskActor(UpdateActor);
-    }
+    public override void PostUpdateEverything() => NativeAgent.RunForTaskActors(UpdateActor);
 
     static void UpdateActor()
     {

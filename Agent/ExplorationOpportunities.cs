@@ -28,14 +28,31 @@ internal static class ExplorationOpportunities
 
     sealed record Batch(Entry[] Entries, Task<JsonObject> Response, CancellationTokenSource Lifetime);
 
-    static readonly Dictionary<string, Entry> entries = new();
-    static Player actor;
-    static int world;
-    static CancellationToken goal;
-    static (string Node, int Grapple, int Defense, bool PackFull) relevance;
-    static ulong nextSurvey, nextRequest;
-    static Batch pending;
-    static bool canExecute;
+    sealed class ActorState
+    {
+        public readonly Dictionary<string, Entry> entries = new();
+        public Player actor;
+        public int world;
+        public CancellationToken goal;
+        public (string Node, int Grapple, int Defense, bool PackFull) relevance;
+        public ulong nextSurvey;
+        public ulong nextRequest;
+        public Batch pending;
+        public bool canExecute;
+    }
+
+    static readonly HostedAgentState<ActorState> actorStates = new();
+    static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+    static Dictionary<string, Entry> entries => BotState.entries;
+    static ref Player actor => ref BotState.actor;
+    static ref int world => ref BotState.world;
+    static ref CancellationToken goal => ref BotState.goal;
+    static ref (string Node, int Grapple, int Defense, bool PackFull) relevance => ref BotState.relevance;
+    static ref ulong nextSurvey => ref BotState.nextSurvey;
+    static ref ulong nextRequest => ref BotState.nextRequest;
+    static ref Batch pending => ref BotState.pending;
+    static ref bool canExecute => ref BotState.canExecute;
     internal static bool Active => actor != null && !goal.IsCancellationRequested;
 
     static void Note(Entry entry, string status, string reason, string provider = null)

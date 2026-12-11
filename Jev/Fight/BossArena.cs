@@ -10,10 +10,25 @@ namespace TerraBlind;
 
 internal static class BossArena
 {
-    static Player actor;
-    static long revision;
-    static (int X, int Y)? lastStand, returnGoal;
-    static bool attemptedReturn, priorPreserveTerrain;
+    sealed class ActorState
+    {
+        public Player actor;
+        public long revision;
+        public (int X, int Y)? lastStand;
+        public (int X, int Y)? returnGoal;
+        public bool attemptedReturn;
+        public bool priorPreserveTerrain;
+    }
+
+    static readonly HostedAgentState<ActorState> actorStates = new();
+    static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+    static ref Player actor => ref BotState.actor;
+    static ref long revision => ref BotState.revision;
+    static ref (int X, int Y)? lastStand => ref BotState.lastStand;
+    static ref (int X, int Y)? returnGoal => ref BotState.returnGoal;
+    static ref bool attemptedReturn => ref BotState.attemptedReturn;
+    static ref bool priorPreserveTerrain => ref BotState.priorPreserveTerrain;
 
     internal static bool Inside(Player player) => AgentTools.Control.BoundsAllowed(ControlBehavior.Dodge,
         player.position.X / 16f, player.position.Y / 16f, player.width / 16f, player.height / 16f);

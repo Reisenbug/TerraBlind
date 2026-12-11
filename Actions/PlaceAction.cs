@@ -25,25 +25,48 @@ namespace TerraBlind
 	{
 		public struct Cell { public int Wx, Wy; }
 
-		private static readonly List<Cell> _queue = new();
-		private static int _qi;
-		private static int _slot = -1;
-		private static string _itemName = "";
-		private static bool _running;
+		sealed class ActorState
+		{
+		    public readonly List<Cell> _queue = new();
+		    public int _qi;
+		    public int _slot = -1;
+		    public string _itemName = "";
+		    public bool _running;
+		    public readonly List<Res> _cells = new();
+		    public int _placedCount;
+		    public int _alreadyCount;
+		    public int _failedCount;
+		    public string Outcome = "idle";
+		    public string Reason = "";
+		    public int _stopWx = -1;
+		    public int _stopWy = -1;
+		}
+
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		private static List<Cell> _queue => BotState._queue;
+		private static ref int _qi => ref BotState._qi;
+		private static ref int _slot => ref BotState._slot;
+		private static ref string _itemName => ref BotState._itemName;
+		private static ref bool _running => ref BotState._running;
 
 		// PER-CELL OUTCOMES. The counters are kept apart on purpose: "we placed it" and "it was already there" are
 		// different facts about the world, and one number that means either is a number a caller can act wrongly on.
 		// `_cells` records what happened at each coordinate so a caller can also catch aiming at the wrong cell
 		// a mistake no summary count can ever reveal.
 		private struct Res { public int Wx, Wy; public string What; public int Type; }
-		private static readonly List<Res> _cells = new();
-		private static int _placedCount, _alreadyCount, _failedCount;
+		private static List<Res> _cells => BotState._cells;
+		private static ref int _placedCount => ref BotState._placedCount;
+		private static ref int _alreadyCount => ref BotState._alreadyCount;
+		private static ref int _failedCount => ref BotState._failedCount;
 
 		public static bool IsRunning => _running;
-		public static string Outcome = "idle";     // idle running done partial blocked no_item
-		public static string Reason = "";
+		public static ref string Outcome => ref BotState.Outcome;     // idle running done partial blocked no_item
+		public static ref string Reason => ref BotState.Reason;
 		public static int PlacedCount => _placedCount;
-		private static int _stopWx = -1, _stopWy = -1;
+		private static ref int _stopWx => ref BotState._stopWx;
+		private static ref int _stopWy => ref BotState._stopWy;
 
 		// THE one item resolver every action goes through. `spec` is either a numeric item id ("965") or a display
 		// name ("绳"). Ids are the stable key, language-independent, alias-free, so a caller that knows what it

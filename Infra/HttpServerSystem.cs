@@ -26,8 +26,17 @@ namespace TerraBlind
 
 	public class HttpServerSystem : ModSystem
 	{
-		public static volatile Snapshot LatestSnapshot;
-		public static volatile ControlInput PendingControl;
+		sealed class ActorState
+		{
+		    public volatile Snapshot LatestSnapshot;
+		    public volatile ControlInput PendingControl;
+		}
+
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		public static Snapshot LatestSnapshot { get => BotState.LatestSnapshot; set => BotState.LatestSnapshot = value; }
+		public static ControlInput PendingControl { get => BotState.PendingControl; set => BotState.PendingControl = value; }
 
 		// /ws 用 WebSocket 不用 SSE:通道是双向的,agent 要能低延迟推打断回来。
 		// 一个 socket 不能并发 SendAsync,所以每个客户端自带发送队列,PushEvent 只入队。

@@ -13,16 +13,36 @@ namespace TerraBlind
 	public static class PlatformDown
 	{
 		private enum Ph { Idle, Stand, Place, Tap, Settle, Done }
-		private static Ph _ph = Ph.Idle;
+		sealed class ActorState
+		{
+		    public Ph _ph = Ph.Idle;
+		    public string _item = "";
+		    public int _slot = -1;
+		    public int _targetWy;
+		    public int _col;
+		    public int _platY;
+		    public int _placed;
+		    public int _frames;
+		    public int _phaseFrames;
+		    public bool _tapped;
+		    public string Outcome = "idle";
+		    public string Reason = "";
+		}
 
-		private static string _item = "";
-		private static int _slot = -1;
-		private static int _targetWy;
-		private static int _col;              // 站住的那一列,开工定死
-		private static int _platY;            // 人现在踩着的那块平台在哪一行
-		private static int _placed;
-		private static int _frames, _phaseFrames;
-		private static bool _tapped;          // S 已经按过一下了,松开才能再按
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		private static ref Ph _ph => ref BotState._ph;
+
+		private static ref string _item => ref BotState._item;
+		private static ref int _slot => ref BotState._slot;
+		private static ref int _targetWy => ref BotState._targetWy;
+		private static ref int _col => ref BotState._col;              // 站住的那一列,开工定死
+		private static ref int _platY => ref BotState._platY;            // 人现在踩着的那块平台在哪一行
+		private static ref int _placed => ref BotState._placed;
+		private static ref int _frames => ref BotState._frames;
+		private static ref int _phaseFrames => ref BotState._phaseFrames;
+		private static ref bool _tapped => ref BotState._tapped;          // S 已经按过一下了,松开才能再按
 
 		private const int MaxPhaseFrames = 300;
 		private const int MaxStandFrames = 900;
@@ -30,8 +50,8 @@ namespace TerraBlind
 		// 掉过目标这么多行就认账。给几行余量:落地那一下本来就会过冲一点
 		const int PastTargetSlack = 3;
 		public static bool IsRunning => _ph != Ph.Idle && _ph != Ph.Done;
-		public static string Outcome = "idle";
-		public static string Reason = "";
+		public static ref string Outcome => ref BotState.Outcome;
+		public static ref string Reason => ref BotState.Reason;
 		public static int Placed => _placed;
 
 		public static bool Start(string itemName, int targetWy, out string why)

@@ -11,6 +11,8 @@ namespace TerraBlind;
 
 public class AgentContactEscape : ModSystem
 {
+    static readonly HostedAgentState<AgentContactEscape> escapes = new();
+
     long attemptedDamageTick = -1;
     int direction, frames;
     float startX;
@@ -206,7 +208,7 @@ public class AgentContactEscape : ModSystem
     public override void PostUpdateEverything()
     {
         if (Main.dedServ || Main.gameMenu) return;
-        NativeAgent.RunAsTaskActor(UpdateActor);
+        NativeAgent.RunForTaskActors(() => escapes.Current.UpdateActor());
     }
 
     void UpdateActor()
@@ -324,5 +326,13 @@ public class AgentContactEscape : ModSystem
     }
 
     public override void OnWorldUnload()
-    { AgentTools.ContactEscapeActive = false; AgentTools.LastContactEscape = null; attemptedDamageTick = -1; lavaItem = null; lavaStillFrames = 0; reportedHotTile = null; }
+    {
+        AgentTools.ContactEscapeActive = false;
+        AgentTools.LastContactEscape = null;
+        var escape = escapes.Current;
+        escape.attemptedDamageTick = -1;
+        escape.lavaItem = null;
+        escape.lavaStillFrames = 0;
+        escape.reportedHotTile = null;
+    }
 }

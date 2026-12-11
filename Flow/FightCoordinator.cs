@@ -9,26 +9,56 @@ namespace TerraBlind
 {
     public static class FightCoordinator
     {
-        private static volatile bool _active;
-        private static volatile int _framesLeft;
-        private static float _maxDistTiles = 20f;
+        sealed class ActorState
+        {
+            public volatile bool _active;
+            public volatile int _framesLeft;
+            public float _maxDistTiles = 20f;
+            public HashSet<int> _types;
+            public NPC _actionTarget;
+            public bool _endWithoutTarget;
+            public bool EndedWithoutTarget;
+            public bool _idleDefense;
+            public bool NavigationSnapshotPending;
+            public bool _usingItem;
+            public bool _evading;
+            public bool _evadeJumpHeld;
+            public (int Player, int Index, int Type)? _lethalContact;
+            public int _animationSlot = -1;
+            public Vector2 _animationAim;
+            public NPC _animationTarget;
+            public bool _animationAttack;
+            public bool _animationSeen;
+            public bool _attackNext;
+            public Vector2? AimTarget;
+            public uint EvasionRevision;
+        }
+
+        static readonly HostedAgentState<ActorState> actorStates = new();
+        static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+        private static bool _active { get => BotState._active; set => BotState._active = value; }
+        private static int _framesLeft { get => BotState._framesLeft; set => BotState._framesLeft = value; }
+        private static ref float _maxDistTiles => ref BotState._maxDistTiles;
         private const int TimeoutFrames = 360;
-        private static HashSet<int> _types;
-        private static NPC _actionTarget;
-        private static bool _endWithoutTarget;
-        internal static bool EndedWithoutTarget { get; private set; }
-        private static bool _idleDefense;
-        internal static bool NavigationSnapshotPending;
-        private static bool _usingItem;
-        private static bool _evading;
-        private static bool _evadeJumpHeld;
-        private static (int Player, int Index, int Type)? _lethalContact;
-        private static int _animationSlot = -1;
-        private static Vector2 _animationAim;
-        private static NPC _animationTarget;
-        private static bool _animationAttack, _animationSeen, _attackNext;
+        private static ref HashSet<int> _types => ref BotState._types;
+        private static ref NPC _actionTarget => ref BotState._actionTarget;
+        private static ref bool _endWithoutTarget => ref BotState._endWithoutTarget;
+        internal static bool EndedWithoutTarget { get => BotState.EndedWithoutTarget; private set => BotState.EndedWithoutTarget = value; }
+        private static ref bool _idleDefense => ref BotState._idleDefense;
+        internal static ref bool NavigationSnapshotPending => ref BotState.NavigationSnapshotPending;
+        private static ref bool _usingItem => ref BotState._usingItem;
+        private static ref bool _evading => ref BotState._evading;
+        private static ref bool _evadeJumpHeld => ref BotState._evadeJumpHeld;
+        private static ref (int Player, int Index, int Type)? _lethalContact => ref BotState._lethalContact;
+        private static ref int _animationSlot => ref BotState._animationSlot;
+        private static ref Vector2 _animationAim => ref BotState._animationAim;
+        private static ref NPC _animationTarget => ref BotState._animationTarget;
+        private static ref bool _animationAttack => ref BotState._animationAttack;
+        private static ref bool _animationSeen => ref BotState._animationSeen;
+        private static ref bool _attackNext => ref BotState._attackNext;
         private static readonly Dictionary<int, Vector2> _selfBlastSizes = new();
-        public static Vector2? AimTarget { get; private set; }
+        public static Vector2? AimTarget { get => BotState.AimTarget; private set => BotState.AimTarget = value; }
         internal static bool OwnsUseInput => _usingItem;
         internal static bool OwnsEvadeInput => _evading;
         public static bool AttackAnimationActive => _animationSlot >= 0 && _animationAttack && Main.LocalPlayer.itemAnimation > 0;
@@ -476,7 +506,7 @@ namespace TerraBlind
 
         public static void Tick(Player p) => Tick(p, AgentTools.AutonomyActive);
 
-        internal static uint EvasionRevision { get; private set; }
+        internal static uint EvasionRevision { get => BotState.EvasionRevision; private set => BotState.EvasionRevision = value; }
 
         internal static void Tick(Player p, bool processing, bool primaryItemUse = false, bool allowMovement = true)
         {

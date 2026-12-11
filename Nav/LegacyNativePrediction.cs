@@ -12,21 +12,45 @@ namespace TerraBlind;
 internal static class LegacyNativePrediction
 {
     internal const int MaxReplayFrames = 240;
-    static Task<JsonObject> pending;
+    sealed class ActorState
+    {
+        public Task<JsonObject> pending;
+        public CancellationTokenSource cancellation;
+        public StateSpacePlanner.SSResult plan;
+        public JsonObject snapshot;
+        public JsonObject anchor;
+        public long requestedAt;
+        public bool searchingPlacement;
+        public int fieldGoalX;
+        public int fieldGoalY;
+        public StateSpacePlanner.SSResult deferred;
+        public Vector2 deferredPosition;
+        public long deferredTick;
+        public bool deferredItemCooldown;
+        public bool Rejected;
+        public bool UnsupportedPlacement;
+    }
+
+    static readonly HostedAgentState<ActorState> actorStates = new();
+    static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+    static ref Task<JsonObject> pending => ref BotState.pending;
     internal static bool Computing => pending is { IsCompleted: false };
     internal static bool HoldingAnchor => pending != null || deferred != null;
-    static CancellationTokenSource cancellation;
-    static StateSpacePlanner.SSResult plan;
-    static JsonObject snapshot, anchor;
-    static long requestedAt;
-    static bool searchingPlacement;
-    static int fieldGoalX, fieldGoalY;
-    static StateSpacePlanner.SSResult deferred;
-    static Vector2 deferredPosition;
-    static long deferredTick;
-    static bool deferredItemCooldown;
-    internal static bool Rejected { get; private set; }
-    internal static bool UnsupportedPlacement { get; private set; }
+    static ref CancellationTokenSource cancellation => ref BotState.cancellation;
+    static ref StateSpacePlanner.SSResult plan => ref BotState.plan;
+    static ref JsonObject snapshot => ref BotState.snapshot;
+    static ref JsonObject anchor => ref BotState.anchor;
+    static ref long requestedAt => ref BotState.requestedAt;
+    static ref bool searchingPlacement => ref BotState.searchingPlacement;
+    static ref int fieldGoalX => ref BotState.fieldGoalX;
+    static ref int fieldGoalY => ref BotState.fieldGoalY;
+    static ref StateSpacePlanner.SSResult deferred => ref BotState.deferred;
+    static ref Vector2 deferredPosition => ref BotState.deferredPosition;
+    static ref long deferredTick => ref BotState.deferredTick;
+    static ref bool deferredItemCooldown => ref BotState.deferredItemCooldown;
+    internal static bool Rejected { get => BotState.Rejected; private set => BotState.Rejected = value; }
+    internal static bool UnsupportedPlacement { get => BotState.UnsupportedPlacement; private set => BotState.UnsupportedPlacement = value; }
 
     internal static void Reset()
     {

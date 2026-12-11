@@ -15,18 +15,34 @@ namespace TerraBlind
 	// the player's hitbox, so no stepping aside.
 	public static class PlaceWalls
 	{
-		private static bool _running;
-		private static int _slot = -1, _wallType = -1;
-		private static readonly List<(int wx, int wy)> _cells = new();
-		private static int _i;                 // current cell index (strict order)
-		private static int _placed;
-		private static int _cellFrames;        // frames spent trying the current cell
+		sealed class ActorState
+		{
+		    public bool _running;
+		    public int _slot = -1;
+		    public int _wallType = -1;
+		    public readonly List<(int wx, int wy)> _cells = new();
+		    public int _i;
+		    public int _placed;
+		    public int _cellFrames;
+		    public string Reason = "";
+		}
+
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		private static ref bool _running => ref BotState._running;
+		private static ref int _slot => ref BotState._slot;
+		private static ref int _wallType => ref BotState._wallType;
+		private static List<(int wx, int wy)> _cells => BotState._cells;
+		private static ref int _i => ref BotState._i;                 // current cell index (strict order)
+		private static ref int _placed => ref BotState._placed;
+		private static ref int _cellFrames => ref BotState._cellFrames;        // frames spent trying the current cell
 
 		private const int MaxCellFrames = 240; // per-cell bound: can't reach even by jumping → give up on it
 
 		public static bool IsRunning => _running;
 		public static string Outcome = "idle"; // idle running done no_item incomplete
-		public static string Reason = "";
+		public static ref string Reason => ref BotState.Reason;
 		public static int Placed => _placed;
 
 		public static bool Start(string itemName, List<(int, int)> cells, out string why)

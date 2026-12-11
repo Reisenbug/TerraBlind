@@ -17,44 +17,71 @@ namespace TerraBlind
 
 	public class ItemUseCoordinator : ModSystem
 	{
-		private static volatile ItemUseRequest _active;
-		private static int _ticksLeft;
-		private static bool _snapped;    // has this request already snapped its target this session?
+		sealed class ActorState
+		{
+		    public volatile ItemUseRequest _active;
+		    public int _ticksLeft;
+		    public bool _snapped;
+		    public int _watchType = -1;
+		    public int _placeType = -1;
+		    public int _swings;
+		    public int _prevAnim;
+		    public bool _preHadTile;
+		    public int _singleUseType;
+		    public int _singleUseStack;
+		    public bool _singleUsePressed;
+		    public bool _singleUseAnimating;
+		    public int _elapsed;
+		    public int _outOfReachFrames;
+		    public int SnappedWx = -1;
+		    public int SnappedWy = -1;
+		    public string Outcome = "idle";
+		    public string Reason = "";
+		}
+
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		private static ItemUseRequest _active { get => BotState._active; set => BotState._active = value; }
+		private static ref int _ticksLeft => ref BotState._ticksLeft;
+		private static ref bool _snapped => ref BotState._snapped;    // has this request already snapped its target this session?
 		private const string InputOwner = "item-use";
 		internal static void ReleaseInput() => AxisLock.Release(InputOwner);
-		private static int _watchType = -1;  // TileType of the collect target we're watching; -1 = not watching
+		private static ref int _watchType => ref BotState._watchType;  // TileType of the collect target we're watching; -1 = not watching
 		// PLACEMENT has its own eye, mirroring the collect one. Collect watches a tile DISAPPEAR; placement watches
 		// the target cell GAIN the tile this item creates (item.createTile, the placement counterpart of pick/axe/
 		// hammer). Without this a place action had nothing observable at all and always ended "n/a", which upper
 		// layers read as success: 20 ropes could fail silently and every single call reported fine.
-		private static int _placeType = -1;  // TileType this item will create; -1 = not a placing item
-		private static int _swings;          // COMPLETED swings (itemAnimation falling edge), not frames pressed
-		private static int _prevAnim;        // last frame's itemAnimation, for that falling edge
-		private static bool _preHadTile;     // something (not ours) occupied the target before we swung
-		private static int _singleUseType, _singleUseStack;
-		private static bool _singleUsePressed, _singleUseAnimating;
+		private static ref int _placeType => ref BotState._placeType;  // TileType this item will create; -1 = not a placing item
+		private static ref int _swings => ref BotState._swings;          // COMPLETED swings (itemAnimation falling edge), not frames pressed
+		private static ref int _prevAnim => ref BotState._prevAnim;        // last frame's itemAnimation, for that falling edge
+		private static ref bool _preHadTile => ref BotState._preHadTile;     // something (not ours) occupied the target before we swung
+		private static ref int _singleUseType => ref BotState._singleUseType;
+		private static ref int _singleUseStack => ref BotState._singleUseStack;
+		private static ref bool _singleUsePressed => ref BotState._singleUsePressed;
+		private static ref bool _singleUseAnimating => ref BotState._singleUseAnimating;
 		// How many full swings a placement gets before we call it refused. One is enough when it works, the extra
 		// two absorb a swing eaten by a stance change or an item swap.
 		private const int PlaceSwingGrace = 3;
 		// hard ceiling in frames for one placement attempt, so the attempt ends even if no swing ever completes.
 		private const int PlaceFrameCeiling = 90;
-		private static int _elapsed;         // ticks since this action started (for the no-progress grace window)
+		private static ref int _elapsed => ref BotState._elapsed;         // ticks since this action started (for the no-progress grace window)
 		// 挥这么多帧还是零伤害 = 工具啃不动,早停别耗到超时("两下没动静,换工具")
 		private const int ProgressGrace = 45;
-		private static int _outOfReachFrames;
+		private static ref int _outOfReachFrames => ref BotState._outOfReachFrames;
 		private const int ReachLostGrace = 30;
 
 		// 镐/斧/锤挥出去是为了让某一格消失,那格找不到就没有终点可等。药水炸弹不算
 		private static bool IsCollectTool(Item it) => it.pick > 0 || it.axe > 0 || it.hammer > 0;
 
 		// the tile the target snapped to (for HTTP reporting); -1,-1 if no snap happened.
-		public static int SnappedWx = -1;
-		public static int SnappedWy = -1;
+		public static ref int SnappedWx => ref BotState.SnappedWx;
+		public static ref int SnappedWy => ref BotState.SnappedWy;
 		// 采集:removed/no_progress/timeout。放置:placed/already_there/not_placed/no_swing。
 		// n/a 只留给药水炸弹这种既不采也不放的。没有可观测的目标格
-		public static string Outcome = "idle";
+		public static ref string Outcome => ref BotState.Outcome;
 		// 采集:blocked/tool_weak/out_of_reach。放置:occupied/no_anchor/out_of_reach/wrong_item/out_of_stock
-		public static string Reason = "";
+		public static ref string Reason => ref BotState.Reason;
 
 		public static bool IsActive => _active != null;
 

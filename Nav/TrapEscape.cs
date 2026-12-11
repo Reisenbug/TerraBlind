@@ -19,19 +19,48 @@ namespace TerraBlind
         // 它能空掉的前提是 coarseStates(一格只留一个状态);带速度时同一格囤几百个变体,open 永远不空。
         const int Budget = 20000;
 
-        static int _fails;
-        const int MaxFails = 3;
-        static int _lastH = int.MinValue;   // 上次脱困时的 H,用来判断"是不是真出去了"
+        sealed class ActorState
+        {
+            public int _fails;
+            public int _lastH = int.MinValue;
+            public System.Threading.Tasks.Task<StateSpacePlanner.SSResult> _search;
+            public System.Threading.CancellationTokenSource _searchCancellation;
+            public int _generation;
+            public int _searchGeneration;
+            public float _startPx;
+            public float _startPy;
+            public float _startVx;
+            public long _searchStartedAt;
+            public bool _holdingAnchor;
+            public readonly HashSet<(int, int)> heldAnchors = new();
+            public (int x, int y) _reqAt;
+            public (int x, int y) _reqTo;
+            public int _reqH;
+            public int _reqTH;
+            public int _floodPick;
+        }
 
-        static System.Threading.Tasks.Task<StateSpacePlanner.SSResult> _search;
-        static System.Threading.CancellationTokenSource _searchCancellation;
-        static int _generation, _searchGeneration;
-        static float _startPx, _startPy, _startVx;
-        static long _searchStartedAt;
-        static bool _holdingAnchor;
-        static readonly HashSet<(int, int)> heldAnchors = new();
-        static (int x, int y) _reqAt, _reqTo;
-        static int _reqH, _reqTH;
+        static readonly HostedAgentState<ActorState> actorStates = new();
+        static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+        static ref int _fails => ref BotState._fails;
+        const int MaxFails = 3;
+        static ref int _lastH => ref BotState._lastH;   // 上次脱困时的 H,用来判断"是不是真出去了"
+
+        static ref System.Threading.Tasks.Task<StateSpacePlanner.SSResult> _search => ref BotState._search;
+        static ref System.Threading.CancellationTokenSource _searchCancellation => ref BotState._searchCancellation;
+        static ref int _generation => ref BotState._generation;
+        static ref int _searchGeneration => ref BotState._searchGeneration;
+        static ref float _startPx => ref BotState._startPx;
+        static ref float _startPy => ref BotState._startPy;
+        static ref float _startVx => ref BotState._startVx;
+        static ref long _searchStartedAt => ref BotState._searchStartedAt;
+        static ref bool _holdingAnchor => ref BotState._holdingAnchor;
+        static HashSet<(int, int)> heldAnchors => BotState.heldAnchors;
+        static ref (int x, int y) _reqAt => ref BotState._reqAt;
+        static ref (int x, int y) _reqTo => ref BotState._reqTo;
+        static ref int _reqH => ref BotState._reqH;
+        static ref int _reqTH => ref BotState._reqTH;
 
         public static bool Busy => _search != null;
         internal static bool Computing => _search?.Status == System.Threading.Tasks.TaskStatus.Running;
@@ -280,7 +309,7 @@ namespace TerraBlind
             if (k != Cell.Solid) return false;
             return DigTable.MineableWith(x, y, _floodPick);
         }
-        static int _floodPick;
+        static ref int _floodPick => ref BotState._floodPick;
 
         static void Push(HashSet<(int x, int y)> seen, Queue<(int x, int y)> q, int x, int y)
         {

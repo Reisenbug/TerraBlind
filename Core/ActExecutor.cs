@@ -36,31 +36,81 @@ namespace TerraBlind
 		private const int StallFrames = 90;
 		private const int DefaultTimeout = 1800;
 
-		private static List<ActStep> _steps;
-		private static int _i;
-		private static int _stepFrames, _totalFrames, _timeout;
-		private static int _lastProgress, _stallFor;
-		private static bool _stepStarted;
-		private static string _waitingCondition;
-		private static ulong? _conditionTick;
-		private static int _times;                       // swings issued this step
-		private static int _startStack;                  // consumed: stack at step start
-		private static int _startCx, _startCy;           // moved: origin cell at step start
-		private static int _frozenCx, _frozenCy;         // "at" cursor: origin frozen at step start
-		private static int _curWx = -1, _curWy = -1;     // last resolved cursor world cell (for the report)
+		sealed class ActorState
+		{
+		    public List<ActStep> _steps;
+		    public int _i;
+		    public int _stepFrames;
+		    public int _totalFrames;
+		    public int _timeout;
+		    public int _lastProgress;
+		    public int _stallFor;
+		    public bool _stepStarted;
+		    public string _waitingCondition;
+		    public ulong? _conditionTick;
+		    public int _times;
+		    public int _startStack;
+		    public int _startCx;
+		    public int _startCy;
+		    public int _frozenCx;
+		    public int _frozenCy;
+		    public int _curWx = -1;
+		    public int _curWy = -1;
+		    public bool _hasRepeat;
+		    public string _repUntilKind = "";
+		    public int _repUntilN;
+		    public int _repUntilItemType = -1;
+		    public int _repUntilDx;
+		    public int _repUntilDy;
+		    public int _repMax;
+		    public int _laps;
+		    public int _repStartStack;
+		    public int _repStartCx;
+		    public int _repStartCy;
+		    public string Outcome = "idle";
+		    public readonly List<string> _why = new();
+		}
+
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		private static ref List<ActStep> _steps => ref BotState._steps;
+		private static ref int _i => ref BotState._i;
+		private static ref int _stepFrames => ref BotState._stepFrames;
+		private static ref int _totalFrames => ref BotState._totalFrames;
+		private static ref int _timeout => ref BotState._timeout;
+		private static ref int _lastProgress => ref BotState._lastProgress;
+		private static ref int _stallFor => ref BotState._stallFor;
+		private static ref bool _stepStarted => ref BotState._stepStarted;
+		private static ref string _waitingCondition => ref BotState._waitingCondition;
+		private static ref ulong? _conditionTick => ref BotState._conditionTick;
+		private static ref int _times => ref BotState._times;                       // swings issued this step
+		private static ref int _startStack => ref BotState._startStack;                  // consumed: stack at step start
+		private static ref int _startCx => ref BotState._startCx;
+		private static ref int _startCy => ref BotState._startCy;           // moved: origin cell at step start
+		private static ref int _frozenCx => ref BotState._frozenCx;
+		private static ref int _frozenCy => ref BotState._frozenCy;         // "at" cursor: origin frozen at step start
+		private static ref int _curWx => ref BotState._curWx;
+		private static ref int _curWy => ref BotState._curWy;     // last resolved cursor world cell (for the report)
 
 		// REPEAT, the step list is a LOOP BODY, re-run until its own condition holds. Without this the caller has to
 		// unroll by hand (20 ropes = 20 near-identical steps), which is where "the player will have climbed by then"
 		// silently breaks: an unrolled chain freezes the geometry it was written against. One loop body re-reads the
 		// world every pass instead. `Max` is mandatory in spirit, a loop that cannot be bounded can hang, so the
 		// parser supplies a default, which is what makes non-termination structurally impossible here.
-		private static bool _hasRepeat;
-		private static string _repUntilKind = "";
-		private static int _repUntilN, _repUntilItemType = -1, _repUntilDx, _repUntilDy;
-		private static int _repMax, _laps;
-		private static int _repStartStack, _repStartCx, _repStartCy;   // baselines for the loop-level condition
+		private static ref bool _hasRepeat => ref BotState._hasRepeat;
+		private static ref string _repUntilKind => ref BotState._repUntilKind;
+		private static ref int _repUntilN => ref BotState._repUntilN;
+		private static ref int _repUntilItemType => ref BotState._repUntilItemType;
+		private static ref int _repUntilDx => ref BotState._repUntilDx;
+		private static ref int _repUntilDy => ref BotState._repUntilDy;
+		private static ref int _repMax => ref BotState._repMax;
+		private static ref int _laps => ref BotState._laps;
+		private static ref int _repStartStack => ref BotState._repStartStack;
+		private static ref int _repStartCx => ref BotState._repStartCx;
+		private static ref int _repStartCy => ref BotState._repStartCy;   // baselines for the loop-level condition
 
-		public static string Outcome = "idle";           // idle running done no_progress timeout invariant_broken bad_request
+		public static ref string Outcome => ref BotState.Outcome;           // idle running done no_progress timeout invariant_broken bad_request
 		public static bool IsActive => _steps != null;
 		internal static bool AllowsBossDodge(Player player)
 		{
@@ -70,7 +120,7 @@ namespace TerraBlind
 				&& !step.Hook && !step.Mount && !step.AutoSelect && step.InvKind.Length == 0
 				&& CombatLoadout.Usable(player.HeldItem);
 		}
-		private static readonly List<string> _why = new();
+		private static List<string> _why => BotState._why;
 
 		public static void Start(List<ActStep> steps, int timeoutFrames)
 		{

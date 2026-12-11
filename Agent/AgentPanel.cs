@@ -87,7 +87,8 @@ public sealed class AgentPanel : ModSystem
     {
         if (string.IsNullOrWhiteSpace(text)) return;
         messages.Add(new Message(bot, sent, text));
-        if (messages.Count > 80) messages.RemoveAt(0);
+        if (messages.Count(message => message.Bot == bot) > 80)
+            messages.RemoveAt(messages.FindIndex(message => message.Bot == bot));
         if (!sent) unread = true;
         messageVersion++;
     }
@@ -602,9 +603,14 @@ public sealed class AgentPanel : ModSystem
         {
             if (now < refreshActivityAt) return;
             refreshActivityAt = now + 100;
+            HostedBot.RunAsActor(hosted, () => UpdateActivityForActor(hosted, bot, now));
+        }
+
+        void UpdateActivityForActor(Player hosted, Bot bot, double now)
+        {
             string current = Multiplayer ? bot == null ? "" : statuses.GetValueOrDefault(bot.Id, "")
                 : hosted == null ? NativeAgent.Status : NativeAgent.HostedStatus(hosted);
-            bool localActor = !Multiplayer && (hosted == null || hosted == NativeAgent.DefaultHostedTarget);
+            bool localActor = !Multiplayer;
             bool activeActor = localActor && current != "queued" && !current.StartsWith("paused", StringComparison.Ordinal)
                 && (current != "idle" || RecedingNav.Active || Dodge.Enabled || FightCoordinator.IsActive);
             string task = activeActor ? AgentTools.Plan.CurrentDescription : null;

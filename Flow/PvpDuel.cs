@@ -17,38 +17,108 @@ namespace TerraBlind;
 public static partial class PvpDuel
 {
     static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(3) };
-    static readonly Port.GameSensor Sensor = new();
-    static Port.GameMovement Movement = NewMovement();
+    sealed class ActorState
+    {
+        public readonly Port.GameSensor Sensor = new();
+        public Port.GameMovement Movement = NewMovement();
+        public CancellationTokenSource lifetime;
+        public Task<PvpTactics.Decision> pending;
+        public Func<JsonObject, CancellationToken, Task<PvpTactics.Decision>> choose;
+        public readonly Stopwatch requestClock = new();
+        public Dictionary<string, Port.DodgeOption> options;
+        public Dictionary<string, (int Slot, int Type, int Prefix)> requestItems;
+        public Port.CombatSnapshot requestSnapshot;
+        public Port.CombatSnapshot appliedSnapshot;
+        public Port.DodgeIntent intent = Port.DodgeIntent.Idle;
+        public Vector2 requestSelf;
+        public Vector2 requestTarget;
+        public Vector2 lastPosition;
+        public int frames;
+        public int preferredSlot;
+        public int choiceAge;
+        public int lastHp;
+        public int lastTargetHp;
+        public bool lastAimClear;
+        public bool fireIntent = true;
+        public string aimKind = "velocity";
+        public int plannedType;
+        public int plannedPrefix;
+        public int observedHp;
+        public string strategy;
+        public string mode;
+        public string movementReason;
+        public string attackReason;
+        public ulong sequence;
+        public float range;
+        public bool waitingForRespawn;
+        public CoverCell? offeredCover;
+        public CoverCell? queuedCover;
+        public CoverCell? activeCover;
+        public long coverLease;
+        public long coverRevision;
+        public ulong coverDeadline;
+        public ulong coverRetryTick;
+        public ulong coverQueueDeadline;
+        public ulong moveSequence;
+        public Vector2 moveFrom;
+        public bool UntilStopped;
+        public int Target = -1;
+        public string Outcome = "idle";
+        public int Decisions;
+    }
+
+    static readonly HostedAgentState<ActorState> actorStates = new();
+    static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+    static Port.GameSensor Sensor => BotState.Sensor;
+    static ref Port.GameMovement Movement => ref BotState.Movement;
     static Port.GameMovement NewMovement() => new() { CommitGrapple = true };
-    static CancellationTokenSource lifetime;
-    static Task<PvpTactics.Decision> pending;
-    static Func<JsonObject, CancellationToken, Task<PvpTactics.Decision>> choose;
-    static readonly Stopwatch requestClock = new();
-    static Dictionary<string, Port.DodgeOption> options;
-    static Dictionary<string, (int Slot, int Type, int Prefix)> requestItems;
-    static Port.CombatSnapshot requestSnapshot, appliedSnapshot;
-    static Port.DodgeIntent intent = Port.DodgeIntent.Idle;
-    static Vector2 requestSelf, requestTarget, lastPosition;
-    static int frames, preferredSlot, choiceAge, lastHp, lastTargetHp;
-    static bool lastAimClear, fireIntent = true;
-    static string aimKind = "velocity";
-    static int plannedType, plannedPrefix;
-    static int observedHp;
-    static string strategy, mode, movementReason, attackReason;
-    static ulong sequence;
-    static float range;
-    static bool waitingForRespawn;
+    static ref CancellationTokenSource lifetime => ref BotState.lifetime;
+    static ref Task<PvpTactics.Decision> pending => ref BotState.pending;
+    static ref Func<JsonObject, CancellationToken, Task<PvpTactics.Decision>> choose => ref BotState.choose;
+    static Stopwatch requestClock => BotState.requestClock;
+    static ref Dictionary<string, Port.DodgeOption> options => ref BotState.options;
+    static ref Dictionary<string, (int Slot, int Type, int Prefix)> requestItems => ref BotState.requestItems;
+    static ref Port.CombatSnapshot requestSnapshot => ref BotState.requestSnapshot;
+    static ref Port.CombatSnapshot appliedSnapshot => ref BotState.appliedSnapshot;
+    static ref Port.DodgeIntent intent => ref BotState.intent;
+    static ref Vector2 requestSelf => ref BotState.requestSelf;
+    static ref Vector2 requestTarget => ref BotState.requestTarget;
+    static ref Vector2 lastPosition => ref BotState.lastPosition;
+    static ref int frames => ref BotState.frames;
+    static ref int preferredSlot => ref BotState.preferredSlot;
+    static ref int choiceAge => ref BotState.choiceAge;
+    static ref int lastHp => ref BotState.lastHp;
+    static ref int lastTargetHp => ref BotState.lastTargetHp;
+    static ref bool lastAimClear => ref BotState.lastAimClear;
+    static ref bool fireIntent => ref BotState.fireIntent;
+    static ref string aimKind => ref BotState.aimKind;
+    static ref int plannedType => ref BotState.plannedType;
+    static ref int plannedPrefix => ref BotState.plannedPrefix;
+    static ref int observedHp => ref BotState.observedHp;
+    static ref string strategy => ref BotState.strategy;
+    static ref string mode => ref BotState.mode;
+    static ref string movementReason => ref BotState.movementReason;
+    static ref string attackReason => ref BotState.attackReason;
+    static ref ulong sequence => ref BotState.sequence;
+    static ref float range => ref BotState.range;
+    static ref bool waitingForRespawn => ref BotState.waitingForRespawn;
     readonly record struct CoverCell(int X, int Y, int Slot, int Item, int Tile);
-    static CoverCell? offeredCover, queuedCover, activeCover;
-    static long coverLease, coverRevision;
-    static ulong coverDeadline, coverRetryTick, coverQueueDeadline;
-    static ulong moveSequence;
-    static Vector2 moveFrom;
-    public static bool UntilStopped { get; private set; }
-    public static int Target { get; private set; } = -1;
+    static ref CoverCell? offeredCover => ref BotState.offeredCover;
+    static ref CoverCell? queuedCover => ref BotState.queuedCover;
+    static ref CoverCell? activeCover => ref BotState.activeCover;
+    static ref long coverLease => ref BotState.coverLease;
+    static ref long coverRevision => ref BotState.coverRevision;
+    static ref ulong coverDeadline => ref BotState.coverDeadline;
+    static ref ulong coverRetryTick => ref BotState.coverRetryTick;
+    static ref ulong coverQueueDeadline => ref BotState.coverQueueDeadline;
+    static ref ulong moveSequence => ref BotState.moveSequence;
+    static ref Vector2 moveFrom => ref BotState.moveFrom;
+    public static bool UntilStopped { get => BotState.UntilStopped; private set => BotState.UntilStopped = value; }
+    public static int Target { get => BotState.Target; private set => BotState.Target = value; }
     public static bool Active => Target >= 0;
-    public static string Outcome { get; private set; } = "idle";
-    public static int Decisions { get; private set; }
+    public static string Outcome { get => BotState.Outcome; private set => BotState.Outcome = value; }
+    public static int Decisions { get => BotState.Decisions; private set => BotState.Decisions = value; }
     static V N(Vector2 value) => new(value.X, value.Y);
     static bool IsCombatWeapon(Item item) => !item.IsAir && item.damage > 0 && item.useStyle > 0
         && item.ammo <= 0 && item.pick <= 0 && item.axe <= 0 && item.hammer <= 0;

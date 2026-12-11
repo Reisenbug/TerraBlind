@@ -8,16 +8,41 @@ namespace TerraBlind;
 
 public static class NavigationSurvival
 {
-    static int heldSlot = -1, previousSlot = -1, stashedSlot = -1;
-    static bool holdingPlacement, holdingPotion;
-    static int heldType;
-    static int webFallStart;
-    static int gravityPhase, gravityTicks;
-    static float originalGravity;
-    static Point webTarget;
-    static int lavaRedirect;
-    static ulong nextFallCatchSearch;
-    public static int Interventions { get; private set; }
+    sealed class ActorState
+    {
+        public int heldSlot = -1;
+        public int previousSlot = -1;
+        public int stashedSlot = -1;
+        public bool holdingPlacement;
+        public bool holdingPotion;
+        public int heldType;
+        public int webFallStart;
+        public int gravityPhase;
+        public int gravityTicks;
+        public float originalGravity;
+        public Point webTarget;
+        public int lavaRedirect;
+        public ulong nextFallCatchSearch;
+        public int Interventions;
+    }
+
+    static readonly HostedAgentState<ActorState> actorStates = new();
+    static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+    static ref int heldSlot => ref BotState.heldSlot;
+    static ref int previousSlot => ref BotState.previousSlot;
+    static ref int stashedSlot => ref BotState.stashedSlot;
+    static ref bool holdingPlacement => ref BotState.holdingPlacement;
+    static ref bool holdingPotion => ref BotState.holdingPotion;
+    static ref int heldType => ref BotState.heldType;
+    static ref int webFallStart => ref BotState.webFallStart;
+    static ref int gravityPhase => ref BotState.gravityPhase;
+    static ref int gravityTicks => ref BotState.gravityTicks;
+    static ref float originalGravity => ref BotState.originalGravity;
+    static ref Point webTarget => ref BotState.webTarget;
+    static ref int lavaRedirect => ref BotState.lavaRedirect;
+    static ref ulong nextFallCatchSearch => ref BotState.nextFallCatchSearch;
+    public static int Interventions { get => BotState.Interventions; private set => BotState.Interventions = value; }
 
     public static void Reset(Player player)
     {

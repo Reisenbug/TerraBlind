@@ -21,7 +21,67 @@ namespace TerraBlind
 	// boss 战的走位。Jev 每次反应给方向和幅度,反射层每帧把它翻成按键
 	public static class Dodge
 	{
-		public static bool Enabled = false;
+		sealed class ActorState
+		{
+		    public bool Enabled = false;
+		    public readonly Port.GameSensor _sensor = new();
+		    public readonly Port.GameMovement _movement = new();
+		    public readonly Port.ProjectileAim _attack = new();
+		    public Port.CombatSnapshot _snapshot;
+		    public string _movementReason = "";
+		    public string Last = "idle";
+		    public bool OwnsMovement;
+		    public DodgeAction Action = DodgeAction.Idle;
+		    public Dictionary<string, DodgeAction> _availableActions = new();
+		    public string _lastBlocked = "";
+		    public float Confidence;
+		    public int LatencyMs;
+		    public string Probs = "";
+		    public string TopTwo = "";
+		    public Dir? AppliedDecisionDirection;
+		    public volatile bool _busy;
+		    public long _billingRetryAt;
+		    public ulong _localEscapeRefreshTick;
+		    public DodgeAction _localEscapeAction = DodgeAction.Idle;
+		    public volatile Reply _pending;
+		    public int _requestSequence;
+		    public int _appliedSequence;
+		    public DodgeAction _appliedAction = DodgeAction.Idle;
+		    public DodgeAction _completedAction = DodgeAction.Idle;
+		    public long _completedDurationMs;
+		    public long _releasedAtMs = -1;
+		    public string _lastApplied = "";
+		    public long _actAt = -100000;
+		    public int _answer;
+		    public string _gate = "";
+		    public string AttackState = "idle";
+		    public int _bossPrevHp = -1;
+		    public readonly int[] _dpsRing = new int[60];
+		    public int _dpsAt;
+		    public readonly int[] _dpsHist = new int[30];
+		    public int _histAt;
+		    public int _histCount;
+		    public int _secFrames;
+		    public int BossDps;
+		    public int DpsTypical;
+		    public int DpsPct = 100;
+		    public bool _inFight;
+		    public ulong _fightStart;
+		    public int _fightHits;
+		    public int _fightHitHp;
+		    public int _fightDotHp;
+		    public int _fightBossDmg;
+		    public int _prevHp = -1;
+		    public int _prevImmune;
+		    public bool _flying;
+		    public float _prevWing;
+		    public bool _priorSaid;
+		}
+
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		public static ref bool Enabled => ref BotState.Enabled;
 		// 对照组:把 Jev 换成随机选择器
 		public static bool RandomBrain = false;
 		const string Owner = "dodge";
@@ -35,38 +95,38 @@ namespace TerraBlind
 		// 意图过期就退回保守行为。
 		const long IntentTtlMs = 1500;
 
-		static readonly Port.GameSensor _sensor = new();
-		static readonly Port.GameMovement _movement = new();
-		static readonly Port.ProjectileAim _attack = new();
-		static Port.CombatSnapshot _snapshot;
+		static Port.GameSensor _sensor => BotState._sensor;
+		static Port.GameMovement _movement => BotState._movement;
+		static Port.ProjectileAim _attack => BotState._attack;
+		static ref Port.CombatSnapshot _snapshot => ref BotState._snapshot;
 		public static Port.CombatSnapshot Snapshot => _snapshot;
 		public static float MovementReserveScale { get => _sensor.MovementReserveScale; set => _sensor.MovementReserveScale = value; }
-		static string _movementReason = "";
-		public static string Last = "idle";
-		internal static bool OwnsMovement { get; private set; }
+		static ref string _movementReason => ref BotState._movementReason;
+		public static ref string Last => ref BotState.Last;
+		internal static bool OwnsMovement { get => BotState.OwnsMovement; private set => BotState.OwnsMovement = value; }
 		internal static void YieldMovement()
 		{
 			OwnsMovement = false;
 			AxisLock.Release(Owner);
 		}
-		public static DodgeAction Action = DodgeAction.Idle;
-		static Dictionary<string, DodgeAction> _availableActions = new();
-		static string _lastBlocked = "";
-		public static float Confidence;
-		public static int LatencyMs;
+		public static ref DodgeAction Action => ref BotState.Action;
+		static ref Dictionary<string, DodgeAction> _availableActions => ref BotState._availableActions;
+		static ref string _lastBlocked => ref BotState._lastBlocked;
+		public static ref float Confidence => ref BotState.Confidence;
+		public static ref int LatencyMs => ref BotState.LatencyMs;
 		// jev判的概率分布。
-		public static string Probs = "";
-		public static string TopTwo = "";
-		internal static Dir? AppliedDecisionDirection { get; private set; }
+		public static ref string Probs => ref BotState.Probs;
+		public static ref string TopTwo => ref BotState.TopTwo;
+		internal static Dir? AppliedDecisionDirection { get => BotState.AppliedDecisionDirection; private set => BotState.AppliedDecisionDirection = value; }
 
 		public const string Url = "https://api.typesafe.ai/v1/systemone";
 		public const string Model = "jev-latest";
 		static readonly HttpClient _http = new() { Timeout = System.TimeSpan.FromSeconds(5) };
-		static volatile bool _busy;
-		static long _billingRetryAt;
-		static ulong _localEscapeRefreshTick;
-		static DodgeAction _localEscapeAction = DodgeAction.Idle;
-		static volatile Reply _pending;
+		static bool _busy { get => BotState._busy; set => BotState._busy = value; }
+		static ref long _billingRetryAt => ref BotState._billingRetryAt;
+		static ref ulong _localEscapeRefreshTick => ref BotState._localEscapeRefreshTick;
+		static ref DodgeAction _localEscapeAction => ref BotState._localEscapeAction;
+		static Reply _pending { get => BotState._pending; set => BotState._pending = value; }
 		// 发出去的那份现场,答案回来时一起记进日志。
 		sealed class RequestContext
 		{
@@ -82,16 +142,16 @@ namespace TerraBlind
 			public RequestContext Request;
 			public string Packed;
 		}
-		static int _requestSequence;
-		static int _appliedSequence;
-		static DodgeAction _appliedAction = DodgeAction.Idle;
-		static DodgeAction _completedAction = DodgeAction.Idle;
-		static long _completedDurationMs;
-		static long _releasedAtMs = -1;
-		static string _lastApplied = "";
-		static long _actAt = -100000;
+		static ref int _requestSequence => ref BotState._requestSequence;
+		static ref int _appliedSequence => ref BotState._appliedSequence;
+		static ref DodgeAction _appliedAction => ref BotState._appliedAction;
+		static ref DodgeAction _completedAction => ref BotState._completedAction;
+		static ref long _completedDurationMs => ref BotState._completedDurationMs;
+		static ref long _releasedAtMs => ref BotState._releasedAtMs;
+		static ref string _lastApplied => ref BotState._lastApplied;
+		static ref long _actAt => ref BotState._actAt;
 		// 第几次回答,一次回答只触发一次的动作用它去重
-		static int _answer;
+		static ref int _answer => ref BotState._answer;
 		static readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
 
 		// 部件大多没有 boss 标志。见Conbat.cs
@@ -249,7 +309,7 @@ namespace TerraBlind
 		}
 
 		// 写 HUD 状态,变了才进日志
-		static string _gate = "";
+		static ref string _gate => ref BotState._gate;
 		static void Gate(string why)
 		{
 			Last = why;
@@ -321,7 +381,7 @@ namespace TerraBlind
 			return true;
 		}
 
-		internal static string AttackState { get; private set; } = "idle";
+		internal static string AttackState { get => BotState.AttackState; private set => BotState.AttackState = value; }
 
 		public static bool TryAttackBoss(Player p, out Vector2 target)
 		{
@@ -340,13 +400,17 @@ namespace TerraBlind
 		public static void EndBossAttack(Player p) => _attack.RestoreWeapon(p);
 
 		// 最近 60 帧 boss 掉的血
-		static int _bossPrevHp = -1;
-		static readonly int[] _dpsRing = new int[60];
-		static int _dpsAt;
+		static ref int _bossPrevHp => ref BotState._bossPrevHp;
+		static int[] _dpsRing => BotState._dpsRing;
+		static ref int _dpsAt => ref BotState._dpsAt;
 		// 最近 30 秒每秒的 dps,取中位当常驻
-		static readonly int[] _dpsHist = new int[30];
-		static int _histAt, _histCount, _secFrames;
-		public static int BossDps, DpsTypical, DpsPct = 100;
+		static int[] _dpsHist => BotState._dpsHist;
+		static ref int _histAt => ref BotState._histAt;
+		static ref int _histCount => ref BotState._histCount;
+		static ref int _secFrames => ref BotState._secFrames;
+		public static ref int BossDps => ref BotState.BossDps;
+		public static ref int DpsTypical => ref BotState.DpsTypical;
+		public static ref int DpsPct => ref BotState.DpsPct;
 		// 场上所有 boss 的血量和
 		static int TotalBossHp()
 		{
@@ -393,9 +457,12 @@ namespace TerraBlind
 		}
 
 		// 一场 boss 战的累计,结束时记一行小结
-		static bool _inFight;
-		static ulong _fightStart;
-		static int _fightHits, _fightHitHp, _fightDotHp, _fightBossDmg;
+		static ref bool _inFight => ref BotState._inFight;
+		static ref ulong _fightStart => ref BotState._fightStart;
+		static ref int _fightHits => ref BotState._fightHits;
+		static ref int _fightHitHp => ref BotState._fightHitHp;
+		static ref int _fightDotHp => ref BotState._fightDotHp;
+		static ref int _fightBossDmg => ref BotState._fightBossDmg;
 		static void FightStart()
 		{
 			_inFight = true;
@@ -416,8 +483,8 @@ namespace TerraBlind
 		}
 
 		// 每次掉血记一行,带最近的 NPC 和弹幕
-		static int _prevHp = -1;
-		static int _prevImmune;
+		static ref int _prevHp => ref BotState._prevHp;
+		static ref int _prevImmune => ref BotState._prevImmune;
 		static void Hurt(Player p, NPC boss, int dist, Dir dir, Size hSize, Size vSize)
 		{
 			// 被打中会重新给无敌帧,持续掉血不会
@@ -462,8 +529,8 @@ namespace TerraBlind
 			return sb.Length > 0 ? sb.ToString() : "无";
 		}
 
-		static bool _flying;
-		static float _prevWing;
+		static ref bool _flying => ref BotState._flying;
+		static ref float _prevWing => ref BotState._prevWing;
 		// 飞行开始和结束各记一行。wingTime 在掉而且在上升才算飞,缓降也烧 wingTime
 		static void Fly(Player p, Dir dir)
 		{
@@ -616,7 +683,7 @@ namespace TerraBlind
 
 		// 对照组:按 JevPrior 里这个 boss 的选择比例抽,没记录就均匀抽。间隔取 Jev 实测延迟中位
 		const int RandomEveryMs = 300;
-		static bool _priorSaid;
+		static ref bool _priorSaid => ref BotState._priorSaid;
 		static void RandomPick(int bossType)
 		{
 			long now = _clock.ElapsedMilliseconds;

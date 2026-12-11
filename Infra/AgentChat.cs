@@ -30,11 +30,11 @@ namespace TerraBlind
 	public class AgentChat : ModSystem
 	{
 		public static readonly ConcurrentQueue<string> Instructions = new();
-		static readonly ConcurrentQueue<(string text, bool bot, int sender, bool attention)> _say = new();
+		static readonly ConcurrentQueue<(string text, bool bot, Player sender, bool attention)> _say = new();
 
 		// bot=true 是脚本硬编的进度播报,false 是 LLM 自己写的话。颜色分开,不然分不清哪句是"想"出来的
 		public static void Say(string text, bool bot = false, bool attention = false)
-			=> _say.Enqueue((text, bot, HostedBot.IsActor ? Main.myPlayer : -1, attention));
+			=> _say.Enqueue((text, bot, HostedAgentContext.Actor, attention));
 
 		internal static void SubmitLocal(string text) => SubmitLocal(text, NativeAgent.DefaultHostedTarget);
 
@@ -71,11 +71,13 @@ namespace TerraBlind
 		{
 			while (_say.TryDequeue(out var t))
 			{
+				int sender = t.sender?.whoAmI ?? -1;
+				if (t.sender != null && HostedBot.GetPlayer(sender) != t.sender) continue;
 				if (AgentNetwork.RelayAgentReply(t.text, t.attention)) continue;
 				if (Config.I.AgentEnabled)
 				{
-					AgentPanel.Record(t.sender, false, t.text);
-					if (t.attention) DisplayAttention(t.sender, t.text);
+					AgentPanel.Record(sender, false, t.text);
+					if (t.attention) DisplayAttention(sender, t.text);
 				}
 				else if (t.bot) Display($"<TB> {t.text}", 140, 170, 200);
 				else Display($"<TB> {t.text}", 90, 230, 120);

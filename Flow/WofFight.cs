@@ -13,7 +13,17 @@ namespace TerraBlind
 	// 决定了落点;别自己推物理,照抄手感。
 	public static class WofFight
 	{
-		public static bool On;
+		sealed class ActorState
+		{
+		    public bool On;
+		    public int _thrown;
+		    public bool _engaged;
+		}
+
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		public static ref bool On => ref BotState.On;
 
 		// 该和肉山保持多远(格),【按血量查】不按第几根。
 		// 肉山血越少跑得越快(8→9→11→14→17 mph),所以必须拉得越开
@@ -36,8 +46,8 @@ namespace TerraBlind
 		// 再大就超过单次后退的跨度(后段每次退 2~3 格),会一步跨过整个窗口扔不出去
 		const int Tol = 2;
 
-		static int _thrown;
-		static bool _engaged;   // 开打了没。开打前等距离,开打后一直扔
+		static ref int _thrown => ref BotState._thrown;
+		static ref bool _engaged => ref BotState._engaged;   // 开打了没。开打前等距离,开打后一直扔
 
 		public static void Toggle()
 		{

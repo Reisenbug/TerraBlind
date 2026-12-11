@@ -18,12 +18,29 @@ namespace TerraBlind
 	// Done when centered within half a tile, ~stopped, on the ground, for a few frames.
 	public static class SettleAt
 	{
-		private static bool _running;
-		private static int _col;
-		private static float _targetPx;          // world-x of the target column's CENTER
-		private static float _tol = HalfTile;
-		private static int _frames, _stableFrames;
-		private static System.Predicate<Player> _acceptedPosition;
+		sealed class ActorState
+		{
+		    public bool _running;
+		    public int _col;
+		    public float _targetPx;
+		    public float _tol = HalfTile;
+		    public int _frames;
+		    public int _stableFrames;
+		    public System.Predicate<Player> _acceptedPosition;
+		    public string Outcome = "idle";
+		    public string Reason = "";
+		}
+
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		private static ref bool _running => ref BotState._running;
+		private static ref int _col => ref BotState._col;
+		private static ref float _targetPx => ref BotState._targetPx;          // world-x of the target column's CENTER
+		private static ref float _tol => ref BotState._tol;
+		private static ref int _frames => ref BotState._frames;
+		private static ref int _stableFrames => ref BotState._stableFrames;
+		private static ref System.Predicate<Player> _acceptedPosition => ref BotState._acceptedPosition;
 
 		private const int MaxFrames = 300;
 		private const int StableNeeded = 5;      // frames centered & ~stopped to call it settled
@@ -31,8 +48,8 @@ namespace TerraBlind
 		public const float VxDead = 0.05f;       // treat |vx| below this as stopped(到达判定共用这一份)
 
 		public static bool IsRunning => _running;
-		public static string Outcome = "idle";   // idle running done timeout
-		public static string Reason = "";
+		public static ref string Outcome => ref BotState.Outcome;   // idle running done timeout
+		public static ref string Reason => ref BotState.Reason;
 
 		public static bool Start(int col, out string why) => StartPx(col, col * 16f + 8f, HalfTile, out why);
 

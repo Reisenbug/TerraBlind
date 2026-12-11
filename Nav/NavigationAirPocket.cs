@@ -8,28 +8,91 @@ namespace TerraBlind;
 
 public static class NavigationAirPocket
 {
-    static readonly Queue<Point> dig = new();
-    static readonly Queue<Point> seal = new();
-    static readonly Queue<Point> clearShell = new();
+    sealed class ActorState
+    {
+        public readonly Queue<Point> dig = new();
+        public readonly Queue<Point> seal = new();
+        public readonly Queue<Point> clearShell = new();
+        public bool active;
+        public bool sealedPocket;
+        public bool surfacing;
+        public bool brakingForPocket;
+        public bool rescuingEnclosure;
+        public bool surfaceJumpStarted;
+        public bool surfaceReachedAir;
+        public bool surfaceUsesJump;
+        public Vector2 surfaceOrigin;
+        public Vector2 failedSurfaceOrigin;
+        public float surfacePeakY;
+        public int surfaceBestBreath;
+        public int surfaceIdle;
+        public int surfaceDirection;
+        public int failedSurfaceMoves;
+        public float? surfaceTargetX;
+        public float surfaceBestDistance;
+        public Vector2 lastDryPosition;
+        public Vector2? pocketApproach;
+        public int pocketApproachFrames;
+        public long lastDryTick = -1;
+        public int lastDryActor = -1;
+        public int slot;
+        public int blockSlot;
+        public int savedSlot;
+        public int idle;
+        public int elapsed;
+        public int retry;
+        public int stillFrames;
+        public int dryFrames;
+        public int shelfY;
+        public float destinationX;
+        public int plannedFrames;
+        public StateSpacePlanner.ExecStep surveyedDescent;
+        public int Recoveries;
+    }
+
+    static readonly HostedAgentState<ActorState> actorStates = new();
+    static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+    static Queue<Point> dig => BotState.dig;
+    static Queue<Point> seal => BotState.seal;
+    static Queue<Point> clearShell => BotState.clearShell;
     static readonly Point[] adjacent = { new(-1, 0), new(1, 0), new(0, -1), new(0, 1) };
-    static bool active, sealedPocket, surfacing, brakingForPocket, rescuingEnclosure;
-    static bool surfaceJumpStarted, surfaceReachedAir, surfaceUsesJump;
-    static Vector2 surfaceOrigin, failedSurfaceOrigin;
-    static float surfacePeakY;
-    static int surfaceBestBreath, surfaceIdle, surfaceDirection, failedSurfaceMoves;
-    static float? surfaceTargetX;
-    static float surfaceBestDistance;
-    static Vector2 lastDryPosition;
-    static Vector2? pocketApproach;
-    static int pocketApproachFrames;
-    static long lastDryTick = -1;
-    static int lastDryActor = -1;
-    static int slot, blockSlot, savedSlot, idle, elapsed, retry, stillFrames, dryFrames, shelfY;
-    static float destinationX;
-    static int plannedFrames;
+    static ref bool active => ref BotState.active;
+    static ref bool sealedPocket => ref BotState.sealedPocket;
+    static ref bool surfacing => ref BotState.surfacing;
+    static ref bool brakingForPocket => ref BotState.brakingForPocket;
+    static ref bool rescuingEnclosure => ref BotState.rescuingEnclosure;
+    static ref bool surfaceJumpStarted => ref BotState.surfaceJumpStarted;
+    static ref bool surfaceReachedAir => ref BotState.surfaceReachedAir;
+    static ref bool surfaceUsesJump => ref BotState.surfaceUsesJump;
+    static ref Vector2 surfaceOrigin => ref BotState.surfaceOrigin;
+    static ref Vector2 failedSurfaceOrigin => ref BotState.failedSurfaceOrigin;
+    static ref float surfacePeakY => ref BotState.surfacePeakY;
+    static ref int surfaceBestBreath => ref BotState.surfaceBestBreath;
+    static ref int surfaceIdle => ref BotState.surfaceIdle;
+    static ref int surfaceDirection => ref BotState.surfaceDirection;
+    static ref int failedSurfaceMoves => ref BotState.failedSurfaceMoves;
+    static ref float? surfaceTargetX => ref BotState.surfaceTargetX;
+    static ref float surfaceBestDistance => ref BotState.surfaceBestDistance;
+    static ref Vector2 lastDryPosition => ref BotState.lastDryPosition;
+    static ref Vector2? pocketApproach => ref BotState.pocketApproach;
+    static ref int pocketApproachFrames => ref BotState.pocketApproachFrames;
+    static ref long lastDryTick => ref BotState.lastDryTick;
+    static ref int lastDryActor => ref BotState.lastDryActor;
+    static ref int slot => ref BotState.slot;
+    static ref int blockSlot => ref BotState.blockSlot;
+    static ref int savedSlot => ref BotState.savedSlot;
+    static ref int idle => ref BotState.idle;
+    static ref int elapsed => ref BotState.elapsed;
+    static ref int retry => ref BotState.retry;
+    static ref int stillFrames => ref BotState.stillFrames;
+    static ref int dryFrames => ref BotState.dryFrames;
+    static ref int shelfY => ref BotState.shelfY;
+    static ref float destinationX => ref BotState.destinationX;
+    static ref int plannedFrames => ref BotState.plannedFrames;
     internal const int EscapeReserveFrames = 150;
-    static StateSpacePlanner.ExecStep surveyedDescent;
-    public static int Recoveries { get; private set; }
+    static ref StateSpacePlanner.ExecStep surveyedDescent => ref BotState.surveyedDescent;
+    public static int Recoveries { get => BotState.Recoveries; private set => BotState.Recoveries = value; }
 
     internal static bool AllowsDefense(Player player) => !player.controlUseItem
         && (!active || dig.Count == 0 && seal.Count == 0 && clearShell.Count == 0);

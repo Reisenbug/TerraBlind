@@ -19,7 +19,23 @@ namespace TerraBlind
 	// 战斗层。
 	public static class Combat
 	{
-		public static bool Enabled = false;
+		sealed class ActorState
+		{
+		    public bool Enabled = false;
+		    public string _noFire = "";
+		    public int _target = -1;
+		    public int _loggedTarget = -1;
+		    public bool _swinging;
+		    public string _lastSig = "";
+		    public CombatCall _call;
+		    public string Last = "idle";
+		    public Microsoft.Xna.Framework.Vector2? AimTarget;
+		}
+
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		public static ref bool Enabled => ref BotState.Enabled;
 		const string Owner = "combat";
 		// 提前量最多外推这么多帧。
 		const float MaxLeadFrames = 45f;
@@ -28,7 +44,7 @@ namespace TerraBlind
 		const int StickCells = 5;
 
 		// 不挥的原因变了才记一行
-		static string _noFire = "";
+		static ref string _noFire => ref BotState._noFire;
 		static void NoFire(string why)
 		{
 			if (why == _noFire) return;
@@ -39,14 +55,14 @@ namespace TerraBlind
 		public static bool DestroyerSegment(int type)
 			=> type == Terraria.ID.NPCID.TheDestroyerBody || type == Terraria.ID.NPCID.TheDestroyerTail;
 
-		static int _target = -1;
-		static int _loggedTarget = -1;
-		static bool _swinging;
-		static string _lastSig = "";
-		static CombatCall _call;
+		static ref int _target => ref BotState._target;
+		static ref int _loggedTarget => ref BotState._loggedTarget;
+		static ref bool _swinging => ref BotState._swinging;
+		static ref string _lastSig => ref BotState._lastSig;
+		static ref CombatCall _call => ref BotState._call;
 		static readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
-		public static string Last = "idle";
-		public static Microsoft.Xna.Framework.Vector2? AimTarget;
+		public static ref string Last => ref BotState.Last;
+		public static ref Microsoft.Xna.Framework.Vector2? AimTarget => ref BotState.AimTarget;
 
 		// 只有放置不能打断
 		static bool WorkBusy => PlaceAction.IsRunning || PlaceAnywhere.IsRunning;

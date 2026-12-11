@@ -14,10 +14,37 @@ namespace TerraBlind
 	{
 		public enum Ph { Idle, Torch, Site, GotoSite, House, Descend, Hell, Done }
 
-		public static Ph Phase = Ph.Idle;
+		sealed class ActorState
+		{
+		    public Ph Phase = Ph.Idle;
+		    public string Outcome = "idle";
+		    public string Reason = "";
+		    public int _frames;
+		    public int _siteX;
+		    public int _siteY;
+		    public bool _haveTarget;
+		    public List<(int x, int y, string kind)> _route = new();
+		    public int _routeIdx;
+		    public bool _routeBusy;
+		    public List<(int x, int y, string kind)> _routeReady;
+		    public bool _atHellEnd;
+		    public int _hellEndTries;
+		    public (int x, int y, string kind)? _stop;
+		    public uint _stopAt;
+		    public int _siteTries;
+		    public bool _sideTrip;
+		    public (int x, int y)? _sideHeart;
+		    public int _crystalStall;
+		    public bool _crystalSwung;
+		}
+
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		public static ref Ph Phase => ref BotState.Phase;
 		public static bool IsRunning => Phase != Ph.Idle && Phase != Ph.Done;
-		public static string Outcome = "idle";
-		public static string Reason = "";
+		public static ref string Outcome => ref BotState.Outcome;
+		public static ref string Reason => ref BotState.Reason;
 
 		// 和 python 那份保持一致 (RUN1_BUILD_WOOD / RUN1_ROAD_WOOD / RUN1_NEED)
 		const int NeedTorch = 4;
@@ -26,11 +53,12 @@ namespace TerraBlind
 		const int SkipNearCells = 60;
 		const int StopTimeout = 60 * 240;   // 单站走多久还没办成就放弃(python 的 NAV_TIMEOUT_S)   // 这么近的宝藏不判"在身后",直接去拿
 
-		static int _frames;
-		static int _siteX, _siteY;
-		static bool _haveTarget;
-		static List<(int x, int y, string kind)> _route = new();
-		static int _routeIdx;
+		static ref int _frames => ref BotState._frames;
+		static ref int _siteX => ref BotState._siteX;
+		static ref int _siteY => ref BotState._siteY;
+		static ref bool _haveTarget => ref BotState._haveTarget;
+		static ref List<(int x, int y, string kind)> _route => ref BotState._route;
+		static ref int _routeIdx => ref BotState._routeIdx;
 
 		public static bool Start(out string why)
 		{
@@ -314,8 +342,8 @@ namespace TerraBlind
 
 		// 【必须后台跑】。RouteJsonFor 里是全图 Dijkstra + 每个宝藏一次建场,约 4 秒 ---
 		// 放主线程 Tick 里就是整局卡死 4 秒。算好了写 _route,Tick 每帧看它有没有到
-		static bool _routeBusy;
-		static List<(int x, int y, string kind)> _routeReady;
+		static ref bool _routeBusy => ref BotState._routeBusy;
+		static ref List<(int x, int y, string kind)> _routeReady => ref BotState._routeReady;
 		static void RequestRoute()
 		{
 			if (_routeBusy) return;
@@ -358,15 +386,15 @@ namespace TerraBlind
 
 		// 身边有值得捡的就拐一趟。返回 true = 这一帧归顺路采集管,主链先让开。
 		// 【捡完自己回来】:TreasureGrab 跑完,主链下一帧照旧从人当前位置继续
-		static bool _atHellEnd;      // 走到 A 点(下降线终点)了没 --- tb 2 是直接传到这儿的
-		static int _hellEndTries;
-		static (int x, int y, string kind)? _stop;   // 正在赶去的那一站,到了再开箱
-		static uint _stopAt;                        // 这一站是什么时候起的,用来判超时
-		static int _siteTries;                      // 去房址重走了几次
-		static bool _sideTrip;
-		static (int x, int y)? _sideHeart;   // 顺路那颗水晶,要一帧挖一格
+		static ref bool _atHellEnd => ref BotState._atHellEnd;      // 走到 A 点(下降线终点)了没 --- tb 2 是直接传到这儿的
+		static ref int _hellEndTries => ref BotState._hellEndTries;
+		static ref (int x, int y, string kind)? _stop => ref BotState._stop;   // 正在赶去的那一站,到了再开箱
+		static ref uint _stopAt => ref BotState._stopAt;                        // 这一站是什么时候起的,用来判超时
+		static ref int _siteTries => ref BotState._siteTries;                      // 去房址重走了几次
+		static ref bool _sideTrip => ref BotState._sideTrip;
+		static ref (int x, int y)? _sideHeart => ref BotState._sideHeart;   // 顺路那颗水晶,要一帧挖一格
 		// 照 python:发一次 use_item,协调器自己挥到"地图上没了"为止,不是一格一格挖
-		static int _crystalStall;
+		static ref int _crystalStall => ref BotState._crystalStall;
 		const int CrystalStallMax = 60 * 60;
 		static void MineCrystal(Player p, int x, int y)
 		{
@@ -388,7 +416,7 @@ namespace TerraBlind
 			DiagLog.Write($"[start] 挖水晶({x},{y}) 人({ActExecutor.OriginCx(p)},{ActExecutor.OriginCy(p)})");
 		}
 
-		static bool _crystalSwung;
+		static ref bool _crystalSwung => ref BotState._crystalSwung;
 		static void CrystalDone(int x, int y, string note)
 		{
 			DiagLog.Write($"[start] 水晶({x},{y}){note}");

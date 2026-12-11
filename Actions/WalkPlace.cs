@@ -15,20 +15,41 @@ namespace TerraBlind
 	{
 		public struct Target { public int Wx, Wy, Slot, TileType, ItemType; public bool Done; }
 
-		private static bool _running;
-		private static int _destCx, _dir;
-		private static readonly List<Target> _targets = new();
-		private static readonly List<(int wx, int wy, string item)> _pending = new();
-		private static bool _resolved;
-		private static int _frames, _pendingFrames;
-		private static bool _armed;
+		sealed class ActorState
+		{
+		    public bool _running;
+		    public int _destCx;
+		    public int _dir;
+		    public readonly List<Target> _targets = new();
+		    public readonly List<(int wx, int wy, string item)> _pending = new();
+		    public bool _resolved;
+		    public int _frames;
+		    public int _pendingFrames;
+		    public bool _armed;
+		    public string Outcome = "idle";
+		    public string Reason = "";
+		    public readonly List<int> Protected = new();
+		}
+
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		private static ref bool _running => ref BotState._running;
+		private static ref int _destCx => ref BotState._destCx;
+		private static ref int _dir => ref BotState._dir;
+		private static List<Target> _targets => BotState._targets;
+		private static List<(int wx, int wy, string item)> _pending => BotState._pending;
+		private static ref bool _resolved => ref BotState._resolved;
+		private static ref int _frames => ref BotState._frames;
+		private static ref int _pendingFrames => ref BotState._pendingFrames;
+		private static ref bool _armed => ref BotState._armed;
 
 		private const int MaxFrames = 1200;
 		private const int PendingLimit = 90;   // 等手够久了还没放上,就是放不上,别死等
 
 		public static bool IsRunning => _running;
-		public static string Outcome = "idle";   // idle running done timeout no_item
-		public static string Reason = "";
+		public static ref string Outcome => ref BotState.Outcome;   // idle running done timeout no_item
+		public static ref string Reason => ref BotState.Reason;
 		public static int PlacedCount { get; private set; }
 
 		// targets: list of (wx, wy, itemName). destCx: the column to stop at. dir is inferred from start vs dest.
@@ -97,7 +118,7 @@ namespace TerraBlind
 
 		// 别动这些:盖房后面几步还要用。只看本轮 _targets 是不够的。摆桌子那轮把热键0
 		// 的椅子换到槽48,换出来就少了一把(日志:arm 物品32 槽48→热键0 换出=34x3,原本4把)
-		public static readonly List<int> Protected = new();
+		public static List<int> Protected => BotState.Protected;
 
 		// 挤掉哪个热键位:本轮用不到、后面也不用的优先。挤掉正在用的会让它的 t.Slot 失效。
 		static int FreeHome(Player p, Dictionary<int, int> homeOf)

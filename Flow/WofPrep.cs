@@ -24,8 +24,31 @@ namespace TerraBlind
 			WaitWof,       // 等肉山
 			Done
 		}
-		public static Ph Phase = Ph.Idle;
-		public static string Outcome = "idle", Reason = "";
+		sealed class ActorState
+		{
+		    public Ph Phase = Ph.Idle;
+		    public string Outcome = "idle";
+		    public string Reason = "";
+		    public int _houseWx;
+		    public int _houseWy;
+		    public int _bridgeDir;
+		    public int _frames;
+		    public int _nightAt;
+		    public int _lastHave = -1;
+		    public int _buyIdle;
+		    public long _lastMoney = -1;
+		    public readonly System.Collections.Generic.List<(int x, int y)> _dug = new();
+		    public int _overlapFrames;
+		    public string _digWhere = "";
+		    public int _digBeat;
+		}
+
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		public static ref Ph Phase => ref BotState.Phase;
+		public static ref string Outcome => ref BotState.Outcome;
+		public static ref string Reason => ref BotState.Reason;
 		public static bool IsRunning => Phase != Ph.Idle && Phase != Ph.Done;
 
 		const int DynamiteId = ItemID.Dynamite;
@@ -46,17 +69,19 @@ namespace TerraBlind
 		// 夜里 19:30~4:30 才回家。原版时间:白天 0~54000(4:30~19:30),夜里 0~32400
 		public static bool IsNight() => !Main.dayTime;
 
-		static int _houseWx, _houseWy;   // 房间内一格(火把那格)
-		static int _bridgeDir;           // 桥往哪边延伸
-		static int _frames;
-		static int _nightAt;   // 天黑那一帧。等天黑不计时,天黑之后等 NPC 才计时
-		static int _lastHave = -1, _buyIdle;   // 买雷管的进展:根数或钱变了就算有进展
-		static long _lastMoney = -1;
+		static ref int _houseWx => ref BotState._houseWx;
+		static ref int _houseWy => ref BotState._houseWy;   // 房间内一格(火把那格)
+		static ref int _bridgeDir => ref BotState._bridgeDir;           // 桥往哪边延伸
+		static ref int _frames => ref BotState._frames;
+		static ref int _nightAt => ref BotState._nightAt;   // 天黑那一帧。等天黑不计时,天黑之后等 NPC 才计时
+		static ref int _lastHave => ref BotState._lastHave;
+		static ref int _buyIdle => ref BotState._buyIdle;   // 买雷管的进展:根数或钱变了就算有进展
+		static ref long _lastMoney => ref BotState._lastMoney;
 		// 原版 NPC 传送回家要"玩家看不见 + 不在好休息点",几秒一次判定;给足一分钟
 		const int NightWaitFrames = 60 * 60;
 		// 挖掉的格子,存【完整坐标】。原来只存行号、列共用一个 _dugCol,
 		// 而向导每挖一格就移位,三格挖在三列上(日志:3931/3930/3929),补回来的只有一格
-		static readonly System.Collections.Generic.List<(int x, int y)> _dug = new();
+		static System.Collections.Generic.List<(int x, int y)> _dug => BotState._dug;
 		// 站定挖洞时脚下那一行。向导掉下去之后【绝不能跟着他往下走】
 		// 日志:向导落到 1062,寻路算出 jump→(3470,1059) H=0 代价-4.6,人就跟着跳进坑里上不来了
 
@@ -127,10 +152,10 @@ namespace TerraBlind
 		static (int l, int r) GuideCols(NPC gn) => Predicates.TouchCols(gn.position.X, gn.width);
 
 		// 挖向导脚下时的心跳:每帧无声 return 的话,日志里只剩一片空白,连卡在哪都看不出来
-		static int _overlapFrames;
+		static ref int _overlapFrames => ref BotState._overlapFrames;
 		const int OverlapWait = 60;   // 重合满 1 秒才让位
-		static string _digWhere = "";
-		static int _digBeat;
+		static ref string _digWhere => ref BotState._digWhere;
+		static ref int _digBeat => ref BotState._digBeat;
 		static void DigBeat(Player p, int gx, int gy, string where)
 		{
 			if (where != _digWhere) { _digWhere = where; _digBeat = 0; return; }

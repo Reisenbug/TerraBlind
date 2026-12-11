@@ -124,12 +124,18 @@ public sealed class ThinkingPause : ModSystem
         }
     }
 
-    public override void PostUpdateEverything() => NativeAgent.RunAsTaskActor(ObserveFrame);
+    public override void PostUpdateEverything()
+    {
+        NativeAgent.RunForTaskActors(() =>
+        {
+            if (AgentTools.WorldFramesRequired > 0) AgentTools.WorldFramesRequired--;
+            if (NativeAgent.TaskActor == NativeAgent.DefaultHostedTarget) ObserveFrame();
+        });
+    }
 
     void ObserveFrame()
     {
         worldFrames++;
-        if (AgentTools.WorldFramesRequired > 0) AgentTools.WorldFramesRequired--;
         var player = Main.LocalPlayer;
         bool stationary = positionKnown && Vector2.DistanceSquared(previousPosition, player.position) <= .0025f;
         bool deciding = NativeAgent.AwaitingDecision && !Main.gameMenu && player.active && !player.dead && !Manual.On;

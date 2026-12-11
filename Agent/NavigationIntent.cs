@@ -12,9 +12,19 @@ internal static class AgentNavigationIntent
     internal readonly record struct Candidate(float X, float Y, int Frames, float Cost);
     sealed record Intent(string Mode, int Target, int TargetType, int GoalX, int GoalY,
         long Execution, long Revision, long Published, long Updated);
-    static Intent current;
-    static long sequence;
-    static JsonObject options;
+    sealed class ActorState
+    {
+        public Intent current;
+        public long sequence;
+        public JsonObject options;
+    }
+
+    static readonly HostedAgentState<ActorState> actorStates = new();
+    static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+    static ref Intent current => ref BotState.current;
+    static ref long sequence => ref BotState.sequence;
+    static ref JsonObject options => ref BotState.options;
 
     internal static JsonObject Options()
         => current != null && options?["revision"]?.GetValue<long>() == current.Revision

@@ -54,7 +54,18 @@ internal static partial class NavigationGrapple
         internal HookAttempt Attempt;
     }
 
-    static Pull active;
+    sealed class ActorState
+    {
+        public Pull active;
+        public readonly HashSet<Point> attemptedAnchors = new();
+        public ulong nextSearch;
+        public bool PlannedReleased;
+    }
+
+    static readonly HostedAgentState<ActorState> actorStates = new();
+    static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+    static ref Pull active => ref BotState.active;
     readonly record struct HookAttempt(int Player, int Type, Point Launch, Point Anchor, int Direction, int Vertical);
     static readonly System.Collections.Concurrent.ConcurrentDictionary<HookAttempt, (object World, int Terrain)> failedShots = new();
 
@@ -98,8 +109,8 @@ internal static partial class NavigationGrapple
         failedShots[pull.Attempt] = (world, ShotTerrain(pull.Attempt));
         DiagLog.Write($"[nav-grapple-feedback] reason={reason} launch={pull.Attempt.Launch} anchor={pull.Anchor}");
     }
-    static readonly HashSet<Point> attemptedAnchors = new();
-    static ulong nextSearch;
+    static HashSet<Point> attemptedAnchors => BotState.attemptedAnchors;
+    static ref ulong nextSearch => ref BotState.nextSearch;
     sealed class BodySafetyMemo : IDisposable
     {
         readonly (Vector2 Point, byte Result)[] entries = ArrayPool<(Vector2, byte)>.Shared.Rent(1 << 15);
@@ -122,7 +133,7 @@ internal static partial class NavigationGrapple
     internal static bool Active => active != null;
     internal static bool PlannedActive => active?.Planned == true;
     internal static bool Holding => active?.Holding == true;
-    internal static bool PlannedReleased { get; private set; }
+    internal static bool PlannedReleased { get => BotState.PlannedReleased; private set => BotState.PlannedReleased = value; }
 
     internal static bool ReleaseForGroundAlignment(Player player)
     {

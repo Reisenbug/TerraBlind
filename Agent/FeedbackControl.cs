@@ -10,12 +10,41 @@ namespace TerraBlind;
 
 public static class FeedbackControl
 {
-    static string context, request;
-    static bool left, right, jump, allowNavigation, navigationInterrupted;
-    static long started, updated;
-    static int duration, appliedFrames, stalledFrames;
-    static string blockedReason;
-    static uint appliedTick;
+    sealed class ActorState
+    {
+        public string context;
+        public string request;
+        public bool left;
+        public bool right;
+        public bool jump;
+        public bool allowNavigation;
+        public bool navigationInterrupted;
+        public long started;
+        public long updated;
+        public int duration;
+        public int appliedFrames;
+        public int stalledFrames;
+        public string blockedReason;
+        public uint appliedTick;
+    }
+
+    static readonly HostedAgentState<ActorState> actorStates = new();
+    static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+    static ref string context => ref BotState.context;
+    static ref string request => ref BotState.request;
+    static ref bool left => ref BotState.left;
+    static ref bool right => ref BotState.right;
+    static ref bool jump => ref BotState.jump;
+    static ref bool allowNavigation => ref BotState.allowNavigation;
+    static ref bool navigationInterrupted => ref BotState.navigationInterrupted;
+    static ref long started => ref BotState.started;
+    static ref long updated => ref BotState.updated;
+    static ref int duration => ref BotState.duration;
+    static ref int appliedFrames => ref BotState.appliedFrames;
+    static ref int stalledFrames => ref BotState.stalledFrames;
+    static ref string blockedReason => ref BotState.blockedReason;
+    static ref uint appliedTick => ref BotState.appliedTick;
     public static bool IsApplying => context != null && appliedFrames > 0 && appliedTick == Main.GameUpdateCount;
 
     public static void Clear()
@@ -128,16 +157,45 @@ public static class FeedbackControl
 
 public static class FrameProgram
 {
-    static Engine engine, previousEngine;
-    static JsonObject data = new(), memory = new();
-    static string error, blocked;
-    static long frames, idleFrames;
-    static double maxMilliseconds, totalMilliseconds;
-    static bool navigationOwned;
-    static int navigationX, navigationY;
-    static string navigationMode;
-    static readonly Dictionary<int, (Item Item, long Generation)> trackedDrops = new();
-    static long dropGeneration;
+    sealed class ActorState
+    {
+        public Engine engine;
+        public Engine previousEngine;
+        public JsonObject data = new();
+        public JsonObject memory = new();
+        public string error;
+        public string blocked;
+        public long frames;
+        public long idleFrames;
+        public double maxMilliseconds;
+        public double totalMilliseconds;
+        public bool navigationOwned;
+        public int navigationX;
+        public int navigationY;
+        public string navigationMode;
+        public readonly Dictionary<int, (Item Item, long Generation)> trackedDrops = new();
+        public long dropGeneration;
+    }
+
+    static readonly HostedAgentState<ActorState> actorStates = new();
+    static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+    static ref Engine engine => ref BotState.engine;
+    static ref Engine previousEngine => ref BotState.previousEngine;
+    static ref JsonObject data => ref BotState.data;
+    static ref JsonObject memory => ref BotState.memory;
+    static ref string error => ref BotState.error;
+    static ref string blocked => ref BotState.blocked;
+    static ref long frames => ref BotState.frames;
+    static ref long idleFrames => ref BotState.idleFrames;
+    static ref double maxMilliseconds => ref BotState.maxMilliseconds;
+    static ref double totalMilliseconds => ref BotState.totalMilliseconds;
+    static ref bool navigationOwned => ref BotState.navigationOwned;
+    static ref int navigationX => ref BotState.navigationX;
+    static ref int navigationY => ref BotState.navigationY;
+    static ref string navigationMode => ref BotState.navigationMode;
+    static Dictionary<int, (Item Item, long Generation)> trackedDrops => BotState.trackedDrops;
+    static ref long dropGeneration => ref BotState.dropGeneration;
     public static bool Active => engine != null;
     public static void YieldToInterface() { if (Active) blocked = "user_interface"; }
 

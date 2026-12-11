@@ -43,7 +43,15 @@ internal static partial class NavigationGrapple
         }
     }
 
-    static Corridor corridor;
+    sealed class ActorStateCorridor
+    {
+        public Corridor corridor;
+    }
+
+    static readonly HostedAgentState<ActorStateCorridor> actorStatesCorridor = new();
+    static ActorStateCorridor BotStateCorridor => actorStatesCorridor.For(NativeAgent.TaskActor);
+
+    static ref Corridor corridor => ref BotStateCorridor.corridor;
     readonly record struct CorridorAction(Movement? Shot, int Direction, bool Jump);
     readonly record struct CorridorSetup(PhysicsSimulator.State Pose, CorridorAction First, int Frames,
         int FallStart, bool ExtraJump, float Score);

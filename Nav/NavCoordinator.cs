@@ -20,17 +20,72 @@ namespace TerraBlind
 
     public class NavCoordinator : ModSystem
     {
-        private static readonly object _lock = new object();
+        sealed class ActorState
+        {
+            public readonly object _lock = new object();
+            public NavState State = NavState.Idle;
+            public bool _started = false;
+            public string FailReason = "";
+            public string FailCode = "";
+            public string FailCtxJson = "";
+            public int _sign;
+            public List<NavNode> _path = new List<NavNode>();
+            public int _pathIdx;
+            public NavNode _target;
+            public float _prevVY;
+            public uint _nodeEnterTick;
+            public int _lastStallPcx;
+            public int _lastStallFeetY;
+            public int _stallCount;
+            public bool _jumpReplayLoaded;
+            public bool _fixedPath;
+            public int _pillarSettleTick;
+            public int _invariantCheckCooldown;
+            public int _pillarAlignTick;
+            public int _actualWallFrames;
+            public int _actualCeilFrames;
+            public float _prevJumpVx;
+            public bool _pillarCollideX;
+            public float _prevPillarVx;
+            public int _pillarNudgeFrames;
+            public float _lastPlanMaxRun = -1f;
+            public bool _lastWet = false;
+            public int _vxWaitFrames = 0;
+            public int _jumpPlaceFrameIdx = -1;
+            public int _jumpPlaceTileX;
+            public int _jumpPlaceTileY;
+            public int _jumpReplayFrameCount;
+            public int _mineTileIdx;
+            public bool _jumpAirborne;
+            public bool _jumpLeftGround;
+            public int _jumpHoldRemaining;
+            public int _jumpSign;
+            public int _jumpAlignTick;
+            public int _fixedGoalWx = -1;
+            public int _fixedGoalWy = -1;
+            public readonly Dictionary<(int, int), long> _blacklist = new Dictionary<(int, int), long>();
+            public (int, int) _lastGoal;
+            public int _restartCooldown = 0;
+            public bool _asyncReplanInflight = false;
+            public int _asyncReplanSeq = -1;
+            public int _replanCount = 0;
+            public readonly Queue<int> _replanTicks = new Queue<int>();
+        }
 
-        public static NavState State = NavState.Idle;
-        private static bool _started = false;
+        static readonly HostedAgentState<ActorState> actorStates = new();
+        static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+        private static object _lock => BotState._lock;
+
+        public static ref NavState State => ref BotState.State;
+        private static ref bool _started => ref BotState._started;
         public static bool IsActive => _started && State != NavState.Done && State != NavState.Failed;
         public static bool Done => State == NavState.Done;
-        public static string FailReason = "";
+        public static ref string FailReason => ref BotState.FailReason;
         // structured failure info. code is a stable enum string; ctxJson is a partial JSON object body
         // (no enclosing braces) describing the failure site, e.g. `"tile":[123,45],"action":"jump"`.
-        public static string FailCode = "";
-        public static string FailCtxJson = "";
+        public static ref string FailCode => ref BotState.FailCode;
+        public static ref string FailCtxJson => ref BotState.FailCtxJson;
         public const int NavMaxDist = 60; // manhattan tile distance for bounded /nav
 
         private static void SetFail(string code, string ctxJson, string legacyReason)
@@ -40,66 +95,67 @@ namespace TerraBlind
             FailReason = legacyReason ?? code;
         }
 
-        private static int _sign;
-        private static List<NavNode> _path = new List<NavNode>();
-        private static int _pathIdx;
-        private static NavNode _target;
-        private static float _prevVY;
-        private static uint _nodeEnterTick;
+        private static ref int _sign => ref BotState._sign;
+        private static ref List<NavNode> _path => ref BotState._path;
+        private static ref int _pathIdx => ref BotState._pathIdx;
+        private static ref NavNode _target => ref BotState._target;
+        private static ref float _prevVY => ref BotState._prevVY;
+        private static ref uint _nodeEnterTick => ref BotState._nodeEnterTick;
 
-        private static int _lastStallPcx;
-        private static int _lastStallFeetY;
-        private static int _stallCount;
-        private static bool _jumpReplayLoaded;
-        private static bool _fixedPath;
-        private static int _pillarSettleTick;
-        private static int _invariantCheckCooldown;
-        private static int _pillarAlignTick;
-        private static int _actualWallFrames;
-        private static int _actualCeilFrames;
-        private static float _prevJumpVx;
-        private static bool _pillarCollideX;
-        private static float _prevPillarVx;
-        private static int _pillarNudgeFrames;
-        private static float _lastPlanMaxRun = -1f;
-        private static bool _lastWet = false;
-        private static int _vxWaitFrames = 0;
+        private static ref int _lastStallPcx => ref BotState._lastStallPcx;
+        private static ref int _lastStallFeetY => ref BotState._lastStallFeetY;
+        private static ref int _stallCount => ref BotState._stallCount;
+        private static ref bool _jumpReplayLoaded => ref BotState._jumpReplayLoaded;
+        private static ref bool _fixedPath => ref BotState._fixedPath;
+        private static ref int _pillarSettleTick => ref BotState._pillarSettleTick;
+        private static ref int _invariantCheckCooldown => ref BotState._invariantCheckCooldown;
+        private static ref int _pillarAlignTick => ref BotState._pillarAlignTick;
+        private static ref int _actualWallFrames => ref BotState._actualWallFrames;
+        private static ref int _actualCeilFrames => ref BotState._actualCeilFrames;
+        private static ref float _prevJumpVx => ref BotState._prevJumpVx;
+        private static ref bool _pillarCollideX => ref BotState._pillarCollideX;
+        private static ref float _prevPillarVx => ref BotState._prevPillarVx;
+        private static ref int _pillarNudgeFrames => ref BotState._pillarNudgeFrames;
+        private static ref float _lastPlanMaxRun => ref BotState._lastPlanMaxRun;
+        private static ref bool _lastWet => ref BotState._lastWet;
+        private static ref int _vxWaitFrames => ref BotState._vxWaitFrames;
         private const int VxWaitMax = 20;
-        private static int _jumpPlaceFrameIdx = -1;  // frame index to place platform during jump
-        private static int _jumpPlaceTileX, _jumpPlaceTileY;
-        private static int _jumpReplayFrameCount;
-        private static int _mineTileIdx;
+        private static ref int _jumpPlaceFrameIdx => ref BotState._jumpPlaceFrameIdx;  // frame index to place platform during jump
+        private static ref int _jumpPlaceTileX => ref BotState._jumpPlaceTileX;
+        private static ref int _jumpPlaceTileY => ref BotState._jumpPlaceTileY;
+        private static ref int _jumpReplayFrameCount => ref BotState._jumpReplayFrameCount;
+        private static ref int _mineTileIdx => ref BotState._mineTileIdx;
 
         // realtime jump control state
-        private static bool _jumpAirborne;
-        private static bool _jumpLeftGround;   // true once the jump actually left the ground (vy<0 seen)
-        private static int _jumpHoldRemaining;
-        private static int _jumpSign;
-        private static int _jumpAlignTick;
+        private static ref bool _jumpAirborne => ref BotState._jumpAirborne;
+        private static ref bool _jumpLeftGround => ref BotState._jumpLeftGround;   // true once the jump actually left the ground (vy<0 seen)
+        private static ref int _jumpHoldRemaining => ref BotState._jumpHoldRemaining;
+        private static ref int _jumpSign => ref BotState._jumpSign;
+        private static ref int _jumpAlignTick => ref BotState._jumpAlignTick;
         private const int JumpAlignMax = 120;
         // max horizontal tile error of predicted landing that still triggers a jump.
         // must be < landing Dx tolerance (3) so a fired jump lands within accept range.
         private const int JumpFireDistCx = 1;
-        private static int _fixedGoalWx = -1;
-        private static int _fixedGoalWy = -1;
+        private static ref int _fixedGoalWx => ref BotState._fixedGoalWx;
+        private static ref int _fixedGoalWy => ref BotState._fixedGoalWy;
 
-        private static readonly Dictionary<(int, int), long> _blacklist = new Dictionary<(int, int), long>();
-        private static (int, int) _lastGoal;
+        private static Dictionary<(int, int), long> _blacklist => BotState._blacklist;
+        private static ref (int, int) _lastGoal => ref BotState._lastGoal;
         private const int BlacklistTTL = 60 * 60;
         private const int BlacklistMax = 20;
-        private static int _restartCooldown = 0;
+        private static ref int _restartCooldown => ref BotState._restartCooldown;
 
         private const int ArriveX = 8;
         private const int StallFrames = 60;
         private const int PillarThresh = 8; // slightly above max jump height (7 tiles)
 
         // async replan state
-        private static bool _asyncReplanInflight = false;
-        private static int _asyncReplanSeq = -1;
+        private static ref bool _asyncReplanInflight => ref BotState._asyncReplanInflight;
+        private static ref int _asyncReplanSeq => ref BotState._asyncReplanSeq;
 
         // replan loop circuit breaker
-        private static int _replanCount = 0;
-        private static readonly Queue<int> _replanTicks = new Queue<int>();
+        private static ref int _replanCount => ref BotState._replanCount;
+        private static Queue<int> _replanTicks => BotState._replanTicks;
         // storm = no net forward progress despite repeated replans. Execution drift
         // (jump/bridge landing off by a few tiles) replans a lot but keeps inching
         // forward, so we anchor on position: as long as the player advances

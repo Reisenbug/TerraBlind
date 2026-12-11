@@ -27,6 +27,7 @@ public class AgentDamageEvidence : ModPlayer
     void Record(string kind, double damage, PlayerDeathReason source)
     {
         if (!NativeAgent.IsDamageSubject(Player)) return;
+        using var context = new HostedAgentContext(HostedBot.GetPlayer(Player.whoAmI));
         NPC attacker = source.SourceNPCIndex >= 0 && source.SourceNPCIndex < Main.maxNPCs ? Main.npc[source.SourceNPCIndex] : null;
         if (attacker == null && source.SourceProjectileLocalIndex >= 0 && source.SourceProjectileLocalIndex < Main.maxProjectiles)
             attacker = Main.projectile[source.SourceProjectileLocalIndex].GetGlobalProjectile<AgentProjectileEvidence>().SourceNpc;

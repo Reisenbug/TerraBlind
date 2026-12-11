@@ -8,28 +8,50 @@ namespace TerraBlind
 
     public class SegmentedNavCoordinator : ModSystem
     {
-        private static readonly object _lock = new object();
+        sealed class ActorState
+        {
+            public readonly object _lock = new object();
+            public SegState _state = SegState.Idle;
+            public List<(int wx, int wy)> _waypoints = new();
+            public int _wpIdx = 0;
+            public int _finalGx;
+            public int _finalGy;
+            public int _segmentRadius = 25;
+            public int _executeTicks = 0;
+            public int _skipCount = 0;
+            public int _segStartReplanCount = 0;
+            public int _globalStartTick = 0;
+            public string FailReason = "";
+            public string FailCode = "";
+            public string FailCtxJson = "";
+        }
 
-        private static SegState _state = SegState.Idle;
-        private static List<(int wx, int wy)> _waypoints = new();
-        private static int _wpIdx = 0;
-        private static int _finalGx, _finalGy;
-        private static int _segmentRadius = 25;
-        private static int _executeTicks = 0;
-        private static int _skipCount = 0;
+        static readonly HostedAgentState<ActorState> actorStates = new();
+        static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+        private static object _lock => BotState._lock;
+
+        private static ref SegState _state => ref BotState._state;
+        private static ref List<(int wx, int wy)> _waypoints => ref BotState._waypoints;
+        private static ref int _wpIdx => ref BotState._wpIdx;
+        private static ref int _finalGx => ref BotState._finalGx;
+        private static ref int _finalGy => ref BotState._finalGy;
+        private static ref int _segmentRadius => ref BotState._segmentRadius;
+        private static ref int _executeTicks => ref BotState._executeTicks;
+        private static ref int _skipCount => ref BotState._skipCount;
         private const int MaxSkips = 3;
         private const int ExecuteTimeoutFrames = 60 * 30; // 30 sec
         private const int ArriveTolerance = 3;
         private const int MaxReplansPerSegment = 5;
-        private static int _segStartReplanCount = 0;
+        private static ref int _segStartReplanCount => ref BotState._segStartReplanCount;
         private const int GlobalTimeoutFrames = 60 * 300; // 5 min hard cap
-        private static int _globalStartTick = 0;
+        private static ref int _globalStartTick => ref BotState._globalStartTick;
 
         public static bool IsActive => _state != SegState.Idle && _state != SegState.Done && _state != SegState.Failed;
         public static SegState State => _state;
-        public static string FailReason = "";
-        public static string FailCode = "";
-        public static string FailCtxJson = "";
+        public static ref string FailReason => ref BotState.FailReason;
+        public static ref string FailCode => ref BotState.FailCode;
+        public static ref string FailCtxJson => ref BotState.FailCtxJson;
 
         private static void SetFail(string code, string ctxJson, string legacyReason)
         {

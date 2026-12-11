@@ -13,12 +13,32 @@ namespace TerraBlind
 	public static class TreasureGrab
 	{
 		enum Ph { Idle, Goto, Open, WaitOpen, Loot, Done }
-		static Ph _ph = Ph.Idle;
+		sealed class ActorState
+		{
+		    public Ph _ph = Ph.Idle;
+		    public int _tx;
+		    public int _ty;
+		    public int _ax;
+		    public int _ay;
+		    public int _idx = -1;
+		    public int _frames;
+		    public int _lootFrames;
+		    public string Outcome = "idle";
+		    public string Reason = "";
+		}
 
-		static int _tx, _ty;        // 调用方给的格(箱子任意一格)
-		static int _ax, _ay;        // 归一后的左上角锚点
-		static int _idx = -1;       // Main.chest 下标
-		static int _frames, _lootFrames;
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		static ref Ph _ph => ref BotState._ph;
+
+		static ref int _tx => ref BotState._tx;
+		static ref int _ty => ref BotState._ty;        // 调用方给的格(箱子任意一格)
+		static ref int _ax => ref BotState._ax;
+		static ref int _ay => ref BotState._ay;        // 归一后的左上角锚点
+		static ref int _idx => ref BotState._idx;       // Main.chest 下标
+		static ref int _frames => ref BotState._frames;
+		static ref int _lootFrames => ref BotState._lootFrames;
 
 		// 【调用方已经走到跟前了】。远路那一段归 python 的 nav_to(它带顺路采集),这儿只兜住
 		// "到了之后被怪挤开几格"这种小位移。原来设 60*30 当【全程】超时,而宝藏常在几百格外,
@@ -28,8 +48,8 @@ namespace TerraBlind
 
 		public static bool IsRunning => _ph != Ph.Idle && _ph != Ph.Done;
 		public static (int x, int y) At => (_tx, _ty);   // 这一趟开的是哪一格,调用方记账要用
-		public static string Outcome = "idle";
-		public static string Reason = "";
+		public static ref string Outcome => ref BotState.Outcome;
+		public static ref string Reason => ref BotState.Reason;
 
 		public static bool Start(int tx, int ty, out string why)
 		{

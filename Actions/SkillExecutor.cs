@@ -7,26 +7,56 @@ namespace TerraBlind
 
     public class SkillExecutor : ModSystem
     {
-        public static volatile SkillState State = SkillState.Idle;
-        public static volatile bool DirectionRight = true;
+        sealed class ActorState
+        {
+            public volatile SkillState State = SkillState.Idle;
+            public volatile bool DirectionRight = true;
+            public int _jumpFramesLeft;
+            public int _cycleTick;
+            public int _cyclesDone;
+            public int _phaseTick;
+            public bool _placeStarted;
+            public int _targetWy;
+            public int _stalledCycles;
+            public int _cycleStartFeetY;
+            public int _anchorWy;
+            public int _pillarCol;
+            public int _pinnedCol;
+            public int _airFrames;
+            public int _jumpStartFeetY;
+            public int _jumps;
+            public int _totalFrames;
+            public float _pillarWaitPrevVY;
+            public int _pillarWaitFellTicks;
+            public string _placeVeto = "";
+            public string _lastAirVeto = "";
+            public int _nudgeFrames;
+        }
 
-        private static int _jumpFramesLeft;
-        private static int _cycleTick;
-        private static int _cyclesDone;
-        private static int _phaseTick;
-        private static bool _placeStarted;
-        private static int _targetWy;
-        private static int _stalledCycles;
-        private static int _cycleStartFeetY;
-        private static int _anchorWy;      // 下一块要放的行(锚点上面那格)
-        private static int _pillarCol;     // 柱子那一列
-        private static int _pinnedCol;     // 调用方指定的列(int.MinValue=没指定,每跳自己找)
-        private static int _airFrames;     // 这一跳飞了多久,落地判据
-        private static int _jumpStartFeetY;
-        private static int _jumps, _totalFrames;
+        static readonly HostedAgentState<ActorState> actorStates = new();
+        static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
 
-        private static float _pillarWaitPrevVY;
-        private static int _pillarWaitFellTicks;
+        public static SkillState State { get => BotState.State; set => BotState.State = value; }
+        public static bool DirectionRight { get => BotState.DirectionRight; set => BotState.DirectionRight = value; }
+
+        private static ref int _jumpFramesLeft => ref BotState._jumpFramesLeft;
+        private static ref int _cycleTick => ref BotState._cycleTick;
+        private static ref int _cyclesDone => ref BotState._cyclesDone;
+        private static ref int _phaseTick => ref BotState._phaseTick;
+        private static ref bool _placeStarted => ref BotState._placeStarted;
+        private static ref int _targetWy => ref BotState._targetWy;
+        private static ref int _stalledCycles => ref BotState._stalledCycles;
+        private static ref int _cycleStartFeetY => ref BotState._cycleStartFeetY;
+        private static ref int _anchorWy => ref BotState._anchorWy;      // 下一块要放的行(锚点上面那格)
+        private static ref int _pillarCol => ref BotState._pillarCol;     // 柱子那一列
+        private static ref int _pinnedCol => ref BotState._pinnedCol;     // 调用方指定的列(int.MinValue=没指定,每跳自己找)
+        private static ref int _airFrames => ref BotState._airFrames;     // 这一跳飞了多久,落地判据
+        private static ref int _jumpStartFeetY => ref BotState._jumpStartFeetY;
+        private static ref int _jumps => ref BotState._jumps;
+        private static ref int _totalFrames => ref BotState._totalFrames;
+
+        private static ref float _pillarWaitPrevVY => ref BotState._pillarWaitPrevVY;
+        private static ref int _pillarWaitFellTicks => ref BotState._pillarWaitFellTicks;
 
         private const int WaitFrames = 10;
         private const int JumpHoldFrames = 9;   // 实测 10 格:7帧=156, 9帧=133(3,2,3,2), 11帧更慢。手是瓶颈,跳太高只是干等
@@ -72,9 +102,9 @@ namespace TerraBlind
         }
 
 
-        static string _placeVeto = "";
-        static string _lastAirVeto = "";
-        static int _nudgeFrames;
+        static ref string _placeVeto => ref BotState._placeVeto;
+        static ref string _lastAirVeto => ref BotState._lastAirVeto;
+        static ref int _nudgeFrames => ref BotState._nudgeFrames;
         private const int NudgeGrace = 20;
         // 逐帧拍下整个放置窗口:跳多高、箱子在哪、够不够得着、手好了没。定不下窗口就别改跳跃帧数
         public static bool PillarTrace = false;

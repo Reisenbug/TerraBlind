@@ -713,7 +713,87 @@ namespace TerraBlind
         }
 
         // 地狱模式:掉进熔岩这把就完了,所以宁可慢也不发有风险的边。挖掘不受影响。
-        public static bool PreciseMode;
+        sealed class ActorState
+        {
+            public bool PreciseMode;
+            public List<PhysicsSimulator.ControlInput> _execFrames;
+            public int _execIdx;
+            public int _execGoalWx;
+            public int _execGoalWy;
+            public int _finalGoalWx;
+            public int _finalGoalWy;
+            public bool _rolling;
+            public int _rollFinalWx;
+            public int _rollFinalWy;
+            public float _rollPrevDist;
+            public int _rollStuckLegs;
+            public volatile System.Threading.Tasks.Task _rollBgTask;
+            public volatile SSResult _rollBgResult;
+            public int _rollBgFromCx;
+            public int _rollBgFromCy;
+            public int _replanCooldownLeft;
+            public int _rescueCooldownLeft;
+            public int _stuckFrames;
+            public RealState _lastReal;
+            public int _replanCount;
+            public bool _recedingEdge;
+            public bool _silentPath;
+            public int _placeStall;
+            public int _stallIdx = -1;
+            public int _stallFrames;
+            public bool _walkActive;
+            public int _walkTargetCx;
+            public int _walkDir;
+            public int _jpWaitFrames;
+            public (int cx, int cy)? _airPlace;
+            public int _airPlaceTries;
+            public bool _execDone;
+            public string _execFailCode;
+            public SSResult _lastExecResult;
+            public List<ExecStep> _ssSteps;
+            public int _ssStepIdx;
+            public bool _ssDispatched;
+            public StepPhase _stepPhase;
+            public uint _stepStartTick;
+            public uint _stepDispatchTick;
+            public long _stepTimeoutTicks;
+            public long _stepHardTicks;
+            public float _stepEstFrames;
+            public float _stepLastPx;
+            public float _stepLastPy;
+            public ExecStep _ssPrevStep;
+            public int _lastExecFrameCount;
+            public bool PreserveTerrain;
+            public bool _greedyActive;
+            public Vector2 _grappleStart;
+            public PlanCtx _greedyCtx;
+            public int _greedyGoalWx;
+            public int _greedyGoalWy;
+            public readonly List<(float, float, bool)> _greedyTrail = new();
+            public bool _prevReplayJump;
+            public List<Cand> _lastCands;
+            public readonly List<(int x, int y)> _blockQueue = new();
+            public int _blockIdx;
+            public bool _blockActive;
+            public int _blockGoalWx;
+            public int _blockGoalWy;
+            public volatile SSResult _asyncRes;
+            public volatile bool _asyncPending;
+            public int _asyncGoalWx;
+            public int _asyncGoalWy;
+            public int _asyncSeq;
+            public bool _asyncExecMode;
+            public volatile SSResult _replanRes;
+            public volatile bool _replanPending;
+            public int _replanSeq;
+            public string _replanReason;
+            public int _fallFrames;
+        }
+
+        static readonly HostedAgentState<ActorState> actorStates = new();
+        static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+        public static ref bool PreciseMode => ref BotState.PreciseMode;
 
         static readonly int[] BridgeSpans = { 4, 8, 16 };
 
@@ -2653,60 +2733,65 @@ namespace TerraBlind
         }
 
         // ── execution ──
-        static List<PhysicsSimulator.ControlInput> _execFrames;
-        static int _execIdx;
-        static int _execGoalWx, _execGoalWy;
+        static ref List<PhysicsSimulator.ControlInput> _execFrames => ref BotState._execFrames;
+        static ref int _execIdx => ref BotState._execIdx;
+        static ref int _execGoalWx => ref BotState._execGoalWx;
+        static ref int _execGoalWy => ref BotState._execGoalWy;
         // 真正的终点,执行开始时设一次,绝不被单步目标覆盖。重规划必须瞄这里。瞄单步目标(旧的 _execGoal)会把人送到路径中间某格,
         // 这正是当初错误地禁用重规划、进而开环漂移掉进坑里的原因。
-        static int _finalGoalWx, _finalGoalWy;
+        static ref int _finalGoalWx => ref BotState._finalGoalWx;
+        static ref int _finalGoalWy => ref BotState._finalGoalWy;
 
         // 滚动导航:一次 Plan 只够一个预算的距离,部分段就从新位置朝【最终目标】再规划,一段接一段。
         // 连续几段都不朝目标推进(局部极小。封死的坑之类)就放弃。
-        static bool _rolling;
-        static int _rollFinalWx, _rollFinalWy;
-        static float _rollPrevDist;          // goal distance at the end of the previous leg (to detect "not advancing")
-        static int _rollStuckLegs;
+        static ref bool _rolling => ref BotState._rolling;
+        static ref int _rollFinalWx => ref BotState._rollFinalWx;
+        static ref int _rollFinalWy => ref BotState._rollFinalWy;
+        static ref float _rollPrevDist => ref BotState._rollPrevDist;          // goal distance at the end of the previous leg (to detect "not advancing")
+        static ref int _rollStuckLegs => ref BotState._rollStuckLegs;
         const int RollMaxStuckLegs = 3;      // consecutive legs without progress → genuinely stuck → give up
         const float RollProgressPx = 16f;    // a leg must close at least this much distance to count as progress
 
         // lookahead:当前段在走的时候,线程池里按本段的预测落点规划下一段,到点时不用付同步 Plan 的主线程卡顿。
         // 到达时缓存计划的起点和真实落点吻合就零停顿派发,否则现算。
-        static volatile System.Threading.Tasks.Task _rollBgTask;
-        static volatile SSResult _rollBgResult;
-        static int _rollBgFromCx, _rollBgFromCy;   // predicted landing the bg leg planned from (for arrival validation)
+        static System.Threading.Tasks.Task _rollBgTask { get => BotState._rollBgTask; set => BotState._rollBgTask = value; }
+        static SSResult _rollBgResult { get => BotState._rollBgResult; set => BotState._rollBgResult = value; }
+        static ref int _rollBgFromCx => ref BotState._rollBgFromCx;
+        static ref int _rollBgFromCy => ref BotState._rollBgFromCy;   // predicted landing the bg leg planned from (for arrival validation)
         const int RollLandMatchTol = 2;
 
         const float ReplanDriftPx = 24f;
         const int ReplanCooldown = 10;
-        static int _replanCooldownLeft;
+        static ref int _replanCooldownLeft => ref BotState._replanCooldownLeft;
         // 空中自救:执行偏离弧线【且】人在下落(脱轨俯冲。放置失败/踩空),不等落地。
         // 像人踩空时往脚下拍一块平台一样,放一块止住下落,再从那儿重规划。
         const float RescueFallVy = 1.0f;   // vy above which we count as genuinely descending (not apex jitter)
         const float PlungeBelowPx = 24f;   // real player this far BELOW the planned frame (+still falling) = off-arc plunge
         const int RescueCooldown = 20;     // frames between rescue attempts so we don't spam-place every tick
-        static int _rescueCooldownLeft;
+        static ref int _rescueCooldownLeft => ref BotState._rescueCooldownLeft;
         // 卡住 = 速度偏差:计划说该在动(|pf.Vx| 够大)而真身几乎不动(|vx| 很小)且没推进。"想动没动成"(撞墙/卡坡)。
         // 这是偏差的速度轴,按位置距离判的检查看不见它,因为人几乎没位移。
         const float VelDevExpect = 1.5f;   // plan expected at least this |Vx|
         const float VelDevReal = 0.4f;     // but real |Vx| is below this = blocked
         const int StuckFrames = 18;        // consecutive blocked frames before declaring stuck
-        static int _stuckFrames;
+        static ref int _stuckFrames => ref BotState._stuckFrames;
 
         // 本体感觉:不去和(可能过期的)计划帧比位置,而是从上一帧真实状态+上一帧输入预测【一帧裸玩家】该到哪,再和真实结果比。
         // 这个失配与计划对错无关,直接量的是"我的身体没有按物理响应我的指令",一个信号覆盖穿透/卡住/击退/入水。
         struct RealState { public float Px, Py, Vx, Vy; public bool Grounded, Valid; }
-        static RealState _lastReal;
+        static ref RealState _lastReal => ref BotState._lastReal;
         const float ProprioMismatchPx = 6f;   // per-frame predicted-vs-actual gap that flags a control anomaly
         const float TeleportPx = 160f;         // one-frame jump beyond any possible physics = teleport/yank → abort nav
-        static int _replanCount;
-        static bool _recedingEdge;
-        static bool _silentPath;   // suppress the full [ss-path] dump during replan (storms flood the log); the [ss-replan] summary line carries the delta instead
+        static ref int _replanCount => ref BotState._replanCount;
+        static ref bool _recedingEdge => ref BotState._recedingEdge;
+        static ref bool _silentPath => ref BotState._silentPath;   // suppress the full [ss-path] dump during replan (storms flood the log); the [ss-replan] summary line carries the delta instead
         const int MaxReplans = 40;
-        static int _placeStall;
+        static ref int _placeStall => ref BotState._placeStall;
         // 绕路允许 H 升这么多才算"没前进"。实测 35 次 PUSH 分两坨:+3~15 是绕路(11 次),
         // +60 是 (2667,208) 同一格反复弹(18 次),中间是空的。取 20 把两者分开。
         const int PushSlack = 20;
-        static int _stallIdx = -1, _stallFrames;
+        static ref int _stallIdx => ref BotState._stallIdx;
+        static ref int _stallFrames => ref BotState._stallFrames;
         const int StallReport = 20;   // 1/3 秒推不动一帧 = 有问题,比 sentinel 的 30 tick 早发现
         const int PlaceStallMax = 60;
 
@@ -2762,14 +2847,15 @@ namespace TerraBlind
 
         // 闭环走路:不开环重放计划帧(起点偏了会平移整条边),而是朝目标 X 按键、到位即止,自我纠正。
         // 到位【不】刹车:vx 要带进下一条边(跳跃需要助跑速度,别归零)。
-        static bool _walkActive;
-        static int _walkTargetCx, _walkDir;
+        static ref bool _walkActive => ref BotState._walkActive;
+        static ref int _walkTargetCx => ref BotState._walkTargetCx;
+        static ref int _walkDir => ref BotState._walkDir;
 
-        static int _jpWaitFrames;
+        static ref int _jpWaitFrames => ref BotState._jpWaitFrames;
         const int JpWaitCap = 60;
         // 空中发出去还没见到砖的那一格。发一帧就当放好了是没人管的失败
-        static (int cx, int cy)? _airPlace;
-        static int _airPlaceTries;
+        static ref (int cx, int cy)? _airPlace => ref BotState._airPlace;
+        static ref int _airPlaceTries => ref BotState._airPlaceTries;
         public static void StopExec() { _execFrames = null; _execIdx = 0; _walkActive = false; _jpWaitFrames = 0; _airPlace = null; }
 
         // full stop of the step/rolling executor (J pause, or any external cancel): kill the current leg's frames,
@@ -2777,11 +2863,11 @@ namespace TerraBlind
         public static void StopNav() { _rolling = false; _rollBgResult = null; _replanPending = false; _replanSeq++; _asyncSeq++; _asyncPending = false; _asyncRes = null; StopGreedy(); StopSteps(); StopExec(); DiagLog.EndRun(); }
 
         // 执行状态机(和 NavCoordinator.Done/IsActive/FailCode 对齐),这样 HTTP /nav 能用同一套方式驱动新规划器。
-        static bool _execDone;
-        static string _execFailCode;     // null while running/ok; set on any failure exit
+        static ref bool _execDone => ref BotState._execDone;
+        static ref string _execFailCode => ref BotState._execFailCode;     // null while running/ok; set on any failure exit
         public static bool ExecDone => _execDone;
         public static string ExecFailCode => _execFailCode;
-        static SSResult _lastExecResult;
+        static ref SSResult _lastExecResult => ref BotState._lastExecResult;
         public static SSResult LastExecResult => _lastExecResult;   // the plan the current/last leg dispatched (for lookahead landing prediction)
         // running iff a route is dispatched and not yet ended (steps drive edges; _execFrames is one edge's replay).
         public static bool ExecRunning => StepsActive || IsActive || _greedyActive || _replanPending || _asyncPending;
@@ -2792,19 +2878,20 @@ namespace TerraBlind
 
         // 逐边执行:帧步重放自己模拟出的帧(规划即执行),pillar 步交给 SkillExecutor 的宏。
         // 每一步都要等上一个执行器空闲、人落地站稳(干净静止态)才开始。
-        static List<ExecStep> _ssSteps;
-        static int _ssStepIdx;
-        static bool _ssDispatched;
+        static ref List<ExecStep> _ssSteps => ref BotState._ssSteps;
+        static ref int _ssStepIdx => ref BotState._ssStepIdx;
+        static ref bool _ssDispatched => ref BotState._ssDispatched;
         enum StepPhase { Executing, Aligning, Mining, ClearingHeadroom, HeadroomReady }
-        static StepPhase _stepPhase;
-        static uint _stepStartTick;        // watchdog soft clock: start of the current NO-MOTION window (slides while moving)
-        static uint _stepDispatchTick;     // watchdog hard clock: when the step was dispatched (never slides)
-        static long _stepTimeoutTicks;     // soft deadline (est × 1.75 + 60, capped 1min), frozen position
-        static long _stepHardTicks;        // hard deadline (est × 4 + 300, capped 2min), even while moving
-        static float _stepEstFrames;       // the step's own time estimate (for the announcement)
-        static float _stepLastPx, _stepLastPy;   // last observed position (motion slides the soft window)
-        static ExecStep _ssPrevStep;       // the edge being executed, for plan-vs-exec frame-count diagnosis
-        static int _lastExecFrameCount;    // how many frames ApplyControls replayed for the current edge
+        static ref StepPhase _stepPhase => ref BotState._stepPhase;
+        static ref uint _stepStartTick => ref BotState._stepStartTick;        // watchdog soft clock: start of the current NO-MOTION window (slides while moving)
+        static ref uint _stepDispatchTick => ref BotState._stepDispatchTick;     // watchdog hard clock: when the step was dispatched (never slides)
+        static ref long _stepTimeoutTicks => ref BotState._stepTimeoutTicks;     // soft deadline (est × 1.75 + 60, capped 1min), frozen position
+        static ref long _stepHardTicks => ref BotState._stepHardTicks;        // hard deadline (est × 4 + 300, capped 2min), even while moving
+        static ref float _stepEstFrames => ref BotState._stepEstFrames;       // the step's own time estimate (for the announcement)
+        static ref float _stepLastPx => ref BotState._stepLastPx;
+        static ref float _stepLastPy => ref BotState._stepLastPy;   // last observed position (motion slides the soft window)
+        static ref ExecStep _ssPrevStep => ref BotState._ssPrevStep;       // the edge being executed, for plan-vs-exec frame-count diagnosis
+        static ref int _lastExecFrameCount => ref BotState._lastExecFrameCount;    // how many frames ApplyControls replayed for the current edge
         public static bool StepsActive => _ssSteps != null && _ssStepIdx < _ssSteps.Count;
         internal static ExecStep DownwardExcavation => StepsActive && _ssSteps[_ssStepIdx] is { Dig: true, DigDir: MineDir.Down } step ? step : null;
 
@@ -2861,7 +2948,7 @@ namespace TerraBlind
             _ssSteps = null; _ssStepIdx = 0; _ssDispatched = false; _stepPhase = StepPhase.Executing;
         }
 
-        public static bool PreserveTerrain;
+        public static ref bool PreserveTerrain => ref BotState.PreserveTerrain;
 
         static void StartSteps(List<ExecStep> steps)
         {
@@ -3107,12 +3194,13 @@ namespace TerraBlind
 
         // 贪心单步驱动:场给全局趋势,每步只前向模拟几个候选动作,按落点格的场代价打分,执行最好的那一个。
         // 没有搜索树 → 不会爆炸。都不改善时(竖井:跳放被挡)退回一个 pillar 周期。"低收益就爬"是涌现的,不是写死的。
-        static bool _greedyActive;
-        static Vector2 _grappleStart;
-        static PlanCtx _greedyCtx;   // greedy runs across frames on the game thread: ctx built in ExecBlocks, read each TickBlocks
-        static int _greedyGoalWx, _greedyGoalWy;
-        static readonly List<(float, float, bool)> _greedyTrail = new();
-        static bool _prevReplayJump;
+        static ref bool _greedyActive => ref BotState._greedyActive;
+        static ref Vector2 _grappleStart => ref BotState._grappleStart;
+        static ref PlanCtx _greedyCtx => ref BotState._greedyCtx;   // greedy runs across frames on the game thread: ctx built in ExecBlocks, read each TickBlocks
+        static ref int _greedyGoalWx => ref BotState._greedyGoalWx;
+        static ref int _greedyGoalWy => ref BotState._greedyGoalWy;
+        static List<(float, float, bool)> _greedyTrail => BotState._greedyTrail;
+        static ref bool _prevReplayJump => ref BotState._prevReplayJump;
         static readonly HashSet<(int, int)> _greedyVisited = new();
 
         public static bool GreedyActive => _greedyActive;
@@ -3281,7 +3369,7 @@ namespace TerraBlind
         public static void RequestJiggle() { }
 
         // 区域内累积的边罚分。让循环无法复现的隐藏状态,也是"一条好边反而全场最贵"的原因。
-        static List<Cand> _lastCands;
+        static ref List<Cand> _lastCands => ref BotState._lastCands;
         static (int cx, int cy, int h) _lastAt;
         static (int gx, int gy) _lastGoal;
         public static string CaptureStuck(string why, string trail) =>
@@ -4073,10 +4161,11 @@ namespace TerraBlind
         // 块导航:把缓存场的梯度路径【一次性】切成 ~BlockCells 的块,每块当成普通单点导航跑(target==goal,盒场,h 精确)。
         // 这是"不可能卡死"的设计:每一块都恰好是那个已经很快的 navwand 场景。
         const int BlockCells = 70;
-        static readonly List<(int x, int y)> _blockQueue = new();
-        static int _blockIdx;
-        static bool _blockActive;
-        static int _blockGoalWx, _blockGoalWy;
+        static List<(int x, int y)> _blockQueue => BotState._blockQueue;
+        static ref int _blockIdx => ref BotState._blockIdx;
+        static ref bool _blockActive => ref BotState._blockActive;
+        static ref int _blockGoalWx => ref BotState._blockGoalWx;
+        static ref int _blockGoalWy => ref BotState._blockGoalWy;
 
         public static bool BlockNavActive => _blockActive;
 
@@ -4214,9 +4303,11 @@ namespace TerraBlind
 
         // Async Execute: run the heavy Plan (BuildField + A*) on a bg thread so a slow plan never stutters the game.
         // The result is stashed and ExecDispatch runs on the main thread via PollAsyncExec. Non-rolling (navwand) only.
-        static volatile SSResult _asyncRes;
-        static volatile bool _asyncPending;
-        static int _asyncGoalWx, _asyncGoalWy, _asyncSeq;
+        static SSResult _asyncRes { get => BotState._asyncRes; set => BotState._asyncRes = value; }
+        static bool _asyncPending { get => BotState._asyncPending; set => BotState._asyncPending = value; }
+        static ref int _asyncGoalWx => ref BotState._asyncGoalWx;
+        static ref int _asyncGoalWy => ref BotState._asyncGoalWy;
+        static ref int _asyncSeq => ref BotState._asyncSeq;
         public static void ExecuteAsync(int goalWx, int goalWy)
         {
             if (!AgentTools.ControlAllows(ControlBehavior.Navigation, ControlChannels.All, delegated: true))
@@ -4239,7 +4330,7 @@ namespace TerraBlind
 
         // preview-only async: same bg Plan, but main-thread tail just Visualizes (no StartSteps). _asyncExec
         // distinguishes the two so PollAsyncExec knows whether to run the leg or only draw it.
-        static bool _asyncExecMode;
+        static ref bool _asyncExecMode => ref BotState._asyncExecMode;
         public static void PlanAsync(int goalWx, int goalWy)
         {
             int seq = ++_asyncSeq;
@@ -4527,10 +4618,10 @@ namespace TerraBlind
         // 超过 2 行就是【另一个地方】,不是本段的落点 → 判这段失败(便宜:重选一次)而不是去追一个被传送的目标(灾难:126 格俯冲)。
         const int ReplanGoalSnapCap = 2;
 
-        static volatile SSResult _replanRes;
-        static volatile bool _replanPending;
-        static int _replanSeq;
-        static string _replanReason;
+        static SSResult _replanRes { get => BotState._replanRes; set => BotState._replanRes = value; }
+        static bool _replanPending { get => BotState._replanPending; set => BotState._replanPending = value; }
+        static ref int _replanSeq => ref BotState._replanSeq;
+        static ref string _replanReason => ref BotState._replanReason;
 
         // 后台重规划:停执行(人刹住站一会儿),在别的线程算修正,好了再派发。偏离的那一刻旧计划就失效了,
         // 等几帧比同步 Plan 冻住整个游戏强。
@@ -4637,7 +4728,7 @@ namespace TerraBlind
             _fallFrames = p.velocity.Y > RescueFallVy ? _fallFrames + 1 : 0;
             if (_fallFrames >= UnplannedFallFrames) TryPlungeRescue(p, $"unplanned {_fallFrames}f");
         }
-        static int _fallFrames;
+        static ref int _fallFrames => ref BotState._fallFrames;
         const int UnplannedFallFrames = 14;   // ~14 帧自由落体 ≈ 4 格,超过一次跳跃的正常落差
 
         internal static bool NativeReplayMatches(Player player)

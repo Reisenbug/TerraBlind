@@ -16,17 +16,38 @@ namespace TerraBlind
 
 	public class MineCoordinator : ModSystem
 	{
-		private static volatile MineRequest _active;
+		sealed class ActorState
+		{
+		    public volatile MineRequest _active;
+		    public int _idleFrames;
+		    public int _idleDistance;
+		    public int _alignFrames;
+		    public (int, int) _boostLogAt = (int.MinValue, int.MinValue);
+		    public int _stallFrames;
+		    public int _lastRemaining;
+		    public (int X, int Y) _useTarget;
+		    public int _noSwingFrames;
+		    public string Outcome = "idle";
+		    public string Reason = "";
+		    public int MinedCount;
+		    public uint ReadyTick = uint.MaxValue;
+		}
+
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		private static MineRequest _active { get => BotState._active; set => BotState._active = value; }
 		// 连着多少帧扫不出要挖的格就认输。横向挖有"走进已挖开的隧道"这种合法空帧,给足余量
-		private static int _idleFrames;
-		private static int _idleDistance;
-		private static int _alignFrames;
+		private static ref int _idleFrames => ref BotState._idleFrames;
+		private static ref int _idleDistance => ref BotState._idleDistance;
+		private static ref int _alignFrames => ref BotState._alignFrames;
 		private const int IdleMax = 90;
 		// 上次为够不着而伸手的那一格。只为日志去重。每帧都打会刷满
-		private static (int, int) _boostLogAt = (int.MinValue, int.MinValue);
-		private static int _stallFrames, _lastRemaining;
-		private static (int X, int Y) _useTarget;
-		private static int _noSwingFrames;
+		private static ref (int, int) _boostLogAt => ref BotState._boostLogAt;
+		private static ref int _stallFrames => ref BotState._stallFrames;
+		private static ref int _lastRemaining => ref BotState._lastRemaining;
+		private static ref (int X, int Y) _useTarget => ref BotState._useTarget;
+		private static ref int _noSwingFrames => ref BotState._noSwingFrames;
 		private const int StallMax = 600; // ~10s with no tile removed = can't reach the target → bail
 		private const int MineBoxMargin = 2; // tiles of slack around the start↔target box before mining aborts
 
@@ -35,10 +56,10 @@ namespace TerraBlind
 		// 【五个退出点原来全是静默 _active=null】,调用方只能看 IsActive 从 true 变 false,
 		// 分不清"挖通了"和"够不着放弃了"。于是 agent 那边宁可用 use_item 一格格怼也不用 /mine。
 		// outcome: running done out_of_box stalled no_tiles unbreakable out_of_reach no_pickaxe stopped
-		public static string Outcome = "idle";
-		public static string Reason = "";
-		public static int MinedCount;
-		public static uint ReadyTick { get; private set; } = uint.MaxValue;
+		public static ref string Outcome => ref BotState.Outcome;
+		public static ref string Reason => ref BotState.Reason;
+		public static ref int MinedCount => ref BotState.MinedCount;
+		public static uint ReadyTick { get => BotState.ReadyTick; private set => BotState.ReadyTick = value; }
 
 		public static void Start(MineRequest r)
 		{

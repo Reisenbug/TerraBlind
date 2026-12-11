@@ -21,11 +21,23 @@ namespace TerraBlind
 		// _done  = 真拿过了(掏空的箱子不消失,地图分不出来)。主链和顺路层共用。
 		// _tooFar = 顺路层判"不顺路"。那是【顺路的标准】(走40格/挖4格),
 		//           主链要走 97 格去拿是正常的 -- 混在一起会让主链跳过没拿过的宝
-		static readonly HashSet<(int, int)> _done = new();
-		static readonly HashSet<(int, int)> _tooFar = new();
-		static bool _busy;
-		static (int x, int y, bool heart)? _ready;
-		static int _lastScan;
+		sealed class ActorState
+		{
+		    public readonly HashSet<(int, int)> _done = new();
+		    public readonly HashSet<(int, int)> _tooFar = new();
+		    public bool _busy;
+		    public (int x, int y, bool heart)? _ready;
+		    public int _lastScan;
+		}
+
+		static readonly HostedAgentState<ActorState> actorStates = new();
+		static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+
+		static HashSet<(int, int)> _done => BotState._done;
+		static HashSet<(int, int)> _tooFar => BotState._tooFar;
+		static ref bool _busy => ref BotState._busy;
+		static ref (int x, int y, bool heart)? _ready => ref BotState._ready;
+		static ref int _lastScan => ref BotState._lastScan;
 
 		public static void Reset() { _done.Clear(); _tooFar.Clear(); _ready = null; _lastScan = 0; }
 		public static void MarkDone(int x, int y) => _done.Add((x, y));
