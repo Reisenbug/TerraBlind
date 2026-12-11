@@ -529,7 +529,9 @@ public sealed class HostedBot : ModSystem
 
     static void RunAsActor(Actor bot, Action action, bool nativeInput = false, bool keepCamera = false)
     {
-        if (bot == null || Main.LocalPlayer == bot.Player) { action(); return; }
+        if (bot == null) { action(); return; }
+        using var agentContext = new HostedAgentContext(bot.Player);
+        if (Main.LocalPlayer == bot.Player) { action(); return; }
 
         int human = Main.myPlayer;
         var camera = Main.screenPosition;

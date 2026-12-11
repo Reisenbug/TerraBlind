@@ -12,10 +12,25 @@ namespace TerraBlind;
 public static class AgentScript
 {
     internal static readonly AsyncLocal<string> CurrentIntent = new();
-    static readonly object intentGate = new();
-    static JsonObject intentStatus;
-    public static JsonObject IntentStatus { get { lock (intentGate) return intentStatus?.DeepClone().AsObject(); } }
-    internal static void ResetIntents() { lock (intentGate) intentStatus = null; }
+    sealed class IntentDisplay
+    {
+        public JsonObject Status;
+    }
+
+    static readonly HostedAgentState<IntentDisplay> intentDisplays = new();
+    public static JsonObject IntentStatus => IntentStatusFor(HostedAgentContext.Actor);
+
+    internal static JsonObject IntentStatusFor(Terraria.Player actor)
+    {
+        var display = intentDisplays.For(actor);
+        lock (display) return display.Status?.DeepClone().AsObject();
+    }
+
+    internal static void ResetIntents()
+    {
+        var display = intentDisplays.Current;
+        lock (display) display.Status = null;
+    }
 
     const string IntentRuntime = """
         let intentLoopActive=false;
@@ -561,13 +576,17 @@ public static class AgentScript
         JsonObject wake = null;
         JsonObject lastFailure = null;
         string intentOwner = Guid.NewGuid().ToString("N");
+        var intentDisplay = intentDisplays.Current;
         bool observingIntent = false;
         string Clip(string text, int limit) => text.Length <= limit ? text : text[..limit] + "…";
         JsonObject Report(string error, string detail, JsonNode value = null, int? omittedOutputChars = null)
         {
-            lock (intentGate)
-                if (intentStatus?["owner"]?.ToString() == intentOwner)
-                { intentStatus["status"] = error == null ? intentStatus["status"]?.ToString() ?? "returned" : "interrupted"; intentStatus["current"] = null; }
+            lock (intentDisplay)
+                if (intentDisplay.Status is { } status && status["owner"]?.ToString() == intentOwner)
+                {
+                    status["status"] = error == null ? status["status"]?.ToString() ?? "returned" : "interrupted";
+                    status["current"] = null;
+                }
             foreach (var call in skillCalls.Where(call => call["status"]?.ToString() == "running"))
             {
                 call["status"] = "interrupted";
@@ -749,10 +768,10 @@ public static class AgentScript
                     var state = JsonNode.Parse(json).AsObject(); state["owner"] = intentOwner;
                     CurrentIntent.Value = state["current"]?["id"]?.ToString();
                     progress?.RecordIntents(state);
-                    lock (intentGate)
+                    lock (intentDisplay)
                     {
-                        if (JsonNode.DeepEquals(intentStatus, state)) return;
-                        intentStatus = state;
+                        if (JsonNode.DeepEquals(intentDisplay.Status, state)) return;
+                        intentDisplay.Status = state;
                     }
                     DiagLog.Write("[local_intents] " + state.ToJsonString());
                 }));

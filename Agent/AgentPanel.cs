@@ -654,7 +654,7 @@ public sealed class AgentPanel : ModSystem
                         $"躲避 {fight.Boss.Name} 的攻击 · 视野内 {fight.Projectiles.Count} 枚弹幕。");
                 }
             }
-            else if (activeActor && AgentScript.IntentStatus is { } intent)
+            else if (activeActor && AgentScript.IntentStatusFor(hosted) is { } intent)
             {
                 if (intent["feedback"] is { } outcome && outcome["by_model"]?.GetValue<bool>() == true
                     && outcome["description"] is { } summary)

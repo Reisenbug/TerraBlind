@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Threading.Tasks;
 using TerraBlind;
 
 static class ControlTests
@@ -9,6 +10,7 @@ static class ControlTests
 
     public static void Run()
     {
+        ActorStateSurvivesParallelContinuations().GetAwaiter().GetResult();
         var parallel = new AgentControlSession(new AgentControlPolicy());
         Check(parallel.Begin("nav_to", null, out long navTicket) == null, "navigation session failed");
         Check(parallel.Begin("fight", null, out long attackTicket) == null, "attack reserved navigation channel");
@@ -169,5 +171,31 @@ static class ControlTests
             "the displayed dodge boundary also blocked a return route");
         policy.Release(dodgeOnly);
         Console.WriteLine("PASS: rejected excavation remains forbidden after handback while other terrain actions remain available");
+    }
+
+    static async Task ActorStateSurvivesParallelContinuations()
+    {
+        var first = new Terraria.Player();
+        var second = new Terraria.Player();
+        var state = new HostedAgentState<AgentControlPolicy>();
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        async Task CheckActor(Terraria.Player actor)
+        {
+            using var context = new HostedAgentContext(actor);
+            var ownPolicy = state.Current;
+            await release.Task;
+            Check(ReferenceEquals(HostedAgentContext.Actor, actor) && ReferenceEquals(state.Current, ownPolicy),
+                "async continuation lost its bot's state");
+            using (new HostedAgentContext(actor == first ? second : first))
+                Check(!ReferenceEquals(state.Current, ownPolicy), "two bots share control state");
+            Check(ReferenceEquals(state.Current, ownPolicy), "nested context did not restore the original bot");
+        }
+
+        var firstTask = CheckActor(first);
+        var secondTask = CheckActor(second);
+        Check(HostedAgentContext.Actor == null, "bot context leaked to the caller");
+        release.SetResult(true);
+        await Task.WhenAll(firstTask, secondTask);
     }
 }

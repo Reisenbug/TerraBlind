@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -1851,7 +1852,7 @@ public class NativeAgent : ModSystem
                 void Say(string text)
                 {
                     ReceivedModelReply();
-                    MainQueue.Enqueue(() => { if (!token.IsCancellationRequested) AgentChat.Say(text); });
+                    EnqueueActorUpdate(MainQueue, () => { if (!token.IsCancellationRequested) AgentChat.Say(text); });
                 }
                 async Task<string> ExecuteFromModel(string tool, JsonObject args, CancellationToken ct)
                 {
@@ -1979,7 +1980,7 @@ public class NativeAgent : ModSystem
             catch (Exception ex)
             {
                 string error = string.IsNullOrEmpty(key) ? ex.Message : ex.Message.Replace(key, "[redacted]");
-                MainQueue.Enqueue(() =>
+                EnqueueActorUpdate(MainQueue, () =>
                 {
                     if (token.IsCancellationRequested) return;
                     AgentTools.Plan.Record("host_failure", error);
@@ -2003,11 +2004,21 @@ public class NativeAgent : ModSystem
     internal static Task<T> OnNextUpdate<T>(Func<T> action, CancellationToken token)
         => OnUpdateQueue(FrameQueue, action, token);
 
+    static void EnqueueActorUpdate(ConcurrentQueue<Action> queue, Action action, Action detached = null)
+    {
+        var actor = HostedAgentContext.Actor;
+        queue.Enqueue(actor == null ? action : () =>
+        {
+            if (HostedBot.GetPlayer(actor.whoAmI) == actor) HostedBot.RunAsActor(actor, action);
+            else detached?.Invoke();
+        });
+    }
+
     static Task<T> OnUpdateQueue<T>(ConcurrentQueue<Action> queue, Func<T> action, CancellationToken token)
     {
-        var result = new TaskCompletionSource<T>();
+        var result = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
         var registration = token.Register(() => result.TrySetCanceled(token));
-        queue.Enqueue(() =>
+        EnqueueActorUpdate(queue, () =>
         {
             try
             {
@@ -2015,7 +2026,7 @@ public class NativeAgent : ModSystem
             }
             catch (Exception ex) { result.TrySetException(ex); }
             finally { registration.Dispose(); }
-        });
+        }, () => { result.TrySetCanceled(); registration.Dispose(); });
         return result.Task;
     }
 
@@ -2110,6 +2121,31 @@ public class NativeAgent : ModSystem
         _instance = null;
         while (MainQueue.TryDequeue(out _)) { }
     }
+}
+
+internal sealed class HostedAgentContext : IDisposable
+{
+    static readonly AsyncLocal<Player> current = new();
+    readonly Player previous;
+
+    internal static Player Actor => current.Value;
+
+    internal HostedAgentContext(Player actor)
+    {
+        previous = current.Value;
+        current.Value = actor;
+    }
+
+    public void Dispose() => current.Value = previous;
+}
+
+internal sealed class HostedAgentState<T> where T : class, new()
+{
+    readonly ConditionalWeakTable<Player, T> actors = new();
+    readonly T local = new();
+
+    internal T Current => For(HostedAgentContext.Actor);
+    internal T For(Player actor) => actor == null ? local : actors.GetOrCreateValue(actor);
 }
 
 internal sealed class ParallelAgentWork
