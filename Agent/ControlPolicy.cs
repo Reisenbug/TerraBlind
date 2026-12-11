@@ -24,8 +24,16 @@ public sealed class AgentControlPolicy
     }
 
     readonly Dictionary<string, Rule> rules = new();
+    readonly Func<(int Left, int Top, int Right, int Bottom)[]> sharedHousing;
     volatile Rule[] spatialRules = Array.Empty<Rule>();
     volatile (int Left, int Top, int Right, int Bottom)[] houses = Array.Empty<(int, int, int, int)>();
+    (int Left, int Top, int Right, int Bottom)[] Housing => sharedHousing?.Invoke() ?? houses;
+
+    public AgentControlPolicy() { }
+
+    internal AgentControlPolicy(Func<(int Left, int Top, int Right, int Bottom)[]> sharedHousing)
+        => this.sharedHousing = sharedHousing;
+
     public long Revision { get; private set; }
     public bool HasClaims => rules.Values.Any(rule => rule.Channels != ControlChannels.None);
     public bool Contains(string id) => rules.ContainsKey(id);
@@ -41,7 +49,7 @@ public sealed class AgentControlPolicy
 
     internal bool InHousing(int x, int y)
     {
-        foreach (var house in houses)
+        foreach (var house in Housing)
             if (x >= house.Left && x <= house.Right && y >= house.Top && y <= house.Bottom) return true;
         return false;
     }
@@ -49,7 +57,7 @@ public sealed class AgentControlPolicy
     internal void ReplaceHousing((int Left, int Top, int Right, int Bottom)[] areas) => houses = areas;
 
     bool ProtectsHousing(ControlBehavior behavior)
-        => behavior is ControlBehavior.Mining or ControlBehavior.Placement && houses.Length != 0
+        => behavior is ControlBehavior.Mining or ControlBehavior.Placement && Housing.Length != 0
             && RecedingNav.Active && !Manual.On;
 
     static void Validate(ControlLifetime lifetime, string action, string reason)

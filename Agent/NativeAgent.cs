@@ -2109,7 +2109,7 @@ public class NativeAgent : ModSystem
         AgentTools.Workflows.Clear();
         AgentTools.Actions.Reset();
         AgentTools.Control.Reset();
-        AgentTools.Control.ReplaceHousing(Array.Empty<(int, int, int, int)>());
+        AgentTools.ClearHousingProtection();
         AgentTools.ClearHousingConstruction();
         AgentTools.ControlSession.Reset();
         AgentTools.LastDamage = AgentTools.LastProjectileDamage = AgentTools.LastDeath = AgentTools.LastContactEscape = AgentTools.LastAutomaticHeal = null;

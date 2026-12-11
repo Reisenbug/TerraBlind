@@ -197,5 +197,15 @@ static class ControlTests
         Check(HostedAgentContext.Actor == null, "bot context leaked to the caller");
         release.SetResult(true);
         await Task.WhenAll(firstTask, secondTask);
+
+        var housing = Array.Empty<(int, int, int, int)>();
+        var firstPolicy = new AgentControlPolicy(() => housing);
+        var secondPolicy = new AgentControlPolicy(() => housing);
+        firstPolicy.Deny(new[] { ControlBehavior.Attack }, ControlLifetime.Task, null, "first bot avoids combat");
+        Check(secondPolicy.Check(ControlBehavior.Attack, ControlChannels.ItemUse) == null,
+            "first bot's control restriction leaked into the second bot");
+        housing = new[] { (10, 20, 30, 40) };
+        Check(firstPolicy.InHousing(15, 25) && secondPolicy.InHousing(15, 25),
+            "bots must use the same current map of protected houses");
     }
 }

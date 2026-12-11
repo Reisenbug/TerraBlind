@@ -406,7 +406,7 @@ public static partial class AgentTools
         public readonly Dictionary<string, ScriptProgress> Workflows = new();
         public readonly AgentWatch Watches = new(AssessNotice);
         public readonly AgentRecovery Recovery = new();
-        public readonly AgentControlPolicy Control = new();
+        public readonly AgentControlPolicy Control = new(() => housingAreas);
         public readonly AgentControlSession ControlSession;
         public readonly ActionTasks Actions = CreateActions();
         public readonly ScriptDecisionChannels Decisions = new();
@@ -2302,11 +2302,13 @@ public static partial class AgentTools
     }
 
     static (int World, int Left, int Top, int Right, int Bottom)? housingConstruction;
+    static volatile (int Left, int Top, int Right, int Bottom)[] housingAreas = Array.Empty<(int, int, int, int)>();
 
     internal static void ReserveHousingConstruction(int x, int y, int endX, int roof)
         => housingConstruction = (Main.worldID, Math.Min(x, endX), roof, Math.Max(x, endX), y);
 
     internal static void ClearHousingConstruction() => housingConstruction = null;
+    internal static void ClearHousingProtection() => housingAreas = Array.Empty<(int, int, int, int)>();
 
     static bool TacticalCoverProtected(int x, int y)
         => Control.InHousing(x, y) || housingConstruction is { } site && site.World == Main.worldID
@@ -2314,10 +2316,9 @@ public static partial class AgentTools
 
     internal static void RefreshHousingProtection()
     {
-        var areas = KnownRooms().Select(point => WorldGen.StartRoomCheck(point.x, point.y)
+        housingAreas = KnownRooms().Select(point => WorldGen.StartRoomCheck(point.x, point.y)
             ? (WorldGen.roomX1 - 1, WorldGen.roomY1 - 1, WorldGen.roomX2 + 1, WorldGen.roomY2 + 1)
             : (point.x - 3, point.y - 5, point.x + 3, point.y + 4)).Distinct().ToArray();
-        Control.ReplaceHousing(areas);
     }
 
     static JsonObject RoomFacts(int x, int y, IEnumerable<NPC> residents)
