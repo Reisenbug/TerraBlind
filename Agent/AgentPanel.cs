@@ -52,6 +52,7 @@ public sealed class AgentPanel : ModSystem
     {
         state?.CancelApiCheck();
         state?.Close();
+        state?.ResetDrafts();
         bots.Clear(); messages.Clear(); statuses.Clear(); notice = ""; refreshAt = 0; unread = false; messageVersion++;
     }
 
@@ -193,23 +194,28 @@ public sealed class AgentPanel : ModSystem
         static readonly Color Frame = new(84, 111, 156);
         static readonly Color Accent = new(79, 168, 155);
         const int PanelWidth = 378, PanelHeight = 446, ChatBottom = 381;
+        const int ChatWidth = 318;
+        const float ChatScale = .83f;
         static readonly TimeSpan InventoryReceiptDisplay = TimeSpan.FromSeconds(10);
         UIPanel window, chatSurface, removalConfirm;
         UIText headline, healthText, taskText, status, decisionText, decisionBasis, inventoryText, removalTitle;
         HealthBar healthBar;
         UITextPanel<string> binding, toggle, view, remove, previous, next, pilot, add, teleport, opacityButton, pauseResume;
-        UITextPanel<string> apiCheckButton;
+        UITextPanel<string> apiCheckButton, detailsButton;
         Task<string> apiCheck;
         CancellationTokenSource apiCheckCancellation;
         UIList chat;
         UIScrollbar chatScrollbar;
         (bool Task, bool Decision, bool Basis, bool Inventory, bool PauseControl)? summaryLayout;
+        readonly Dictionary<int, string> drafts = new();
         DraftField draft;
         Player removalTarget;
         int selected = -1, shownBot = int.MinValue, shownVersion = -1;
+        int draftBot = int.MinValue;
         Vector2? windowPosition, dragOffset;
         double refreshActivityAt, highlightUntil;
-        string lastActivity, lastDecision, compactLabel, inventoryDetail = "";
+        string lastActivity, lastDecision, compactLabel, inventoryDetail = "", fullActivity = "", fullReason = "";
+        bool detailsOpen;
         int opacity = 100;
         Bot Current => bots.FirstOrDefault(bot => bot.Id == selected && Main.player[bot.Id].active && Main.player[bot.Id].name == bot.Name);
         Player CurrentHosted => HostedBot.GetPlayer(selected) ?? HostedBot.Player;
@@ -225,6 +231,7 @@ public sealed class AgentPanel : ModSystem
         {
             var button = new UITextPanel<string>(label, .8f);
             Place(button, x, y, width, 27);
+            button.SetPadding(0);
             var normal = fill ?? new Color(39, 55, 83);
             button.BackgroundColor = normal;
             button.BorderColor = Frame;
@@ -284,13 +291,14 @@ public sealed class AgentPanel : ModSystem
                 if (removalConfirm.Parent == null) window.Append(removalConfirm);
                 removalConfirm.Recalculate();
             }, new Color(91, 52, 67));
-            teleport = Button(window, T("Teleport to Bot", "传送到 Bot"), 0, 86, 148, () =>
+            teleport = Button(window, T("Teleport to Bot", "传送到 Bot"), 0, 86, 129, () =>
             {
                 if (!HostedBotMapLayer.TryTeleport(CurrentHosted))
                     notice = T("Teleport unavailable.", "当前无法传送。");
             });
-            opacityButton = Button(window, "100%", 156, 86, 88, CycleOpacity);
+            opacityButton = Button(window, "100%", 136, 86, 49, CycleOpacity);
             opacityButton.OnMouseOver += (_, _) => Main.instance.MouseText(T("Panel opacity", "面板不透明度"));
+            detailsButton = Button(window, T("Details", "详情"), 192, 86, 53, ToggleDetails);
             add = Button(window, T("Add Bot", "创建 Bot"), 252, 86, 101, () =>
             {
                 if (NativeAgent.CreateHostedBot() is { } player)
@@ -303,13 +311,14 @@ public sealed class AgentPanel : ModSystem
             });
             taskText = SummaryLine(117);
             status = SummaryLine(138);
+            status.IgnoresMouseInteraction = false;
             pauseResume = Button(window, T("Pause", "暂停"), 264, 137, 89, ToggleTaskPause);
             pauseResume.Height.Set(21, 0);
             pauseResume.SetPadding(0);
             decisionText = SummaryLine(159);
-            decisionBasis = new UIText("", .73f) { TextOriginX = 0, IsWrapped = true, IgnoresMouseInteraction = true,
+            decisionBasis = new UIText("", .73f) { TextOriginX = 0, TextOriginY = 0,
                 TextColor = new Color(202, 211, 224) };
-            Place(decisionBasis, 2, 180, 348, 34);
+            Place(decisionBasis, 2, 180, 348, 38);
             window.Append(decisionBasis);
             inventoryText = SummaryLine(214);
             inventoryText.IgnoresMouseInteraction = false;
@@ -319,7 +328,7 @@ public sealed class AgentPanel : ModSystem
             Place(chatSurface, 0, 222, 353, 159);
             window.Append(chatSurface);
             chat = new UIList { ListPadding = 5, ManualSortMethod = _ => { } };
-            Place(chat, 0, 0, 318, 143);
+            Place(chat, 0, 0, ChatWidth, 143);
             chatScrollbar = new UIScrollbar();
             Place(chatScrollbar, 321, 0, 15, 143);
             chat.SetScrollbar(chatScrollbar);
@@ -335,6 +344,38 @@ public sealed class AgentPanel : ModSystem
             Button(removalConfirm, T("Drop items", "掉落物品"), 0, 34, 95, () => ConfirmRemoval(dropItems: true));
             Button(removalConfirm, T("Destroy items", "销毁物品"), 102, 34, 112, () => ConfirmRemoval(dropItems: false));
             Button(removalConfirm, T("Cancel", "取消"), 221, 34, 89, CloseRemoval);
+        }
+
+        void ToggleDetails()
+        {
+            detailsOpen = !detailsOpen;
+            detailsButton.SetText(detailsOpen ? T("Chat", "聊天") : T("Details", "详情"));
+            refreshActivityAt = 0;
+        }
+
+        static string[] Wrap(string text, float width, float scale, int limit)
+        {
+            var lines = Utils.WordwrapString(text, FontAssets.MouseText.Value, (int)(width / scale), limit, out _);
+            return lines.Where(line => line != null).ToArray();
+        }
+
+        sealed class ChatLine : UIElement
+        {
+            readonly string wrapped;
+            readonly Color color;
+
+            public ChatLine(string text, Color color)
+            {
+                this.color = color;
+                wrapped = string.Join("\n", Wrap(text, ChatWidth - 6, ChatScale, text.Length + 1));
+                var font = FontAssets.MouseText.Value;
+                Height.Set(Math.Max(font.LineSpacing, font.MeasureString(wrapped).Y) * ChatScale + 6, 0);
+                Width.Set(0, 1);
+                IgnoresMouseInteraction = true;
+            }
+
+            protected override void DrawSelf(SpriteBatch batch)
+                => Utils.DrawBorderString(batch, wrapped, GetDimensions().Position() + new Vector2(2, 2), color, ChatScale);
         }
 
         void CycleOpacity()
@@ -412,6 +453,8 @@ public sealed class AgentPanel : ModSystem
             if (result == "removed")
             {
                 messages.RemoveAll(message => message.Bot == player.whoAmI);
+                drafts.Remove(player.whoAmI);
+                if (draftBot == player.whoAmI) { draftBot = int.MinValue; draft.SetText(""); }
                 messageVersion++;
                 selected = HostedBot.Player?.whoAmI ?? -1;
             }
@@ -434,7 +477,25 @@ public sealed class AgentPanel : ModSystem
         public void Close()
         {
             if (!Open) return;
-            Unfocus(); CloseRemoval(); window.Remove(); Open = false; selected = -1;
+            Unfocus(); CloseRemoval(); window.Remove(); Open = false;
+        }
+
+        public void ResetDrafts()
+        {
+            drafts.Clear();
+            selected = -1;
+            draftBot = int.MinValue;
+            draft?.SetText("");
+        }
+
+        void ShowDraft(int conversation)
+        {
+            if (draftBot == conversation) return;
+            if (draftBot != int.MinValue) drafts[draftBot] = draft.Text;
+            draftBot = conversation;
+            draft.Unfocus();
+            draft.SetText(drafts.GetValueOrDefault(conversation, ""));
+            refreshActivityAt = 0;
         }
 
         void Cycle(int direction)
@@ -546,6 +607,8 @@ public sealed class AgentPanel : ModSystem
             var bot = Multiplayer ? Current : null;
             var hosted = Multiplayer ? null : CurrentHosted;
             if (hosted != null) selected = hosted.whoAmI;
+            int conversation = Multiplayer ? bot?.Id ?? -2 : hosted?.whoAmI ?? -1;
+            ShowDraft(conversation);
             headline.SetText(hosted?.name ?? bot?.Name ?? (Multiplayer ? T("Online AI", "在线 AI") : "TerraBlind"));
             var player = Multiplayer ? null : hosted ?? Main.LocalPlayer;
             healthBar.Ratio = player == null ? 0f : Math.Clamp(player.statLife / (float)Math.Max(1, player.statLifeMax2), 0f, 1f);
@@ -582,7 +645,9 @@ public sealed class AgentPanel : ModSystem
             UpdateActivity(hosted, bot, time.TotalGameTime.TotalMilliseconds);
             if (inventoryText.Parent != null && inventoryText.IsMouseHovering && inventoryDetail.Length > 0)
                 Main.instance.MouseText(inventoryDetail);
-            int conversation = Multiplayer ? bot?.Id ?? -2 : hosted?.whoAmI ?? -1;
+            if (status.IsMouseHovering && fullActivity.Length > 0) Main.instance.MouseText(fullActivity);
+            if (decisionBasis.Parent != null && decisionBasis.IsMouseHovering && fullReason.Length > 0)
+                Main.instance.MouseText(fullReason);
             if (shownVersion == messageVersion && shownBot == conversation) return;
             float scroll = chat.ViewPosition;
             bool atBottom = shownBot != conversation || scroll >= chat.GetTotalHeight() - chat.GetInnerDimensions().Height - 8;
@@ -590,10 +655,8 @@ public sealed class AgentPanel : ModSystem
             chat.Clear();
             foreach (var entry in messages.Where(message => message.Bot == conversation))
             {
-                var bubble = new UIText((entry.Sent ? T("You  ", "你  ") : "AI  ") + entry.Text, .78f)
-                { IsWrapped = true, TextOriginX = 0, TextColor = entry.Sent ? new Color(147, 220, 207) : new Color(225, 234, 246), IgnoresMouseInteraction = true };
-                bubble.Width.Set(0, 1);
-                chat.Add(bubble);
+                var text = (entry.Sent ? T("You  ", "你  ") : "AI  ") + entry.Text;
+                chat.Add(new ChatLine(text, entry.Sent ? new Color(147, 220, 207) : new Color(225, 234, 246)));
             }
             chat.Recalculate();
             chat.ViewPosition = atBottom ? chat.GetTotalHeight() : scroll;
@@ -698,11 +761,13 @@ public sealed class AgentPanel : ModSystem
                 lastDecision = decision;
             }
             taskText.SetText(task == null ? "" : T("Task · ", "任务 · ") + task);
-            status.SetText(notice.Length != 0 ? notice : activity + details);
+            fullActivity = notice.Length != 0 ? notice : activity + details;
+            status.SetText(fullActivity);
             status.TextColor = now < highlightUntil ? new Color(155, 238, 212) : Accent;
             decisionText.SetText(decision);
             decisionText.TextColor = new Color(235, 207, 136);
-            decisionBasis.SetText(string.IsNullOrWhiteSpace(basis) ? "" : T("Why · ", "原因 · ") + basis);
+            fullReason = string.IsNullOrWhiteSpace(basis) ? "" : T("Why · ", "原因 · ") + basis;
+            decisionBasis.SetText(string.Join("\n", Wrap(fullReason, 342, .73f, 2)));
             string inventorySummary = "";
             inventoryDetail = "";
             if (localActor && NativeAgent.LatestParallelReceipt is { Receipt: { } inventory, At: var at }
@@ -717,15 +782,14 @@ public sealed class AgentPanel : ModSystem
                     _ => ""
                 };
             inventoryText.SetText(inventorySummary.Length == 0 ? "" : T("Inventory · ", "背包 · ") + inventorySummary);
-            SetVisible(inventoryText, inventorySummary.Length > 0);
             bool canPause = hosted != null && NativeAgent.CanPauseHostedWork(hosted);
             bool canResume = hosted != null && NativeAgent.HasPausedHostedWork(hosted);
             bool showTaskControl = canPause || canResume || (hosted != null && NativeAgent.CanStartHostedExploration(hosted));
             SetVisible(pauseResume, showTaskControl);
             if (showTaskControl)
                 pauseResume.SetText(canPause ? T("Pause", "暂停") : canResume ? T("Resume", "继续") : T("Explore", "自由发育"));
-            LayoutSummary(task != null, decision.Length != 0, !string.IsNullOrEmpty(basis),
-                inventorySummary.Length > 0, showTaskControl);
+            LayoutSummary(detailsOpen && task != null, detailsOpen && decision.Length != 0,
+                detailsOpen && fullReason.Length > 0, detailsOpen && inventorySummary.Length > 0, showTaskControl);
         }
 
         void LayoutSummary(bool hasTask, bool hasDecision, bool hasBasis, bool hasInventory, bool hasPauseControl)
@@ -733,6 +797,10 @@ public sealed class AgentPanel : ModSystem
             var layout = (hasTask, hasDecision, hasBasis, hasInventory, hasPauseControl);
             if (summaryLayout == layout) return;
             summaryLayout = layout;
+            SetVisible(taskText, hasTask);
+            SetVisible(decisionText, hasDecision);
+            SetVisible(decisionBasis, hasBasis);
+            SetVisible(inventoryText, hasInventory);
             int y = 117 + (hasTask ? 21 : 0);
             status.Top.Set(y, 0);
             status.Width.Set(hasPauseControl ? 255 : 349, 0);
@@ -741,7 +809,7 @@ public sealed class AgentPanel : ModSystem
             decisionText.Top.Set(y, 0);
             if (hasDecision) y += 21;
             decisionBasis.Top.Set(y, 0);
-            if (hasBasis) y += 34;
+            if (hasBasis) y += 38;
             inventoryText.Top.Set(y, 0);
             if (hasInventory) y += 21;
             int top = y + 8;
@@ -841,7 +909,11 @@ public sealed class AgentPanel : ModSystem
 
         void SetVisible(UIElement item, bool visible)
         {
-            if (visible && item.Parent == null) window.Append(item);
+            if (visible && item.Parent == null)
+            {
+                window.Append(item);
+                if (removalConfirm?.Parent == window) window.Append(removalConfirm);
+            }
             else if (!visible && item.Parent != null) item.Remove();
         }
     }
@@ -889,6 +961,21 @@ public sealed class AgentPanel : ModSystem
         }
         public new void SetText(string value) => draft = value;
 
+        string VisibleText()
+        {
+            if (draft.Length == 0) return T("Message…", "发消息……");
+            var font = FontAssets.MouseText.Value;
+            float width = Math.Max(0, GetInnerDimensions().Width - 6);
+            int start = Math.Max(0, draft.Length - 128);
+            while (start < draft.Length)
+            {
+                string display = (start == 0 ? "" : "…") + draft[start..];
+                if (font.MeasureString(display).X * .83f <= width) return display;
+                start += char.IsHighSurrogate(draft[start]) ? 2 : 1;
+            }
+            return "…";
+        }
+
         public override void Update(GameTime time)
         {
             if (Main.mouseLeft && !ContainsPoint(new Vector2(Main.mouseX, Main.mouseY))) Unfocus();
@@ -915,7 +1002,7 @@ public sealed class AgentPanel : ModSystem
             BackgroundColor = Field;
             BorderColor = focused ? FocusBorder : FieldBorder;
             TextColor = draft.Length == 0 ? new Color(155, 177, 203) : Color.White;
-            base.SetText(draft.Length == 0 ? T("Message…", "发消息……") : draft.Length > 28 ? "…" + draft[^28..] : draft);
+            base.SetText(VisibleText());
             base.DrawSelf(batch);
         }
     }

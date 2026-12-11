@@ -3019,12 +3019,15 @@ public sealed class ControlTrial : ModSystem
             await OnMain(() => { hostedUiPointer = null; return true; });
         }
         await Click("toggle");
+        var human = await OnMain(() => Main.LocalPlayer);
+        var inventoryWasOpen = await OnMain(() => Main.playerInventory);
         await Click("add");
-        var inventory = await Call("boss_status", new JsonObject());
-        Check(await OnMain(() => HostedBot.Piloting && !Main.playerInventory)
-            && inventory["inventory_open"]?.GetValue<bool>() == true, "new bot did not start in control view with its own inventory");
+        Check(await OnMain(() => Main.LocalPlayer == human && !HostedBot.Following
+            && Main.playerInventory == inventoryWasOpen), "creating a bot changed the player's camera or inventory");
+        await CheckHostedCraftingView(human);
         await Click("add");
         var first = await OnMain(() => HostedBot.Player);
+        await CheckHostedChatLayout(first);
         await Click("previous");
         await Click("remove");
         Check(await OnMain(() => Main.player.Count(p => p.active)) == 3, "expected two bots before confirming removal");
@@ -3037,6 +3040,119 @@ public sealed class ControlTrial : ModSystem
         await Click("removalConfirm", 2);
         Check(await OnMain(() => HostedBot.Player == null && Main.player.Count(p => p.active) == 1), "destroy button failed");
         Console.WriteLine("HOSTED_GROUP_PANEL_PASS add=true cycle=true cancel=true drop=true destroy=true");
+    }
+
+    async Task CheckHostedCraftingView(Player human)
+    {
+        await OnMain(() =>
+        {
+            var bot = HostedBot.Player;
+            var runAs = typeof(HostedBot).GetMethod("RunAsActor", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic,
+                null, new[] { typeof(Player), typeof(Action) }, null);
+            Recipe.FindRecipes();
+            var recipes = Main.availableRecipe;
+            var offsets = Main.availableRecipeY;
+            var beforeRecipes = recipes.ToArray();
+            var beforeOffsets = offsets.ToArray();
+            int beforeFocus = Main.focusRecipe, beforeCount = Main.numAvailableRecipes;
+            var saved = bot.inventory[5];
+            bot.inventory[5] = new Item(ItemID.Wood, 50);
+            try
+            {
+                runAs.Invoke(null, new object[] { bot, (Action)(() =>
+                {
+                    Recipe.FindRecipes();
+                    Check(Main.LocalPlayer == bot && Main.availableRecipe != recipes && Main.availableRecipeY != offsets,
+                        "bot used the human recipe UI buffers");
+                    Check(Main.availableRecipe.Take(Main.numAvailableRecipes).Any(index =>
+                        Main.recipe[index].createItem.type == ItemID.WorkBench), "bot lost access to its own workbench recipe");
+                    Main.availableRecipeY[0] += 31;
+                    Recipe.FindRecipes(canDelayCheck: true);
+                }) });
+                Check(Main.LocalPlayer == human && Main.availableRecipe == recipes && Main.availableRecipeY == offsets
+                    && Main.focusRecipe == beforeFocus && Main.numAvailableRecipes == beforeCount
+                    && recipes.SequenceEqual(beforeRecipes) && offsets.SequenceEqual(beforeOffsets),
+                    "bot recipe refresh changed the human crafting list or animation offsets");
+            }
+            finally { bot.inventory[5] = saved; }
+            Console.WriteLine("HOSTED_CRAFTING_VIEW_PASS human_camera_retained=true recipe_buffers_isolated=true");
+            return true;
+        });
+    }
+
+    async Task CheckHostedChatLayout(Player first)
+    {
+        const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        object State()
+        {
+            var panel = ModContent.GetInstance<AgentPanel>();
+            return typeof(AgentPanel).GetField("state", fields).GetValue(panel);
+        }
+        object Read(string name)
+        {
+            var state = State();
+            return state.GetType().GetField(name, fields).GetValue(state);
+        }
+
+        var second = await OnMain(() =>
+        {
+            var bot = Main.player.Single(player => player.active && player != Main.LocalPlayer && player != first);
+            var record = typeof(AgentPanel).GetMethod("Record",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            record.Invoke(null, new object[] { bot.whoAmI, false,
+                "我发现了一个箱子，洞口还有怪。你继续挖水晶，我来挡怪。等你过来我们再一起开箱。" });
+            record.Invoke(null, new object[] { bot.whoAmI, true,
+                "I will mine the crystal while you clear the entrance. Meet me by the chest once both jobs are done." });
+            record.Invoke(null, new object[] { bot.whoAmI, false, "I will come back when the entrance is clear." });
+            var composer = Read("draft");
+            composer.GetType().GetMethod("SetText", System.Reflection.BindingFlags.Instance
+                | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.DeclaredOnly)
+                .Invoke(composer, new object[] { "A draft for the second bot" });
+            return bot;
+        });
+        await DelayFrames(3);
+
+        static IEnumerable<Terraria.UI.UIElement> Descendants(Terraria.UI.UIElement root)
+            => root.Children.SelectMany(child => new[] { child }.Concat(Descendants(child)));
+        await OnMain(() =>
+        {
+            var chat = (Terraria.UI.UIElement)Read("chat");
+            var messages = Descendants(chat).Where(element => element.GetType().Name == "ChatLine")
+                .Select(element => element.GetDimensions()).OrderBy(bounds => bounds.Y).TakeLast(3).ToArray();
+            Console.WriteLine($"HOSTED_CHAT_LAYOUT_SAMPLE rows={messages.Length} heights={string.Join(",", messages.Select(bounds => bounds.Height))}");
+            Check(messages.Length == 3 && messages[0].Height > messages[2].Height
+                && messages[1].Height > messages[2].Height, "long Chinese and English messages did not reserve their wrapped height");
+            Check(messages.Zip(messages.Skip(1)).All(pair => pair.First.Y + pair.First.Height <= pair.Second.Y),
+                "chat message bounds overlap");
+            var status = ((Terraria.UI.UIElement)Read("status")).GetDimensions();
+            var controls = ((Terraria.UI.UIElement)Read("pauseResume")).GetDimensions();
+            var surface = ((Terraria.UI.UIElement)Read("chatSurface")).GetDimensions();
+            var composer = ((Terraria.UI.UIElement)Read("draft")).GetDimensions();
+            Check(status.X + status.Width <= controls.X && controls.Y + controls.Height < surface.Y
+                && surface.Y + surface.Height < composer.Y, "chat, composer, and status controls overlap");
+            Check(second.active, "chat layout test lost its target");
+            Console.WriteLine($"HOSTED_CHAT_LAYOUT_PASS rows={messages.Length} heights={string.Join(",", messages.Select(bounds => bounds.Height))} composer_separate=true");
+            return true;
+        });
+        Task SelectOther(int direction) => OnMain(() =>
+        {
+            var state = State();
+            state.GetType().GetMethod("Cycle", fields).Invoke(state, new object[] { direction });
+            return true;
+        });
+        Task<string> DraftText() => OnMain(() =>
+        {
+            var field = Read("draft");
+            return (string)field.GetType().GetProperty("Text", System.Reflection.BindingFlags.Instance
+                | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.DeclaredOnly).GetValue(field);
+        });
+        await SelectOther(-1);
+        await DelayFrames(2);
+        Check(await DraftText() == "", "switching bots copied the other bot's draft");
+        await SelectOther(1);
+        await DelayFrames(2);
+        Check(await DraftText() == "A draft for the second bot", "switching back did not restore the draft");
+        Console.WriteLine("HOSTED_CHAT_DRAFT_PASS target_isolated=true restored=true");
     }
 
     async Task CheckHostedActions(Player bot, Player human)

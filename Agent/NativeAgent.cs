@@ -311,8 +311,11 @@ public class NativeAgent : ModSystem
         var self = _instance;
         if (self == null || HostedBot.Player == null && self.HostedLaneBusy) return null;
         var player = HostedBot.Spawn();
-        if (player != null) self.GetOrCreateSession(player);
-        if (player != null) HostedBot.PilotByDefault(player);
+        if (player != null)
+        {
+            self.GetOrCreateSession(player);
+            HostedBot.ReturnInputToHuman();
+        }
         return player;
     }
 
@@ -1769,7 +1772,6 @@ public class NativeAgent : ModSystem
         if (string.IsNullOrEmpty(codexModel)) codexModel = "gpt-6-luna";
         string cwd = System.IO.Path.Combine(Main.SavePath, "TerraBlindAgent");
         var goalOptions = _goalOptions?.DeepClone() as JsonObject;
-        HostedBot.PilotByDefault(Main.LocalPlayer);
         if (!useCodex) CloseCodex();
         var codex = useCodex ? _codex ??= new CodexAgent() : null;
         if (codex != null)

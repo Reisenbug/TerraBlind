@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using Microsoft.Xna.Framework;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
@@ -26,11 +27,35 @@ public sealed class HostedBot : ModSystem
         public int BlackFade;
         public int AimX, AimY, TargetX, TargetY;
         public (bool Mouse, bool Gamepad, bool Showing, int X, int Y) SmartCursor;
+        public CraftingView Crafting;
     }
+
+    readonly record struct CraftingView(int[] Recipes, float[] Offsets, int Count, int Focus, bool Delayed)
+    {
+        public static CraftingView Capture() =>
+            new(Main.availableRecipe, Main.availableRecipeY, Main.numAvailableRecipes, Main.focusRecipe, DelayedRecipeRefresh(null));
+
+        public static CraftingView Empty(int size)
+        {
+            var offsets = new float[size];
+            for (int index = 0; index < size; index++) offsets[index] = index * 65f;
+            return new(new int[size], offsets, 0, 0, false);
+        }
+
+        public void Restore()
+        {
+            (Main.availableRecipe, Main.availableRecipeY, Main.numAvailableRecipes, Main.focusRecipe) =
+                (Recipes, Offsets, Count, Focus);
+            DelayedRecipeRefresh(null) = Delayed;
+        }
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.StaticField, Name = "_hasDelayedFindRecipes")]
+    static extern ref bool DelayedRecipeRefresh(Recipe recipe);
 
     static readonly List<Actor> bots = new();
     static Actor viewer, drawnPilot;
-    static bool piloting, viewChosen;
+    static bool piloting;
     static bool resolvingPvpHit;
     static int nextName;
 
@@ -265,7 +290,7 @@ public sealed class HostedBot : ModSystem
         foreach (var bot in bots) bot.Player.active = false;
         bots.Clear();
         viewer = drawnPilot = null;
-        piloting = viewChosen = false;
+        piloting = false;
         nextName = 0;
     }
 
@@ -275,14 +300,12 @@ public sealed class HostedBot : ModSystem
     {
         viewer = null;
         piloting = false;
-        viewChosen = true;
     }
 
     internal static void ToggleView(Player player)
     {
         var bot = Find(player);
         if (bot == null) return;
-        viewChosen = true;
         piloting = false;
         viewer = viewer == bot ? null : bot;
     }
@@ -293,15 +316,8 @@ public sealed class HostedBot : ModSystem
         if (InputLabWorld.Active) return;
         var bot = Find(player);
         if (bot == null) return;
-        viewChosen = true;
         if (IsPiloted(player)) piloting = false;
         else Pilot(bot);
-    }
-
-    internal static void PilotByDefault(Player player)
-    {
-        if (InputLabWorld.Active) return;
-        if (!viewChosen && !IsPiloted(player) && Find(player) is { } bot) Pilot(bot);
     }
 
     static void Pilot(Actor bot)
@@ -546,6 +562,7 @@ public sealed class HostedBot : ModSystem
         var (cursor, guide, reforge) = (Main.mouseItem, Main.guideItem, Main.reforgeItem);
         var focus = Main.hasFocus;
         var inventory = Main.playerInventory;
+        var crafting = CraftingView.Capture();
         var target = (Terraria.Player.tileTargetX, Terraria.Player.tileTargetY);
         var reach = (Terraria.Player.tileRangeX, Terraria.Player.tileRangeY);
         Main.myPlayer = bot.Player.whoAmI;
@@ -558,6 +575,9 @@ public sealed class HostedBot : ModSystem
         }
         (Main.mouseItem, Main.guideItem, Main.reforgeItem) = (bot.Cursor, bot.GuideItem, bot.ReforgeItem);
         Main.playerInventory = bot.InventoryOpen;
+        if (bot.Crafting.Recipes?.Length != crafting.Recipes.Length)
+            bot.Crafting = CraftingView.Empty(crafting.Recipes.Length);
+        bot.Crafting.Restore();
         (Terraria.Player.tileTargetX, Terraria.Player.tileTargetY) = (bot.TargetX, bot.TargetY);
         (Main.SmartCursorWanted_Mouse, Main.SmartCursorWanted_GamePad,
             Main.SmartCursorShowing, Main.SmartCursorX, Main.SmartCursorY) = bot.SmartCursor;
@@ -568,6 +588,7 @@ public sealed class HostedBot : ModSystem
             (bot.TargetX, bot.TargetY) = (Terraria.Player.tileTargetX, Terraria.Player.tileTargetY);
             (bot.Cursor, bot.GuideItem, bot.ReforgeItem) = (Main.mouseItem, Main.guideItem, Main.reforgeItem);
             bot.InventoryOpen = Main.playerInventory;
+            bot.Crafting = CraftingView.Capture();
             bot.SmartCursor = (Main.SmartCursorWanted_Mouse, Main.SmartCursorWanted_GamePad,
                 Main.SmartCursorShowing, Main.SmartCursorX, Main.SmartCursorY);
             Main.myPlayer = human;
@@ -583,6 +604,7 @@ public sealed class HostedBot : ModSystem
             (Main.mouseItem, Main.guideItem, Main.reforgeItem) = (cursor, guide, reforge);
             Main.hasFocus = focus;
             Main.playerInventory = inventory;
+            crafting.Restore();
             (Terraria.Player.tileTargetX, Terraria.Player.tileTargetY) = target;
             (Terraria.Player.tileRangeX, Terraria.Player.tileRangeY) = reach;
         }
