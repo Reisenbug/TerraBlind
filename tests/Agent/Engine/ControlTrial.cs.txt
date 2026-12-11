@@ -11,7 +11,9 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Xna.Framework;
 using MonoMod.Cil;
+using ReLogic.Utilities;
 using Terraria;
+using Terraria.Audio;
 using Terraria.DataStructures;
 using Terraria.GameInput;
 using Terraria.GameContent.Tile_Entities;
@@ -3025,6 +3027,7 @@ public sealed class ControlTrial : ModSystem
         Check(await OnMain(() => Main.LocalPlayer == human && !HostedBot.Following
             && Main.playerInventory == inventoryWasOpen), "creating a bot changed the player's camera or inventory");
         await CheckHostedCraftingView(human);
+        await CheckHostedHurtSound(human);
         await Click("add");
         var first = await OnMain(() => HostedBot.Player);
         await CheckHostedChatLayout(first);
@@ -3076,6 +3079,61 @@ public sealed class ControlTrial : ModSystem
             }
             finally { bot.inventory[5] = saved; }
             Console.WriteLine("HOSTED_CRAFTING_VIEW_PASS human_camera_retained=true recipe_buffers_isolated=true");
+            return true;
+        });
+    }
+
+    async Task CheckHostedHurtSound(Player human)
+    {
+        await OnMain(() =>
+        {
+            var bot = HostedBot.Player;
+            var runAs = typeof(HostedBot).GetMethod("RunAsActor", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic,
+                null, new[] { typeof(Player), typeof(Action) }, null);
+            var soundSlot = SlotId.Invalid;
+            SlotId Capture(On_SoundPlayer.orig_Play original, SoundPlayer player,
+                ref SoundStyle style, Vector2? position, SoundUpdateCallback callback)
+            {
+                var slot = original(player, ref style, position, callback);
+                if (position == new Vector2((int)bot.position.X, (int)bot.position.Y))
+                    soundSlot = slot;
+                return slot;
+            }
+
+            var originalPosition = bot.position;
+            var originalLife = bot.statLife;
+            var originalVolume = Main.soundVolume;
+            void HurtAt(Vector2 position)
+            {
+                soundSlot = SlotId.Invalid;
+                bot.position = position;
+                bot.immune = false;
+                bot.immuneTime = 0;
+                Array.Clear(bot.hurtCooldowns);
+                var life = bot.statLife;
+                runAs.Invoke(null, new object[] { bot, (Action)(() =>
+                    bot.Hurt(PlayerDeathReason.ByOther(0), 10, 0, dodgeable: false)) });
+                Check(bot.statLife < life, "hosted bot did not take damage");
+            }
+
+            On_SoundPlayer.Play += Capture;
+            try
+            {
+                Main.soundVolume = 1;
+                HurtAt(human.position);
+                Check(soundSlot != SlotId.Invalid, "nearby hosted bot hurt did not play a positional sound");
+                float offset = human.position.X < Main.maxTilesX * 8f ? 12000f : -12000f;
+                HurtAt(human.position + new Vector2(offset, 0));
+                Check(soundSlot == SlotId.Invalid, "distant hosted bot hurt played a sound at the human camera");
+                Console.WriteLine("HOSTED_HURT_SOUND_PASS nearby=true distant=false");
+            }
+            finally
+            {
+                On_SoundPlayer.Play -= Capture;
+                bot.position = originalPosition;
+                bot.statLife = originalLife;
+                Main.soundVolume = originalVolume;
+            }
             return true;
         });
     }

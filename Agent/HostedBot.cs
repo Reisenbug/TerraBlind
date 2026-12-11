@@ -631,12 +631,3 @@ public sealed class HostedBot : ModSystem
         }
     }
 }
-
-public sealed class HostedBotAudio : ModPlayer
-{
-    public override void ModifyHurt(ref Player.HurtModifiers modifiers)
-    {
-        if (!modifiers.PvP && HostedBot.IsHosted(Player) && HostedBot.ViewedPlayer != Player)
-            modifiers.DisableSound();
-    }
-}
