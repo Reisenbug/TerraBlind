@@ -2788,10 +2788,30 @@ public sealed class ControlTrial : ModSystem
             Config.I.AgentBaseUrl = endpoint;
             Config.I.AgentApiKey = "local-test";
             Config.I.AgentModel = "hosted-group-fixture";
+            Config.I.TypeSafeKey = "";
+            Lighting.Mode = Terraria.Graphics.Light.LightMode.Retro;
+            Main.musicVolume = 0;
             Check(HostedBot.Create() && HostedBot.Create(), "second bot could not join");
             var first = HostedBot.Player;
             var second = Main.player.Single(p => p.active && p != owner && p != first);
             Check(first.whoAmI != second.whoAmI && first.name != second.name, "bot identities collide");
+            var ground = (from x in Enumerable.Range(Main.spawnTileX - 200, 400)
+                          from y in Enumerable.Range(Math.Max(12, Main.spawnTileY - 40), 88)
+                          where WorldGen.InWorld(x, y, 15)
+                          where Enumerable.Range(x - 6, 13).All(column => WorldGen.SolidTile(column, y)
+                              && Enumerable.Range(y - 4, 4).All(row => !WorldGen.SolidTile(column, row)
+                                  && Main.tile[column, row].LiquidAmount == 0))
+                          orderby Math.Abs(x - Main.spawnTileX) + Math.Abs(y - Main.spawnTileY)
+                          select new Point(x, y)).FirstOrDefault();
+            Check(ground != Point.Zero, "could not find natural open ground for concurrent movement");
+            foreach (var player in new[] { first, second, owner })
+            {
+                float x = (ground.X + (player == owner ? 3 : 0)) * 16 + 8;
+                player.Bottom = new Vector2(x, ground.Y * 16);
+                player.velocity = Vector2.Zero;
+                player.fallStart = ground.Y;
+                player.AddBuff(BuffID.Shine, 36000);
+            }
             return (first, second, owner);
         });
         await DelayFrames(3);
@@ -2863,6 +2883,10 @@ public sealed class ControlTrial : ModSystem
             && report["inbox"]["messages"][0]["text"].ToString() == "Take the east side"
             && report["ack"]["ok"].GetValue<bool>(), "second bot inbox or reply was wrong");
         await Reply(response.Request);
+        var motion = await OnMain(() => (First: origins.First - a.Center.X, Second: b.Center.X - origins.Second,
+            Human: Math.Abs(human.Center.X - origins.Human)));
+        Check(overlaps > 0 && motion.First > 12 && motion.Second > 12 && motion.Human < 1,
+            $"physical controls overlapped incorrectly: shared frames={overlaps} movement={motion}");
         await Order(a, "First bot, read the reply.");
         var query = await Receive();
         await Reply(query.Request, "return tool('bot_message',{operation:'read'});");
@@ -2942,30 +2966,10 @@ public sealed class ControlTrial : ModSystem
             }) });
             b.bank4.item[0] = new Item(ItemID.Emerald, 9);
             human.bank.item[0] = new Item(ItemID.Emerald, 10);
-            Config.I.TypeSafeKey = "";
-            Lighting.Mode = Terraria.Graphics.Light.LightMode.Retro;
-            Main.musicVolume = 0;
             var world = Main.item.Take(Main.maxItems).ToArray();
             for (int i = 0; i < world.Length; i++) Main.item[i] = new Item(ItemID.DirtBlock) { active = true };
             try
             {
-            var ground = (from x in Enumerable.Range(Main.spawnTileX - 200, 400)
-                          from y in Enumerable.Range(Math.Max(12, Main.spawnTileY - 40), 88)
-                          where WorldGen.InWorld(x, y, 15)
-                          where Enumerable.Range(x - 6, 13).All(column => WorldGen.SolidTile(column, y)
-                              && Enumerable.Range(y - 4, 4).All(row => !WorldGen.SolidTile(column, row)
-                                  && Main.tile[column, row].LiquidAmount == 0))
-                          orderby Math.Abs(x - Main.spawnTileX) + Math.Abs(y - Main.spawnTileY)
-                          select new Point(x, y)).FirstOrDefault();
-            Check(ground != Point.Zero, "could not find natural open ground for concurrent movement");
-            foreach (var player in new[] { first, second, owner })
-            {
-                float x = (ground.X + (player == owner ? 3 : 0)) * 16 + 8;
-                player.Bottom = new Vector2(x, ground.Y * 16);
-                player.velocity = Vector2.Zero;
-                player.fallStart = ground.Y;
-                player.AddBuff(BuffID.Shine, 36000);
-            }
                 string removal = RemoveHosted(a, dropItems: true);
                 Check(removal == "drops_full" && a.active && a.bank4.item[3].stack == 6,
                     "full world did not safely deny removal: " + removal);
@@ -3020,10 +3024,6 @@ public sealed class ControlTrial : ModSystem
         Check(await OnMain(() => HostedBot.Piloting && !Main.playerInventory)
             && inventory["inventory_open"]?.GetValue<bool>() == true, "new bot did not start in control view with its own inventory");
         await Click("add");
-        var motion = await OnMain(() => (First: origins.First - a.Center.X, Second: b.Center.X - origins.Second,
-            Human: Math.Abs(human.Center.X - origins.Human)));
-        Check(overlaps > 0 && motion.First > 12 && motion.Second > 12 && motion.Human < 1,
-            $"physical controls overlapped incorrectly: shared frames={overlaps} movement={motion}");
         var first = await OnMain(() => HostedBot.Player);
         await Click("previous");
         await Click("remove");
