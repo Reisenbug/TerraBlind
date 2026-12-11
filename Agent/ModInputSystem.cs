@@ -16,12 +16,11 @@ public sealed class ModInputSystem : ModSystem
     delegate void ReadTriggers(Player player, TriggersSet triggers);
     delegate void ReadTriggersHook(ReadTriggers original, Player player, TriggersSet triggers);
 
-    sealed class PressRequest(string key, int frames, int world, Player player, CancellationToken token,
+    sealed class PressRequest(string key, int frames, int world, CancellationToken token,
         InputFrameCondition when, InputFrameCondition releaseWhen, int waitFrames)
     {
         public readonly string Key = key;
         public readonly int Frames = frames, World = world;
-        public readonly Player Player = player;
         public readonly CancellationToken Token = token;
         public readonly InputFrameCondition When = when, ReleaseWhen = releaseWhen;
         public readonly ulong WaitDeadline = Main.GameUpdateCount + (ulong)waitFrames;
@@ -32,17 +31,17 @@ public sealed class ModInputSystem : ModSystem
         public JsonObject PressedState;
     }
 
-    static PressRequest pending;
-    static readonly ConditionalWeakTable<Player, MouseTwoInput> hostedMouse = new();
+    static readonly ConditionalWeakTable<Player, PlayerInputState> inputs = new();
 
-    sealed class MouseTwoInput
+    sealed class PlayerInputState
     {
+        public PressRequest Pending;
         public bool Held;
         public ulong LastDispatch = ulong.MaxValue;
         public readonly TriggersPack Triggers = new();
         public TriggersPack NeutralTriggers;
 
-        public MouseTwoInput() => Triggers.Initialize();
+        public PlayerInputState() => Triggers.Initialize();
     }
 
     public override void Load()
@@ -57,10 +56,9 @@ public sealed class ModInputSystem : ModSystem
 
     public override void OnWorldUnload()
     {
-        var request = pending;
-        pending = null;
-        hostedMouse.Clear();
-        request?.Done.TrySetResult(new JsonObject { ["error"] = "mod_input_world_unloaded" });
+        foreach (var (_, input) in inputs)
+            input.Pending?.Done.TrySetResult(new JsonObject { ["error"] = "mod_input_world_unloaded" });
+        inputs.Clear();
     }
 
     internal static JsonObject List(string mod, int offset)
@@ -106,13 +104,15 @@ public sealed class ModInputSystem : ModSystem
             {
                 if (frames is < 1 or > 120 || !key.Contains('/') || !PlayerInput.Triggers.Current.KeyStatus.ContainsKey(key))
                     return (Request: (PressRequest)null, Error: "invalid_mod_key");
-                if (pending is { Held: 0 } stale && stale.Token.IsCancellationRequested) pending = null;
-                if (pending != null) return (Request: (PressRequest)null, Error: "mod_input_busy");
                 if (Manual.On || !AgentNetwork.CanAutomate || Main.gameMenu)
                     return (Request: (PressRequest)null, Error: "mod_input_unavailable");
-                var request = new PressRequest(key, frames, Main.worldID, Main.LocalPlayer, deadline.Token,
+                var player = Main.LocalPlayer;
+                var input = inputs.GetOrCreateValue(player);
+                if (input.Pending is { Held: 0 } stale && stale.Token.IsCancellationRequested) input.Pending = null;
+                if (input.Pending != null) return (Request: (PressRequest)null, Error: "mod_input_busy");
+                var request = new PressRequest(key, frames, Main.worldID, deadline.Token,
                     pressCondition, releaseCondition, waitFrames);
-                pending = request;
+                input.Pending = request;
                 return (Request: request, Error: (string)null);
             }, deadline.Token);
             if (start.Error != null) return new JsonObject { ["error"] = start.Error };
@@ -124,7 +124,7 @@ public sealed class ModInputSystem : ModSystem
 
     internal static void CompleteHostedInputFrame(Player player)
     {
-        var input = hostedMouse.GetOrCreateValue(player);
+        var input = inputs.GetOrCreateValue(player);
         if (input.LastDispatch == Main.GameUpdateCount) return;
         if (input.NeutralTriggers == null)
         {
@@ -142,7 +142,7 @@ public sealed class ModInputSystem : ModSystem
             return;
         }
 
-        var input = hostedMouse.GetOrCreateValue(player);
+        var input = inputs.GetOrCreateValue(player);
         if (Main.hasFocus && PlayerInput.Triggers.Current.MouseRight)
         {
             input.Held = false;
@@ -192,10 +192,16 @@ public sealed class ModInputSystem : ModSystem
 
     static void Apply(ReadTriggers original, Player player, TriggersSet triggers)
     {
-        if (!Main.hasFocus && player == Main.LocalPlayer && HostedBot.IsHosted(player))
-            hostedMouse.GetOrCreateValue(player).LastDispatch = Main.GameUpdateCount;
-        var request = pending;
-        if (request == null || request.Player != player || player != Main.LocalPlayer
+        if (player != Main.LocalPlayer) { original(player, triggers); return; }
+        bool hosted = HostedBot.IsHosted(player);
+        if (!inputs.TryGetValue(player, out var input))
+        {
+            if (Main.hasFocus || !hosted) { original(player, triggers); return; }
+            input = inputs.GetOrCreateValue(player);
+        }
+        if (!Main.hasFocus && hosted) input.LastDispatch = Main.GameUpdateCount;
+        var request = input.Pending;
+        if (request == null
             || request.LastDispatch == Main.GameUpdateCount) { original(player, triggers); return; }
         request.LastDispatch = Main.GameUpdateCount;
         string key = request.Key;
@@ -206,7 +212,7 @@ public sealed class ModInputSystem : ModSystem
         var released = pack.JustReleased.KeyStatus;
         if (!current.TryGetValue(key, out bool physical) || !old.ContainsKey(key) || !pressed.ContainsKey(key) || !released.ContainsKey(key))
         {
-            pending = null;
+            input.Pending = null;
             request.Done.TrySetResult(new JsonObject { ["error"] = "mod_input_binding_removed" });
             original(player, triggers);
             return;
@@ -218,7 +224,7 @@ public sealed class ModInputSystem : ModSystem
         {
             if (Main.GameUpdateCount >= request.WaitDeadline)
             {
-                pending = null;
+                input.Pending = null;
                 request.Done.TrySetResult(new JsonObject { ["error"] = "mod_input_condition_timeout",
                     ["unmet"] = unmet, ["observed"] = InputState(player) });
             }
@@ -249,7 +255,7 @@ public sealed class ModInputSystem : ModSystem
             request.Held++;
             return;
         }
-        pending = null;
+        input.Pending = null;
         var receipt = new JsonObject { ["ok"] = !aborted, ["key"] = key, ["frames"] = request.Held,
             ["dispatch_started_tick"] = request.Held > 0 ? JsonValue.Create(request.PressedTick) : null,
             ["dispatch_ended_tick"] = Main.GameUpdateCount,

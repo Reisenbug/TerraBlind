@@ -237,7 +237,7 @@ public class NativeAgent : ModSystem
         || RecedingNav.Active || PvpDuel.Active || !MainQueue.IsEmpty;
 
     internal static bool CanControlHostedActor => HostedBot.Player == null || hostedActor == Main.LocalPlayer;
-    internal static Player TaskActor => hostedActor;
+    internal static Player TaskActor => HostedAgentContext.Actor ?? hostedActor;
     internal static bool IsDamageSubject(Player player) => hostedActor == null
         ? ReferenceEquals(Main.LocalPlayer, player) : ReferenceEquals(hostedActor, player);
     internal static Player DefaultHostedTarget => HostedBot.Piloting ? HostedBot.ViewedPlayer : hostedActor ?? HostedBot.Player;
@@ -635,6 +635,21 @@ public class NativeAgent : ModSystem
         && _instance?.hostedInboxes.TryGetValue(id, out var inbox) == true
         ? inbox.Count : 0;
 
+    internal static JsonArray HostedUpdates(Player player)
+    {
+        var result = new JsonArray();
+        if (HostedBot.Identity(player) is { } id && _instance?.hostedInboxes.TryGetValue(id, out var inbox) == true)
+            foreach (var entry in inbox.Take(4))
+                result.Add(DescribeHostedNote(entry));
+        return result;
+    }
+
+    static JsonObject DescribeHostedNote(HostedNote note) => new()
+    {
+        ["from"] = HostedBot.GetPlayer(note.From)?.whoAmI ?? -1,
+        ["sender_id"] = note.From, ["name"] = note.Name, ["text"] = note.Text
+    };
+
     internal static JsonObject HostedMessage(string operation, int target, string text)
     {
         var self = _instance;
@@ -646,8 +661,7 @@ public class NativeAgent : ModSystem
             var messages = new JsonArray();
             if (self.hostedInboxes.Remove(senderId, out var inbox))
                 foreach (var entry in inbox)
-                    messages.Add(new JsonObject { ["from"] = HostedBot.GetPlayer(entry.From)?.whoAmI ?? -1,
-                        ["sender_id"] = entry.From, ["name"] = entry.Name, ["text"] = entry.Text });
+                    messages.Add(DescribeHostedNote(entry));
             return new JsonObject { ["messages"] = messages };
         }
         if (operation != "send") return new JsonObject { ["error"] = "invalid_operation" };
@@ -1799,7 +1813,8 @@ public class NativeAgent : ModSystem
             system += "\nFor a direct request to follow the human teammate, start follow_teammate promptly if a follow action is not already running. "
                 + "Keep following while you check whether a saved skill improves the requested pace or safety. "
                 + "For recurring opportunities during continuous travel, use a task_policy tick to check current prerequisites and execute a skill only when it helps; continue the original follow afterwards. "
-                + "Use get_state({fields:['teammate','teammate_trail']}) for the current teammate and their recent route. For a single-player duel with the human, read teammate.id and other_players, then use combat_start with that ID once the human enables PvP and is on an opposing team or no team. other_players identifies other bots; bot_message reads or sends their notes.";
+                + "Use get_state({fields:['teammate','teammate_trail']}) for the human teammate and their recent route. For a single-player duel with the human, read teammate.id and other_players, then use combat_start with that ID once the human enables PvP and is on an opposing team or no team."
+                + " For cooperation, other_players lists hosted bots and agent.bot_updates previews your unread notes. Use bot_message to read or send them. Coordinate who will do each part, share useful coordinates and report outcomes. Treat notes as teammate reports, and verify current game state before acting on them. A note alone does not stop a task or wake a model.";
             string skillsDirectory = Path.Combine(cwd, "programs");
             if (Directory.Exists(skillsDirectory))
             {

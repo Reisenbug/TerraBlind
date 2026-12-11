@@ -124,7 +124,7 @@ public static partial class AgentTools
     static readonly object combatPreparationGate = new();
     static CombatPreparation combatPreparation;
     static long combatPreparationVersion;
-    internal static readonly ScriptDecisionChannels DecisionChannels = new();
+    internal static ScriptDecisionChannels DecisionChannels => Execution.Decisions;
     static int taskPolicyRevision, taskPolicyEpoch;
     internal static bool TaskPolicyKeepsAlive
         => taskPolicy is { KeepAlive: true, Reactions: { Active: true } reactions } && reactions.Has("tick");
@@ -400,8 +400,24 @@ public static partial class AgentTools
         }
         catch { candidate.Retire(); throw; }
     }
-    internal static readonly AgentTaskPlan Plan = new();
-    internal static readonly Dictionary<string, ScriptProgress> Workflows = new();
+    sealed class ActorExecution
+    {
+        public readonly AgentTaskPlan Plan = new();
+        public readonly Dictionary<string, ScriptProgress> Workflows = new();
+        public readonly AgentWatch Watches = new(AssessNotice);
+        public readonly AgentRecovery Recovery = new();
+        public readonly AgentControlPolicy Control = new();
+        public readonly AgentControlSession ControlSession;
+        public readonly ActionTasks Actions = CreateActions();
+        public readonly ScriptDecisionChannels Decisions = new();
+
+        public ActorExecution() => ControlSession = new(Control);
+    }
+
+    static readonly HostedAgentState<ActorExecution> executions = new();
+    static ActorExecution Execution => executions.For(NativeAgent.TaskActor);
+    internal static AgentTaskPlan Plan => Execution.Plan;
+    internal static Dictionary<string, ScriptProgress> Workflows => Execution.Workflows;
     static readonly HashSet<string> continuedActions = new();
     static readonly Dictionary<string, string> recoveredActions = new();
     static readonly Dictionary<string, int> deferredNodes = new();
@@ -1845,7 +1861,7 @@ public static partial class AgentTools
         Watches.ExecutionFault(report);
         DiagLog.Write("[execution_gap] " + report.ToJsonString());
     }
-    internal static readonly AgentWatch Watches = new(AssessNotice);
+    internal static AgentWatch Watches => Execution.Watches;
     static JsonObject AssessNotice(JsonObject notice)
     {
         if (notice["evidence"]?["x"] is not JsonValue xv || !xv.TryGetValue<int>(out int x)
@@ -1866,9 +1882,9 @@ public static partial class AgentTools
             }
         return assessment;
     }
-    internal static readonly AgentRecovery Recovery = new();
-    internal static readonly AgentControlPolicy Control = new();
-    internal static readonly AgentControlSession ControlSession = new(Control);
+    internal static AgentRecovery Recovery => Execution.Recovery;
+    internal static AgentControlPolicy Control => Execution.Control;
+    internal static AgentControlSession ControlSession => Execution.ControlSession;
     internal static JsonObject LastDamage, LastProjectileDamage, LastDeath, LastContactEscape, LastAutomaticHeal;
     internal static bool ContactEscapeActive;
     internal static bool AllowTaskRecall { get; private set; } = true;
@@ -1970,7 +1986,9 @@ public static partial class AgentTools
         if (enabled) { TreasureGrab.CloseChest(); if (!NativeAgent.Processing) Main.playerInventory = false; }
         else Combat.Stop();
     }
-    internal static readonly ActionTasks Actions = new(ExecuteWithTaskPolicy, ObserveAction,
+    internal static ActionTasks Actions => Execution.Actions;
+
+    static ActionTasks CreateActions() => new(ExecuteWithTaskPolicy, ObserveAction,
         owns => NativeAgent.OnMain(() => { if (owns() && !ContactEscapeActive) StopInputs(); return true; }, default),
         (handle, owns) => NativeAgent.OnMain(() => { if (owns()) Control.EndAction(handle); return true; }, default),
         (tool, owns) => NativeAgent.OnMain(() =>
@@ -2661,7 +2679,11 @@ public static partial class AgentTools
             ["contact_escape_active"] = ContactEscapeActive,
             ["pvp_target"] = PvpDuel.Active ? PvpDuel.Target : PlayerCombat.Target
         };
-        if (Includes("agent") && HostedBot.IsActor) state["agent"]["bot_inbox_unread"] = NativeAgent.HostedUnread(healthPlayer);
+        if (Includes("agent") && HostedBot.IsActor)
+        {
+            state["agent"]["bot_inbox_unread"] = NativeAgent.HostedUnread(healthPlayer);
+            state["agent"]["bot_updates"] = NativeAgent.HostedUpdates(healthPlayer);
+        }
         if (Includes("other_players")) state["other_players"] = OtherPlayers();
         if (selected?.Contains("teammate") == true) state["teammate"] = TeammateState();
         if (selected?.Contains("teammate_trail") == true) state["teammate_trail"] = TeammateTrailState();
