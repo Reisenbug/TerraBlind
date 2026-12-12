@@ -469,6 +469,20 @@ public sealed class ControlTrial : ModSystem
         }
         if (Environment.GetEnvironmentVariable("TB_HOSTED_MULTI_CHECK") == "1")
         {
+            if (Environment.GetEnvironmentVariable("TB_HOSTED_PANEL_ONLY") == "1")
+            {
+                await OnMain(() =>
+                {
+                    Config.I.AgentEnabled = true;
+                    Main.LocalPlayer.AddBuff(BuffID.Shine, 36000, quiet: true);
+                    Lighting.Mode = Terraria.Graphics.Light.LightMode.Retro;
+                    Main.FrameSkipMode = Terraria.Enums.FrameSkipMode.On;
+                    Main.musicVolume = 0;
+                    return true;
+                });
+                await CheckHostedPanel();
+                return;
+            }
             await CheckHostedGroup();
             return;
         }
@@ -3665,9 +3679,9 @@ public sealed class ControlTrial : ModSystem
                 hostedUiPressed = true;
                 return true;
             });
-            await DelayFrames(1);
+            await DelayFrames(3);
             await OnMain(() => { hostedUiPressed = false; return true; });
-            await DelayFrames(1);
+            await DelayFrames(3);
             await OnMain(() => { hostedUiPointer = null; return true; });
         }
         await OnMain(() =>
@@ -3680,6 +3694,7 @@ public sealed class ControlTrial : ModSystem
         var human = await OnMain(() => Main.LocalPlayer);
         var inventoryWasOpen = await OnMain(() => Main.playerInventory);
         await Click("add");
+        Check(await OnMain(() => HostedBot.Player != null), "Add Bot did not create a player");
         Check(await OnMain(() => Main.LocalPlayer == human && !HostedBot.Following
             && Main.playerInventory == inventoryWasOpen), "creating a bot changed the player's camera or inventory");
         await CheckHostedCraftingView(human);
@@ -3687,6 +3702,7 @@ public sealed class ControlTrial : ModSystem
         await Click("add");
         var first = await OnMain(() => HostedBot.Player);
         await CheckHostedChatLayout(first);
+        if (Environment.GetEnvironmentVariable("TB_HOSTED_PANEL_ONLY") == "1") return;
         await Click("previous");
         await Click("remove");
         Check(await OnMain(() => Main.player.Count(p => p.active)) == 3, "expected two bots before confirming removal");
@@ -3807,6 +3823,32 @@ public sealed class ControlTrial : ModSystem
             var state = State();
             return state.GetType().GetField(name, fields).GetValue(state);
         }
+
+        await OnMain(() =>
+        {
+            var wrap = State().GetType().GetMethod("Wrap", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            var previousCulture = Terraria.Localization.Language.ActiveCulture;
+            try
+            {
+                foreach (var (culture, detail, text) in new[]
+                {
+                    ("en-US", "Details", string.Concat(Enumerable.Repeat("GrapplingHook", 18))),
+                    ("zh-Hans", "详情", string.Concat(Enumerable.Repeat("丛林探索队友", 36)))
+                })
+                {
+                    Terraria.Localization.LanguageManager.Instance.SetLanguage(culture);
+                    var lines = ((IEnumerable<string>)wrap.Invoke(null, new object[] { text, 312f, .83f })).ToArray();
+                    Check(lines.Length > 1 && string.Concat(lines) == text
+                        && lines.All(line => Terraria.GameContent.FontAssets.MouseText.Value.MeasureString(line).X * .83f <= 312f),
+                        "chat wrapping inserted or lost text, or exceeded the row width: " + culture);
+                    Check(Terraria.Localization.Language.GetTextValue("Mods.TerraBlind.AgentPanel.More") == detail,
+                        "detail button localization missing: " + culture);
+                    Console.WriteLine($"HOSTED_CHAT_LOCALE_PASS culture={culture} rows={lines.Length} intact=true");
+                }
+            }
+            finally { Terraria.Localization.LanguageManager.Instance.SetLanguage(previousCulture); }
+            return true;
+        });
 
         var second = await OnMain(() =>
         {

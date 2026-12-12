@@ -299,7 +299,7 @@ public sealed class AgentPanel : ModSystem
             });
             opacityButton = Button(window, "100%", 136, 86, 49, CycleOpacity);
             opacityButton.OnMouseOver += (_, _) => Main.instance.MouseText(T("Panel opacity", "面板不透明度"));
-            detailsButton = Button(window, T("Details", "详情"), 192, 86, 53, ToggleDetails);
+            detailsButton = Button(window, Language.GetTextValue("Mods.TerraBlind.AgentPanel.More"), 192, 86, 53, ToggleDetails);
             add = Button(window, T("Add Bot", "创建 Bot"), 252, 86, 101, () =>
             {
                 if (NativeAgent.CreateHostedBot() is { } player)
@@ -350,14 +350,32 @@ public sealed class AgentPanel : ModSystem
         void ToggleDetails()
         {
             detailsOpen = !detailsOpen;
-            detailsButton.SetText(detailsOpen ? T("Chat", "聊天") : T("Details", "详情"));
             refreshActivityAt = 0;
         }
 
-        static string[] Wrap(string text, float width, float scale, int limit)
+        static IEnumerable<string> Wrap(string text, float width, float scale)
         {
-            var lines = Utils.WordwrapString(text, FontAssets.MouseText.Value, (int)(width / scale), limit, out _);
-            return lines.Where(line => line != null).ToArray();
+            var font = FontAssets.MouseText.Value;
+            foreach (string paragraph in text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))
+            {
+                int[] stops = StringInfo.ParseCombiningCharacters(paragraph);
+                if (stops.Length == 0) yield return "";
+                int Offset(int i) => i == stops.Length ? paragraph.Length : stops[i];
+                for (int start = 0; start < stops.Length;)
+                {
+                    int end = start + 1, space = -1;
+                    while (end < stops.Length)
+                    {
+                        if (char.IsWhiteSpace(paragraph[Offset(end)])) space = end;
+                        if (font.MeasureString(paragraph[Offset(start)..Offset(end + 1)]).X * scale > width) break;
+                        end++;
+                    }
+                    if (end < stops.Length && space > start) end = space;
+                    yield return FitLine(paragraph[Offset(start)..Offset(end)].TrimEnd(), width, scale);
+                    start = end;
+                    while (start < stops.Length && char.IsWhiteSpace(paragraph[Offset(start)])) start++;
+                }
+            }
         }
 
         static string FitLine(string text, float width, float scale)
@@ -406,7 +424,7 @@ public sealed class AgentPanel : ModSystem
             public void ShowOverflow(Vector2 mouse)
             {
                 if (Parent != null && Text != FullText && ContainsPoint(mouse))
-                    Main.instance.MouseText(string.Join("\n", Wrap(FullText, 336, 1f, FullText.Length + 1)));
+                    Main.instance.MouseText(string.Join("\n", Wrap(FullText, 336, 1f)));
             }
         }
 
@@ -418,7 +436,7 @@ public sealed class AgentPanel : ModSystem
             public ChatLine(string text, Color color)
             {
                 this.color = color;
-                wrapped = string.Join("\n", Wrap(text, ChatWidth - 6, ChatScale, text.Length + 1));
+                wrapped = string.Join("\n", Wrap(text, ChatWidth - 6, ChatScale));
                 var font = FontAssets.MouseText.Value;
                 Height.Set(Math.Max(font.LineSpacing, font.MeasureString(wrapped).Y) * ChatScale + 6, 0);
                 Width.Set(0, 1);
@@ -695,13 +713,15 @@ public sealed class AgentPanel : ModSystem
             UpdateActivity(hosted, bot, time.TotalGameTime.TotalMilliseconds);
             headline.ShowOverflow(mouse);
             taskText.ShowOverflow(mouse);
-            decisionText.ShowOverflow(mouse);
+            if (decisionText.Parent != null && fullReason.Length > 0 && decisionText.ContainsPoint(mouse))
+                Main.instance.MouseText(string.Join("\n", Wrap(decisionText.FullText + "\n" + fullReason, 336, 1f)));
+            else decisionText.ShowOverflow(mouse);
             if (removalConfirm.Parent != null) removalTitle.ShowOverflow(mouse);
             if (inventoryText.Parent != null && inventoryText.IsMouseHovering && inventoryDetail.Length > 0)
-                Main.instance.MouseText(inventoryDetail);
-            if (status.IsMouseHovering && fullActivity.Length > 0) Main.instance.MouseText(fullActivity);
+                Main.instance.MouseText(string.Join("\n", Wrap(inventoryDetail, 336, 1f)));
+            status.ShowOverflow(mouse);
             if (decisionBasis.Parent != null && decisionBasis.IsMouseHovering && fullReason.Length > 0)
-                Main.instance.MouseText(fullReason);
+                Main.instance.MouseText(string.Join("\n", Wrap(fullReason, 336, 1f)));
             if (shownVersion == messageVersion && shownBot == conversation) return;
             float scroll = chat.ViewPosition;
             bool atBottom = shownBot != conversation || scroll >= chat.GetTotalHeight() - chat.GetInnerDimensions().Height - 8;
@@ -820,9 +840,15 @@ public sealed class AgentPanel : ModSystem
             status.TextColor = now < highlightUntil ? new Color(155, 238, 212) : Accent;
             decisionText.SetText(decision);
             decisionText.TextColor = new Color(235, 207, 136);
-            fullReason = string.IsNullOrWhiteSpace(basis) ? "" : T("Why · ", "原因 · ") + basis;
-            decisionBasis.SetText(string.Join("\n", Wrap(fullReason, 342, .73f, 2)
-                .Select(line => FitLine(line, 342, .73f))));
+            string reason = string.IsNullOrWhiteSpace(basis) ? "" : Language.GetTextValue("Mods.TerraBlind.AgentPanel.Why", basis);
+            if (reason != fullReason)
+            {
+                fullReason = reason;
+                var preview = Wrap(fullReason, 342, .73f).Take(3).ToArray();
+                if (preview.Length == 3) preview[1] = FitLine(preview[1] + "…", 342, .73f);
+                decisionBasis.SetText(string.Join("\n", preview.Take(2)));
+            }
+            detailsButton.SetText(Language.GetTextValue(detailsOpen ? "Mods.TerraBlind.AgentPanel.Less" : "Mods.TerraBlind.AgentPanel.More"));
             string inventorySummary = "";
             inventoryDetail = "";
             if (localActor && NativeAgent.LatestParallelReceipt is { Receipt: { } inventory, At: var at }
@@ -843,7 +869,7 @@ public sealed class AgentPanel : ModSystem
             SetVisible(pauseResume, showTaskControl);
             if (showTaskControl)
                 pauseResume.SetText(canPause ? T("Pause", "暂停") : canResume ? T("Resume", "继续") : T("Explore", "自由发育"));
-            LayoutSummary(detailsOpen && task != null, detailsOpen && decision.Length != 0,
+            LayoutSummary(detailsOpen && task != null, decision.Length != 0,
                 detailsOpen && fullReason.Length > 0, detailsOpen && inventorySummary.Length > 0, showTaskControl);
         }
 
