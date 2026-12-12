@@ -1506,7 +1506,7 @@ public sealed partial class BehaviorTrial : ModSystem
         Console.WriteLine("TASK_POLICY_NATIVE_PASS nodes=2 plates_removed=2 model_calls=0 elapsed_ms=" + timer.ElapsedMilliseconds);
     }
 
-    async Task MovementPreviewTrial(bool platform)
+    async Task MovementPreviewTrial(bool platform, bool projectile)
     {
         Vector2 start = platform ? new(35045.598f, 4342f) : new(35179.44f, 4374f);
         await OnMain(() =>
@@ -1541,6 +1541,34 @@ public sealed partial class BehaviorTrial : ModSystem
         var preview = await Call("movement_preview", args);
         double previewMs = clock.Elapsed.TotalMilliseconds;
         if (preview["status"]?.ToString() != "forecast") throw new Exception("movement preview unavailable: " + preview);
+        JsonObject projectilePreview = null;
+        if (projectile)
+        {
+            var apex = preview["branches"][1]["apex"];
+            int shotId = await OnMain(() =>
+            {
+                var player = Main.LocalPlayer;
+                var center = new Vector2(apex["center_x"].GetValue<float>(), apex["feet_y"].GetValue<float>() - player.height / 2f);
+                if (!Collision.CanHitLine(player.Center, 1, 1, center, 1, 1))
+                    throw new InvalidOperationException("projectile probe apex is obstructed");
+                int id = Projectile.NewProjectile(player.GetSource_Misc("movement-preview-overlap"), center,
+                    Vector2.Zero, ProjectileID.JungleSpike, 20, 0);
+                var shot = Main.projectile[id];
+                shot.aiStyle = 0;
+                shot.friendly = false;
+                shot.hostile = true;
+                return id;
+            });
+            try { projectilePreview = await Call("movement_preview", args); }
+            finally { await OnMain(() => { Main.projectile[shotId].active = false; return true; }); }
+            var hit = projectilePreview["branches"]?[1]?["first_projectile_overlap"];
+            if (preview["branches"][1]["first_projectile_overlap"] != null
+                || projectilePreview["branches"]?[0]?["first_projectile_overlap"] != null
+                || hit?["projectile_type"]?.GetValue<int>() != ProjectileID.JungleSpike
+                || hit["frame"].GetValue<int>() > apex["frame"].GetValue<int>()
+                || hit["estimated_player_damage"].GetValue<int>() <= 0)
+                throw new InvalidOperationException("movement preview did not distinguish routes around a projectile: " + projectilePreview);
+        }
         var predicted = preview["branches"][1]["end"];
         var before = await OnMain(() => Main.LocalPlayer.position);
         JsonObject Step(int frames, params string[] keys) => new()
@@ -1559,20 +1587,20 @@ public sealed partial class BehaviorTrial : ModSystem
         });
         float error = Vector2.Distance(actual, new Vector2(predicted["center_x"].GetValue<float>(), predicted["feet_y"].GetValue<float>()));
         float ascent = preview["start"]["feet_y"].GetValue<float>() - preview["branches"][1]["apex"]["feet_y"].GetValue<float>();
-        var report = new JsonObject { ["preview"] = preview, ["preview_ms"] = previewMs, ["unchanged_before_execution"] = before == start,
+        var report = new JsonObject { ["preview"] = preview, ["projectile_preview"] = projectilePreview, ["preview_ms"] = previewMs, ["unchanged_before_execution"] = before == start,
             ["actual"] = new JsonArray(actual.X, actual.Y), ["error_pixels"] = error, ["act"] = act };
         File.WriteAllText(Path.Combine(Main.SavePath, "movement-preview.json"), report.ToJsonString());
         if (before != start || ascent <= 16 || preview["branches"][1]["first_landing"] == null
             || platform && (actual.Y != 4320 || predicted["grounded"]?.GetValue<bool>() != true)
             || preview["branches"][0]["end"]["center_x"].GetValue<float>() == predicted["center_x"].GetValue<float>() || error > 2)
             throw new InvalidOperationException("prediction did not match the real jump: " + report);
-        Console.WriteLine($"MOVEMENT_PREVIEW_PASS platform={platform} branches=2 error_px={error:0.00} ascent_px={ascent:0.00} worker_ms={preview["worker_ms"]}");
+        Console.WriteLine($"MOVEMENT_PREVIEW_PASS platform={platform} projectile={projectile} branches=2 error_px={error:0.00} ascent_px={ascent:0.00} worker_ms={preview["worker_ms"]}");
     }
 
     async Task Run()
     {
         string preview = Environment.GetEnvironmentVariable("TB_MOVEMENT_PREVIEW");
-        if (preview is "1" or "platform") { await MovementPreviewTrial(preview == "platform"); return; }
+        if (preview is "1" or "platform" or "projectile") { await MovementPreviewTrial(preview == "platform", preview == "projectile"); return; }
         string pillar = Environment.GetEnvironmentVariable("TB_RECORDED_PILLAR");
         if (pillar is "1" or "local")
         { await RecordedPillarNavigation(pillar == "local", Environment.GetEnvironmentVariable("TB_RECORDED_PILLAR_INPUT")); return; }

@@ -316,7 +316,7 @@ public static class AgentScript
         tools.Add(new JsonObject { ["type"] = "function", ["function"] = new JsonObject
         {
             ["name"] = "movement_preview",
-            ["description"] = "Read-only native physics preview of up to four alternative movement sequences from the same live position, equipment, velocity and terrain snapshot. One mask per tick: 1 left, 2 right, 4 jump, 8 up, 16 down, 0 release; add values to combine keys. Results follow input order, with apex, first touchdown after descent and end in world pixels. Isolated vanilla movement; live enemies, item use and terrain edits are not simulated. Check status/outcome and observed_tick, then verify real motion with act.",
+            ["description"] = "Read-only native physics preview of up to four movement sequences from the same live position, equipment, velocity and terrain snapshot. One mask per tick: 1 left, 2 right, 4 jump, 8 up, 16 down, 0 release; add values to combine keys. Results follow input order, with apex, first touchdown and end in world pixels. first_projectile_overlap estimates contact with currently observed hostile projectiles at constant velocity; it ignores projectile AI, terrain collision, future shots and player immunity. Null only means no overlap under that estimate. outcome reports the terrain replay independently. Enemies, item use and terrain edits are outside the replay. Check observed_tick and verify real motion with act.",
             ["parameters"] = new JsonObject { ["type"] = "object", ["required"] = new JsonArray("branches"), ["properties"] = new JsonObject
             {
                 ["branches"] = new JsonObject { ["type"] = "array", ["minItems"] = 1, ["maxItems"] = 4, ["items"] =

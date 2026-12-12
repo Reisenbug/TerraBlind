@@ -13,6 +13,8 @@ namespace TerraBlind;
 
 public sealed class CombatForecast : ModSystem
 {
+    readonly record struct PreviewProjectile(int Type, Vector2 Center, Vector2 Velocity, Point Size, int RemainingFrames, int Damage);
+
     sealed record Forecast(long Id, long Tick, JsonObject Snapshot, JsonObject Scene, int[] Prefix,
         JsonObject Destination, Task<JsonObject> Work, JsonObject Anchor = null, int HandoffFrames = 0);
     sealed class ActorState
@@ -292,7 +294,7 @@ public sealed class CombatForecast : ModSystem
         {
             var player = Main.LocalPlayer;
             if (player.dead || Main.netMode != Terraria.ID.NetmodeID.SinglePlayer || Main.ActiveWorldFileData?.IsCloudSave != false)
-                return (Work: (Task<JsonObject>)null, Start: (JsonObject)null, Tick: 0u, Width: 0, Height: 0,
+                return (Work: (Task<JsonObject>)null, Start: (JsonObject)null, Tick: 0u, Width: 0, Height: 0, Shots: (PreviewProjectile[])null,
                     Reason: player.dead ? "player_dead" : "local_world_required");
             int x = (int)player.Center.X / 16, y = (int)player.Center.Y / 16;
             try
@@ -301,12 +303,13 @@ public sealed class CombatForecast : ModSystem
                     new Rectangle(0, 0, Main.maxTilesX, Main.maxTilesY));
                 request["snapshot"] = VanillaFrame.Capture(player, area, true);
                 var start = VanillaPrediction.Observe(player, false);
+                var shots = CapturePreviewProjectiles(player, area, branches.Max(branch => branch.AsArray().Count));
                 return (Work: VanillaNavigationDemo.Instance.Observe(request, token), Start: start,
-                    Tick: Main.GameUpdateCount, Width: player.width, Height: player.height, Reason: (string)null);
+                    Tick: Main.GameUpdateCount, Width: player.width, Height: player.height, Shots: shots, Reason: (string)null);
             }
             catch (NotSupportedException error)
             {
-                return (Work: (Task<JsonObject>)null, Start: (JsonObject)null, Tick: 0u, Width: 0, Height: 0, Reason: error.Message);
+                return (Work: (Task<JsonObject>)null, Start: (JsonObject)null, Tick: 0u, Width: 0, Height: 0, Shots: (PreviewProjectile[])null, Reason: error.Message);
             }
         }, token);
         if (captured.Work == null) return new JsonObject { ["status"] = "unavailable", ["reason"] = captured.Reason };
@@ -349,11 +352,56 @@ public sealed class CombatForecast : ModSystem
             previews.Add(new JsonObject { ["outcome"] = branch["outcome"]?.DeepClone(), ["frames"] = frames.Count,
                 ["apex"] = frames.Count == 0 ? null : Sample(frames[apex], apex + 1),
                 ["first_landing"] = landing < 0 ? null : Sample(frames[landing], landing + 1, supported: true),
-                ["end"] = frames.Count == 0 ? null : Sample(frames[^1], frames.Count, supportY.HasValue) });
+                ["end"] = frames.Count == 0 ? null : Sample(frames[^1], frames.Count, supportY.HasValue),
+                ["first_projectile_overlap"] = FirstPreviewProjectileOverlap(frames, captured.Shots, captured.Width, captured.Height) });
         }
         return new JsonObject { ["status"] = "forecast", ["observed_tick"] = captured.Tick,
             ["start"] = Sample(captured.Start, 0), ["gravity_direction"] = gravity,
-            ["branches"] = previews, ["worker_ms"] = result["total_ms"]?.DeepClone() };
+            ["observed_projectiles"] = captured.Shots.Length, ["branches"] = previews, ["worker_ms"] = result["total_ms"]?.DeepClone() };
+    }
+
+    static PreviewProjectile[] CapturePreviewProjectiles(Player player, Rectangle tileArea, int horizon)
+    {
+        var shots = new List<PreviewProjectile>();
+        foreach (var shot in Main.projectile)
+        {
+            if (shot == null || !shot.active || !shot.hostile || shot.damage <= 0 || shot.timeLeft <= 0) continue;
+            int updatesPerTick = shot.extraUpdates + 1;
+            int remaining = Math.Min(horizon, (shot.timeLeft - 1) / updatesPerTick + 1);
+            var velocity = shot.velocity * updatesPerTick;
+            var start = shot.Center;
+            var end = start + velocity * remaining;
+            var half = new Vector2(shot.width, shot.height) / 2;
+            var min = Vector2.Min(start, end) - half;
+            var max = Vector2.Max(start, end) + half;
+            if (max.X <= tileArea.Left * 16 || min.X >= tileArea.Right * 16
+                || max.Y <= tileArea.Top * 16 || min.Y >= tileArea.Bottom * 16) continue;
+            shots.Add(new PreviewProjectile(shot.type, start, velocity, new Point(shot.width, shot.height), remaining,
+                FightCoordinator.EstimateProjectileDamage(player, shot)));
+        }
+        return shots.ToArray();
+    }
+
+    static JsonObject FirstPreviewProjectileOverlap(JsonArray frames, PreviewProjectile[] shots, int width, int height)
+    {
+        if (shots.Length == 0) return null;
+        var half = new Vector2(width, height) / 2;
+        for (int i = 0; i < frames.Count; i++)
+        {
+            int tick = i + 1;
+            var center = new Vector2((float)Number(frames[i]["x"]), (float)Number(frames[i]["y"])) + half;
+            PreviewProjectile? hit = null;
+            foreach (var shot in shots)
+            {
+                if (tick > shot.RemainingFrames) continue;
+                var delta = center - (shot.Center + shot.Velocity * tick);
+                if (Math.Abs(delta.X) < half.X + shot.Size.X / 2f && Math.Abs(delta.Y) < half.Y + shot.Size.Y / 2f
+                    && (hit == null || shot.Damage > hit.Value.Damage)) hit = shot;
+            }
+            if (hit is { } overlap)
+                return new JsonObject { ["frame"] = tick, ["projectile_type"] = overlap.Type, ["estimated_player_damage"] = overlap.Damage };
+        }
+        return null;
     }
 
     static async Task<JsonObject> Generate(long id, long tick, JsonObject snapshot, JsonObject scene, int[] prefix,
