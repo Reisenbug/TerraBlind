@@ -2238,6 +2238,27 @@ public sealed class ScriptLibrary
         }
     }
 
+    public JsonObject GetRevision(string name, int revision)
+    {
+        if (revision < 0) throw new ArgumentOutOfRangeException(nameof(revision));
+        lock (gate)
+        {
+            var current = Get(name);
+            if (current["found"].GetValue<bool>() && current["revision"].GetValue<int>() == revision) return current;
+            if (revision == 0 && (Templates.Contains(name) || BuiltIns.Contains(name))) return Example(name);
+            string path = RevisionPath(name, revision);
+            if (!File.Exists(path)) return new JsonObject { ["name"] = name, ["found"] = false, ["revision"] = revision };
+            var entry = JsonNode.Parse(File.ReadAllText(path)).AsObject();
+            entry["archived"] = true;
+            entry["callable"] = false;
+            if (current["runtime"] is JsonArray runtime)
+                entry["runtime"] = runtime.FirstOrDefault(version => version["revision"].GetValue<int>() == revision)?.DeepClone();
+            return entry;
+        }
+    }
+
+    string RevisionPath(string name, int revision) => Path.Combine(directory, "revisions", name, revision + ".json");
+
     public JsonArray List()
     {
         lock (gate)
@@ -2247,6 +2268,12 @@ public sealed class ScriptLibrary
                 .Select(name =>
                 {
                     var entry = Get(name); entry.Remove("code");
+                    string history = Path.GetDirectoryName(RevisionPath(name, 0));
+                    if (Directory.Exists(history))
+                        entry["archived_revisions"] = new JsonArray(Directory.EnumerateFiles(history, "*.json")
+                            .Select(path => int.TryParse(Path.GetFileNameWithoutExtension(path), out int revision) ? revision : 0)
+                            .Where(revision => revision > 0).OrderDescending()
+                            .Select(revision => (JsonNode)JsonValue.Create(revision)).ToArray());
                     if (entry["runtime"] is JsonArray versions)
                     {
                         entry["runtime"] = versions.LastOrDefault(v => v["revision"]?.ToString() == entry["revision"]?.ToString())?.DeepClone();
@@ -2388,6 +2415,16 @@ public sealed class ScriptLibrary
             var saved = new JsonObject { ["name"] = name, ["found"] = true, ["revision"] = revision + 1, ["code"] = code };
             Directory.CreateDirectory(directory);
             string path = FilePath(name), temporary = path + ".tmp";
+            if (File.Exists(path))
+            {
+                string archive = RevisionPath(name, revision);
+                Directory.CreateDirectory(Path.GetDirectoryName(archive));
+                if (!File.Exists(archive))
+                {
+                    File.Copy(path, archive + ".tmp", overwrite: true);
+                    File.Move(archive + ".tmp", archive);
+                }
+            }
             File.WriteAllText(temporary, saved.ToJsonString());
             File.Move(temporary, path, true);
             return saved;

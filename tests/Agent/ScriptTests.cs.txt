@@ -4649,6 +4649,14 @@ static class ScriptTests
             Check(library.Get("collect")["revision"].GetValue<int>() == 3
                 && library.Get("collect")["code"].ToString().Contains("return 'patched';"),
                 "syntax rejection overwrote the runnable program or consumed a revision");
+            var archived = reopened.GetRevision("collect", 1);
+            var archivedList = reopened.List().Single(entry => entry["name"].ToString() == "collect");
+            Check(archived["code"].ToString() == firstCode && archived["archived"].GetValue<bool>()
+                && !archived["callable"].GetValue<bool>() && reopened.GetRevision("collect", 2)["code"].ToString() == secondCode
+                && reopened.GetRevision("collect", 3)["code"].ToString().Contains("return 'patched';")
+                && !reopened.GetRevision("collect", 4)["found"].GetValue<bool>()
+                && archivedList["archived_revisions"].AsArray().Select(revision => revision.GetValue<int>()).SequenceEqual(new[] { 2, 1 }),
+                "skill edits did not preserve readable immutable source history");
             Check(library.Save("parse_only", "throw new Error('saving must not execute me');", 0)["revision"].GetValue<int>() == 1,
                 "save executed code instead of parsing it");
             Check(library.Save("collect", "function main(){tool('gather',{});}", 3)["error"]?.ToString() == "program_missing_invocation"

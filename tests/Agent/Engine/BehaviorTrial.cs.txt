@@ -1144,6 +1144,20 @@ public sealed partial class BehaviorTrial : ModSystem
             if (objective != null)
             {
                 var library = new ScriptLibrary(programs);
+                var candidatePath = Environment.GetEnvironmentVariable("TB_RECORDED_PILLAR_CANDIDATE");
+                if (program != null && candidatePath != null)
+                {
+                    var previous = library.Get(program);
+                    var candidate = JsonNode.Parse(File.ReadAllText(candidatePath));
+                    int revision = previous["revision"].GetValue<int>();
+                    var saved = library.Save(program, candidate["code"].GetValue<string>(), revision);
+                    var original = JsonNode.Parse(await AgentTools.Execute("script_program", new JsonObject
+                    { ["operation"] = "get", ["name"] = program, ["revision"] = revision }, route.Token));
+                    if (saved["revision"]?.GetValue<int>() != revision + 1 || original["archived"]?.GetValue<bool>() != true
+                        || !JsonNode.DeepEquals(previous["code"], original["code"]))
+                        throw new InvalidOperationException("the original skill source was not observable after replacing the current revision");
+                    Console.WriteLine($"PILLAR_SKILL_HISTORY_PASS archived={revision} current={saved["revision"]}");
+                }
                 Dictionary<string, int> Revisions() => library.Callable()
                     .Where(entry => entry["revision"].GetValue<int>() > 0)
                     .ToDictionary(entry => entry["name"].GetValue<string>(), entry => entry["revision"].GetValue<int>());
