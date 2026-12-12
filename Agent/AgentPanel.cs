@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -198,7 +199,8 @@ public sealed class AgentPanel : ModSystem
         const float ChatScale = .83f;
         static readonly TimeSpan InventoryReceiptDisplay = TimeSpan.FromSeconds(10);
         UIPanel window, chatSurface, removalConfirm;
-        UIText headline, healthText, taskText, status, decisionText, decisionBasis, inventoryText, removalTitle;
+        PanelText headline, healthText, taskText, status, decisionText, inventoryText, removalTitle;
+        UIText decisionBasis;
         HealthBar healthBar;
         UITextPanel<string> binding, toggle, view, remove, previous, next, pilot, add, teleport, opacityButton, pauseResume;
         UITextPanel<string> apiCheckButton, detailsButton;
@@ -257,16 +259,15 @@ public sealed class AgentPanel : ModSystem
                 dragOffset = evt.MousePosition - new Vector2(bounds.X, bounds.Y);
             };
             window.Append(handle);
-            headline = new UIText("", .94f) { TextOriginX = 0, DynamicallyScaleDownToWidth = true, IgnoresMouseInteraction = true };
+            headline = new PanelText(.94f) { IgnoresMouseInteraction = true };
             Place(headline, 2, 2, 259, 20); handle.Append(headline);
             previous = Button(window, "‹", 264, 0, 27, () => Cycle(-1));
             next = Button(window, "›", 295, 0, 27, () => Cycle(1));
             Button(window, "×", 326, 0, 27, Close);
             healthBar = new HealthBar { IgnoresMouseInteraction = true };
             Place(healthBar, 2, 33, 146, 8);
-            healthText = new UIText("", .72f) { TextOriginX = 0, TextColor = new Color(180, 210, 222), IgnoresMouseInteraction = true };
+            healthText = new PanelText(.72f) { TextColor = new Color(180, 210, 222), IgnoresMouseInteraction = true };
             Place(healthText, 156, 28, 106, 18);
-            healthText.DynamicallyScaleDownToWidth = true;
             apiCheckButton = Button(window, T("Test API", "测试 API"), 180, 26, 79, StartBackendCheck);
             apiCheckButton.Height.Set(21, 0);
             apiCheckButton.SetPadding(0);
@@ -338,7 +339,7 @@ public sealed class AgentPanel : ModSystem
             Button(window, T("Send", "发送"), 272, 392, 81, Send, new Color(40, 100, 91));
             removalConfirm = new UIPanel();
             Place(removalConfirm, 0, 93, 338, 105);
-            removalTitle = new UIText("", .84f);
+            removalTitle = new PanelText(.84f);
             Place(removalTitle, 0, 0, 312, 22);
             removalConfirm.Append(removalTitle);
             Button(removalConfirm, T("Drop items", "掉落物品"), 0, 34, 95, () => ConfirmRemoval(dropItems: true));
@@ -357,6 +358,56 @@ public sealed class AgentPanel : ModSystem
         {
             var lines = Utils.WordwrapString(text, FontAssets.MouseText.Value, (int)(width / scale), limit, out _);
             return lines.Where(line => line != null).ToArray();
+        }
+
+        static string FitLine(string text, float width, float scale)
+        {
+            var font = FontAssets.MouseText.Value;
+            if (font.MeasureString(text).X * scale <= width) return text;
+            const string ellipsis = "…";
+            if (font.MeasureString(ellipsis).X * scale > width) return "";
+            int[] positions = StringInfo.ParseCombiningCharacters(text);
+            int low = 0, high = positions.Length - 1;
+            while (low < high)
+            {
+                int mid = (low + high + 1) / 2;
+                if (font.MeasureString(text[..positions[mid]] + ellipsis).X * scale <= width) low = mid;
+                else high = mid - 1;
+            }
+            return text[..positions[low]].TrimEnd() + ellipsis;
+        }
+
+        sealed class PanelText : UIText
+        {
+            public string FullText { get; private set; } = "";
+            readonly float scale;
+            float fittedWidth = -1;
+
+            public PanelText(float scale) : base("", scale)
+            {
+                this.scale = scale;
+                TextOriginX = 0;
+            }
+
+            public new void SetText(string text)
+            {
+                if (FullText == text && fittedWidth == Width.Pixels) return;
+                FullText = text;
+                fittedWidth = Width.Pixels;
+                base.SetText(FitLine(text.Replace('\r', ' ').Replace('\n', ' '), Math.Max(0, fittedWidth - 4), scale));
+            }
+
+            public override void Recalculate()
+            {
+                SetText(FullText);
+                base.Recalculate();
+            }
+
+            public void ShowOverflow(Vector2 mouse)
+            {
+                if (Parent != null && Text != FullText && ContainsPoint(mouse))
+                    Main.instance.MouseText(string.Join("\n", Wrap(FullText, 336, 1f, FullText.Length + 1)));
+            }
         }
 
         sealed class ChatLine : UIElement
@@ -422,10 +473,9 @@ public sealed class AgentPanel : ModSystem
                 + $"Agent backend: {backend}\nEnabled mods: {mods}";
         }
 
-        UIText SummaryLine(int y)
+        PanelText SummaryLine(int y)
         {
-            var line = new UIText("", .76f) { TextOriginX = 0, TextColor = Accent,
-                IgnoresMouseInteraction = true, DynamicallyScaleDownToWidth = true };
+            var line = new PanelText(.76f) { TextColor = Accent, IgnoresMouseInteraction = true };
             Place(line, 2, y, 349, 18);
             window.Append(line);
             return line;
@@ -643,6 +693,10 @@ public sealed class AgentPanel : ModSystem
             SetVisible(pilot, hosted != null);
             SetVisible(remove, hosted != null);
             UpdateActivity(hosted, bot, time.TotalGameTime.TotalMilliseconds);
+            headline.ShowOverflow(mouse);
+            taskText.ShowOverflow(mouse);
+            decisionText.ShowOverflow(mouse);
+            if (removalConfirm.Parent != null) removalTitle.ShowOverflow(mouse);
             if (inventoryText.Parent != null && inventoryText.IsMouseHovering && inventoryDetail.Length > 0)
                 Main.instance.MouseText(inventoryDetail);
             if (status.IsMouseHovering && fullActivity.Length > 0) Main.instance.MouseText(fullActivity);
@@ -767,7 +821,8 @@ public sealed class AgentPanel : ModSystem
             decisionText.SetText(decision);
             decisionText.TextColor = new Color(235, 207, 136);
             fullReason = string.IsNullOrWhiteSpace(basis) ? "" : T("Why · ", "原因 · ") + basis;
-            decisionBasis.SetText(string.Join("\n", Wrap(fullReason, 342, .73f, 2)));
+            decisionBasis.SetText(string.Join("\n", Wrap(fullReason, 342, .73f, 2)
+                .Select(line => FitLine(line, 342, .73f))));
             string inventorySummary = "";
             inventoryDetail = "";
             if (localActor && NativeAgent.LatestParallelReceipt is { Receipt: { } inventory, At: var at }

@@ -3020,6 +3020,12 @@ public sealed class ControlTrial : ModSystem
             await DelayFrames(1);
             await OnMain(() => { hostedUiPointer = null; return true; });
         }
+        await OnMain(() =>
+        {
+            Main.SetDisplayMode(800, 600, false);
+            return true;
+        });
+        await DelayFrames(3);
         await Click("toggle");
         var human = await OnMain(() => Main.LocalPlayer);
         var inventoryWasOpen = await OnMain(() => Main.playerInventory);
@@ -3172,6 +3178,43 @@ public sealed class ControlTrial : ModSystem
 
         static IEnumerable<Terraria.UI.UIElement> Descendants(Terraria.UI.UIElement root)
             => root.Children.SelectMany(child => new[] { child }.Concat(Descendants(child)));
+        await OnMain(() =>
+        {
+            var headline = (Terraria.GameContent.UI.Elements.UIText)Read("headline");
+            var status = (Terraria.GameContent.UI.Elements.UIText)Read("status");
+            string name = second.name;
+            var notice = typeof(AgentPanel).GetField("notice", fields | System.Reflection.BindingFlags.Static);
+            var previousNotice = notice.GetValue(null);
+            try
+            {
+                second.name = string.Concat(Enumerable.Repeat("丛林探索队友TerraBlind ", 8));
+                notice.SetValue(null, string.Concat(Enumerable.Repeat("Planning the next action in the underground jungle. ", 8)));
+                var state = (Terraria.UI.UIState)State();
+                state.GetType().GetField("refreshActivityAt", fields).SetValue(state, 0d);
+                state.Update(new GameTime(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1d / 60)));
+                state.Recalculate();
+                var titleBounds = headline.GetDimensions();
+                var statusBounds = status.GetDimensions();
+                var window = ((Terraria.UI.UIElement)Read("window")).GetDimensions();
+                var view = state.GetDimensions();
+                Console.WriteLine($"HOSTED_HEADER_SAMPLE title={titleBounds.Width:0} status={statusBounds.Width:0} screen={Main.screenWidth}x{Main.screenHeight} scale={Main.UIScale:0.##}");
+                Check(titleBounds.Width <= 259 && statusBounds.Width <= 349
+                    && headline.Text.EndsWith("…") && status.Text.EndsWith("…"),
+                    "long header text escaped its allotted width or lost the truncation indicator");
+                Check(window.X >= view.X && window.Y >= view.Y
+                    && window.X + window.Width <= view.X + view.Width
+                    && window.Y + window.Height <= view.Y + view.Height,
+                    "the panel extended past the small game window");
+                Console.WriteLine("HOSTED_HEADER_PASS long_mixed_title=true long_activity=true");
+            }
+            finally
+            {
+                second.name = name;
+                notice.SetValue(null, previousNotice);
+                State().GetType().GetField("refreshActivityAt", fields).SetValue(State(), 0d);
+            }
+            return true;
+        });
         await OnMain(() =>
         {
             var chat = (Terraria.UI.UIElement)Read("chat");
