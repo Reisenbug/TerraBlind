@@ -665,10 +665,11 @@ namespace TerraBlind
             float maxDist = (idle ? 20f : _maxDistTiles) * 16f;
             NPC best = null;
             float bestDist = float.MaxValue;
-            bool bestAttacker = false;
+            int bestPriority = -1;
             var damage = AgentTools.LastDamage;
             var attacker = damage?["attacker"];
             bool attackerOnly = ApproachingHellSite;
+            var teammateAttacker = idle && !attackerOnly ? AgentTools.FollowDefenseTarget(p) : null;
             long age = (long)Main.GameUpdateCount - (damage?["tick"]?.GetValue<long>() ?? -1000);
             for (int i = 0; i < Main.maxNPCs; i++)
             {
@@ -698,11 +699,13 @@ namespace TerraBlind
                 int slot = CombatLoadout.Select(p, npc, allowPickaxeFallback: true,
                     allowAlternative: idle && recentAttacker && age <= 60 && attacker?["via"]?.ToString() == "contact");
                 if (slot < 0) continue;
-                if (best == null || recentAttacker && !bestAttacker || recentAttacker == bestAttacker && dist < bestDist)
+                int priority = recentAttacker ? 2 : npc == teammateAttacker
+                    && CanHitTarget(p, p.inventory[slot], npc.Center, npc.width / 2f) ? 1 : 0;
+                if (priority > bestPriority || priority == bestPriority && dist < bestDist)
                 {
                     bestDist = dist;
                     best = npc;
-                    bestAttacker = recentAttacker;
+                    bestPriority = priority;
                     weaponSlot = slot;
                 }
             }

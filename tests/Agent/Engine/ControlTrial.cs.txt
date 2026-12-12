@@ -423,7 +423,8 @@ public sealed class ControlTrial : ModSystem
             File.WriteAllText(Path.Combine(Main.SavePath, "agent-engine-result.json"),
                 new JsonObject { ["ok"] = !trial.IsFaulted, ["detail"] = trial.Exception?.GetBaseException().ToString() ?? "control takeover verified" }.ToJsonString());
             finished = true;
-            if (HostedProjectileProbe.Enabled) Main.instance.Exit();
+            if (HostedProjectileProbe.Enabled || Environment.GetEnvironmentVariable("TB_HOSTED_FOLLOW_DEFENSE") == "1")
+                Main.instance.Exit();
         }
     }
 
@@ -2288,6 +2289,11 @@ public sealed class ControlTrial : ModSystem
                 X: Main.chest[chest].x, Y: Main.chest[chest].y, Gold: human.CountItem(ItemID.GoldCoin));
         });
         await DelayFrames(3);
+        if (Environment.GetEnvironmentVariable("TB_HOSTED_FOLLOW_DEFENSE") == "1")
+        {
+            await CheckFollowDefense(site.Human, site.Bot);
+            return;
+        }
         using var server = new HttpListener();
         int port;
         using (var socket = new TcpListener(IPAddress.Loopback, 0))
@@ -2552,6 +2558,82 @@ public sealed class ControlTrial : ModSystem
                 "hosted bot failed to release the slot");
             return true;
         });
+    }
+
+    async Task CheckFollowDefense(Player human, Player bot)
+    {
+        var asBot = typeof(HostedBot).GetMethod("RunAsActor",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic, null,
+            new[] { typeof(Player), typeof(Action) }, null);
+        void AsBot(Action action) => asBot.Invoke(null, new object[] { bot, action });
+        using var cancel = new CancellationTokenSource();
+        async Task<JsonObject> BotTool(string tool, JsonObject args)
+        {
+            var call = await OnMain(() =>
+            {
+                Task<string> pending = null;
+                AsBot(() => pending = AgentTools.Execute(tool, args, cancel.Token));
+                return pending;
+            });
+            return JsonNode.Parse(await call).AsObject();
+        }
+        await OnMain(() =>
+        {
+            Main.FrameSkipMode = Terraria.Enums.FrameSkipMode.On;
+            bot.AddBuff(BuffID.Shine, 36000, quiet: true);
+            bot.inventory[0] = new Item(ItemID.Musket);
+            bot.inventory[54] = new Item(ItemID.MusketBall, 50);
+            bot.selectedItem = 0;
+            AsBot(() => { AgentPermissions.Attack = true; Combat.Enabled = Dodge.Enabled = false; });
+            return true;
+        });
+        var follow = await BotTool("follow_teammate", new());
+        string handle = follow["handle"]?.ToString();
+        Check(handle != null, "follow action did not start: " + follow.ToJsonString());
+        await DelayFrames(8);
+        var enemies = await OnMain(() =>
+        {
+            NPC Spawn(float dx)
+            {
+                var pos = bot.Center + new Vector2(dx, 0);
+                int id = NPC.NewNPC(new EntitySource_Misc("FollowDefense"), (int)pos.X, (int)pos.Y, NPCID.BlueSlime);
+                Check(id < Main.maxNPCs, "could not spawn follow defense NPC");
+                soulMobs.Add(id);
+                var npc = Main.npc[id];
+                npc.Center = pos;
+                npc.aiStyle = -1;
+                npc.velocity = Vector2.Zero;
+                npc.noGravity = true;
+                npc.life = npc.lifeMax = 300;
+                return npc;
+            }
+            var bystander = Spawn(-50);
+            var attacker = Spawn(85);
+            int hp = human.statLife;
+            human.Hurt(PlayerDeathReason.ByNPC(attacker.whoAmI), 12, 0, dodgeable: false);
+            Check(human.statLife < hp, "human did not receive the native NPC hit");
+            return (Attacker: attacker, Bystander: bystander);
+        });
+        var state = await BotTool("get_state", new() { ["fields"] = new JsonArray("teammate", "last_damage") });
+        Check(state["teammate"]?["recent_hit"]?["npc_index"]?.GetValue<int>() == enemies.Attacker.whoAmI
+            && state["last_damage"] == null, "human hit evidence was missing or attributed to the bot");
+        for (int frame = 0; frame < 90 && enemies.Attacker.life == 300 && enemies.Bystander.life == 300; frame++)
+            await DelayFrames(1);
+        Check(enemies.Attacker.life < 300 && enemies.Bystander.life == 300,
+            $"first shot missed teammate attacker: attacker_hp={enemies.Attacker.life} bystander_hp={enemies.Bystander.life}");
+        float afterShotX = await OnMain(() =>
+        {
+            enemies.Attacker.active = enemies.Bystander.active = false;
+            human.position.X += 144;
+            return bot.position.X;
+        });
+        bool CaughtUp() => Reach.CanInteract(bot, (int)(human.Center.X / 16f), (int)(human.Bottom.Y / 16f) - 1);
+        for (int frame = 0; frame < 300 && !await OnMain(CaughtUp); frame++) await DelayFrames(1);
+        Check(await OnMain(() => bot.position.X > afterShotX + 32 && CaughtUp()),
+            $"bot did not catch up after helping the player: moved={bot.position.X - afterShotX:F1} gap={human.position.X - bot.position.X:F1}");
+        var action = await BotTool("action_query", new() { ["handle"] = handle, ["wait_ms"] = 0 });
+        Check(action["status"]?.ToString() == "running", "helping stopped the follow action");
+        Console.WriteLine($"HOSTED_FOLLOW_DEFENSE_PASS attacker_hp={enemies.Attacker.life} bystander_hp={enemies.Bystander.life} same_handle=true follow_px={bot.position.X - afterShotX:F1}");
     }
 
     static string RemoveHosted(Player player, bool dropItems) => (string)typeof(NativeAgent)

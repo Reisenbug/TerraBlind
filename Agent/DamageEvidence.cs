@@ -26,11 +26,18 @@ public class AgentDamageEvidence : ModPlayer
 
     void Record(string kind, double damage, PlayerDeathReason source)
     {
-        if (!NativeAgent.IsDamageSubject(Player)) return;
-        using var context = new HostedAgentContext(HostedBot.GetPlayer(Player.whoAmI));
+        bool subject = NativeAgent.IsDamageSubject(Player);
+        if (!subject && (Main.netMode != Terraria.ID.NetmodeID.SinglePlayer || kind != "hurt")) return;
         NPC attacker = source.SourceNPCIndex >= 0 && source.SourceNPCIndex < Main.maxNPCs ? Main.npc[source.SourceNPCIndex] : null;
-        if (attacker == null && source.SourceProjectileLocalIndex >= 0 && source.SourceProjectileLocalIndex < Main.maxProjectiles)
+        bool projectile = attacker == null;
+        if (projectile && source.SourceProjectileLocalIndex >= 0 && source.SourceProjectileLocalIndex < Main.maxProjectiles)
             attacker = Main.projectile[source.SourceProjectileLocalIndex].GetGlobalProjectile<AgentProjectileEvidence>().SourceNpc;
+        if (!subject)
+        {
+            AgentTools.RecordTeammateHit(Player, attacker, damage, projectile);
+            return;
+        }
+        using var context = new HostedAgentContext(HostedBot.GetPlayer(Player.whoAmI));
         AgentTools.LastDamage = new JsonObject { ["kind"] = kind, ["tick"] = (long)Main.GameUpdateCount, ["player_slot"] = Player.whoAmI,
             ["damage"] = damage, ["hp_at_hook"] = Player.statLife,
             ["pos_tiles"] = new JsonObject { ["x"] = Player.Center.X / 16, ["y"] = Player.Center.Y / 16 },

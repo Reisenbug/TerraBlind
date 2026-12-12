@@ -2550,6 +2550,8 @@ public static partial class AgentTools
     static Player trailPlayer;
     static TrailPoint lastTrailObservation, lastTrailPoint;
     static int trailRevision;
+    readonly record struct TeammateHit(Player Victim, NPC Attacker, int NpcType, double Damage, ulong Tick, bool Projectile);
+    static TeammateHit? teammateHit;
     readonly record struct DemonstrationFrame(ulong Tick, float X, float Y, float Vx, float Vy,
         int AimX, int AimY, int Item, int Input, int Hook, bool Cart);
     static readonly Queue<DemonstrationFrame> teammateDemonstration = new();
@@ -2559,6 +2561,7 @@ public static partial class AgentTools
     {
         teammateTrail.Clear();
         teammateDemonstration.Clear();
+        teammateHit = null;
         lastDemonstrationFrame = default;
         trailPlayer = null;
         trailRevision++;
@@ -2636,9 +2639,34 @@ public static partial class AgentTools
             ["hp"] = leader.statLife, ["max_hp"] = leader.statLifeMax2,
             ["x"] = leader.position.X, ["y"] = leader.position.Y,
             ["vx"] = leader.velocity.X, ["vy"] = leader.velocity.Y,
-            ["dx"] = delta.X, ["dy"] = delta.Y, ["trace_revision"] = trailRevision
+            ["dx"] = delta.X, ["dy"] = delta.Y, ["trace_revision"] = trailRevision,
+            ["recent_hit"] = RecentTeammateHit(bot) is { } hit ? new JsonObject
+            {
+                ["tick"] = hit.Tick, ["damage"] = hit.Damage, ["npc_index"] = hit.Attacker.whoAmI,
+                ["npc_type"] = hit.NpcType, ["via"] = hit.Projectile ? "projectile" : "contact"
+            } : null
         };
     }
+
+    internal static void RecordTeammateHit(Player victim, NPC attacker, double damage, bool projectile)
+    {
+        if (victim == trailPlayer && attacker is { active: true, friendly: false, townNPC: false } && damage > 0)
+            teammateHit = new(victim, attacker, attacker.type, damage, Main.GameUpdateCount, projectile);
+    }
+
+    static TeammateHit? RecentTeammateHit(Player bot)
+    {
+        if (teammateHit is not { } hit || Main.GameUpdateCount - hit.Tick > 300
+            || hit.Victim != trailPlayer || hit.Victim == bot || !hit.Victim.active || hit.Victim.dead
+            || bot.hostile && PlayerCombat.TargetReason(bot, hit.Victim.whoAmI) == "") return null;
+        var attacker = hit.Attacker;
+        return attacker.active && attacker.type == hit.NpcType
+            && (uint)attacker.whoAmI < (uint)Main.maxNPCs && Main.npc[attacker.whoAmI] == attacker
+            && attacker.CanBeChasedBy(bot) ? hit : null;
+    }
+
+    internal static NPC FollowDefenseTarget(Player bot) => RecentTeammateHit(bot) is { } hit && Actions.FollowingTeammate
+        ? hit.Attacker : null;
 
     static JsonObject SerializePoint(TrailPoint point) => new()
     {
