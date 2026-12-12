@@ -1540,6 +1540,9 @@ static class ScriptTests
         int slot = p.selectedItem; bool dead = p.dead; float gravity = p.gravDir;
         var inventory = p.inventory.ToArray(); var npcs = Terraria.Main.npc; var shots = Terraria.Main.projectile;
         var tiles = new List<(int X, int Y, Terraria.Tile Tile)>();
+        var housing = typeof(AgentTools).GetField("housingAreas",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+        var previousHousing = housing.GetValue(null);
         try
         {
             AgentTools.NewTask(); AgentTools.ControlSession.Reset();
@@ -1573,9 +1576,9 @@ static class ScriptTests
                 "protect construction cell", (blockedX, 49, 1, 1));
             Check(!Includes(Read(), blockedX, 49, 1), "cover generation ignored a placement veto");
             AgentTools.Control.Release(denied);
-            AgentTools.Control.ReplaceHousing(new[] { (blockedX, 46, blockedX, 49) });
+            housing.SetValue(null, new[] { (blockedX, 46, blockedX, 49) });
             Check(!Includes(Read(), blockedX, 49, 1), "cover generation proposed a wall in a house during idle defense");
-            AgentTools.Control.ReplaceHousing(Array.Empty<(int, int, int, int)>());
+            AgentTools.ClearHousingProtection();
             AgentTools.ReserveHousingConstruction(blockedX, 49, blockedX, 46);
             Check(!Includes(Read(), blockedX, 49, 1), "cover generation proposed a wall inside an unfinished house");
             AgentTools.ClearHousingConstruction();
@@ -1627,7 +1630,7 @@ static class ScriptTests
             foreach (var tile in tiles) Terraria.Main.tile[tile.X, tile.Y] = tile.Tile;
             Array.Copy(inventory, p.inventory, inventory.Length); Terraria.Main.npc = npcs; Terraria.Main.projectile = shots;
             p.position = position; p.velocity = velocity; p.selectedItem = slot; p.dead = dead; p.gravDir = gravity;
-            AgentTools.Control.ReplaceHousing(Array.Empty<(int, int, int, int)>());
+            housing.SetValue(null, previousHousing);
             AgentTools.ClearHousingConstruction();
             AgentTools.NewTask();
         }
@@ -1668,9 +1671,15 @@ static class ScriptTests
             Check(result["placed"].GetValue<int>() == 2 && result["outcome"].ToString() == "partial" && starts == 3
                 && result["cells"][0]["verified"].GetValue<bool>() && result["cells"][1]["verified"].GetValue<bool>(),
                 "local placement lost partial work, skipped world verification or retried displacement: " + result);
+            AgentTools.ReserveHousingConstruction(12, 32, 13, 30);
+            var staleCover = JsonNode.Parse(await Pump(AgentTools.Execute("place_at", new JsonObject
+            { ["item"] = "777", ["x"] = 12, ["y"] = 32, ["local"] = true, ["combat_cover"] = true }, default)));
+            Check(starts == 3 && staleCover["cells"][0]["error"]?.ToString() == "cover_cell_protected_housing",
+                "the saved cover target was dispatched after the house reserved its cell: " + staleCover);
         }
         finally
         {
+            AgentTools.ClearHousingConstruction();
             for (int i = 0; i < 3; i++) Terraria.Main.tile[12, 34 - i] = oldTiles[i];
             HttpServerSystem.Handler = previous; AgentTools.Stop(); AgentTools.NewTask(); AgentTools.Plan.Reset(); AgentTools.Actions.Reset(); agent.Unload();
         }

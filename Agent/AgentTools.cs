@@ -7006,9 +7006,14 @@ public static partial class AgentTools
                 payload["world"] = new JsonArray(Int(args, "x") + i * Int(args, "step_x"), Int(args, "y") + i * Int(args, "step_y"));
             var result = await NativeAgent.OnMain(() =>
             {
-                if (cover && payload["world"] is JsonArray cell && TerrainInspection.CoverCellOccupied(
-                    TerrainInspection.CoverOccupants(), cell[0].GetValue<int>(), cell[1].GetValue<int>()))
-                    return new JsonObject { ["error"] = "cover_cell_actor_overlap", ["outcome"] = "blocked", ["world"] = cell.DeepClone(), ["verified"] = false };
+                if (cover && payload["world"] is JsonArray cell)
+                {
+                    int x = cell[0].GetValue<int>(), y = cell[1].GetValue<int>();
+                    string error = TacticalCoverProtected(x, y) ? "cover_cell_protected_housing"
+                        : TerrainInspection.CoverCellOccupied(TerrainInspection.CoverOccupants(), x, y) ? "cover_cell_actor_overlap" : null;
+                    if (error != null)
+                        return new JsonObject { ["error"] = error, ["outcome"] = "blocked", ["world"] = cell.DeepClone(), ["verified"] = false };
+                }
                 if (local && payload["world"] is JsonArray target
                     && PlaceAction.BlockedByStationaryActor(Text(payload, "item"), target[0].GetValue<int>(), target[1].GetValue<int>()))
                     return new JsonObject { ["error"] = "placement_player_overlap", ["outcome"] = "blocked", ["reason"] = "player_overlap",
