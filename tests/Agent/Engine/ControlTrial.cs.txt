@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.IO;
 using System.Net;
+using System.Net.Http;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -23,6 +24,27 @@ using Terraria.IO;
 using TerraBlind;
 
 namespace Engine;
+
+sealed class HostedInstructionDecisionFixture : HttpMessageHandler
+{
+    public TaskCompletionSource<JsonNode> Request { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource<string> Choice { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellation)
+    {
+        var payload = JsonNode.Parse(await request.Content.ReadAsStringAsync(cancellation));
+        if (payload?["questions"]?["reaction"] == null) return new HttpResponseMessage(HttpStatusCode.BadRequest);
+        Request.TrySetResult(payload);
+        string choice = await Choice.Task.WaitAsync(cancellation);
+        return new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(new JsonObject { ["answers"] = new JsonObject
+            {
+                ["reaction"] = new JsonObject { ["type"] = "choice", ["choice"] = choice }
+            } }.ToJsonString())
+        };
+    }
+}
 
 public sealed class HostedProjectileProbe : GlobalProjectile
 {
@@ -2849,6 +2871,12 @@ public sealed class ControlTrial : ModSystem
         }
         static string Input(JsonArray messages) => messages.Last(m => m["role"]?.ToString() == "user")["content"].ToString();
         static JsonNode Receipt(JsonArray messages) => JsonNode.Parse(messages.Last(m => m["role"]?.ToString() == "tool")["content"].ToString())["value"];
+        Task SendNatural(string text) => OnMain(() =>
+        {
+            string id = $"#{a.whoAmI}";
+            new AgentChatCommand().Action(null, $"/tb {id} {text}", new[] { id, text });
+            return true;
+        });
 
         await Order(a, "First bot, tell the second bot that the bridge is ready.");
         var first = await Receive();
@@ -2898,6 +2926,96 @@ public sealed class ControlTrial : ModSystem
         await Reply(result.Request);
         await DelayFrames(12);
         Console.WriteLine($"HOSTED_GROUP_MESSAGES_PASS first={a.whoAmI} second={b.whoAmI} parallel_requests=true round_trip=true simultaneous_motion_samples={overlaps} first_px={motion.First:F1} second_px={motion.Second:F1} human_px={motion.Human:F1}");
+
+        var beforeFollowup = await OnMain(() => a.position);
+        await Order(a, "Follow-up trial: keep walking right.");
+        var walk = await Receive();
+        await Reply(walk.Request, "return tool('act',{steps:[{keys:['right'],until:{frames:90}}]});");
+        for (int frame = 0; frame < 30 && !await OnMain(() => a.controlRight); frame++)
+            await DelayFrames(1);
+        Check(await OnMain(() => a.controlRight), "the bot never started the original action");
+        await SendNatural("顺便一提，前面还有个箱子。");
+        int continuedFrames = 0;
+        for (int frame = 0; frame < 12; frame++)
+        {
+            await DelayFrames(1);
+            if (await OnMain(() => a.controlRight)) continuedFrames++;
+        }
+        Console.WriteLine($"HOSTED_FOLLOWUP_SAMPLE continued_input_frames={continuedFrames}/12");
+        Check(continuedFrames >= 10, "an informational message canceled the running action");
+        var originalResult = await Receive();
+        await Reply(originalResult.Request);
+        var followup = await Receive();
+        Check(Input(followup.Messages).Contains("前面还有个箱子") && Input(followup.Messages).Contains("Follow-up trial"),
+            "the agent did not receive the follow-up with its original instruction");
+        await Reply(followup.Request, "return tool('act',{steps:[{keys:['left'],until:{frames:90}}]});");
+        for (int frame = 0; frame < 30 && !await OnMain(() => a.controlLeft); frame++)
+            await DelayFrames(1);
+        Check(await OnMain(() => a.controlLeft), "the bot never started a new action after the follow-up");
+        await SendNatural("/replace Return to the player.");
+        await DelayFrames(5);
+        Check(!await OnMain(() => a.controlLeft), "an explicit replacement did not release the old input");
+        var replacementRequest = await Receive();
+        Check(Input(replacementRequest.Messages).Contains("Return to the player."), "replacement did not reach the planner");
+        await Reply(replacementRequest.Request, "return tool('act',{steps:[{keys:['left'],until:{frames:90}}]});");
+        for (int frame = 0; frame < 30 && !await OnMain(() => a.controlLeft); frame++)
+            await DelayFrames(1);
+        Check(await OnMain(() => a.controlLeft), "replacement action never started");
+
+        var decision = new HostedInstructionDecisionFixture();
+        using var fakeDecisionClient = new HttpClient(decision);
+        const System.Reflection.BindingFlags hidden = System.Reflection.BindingFlags.NonPublic;
+        var httpField = typeof(NativeAgent).GetField("_http", hidden | System.Reflection.BindingFlags.Instance);
+        var (session, previousHttp) = await OnMain(() =>
+        {
+            var host = typeof(NativeAgent).GetField("_instance", hidden | System.Reflection.BindingFlags.Static).GetValue(null);
+            var current = typeof(NativeAgent).GetMethod("Session", hidden | System.Reflection.BindingFlags.Instance)
+                .Invoke(host, new object[] { a });
+            var previous = (HttpClient)httpField.GetValue(current);
+            httpField.SetValue(current, fakeDecisionClient);
+            string previousKey = Config.I.TypeSafeKey;
+            try
+            {
+                Config.I.TypeSafeKey = "local-decision-test";
+                string id = $"#{a.whoAmI}", text = "现在立刻停下手上的事，往丛林去。";
+                new AgentChatCommand().Action(null, $"/tb {id} {text}", new[] { id, text });
+            }
+            finally { Config.I.TypeSafeKey = previousKey; }
+            return (current, previous);
+        });
+        try
+        {
+            var request = await decision.Request.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            Check(request["questions"]["reaction"]["criteria"]["replace_work"] != null
+                && request["state"]["current_instruction"].ToString() == "Return to the player.",
+                "Decision did not receive the running task and replacement option");
+            await DelayFrames(4);
+            Check(await OnMain(() => a.controlLeft), "the running input was interrupted while Decision was pending");
+            decision.Choice.SetResult("replace_work");
+            for (int frame = 0; frame < 14 && await OnMain(() => a.controlLeft); frame++)
+                await DelayFrames(1);
+            Check(!await OnMain(() => a.controlLeft), "Decision's replacement did not release the current input");
+            replacementRequest = await Receive();
+            Check(Input(replacementRequest.Messages).Contains("往丛林去"), "Decision's objective did not reach the planner");
+        }
+        finally
+        {
+            await OnMain(() =>
+            {
+                httpField.SetValue(session, previousHttp);
+                return true;
+            });
+        }
+        await Reply(replacementRequest.Request);
+        await DelayFrames(12);
+        await OnMain(() =>
+        {
+            a.position = beforeFollowup;
+            a.velocity = Vector2.Zero;
+            a.fallStart = (int)(a.position.Y / 16);
+            return true;
+        });
+        Console.WriteLine("HOSTED_FOLLOWUP_PASS advice_kept_input=true explicit_replace=true decision_replace=true decision_wait_preserved_input=true");
 
         var navigation = await OnMain(() => (West: (int)(origins.First / 16) - 5,
             East: (int)(origins.First / 16) + 5, Y: (int)((human.Bottom.Y - 1) / 16)));

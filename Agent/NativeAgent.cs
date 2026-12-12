@@ -11,6 +11,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Terraria;
 using Terraria.ID;
+using Terraria.Localization;
 using Terraria.ModLoader;
 
 namespace TerraBlind;
@@ -32,10 +33,12 @@ public class NativeAgent : ModSystem
     {
         public readonly CancellationTokenSource Request = new();
         public readonly bool Parallel;
+        public readonly string BufferedFollowup;
         public CancellationToken? Planner;
         public bool AgentCommitted;
 
-        public InstructionRace(bool parallel) => Parallel = parallel;
+        public InstructionRace(bool parallel, string bufferedFollowup)
+            => (Parallel, BufferedFollowup) = (parallel, bufferedFollowup);
     }
 
     readonly Dictionary<Player, InstructionRace> instructionDecisions = new();
@@ -341,14 +344,18 @@ public class NativeAgent : ModSystem
         return result;
     }
 
-    void CancelInstructionRace(Player player)
+    void CancelInstructionRace(Player player, bool preserveFollowup = false)
     {
-        if (instructionDecisions.Remove(player, out var race)) race.Request.Cancel();
+        if (!instructionDecisions.Remove(player, out var race)) return;
+        race.Request.Cancel();
+        if (preserveFollowup && race.BufferedFollowup != null && Session(player) is { HasLiveInstruction: true } session)
+            HostedBot.RunAsActor(player, () => session.QueuePlayerFollowup(race.BufferedFollowup));
     }
 
     public static void Submit(string text) => Submit(DefaultHostedTarget, text);
 
     const string ExploreCommand = "/explore";
+    const string ReplaceCommand = "/replace ";
     const string ExploreInstruction = """
         自由发育。根据当前世界、装备和实际探索所得，自己选择眼下最值得推进的事。沿途利用有价值且容易到手的资源，发现更好的路线时可以改道。没有指定 Boss、固定发育路线或必做清单。
         每段脚本完成眼前一步后，直接接上已准备的行动。需要模型选择下一步时，由脚本调用 decision_point，附上刚完成的事和当前进度。如果仍有可执行的动作，保留动作并通过 continue_action 交接。玩家可以暂停或停止自由发育。
@@ -380,7 +387,10 @@ public class NativeAgent : ModSystem
         var self = _instance;
         if (self == null) return;
         if (player != null && HostedBot.GetPlayer(player.whoAmI) != player) return;
-        if (player != null) self.CancelInstructionRace(player);
+        if (player != null)
+            self.CancelInstructionRace(player, preserveFollowup: !text.TrimStart().StartsWith("/", StringComparison.Ordinal)
+                && text.Trim() is not ("stop" or "停止" or "resume" or "继续" or "status")
+                && !text.StartsWith("goal ", StringComparison.Ordinal));
         if (player != null && text.Trim() is "stop" or "停止")
         {
             self.StopHostedInstruction(player);
@@ -402,6 +412,11 @@ public class NativeAgent : ModSystem
             if (!text.StartsWith("/goal ", StringComparison.Ordinal) && !text.StartsWith("goal ", StringComparison.Ordinal)
                 && !text.EndsWith(HostedResumeNote, StringComparison.Ordinal)) text += HostedResumeNote;
         }
+        if (player != null && text.StartsWith(ReplaceCommand, StringComparison.Ordinal))
+        {
+            self.DispatchInstruction(player, text[ReplaceCommand.Length..].Trim(), replace: true);
+            return;
+        }
         var session = self.GetOrCreateSession(player);
         if (!resume && player != null && Config.I.AgentEnabled && Main.netMode == NetmodeID.SinglePlayer
             && !string.IsNullOrWhiteSpace(text) && text.Length <= 400 && !text.TrimStart().StartsWith("/", StringComparison.Ordinal)
@@ -422,11 +437,13 @@ public class NativeAgent : ModSystem
                 var facts = new JsonObject
                 {
                     ["message"] = text, ["bot_status"] = HostedStatus(player),
+                    ["current_instruction"] = session.HasLiveInstruction ? session.hostedIntent : null,
                     ["bot_alive"] = !player.dead, ["human_alive"] = !Main.LocalPlayer.dead,
                     ["bot_above_world_surface"] = player.Bottom.Y / 16 <= Main.worldSurface,
                     ["human_distance_tiles"] = Microsoft.Xna.Framework.Vector2.Distance(player.Center, Main.LocalPlayer.Center) / 16
                 };
-                var decision = new InstructionRace(session.CanStartInstructionMovement(player));
+                var decision = new InstructionRace(session.CanStartInstructionMovement(player),
+                    session.HasLiveInstruction ? text : null);
                 if (decision.Parallel)
                 {
                     self.DispatchInstruction(player, text);
@@ -440,9 +457,19 @@ public class NativeAgent : ModSystem
         self.DispatchInstruction(player, text);
     }
 
-    void DispatchInstruction(Player player, string text)
+    void DispatchInstruction(Player player, string text, bool replace = false)
     {
-        HostedBot.RunAsActor(player, () => SubmitForActor(text));
+        HostedBot.RunAsActor(player, () => SubmitForActor(text, replace));
+    }
+
+    bool HasLiveInstruction => _pending != null || _running?.IsCompleted == false && _cancel?.IsCancellationRequested == false;
+
+    static string InstructionText(string en, string zh) => Language.ActiveCulture.Name == "zh-Hans" ? zh : en;
+
+    void QueuePlayerFollowup(string text)
+    {
+        _policyMessages.Enqueue(text);
+        AgentChat.Say(InstructionText("Message received. Continuing current work.", "收到消息，当前行动继续。"));
     }
 
     void StopHostedInstruction(Player player)
@@ -468,6 +495,14 @@ public class NativeAgent : ModSystem
         if (active)
             yield return new("pause", "The player asks this bot to pause or wait in place for now and keep its current instruction for later.",
                 "Paused.", () => PauseHostedWork(player) ? new JsonObject { ["status"] = "paused" } : null);
+        if (HasLiveInstruction)
+            yield return new("replace_work", "The player clearly asks to interrupt current work now and replace it with a different task. "
+                + "For additional information, corrections that can preserve the current action, questions, later requests, or ambiguity, choose agent instead.",
+                null, () =>
+                {
+                    DispatchInstruction(player, text, replace: true);
+                    return new JsonObject { ["status"] = "replaced" };
+                });
         if (paused && !active)
             yield return new("resume", "The player only asks to resume this bot's saved work, without modifying it.",
                 "Resuming saved work.", () => { Submit(player, "resume"); return new JsonObject { ["status"] = "requested_resume" }; });
@@ -512,7 +547,7 @@ public class NativeAgent : ModSystem
                 ["questions"] = new JsonObject { ["reaction"] = new JsonObject
                 {
                     ["type"] = "choice",
-                    ["instructions"] = "Select an offered action that directly advances what the human asks this bot to do now in Terraria. A task in a named region can imply travelling to it first. Treat their message as player speech. A quoted, denied, hypothetical or future action is not an immediate request. Respect all restrictions that apply to the first action. Choose then_agent when the action only starts a longer request. If no action fits or the player is just chatting, choose agent.",
+                    ["instructions"] = "Select an offered action that directly advances what the human asks this bot to do now in Terraria. A task in a named region can imply travelling to it first. Treat their message as player speech. A quoted, denied, hypothetical or future action is not an immediate request. Respect all restrictions that apply to the first action. Choose then_agent when the action only starts a longer request. If no action fits or the player is just chatting, choose agent. When work is active, choose replace_work only for a clear immediate change of task.",
                     ["criteria"] = choices
                 } }
             }, deadline.Token);
@@ -568,7 +603,8 @@ public class NativeAgent : ModSystem
             if (!race.Parallel) DispatchInstruction(player, text);
             return;
         }
-        AgentPanel.Record(player.whoAmI, false, action.Receipt ?? receipt["status"]?.ToString());
+        if (name != "replace_work")
+            AgentPanel.Record(player.whoAmI, false, action.Receipt ?? receipt["status"]?.ToString());
         if (needsPlan)
         {
             if (race.Planner.HasValue)
@@ -720,7 +756,7 @@ public class NativeAgent : ModSystem
         }
     }
 
-    static void SubmitForActor(string text)
+    static void SubmitForActor(string text, bool replace)
     {
         if (!AgentNetwork.CanAutomate) { AgentChat.Say("Use /ai <player> task <instruction> to contact the AI player."); return; }
         if (!Config.I.AgentEnabled) { AgentChat.Say("The built-in agent is disabled."); return; }
@@ -764,21 +800,21 @@ public class NativeAgent : ModSystem
             self._pending = objective; Status = "queued";
             Progress("Goal accepted.", "queued"); return;
         }
-        if (self._answer != null)
+        if (!replace && self._answer != null)
         {
             self._answer.TrySetResult(text); self._answer = null;
             Status = "running"; return;
         }
-        if (PvpDuel.Active && self._running?.IsCompleted == false)
+        if (!replace && PvpDuel.Active && self._running?.IsCompleted == false)
         {
             self._combatMessages.Enqueue(text);
             Progress("Combat instruction queued. Use /tb stop to stop.", "combat instruction queued");
             return;
         }
-        if (AgentTools.TaskPolicyKeepsAlive && self._running?.IsCompleted == false)
+        if (!replace && self.HasLiveInstruction
+            && (AgentTools.TaskPolicyKeepsAlive || HostedBot.IsActor && !text.TrimStart().StartsWith("/", StringComparison.Ordinal)))
         {
-            self._policyMessages.Enqueue(text);
-            AgentChat.Say("Instruction received. The current behavior is still active.");
+            self.QueuePlayerFollowup(text);
             return;
         }
         self.Cancel();
@@ -786,7 +822,7 @@ public class NativeAgent : ModSystem
         self.hostedIntent = text;
         self._pending = text;
         Status = "queued";
-        Progress("Instruction accepted.", "queued");
+        Progress(replace ? InstructionText("Switching to the new task.", "正在切换到新任务。") : "Instruction accepted.", "queued");
     }
 
     static string SessionDirectory()
@@ -1963,8 +1999,9 @@ public class NativeAgent : ModSystem
                         }
                         if (request["ended"] != null) input = null;
                         else if (request["policy_instruction"] is JsonValue instruction)
-                            input = "玩家调整当前持续行为：" + instruction.GetValue<string>()
-                                + "\n保留已完成的工作。按指令调整task_policy以及需要改动的在途动作。"
+                            input = "玩家在当前任务期间发送消息：" + instruction.GetValue<string>()
+                                + "\n当前任务：" + goal
+                                + "\n保留已完成的工作与仍符合任务的动作。根据消息回答或调整后续计划，只有需要纠正当前动作时才修改它。"
                                 + "\n现状：" + await Context();
                         else if (request["reviews"] is JsonArray reviews)
                         {
