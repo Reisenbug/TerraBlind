@@ -7519,9 +7519,11 @@ static class RuntimeTests
                 if (opportunity)
                 {
                     var notice = JsonNode.Parse(await Execute(AgentTools.Execute("script_events", new JsonObject { ["wait_ms"] = 0 }, default)));
-                    Check(notice["events"].AsArray().Any(e => e["kind"]?.ToString() == "nearby_tile")
+                    Check(AgentTools.Watches.Subscribed("nearby_tile")
+                        && notice["events"].AsArray().Count(e => e["key"]?.ToString() == "adjacent-spore") == 1
                         && !AgentTools.Watches.HasScriptReviews,
-                        "prepared navigation consumed or discarded the opportunity notification");
+                        $"prepared navigation changed the opportunity notification ({background}, {tail}): "
+                        + $"reply={notice}, has_reviews={AgentTools.Watches.HasScriptReviews}");
                 }
                 if (tail == "review")
                 {

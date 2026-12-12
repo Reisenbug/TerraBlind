@@ -4010,9 +4010,9 @@ public static partial class AgentTools
                         },
                         async cleanupToken => await NativeAgent.OnMain(() =>
                         {
-                            if (!mayAct || ContactEscapeActive) return true;
-                            if (queuedScript) StopInputs(preserveAttack: Actions.HasAttack, preserveBoss: PreserveActiveBoss());
-                            else Stop();
+                            if (!mayAct || ContactEscapeActive
+                                || !queuedScript && (Actions.HasPrimaryControl || ControlSession.PrimaryActive)) return true;
+                            StopInputs(preserveAttack: Actions.HasAttack, preserveBoss: PreserveActiveBoss());
                             return true;
                         }, cleanupToken), token, workflow,
                         localEvents || singleToolObservation ? null : checkToken => Watches.PendingKnownEmpty
