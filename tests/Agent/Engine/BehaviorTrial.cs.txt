@@ -1055,7 +1055,8 @@ public sealed partial class BehaviorTrial : ModSystem
         int TileType(int x, int y) => Main.tile[x, y].HasTile ? Main.tile[x, y].TileType : -1;
         var before = new int[width, height];
         var samples = new JsonArray();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(objective == null ? 28 : 150));
+        int trialSeconds = objective != null ? 150 : program != null && transfer ? 60 : 28;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(trialSeconds));
         using var route = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
         var replayDone = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         int replayIndex = -1;
@@ -1230,7 +1231,8 @@ public sealed partial class BehaviorTrial : ModSystem
             return new JsonObject { ["crossed"] = crossedTick >= 0, ["crossed_ms"] = crossedMs,
                 ["seed"] = Main.ActiveWorldFileData.SeedText, ["site"] = offset,
                 ["crossed_ticks"] = crossedTick < 0 ? -1 : crossedTick - startTick,
-                ["elapsed_ms"] = elapsed.Elapsed.TotalMilliseconds, ["target"] = new JsonArray(target.X, target.Y),
+                ["elapsed_ms"] = elapsed.Elapsed.TotalMilliseconds, ["trial_limit_seconds"] = trialSeconds,
+                ["target"] = new JsonArray(target.X, target.Y),
                 ["stop"] = stop, ["position"] = new JsonArray(player.position.X, player.position.Y),
                 ["terrain_region"] = new JsonArray(left, top, width, height),
                 ["mined"] = mined, ["mined_solid"] = minedSolid, ["placed"] = placed,
