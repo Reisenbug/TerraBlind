@@ -309,31 +309,37 @@ public sealed class CombatForecast : ModSystem
                 { ["id"] = index, ["controls"] = inputs.DeepClone() }).ToArray())
         }, token);
         int gravity = Number(captured.Start["grav_dir"]) < 0 ? -1 : 1;
-        JsonObject Sample(JsonNode pose, int frame) => new()
+        JsonObject Sample(JsonNode pose, int frame, bool supported = false) => new()
         {
             ["frame"] = frame, ["center_x"] = Number(pose["x"]) + captured.Width / 2d,
             ["feet_y"] = Number(pose["y"]) + (gravity > 0 ? captured.Height : 0),
             ["vx"] = pose["vx"]?.DeepClone(), ["vy"] = pose["vy"]?.DeepClone(),
-            ["hp"] = pose["hp"]?.DeepClone(), ["grounded"] = pose["grounded"]?.DeepClone()
+            ["hp"] = pose["hp"]?.DeepClone(), ["grounded"] = supported || pose["grounded"]?.GetValue<bool>() == true
         };
         var previews = new JsonArray();
         foreach (var branch in result["branches"].AsArray())
         {
             var frames = branch["frames"].AsArray();
             int apex = 0, landing = -1;
+            double? supportY = null;
             JsonNode previous = captured.Start;
             for (int i = 0; i < frames.Count; i++)
             {
                 var frame = frames[i];
                 if (Number(frame["y"]) * gravity < Number(frames[apex]["y"]) * gravity) apex = i;
-                if (landing < 0 && Number(previous["vy"]) * gravity > 0 && Number(frame["vy"]) == 0)
-                    landing = i;
+                double height = Number(frame["y"]), speed = Number(frame["vy"]);
+                if (supportY != height || speed != 0) supportY = null;
+                if (Number(previous["vy"]) * gravity > 0 && speed == 0)
+                {
+                    if (landing < 0) landing = i;
+                    supportY = height;
+                }
                 previous = frame;
             }
             previews.Add(new JsonObject { ["outcome"] = branch["outcome"]?.DeepClone(), ["frames"] = frames.Count,
                 ["apex"] = frames.Count == 0 ? null : Sample(frames[apex], apex + 1),
-                ["first_landing"] = landing < 0 ? null : Sample(frames[landing], landing + 1),
-                ["end"] = frames.Count == 0 ? null : Sample(frames[^1], frames.Count) });
+                ["first_landing"] = landing < 0 ? null : Sample(frames[landing], landing + 1, supported: true),
+                ["end"] = frames.Count == 0 ? null : Sample(frames[^1], frames.Count, supportY.HasValue) });
         }
         return new JsonObject { ["status"] = "forecast", ["observed_tick"] = captured.Tick,
             ["start"] = Sample(captured.Start, 0), ["gravity_direction"] = gravity,

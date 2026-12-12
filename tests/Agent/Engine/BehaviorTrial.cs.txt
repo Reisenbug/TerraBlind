@@ -1015,9 +1015,11 @@ public sealed partial class BehaviorTrial : ModSystem
     {
         string objective = Environment.GetEnvironmentVariable("TB_RECORDED_PILLAR_OBJECTIVE");
         string program = Environment.GetEnvironmentVariable("TB_RECORDED_PILLAR_PROGRAM");
+        bool transfer = program != null && Environment.GetEnvironmentVariable("TB_RECORDED_PILLAR_OFFSET") == "bank";
         string programs = Path.Combine(Main.SavePath, "TerraBlindAgent", "programs");
         JsonObject[] replay = null;
         var origin = new Vector2(35179.44f, 4374f);
+        if (transfer) origin = new Vector2(35045.598f, 4342f);
         if (program != null && Environment.GetEnvironmentVariable("TB_RECORDED_PILLAR_OFFSET") == "1")
             origin.X += 8;
         if (inputPath != null)
@@ -1131,7 +1133,7 @@ public sealed partial class BehaviorTrial : ModSystem
                 {
                     string status = await OnMain(() => NativeAgent.Status);
                     changed = Revisions().Where(entry => initial.GetValueOrDefault(entry.Key) != entry.Value).ToArray();
-                    if (status is "idle" or "failed" or "needs_repair" or "budgetLimited") break;
+                    if (status is "idle" or "complete" or "failed" or "needs_repair" or "budgetLimited") break;
                     await Task.Delay(500);
                 }
                 result = new JsonObject { ["agent_status"] = NativeAgent.Status,
@@ -1143,9 +1145,10 @@ public sealed partial class BehaviorTrial : ModSystem
             else if (program != null)
             {
                 var saved = new ScriptLibrary(programs).Get(program);
-                result = JsonNode.Parse(await AgentTools.Execute("run_script", new JsonObject
-                    { ["program"] = program, ["expected_revision"] = saved["revision"]?.DeepClone() },
-                    route.Token)).AsObject();
+                var invocation = transfer
+                    ? new JsonObject { ["code"] = $"return skill({JsonValue.Create(program).ToJsonString()},{saved["revision"]},{{destination:{{x:{target.X},y:{target.Y}}}}});" }
+                    : new JsonObject { ["program"] = program, ["expected_revision"] = saved["revision"]?.DeepClone() };
+                result = JsonNode.Parse(await AgentTools.Execute("run_script", invocation, route.Token)).AsObject();
             }
             else if (replay == null)
                 result = JsonNode.Parse(await AgentTools.Execute("nav_to", new JsonObject
@@ -1415,9 +1418,9 @@ public sealed partial class BehaviorTrial : ModSystem
         Console.WriteLine("TASK_POLICY_NATIVE_PASS nodes=2 plates_removed=2 model_calls=0 elapsed_ms=" + timer.ElapsedMilliseconds);
     }
 
-    async Task MovementPreviewTrial()
+    async Task MovementPreviewTrial(bool platform)
     {
-        Vector2 start = new(35179.44f, 4374f);
+        Vector2 start = platform ? new(35045.598f, 4342f) : new(35179.44f, 4374f);
         await OnMain(() =>
         {
             var player = Main.LocalPlayer;
@@ -1433,12 +1436,19 @@ public sealed partial class BehaviorTrial : ModSystem
             player.velocity = Vector2.Zero;
             player.fallStart = player.fallStart2 = (int)(start.Y / 16);
             player.AddBuff(BuffID.Shine, 36000, quiet: true);
+            if (platform) player.inventory[4] = new Item(ItemID.WoodPlatform, 10);
             return true;
         });
-        const int held = 18, released = 52;
-        JsonArray Masks(int keys) => new(Enumerable.Repeat(keys, held).Concat(Enumerable.Repeat(0, released))
-            .Select(mask => (JsonNode)JsonValue.Create(mask)).ToArray());
-        var args = new JsonObject { ["branches"] = new JsonArray(Masks(2), Masks(6)) };
+        if (platform)
+            for (int y = 273; y >= 270; y--)
+            {
+                var placed = await Call("place_at", new JsonObject { ["item"] = "94", ["x"] = 2192, ["y"] = y, ["local"] = true });
+                if (placed["placed"]?.GetValue<int>() != 1) throw new Exception("could not place observed platform: " + placed);
+            }
+        int run = platform ? 14 : 18, held = platform ? 30 : 18, released = platform ? 32 : 52;
+        JsonArray Masks(bool jump) => new(Enumerable.Range(0, held + released)
+            .Select(i => (JsonNode)JsonValue.Create((i < run ? 2 : 0) | (jump && i < held ? 4 : 0))).ToArray());
+        var args = new JsonObject { ["branches"] = new JsonArray(Masks(false), Masks(true)) };
         var clock = Stopwatch.StartNew();
         JsonObject preview;
         do
@@ -1451,9 +1461,15 @@ public sealed partial class BehaviorTrial : ModSystem
         if (preview["status"]?.ToString() != "forecast") throw new Exception("movement preview unavailable: " + preview);
         var predicted = preview["branches"][1]["end"];
         var before = await OnMain(() => Main.LocalPlayer.position);
-        var act = await Call("act", new JsonObject { ["steps"] = new JsonArray(
-            new JsonObject { ["keys"] = new JsonArray("right", "jump"), ["until"] = new JsonObject { ["frames"] = held } },
-            new JsonObject { ["keys"] = new JsonArray(), ["until"] = new JsonObject { ["frames"] = released } }) });
+        JsonObject Step(int frames, params string[] keys) => new()
+        {
+            ["keys"] = new JsonArray(keys.Select(key => (JsonNode)JsonValue.Create(key)).ToArray()),
+            ["until"] = new JsonObject { ["frames"] = frames }
+        };
+        var steps = new JsonArray(Step(run, "right", "jump"));
+        if (held > run) steps.Add(Step(held - run, "jump"));
+        steps.Add(Step(released));
+        var act = await Call("act", new JsonObject { ["steps"] = steps });
         var actual = await OnMain(() =>
         {
             var player = Main.LocalPlayer;
@@ -1465,14 +1481,16 @@ public sealed partial class BehaviorTrial : ModSystem
             ["actual"] = new JsonArray(actual.X, actual.Y), ["error_pixels"] = error, ["act"] = act };
         File.WriteAllText(Path.Combine(Main.SavePath, "movement-preview.json"), report.ToJsonString());
         if (before != start || ascent <= 16 || preview["branches"][1]["first_landing"] == null
+            || platform && (actual.Y != 4320 || predicted["grounded"]?.GetValue<bool>() != true)
             || preview["branches"][0]["end"]["center_x"].GetValue<float>() == predicted["center_x"].GetValue<float>() || error > 2)
             throw new InvalidOperationException("prediction did not match the real jump: " + report);
-        Console.WriteLine($"MOVEMENT_PREVIEW_PASS branches=2 error_px={error:0.00} ascent_px={ascent:0.00} worker_ms={preview["worker_ms"]}");
+        Console.WriteLine($"MOVEMENT_PREVIEW_PASS platform={platform} branches=2 error_px={error:0.00} ascent_px={ascent:0.00} worker_ms={preview["worker_ms"]}");
     }
 
     async Task Run()
     {
-        if (Environment.GetEnvironmentVariable("TB_MOVEMENT_PREVIEW") == "1") { await MovementPreviewTrial(); return; }
+        string preview = Environment.GetEnvironmentVariable("TB_MOVEMENT_PREVIEW");
+        if (preview is "1" or "platform") { await MovementPreviewTrial(preview == "platform"); return; }
         string pillar = Environment.GetEnvironmentVariable("TB_RECORDED_PILLAR");
         if (pillar is "1" or "local")
         { await RecordedPillarNavigation(pillar == "local", Environment.GetEnvironmentVariable("TB_RECORDED_PILLAR_INPUT")); return; }
