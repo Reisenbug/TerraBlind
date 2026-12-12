@@ -69,6 +69,8 @@ static class PvpTests
         for (int x = 0; x < 100; x++) Game.tile[x, 27] = new Terraria.Tile { HasUnactuatedTile = true, TileType = 1 };
         self.HasAmmunition = true;
         bool Start(Func<JsonObject, CancellationToken, Task<PvpTactics.Decision>> choose) => PvpDuel.Start(1, 30, 0, 120, "拉扯", out _, choose);
+        NativeAgent native = null;
+        using var nativeCancel = new CancellationTokenSource();
         try
         {
             Check(Start((_, _) => Task.FromResult(new PvpTactics.Decision("m1", "ranged"))), "duel failed to start");
@@ -207,8 +209,8 @@ static class PvpTests
             for (int tick = 0; tick < 2000; tick++) PvpDuel.Tick(self);
             Check(PvpDuel.Active && PvpDuel.Outcome == "waiting_for_respawn" && !self.controlUseItem && !self.controlRight,
                 "death cancelled the duel, consumed its budget, or left controls pressed");
-            var native = new NativeAgent();
-            using var nativeCancel = new CancellationTokenSource();
+            native = new NativeAgent();
+            native.Load();
             typeof(NativeAgent).GetField("_running", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
                 .SetValue(native, new TaskCompletionSource<bool>().Task);
             typeof(NativeAgent).GetField("_cancel", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
@@ -274,6 +276,7 @@ static class PvpTests
         }
         finally
         {
+            native?.Unload();
             PvpDuel.Stop(); AgentPermissions.Reset(); Terraria.Collision.Clear = true;
             Game.projectile[0].active = Game.projectile[1].active = false;
             Game.netMode = Terraria.ID.NetmodeID.SinglePlayer; Config.I.AiClient = false;
