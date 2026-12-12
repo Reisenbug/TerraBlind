@@ -717,7 +717,7 @@ public sealed class CodexAgent : IDisposable
                 var result = JsonNode.Parse(output);
                 success = !AgentTools.Rejected(result as JsonObject);
                 if (success && AgentImages.ReturnsImage(name)) image = AgentImages.Take(result);
-                output = AgentModelOutput.Project(name, result)?.ToJsonString(AgentTools.ModelJson) ?? "null";
+                output = AgentModelOutput.Project(name, result, args)?.ToJsonString(AgentTools.ModelJson) ?? "null";
             }
             catch (System.Text.Json.JsonException) { }
         }

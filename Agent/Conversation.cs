@@ -159,7 +159,7 @@ public sealed class AgentConversation
                         foreach (var field in schema["function"]?["parameters"]?["required"]?.AsArray() ?? new JsonArray())
                             if (args[field.GetValue<string>()] == null)
                                 throw new InvalidOperationException($"缺少参数: {field.GetValue<string>()}");
-                        result = AgentModelOutput.Format(name, await execute(name, args, token).ConfigureAwait(false));
+                        result = AgentModelOutput.Format(name, await execute(name, args, token).ConfigureAwait(false), args);
                     }
                     catch (OperationCanceledException) { throw; }
                     catch (Exception ex) { result = new JsonObject { ["error"] = ex.Message }.ToJsonString(); }
@@ -292,22 +292,19 @@ internal static class AgentModelOutput
     static readonly Queue<string> order = new();
     static readonly object gate = new();
 
-    internal static string Format(string tool, string text)
+    internal static string Format(string tool, string text, JsonObject args = null)
     {
-        try { return Project(tool, JsonNode.Parse(text))?.ToJsonString(AgentTools.ModelJson) ?? "null"; }
+        try { return Project(tool, JsonNode.Parse(text), args)?.ToJsonString(AgentTools.ModelJson) ?? "null"; }
         catch (System.Text.Json.JsonException) { return text; }
     }
 
-    internal static JsonNode Project(string tool, JsonNode result)
+    internal static JsonNode Project(string tool, JsonNode result, JsonObject args = null)
     {
+        if (tool == "get_state" && result is JsonObject state && state["action_tasks"] is JsonArray actions)
+            return ProjectActionHistory(state, actions);
         if (tool != "run_script" || result is not JsonObject report
             || report["trace"] is not JsonArray && report["task_plan"] is not JsonObject) return result;
-        string id = Guid.NewGuid().ToString("N");
-        lock (gate)
-        {
-            reports[id] = report.DeepClone(); order.Enqueue(id);
-            if (order.Count > 64) reports.Remove(order.Dequeue());
-        }
+        string reportId = Archive(report);
         var brief = (JsonObject)report.DeepClone();
         brief.Remove("trace");
         if (brief["value"] is JsonObject value && value["status"]?.ToString() == "yield"
@@ -322,8 +319,60 @@ internal static class AgentModelOutput
         if (report["tool_counts"] is JsonObject counts && counts["get_state"] == null
             && (counts["task_plan"] != null || counts["task_plan_patch"] != null))
             FoldPlanSources(brief["value"]);
-        brief["report_id"] = id;
+        if (args?["tool"]?.ToString() == "get_state" && brief["value"] is JsonObject observed
+            && observed["action_tasks"] is JsonArray observedActions)
+        {
+            var projection = ProjectActionHistory(observed, observedActions, reportId);
+            if (!ReferenceEquals(projection, observed)) brief["value"] = projection;
+        }
+        brief["report_id"] = reportId;
         return brief;
+    }
+
+    static JsonObject ProjectActionHistory(JsonObject state, JsonArray actions, string enclosingReport = null)
+    {
+        static bool Terminal(JsonNode entry) => entry is JsonObject action
+            && action["status"]?.ToString() is "completed" or "failed" or "cancelled";
+        const int RecentResults = 4;
+        int omitted = Math.Max(0, actions.Count(Terminal) - RecentResults);
+        int remaining = omitted;
+        bool hasSources = actions.OfType<JsonObject>().Any(action => action["tool"]?.ToString() == "run_script"
+            && action["args"] is JsonObject args && args.ContainsKey("code"));
+        if (omitted == 0 && !hasSources) return state;
+        var current = new JsonArray();
+        foreach (var action in actions)
+        {
+            if (remaining > 0 && Terminal(action))
+            {
+                remaining--;
+                continue;
+            }
+            var row = action?.DeepClone();
+            if (row is JsonObject entry && entry["tool"]?.ToString() == "run_script"
+                && entry["args"] is JsonObject args && args.Remove("code"))
+                args["code_present"] = true;
+            current.Add(row);
+        }
+        var brief = new JsonObject();
+        foreach (var field in state)
+            brief[field.Key] = field.Key == "action_tasks" ? current : field.Value?.DeepClone();
+        brief["action_history"] = new JsonObject
+        {
+            ["omitted_terminal_actions"] = omitted, ["report_id"] = enclosingReport ?? Archive(state),
+            ["detail_tool"] = "script_report", ["field_path"] = enclosingReport == null ? "action_tasks" : "value.action_tasks"
+        };
+        return brief;
+    }
+
+    static string Archive(JsonNode report)
+    {
+        string id = Guid.NewGuid().ToString("N");
+        lock (gate)
+        {
+            reports[id] = report.DeepClone(); order.Enqueue(id);
+            if (order.Count > 64) reports.Remove(order.Dequeue());
+        }
+        return id;
     }
 
     static void FoldPlanSources(JsonNode value)

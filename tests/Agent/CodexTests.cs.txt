@@ -582,6 +582,7 @@ static class CodexTests
         write.Remove("trace");
         Check(AgentModelOutput.Project("run_script", write)["task_plan"]["steps"][0]["script"] == null,
             "automatic plan source was repeated in a report without execution trace");
+        await ModelActionHistory();
         string firstReport = direct["report_id"].ToString();
         for (int i = 0; i < 65; i++) AgentModelOutput.Project("run_script", report);
         Check(AgentModelOutput.Read(firstReport)["error"]?.ToString() == "script_report_unavailable",
@@ -592,6 +593,65 @@ static class CodexTests
             && AgentScript.PreparationOnly("return tool('script_report',{id:'known'});"),
             "report archive leaked into another instruction or read-only evidence was treated as an action");
         Console.WriteLine("PASS: model reports omit duplicate trace, retain measured progress/failure and expose full evidence without replay");
+    }
+
+    static async Task ModelActionHistory()
+    {
+        var inFlight = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var actions = new ActionTasks((_, args, _) => args["code"].ToString() == "in flight"
+            ? inFlight.Task : Task.FromResult("""{"done":true,"outcome":"done"}"""),
+            _ => Task.FromResult(new JsonObject()), _ => Task.CompletedTask);
+        string oldest = null;
+        for (int i = 0; i < 40; i++)
+        {
+            string handle = actions.Start("run_script", new JsonObject { ["code"] = new string('x', 2000) }, default)["handle"].ToString();
+            oldest ??= handle;
+            Check((await actions.Query(handle, 1000, default))["status"]?.ToString() == "completed",
+                "history fixture did not complete its earlier action");
+        }
+        string active = actions.Start("run_script", new JsonObject { ["code"] = "in flight", ["workflow"] = "continue" }, default)["handle"].ToString();
+        try
+        {
+            var raw = new JsonObject { ["action_tasks"] = actions.Summary(), ["player"] = new JsonObject { ["hp"] = 77 } };
+            string rawText = raw.ToJsonString(AgentTools.ModelJson);
+            var server = new Server { ToolName = "get_state" };
+            using var agent = new CodexAgent((_, _) => server.Connect());
+            await agent.RunAsync("Read the current action", "mock", "/tmp", "", "game instructions", Tools,
+                (_, _, _) => Task.FromResult(rawText), _ => { }, default);
+            string modelText = server.ToolResponses.Last()["contentItems"][0]["text"].ToString();
+            var reduced = JsonNode.Parse(modelText);
+            var entries = reduced["action_tasks"].AsArray();
+            var running = entries.Single(entry => entry["handle"]?.ToString() == active);
+            Check(entries.Count == 5 && running["status"]?.ToString() == "running"
+                && running["args"]["workflow"]?.ToString() == "continue"
+                && running["args"]["code_present"].GetValue<bool>()
+                && reduced["player"]["hp"].GetValue<int>() == 77,
+                "consolidating old action history lost live ownership or player state");
+            var httpProjection = JsonNode.Parse(AgentModelOutput.Format("get_state", rawText));
+            httpProjection["action_history"]["report_id"] = reduced["action_history"]["report_id"].DeepClone();
+            Check(JsonNode.DeepEquals(reduced, httpProjection),
+                "HTTP and Codex returned different action-history summaries");
+            var full = JsonNode.Parse(await AgentTools.Execute("script_report",
+                new JsonObject { ["id"] = reduced["action_history"]["report_id"].DeepClone() }, default));
+            Check(JsonNode.DeepEquals(full, raw) && full["action_tasks"][0]["handle"].ToString() == oldest
+                && (await actions.Query(oldest, 0, default))["args"]["code"].ToString().Length == 2000,
+                "archiving the display changed host history or lost access to an old handle");
+            var scripted = new JsonObject { ["trace"] = new JsonArray(), ["value"] = raw.DeepClone() };
+            var wrapped = AgentModelOutput.Project("run_script", scripted, new JsonObject { ["tool"] = "get_state" });
+            Check(wrapped["value"]["action_tasks"].AsArray().Count == 5
+                && wrapped["value"]["action_history"]["field_path"].ToString() == "value.action_tasks"
+                && wrapped["value"]["action_history"]["report_id"].ToString() == wrapped["report_id"].ToString()
+                && JsonNode.DeepEquals(AgentModelOutput.Read(wrapped["report_id"].ToString()), scripted),
+                "single-tool scripts did not use the same reversible history projection");
+            Check(modelText.Length < rawText.Length / 10, "old actions still dominated the model payload");
+            Console.WriteLine($"MODEL_ACTION_HISTORY_PASS original_chars={rawText.Length} model_chars={modelText.Length} active_handle_preserved=true");
+        }
+        finally
+        {
+            inFlight.TrySetResult("""{"done":true}""");
+        }
+        Check((await actions.Query(active, 1000, default))["status"]?.ToString() == "completed",
+            "the active action did not complete after its compact read");
     }
 
     static void ContextChanges()

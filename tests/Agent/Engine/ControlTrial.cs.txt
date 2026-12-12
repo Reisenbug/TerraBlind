@@ -440,13 +440,18 @@ public sealed class ControlTrial : ModSystem
             if (HostedProjectileProbe.Enabled || Environment.GetEnvironmentVariable("TB_HOSTED_FOLLOW_DEFENSE") == "1"
                 || Environment.GetEnvironmentVariable("TB_HOSTED_FAST_RECOVERY") == "1"
                 || Environment.GetEnvironmentVariable("TB_HOSTED_MULTI_CHECK") == "1"
-                || HostedRailCheck || HostedScaleCheck)
+                || HostedRailCheck || HostedScaleCheck || ActionHistoryCheck)
                 Main.instance.Exit();
         }
     }
 
     async Task Run()
     {
+        if (ActionHistoryCheck)
+        {
+            await CheckActionHistoryProjection();
+            return;
+        }
         if (HostedScaleCheck)
         {
             await CheckHostedScale();
@@ -2278,6 +2283,56 @@ public sealed class ControlTrial : ModSystem
                 .All(x => Main.tile[x, row].HasTile && Main.tile[x, row].TileType == TileID.Platforms)),
             "clearing the tree did not finish the continuous span");
         Console.WriteLine("BRIDGE_CLEARANCE_PASS model_calls=0 preserved_prefix=true continuous_span=true");
+    }
+
+    static bool ActionHistoryCheck => Environment.GetEnvironmentVariable("TB_ACTION_HISTORY_CHECK") == "1";
+
+    async Task CheckActionHistoryProjection()
+    {
+        float startX = await OnMain(() =>
+        {
+            Config.I.AgentEnabled = true;
+            Main.LocalPlayer.AddBuff(BuffID.Shine, 36000, quiet: true);
+            return Main.LocalPlayer.Center.X;
+        });
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        async Task<JsonObject> Tool(string name, JsonObject args) =>
+            JsonNode.Parse(await AgentTools.Execute(name, args, deadline.Token)).AsObject();
+        Task<JsonObject> Start(string name, JsonObject args) =>
+            Tool("action_start", new JsonObject { ["tool"] = name, ["args"] = args });
+        Task<JsonObject> Query(string handle) =>
+            Tool("action_query", new JsonObject { ["handle"] = handle, ["wait_ms"] = 1000 });
+        for (int i = 0; i < 24; i++)
+        {
+            string source = "const historicalLabels=[" + string.Join(",", Enumerable.Range(0, 44)
+                .Select(j => $"\"tile_{i}_{j}_observation\"")) + "];return {labels:historicalLabels.length};";
+            var action = await Start("run_script", new JsonObject { ["code"] = source });
+            Check((await Query(action["handle"].ToString()))["status"]?.ToString() == "completed",
+                "completed history could not be generated");
+        }
+        var walk = await Start("run_script", new JsonObject
+        { ["code"] = "return tool('act',{steps:[{keys:['right'],until:{frames:40}}]});" });
+        Check(walk["handle"] != null, "movement did not start: " + walk);
+        string handle = walk["handle"].ToString();
+        var full = await Tool("get_state", new JsonObject
+        { ["fields"] = new JsonArray("player", "inventory_counts", "execution_continuity", "action_tasks") });
+        var project = typeof(AgentTools).Assembly.GetType("TerraBlind.AgentModelOutput").GetMethod("Project",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+        var compact = (JsonObject)project.Invoke(null, new object[] { "get_state", full, null });
+        Check(compact["action_tasks"].AsArray().Any(row => row["handle"].ToString() == handle
+            && row["status"].ToString() == "running"), "live movement was missing from the projected state");
+        string reportId = compact["action_history"]["report_id"].ToString();
+        Check(JsonNode.DeepEquals(full, await Tool("script_report", new JsonObject { ["id"] = reportId })),
+            "archived state differed from the original");
+        var done = await Query(handle);
+        float moved = await OnMain(() => Main.LocalPlayer.Center.X - startX);
+        Check(done["status"].ToString() == "completed" && moved > 16, "the original action did not continue moving");
+        var report = new JsonObject { ["full_chars"] = full.ToJsonString().Length,
+            ["projected_chars"] = compact.ToJsonString().Length, ["active_handle"] = handle,
+            ["moved_pixels"] = moved, ["completed"] = done["status"].ToString(),
+            ["omitted_actions"] = compact["action_history"]["omitted_terminal_actions"].DeepClone() };
+        File.WriteAllText(Path.Combine(Main.SavePath, "action-history-report.json"), report.ToJsonString());
+        Console.WriteLine("ACTION_HISTORY_PASS " + report.ToJsonString());
     }
 
     static bool HostedNavScaleCheck => Environment.GetEnvironmentVariable("TB_HOSTED_NAV_SCALE_CHECK") == "1";
