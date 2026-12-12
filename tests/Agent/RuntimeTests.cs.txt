@@ -7363,10 +7363,11 @@ static class RuntimeTests
                 AgentTools.ContinuePreparedNode(default);
                 if (continueSaved || !main || runSibling)
                     await PumpUntil(() => AgentTools.LastContinuation?["status"]?.ToString() is "returned" or "execution_gap");
-                if (runSibling) await PumpUntil(() => starts == 2);
+                if (continueSaved || runSibling) await PumpUntil(() => starts >= 2);
                 Check(starts == (continueSaved || runSibling ? 2 : 1) && AgentTools.Plan.Incomplete
                     && (!runSibling || lastDestination == 20) && (scenario != "main-receipt" || lastDestination == 16),
-                    "handoff skipped the saved script, bypassed review or incorrectly completed the node");
+                    $"handoff mismatch in {scenario}: starts={starts}, last_destination={lastDestination}, "
+                    + $"plan_incomplete={AgentTools.Plan.Incomplete}, continuation={AgentTools.LastContinuation}");
                 Console.WriteLine("TEMPORARY_PROGRESS_HANDOFF scenario=" + scenario + " starts=" + starts + " model_calls=0");
                 AgentTools.Stop(); await PumpUntil(() => !AgentTools.Actions.HasActive);
             }
