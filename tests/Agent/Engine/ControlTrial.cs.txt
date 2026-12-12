@@ -439,13 +439,19 @@ public sealed class ControlTrial : ModSystem
             finished = true;
             if (HostedProjectileProbe.Enabled || Environment.GetEnvironmentVariable("TB_HOSTED_FOLLOW_DEFENSE") == "1"
                 || Environment.GetEnvironmentVariable("TB_HOSTED_FAST_RECOVERY") == "1"
-                || HostedRailCheck)
+                || Environment.GetEnvironmentVariable("TB_HOSTED_MULTI_CHECK") == "1"
+                || HostedRailCheck || HostedScaleCheck)
                 Main.instance.Exit();
         }
     }
 
     async Task Run()
     {
+        if (HostedScaleCheck)
+        {
+            await CheckHostedScale();
+            return;
+        }
         if (HostedProjectileProbe.Enabled)
         {
             await CheckHostedProjectileDamage();
@@ -2274,7 +2280,107 @@ public sealed class ControlTrial : ModSystem
         Console.WriteLine("BRIDGE_CLEARANCE_PASS model_calls=0 preserved_prefix=true continuous_span=true");
     }
 
+    static bool HostedScaleCheck => Environment.GetEnvironmentVariable("TB_HOSTED_SCALE_CHECK") == "1";
     static bool HostedRailCheck => Environment.GetEnvironmentVariable("TB_HOSTED_FOLLOW_RAIL") == "1";
+
+    async Task CheckHostedScale()
+    {
+        var create = typeof(NativeAgent).GetMethod("CreateHostedBot", System.Reflection.BindingFlags.NonPublic
+            | System.Reflection.BindingFlags.Static).CreateDelegate<Func<Player>>();
+        var remove = typeof(NativeAgent).GetMethod("RemoveHostedBot", System.Reflection.BindingFlags.NonPublic
+            | System.Reflection.BindingFlags.Static).CreateDelegate<Func<Player, bool, string>>();
+        var getPlayer = typeof(HostedBot).GetMethod("GetPlayer", System.Reflection.BindingFlags.NonPublic
+            | System.Reflection.BindingFlags.Static, null, new[] { typeof(int) }, null).CreateDelegate<Func<int, Player>>();
+        var group = new List<Player>();
+        var results = new JsonArray();
+        var samples = new List<(double Milliseconds, long Bytes, double PlayerMilliseconds, long PlayerBytes)>(240);
+        bool sampling = false;
+        double playerMilliseconds = 0;
+        long playerBytes = 0;
+        void MeasurePlayer(On_Player.orig_Update orig, Player player, int slot)
+        {
+            long bytes = GC.GetAllocatedBytesForCurrentThread();
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            orig(player, slot);
+            if (!sampling) return;
+            playerMilliseconds += System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            playerBytes += GC.GetAllocatedBytesForCurrentThread() - bytes;
+        }
+        void Measure(On_Main.orig_Update orig, Main main, GameTime gameTime)
+        {
+            uint tick = Main.GameUpdateCount;
+            long bytes = GC.GetAllocatedBytesForCurrentThread();
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            playerMilliseconds = 0;
+            playerBytes = 0;
+            orig(main, gameTime);
+            if (sampling && tick != Main.GameUpdateCount && samples.Count < 240)
+                samples.Add((System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds,
+                    GC.GetAllocatedBytesForCurrentThread() - bytes, playerMilliseconds, playerBytes));
+        }
+        await OnMain(() =>
+        {
+            Config.I.AgentEnabled = true;
+            Lighting.Mode = Terraria.Graphics.Light.LightMode.Retro;
+            Main.FrameSkipMode = Terraria.Enums.FrameSkipMode.On;
+            Main.LocalPlayer.AddBuff(BuffID.Shine, 36000, quiet: true);
+            On_Main.Update += Measure;
+            On_Player.Update += MeasurePlayer;
+            return true;
+        });
+        try
+        {
+            foreach (int count in new[] { 0, 1, 12, 1, 0 })
+            {
+                await OnMain(() =>
+                {
+                    while (group.Count < count)
+                    {
+                        var bot = create();
+                        Check(bot != null && getPlayer(bot.whoAmI) == bot, "host failed to register a bot");
+                        bot.AddBuff(BuffID.Shine, 36000, quiet: true);
+                        group.Add(bot);
+                    }
+                    while (group.Count > count)
+                    {
+                        var bot = group[^1];
+                        remove(bot, false);
+                        Check(getPlayer(bot.whoAmI) == null, "host retained a removed bot");
+                        group.RemoveAt(group.Count - 1);
+                    }
+                    return true;
+                });
+                await DelayFrames(75);
+                await OnMain(() => { samples.Clear(); sampling = true; return true; });
+                await DelayFrames(180);
+                var row = await OnMain(() =>
+                {
+                    sampling = false;
+                    double[] times = samples.Select(sample => sample.Milliseconds).Order().ToArray();
+                    int[] slots = group.Select(bot => bot.whoAmI).Append(Main.myPlayer).ToArray();
+                    long started = System.Diagnostics.Stopwatch.GetTimestamp();
+                    long allocation = GC.GetAllocatedBytesForCurrentThread();
+                    const int iterations = 10_000;
+                    for (int i = 0; i < iterations; i++) _ = getPlayer(slots[i % slots.Length]);
+                    long lookupBytes = GC.GetAllocatedBytesForCurrentThread() - allocation;
+                    return new JsonObject { ["bots"] = count, ["frames"] = times.Length,
+                        ["update_p50_ms"] = times[times.Length / 2], ["update_p95_ms"] = times[times.Length * 95 / 100],
+                        ["update_bytes_per_frame"] = samples.Average(sample => sample.Bytes),
+                        ["player_update_ms_per_frame"] = samples.Average(sample => sample.PlayerMilliseconds),
+                        ["player_update_bytes_per_frame"] = samples.Average(sample => sample.PlayerBytes),
+                        ["lookup_ns"] = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalNanoseconds / iterations,
+                        ["lookup_bytes_per_call"] = (double)lookupBytes / iterations };
+                });
+                results.Add(row);
+                Console.WriteLine("HOSTED_SCALE " + row.ToJsonString());
+            }
+        }
+        finally
+        {
+            await OnMain(() => { On_Player.Update -= MeasurePlayer; On_Main.Update -= Measure; return true; });
+            File.WriteAllText(Path.Combine(Main.SavePath, "hosted-scale-report.json"), results.ToJsonString());
+        }
+    }
 
     async Task CheckHostedBot()
     {

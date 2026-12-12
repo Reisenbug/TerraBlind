@@ -54,6 +54,7 @@ public sealed class HostedBot : ModSystem
     static extern ref bool DelayedRecipeRefresh(Recipe recipe);
 
     static readonly List<Actor> bots = new();
+    static readonly Actor[] actorsBySlot = new Actor[Main.maxPlayers];
     static Actor viewer, drawnPilot;
     static bool piloting;
     static bool resolvingPvpHit;
@@ -70,8 +71,9 @@ public sealed class HostedBot : ModSystem
     internal static string SessionId => Identity(Main.LocalPlayer);
     internal static string Identity(Player player) => Find(player)?.SessionId;
     internal static Player GetPlayer(string identity) => bots.Find(bot => bot.SessionId == identity)?.Player;
-    internal static Player GetPlayer(int slot) => bots.Find(bot => bot.Player.whoAmI == slot)?.Player;
-    static Actor Find(Player player) => bots.Find(bot => bot.Player == player);
+    internal static Player GetPlayer(int slot) => FindSlot(slot)?.Player;
+    static Actor FindSlot(int slot) => (uint)slot < (uint)actorsBySlot.Length ? actorsBySlot[slot] : null;
+    static Actor Find(Player player) => player != null && FindSlot(player.whoAmI) is { } bot && bot.Player == player ? bot : null;
 
     public override void Load()
     {
@@ -201,11 +203,12 @@ public sealed class HostedBot : ModSystem
     {
         for (int slot = Main.maxPlayers - 1; slot >= 0; slot--)
         {
-            if (slot == Main.myPlayer || Main.player[slot] is { active: true }) continue;
+            if (slot == Main.myPlayer || actorsBySlot[slot] != null || Main.player[slot] is { active: true }) continue;
             bot.Player.whoAmI = slot;
             bot.Player.active = true;
             Main.player[slot] = bot.Player;
             bots.Add(bot);
+            actorsBySlot[slot] = bot;
             return true;
         }
         return false;
@@ -253,6 +256,7 @@ public sealed class HostedBot : ModSystem
         if (viewer == bot) { viewer = null; piloting = false; }
         player.active = false;
         bots.Remove(bot);
+        actorsBySlot[player.whoAmI] = null;
         return true;
     }
 
@@ -289,6 +293,7 @@ public sealed class HostedBot : ModSystem
     {
         foreach (var bot in bots) bot.Player.active = false;
         bots.Clear();
+        Array.Clear(actorsBySlot);
         viewer = drawnPilot = null;
         piloting = false;
         nextName = 0;
