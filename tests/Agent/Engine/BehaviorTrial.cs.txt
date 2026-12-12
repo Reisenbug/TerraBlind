@@ -9549,15 +9549,50 @@ public sealed partial class BehaviorTrial : ModSystem
         if (Environment.GetEnvironmentVariable("TB_OPPORTUNITY_HANDOFF_AGENT") == "1"
             || Environment.GetEnvironmentVariable("TB_OPPORTUNITY_HANDOFF_PROBE") == "1")
         {
+            bool testFault = Environment.GetEnvironmentVariable("TB_OPPORTUNITY_HANDOFF_FAULT") == "1";
+            await OnMain(() =>
+            {
+                Lighting.Mode = Terraria.Graphics.Light.LightMode.Retro;
+                Main.FrameSkipMode = Terraria.Enums.FrameSkipMode.On;
+                PathVisSystem.Enabled = PathVisSystem.ShowPlanner = true;
+                return true;
+            });
             string setup = """
                 tool('watch',{events:['nearby_chest','nearby_tile'],passive_events:['nearby_tile'],tile_types:[12,61,16],radius:60});
                 const original=step('original-navigation',()=>tool('action_start',{tool:'nav_to',args:{x:GOAL_X,y:GOAL_Y}}));
+                if (FAULT_PROBE) return {original};
                 const notice=tool('script_events',{wait_ms:1000});
                 tool('action_control',{handle:original.handle,command:'pause'});
                 return {original,notice};
-                """.Replace("GOAL_X", goalX.ToString()).Replace("GOAL_Y", goalY.ToString());
+                """.Replace("GOAL_X", goalX.ToString()).Replace("GOAL_Y", goalY.ToString())
+                .Replace("FAULT_PROBE", testFault ? "true" : "false");
             var interrupted = await Call("run_script", new JsonObject { ["workflow"] = "opportunity-handoff",
                 ["event_delivery"] = "script", ["code"] = setup });
+            if (testFault)
+            {
+                string handle = interrupted["value"]?["original"]?["handle"]?.ToString()
+                    ?? throw new Exception("native opportunity route did not start: " + interrupted);
+                var fault = await Call("run_script", new JsonObject
+                    { ["event_delivery"] = "script", ["code"] = $"return tool('nav_to',{{x:{goalX},y:{goalY}}});" });
+                var running = await Call("action_query", new JsonObject { ["handle"] = handle, ["wait_ms"] = 0 });
+                var notice = await Call("script_events", new JsonObject { ["wait_ms"] = 1000, ["max_events"] = 16 });
+                var paused = await Call("action_control", new JsonObject { ["handle"] = handle, ["command"] = "pause" });
+                File.WriteAllText(Path.Combine(Main.SavePath, "opportunity-handoff-fault.json"), new JsonObject
+                {
+                    ["fault"] = fault, ["running"] = running, ["notice"] = notice.DeepClone(), ["paused"] = paused,
+                    ["display"] = await OnMain(() => new JsonObject { ["shine"] = Main.LocalPlayer.HasBuff(BuffID.Shine),
+                        ["retro"] = Lighting.Mode == Terraria.Graphics.Light.LightMode.Retro,
+                        ["frame_skip_on"] = Main.FrameSkipMode == Terraria.Enums.FrameSkipMode.On,
+                        ["trajectory_overlay"] = PathVisSystem.Enabled && PathVisSystem.ShowPlanner })
+                }.ToJsonString());
+                if (fault["error"]?.ToString() != "script_failed" || running["status"]?.ToString() != "running"
+                    || paused["status"]?.ToString() != "paused" || notice["events"]?.AsArray().Count(e =>
+                        e["kind"]?.ToString() == "nearby_chest" && e["evidence"]?["x"]?.GetValue<int>() == chestX
+                        && e["evidence"]?["y"]?.GetValue<int>() == chestY) != 1)
+                    throw new Exception("native foreground fault changed the original action or lost the chest notice");
+                interrupted["value"]["notice"] = notice;
+                Console.WriteLine($"OPPORTUNITY_HANDOFF_FAULT_PASS same_handle={handle} navigation_stub={UsingNavigationStub}");
+            }
             if (interrupted["ok"]?.GetValue<bool>() != true || interrupted["value"]?["notice"]?["events"]?.AsArray().Count == 0)
                 throw new Exception("no actual opportunity interruption: " + interrupted);
             var before = await Call("get_state", new JsonObject());
