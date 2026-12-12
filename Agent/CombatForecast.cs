@@ -282,32 +282,42 @@ public sealed class CombatForecast : ModSystem
                 || sequence.Any(k => k is not JsonValue key || !key.TryGetValue<int>(out int mask)
                     || mask is < 0 or > 31 || (mask & 3) == 3 || (mask & 24) == 24)))
             throw new ArgumentException("movement_preview requires 1 to 4 branches of 1 to 90 movement masks.");
+        var request = new JsonObject
+        {
+            ["command"] = "combat_replays",
+            ["branches"] = new JsonArray(branches.Select((inputs, index) => (JsonNode)new JsonObject
+                { ["id"] = index, ["controls"] = inputs.DeepClone() }).ToArray())
+        };
         var captured = await NativeAgent.OnMain(() =>
         {
             var player = Main.LocalPlayer;
-            if (player.dead || Main.netMode != Terraria.ID.NetmodeID.SinglePlayer || !VanillaNavigationDemo.Instance.WorkerReady)
-                return (Snapshot: (JsonObject)null, Start: (JsonObject)null, Tick: 0u, Width: 0, Height: 0,
-                    Reason: player.dead ? "player_dead" : "worker_unavailable");
+            if (player.dead || Main.netMode != Terraria.ID.NetmodeID.SinglePlayer || Main.ActiveWorldFileData?.IsCloudSave != false)
+                return (Work: (Task<JsonObject>)null, Start: (JsonObject)null, Tick: 0u, Width: 0, Height: 0,
+                    Reason: player.dead ? "player_dead" : "local_world_required");
             int x = (int)player.Center.X / 16, y = (int)player.Center.Y / 16;
             try
             {
                 var area = Rectangle.Intersect(new Rectangle(x - 32, y - 24, 64, 80),
                     new Rectangle(0, 0, Main.maxTilesX, Main.maxTilesY));
-                return (Snapshot: VanillaFrame.Capture(player, area, true), Start: VanillaPrediction.Observe(player, false),
+                request["snapshot"] = VanillaFrame.Capture(player, area, true);
+                var start = VanillaPrediction.Observe(player, false);
+                return (Work: VanillaNavigationDemo.Instance.Observe(request, token), Start: start,
                     Tick: Main.GameUpdateCount, Width: player.width, Height: player.height, Reason: (string)null);
             }
             catch (NotSupportedException error)
             {
-                return (Snapshot: (JsonObject)null, Start: (JsonObject)null, Tick: 0u, Width: 0, Height: 0, Reason: error.Message);
+                return (Work: (Task<JsonObject>)null, Start: (JsonObject)null, Tick: 0u, Width: 0, Height: 0, Reason: error.Message);
             }
         }, token);
-        if (captured.Snapshot == null) return new JsonObject { ["status"] = "unavailable", ["reason"] = captured.Reason };
-        var result = await VanillaNavigationDemo.Instance.Observe(new JsonObject
+        if (captured.Work == null) return new JsonObject { ["status"] = "unavailable", ["reason"] = captured.Reason };
+        JsonObject result;
+        try { result = await captured.Work; }
+        catch (Exception error) when (!token.IsCancellationRequested
+            && error is System.IO.IOException or InvalidOperationException or TimeoutException or OperationCanceledException)
         {
-            ["command"] = "combat_replays", ["snapshot"] = captured.Snapshot,
-            ["branches"] = new JsonArray(branches.Select((inputs, index) => (JsonNode)new JsonObject
-                { ["id"] = index, ["controls"] = inputs.DeepClone() }).ToArray())
-        }, token);
+            DiagLog.Write("[movement_preview_unavailable] " + error.GetBaseException().Message);
+            return new JsonObject { ["status"] = "unavailable", ["reason"] = "worker_unavailable" };
+        }
         int gravity = Number(captured.Start["grav_dir"]) < 0 ? -1 : 1;
         JsonObject Sample(JsonNode pose, int frame, bool supported = false) => new()
         {

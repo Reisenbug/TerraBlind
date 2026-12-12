@@ -1015,7 +1015,7 @@ public sealed partial class BehaviorTrial : ModSystem
     {
         string objective = Environment.GetEnvironmentVariable("TB_RECORDED_PILLAR_OBJECTIVE");
         string program = Environment.GetEnvironmentVariable("TB_RECORDED_PILLAR_PROGRAM");
-        bool transfer = program != null && Environment.GetEnvironmentVariable("TB_RECORDED_PILLAR_OFFSET") == "bank";
+        bool transfer = Environment.GetEnvironmentVariable("TB_RECORDED_PILLAR_OFFSET") == "bank";
         string programs = Path.Combine(Main.SavePath, "TerraBlindAgent", "programs");
         JsonObject[] replay = null;
         var origin = new Vector2(35179.44f, 4374f);
@@ -1450,14 +1450,8 @@ public sealed partial class BehaviorTrial : ModSystem
             .Select(i => (JsonNode)JsonValue.Create((i < run ? 2 : 0) | (jump && i < held ? 4 : 0))).ToArray());
         var args = new JsonObject { ["branches"] = new JsonArray(Masks(false), Masks(true)) };
         var clock = Stopwatch.StartNew();
-        JsonObject preview;
-        do
-        {
-            preview = await Call("movement_preview", args);
-            if (preview["reason"]?.ToString() != "worker_unavailable") break;
-            await Task.Delay(120);
-        }
-        while (clock.Elapsed < TimeSpan.FromSeconds(10));
+        var preview = await Call("movement_preview", args);
+        double previewMs = clock.Elapsed.TotalMilliseconds;
         if (preview["status"]?.ToString() != "forecast") throw new Exception("movement preview unavailable: " + preview);
         var predicted = preview["branches"][1]["end"];
         var before = await OnMain(() => Main.LocalPlayer.position);
@@ -1477,7 +1471,7 @@ public sealed partial class BehaviorTrial : ModSystem
         });
         float error = Vector2.Distance(actual, new Vector2(predicted["center_x"].GetValue<float>(), predicted["feet_y"].GetValue<float>()));
         float ascent = preview["start"]["feet_y"].GetValue<float>() - preview["branches"][1]["apex"]["feet_y"].GetValue<float>();
-        var report = new JsonObject { ["preview"] = preview, ["unchanged_before_execution"] = before == start,
+        var report = new JsonObject { ["preview"] = preview, ["preview_ms"] = previewMs, ["unchanged_before_execution"] = before == start,
             ["actual"] = new JsonArray(actual.X, actual.Y), ["error_pixels"] = error, ["act"] = act };
         File.WriteAllText(Path.Combine(Main.SavePath, "movement-preview.json"), report.ToJsonString());
         if (before != start || ascent <= 16 || preview["branches"][1]["first_landing"] == null
