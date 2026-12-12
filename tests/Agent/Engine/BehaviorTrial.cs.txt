@@ -1138,6 +1138,8 @@ public sealed partial class BehaviorTrial : ModSystem
                     ["saved_programs"] = new JsonArray(changed.Select(entry => (JsonNode)new JsonObject
                     { ["name"] = entry.Key, ["revision"] = entry.Value }).ToArray()) };
             }
+            else if (Environment.GetEnvironmentVariable("TB_PILLAR_POLICY_REFRESH") == "1")
+                result = await RefreshPolicyDuringNaturalRoute(target.X, target.Y, route.Token);
             else if (program != null)
             {
                 var saved = new ScriptLibrary(programs).Get(program);
@@ -1208,6 +1210,55 @@ public sealed partial class BehaviorTrial : ModSystem
                 && newPlatforms.Contains((tile.X, tile.Y + 2))))
                 throw new InvalidOperationException("recorded pillar navigation stacked platforms instead of making spaced footholds");
         }
+    }
+
+    async Task<JsonObject> RefreshPolicyDuringNaturalRoute(int x, int y, CancellationToken token)
+    {
+        const string policy = "on('tick',e=>e.execution?.tool==='nav_to'?skill('route_probe',programs.route_probe.revision):{handled:true});";
+        async Task<int> Save(int revision, string outcome)
+        {
+            var response = await Call("script_program", new JsonObject { ["operation"] = "save", ["name"] = "route_probe",
+                ["expected_revision"] = revision, ["code"] = "return {handled:true,outcome:'" + outcome + "'};" });
+            return response["revision"]?.GetValue<int>() ?? throw new InvalidOperationException(response.ToJsonString());
+        }
+        Task<JsonObject> Set(int revision) => Call("task_policy", new JsonObject { ["operation"] = "set",
+            ["expected_revision"] = revision, ["code"] = policy });
+        if (await Save(0, "before_refresh") != 1 || (await Set(0))["revision"]?.GetValue<int>() != 1)
+            throw new InvalidOperationException("could not install first policy and skill revisions");
+        var start = await Call("run_script", new JsonObject { ["code"] =
+            $"return tool('action_start',{{tool:'nav_to',args:{{x:{x},y:{y},mode:'stand'}}}});" });
+        string handle = start["value"]?["handle"]?.ToString() ?? throw new InvalidOperationException(start.ToJsonString());
+        async Task<JsonObject> AwaitObserved(string outcome)
+        {
+            while (true)
+            {
+                token.ThrowIfCancellationRequested();
+                var status = await Call("task_policy", new JsonObject { ["operation"] = "get" });
+                if (status["last_tick"]?["outcome"]?.ToString() == outcome
+                    && await OnMain(() => RecedingNav.Active)) return status;
+                await Task.Delay(60, token);
+            }
+        }
+        var before = await AwaitObserved("before_refresh");
+        if (await Save(1, "after_refresh") != 2)
+            throw new InvalidOperationException("could not save second skill revision");
+        var refreshed = await Set(1);
+        if (refreshed["revision"]?.GetValue<int>() != 2)
+            throw new InvalidOperationException("unchanged policy did not load the edited skill: " + refreshed);
+        var after = await AwaitObserved("after_refresh");
+        JsonObject arrival;
+        do
+        {
+            token.ThrowIfCancellationRequested();
+            arrival = await Call("action_query", new JsonObject { ["handle"] = handle, ["wait_ms"] = 250 });
+        }
+        while (arrival["status"]?.ToString() == "running");
+        var report = new JsonObject { ["before"] = before, ["after"] = after, ["arrival"] = arrival, ["original_handle"] = handle };
+        if (arrival["status"]?.ToString() != "completed" || arrival["attempt"]?.GetValue<int>() != 1
+            || arrival["result"]?["arrival"]?["at_target_tile"]?.GetValue<bool>() != true)
+            throw new InvalidOperationException("policy refresh did not preserve the native route: " + report);
+        Console.WriteLine($"LIVE_POLICY_REFRESH_PASS original_handle={handle} skill_revision=1->2 attempt=1");
+        return report;
     }
 
     async Task PassingCrystalTrial()

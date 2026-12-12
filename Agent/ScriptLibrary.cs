@@ -730,7 +730,7 @@ public sealed class ScriptLibrary
         if (name == "safety_reactions") return Template(name,
             "默认任务反应：近敌时用原生推演候选联合选择短程走位与武器，覆盖导航和等待模型期间。复核并拆除可达压力板与近身接触伤害物，验证后续接。安全时用原版配方补足已用尽的弹药。近期受击且血量下降时，Jev结合当前任务、冷却、敌人与地形判断是否用已有回城道具脱险。遵守权限；可修改此JS并用task_policy替换。",
             """
-            let survivalRequest=null,movementRequest=null,movementIntent=null,movementProgram=null,idleDestination=null,loadoutRequest=null,loadoutProgram=null;
+            let survivalRequest=null,movementRequest=null,movementIntent=null,idleDestination=null,loadoutRequest=null;
             let recalledAfterDamage=null, recallCompletedAt=null, recallLanding=null;
             let lastRailAttempt=0;
             let lastLootScan=0,lootPending=false,ammo;
@@ -864,9 +864,8 @@ public sealed class ScriptLibrary
               }
               if(!c.boss_present&&c.targets?.some(n=>n.attackable&&n.contact_damage>0
                   &&n.weapons?.some(w=>w.slot>=10&&w.has_ammo&&w.mana_available))){
-                loadoutProgram??=tool('script_program',{operation:'get',name:'combat_loadout'});
                 const objective=tool('get_state',{fields:['codex_goal']}).codex_goal?.native?.objective;
-                const loadout=skill('combat_loadout',loadoutProgram.revision,{combat:c,instruction:objective,last_request:loadoutRequest});
+                const loadout=skill('combat_loadout',programs.combat_loadout.revision,{combat:c,instruction:objective,last_request:loadoutRequest});
                 loadoutRequest=loadout.request_id??loadoutRequest;
               }
               let destination=traveling?action.args:null;
@@ -902,11 +901,10 @@ public sealed class ScriptLibrary
                   &&(c.targets?.some(n=>n.contact_damage>0)||c.projectiles?.length);
                 const selectedProgram=useFeedback?'feedback_combat':'joint_combat';
                 if(movementProgramName!==selectedProgram){
-                  movementProgram=tool('script_program',{operation:'get',name:selectedProgram});
                   movementProgramName=selectedProgram;movementRequest=null;movementIntent=null;
                 }
                 const goal=tool('get_state',{fields:['codex_goal']}).codex_goal;
-                const intent=skill(selectedProgram,movementProgram.revision,{context:movementContext+':'+(idle?'idle:':'route:')+destination.x+':'+destination.y,
+                const intent=skill(selectedProgram,programs[selectedProgram].revision,{context:movementContext+':'+(idle?'idle:':'route:')+destination.x+':'+destination.y,
                   destination,execution:action,allow_cover:!construction,allow_navigation:feedbackNavigation,
                   recover_in_shelter:true,
                   instruction:goal?.native?.objective??'Continue the current task while staying alive.',last_request:movementRequest,intent:movementIntent});
@@ -952,10 +950,9 @@ public sealed class ScriptLibrary
             });
             on('action_failed',event=>{
               const nav=event.result.last_result?.result?.navigation??event.result.navigation??event.result;
-              if(!['navigation_near_trap','navigation_contact_escape'].includes(nav.error)) return {retry:false};
-              const program=tool('script_program',{operation:'get',name:'recover_navigation'});
-              return skill('recover_navigation',program.revision,{error:nav.error,tile:nav.contact_escape?.predicted_tile,
-                traps:nav.trap_tiles,allow_trigger_removal:true});
+              if(event.tool!=='nav_to'&&!['navigation_near_trap','navigation_contact_escape'].includes(nav.error)) return {retry:false};
+              return skill('recover_navigation',programs.recover_navigation.revision,{error:nav.error??nav.outcome,
+                destination:event.args,tile:nav.contact_escape?.predicted_tile,traps:nav.trap_tiles,allow_trigger_removal:true});
             });
             return {registered:true};
             """);
@@ -978,7 +975,7 @@ public sealed class ScriptLibrary
             return false;
             """);
         if (name == "recover_navigation") return Template(name,
-            "内置局部恢复技能，可直接调用revision=0。input含error、tile或traps、allow_trigger_removal。核对近身非实心接触伤害物或获准拆除的压力板，使用实际镐子并验证方块变化；retry只在修复验证后返回true。需要同名自定义实现时，用script_program get读取其revision。",
+            "内置局部恢复技能，可直接调用revision=0。input含error、destination（原导航参数）、tile或traps、allow_trigger_removal。核对近身非实心接触伤害物或获准拆除的压力板，使用实际镐子并验证方块变化；retry只在修复验证后返回true。可保存同名实现来处理其他导航失败，显式重新设置正在运行的task_policy以加载修订。",
             """
             const contact=input.error==='navigation_contact_escape';
             const targets=contact?(input.tile?[input.tile]:[]):input.traps??[];
@@ -1634,7 +1631,7 @@ public sealed class ScriptLibrary
         if (name is "reactive_travel" or "task_reactions" or "decision_travel" or "decision_reactions" or "joint_reactions") return Template(name,
             "task_reactions和decision_reactions注册整趟任务策略，目的地从event.execution的实际导航读取；travel版本另需destination并执行单段导航。input包含resources（item_type/count/tile_type/tile_name及可选frame_x/frame_y）、weapon_order、trash_types/drop_types、max_detour_tiles、health_reserve、contact_pass_types、allow_trigger_removal。decision版本默认启用weapon/movement/opportunity三维后台判断，decisions数组可单独启停作对照；instruction给当前意图，decision_interval_ms、decision_max_age_ms和decision_max_displacement_tiles调整更新及应用条件。判断期间原动作继续，只有执行具体干预才暂停并恢复。print记录每次采用的request_id、选择、耗时和动作结果。资源来源提前查证，策略源码可随现场修改。",
             "const policyOnly=" + (name is "task_reactions" or "decision_reactions" or "joint_reactions" ? "true" : "false") + ";\n"
-            + (name == "task_reactions" ? "const safety=tool('script_program',{operation:'get',name:'safety_reactions'});skill('safety_reactions',safety.revision);\n" : "")
+            + (name == "task_reactions" ? "skill('safety_reactions',programs.safety_reactions.revision);\n" : "")
             + "const defaultDecisions=" + (name == "joint_reactions" ? "['combat','opportunity']" : name.StartsWith("decision_") ? "['weapon','movement','opportunity']" : "[]") + ";\n" + """
             const config=typeof input==='undefined'?null:input;
             if(!config||!policyOnly&&!config.destination||!Array.isArray(config.resources)||!Array.isArray(config.weapon_order)
@@ -1668,8 +1665,7 @@ public sealed class ScriptLibrary
             const count=type=>state(['inventory_counts']).inventory_counts[type]??0;
             const protectedTypes=new Set([...config.resources.map(r=>r.item_type),...config.weapon_order,...(config.protected_types??[])]);
             const makeSpace=()=>{
-              const program=tool('script_program',{operation:'get',name:'inventory_space'});
-              return skill('inventory_space',program.revision,{protected_types:[...protectedTypes],
+              return skill('inventory_space',programs.inventory_space.revision,{protected_types:[...protectedTypes],
                 trash_types:config.trash_types,drop_types:config.drop_types});
             };
             const worthwhile=(point,event,overrideBudget=false)=>{
@@ -1728,10 +1724,9 @@ public sealed class ScriptLibrary
             on('action_failed',event=>{
               if(event.result.outcome==='inventory_full') return {retry:makeSpace()};
               const nav=event.result.last_result?.result?.navigation??event.result.navigation??event.result;
-              if(!['navigation_contact_escape','navigation_near_trap'].includes(nav.error)) return {retry:false};
-              const program=tool('script_program',{operation:'get',name:'recover_navigation'});
-              return skill('recover_navigation',program.revision,{error:nav.error,tile:nav.contact_escape?.predicted_tile,
-                traps:nav.trap_tiles,allow_trigger_removal:config.allow_trigger_removal});
+              if(event.tool!=='nav_to'&&!['navigation_contact_escape','navigation_near_trap'].includes(nav.error)) return {retry:false};
+              return skill('recover_navigation',programs.recover_navigation.revision,{error:nav.error??nav.outcome,
+                destination:event.args,tile:nav.contact_escape?.predicted_tile,traps:nav.trap_tiles,allow_trigger_removal:config.allow_trigger_removal});
             });
             let combatChoice='',decisionWeapon=originalCombat.combat_weapon_type,jointChosen=false;
             on('tick',event=>{

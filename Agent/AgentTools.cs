@@ -187,6 +187,7 @@ public static partial class AgentTools
         public readonly CancellationTokenSource Lifetime = new();
         public readonly TaskCompletionSource<bool> Ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public string Code;
+        public JsonArray Programs;
         public AgentScript.Reactions Reactions;
         public JsonObject Watch, Report;
         public bool KeepAlive;
@@ -389,8 +390,7 @@ public static partial class AgentTools
                         return await Execute(name, args, token);
                     }
                     return await ExecuteScriptTool(name, args, token, token);
-                }, _ => Task.CompletedTask, policy.Lifetime.Token, programs:
-                    new ScriptLibrary(System.IO.Path.Combine(savePath, "TerraBlindAgent", "programs")).Callable(),
+                }, _ => Task.CompletedTask, policy.Lifetime.Token, programs: policy.Programs,
                 onResult: report =>
                 {
                     policy.Report = report;
@@ -451,16 +451,19 @@ public static partial class AgentTools
             }, token);
         }
         if (string.IsNullOrWhiteSpace(code) || code.Length > 15000) throw new ArgumentException("策略code需要1..15000字符。");
+        string savePath = await NativeAgent.OnMain(() => Main.SavePath, token);
+        var programs = new ScriptLibrary(System.IO.Path.Combine(savePath, "TerraBlindAgent", "programs")).Callable();
         var unchanged = await NativeAgent.OnMain(() =>
         {
             if (expected != taskPolicyRevision || epoch != taskPolicyEpoch)
                 throw new InvalidOperationException("任务或策略版本已改变，请重新读取。");
             var current = taskPolicy;
-            if (current?.Code != code || current.Reactions?.Active != true || current.KeepAlive != keepAlive) return null;
+            if (current?.Code != code || current.Reactions?.Active != true || current.KeepAlive != keepAlive
+                || !JsonNode.DeepEquals(current.Programs, programs)) return null;
             var status = TaskPolicyStatus(); status["unchanged"] = true; return status;
         }, token);
         if (unchanged != null) return unchanged;
-        var candidate = new TaskPolicyInstance { Code = code, KeepAlive = keepAlive };
+        var candidate = new TaskPolicyInstance { Code = code, KeepAlive = keepAlive, Programs = programs };
         candidate.Worker = RunTaskPolicy(candidate);
         try
         {
@@ -4796,7 +4799,7 @@ public static partial class AgentTools
             case "nav_to":
                 if (Bool(args, "persistent_follow"))
                     return (await FollowTeammate(token)).ToJsonString(ModelJson);
-                result = await Navigate(args, token);
+                result = await Navigate(args, token, useTaskArrival: true);
                 break;
             case "mine_vein":
                 result = await MineVein(args, token);

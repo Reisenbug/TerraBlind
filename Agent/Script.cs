@@ -480,7 +480,7 @@ public static class AgentScript
     public const string RuntimeInstructions =
         "\n运行约定：源码是同步JS函数体，tool直接返回对象；step保存可独立核验的小效果，跨段变量存于step返回值。"
         + "return结束当前脚本；status、continue、queued等自定义返回字段只报告结果。返回前从工具回执确认宿主已有活动句柄、已接受的后继，或仍在生效的任务级处理器。需要在角色暂时不动时持续观察外部条件，可用task_policy注册on('tick',...)：它在任务运行期间也能从空闲状态检查并启动动作。以条件变化触发下一步；把观察结果写进return或只空等固定帧数都不会建立持续观察。"
-        + "task_policy get的active和events确认处理器已注册；last_tick记录最近一次实际执行的tick；last_idle_action记录空闲处理器最近一次交给工具的动作及工具结果。没有动作的tick保留上一次动作回执。"
+        + "task_policy get的active和events确认处理器已注册；last_tick记录最近一次实际执行的tick；last_idle_action记录空闲处理器最近一次交给工具的动作及工具结果。没有动作的tick保留上一次动作回执。正在执行的策略固定使用启动时的技能版本。保存新技能后，以get返回的code、keep_alive和revision重新set即可加载新版，原动作继续。默认策略会将nav_to失败的原目的地和错误交给recover_navigation，可保存同名实现并通过现场状态验证修复后再retry。"
         + "持续行为用task_policy set的keep_alive:true注册tick处理器，并在满足明确结束条件时请求审阅以清除策略。玩家新消息会交回当前Agent调整策略。当前导航或临时采集结束只更新各自结果。本地协作可用get_state的teammate_trail读取玩家已经走过的位置。临时离队完成或放弃时重新读取队友当前位置和轨迹再会合；优先使用最近可达的实际经过点，并在队友停下时继续观察。"
         + "主动作明确时直接启动，同时用task_policy准备附加行为。让tick根据当前目标和现场生成可直接运行的动作选项，把动作参数留在脚本里。多个可行选项用jev_judge后台选择，拿到结果后核对目标仍有效并直接调用动作工具；当前动作继续，空闲时可先执行已有把握且有用的选项。用实际库存、位置或动作回执更新进度。Agent审阅期间仍执行该策略。"
         + "本地Bot收到立即跟随玩家的请求，第一步直接调用follow_teammate。它会读取玩家当前位置来更新目标，玩家停下就留在附近，玩家再走就跟上。顺路采集等附加条件在跟随句柄运行时用task_policy处理，保留或恢复原跟随句柄。"

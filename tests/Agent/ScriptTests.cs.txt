@@ -6453,6 +6453,10 @@ static class ScriptTests
         Task<JsonObject> Set(int revision, string code) => Call("task_policy", new JsonObject
             { ["operation"] = "set", ["expected_revision"] = revision, ["code"] = code });
         int phase = 0, polls = 0, goalX = 20;
+        string hotSkill = "policy_reload_" + Guid.NewGuid().ToString("N");
+        Task<JsonObject> SaveSkill(int revision, string message) => Call("script_program", new JsonObject
+            { ["operation"] = "save", ["name"] = hotSkill, ["expected_revision"] = revision,
+                ["code"] = "tool('say',{text:" + JsonValue.Create(message).ToJsonString() + "});return {handled:true};" });
         try
         {
             AgentTools.NewTask(); AgentTools.Plan.Reset(); AgentTools.Actions.Reset();
@@ -6509,14 +6513,15 @@ static class ScriptTests
             AgentTools.NewTask(); AgentTools.Plan.Reset(); AgentTools.Actions.Reset();
             bool release = false, started = false, emitted = false, replaced = false, newEmitted = false;
             int navStarts = 0;
-            await Set(0, """
+            string hotPolicy = """
                 tool('watch',{events:['nearby_chest']});
                 on('nearby_chest',e=>{
-                  tool('say',{text:'old-start'});
-                  tool('act',{steps:[{keys:['right'],until:{frames:1}}]});
-                  tool('say',{text:'old-finished'});return {handled:true};
+                  if(e.evidence.x===50)tool('act',{steps:[{keys:['right'],until:{frames:1}}]});
+                  return skill('HOT_SKILL',programs.HOT_SKILL.revision,{});
                 });
-                """);
+                """.Replace("HOT_SKILL", hotSkill, StringComparison.Ordinal);
+            Check((await SaveSkill(0, "old-finished"))["revision"].GetValue<int>() == 1, "failed to save first skill revision");
+            await Set(0, hotPolicy);
             HttpServerSystem.Handler = (path, payload) =>
             {
                 if (path == "/nav_recede") { navStarts++; RecedingNav.Active = true; }
@@ -6537,7 +6542,8 @@ static class ScriptTests
             var action = await Call("run_script", new JsonObject { ["code"] = "return tool('action_start',{tool:'nav_to',args:{x:60,y:10}});" });
             string handle = action["value"]["handle"].ToString();
             await Pump(() => started);
-            var updated = await Set(1, "tool('watch',{events:['nearby_chest']});on('nearby_chest',e=>{tool('say',{text:'new-policy'});return {handled:true};});");
+            Check((await SaveSkill(1, "new-policy"))["revision"].GetValue<int>() == 2, "failed to save replacement skill revision");
+            var updated = await Set(1, hotPolicy);
             replaced = true;
             Check(updated["revision"].GetValue<int>() == 2 && navStarts == 1,
                 "updating policy restarted the route or failed to publish a revision");
@@ -6590,11 +6596,14 @@ static class ScriptTests
             AgentTools.NewTask();
             Check(!AgentTools.TaskPolicyStatus()["active"].GetValue<bool>() && AgentTools.TaskPolicyStatus()["revision"].GetValue<int>() == 0,
                 "new task inherited a stale policy");
-            Console.WriteLine("PASS: task policy spans DAG nodes, preserves closure/ownership, supports local overrides and updates without restarting active work");
+            Console.WriteLine("PASS: task policy spans DAG nodes, preserves closure/ownership and reloads saved skill revisions without restarting active work");
         }
         finally
         {
             AgentTools.ClearTaskPolicy(true); AgentTools.Stop(); AgentTools.Plan.Reset(); AgentTools.Actions.Reset(); AgentTools.Watches.Reset();
+            File.Delete(Path.Combine(Terraria.Main.SavePath, "TerraBlindAgent", "programs", hotSkill + ".json"));
+            string runtime = Path.Combine(Terraria.Main.SavePath, "TerraBlindAgent", "programs", "runtime");
+            if (Directory.Exists(runtime)) File.Delete(Path.Combine(runtime, hotSkill + ".json"));
             player.position = position; player.dead = dead; player.suffocating = suffocating;
             HttpServerSystem.Handler = originalHttp; agent.Unload();
         }
