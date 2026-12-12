@@ -279,7 +279,7 @@ public static class AgentScript
                 {
                     if (call.Arguments.Count > 0 && call.Arguments[0] is Acornima.Ast.StringLiteral name
                         && (name.Value is "get_state" or "game_api" or "game_catalog" or "find_tiles" or "inspect_terrain" or "block_region" or "slot_state" or "craft_recipes" or "mod_input_list"
-                            or "terrain_map" or "opportunity_assess" or "nearby_drops" or "combat_assess" or "item_info" or "wiki_search" or "wiki_page"
+                            or "terrain_map" or "opportunity_assess" or "nearby_drops" or "combat_assess" or "movement_preview" or "item_info" or "wiki_search" or "wiki_page"
                             or "recipe" or "script_program" or "jev_judge" or "gather_observe" or "find_biome" or "tile_names" or "find_descent" or "descent_route"
                             or "equipment_list" or "inventory_review" or "npc_find" or "npc_drop_sources" or "npc_combat_observe" or "pylon_list" or "fishing_status"
                             or "script_progress" or "script_report" or "house_site" or "action_query" or "early_descent" or "invasion_status"
@@ -313,6 +313,17 @@ public static class AgentScript
         var useItem = tools.First(t => t["function"]?["name"]?.ToString() == "use_item")["function"];
         useItem["description"] = useItem["description"].ToString()
             + "途中反应消费当前gather目标时返回deferred_consumption，先让采集验收库存，采集结束后再使用；其它物品照常可用。";
+        tools.Add(new JsonObject { ["type"] = "function", ["function"] = new JsonObject
+        {
+            ["name"] = "movement_preview",
+            ["description"] = "Read-only native physics preview of up to four alternative movement sequences from the same live position, equipment, velocity and terrain snapshot. One mask per tick: 1 left, 2 right, 4 jump, 8 up, 16 down, 0 release; add values to combine keys. Results follow input order, with apex, first touchdown after descent and end in world pixels. Isolated vanilla movement; live enemies, item use and terrain edits are not simulated. Check status/outcome and observed_tick, then verify real motion with act.",
+            ["parameters"] = new JsonObject { ["type"] = "object", ["required"] = new JsonArray("branches"), ["properties"] = new JsonObject
+            {
+                ["branches"] = new JsonObject { ["type"] = "array", ["minItems"] = 1, ["maxItems"] = 4, ["items"] =
+                    new JsonObject { ["type"] = "array", ["minItems"] = 1, ["maxItems"] = 90, ["items"] =
+                        new JsonObject { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = 31 } } }
+            } }
+        } });
         tools.Add(new JsonObject { ["type"] = "function", ["function"] = new JsonObject
         {
             ["name"] = "nav_intent",

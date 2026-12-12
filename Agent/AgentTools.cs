@@ -3074,7 +3074,7 @@ public static partial class AgentTools
     static bool ObservationTool(string name, JsonObject args = null) => name is "get_state" or "game_api" or "game_catalog" or "find_tiles" or "inspect_terrain" or "block_region"
         or "pylon_list" or "fishing_status" or "shop_list" or "npc_dialogue_status"
         or "find_descent" or "find_biome" or "find_pyramids" or "early_descent" or "invasion_status"
-        or "terrain_map" or "ui_snapshot" or "opportunity_assess" or "nearby_drops" or "combat_assess" or "jev_judge" or "item_info" or "wiki_search" or "wiki_page"
+        or "terrain_map" or "ui_snapshot" or "opportunity_assess" or "nearby_drops" or "combat_assess" or "movement_preview" or "jev_judge" or "item_info" or "wiki_search" or "wiki_page"
         or "recipe" or "script_program" or "script_report" or "gather_observe" or "equipment_list" or "inventory_review" or "boss_status" or "action_query"
         or "find_descent" or "descent_route" or "slot_state" or "craft_recipes" or "mod_input_list"
         || name == "task_policy" && args?["operation"] is JsonValue operation
@@ -3699,6 +3699,8 @@ public static partial class AgentTools
                 return NativeAgent.DescribeApi(args).ToJsonString(ModelJson);
             case "task_policy":
                 return await ToolFinished(name, (await ManageTaskPolicy(args, token)).ToJsonString(), token, args);
+            case "movement_preview":
+                return (await CombatForecast.PreviewMovement(args, token)).ToJsonString(ModelJson);
             case "nearby_drops":
                 return new JsonObject { ["drops"] = await NativeAgent.OnMain(() => NearbyDrops.Read(Int(args, "radius", 25)), token) }.ToJsonString();
             case "combat_assess":

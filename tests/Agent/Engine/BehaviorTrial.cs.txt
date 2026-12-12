@@ -1415,8 +1415,64 @@ public sealed partial class BehaviorTrial : ModSystem
         Console.WriteLine("TASK_POLICY_NATIVE_PASS nodes=2 plates_removed=2 model_calls=0 elapsed_ms=" + timer.ElapsedMilliseconds);
     }
 
+    async Task MovementPreviewTrial()
+    {
+        Vector2 start = new(35179.44f, 4374f);
+        await OnMain(() =>
+        {
+            var player = Main.LocalPlayer;
+            if (Main.ActiveWorldFileData.SeedText != "1595678684"
+                || Collision.SolidCollision(start, player.width, player.height))
+                throw new InvalidOperationException("movement preview requires the recorded unmodified cave");
+            NativeAgent.Stop();
+            Halt.All();
+            Manual.On = Combat.Enabled = Dodge.Enabled = false;
+            Lighting.Mode = Terraria.Graphics.Light.LightMode.Retro;
+            Main.FrameSkipMode = Terraria.Enums.FrameSkipMode.On;
+            player.position = start;
+            player.velocity = Vector2.Zero;
+            player.fallStart = player.fallStart2 = (int)(start.Y / 16);
+            player.AddBuff(BuffID.Shine, 36000, quiet: true);
+            return true;
+        });
+        const int held = 18, released = 52;
+        JsonArray Masks(int keys) => new(Enumerable.Repeat(keys, held).Concat(Enumerable.Repeat(0, released))
+            .Select(mask => (JsonNode)JsonValue.Create(mask)).ToArray());
+        var args = new JsonObject { ["branches"] = new JsonArray(Masks(2), Masks(6)) };
+        var clock = Stopwatch.StartNew();
+        JsonObject preview;
+        do
+        {
+            preview = await Call("movement_preview", args);
+            if (preview["reason"]?.ToString() != "worker_unavailable") break;
+            await Task.Delay(120);
+        }
+        while (clock.Elapsed < TimeSpan.FromSeconds(10));
+        if (preview["status"]?.ToString() != "forecast") throw new Exception("movement preview unavailable: " + preview);
+        var predicted = preview["branches"][1]["end"];
+        var before = await OnMain(() => Main.LocalPlayer.position);
+        var act = await Call("act", new JsonObject { ["steps"] = new JsonArray(
+            new JsonObject { ["keys"] = new JsonArray("right", "jump"), ["until"] = new JsonObject { ["frames"] = held } },
+            new JsonObject { ["keys"] = new JsonArray(), ["until"] = new JsonObject { ["frames"] = released } }) });
+        var actual = await OnMain(() =>
+        {
+            var player = Main.LocalPlayer;
+            return new Vector2(player.Center.X, player.Bottom.Y);
+        });
+        float error = Vector2.Distance(actual, new Vector2(predicted["center_x"].GetValue<float>(), predicted["feet_y"].GetValue<float>()));
+        float ascent = preview["start"]["feet_y"].GetValue<float>() - preview["branches"][1]["apex"]["feet_y"].GetValue<float>();
+        var report = new JsonObject { ["preview"] = preview, ["unchanged_before_execution"] = before == start,
+            ["actual"] = new JsonArray(actual.X, actual.Y), ["error_pixels"] = error, ["act"] = act };
+        File.WriteAllText(Path.Combine(Main.SavePath, "movement-preview.json"), report.ToJsonString());
+        if (before != start || ascent <= 16 || preview["branches"][1]["first_landing"] == null
+            || preview["branches"][0]["end"]["center_x"].GetValue<float>() == predicted["center_x"].GetValue<float>() || error > 2)
+            throw new InvalidOperationException("prediction did not match the real jump: " + report);
+        Console.WriteLine($"MOVEMENT_PREVIEW_PASS branches=2 error_px={error:0.00} ascent_px={ascent:0.00} worker_ms={preview["worker_ms"]}");
+    }
+
     async Task Run()
     {
+        if (Environment.GetEnvironmentVariable("TB_MOVEMENT_PREVIEW") == "1") { await MovementPreviewTrial(); return; }
         string pillar = Environment.GetEnvironmentVariable("TB_RECORDED_PILLAR");
         if (pillar is "1" or "local")
         { await RecordedPillarNavigation(pillar == "local", Environment.GetEnvironmentVariable("TB_RECORDED_PILLAR_INPUT")); return; }

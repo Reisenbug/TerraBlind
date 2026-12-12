@@ -740,6 +740,8 @@ namespace TerraBlind
         public static JsonObject Prepare(JsonObject args) => PrepareHandler?.Invoke(args) ?? new() { ["error"] = "engine_not_linked" };
         internal static JsonObject ValidatePrepared(JsonObject args) => ValidatePreparedHandler?.Invoke(args);
         public static Task<JsonObject> CheckLavaAct(JsonObject args, CancellationToken token) => Task.FromResult<JsonObject>(null);
+        internal static Task<JsonObject> PreviewMovement(JsonObject args, CancellationToken token)
+            => Task.FromResult(new JsonObject { ["status"] = "unavailable", ["reason"] = "engine_not_linked" });
         public static Task<JsonObject> Refresh(JsonObject args, Func<JsonObject> observe, CancellationToken token) => RefreshHandler?.Invoke(args, token) ?? Task.FromResult(args);
         public static JsonObject Receipt(JsonObject args, JsonObject result) => result;
     }

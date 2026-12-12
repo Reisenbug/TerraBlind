@@ -275,6 +275,71 @@ public sealed class CombatForecast : ModSystem
         return unsafeAct;
     }
 
+    internal static async Task<JsonObject> PreviewMovement(JsonObject args, CancellationToken token)
+    {
+        if (args["branches"] is not JsonArray { Count: >= 1 and <= 4 } branches
+            || branches.Any(b => b is not JsonArray { Count: >= 1 and <= 90 } sequence
+                || sequence.Any(k => k is not JsonValue key || !key.TryGetValue<int>(out int mask)
+                    || mask is < 0 or > 31 || (mask & 3) == 3 || (mask & 24) == 24)))
+            throw new ArgumentException("movement_preview requires 1 to 4 branches of 1 to 90 movement masks.");
+        var captured = await NativeAgent.OnMain(() =>
+        {
+            var player = Main.LocalPlayer;
+            if (player.dead || Main.netMode != Terraria.ID.NetmodeID.SinglePlayer || !VanillaNavigationDemo.Instance.WorkerReady)
+                return (Snapshot: (JsonObject)null, Start: (JsonObject)null, Tick: 0u, Width: 0, Height: 0,
+                    Reason: player.dead ? "player_dead" : "worker_unavailable");
+            int x = (int)player.Center.X / 16, y = (int)player.Center.Y / 16;
+            try
+            {
+                var area = Rectangle.Intersect(new Rectangle(x - 32, y - 24, 64, 80),
+                    new Rectangle(0, 0, Main.maxTilesX, Main.maxTilesY));
+                return (Snapshot: VanillaFrame.Capture(player, area, true), Start: VanillaPrediction.Observe(player, false),
+                    Tick: Main.GameUpdateCount, Width: player.width, Height: player.height, Reason: (string)null);
+            }
+            catch (NotSupportedException error)
+            {
+                return (Snapshot: (JsonObject)null, Start: (JsonObject)null, Tick: 0u, Width: 0, Height: 0, Reason: error.Message);
+            }
+        }, token);
+        if (captured.Snapshot == null) return new JsonObject { ["status"] = "unavailable", ["reason"] = captured.Reason };
+        var result = await VanillaNavigationDemo.Instance.Observe(new JsonObject
+        {
+            ["command"] = "combat_replays", ["snapshot"] = captured.Snapshot,
+            ["branches"] = new JsonArray(branches.Select((inputs, index) => (JsonNode)new JsonObject
+                { ["id"] = index, ["controls"] = inputs.DeepClone() }).ToArray())
+        }, token);
+        int gravity = Number(captured.Start["grav_dir"]) < 0 ? -1 : 1;
+        JsonObject Sample(JsonNode pose, int frame) => new()
+        {
+            ["frame"] = frame, ["center_x"] = Number(pose["x"]) + captured.Width / 2d,
+            ["feet_y"] = Number(pose["y"]) + (gravity > 0 ? captured.Height : 0),
+            ["vx"] = pose["vx"]?.DeepClone(), ["vy"] = pose["vy"]?.DeepClone(),
+            ["hp"] = pose["hp"]?.DeepClone(), ["grounded"] = pose["grounded"]?.DeepClone()
+        };
+        var previews = new JsonArray();
+        foreach (var branch in result["branches"].AsArray())
+        {
+            var frames = branch["frames"].AsArray();
+            int apex = 0, landing = -1;
+            JsonNode previous = captured.Start;
+            for (int i = 0; i < frames.Count; i++)
+            {
+                var frame = frames[i];
+                if (Number(frame["y"]) * gravity < Number(frames[apex]["y"]) * gravity) apex = i;
+                if (landing < 0 && Number(previous["vy"]) * gravity > 0 && Number(frame["vy"]) == 0)
+                    landing = i;
+                previous = frame;
+            }
+            previews.Add(new JsonObject { ["outcome"] = branch["outcome"]?.DeepClone(), ["frames"] = frames.Count,
+                ["apex"] = frames.Count == 0 ? null : Sample(frames[apex], apex + 1),
+                ["first_landing"] = landing < 0 ? null : Sample(frames[landing], landing + 1),
+                ["end"] = frames.Count == 0 ? null : Sample(frames[^1], frames.Count) });
+        }
+        return new JsonObject { ["status"] = "forecast", ["observed_tick"] = captured.Tick,
+            ["start"] = Sample(captured.Start, 0), ["gravity_direction"] = gravity,
+            ["branches"] = previews, ["worker_ms"] = result["total_ms"]?.DeepClone() };
+    }
+
     static async Task<JsonObject> Generate(long id, long tick, JsonObject snapshot, JsonObject scene, int[] prefix,
         JsonObject destination, (int Direction, float TargetX, float ArrivalPixels)? walk, bool nearLava,
         double captureMs, CancellationToken token,
