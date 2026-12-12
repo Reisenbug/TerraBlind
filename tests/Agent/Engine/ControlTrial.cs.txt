@@ -29,19 +29,32 @@ sealed class HostedInstructionDecisionFixture : HttpMessageHandler
 {
     public TaskCompletionSource<JsonNode> Request { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource<string> Choice { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource Planner { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public bool HoldPlanner { get; init; }
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellation)
     {
         var payload = JsonNode.Parse(await request.Content.ReadAsStringAsync(cancellation));
-        if (payload?["questions"]?["reaction"] == null) return new HttpResponseMessage(HttpStatusCode.BadRequest);
+        var questions = payload?["questions"];
+        bool openAi = questions is JsonArray;
+        if (!(openAi ? questions.AsArray().Any(q => q?["name"]?.ToString() == "reaction")
+            : questions?["reaction"] != null))
+        {
+            if (HoldPlanner && payload?["messages"] != null)
+            {
+                Planner.TrySetResult();
+                await Task.Delay(Timeout.Infinite, cancellation);
+            }
+            return new HttpResponseMessage(HttpStatusCode.BadRequest);
+        }
         Request.TrySetResult(payload);
         string choice = await Choice.Task.WaitAsync(cancellation);
+        var answer = new JsonObject { ["type"] = "choice", ["choice"] = choice };
+        if (openAi) answer["name"] = "reaction";
         return new HttpResponseMessage(HttpStatusCode.OK)
         {
-            Content = new StringContent(new JsonObject { ["answers"] = new JsonObject
-            {
-                ["reaction"] = new JsonObject { ["type"] = "choice", ["choice"] = choice }
-            } }.ToJsonString())
+            Content = new StringContent(new JsonObject
+            { ["answers"] = openAi ? new JsonArray(answer) : new JsonObject { ["reaction"] = answer } }.ToJsonString())
         };
     }
 }
@@ -423,7 +436,8 @@ public sealed class ControlTrial : ModSystem
             File.WriteAllText(Path.Combine(Main.SavePath, "agent-engine-result.json"),
                 new JsonObject { ["ok"] = !trial.IsFaulted, ["detail"] = trial.Exception?.GetBaseException().ToString() ?? "control takeover verified" }.ToJsonString());
             finished = true;
-            if (HostedProjectileProbe.Enabled || Environment.GetEnvironmentVariable("TB_HOSTED_FOLLOW_DEFENSE") == "1")
+            if (HostedProjectileProbe.Enabled || Environment.GetEnvironmentVariable("TB_HOSTED_FOLLOW_DEFENSE") == "1"
+                || Environment.GetEnvironmentVariable("TB_HOSTED_FAST_RECOVERY") == "1")
                 Main.instance.Exit();
         }
     }
@@ -2294,6 +2308,11 @@ public sealed class ControlTrial : ModSystem
             await CheckFollowDefense(site.Human, site.Bot);
             return;
         }
+        if (Environment.GetEnvironmentVariable("TB_HOSTED_FAST_RECOVERY") == "1")
+        {
+            await CheckHostedFastRecovery(site.Human, site.Bot);
+            return;
+        }
         using var server = new HttpListener();
         int port;
         using (var socket = new TcpListener(IPAddress.Loopback, 0))
@@ -2634,6 +2653,78 @@ public sealed class ControlTrial : ModSystem
         var action = await BotTool("action_query", new() { ["handle"] = handle, ["wait_ms"] = 0 });
         Check(action["status"]?.ToString() == "running", "helping stopped the follow action");
         Console.WriteLine($"HOSTED_FOLLOW_DEFENSE_PASS attacker_hp={enemies.Attacker.life} bystander_hp={enemies.Bystander.life} same_handle=true follow_px={bot.position.X - afterShotX:F1}");
+    }
+
+    async Task CheckHostedFastRecovery(Player human, Player bot)
+    {
+        const System.Reflection.BindingFlags hidden = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+        var host = typeof(NativeAgent).GetField("_instance", System.Reflection.BindingFlags.NonPublic
+            | System.Reflection.BindingFlags.Static).GetValue(null);
+        var session = typeof(NativeAgent).GetMethod("GetOrCreateSession", hidden).Invoke(host, new object[] { bot });
+        var httpField = typeof(NativeAgent).GetField("_http", hidden);
+        var conversationField = typeof(NativeAgent).GetField("_conversation", hidden);
+        var originalHttp = httpField.GetValue(session);
+        var originalConversation = conversationField.GetValue(session);
+        foreach (var (choice, potion, instruction) in new[]
+        {
+            ("quick_heal", ItemID.LesserHealingPotion, "你自己现在回一下血。"),
+            ("quick_mana", ItemID.LesserManaPotion, "Restore your own mana now.")
+        })
+        {
+            var decision = new HostedInstructionDecisionFixture { HoldPlanner = true };
+            using var client = new HttpClient(decision);
+            var before = await OnMain(() =>
+            {
+                httpField.SetValue(session, client);
+                conversationField.SetValue(session, new AgentConversation(client));
+                Config.I.AgentUseCodex = false;
+                Config.I.AgentBaseUrl = "http://127.0.0.1:1/";
+                Config.I.AgentApiKey = "local-test";
+                Config.I.AgentModel = "fast-recovery-fixture";
+                Main.FrameSkipMode = Terraria.Enums.FrameSkipMode.On;
+                bot.AddBuff(BuffID.Shine, 36000, quiet: true);
+                bot.statLife = bot.statLifeMax2 - 25;
+                bot.statMana = 0;
+                bot.ClearBuff(BuffID.PotionSickness);
+                bot.ClearBuff(BuffID.ManaSickness);
+                bot.potionDelay = 0;
+                bot.inventory[23] = new Item(potion, 2);
+                human.statLife = human.statLifeMax2 - 25;
+                human.statMana = 0;
+                human.ClearBuff(BuffID.PotionSickness);
+                human.potionDelay = 0;
+                human.inventory[23] = new Item(potion, 2);
+                string key = Config.I.TypeSafeKey;
+                try
+                {
+                    Config.I.TypeSafeKey = "local-decision-test";
+                    new AgentChatCommand().Action(null, "/tb " + instruction, new[] { instruction });
+                }
+                finally { Config.I.TypeSafeKey = key; }
+                return human.CountItem(potion);
+            });
+            var request = await decision.Request.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            bool offered = request["questions"] is JsonArray questions
+                ? questions.Single(q => q["name"].ToString() == "reaction")["choices"].AsArray().Any(c => c["value"].ToString() == choice)
+                : request["questions"]["reaction"]["criteria"][choice] != null;
+            Check(offered, "recovery action was not offered: " + choice);
+            await decision.Planner.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            Check(await OnMain(() => bot.CountItem(potion) == 2), "the slower planner consumed an item before Decision answered");
+            decision.Choice.SetResult(choice);
+            for (int frame = 0; frame < 90 && await OnMain(() => bot.CountItem(potion) == 2); frame++) await DelayFrames(1);
+            await OnMain(() =>
+            {
+                Check(bot.CountItem(potion) == 1 && (choice == "quick_heal"
+                    ? bot.statLife == bot.statLifeMax2 : bot.statMana == bot.statManaMax2),
+                    "native recovery was not observed: " + choice);
+                Check(human.CountItem(potion) == before, "Decision consumed a potion from the human's inventory");
+                httpField.SetValue(session, originalHttp);
+                conversationField.SetValue(session, originalConversation);
+                return true;
+            });
+            Console.WriteLine($"HOSTED_FAST_RECOVERY_PASS action={choice} consumed=1 planner_response=false");
+            await DelayFrames(30);
+        }
     }
 
     static string RemoveHosted(Player player, bool dropItems) => (string)typeof(NativeAgent)

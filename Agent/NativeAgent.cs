@@ -507,6 +507,16 @@ public class NativeAgent : ModSystem
             yield return new("resume", "The player only asks to resume this bot's saved work, without modifying it.",
                 "Resuming saved work.", () => { Submit(player, "resume"); return new JsonObject { ["status"] = "requested_resume" }; });
         if (!CanStartInstructionMovement(player, planning)) yield break;
+        if (player.inventory.Take(50).Any(item => item.healLife > 0 && CanDrink(player, item)))
+            yield return new("quick_heal", "The bot is asked to heal itself now with any suitable healing item, without naming an item or asking to heal another actor.",
+                InstructionText("Using quick heal.", "正在快捷治疗。"),
+                () => StartInstructionGameInput(player, text, "quick_heal", planner),
+                CanPlanNext: true);
+        if (player.inventory.Take(50).Any(item => item.healMana > 0 && CanDrink(player, item)))
+            yield return new("quick_mana", "The bot is asked to restore its own mana now with any suitable mana item, without naming an item.",
+                InstructionText("Using quick mana.", "正在快捷回蓝。"),
+                () => StartInstructionGameInput(player, text, "quick_mana", planner),
+                CanPlanNext: true);
         yield return new("approach_player", "The player asks this bot to come to the sender's current location, without continuing to follow after arrival.",
             "I'm coming to you.", () => StartInstructionMovement(player, text, follow: false, planner), CanPlanNext: true);
         yield return new("follow_player", "The player explicitly asks this bot to start continuously following the sender now.",
@@ -591,6 +601,8 @@ public class NativeAgent : ModSystem
             if (choice != null && choices.ContainsKey(choice))
                 action = AvailableInstructionActions(player, text, race.Parallel, race.Planner).FirstOrDefault(candidate => candidate.Name == name
                     && (!needsPlan || candidate.CanPlanNext));
+            if (action == null && choice is "quick_heal" or "quick_mana" or "quick_heal_then_agent" or "quick_mana_then_agent")
+                DiagLog.Write($"[agent-instruction-recovery] unavailable={choice} hp={player.statLife}/{player.statLifeMax2} mana={player.statMana}/{player.statManaMax2} potion_delay={player.potionDelay} action={AgentTools.Actions.PrimaryTool} control={AgentTools.ControlSession.Tool} nav={RecedingNav.Active} parallel={race.Parallel}");
             if (action != null)
             {
                 needsPlan |= action.KeepPlanning;
@@ -649,6 +661,12 @@ public class NativeAgent : ModSystem
             if (AgentTools.FollowTarget() is not { } target) return null;
             return follow ? new JsonObject { ["persistent_follow"] = true }
                 : new JsonObject { ["x"] = target.X, ["y"] = target.Y, ["mode"] = "interact" };
+        }, planner);
+
+    JsonObject StartInstructionGameInput(Player player, string instruction, string action, CancellationToken? planner)
+        => StartInstructionAction(player, instruction, "run_script", () => new JsonObject
+        {
+            ["tool"] = "game_input", ["args"] = new JsonObject { ["action"] = action }
         }, planner);
 
     JsonObject StartInstructionAction(Player player, string instruction, string tool, Func<JsonObject> buildArgs, CancellationToken? planner)
