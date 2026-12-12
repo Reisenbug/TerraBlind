@@ -9546,6 +9546,86 @@ public sealed partial class BehaviorTrial : ModSystem
             }
             return;
         }
+        if (Environment.GetEnvironmentVariable("TB_LIVE_OPPORTUNITY_DECISION") == "1")
+        {
+            var opportunityType = typeof(AgentTools).Assembly.GetType("TerraBlind.ExplorationOpportunities", throwOnError: true);
+            var tickDecision = opportunityType.GetMethod("Tick", HiddenStatic)
+                .CreateDelegate<Action<Player, string, System.Net.Http.HttpClient, CancellationToken, bool>>();
+            var observe = opportunityType.GetMethod("Snapshot", HiddenStatic).CreateDelegate<Func<Player, JsonArray>>();
+            var reset = opportunityType.GetMethod("Reset", HiddenStatic).CreateDelegate<Action>();
+            using var http = new System.Net.Http.HttpClient();
+            using var decisions = new CancellationTokenSource();
+            var samples = new JsonArray();
+            const string objective = "Continue to the destination. Take worthwhile unlocked nearby chests within easy reach, then keep traveling.";
+            await Call("task_plan", new JsonObject { ["goal"] = objective, ["mode"] = "dag",
+                ["steps"] = new JsonArray(new JsonObject { ["id"] = "travel", ["description"] = "Follow the original approach",
+                    ["depends_on"] = new JsonArray(),
+                    ["conditions"] = new JsonArray(new JsonObject
+                        { ["kind"] = "position", ["x"] = goalX, ["y"] = goalY, ["radius"] = 2, ["count"] = 1 }),
+                    ["script"] = $"return tool('action_start',{{tool:'nav_to',args:{{x:{goalX},y:{goalY},mode:'stand'}}}});" }) });
+            var started = await Call("run_script", new JsonObject { ["task_node"] = "travel" });
+            string handle = started["value"]?["handle"]?.ToString() ?? throw new Exception("natural decision route did not start: " + started);
+            int before = await OnMain(() =>
+            {
+                Lighting.Mode = Terraria.Graphics.Light.LightMode.Retro;
+                Main.FrameSkipMode = Terraria.Enums.FrameSkipMode.On;
+                PathVisSystem.Enabled = PathVisSystem.ShowPlanner = true;
+                var p = Main.LocalPlayer;
+                int count = p.CountItem(lootType);
+                sampleAirPocket = () =>
+                {
+                    tickDecision(p, objective, http, decisions.Token, true);
+                    if (Main.GameUpdateCount % 6 != 0) return;
+                    samples.Add(new JsonObject { ["tick"] = Main.GameUpdateCount, ["x"] = p.position.X,
+                        ["running"] = RecedingNav.Active, ["loot"] = p.CountItem(lootType), ["opportunities"] = observe(p) });
+                };
+                return count;
+            });
+            JsonObject arrival = started["value"].AsObject();
+            int after = before;
+            var clock = Stopwatch.StartNew();
+            try
+            {
+                while (clock.Elapsed < TimeSpan.FromSeconds(12))
+                {
+                    arrival = await Call("action_query", new JsonObject { ["handle"] = handle, ["wait_ms"] = 250 });
+                    after = await OnMain(() => Main.LocalPlayer.CountItem(lootType));
+                    if (after > before && arrival["status"]?.ToString() == "completed") break;
+                    await Task.Delay(100);
+                }
+            }
+            finally
+            {
+                await OnMain(() => { sampleAirPocket = null; reset(); return true; });
+            }
+            var transitions = new JsonArray();
+            const string marker = "[exploration_opportunity] ";
+            string logs = Path.Combine(Main.SavePath, "TerraBlindLogs", "latest");
+            foreach (string path in Directory.EnumerateFiles(logs, "*.log", SearchOption.AllDirectories))
+            foreach (string line in File.ReadLines(path))
+            {
+                int start = line.IndexOf(marker, StringComparison.Ordinal);
+                if (start < 1) continue;
+                var transition = JsonNode.Parse(line[(start + marker.Length)..]).AsObject();
+                if (ulong.TryParse(line[..start].TrimEnd(), out ulong tick)) transition["tick"] = tick;
+                transitions.Add(transition);
+            }
+            bool selected = transitions.Any(row => row["id"]?.ToString() == $"chest:{chestX}:{chestY}"
+                && row["status"]?.ToString() == "take" && row["provider"]?.ToString() is "openai" or "typesafe");
+            bool observedTransfer = transitions.Any(row => row["id"]?.ToString() == $"chest:{chestX}:{chestY}"
+                && row["status"]?.ToString() == "collected" && row["reason"]?.ToString() == "verified_transfer");
+            File.WriteAllText(Path.Combine(Main.SavePath, "opportunity-decision-live.json"), new JsonObject
+            {
+                ["seed"] = Main.ActiveWorldFileData.SeedText, ["chest"] = new JsonArray(chestX, chestY),
+                ["loot_type"] = lootType, ["inventory_delta"] = after - before, ["arrival"] = arrival,
+                ["decision_selected"] = selected, ["verified_transfer"] = observedTransfer,
+                ["transitions"] = transitions, ["samples"] = samples
+            }.ToJsonString());
+            if (!selected || !observedTransfer || after <= before || arrival["status"]?.ToString() != "completed")
+                throw new Exception("live opportunity did not produce a model-selected, verified transfer and arrival");
+            Console.WriteLine($"OPPORTUNITY_DECISION_LIVE_PASS loot={after-before} same_handle={handle}");
+            return;
+        }
         if (Environment.GetEnvironmentVariable("TB_OPPORTUNITY_HANDOFF_AGENT") == "1"
             || Environment.GetEnvironmentVariable("TB_OPPORTUNITY_HANDOFF_PROBE") == "1")
         {
