@@ -2280,7 +2280,8 @@ public sealed class ControlTrial : ModSystem
         Console.WriteLine("BRIDGE_CLEARANCE_PASS model_calls=0 preserved_prefix=true continuous_span=true");
     }
 
-    static bool HostedScaleCheck => Environment.GetEnvironmentVariable("TB_HOSTED_SCALE_CHECK") == "1";
+    static bool HostedNavScaleCheck => Environment.GetEnvironmentVariable("TB_HOSTED_NAV_SCALE_CHECK") == "1";
+    static bool HostedScaleCheck => HostedNavScaleCheck || Environment.GetEnvironmentVariable("TB_HOSTED_SCALE_CHECK") == "1";
     static bool HostedRailCheck => Environment.GetEnvironmentVariable("TB_HOSTED_FOLLOW_RAIL") == "1";
 
     async Task CheckHostedScale()
@@ -2330,7 +2331,7 @@ public sealed class ControlTrial : ModSystem
         });
         try
         {
-            foreach (int count in new[] { 0, 1, 12, 1, 0 })
+            foreach (int count in HostedNavScaleCheck ? new[] { 1, 6 } : new[] { 0, 1, 12, 1, 0 })
             {
                 await OnMain(() =>
                 {
@@ -2351,7 +2352,29 @@ public sealed class ControlTrial : ModSystem
                     return true;
                 });
                 await DelayFrames(75);
-                await OnMain(() => { samples.Clear(); sampling = true; return true; });
+                var route = await OnMain(() =>
+                {
+                    samples.Clear(); sampling = true;
+                    if (!HostedNavScaleCheck) return ((int X, int Y, float Start)?)null;
+                    int sx = Main.spawnTileX, gx = sx + 70;
+                    int Floor(int x) => Enumerable.Range(Main.spawnTileY - 30, 80).First(y => WorldGen.SolidTile(x, y));
+                    int sy = Floor(sx), gy = Floor(gx);
+                    if (verifyRestricted && count == 6)
+                    {
+                        var control = typeof(AgentTools).GetProperty("Control", System.Reflection.BindingFlags.Static
+                            | System.Reflection.BindingFlags.NonPublic);
+                        runAs(group[^1], () => ((AgentControlPolicy)control.GetValue(null)).Deny(
+                            new[] { ControlBehavior.Mining }, ControlLifetime.Persistent, null, "Isolate scoped field",
+                            (gx + 2, gy, 5, 5)));
+                    }
+                    foreach (var bot in group)
+                    {
+                        bot.Bottom = new Vector2(sx * 16 + 8, sy * 16);
+                        bot.velocity = Vector2.Zero;
+                        runAs(bot, () => RecedingNav.Start(gx, gy - 1, RecedingNav.Mode.Reach));
+                    }
+                    return (gx, gy - 1, sx * 16 + 8f);
+                });
                 await DelayFrames(180);
                 var row = await OnMain(() =>
                 {
@@ -2363,7 +2386,7 @@ public sealed class ControlTrial : ModSystem
                     const int iterations = 10_000;
                     for (int i = 0; i < iterations; i++) _ = getPlayer(slots[i % slots.Length]);
                     long lookupBytes = GC.GetAllocatedBytesForCurrentThread() - allocation;
-                    return new JsonObject { ["bots"] = count, ["frames"] = times.Length,
+                    var report = new JsonObject { ["bots"] = count, ["frames"] = times.Length,
                         ["update_p50_ms"] = times[times.Length / 2], ["update_p95_ms"] = times[times.Length * 95 / 100],
                         ["update_bytes_per_frame"] = samples.Average(sample => sample.Bytes),
                         ["player_update_ms_per_frame"] = samples.Average(sample => sample.PlayerMilliseconds),
@@ -2380,6 +2403,10 @@ public sealed class ControlTrial : ModSystem
             await OnMain(() => { On_Player.Update -= MeasurePlayer; On_Main.Update -= Measure; return true; });
             File.WriteAllText(Path.Combine(Main.SavePath, "hosted-scale-report.json"), results.ToJsonString());
         }
+        var runAs = typeof(HostedBot).GetMethod("RunAsActor", System.Reflection.BindingFlags.NonPublic
+            | System.Reflection.BindingFlags.Static, null, new[] { typeof(Player), typeof(Action) }, null)
+            .CreateDelegate<Action<Player, Action>>();
+        bool verifyRestricted = HostedNavScaleCheck && Environment.GetEnvironmentVariable("TB_HOSTED_NAV_RESTRICTED") == "1";
     }
 
     async Task CheckHostedBot()
@@ -2459,6 +2486,25 @@ public sealed class ControlTrial : ModSystem
                         tool('act', {steps:[{keys:[dx > 0 ? 'right' : 'left'],until:{frames:18}}]});
                     }
                     return {handled:true};
+                    if (route is { } goal)
+                    {
+                        report["goal"] = new JsonArray(goal.X, goal.Y);
+                        report["progress_pixels"] = new JsonArray(group.Select(bot => (JsonNode)JsonValue.Create(bot.Center.X - goal.Start)).ToArray());
+                        if (verifyRestricted && count == 6)
+                        {
+                            var fields = new List<Dictionary<(int, int), int>>();
+                            foreach (var bot in group)
+                                runAs(bot, () => fields.Add(MazeWand.PeekFieldOrNull(goal.X, goal.Y)));
+                            bool separate = fields[^1] != null && fields.Take(count - 1)
+                                .All(field => field != null && !ReferenceEquals(field, fields[^1]));
+                            report["restricted_field_separate"] = separate;
+                            Check(separate, "the restricted bot must build its own field");
+                            Check(fields.Skip(1).Take(count - 2).All(field => ReferenceEquals(field, fields[1])),
+                                "the other newly started bots must share their field");
+                        }
+                        foreach (var bot in group) runAs(bot, RecedingNav.Stop);
+                    }
+                    return report;
                 }, {append:true});
                 """;
             script = "const current=tool('task_policy',{operation:'get'}); const next="

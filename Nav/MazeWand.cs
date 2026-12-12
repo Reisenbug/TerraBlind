@@ -184,6 +184,45 @@ namespace TerraBlind
             internal bool OpenSurface;
         }
 
+        readonly record struct InitialFieldKey(int StartX, int StartY, int GoalX, int GoalY,
+            (int Power, float SwingFrames) Tool, bool Dry, bool OpenSurface, bool Vanilla, bool Regions);
+        static readonly Dictionary<InitialFieldKey, System.Threading.Tasks.Task<Dictionary<(int, int), int>>> initialFields = new();
+        static readonly AgentControlPolicy unrestrictedField = new();
+        static Terraria.IO.WorldFileData initialFieldWorld;
+        static ulong initialFieldTick;
+
+        internal static void ExpireInitialFields()
+        {
+            if (!ReferenceEquals(initialFieldWorld, Main.ActiveWorldFileData) || initialFieldTick != Main.GameUpdateCount)
+                initialFields.Clear();
+        }
+
+        internal static void ClearInitialFields()
+        {
+            initialFields.Clear();
+            initialFieldWorld = null;
+        }
+
+        internal static bool CanShareInitialField() => !AgentTools.Control.HasSpatial(ControlBehavior.Navigation)
+            && !AgentTools.Control.HasSpatial(ControlBehavior.Mining);
+
+        internal static System.Threading.Tasks.Task<Dictionary<(int, int), int>> ShareInitialField(int gx, int gy,
+            int sx, int sy, (int power, float swingFrames) miningTool, bool dry, bool preferOpenSurface)
+        {
+            if (!OnMainThread || !HostedBot.IsActor || Main.ActiveWorldFileData == null || !CanShareInitialField()
+                || ReuseField(gx, gy, miningTool, dry, preferOpenSurface) != null) return null;
+            ExpireInitialFields();
+            initialFieldWorld = Main.ActiveWorldFileData;
+            initialFieldTick = Main.GameUpdateCount;
+            var key = new InitialFieldKey(sx, sy, gx, gy, miningTool, dry, preferOpenSurface,
+                VanillaNavBridge.Enabled, VanillaNavBridge.RegionsEnabled);
+            if (!initialFields.TryGetValue(key, out var work))
+                initialFields[key] = work = System.Threading.Tasks.Task.Run(() =>
+                    BuildCachedField(gx, gy, sx, sy, miningTool, dry, preferOpenSurface, unrestrictedField));
+            else DiagLog.Write($"[field-batch] reused goal=({gx},{gy}) start=({sx},{sy})");
+            return work;
+        }
+
         // 不重建就读活场。H 是唯一能解释路由决策的数,以前只有日志碰巧打印的地方看得见
         // "那个出口为什么不走"对人没站过的格子根本答不了。
         public static Dictionary<(int, int), int> PeekField() => _cachedField;
@@ -218,6 +257,11 @@ namespace TerraBlind
 
         internal static Dictionary<(int, int), int> GetField(int gx, int gy, int sx, int sy,
             (int power, float swingFrames)? miningTool = null, bool dry = false, bool preferOpenSurface = false)
+            => ReuseField(gx, gy, miningTool, dry, preferOpenSurface)
+                ?? StoreInitialField(gx, gy, BuildCachedField(gx, gy, sx, sy, miningTool ?? ReadMiningTool(), dry, preferOpenSurface));
+
+        static Dictionary<(int, int), int> ReuseField(int gx, int gy,
+            (int power, float swingFrames)? miningTool, bool dry, bool preferOpenSurface)
         {
             RefreshControlRevision();
             bool Matches(Dictionary<(int, int), int> candidate) => candidate is CostField priced
@@ -232,10 +276,15 @@ namespace TerraBlind
                 _cachedField = f; _cachedGoal = g;
                 return _cachedField;
             }
+            return null;
+        }
+
+        internal static Dictionary<(int, int), int> StoreInitialField(int gx, int gy, Dictionary<(int, int), int> field)
+        {
             _prevField = _cachedField; _prevGoal = _cachedGoal;
-            _cachedField = BuildCachedField(gx, gy, sx, sy, miningTool ?? ReadMiningTool(), dry, preferOpenSurface);
+            _cachedField = field;
             _cachedGoal = (gx, gy);
-            return _cachedField;
+            return field;
         }
         // 只读地问缓存,【绝不】就地建场。后台预扫要用。建场是秒级的,不能顺手触发
         public static Dictionary<(int, int), int> PeekFieldOrNull(int gx, int gy, bool? dry = null)
@@ -265,24 +314,24 @@ namespace TerraBlind
         }
 
         static Dictionary<(int, int), int> BuildCachedField(int gx, int gy, int sx, int sy,
-            (int power, float swingFrames) miningTool, bool dry, bool preferOpenSurface)
+            (int power, float swingFrames) miningTool, bool dry, bool preferOpenSurface, AgentControlPolicy control = null)
         {
             bool directed = VanillaNavBridge.RegionsEnabled || System.Math.Max(System.Math.Abs(gx - sx), System.Math.Abs(gy - sy)) > 120;
             if (preferOpenSurface && miningTool.power > 0 && ColumnOpen(gx, gy)
                 && BuildField(gx, gy, sx, sy, false, directed, default, dry: dry,
-                    startFrontierAllowance: FlatTripH(8)) is CostField open
+                    startFrontierAllowance: FlatTripH(8), control: control) is CostField open
                 && open.TryGetValue((sx, sy), out int cost))
             {
                 open.OpenSurface = true;
                 DiagLog.Write($"[recede-open-surface] from=({sx},{sy}) goal=({gx},{gy}) cost={cost}");
                 return open;
             }
-            var field = BuildField(gx, gy, sx, sy, false, directed, miningTool, dry: dry);
+            var field = BuildField(gx, gy, sx, sy, false, directed, miningTool, dry: dry, control: control);
             if (field.Count == 1 || field.ContainsKey((sx, sy))) return field;
             if (System.Math.Abs(gx - sx) + System.Math.Abs(gy - sy) < 384)
-                field = BuildField(gx, gy, sx, sy, true, true, miningTool, 120, dry);
+                field = BuildField(gx, gy, sx, sy, true, true, miningTool, 120, dry, control: control);
             if (!field.ContainsKey((sx, sy)))
-                field = BuildField(gx, gy, sx, sy, true, true, miningTool, dry: dry);
+                field = BuildField(gx, gy, sx, sy, true, true, miningTool, dry: dry, control: control);
             return field;
         }
 
@@ -345,8 +394,10 @@ namespace TerraBlind
             => BuildField(gx, gy, sx, sy, bigMargin, stopAtStart, ReadMiningTool());
 
         static Dictionary<(int, int), int> BuildField(int gx, int gy, int sx, int sy, bool bigMargin, bool stopAtStart,
-            (int power, float swingFrames) miningTool, int maxMargin = FieldMargin, bool dry = false, int startFrontierAllowance = 0)
+            (int power, float swingFrames) miningTool, int maxMargin = FieldMargin, bool dry = false, int startFrontierAllowance = 0,
+            AgentControlPolicy control = null)
         {
+            control ??= AgentTools.Control;
             // 只按【当前这把镐】给挖掘定价:一律按能挖算,线会直接穿过神庙(Picksaw 之前挖不动),
             // 边全被拒,只剩回头路,循环。
             // 边距按段长缩放:固定 120 时相隔 10 格的两个宝藏也要 flood 250x250,串起来就是好几秒。
@@ -424,7 +475,7 @@ namespace TerraBlind
                     long stepStarted = System.Diagnostics.Stopwatch.GetTimestamp();
                     if (!cellPrepared)
                     {
-                        cellCost = PrepareStepCost(cx, cy, miningTool, mineFrames);
+                        cellCost = PrepareStepCost(cx, cy, miningTool, mineFrames, control);
                         cellPrepared = true;
                     }
                     int sc = StepCost(cx, cy, nx, ny, cellCost);
@@ -703,13 +754,15 @@ namespace TerraBlind
         }
 
         static (int fixedCost, int digFrames, int extraDigFrames) PrepareStepCost(
-            int cx, int cy, (int power, float swingFrames) miningTool, System.Func<int, int, int> mineFrames = null)
+            int cx, int cy, (int power, float swingFrames) miningTool, System.Func<int, int, int> mineFrames = null,
+            AgentControlPolicy control = null)
         {
             for (int row = 0; row < 3; row++)
             {
-                if (AgentTools.Control.ForbiddenAt(ControlBehavior.Navigation, cx, cy - row)) return (Impassable, 0, 0);
-                if (AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, cx, cy - row)
+                if (control.ForbiddenAt(ControlBehavior.Navigation, cx, cy - row)) return (Impassable, 0, 0);
+                if (control.ForbiddenAt(ControlBehavior.Mining, cx, cy - row)
                     && SolidAnyShape(cx, cy - row)) return (Impassable, 0, 0);
+            control ??= AgentTools.Control;
             }
             // 岩浆=重开,所以是【真禁行】不是"贵"。以前记的是有限高价,绕路一贵线就直接从岩浆里穿过去。
             // 而且人有 3 格高:只看脚下那格,贴着岩浆面走(头胸泡在里面)照样算干燥。
@@ -749,8 +802,8 @@ namespace TerraBlind
             }
             if (digFrames > 0 || !ColumnOpen(cx - 1, cy) && !ColumnOpen(cx + 1, cy))
             {
-                int sideFrames = System.Math.Min(ColumnMiningFrames(cx - 1, cy, miningTool, mineFrames),
-                    ColumnMiningFrames(cx + 1, cy, miningTool, mineFrames));
+                int sideFrames = System.Math.Min(ColumnMiningFrames(cx - 1, cy, miningTool, mineFrames, control),
+                    ColumnMiningFrames(cx + 1, cy, miningTool, mineFrames, control));
                 if (digFrames > 0) return (-1, digFrames, sideFrames);
                 if (sideFrames < DigTable.Unmineable) return (-1, sideFrames, 0);
                 if (!CellKind.Stands(cx, cy)) return (Impassable, 0, 0);
@@ -862,14 +915,15 @@ namespace TerraBlind
         static bool ColumnOpen(int c, int cy)
             => !PathPlanner.IsBlockPublic(c, cy) && !SolidAnyShape(c, cy - 1) && !SolidAnyShape(c, cy - 2);
 
-        static int ColumnMiningFrames(int c, int cy, (int power, float swingFrames) miningTool, System.Func<int, int, int> mineFrames)
+        static int ColumnMiningFrames(int c, int cy, (int power, float swingFrames) miningTool,
+            System.Func<int, int, int> mineFrames, AgentControlPolicy control)
         {
             int total = 0;
             for (int r = 0; r < 3; r++)
             {
                 int y = cy - r;
                 if (!SolidAnyShape(c, y)) continue;
-                if (AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, c, y)) return DigTable.Unmineable;
+                if (control.ForbiddenAt(ControlBehavior.Mining, c, y)) return DigTable.Unmineable;
                 int frames = mineFrames?.Invoke(c, y)
                     ?? DigTable.NominalMineFrames(c, y, miningTool.power, miningTool.swingFrames);
                 if (frames >= DigTable.Unmineable) return DigTable.Unmineable;
@@ -1009,6 +1063,11 @@ namespace TerraBlind
     // 而它只在铺完桥那一处作废 -- 于是"必须 /build 一次才正常"
     public class MazeWandSystem : Terraria.ModLoader.ModSystem
     {
-        public override void OnWorldUnload() => MazeWand.InvalidateField();
+        public override void PostUpdateEverything() => MazeWand.ExpireInitialFields();
+        public override void OnWorldUnload()
+        {
+            MazeWand.ClearInitialFields();
+            MazeWand.InvalidateField();
+        }
     }
 }

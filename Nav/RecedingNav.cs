@@ -174,12 +174,19 @@ namespace TerraBlind
             var miningTool = MazeWand.ReadMiningTool();
             bool preferOpenSurface = PrefersOpenSurface(sy, gy);
             long queuedAt = System.Diagnostics.Stopwatch.GetTimestamp();
-            fieldJob = System.Threading.Tasks.Task.Run(() =>
+            var shared = MazeWand.ShareInitialField(gx, gy, sx, sy, miningTool, dry, preferOpenSurface);
+            var world = Main.ActiveWorldFileData;
+            long revision = AgentTools.Control.Revision;
+            fieldJob = System.Threading.Tasks.Task.Run(async () =>
             {
                 long startedAt = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
-                    var field = MazeWand.GetField(gx, gy, sx, sy, miningTool, dry, preferOpenSurface);
+                    var field = shared == null ? null : await shared;
+                    if (generation != _fieldGeneration || !ReferenceEquals(world, Main.ActiveWorldFileData)) return false;
+                    field = field != null && revision == AgentTools.Control.Revision && MazeWand.CanShareInitialField()
+                        ? MazeWand.StoreInitialField(gx, gy, field)
+                        : MazeWand.GetField(gx, gy, sx, sy, miningTool, dry, preferOpenSurface);
                     if (generation == _fieldGeneration) RecedingVis.SetField(gx, gy, field);
                     return true;
                 }
