@@ -11,6 +11,14 @@ namespace Terraria.Utilities
     public struct FastRandom { public FastRandom(ulong seed) { } }
 }
 
+namespace Terraria.Localization
+{
+    public static class Language
+    {
+        public static System.Globalization.CultureInfo ActiveCulture { get; set; } = new("en-US");
+    }
+}
+
 namespace Terraria.Graphics.Light
 {
     public class TileLightScanner

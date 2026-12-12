@@ -310,6 +310,14 @@ internal static class AgentModelOutput
         }
         var brief = (JsonObject)report.DeepClone();
         brief.Remove("trace");
+        if (brief["value"] is JsonObject value && value["status"]?.ToString() == "yield"
+            && value["wake"] is JsonObject wake && wake["event"] is JsonObject primary
+            && wake["events"] is JsonArray events)
+        {
+            for (int i = events.Count - 1; i >= 0; i--)
+                if (JsonNode.DeepEquals(primary, events[i])) events.RemoveAt(i);
+            if (events.Count == 0) wake.Remove("events");
+        }
         FoldPlanSources(brief["task_plan"]);
         if (report["tool_counts"] is JsonObject counts && counts["get_state"] == null
             && (counts["task_plan"] != null || counts["task_plan_patch"] != null))

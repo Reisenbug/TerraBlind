@@ -538,6 +538,22 @@ static class CodexTests
             (_, _, _) => Task.FromResult(report.ToJsonString()), _ => Task.CompletedTask, default);
         Check(JsonNode.DeepEquals(internalResult["value"], report["trace"]),
             "wire report optimization altered results available inside JavaScript");
+        var review = JsonNode.Parse("""
+            {"trace":[],"value":{"status":"yield","wake":{"continue_action":"walk-1",
+              "event":{"kind":"review","evidence":{"health":240}},
+              "events":[{"kind":"review","evidence":{"health":240}},{"kind":"review","evidence":{"health":260}}]}}}
+            """);
+        var compactReview = AgentModelOutput.Project("run_script", review);
+        var wake = compactReview["value"]["wake"];
+        Check(wake["continue_action"].ToString() == "walk-1"
+            && JsonNode.DeepEquals(wake["event"], review["value"]["wake"]["event"])
+            && wake["events"].AsArray().Count == 1
+            && JsonNode.DeepEquals(wake["events"][0], review["value"]["wake"]["events"][1])
+            && JsonNode.DeepEquals(AgentModelOutput.Read(compactReview["report_id"].ToString()), review),
+            "model review lost evidence, an additional event, or the in-flight action");
+        review["value"]["wake"]["events"].AsArray().RemoveAt(1);
+        Check(AgentModelOutput.Project("run_script", review)["value"]["wake"]["events"] == null,
+            "review still sent a redundant event list");
         var plan = JsonNode.Parse("""
             {"goal":"collect","mode":"dag","revision":2,"status":"active","steps":[
              {"id":"walk","status":"active","depends_on":[],"script":"move()","on_failure":"repair()",
