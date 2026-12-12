@@ -1120,17 +1120,23 @@ public sealed partial class BehaviorTrial : ModSystem
         {
             if (objective != null)
             {
+                var library = new ScriptLibrary(programs);
+                Dictionary<string, int> Revisions() => library.Callable()
+                    .Where(entry => entry["revision"].GetValue<int>() > 0)
+                    .ToDictionary(entry => entry["name"].GetValue<string>(), entry => entry["revision"].GetValue<int>());
+                var initial = Revisions();
+                KeyValuePair<string, int>[] changed = Array.Empty<KeyValuePair<string, int>>();
                 await OnMain(() => { NativeAgent.Submit(objective); return true; });
                 while (!route.IsCancellationRequested)
                 {
+                    string status = await OnMain(() => NativeAgent.Status);
+                    changed = Revisions().Where(entry => initial.GetValueOrDefault(entry.Key) != entry.Value).ToArray();
+                    if (status is "idle" or "failed" or "needs_repair" or "budgetLimited") break;
                     await Task.Delay(500);
-                    if (crossedTick >= 0 && Directory.Exists(programs)
-                        && Directory.EnumerateFiles(programs, "*.json").Any()) break;
-                    if (NativeAgent.Status is "failed" or "needs_repair" or "budgetLimited") break;
                 }
                 result = new JsonObject { ["agent_status"] = NativeAgent.Status,
-                    ["saved_programs"] = new JsonArray((Directory.Exists(programs) ? Directory.GetFiles(programs, "*.json")
-                        : Array.Empty<string>()).Select(path => (JsonNode)JsonValue.Create(Path.GetFileName(path))).ToArray()) };
+                    ["saved_programs"] = new JsonArray(changed.Select(entry => (JsonNode)new JsonObject
+                    { ["name"] = entry.Key, ["revision"] = entry.Value }).ToArray()) };
             }
             else if (program != null)
             {
