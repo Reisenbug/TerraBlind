@@ -432,12 +432,14 @@ public sealed class ControlTrial : ModSystem
         if (trial?.IsCompleted == true)
         {
             if (trial.IsFaulted) Console.WriteLine("CONTROL_TAKEOVER_FAILED " + trial.Exception.GetBaseException());
-            else Console.WriteLine("CONTROL_TAKEOVER_COMPLETE native_engine=true model_calls=0");
+            else Console.WriteLine(HostedRailCheck ? "HOSTED_FOLLOW_RAIL_COMPLETE native_engine=true decision=live"
+                : "CONTROL_TAKEOVER_COMPLETE native_engine=true model_calls=0");
             File.WriteAllText(Path.Combine(Main.SavePath, "agent-engine-result.json"),
                 new JsonObject { ["ok"] = !trial.IsFaulted, ["detail"] = trial.Exception?.GetBaseException().ToString() ?? "control takeover verified" }.ToJsonString());
             finished = true;
             if (HostedProjectileProbe.Enabled || Environment.GetEnvironmentVariable("TB_HOSTED_FOLLOW_DEFENSE") == "1"
-                || Environment.GetEnvironmentVariable("TB_HOSTED_FAST_RECOVERY") == "1")
+                || Environment.GetEnvironmentVariable("TB_HOSTED_FAST_RECOVERY") == "1"
+                || HostedRailCheck)
                 Main.instance.Exit();
         }
     }
@@ -2272,8 +2274,15 @@ public sealed class ControlTrial : ModSystem
         Console.WriteLine("BRIDGE_CLEARANCE_PASS model_calls=0 preserved_prefix=true continuous_span=true");
     }
 
+    static bool HostedRailCheck => Environment.GetEnvironmentVariable("TB_HOSTED_FOLLOW_RAIL") == "1";
+
     async Task CheckHostedBot()
     {
+        if (HostedRailCheck)
+        {
+            await CheckHostedFollowRail();
+            return;
+        }
         var site = await OnMain(() =>
         {
             Config.I.AgentEnabled = true;
@@ -2577,6 +2586,89 @@ public sealed class ControlTrial : ModSystem
                 "hosted bot failed to release the slot");
             return true;
         });
+    }
+
+    async Task CheckHostedFollowRail()
+    {
+        const int x = 4001, y = 751;
+        var asBot = typeof(HostedBot).GetMethod("RunAsActor",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic, null,
+            new[] { typeof(Player), typeof(Action) }, null);
+        var (human, bot) = await OnMain(() =>
+        {
+            Config.I.AgentEnabled = true;
+            Config.I.AgentFreezeWhileThinking = false;
+            Main.musicVolume = 0;
+            var human = Main.LocalPlayer;
+            Check(Main.tile[x + 3, y].TileType == TileID.MinecartTrack, "expected natural cave rail on the Demo world");
+            Check(HostedBot.Create(), "could not create hosted bot");
+            var bot = HostedBot.Player;
+            human.AddBuff(BuffID.Shine, 36000, quiet: true);
+            bot.AddBuff(BuffID.Shine, 36000, quiet: true);
+            void Position(Player player, int px)
+            {
+                player.position = new Vector2(px * 16 + 8 - player.width / 2f, (y + 1) * 16 - player.height);
+                player.velocity = Vector2.Zero;
+                player.fallStart = player.fallStart2 = y + 1;
+            }
+            Position(human, x + 22);
+            Position(bot, x);
+            return (human, bot);
+        });
+        using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        async Task<JsonObject> BotTool(string tool, JsonObject args)
+        {
+            var call = await OnMain(() =>
+            {
+                Task<string> pending = null;
+                asBot.Invoke(null, new object[] { bot, (Action)(() => pending = AgentTools.Execute(tool, args, cancel.Token)) });
+                return pending;
+            });
+            return JsonNode.Parse(await call).AsObject();
+        }
+        var library = new ScriptLibrary(Path.Combine(Main.SavePath, "TerraBlindAgent", "programs"));
+        int revision = library.Save("follow_rail_trial", "return tool('interact',{...input,track_mode:'boost'});", 0)["revision"].GetValue<int>();
+        var first = await BotTool("run_script", new() { ["code"] = $"return skill('follow_rail_trial',{revision},{{x:{x + 3},y:{y}}});" });
+        Check(first["value"]?["verified"]?.GetValue<bool>() == true, "failed to reproduce the initial rail boost: " + first["value"]);
+        await OnMain(() =>
+        {
+            bot.position.X = x * 16 + 8 - bot.width / 2f;
+            bot.position.Y = (y + 1) * 16 - bot.height;
+            bot.velocity = Vector2.Zero;
+            return true;
+        });
+        var skills = (JsonArray)typeof(ScriptLibrary).GetMethod("LearnedFollowSkills",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).Invoke(library, null);
+        Check(skills.Count == 1, "the hosted bot's verified skill was not discovered");
+        var policyInput = new JsonObject
+        {
+            ["instruction"] = "Follow me. I specifically want you to practice the rail boost along this clear track, then keep following me.",
+            ["skills"] = skills
+        };
+        await BotTool("task_policy", new() { ["operation"] = "set", ["expected_revision"] = 0,
+            ["code"] = "skill('learned_follow_travel',0," + policyInput.ToJsonString() + ");" });
+        var follow = await BotTool("follow_teammate", new());
+        string handle = follow["handle"]?.ToString();
+        Check(handle != null, "follow action did not start: " + follow);
+        var report = new JsonObject { ["follow"] = follow, ["initial"] = first["rail_boost_evidence"]?.DeepClone() };
+        JsonObject boost = null;
+        float farthest = bot.Center.X;
+        for (int frame = 0; frame < 300; frame += 6)
+        {
+            await DelayFrames(6);
+            var tick = (await BotTool("task_policy", new() { ["operation"] = "get" }))["last_tick"];
+            if (tick?["outcome"]?.ToString() == "rail_boost_observed") boost = tick.DeepClone().AsObject();
+            var center = await OnMain(() => bot.Center.X);
+            farthest = Math.Max(farthest, center);
+        }
+        var action = await BotTool("action_query", new() { ["handle"] = handle, ["wait_ms"] = 0 });
+        report["last_action"] = action;
+        report["boost"] = boost;
+        report["moved_pixels"] = farthest - (x * 16 + 8);
+        report["remaining_gap_pixels"] = Math.Abs(human.Center.X - bot.Center.X);
+        File.WriteAllText(Path.Combine(Main.SavePath,"follow-rail-report.json"), report.ToJsonString());
+        Check(boost != null && action["status"]?.ToString() == "running" && farthest > (x + 10) * 16,
+            "rail boost or continued following was not observed: " + report);
     }
 
     async Task CheckFollowDefense(Player human, Player bot)

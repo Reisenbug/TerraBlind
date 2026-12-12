@@ -2640,6 +2640,7 @@ public static partial class AgentTools
             ["x"] = leader.position.X, ["y"] = leader.position.Y,
             ["vx"] = leader.velocity.X, ["vy"] = leader.velocity.Y,
             ["dx"] = delta.X, ["dy"] = delta.Y, ["trace_revision"] = trailRevision,
+            ["within_follow_range"] = FollowTarget() is { } target && Reach.CanInteract(bot, target.X, target.Y),
             ["recent_hit"] = RecentTeammateHit(bot) is { } hit ? new JsonObject
             {
                 ["tick"] = hit.Tick, ["damage"] = hit.Damage, ["npc_index"] = hit.Attacker.whoAmI,
@@ -3556,6 +3557,7 @@ public static partial class AgentTools
         bool paused = false;
         bool construction = false;
         bool navigating = false;
+        bool following = false;
         Action restore = null;
         var previous = reactions.BeforeAction;
         reactions.BeforeAction = async (name, args, ct) =>
@@ -3577,6 +3579,15 @@ public static partial class AgentTools
                     return stale;
                 }
             }
+            if (!paused && pause != null && following && name == "interact" && Text(args, "track_mode") == "boost")
+            {
+                string skip = await NativeAgent.OnMain(() =>
+                    FollowTarget() is not { } target ? "teammate_trail_unavailable"
+                        : Reach.CanInteract(Main.LocalPlayer, target.X, target.Y) ? "follow_already_in_range"
+                        : !Reach.CanInteract(Main.LocalPlayer, Int(args, "x"), Int(args, "y")) ? "rail_anchor_out_of_reach"
+                        : null, ct);
+                if (skip != null) return new JsonObject { ["outcome"] = skip };
+            }
             if (changesRoute && !paused && pause != null) { await pause(ct); paused = true; }
             if (needsItem || construction && paused)
                 while (await NativeAgent.OnMain(() => !Main.LocalPlayer.dead
@@ -3590,6 +3601,7 @@ public static partial class AgentTools
             if (notice == null) return null;
             construction = notice["execution"]?["tool"]?.ToString() == "place_at";
             navigating = notice["execution"]?["tool"]?.ToString() == "nav_to";
+            following = navigating && notice["execution"]?["args"] is JsonObject route && Bool(route, "follow_teammate");
             if (NativeAgent.GoalState is JsonObject goal)
                 notice["goal"] = new JsonObject { ["status"] = goal["native"]?["status"]?.DeepClone(),
                     ["objective"] = goal["native"]?["objective"]?.DeepClone(),
@@ -3703,6 +3715,7 @@ public static partial class AgentTools
                                 "tick" => JsonValue.Create(Main.GameUpdateCount),
                                 "player" => CombatPlayer(player),
                                 "cover_candidates" => CoverCandidates(player),
+                                "rail_boost_targets" => RailBoostTargets(player),
                                 _ => throw new ArgumentException("未知combat_assess字段：" + field)
                             };
                         return observation;
@@ -6631,6 +6644,45 @@ public static partial class AgentTools
                         ["line_or_reach_passed"] = FightCoordinator.CanHitTarget(p, entry.item, n.Center, n.width / 2f) };
                     }).ToArray())
             }).ToArray()) };
+    }
+
+    internal static JsonArray RailBoostTargets(Player player)
+    {
+        var targets = new JsonArray();
+        if (player.dead || player.mount.Active || railBoost is { Result.Task.IsCompleted: false }) return targets;
+        var center = player.Center;
+        int cx = (int)(center.X / 16f), cy = (int)(center.Y / 16f);
+        var rails = new List<(int X, int Y, int Direction, float DistanceSquared)>();
+        for (int x = cx - Player.tileRangeX - 1; x <= cx + Player.tileRangeX; x++)
+        for (int y = cy - Player.tileRangeY - 1; y <= cy + Player.tileRangeY; y++)
+        {
+            if (!WorldGen.InWorld(x, y) || !Reach.CanInteract(player, x, y)) continue;
+            var tile = Main.tile[x, y];
+            if (!tile.HasUnactuatedTile || tile.TileType != TileID.MinecartTrack
+                || Control.ForbiddenAt(ControlBehavior.Navigation, x, y)) continue;
+            var delta = new Microsoft.Xna.Framework.Vector2(x * 16f + 8f, y * 16f + 8f) - center;
+            int direction = Math.Sign(delta.X);
+            if (direction != 0 && !player.Hitbox.Contains(x * 16 + 8, y * 16 + 8))
+                rails.Add((x, y, direction, delta.LengthSquared()));
+        }
+        var runs = new List<(int Y, int Start, int End)>();
+        foreach (var rail in rails.OrderBy(rail => rail.DistanceSquared))
+        {
+            var run = runs.FindIndex(run => run.Y == rail.Y && rail.X >= run.Start && rail.X <= run.End);
+            if (run < 0)
+            {
+                bool TrackAt(int x) => WorldGen.InWorld(x, rail.Y)
+                    && Main.tile[x, rail.Y].HasUnactuatedTile && Main.tile[x, rail.Y].TileType == TileID.MinecartTrack;
+                int start = rail.X, end = rail.X;
+                while (TrackAt(start - 1)) start--;
+                while (TrackAt(end + 1)) end++;
+                run = runs.Count;
+                runs.Add((rail.Y, start, end));
+            }
+            targets.Add(new JsonObject { ["x"] = rail.X, ["y"] = rail.Y, ["direction"] = rail.Direction,
+                ["run_start_x"] = runs[run].Start, ["run_end_x"] = runs[run].End });
+        }
+        return targets;
     }
 
     internal static JsonArray ReachableRailRoutes(Player player)

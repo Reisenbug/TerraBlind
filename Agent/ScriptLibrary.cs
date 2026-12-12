@@ -29,37 +29,47 @@ public sealed class ScriptLibrary
             "Consider a saved movement skill during follow navigation and keep following while the decision is pending.",
             """
             const {skills,instruction}=input;
-            let lastRequest=null, tried=null;
+            let lastRun=null,tried=null,lastRequest=null;
+            const sameRun=(a,b)=>a?.y===b.y&&a?.direction===b.direction
+              &&a?.run_start_x===b.run_start_x&&a?.run_end_x===b.run_end_x;
             on('tick',event=>{
               const destination=event.execution?.args;
-              if(event.execution?.tool!=='nav_to'||!destination?.follow_teammate)return {};
-              const movement=tool('combat_assess',{radius:8});
-              const p=movement.player;
+              const keepFollowing={handled:true};
+              if(event.execution?.tool!=='nav_to'||!destination?.follow_teammate){
+                lastRun=tried=null;
+                return keepFollowing;
+              }
               const teammate=tool('get_state',{fields:['teammate']}).teammate;
-              if(!p||!teammate)return {};
+              if(!teammate||teammate.within_follow_range){lastRun=tried=null;return keepFollowing;}
               const direction=Math.sign(teammate.dx);
-              const rail=movement.rail_routes?.find(r=>r.direction===direction);
-              if(!rail){tried=null;return {};}
+              const nearby=tool('combat_assess',{fields:['rail_boost_targets']});
+              const rails=nearby.rail_boost_targets?.filter(r=>r.direction===direction)??[];
+              const first=rails.find(candidate=>sameRun(lastRun,candidate))??rails[0];
+              const rail=first&&rails.filter(candidate=>sameRun(first,candidate)).at(-1);
+              lastRun=rail??null;
+              if(!rail){tried=null;return keepFollowing;}
               const trackSkill=skills.find(s=>s.effect==='rail_boost');
-              if(!trackSkill)return {};
-              const context=[teammate.id,rail.y,direction,trackSkill.name,trackSkill.revision].join(':');
-              if(context===tried)return {};
-              const x=rail.x+direction,y=rail.y;
+              if(!trackSkill)return keepFollowing;
+              const context=[teammate.id,rail.y,rail.run_start_x,rail.run_end_x,direction,trackSkill.name,trackSkill.revision].join(':');
+              if(context===tried)return keepFollowing;
+              const movement=tool('combat_assess',{radius:8});
+              const {x,y}=rail;
               const decision=tool('jev_judge',{channel:'learned_follow',context,interval_ms:2500,max_age_ms:3000,
-                state:{instruction,teammate,destination,player:p,rail:{...rail,anchor:{x,y}},
+                state:{instruction,teammate,destination,player:movement.player,rail,measured_boost:trackSkill.measured_boost,
                   fall_forecast:movement.fall_forecast,targets:movement.targets,projectiles:movement.projectiles},
                 questions:{movement:{type:'choice',
-                  instructions:'Which action makes this bot catch up sooner while respecting the player instruction? Use the observed route, gap, velocity, horizontal boost and risk. Choose follow if the boost does not offer a likely time advantage or would take the bot away from the route.',
-                  criteria:{follow:'Continue the existing navigation.',skill:'Use the saved rail boost on the reachable track ahead for horizontal momentum, then continue following.'}}}});
-              if(decision.status!=='ready'||decision.request_id===lastRequest)return {};
+                  instructions:'Judge this continuous rail run. The bot keeps moving while you judge and will select a still-reachable anchor in this run. Compare the current horizontal speed with the observed boost speeds in pixels per tick. Choose skill when the player explicitly asked to use the boost and reachable track is ahead with no observed hazard. Otherwise choose it when it is likely to save time at acceptable risk.',
+                  criteria:{follow:'Continue the existing navigation.',skill:'Use the saved rail boost on this rail run, then continue following.'}}}});
+              if(decision.status!=='ready'||decision.request_id===lastRequest
+                  ||!sameRun(decision.input_state?.rail,rail))return keepFollowing;
               lastRequest=decision.request_id;
               const choice=decision.result?.answers?.movement?.choice;
               print({decision:'learned_follow',skill:trackSkill.name,choice,anchor:{x,y},gap_tiles:teammate.dx/16});
-              if(choice!=='skill')return {};
+              if(choice!=='skill')return keepFollowing;
               tried=context;
               const receipt=skill(trackSkill.name,trackSkill.revision,{x,y});
               print({decision:'learned_follow',skill:trackSkill.name,receipt});
-              return {handled:true};
+              return {...keepFollowing,outcome:receipt?.outcome??receipt?.error};
             },{append:true});
             return {};
             """);
@@ -2278,11 +2288,16 @@ public sealed class ScriptLibrary
                 if (entry["runtime"] is not JsonArray versions) continue;
                 string hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
                     System.Text.Encoding.UTF8.GetBytes(entry["code"].ToString())));
-                if (!versions.Any(version => version["accepts_rail_anchor"]?.GetValue<bool>() == true
+                var verified = versions.FirstOrDefault(version => version["accepts_rail_anchor"]?.GetValue<bool>() == true
                     && version["revision"]?.ToString() == entry["revision"].ToString()
-                    && version["source_sha256"]?.ToString() == hash)) continue;
+                    && version["source_sha256"]?.ToString() == hash);
+                if (verified?["rail_boost_evidence"] is not JsonObject evidence) continue;
                 skills.Add(new JsonObject { ["name"] = entry["name"].DeepClone(), ["revision"] = entry["revision"].DeepClone(),
-                    ["effect"] = "rail_boost" });
+                    ["effect"] = "rail_boost", ["measured_boost"] = new JsonObject
+                    {
+                        ["vx_before"] = evidence["vx_before"]?.DeepClone(),
+                        ["vx_after"] = evidence["vx_after"]?.DeepClone()
+                    } });
             }
             return skills;
         }

@@ -234,6 +234,13 @@ public sealed class ScriptDecisionChannels
             basis = $"Reachable target · estimated {dps} DPS after defense";
             basisZh = $"可命中目标 · 扣除防御后预计 {dps} DPS";
         }
+        else if (channel == "learned_follow")
+        {
+            description = choice == "skill" ? "Use rail boost, then follow" : "Keep following";
+            descriptionZh = choice == "skill" ? "用铁轨加速，再继续跟随" : "继续跟随";
+            basis = "Track ahead, teammate distance and measured boost speed";
+            basisZh = "依据前方轨道、队友距离与实测加速速度";
+        }
         else if (channel == "combat")
         {
             if (Find(state["covers"], "id", choice) is { } cover)
