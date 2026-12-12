@@ -28,7 +28,7 @@ internal static class OpportunitySurvey
     static readonly ConditionalWeakTable<Player, Cache> surveys = new();
     static readonly Point[] Neighbors = { new(1, 0), new(0, 1), new(-1, 0), new(0, -1) };
     static readonly int[] ExposedGemTypes = { ItemID.Amethyst, ItemID.Topaz, ItemID.Sapphire,
-        ItemID.Emerald, ItemID.Ruby, ItemID.Diamond };
+        ItemID.Emerald, ItemID.Ruby, ItemID.Diamond, ItemID.Amber };
 
     sealed class Cache
     {
@@ -279,8 +279,9 @@ internal static class OpportunitySurvey
                 || type >= TileID.Count && Main.IsTileSpelunkable(x, y) => "resource",
             _ => null
         };
-        if (type == TileID.ExposedGems && TileObjectData.GetTileStyle(tile) is var gemStyle
-            && (uint)gemStyle < ExposedGemTypes.Length) itemType = ExposedGemTypes[gemStyle];
+        if (type == TileID.ExposedGems && tile.TileFrameX >= 0
+            && tile.TileFrameX / 18 is var gemStyle && (uint)gemStyle < ExposedGemTypes.Length)
+            itemType = ExposedGemTypes[gemStyle];
         if (itemType == null && kind == "resource" && type >= TileID.Count)
         {
             int drop = TileLoader.GetItemDropFromTypeAndStyle(type, TileObjectData.GetTileStyle(tile));
