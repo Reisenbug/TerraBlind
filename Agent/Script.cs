@@ -562,6 +562,7 @@ public static class AgentScript
         var logTruncations = new JsonArray();
         var toolCounts = new JsonObject();
         var skillCalls = new JsonArray();
+        JsonObject observedRailBoost = null;
         var skills = (programs ?? new JsonArray()).ToDictionary(p => p["name"].ToString(), p => p.AsObject());
         int calls = 0;
         int mainCalls = 0, handlerCalls = 0, reactionCount = 0;
@@ -607,6 +608,7 @@ public static class AgentScript
             };
             if (omittedOutputChars.HasValue) result["output_limit"] = new JsonObject
                 { ["characters"] = omittedOutputChars.Value, ["limit"] = 16000, ["body_completed"] = true, ["value_omitted"] = true };
+            if (observedRailBoost != null) result["rail_boost_evidence"] = observedRailBoost;
             progress?.End(result);
             if (progress != null) result["workflow"] = progress.Summary();
             onResult?.Invoke(result);
@@ -708,6 +710,18 @@ public static class AgentScript
                     catch (System.Text.Json.JsonException) { }
                     if (toolResult != null)
                     {
+                        if (name == "interact" && args["track_mode"]?.ToString() == "boost"
+                            && toolResult["outcome"]?.ToString() == "rail_boost_observed"
+                            && toolResult["verified"]?.GetValue<bool>() == true)
+                        {
+                            var evidence = new JsonObject { ["x"] = args["x"]?.DeepClone(), ["y"] = args["y"]?.DeepClone() };
+                            foreach (string field in new[] { "interact_tick", "jump_tick", "vx_before", "vx_after" })
+                                evidence[field] = toolResult[field]?.DeepClone();
+                            if (!reactions.Handling) observedRailBoost = evidence;
+                            foreach (var call in skillCalls.Where(call => call["status"]?.ToString() == "running"
+                                && call["reaction"].GetValue<bool>() == reactions.Handling))
+                                call["rail_boost_evidence"] = evidence.DeepClone();
+                        }
                         if (!reactions.Handling && name == "get_state"
                             && toolResult["permanent_max_health"] is JsonValue healthValue
                             && healthValue.TryGetValue<int>(out int health))
@@ -793,7 +807,8 @@ public static class AgentScript
                     var record = new JsonObject { ["name"] = name, ["revision"] = revision,
                         ["source_sha256"] = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
                             System.Text.Encoding.UTF8.GetBytes(executedCode))),
-                        ["key"] = key, ["status"] = "running", ["started_ms"] = clock.ElapsedMilliseconds, ["tool_calls_before"] = calls };
+                        ["key"] = key, ["status"] = "running", ["reaction"] = reactions.Handling,
+                        ["started_ms"] = clock.ElapsedMilliseconds, ["tool_calls_before"] = calls };
                     if (input.Length <= 8000) record["input"] = JsonNode.Parse(input);
                     else record["input_omitted_chars"] = input.Length;
                     skillCalls.Add(record);

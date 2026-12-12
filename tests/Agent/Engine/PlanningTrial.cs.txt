@@ -3837,6 +3837,7 @@ public sealed class AsciiTerrainTrial : ModSystem
             NativeAgent.Stop(); AgentTools.NewTask(); Halt.All(); Manual.On = false; Concessions.Enabled = false;
             Combat.Enabled = Dodge.Enabled = false; Main.musicVolume = 0;
             var p = Main.LocalPlayer;
+            p.AddBuff(BuffID.Shine, 60 * 60 * 3);
             p.RemoveAllGrapplingHooks(); p.mount.Dismount(p);
             foreach (var item in p.inventory.Concat(p.armor).Concat(p.miscEquips)) item.TurnToAir();
             if (grapple) p.miscEquips[4].SetDefaults(ItemID.GrapplingHook);
@@ -3858,9 +3859,27 @@ public sealed class AsciiTerrainTrial : ModSystem
             await Reset(false);
             await Measure("cart", () => Skill("minecart_travel", new JsonObject
             { ["x"] = rail.X + 6, ["y"] = rail.Y, ["mode"] = "ride", ["direction"] = 1, ["ride_tiles"] = railDistance }));
+            var library = new ScriptLibrary(Path.Combine(Main.SavePath, "TerraBlindAgent", "programs"));
+            const string learnedSkill = "cave_travel_boost";
+            var saved = library.Save(learnedSkill, "return skill('minecart_travel',0,{...input,mode:'boost'});",
+                library.Get(learnedSkill)["revision"].GetValue<int>());
+            int revision = saved["revision"].GetValue<int>();
+            Task<JsonObject> BoostAt(int x) => Tool("run_script", new JsonObject
+            {
+                ["code"] = $"return skill('{learnedSkill}',{revision},{{x:{x},y:{rail.Y}}});",
+                ["timeout_ms"] = 15000
+            });
             await Reset(false);
-            await Measure("rail_boost", () => Skill("minecart_travel", new JsonObject
-            { ["x"] = rail.X + 6, ["y"] = rail.Y, ["mode"] = "boost" }));
+            await Measure("rail_boost", () => BoostAt(rail.X + 6));
+            var loggedSkill = library.Get(learnedSkill)["runtime"]?.AsArray()
+                .FirstOrDefault(version => version["revision"].GetValue<int>() == revision);
+            report["learned_rail_boost"] = loggedSkill?["rail_boost_evidence"]?.DeepClone();
+            await Reset(false);
+            await Measure("rail_boost_reuse", () => BoostAt(rail.X + 5));
+            report["learned_rail_boost_verified"] =
+                report["rail_boost"]?["receipt"]?["value"]?["outcome"]?.ToString() == "rail_boost_observed"
+                && loggedSkill?["accepts_rail_anchor"]?.GetValue<bool>() == true
+                && report["rail_boost_reuse"]?["receipt"]?["value"]?["outcome"]?.ToString() == "rail_boost_observed";
             await Reset(true);
             for (int attempt = 0; attempt < 45; attempt++)
             {
@@ -3882,7 +3901,7 @@ public sealed class AsciiTerrainTrial : ModSystem
                 await Measure("grapple", () => Skill("grapple_move", new JsonObject
                 { ["x"] = anchor["x"].DeepClone(), ["y"] = anchor["y"].DeepClone() }));
             report["ok"] = report["cart"]?["receipt"]?["value"]?["verified"]?.GetValue<bool>() == true
-                && report["rail_boost"]?["receipt"]?["value"]?["outcome"]?.ToString() == "rail_boost_observed"
+                && report["learned_rail_boost_verified"].GetValue<bool>()
                 && report["grapple"]?["receipt"]?["value"]?["verified"]?.GetValue<bool>() == true;
             Save(); return report.ToJsonString();
         }

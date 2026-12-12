@@ -2274,10 +2274,13 @@ public sealed class ScriptLibrary
             if (!Directory.Exists(directory)) return skills;
             foreach (string file in Directory.EnumerateFiles(directory, "*.json").OrderBy(path => path, StringComparer.Ordinal))
             {
-                var entry = Get(Path.GetFileNameWithoutExtension(file), includeRuntime: false);
-                string source = entry["code"]?.ToString() ?? "";
-                if (!System.Text.RegularExpressions.Regex.IsMatch(source,
-                    """\btool\s*\(\s*['"]interact['"]\s*,\s*\{[^}]*\btrack_mode\s*:\s*['"]boost['"]""")) continue;
+                var entry = Get(Path.GetFileNameWithoutExtension(file));
+                if (entry["runtime"] is not JsonArray versions) continue;
+                string hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                    System.Text.Encoding.UTF8.GetBytes(entry["code"].ToString())));
+                if (!versions.Any(version => version["accepts_rail_anchor"]?.GetValue<bool>() == true
+                    && version["revision"]?.ToString() == entry["revision"].ToString()
+                    && version["source_sha256"]?.ToString() == hash)) continue;
                 skills.Add(new JsonObject { ["name"] = entry["name"].DeepClone(), ["revision"] = entry["revision"].DeepClone(),
                     ["effect"] = "rail_boost" });
             }
@@ -2309,6 +2312,14 @@ public sealed class ScriptLibrary
                     version["calls"] = version["calls"].GetValue<int>() + 1;
                     string status = call["status"].ToString();
                     if (status is "returned" or "interrupted") version[status] = version[status].GetValue<int>() + 1;
+                    if (status == "returned" && call["rail_boost_evidence"] is JsonObject evidence)
+                    {
+                        version["rail_boost_evidence"] = evidence.DeepClone();
+                        if (call["input"] is JsonObject input && input.Count == 2
+                            && input["x"] != null && input["y"] != null
+                            && JsonNode.DeepEquals(input["x"], evidence["x"]) && JsonNode.DeepEquals(input["y"], evidence["y"]))
+                            version["accepts_rail_anchor"] = true;
+                    }
                     if (call["result"]?["status"]?.ToString() == "needs_review")
                         version["review_returns"] = version["review_returns"].GetValue<int>() + 1;
                     if (call["last_failure"] != null)

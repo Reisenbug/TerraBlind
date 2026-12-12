@@ -193,8 +193,23 @@ static class Tests
         try
         {
             var library = new ScriptLibrary(directory.FullName);
-            library.Save("demonstrated_slide", "return tool('interact',{x:input.x,y:input.y,track_mode:'boost'});", 0);
-            library.Save("unrelated_program", "return tool('get_state',{});", 0);
+            library.Save("demonstrated_slide", "return tool('interact',{...input,track_mode:'boost'});", 0);
+            library.Save("unrun_boost", "return tool('interact',{x:input.x,y:input.y,track_mode:'boost'});", 0);
+            library.Save("fabricated_boost", "return {verified:true,outcome:'rail_boost_observed'};", 0);
+            Check(library.LearnedFollowSkills().Count == 0, "saved source must not qualify before an observed boost");
+            var recorded = await AgentScript.Run("""
+                skill('fabricated_boost',1,{});
+                return skill('demonstrated_slide',1,{x:32,y:59});
+                """, 5, (_, _) => { }, (name, invocation, _) =>
+                {
+                    Check(name == "interact" && invocation["track_mode"]?.ToString() == "boost",
+                        "only the actual boost should invoke the native tool");
+                    return Task.FromResult("""
+                        {"verified":true,"outcome":"rail_boost_observed","interact_tick":102,"jump_tick":106,"vx_before":1,"vx_after":6}
+                        """);
+                }, _ => Task.CompletedTask, default, programs: library.Callable(),
+                onResult: report => library.RecordCalls(report["skill_calls"].AsArray(), "test-world"));
+            Check(recorded["ok"].GetValue<bool>(), "skill did not run: " + recorded);
             var skills = library.LearnedFollowSkills();
             Check(skills.Count == 1 && skills[0]["name"]?.ToString() == "demonstrated_slide",
                 "the observed effect must select a saved skill independently of its name");
@@ -216,7 +231,9 @@ static class Tests
                             await AgentScript.CurrentReactions.Value.Dispatch(tick, token);
                             return """{"done":true}""";
                         case "combat_assess":
-                            return """{"player":{"hp":100},"rail_routes":[{"x":29,"y":60,"direction":1,"ride_tiles":12}]}""";
+                            return invocation["fields"] != null
+                                ? """{"rail_boost_targets":[{"x":30,"y":60,"direction":1}]}"""
+                                : """{"player":{"hp":100},"rail_routes":[{"x":29,"y":60,"direction":1,"ride_tiles":12}]}""";
                         case "get_state":
                             return """{"teammate":{"id":1,"dx":224,"dy":0}}""";
                         case "jev_judge":
@@ -236,7 +253,9 @@ static class Tests
                 Check(result["ok"].GetValue<bool>() && uses == (choice == "skill" ? 1 : 0),
                     "learned movement must execute only after selection, once per opportunity: " + result);
             }
-            Console.WriteLine("PASS: learned follow movement keeps navigation pending and uses a saved skill only when selected");
+            library.Save("demonstrated_slide", "return tool('interact',input);", 1);
+            Check(library.LearnedFollowSkills().Count == 0, "a revised skill must earn new evidence");
+            Console.WriteLine("PASS: only the verified skill revision is reused, and navigation continues while Decision is pending");
         }
         finally { directory.Delete(recursive: true); }
     }

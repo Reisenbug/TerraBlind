@@ -3946,6 +3946,8 @@ public static partial class AgentTools
                             ["status"] = report["ok"]?.GetValue<bool>() == true ? "returned" : "interrupted",
                             ["elapsed_ms"] = report["elapsed_ms"].DeepClone(), ["tool_calls"] = report["tool_calls"].DeepClone(),
                             ["result"] = new JsonObject { ["error"] = report["error"]?.DeepClone() } };
+                        if (report["rail_boost_evidence"] is JsonObject evidence)
+                            record["rail_boost_evidence"] = evidence.DeepClone();
                         foreach (string field in new[] { "status", "reason", "error", "outcome" })
                             if (report["value"] is JsonObject returned && returned[field] is JsonValue v && v.TryGetValue<string>(out string text))
                                 record["result"][field] = text[..Math.Min(text.Length, 192)];
