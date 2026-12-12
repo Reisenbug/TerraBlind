@@ -279,11 +279,9 @@ public sealed class CombatForecast : ModSystem
 
     internal static async Task<JsonObject> PreviewMovement(JsonObject args, CancellationToken token)
     {
-        if (args["branches"] is not JsonArray { Count: >= 1 and <= 8 } branches
-            || branches.Any(b => b is not JsonArray { Count: >= 1 and <= 90 } sequence
-                || sequence.Any(k => k is not JsonValue key || !key.TryGetValue<int>(out int mask)
-                    || mask is < 0 or > 31 || (mask & 3) == 3 || (mask & 24) == 24)))
-            throw new ArgumentException("movement_preview requires 1 to 8 branches of 1 to 90 movement masks.");
+        if (args["branches"] is not JsonArray { Count: >= 1 and <= 8 } branches)
+            throw new ArgumentException("movement_preview requires 1 to 8 branches.");
+        var sequences = branches.Select(ExpandMovementSequence).ToArray();
         var platforms = new HashSet<Point>();
         if (args["platforms"] is { } proposal)
         {
@@ -300,8 +298,8 @@ public sealed class CombatForecast : ModSystem
         var request = new JsonObject
         {
             ["command"] = "combat_replays",
-            ["branches"] = new JsonArray(branches.Select((inputs, index) => (JsonNode)new JsonObject
-                { ["id"] = index, ["controls"] = inputs.DeepClone() }).ToArray())
+            ["branches"] = new JsonArray(sequences.Select((inputs, index) => (JsonNode)new JsonObject
+                { ["id"] = index, ["controls"] = inputs }).ToArray())
         };
         var captured = await NativeAgent.OnMain(() =>
         {
@@ -333,7 +331,7 @@ public sealed class CombatForecast : ModSystem
                 }
                 request["snapshot"] = snapshot;
                 var start = VanillaPrediction.Observe(player, false);
-                var shots = CapturePreviewProjectiles(player, area, branches.Max(branch => branch.AsArray().Count));
+                var shots = CapturePreviewProjectiles(player, area, sequences.Max(sequence => sequence.Count));
                 return (Work: VanillaNavigationDemo.Instance.Observe(request, token), Start: start,
                     Tick: Main.GameUpdateCount, Width: player.width, Height: player.height, Shots: shots, Reason: (string)null);
             }
@@ -389,6 +387,31 @@ public sealed class CombatForecast : ModSystem
             ["start"] = Sample(captured.Start, 0), ["gravity_direction"] = gravity,
             ["assumed_platforms"] = args["platforms"]?.DeepClone(),
             ["observed_projectiles"] = captured.Shots.Length, ["branches"] = previews, ["worker_ms"] = result["total_ms"]?.DeepClone() };
+    }
+
+    static JsonArray ExpandMovementSequence(JsonNode branch)
+    {
+        if (branch is not JsonArray { Count: >= 1 and <= 90 } sequence)
+            throw new ArgumentException("Each movement branch requires 1 to 90 ticks.");
+        var controls = new JsonArray();
+        foreach (var step in sequence)
+        {
+            var key = step;
+            int frames = 1;
+            if (step is JsonArray { Count: 2 } span)
+            {
+                key = span[0];
+                if (span[1] is not JsonValue length || !length.TryGetValue<int>(out frames) || frames < 1)
+                    throw new ArgumentException("Movement spans require a positive integer frame count.");
+            }
+            if (key is not JsonValue value || !value.TryGetValue<int>(out int mask)
+                || mask is < 0 or > 31 || (mask & 3) == 3 || (mask & 24) == 24)
+                throw new ArgumentException("Invalid movement mask.");
+            if (frames > 90 - controls.Count)
+                throw new ArgumentException("Each movement branch requires 1 to 90 ticks.");
+            for (int i = 0; i < frames; i++) controls.Add(mask);
+        }
+        return controls;
     }
 
     static PreviewProjectile[] CapturePreviewProjectiles(Player player, Rectangle tileArea, int horizon)

@@ -316,12 +316,15 @@ public static class AgentScript
         tools.Add(new JsonObject { ["type"] = "function", ["function"] = new JsonObject
         {
             ["name"] = "movement_preview",
-            ["description"] = "Read-only native physics preview of up to eight movement sequences from the same live state. Batch alternatives that share terrain so they use one snapshot. One mask per tick: 1 left, 2 right, 4 jump, 8 up, 16 down, 0 release; add values to combine keys and use the same keys in act. Results follow input order, with apex, first touchdown and end in world pixels. Optional platforms:[[x,y],...] compares movement assuming flat platforms already exist in those empty world cells, without changing the live world. Verify reach, support and actual placement separately. first_projectile_overlap estimates contact at constant velocity; it ignores projectile AI, terrain collision, future shots and player immunity. Null only means no overlap under that estimate. outcome reports the terrain replay independently. Check observed_tick and verify real motion with act.",
+            ["description"] = "Read-only native physics preview of up to eight movement sequences from the same live state. Batch alternatives that share terrain. A branch is at most 90 ticks. An entry is a mask for one tick or [mask,ticks] to hold it; [[6,12],[4,18],[0,35]] holds right+jump, then jump, then releases. Masks: 1 left, 2 right, 4 jump, 8 up, 16 down, 0 release; add values to combine keys. The spans map directly to act steps with until.frames. Results follow input order, with apex, first touchdown and end in world pixels. Optional platforms:[[x,y],...] assumes flat platforms in empty world cells without editing the world. Verify reach, support and actual placement separately. first_projectile_overlap estimates contact at constant velocity; it ignores projectile AI, terrain collision, future shots and player immunity. Null only means no overlap under that estimate. Check observed_tick and verify real motion with act.",
             ["parameters"] = new JsonObject { ["type"] = "object", ["required"] = new JsonArray("branches"), ["properties"] = new JsonObject
             {
                 ["branches"] = new JsonObject { ["type"] = "array", ["minItems"] = 1, ["maxItems"] = 8, ["items"] =
                     new JsonObject { ["type"] = "array", ["minItems"] = 1, ["maxItems"] = 90, ["items"] =
-                        new JsonObject { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = 31 } } },
+                        new JsonObject { ["anyOf"] = new JsonArray(
+                            new JsonObject { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = 31 },
+                            new JsonObject { ["type"] = "array", ["minItems"] = 2, ["maxItems"] = 2,
+                                ["items"] = new JsonObject { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = 90 } }) } } },
                 ["platforms"] = new JsonObject { ["type"] = "array", ["maxItems"] = 8, ["items"] =
                     new JsonObject { ["type"] = "array", ["minItems"] = 2, ["maxItems"] = 2,
                         ["items"] = new JsonObject { ["type"] = "integer" } } }

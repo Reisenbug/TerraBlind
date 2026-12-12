@@ -1570,10 +1570,13 @@ public sealed partial class BehaviorTrial : ModSystem
         {
             var alternatives = Enumerable.Range(5, 8).Select(frames => new JsonArray(Enumerable.Range(0, 62)
                 .Select(i => (JsonNode)JsonValue.Create((i < frames ? 2 : 0) | (i < held ? 4 : 0))).ToArray())).ToArray();
+            var spans = Enumerable.Range(5, 8).Select(frames => new JsonArray(
+                new JsonArray(6, frames), new JsonArray(4, held - frames), 0, new JsonArray(0, 61 - held))).ToArray();
             JsonObject Request(IEnumerable<JsonArray> moves) => new()
                 { ["branches"] = new JsonArray(moves.Select(move => move.DeepClone()).ToArray()) };
             var batchClock = Stopwatch.StartNew();
-            var single = await Call("movement_preview", Request(alternatives));
+            var compact = Request(spans);
+            var single = await Call("movement_preview", compact);
             double singleMs = batchClock.Elapsed.TotalMilliseconds;
             batchClock.Restart();
             var first = await Call("movement_preview", Request(alternatives.Take(4)));
@@ -1583,7 +1586,14 @@ public sealed partial class BehaviorTrial : ModSystem
                 .Select(branch => branch.DeepClone()).ToArray());
             if (single["branches"] is not JsonArray { Count: 8 } || !JsonNode.DeepEquals(single["branches"], split))
                 throw new InvalidOperationException("batch preview did not preserve all eight ordered movement results: " + single);
-            batchCheck = new JsonObject { ["branches"] = 8, ["batched_ms"] = singleMs, ["split_ms"] = splitMs };
+            foreach (var invalid in new[] { new JsonArray(6, 1, 2), new JsonArray(6, 0), new JsonArray(6, 91), new JsonArray(3, 1) })
+            {
+                var rejected = await Call("movement_preview", Request(new[] { new JsonArray(invalid) }));
+                if (rejected["error"]?.ToString() != "tool_exception" || rejected["branches"] != null)
+                    throw new InvalidOperationException("movement preview accepted invalid span: " + invalid);
+            }
+            batchCheck = new JsonObject { ["branches"] = 8, ["batched_ms"] = singleMs, ["split_ms"] = splitMs,
+                ["span_chars"] = compact.ToJsonString().Length, ["per_tick_chars"] = Request(alternatives).ToJsonString().Length };
         }
         JsonObject projectilePreview = null;
         if (projectile)
