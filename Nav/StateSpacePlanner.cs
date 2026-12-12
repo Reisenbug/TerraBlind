@@ -4870,6 +4870,7 @@ namespace TerraBlind
 
             if (f.Place && !TilePlaced(f.PlaceCx, f.PlaceCy))
             {
+                if (RejectStalePlacement(p, f.PlaceCx, f.PlaceCy)) return;
                 if (_placeStall == 0) DiagLog.Trc($"[ss-place] frame={_execIdx} tile=({f.PlaceCx},{f.PlaceCy})");
                 _placeStall++;
                 // 【空中不许 stall】。下面那段是给地面写的:刹住残速、原地等平台。人在空中刹不住,
@@ -4879,9 +4880,9 @@ namespace TerraBlind
                 bool airborne = p.velocity.Y != 0f;
                 if (airborne)
                 {
-                    EmitPlace(p, f.PlaceCx, f.PlaceCy);
+                    _airPlaceTries = EmitPlace(p, f.PlaceCx, f.PlaceCy) ? 1 : 0;
                     // 发出去不等于放好了,后面每帧由 AirPlaceTick 盯着它出现或判它失败
-                    _airPlace = (f.PlaceCx, f.PlaceCy); _airPlaceTries = 1;
+                    _airPlace = (f.PlaceCx, f.PlaceCy);
                     if (f.Left) p.controlLeft = true;
                     if (f.Right) p.controlRight = true;
                     if (f.Jump) p.controlJump = true;
@@ -4935,12 +4936,31 @@ namespace TerraBlind
         }
 
         // 贪心下一 tick 从真实位置重选;逐边模式朝真目标重规划,和漂移同一条路
-        static void PlaceFailed()
+        static void PlaceFailed(string reason = "place_failed")
         {
             _placeStall = 0;
             if (_greedyActive) { StopExec(); return; }
-            if (Replan("place_failed")) return;
+            if (Replan(reason)) return;
             StopExec();
+        }
+
+        static bool RejectStalePlacement(Player player, int x, int y)
+        {
+            string reason;
+            if (!WorldGen.InWorld(x, y, 1)) reason = "out_of_bounds";
+            else
+            {
+                var tile = Main.tile[x, y];
+                if (tile.HasTile && !Main.tileCut[tile.TileType]) reason = "occupied";
+                else if (!MazeWand.PlatformAnchor(x, y)) reason = "no_anchor";
+                else return false;
+            }
+            player.controlUseItem = false;
+            _execFailCode = "local_edge_placement_blocked";
+            EventLog.W(Ev.Place, $"REJECT ({x},{y}) reason={reason} before_input=true");
+            _airPlace = null;
+            PlaceFailed("placement_blocked");
+            return true;
         }
 
         // 空中发出去的那块砖:出现了记 OK;脚底已经低过它的顶面就再也接不住 = 失败,
@@ -4957,9 +4977,10 @@ namespace TerraBlind
                     + $" expected_end=({_execFrames?[^1].Px:0.#},{_execFrames?[^1].Py:0.#})");
                 _airPlace = null; return true;
             }
+            if (RejectStalePlacement(p, acx, acy)) return false;
             if (feet <= acy * 16f)
             {
-                EmitPlace(p, acx, acy); _airPlaceTries++;
+                if (EmitPlace(p, acx, acy)) _airPlaceTries++;
                 return true;
             }
             var t = Main.tile[acx, acy];
@@ -4979,7 +5000,7 @@ namespace TerraBlind
             if (!PlacementInputReady(p))
             {
                 p.controlUseItem = false;
-                if (_placeStall == 1)
+                if (_placeStall == 1 && !_airPlace.HasValue)
                     EventLog.W(Ev.Place, $"WAIT ({cx},{cy}) itemTime={p.itemTime} anim={p.itemAnimation} release={p.releaseUseItem}");
                 return false;
             }

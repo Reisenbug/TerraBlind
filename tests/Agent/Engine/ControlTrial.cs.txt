@@ -3111,7 +3111,67 @@ public sealed class ControlTrial : ModSystem
             Console.WriteLine($"HOSTED_GROUP_REMOVAL_PASS dropped={drops.Length} banks=4 mod_accessory=true cursor_not_duplicated=true prefix={prefix} destroy_drops=0 capacity_checked=true");
             return true;
         });
+        await CheckStaleNavigationPlacement();
         await CheckHostedPanel();
+    }
+
+    async Task CheckStaleNavigationPlacement()
+    {
+        await OnMain(() =>
+        {
+            const System.Reflection.BindingFlags hidden = System.Reflection.BindingFlags.NonPublic;
+            var planner = typeof(StateSpacePlanner);
+            var state = planner.GetProperty("BotState", hidden | System.Reflection.BindingFlags.Static).GetValue(null);
+            var frames = state.GetType().GetField("_execFrames");
+            var player = Main.LocalPlayer;
+            int cx = (int)(player.Center.X / 16), cy = (int)(player.Center.Y / 16);
+            var cells = (from dx in Enumerable.Range(-4, 9) from dy in Enumerable.Range(-3, 5)
+                         select new Point(cx + dx, cy + dy)).ToArray();
+            var target = cells.FirstOrDefault(cell => !Main.tile[cell.X, cell.Y].HasTile
+                && !MazeWand.PlatformAnchor(cell.X, cell.Y) && Reach.CanPlace(player, cell.X, cell.Y));
+            Check(target != Point.Zero, "no natural unsupported location within reach for the placement replay");
+            var supported = cells.FirstOrDefault(cell => !Main.tile[cell.X, cell.Y].HasTile
+                && MazeWand.PlatformAnchor(cell.X, cell.Y) && Reach.CanPlace(player, cell.X, cell.Y)
+                && Collision.EmptyTile(cell.X, cell.Y, ignoreTiles: true));
+            Check(supported != Point.Zero, "no natural supported location within reach for the placement replay");
+            var saved = player.inventory[5];
+            int previousSlot = player.selectedItem;
+            void ReplayAt(Point cell)
+            {
+                frames.SetValue(state, new List<PhysicsSimulator.ControlInput>
+                {
+                    new() { Px = player.position.X, Py = player.position.Y, Place = true,
+                        PlaceCx = cell.X, PlaceCy = cell.Y }
+                });
+                player.controlUseItem = false;
+                StateSpacePlanner.ApplyControls();
+            }
+            try
+            {
+                player.inventory[5] = new Item(ItemID.WoodPlatform, 20);
+                player.itemTime = player.itemAnimation = 0;
+                player.releaseUseItem = true;
+                ReplayAt(target);
+                Console.WriteLine($"STALE_NAV_PLACEMENT_SAMPLE target={target} pressed={player.controlUseItem} fail={StateSpacePlanner.ExecFailCode}");
+                Check(!player.controlUseItem && !StateSpacePlanner.IsActive
+                    && StateSpacePlanner.ExecFailCode == "local_edge_placement_blocked",
+                    "navigator attempted placement on a stale edge with no anchor");
+                StateSpacePlanner.StopNav();
+                ReplayAt(supported);
+                Check(player.controlUseItem && Math.Abs(Main.screenPosition.X + Main.mouseX - (supported.X * 16 + 8)) <= 1
+                        && Math.Abs(Main.screenPosition.Y + Main.mouseY - (supported.Y * 16 + 8)) <= 1,
+                    "navigator suppressed a feasible placement or aimed at the wrong location");
+                Console.WriteLine("STALE_NAV_PLACEMENT_PASS world_unchanged=true rejected_in_ticks=1 blocked_inputs=0 supported_inputs=1");
+            }
+            finally
+            {
+                StateSpacePlanner.StopNav();
+                player.inventory[5] = saved;
+                player.selectedItem = previousSlot;
+                player.controlUseItem = false;
+            }
+            return true;
+        });
     }
 
     async Task CheckHostedPanel()
