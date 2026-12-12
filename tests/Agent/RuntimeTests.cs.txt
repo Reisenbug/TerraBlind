@@ -2723,7 +2723,7 @@ static class RuntimeTests
                 }
                 if (busyTicket != 0) AgentTools.ControlSession.End(busyTicket);
                 ActionTasks.NodeContext.Value = null;
-                var dispatch = (Task)typeof(AgentTools).GetField("continuation", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+                var dispatch = (Task)typeof(AgentTools).GetProperty("continuation", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
                 await PumpUntil(() => dispatch.IsCompleted); await dispatch;
                 AgentTools.Stop();
                 await PumpUntil(() => !AgentTools.Actions.HasActive && !AgentTools.ControlSession.PrimaryActive);
@@ -7845,7 +7845,7 @@ static class RuntimeTests
                     && !AgentTools.Watches.HasInterrupting, "handoff erased the wrapper failure or retained its blocking notice");
                 Console.WriteLine($"VERIFIED_NODE_HANDOFF ending={ending} handoff_ms={timer.ElapsedMilliseconds} model_calls=0");
                 AgentTools.Stop(); await PumpUntil(() => !AgentTools.Actions.HasActive);
-                var dispatch = (Task)typeof(AgentTools).GetField("continuation", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+                var dispatch = (Task)typeof(AgentTools).GetProperty("continuation", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
                 await PumpUntil(() => dispatch.IsCompleted); await dispatch;
             }
         }
