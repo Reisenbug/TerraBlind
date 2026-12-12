@@ -1256,6 +1256,12 @@ public sealed class NavigationFieldProbe : ModSystem
     public override void OnWorldLoad() => PostUpdateWorld();
     public override void PostUpdateWorld()
     {
+        if (!finished && Terraria.Program.LaunchParameters.ContainsKey("-navfieldbench"))
+        {
+            finished = true;
+            RunFieldBenchmark();
+            return;
+        }
         if (finished || !Terraria.Program.LaunchParameters.ContainsKey("-navfieldcheck")) return;
         finished = true;
         try
@@ -1339,6 +1345,54 @@ public sealed class NavigationFieldProbe : ModSystem
         catch (Exception error)
         {
             File.WriteAllText(Path.Combine(Main.SavePath, "nav-field-error.txt"), error.ToString());
+            Environment.Exit(1);
+        }
+    }
+
+    static void RunFieldBenchmark()
+    {
+        try
+        {
+            Main.myPlayer = 0;
+            Main.player[0] = new Player { active = true, width = 20, height = 42 };
+            Main.LocalPlayer.inventory[1] = new Item(ItemID.CopperPickaxe);
+            foreach (var scene in new[]
+            {
+                (Name: "surface", SX: 1090, SY: 250, GX: 1205, GY: 264, Directed: false),
+                (Name: "caverns", SX: 1058, SY: 695, GX: 1196, GY: 776, Directed: false),
+                (Name: "directed", SX: 1100, SY: 252, GX: 1180, GY: 450, Directed: true)
+            })
+            {
+                Main.LocalPlayer.position = new Vector2(scene.SX * 16, (scene.SY + 1) * 16 - Main.LocalPlayer.height);
+                Dictionary<(int, int), int> ReadField()
+                    => MazeWand.BuildField(scene.GX, scene.GY, scene.SX, scene.SY, stopAtStart: scene.Directed);
+                var warmup = ReadField();
+                var times = new double[5];
+                var allocations = new long[times.Length];
+                for (int i = 0; i < times.Length; i++)
+                {
+                    var start = System.Diagnostics.Stopwatch.GetTimestamp();
+                    var bytes = GC.GetAllocatedBytesForCurrentThread();
+                    var field = ReadField();
+                    times[i] = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                    allocations[i] = GC.GetAllocatedBytesForCurrentThread() - bytes;
+                    if (field.Count != warmup.Count || field.Any(entry => !warmup.TryGetValue(entry.Key, out int cost) || cost != entry.Value))
+                        throw new InvalidOperationException($"Inconsistent field for {scene.Name} on unchanged terrain.");
+                }
+                string label = string.Join("\n", warmup.OrderBy(entry => entry.Key)
+                    .Select(entry => $"{entry.Key.Item1},{entry.Key.Item2}={entry.Value}"));
+                var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(label)));
+                Array.Sort(times);
+                Array.Sort(allocations);
+                Console.WriteLine(FormattableString.Invariant(
+                    $"NAV_FIELD_BENCH scene={scene.Name} cells={warmup.Count} sha256={hash} median_ms={times[2]:0.###} median_alloc_bytes={allocations[2]}"));
+            }
+            Console.WriteLine("NAV_FIELD_BENCH_COMPLETE native_world=true model_calls=0");
+            Environment.Exit(0);
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine(error);
             Environment.Exit(1);
         }
     }

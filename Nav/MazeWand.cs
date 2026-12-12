@@ -357,6 +357,19 @@ namespace TerraBlind
 
             var dist = new CostField(miningTool, dry);
             var standCosts = new Dictionary<(int, int), int>();
+            int miningStride = maxX - minX + 3;
+            int miningCacheSize = miningStride * (maxY - minY + 4);
+            const int MiningCacheLimit = 1 << 18;
+            var miningCosts = miningTool.power > 0 && miningCacheSize <= MiningCacheLimit
+                ? new int[miningCacheSize] : null;
+            int MineFrames(int x, int y)
+            {
+                int index = (y - minY + 3) * miningStride + x - minX + 1;
+                ref int price = ref miningCosts[index];
+                if (price == 0) price = DigTable.NominalMineFrames(x, y, miningTool.power, miningTool.swingFrames) + 1;
+                return price - 1;
+            }
+            System.Func<int, int, int> mineFrames = miningCosts == null ? null : MineFrames;
             int standCacheHits = 0;
             var closed = new HashSet<(int, int)>();
             var pq = new PriorityQueue<(int x, int y), (int cost, int x, int y)>();
@@ -411,7 +424,7 @@ namespace TerraBlind
                     long stepStarted = System.Diagnostics.Stopwatch.GetTimestamp();
                     if (!cellPrepared)
                     {
-                        cellCost = PrepareStepCost(cx, cy, miningTool);
+                        cellCost = PrepareStepCost(cx, cy, miningTool, mineFrames);
                         cellPrepared = true;
                     }
                     int sc = StepCost(cx, cy, nx, ny, cellCost);
