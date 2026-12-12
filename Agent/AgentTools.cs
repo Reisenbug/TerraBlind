@@ -2964,10 +2964,18 @@ public static partial class AgentTools
         return items;
     }
 
-    static Task<string> Result(JsonObject result, Dictionary<string, int> before, CancellationToken token) => NativeAgent.OnMain(() =>
+    static Task<string> Result(JsonObject result, Dictionary<string, int> before, CancellationToken token,
+        (JsonObject EscapeBefore, bool Started) act) => NativeAgent.OnMain(() =>
     {
         Plan.Observe(AgentTaskEvidence.Measure);
         var player = Main.LocalPlayer;
+        if (act.Started && LastContactEscape is { } escape && !ReferenceEquals(act.EscapeBefore, escape)
+            && Text(result, "outcome") != "interrupted_by_death")
+        {
+            result["error"] = "act_contact_escape";
+            result["outcome"] = "interrupted";
+            result["contact_escape"] = escape.DeepClone();
+        }
         var now = Inventory();
         var got = new JsonObject(); var lost = new JsonObject(); var progress = new JsonObject();
         foreach (var item in now)
@@ -3693,6 +3701,7 @@ public static partial class AgentTools
         if (name == "ask") return new JsonObject { ["player_answer"] = await NativeAgent.Ask(AgentConversation.VisibleText(Text(args, "question")), token) }.ToJsonString();
         if (name is "wiki_search" or "wiki_page") return await ToolFinished(name, await ReadWiki(name, args, token), token);
         JsonObject result;
+        (JsonObject EscapeBefore, bool Started) act = default;
         switch (name)
         {
             case "game_api":
@@ -5178,7 +5187,13 @@ public static partial class AgentTools
                         return true;
                     }, token))
                         return "{\"error\":\"cursor_changed_or_inventory_closed\"}";
-                    result = await Call("/act", args, token);
+                    result = await NativeAgent.OnMain(() =>
+                    {
+                        var escape = LastContactEscape;
+                        var started = CallOnMain("/act", args, token);
+                        act = (escape, !Rejected(started));
+                        return started;
+                    }, token);
                     if (!Rejected(result)) result = await Wait("/act_status", "active", "/act_stop", 120, token,
                         reactionContext: new JsonObject { ["tool"] = name, ["args"] = args.DeepClone() });
                 }
@@ -5267,7 +5282,7 @@ public static partial class AgentTools
                 break;
             default: throw new InvalidOperationException($"未知工具: {name}");
         }
-        string output = await Result(result, before, token);
+        string output = await Result(result, before, token, act);
         return await ToolFinished(name, output, token);
     }
 

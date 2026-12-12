@@ -1016,7 +1016,9 @@ public sealed partial class BehaviorTrial : ModSystem
         string objective = Environment.GetEnvironmentVariable("TB_RECORDED_PILLAR_OBJECTIVE");
         string program = Environment.GetEnvironmentVariable("TB_RECORDED_PILLAR_PROGRAM");
         string offset = Environment.GetEnvironmentVariable("TB_RECORDED_PILLAR_OFFSET");
-        bool transfer = offset is "bank" or "origin";
+        bool ledge = offset == "ledge";
+        bool transfer = offset is "bank" or "origin" or "ledge";
+        bool expectContact = ledge && Environment.GetEnvironmentVariable("TB_LEDGE_EXPECT_CONTACT") == "1";
         string programs = Path.Combine(Main.SavePath, "TerraBlindAgent", "programs");
         JsonObject[] replay = null;
         var origin = new Vector2(35179.44f, 4374f);
@@ -1038,8 +1040,18 @@ public sealed partial class BehaviorTrial : ModSystem
                 throw new InvalidOperationException("the pillar replay requires contiguous frames with the original platform equipped");
         }
         var target = local ? (X: 2220, Y: 238) : (X: 3028, Y: 287);
-        const int left = 2150, top = 225, width = 111, height = 61;
+        int left = 2150, top = 225;
+        const int width = 111, height = 61;
         const int crossingX = 2215, crossingY = 240;
+        if (ledge)
+        {
+            var site = await OnMain(FindNaturalTransferLedge);
+            origin = site.Start;
+            target = (site.Target.X, site.Target.Y);
+            left = Math.Clamp(target.X - width / 2, 0, Main.maxTilesX - width);
+            top = Math.Clamp(target.Y - height / 2, 0, Main.maxTilesY - height);
+        }
+        var destination = new Vector2(target.X * 16 + 8, target.Y * 16 + 8);
         int TileType(int x, int y) => Main.tile[x, y].HasTile ? Main.tile[x, y].TileType : -1;
         var before = new int[width, height];
         var samples = new JsonArray();
@@ -1054,7 +1066,7 @@ public sealed partial class BehaviorTrial : ModSystem
         uint startTick = await OnMain(() =>
         {
             var player = Main.LocalPlayer;
-            if (Main.ActiveWorldFileData.SeedText != "1595678684" || Collision.SolidCollision(origin, player.width, player.height))
+            if ((!ledge && Main.ActiveWorldFileData.SeedText != "1595678684") || Collision.SolidCollision(origin, player.width, player.height))
                 throw new InvalidOperationException("the recorded pillar trial requires the original unobstructed start");
             NativeAgent.Stop(); Halt.All(); AgentTools.NewTask(); MazeWand.InvalidateField();
             Manual.On = Combat.Enabled = Dodge.Enabled = false;
@@ -1102,8 +1114,9 @@ public sealed partial class BehaviorTrial : ModSystem
             sampleAirPocket = () =>
             {
                 if (replay != null && replayIndex == replay.Length - 1) replayDone.TrySetResult(true);
-                bool crossed = crossedTick < 0 && !player.dead
-                    && player.Center.X >= crossingX * 16 && player.Center.Y <= crossingY * 16;
+                bool crossed = crossedTick < 0 && !player.dead && (ledge
+                    ? Vector2.Distance(player.Center, destination) <= 15 && player.velocity.Length() <= .3f
+                    : player.Center.X >= crossingX * 16 && player.Center.Y <= crossingY * 16);
                 if (crossed || Main.GameUpdateCount % 12 == 0)
                     samples.Add(new JsonObject { ["tick"] = Main.GameUpdateCount,
                         ["pos"] = new JsonArray(player.position.X, player.position.Y),
@@ -1146,8 +1159,15 @@ public sealed partial class BehaviorTrial : ModSystem
             else if (program != null)
             {
                 var saved = new ScriptLibrary(programs).Get(program);
+                string call = $"skill({JsonValue.Create(program).ToJsonString()},{saved["revision"]},{{destination:{{x:{target.X},y:{target.Y}}}}})";
                 var invocation = transfer
-                    ? new JsonObject { ["code"] = $"return skill({JsonValue.Create(program).ToJsonString()},{saved["revision"]},{{destination:{{x:{target.X},y:{target.Y}}}}});" }
+                    ? new JsonObject { ["code"] = expectContact ? """
+                        let contact=null;
+                        on('action_failed',e=>{
+                          if(e.tool==='act'&&e.result.error==='act_contact_escape')contact=e.result.contact_escape;
+                          return {retry:false};
+                        });
+                        """ + $"const result={call};return {{...result,contact}};" : $"return {call};" }
                     : new JsonObject { ["program"] = program, ["expected_revision"] = saved["revision"]?.DeepClone() };
                 var attempts = new JsonArray();
                 var visited = new HashSet<Point>();
@@ -1201,6 +1221,7 @@ public sealed partial class BehaviorTrial : ModSystem
                 if (after == TileID.Platforms) platforms.Add(new JsonArray(left + x, top + y));
             }
             return new JsonObject { ["crossed"] = crossedTick >= 0, ["crossed_ms"] = crossedMs,
+                ["seed"] = Main.ActiveWorldFileData.SeedText, ["site"] = offset,
                 ["crossed_ticks"] = crossedTick < 0 ? -1 : crossedTick - startTick,
                 ["elapsed_ms"] = elapsed.Elapsed.TotalMilliseconds, ["target"] = new JsonArray(target.X, target.Y),
                 ["stop"] = stop, ["position"] = new JsonArray(player.position.X, player.position.Y),
@@ -1212,6 +1233,14 @@ public sealed partial class BehaviorTrial : ModSystem
         });
         File.WriteAllText(Path.Combine(Main.SavePath, "recorded-pillar.json"), report.ToJsonString());
         Console.WriteLine($"RECORDED_PILLAR crossed={report["crossed"]} ticks={report["crossed_ticks"]} mined={report["mined"]} placed={report["placed"]} stop={report["stop"]}");
+        if (expectContact)
+        {
+            var evidence = result["value"]?["contact"];
+            if (report["dead"]?.GetValue<bool>() != false || evidence?["predicted_tile"]?["type"]?.GetValue<int>() != TileID.WoodenSpikes)
+                throw new InvalidOperationException("the generated temple spike interruption did not reach the running script: " + result["value"]);
+            Console.WriteLine($"LEDGE_CONTACT_EVIDENCE_PASS obstacle={evidence["predicted_tile"]}");
+            return;
+        }
         if (!report["crossed"].GetValue<bool>() || report["dead"].GetValue<bool>())
             throw new InvalidOperationException("recorded pillar navigation did not cross alive");
         if (objective != null && result["saved_programs"] is not JsonArray { Count: > 0 })
@@ -1221,7 +1250,6 @@ public sealed partial class BehaviorTrial : ModSystem
         if (program != null && transfer)
         {
             var actual = await OnMain(() => (Main.LocalPlayer.Center, Main.LocalPlayer.velocity));
-            var destination = new Vector2(target.X * 16 + 8, target.Y * 16 + 8);
             if (Vector2.Distance(actual.Center, destination) > 15 || actual.velocity.Length() > .3f)
                 throw new InvalidOperationException("the saved program reported success away from the stationary destination");
             Console.WriteLine($"RECORDED_PILLAR_TRANSFER_PASS revision={new ScriptLibrary(programs).Get(program)["revision"]} start={offset}");
@@ -1238,6 +1266,41 @@ public sealed partial class BehaviorTrial : ModSystem
                 && newPlatforms.Contains((tile.X, tile.Y + 2))))
                 throw new InvalidOperationException("recorded pillar navigation stacked platforms instead of making spaced footholds");
         }
+    }
+
+    static (Vector2 Start, Point Target) FindNaturalTransferLedge()
+    {
+        bool Full(int x, int y)
+        {
+            var tile = Main.tile[x, y];
+            return tile.HasUnactuatedTile && Main.tileSolid[tile.TileType] && !Main.tileSolidTop[tile.TileType]
+                && !tile.IsHalfBlock && (int)tile.Slope == 0;
+        }
+        bool Open(int x, int y)
+        {
+            var tile = Main.tile[x, y];
+            return tile.LiquidAmount == 0 && (!tile.HasUnactuatedTile
+                || !Main.tileSolid[tile.TileType] && !Main.tileSolidTop[tile.TileType]);
+        }
+        bool Clear(int left, int right, int top, int bottom)
+            => Enumerable.Range(left, right - left + 1).All(x => Enumerable.Range(top, bottom - top).All(y => Open(x, y)));
+        var player = Main.LocalPlayer;
+        for (int x = 40; x < Main.maxTilesX - 40; x++)
+        for (int y = (int)Main.worldSurface + 10; y < Main.maxTilesY - 80; y++)
+        {
+            if (!Full(x, y) || !Full(x + 1, y) || !Clear(x - 1, x + 1, y - 3, y)) continue;
+            int bottom = y + 8;
+            for (int lowerX = x - 5; lowerX <= x - 3; lowerX++)
+            {
+                if (!Full(lowerX - 1, bottom) || !Full(lowerX, bottom) || !Full(lowerX + 1, bottom)
+                    || !Clear(lowerX - 1, lowerX + 1, y - 3, bottom)) continue;
+                if (!Enumerable.Range(bottom - 5, 4).Any(row => Open(lowerX + 1, row)
+                    && Full(lowerX + 2, row))) continue;
+                return (new Vector2(lowerX * 16 + 8 - player.width / 2f, bottom * 16 - player.height),
+                    new Point(x, y - 1));
+            }
+        }
+        throw new InvalidOperationException("no natural ledge with an open approach and a nearby platform anchor");
     }
 
     async Task<JsonObject> RefreshPolicyDuringNaturalRoute(int x, int y, CancellationToken token)
