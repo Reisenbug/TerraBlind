@@ -1060,7 +1060,7 @@ public sealed partial class BehaviorTrial : ModSystem
         var replayDone = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         int replayIndex = -1;
         uint? lastReplayTick = null;
-        long crossedTick = -1;
+        long crossedTick = -1, deathTick = -1;
         var elapsed = Stopwatch.StartNew();
         double crossedMs = -1;
         uint startTick = await OnMain(() =>
@@ -1114,10 +1114,16 @@ public sealed partial class BehaviorTrial : ModSystem
             sampleAirPocket = () =>
             {
                 if (replay != null && replayIndex == replay.Length - 1) replayDone.TrySetResult(true);
+                bool died = deathTick < 0 && player.dead;
+                if (died)
+                {
+                    deathTick = Main.GameUpdateCount;
+                    if (objective != null) route.Cancel();
+                }
                 bool crossed = crossedTick < 0 && !player.dead && (ledge
                     ? Vector2.Distance(player.Center, destination) <= 15 && player.velocity.Length() <= .3f
                     : player.Center.X >= crossingX * 16 && player.Center.Y <= crossingY * 16);
-                if (crossed || Main.GameUpdateCount % 12 == 0)
+                if (crossed || died || Main.GameUpdateCount % 12 == 0)
                     samples.Add(new JsonObject { ["tick"] = Main.GameUpdateCount,
                         ["pos"] = new JsonArray(player.position.X, player.position.Y),
                         ["velocity"] = new JsonArray(player.velocity.X, player.velocity.Y),
@@ -1204,6 +1210,7 @@ public sealed partial class BehaviorTrial : ModSystem
             if (replay != null) BoundaryInputPlayer.Drive = null;
             var player = Main.LocalPlayer;
             string stop = RecedingNav.LastStop;
+            if (objective != null && deathTick >= 0) NativeAgent.Stop();
             if (RecedingNav.Active) RecedingNav.Stop();
             int mined = 0, minedSolid = 0, placed = 0;
             var platforms = new JsonArray();
@@ -1229,7 +1236,8 @@ public sealed partial class BehaviorTrial : ModSystem
                 ["mined"] = mined, ["mined_solid"] = minedSolid, ["placed"] = placed,
                 ["platform_used"] = 999 - player.CountItem(ItemID.WoodPlatform), ["platform_tiles"] = platforms,
                 ["input_replay"] = replay != null,
-                ["dead"] = player.dead, ["result"] = result, ["samples"] = samples };
+                ["dead"] = deathTick >= 0 || player.dead, ["death_tick"] = deathTick >= 0 ? deathTick : (long?)null,
+                ["result"] = result, ["samples"] = samples };
         });
         File.WriteAllText(Path.Combine(Main.SavePath, "recorded-pillar.json"), report.ToJsonString());
         Console.WriteLine($"RECORDED_PILLAR crossed={report["crossed"]} ticks={report["crossed_ticks"]} mined={report["mined"]} placed={report["placed"]} stop={report["stop"]}");
@@ -1243,9 +1251,10 @@ public sealed partial class BehaviorTrial : ModSystem
         }
         if (!report["crossed"].GetValue<bool>() || report["dead"].GetValue<bool>())
             throw new InvalidOperationException("recorded pillar navigation did not cross alive");
-        if (objective != null && result["saved_programs"] is not JsonArray { Count: > 0 })
-            throw new InvalidOperationException("the agent did not save a navigation program");
-        if (program != null && result["value"]?["ok"]?.GetValue<bool>() != true)
+        if (objective != null && (result["saved_programs"] is not JsonArray savedPrograms
+            || !savedPrograms.Any(entry => program == null || entry["name"]?.GetValue<string>() == program)))
+            throw new InvalidOperationException("the agent did not save the requested navigation program");
+        if (objective == null && program != null && result["value"]?["ok"]?.GetValue<bool>() != true)
             throw new InvalidOperationException("the saved program did not verify arrival");
         if (program != null && transfer)
         {
