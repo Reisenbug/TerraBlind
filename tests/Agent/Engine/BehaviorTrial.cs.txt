@@ -1015,12 +1015,13 @@ public sealed partial class BehaviorTrial : ModSystem
     {
         string objective = Environment.GetEnvironmentVariable("TB_RECORDED_PILLAR_OBJECTIVE");
         string program = Environment.GetEnvironmentVariable("TB_RECORDED_PILLAR_PROGRAM");
-        bool transfer = Environment.GetEnvironmentVariable("TB_RECORDED_PILLAR_OFFSET") == "bank";
+        string offset = Environment.GetEnvironmentVariable("TB_RECORDED_PILLAR_OFFSET");
+        bool transfer = offset is "bank" or "origin";
         string programs = Path.Combine(Main.SavePath, "TerraBlindAgent", "programs");
         JsonObject[] replay = null;
         var origin = new Vector2(35179.44f, 4374f);
-        if (transfer) origin = new Vector2(35045.598f, 4342f);
-        if (program != null && Environment.GetEnvironmentVariable("TB_RECORDED_PILLAR_OFFSET") == "1")
+        if (offset == "bank") origin = new Vector2(35045.598f, 4342f);
+        if (program != null && offset == "1")
             origin.X += 8;
         if (inputPath != null)
         {
@@ -1148,7 +1149,23 @@ public sealed partial class BehaviorTrial : ModSystem
                 var invocation = transfer
                     ? new JsonObject { ["code"] = $"return skill({JsonValue.Create(program).ToJsonString()},{saved["revision"]},{{destination:{{x:{target.X},y:{target.Y}}}}});" }
                     : new JsonObject { ["program"] = program, ["expected_revision"] = saved["revision"]?.DeepClone() };
-                result = JsonNode.Parse(await AgentTools.Execute("run_script", invocation, route.Token)).AsObject();
+                var attempts = new JsonArray();
+                var visited = new HashSet<Point>();
+                do
+                {
+                    var beforeAction = await OnMain(() => Main.LocalPlayer.position);
+                    visited.Add(beforeAction.ToTileCoordinates());
+                    result = JsonNode.Parse(await AgentTools.Execute("run_script", invocation, route.Token)).AsObject();
+                    var afterAction = await OnMain(() => Main.LocalPlayer.position);
+                    attempts.Add(new JsonObject { ["before"] = new JsonArray(beforeAction.X, beforeAction.Y),
+                        ["after"] = new JsonArray(afterAction.X, afterAction.Y), ["value"] = result["value"]?.DeepClone(),
+                        ["error"] = result["error"]?.DeepClone(), ["tool_counts"] = result["tool_counts"]?.DeepClone() });
+                    if (!transfer || result["ok"]?.GetValue<bool>() != true
+                        || result["value"]?["ok"]?.GetValue<bool>() == true
+                        || result["value"]?["progress"]?.GetValue<bool>() != true
+                        || visited.Contains(afterAction.ToTileCoordinates())) break;
+                } while (attempts.Count < 3);
+                if (transfer) result["transfer_attempts"] = attempts;
             }
             else if (replay == null)
                 result = JsonNode.Parse(await AgentTools.Execute("nav_to", new JsonObject
@@ -1201,6 +1218,14 @@ public sealed partial class BehaviorTrial : ModSystem
             throw new InvalidOperationException("the agent did not save a navigation program");
         if (program != null && result["value"]?["ok"]?.GetValue<bool>() != true)
             throw new InvalidOperationException("the saved program did not verify arrival");
+        if (program != null && transfer)
+        {
+            var actual = await OnMain(() => (Main.LocalPlayer.Center, Main.LocalPlayer.velocity));
+            var destination = new Vector2(target.X * 16 + 8, target.Y * 16 + 8);
+            if (Vector2.Distance(actual.Center, destination) > 15 || actual.velocity.Length() > .3f)
+                throw new InvalidOperationException("the saved program reported success away from the stationary destination");
+            Console.WriteLine($"RECORDED_PILLAR_TRANSFER_PASS revision={new ScriptLibrary(programs).Get(program)["revision"]} start={offset}");
+        }
         if (replay != null && (report["platform_used"].GetValue<int>() == 0 || report["platform_tiles"].AsArray().Count == 0))
             throw new InvalidOperationException("the replay did not consume and place a platform");
         if (!local && report["mined_solid"].GetValue<int>() != 0)
