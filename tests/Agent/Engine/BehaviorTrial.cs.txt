@@ -1536,16 +1536,31 @@ public sealed partial class BehaviorTrial : ModSystem
             if (platform) player.inventory[4] = new Item(ItemID.WoodPlatform, 10);
             return true;
         });
-        if (platform)
-            for (int y = 273; y >= 270; y--)
-            {
-                var placed = await Call("place_at", new JsonObject { ["item"] = "94", ["x"] = 2192, ["y"] = y, ["local"] = true });
-                if (placed["placed"]?.GetValue<int>() != 1) throw new Exception("could not place observed platform: " + placed);
-            }
         int run = platform ? 14 : 18, held = platform ? 30 : 18, released = platform ? 32 : 52;
         JsonArray Masks(bool jump) => new(Enumerable.Range(0, held + released)
             .Select(i => (JsonNode)JsonValue.Create((i < run ? 2 : 0) | (jump && i < held ? 4 : 0))).ToArray());
         var args = new JsonObject { ["branches"] = new JsonArray(Masks(false), Masks(true)) };
+        JsonObject platformPreview = null, emptyPreview = null;
+        if (platform)
+        {
+            var rows = Enumerable.Range(270, 4).Reverse().ToArray();
+            emptyPreview = await Call("movement_preview", args);
+            var request = (JsonObject)args.DeepClone();
+            request["platforms"] = new JsonArray(rows.Select(y => (JsonNode)new JsonArray(2192, y)).ToArray());
+            platformPreview = await Call("movement_preview", request);
+            bool stillEmpty = await OnMain(() => rows.All(y => !Main.tile[2192, y].HasTile)
+                && Main.LocalPlayer.inventory[4].stack == 10);
+            if (!stillEmpty || platformPreview["status"]?.ToString() != "forecast")
+                throw new InvalidOperationException("platform preview failed or touched the real world: " + platformPreview);
+            foreach (int y in rows)
+            {
+                var placed = await Call("place_at", new JsonObject { ["item"] = "94", ["x"] = 2192, ["y"] = y, ["local"] = true });
+                if (placed["placed"]?.GetValue<int>() != 1) throw new Exception("could not place observed platform: " + placed);
+            }
+            var occupied = await Call("movement_preview", request);
+            if (occupied["status"]?.ToString() != "unavailable")
+                throw new InvalidOperationException("platform preview overwrote real occupied cells: " + occupied);
+        }
         var clock = Stopwatch.StartNew();
         var preview = await Call("movement_preview", args);
         double previewMs = clock.Elapsed.TotalMilliseconds;
@@ -1596,11 +1611,15 @@ public sealed partial class BehaviorTrial : ModSystem
         });
         float error = Vector2.Distance(actual, new Vector2(predicted["center_x"].GetValue<float>(), predicted["feet_y"].GetValue<float>()));
         float ascent = preview["start"]["feet_y"].GetValue<float>() - preview["branches"][1]["apex"]["feet_y"].GetValue<float>();
-        var report = new JsonObject { ["preview"] = preview, ["projectile_preview"] = projectilePreview, ["preview_ms"] = previewMs, ["unchanged_before_execution"] = before == start,
+        var report = new JsonObject { ["preview"] = preview, ["projectile_preview"] = projectilePreview,
+            ["platform_preview"] = platformPreview, ["empty_preview"] = emptyPreview,
+            ["preview_ms"] = previewMs, ["unchanged_before_execution"] = before == start,
             ["actual"] = new JsonArray(actual.X, actual.Y), ["error_pixels"] = error, ["act"] = act };
         File.WriteAllText(Path.Combine(Main.SavePath, "movement-preview.json"), report.ToJsonString());
         if (before != start || ascent <= 16 || preview["branches"][1]["first_landing"] == null
             || platform && (actual.Y != 4320 || predicted["grounded"]?.GetValue<bool>() != true)
+            || platform && (!JsonNode.DeepEquals(platformPreview["branches"][1]["end"], predicted)
+                || JsonNode.DeepEquals(emptyPreview["branches"][1]["end"], predicted))
             || preview["branches"][0]["end"]["center_x"].GetValue<float>() == predicted["center_x"].GetValue<float>() || error > 2)
             throw new InvalidOperationException("prediction did not match the real jump: " + report);
         Console.WriteLine($"MOVEMENT_PREVIEW_PASS platform={platform} projectile={projectile} branches=2 error_px={error:0.00} ascent_px={ascent:0.00} worker_ms={preview["worker_ms"]}");

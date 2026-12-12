@@ -284,6 +284,19 @@ public sealed class CombatForecast : ModSystem
                 || sequence.Any(k => k is not JsonValue key || !key.TryGetValue<int>(out int mask)
                     || mask is < 0 or > 31 || (mask & 3) == 3 || (mask & 24) == 24)))
             throw new ArgumentException("movement_preview requires 1 to 4 branches of 1 to 90 movement masks.");
+        var platforms = new HashSet<Point>();
+        if (args["platforms"] is { } proposal)
+        {
+            if (proposal is not JsonArray { Count: <= 8 } cells)
+                throw new ArgumentException("platforms requires up to 8 world tile coordinates.");
+            foreach (var cell in cells)
+            {
+                if (cell is not JsonArray { Count: 2 } pair || pair[0] is not JsonValue column
+                    || !column.TryGetValue<int>(out int x) || pair[1] is not JsonValue row
+                    || !row.TryGetValue<int>(out int y) || !platforms.Add(new Point(x, y)))
+                    throw new ArgumentException("platforms requires distinct [x,y] integer pairs.");
+            }
+        }
         var request = new JsonObject
         {
             ["command"] = "combat_replays",
@@ -301,7 +314,24 @@ public sealed class CombatForecast : ModSystem
             {
                 var area = Rectangle.Intersect(new Rectangle(x - 32, y - 24, 64, 80),
                     new Rectangle(0, 0, Main.maxTilesX, Main.maxTilesY));
-                request["snapshot"] = VanillaFrame.Capture(player, area, true);
+                foreach (var cell in platforms)
+                    if (!area.Contains(cell) || Main.tile[cell.X, cell.Y].HasTile
+                        || player.Hitbox.Intersects(new Rectangle(cell.X * 16, cell.Y * 16, 16, 16)))
+                        throw new NotSupportedException("platform_target_outside_empty_snapshot: " + cell.X + "," + cell.Y);
+                var snapshot = VanillaFrame.Capture(player, area, true);
+                if (platforms.Count > 0)
+                {
+                    var tiles = VanillaFrame.ReadTiles(snapshot);
+                    foreach (var cell in platforms)
+                    {
+                        int offset = ((cell.Y - area.Y) * area.Width + cell.X - area.X) * 10;
+                        tiles[offset] = 1;
+                        tiles[offset + 1] = Terraria.ID.TileID.Platforms;
+                        Array.Clear(tiles, offset + 3, 5);
+                    }
+                    snapshot["tiles"] = VanillaFrame.PackInts(tiles);
+                }
+                request["snapshot"] = snapshot;
                 var start = VanillaPrediction.Observe(player, false);
                 var shots = CapturePreviewProjectiles(player, area, branches.Max(branch => branch.AsArray().Count));
                 return (Work: VanillaNavigationDemo.Instance.Observe(request, token), Start: start,
@@ -357,6 +387,7 @@ public sealed class CombatForecast : ModSystem
         }
         return new JsonObject { ["status"] = "forecast", ["observed_tick"] = captured.Tick,
             ["start"] = Sample(captured.Start, 0), ["gravity_direction"] = gravity,
+            ["assumed_platforms"] = args["platforms"]?.DeepClone(),
             ["observed_projectiles"] = captured.Shots.Length, ["branches"] = previews, ["worker_ms"] = result["total_ms"]?.DeepClone() };
     }
 
