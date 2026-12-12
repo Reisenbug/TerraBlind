@@ -7903,7 +7903,7 @@ public sealed partial class BehaviorTrial : ModSystem
             await NavigationHazardCases(setup.Bot, hazardCases);
             return;
         }
-        if (airPocketRegions is "1" or "inspect" or "extended" or "all" or "inspect_all" or "recorded_jungle_flood")
+        if (airPocketRegions is "1" or "inspect" or "extended" or "all" or "inspect_all" or "recorded_jungle_flood" or "unmineable_neighbor")
         {
             await AirPocketRegions(setup.Bot, airPocketRegions);
             return;
@@ -8484,6 +8484,7 @@ public sealed partial class BehaviorTrial : ModSystem
                 Find("underground_east", width / 2, width * 7 / 8, surface + 8, cave + 80);
                 Find("deep_cavern", width / 5, width * 4 / 5, cave + 100, Main.maxTilesY - 200);
                 Find("unmineable_neighbor", width / 5, width * 4 / 5, cave + 30, Main.maxTilesY - 200);
+                if (mode == "unmineable_neighbor") result.RemoveAll(site => site.Name != mode);
             }
             if (mode is "extended" or "all" or "inspect_all")
             {
@@ -8564,7 +8565,10 @@ public sealed partial class BehaviorTrial : ModSystem
                         if (currentTile != initialTile) edits++;
                         if (initialTile == TileID.Containers && currentTile != initialTile) obstacleIntact = false;
                     }
-                    bool passed = recoveries > 0 && edits > 0 && dryFrames >= 30 && nearby && !bot.dead && obstacleIntact;
+                    bool builtPocket = recoveries > 0 && edits > 0 && nearby;
+                    bool reachedShore = site.Name == "unmineable_neighbor" && edits == 0 && bot.velocity.Y == 0
+                        && bot.position.Y <= before.position.Y - 16 && !submerged;
+                    bool passed = (builtPocket || reachedShore) && dryFrames >= 30 && !bot.dead && obstacleIntact;
                     if (!passed && !bot.dead && elapsed < 1750 && !action.IsCompleted) return;
                     sampleAirPocket = null;
                     var chamber = new JsonArray();
@@ -8585,7 +8589,7 @@ public sealed partial class BehaviorTrial : ModSystem
                         ["pockets"] = recoveries, ["tile_edits"] = edits, ["nearby"] = nearby, ["unmineable_intact"] = obstacleIntact,
                         ["wood_used"] = 999 - bot.inventory[1].stack, ["floor_type"] = before.FloorType,
                         ["first_air_frame"] = firstAir, ["x_end"] = bot.position.X / 16f, ["y_end"] = bot.position.Y / 16f,
-                        ["model_calls"] = 0, ["failure_chamber"] = !passed ? chamber : null });
+                        ["model_calls"] = 0, ["reached_shore"] = reachedShore, ["failure_chamber"] = !passed ? chamber : null });
                 };
                 return true;
             });
