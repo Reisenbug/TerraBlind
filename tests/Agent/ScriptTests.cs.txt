@@ -2961,7 +2961,6 @@ static class ScriptTests
         var agent = new NativeAgent(); agent.Load();
         using var lifetime = new CancellationTokenSource();
         var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
-        typeof(NativeAgent).GetField("_cancel", flags).SetValue(agent, lifetime);
         typeof(NativeAgent).GetField("_running", flags).SetValue(agent, Task.CompletedTask);
         NativeAgent.Progress("fixture model turn ended", "idle", false);
         var http = HttpServerSystem.Handler;
@@ -2998,6 +2997,7 @@ static class ScriptTests
             await Pump(first);
             Check(starts == 1 && AgentTools.Workflows[workflow].HasPreparedContinuation(AgentTools.Plan.Script("local")["code"].ToString()),
                 "handled failed leaf lost its intent continuation; starts=" + starts + " result=" + await first);
+            typeof(NativeAgent).GetField("_cancel", flags).SetValue(agent, lifetime);
             if (stop)
             {
                 NativeAgent.Stop();
@@ -3007,15 +3007,13 @@ static class ScriptTests
                 return;
             }
             var timer = System.Diagnostics.Stopwatch.StartNew();
-            while (starts < 3 || AgentTools.Workflows[workflow].Running)
+            while (starts < 3 || AgentTools.HasRunningScriptOrAction)
             {
                 Check(timer.Elapsed.TotalSeconds < 5, "host required a model turn between intent segments: " + AgentTools.LastContinuation);
                 agent.PostUpdateEverything(); await Task.Delay(1);
             }
             Check(AgentTools.Workflows[workflow].Segment == 3 && AgentTools.Plan.Incomplete && starts == 3,
                 "intent segments repeated actions or invented DAG completion");
-            await Pump((Task)typeof(AgentTools).GetField("continuation", System.Reflection.BindingFlags.Static
-                | System.Reflection.BindingFlags.NonPublic).GetValue(null));
             Console.WriteLine($"INTENT_HOST_CONTINUOUS segments=3 starts=3 model_calls=0 handoff_ms={timer.ElapsedMilliseconds}");
         }
         finally
