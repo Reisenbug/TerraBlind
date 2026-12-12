@@ -433,7 +433,8 @@ public sealed partial class BehaviorTrial : ModSystem
     bool NaturalEncounters => Environment.GetEnvironmentVariable("TB_NATIVE_ENCOUNTERS") == "1"
         || Environment.GetEnvironmentVariable("TB_SKILL_LEARNING") == "1";
     bool FullCraftTrial => Environment.GetEnvironmentVariable("TB_FULL_CRAFT_TRIAL") == "1";
-    int FrameLimit => Environment.GetEnvironmentVariable("TB_SKILL_LEARNING") == "1" ? 36000
+    int FrameLimit => Environment.GetEnvironmentVariable("TB_SKILL_LEARNING") == "1"
+        || Environment.GetEnvironmentVariable("TB_RECORDED_PILLAR_OBJECTIVE") != null ? 36000
         : DungeonTrial || FullCraftTrial || Environment.GetEnvironmentVariable("TB_HIVE_BUILD") == "1" ? 111600 : Environment.GetEnvironmentVariable("TB_MATERIAL_MODEL_REVIEW") == "1"
         || Environment.GetEnvironmentVariable("TB_MATERIAL_AGENT_LIVE") == "1" ? 14400
         : Environment.GetEnvironmentVariable("TB_OPPORTUNITY_AGENT_LIVE") == "1"
@@ -1012,8 +1013,13 @@ public sealed partial class BehaviorTrial : ModSystem
 
     async Task RecordedPillarNavigation(bool local, string inputPath)
     {
+        string objective = Environment.GetEnvironmentVariable("TB_RECORDED_PILLAR_OBJECTIVE");
+        string program = Environment.GetEnvironmentVariable("TB_RECORDED_PILLAR_PROGRAM");
+        string programs = Path.Combine(Main.SavePath, "TerraBlindAgent", "programs");
         JsonObject[] replay = null;
         var origin = new Vector2(35179.44f, 4374f);
+        if (program != null && Environment.GetEnvironmentVariable("TB_RECORDED_PILLAR_OFFSET") == "1")
+            origin.X += 8;
         if (inputPath != null)
         {
             var recorded = File.ReadLines(inputPath).Select(line => JsonNode.Parse(line).AsObject()).ToArray();
@@ -1034,7 +1040,7 @@ public sealed partial class BehaviorTrial : ModSystem
         int TileType(int x, int y) => Main.tile[x, y].HasTile ? Main.tile[x, y].TileType : -1;
         var before = new int[width, height];
         var samples = new JsonArray();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(28));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(objective == null ? 28 : 150));
         using var route = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
         var replayDone = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         int replayIndex = -1;
@@ -1051,6 +1057,12 @@ public sealed partial class BehaviorTrial : ModSystem
             Manual.On = Combat.Enabled = Dodge.Enabled = false;
             Config.I.AgentEnabled = replay == null;
             Config.I.AgentFreezeWhileThinking = false;
+            if (objective != null)
+            {
+                Config.I.AgentUseCodex = true;
+                Config.I.AgentCodexModel = "gpt-6.2-sol";
+                Config.I.AgentCodexPath = Environment.GetEnvironmentVariable("TB_HOSTED_CODEX") ?? "";
+            }
             Main.playerInventory = false;
             Main.FrameSkipMode = Terraria.Enums.FrameSkipMode.On;
             player.inventory[1].SetDefaults(ItemID.CopperPickaxe);
@@ -1097,7 +1109,7 @@ public sealed partial class BehaviorTrial : ModSystem
                 if (!crossed) return;
                 crossedTick = Main.GameUpdateCount;
                 crossedMs = elapsed.Elapsed.TotalMilliseconds;
-                if (!local && replay == null) route.Cancel();
+                if (!local && replay == null && objective == null) route.Cancel();
             };
             elapsed.Restart();
             Console.WriteLine($"RECORDED_PILLAR_START seed={Main.ActiveWorldFileData.SeedText} pos={player.position} target={target}");
@@ -1106,7 +1118,28 @@ public sealed partial class BehaviorTrial : ModSystem
         JsonObject result;
         try
         {
-            if (replay == null)
+            if (objective != null)
+            {
+                await OnMain(() => { NativeAgent.Submit(objective); return true; });
+                while (!route.IsCancellationRequested)
+                {
+                    await Task.Delay(500);
+                    if (crossedTick >= 0 && Directory.Exists(programs)
+                        && Directory.EnumerateFiles(programs, "*.json").Any()) break;
+                    if (NativeAgent.Status is "failed" or "needs_repair" or "budgetLimited") break;
+                }
+                result = new JsonObject { ["agent_status"] = NativeAgent.Status,
+                    ["saved_programs"] = new JsonArray((Directory.Exists(programs) ? Directory.GetFiles(programs, "*.json")
+                        : Array.Empty<string>()).Select(path => (JsonNode)JsonValue.Create(Path.GetFileName(path))).ToArray()) };
+            }
+            else if (program != null)
+            {
+                var saved = new ScriptLibrary(programs).Get(program);
+                result = JsonNode.Parse(await AgentTools.Execute("run_script", new JsonObject
+                    { ["program"] = program, ["expected_revision"] = saved["revision"]?.DeepClone() },
+                    route.Token)).AsObject();
+            }
+            else if (replay == null)
                 result = JsonNode.Parse(await AgentTools.Execute("nav_to", new JsonObject
                 { ["x"] = target.X, ["y"] = target.Y, ["mode"] = "travel" }, route.Token)).AsObject();
             else
@@ -1153,6 +1186,10 @@ public sealed partial class BehaviorTrial : ModSystem
         Console.WriteLine($"RECORDED_PILLAR crossed={report["crossed"]} ticks={report["crossed_ticks"]} mined={report["mined"]} placed={report["placed"]} stop={report["stop"]}");
         if (!report["crossed"].GetValue<bool>() || report["dead"].GetValue<bool>())
             throw new InvalidOperationException("recorded pillar navigation did not cross alive");
+        if (objective != null && result["saved_programs"] is not JsonArray { Count: > 0 })
+            throw new InvalidOperationException("the agent did not save a navigation program");
+        if (program != null && result["value"]?["ok"]?.GetValue<bool>() != true)
+            throw new InvalidOperationException("the saved program did not verify arrival");
         if (replay != null && (report["platform_used"].GetValue<int>() == 0 || report["platform_tiles"].AsArray().Count == 0))
             throw new InvalidOperationException("the replay did not consume and place a platform");
         if (!local && report["mined_solid"].GetValue<int>() != 0)
