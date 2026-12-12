@@ -1565,6 +1565,26 @@ public sealed partial class BehaviorTrial : ModSystem
         var preview = await Call("movement_preview", args);
         double previewMs = clock.Elapsed.TotalMilliseconds;
         if (preview["status"]?.ToString() != "forecast") throw new Exception("movement preview unavailable: " + preview);
+        JsonObject batchCheck = null;
+        if (platform)
+        {
+            var alternatives = Enumerable.Range(5, 8).Select(frames => new JsonArray(Enumerable.Range(0, 62)
+                .Select(i => (JsonNode)JsonValue.Create((i < frames ? 2 : 0) | (i < held ? 4 : 0))).ToArray())).ToArray();
+            JsonObject Request(IEnumerable<JsonArray> moves) => new()
+                { ["branches"] = new JsonArray(moves.Select(move => move.DeepClone()).ToArray()) };
+            var batchClock = Stopwatch.StartNew();
+            var single = await Call("movement_preview", Request(alternatives));
+            double singleMs = batchClock.Elapsed.TotalMilliseconds;
+            batchClock.Restart();
+            var first = await Call("movement_preview", Request(alternatives.Take(4)));
+            var last = await Call("movement_preview", Request(alternatives.Skip(4)));
+            double splitMs = batchClock.Elapsed.TotalMilliseconds;
+            var split = new JsonArray(first["branches"].AsArray().Concat(last["branches"].AsArray())
+                .Select(branch => branch.DeepClone()).ToArray());
+            if (single["branches"] is not JsonArray { Count: 8 } || !JsonNode.DeepEquals(single["branches"], split))
+                throw new InvalidOperationException("batch preview did not preserve all eight ordered movement results: " + single);
+            batchCheck = new JsonObject { ["branches"] = 8, ["batched_ms"] = singleMs, ["split_ms"] = splitMs };
+        }
         JsonObject projectilePreview = null;
         if (projectile)
         {
@@ -1613,6 +1633,7 @@ public sealed partial class BehaviorTrial : ModSystem
         float ascent = preview["start"]["feet_y"].GetValue<float>() - preview["branches"][1]["apex"]["feet_y"].GetValue<float>();
         var report = new JsonObject { ["preview"] = preview, ["projectile_preview"] = projectilePreview,
             ["platform_preview"] = platformPreview, ["empty_preview"] = emptyPreview,
+            ["batch_check"] = batchCheck,
             ["preview_ms"] = previewMs, ["unchanged_before_execution"] = before == start,
             ["actual"] = new JsonArray(actual.X, actual.Y), ["error_pixels"] = error, ["act"] = act };
         File.WriteAllText(Path.Combine(Main.SavePath, "movement-preview.json"), report.ToJsonString());

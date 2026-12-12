@@ -279,11 +279,11 @@ public sealed class CombatForecast : ModSystem
 
     internal static async Task<JsonObject> PreviewMovement(JsonObject args, CancellationToken token)
     {
-        if (args["branches"] is not JsonArray { Count: >= 1 and <= 4 } branches
+        if (args["branches"] is not JsonArray { Count: >= 1 and <= 8 } branches
             || branches.Any(b => b is not JsonArray { Count: >= 1 and <= 90 } sequence
                 || sequence.Any(k => k is not JsonValue key || !key.TryGetValue<int>(out int mask)
                     || mask is < 0 or > 31 || (mask & 3) == 3 || (mask & 24) == 24)))
-            throw new ArgumentException("movement_preview requires 1 to 4 branches of 1 to 90 movement masks.");
+            throw new ArgumentException("movement_preview requires 1 to 8 branches of 1 to 90 movement masks.");
         var platforms = new HashSet<Point>();
         if (args["platforms"] is { } proposal)
         {
