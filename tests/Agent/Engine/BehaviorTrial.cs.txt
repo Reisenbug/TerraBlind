@@ -1093,6 +1093,7 @@ public sealed partial class BehaviorTrial : ModSystem
             top = Math.Clamp(target.Y - height / 2, 0, Main.maxTilesY - height);
         }
         var destination = new Vector2(target.X * 16 + 8, target.Y * 16 + 8);
+        const float arrivalRadius = 15, arrivalSpeed = .3f;
         int TileType(int x, int y) => Main.tile[x, y].HasTile ? Main.tile[x, y].TileType : -1;
         var before = new int[width, height];
         var samples = new JsonArray();
@@ -1196,7 +1197,7 @@ public sealed partial class BehaviorTrial : ModSystem
                     if (objective != null) route.Cancel();
                 }
                 bool crossed = crossedTick < 0 && !player.dead && (ledge
-                    ? Vector2.Distance(player.Center, destination) <= 15 && player.velocity.Length() <= .3f
+                    ? Vector2.Distance(player.Center, destination) <= arrivalRadius && player.velocity.Length() <= arrivalSpeed
                     : player.Center.X >= crossingX * 16 && player.Center.Y <= crossingY * 16);
                 if (crossed || died || Main.GameUpdateCount % 12 == 0)
                     samples.Add(new JsonObject { ["tick"] = Main.GameUpdateCount,
@@ -1237,6 +1238,9 @@ public sealed partial class BehaviorTrial : ModSystem
                     .ToDictionary(entry => entry["name"].GetValue<string>(), entry => entry["revision"].GetValue<int>());
                 var initial = Revisions();
                 KeyValuePair<string, int>[] changed = Array.Empty<KeyValuePair<string, int>>();
+                if (ledge)
+                    objective += FormattableString.Invariant(
+                        $"\n引擎验收：角色中心像素坐标与 ({destination.X}, {destination.Y}) 相距至多 {arrivalRadius} 像素，速度长度至多 {arrivalSpeed}。用 get_state 的 pos 加角色宽高各一半计算中心。格坐标作为技能入参，像素终点由入参计算。");
                 await OnMain(() => { NativeAgent.Submit(objective); return true; });
                 while (!route.IsCancellationRequested)
                 {
@@ -1341,6 +1345,10 @@ public sealed partial class BehaviorTrial : ModSystem
                 ["crossed_ticks"] = crossedTick < 0 ? -1 : crossedTick - startTick,
                 ["elapsed_ms"] = elapsed.Elapsed.TotalMilliseconds, ["trial_limit_seconds"] = trialSeconds,
                 ["target"] = new JsonArray(target.X, target.Y),
+                ["target_center"] = new JsonArray(destination.X, destination.Y),
+                ["final_center"] = new JsonArray(player.Center.X, player.Center.Y),
+                ["final_distance_pixels"] = Vector2.Distance(player.Center, destination),
+                ["final_speed"] = player.velocity.Length(),
                 ["stop"] = stop, ["position"] = new JsonArray(player.position.X, player.position.Y),
                 ["terrain_region"] = new JsonArray(left, top, width, height),
                 ["mined"] = mined, ["mined_solid"] = minedSolid, ["placed"] = placed,
@@ -1394,8 +1402,7 @@ public sealed partial class BehaviorTrial : ModSystem
             throw new InvalidOperationException("the saved program did not verify arrival");
         if (program != null && transfer)
         {
-            var actual = await OnMain(() => (Main.LocalPlayer.Center, Main.LocalPlayer.velocity));
-            if (Vector2.Distance(actual.Center, destination) > 15 || actual.velocity.Length() > .3f)
+            if (report["final_distance_pixels"].GetValue<float>() > arrivalRadius || report["final_speed"].GetValue<float>() > arrivalSpeed)
                 throw new InvalidOperationException("the saved program reported success away from the stationary destination");
             Console.WriteLine($"RECORDED_PILLAR_TRANSFER_PASS revision={new ScriptLibrary(programs).Get(program)["revision"]} start={offset}");
         }
