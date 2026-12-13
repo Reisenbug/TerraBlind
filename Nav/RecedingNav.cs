@@ -914,9 +914,11 @@ namespace TerraBlind
                 }
                 var standTarget = new Vector2(gx - p.width / 2f, p.position.Y);
                 if (_mode == Mode.Stand && !VanillaNavBridge.Enabled && !_standAlignmentTried && p.velocity.Y == 0f
-                    && System.MathF.Abs(fy - gy) <= StandDistPx
-                    && System.MathF.Abs(cx - gx) <= 16f
-                    && VanillaContactRegion.ConnectedSupport(p.position, standTarget, p.width, p.height))
+                    && p.gravDir == 1f && System.MathF.Abs(fy - gy) <= StandDistPx
+                    && VanillaContactRegion.ConnectedSupport(p.position, standTarget, p.width, p.height)
+                    && AgentTools.Control.BoundsAllowed(ControlBehavior.Navigation, Math.Min(p.position.X, standTarget.X) / 16f,
+                        p.position.Y / 16f, (Math.Abs(standTarget.X - p.position.X) + p.width) / 16f, p.height / 16f)
+                    && (hazards == null || NavigationHazards.EdgeSafe(hazards.Known, p.position, standTarget, null, null)))
                 {
                     if (NavigationGrapple.ReleaseForGroundAlignment(p)) return;
                     if (p.grapCount == 0 && SettleAt.Start(_goalWx, out _))
