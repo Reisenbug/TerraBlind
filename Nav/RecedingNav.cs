@@ -177,19 +177,20 @@ namespace TerraBlind
             var shared = MazeWand.ShareInitialField(gx, gy, sx, sy, miningTool, dry, preferOpenSurface);
             var world = Main.ActiveWorldFileData;
             long revision = AgentTools.Control.Revision;
-            fieldJob = System.Threading.Tasks.Task.Run(async () =>
+            fieldJob = WorldNavigationWork.RunAsync(async cancellation =>
             {
                 long startedAt = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     var field = shared == null ? null : await shared;
-                    if (generation != _fieldGeneration || !ReferenceEquals(world, Main.ActiveWorldFileData)) return false;
+                    if (cancellation.IsCancellationRequested || generation != _fieldGeneration || !ReferenceEquals(world, Main.ActiveWorldFileData)) return false;
                     field = field != null && revision == AgentTools.Control.Revision && MazeWand.CanShareInitialField()
                         ? MazeWand.StoreInitialField(gx, gy, field)
-                        : MazeWand.GetField(gx, gy, sx, sy, miningTool, dry, preferOpenSurface);
+                        : MazeWand.GetField(gx, gy, sx, sy, miningTool, dry, preferOpenSurface, cancellation);
                     if (generation == _fieldGeneration) RecedingVis.SetField(gx, gy, field);
                     return true;
                 }
+                catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return false; }
                 catch (Exception error)
                 {
                     DiagLog.Write($"[recede] field build EXC {error.Message}");
@@ -221,13 +222,14 @@ namespace TerraBlind
             var miningTool = MazeWand.ReadMiningTool();
             bool preferOpenSurface = PrefersOpenSurface(sy, gy);
             DiagLog.Write($"[recede] field REBUILD ({why}) anchor=({sx},{sy})");
-            System.Threading.Tasks.Task.Run(() =>
+            WorldNavigationWork.Run(cancellation =>
             {
                 try
                 {
-                    var field = MazeWand.Rebuild(gx, gy, sx, sy, miningTool, dry, preferOpenSurface);
+                    var field = MazeWand.Rebuild(gx, gy, sx, sy, miningTool, dry, preferOpenSurface, cancellation);
                     if (generation == _fieldGeneration) RecedingVis.SetField(gx, gy, field);
                 }
+                catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
                 catch (System.Exception e) { DiagLog.Write($"[recede] rebuild EXC {e.Message}"); }
                 finally { _rebuilding = false; }
             });

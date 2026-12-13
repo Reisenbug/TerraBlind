@@ -373,6 +373,15 @@ public sealed class ControlTrial : ModSystem
         while (queue.TryDequeue(out var work)) work();
         if (Main.gameMenu || !Main.LocalPlayer.active) return;
         frames++;
+        if (frames == 60 && Environment.GetEnvironmentVariable("TB_NAV_EXIT_CHECK") == "1")
+        {
+            int x = Main.spawnTileX < Main.maxTilesX / 2 ? Main.maxTilesX - 300 : 300;
+            StateSpacePlanner.PlanAsync(x, (int)Main.rockLayer);
+            Console.WriteLine("NAV_EXIT_PROBE started background route before client exit");
+            finished = true;
+            Main.instance.Exit();
+            return;
+        }
         if (featherDescentFrames != null)
         {
             var p = Main.LocalPlayer;

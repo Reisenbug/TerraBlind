@@ -364,12 +364,12 @@ namespace TerraBlind
             if (escapeField != null)
                 ctx.DistField = escapeField;
             else if (fieldGoalWx >= 0 && fieldGoalWy >= 0)
-                ctx.DistField = MazeWand.GetField(fieldGoalWx, fieldGoalWy);
+                ctx.DistField = MazeWand.GetField(fieldGoalWx, fieldGoalWy, cancellation);
             else
             {
                 var cached = MazeWand.PeekFieldOrNull(goalWx, goalWy);
                 bool reusable = cached != null && cached.ContainsKey((spx, spy)) && !MazeWand.FieldPickStale(cached);
-                ctx.DistField = reusable ? cached : MazeWand.BuildField(goalWx, goalWy, spx, spy);
+                ctx.DistField = reusable ? cached : MazeWand.BuildField(goalWx, goalWy, spx, spy, cancellation);
                 DiagLog.Write($"[ss-field-reuse] reused={reusable} goal=({goalWx},{goalWy}) start=({spx},{spy})");
             }
             ctx.BlockH = null;
@@ -4137,9 +4137,9 @@ namespace TerraBlind
 
         // 沿缓存场的梯度下山走 ~LegSubgoalCells 格取一个子目标。这就是让每一段"和手动单点导航一样快"的原因:
         // A* 追的是【附近可达】的格(几十次展开就找到),而不是朝着远目标穷举。
-        static (int gx, int gy) SubgoalToward(int sx, int sy, int finalWx, int finalWy)
+        static (int gx, int gy) SubgoalToward(int sx, int sy, int finalWx, int finalWy, System.Threading.CancellationToken cancellation = default)
         {
-            var field = MazeWand.GetField(finalWx, finalWy);
+            var field = MazeWand.GetField(finalWx, finalWy, cancellation);
             var cur = (x: sx, y: sy);
             if (!field.ContainsKey(cur)) return (finalWx, finalWy); // off-field → just aim at final, A* will partial
             var seen = new HashSet<(int, int)>();
@@ -4323,9 +4323,10 @@ namespace TerraBlind
             var (rsx, rsy) = StandCell(Main.LocalPlayer.position.X, Main.LocalPlayer.position.Y);
             DiagLog.StartRun($"{rsx}_{rsy}__{goalWx}_{goalWy}");
             DiagLog.Write($"[run] ss_exec_async start=({rsx},{rsy}) goal=({goalWx},{goalWy})");
-            System.Threading.Tasks.Task.Run(() =>
+            WorldNavigationWork.Run(cancellation =>
             {
-                try { var r = Plan(goalWx, goalWy); if (seq == _asyncSeq) _asyncRes = r; }
+                try { var r = PlanWithCancellation(cancellation, goalWx, goalWy); if (seq == _asyncSeq) _asyncRes = r; }
+                catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
                 catch (System.Exception e) { DiagLog.Write($"[ss-async] EXC {e.Message}"); if (seq == _asyncSeq) { _asyncRes = null; _asyncPending = false; } }
             });
         }
@@ -4340,9 +4341,10 @@ namespace TerraBlind
             _asyncRes = null; _asyncPending = true; _asyncExecMode = false;
             var (rsx, rsy) = StandCell(Main.LocalPlayer.position.X, Main.LocalPlayer.position.Y);
             DiagLog.StartRun($"preview_{rsx}_{rsy}__{goalWx}_{goalWy}");   // own run file so "latest left-click log" is unique
-            System.Threading.Tasks.Task.Run(() =>
+            WorldNavigationWork.Run(cancellation =>
             {
-                try { var r = Plan(goalWx, goalWy); if (seq == _asyncSeq) _asyncRes = r; }
+                try { var r = PlanWithCancellation(cancellation, goalWx, goalWy); if (seq == _asyncSeq) _asyncRes = r; }
+                catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
                 catch (System.Exception e) { DiagLog.Write($"[ss-async] preview EXC {e.Message}"); if (seq == _asyncSeq) { _asyncRes = null; _asyncPending = false; } }
             });
         }
@@ -4435,14 +4437,15 @@ namespace TerraBlind
             int fromCx = curLeg.GoalWx, fromCy = curLeg.GoalWy;
             int finalWx = _rollFinalWx, finalWy = _rollFinalWy;
             _rollBgFromCx = fromCx; _rollBgFromCy = fromCy;
-            _rollBgTask = System.Threading.Tasks.Task.Run(() =>
+            _rollBgTask = WorldNavigationWork.Run(cancellation =>
             {
                 try
                 {
-                    var (sgx, sgy) = SubgoalToward(fromCx, fromCy, finalWx, finalWy);
-                    var r = Plan(sgx, sgy, (px, py, vx), finalWx, finalWy);
+                    var (sgx, sgy) = SubgoalToward(fromCx, fromCy, finalWx, finalWy, cancellation);
+                    var r = PlanWithCancellation(cancellation, sgx, sgy, (px, py, vx), finalWx, finalWy);
                     _rollBgResult = r;
                 }
+                catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
                 catch (System.Exception e) { DiagLog.Write($"[ss-roll] bg EXC {e.Message}"); _rollBgResult = null; }
             });
         }
@@ -4649,7 +4652,7 @@ namespace TerraBlind
             StopExec(); StopSteps();
             _replanPending = true; _replanRes = null;
             int seq = ++_replanSeq;
-            System.Threading.Tasks.Task.Run(() =>
+            WorldNavigationWork.Run(cancellation =>
             {
                 try
                 {
@@ -4658,14 +4661,15 @@ namespace TerraBlind
                     if (rolling)
                     {
                         var (rcx, rcy) = StandCell(sx, sy);
-                        var (sgx, sgy) = SubgoalToward(rcx, rcy, rollWx, rollWy);
-                        res = Plan(sgx, sgy, (sx, sy, 0f), rollWx, rollWy);
+                        var (sgx, sgy) = SubgoalToward(rcx, rcy, rollWx, rollWy, cancellation);
+                        res = PlanWithCancellation(cancellation, sgx, sgy, (sx, sy, 0f), rollWx, rollWy);
                     }
-                    else res = Plan(finalWx, finalWy, (sx, sy, 0f), goalSnapCap: ReplanGoalSnapCap);
-                    _silentPath = false;
+                    else res = PlanWithCancellation(cancellation, finalWx, finalWy, (sx, sy, 0f), goalSnapCap: ReplanGoalSnapCap);
                     if (seq == _replanSeq) _replanRes = res;
                 }
+                catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
                 catch (System.Exception e) { DiagLog.Write($"[ss-replan] bg EXC {e.Message}"); if (seq == _replanSeq) { _replanRes = null; _replanPending = false; } }
+                finally { _silentPath = false; }
             });
             return true;
         }

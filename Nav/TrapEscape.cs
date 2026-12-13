@@ -103,6 +103,7 @@ namespace TerraBlind
                 DiagLog.Write("[escape] discard reset search");
                 return false;
             }
+            if (search.IsCanceled) return false;
             var res = search.GetAwaiter().GetResult();
             var p = Main.LocalPlayer;
             const float horizontalPositionTolerance = .125f;
@@ -188,9 +189,10 @@ namespace TerraBlind
             _searchGeneration = _generation;
             _searchCancellation = new System.Threading.CancellationTokenSource();
             var cancellation = _searchCancellation.Token;
-            _search = System.Threading.Tasks.Task.Run(() =>
+            _search = WorldNavigationWork.Run(worldToken =>
             {
-                try { return StateSpacePlanner.PlanWithCancellation(cancellation, tx, ty, start,
+                using var linked = System.Threading.CancellationTokenSource.CreateLinkedTokenSource(cancellation, worldToken);
+                try { return StateSpacePlanner.PlanWithCancellation(linked.Token, tx, ty, start,
                     fieldGoalWx: hazardDetour && landingGoal == null ? goalWx : -1,
                     fieldGoalWy: hazardDetour && landingGoal == null ? goalWy : -1,
                     maxExp: hazardDetour ? 3000 : Budget, goalSnapCap: 0, coarseStates: true, actor: p,
@@ -198,7 +200,7 @@ namespace TerraBlind
                     landingGoal: landingGoal); }
                 catch (System.OperationCanceledException) { throw; }
                 catch (System.Exception e) { DiagLog.Write($"[escape] A* EXC {e.Message}"); return new StateSpacePlanner.SSResult(); }
-            }, cancellation);
+            });
             DiagLog.Write(landingGoal != null ? $"[nav-hazard] search_disarm_stand from=({curCx},{curCy}) plate=({tx},{ty})" : searchForExit
                 ? $"[escape] A* searching from ({curCx},{curCy}) for a reachable landing H<={exitLimit}"
                 : $"[escape] A* 后台开搜 ({curCx},{curCy})→({tx},{ty})");

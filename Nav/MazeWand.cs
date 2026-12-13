@@ -131,13 +131,14 @@ namespace TerraBlind
         {
             if (_mazeBusy) { DiagLog.Write("[maze] busy, ignored"); return; }
             _mazeBusy = true;
-            System.Threading.Tasks.Task.Run(() =>
+            WorldNavigationWork.Run(cancellation =>
             {
                 try
                 {
                     DiagLog.StartRun($"{start.x}_{start.y}__{goal.x}_{goal.y}");
                     var sw = System.Diagnostics.Stopwatch.StartNew();
-                    var field = BuildField(goal.x, goal.y, start.x, start.y, bigMargin: true);
+                    cancellation.ThrowIfCancellationRequested();
+                    var field = BuildField(goal.x, goal.y, start.x, start.y, true, false, ReadMiningTool(), cancellation: cancellation);
                     _cachedField = field; _cachedGoal = (goal.x, goal.y);   // reuse on J (GetField(p2) hits this)
                     var (path, breaks) = DescendPath(field, start.x, start.y, goal.x, goal.y);
                     DiagLog.Write($"[maze] start=({start.x},{start.y}) goal=({goal.x},{goal.y}) path={path.Count} breaks={breaks} field={field.Count} ms={sw.Elapsed.TotalMilliseconds:0} startInField={field.ContainsKey(start)}");
@@ -147,6 +148,7 @@ namespace TerraBlind
                     PathVisSystem.SetTiles(tiles);
                     DiagLog.EndRun();
                 }
+                catch (System.OperationCanceledException) when (cancellation.IsCancellationRequested) { DiagLog.EndRun(); }
                 catch (System.Exception e) { DiagLog.Write($"[maze] EXC {e.Message}"); DiagLog.EndRun(); }
                 finally { _mazeBusy = false; }
             });
@@ -217,8 +219,8 @@ namespace TerraBlind
             var key = new InitialFieldKey(sx, sy, gx, gy, miningTool, dry, preferOpenSurface,
                 VanillaNavBridge.Enabled, VanillaNavBridge.RegionsEnabled);
             if (!initialFields.TryGetValue(key, out var work))
-                initialFields[key] = work = System.Threading.Tasks.Task.Run(() =>
-                    BuildCachedField(gx, gy, sx, sy, miningTool, dry, preferOpenSurface, unrestrictedField));
+                initialFields[key] = work = WorldNavigationWork.Run(cancellation =>
+                    BuildCachedField(gx, gy, sx, sy, miningTool, dry, preferOpenSurface, unrestrictedField, cancellation));
             else DiagLog.Write($"[field-batch] reused goal=({gx},{gy}) start=({sx},{sy})");
             return work;
         }
@@ -247,18 +249,22 @@ namespace TerraBlind
             _controlRevision = revision;
         }
 
-        public static Dictionary<(int, int), int> GetField(int gx, int gy)
+        public static Dictionary<(int, int), int> GetField(int gx, int gy) => GetField(gx, gy, default(CancellationToken));
+
+        internal static Dictionary<(int, int), int> GetField(int gx, int gy, CancellationToken cancellation)
         {
             var p = Main.LocalPlayer;
             int sx = p != null ? (int)(p.Center.X / 16f) : gx;
             int sy = p != null ? (int)((p.position.Y + p.height) / 16f) - 1 : gy;
-            return GetField(gx, gy, sx, sy);
+            return GetField(gx, gy, sx, sy, cancellation: cancellation);
         }
 
         internal static Dictionary<(int, int), int> GetField(int gx, int gy, int sx, int sy,
-            (int power, float swingFrames)? miningTool = null, bool dry = false, bool preferOpenSurface = false)
+            (int power, float swingFrames)? miningTool = null, bool dry = false, bool preferOpenSurface = false,
+            CancellationToken cancellation = default)
             => ReuseField(gx, gy, miningTool, dry, preferOpenSurface)
-                ?? StoreInitialField(gx, gy, BuildCachedField(gx, gy, sx, sy, miningTool ?? ReadMiningTool(), dry, preferOpenSurface));
+                ?? StoreInitialField(gx, gy, BuildCachedField(gx, gy, sx, sy, miningTool ?? ReadMiningTool(), dry, preferOpenSurface,
+                    cancellation: cancellation));
 
         static Dictionary<(int, int), int> ReuseField(int gx, int gy,
             (int power, float swingFrames)? miningTool, bool dry, bool preferOpenSurface)
@@ -306,32 +312,35 @@ namespace TerraBlind
         // FRESHNESS swap-rebuild: build a NEW field for the same goal (call off the main thread) and swap the cache
         // reference when done, the old field keeps serving replans until the swap, never a null window.
         internal static Dictionary<(int, int), int> Rebuild(int gx, int gy, int sx, int sy,
-            (int power, float swingFrames) miningTool, bool dry = false, bool preferOpenSurface = false)
+            (int power, float swingFrames) miningTool, bool dry = false, bool preferOpenSurface = false,
+            CancellationToken cancellation = default)
         {
-            var f = BuildCachedField(gx, gy, sx, sy, miningTool, dry, preferOpenSurface);
+            var f = BuildCachedField(gx, gy, sx, sy, miningTool, dry, preferOpenSurface, cancellation: cancellation);
             _cachedField = f; _cachedGoal = (gx, gy);
             return f;
         }
 
         static Dictionary<(int, int), int> BuildCachedField(int gx, int gy, int sx, int sy,
-            (int power, float swingFrames) miningTool, bool dry, bool preferOpenSurface, AgentControlPolicy control = null)
+            (int power, float swingFrames) miningTool, bool dry, bool preferOpenSurface, AgentControlPolicy control = null,
+            CancellationToken cancellation = default)
         {
+            cancellation.ThrowIfCancellationRequested();
             bool directed = VanillaNavBridge.RegionsEnabled || System.Math.Max(System.Math.Abs(gx - sx), System.Math.Abs(gy - sy)) > 120;
             if (preferOpenSurface && miningTool.power > 0 && ColumnOpen(gx, gy)
                 && BuildField(gx, gy, sx, sy, false, directed, default, dry: dry,
-                    startFrontierAllowance: FlatTripH(8), control: control) is CostField open
+                    startFrontierAllowance: FlatTripH(8), control: control, cancellation: cancellation) is CostField open
                 && open.TryGetValue((sx, sy), out int cost))
             {
                 open.OpenSurface = true;
                 DiagLog.Write($"[recede-open-surface] from=({sx},{sy}) goal=({gx},{gy}) cost={cost}");
                 return open;
             }
-            var field = BuildField(gx, gy, sx, sy, false, directed, miningTool, dry: dry, control: control);
+            var field = BuildField(gx, gy, sx, sy, false, directed, miningTool, dry: dry, control: control, cancellation: cancellation);
             if (field.Count == 1 || field.ContainsKey((sx, sy))) return field;
             if (System.Math.Abs(gx - sx) + System.Math.Abs(gy - sy) < 384)
-                field = BuildField(gx, gy, sx, sy, true, true, miningTool, 120, dry, control: control);
+                field = BuildField(gx, gy, sx, sy, true, true, miningTool, 120, dry, control: control, cancellation: cancellation);
             if (!field.ContainsKey((sx, sy)))
-                field = BuildField(gx, gy, sx, sy, true, true, miningTool, dry: dry, control: control);
+                field = BuildField(gx, gy, sx, sy, true, true, miningTool, dry: dry, control: control, cancellation: cancellation);
             return field;
         }
 
@@ -393,9 +402,12 @@ namespace TerraBlind
         public static Dictionary<(int, int), int> BuildField(int gx, int gy, int sx, int sy, bool bigMargin = false, bool stopAtStart = false)
             => BuildField(gx, gy, sx, sy, bigMargin, stopAtStart, ReadMiningTool());
 
+        internal static Dictionary<(int, int), int> BuildField(int gx, int gy, int sx, int sy, CancellationToken cancellation)
+            => BuildField(gx, gy, sx, sy, false, false, ReadMiningTool(), cancellation: cancellation);
+
         static Dictionary<(int, int), int> BuildField(int gx, int gy, int sx, int sy, bool bigMargin, bool stopAtStart,
             (int power, float swingFrames) miningTool, int maxMargin = FieldMargin, bool dry = false, int startFrontierAllowance = 0,
-            AgentControlPolicy control = null)
+            AgentControlPolicy control = null, CancellationToken cancellation = default)
         {
             control ??= AgentTools.Control;
             // 只按【当前这把镐】给挖掘定价:一律按能挖算,线会直接穿过神庙(Picksaw 之前挖不动),
@@ -445,6 +457,7 @@ namespace TerraBlind
             int frontierLimit = int.MaxValue;
             while (pq.Count > 0)
             {
+                cancellation.ThrowIfCancellationRequested();
                 pq.TryDequeue(out var cur, out var priority);
                 if (priority.cost > frontierLimit) break;
                 var (cx, cy) = cur;
