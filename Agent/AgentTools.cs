@@ -5169,6 +5169,7 @@ public static partial class AgentTools
                 }
                 JsonObject observation = null;
                 bool observe = Bool(args, "observe");
+                bool boundActReplay = false;
                 if (observe)
                 {
                     if (BeginActObservation == null || EndActObservation == null)
@@ -5193,6 +5194,7 @@ public static partial class AgentTools
                         var escape = LastContactEscape;
                         var started = CallOnMain("/act", args, token);
                         act = (escape, !Rejected(started));
+                        if (act.Item2) boundActReplay = CombatForecast.BindActReplay(args);
                         return started;
                     }, token);
                     if (!Rejected(result)) result = await Wait("/act_status", "active", "/act_stop", 120, token,
@@ -5200,6 +5202,7 @@ public static partial class AgentTools
                 }
                 finally
                 {
+                    if (boundActReplay) await NativeAgent.OnMain(() => { CombatForecast.ClearActReplay(); return true; }, default);
                     if (cursorInput)
                         await NativeAgent.OnMain(() => { cursorWorldItem = null; return true; }, default);
                     if (observe) observation = await NativeAgent.OnMain(EndActObservation, default);

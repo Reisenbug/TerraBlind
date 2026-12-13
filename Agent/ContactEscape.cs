@@ -240,6 +240,7 @@ public class AgentContactEscape : ModSystem
             if (predicted.type < 0) return;
             var damage = AgentTools.RecentContactDamage((long)Main.GameUpdateCount);
             if (!touching && RecedingNav.TracksHazard(predicted.x, predicted.y, predicted.type)) return;
+            if (!touching && CombatForecast.CurrentActReplayMatches(player)) return;
             if (touching && damage != null && damage["tick"].GetValue<long>() == attemptedDamageTick) return;
             if (damage != null) attemptedDamageTick = damage["tick"].GetValue<long>();
             clearing = !touching ? ClearTile(player, predicted.x, predicted.y) : null;

@@ -1328,6 +1328,59 @@ public sealed partial class BehaviorTrial : ModSystem
         throw new InvalidOperationException("no natural ledge with an open approach and a nearby platform anchor");
     }
 
+    async Task RecordedLedgeContactComparison()
+    {
+        var origin = await OnMain(() =>
+        {
+            var site = FindNaturalTransferLedge();
+            var player = Main.LocalPlayer;
+            NativeAgent.Stop();
+            Halt.All();
+            AgentTools.NewTask();
+            Config.I.AgentEnabled = true;
+            Manual.On = Combat.Enabled = Dodge.Enabled = false;
+            AgentPermissions.Dodge = true;
+            Main.FrameSkipMode = Terraria.Enums.FrameSkipMode.On;
+            Lighting.Mode = Terraria.Graphics.Light.LightMode.Retro;
+            player.position = site.Start;
+            player.velocity = Vector2.Zero;
+            player.fallStart = player.fallStart2 = (int)(site.Start.Y / 16f);
+            player.inventory[4] = new Item(ItemID.WoodPlatform, 10);
+            player.AddBuff(BuffID.Shine, 36000, quiet: true);
+            return site.Start;
+        });
+        var placed = await Call("place_at", new JsonObject { ["item"] = "94", ["x"] = (int)(origin.X / 16) + 2,
+            ["y"] = (int)(origin.Y / 16) - 2, ["local"] = true });
+        if (placed["placed"]?.GetValue<int>() != 1) throw new InvalidOperationException("ledge comparison placement failed: " + placed);
+        var forecast = await Call("movement_preview", new JsonObject
+        {
+            ["branches"] = new JsonArray(new JsonArray(new JsonArray(6, 12), new JsonArray(4, 18), new JsonArray(0, 35)))
+        });
+        var act = await Call("act", JsonNode.Parse("""
+            {"steps":[{"keys":["right","jump"],"until":{"frames":12}},{"keys":["jump"],"until":{"frames":18}},{"keys":[],"until":{"frames":35}}],"timeout_frames":77,"observe":true}
+            """).AsObject());
+        var state = await Call("get_state", new JsonObject { ["fields"] = new JsonArray("player", "last_damage") });
+        await OnMain(() =>
+        {
+            var player = Main.LocalPlayer;
+            player.position = origin;
+            player.velocity = Vector2.Zero;
+            player.fallStart = player.fallStart2 = (int)(origin.Y / 16f);
+            return true;
+        });
+        var unverified = await Call("act", JsonNode.Parse("""
+            {"steps":[{"keys":["right","jump"],"until":{"frames":13}},{"keys":["jump"],"until":{"frames":17}},{"keys":[],"until":{"frames":35}}],"timeout_frames":77}
+            """).AsObject());
+        File.WriteAllText(Path.Combine(Main.SavePath, "ledge-contact-comparison.json"), new JsonObject
+        { ["forecast"] = forecast, ["act"] = act, ["state"] = state, ["unmatched_act"] = unverified }.ToJsonString());
+        var effective = act["observation"];
+        if (forecast["status"]?.ToString() != "forecast" || effective?["hp_after"]?.GetValue<int>() != 100
+            || act["outcome"]?.ToString() != "done" || !JsonNode.DeepEquals(effective["hp_before"], effective["hp_after"])
+            || unverified["error"]?.ToString() != "act_contact_escape")
+            throw new InvalidOperationException("contact guard did not distinguish the matched and unmatched input sequences");
+        Console.WriteLine($"LEDGE_CONTACT_COMPARISON forecast_outcome={forecast["branches"][0]["outcome"]} hp_before={effective["hp_before"]} hp_after={effective["hp_after"]} unmatched={unverified["error"]}");
+    }
+
     async Task<JsonObject> RefreshPolicyDuringNaturalRoute(int x, int y, CancellationToken token)
     {
         const string policy = "on('tick',e=>e.execution?.tool==='nav_to'?skill('route_probe',programs.route_probe.revision):{handled:true});";
@@ -1674,6 +1727,7 @@ public sealed partial class BehaviorTrial : ModSystem
 
     async Task Run()
     {
+        if (Environment.GetEnvironmentVariable("TB_LEDGE_CONTACT_COMPARE") == "1") { await RecordedLedgeContactComparison(); return; }
         string preview = Environment.GetEnvironmentVariable("TB_MOVEMENT_PREVIEW");
         if (preview is "1" or "platform" or "projectile") { await MovementPreviewTrial(preview == "platform", preview == "projectile"); return; }
         string pillar = Environment.GetEnvironmentVariable("TB_RECORDED_PILLAR");

@@ -17,6 +17,8 @@ public sealed class CombatForecast : ModSystem
 
     sealed record Forecast(long Id, long Tick, JsonObject Snapshot, JsonObject Scene, int[] Prefix,
         JsonObject Destination, Task<JsonObject> Work, JsonObject Anchor = null, int HandoffFrames = 0);
+    sealed record MovementReplay(long Tick, JsonObject Snapshot, JsonObject Start, JsonArray[] Inputs, JsonArray Results);
+    sealed record ActReplay(long Tick, JsonObject Snapshot, JsonArray Frames, int[] Tiles);
     sealed class ActorState
     {
         public readonly Dictionary<long, Forecast> retained = new();
@@ -36,6 +38,8 @@ public sealed class CombatForecast : ModSystem
         public JsonObject unavailable;
         public JsonObject deferredArgs;
         public long deferredTick;
+        public MovementReplay movementReplay;
+        public ActReplay actReplay;
     }
 
     static readonly HostedAgentState<ActorState> actorStates = new();
@@ -77,6 +81,8 @@ public sealed class CombatForecast : ModSystem
         lifetime.Cancel(); lifetime.Dispose(); lifetime = new();
         pending = ready = prepared = null; retained.Clear(); context = null; unavailable = deferredArgs = null; lastAttempt = 0;
         reservedUntilTick = 0;
+        BotState.movementReplay = null;
+        BotState.actReplay = null;
     }
 
     public override void PostUpdateEverything() => NativeAgent.RunForTaskActors(UpdateActor);
@@ -383,11 +389,75 @@ public sealed class CombatForecast : ModSystem
                 ["end"] = frames.Count == 0 ? null : Sample(frames[^1], frames.Count, supportY.HasValue),
                 ["first_projectile_overlap"] = FirstPreviewProjectileOverlap(frames, captured.Shots, captured.Width, captured.Height) });
         }
+        if (platforms.Count == 0)
+            await NativeAgent.OnMain(() =>
+            {
+                BotState.movementReplay = new MovementReplay(Main.GameUpdateCount, request["snapshot"].AsObject(),
+                    captured.Start, sequences, result["branches"].AsArray());
+                return true;
+            }, token);
         return new JsonObject { ["status"] = "forecast", ["observed_tick"] = captured.Tick,
             ["start"] = Sample(captured.Start, 0), ["gravity_direction"] = gravity,
             ["assumed_platforms"] = args["platforms"]?.DeepClone(),
             ["observed_projectiles"] = captured.Shots.Length, ["branches"] = previews, ["worker_ms"] = result["total_ms"]?.DeepClone() };
     }
+
+    internal static bool BindActReplay(JsonObject args)
+    {
+        BotState.actReplay = null;
+        if (BotState.movementReplay is not { } replay || Main.GameUpdateCount - replay.Tick > 120
+            || args["repeat"] != null || args["steps"] is not JsonArray steps) return false;
+        var inputs = new JsonArray();
+        foreach (var step in steps)
+        {
+            if (step is not JsonObject entry || entry.Any(field => field.Key is not ("keys" or "until"))
+                || entry["until"] is not JsonObject { Count: 1 } until || until["frames"] is not JsonValue length
+                || !length.TryGetValue<int>(out int count) || count < 1 || count > 90 - inputs.Count) return false;
+            int mask = 0;
+            if (entry["keys"] is JsonArray keys)
+                foreach (var key in keys)
+                {
+                    int bit = key?.ToString() switch { "left" => 1, "right" => 2, "jump" => 4, "up" => 8, "down" => 16, _ => 0 };
+                    if (bit == 0) return false;
+                    mask |= bit;
+                }
+            for (int i = 0; i < count; i++) inputs.Add(mask);
+        }
+        if (args["timeout_frames"] is JsonValue timeout && timeout.TryGetValue<int>(out int limit) && limit > 0 && limit < inputs.Count) return false;
+        var player = Main.LocalPlayer;
+        if (!MatchesActPose(player, replay.Start) || replay.Start["release_jump"].GetValue<bool>() != player.releaseJump) return false;
+        int index = Array.FindIndex(replay.Inputs, branch => JsonNode.DeepEquals(branch, inputs));
+        if (index < 0 || replay.Results[index]["outcome"]?.ToString() != "complete"
+            || replay.Results[index]["frames"] is not JsonArray frames || frames.Count != inputs.Count) return false;
+        var tiles = VanillaFrame.ReadTiles(replay.Snapshot);
+        if (!ActTerrainMatches(replay.Snapshot, player, frames, tiles, 0, frames.Count)) return false;
+        BotState.actReplay = new ActReplay(Main.GameUpdateCount, replay.Snapshot, frames, tiles);
+        return true;
+    }
+
+    static bool MatchesActPose(Player player, JsonNode pose)
+        => Math.Abs(player.position.X - Number(pose["x"])) < .1 && Math.Abs(player.position.Y - Number(pose["y"])) < .1
+            && Math.Abs(player.velocity.X - Number(pose["vx"])) < .05 && Math.Abs(player.velocity.Y - Number(pose["vy"])) < .05
+            && player.statLife == pose["hp"].GetValue<int>() && player.gravDir == pose["grav_dir"].GetValue<float>()
+            && player.wet == pose["wet"].GetValue<bool>() && player.jump == pose["jump"].GetValue<int>();
+
+    internal static bool CurrentActReplayMatches(Player player)
+    {
+        if (!ActExecutor.IsActive || BotState.actReplay is not { } replay) return false;
+        long elapsed = Main.GameUpdateCount - replay.Tick;
+        if (elapsed < 1 || elapsed >= replay.Frames.Count - 1) return false;
+        int frame = (int)elapsed - 1;
+        if (!MatchesActPose(player, replay.Frames[frame]) && !MatchesActPose(player, replay.Frames[frame + 1])) return false;
+        return ActTerrainMatches(replay.Snapshot, player, replay.Frames, replay.Tiles, frame, 25);
+    }
+
+    static bool ActTerrainMatches(JsonObject snapshot, Player player, JsonArray frames, int[] tiles, int firstFrame, int count)
+    {
+        try { return VanillaFrame.ContextMatches(snapshot, player, out _, frames, tiles, firstFrame, count); }
+        catch (NotSupportedException) { return false; }
+    }
+
+    internal static void ClearActReplay() => BotState.actReplay = null;
 
     static JsonArray ExpandMovementSequence(JsonNode branch)
     {
