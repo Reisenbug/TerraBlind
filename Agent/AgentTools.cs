@@ -3535,23 +3535,43 @@ public static partial class AgentTools
                     && !(ControlSession.Tool == "gather" && context["owner_tool"]?.ToString() == "gather"), token))) continue;
             string[] kinds = reactions.Kinds.Except(ReferenceEquals(reactions, global) ? local?.PolicyOverrides ?? Array.Empty<string>() : Array.Empty<string>()).ToArray();
             if (!includeTick && kinds.All(kind => kind == "tick")) continue;
-            await ServiceReaction(reactions, async () =>
+            JsonObject playerMessage = null;
+            JsonObject decision = null;
+            try
             {
-                var notices = await NativeAgent.OnMain(() => stillRelevant?.Invoke() == false
-                    ? null : Watches.TakeForScript(kinds), token);
-                if (notices == null) return null;
-                JsonObject notice = notices.FirstOrDefault()?.AsObject();
-                if (notice == null && includeTick && kinds.Contains("tick") && reactions.TickDue(DecisionChannels.CompletionVersion
-                    + CombatForecast.CompletionVersion + Interlocked.Read(ref combatPreparationVersion))) notice = new JsonObject { ["kind"] = "tick" };
-                if (notice != null)
+                decision = await ServiceReaction(reactions, async () =>
                 {
-                    notice["execution"] = context?.DeepClone();
-                    notice["task_node"] = ActionTasks.NodeContext.Value;
-                    if (ReferenceEquals(reactions, global) && ExplorationOpportunities.Active)
-                        notice["exploration_opportunities"] = true;
-                }
-                return notice;
-            }, token, pause, resume);
+                    var notices = await NativeAgent.OnMain(() =>
+                    {
+                        if (stillRelevant?.Invoke() == false) return null;
+                        var watched = Watches.TakeForScript(kinds);
+                        if (watched.Count == 0 && kinds.Contains("player_message")
+                            && (playerMessage = NativeAgent.ClaimPlayerFollowup()) != null)
+                            watched.Add(playerMessage);
+                        return watched;
+                    }, token);
+                    if (notices == null) return null;
+                    var notice = notices.FirstOrDefault()?.AsObject();
+                    if (notice == null && includeTick && kinds.Contains("tick") && reactions.TickDue(DecisionChannels.CompletionVersion
+                        + CombatForecast.CompletionVersion + Interlocked.Read(ref combatPreparationVersion))) notice = new JsonObject { ["kind"] = "tick" };
+                    if (notice != null)
+                    {
+                        notice["execution"] = context?.DeepClone();
+                        notice["task_node"] = ActionTasks.NodeContext.Value;
+                        if (ReferenceEquals(reactions, global) && ExplorationOpportunities.Active)
+                            notice["exploration_opportunities"] = true;
+                    }
+                    return notice;
+                }, token, pause, resume);
+            }
+            finally
+            {
+                if (playerMessage != null) await NativeAgent.OnMain(() =>
+                {
+                    NativeAgent.FinishPlayerFollowup(playerMessage["message_id"].GetValue<long>(), decision?["handled"]?.GetValue<bool>() == true);
+                    return true;
+                }, default);
+            }
             if (local?.NavigationConditionMet == true) break;
         }
     }
@@ -3637,7 +3657,7 @@ public static partial class AgentTools
                         return Watches.RequestActionRepair(key, reason, evidence, node);
                     return Watches.RequestTacticalReview(key, reason, evidence, scriptReview: true);
                 }, token);
-            if (notice["kind"]?.ToString() != "action_failed" && decision?["handled"]?.GetValue<bool>() != true)
+            if (notice["kind"]?.ToString() is not ("action_failed" or "player_message") && decision?["handled"]?.GetValue<bool>() != true)
             {
                 reactions.Remove(notice["kind"].ToString());
                 await NativeAgent.OnMain(() =>

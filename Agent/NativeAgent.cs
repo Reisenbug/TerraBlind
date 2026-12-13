@@ -94,7 +94,13 @@ public class NativeAgent : ModSystem
     readonly HashSet<(int X, int Y)> tracedNearbyChests = new();
     JsonArray _schemas;
     readonly ConcurrentQueue<string> _combatMessages = new();
-    readonly ConcurrentQueue<string> _policyMessages = new();
+    sealed record PlayerFollowup(long Id, string Text)
+    {
+        public bool InScript;
+        public bool NeedsAgent;
+    }
+    readonly ConcurrentQueue<PlayerFollowup> _policyMessages = new();
+    long _nextPlayerFollowup;
     internal static bool CombatMessagesPending => Current?._combatMessages.IsEmpty == false;
     internal static JsonArray TakeCombatMessages()
     {
@@ -476,8 +482,29 @@ public class NativeAgent : ModSystem
 
     void QueuePlayerFollowup(string text)
     {
-        _policyMessages.Enqueue(text);
+        _policyMessages.Enqueue(new PlayerFollowup(++_nextPlayerFollowup, text));
         AgentChat.Say(InstructionText("Message received. Continuing current work.", "收到消息，当前行动继续。"));
+    }
+
+    internal static JsonObject ClaimPlayerFollowup()
+    {
+        if (Current?._policyMessages.TryPeek(out var message) != true || message.InScript || message.NeedsAgent)
+            return null;
+        message.InScript = true;
+        return new JsonObject { ["kind"] = "player_message", ["message_id"] = message.Id,
+            ["evidence"] = new JsonObject { ["text"] = message.Text } };
+    }
+
+    internal static void FinishPlayerFollowup(long id, bool handled)
+    {
+        var session = Current;
+        if (session?._policyMessages.TryPeek(out var message) != true || message.Id != id) return;
+        if (handled) session._policyMessages.TryDequeue(out _);
+        else
+        {
+            message.InScript = false;
+            message.NeedsAgent = true;
+        }
     }
 
     void StopHostedInstruction(Player player)
@@ -2033,8 +2060,10 @@ public class NativeAgent : ModSystem
                     {
                         var request = await OnMain(() =>
                         {
-                            if (_policyMessages.TryDequeue(out string message))
-                                return new JsonObject { ["policy_instruction"] = message };
+                            if (_policyMessages.TryPeek(out var message) && !message.InScript
+                                && (message.NeedsAgent || !AgentTools.Watches.Handles("player_message"))
+                                && _policyMessages.TryDequeue(out var nextMessage))
+                                return new JsonObject { ["policy_instruction"] = nextMessage.Text };
                             if (TakeScriptReviewRequest(goalOptions != null, token) is { } review)
                                 return review;
                             if (PvpDuel.Active)

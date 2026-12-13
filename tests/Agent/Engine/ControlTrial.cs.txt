@@ -3432,10 +3432,15 @@ public sealed class ControlTrial : ModSystem
         var beforeFollowup = await OnMain(() => a.position);
         await Order(a, "Follow-up trial: keep walking right.");
         var walk = await Receive();
-        await Reply(walk.Request, "return tool('act',{steps:[{keys:['right'],until:{frames:90}}]});");
+        await Reply(walk.Request, "let message=null, count=0;"
+            + "on('player_message',e=>{if(e.evidence.text!=='继续走，确认一下我的消息。')return {handled:false};"
+            + "const s=tool('get_state',{fields:['player']}).player;"
+            + "message={text:e.evidence.text,tool:e.execution?.tool,vx:s.vel.x}; count++; return {handled:true};});"
+            + "const act=tool('act',{steps:[{keys:['right'],until:{frames:90}}]}); return {act,message,count};");
         for (int frame = 0; frame < 30 && !await OnMain(() => a.controlRight); frame++)
             await DelayFrames(1);
         Check(await OnMain(() => a.controlRight), "the bot never started the original action");
+        await SendNatural("继续走，确认一下我的消息。");
         await SendNatural("顺便一提，前面还有个箱子。");
         int continuedFrames = 0;
         for (int frame = 0; frame < 12; frame++)
@@ -3446,10 +3451,15 @@ public sealed class ControlTrial : ModSystem
         Console.WriteLine($"HOSTED_FOLLOWUP_SAMPLE continued_input_frames={continuedFrames}/12");
         Check(continuedFrames >= 10, "an informational message canceled the running action");
         var originalResult = await Receive();
+        var localReply = Receipt(originalResult.Messages);
+        Check(localReply["count"]?.GetValue<int>() == 1 && localReply["message"]?["tool"]?.ToString() == "act"
+            && localReply["message"]?["vx"]?.GetValue<float>() > 0.1f, "the active script did not handle the player's message while moving");
         await Reply(originalResult.Request);
         var followup = await Receive();
-        Check(Input(followup.Messages).Contains("前面还有个箱子") && Input(followup.Messages).Contains("Follow-up trial"),
+        Check(Input(followup.Messages).Contains("前面还有个箱子") && Input(followup.Messages).Contains("Follow-up trial")
+            && !Input(followup.Messages).Contains("确认一下我的消息"),
             "the agent did not receive the follow-up with its original instruction");
+        Console.WriteLine("HOSTED_PLAYER_MESSAGE_PASS handled_once=true continued_moving=true declined_reached_agent=true");
         await Reply(followup.Request, "return tool('act',{steps:[{keys:['left'],until:{frames:90}}]});");
         for (int frame = 0; frame < 30 && !await OnMain(() => a.controlLeft); frame++)
             await DelayFrames(1);

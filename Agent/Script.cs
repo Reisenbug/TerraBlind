@@ -533,6 +533,7 @@ public static class AgentScript
         + "需要模型提前准备后续时，先用action_start启动耗时动作并取得handle，在同一短脚本里调用tool('decision_point',{reason:'准备当前动作结束后的接班动作',continue_action:handle,evidence:{...}})后立即返回。已知后续直接用tool('action_queue',{after_handle:handle,task_node:next,tool:'run_script',args:{task_node:next}})；当前动作失败时执行节点已保存的on_failure。审阅回复应保存后续脚本并排队，继续保留当前句柄。"
         + "中间路点随实际路线修正时，task_plan_patch changes提供expected_x/y和新的x/y，保留依赖及已完成进度；任务末端的位置要求保持原样。"
         + "\n途中反应：先用on(kind,event=>{...;return {handled:true};})注册本次脚本的处理函数，再执行主任务。watch订阅nearby_tile/nearby_chest/nearby_drop/nearby_npc_killed/inventory_full等现场事件；tick每250ms提供一次本地检查机会，适合检查受伤、威胁和武器，combat_assess提供事实。导航及gather内部导航会执行处理函数，原脚本和主动作句柄保持；只读和背包操作保持路线运行，需要移动/挖掘/放置时交接控制，结束后按当前位置重启原目的地。处理函数可调用tool/skill/step，步骤与主任务隔离。返回handled:false交回Agent；未注册事件沿用原交付。注册仅本次脚本有效，重新执行源码会使用新处理函数。"
+        + "玩家补充指令可用on('player_message',handler)在当前动作中接收，正文是event.evidence.text。明确已处理才返回{handled:true}；需要主Agent理解或调整时返回{handled:false}。"
         + "宿主已启用默认策略skill('safety_reactions',0);，含Jev联合自保、回城和局部障碍恢复。先get当前task_policy；扩展时保留技能调用，用on(kind,handler,{append:true})组合资源和背包反应；局部调整用patch，完整策略重写用set。节点script推进主任务，局部on处理该节点的特别情况。task_policy覆盖当前节点、后继节点、恢复脚本和独立后台动作。event.execution给出实际工具及args，event.task_node为所属节点，可据此决定顺路采集与返回。赶路时更新策略，初始化期间当前动作继续。task_reactions模板可用于整趟任务，reactive_travel用于单段。"
         + "快速现场判断可在tick里用jev_judge的channel/context后台发起，读取ready中的request_id、input_state和result后按现场执行，等待期间原动作继续。script_program example decision_reactions提供weapon/movement/opportunity三个可独立启停的可编辑示例，decisions数组选择维度，instruction给当前意图；保存为技能后可在task_policy中用skill调用。"
         + "\n多目标短程接续用intents({observe,candidates,done,instruction,max_actions})。observe返回现场，candidates返回最多16个候选，每个含稳定id、version、description、run和verify(result,before,after)；baseline:true是Agent预先许可的默认行动，detour:true可途中执行并恢复原动作。observe/candidates/done/verify只读。Jev在动作中预选后继，完成以verify的真实状态核对；失败候选同版本不会重复执行。max_actions默认8，达到后返回continue，宿主可自动续本节点；completed/blocked游标保存在workflow，源码修改时重新评估。已查证资源可直接skill('resource_intents',0,{targets,destination,chests,instruction})，含多类采集、赶路和开箱；来源与地点由当前世界工具查询，目标数量按真实库存。get_state.local_intents可读当前意图、预备意图和反馈。"
@@ -670,7 +671,7 @@ public static class AgentScript
                 engine.SetValue("__gameOn", new Action<string, Jint.Native.JsValue, bool>((kind, handler, append) =>
                 {
                     if (kind is not ("nearby_tile" or "nearby_chest" or "nearby_drop" or "nearby_npc_killed"
-                        or "inventory_full" or "target_acquired" or "low_health" or "honey_slowdown" or "ammo_low" or "tick" or "action_failed"))
+                        or "inventory_full" or "target_acquired" or "low_health" or "honey_slowdown" or "ammo_low" or "tick" or "action_failed" or "player_message"))
                         throw new ArgumentException("on不支持此事件：" + kind);
                     if (reactions.Handling) throw new InvalidOperationException("事件处理期间不能注册处理函数。");
                     reactions.Register(kind, notice =>

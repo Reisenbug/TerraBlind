@@ -72,7 +72,8 @@ public sealed class AgentWatch
         kinds.Add(kind);
     }
     internal void EndHandlers(Guid reader) => scriptHandlers.Remove(reader);
-    bool HandledByScript(JsonObject notice) => scriptHandlers.Values.Any(kinds => kinds.Contains(notice["kind"]?.ToString()));
+    internal bool Handles(string kind) => scriptHandlers.Values.Any(kinds => kinds.Contains(kind));
+    bool HandledByScript(JsonObject notice) => Handles(notice["kind"]?.ToString());
     internal JsonArray TakeForScript(string[] kinds) => TakeMatching(1, notice => kinds.Contains(notice["kind"]?.ToString()));
     internal void ReturnToAgent(JsonObject notice)
     {
