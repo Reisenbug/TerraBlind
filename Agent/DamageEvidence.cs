@@ -8,6 +8,7 @@ namespace TerraBlind;
 
 public sealed class AgentProjectileEvidence : GlobalProjectile
 {
+    internal const int AccelerationHorizon = 48;
     public override bool InstancePerEntity => true;
     public NPC SourceNpc { get; private set; }
     uint lastMotionTick;
@@ -53,7 +54,7 @@ public sealed class AgentProjectileEvidence : GlobalProjectile
     internal static Vector2 Project(Vector2 center, Vector2 velocity, Vector2 acceleration, int ticks)
     {
         if (acceleration == Vector2.Zero) return center + velocity * ticks;
-        int accelerating = System.Math.Min(24, ticks);
+        int accelerating = System.Math.Min(AccelerationHorizon, ticks);
         float steps = accelerating * (2 * ticks - accelerating + 1) / 2f;
         return center + velocity * ticks + acceleration * steps;
     }

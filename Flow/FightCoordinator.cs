@@ -218,7 +218,8 @@ namespace TerraBlind
                 Vector2[] path = null, Vector2 acceleration = default)
             {
                 float halfWidth = (p.width + width) / 2f + margin, halfHeight = (p.height + height) / 2f + margin;
-                for (int frame = 1; frame <= (path?.Length ?? 24); frame++)
+                int horizon = path?.Length ?? (acceleration == Vector2.Zero ? 24 : AgentProjectileEvidence.AccelerationHorizon);
+                for (int frame = 1; frame <= horizon; frame++)
                 {
                     var point = path == null ? AgentProjectileEvidence.Project(origin, velocity, acceleration, frame) : path[frame - 1];
                     var relative = point - center;
@@ -274,6 +275,8 @@ namespace TerraBlind
             bool checkFall = RecedingNav.Active && !FallSafety.Immune(p);
             bool checkLava = !p.lavaImmune && p.lavaTime <= 0;
             bool escapingLava = checkLava && Collision.LavaCollision(p.position, p.width, p.height);
+            int projectileHorizon = shots.Exists(shot => shot.Acceleration != Vector2.Zero)
+                ? AgentProjectileEvidence.AccelerationHorizon : 24;
             float Risk(int direction, bool jump, out bool projectedHit)
             {
                 projectedHit = false;
@@ -287,9 +290,11 @@ namespace TerraBlind
                 bool inLava = escapingLava;
                 float score = direction == currentDirection ? 0 : .01f;
                 if (jump != currentJump) score += .02f;
-                for (int frame = 1; frame <= (checkFall ? 96 : 24); frame++)
+                Span<bool> countedShots = stackalloc bool[shots.Count];
+                countedShots.Clear();
+                for (int frame = 1; frame <= (checkFall ? 96 : projectileHorizon); frame++)
                 {
-                    if (frame > 24 && landed) break;
+                    if (frame > projectileHorizon && landed) break;
                     float desired = direction * Math.Max(p.maxRunSpeed, p.accRunSpeed);
                     float acceleration = direction == 0 ? p.runSlowdown : p.runAcceleration;
                     velocity.X += Math.Clamp(desired - velocity.X, -acceleration, acceleration);
@@ -319,27 +324,31 @@ namespace TerraBlind
                         fallStart = FallSafety.ResetDistance(p, position - halfSize, fallStart, landed ? 0 : movement.Y, frame);
                     }
                     if (movement.Y != velocity.Y) velocity.Y = 0;
-                    if (frame > 24) continue;
+                    if (frame > projectileHorizon) continue;
                     bool contact = Collision.HurtTiles(position - halfSize, p.width, p.height, p).type >= 0;
                     if (contact && !clearingContact) return float.PositiveInfinity;
-                    if (contact) score += (25 - frame) * 1000;
+                    if (contact) score += (projectileHorizon + 1 - frame) * 1000;
                     else clearingContact = false;
                     if (!AgentTools.Control.BoundsAllowed(ControlBehavior.Dodge,
                         (position.X - p.width / 2f) / 16, (position.Y - p.height / 2f) / 16, p.width / 16f, p.height / 16f))
                         return float.PositiveInfinity;
-                    if (blocked && !Collision.CanHitLine(position, 4, 4, target.Center + target.velocity * frame, 4, 4)) score++;
-                    foreach (var (shot, path, projectileAcceleration, damage) in shots)
+                    if (frame <= 24 && blocked && !Collision.CanHitLine(position, 4, 4, target.Center + target.velocity * frame, 4, 4)) score++;
+                    for (int i = 0; i < shots.Count; i++)
                     {
-                        if (path != null && frame > path.Length) continue;
+                        var (shot, path, projectileAcceleration, damage) = shots[i];
+                        int horizon = path?.Length ?? (projectileAcceleration == Vector2.Zero ? 24 : projectileHorizon);
+                        if (frame > horizon) continue;
                         Vector2 point = path == null ? AgentProjectileEvidence.Project(shot.Center,
                             shot.velocity * (shot.extraUpdates + 1), projectileAcceleration, frame) : path[frame - 1];
                         if (Math.Abs(point.X - position.X) < (p.width + shot.width) / 2f + 6
                             && Math.Abs(point.Y - position.Y) < (p.height + shot.height) / 2f + 6)
                         {
                             projectedHit = true;
-                            score += (25 - frame) * (100 + damage + (damage >= p.statLife ? 100 : 0));
+                            score += (horizon + 1 - frame) * (countedShots[i] ? 1 : 100 + damage + (damage >= p.statLife ? 100 : 0));
+                            countedShots[i] = true;
                         }
                     }
+                    if (frame > 24) continue;
                     if (pressure.Source is { } shooter && ShooterCanSee(shooter,
                         shooterPath == null ? shooter.Center + shooter.velocity * frame : shooterPath[frame - 1],
                         p, position - halfSize))
@@ -373,6 +382,8 @@ namespace TerraBlind
             }
             (int Direction, bool Jump, bool Apply) best = (currentDirection, currentJump, holdEvade);
             float bestRisk = Risk(currentDirection, currentJump, out bool routeHit);
+            float baselineRisk = bestRisk;
+            var candidateRisks = !_evading && shots.Count > 0 && routeHit ? new List<string>() : null;
             if (critical == null && RecedingNav.Active && !holdEvade && !routeHit && float.IsFinite(bestRisk)
                 && (LegacyNativePrediction.HoldingAnchor || StateSpacePlanner.IsActive && (currentDirection != 0 || currentJump))) return best;
             foreach (int direction in new[] { -1, 0, 1 })
@@ -380,8 +391,11 @@ namespace TerraBlind
             {
                 if (jump && !canStartJump && !canHoldJump) continue;
                 float risk = Risk(direction, jump, out _);
+                candidateRisks?.Add($"{direction}/{jump}:{risk:0.##}");
                 if (risk < bestRisk) { bestRisk = risk; best = (direction, jump, true); }
             }
+            if (best.Apply && candidateRisks != null)
+                DiagLog.Write($"[agent_evade_choice] baseline={currentDirection}/{currentJump}:{baselineRisk:0.##} selected={best.Direction}/{best.Jump}:{bestRisk:0.##} candidates={string.Join(',', candidateRisks)}");
             return critical != null && float.IsFinite(bestRisk) ? (best.Direction, best.Jump, true) : best;
         }
 

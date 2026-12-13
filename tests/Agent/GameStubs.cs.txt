@@ -730,6 +730,7 @@ namespace TerraBlind
     }
     public static class AgentProjectileEvidence
     {
+        public const int AccelerationHorizon = 48;
         public static Microsoft.Xna.Framework.Vector2 Acceleration(Terraria.Projectile projectile) => Microsoft.Xna.Framework.Vector2.Zero;
         public static Microsoft.Xna.Framework.Vector2 Project(Microsoft.Xna.Framework.Vector2 center,
             Microsoft.Xna.Framework.Vector2 velocity, Microsoft.Xna.Framework.Vector2 acceleration, int ticks) => center + velocity * ticks;

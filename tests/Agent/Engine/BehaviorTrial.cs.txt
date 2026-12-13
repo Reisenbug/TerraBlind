@@ -1409,6 +1409,79 @@ public sealed partial class BehaviorTrial : ModSystem
         Console.WriteLine($"LEDGE_CONTACT_COMPARISON forecast_outcome={forecast["branches"][0]["outcome"]} hp_before={effective["hp_before"]} hp_after={effective["hp_after"]} unmatched={unverified["error"]}");
     }
 
+    async Task RecordedProjectileEvade(string recording)
+    {
+        int recordedTick = int.Parse(Environment.GetEnvironmentVariable("TB_RECORDED_PROJECTILE_TICK") ?? "546");
+        var source = JsonNode.Parse(File.ReadAllText(recording)).AsArray()
+            .First(row => row["tick"].GetValue<int>() == recordedTick);
+        Vector2 Vector(JsonNode pair) => new(pair[0].GetValue<float>(), pair[1].GetValue<float>());
+        string variant = Environment.GetEnvironmentVariable("TB_RECORDED_PROJECTILE_ACTION") ?? "auto";
+        var variants = variant == "all" ? new[] { "auto", "stay", "left", "right", "jump", "left+jump", "right+jump" } : new[] { variant };
+        var report = new JsonObject();
+        foreach (string action in variants) report[action] = await ReplayProjectileAction(action);
+        File.WriteAllText(Path.Combine(Main.SavePath, "recorded-projectile-evade.json"), report.ToJsonString());
+        if (recordedTick == 517 && report["auto"] is JsonArray automatic
+            && automatic.Any(row => row["hp"].GetValue<int>() != source["hp"].GetValue<int>()))
+            throw new InvalidOperationException("early evasion did not escape the recorded projectile volley without damage");
+
+        async Task<JsonArray> ReplayProjectileAction(string action)
+        {
+            var observations = new JsonArray();
+            var spawned = new List<int>();
+            var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var tick = (Action<Player, bool, bool, bool>)typeof(FightCoordinator).GetMethod("Tick", HiddenStatic)
+                .CreateDelegate(typeof(Action<Player, bool, bool, bool>));
+            await OnMain(() =>
+            {
+                if (Main.ActiveWorldFileData.SeedText != "2026111112") throw new InvalidOperationException("recorded projectile world required");
+                NativeAgent.Stop(); Halt.All(); AgentTools.NewTask(); AgentPermissions.Reset();
+                Manual.On = Combat.Enabled = Dodge.Enabled = false;
+                AgentPermissions.Attack = false; AgentPermissions.Dodge = true;
+                Main.FrameSkipMode = Terraria.Enums.FrameSkipMode.On;
+                Lighting.Mode = Terraria.Graphics.Light.LightMode.Retro;
+                var player = Main.LocalPlayer;
+                player.Center = Vector(source["player"]);
+                player.velocity = Vector(source["velocity"]);
+                player.statLife = source["hp"].GetValue<int>();
+                player.immune = false;
+                player.immuneTime = player.jump = 0;
+                player.releaseJump = true;
+                Array.Clear(player.hurtCooldowns);
+                player.fallStart = player.fallStart2 = (int)(player.position.Y / 16f);
+                player.AddBuff(BuffID.Shine, 36000, quiet: true);
+                foreach (var shot in source["shots"].AsArray())
+                    spawned.Add(Projectile.NewProjectile(player.GetSource_Misc("recorded-volley"), Vector(shot["position"]),
+                        Vector(shot["velocity"]), shot["type"].GetValue<int>(), 40, 0));
+                BoundaryInputPlayer.Drive = p =>
+                {
+                    if (action == "auto") tick(p, true, false, true);
+                    else
+                    {
+                        p.controlLeft = action.StartsWith("left");
+                        p.controlRight = action.StartsWith("right");
+                        p.controlJump = action.EndsWith("jump");
+                    }
+                    observations.Add(new JsonObject { ["tick"] = Main.GameUpdateCount, ["hp"] = p.statLife,
+                        ["center"] = new JsonArray(p.Center.X, p.Center.Y), ["keys"] = new JsonArray(p.controlLeft, p.controlRight, p.controlJump) });
+                if (observations.Count == 60) done.TrySetResult(true);
+                };
+                return true;
+            });
+            try { await done.Task.WaitAsync(TimeSpan.FromSeconds(10)); }
+            finally
+            {
+                await OnMain(() =>
+                {
+                    BoundaryInputPlayer.Drive = null;
+                    foreach (int id in spawned) Main.projectile[id].active = false;
+                    return true;
+                });
+            }
+            Console.WriteLine($"RECORDED_PROJECTILE_EVADE action={action} minimum_hp={observations.Min(row => row["hp"].GetValue<int>())}");
+            return observations;
+        }
+    }
+
     async Task<JsonObject> RefreshPolicyDuringNaturalRoute(int x, int y, CancellationToken token)
     {
         const string policy = "on('tick',e=>e.execution?.tool==='nav_to'?skill('route_probe',programs.route_probe.revision):{handled:true});";
@@ -1755,6 +1828,7 @@ public sealed partial class BehaviorTrial : ModSystem
 
     async Task Run()
     {
+        if (Environment.GetEnvironmentVariable("TB_RECORDED_PROJECTILE_EVADE") is { } volley) { await RecordedProjectileEvade(volley); return; }
         if (Environment.GetEnvironmentVariable("TB_LEDGE_CONTACT_COMPARE") == "1") { await RecordedLedgeContactComparison(); return; }
         string preview = Environment.GetEnvironmentVariable("TB_MOVEMENT_PREVIEW");
         if (preview is "1" or "platform" or "projectile") { await MovementPreviewTrial(preview == "platform", preview == "projectile"); return; }
