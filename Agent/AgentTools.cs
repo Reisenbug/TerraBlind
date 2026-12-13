@@ -5979,7 +5979,8 @@ public static partial class AgentTools
                         ? new JsonObject { ["outcome"] = "crystal_in_reach" } : null, local: true);
                 if (!await NativeAgent.OnMain(InReach, token))
                 {
-                    DiagLog.Write($"[passing-crystal] target=({x},{y}) outcome=approach_failed reason={approach["error"] ?? approach["outcome"]}");
+                    DiagLog.Write($"[passing-crystal] target=({x},{y}) stand=({crystal.StandX},{crystal.StandY}) outcome=approach_failed "
+                        + $"error={approach["error"]} reason={approach["reason"] ?? approach["outcome"]} arrival={approach["arrival"]}");
                     return;
                 }
             }

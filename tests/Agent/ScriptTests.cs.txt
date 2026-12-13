@@ -6272,7 +6272,8 @@ static class ScriptTests
                 request["steps"][0]["conditions"][0]["x"] = goalX;
                 request["steps"][0]["script"] = $"return tool('nav_to',{{x:{goalX},y:100,mode:'stand'}});";
                 AgentTools.Plan.Create(request, AgentTaskEvidence.Measure);
-                Reach.MineTest = (_, _, _) => p.position.X + p.width / 2f >= (x - 1) * 16 + 8;
+                Reach.MineTest = (player, tx, ty) => Math.Abs((int)(player.Center.X / 16) - tx) <= 1
+                    && Math.Abs((int)(player.Center.Y / 16) - ty) <= 1;
                 void MoveTo(int cell)
                 {
                     p.position = new(cell * 16, y * 16);
@@ -6341,7 +6342,8 @@ static class ScriptTests
                 var result = JsonNode.Parse(await task);
                 Check(result["ok"]?.GetValue<bool>() == true && result["value"]?["done"]?.GetValue<bool>() == true,
                     "main navigation did not finish: " + result);
-                Check((scenario == "arrival" || sawCrystalWhileMoving) && handle != null, "proof was not built while the original action owned navigation");
+                Check((scenario == "arrival" || sawCrystalWhileMoving) && handle != null,
+                    $"{scenario}: no crystal proof while navigation owned input, starts={originalStarts} queries={queries} stops={stops} mines={mines}");
                 bool collect = scenario != "wall";
                 Check(detours == (scenario == "open" ? 1 : 0) && mines == (collect ? 1 : 0) && uses == mines && p.statLifeMax == (collect ? 120 : 100)
                     && originalStarts == (scenario == "open" ? 2 : 1) && (collect || stops == 0),
