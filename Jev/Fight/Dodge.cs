@@ -114,6 +114,18 @@ namespace TerraBlind
 			OwnsMovement = false;
 			AxisLock.Release(Owner);
 		}
+
+		internal static void ObserveWhileMovementOwned(Player player, string movementOwner)
+		{
+			YieldMovement();
+			if (!Enabled || !AgentPermissions.Dodge || PvpDuel.Active || PlayerCombat.Active
+				|| Boss(player, out _) is not { } boss) return;
+			if (!_inFight) FightStart();
+			AppliedDecisionDirection = null;
+			_appliedAction = DodgeAction.Idle;
+			Gate(movementOwner + ": preparing next dodge");
+			ObserveBoss(player, boss, movementOwner);
+		}
 		public static ref DodgeAction Action => ref BotState.Action;
 		static ref Dictionary<string, DodgeAction> _availableActions => ref BotState._availableActions;
 		static ref string _lastBlocked => ref BotState._lastBlocked;
@@ -184,6 +196,40 @@ namespace TerraBlind
 			return best;
 		}
 
+		static bool ObserveBoss(Player p, NPC boss, string movementOwner = null)
+		{
+			_sensor.Observe(p);
+
+			var done = _pending;
+			if (done != null)
+			{
+				_pending = null;
+				if (!RandomBrain) Parse(done);
+			}
+			var backend = DecisionBackend.Select();
+			if (RandomBrain) RandomPick(boss.type);
+			else if (!string.IsNullOrWhiteSpace(backend.Key) && !_busy && _pending == null
+				&& _clock.ElapsedMilliseconds >= System.Threading.Interlocked.Read(ref _billingRetryAt))
+			{
+				_snapshot = _sensor.Capture(p, (ulong)(_requestSequence + 1), ToIntent(_completedAction), _completedDurationMs);
+				if (_snapshot == null) return false;
+				var contactThreats = Port.GameSensor.NearbyContactThreats(p, _snapshot);
+				string facts = Facts(p, boss, contactThreats, movementOwner);
+				string criteria = ActionCriteria(p, contactThreats);
+				var request = new RequestContext
+				{
+					Sequence = ++_requestSequence,
+					BossType = boss.type,
+					SentAtMs = _clock.ElapsedMilliseconds,
+					Facts = facts,
+					Blocked = _lastBlocked,
+					Actions = _availableActions
+				};
+				Fire(backend, Body(facts, criteria), request);
+			}
+			return true;
+		}
+
 		public static void Tick(bool allowMovement = true, bool scriptAttack = false)
 		{
 			OwnsMovement = false;
@@ -210,35 +256,7 @@ namespace TerraBlind
 			}
 			if (boss == null) { FightEnd("boss 没了(击败或离场)"); Gate("no boss"); Release(); return; }
 			if (!_inFight) FightStart();
-			_sensor.Observe(p);
-
-			var done = _pending;
-			if (done != null)
-			{
-				_pending = null;
-				if (!RandomBrain) Parse(done);
-			}
-			var backend = DecisionBackend.Select();
-			if (RandomBrain) RandomPick(boss.type);
-			else if (!string.IsNullOrWhiteSpace(backend.Key) && !_busy && _pending == null
-				&& _clock.ElapsedMilliseconds >= System.Threading.Interlocked.Read(ref _billingRetryAt))
-			{
-				_snapshot = _sensor.Capture(p, (ulong)(_requestSequence + 1), ToIntent(_completedAction), _completedDurationMs);
-				if (_snapshot == null) { Release(); return; }
-				var contactThreats = Port.GameSensor.NearbyContactThreats(p, _snapshot);
-				string facts = Facts(p, boss, contactThreats);
-				string criteria = ActionCriteria(p, contactThreats);
-				var request = new RequestContext
-				{
-					Sequence = ++_requestSequence,
-					BossType = boss.type,
-					SentAtMs = _clock.ElapsedMilliseconds,
-					Facts = facts,
-					Blocked = _lastBlocked,
-					Actions = _availableActions
-				};
-				Fire(backend, Body(facts, criteria), request);
-			}
+			if (!ObserveBoss(p, boss)) { Release(); return; }
 
 			if (!allowMovement)
 			{
@@ -600,9 +618,11 @@ namespace TerraBlind
 			AxisLock.Release(Owner);
 		}
 
-		static string Facts(Player p, NPC boss, (Port.CombatEntity Entity, int Health)[] contactThreats)
+		static string Facts(Player p, NPC boss, (Port.CombatEntity Entity, int Health)[] contactThreats, string movementOwner)
 		{
 			string notes = FieldBooks(boss);
+			if (movementOwner != null)
+				notes += $"\n{movementOwner} currently owns movement. Prepare a dodge for when movement control returns.";
 			if (AgentTools.BossTactics is string tactics)
 				notes += $"\nAgent's locally tested tactics (world tile coordinates, y increases downward): {tactics}"
 					+ $"\nCurrent feet (world tiles): x={p.Center.X / 16:0.0}, y={p.Bottom.Y / 16:0.0}.";

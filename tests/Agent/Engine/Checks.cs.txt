@@ -50,8 +50,55 @@ public sealed class ShoreDodgeServerProbe : ModSystem
                     $"forecast={ordinary} displacement={moveBy} wet={bot.wet} mount={bot.mount.Active} hooked={bot.grapCount}");
             }
             Console.WriteLine("SHORE_DODGE_SERVER_PASS right=redirected stay=unchanged");
+            CheckDecisionHandoff(bot, queen);
         }
         finally { queen.active = false; }
+    }
+
+    static void CheckDecisionHandoff(Player bot, NPC queen)
+    {
+        const BindingFlags hidden = BindingFlags.Static | BindingFlags.NonPublic;
+        var type = typeof(Dodge);
+        var state = type.GetProperty("BotState", hidden).GetValue(null);
+        var clock = (System.Diagnostics.Stopwatch)type.GetField("_clock", hidden).GetValue(null);
+        void Set(object target, string field, object value) => target.GetType().GetField(field).SetValue(target, value);
+        var observe = type.GetMethod("ObserveWhileMovementOwned", hidden);
+        AgentPermissions.Reset();
+        Dodge.Enabled = true;
+        Set(state, "_busy", true);
+        try
+        {
+            int sequence = 0;
+            foreach (var owner in new[] { "Air recovery", "Navigation", "Player script" })
+            {
+                var request = Activator.CreateInstance(type.GetNestedType("RequestContext", BindingFlags.NonPublic), nonPublic: true);
+                Set(request, "Sequence", ++sequence);
+                Set(request, "BossType", queen.type);
+                Set(request, "SentAtMs", clock.ElapsedMilliseconds);
+                Set(request, "Facts", "handoff test");
+                Set(request, "Blocked", "");
+                var move = new DodgeAction(Dir.Right, Size.Small, Size.None);
+                Set(request, "Actions", new Dictionary<string, DodgeAction> { ["RightSmall"] = move });
+                var reply = Activator.CreateInstance(type.GetNestedType("Reply", BindingFlags.NonPublic), nonPublic: true);
+                Set(reply, "Request", request);
+                Set(reply, "Packed", "300\u001f{\"answers\":{\"action\":{\"choice\":\"RightSmall\",\"confidence\":1}}}");
+                Set(state, "_pending", reply);
+                Set(state, "OwnsMovement", true);
+                bot.controlLeft = bot.controlJump = true;
+                observe.Invoke(null, new object[] { bot, owner });
+                if (Dodge.Action != move || (int)state.GetType().GetField("_appliedSequence").GetValue(state) != sequence
+                    || (bool)state.GetType().GetField("OwnsMovement").GetValue(state)
+                    || !bot.controlLeft || !bot.controlJump || bot.controlRight)
+                    throw new Exception($"decision handoff changed {owner} input or failed to retain the reply");
+            }
+            Console.WriteLine("DODGE_OWNER_HANDOFF_PASS owners=3 replies=3 input_overwrites=0");
+        }
+        finally
+        {
+            Set(state, "_busy", false);
+            Set(state, "_inFight", false);
+            Dodge.Enabled = false;
+        }
     }
 }
 

@@ -593,6 +593,7 @@ namespace TerraBlind
 			}
 			if (Player == Main.LocalPlayer && AgentNetwork.CanAutomate && NavigationSurvival.Apply(Player, out bool allowDefense))
 			{
+				Dodge.ObserveWhileMovementOwned(Player, NavigationAirPocket.Recovering ? "Air recovery" : "Survival");
 				if (allowDefense && !PvpDuel.Active && !PlayerCombat.Active
 					&& !ItemUseCoordinator.IsActive && AgentPermissions.CanAttack(delegated: true))
 				{
@@ -619,7 +620,8 @@ namespace TerraBlind
 			bool frameProgram = Player == Main.LocalPlayer && FrameProgram.Apply(Player);
 			bool feedbackNavigation = !frameProgram && Player == Main.LocalPlayer && AgentNetwork.CanAutomate && !Manual.On
 				&& FeedbackControl.ApplyNavigation(Player);
-			if (frameProgram || feedbackNavigation) Dodge.YieldMovement();
+			if (frameProgram || feedbackNavigation)
+				Dodge.ObserveWhileMovementOwned(Player, frameProgram ? "Player script" : "Navigation");
 			bool bossAttack = false;
 			if (!feedbackNavigation && !frameProgram) ApplyPrimaryControls(out bossAttack);
 			if (Player == Main.LocalPlayer && AgentNetwork.CanAutomate && !Manual.On)
