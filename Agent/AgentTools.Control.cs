@@ -60,6 +60,12 @@ public static partial class AgentTools
                 if (args["region"] is JsonObject area)
                     region = (area["x"].GetValue<int>(), area["y"].GetValue<int>(),
                         area["width"].GetValue<int>(), area["height"].GetValue<int>());
+                if (operation == "confine" && behaviors.Length == 1 && behaviors[0] == ControlBehavior.Dodge)
+                    return await NativeAgent.OnMain(() =>
+                    {
+                        string rule = Control.Deny(behaviors, lifetime, handle, reason, region, outside: true);
+                        return new JsonObject { ["status"] = "ready", ["id"] = rule, ["overrides"] = Control.Snapshot() };
+                    }, token);
                 id = await NativeAgent.OnMain(() => Control.Deny(behaviors, lifetime, handle, reason, region, operation == "confine"), token);
             }
         }

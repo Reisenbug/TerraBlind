@@ -8533,6 +8533,7 @@ public sealed partial class BehaviorTrial : ModSystem
         bool acceptance = acceptanceResume || !string.IsNullOrWhiteSpace(HostedAcceptanceGoal);
         bool freshProgression = Environment.GetEnvironmentVariable("TB_HOSTED_FRESH_PROGRESSION") == "1";
         bool combatOnly = Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN_COMBAT_ONLY") == "1";
+        string preflightGoal = Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN_PREFLIGHT_GOAL");
         string comparisonWeapon = Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN_WEAPON");
         bool coverHoney = combatOnly && Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN_SOLID_COVER") == "1";
         if (acceptanceResume && (freshProgression || combatOnly))
@@ -8899,6 +8900,15 @@ public sealed partial class BehaviorTrial : ModSystem
         if (Environment.GetEnvironmentVariable("TB_VERIFY_BOSS_ARENA") == "1")
         {
             var bot = setup.Bot;
+            var grid = await Call("terrain_map", new JsonObject
+                { ["format"] = "grid", ["x"] = 3026, ["y"] = 405, ["width"] = 40, ["height"] = 40 });
+            var bounds = grid["bounds"];
+            var rows = grid["rows"]?.AsArray();
+            bool Matches(int x, int y, char tile) => rows[y - bounds["y"].GetValue<int>()].GetValue<string>()[x - bounds["x"].GetValue<int>()] == tile;
+            if (grid["format"]?.ToString() != "grid" || grid["image_id"] != null || rows?.Count != 40
+                || rows.Any(row => row.GetValue<string>().Length != 40) || !Matches(3019, 415, 'H') || !Matches(3009, 418, '#'))
+                throw new Exception("text terrain map lost original hive liquid or collision geometry");
+            Console.WriteLine("TERRAIN_MAP_GRID_PASS cells=1600 honey=true solid=true image_created=false");
             await OnMain(() =>
             {
                 bot.Teleport(new Vector2(48038, 6038));
@@ -8909,10 +8919,31 @@ public sealed partial class BehaviorTrial : ModSystem
             var region = new JsonObject { ["x"] = 2999, ["y"] = 366, ["width"] = 7, ["height"] = 14 };
             var input = new JsonObject { ["route"] = route, ["region"] = region,
                 ["tactics"] = "Use the verified dry ledge and return to its waypoint after dodging." };
-            async Task<JsonObject> Verify() => await Call("run_script", new JsonObject
+            async Task<JsonObject> Verify()
             {
-                ["code"] = $"return skill('verify_boss_arena',0,{input.ToJsonString()});"
-            });
+                string code = $"on('boss_appeared',()=>({{handled:true}})); return skill('verify_boss_arena',0,{input.ToJsonString()});";
+                var launched = await Call("run_script", new JsonObject { ["code"] = code, ["task_node"] = "arena" });
+                if (launched["handle"]?.ToString() is not { Length: > 0 } handle) return launched;
+                JsonObject action;
+                do { action = await Call("action_query", new JsonObject { ["handle"] = handle, ["wait_ms"] = 250 }); }
+                while (action["status"]?.ToString() is "running" or "queued");
+                if (action["status"]?.ToString() != "completed") throw new Exception("arena script stopped before its return: " + action);
+                return (JsonObject)action["result"].DeepClone();
+            }
+            await Call("task_plan", new JsonObject { ["goal"] = "Arena verification probe", ["mode"] = "dag",
+                ["steps"] = new JsonArray(new JsonObject { ["id"] = "arena", ["description"] = "Check the recorded arena lane",
+                    ["depends_on"] = new JsonArray(), ["script"] = $"return skill('verify_boss_arena',0,{input.ToJsonString()});",
+                    ["conditions"] = new JsonArray(new JsonObject { ["kind"] = "permanent_health", ["count"] = 400 }) }) });
+            var started = await Call("run_script", new JsonObject { ["task_node"] = "arena", ["background"] = true });
+            string startedHandle = started["handle"]?.ToString() ?? throw new Exception("arena verification did not start: " + started);
+            JsonObject finished;
+            do { finished = await Call("action_query", new JsonObject { ["handle"] = startedHandle, ["wait_ms"] = 250 }); }
+            while (finished["status"]?.ToString() is "running" or "queued");
+            if (finished["status"]?.ToString() != "completed")
+                throw new Exception("registering dodge bounds paused the owning script: " + finished);
+            if (finished["result"]?["value"]?["status"]?.ToString() != "ready")
+                throw new Exception("background arena did not return ready: " + finished);
+            Console.WriteLine("ARENA_BACKGROUND_HANDOFF_PASS state=completed ready=true");
             var valid = await Verify();
             Console.WriteLine("VERIFY_BOSS_ARENA_RESULT " + valid.ToJsonString());
             var accepted = valid["value"];
@@ -9149,6 +9180,16 @@ public sealed partial class BehaviorTrial : ModSystem
                     bot.statLife = bot.statLifeMax2;
                     bot.AddBuff(BuffID.Shine, 120, quiet: true);
                     Console.WriteLine($"HOSTED_QUEEN_WEAPON_COMPARISON weapon={weapon} slot={slot} start={position} hp={bot.statLife}");
+                }
+                if (!string.IsNullOrWhiteSpace(preflightGoal))
+                {
+                    if (NPC.AnyNPCs(NPCID.QueenBee)) throw new InvalidOperationException("preflight requires an inactive boss");
+                    int slot = Array.FindIndex(bot.inventory, 0, 50, item => item.IsAir);
+                    if (slot < 0) throw new InvalidOperationException("preflight requires a free inventory slot");
+                    bot.inventory[slot] = new Item(ItemID.Abeemination);
+                    NativeAgent.Submit("/goal " + preflightGoal);
+                    Console.WriteLine($"HOSTED_QUEEN_PREFLIGHT_START summon_item_slot={slot} weapon={weapon} host_spawn=false");
+                    return bot.numberOfDeathsPVE;
                 }
                 if (coverHoney)
                 {

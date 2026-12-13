@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.Json.Nodes;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
@@ -25,6 +26,9 @@ public static class TerrainMap
         if (!WorldGen.InWorld(cx, cy, 1)) throw new ArgumentException("地图中心须在世界内。");
         int left = Math.Clamp(cx - width / 2, 1, Main.maxTilesX - width - 1);
         int top = Math.Clamp(cy - height / 2, 1, Main.maxTilesY - height - 1);
+        string format = args["format"]?.GetValue<string>() ?? "image";
+        if (format == "grid") return ReadGrid(player, left, top, width, height);
+        if (format != "image") throw new ArgumentException("format须为image或grid。");
         const int margin = 54, header = 48, footer = 46;
         int imageWidth = width * scale + margin + 12, imageHeight = height * scale + header + footer;
         var device = Main.instance.GraphicsDevice;
@@ -134,5 +138,40 @@ public static class TerrainMap
                 ["detail"] = "用于布局和粗略地形判断。精确施工、碰撞和危险确认使用原始方块查询与实际执行结果。" };
         }
         finally { device.SetRenderTargets(previous); device.Viewport = viewport; }
+    }
+
+    static JsonObject ReadGrid(Player player, int left, int top, int width, int height)
+    {
+        var rows = new JsonArray();
+        var row = new StringBuilder(width);
+        for (int y = top; y < top + height; y++)
+        {
+            row.Clear();
+            for (int x = left; x < left + width; x++)
+            {
+                Tile tile = Main.tile[x, y];
+                int type = tile.TileType;
+                bool active = tile.HasUnactuatedTile;
+                char cell;
+                if (active && (TileID.Sets.TouchDamageImmediate[type] > 0
+                    || type is TileID.PressurePlates or TileID.Traps or TileID.Boulder or TileID.Explosives)) cell = '!';
+                else if (active && Main.tileSolid[type] && !Main.tileSolidTop[type])
+                    cell = TileID.Sets.Falling[type] ? 'F' : tile.IsHalfBlock ? '_' : tile.Slope == SlopeType.Solid ? '#' : (char)('0' + (int)tile.Slope);
+                else if (tile.LiquidAmount > 0)
+                    cell = tile.LiquidType switch { LiquidID.Lava => 'L', LiquidID.Honey => 'H', LiquidID.Shimmer => 'S', _ => '~' };
+                else if (active && Main.tileSolidTop[type]) cell = '=';
+                else cell = '.';
+                row.Append(cell);
+            }
+            rows.Add(row.ToString());
+        }
+        return new JsonObject { ["ok"] = true, ["format"] = "grid", ["tick"] = Main.GameUpdateCount,
+            ["bounds"] = new JsonObject { ["x"] = left, ["y"] = top, ["width"] = width, ["height"] = height },
+            ["player"] = new JsonObject { ["x"] = player.Center.X / 16, ["y"] = player.Center.Y / 16,
+                ["width_tiles"] = player.width / 16f, ["height_tiles"] = player.height / 16f },
+            ["rows"] = rows, ["legend"] = new JsonObject { ["."] = "open", ["#"] = "solid", ["_"] = "half block",
+                ["1–4"] = "Terraria slope values", ["="] = "platform", ["F"] = "falling block", ["!"] = "trap or contact hazard",
+                ["~"] = "water", ["H"] = "honey", ["L"] = "lava", ["S"] = "shimmer" },
+            ["detail"] = "rows[dy][dx] at (bounds.x+dx,bounds.y+dy). Inspect exact cells before editing or testing a route." };
     }
 }

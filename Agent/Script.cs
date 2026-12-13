@@ -494,7 +494,7 @@ public static class AgentScript
 
     public static string Instructions(string system, JsonArray tools) =>
         "单次API用run_script({tool:名称,args:参数})；组合行为提交同步JavaScript，以tool(name,args)读取结果、循环和执行。"
-        + "顶层可直接提交task_plan。留出可立即执行的首节点，宿主会启动就绪脚本，后续调查与准备可以同时进行。action_query读取动作证据，script_program读取或修改技能源码。terrain_map直接返回现场图片。\n"
+        + "顶层可直接提交task_plan。留出可立即执行的首节点，宿主会启动就绪脚本，后续调查与准备可以同时进行。action_query读取动作证据，script_program读取或修改技能源码。terrain_map默认返回现场图片；分析较大片地形时用format:'grid'一次获取坐标网格，精确施工再查所需方块。\n"
         + system
         + RuntimeInstructions
         + "\n可直接调用的内置技能目录。编写节点时复用适用技能；script_program get读取入参、源码和限制，skill(name,0,input)执行。技能可以修改后保存为新版本，效果按现场核验。\n"
@@ -672,7 +672,8 @@ public static class AgentScript
                 engine.SetValue("__gameOn", new Action<string, Jint.Native.JsValue, bool>((kind, handler, append) =>
                 {
                     if (kind is not ("nearby_tile" or "nearby_chest" or "nearby_drop" or "nearby_npc_killed"
-                        or "inventory_full" or "target_acquired" or "low_health" or "honey_slowdown" or "ammo_low" or "tick" or "action_failed" or "player_message"))
+                        or "inventory_full" or "target_acquired" or "low_health" or "honey_slowdown" or "ammo_low"
+                        or "boss_appeared" or "boss_warning" or "tick" or "action_failed" or "player_message"))
                         throw new ArgumentException("on不支持此事件：" + kind);
                     if (reactions.Handling) throw new InvalidOperationException("事件处理期间不能注册处理函数。");
                     reactions.Register(kind, notice =>
