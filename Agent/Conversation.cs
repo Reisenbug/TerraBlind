@@ -302,6 +302,15 @@ internal static class AgentModelOutput
     {
         if (tool == "get_state" && result is JsonObject state && state["action_tasks"] is JsonArray actions)
             return ProjectActionHistory(state, actions);
+        if (tool == "action_query" && result is JsonObject action && action["tool"]?.ToString() == "run_script"
+            && action["result"] is JsonObject execution)
+        {
+            var projected = Project("run_script", execution, action["args"] as JsonObject);
+            if (ReferenceEquals(projected, execution)) return action;
+            var receipt = (JsonObject)action.DeepClone();
+            receipt["result"] = projected;
+            return receipt;
+        }
         if (tool != "run_script" || result is not JsonObject report
             || report["trace"] is not JsonArray && report["task_plan"] is not JsonObject) return result;
         string reportId = Archive(report);

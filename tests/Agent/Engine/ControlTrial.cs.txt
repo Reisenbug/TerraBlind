@@ -2364,8 +2364,22 @@ public sealed class ControlTrial : ModSystem
         var done = await Query(handle);
         float moved = await OnMain(() => Main.LocalPlayer.Center.X - startX);
         Check(done["status"].ToString() == "completed" && moved > 16, "the original action did not continue moving");
+        var compactQuery = (JsonObject)project.Invoke(null, new object[] { "action_query", done, null });
+        Check(done["result"]?["trace"] is JsonArray { Count: > 0 }
+            && compactQuery["result"]?["trace"] == null && compactQuery["result"]?["report_id"] != null
+            && compactQuery["handle"]?.ToString() == handle && compactQuery["status"]?.ToString() == "completed"
+            && JsonNode.DeepEquals(compactQuery["observation"], done["observation"])
+            && JsonNode.DeepEquals(compactQuery["result"]["value"], done["result"]["value"]),
+            "projected action query lost movement evidence or still returned the trace");
+        Check(JsonNode.DeepEquals(done["result"], await Tool("script_report",
+            new JsonObject { ["id"] = compactQuery["result"]["report_id"].DeepClone() })),
+            "archived action query result differed from execution evidence");
+        var modelJson = (System.Text.Json.JsonSerializerOptions)typeof(AgentTools).GetField("ModelJson",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic).GetValue(null);
         var report = new JsonObject { ["full_chars"] = full.ToJsonString().Length,
             ["projected_chars"] = compact.ToJsonString().Length, ["active_handle"] = handle,
+            ["query_full_chars"] = done.ToJsonString(modelJson).Length,
+            ["query_projected_chars"] = compactQuery.ToJsonString(modelJson).Length,
             ["moved_pixels"] = moved, ["completed"] = done["status"].ToString(),
             ["omitted_actions"] = compact["action_history"]["omitted_terminal_actions"].DeepClone() };
         File.WriteAllText(Path.Combine(Main.SavePath, "action-history-report.json"), report.ToJsonString());

@@ -534,6 +534,23 @@ static class CodexTests
         var direct = JsonNode.Parse(AgentModelOutput.Format("run_script", report.ToJsonString()));
         Check(direct["trace"] == null && direct["report_id"] != null,
             "HTTP conversation formatting retained repeated trace");
+        var queried = new JsonObject
+        {
+            ["tool"] = "run_script", ["handle"] = "collect-1", ["attempt"] = 2, ["status"] = "failed",
+            ["args"] = new JsonObject { ["task_node"] = "collect" },
+            ["observation"] = new JsonObject { ["hp"] = 260 }, ["result"] = report.DeepClone()
+        };
+        queried["result"]["trace"][0]["result"] = new string('x', 16000);
+        var compactQuery = JsonNode.Parse(AgentModelOutput.Format("action_query", queried.ToJsonString()));
+        Check(compactQuery["result"]["trace"] == null && compactQuery["result"]["report_id"] != null
+            && compactQuery["handle"].ToString() == "collect-1" && compactQuery["attempt"].GetValue<int>() == 2
+            && compactQuery["status"].ToString() == "failed"
+            && JsonNode.DeepEquals(compactQuery["observation"], queried["observation"])
+            && JsonNode.DeepEquals(compactQuery["result"]["failure"], queried["result"]["failure"])
+            && JsonNode.DeepEquals(compactQuery["result"]["value"], queried["result"]["value"])
+            && JsonNode.DeepEquals(AgentModelOutput.Read(compactQuery["result"]["report_id"].ToString()), queried["result"]),
+            "action query leaked a duplicate trace or lost the action receipt and original evidence");
+        Console.WriteLine($"MODEL_ACTION_QUERY_PASS original_chars={queried.ToJsonString().Length} model_chars={compactQuery.ToJsonString().Length}");
         var internalResult = await AgentScript.Run("return tool('probe').trace;", 0, (_, _) => { },
             (_, _, _) => Task.FromResult(report.ToJsonString()), _ => Task.CompletedTask, default);
         Check(JsonNode.DeepEquals(internalResult["value"], report["trace"]),
