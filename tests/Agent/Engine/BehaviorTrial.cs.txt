@@ -8467,6 +8467,17 @@ public sealed partial class BehaviorTrial : ModSystem
                 Console.WriteLine("HOSTED_LOCAL_DESCENT_SURVEY " + map.ToJsonString());
                 return;
             }
+            if (Environment.GetEnvironmentVariable("TB_HOSTED_LOCAL_DESCENT_SKILL") == "1")
+            {
+                var skillResult = await Call("run_script", new JsonObject
+                {
+                    ["code"] = "return skill('use_life_crystals',0,{target_health:120,route_biome:'auto'});",
+                    ["event_delivery"] = "script"
+                });
+                File.WriteAllText(Path.Combine(Main.SavePath, "hosted-local-descent-skill.json"), skillResult.ToJsonString());
+                Console.WriteLine("HOSTED_LOCAL_DESCENT_SKILL " + skillResult["value"]?.ToJsonString());
+                return;
+            }
             var prefetch = await Call("descent_route", new JsonObject { ["name"] = "forest", ["dry"] = true, ["prefetch"] = true });
             var route = await Call("early_descent", new JsonObject { ["local_only"] = true });
             var target = route["target"] as JsonObject;

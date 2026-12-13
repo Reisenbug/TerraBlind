@@ -5127,10 +5127,12 @@ static class ScriptTests
         var stalledNavigation = await AgentScript.Run("step('walk',()=>tool('nav_to',{x:20,y:30}));", 5, (_, _) => { },
             (_, _, _) => Task.FromResult("""
                 {"outcome":"no_progress","reason":"local_oscillation","progress_idle_seconds":8,
-                 "pos":{"x":321,"y":480},"state":{"hp":96}}
+                 "pos":{"x":321,"y":480},"state":{"hp":96},
+                 "arrival":{"mode":"stand","check":"endpoint_distance","target":{"x":20,"y":30},"feet":{"x":19,"y":31}}}
                 """), _ => Task.CompletedTask, default, stalledProgress);
         Check(!stalledNavigation["ok"].GetValue<bool>()
             && stalledNavigation["failure"]?["evidence"]?["reason"]?.ToString() == "local_oscillation"
+            && stalledNavigation["failure"]?["evidence"]?["arrival"]?["feet"]?["y"]?.GetValue<int>() == 31
             && stalledProgress.Summary()["last_execution"]["failure"]["evidence"]["state"]["hp"].GetValue<int>() == 96
             && stalledProgress.Completed == 0, "navigation stall lost its cause and observed state during script handoff: " + stalledNavigation);
         var retriedNavigation = await AgentScript.Run("return step('walk',()=>tool('nav_to',{x:21,y:30}));", 5,

@@ -122,7 +122,7 @@ public class NativeAgent : ModSystem
           const snapshot=tool('get_state',{fields:['player']});
           const player=Object.hasOwn(snapshot,'player')?snapshot.player:result.state;
           if(player?.dead||player?.hp<=0) return {};
-          const {task_plan,state,combat_after_action,navigation,movement_trace,last_result,original_failure,...receipt}=result;
+          const {task_plan,state,arrival,combat_after_action,navigation,movement_trace,last_result,original_failure,...receipt}=result;
           const evidence={node,tool:action,args:bounded(args,1000)??{excerpt:argsText.slice(0,700)},
             result:bounded(receipt,1800)??{error:String(result.error??'').slice(0,200),
               reason:String(result.reason??'').slice(0,200),outcome:result.outcome,
@@ -131,7 +131,8 @@ public class NativeAgent : ModSystem
           if(original_failure) evidence.original_failure=bounded(original_failure,5800);
           if(nested?.candidate) evidence.candidate=bounded(nested.candidate,300);
           if(nav){
-            evidence.navigation={target:nav.target??nested?.candidate??{x:args?.x,y:args?.y},
+            evidence.navigation={target:nav.arrival?.target??nav.target??nested?.candidate??{x:args?.x,y:args?.y},
+              arrival:bounded(nav.arrival,500),
               error:nav.error,reason:nav.reason,outcome:nav.outcome,route_cost:nav.route_cost,best_route_cost:nav.best_route_cost,
               trace:nav.movement_trace?{columns:nav.movement_trace.columns,samples:nav.movement_trace.samples?.slice(-12)}:undefined};
             const terrain=tool('inspect_terrain',{radius:10});
