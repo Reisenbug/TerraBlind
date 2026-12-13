@@ -8578,7 +8578,7 @@ public sealed partial class BehaviorTrial : ModSystem
             {
                 await Task.Delay(1000);
                 var state = await Call("get_state", new JsonObject
-                { ["fields"] = new JsonArray("agent", "task_plan", "execution_continuity", "action_frame_audit") });
+                { ["fields"] = new JsonArray("agent", "task_plan", "execution_continuity", "action_frame_audit", "last_damage", "last_death") });
                 var report = await OnMain(() => new JsonObject
                 {
                     ["ms"] = clock.ElapsedMilliseconds, ["tick"] = Main.GameUpdateCount, ["actor"] = setup.Bot.whoAmI, ["human"] = setup.Human.whoAmI,
@@ -8586,6 +8586,7 @@ public sealed partial class BehaviorTrial : ModSystem
                     ["x"] = setup.Bot.Center.X / 16f, ["y"] = setup.Bot.Center.Y / 16f,
                     ["permanent_hp"] = 100 + setup.Bot.ConsumedLifeCrystals * 20,
                     ["hp"] = setup.Bot.statLife, ["dead"] = setup.Bot.dead, ["deaths"] = setup.Bot.numberOfDeathsPVE,
+                    ["last_damage"] = state["last_damage"]?.DeepClone(), ["last_death"] = state["last_death"]?.DeepClone(),
                     ["chakram"] = setup.Bot.CountItem(ItemID.ThornChakram),
                     ["stingers"] = setup.Bot.CountItem(ItemID.Stinger), ["spores"] = setup.Bot.CountItem(ItemID.JungleSpores),
                     ["human_move_px"] = Vector2.Distance(setup.Human.position, setup.HumanStart),
