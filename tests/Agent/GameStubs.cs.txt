@@ -16,6 +16,7 @@ namespace Terraria.Localization
     public static class Language
     {
         public static System.Globalization.CultureInfo ActiveCulture { get; set; } = new("en-US");
+        public static string GetTextValue(string key) => key;
     }
 }
 
