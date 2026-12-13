@@ -5,6 +5,36 @@ namespace TerraBlind
 {
 	public static class StateSerializer
 	{
+		internal static string PlayerToJson(PlayerSnapshot player)
+		{
+			if (player == null) return "null";
+			var sb = new StringBuilder(256);
+			AppendPlayer(sb, player);
+			return sb.ToString();
+		}
+
+		private static void AppendPlayer(StringBuilder sb, PlayerSnapshot player)
+		{
+			sb.Append('{');
+			sb.Append("\"hp\":").Append(player.Hp).Append(',');
+			sb.Append("\"max_hp\":").Append(player.MaxHp).Append(',');
+			sb.Append("\"mana\":").Append(player.Mana).Append(',');
+			sb.Append("\"max_mana\":").Append(player.MaxMana).Append(',');
+			sb.Append("\"pos\":{\"x\":").Append(F(player.PosX)).Append(",\"y\":").Append(F(player.PosY)).Append("},");
+			sb.Append("\"vel\":{\"x\":").Append(F(player.VelX)).Append(",\"y\":").Append(F(player.VelY)).Append("},");
+			sb.Append("\"width\":").Append(F(player.Width)).Append(',');
+			sb.Append("\"height\":").Append(F(player.Height)).Append(',');
+			sb.Append("\"direction\":\"").Append(EscapeStr(player.Direction)).Append("\",");
+			sb.Append("\"on_ground\":").Append(B(player.OnGround)).Append(',');
+			sb.Append("\"in_liquid\":").Append(B(player.InLiquid)).Append(',');
+			sb.Append("\"biome\":\"").Append(EscapeStr(player.Biome)).Append("\",");
+			sb.Append("\"defense\":").Append(player.Defense).Append(',');
+			sb.Append("\"minion_slots\":").Append(player.MinionSlots).Append(',');
+			sb.Append("\"max_minion_slots\":").Append(player.MaxMinionSlots).Append(',');
+			sb.Append("\"coins\":").Append(player.Coins);
+			sb.Append('}');
+		}
+
 		public static string ToJson(Snapshot s)
 		{
 			var sb = new StringBuilder(1024);
@@ -18,24 +48,9 @@ namespace TerraBlind
 			sb.Append("\"tick\":").Append(s.Tick).Append(',');
 			sb.Append("\"walk_to_edge_done\":").Append(B(s.WalkToEdgeDone)).Append(',');
 
-			sb.Append("\"player\":{");
-			sb.Append("\"hp\":").Append(s.Player.Hp).Append(',');
-			sb.Append("\"max_hp\":").Append(s.Player.MaxHp).Append(',');
-			sb.Append("\"mana\":").Append(s.Player.Mana).Append(',');
-			sb.Append("\"max_mana\":").Append(s.Player.MaxMana).Append(',');
-			sb.Append("\"pos\":{\"x\":").Append(F(s.Player.PosX)).Append(",\"y\":").Append(F(s.Player.PosY)).Append("},");
-			sb.Append("\"vel\":{\"x\":").Append(F(s.Player.VelX)).Append(",\"y\":").Append(F(s.Player.VelY)).Append("},");
-			sb.Append("\"width\":").Append(F(s.Player.Width)).Append(',');
-			sb.Append("\"height\":").Append(F(s.Player.Height)).Append(',');
-			sb.Append("\"direction\":\"").Append(EscapeStr(s.Player.Direction)).Append("\",");
-			sb.Append("\"on_ground\":").Append(B(s.Player.OnGround)).Append(',');
-			sb.Append("\"in_liquid\":").Append(B(s.Player.InLiquid)).Append(',');
-			sb.Append("\"biome\":\"").Append(EscapeStr(s.Player.Biome)).Append("\",");
-			sb.Append("\"defense\":").Append(s.Player.Defense).Append(',');
-			sb.Append("\"minion_slots\":").Append(s.Player.MinionSlots).Append(',');
-			sb.Append("\"max_minion_slots\":").Append(s.Player.MaxMinionSlots).Append(',');
-			sb.Append("\"coins\":").Append(s.Player.Coins);
-			sb.Append("},");
+			sb.Append("\"player\":");
+			AppendPlayer(sb, s.Player);
+			sb.Append(',');
 
 			var w = s.World;
 			sb.Append("\"world\":{");

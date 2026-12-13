@@ -799,6 +799,8 @@ namespace TerraBlind
     public static class StateSnapshotPlayer
     {
         internal static object ReadSnapshotOnMain() => HttpServerSystem.LatestSnapshot;
+        internal static string ReadPlayerJsonOnMain() =>
+            (HttpServerSystem.LatestSnapshot as JsonObject)?["player"]?.ToJsonString() ?? "null";
         public static Func<bool> HellStart;
         public static Action ResumeConstruction;
         public static object ActiveConstruction, HeldConstruction;

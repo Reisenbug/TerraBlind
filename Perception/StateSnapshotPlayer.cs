@@ -1110,30 +1110,40 @@ namespace TerraBlind
 			return HttpServerSystem.LatestSnapshot = player.GetModPlayer<StateSnapshotPlayer>().BuildSnapshot();
 		}
 
+		internal static string ReadPlayerJsonOnMain()
+		{
+			var snapshot = HttpServerSystem.LatestSnapshot;
+			var player = Main.LocalPlayer;
+			return StateSerializer.PlayerToJson(HostedBot.IsHosted(player) && snapshot?.Tick != Main.GameUpdateCount
+				? player.GetModPlayer<StateSnapshotPlayer>().BuildPlayer() : snapshot?.Player);
+		}
+
+		private PlayerSnapshot BuildPlayer() => new()
+		{
+			Hp = Player.statLife,
+			MaxHp = Player.statLifeMax2,
+			Mana = Player.statMana,
+			MaxMana = Player.statManaMax2,
+			PosX = Player.position.X,
+			PosY = Player.position.Y,
+			VelX = Player.velocity.X,
+			VelY = Player.velocity.Y,
+			Width = Player.width,
+			Height = Player.height,
+			Direction = Player.direction >= 0 ? "right" : "left",
+			OnGround = Player.velocity.Y == 0f,
+			InLiquid = Player.wet,
+			Biome = DetectBiome(),
+			Defense = Player.statDefense,
+			MinionSlots = (int)Player.slotsMinions,
+			MaxMinionSlots = Player.maxMinions,
+			Coins = (int)System.Math.Min(int.MaxValue, Terraria.Utils.CoinsCount(out _, Player.inventory)),
+		};
+
 		private Snapshot BuildSnapshot() => new()
 			{
 				Tick = (long)Main.GameUpdateCount,
-				Player = new PlayerSnapshot
-				{
-					Hp = Player.statLife,
-					MaxHp = Player.statLifeMax2,
-					Mana = Player.statMana,
-					MaxMana = Player.statManaMax2,
-					PosX = Player.position.X,
-					PosY = Player.position.Y,
-					VelX = Player.velocity.X,
-					VelY = Player.velocity.Y,
-					Width = Player.width,
-					Height = Player.height,
-					Direction = Player.direction >= 0 ? "right" : "left",
-					OnGround = Player.velocity.Y == 0f,
-					InLiquid = Player.wet,
-					Biome = DetectBiome(),
-					Defense = Player.statDefense,
-					MinionSlots = (int)Player.slotsMinions,
-					MaxMinionSlots = Player.maxMinions,
-					Coins = (int)System.Math.Min(int.MaxValue, Terraria.Utils.CoinsCount(out _, Player.inventory)),
-				},
+				Player = BuildPlayer(),
 				World = BuildWorld(),
 				Equipment = BuildEquipment(),
 				Camera = new CameraSnapshot

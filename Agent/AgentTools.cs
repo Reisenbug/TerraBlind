@@ -2767,7 +2767,9 @@ public static partial class AgentTools
             ["life_regen_raw"] = healthPlayer.lifeRegen, ["life_regen_count_raw"] = healthPlayer.lifeRegenCount,
             ["regen_direction"] = healthPlayer.lifeRegen < 0 ? "damage" : healthPlayer.lifeRegen > 0 ? "healing" : "neutral"
         };
-        if (Includes("player") && ReadSnapshot()["player"] is JsonObject observedPlayer)
+        if (selected?.Contains("player") == true)
+            state["player"] = JsonNode.Parse(StateSnapshotPlayer.ReadPlayerJsonOnMain());
+        if (state["player"] is JsonObject observedPlayer)
         {
             observedPlayer["tick"] = Main.GameUpdateCount;
             observedPlayer["hp"] = healthPlayer.statLife;

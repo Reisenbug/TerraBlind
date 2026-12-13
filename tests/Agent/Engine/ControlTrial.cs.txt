@@ -2531,10 +2531,31 @@ public sealed class ControlTrial : ModSystem
             if (HostedNavScaleCheck)
             {
                 var read = typeof(StateSnapshotPlayer).GetMethod("ReadSnapshotOnMain", hidden).CreateDelegate<Func<Snapshot>>();
+                var projected = await (await OnMain(() =>
+                {
+                    Task<string> readPlayer = null;
+                    runAs(group[0], () =>
+                    {
+                        Check(HttpServerSystem.LatestSnapshot == null, "unexpected snapshot before projected read");
+                        group[0].statLife = 40;
+                        readPlayer = AgentTools.State(CancellationToken.None, false, false, new JsonArray("player", "last_damage"));
+                    });
+                    return readPlayer;
+                }));
+                var playerState = JsonNode.Parse(projected);
+                Check(playerState["player"]?["hp"]?.GetValue<int>() == 40 && playerState["snapshot_tick"] != null
+                    && playerState["tiles"] == null && playerState.AsObject().ContainsKey("last_damage"),
+                    "projected state did not return the requested bot and fields");
                 var first = await OnMain(() =>
                 {
                     Snapshot a = null, again = null, b = null;
-                    runAs(group[0], () => { group[0].statLife = 40; a = read(); again = read(); });
+                    runAs(group[0], () =>
+                    {
+                        Check(HttpServerSystem.LatestSnapshot == null, "projected read built a full world snapshot");
+                        group[0].statLife = 40;
+                        a = read();
+                        again = read();
+                    });
                     runAs(group[1], () => { group[1].statLife = 80; b = read(); });
                     Check(a.Player.Hp == 40 && b.Player.Hp == 80 && ReferenceEquals(a, again)
                         && a.Tick == Main.GameUpdateCount && b.Tick == Main.GameUpdateCount
@@ -2562,7 +2583,7 @@ public sealed class ControlTrial : ModSystem
                 Check(external["player"]?["hp"]?.GetValue<int>() == 62
                     && external["tick"]?.GetValue<long>() > first.Tick,
                     "HTTP state did not refresh the selected bot's snapshot");
-                Console.WriteLine("HOSTED_SNAPSHOT_PASS same_tick_cached=true next_tick_fresh=true actors_isolated=true http_fresh=true");
+                Console.WriteLine("HOSTED_SNAPSHOT_PASS player_projection=true same_tick_cached=true next_tick_fresh=true actors_isolated=true http_fresh=true");
             }
         }
         finally
