@@ -3778,11 +3778,8 @@ public sealed class ControlTrial : ModSystem
     async Task CheckHostedPanel()
     {
         const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
-        async Task Click(string button, int choice = -1)
-        {
-            var pressed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var released = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            await OnMain(() =>
+        Task<bool> Click(string button, int choice = -1) =>
+            OnMain(() =>
             {
                 var panel = ModContent.GetInstance<AgentPanel>();
                 var state = (Terraria.UI.UIState)typeof(AgentPanel).GetField("state", fields).GetValue(panel);
@@ -3791,23 +3788,9 @@ public sealed class ControlTrial : ModSystem
                 var bounds = element.GetDimensions().ToRectangle();
                 var hit = state.GetElementAt(bounds.Center.ToVector2());
                 Console.WriteLine($"HOSTED_PANEL_INPUT button={button} choice={choice} bounds={bounds} hit={hit?.GetType().Name} attached={element.Parent != null} players={Main.player.Count(p => p.active)}");
-                hostedUiState = "PanelState";
-                hostedUiPointer = bounds.Center;
-                hostedUiPressed = true;
-                hostedUiUpdateObserved = pressed;
+                ClickPanelPointer(panel, element.GetDimensions().Center());
                 return true;
             });
-            try
-            {
-                await pressed.Task.WaitAsync(TimeSpan.FromSeconds(2));
-                await OnMain(() => { hostedUiPressed = false; hostedUiUpdateObserved = released; return true; });
-                await released.Task.WaitAsync(TimeSpan.FromSeconds(2));
-            }
-            finally
-            {
-                await OnMain(() => { hostedUiPointer = null; hostedUiUpdateObserved = null; return true; });
-            }
-        }
         await OnMain(() =>
         {
             Main.SetDisplayMode(800, 600, false);
@@ -3817,7 +3800,9 @@ public sealed class ControlTrial : ModSystem
         await Click("toggle");
         var human = await OnMain(() => Main.LocalPlayer);
         var inventoryWasOpen = await OnMain(() => Main.playerInventory);
-        await Click("add");
+        if (Environment.GetEnvironmentVariable("TB_HOSTED_PANEL_VIEWPORT") == "1")
+            await CheckHostedPanelViewport();
+        else await Click("add");
         Check(await OnMain(() => HostedBot.Player != null), "Add Bot did not create a player");
         Check(await OnMain(() => Main.LocalPlayer == human && !HostedBot.Following
             && Main.playerInventory == inventoryWasOpen), "creating a bot changed the player's camera or inventory");
@@ -3841,6 +3826,71 @@ public sealed class ControlTrial : ModSystem
         await Click("removalConfirm", 2);
         Check(await OnMain(() => HostedBot.Player == null && Main.player.Count(p => p.active) == 1), "destroy button failed");
         Console.WriteLine("HOSTED_GROUP_PANEL_PASS add=true cycle=true cancel=true drop=true destroy=true");
+    }
+
+    static void ClickPanelPointer(AgentPanel panel, Vector2 center)
+    {
+        var click = center * Main.UIScale;
+        var savedPointer = (PlayerInput.MouseX, PlayerInput.MouseY, PlayerInput.MouseInfo);
+        const Microsoft.Xna.Framework.Input.ButtonState released = Microsoft.Xna.Framework.Input.ButtonState.Released;
+        void ClickFrame(Microsoft.Xna.Framework.Input.ButtonState left)
+        {
+            PlayerInput.MouseInfo = new Microsoft.Xna.Framework.Input.MouseState(
+                (int)click.X, (int)click.Y, 0, left, released, released, released, released);
+            panel.UpdateUI(new GameTime(TimeSpan.FromSeconds(10), TimeSpan.FromMilliseconds(200)));
+        }
+        try
+        {
+            PlayerInput.MouseX = (int)click.X;
+            PlayerInput.MouseY = (int)click.Y;
+            ClickFrame(released);
+            ClickFrame(Microsoft.Xna.Framework.Input.ButtonState.Pressed);
+            ClickFrame(released);
+        }
+        finally
+        {
+            (PlayerInput.MouseX, PlayerInput.MouseY, PlayerInput.MouseInfo) = savedPointer;
+        }
+    }
+
+    async Task CheckHostedPanelViewport()
+    {
+        const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        await OnMain(() => { Main.SetDisplayMode(1200, 900, false); return true; });
+        for (int i = 0; i < 30 && await OnMain(() => Main.instance.UIScaleMax < 1.2f); i++)
+            await DelayFrames(1);
+        await OnMain(() =>
+        {
+            var panel = ModContent.GetInstance<AgentPanel>();
+            var state = (Terraria.UI.UIState)typeof(AgentPanel).GetField("state", fields).GetValue(panel);
+            Check((bool)state.GetType().GetProperty("Open").GetValue(state),
+                "panel did not open before the viewport changed");
+            var add = (Terraria.UI.UIElement)state.GetType().GetField("add", fields).GetValue(state);
+            var savedScale = Main.UIScale;
+            var before = add.GetDimensions().ToRectangle();
+            try
+            {
+                Main.UIScale = 1.2f;
+                Check(Main.UIScale >= 1.2f, "game display does not support the requested UI scale");
+                panel.UpdateUI(new GameTime(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(1d / 60)));
+                var expected = PlayerInput.OriginalScreenSize / Main.UIScale;
+                var layout = state.GetDimensions();
+                var after = add.GetDimensions().ToRectangle();
+                Console.WriteLine($"HOSTED_PANEL_VIEWPORT scale={Main.UIScale} expected={expected} layout={layout.Width},{layout.Height} add_before={before} add_after={after}");
+                Check(Math.Abs(layout.Width - expected.X) <= .5f && Math.Abs(layout.Height - expected.Y) <= .5f
+                    && before != after && state.GetElementAt(after.Center.ToVector2()) == add,
+                    "UI hit testing used stale bounds after changing scale");
+                ClickPanelPointer(panel, add.GetDimensions().Center());
+                Check(HostedBot.Player != null, "physical pointer missed Add Bot after changing scale");
+                Console.WriteLine("HOSTED_PANEL_VIEWPORT_PASS hit_before_draw=true scaled_pointer_created_bot=true");
+            }
+            finally
+            {
+                Main.UIScale = savedScale;
+            }
+            return true;
+        });
+        await DelayFrames(3);
     }
 
     async Task CheckHostedChatStreaming()

@@ -35,6 +35,7 @@ public sealed class AgentPanel : ModSystem
 
     UserInterface ui;
     PanelState state;
+    Vector2 viewport;
 
     static bool Multiplayer => Main.netMode == NetmodeID.MultiplayerClient;
     static string T(string en, string zh) => Language.ActiveCulture.Name == "zh-Hans" ? zh : en;
@@ -60,6 +61,12 @@ public sealed class AgentPanel : ModSystem
     public override void UpdateUI(GameTime time)
     {
         if (!Visible) { state?.Unfocus(); return; }
+        var currentViewport = PlayerInput.OriginalScreenSize / Main.UIScale;
+        if (currentViewport != viewport)
+        {
+            viewport = currentViewport;
+            ui?.Recalculate();
+        }
         if (Multiplayer && state.Open && refreshAt != 0 && Main.GameUpdateCount >= refreshAt
             && AgentNetwork.Request(-1, "list", fromPanel: true))
             refreshAt = 0;
