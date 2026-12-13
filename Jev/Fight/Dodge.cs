@@ -624,7 +624,11 @@ namespace TerraBlind
 					options[name] = action;
 					string description = Port.DecisionFacts.Describe(option, _snapshot);
 					if (ForecastLiquidEntry(p, action) is { } entry)
-						description += $" Continuing this input enters {entry.Liquid} after about {entry.Ticks} ticks.";
+						description += action.Direction == Dir.Stay
+							? $" With no movement input, current momentum enters {entry.Liquid} after about {entry.Ticks} ticks."
+							: Vec(action.Direction).Y < 0 && p.velocity.Y != 0f
+								? $" Without another jump impulse, this input enters {entry.Liquid} after about {entry.Ticks} ticks."
+								: $" Continuing this input enters {entry.Liquid} after about {entry.Ticks} ticks.";
 					if (AttackState == "no firing solution" && action.Horizontal == Size.Small && action.Vertical == Size.None
 						&& Port.GameSensor.DryFiringStep(p, _snapshot.Boss.Center, Vec(action.Direction).X) is int tiles)
 						description += $" Dry continuous footing reaches a clear line to the boss's current position after {tiles} tiles.";
@@ -639,13 +643,13 @@ namespace TerraBlind
 		internal static (string Liquid, int Ticks)? ForecastLiquidEntry(Player player, DodgeAction action)
 		{
 			var (direction, vertical) = Vec(action.Direction);
-			bool jump = vertical < 0;
-			if (action.Direction == Dir.Stay || vertical > 0
+			bool startJump = vertical < 0 && player.velocity.Y == 0f && player.releaseJump;
+			bool continueJump = player.velocity.Y < 0f && player.jump > 0;
+			if (vertical > 0 || action.Direction == Dir.Stay && player.velocity == Vector2.Zero
 				|| action.Horizontal is not (Size.None or Size.Small) || action.Vertical is not (Size.None or Size.Small)
 				|| player.ignoreWater || player.gravDir != 1f
 				|| player.mount.Active || player.grapCount != 0
-				|| player.width != PhysicsSimulator.PlayerW || player.height != PhysicsSimulator.PlayerH
-				|| jump && (player.velocity.Y != 0f || !player.releaseJump)) return null;
+				|| player.width != PhysicsSimulator.PlayerW || player.height != PhysicsSimulator.PlayerH) return null;
 			bool up = Collision.up, down = Collision.down, stair = Collision.stair, stairFall = Collision.stairFall;
 			bool honey = Collision.honey, shimmer = Collision.shimmer;
 			try
@@ -661,8 +665,13 @@ namespace TerraBlind
 					Vx = player.velocity.X, Vy = player.velocity.Y,
 					Grounded = player.velocity.Y == 0f, WasWet = initiallyWet
 				};
-				if (jump) state.JumpFramesLeft = PhysicsSimulator.JumpHeightAt(state, physics);
-				var input = new PhysicsSimulator.ControlInput { Left = direction < 0, Right = direction > 0, Jump = jump };
+				if (startJump) state.JumpFramesLeft = PhysicsSimulator.JumpHeightAt(state, physics);
+				else if (continueJump)
+				{
+					state.JumpFramesLeft = player.jump;
+					state.JumpHStart = PhysicsSimulator.JumpHeightAt(state, physics);
+				}
+				var input = new PhysicsSimulator.ControlInput { Left = direction < 0, Right = direction > 0, Jump = startJump || continueJump };
 				int horizon = (int)(IntentTtlMs * 60 / 1000);
 				for (int tick = 1; tick <= horizon; tick++)
 				{

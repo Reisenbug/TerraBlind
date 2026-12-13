@@ -8725,9 +8725,13 @@ public sealed partial class BehaviorTrial : ModSystem
         if (Environment.GetEnvironmentVariable("TB_RECORDED_SHORE_DODGE") == "1")
         {
             var forecast = typeof(Dodge).GetMethod("ForecastLiquidEntry", HiddenStatic);
-            var position = new Vector2(48508, 6502);
-            foreach (int direction in new[] { -1, 1 })
+            foreach (var scenario in new[] {
+                (Name: "left", Move: new DodgeAction(Dir.Left, Size.Small, Size.None), Key: "left", Airborne: false),
+                (Name: "right", Move: new DodgeAction(Dir.Right, Size.Small, Size.None), Key: "right", Airborne: false),
+                (Name: "coast", Move: DodgeAction.Idle, Key: "", Airborne: true),
+                (Name: "jump_unavailable", Move: new DodgeAction(Dir.UpLeft, Size.Small, Size.Small), Key: "left", Airborne: true) })
             {
+                var position = scenario.Airborne ? new Vector2(48489.523f, 6500) : new Vector2(48508, 6502);
                 var predicted = await OnMain(() =>
                 {
                     var bot = setup.Bot;
@@ -8735,12 +8739,11 @@ public sealed partial class BehaviorTrial : ModSystem
                         || Collision.DrownCollision(position, bot.width, bot.height, bot.gravDir))
                         throw new Exception("recorded shore dodge requires the original shoreline");
                     bot.Teleport(position);
-                    bot.velocity = Vector2.Zero;
+                    bot.velocity = scenario.Airborne ? new Vector2(-3, 1) : Vector2.Zero;
+                    bot.jump = 0;
                     bot.fallStart = bot.fallStart2 = (int)(position.Y / 16f);
-                    var move = new DodgeAction(direction < 0 ? Dir.Left : Dir.Right, Size.Small, Size.None);
-                    return ((string Liquid, int Ticks)?)forecast.Invoke(null, new object[] { bot, move });
+                    return ((string Liquid, int Ticks)?)forecast.Invoke(null, new object[] { bot, scenario.Move });
                 });
-                string key = direction < 0 ? "left" : "right";
                 string actual = null;
                 int? tick = null;
                 ulong start = 0;
@@ -8749,7 +8752,8 @@ public sealed partial class BehaviorTrial : ModSystem
                     sampleAirPocket = () =>
                     {
                         var bot = setup.Bot;
-                        if (start == 0 && (direction < 0 ? bot.controlLeft : bot.controlRight)) start = Main.GameUpdateCount;
+                        if (start == 0 && (scenario.Airborne || (scenario.Key == "left" ? bot.controlLeft : bot.controlRight)))
+                            start = Main.GameUpdateCount;
                         if (actual != null || start == 0) return;
                         actual = bot.honeyWet ? "honey" : bot.shimmerWet ? "shimmer" : bot.lavaWet ? "lava"
                             : Collision.DrownCollision(bot.position, bot.width, bot.height, bot.gravDir) ? "water deep enough to submerge your head" : null;
@@ -8760,11 +8764,12 @@ public sealed partial class BehaviorTrial : ModSystem
                 try
                 {
                     await Call("act", new JsonObject { ["steps"] = new JsonArray(new JsonObject
-                        { ["keys"] = new JsonArray(key), ["until"] = new JsonObject { ["frames"] = 90 } }) });
+                        { ["keys"] = scenario.Key.Length == 0 ? new JsonArray() : new JsonArray(scenario.Key),
+                            ["until"] = new JsonObject { ["frames"] = 90 } }) });
                 }
                 finally { await OnMain(() => { sampleAirPocket = null; return true; }); }
-                Console.WriteLine($"SHORE_DODGE direction={key} predicted={predicted?.Liquid}:{predicted?.Ticks} actual={actual}:{tick}");
-                if (start == 0 || actual != predicted?.Liquid || (direction < 0) != (actual != null)
+                Console.WriteLine($"SHORE_DODGE case={scenario.Name} predicted={predicted?.Liquid}:{predicted?.Ticks} actual={actual}:{tick}");
+                if (start == 0 || actual != predicted?.Liquid || (scenario.Name != "right") != (actual != null)
                     || predicted is { } expected && Math.Abs(expected.Ticks - tick.Value) > 2)
                     throw new Exception("recorded shore dodge forecast disagreed with the actual route");
             }
