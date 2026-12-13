@@ -7127,6 +7127,25 @@ public static partial class AgentTools
             || Terraria.ID.TileID.Sets.Falling[tile] || Main.tileFrameImportant[tile] && !Main.tileSolidTop[tile])
             return new JsonObject { ["error"] = "bridge_material_not_safe_support", ["item_type"] = itemType };
         var player = Main.LocalPlayer;
+        int direction = from <= to ? 1 : -1;
+        int wanted = Math.Abs(to - from) + 1;
+        int already = 0;
+        int first = from;
+        for (; already < wanted; already++, first += direction)
+        {
+            var existing = Main.tile[first, row];
+            if (!existing.HasUnactuatedTile || existing.TileType != tile) break;
+        }
+        if (already == wanted || ItemUseCoordinator.PlatformPlacementBlocker(player.inventory[slot], first, row) == "no_anchor")
+        {
+            bool complete = already == wanted;
+            if (!complete) DiagLog.Write($"[bridge] preflight no_anchor at ({first},{row}) before approach");
+            return new JsonObject { ["outcome"] = complete ? "done" : "blocked", ["running"] = false, ["phase"] = "done",
+                ["item"] = itemType.ToString(), ["dir"] = direction, ["placed"] = 0, ["already_there"] = already,
+                ["wanted"] = wanted, ["reason"] = complete ? "" : "no_anchor", ["target_cell"] = new JsonArray(first, row),
+                ["origin"] = new JsonArray(ActExecutor.OriginCx(player), ActExecutor.OriginCy(player)),
+                ["on_ground"] = player.velocity.Y == 0f, ["vel_x"] = player.velocity.X };
+        }
         if (requireAnotherEntry || ActExecutor.OriginCy(player) != row - 1)
         {
             int? entry = Enumerable.Range(-3, 7).Select(dx => from + dx).Where(x =>

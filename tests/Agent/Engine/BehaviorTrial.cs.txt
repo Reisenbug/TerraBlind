@@ -9057,6 +9057,37 @@ public sealed partial class BehaviorTrial : ModSystem
 
     async Task NavigationHazardCases(Player bot, string mode)
     {
+        if (mode == "recorded_bridge")
+        {
+            const int row = 246;
+            const int startX = 2486;
+            var start = new Vector2(39752.836f, row * 16 - bot.height);
+            var before = await OnMain(() =>
+            {
+                Halt.All();
+                bot.Teleport(start);
+                bot.velocity = Vector2.Zero;
+                bot.inventory[4].SetDefaults(ItemID.WoodPlatform);
+                bot.inventory[4].stack = 100;
+                bot.AddBuff(BuffID.Shine, 36000);
+                Console.WriteLine($"BRIDGE_RECORDED_SETUP pos={bot.position} origin={ActExecutor.OriginCx(bot)},{ActExecutor.OriginCy(bot)} "
+                    + $"target={startX},{row} anchor={MazeWand.PlatformAnchor(startX, row)} tile={Main.tile[startX, row].HasTile}");
+                return Main.GameUpdateCount;
+            });
+            var result = await Call("build_bridge", new JsonObject {
+                ["from_x"] = startX, ["to_x"] = startX + 7, ["y"] = row, ["item_type"] = ItemID.WoodPlatform
+            });
+            var ticks = await OnMain(() => Main.GameUpdateCount - before);
+            Console.WriteLine($"BRIDGE_RECORDED_RESULT ticks={ticks} result={result}");
+            if (result["reason"]?.ToString() != "no_anchor" || ticks >= 90)
+                throw new Exception("bridge did not reject the unsupported recorded placement promptly");
+            return;
+        }
+        if (mode == "recorded_flood")
+        {
+            await RecordedFloodNavigation(bot);
+            return;
+        }
         if (mode == "close_reach")
         {
             var goal = await OnMain(() =>

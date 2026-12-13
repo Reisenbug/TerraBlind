@@ -690,6 +690,7 @@ namespace TerraBlind
     public static class ItemUseCoordinator
     {
         internal static bool TrySnapTree(ref int x, ref int y) => false;
+        internal static string PlatformPlacementBlocker(Terraria.Item item, int x, int y) => null;
         public static bool IsActive;
         public static ItemUseRequest LastRequest;
         public static void Start(ItemUseRequest request) { LastRequest = request; IsActive = true; }
