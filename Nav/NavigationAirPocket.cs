@@ -95,6 +95,7 @@ public static class NavigationAirPocket
     static ref float destinationX => ref BotState.destinationX;
     static ref int plannedFrames => ref BotState.plannedFrames;
     internal const int EscapeReserveFrames = 150;
+    const int SurfaceRouteHorizon = 360;
     static ref StateSpacePlanner.ExecStep surveyedDescent => ref BotState.surveyedDescent;
     public static int Recoveries { get => BotState.Recoveries; private set => BotState.Recoveries = value; }
 
@@ -534,17 +535,21 @@ public static class NavigationAirPocket
             if (failedSurfaceMoves != 0 && player.velocity.Y == 0
                 && Vector2.DistanceSquared(player.position, failedSurfaceOrigin) >= 32 * 32)
                 failedSurfaceMoves = 0;
-            if (!idleWithoutPocket && (budget > EscapeReserveFrames + 110 || retry > 0 && budget > EscapeReserveFrames)) return false;
+            if (!idleWithoutPocket && retry > 0 && budget > EscapeReserveFrames) return false;
+            long tick = (long)Main.GameUpdateCount;
+            bool probeLongRoute = player.velocity.Y == 0 && tick >= nextSurfaceRouteProbe
+                && budget <= EscapeReserveFrames + SurfaceRouteHorizon;
+            if (!idleWithoutPocket && budget > EscapeReserveFrames + 110 && !probeLongRoute) return false;
+            if (probeLongRoute) nextSurfaceRouteProbe = tick + 15;
             var exit = player.velocity.Y == 0 ? FindGroundedExit(player) : null;
             bool repeatsJump = false;
             (int Pixels, int Frames) ascent = (!canSwim && player.velocity.Y == 0
                 || (failedSurfaceMoves & SurfaceMoveBit(0, jump: true)) != 0) ? default : AirRise(player, canSwim);
             if (ascent.Pixels > 0 && (exit == null || ascent.Frames <= exit.Value.Frames))
                 exit = (null, ascent.Frames, 0, true);
-            if (exit == null && player.velocity.Y == 0 && (long)Main.GameUpdateCount >= nextSurfaceRouteProbe)
+            if (exit == null && probeLongRoute)
             {
-                nextSurfaceRouteProbe = (long)Main.GameUpdateCount + 15;
-                int horizon = Math.Min(360, DrowningSurvivalBudget(player));
+                int horizon = Math.Min(SurfaceRouteHorizon, DrowningSurvivalBudget(player));
                 foreach (int direction in new[] { player.direction, -player.direction })
                 {
                     if ((failedSurfaceMoves & SurfaceMoveBit(direction, jump: true)) != 0) continue;
