@@ -84,13 +84,17 @@ public static class DecisionFacts
     }
 
     public static string Describe(DodgeOption option, CombatSnapshot snapshot, bool pvp = false)
+        => Describe(option, snapshot, null, pvp);
+
+    internal static string Describe(DodgeOption option, CombatSnapshot snapshot,
+        (CombatEntity Entity, int Health)[] contactThreats, bool pvp = false)
     {
         if (option.Intent.Direction == DodgeDirection.Stay)
             return (pvp ? "Hold position if it offers a useful firing angle or melee reach; otherwise reposition."
-                : DirectionDescription(DodgeDirection.Stay)) + " " + DescribeContact(snapshot, Vector2.Zero);
+                : DirectionDescription(DodgeDirection.Stay)) + " " + DescribeContact(snapshot, Vector2.Zero, contactThreats);
         bool pillion = snapshot.MountType == MountID.QueenSlime;
         return RouteDescription(option.Intent.Direction, snapshot, option.Intent.HorizontalSize,
-            option.Intent.VerticalSize == Magnitude.Large, pvp) + " " + ActionDescription(option,
+            option.Intent.VerticalSize == Magnitude.Large, pvp, contactThreats) + " " + ActionDescription(option,
             pillion ? "Gelatinous Pillion" : "Slimy Saddle",
             pillion ? "It has faster horizontal steering and a short flight time" : "It has poor horizontal steering");
     }
@@ -116,7 +120,7 @@ public static class DecisionFacts
     }
 
     private static string RouteDescription(DodgeDirection direction, CombatSnapshot snapshot,
-        Magnitude horizontalSize, bool burst, bool pvp)
+        Magnitude horizontalSize, bool burst, bool pvp, (CombatEntity Entity, int Health)[] contactThreats)
     {
         (int x, int y) = Components(direction);
         float horizontalRoom = x < 0
@@ -146,29 +150,29 @@ public static class DecisionFacts
             (burst ? "Mount for faster vertical travel while holding W or S. " :
                 y == 0 ? "Ordinary horizontal travel. " : "Ordinary vertical travel. ") +
             $"{(pvp ? "Opponent distance" : "Boss clearance trend if current motion continues")}: {(bossClearance.Length == 0 ? "no nearby boss" : bossClearance)}. " +
-            DescribeContact(snapshot, displacement) + " " +
+            DescribeContact(snapshot, displacement, contactThreats) + " " +
             $"Room to obstacle: horizontal {(x == 0 ? 0f : horizontalRoom):0}, " +
             $"vertical {(y == 0 ? 0f : verticalRoom):0} cells.";
     }
 
-    private static string DescribeContact(CombatSnapshot snapshot, Vector2 displacement)
+    private static string DescribeContact(CombatSnapshot snapshot, Vector2 displacement,
+        (CombatEntity Entity, int Health)[] contactThreats)
     {
         var projectedPlayer = snapshot.Player with { Velocity = displacement / DodgeForecastTicks };
         int earliest = DodgeForecastTicks + 1;
         string first = "";
-        void Check(IReadOnlyList<CombatEntity> entities, string kind)
+        void Check(CombatEntity entity, string kind)
         {
-            foreach (var entity in entities)
-            {
-                int ticks = FramesUntilContact(entity, projectedPlayer, DodgeForecastTicks);
-                if (ticks < 0 || ticks >= earliest) continue;
-                earliest = ticks;
-                first = kind;
-            }
+            int ticks = FramesUntilContact(entity, projectedPlayer, DodgeForecastTicks);
+            if (ticks < 0 || ticks >= earliest) return;
+            earliest = ticks;
+            first = kind;
         }
-        Check(snapshot.Projectiles, "projectile");
-        Check(snapshot.Bosses, "enemy body");
-        Check(snapshot.Parts, "enemy body");
+        foreach (var entity in snapshot.Projectiles) Check(entity, "projectile");
+        foreach (var entity in snapshot.Bosses) Check(entity, "enemy body");
+        foreach (var entity in snapshot.Parts) Check(entity, "enemy body");
+        if (contactThreats != null)
+            foreach (var (entity, _) in contactThreats) Check(entity, entity.Name + " contact");
         return earliest <= DodgeForecastTicks ? $"Projected contact: {first} in {earliest} ticks."
             : $"Linear estimate: no predicted contact in {DodgeForecastTicks} ticks.";
     }

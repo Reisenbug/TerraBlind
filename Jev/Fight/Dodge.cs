@@ -225,8 +225,9 @@ namespace TerraBlind
 			{
 				_snapshot = _sensor.Capture(p, (ulong)(_requestSequence + 1), ToIntent(_completedAction), _completedDurationMs);
 				if (_snapshot == null) { Release(); return; }
-				string facts = Facts(p, boss);
-				string criteria = ActionCriteria(p);
+				var contactThreats = Port.GameSensor.NearbyContactThreats(p, _snapshot);
+				string facts = Facts(p, boss, contactThreats);
+				string criteria = ActionCriteria(p, contactThreats);
 				var request = new RequestContext
 				{
 					Sequence = ++_requestSequence,
@@ -599,7 +600,7 @@ namespace TerraBlind
 			AxisLock.Release(Owner);
 		}
 
-		static string Facts(Player p, NPC boss)
+		static string Facts(Player p, NPC boss, (Port.CombatEntity Entity, int Health)[] contactThreats)
 		{
 			string notes = FieldBooks(boss);
 			if (AgentTools.BossTactics is string tactics)
@@ -621,10 +622,10 @@ namespace TerraBlind
 			}
 			return Port.DecisionFacts.State(_snapshot, notes, AgentTools.Control.Snapshot(),
 				Combat.Enabled && AgentPermissions.Attack ? AttackState : null,
-				Port.GameSensor.NearbyContactThreats(p, _snapshot));
+				contactThreats);
 		}
 
-		static string ActionCriteria(Player p)
+		static string ActionCriteria(Player p, (Port.CombatEntity Entity, int Health)[] contactThreats = null)
 		{
 			if (_snapshot == null)
 				_snapshot = _sensor.Capture(p, (ulong)_appliedSequence, ToIntent(_completedAction), _completedDurationMs);
@@ -636,7 +637,7 @@ namespace TerraBlind
 					var action = FromIntent(option.Intent, option.HookTarget);
 					string name = ActionName(action);
 					options[name] = action;
-					string description = Port.DecisionFacts.Describe(option, _snapshot);
+					string description = Port.DecisionFacts.Describe(option, _snapshot, contactThreats);
 					if (ForecastLiquidEntry(p, action) is { } entry)
 						description += action.Direction == Dir.Stay
 							? $" With no movement input, current momentum enters {entry.Liquid} after about {entry.Ticks} ticks."

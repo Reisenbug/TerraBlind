@@ -332,6 +332,12 @@ static class PvpTests
         var narrow = actions with { SolidDistances = open with { Right = 64 } };
         Check(DecisionFacts.Describe(right, narrow).Contains("projectile in 13 ticks"),
             "movement prediction treated the reserved space in front of a wall as impassable");
+        var contactEnemy = new CombatEntity(7, "Nearby Bee", new(65, 0), new(-1, 0), new(16, 16), 20);
+        var contacts = new[] { (contactEnemy, 10) };
+        var withoutShots = actions with { Projectiles = Array.Empty<CombatEntity>() };
+        Check(DecisionFacts.Describe(right, withoutShots, contacts).Contains("Nearby Bee contact in 8 ticks")
+            && DecisionFacts.Describe(up, withoutShots, contacts).Contains("no predicted contact in 36 ticks"),
+            "move criteria did not distinguish walking into a nearby contact enemy from jumping away");
         Console.WriteLine("PASS: Jev projectile contact requires simultaneous hitbox overlap and uses relative velocity");
     }
 
