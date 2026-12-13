@@ -525,7 +525,7 @@ public static class NavigationAirPocket
                     repeatsJump = true;
                 }
             }
-            if (exit is not { } selected || !idleWithoutPocket && budget > EscapeReserveFrames + selected.Frames) return false;
+            if (exit is not { } selected || budget > EscapeReserveFrames + selected.Frames) return false;
             if (RecedingNav.Active) RecedingNav.InterruptForSurvival();
             surfacing = true;
             surfaceOrigin = player.position;
