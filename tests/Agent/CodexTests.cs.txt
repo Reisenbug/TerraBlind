@@ -551,6 +551,28 @@ static class CodexTests
             && JsonNode.DeepEquals(AgentModelOutput.Read(compactQuery["result"]["report_id"].ToString()), queried["result"]),
             "action query leaked a duplicate trace or lost the action receipt and original evidence");
         Console.WriteLine($"MODEL_ACTION_QUERY_PASS original_chars={queried.ToJsonString().Length} model_chars={compactQuery.ToJsonString().Length}");
+        string samplePath = Environment.GetEnvironmentVariable("TB_SKILL_RECEIPT_SAMPLE");
+        var skill = samplePath == null
+            ? new JsonObject { ["name"] = "survey", ["revision"] = 3, ["found"] = true,
+                ["code"] = "return {text:'" + new string('x', 14000) + "'};" }
+            : JsonNode.Parse(File.ReadAllText(samplePath)).AsObject();
+        foreach (string operation in new[] { "save", "patch", "get" })
+        {
+            var arguments = new JsonObject { ["operation"] = operation };
+            var receipt = AgentModelOutput.Project("script_program", skill, arguments);
+            Check(operation == "get" ? JsonNode.DeepEquals(receipt, skill)
+                : receipt["code"] == null && receipt["code_present"]?.GetValue<bool>() == true
+                    && JsonNode.DeepEquals(receipt["name"], skill["name"]) && JsonNode.DeepEquals(receipt["revision"], skill["revision"]),
+                "skill write repeated source or source lookup lost code and revision");
+            var wrappedSkill = new JsonObject { ["trace"] = new JsonArray(), ["value"] = skill.DeepClone() };
+            var wrappedReceipt = AgentModelOutput.Project("run_script", wrappedSkill,
+                new JsonObject { ["tool"] = "script_program", ["args"] = arguments });
+            Check(JsonNode.DeepEquals(receipt, wrappedReceipt["value"])
+                && JsonNode.DeepEquals(wrappedSkill["value"], skill),
+                "single-tool script did not use the same skill receipt or mutated its result");
+            if (operation == "save")
+                Console.WriteLine($"MODEL_SKILL_WRITE_PASS original_chars={skill.ToJsonString(AgentTools.ModelJson).Length} model_chars={receipt.ToJsonString(AgentTools.ModelJson).Length}");
+        }
         var internalResult = await AgentScript.Run("return tool('probe').trace;", 0, (_, _) => { },
             (_, _, _) => Task.FromResult(report.ToJsonString()), _ => Task.CompletedTask, default);
         Check(JsonNode.DeepEquals(internalResult["value"], report["trace"]),

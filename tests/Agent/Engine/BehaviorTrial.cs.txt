@@ -1587,11 +1587,21 @@ public sealed partial class BehaviorTrial : ModSystem
     async Task<JsonObject> RefreshPolicyDuringNaturalRoute(int x, int y, CancellationToken token)
     {
         const string policy = "on('tick',e=>e.execution?.tool==='nav_to'?skill('route_probe',programs.route_probe.revision):{handled:true});";
+        var project = typeof(AgentTools).Assembly.GetType("TerraBlind.AgentModelOutput").GetMethod("Project", HiddenStatic);
         async Task<int> Save(int revision, string outcome)
         {
-            var response = await Call("script_program", new JsonObject { ["operation"] = "save", ["name"] = "route_probe",
-                ["expected_revision"] = revision, ["code"] = "return {handled:true,outcome:'" + outcome + "'};" });
-            return response["revision"]?.GetValue<int>() ?? throw new InvalidOperationException(response.ToJsonString());
+            string code = "return {handled:true,outcome:'" + outcome + "'};";
+            var args = new JsonObject { ["operation"] = "save", ["name"] = "route_probe",
+                ["expected_revision"] = revision, ["code"] = code };
+            var response = await Call("script_program", args);
+            int savedRevision = response["revision"]?.GetValue<int>() ?? throw new InvalidOperationException(response.ToJsonString());
+            var receipt = (JsonObject)project.Invoke(null, new object[] { "script_program", response, args });
+            var source = await Call("script_program", new JsonObject { ["operation"] = "get", ["name"] = "route_probe",
+                ["revision"] = savedRevision });
+            if (receipt["code"] != null || receipt["code_present"]?.GetValue<bool>() != true
+                || receipt["revision"]?.GetValue<int>() != savedRevision || source["code"]?.ToString() != code)
+                throw new InvalidOperationException("skill receipt repeated source or the saved revision could not be read");
+            return savedRevision;
         }
         Task<JsonObject> Set(int revision) => Call("task_policy", new JsonObject { ["operation"] = "set",
             ["expected_revision"] = revision, ["code"] = policy });

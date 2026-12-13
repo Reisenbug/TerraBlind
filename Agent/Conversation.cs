@@ -302,6 +302,14 @@ internal static class AgentModelOutput
     {
         if (tool == "get_state" && result is JsonObject state && state["action_tasks"] is JsonArray actions)
             return ProjectActionHistory(state, actions);
+        if (tool == "script_program" && args?["operation"]?.ToString() is "save" or "patch"
+            && result is JsonObject saved && saved["code"] != null)
+        {
+            var receipt = (JsonObject)saved.DeepClone();
+            receipt.Remove("code");
+            receipt["code_present"] = true;
+            return receipt;
+        }
         if (tool == "action_query" && result is JsonObject action && action["tool"]?.ToString() == "run_script"
             && action["result"] is JsonObject execution)
         {
@@ -338,6 +346,11 @@ internal static class AgentModelOutput
         {
             var projection = ProjectActionHistory(observed, observedActions, reportId);
             if (!ReferenceEquals(projection, observed)) brief["value"] = projection;
+        }
+        if (args?["tool"]?.ToString() == "script_program" && brief["value"] is JsonObject savedProgram)
+        {
+            var projection = Project("script_program", savedProgram, args["args"] as JsonObject);
+            if (!ReferenceEquals(projection, savedProgram)) brief["value"] = projection;
         }
         brief["report_id"] = reportId;
         return brief;
