@@ -48,8 +48,8 @@ namespace TerraBlind
 		    public int _requestSequence;
 		    public int _appliedSequence;
 		    public int _checkedDodgeSequence;
-		    public ulong _nextLiquidCheck;
-		    public DodgeAction? _liquidFallback;
+		    public ulong _nextDodgeCheck;
+		    public DodgeAction? _dodgeFallback;
 		    public DodgeAction _appliedAction = DodgeAction.Idle;
 		    public DodgeAction _completedAction = DodgeAction.Idle;
 		    public long _completedDurationMs;
@@ -359,15 +359,15 @@ namespace TerraBlind
 		{
 			OwnsMovement = true;
 			var state = BotState;
-			if (state._checkedDodgeSequence != _appliedSequence || Main.GameUpdateCount >= state._nextLiquidCheck)
+			if (state._checkedDodgeSequence != _appliedSequence || Main.GameUpdateCount >= state._nextDodgeCheck)
 			{
 				state._checkedDodgeSequence = _appliedSequence;
-				state._nextLiquidCheck = Main.GameUpdateCount + (ulong)Math.Max(1, DecisionTicks(LatencyMs));
-				state._liquidFallback = !RandomBrain && action == Action ? DryDodgeUntilReply(p, action, LatencyMs) : null;
-				if (state._liquidFallback is { } fallback)
-					DiagLog.Write($"[dodge] liquid recheck #{_appliedSequence} {ActionName(action)} -> {ActionName(fallback)}");
+				state._nextDodgeCheck = Main.GameUpdateCount + (ulong)Math.Max(1, DecisionTicks(LatencyMs));
+				state._dodgeFallback = !RandomBrain && action == Action ? SaferDodgeUntilReply(p, action, LatencyMs) : null;
+				if (state._dodgeFallback is { } fallback)
+					DiagLog.Write($"[dodge] live recheck #{_appliedSequence} {ActionName(action)} -> {ActionName(fallback)}");
 			}
-			if (action == Action && state._liquidFallback is { } replacement) action = replacement;
+			if (action == Action && state._dodgeFallback is { } replacement) action = replacement;
 			var result = _movement.Apply(p, ToIntent(action),
 				_snapshot with { Sequence = (ulong)_appliedSequence });
 			_appliedAction = FromIntent(result.Applied);
@@ -663,30 +663,37 @@ namespace TerraBlind
 		internal static (string Liquid, int Ticks)? ForecastLiquidEntry(Player player, DodgeAction action)
 			=> ForecastDodge(player, action, (int)(IntentTtlMs * 60 / 1000), null).Entry;
 
-		internal static DodgeAction? DryDodgeUntilReply(Player player, DodgeAction action, int latencyMs)
+		internal static DodgeAction? SaferDodgeUntilReply(Player player, DodgeAction action, int latencyMs)
 		{
 			int horizon = DecisionTicks(latencyMs);
-			if (horizon == 0 || ForecastDodge(player, action, horizon, null).Entry == null) return null;
+			if (horizon == 0 || player.honeyWet) return null;
 			var snapshot = _sensor.Capture(player, (ulong)_appliedSequence, ToIntent(action), 0);
 			if (snapshot == null) return null;
 
 			var threats = new List<Port.CombatEntity>(snapshot.Projectiles);
-			threats.AddRange(snapshot.Bosses);
-			threats.AddRange(snapshot.Parts);
-			foreach (var (entity, _) in Port.GameSensor.NearbyContactThreats(player, snapshot)) threats.Add(entity);
-			var (x, _) = Vec(action.Direction);
-			int escapeDirection = player.velocity.X != 0 ? -Math.Sign(player.velocity.X) : -x;
-			var drift = ForecastDodge(player, DodgeAction.Idle, horizon, threats);
-			if (drift.Known && drift.Entry == null && !drift.Contact) return DodgeAction.Idle;
+			if (!player.immune)
+			{
+				foreach (var boss in snapshot.Bosses) if (boss.Damage > 0) threats.Add(boss);
+				foreach (var part in snapshot.Parts) if (part.Damage > 0) threats.Add(part);
+				foreach (var (entity, _) in Port.GameSensor.NearbyContactThreats(player, snapshot)) threats.Add(entity);
+			}
+			var selected = ForecastDodge(player, action, horizon, threats);
+			if (!selected.Known || selected.Entry == null && !selected.Contact) return null;
+			var (x, y) = Vec(action.Direction);
+			int bestChange = int.MaxValue;
+			DodgeAction? fallback = null;
 			foreach (var option in snapshot.AvailableActions)
 			{
 				var alternative = FromIntent(option.Intent, option.HookTarget);
-				if (escapeDirection == 0 || Vec(alternative.Direction) != (escapeDirection, 0)
-					|| alternative.Horizontal != Size.Small) continue;
+				var (ax, ay) = Vec(alternative.Direction);
+				int change = Math.Abs(ax - x) + Math.Abs(ay - y);
+				if (alternative == action || change >= bestChange) continue;
 				var forecast = ForecastDodge(player, alternative, horizon, threats);
-				if (forecast.Known && forecast.Entry == null && !forecast.Contact) return alternative;
+				if (!forecast.Known || forecast.Entry != null || forecast.Contact) continue;
+				fallback = alternative;
+				bestChange = change;
 			}
-			return null;
+			return fallback;
 		}
 
 		static int DecisionTicks(int latencyMs) => Math.Clamp((int)Math.Ceiling(latencyMs * .06), 0, (int)(IntentTtlMs * 60 / 1000));
@@ -702,8 +709,8 @@ namespace TerraBlind
 				|| player.ignoreWater || player.gravDir != 1f
 				|| player.mount.Active || player.grapCount != 0
 				|| player.width != PhysicsSimulator.PlayerW || player.height != PhysicsSimulator.PlayerH) return default;
-			if (trajectory != null && (player.wingTime > 0f || player.AnyExtraJumpUsable() || player.accFlipper
-				|| player.merman || player.honeyWet && vertical >= 0)) return default;
+			if ((trajectory != null || threats != null) && (vertical < 0 && (player.wingTime > 0f || player.AnyExtraJumpUsable())
+				|| player.wet && (player.accFlipper || player.merman) || player.honeyWet && vertical >= 0)) return default;
 			bool up = Collision.up, down = Collision.down, stair = Collision.stair, stairFall = Collision.stairFall;
 			bool honey = Collision.honey, shimmer = Collision.shimmer;
 			try

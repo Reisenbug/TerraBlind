@@ -19,6 +19,42 @@ namespace Engine;
 
 public sealed class Engine : Mod { }
 
+public sealed class ShoreDodgeServerProbe : ModSystem
+{
+    public override void OnWorldLoad()
+    {
+        if (!Main.dedServ || !Terraria.Program.LaunchParameters.ContainsKey("-shoredodgecheck")) return;
+        var bot = new Player { position = new Vector2(48017.195f, 6016.01f), releaseJump = true, gravDir = 1f,
+            maxRunSpeed = 3f, accRunSpeed = 3f, runAcceleration = .08f, statLife = 300, statLifeMax2 = 300 };
+        if (Main.ActiveWorldFileData.SeedText != "1664305935"
+            || Collision.SolidCollision(bot.position, bot.width, bot.height))
+            throw new Exception("dodge probe requires the recorded shoreline");
+        NPC queen = Main.npc[0];
+        queen.SetDefaults(NPCID.QueenBee);
+        queen.active = true;
+        queen.Center = bot.Center + new Vector2((queen.width + bot.width) * .5f + 4, 0);
+        queen.velocity = Vector2.Zero;
+        var check = typeof(Dodge).GetMethod("SaferDodgeUntilReply", BindingFlags.Static | BindingFlags.NonPublic);
+        var move = new DodgeAction(Dir.Right, Size.Small, Size.None);
+        try
+        {
+            var replacement = (DodgeAction?)check.Invoke(null, new object[] { bot, move, 550 });
+            var safe = (DodgeAction?)check.Invoke(null, new object[] { bot, DodgeAction.Idle, 550 });
+            if (replacement != DodgeAction.Idle || safe != null)
+            {
+                var path = new Vector2[33];
+                var forecast = typeof(Dodge).GetMethod("ForecastDodge", BindingFlags.Static | BindingFlags.NonPublic);
+                var ordinary = forecast.Invoke(null, new object[] { bot, move, path.Length, null, path });
+                var moveBy = path[^1] - bot.Center;
+                throw new Exception($"shoreline dodge returned {replacement} for right and {safe} for holding; " +
+                    $"forecast={ordinary} displacement={moveBy} wet={bot.wet} mount={bot.mount.Active} hooked={bot.grapCount}");
+            }
+            Console.WriteLine("SHORE_DODGE_SERVER_PASS right=redirected stay=unchanged");
+        }
+        finally { queen.active = false; }
+    }
+}
+
 public sealed partial class BehaviorTrial
 {
     int[] learningTargets = Array.Empty<int>();
