@@ -623,6 +623,8 @@ namespace TerraBlind
 					string name = ActionName(action);
 					options[name] = action;
 					string description = Port.DecisionFacts.Describe(option, _snapshot);
+					if (ForecastLiquidEntry(p, action) is { } entry)
+						description += $" Continuing this input enters {entry.Liquid} after about {entry.Ticks} ticks.";
 					if (AttackState == "no firing solution" && action.Horizontal == Size.Small && action.Vertical == Size.None
 						&& Port.GameSensor.DryFiringStep(p, _snapshot.Boss.Center, Vec(action.Direction).X) is int tiles)
 						description += $" Dry continuous footing reaches a clear line to the boss's current position after {tiles} tiles.";
@@ -634,6 +636,56 @@ namespace TerraBlind
 			return sb.ToString();
 		}
 
+		internal static (string Liquid, int Ticks)? ForecastLiquidEntry(Player player, DodgeAction action)
+		{
+			var (direction, vertical) = Vec(action.Direction);
+			bool jump = vertical < 0;
+			if (action.Direction == Dir.Stay || vertical > 0
+				|| action.Horizontal is not (Size.None or Size.Small) || action.Vertical is not (Size.None or Size.Small)
+				|| player.ignoreWater || player.gravDir != 1f
+				|| player.mount.Active || player.grapCount != 0
+				|| player.width != PhysicsSimulator.PlayerW || player.height != PhysicsSimulator.PlayerH
+				|| jump && (player.velocity.Y != 0f || !player.releaseJump)) return null;
+			bool up = Collision.up, down = Collision.down, stair = Collision.stair, stairFall = Collision.stairFall;
+			bool honey = Collision.honey, shimmer = Collision.shimmer;
+			try
+			{
+				bool initiallyWet = Collision.WetCollision(player.position, player.width, player.height);
+				if (initiallyWet && (Collision.honey || Collision.shimmer
+					|| Collision.LavaCollision(player.position, player.width, player.height)
+					|| Collision.DrownCollision(player.position, player.width, player.height, player.gravDir))) return null;
+				var physics = PhysicsSimulator.Params.FromPlayer(player);
+				var state = new PhysicsSimulator.State
+				{
+					Px = player.position.X, Py = player.position.Y,
+					Vx = player.velocity.X, Vy = player.velocity.Y,
+					Grounded = player.velocity.Y == 0f, WasWet = initiallyWet
+				};
+				if (jump) state.JumpFramesLeft = PhysicsSimulator.JumpHeightAt(state, physics);
+				var input = new PhysicsSimulator.ControlInput { Left = direction < 0, Right = direction > 0, Jump = jump };
+				int horizon = (int)(IntentTtlMs * 60 / 1000);
+				for (int tick = 1; tick <= horizon; tick++)
+				{
+					var previous = state;
+					state = PhysicsSimulator.Step(state, input, physics);
+					var position = new Vector2(state.Px, state.Py);
+					if (state.Grounded && state.Vx == 0f && state.JumpFramesLeft == 0
+						&& position == new Vector2(previous.Px, previous.Py)) return null;
+					if (Collision.LavaCollision(position, player.width, player.height)) return ("lava", tick);
+					if (!Collision.WetCollision(position, player.width, player.height)) continue;
+					if (Collision.honey) return ("honey", tick);
+					if (Collision.shimmer) return ("shimmer", tick);
+					if (Collision.DrownCollision(position, player.width, player.height, player.gravDir)) return ("water deep enough to submerge your head", tick);
+				}
+				return null;
+			}
+			finally
+			{
+				Collision.up = up; Collision.down = down; Collision.stair = stair; Collision.stairFall = stairFall;
+				Collision.honey = honey; Collision.shimmer = shimmer;
+			}
+		}
+
 		static string Body(string state, string actions)
 			=> "{\"model\":\"" + Model + "\",\"state\":" + Quote(state) + ",\"questions\":{"
 			 + "\"action\":{\"type\":\"choice\",\"instructions\":"
@@ -642,6 +694,7 @@ namespace TerraBlind
 			 + "Frames until contact assumes our current velocities stay constant; use enemy health to identify its phase. "
 			 + "The projected contact in each option assumes its estimated movement starts immediately and threats keep their current velocities. "
 			 + "Keep an escape route: do not run into a wall, floor or ceiling, or toward another threat. "
+			 + "Compare predicted liquid entry with alternatives on dry footing and the urgency of enemy contact. "
 			 + "Prefer the described fighting area and its verified routes when they remain usable. Leave it if needed to avoid an immediate threat, then return when safe. "
 			 + "When safe choices are similar, favor a usable firing distance or angle for the current weapon, using the last attack state as feedback. "
 			 + "If the weapon has no firing solution and a move has dry footing to an open firing angle, take it when the movement avoids imminent attacks. "

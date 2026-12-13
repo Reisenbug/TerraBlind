@@ -8722,6 +8722,54 @@ public sealed partial class BehaviorTrial : ModSystem
             Console.WriteLine($"HOSTED_QUEEN_SETUP_PASS pilot=true bot_inventory=true shine=true human_inventory=false breath_hud_actor={setup.Bot.whoAmI} breath={displayedBotBreath}/{setup.Bot.breathMax}");
             return;
         }
+        if (Environment.GetEnvironmentVariable("TB_RECORDED_SHORE_DODGE") == "1")
+        {
+            var forecast = typeof(Dodge).GetMethod("ForecastLiquidEntry", HiddenStatic);
+            var position = new Vector2(48508, 6502);
+            foreach (int direction in new[] { -1, 1 })
+            {
+                var predicted = await OnMain(() =>
+                {
+                    var bot = setup.Bot;
+                    if (Main.ActiveWorldFileData.SeedText != "1664305935" || Collision.SolidCollision(position, bot.width, bot.height)
+                        || Collision.DrownCollision(position, bot.width, bot.height, bot.gravDir))
+                        throw new Exception("recorded shore dodge requires the original shoreline");
+                    bot.Teleport(position);
+                    bot.velocity = Vector2.Zero;
+                    bot.fallStart = bot.fallStart2 = (int)(position.Y / 16f);
+                    var move = new DodgeAction(direction < 0 ? Dir.Left : Dir.Right, Size.Small, Size.None);
+                    return ((string Liquid, int Ticks)?)forecast.Invoke(null, new object[] { bot, move });
+                });
+                string key = direction < 0 ? "left" : "right";
+                string actual = null;
+                int? tick = null;
+                ulong start = 0;
+                await OnMain(() =>
+                {
+                    sampleAirPocket = () =>
+                    {
+                        var bot = setup.Bot;
+                        if (start == 0 && (direction < 0 ? bot.controlLeft : bot.controlRight)) start = Main.GameUpdateCount;
+                        if (actual != null || start == 0) return;
+                        actual = bot.honeyWet ? "honey" : bot.shimmerWet ? "shimmer" : bot.lavaWet ? "lava"
+                            : Collision.DrownCollision(bot.position, bot.width, bot.height, bot.gravDir) ? "water deep enough to submerge your head" : null;
+                        if (actual != null) tick = (int)(Main.GameUpdateCount - start + 1);
+                    };
+                    return true;
+                });
+                try
+                {
+                    await Call("act", new JsonObject { ["steps"] = new JsonArray(new JsonObject
+                        { ["keys"] = new JsonArray(key), ["until"] = new JsonObject { ["frames"] = 90 } }) });
+                }
+                finally { await OnMain(() => { sampleAirPocket = null; return true; }); }
+                Console.WriteLine($"SHORE_DODGE direction={key} predicted={predicted?.Liquid}:{predicted?.Ticks} actual={actual}:{tick}");
+                if (start == 0 || actual != predicted?.Liquid || (direction < 0) != (actual != null)
+                    || predicted is { } expected && Math.Abs(expected.Ticks - tick.Value) > 2)
+                    throw new Exception("recorded shore dodge forecast disagreed with the actual route");
+            }
+            return;
+        }
         string airPocketRegions = Environment.GetEnvironmentVariable("TB_AIR_POCKET_REGIONS");
         if (Environment.GetEnvironmentVariable("TB_NAV_HAZARD_CASES") is { } hazardCases)
         {
