@@ -8489,6 +8489,13 @@ public sealed partial class BehaviorTrial : ModSystem
                 });
                 File.WriteAllText(Path.Combine(Main.SavePath, "hosted-local-descent-skill.json"), skillResult.ToJsonString());
                 Console.WriteLine("HOSTED_LOCAL_DESCENT_SKILL " + skillResult["value"]?.ToJsonString());
+                if (Environment.GetEnvironmentVariable("TB_HOSTED_LOCAL_DESCENT_VERIFY_CRYSTAL") == "1")
+                {
+                    var result = await OnMain(() => (Crystals: setup.Bot.ConsumedLifeCrystals, Deaths: setup.Bot.numberOfDeathsPVE));
+                    if (skillResult["value"]?["status"]?.ToString() != "target_met" || result.Crystals != 1 || result.Deaths != before.Deaths)
+                        throw new InvalidOperationException($"Natural crystal run failed: {result}, initial_deaths={before.Deaths}");
+                    Console.WriteLine($"HOSTED_LOCAL_DESCENT_CRYSTAL_PASS permanent_hp={100 + result.Crystals * 20} new_deaths={result.Deaths - before.Deaths}");
+                }
                 if (verifyAirRecovery)
                 {
                     var recoveryActive = typeof(NavigationAirPocket).GetProperty("Recovering", HiddenStatic);

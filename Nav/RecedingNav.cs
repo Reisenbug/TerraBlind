@@ -66,7 +66,7 @@ namespace TerraBlind
             public int _attemptTerrain;
             public int _noProgressSteps;
             public uint _lastEdgeEvasionRevision;
-            public Vector2? _unsupportedPlacementOrigin;
+            public bool _preferPlacementFreeEdge;
             public bool _failureRecoveryPending;
             public bool _failureRecoveryTried;
             public bool _cycleEscapePending;
@@ -299,7 +299,7 @@ namespace TerraBlind
         static ref int _attemptTerrain => ref BotState._attemptTerrain;
         static ref int _noProgressSteps => ref BotState._noProgressSteps;
         static ref uint _lastEdgeEvasionRevision => ref BotState._lastEdgeEvasionRevision;
-        static ref Vector2? _unsupportedPlacementOrigin => ref BotState._unsupportedPlacementOrigin;
+        static ref bool _preferPlacementFreeEdge => ref BotState._preferPlacementFreeEdge;
         static ref bool _failureRecoveryPending => ref BotState._failureRecoveryPending;
         static ref bool _failureRecoveryTried => ref BotState._failureRecoveryTried;
         static ref bool _cycleEscapePending => ref BotState._cycleEscapePending;
@@ -480,7 +480,7 @@ namespace TerraBlind
             _openSurfaceFailed = false;
             _noStartupPath = null;
             _noProgressSteps = 0; _failureRecoveryPending = false; _failureRecoveryTried = false; _cycleEscapePending = false;
-            _unsupportedPlacementOrigin = null;
+            _preferPlacementFreeEdge = false;
             LegacyNativePrediction.Reset();
             LegacyMovementLookahead.Reset();
             VanillaNavBridge.Reset();
@@ -957,7 +957,7 @@ namespace TerraBlind
                 }
                 else if (LegacyNativePrediction.Rejected)
                 {
-                    if (LegacyNativePrediction.UnsupportedPlacement) _unsupportedPlacementOrigin = p.position;
+                    if (LegacyNativePrediction.UnsupportedPlacement) _preferPlacementFreeEdge = true;
                     if (RecordAttempt(p, false))
                         RecoverNoProgress(p, StateSpacePlanner.StandCell(p.position.X, p.position.Y), "native_prediction_rejected");
                 }
@@ -1157,8 +1157,9 @@ namespace TerraBlind
             Trap.JustTrapped = false;
             long stepStarted = System.Diagnostics.Stopwatch.GetTimestamp();
             StateSpacePlanner.SSResult res = null;
-            if (_unsupportedPlacementOrigin == p.position)
+            if (_preferPlacementFreeEdge)
             {
+                _preferPlacementFreeEdge = false;
                 res = StateSpacePlanner.StepAlongField(_goalWx, _goalWy, routeField, includePlacement: false);
                 if (res?.Steps.Count > 0)
                     DiagLog.Write($"[recede-placement-alternative] from={cell} to=({res.GoalWx},{res.GoalWy})");
@@ -1168,7 +1169,6 @@ namespace TerraBlind
                     Trap.JustTrapped = false;
                 }
             }
-            else _unsupportedPlacementOrigin = null;
             res ??= StateSpacePlanner.StepAlongField(_goalWx, _goalWy, routeField);
             NavigationLatency.Search(System.Diagnostics.Stopwatch.GetElapsedTime(stepStarted).TotalMilliseconds, "first_segment");
             if (res?.BlockedByHazard == true && hazards != null)
@@ -1324,6 +1324,13 @@ namespace TerraBlind
             if (!res.NativeVerified && res.Steps.Count == 1 && res.Steps[0].Frames is { Count: > 0 } frames
                 && !FallSafety.Immune(player))
             {
+                if (FallSafety.LethalWithoutPlacement(player, frames))
+                {
+                    _preferPlacementFreeEdge = true;
+                    DiagLog.Write($"[recede-unverified-placement-fall] from={cell} destination={target} frames={frames.Count}");
+                    if (RecordAttempt(player, false)) RecoverNoProgress(player, cell, "unverified_lethal_drop");
+                    return;
+                }
                 if (LethalLanding(player, frames[^1]) && !NavigationSurvival.CanMitigateFall(player))
                 {
                     if (player.velocity == Vector2.Zero)
