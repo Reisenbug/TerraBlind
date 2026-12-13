@@ -127,6 +127,7 @@ namespace TerraBlind
         static ref int? _toolReachBoost => ref BotState._toolReachBoost;
         static ref int? _arrivalRadius => ref BotState._arrivalRadius;
         internal static (int X, int Y, Mode Mode)? DisplayGoal => Active ? (_goalWx, _goalWy, _mode) : null;
+        internal static bool BreathableRoute => Active && _dryField;
         internal static (int Cells, int MiningFrames) UpcomingExcavation(Player player)
             => Active && FieldReady ? MazeWand.UpcomingExcavation(MazeWand.PeekFieldOrNull(_goalWx, _goalWy, _dryField),
                 StateSpacePlanner.StandCell(player.position.X, player.position.Y), (_goalWx, _goalWy)) : default;
@@ -383,6 +384,10 @@ namespace TerraBlind
             if ((reason == "local_route_cycle" || reason == "terrain_preserving_trap")
                 && player.velocity != Vector2.Zero)
             {
+                if (player.velocity.Y == 0f && !SettleAt.IsRunning
+                    && VanillaContactRegion.ConnectedSupport(player.position,
+                        new Vector2(cell.Item1 * 16f + 8f - player.width / 2f, player.position.Y), player.width, player.height))
+                    SettleAt.Start(cell.Item1, out _);
                 _cycleEscapePending = true;
                 _settlingRecoveryReason = reason;
                 _cycleEscapeStartedAt = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -392,7 +397,7 @@ namespace TerraBlind
             if (!_failureRecoveryTried)
             {
                 _failureRecoveryTried = true;
-                if (reason == "local_route_cycle" || (reason == "unverified_lethal_drop" && cell.Item2 < _goalWy))
+                if (!_dryField && (reason == "local_route_cycle" || (reason == "unverified_lethal_drop" && cell.Item2 < _goalWy)))
                 {
                     TrapEscape.Reset();
                     var descent = StateSpacePlanner.PlanPlatformDescent(player, _goalWx);
@@ -405,7 +410,7 @@ namespace TerraBlind
                         return;
                     }
                 }
-                var field = MazeWand.PeekFieldOrNull(_goalWx, _goalWy);
+                var field = MazeWand.PeekFieldOrNull(_goalWx, _goalWy, _dryField);
                 if (field != null)
                 {
                     int h = field.TryGetValue(cell, out int value) ? value : int.MaxValue;
@@ -479,6 +484,7 @@ namespace TerraBlind
             _startupWalkReported = _startupSegment = false;
             _openSurfaceFailed = false;
             _noStartupPath = null;
+            if (_cycleEscapePending) SettleAt.Stop();
             _noProgressSteps = 0; _failureRecoveryPending = false; _failureRecoveryTried = false; _cycleEscapePending = false;
             _preferPlacementFreeEdge = false;
             LegacyNativePrediction.Reset();
@@ -588,7 +594,8 @@ namespace TerraBlind
             LegacyMovementLookahead.Reset();
             VanillaNavBridge.Reset();
             // 刹车没停稳就被外部叫停:别让 SettleAt 留在后台继续抢控制
-            if (_braking) { SettleAt.Stop(); _braking = false; }
+            if (_braking || _cycleEscapePending) SettleAt.Stop();
+            _braking = _cycleEscapePending = false;
             if (Active && LastStop == null) LastStop = "stopped";
             if (Active)   // only fire on an actual running→stopped transition
                 HttpServerSystem.PushEvent("nav_done", "{\"result\":\"" + (LastStop ?? "stopped") + "\"}");
@@ -614,6 +621,7 @@ namespace TerraBlind
             StateSpacePlanner.StopNav();
             SkillExecutor.Stop(); MineCoordinator.Stop(); BridgeBuilder.Stop(); ItemUseCoordinator.Stop();
             TrapEscape.Reset();
+            if (_cycleEscapePending) SettleAt.Stop();
             _haveLast = false; _failureRecoveryPending = false; _cycleEscapePending = false;
             _noProgressSteps = 0; _failureRecoveryTried = false;
         }
@@ -970,9 +978,10 @@ namespace TerraBlind
             }
             if (_cycleEscapePending)
             {
-                if (p.velocity != Vector2.Zero)
+                if (SettleAt.IsRunning || p.velocity != Vector2.Zero)
                 {
                     if (System.Diagnostics.Stopwatch.GetElapsedTime(_cycleEscapeStartedAt).TotalSeconds < LocalRecoveryBudgetSeconds) return;
+                    SettleAt.Stop();
                     LastStop = "local_cycle_no_stable_start";
                     DiagLog.Write($"[recede] {LastStop} velocity={p.velocity}");
                     Stop();
@@ -992,9 +1001,8 @@ namespace TerraBlind
                 // 黑曜石那种"每步降 3 分却走不出去"的局面够不上 Trap,A* 从头到尾没被叫过。
                 // 现场:(1040,953) 下面一整片黑曜石,场知道要绕(往右挖穿几格或从左边走),
                 // 可那收益要走十几格才兑现,贪心只看下一步,在 1036~1044 来回蹭到判死。
-                if (FallBackFromOpenSurface("stuck")) return;
                 var scell = ActExecutor.OriginCx(p);
-                var sfield = MazeWand.PeekFieldOrNull(_goalWx, _goalWy);
+                var sfield = routeField;
                 int scy = ActExecutor.OriginCy(p);
                 int sh = sfield != null && sfield.TryGetValue((scell, scy), out int h0) ? h0 : int.MaxValue;
                 if (sfield != null && !TrapEscape.Busy
@@ -1088,7 +1096,7 @@ namespace TerraBlind
                 {
                     DiagLog.Write($"[recede-cycle] from={f} planned={t} landed={cell}");
                     Commitment.Clear();
-                    if (!StateSpacePlanner.ExecRunning && StateSpacePlanner.PreserveTerrain)
+                    if (!StateSpacePlanner.ExecRunning && (_dryField || StateSpacePlanner.PreserveTerrain))
                     {
                         RecoverNoProgress(p, cell, "local_route_cycle");
                         return;
@@ -1179,7 +1187,7 @@ namespace TerraBlind
             // 只在这一刻叫 A*,而且只搜"出这个坑"那一小段。别处照旧走贪心,它的好处一条不丢。
             if (Trap.JustTrapped)
             {
-                if (StateSpacePlanner.PreserveTerrain)
+                if (_dryField || StateSpacePlanner.PreserveTerrain)
                 {
                     RecoverNoProgress(p, cell, "terrain_preserving_trap");
                     return;

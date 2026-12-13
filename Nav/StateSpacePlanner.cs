@@ -277,6 +277,7 @@ namespace TerraBlind
             internal int EscapeStartCost;
             internal Dictionary<(int, int, int, int), float> LandingPenalties;
             internal bool HazardBlocked;
+            internal bool BreathableRoute;
             public Dictionary<(int, int), int> DistField;
             public Dictionary<(int, int), int> BlockH;
             // 每个节点【走到这儿为止】铺出来的桥面。不记的话从桥头起跳的模拟会认为脚下没地,
@@ -294,11 +295,11 @@ namespace TerraBlind
         public static SSResult Plan(int goalWx, int goalWy, (float px, float py, float vx)? startOverride = null, int fieldGoalWx = -1, int fieldGoalWy = -1, int maxExp = MaxExpansions, int goalSnapCap = int.MaxValue, float fCutoffMul = 0f, bool coarseStates = false)
             => PlanWithCancellation(default, goalWx, goalWy, startOverride, fieldGoalWx, fieldGoalWy, maxExp, goalSnapCap, fCutoffMul, coarseStates);
 
-        internal static SSResult PlanWithCancellation(System.Threading.CancellationToken cancellation, int goalWx, int goalWy, (float px, float py, float vx)? startOverride = null, int fieldGoalWx = -1, int fieldGoalWy = -1, int maxExp = MaxExpansions, int goalSnapCap = int.MaxValue, float fCutoffMul = 0f, bool coarseStates = false, Player actor = null, Dictionary<(int, int), int> escapeField = null, int? escapeCostLimit = null, Dictionary<(int, int, int, int), float> landingPenalties = null, Func<Vector2, bool> landingGoal = null)
+        internal static SSResult PlanWithCancellation(System.Threading.CancellationToken cancellation, int goalWx, int goalWy, (float px, float py, float vx)? startOverride = null, int fieldGoalWx = -1, int fieldGoalWy = -1, int maxExp = MaxExpansions, int goalSnapCap = int.MaxValue, float fCutoffMul = 0f, bool coarseStates = false, Player actor = null, Dictionary<(int, int), int> escapeField = null, int? escapeCostLimit = null, Dictionary<(int, int, int, int), float> landingPenalties = null, Func<Vector2, bool> landingGoal = null, bool breathableRoute = false)
         {
             cancellation.ThrowIfCancellationRequested();
             var ctx = new PlanCtx { Coarse = coarseStates, Hazards = RecedingNav.HazardSnapshot,
-                EscapeCostLimit = escapeCostLimit, LandingPenalties = landingPenalties };
+                EscapeCostLimit = escapeCostLimit, LandingPenalties = landingPenalties, BreathableRoute = breathableRoute };
             var sw = System.Diagnostics.Stopwatch.StartNew();
             var res = new SSResult();
             var p = actor ?? Main.LocalPlayer;
@@ -326,11 +327,11 @@ namespace TerraBlind
             float goalCx = goalWx * 16f + 8f;
             float goalFeetY = (goalWy + 1) * 16f;
 
-            int platformSlot = PreserveTerrain ? -1 : NavCoordinator.FindPlatformSlot(p);
+            int platformSlot = PreserveTerrain || breathableRoute ? -1 : NavCoordinator.FindPlatformSlot(p);
             int platformTile = platformSlot >= 0 ? p.inventory[platformSlot].createTile : -1;
             // 走 ClearWay.PickSlot:它连背包一起找,找到会搬上热键栏。
             // 只扫热键栏 10 格的话,镐在背包里就等于没镐,整棵挖掘边全不生成。
-            bool hasPickaxe = !PreserveTerrain && ClearWay.PickSlot(p) >= 0;
+            bool hasPickaxe = !PreserveTerrain && !breathableRoute && ClearWay.PickSlot(p) >= 0;
 
             float startPx = startOverride?.px ?? p.position.X;
             float startPy = startOverride?.py ?? p.position.Y;
@@ -939,6 +940,7 @@ namespace TerraBlind
                     e.frames, e.digTiles, e.next.Vx))
                 { ctx.HazardBlocked = true; continue; }
                 var player = ctx.GrapplePlayer ?? Main.LocalPlayer;
+                if (ctx.BreathableRoute && !BreathableLanding(player, e.next)) continue;
                 if (e.frames != null && !FallSafety.SafeTrajectory(player,
                     new Microsoft.Xna.Framework.Vector2(cur.Px, cur.Py), e.frames)
                     && !NavigationSurvival.CanMitigateFall(player)) continue;
@@ -954,8 +956,12 @@ namespace TerraBlind
                              escapeExit: escapeExit,
                              escapeField: escapeExit != null ? ctx.DistField : null,
                              yieldBetweenFrames: yieldBetweenFrames, preferredOpening: preferredOpening))
-                    yield return (landing, frames, frames?.Count ?? 0, false, null);
+                    if (!ctx.BreathableRoute || BreathableLanding(ctx.GrapplePlayer, landing))
+                        yield return (landing, frames, frames?.Count ?? 0, false, null);
         }
+
+        static bool BreathableLanding(Player player, SSNode landing)
+            => !Collision.DrownCollision(new Vector2(landing.Px, landing.Py), player.width, player.height, player.gravDir);
 
         static IEnumerable<(SSNode next, List<PhysicsSimulator.ControlInput> frames, float cost, bool pillar, List<(int, int)> digTiles)> ExpandRaw(
             PlanCtx ctx, SSNode cur, PhysicsSimulator.Params ph, float goalCx, float goalFeetY, int[] holdOptions, int platformTile, bool hasPickaxe)
@@ -3480,7 +3486,8 @@ namespace TerraBlind
         {
             var p = Main.LocalPlayer;
             if (p == null || !p.active) return null;
-            var ctx = new PlanCtx { DistField = field, Hazards = RecedingNav.HazardSnapshot,
+            bool breathable = RecedingNav.BreathableRoute;
+            var ctx = new PlanCtx { DistField = field, Hazards = RecedingNav.HazardSnapshot, BreathableRoute = breathable,
                 GrapplePlayer = p, GrappleItem = NavigationGrapple.EquippedHook(p) };
             var ph = PhysicsSimulator.Params.FromPlayer(p);
             // 向日葵漂移取证:Happy! buff 的加速本该已经在实时读的 maxRun/accRun 里。若落点在向日葵附近漂,
@@ -3490,10 +3497,10 @@ namespace TerraBlind
                 if (sig != _lastParamsSig) { _lastParamsSig = sig; DiagLog.Trc($"[ss-params] {sig}"); }
             }
             int platformTile = -1;
-            int slot = NavCoordinator.FindPlatformSlot(p);
+            int slot = includePlacement && !breathable ? NavCoordinator.FindPlatformSlot(p) : -1;
             if (includePlacement && slot >= 0) platformTile = p.inventory[slot].createTile;
             bool hasPick = false;
-            if (!MazeWand.UsesOpenSurface(field))
+            if (!breathable && !MazeWand.UsesOpenSurface(field))
                 for (int i = 0; i < 10; i++) { var it = p.inventory[i]; if (it != null && !it.IsAir && it.pick > 0) { hasPick = true; break; } }
 
             Trap.FootBlockCol = -1;   // 这一周期重新算。留着上一周期的会在早就走开的地方触发换站位
@@ -3579,6 +3586,7 @@ namespace TerraBlind
                 var settled = alters ? next : SettleNode(next, ph, cur, frames);
                 if (!settled.HasValue) continue;
                 var landed = settled.Value;
+                if (breathable && !BreathableLanding(p, landed)) continue;
                 var (ncx, ncy) = alters ? RawCell(landed.Px, landed.Py) : StandCell(landed.Px, landed.Py);
                 if (ncx == curCx && ncy == curCy) continue;   // self-loop (no real move)
                 if (IsLavaCell(ncx, ncy)) continue;           // never step into lava (deadly, not drift)
@@ -3849,6 +3857,7 @@ namespace TerraBlind
                     {
                         var esc = SimulateSegment(cur, edir, ehold, ph);
                         if (!esc.HasValue) continue;
+                        if (breathable && !BreathableLanding(p, esc.Value.node)) continue;
                         var (ecx, ecy) = StandCell(esc.Value.node.Px, esc.Value.node.Py);
                         if (IsLavaCell(ecx, ecy) || HotLanding(esc.Value.node)
                             || UnverifiableFall(esc.Value.frames)

@@ -8480,6 +8480,13 @@ public sealed partial class BehaviorTrial : ModSystem
                 File.WriteAllText(Path.Combine(Main.SavePath, "hosted-open-descent-plate.json"), passage.ToJsonString());
                 if (passage["verified_pressure_plate_removal"]?["outcome"]?.ToString() != "removed")
                     throw new InvalidOperationException("Open cave navigation did not disarm the recorded pressure plate.");
+                var footing = await OnMain(() =>
+                {
+                    var bot = setup.Bot;
+                    return !bot.dead && bot.velocity.Y == 0f
+                        && !Collision.DrownCollision(bot.position, bot.width, bot.height, bot.gravDir);
+                });
+                if (!footing) throw new InvalidOperationException("Open cave route lost breathable footing after disarming.");
                 Console.WriteLine($"HOSTED_OPEN_DESCENT_PLATE_PASS disarmed=true arrived={passage["done"]}");
                 return;
             }

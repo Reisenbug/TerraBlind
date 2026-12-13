@@ -169,9 +169,10 @@ namespace TerraBlind
             bool nearbyGoal = hazardDetour && System.Math.Max(System.Math.Abs(goalWx - curCx), System.Math.Abs(goalWy - curCy)) <= 24
                 && field.ContainsKey((goalWx, goalWy));
             var p = Main.LocalPlayer;
-            bool searchForExit = StateSpacePlanner.PreserveTerrain && !hazardDetour
-                && curH != int.MaxValue && NavigationGrapple.EquippedHook(p) != null;
-            int? exitLimit = searchForExit ? System.Math.Max(0, curH - MinDrop) : null;
+            bool breathableRoute = RecedingNav.BreathableRoute;
+            bool searchForExit = !hazardDetour && curH != int.MaxValue
+                && (breathableRoute || StateSpacePlanner.PreserveTerrain && NavigationGrapple.EquippedHook(p) != null);
+            int? exitLimit = searchForExit ? System.Math.Max(0, curH - (breathableRoute ? minDrop : MinDrop)) : null;
             var penalties = searchForExit ? StateSpacePlanner.CaptureLandingPenalties() : null;
             (int x, int y)? t = landingGoal != null || searchForExit || nearbyGoal ? (goalWx, goalWy) : hazardDetour
                 ? PickHazardExit(field, curCx, curCy)
@@ -197,7 +198,7 @@ namespace TerraBlind
                     fieldGoalWy: hazardDetour && landingGoal == null ? goalWy : -1,
                     maxExp: hazardDetour ? 3000 : Budget, goalSnapCap: 0, coarseStates: true, actor: p,
                     escapeField: searchForExit ? field : null, escapeCostLimit: exitLimit, landingPenalties: penalties,
-                    landingGoal: landingGoal); }
+                    landingGoal: landingGoal, breathableRoute: breathableRoute && !hazardDetour); }
                 catch (System.OperationCanceledException) { throw; }
                 catch (System.Exception e) { DiagLog.Write($"[escape] A* EXC {e.Message}"); return new StateSpacePlanner.SSResult(); }
             });
