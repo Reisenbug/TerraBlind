@@ -2340,15 +2340,23 @@ namespace TerraBlind
                     if (footSupported && MathF.Abs(s.Px - prevPx) < 0.05f && f >= 2) break; // wall: not advancing
                 }
             }
-            if (frames.Count == 0) { SegLog($"[ss-seg] dir={dir} hold={hold} NULL: 一帧都没有"); return null; }
+            if (frames.Count == 0)
+            {
+                if (SegDiag) SegLog($"[ss-seg] dir={dir} hold={hold} NULL: 一帧都没有");
+                return null;
+            }
             // 模拟器把岩浆当空气,穿过岩浆落到对岸也报 Grounded(日志:jump→(3427,1135) 掉92行进坑)
             if (FallHitsLava(frames, ph))
             {
-                SegLog($"[ss-seg] dir={dir} hold={hold} NULL: 轨迹穿过岩浆");
+                if (SegDiag) SegLog($"[ss-seg] dir={dir} hold={hold} NULL: 轨迹穿过岩浆");
                 return null;
             }
             var node = new SSNode { Px = s.Px, Py = s.Py, Vx = s.Vx, Vy = s.Vy, Grounded = s.Grounded };
-            if (MathF.Abs(node.Px - cur.Px) < 1f && MathF.Abs(node.Py - cur.Py) < 1f) { SegLog($"[ss-seg] dir={dir} hold={hold} NULL: 没动 (dpx={node.Px - cur.Px:0.#} dpy={node.Py - cur.Py:0.#}) gnd={node.Grounded}"); return null; } // no self-loops
+            if (MathF.Abs(node.Px - cur.Px) < 1f && MathF.Abs(node.Py - cur.Py) < 1f)
+            {
+                if (SegDiag) SegLog($"[ss-seg] dir={dir} hold={hold} NULL: 没动 (dpx={node.Px - cur.Px:0.#} dpy={node.Py - cur.Py:0.#}) gnd={node.Grounded}");
+                return null;
+            }
             // 脆:水里重力太弱,人浮在空格上方模拟器仍读 Grounded=true。落地点的两个脚列下面【没有真地板】就是假站位。拒掉,
             // 逼 A* 去放平台,而不是"走"过开阔水面然后循环。只管落地边,腾空的下落/跳跃边不受影响。
             if (node.Grounded)
@@ -2371,7 +2379,11 @@ namespace TerraBlind
                     return null;
                 } // reported stand cell has no floor = fake
             }
-            SegLog($"[ss-seg] dir={dir} hold={hold} OK -> ({StandCell(node.Px,node.Py).Item1},{StandCell(node.Px,node.Py).Item2}) gnd={node.Grounded}");
+            if (SegDiag)
+            {
+                var (x, y) = StandCell(node.Px, node.Py);
+                SegLog($"[ss-seg] dir={dir} hold={hold} OK -> ({x},{y}) gnd={node.Grounded}");
+            }
             return (node, frames);
         }
 
@@ -4798,13 +4810,13 @@ namespace TerraBlind
 
             // 完整的计划 vs 执行分歧追踪:玩家【现在】的状态反映的是 idx-1 帧设下的控制,所以要和【前一个】计划帧比。
             // 第一个分歧帧就是偏差源头:vx 分歧=加速度/摩擦不符,只有 py 分歧=StepUp/斜坡/半砖不符,N 帧后全分歧=漏了某个逐帧物理。
-            if (_execIdx > 0)
+            if (DiagLog.Trace && _execIdx > 0)
             {
                 var pf = _execFrames[_execIdx - 1];
                 DiagLog.Trc($"[ss-cmp] i={_execIdx - 1} plan(px={pf.Px:0.##} py={pf.Py:0.##} vx={pf.Vx:0.##} vy={pf.Vy:0.##} L={(pf.Left?1:0)}R={(pf.Right?1:0)}J={(pf.Jump?1:0)}) exec(px={p.position.X:0.##} py={p.position.Y:0.##} vx={p.velocity.X:0.##} vy={p.velocity.Y:0.##}) d(px={(p.position.X-pf.Px):0.##} py={(p.position.Y-pf.Py):0.##} vx={(p.velocity.X-pf.Vx):0.##} vy={(p.velocity.Y-pf.Vy):0.##})");
             }
 
-            if (_execIdx % 15 == 0)
+            if (DiagLog.Trace && _execIdx % 15 == 0)
                 DiagLog.Trc($"[ss-exec] frame={_execIdx}/{_execFrames.Count} expect=({f.Px:0.#},{f.Py:0.#}) actual=({p.position.X:0.#},{p.position.Y:0.#}) drift={drift:0.#}");
 
             if (_execIdx == 0 && p.velocity.Y == 0f && !PlacementInputReady(p)
@@ -4938,7 +4950,8 @@ namespace TerraBlind
             if (f.Down) p.controlDown = true;
             // full per-frame replay trace: every frame's intent vs reality. lets one run reveal jump edges,
             // drift, ground state, vx/vy without re-building to add more logging.
-            DiagLog.Trc($"[ss-frame] idx={_execIdx}/{_execFrames.Count} J={(f.Jump ? 1 : 0)} L={(f.Left ? 1 : 0)} R={(f.Right ? 1 : 0)} P={(f.Place ? 1 : 0)} cJ={(p.controlJump ? 1 : 0)} vx={p.velocity.X:0.##} vy={p.velocity.Y:0.##} gnd={(p.velocity.Y == 0f ? 1 : 0)} pos=({p.position.X:0.#},{p.position.Y:0.#}) exp=({f.Px:0.#},{f.Py:0.#}) drift={drift:0.#}");
+            if (DiagLog.Trace)
+                DiagLog.Trc($"[ss-frame] idx={_execIdx}/{_execFrames.Count} J={(f.Jump ? 1 : 0)} L={(f.Left ? 1 : 0)} R={(f.Right ? 1 : 0)} P={(f.Place ? 1 : 0)} cJ={(p.controlJump ? 1 : 0)} vx={p.velocity.X:0.##} vy={p.velocity.Y:0.##} gnd={(p.velocity.Y == 0f ? 1 : 0)} pos=({p.position.X:0.#},{p.position.Y:0.#}) exp=({f.Px:0.#},{f.Py:0.#}) drift={drift:0.#}");
             _prevReplayJump = f.Jump;
             _execIdx++;
             _lastExecFrameCount++;
