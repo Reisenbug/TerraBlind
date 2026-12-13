@@ -3740,6 +3740,8 @@ public sealed class ControlTrial : ModSystem
         await Click("add");
         var first = await OnMain(() => HostedBot.Player);
         await CheckHostedChatLayout(first);
+        if (Environment.GetEnvironmentVariable("TB_HOSTED_PANEL_STREAMING") == "1")
+            await CheckHostedChatStreaming();
         if (Environment.GetEnvironmentVariable("TB_HOSTED_PANEL_ONLY") == "1") return;
         await Click("previous");
         await Click("remove");
@@ -3753,6 +3755,72 @@ public sealed class ControlTrial : ModSystem
         await Click("removalConfirm", 2);
         Check(await OnMain(() => HostedBot.Player == null && Main.player.Count(p => p.active) == 1), "destroy button failed");
         Console.WriteLine("HOSTED_GROUP_PANEL_PASS add=true cycle=true cancel=true drop=true destroy=true");
+    }
+
+    async Task CheckHostedChatStreaming()
+    {
+        const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var setup = await OnMain(() =>
+        {
+            var panel = ModContent.GetInstance<AgentPanel>();
+            var state = typeof(AgentPanel).GetField("state", fields).GetValue(panel);
+            var type = state.GetType();
+            var chat = (Terraria.GameContent.UI.Elements.UIList)type.GetField("chat", fields).GetValue(state);
+            int bot = (int)type.GetField("shownBot", fields).GetValue(state);
+            int other = Main.player.Single(player => player.active && player != Main.LocalPlayer && player.whoAmI != bot).whoAmI;
+            var record = typeof(AgentPanel).GetMethod("Record", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            return (chat, bot, other, record);
+        });
+        static IEnumerable<Terraria.UI.UIElement> Descendants(Terraria.UI.UIElement element) =>
+            element.Children.SelectMany(child => new[] { child }.Concat(Descendants(child)));
+        Terraria.UI.UIElement[] Rows() => Descendants(setup.chat).Where(child => child.GetType().Name == "ChatLine").ToArray();
+        void Record(int bot, string text) => setup.record.Invoke(null, new object[] { bot, false, text });
+        await OnMain(() =>
+        {
+            for (int i = 0; i < 77; i++) Record(setup.bot, $"[{i}] Underground Jungle · 丛林里的长消息，Bot 正在帮忙清怪。");
+            return true;
+        });
+        foreach (string culture in new[] { "en-US", "zh-Hans" })
+        {
+            await OnMain(() => { Terraria.Localization.LanguageManager.Instance.SetLanguage(culture); return true; });
+            await DelayFrames(3);
+            await OnMain(() =>
+            {
+                Check(Rows().Length == 80, "expected a full conversation before testing streaming");
+                setup.chat.ViewPosition = 300f;
+                return true;
+            });
+            await DelayFrames(2);
+            var before = await OnMain(() =>
+            {
+                var rows = Rows();
+                return (rows, Anchor: rows[5].GetDimensions().Y);
+            });
+            await OnMain(() => { Record(setup.other, "Other bot · 另一位队友"); return true; });
+            await DelayFrames(3);
+            var unchanged = await OnMain(() => Rows().SequenceEqual(before.rows));
+            await OnMain(() => { Record(setup.bot, "New reply · 按计划继续探索丛林"); return true; });
+            await DelayFrames(3);
+            await OnMain(() =>
+            {
+                var after = Rows();
+                bool retained = after.Take(79).SequenceEqual(before.rows.Skip(1));
+                float shift = after[4].GetDimensions().Y - before.Anchor;
+                Console.WriteLine($"HOSTED_CHAT_STREAMING locale={culture} other_unchanged={unchanged} retained={retained} scroll_shift={shift:0.##} rows={after.Length}");
+                Check(unchanged && after.Length == 80 && retained && Math.Abs(shift) < 1f,
+                    "a new message rebuilt retained rows or shifted the reader's scroll position");
+                setup.chat.ViewPosition = setup.chat.GetTotalHeight();
+                Record(setup.bot, "Latest reply · 队友已经回到洞口。");
+                return true;
+            });
+            await DelayFrames(3);
+            await OnMain(() =>
+            {
+                Check(Math.Abs(setup.chat.GetTotalHeight() - setup.chat.GetInnerDimensions().Height - setup.chat.ViewPosition) < 1f,
+                    "a reader at the bottom did not follow the newest reply");
+                return true;
+            });
+        }
     }
 
     async Task CheckHostedCraftingView(Player human)

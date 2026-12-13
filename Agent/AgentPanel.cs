@@ -213,6 +213,7 @@ public sealed class AgentPanel : ModSystem
         DraftField draft;
         Player removalTarget;
         int selected = -1, shownBot = int.MinValue, shownVersion = -1;
+        string shownChatCulture;
         int draftBot = int.MinValue;
         Vector2? windowPosition, dragOffset;
         double refreshActivityAt, highlightUntil;
@@ -432,10 +433,13 @@ public sealed class AgentPanel : ModSystem
         {
             readonly string wrapped;
             readonly Color color;
+            public Message Entry { get; }
 
-            public ChatLine(string text, Color color)
+            public ChatLine(Message entry)
             {
-                this.color = color;
+                Entry = entry;
+                color = entry.Sent ? new Color(147, 220, 207) : new Color(225, 234, 246);
+                string text = (entry.Sent ? T("You  ", "你  ") : "AI  ") + entry.Text;
                 wrapped = string.Join("\n", Wrap(text, ChatWidth - 6, ChatScale));
                 var font = FontAssets.MouseText.Value;
                 Height.Set(Math.Max(font.LineSpacing, font.MeasureString(wrapped).Y) * ChatScale + 6, 0);
@@ -722,16 +726,32 @@ public sealed class AgentPanel : ModSystem
             status.ShowOverflow(mouse);
             if (decisionBasis.Parent != null && decisionBasis.IsMouseHovering && fullReason.Length > 0)
                 Main.instance.MouseText(string.Join("\n", Wrap(fullReason, 336, 1f)));
-            if (shownVersion == messageVersion && shownBot == conversation) return;
+            UpdateChat(conversation);
+        }
+
+        void UpdateChat(int conversation)
+        {
+            string culture = Language.ActiveCulture.Name;
+            bool reset = shownBot != conversation || shownChatCulture != culture;
+            if (shownVersion == messageVersion && !reset) return;
             float scroll = chat.ViewPosition;
             bool atBottom = shownBot != conversation || scroll >= chat.GetTotalHeight() - chat.GetInnerDimensions().Height - 8;
             shownVersion = messageVersion; shownBot = conversation;
-            chat.Clear();
-            foreach (var entry in messages.Where(message => message.Bot == conversation))
+            shownChatCulture = culture;
+            var entries = messages.Where(message => message.Bot == conversation).ToArray();
+            if (reset) chat.Clear();
+            else
             {
-                var text = (entry.Sent ? T("You  ", "你  ") : "AI  ") + entry.Text;
-                chat.Add(new ChatLine(text, entry.Sent ? new Color(147, 220, 207) : new Color(225, 234, 246)));
+                var first = entries.FirstOrDefault();
+                var expired = chat.Cast<ChatLine>().TakeWhile(row => !ReferenceEquals(row.Entry, first)).ToArray();
+                if (expired.Length == 0 && chat.Count == entries.Length) return;
+                foreach (var row in expired)
+                {
+                    scroll -= row.GetOuterDimensions().Height + chat.ListPadding;
+                    chat.Remove(row);
+                }
             }
+            chat.AddRange(entries.Skip(chat.Count).Select(entry => new ChatLine(entry)).ToArray());
             chat.Recalculate();
             chat.ViewPosition = atBottom ? chat.GetTotalHeight() : scroll;
         }
