@@ -9057,6 +9057,47 @@ public sealed partial class BehaviorTrial : ModSystem
 
     async Task NavigationHazardCases(Player bot, string mode)
     {
+        if (mode == "recorded_stand_coast")
+        {
+            var runAsActor = typeof(HostedBot).GetMethod("RunAsActor", HiddenStatic, null,
+                new[] { typeof(Player), typeof(Action) }, null);
+            void InBot(Action action) => runAsActor.Invoke(null, new object[] { bot, action });
+            var target = await OnMain(() =>
+            {
+                for (int y = 261; y <= 277; y++)
+                for (int x = 2354; x <= 2402; x++)
+                {
+                    var position = new Vector2(x * 16 + 8 - bot.width / 2f, (y + 1) * 16 - bot.height);
+                    if (!VanillaContactRegion.ConnectedSupport(position - Vector2.UnitX * 12, position + Vector2.UnitX * 36,
+                            bot.width, bot.height)) continue;
+                    InBot(() =>
+                    {
+                        Halt.All();
+                        bot.Teleport(position + Vector2.UnitX * 6);
+                        bot.velocity = new Vector2(3, 0);
+                        bot.AddBuff(BuffID.Shine, 36000);
+                        RecedingNav.Start(x, y, RecedingNav.Mode.Stand);
+                        Console.WriteLine($"STAND_COAST_START target={x},{y} bottom={bot.Bottom} velocity={bot.velocity} active={RecedingNav.Active}");
+                    });
+                    return (X: x, Y: y, Tick: Main.GameUpdateCount);
+                }
+                throw new Exception("natural stand corridor not found");
+            });
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (await OnMain(() => Main.GameUpdateCount) < target.Tick + 75) await Task.Delay(16, deadline.Token);
+            await OnMain(() =>
+            {
+                InBot(() =>
+                {
+                    Console.WriteLine($"STAND_COAST_RESULT bottom={bot.Bottom} velocity={bot.velocity} active={RecedingNav.Active} stop={RecedingNav.LastStop}");
+                    if (RecedingNav.Active || RecedingNav.LastStop != "done" || Math.Abs(bot.Bottom.X - (target.X * 16 + 8)) >= 8f
+                        || Math.Abs(bot.velocity.X) > SettleAt.VxDead || bot.Bottom.Y != (target.Y + 1) * 16f)
+                        throw new Exception("stand arrival did not hold after coasting");
+                });
+                return true;
+            });
+            return;
+        }
         if (mode is "recorded_stand" or "recorded_stand_warm")
         {
             if (mode == "recorded_stand_warm")

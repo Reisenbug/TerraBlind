@@ -569,7 +569,7 @@ namespace TerraBlind
             float floorTop = (_goalWy + 1) * 16f;
             float floorOffset = player.Bottom.Y - floorTop;
             if (_mode != Mode.Stand) return dx <= GoalDistPx && System.MathF.Abs(floorOffset) <= GoalDistPx;
-            if (player.velocity.Y != 0f || dx > StandDistPx) return false;
+            if (player.velocity.Y != 0f || System.MathF.Abs(player.velocity.X) > SettleAt.VxDead || dx > StandDistPx) return false;
             if (ActExecutor.OriginCy(player) == _goalWy && System.MathF.Abs(floorOffset) <= StandDistPx) return true;
             if (floorOffset != 8f || player.gravDir != 1f || !WorldGen.InWorld(_goalWx, _goalWy + 1)) return false;
             var support = Main.tile[_goalWx, _goalWy + 1];
