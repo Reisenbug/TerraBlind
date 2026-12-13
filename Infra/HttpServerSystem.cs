@@ -3268,7 +3268,8 @@ namespace TerraBlind
 		// 按 biome 签名缓存:它和建场同量级(秒级),盖房前后各调一次就是两次同步卡顿
 		static string _ddKey, _ddWhy;
 		static DescentData _ddCache;
-		static readonly System.Collections.Generic.Dictionary<string, (int cost, System.Collections.Generic.List<(int x, int y)> line, bool shallow)> _mainDescentCache = new();
+		sealed record DescentLine(int Cost, System.Collections.Generic.List<(int x, int y)> Points, bool Shallow, string Failure = null);
+		static readonly System.Collections.Generic.Dictionary<string, Task<DescentLine>> _mainDescentCache = new();
 		static int _ddWorldVersion;
 		static readonly object _ddLock = new object();
 
@@ -3410,42 +3411,55 @@ namespace TerraBlind
 			var miningTool = DescentMiningTool(request);
 			bool cavernRequested = request["cavern"]?.GetValue<bool>() == true;
 			bool dry = request["dry"]?.GetValue<bool>() == true;
+			bool prefetch = request["prefetch"]?.GetValue<bool>() == true;
 			string key = DescentKey(sig, miningTool) + ":" + cavernRequested + ":" + dry;
-			(int cost, System.Collections.Generic.List<(int x, int y)> line, bool shallow) cached;
+			Task<DescentLine> job;
 			int worldVersion;
 			lock (_ddLock)
 			{
-				_mainDescentCache.TryGetValue(key, out cached);
 				worldVersion = _ddWorldVersion;
+				if (!_mainDescentCache.TryGetValue(key, out job))
+					_mainDescentCache[key] = job = Task.Run(() =>
+					{
+						string why = null;
+						var data = cavernRequested ? null : dry ? ComputeDescentRaw(sig, miningTool, out why, dry: true)
+							: ComputeDescent(sig, out why, miningTool);
+						bool shallow = cavernRequested || data == null && why is ("no_route" or "no_hell_sources");
+						if (shallow) data = ComputeDescentRaw(sig, miningTool, out why, shallow: true, dry: dry);
+						if (data == null) return new DescentLine(0, null, shallow, why);
+						var points = MainDescentLine(data);
+						return points.Count > 0 ? new DescentLine(data.Cost, points, shallow) : new DescentLine(0, null, shallow, "no_route");
+					});
 			}
-			if (cached.line == null)
+			if (prefetch && !job.IsCompleted) return new() { ["prefetch_status"] = "running" };
+			DescentLine cached;
+			try { cached = job.GetAwaiter().GetResult(); }
+			catch
 			{
-				string why = null;
-				var data = cavernRequested ? null : dry ? ComputeDescentRaw(sig, miningTool, out why, dry: true)
-					: ComputeDescent(sig, out why, miningTool);
-				bool shallow = cavernRequested || data == null && why is ("no_route" or "no_hell_sources");
-				if (shallow) data = ComputeDescentRaw(sig, miningTool, out why, shallow: true, dry: dry);
-				if (data == null) return new() { ["found"] = false, ["reason"] = why };
-				var traced = (data.Cost, MainDescentLine(data), shallow);
-				if (traced.Item2.Count == 0) return new() { ["found"] = false, ["reason"] = "no_route" };
 				lock (_ddLock)
-				{
-					if (worldVersion != _ddWorldVersion) return new() { ["found"] = false, ["reason"] = "world_changed" };
-					if (!_mainDescentCache.TryGetValue(key, out cached)) _mainDescentCache[key] = cached = traced;
-				}
+					if (_mainDescentCache.TryGetValue(key, out var active) && active == job) _mainDescentCache.Remove(key);
+				throw;
 			}
-			var line = cached.line;
+			lock (_ddLock)
+			{
+				if (worldVersion != _ddWorldVersion) return new() { ["found"] = false, ["reason"] = "world_changed" };
+				if (cached.Points == null && _mainDescentCache.TryGetValue(key, out var active) && active == job)
+					_mainDescentCache.Remove(key);
+			}
+			if (cached.Points == null) return new() { ["found"] = false, ["reason"] = cached.Failure };
+			if (prefetch) return new() { ["prefetch_status"] = "ready" };
+			var line = cached.Points;
 			var points = new System.Text.Json.Nodes.JsonArray();
 			for (int i = offset; i < line.Count && i < offset + limit; i++)
 				points.Add(new System.Text.Json.Nodes.JsonArray(line[i].x, line[i].y));
 			var route = new JsonObject
 			{
-				["found"] = true, ["line_kind"] = cached.shallow ? "cavern_descent" : "main_descent", ["cost"] = cached.cost,
+				["found"] = true, ["line_kind"] = cached.Shallow ? "cavern_descent" : "main_descent", ["cost"] = cached.Cost,
 				["dry"] = dry,
 				["entrance"] = new System.Text.Json.Nodes.JsonObject { ["x"] = line[0].x, ["y"] = line[0].y },
 				["destination"] = new System.Text.Json.Nodes.JsonObject { ["x"] = line[^1].x, ["y"] = line[^1].y },
-				["hell_x"] = cached.shallow ? null : System.Text.Json.Nodes.JsonValue.Create(line[^1].x),
-				["hell_y"] = cached.shallow ? null : System.Text.Json.Nodes.JsonValue.Create(line[^1].y),
+				["hell_x"] = cached.Shallow ? null : System.Text.Json.Nodes.JsonValue.Create(line[^1].x),
+				["hell_y"] = cached.Shallow ? null : System.Text.Json.Nodes.JsonValue.Create(line[^1].y),
 				["line"] = points, ["line_len"] = line.Count, ["line_offset"] = offset,
 				["next_offset"] = offset + points.Count < line.Count ? System.Text.Json.Nodes.JsonValue.Create(offset + points.Count) : null
 			};

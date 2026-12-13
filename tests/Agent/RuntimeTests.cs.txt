@@ -5269,8 +5269,11 @@ static class RuntimeTests
     {
         string status = "not_started";
         int started = 0;
-        HttpServerSystem.Handler = (path, _) => path switch
+        int prefetched = 0;
+        HttpServerSystem.Handler = (path, payload) => path switch
         {
+            "/descent_main_route" when JsonNode.Parse(payload)?["prefetch"]?.GetValue<bool>() == true
+                => (++prefetched > 0 ? 200 : 500, "{\"prefetch_status\":\"running\"}"),
             "/descent_main_route" => (200, "{\"found\":true,\"line_kind\":\"main_descent\",\"entrance\":{\"x\":10,\"y\":10},\"line\":[[10,10],[11,10]],\"line_len\":100,\"next_offset\":2}"),
             "/descent_route_status" => (200, new JsonObject { ["status"] = status,
                 ["result"] = status == "ready" ? JsonNode.Parse("{\"line\":[[1,99]],\"treasures\":[{\"x\":1,\"y\":1},{\"x\":2,\"y\":2}]}") : null }.ToJsonString()),
@@ -5279,6 +5282,10 @@ static class RuntimeTests
         };
         try
         {
+            var warm = JsonNode.Parse(await Execute(AgentTools.Execute("descent_route", new JsonObject
+                { ["name"] = "jungle", ["dry"] = true, ["prefetch"] = true }, default)));
+            Check(prefetched == 1 && started == 0 && warm["prefetch_status"].ToString() == "running",
+                "route prefetch waited for the full route or started treasure computation");
             var pending = JsonNode.Parse(await Execute(AgentTools.Execute("descent_route", new JsonObject { ["name"] = "jungle" }, default)));
             Check(started == 1 && pending["treasures_status"].ToString() == "running"
                 && pending["line"][0][0].GetValue<int>() == 10 && pending["next_offset"].GetValue<int>() == 2,

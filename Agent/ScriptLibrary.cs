@@ -2087,7 +2087,10 @@ public sealed class ScriptLibrary
             const advance=player=>{
               const x=player.pos.x/16,y=(player.pos.y+(player.size_pixels?.height??42))/16-1;
               const navigate=(gx,gy)=>tool('nav_to',{x:gx,y:gy,mode:'travel',avoid_pressure_plates:true});
-              if(cave===null)cave=tool('early_descent',{biome}).route?.waypoints??[];
+              if(cave===null){
+                tool('descent_route',{name:biome,dry:true,prefetch:true});
+                cave=tool('early_descent',{biome}).route?.waypoints??[];
+              }
               while(cave.length){
                 const point=cave.shift();
                 if(point.y<Math.floor(y)||Math.abs(point.x-x)+Math.abs(point.y-y)<2)continue;

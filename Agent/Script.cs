@@ -409,6 +409,9 @@ public static class AgentScript
             + "下一段需要现场查询、条件选择或多个连续动作时，tool用run_script，args为{task_node:同一节点id}。"
             + "宿主读取该节点已保存的script，前置验收后立即后台执行，模型可继续思考。脚本内直接tool('nav_to',args)、tool('gather',args)等顺序执行；"
             + "脚本本身已持有排队句柄，不能嵌套action_start。action_control可以暂停、取消该脚本；续接使用同一workflow，uncertain先核对。yield/wake会交回观察，不视为节点已完成。";
+        var descent = tools.First(t => t["function"]?["name"]?.ToString() == "descent_route")["function"];
+        descent["parameters"]["properties"]["prefetch"] = new JsonObject { ["type"] = "boolean",
+            ["description"] = "在查近路或继续行动时提前计算主道。立即返回prefetch_status，后续用同一name/dry查询；接驳点按届时的位置计算。" };
         foreach (var (tool, field) in new[] { ("task_plan", "steps"), ("task_plan_patch", "add_nodes") })
         {
             var definition = tools.First(t => t["function"]?["name"]?.ToString() == tool)["function"];

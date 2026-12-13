@@ -5737,6 +5737,9 @@ public static partial class AgentTools
 
     static async Task<JsonObject> DescentRoute(JsonObject args, CancellationToken token)
     {
+        if (Bool(args, "prefetch"))
+            return await QueryDescent("/descent_main_route", new JsonObject { ["name"] = Text(args, "name"),
+                ["dry"] = Bool(args, "dry"), ["prefetch"] = true }, token);
         int treasureOffset = Int(args, "treasure_offset", 0), treasureLimit = Int(args, "treasure_limit", 16);
         if (treasureOffset < 0 || treasureLimit is < 1 or > 32) throw new ArgumentException("宝藏分页需要非负offset和1..32的limit。");
         var origin = await NativeAgent.OnMain(DescentOrigin, token);
