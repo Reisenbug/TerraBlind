@@ -793,12 +793,7 @@ public sealed partial class BehaviorTrial : ModSystem
 
     public override void PostUpdateEverything()
     {
-        if (!enabled || finished) return;
-        if (descentProfileReady)
-        {
-            if (!Main.gameMenu) { finished = true; Main.instance.Exit(); }
-            return;
-        }
+        if (!enabled || finished || descentProfileReady) return;
         if (ManualNavScene)
         {
             if (!Main.gameMenu && Main.LocalPlayer.active) RecordManualNavScene(Main.LocalPlayer);
