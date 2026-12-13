@@ -8296,6 +8296,8 @@ public sealed partial class BehaviorTrial : ModSystem
             Config.I.AgentFreezeWhileThinking = false;
             if (acceptance) Main.autoPause = false;
             Main.FrameSkipMode = Terraria.Enums.FrameSkipMode.On;
+            Lighting.Mode = Terraria.Graphics.Light.LightMode.Retro;
+            PathVisSystem.Enabled = PathVisSystem.ShowPlanner = true;
             Manual.On = false;
             Combat.Enabled = Dodge.Enabled = false;
             Concessions.Enabled = false;
@@ -8587,6 +8589,7 @@ public sealed partial class BehaviorTrial : ModSystem
                     ["permanent_hp"] = 100 + setup.Bot.ConsumedLifeCrystals * 20,
                     ["hp"] = setup.Bot.statLife, ["dead"] = setup.Bot.dead, ["deaths"] = setup.Bot.numberOfDeathsPVE,
                     ["last_damage"] = state["last_damage"]?.DeepClone(), ["last_death"] = state["last_death"]?.DeepClone(),
+                    ["shine"] = setup.Bot.HasBuff(BuffID.Shine), ["show_prediction"] = PathVisSystem.Enabled && PathVisSystem.ShowPlanner,
                     ["chakram"] = setup.Bot.CountItem(ItemID.ThornChakram),
                     ["stingers"] = setup.Bot.CountItem(ItemID.Stinger), ["spores"] = setup.Bot.CountItem(ItemID.JungleSpores),
                     ["human_move_px"] = Vector2.Distance(setup.Human.position, setup.HumanStart),
