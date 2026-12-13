@@ -99,7 +99,7 @@ public class NativeAgent : ModSystem
         public bool InScript;
         public bool NeedsAgent;
     }
-    readonly ConcurrentQueue<PlayerFollowup> _policyMessages = new();
+    readonly List<PlayerFollowup> _policyMessages = new();
     long _nextPlayerFollowup;
     internal static bool CombatMessagesPending => Current?._combatMessages.IsEmpty == false;
     internal static JsonArray TakeCombatMessages()
@@ -482,28 +482,51 @@ public class NativeAgent : ModSystem
 
     void QueuePlayerFollowup(string text)
     {
-        _policyMessages.Enqueue(new PlayerFollowup(++_nextPlayerFollowup, text));
+        lock (_policyMessages)
+            _policyMessages.Add(new PlayerFollowup(++_nextPlayerFollowup, text));
         AgentChat.Say(InstructionText("Message received. Continuing current work.", "收到消息，当前行动继续。"));
     }
 
     internal static JsonObject ClaimPlayerFollowup()
     {
-        if (Current?._policyMessages.TryPeek(out var message) != true || message.InScript || message.NeedsAgent)
-            return null;
-        message.InScript = true;
+        if (Current is not { } session) return null;
+        PlayerFollowup message;
+        lock (session._policyMessages)
+        {
+            message = session._policyMessages.Find(candidate => !candidate.NeedsAgent);
+            if (message == null || message.InScript) return null;
+            message.InScript = true;
+        }
         return new JsonObject { ["kind"] = "player_message", ["message_id"] = message.Id,
             ["evidence"] = new JsonObject { ["text"] = message.Text } };
     }
 
     internal static void FinishPlayerFollowup(long id, bool handled)
     {
-        var session = Current;
-        if (session?._policyMessages.TryPeek(out var message) != true || message.Id != id) return;
-        if (handled) session._policyMessages.TryDequeue(out _);
-        else
+        if (Current is not { } session) return;
+        lock (session._policyMessages)
         {
-            message.InScript = false;
-            message.NeedsAgent = true;
+            int index = session._policyMessages.FindIndex(message => message.Id == id && message.InScript);
+            if (index < 0) return;
+            if (handled) session._policyMessages.RemoveAt(index);
+            else
+            {
+                var message = session._policyMessages[index];
+                message.InScript = false;
+                message.NeedsAgent = true;
+            }
+        }
+    }
+
+    string TakePlayerFollowupForPlanner()
+    {
+        lock (_policyMessages)
+        {
+            if (_policyMessages.Count == 0) return null;
+            var message = _policyMessages[0];
+            if (message.InScript || !message.NeedsAgent && AgentTools.Watches.Handles("player_message")) return null;
+            _policyMessages.RemoveAt(0);
+            return message.Text;
         }
     }
 
@@ -992,7 +1015,7 @@ public class NativeAgent : ModSystem
         if (releaseInputs && (stopActions || PvpDuel.Active || AgentTools.Actions.HasActive || AgentTools.HasBossControlOverride))
             AgentTools.Stop();
         while (_combatMessages.TryDequeue(out _)) { }
-        while (_policyMessages.TryDequeue(out _)) { }
+        lock (_policyMessages) _policyMessages.Clear();
         _answer?.TrySetCanceled(); _answer = null;
         Status = "idle";
     }
@@ -2060,10 +2083,8 @@ public class NativeAgent : ModSystem
                     {
                         var request = await OnMain(() =>
                         {
-                            if (_policyMessages.TryPeek(out var message) && !message.InScript
-                                && (message.NeedsAgent || !AgentTools.Watches.Handles("player_message"))
-                                && _policyMessages.TryDequeue(out var nextMessage))
-                                return new JsonObject { ["policy_instruction"] = nextMessage.Text };
+                            if (TakePlayerFollowupForPlanner() is { } nextMessage)
+                                return new JsonObject { ["policy_instruction"] = nextMessage };
                             if (TakeScriptReviewRequest(goalOptions != null, token) is { } review)
                                 return review;
                             if (PvpDuel.Active)
