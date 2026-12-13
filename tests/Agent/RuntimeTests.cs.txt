@@ -2168,7 +2168,11 @@ static class RuntimeTests
                 if (prefetch)
                 {
                     plan["steps"].AsArray().RemoveAt(2);
-                    plan["steps"][0]["script"] = checkpoint + "return {status:'yield',blocked:{outcome:'source_unavailable',reason:'vein_exhausted'}};";
+                    plan["steps"][0]["script"] = checkpoint + """
+                        return {status:'yield',blocked:{outcome:'source_unavailable',reason:'vein_exhausted'},
+                          local_survey:{origin:{x:21,y:34,in_liquid:true,breath:190}},
+                          recent_stands:[{x:24,y:31,note:'keep only feet coordinates'}]};
+                        """;
                     plan["steps"][1]["script"] = "return tool('nav_to',{x:24,y:34});";
                 }
                 if (outcome == "checkpoint")
@@ -2246,6 +2250,9 @@ static class RuntimeTests
                     var evidence = await worker.Task.WaitAsync(TimeSpan.FromSeconds(1));
                     Check(evidence["active_node"]?.ToString() == "equipment" && evidence["deferred_result"]?["outcome"]?.ToString() == "source_unavailable"
                         && evidence["deferred_result"]?["reason"]?.ToString() == "vein_exhausted"
+                        && evidence["deferred_result"]?["local_survey"]?["origin"]?["breath"]?.GetValue<int>() == 190
+                        && evidence["deferred_result"]?["recent_stands"]?[0]?["y"]?.GetValue<int>() == 31
+                        && evidence["deferred_result"]?["recent_stands"]?[0]?["note"] == null
                         && evidence["deferred_result"]["completed_steps"][0]?.ToString() == "seen" && dispatches == 2,
                         "preparation lost the failed resource evidence or interrupted gear work");
                     answer.SetResult(new JsonObject { ["script"] = checkpoint + "return tool('act',{steps:[{keys:['left'],until:{frames:1}}]});" });

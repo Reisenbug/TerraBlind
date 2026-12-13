@@ -2085,6 +2085,16 @@ public sealed class ScriptLibrary
               })}:null;
             let cave=null,line=[],cursor=0,loaded=false,nextOffset=null,prefetched=false;
             const localAttempts=new Set();
+            const visitedStands=[];
+            const rememberStand=travel=>{
+              const feet=travel.arrival?.feet;
+              if(!travel.done||travel.state?.on_ground!==true||!feet)return travel;
+              if(!visitedStands.some(p=>p.x===feet.x&&p.y===feet.y)){
+                visitedStands.push({x:feet.x,y:feet.y});
+                if(visitedStands.length>12)visitedStands.shift();
+              }
+              return travel;
+            };
             let localSurvey=null;
             const localAdvance=(searchFarther=false)=>{
               const nearby=tool('early_descent',{local_only:true,survey_alternatives:searchFarther});
@@ -2094,11 +2104,11 @@ public sealed class ScriptLibrary
               if(!target)return null;
               const {x,y}=target;
               localAttempts.add(x+','+y);
-              return tool('nav_to',{x,y,mode:'stand',open_only:true,avoid_pressure_plates:true});
+              return rememberStand(tool('nav_to',{x,y,mode:'stand',open_only:true,avoid_pressure_plates:true}));
             };
             const advance=player=>{
               const x=player.pos.x/16,y=(player.pos.y+(player.size_pixels?.height??42))/16-1;
-              const navigate=(gx,gy)=>tool('nav_to',{x:gx,y:gy,mode:'travel',avoid_pressure_plates:true});
+              const navigate=(gx,gy)=>rememberStand(tool('nav_to',{x:gx,y:gy,mode:'travel',avoid_pressure_plates:true}));
               if(cave===null){
                 if(!prefetched){tool('descent_route',{name:biome,dry:true,prefetch:true});prefetched=true;}
                 const local=localAdvance();
@@ -2159,7 +2169,9 @@ public sealed class ScriptLibrary
                   if(travel.done===true){state=observe();continue;}
                   const local=localAdvance(true);
                   if(local?.done===true){state=observe();continue;}
-                  return {status:'needs_review',travel,local_survey:localSurvey,collection,permanent_health:state.permanent_max_health};
+                  const origin=localSurvey?.origin;
+                  const recent_stands=visitedStands.filter(p=>p.x!==origin?.x||p.y!==origin?.y).slice(-5).reverse();
+                  return {status:'needs_review',travel,local_survey:localSurvey,recent_stands,collection,permanent_health:state.permanent_max_health};
                 }
                 if(!crystal&&collection.outcome!=='enough') return {status:'needs_review',collection,permanent_health:state.permanent_max_health};
                 if(!crystal) return {status:'needs_review',reason:'collection_inventory_changed',collection};

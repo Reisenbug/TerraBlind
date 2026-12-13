@@ -4519,7 +4519,7 @@ static class ScriptTests
                 _ => Task.CompletedTask, default);
             Check(!stalledCrystalRun["ok"].GetValue<bool>() && stalledCrystalRun["tool_calls"].GetValue<int>() == 100,
                 "repeated observations of identical health must not renew the tool budget");
-            foreach (string strategy in new[] { "local", "cave", "main", "alternate" })
+            foreach (string strategy in new[] { "local", "cave", "main", "alternate", "retreat" })
             {
                 health = 200;
                 crystalSourceAvailable = false;
@@ -4542,7 +4542,8 @@ static class ScriptTests
                             if (strategy == "alternate" && args["survey_alternatives"]?.GetValue<bool>() == true)
                                 return Task.FromResult(new JsonObject { ["found"] = false, ["alternatives"] = new JsonObject
                                     { ["dry"] = new JsonArray(target) } }.ToJsonString());
-                            return Task.FromResult(strategy == "local" ? new JsonObject { ["found"] = true, ["target"] = target }.ToJsonString()
+                            return Task.FromResult((strategy == "local" || strategy == "retreat" && descents == 0)
+                                ? new JsonObject { ["found"] = true, ["target"] = target }.ToJsonString()
                                 : """{"found":false}""");
                         }
                         return Task.FromResult(localCave
@@ -4557,7 +4558,7 @@ static class ScriptTests
                             prefetched = true;
                             return Task.FromResult("""{"prefetch_status":"running"}""");
                         }
-                        if (strategy == "alternate") return Task.FromResult("""{"found":false}""");
+                        if (strategy is "alternate" or "retreat") return Task.FromResult("""{"found":false}""");
                         Check(strategy == "main" && args["name"]?.ToString() == "jungle" && args["dry"]?.GetValue<bool>() == true,
                             "cave collection requested a distant descent with a local continuation available");
                         var line = new JsonArray(Enumerable.Range(19, 120).Select(y => (JsonNode)new JsonArray(10, y)).ToArray());
@@ -4565,13 +4566,13 @@ static class ScriptTests
                     }
                     if (name == "nav_to")
                     {
-                        Check((args["open_only"]?.GetValue<bool>() == true) == (strategy is "local" or "alternate"),
+                        Check((args["open_only"]?.GetValue<bool>() == true) == (strategy is "local" or "alternate" or "retreat"),
                             "the local cave leg did not use the dry, terrain-preserving movement option");
                         Check(args["x"]?.GetValue<int>() == 10 && args["y"]?.GetValue<int>() > (descents == 0 ? 20 : 90),
                             "cave collection returned to a waypoint above the crystal detour");
                         descents++;
                         crystalSourceAvailable = true;
-                        return Task.FromResult("""{"done":true}""");
+                        return Task.FromResult("""{"done":true,"arrival":{"feet":{"x":10,"y":38}},"state":{"on_ground":true}}""");
                     }
                     if (name == "get_state" && health == 220)
                     {
@@ -4582,8 +4583,14 @@ static class ScriptTests
                     if (name == "use_item") crystalSourceAvailable = false;
                     return CrystalTool(name, args, token);
                 }, _ => Task.CompletedTask, default, programs: library.Callable());
-                Check(caveCrystal["value"]?["status"]?.ToString() == "target_met" && health == 240 && descents == 2,
-                    "missing cave crystal stopped the task instead of advancing and checking again");
+                var value = caveCrystal["value"];
+                if (strategy == "retreat")
+                    Check(value?["status"]?.ToString() == "needs_review" && health == 220 && descents == 1
+                        && value["recent_stands"]?[0]?["y"]?.GetValue<int>() == 38,
+                        "blocked exploration did not retain its last verified foothold for choosing a retreat");
+                else
+                    Check(value?["status"]?.ToString() == "target_met" && health == 240 && descents == 2,
+                        "missing cave crystal stopped the task instead of advancing and checking again");
             }
             string recipe = ScriptLibrary.Example("sample_tile_variants")["code"].ToString();
             int recipeCalls = 0, recipeItems = 0, recipeResumes = 0;

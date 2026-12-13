@@ -5687,7 +5687,18 @@ public static partial class AgentTools
 
     static async Task<JsonObject> LocalDescent(bool surveyAlternatives, CancellationToken token)
     {
-        var origin = await NativeAgent.OnMain(DescentOrigin, token);
+        var origin = await NativeAgent.OnMain(() =>
+        {
+            var observed = DescentOrigin();
+            if (surveyAlternatives)
+            {
+                var player = Main.LocalPlayer;
+                observed["in_liquid"] = player.wet || player.honeyWet || player.lavaWet;
+                observed["breath"] = player.breath;
+                observed["max_breath"] = player.breathMax;
+            }
+            return observed;
+        }, token);
         if (!Bool(origin, "below_surface"))
             return new JsonObject { ["found"] = false, ["reason"] = "not_in_a_cave", ["origin"] = origin };
         var start = (x: Int(origin, "x"), y: Int(origin, "y"));
