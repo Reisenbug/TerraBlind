@@ -532,8 +532,31 @@ public sealed partial class BehaviorTrial : ModSystem
         }
         return await Call("script_program", new JsonObject { ["operation"] = "get", ["name"] = materials ? "material_recovery" : "combat_loot_return" });
     }
+    volatile bool descentProfileReady;
+
     public override void OnWorldLoad()
     {
+        if (enabled && Environment.GetEnvironmentVariable("TB_DESCENT_PROFILE") == "1")
+        {
+            var samples = new JsonArray();
+            foreach (string biome in new[] { "forest", "jungle", "snow" })
+            foreach (int swing in new[] { 15, 16, 17 })
+            {
+                var request = new JsonObject { ["name"] = biome, ["limit"] = 512, ["dry"] = true,
+                    ["cavern"] = biome == "snow", ["pick_power"] = 35, ["pick_swing_frames"] = swing };
+                var watch = Stopwatch.StartNew();
+                var response = HttpServerSystem.Dispatch("/descent_main_route", request.ToJsonString());
+                double elapsedMs = watch.Elapsed.TotalMilliseconds;
+                var route = JsonNode.Parse(response.Body).AsObject();
+                if (response.Status != 200 || route["found"]?.GetValue<bool>() != true)
+                    throw new InvalidOperationException($"Missing native descent for {biome}, swing={swing}: {response.Body}");
+                samples.Add(new JsonObject { ["biome"] = biome, ["swing"] = swing, ["elapsed_ms"] = elapsedMs, ["route"] = route });
+            }
+            File.WriteAllText(Path.Combine(Main.SavePath, "descent-profile.json"), samples.ToJsonString());
+            Console.WriteLine($"DESCENT_PROFILE_PASS seed={Main.ActiveWorldFileData.SeedText} cases={samples.Count}");
+            descentProfileReady = true;
+            return;
+        }
         if (enabled && HostedQueenRun)
         {
             jungleSpawn = BiomeSearch.Jungle(Main.spawnTileX);
@@ -755,6 +778,11 @@ public sealed partial class BehaviorTrial : ModSystem
     public override void PostUpdateEverything()
     {
         if (!enabled || finished) return;
+        if (descentProfileReady)
+        {
+            if (!Main.gameMenu) { finished = true; Main.instance.Exit(); }
+            return;
+        }
         if (ManualNavScene)
         {
             if (!Main.gameMenu && Main.LocalPlayer.active) RecordManualNavScene(Main.LocalPlayer);
