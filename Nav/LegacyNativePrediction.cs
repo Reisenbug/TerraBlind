@@ -136,6 +136,7 @@ internal static class LegacyNativePrediction
             }
             pending = placements.Length == 0 && player.HasBuff(BuffID.Poisoned)
                 ? ReplayPoisonedTravel(request, player.statLife, cancellation.Token)
+                : placements.Length > 0 ? ReplayPlacementThroughLanding(request, frames[^1], cancellation.Token)
                 : VanillaNavigationDemo.Instance.Observe(request, cancellation.Token);
             DiagLog.Write($"[legacy-native-start] frames={frames.Count} placement={placements.Length == 1} target=({candidate.GoalWx},{candidate.GoalWy})");
             return true;
@@ -145,6 +146,32 @@ internal static class LegacyNativePrediction
             DiagLog.Write("[legacy-native-unavailable] " + error.Message);
             Reset(); return false;
         }
+    }
+
+    static async Task<JsonObject> ReplayPlacementThroughLanding(JsonObject request, PhysicsSimulator.ControlInput expected,
+        CancellationToken token)
+    {
+        var forecast = VanillaNavigationDemo.Instance;
+        var result = await forecast.Observe(request, token);
+        var controls = request["controls"].AsArray();
+        if (result["status"]?.GetValue<string>() != "complete" || result["placed"]?.GetValue<bool>() != true
+            || result["supported"]?.GetValue<bool>() != false || result["frames"] is not JsonArray { Count: > 0 } samples)
+            return result;
+        var last = samples[^1];
+        if (last["y"].GetValue<float>() >= expected.Py || Math.Abs(last["x"].GetValue<float>() - expected.Px) > 16f)
+            return result;
+        int originalLength = controls.Count;
+        int extension = Math.Min(originalLength, MaxReplayFrames - originalLength);
+        if (extension == 0) return result;
+        for (int i = 0; i < extension; i++) controls.Add(0);
+        var extended = await forecast.Observe(request, token);
+        if (extended["status"]?.GetValue<string>() != "complete" || extended["placed"]?.GetValue<bool>() != true
+            || extended["supported"]?.GetValue<bool>() != true || extended["frames"] is not JsonArray landed
+            || landed.Count != controls.Count) return result;
+        int length = Math.Max(originalLength, SettledPlacementLength(landed, controls, request["place_after"].GetValue<int>()));
+        while (landed.Count > length) landed.RemoveAt(landed.Count - 1);
+        extended["settling_frames"] = length - originalLength;
+        return extended;
     }
 
     static async Task<JsonObject> ReplayPoisonedTravel(JsonObject replay, int startingHealth, CancellationToken token)
@@ -384,7 +411,8 @@ internal static class LegacyNativePrediction
             int startingHealth = anchor["hp"].GetValue<int>();
             int passiveLoss = result["verified_passive_loss"]?.GetValue<int>() ?? 0;
             int healthFloor = startingHealth - Math.Max(passiveLoss, DamageBudget(plan, startingHealth));
-            bool validReplay = outcome == "complete" && samples.Count == frames.Count
+            int settlingFrames = result["settling_frames"]?.GetValue<int>() ?? 0;
+            bool validReplay = outcome == "complete" && samples.Count == frames.Count + settlingFrames
                 && (result["placed"] == null || result["placed"].GetValue<bool>() && result["supported"].GetValue<bool>())
                 && samples.All(frame => frame["hp"].GetValue<int>() >= healthFloor)
                 && !last["dead"].GetValue<bool>()
@@ -422,12 +450,20 @@ internal static class LegacyNativePrediction
                 DiagLog.Write($"[legacy-native-rejected] outcome={outcome} frames={samples.Count}/{frames.Count} hp={anchor["hp"]}->{minHp} dead={last?["dead"]} actual=({last?["x"]},{last?["y"]}) expected=({frames[^1].Px},{frames[^1].Py}) from=({from.Item1},{from.Item2}) goal=({plan.GoalWx},{plan.GoalWy}) placed={result["placed"]} supported={result["supported"]}");
                 return true;
             }
-            for (int i = 0; i < frames.Count; i++)
+            int originalLength = frames.Count;
+            for (int i = 0; i < samples.Count; i++)
             {
-                var frame = frames[i];
+                var frame = i < originalLength ? frames[i] : new PhysicsSimulator.ControlInput();
                 frame.Px = samples[i]["x"].GetValue<float>(); frame.Py = samples[i]["y"].GetValue<float>();
                 frame.Vx = samples[i]["vx"].GetValue<float>(); frame.Vy = samples[i]["vy"].GetValue<float>();
-                frames[i] = frame;
+                if (i < originalLength) frames[i] = frame;
+                else frames.Add(frame);
+            }
+            if (settlingFrames > 0)
+            {
+                plan.ExecFrames = frames;
+                plan.CostFrames += settlingFrames;
+                DiagLog.Write($"[legacy-native-placement-landing] planned={originalLength} verified={frames.Count} target=({plan.GoalWx},{plan.GoalWy})");
             }
             plan.StartPx = player.position.X; plan.StartPy = player.position.Y;
             plan.NativeVerified = true;

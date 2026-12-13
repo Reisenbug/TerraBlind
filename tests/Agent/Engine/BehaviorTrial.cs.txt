@@ -8446,6 +8446,17 @@ public sealed partial class BehaviorTrial : ModSystem
         }
         if (Environment.GetEnvironmentVariable("TB_HOSTED_LOCAL_DESCENT") is { } localDescent)
         {
+            if (Environment.GetEnvironmentVariable("TB_HOSTED_LOCAL_DESCENT_WARM_WORKER") == "1")
+            {
+                var workerReady = typeof(VanillaNavigationDemo).GetProperty("WorkerReady",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                var warmup = Stopwatch.StartNew();
+                while (!await OnMain(() => (bool)workerReady.GetValue(VanillaNavigationDemo.Instance)))
+                {
+                    if (warmup.Elapsed.TotalSeconds >= 30) throw new InvalidOperationException("Native worker did not warm before local descent replay.");
+                    await Task.Delay(100);
+                }
+            }
             var coordinates = localDescent.Split(',');
             var origin = (x: int.Parse(coordinates[0]), y: int.Parse(coordinates[1]));
             float shift = coordinates.Length > 2 ? float.Parse(coordinates[2], System.Globalization.CultureInfo.InvariantCulture) : 0;
