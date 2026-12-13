@@ -2830,8 +2830,11 @@ namespace TerraBlind
             if (_walkActive)
                 return NavigationHazards.EdgeSafe(traps, player.position,
                     new Vector2(_walkTargetCx * 16 + 8 - player.width / 2f, player.position.Y), null, null);
-            if (_execFrames == null && ExecRunning && LastExecResult != null
-                && !LastExecResult.Steps.TrueForAll(step => NavigationHazards.StepSafe(traps, player.position, step))) return false;
+            if (_execFrames == null && StepsActive)
+            {
+                int next = _ssStepIdx + (_ssDispatched ? 1 : 0);
+                if (next < _ssSteps.Count && !NavigationHazards.StepSafe(traps, player.position, _ssSteps[next])) return false;
+            }
             if (_execFrames == null || _execIdx >= _execFrames.Count)
                 return NavigationHazards.CoastSafe(traps, player.position, player.velocity.X, player.width, player.height);
             Vector2 predicted = _execIdx == 0 ? player.position : new Vector2(_execFrames[_execIdx - 1].Px, _execFrames[_execIdx - 1].Py);

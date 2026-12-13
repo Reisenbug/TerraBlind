@@ -5974,10 +5974,15 @@ public static partial class AgentTools
     {
         var request = args.DeepClone().AsObject();
         request["mode"] = "stand";
-        string rule = await NativeAgent.OnMain(() => Control.DenyRouteEdits(new[] { ControlBehavior.Mining, ControlBehavior.Placement },
-            "Follow dry open terrain", (0, 0, Main.maxTilesX, Main.maxTilesY)), token);
-        try { return await Navigate(request, token, openTreasureRoute: true, dryField: true); }
-        finally { await NativeAgent.OnMain(() => { if (Control.Contains(rule)) Control.Release(rule); return true; }, default); }
+        async Task<JsonObject> Approach()
+        {
+            string rule = await NativeAgent.OnMain(() => Control.DenyRouteEdits(new[] { ControlBehavior.Mining, ControlBehavior.Placement },
+                "Follow breathable open terrain", (0, 0, Main.maxTilesX, Main.maxTilesY),
+                pressurePlateHandoff: Bool(request, "avoid_pressure_plates")), token);
+            try { return await Navigate(request, token, openTreasureRoute: true, dryField: true); }
+            finally { await NativeAgent.OnMain(() => { if (Control.Contains(rule)) Control.Release(rule); return true; }, default); }
+        }
+        return await DisarmRoutePlateAndResume(request, Approach, token);
     }
 
     internal static async Task<JsonObject> NavigateTreasure(JsonObject args, CancellationToken token, Func<JsonObject> interruption = null,
@@ -5995,8 +6000,13 @@ public static partial class AgentTools
             try { return await Navigate(args, token, seconds: local ? 3 : seconds, interruption: interruption, openTreasureRoute: true); }
             finally { await NativeAgent.OnMain(() => { if (Control.Contains(rule)) Control.Release(rule); return true; }, default); }
         }
-        var arrival = await Approach();
-        if (local || !Bool(args, "avoid_pressure_plates") || Text(arrival, "error") != "navigation_near_trap"
+        return local ? await Approach() : await DisarmRoutePlateAndResume(args, Approach, token);
+    }
+
+    static async Task<JsonObject> DisarmRoutePlateAndResume(JsonObject args, Func<Task<JsonObject>> approach, CancellationToken token)
+    {
+        var arrival = await approach();
+        if (!Bool(args, "avoid_pressure_plates") || Text(arrival, "error") != "navigation_near_trap"
             || arrival["trap_tiles"] is not JsonArray traps) return arrival;
 
         JsonObject started;
@@ -6036,7 +6046,7 @@ public static partial class AgentTools
         if (started == null || Rejected(started)) return arrival;
         var disarmed = await Wait("/item_use_status", "active", "/item_use_stop", 2, token);
         if (Text(disarmed, "outcome") != "removed") return arrival;
-        var resumed = await Approach();
+        var resumed = await approach();
         resumed["verified_pressure_plate_removal"] = disarmed;
         return resumed;
     }
@@ -6298,6 +6308,11 @@ public static partial class AgentTools
                     return new JsonObject { ["error"] = "navigation_suffocating", ["outcome"] = "unsafe",
                         ["hp"] = player.statLife, ["pos"] = new JsonObject { ["x"] = player.position.X, ["y"] = player.position.Y },
                         ["detail"] = "原生人物已窒息；停止路线，先脱困再恢复。" };
+                if (RecedingNav.HazardRecoveryActive)
+                {
+                    progress.Pause(ProgressSeconds());
+                    return null;
+                }
                 if (!planning && !CanReach(player))
                 {
                     var cell = StateSpacePlanner.StandCell(player.position.X, player.position.Y);
@@ -6311,11 +6326,6 @@ public static partial class AgentTools
                         return new JsonObject { ["error"] = "navigation_goal_isolated", ["outcome"] = "no_route",
                             ["reason"] = "goal_has_no_traversable_neighbor", ["field_cells"] = field.Count,
                             ["target"] = new JsonObject { ["x"] = gx, ["y"] = gy }, ["elapsed_seconds"] = elapsed };
-                }
-                if (RecedingNav.HazardRecoveryActive)
-                {
-                    progress.Pause(ProgressSeconds());
-                    return null;
                 }
                 int px = (int)player.Center.X / 16, py = (int)player.Center.Y / 16;
                 var terrain = new Dictionary<int, long>();

@@ -8460,10 +8460,11 @@ public sealed partial class BehaviorTrial : ModSystem
             var coordinates = localDescent.Split(',');
             var origin = (x: int.Parse(coordinates[0]), y: int.Parse(coordinates[1]));
             float shift = coordinates.Length > 2 ? float.Parse(coordinates[2], System.Globalization.CultureInfo.InvariantCulture) : 0;
+            float verticalShift = coordinates.Length > 3 ? float.Parse(coordinates[3], System.Globalization.CultureInfo.InvariantCulture) : 0;
             await OnMain(() =>
             {
                 var bot = setup.Bot;
-                var position = new Vector2(origin.x * 16 + 8 + shift - bot.width / 2f, (origin.y + 1) * 16 - bot.height);
+                var position = new Vector2(origin.x * 16 + 8 + shift - bot.width / 2f, (origin.y + 1) * 16 - bot.height + verticalShift);
                 if (!WorldGen.InWorld(origin.x, origin.y, 4) || Collision.SolidCollision(position, bot.width, bot.height))
                     throw new InvalidOperationException("Recorded local descent start is obstructed.");
                 bot.Teleport(position);
@@ -8471,6 +8472,17 @@ public sealed partial class BehaviorTrial : ModSystem
                 bot.fallStart = bot.fallStart2 = (int)(position.Y / 16);
                 return true;
             });
+            if (Environment.GetEnvironmentVariable("TB_HOSTED_LOCAL_DESCENT_PLATE_ROUTE") is { } plateRoute)
+            {
+                var destination = plateRoute.Split(',').Select(int.Parse).ToArray();
+                var passage = await Call("nav_to", new JsonObject { ["x"] = destination[0], ["y"] = destination[1],
+                    ["open_only"] = true, ["avoid_pressure_plates"] = true });
+                File.WriteAllText(Path.Combine(Main.SavePath, "hosted-open-descent-plate.json"), passage.ToJsonString());
+                if (passage["verified_pressure_plate_removal"]?["outcome"]?.ToString() != "removed")
+                    throw new InvalidOperationException("Open cave navigation did not disarm the recorded pressure plate.");
+                Console.WriteLine($"HOSTED_OPEN_DESCENT_PLATE_PASS disarmed=true arrived={passage["done"]}");
+                return;
+            }
             if (Environment.GetEnvironmentVariable("TB_HOSTED_LOCAL_DESCENT_SURVEY") == "1")
             {
                 var map = await Call("early_descent", new JsonObject { ["local_only"] = true, ["survey_alternatives"] = true });
@@ -8481,10 +8493,13 @@ public sealed partial class BehaviorTrial : ModSystem
             if (Environment.GetEnvironmentVariable("TB_HOSTED_LOCAL_DESCENT_SKILL") == "1")
             {
                 bool verifyAirRecovery = Environment.GetEnvironmentVariable("TB_HOSTED_LOCAL_DESCENT_VERIFY_AIR_RECOVERY") == "1";
+                int crystalTarget = int.Parse(Environment.GetEnvironmentVariable("TB_HOSTED_LOCAL_DESCENT_CRYSTAL_COUNT") ?? "1");
+                if (crystalTarget is < 1 or > 15) throw new ArgumentOutOfRangeException(nameof(crystalTarget));
+                int targetHealth = 100 + 20 * crystalTarget;
                 var before = await OnMain(() => (Recoveries: NavigationAirPocket.Recoveries, Deaths: setup.Bot.numberOfDeathsPVE));
                 var skillResult = await Call("run_script", new JsonObject
                 {
-                    ["code"] = "return skill('use_life_crystals',0,{target_health:120,route_biome:'auto'});",
+                    ["code"] = $"return skill('use_life_crystals',0,{{target_health:{targetHealth},route_biome:'auto'}});",
                     ["event_delivery"] = "script"
                 });
                 File.WriteAllText(Path.Combine(Main.SavePath, "hosted-local-descent-skill.json"), skillResult.ToJsonString());
@@ -8492,7 +8507,7 @@ public sealed partial class BehaviorTrial : ModSystem
                 if (Environment.GetEnvironmentVariable("TB_HOSTED_LOCAL_DESCENT_VERIFY_CRYSTAL") == "1")
                 {
                     var result = await OnMain(() => (Crystals: setup.Bot.ConsumedLifeCrystals, Deaths: setup.Bot.numberOfDeathsPVE));
-                    if (skillResult["value"]?["status"]?.ToString() != "target_met" || result.Crystals != 1 || result.Deaths != before.Deaths)
+                    if (skillResult["value"]?["status"]?.ToString() != "target_met" || result.Crystals != crystalTarget || result.Deaths != before.Deaths)
                         throw new InvalidOperationException($"Natural crystal run failed: {result}, initial_deaths={before.Deaths}");
                     Console.WriteLine($"HOSTED_LOCAL_DESCENT_CRYSTAL_PASS permanent_hp={100 + result.Crystals * 20} new_deaths={result.Deaths - before.Deaths}");
                 }

@@ -684,7 +684,8 @@ namespace TerraBlind
                 if (terrainCosts.TryGetValue(cell, out var cached)) return cached;
                 var (x, y) = cell;
                 bool eligible = WorldGen.InWorld(x, y, 4) && !TerrainInspection.UndergroundDesertWall(x, y);
-                if (eligible && (dry || miningTool.HasValue))
+                if (eligible && dry) eligible = !HeadInLiquid(x, y);
+                if (eligible && miningTool.HasValue)
                     eligible = !Predicates.IsAnyLiquid(x, y) && !Predicates.IsAnyLiquid(x, y - 1)
                         && !Predicates.IsAnyLiquid(x, y - 2);
                 return terrainCosts[cell] = eligible ? PrepareStepCost(x, y, miningTool.GetValueOrDefault()) : (Impassable, 0, 0);
