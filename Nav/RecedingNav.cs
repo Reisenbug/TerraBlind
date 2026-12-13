@@ -559,10 +559,17 @@ namespace TerraBlind
             if (_mode == Mode.Mine) return !Predicates.IsSolid(_goalWx, _goalWy);
             if (_mode == Mode.Reach)
                 return player.velocity.Y == 0 && System.MathF.Abs(player.velocity.X) <= SettleAt.VxDead && CanReachGoal(player);
-            float tolerance = _mode == Mode.Stand ? StandDistPx : GoalDistPx;
-            return (_mode != Mode.Stand || player.velocity.Y == 0 && ActExecutor.OriginCy(player) == _goalWy)
-                && System.MathF.Abs(player.Center.X - (_goalWx * 16 + 8)) <= tolerance
-                && System.MathF.Abs(player.Bottom.Y - (_goalWy + 1) * 16) <= tolerance;
+            float dx = System.MathF.Abs(player.Center.X - (_goalWx * 16 + 8));
+            float floorTop = (_goalWy + 1) * 16f;
+            float floorOffset = player.Bottom.Y - floorTop;
+            if (_mode != Mode.Stand) return dx <= GoalDistPx && System.MathF.Abs(floorOffset) <= GoalDistPx;
+            if (player.velocity.Y != 0f || dx > StandDistPx) return false;
+            if (ActExecutor.OriginCy(player) == _goalWy && System.MathF.Abs(floorOffset) <= StandDistPx) return true;
+            if (floorOffset != 8f || player.gravDir != 1f || !WorldGen.InWorld(_goalWx, _goalWy + 1)) return false;
+            var support = Main.tile[_goalWx, _goalWy + 1];
+            return support.HasUnactuatedTile && support.IsHalfBlock
+                && Main.tileSolid[support.TileType] && !Main.tileSolidTop[support.TileType]
+                && VanillaContactRegion.Supported(player.position, player.width, player.height);
         }
 
         public static void Stop()

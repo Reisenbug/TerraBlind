@@ -8492,6 +8492,16 @@ public sealed partial class BehaviorTrial : ModSystem
             var prefetch = await Call("descent_route", new JsonObject { ["name"] = "forest", ["dry"] = true, ["prefetch"] = true });
             var route = await Call("early_descent", new JsonObject { ["local_only"] = true });
             var target = route["target"] as JsonObject;
+            if (target != null)
+            {
+                var footing = await OnMain(() =>
+                {
+                    int x = target["x"].GetValue<int>(), y = target["y"].GetValue<int>() + 1;
+                    var tile = Main.tile[x, y];
+                    return $"({x},{y}) active={tile.HasUnactuatedTile} type={tile.TileType} half={tile.IsHalfBlock} slope={tile.Slope}";
+                });
+                Console.WriteLine("HOSTED_LOCAL_DESCENT_FOOTING " + footing);
+            }
             var approach = target == null ? null : await Call("nav_to", new JsonObject { ["x"] = target["x"].DeepClone(),
                 ["y"] = target["y"].DeepClone(), ["open_only"] = true, ["avoid_pressure_plates"] = true });
             var actual = await OnMain(() => new JsonObject { ["x"] = ActExecutor.OriginCx(setup.Bot), ["y"] = ActExecutor.OriginCy(setup.Bot),
