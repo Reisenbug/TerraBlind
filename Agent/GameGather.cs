@@ -21,7 +21,7 @@ public sealed class GameGather : IGatherWorld
     readonly bool _naturalCrystalRoutes;
     readonly Dictionary<int, (NPC Entity, int Generation)> observedNpcs = new();
     readonly Dictionary<int, (Item Entity, int Generation)> observedDrops = new();
-    readonly HashSet<(int x, int y)> failedCrystalSites = new();
+    readonly HashSet<(int x, int y, bool excavation)> failedCrystalRoutes = new();
     Dictionary<(int, int), int> drySurveyField;
     int dropGeneration;
     int npcGeneration;
@@ -197,7 +197,8 @@ public sealed class GameGather : IGatherWorld
             if (pick == null || StateSpacePlanner.StandCell(player.position.X, player.position.Y) != origin) return sites;
             foreach (var (x, y) in CrystalTiles(left, right, top, bottom))
             {
-                if (AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, x, y)) continue;
+                if (failedCrystalRoutes.Contains((x, y, true))
+                    || AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, x, y)) continue;
                 int rx = Player.tileRangeX + pick.tileBoost + 2;
                 int ry = Player.tileRangeY + pick.tileBoost + 3;
                 for (int sx = Math.Max(left, x - rx); sx <= Math.Min(right, x + rx); sx++)
@@ -244,7 +245,7 @@ public sealed class GameGather : IGatherWorld
             for (int y = yMin; y <= yMax; y++)
             {
                 var tile = Main.tile[x, y];
-                if (tile.HasUnactuatedTile && tile.TileType == TileID.Heart && !failedCrystalSites.Contains((x, y))
+                if (tile.HasUnactuatedTile && tile.TileType == TileID.Heart
                     && (target.TileFrameX is int fx ? tile.TileFrameX == fx : tile.TileFrameX % 36 == 0)
                     && (target.TileFrameY is int fy ? tile.TileFrameY == fy : tile.TileFrameY % 36 == 0)) yield return (x, y);
             }
@@ -279,6 +280,7 @@ public sealed class GameGather : IGatherWorld
             var found = new List<(int cost, JsonObject candidate)>();
             foreach (var (x, y) in CrystalTiles(left, right, top, bottom))
             {
+                if (failedCrystalRoutes.Contains((x, y, excavation))) continue;
                 var tile = Main.tile[x, y];
                 var best = (x: 0, y: 0, cost: int.MaxValue);
                 for (int sx = x - standMarginX; sx <= x + standMarginX; sx++)
@@ -297,6 +299,7 @@ public sealed class GameGather : IGatherWorld
                 if (dryField) candidate["dry_approach"] = true;
                 candidate["approach_x"] = best.x;
                 candidate["approach_y"] = best.y;
+                candidate["approach_id"] = $"{candidate["id"]}:{(excavation ? "dig" : "open")}";
                 candidate["source_verified"] = true;
                 found.Add((best.cost, candidate));
             }
@@ -420,10 +423,8 @@ public sealed class GameGather : IGatherWorld
                             approach["outcome"] = "no_progress";
                             approach["reason"] = "crystal_route_contact_cleared";
                         }
-                        if (approach["outcome"]?.ToString() == "crystal_route_air_rescue"
-                            || approach["reason"]?.ToString() is "repeated_action_failure" or "local_escape_search_budget"
-                                or "walled_in" or "crystal_route_contact_cleared")
-                            failedCrystalSites.Add((x, y));
+                        if (approach["outcome"]?.ToString() is "no_progress" or "no_route" or "crystal_route_air_rescue")
+                            failedCrystalRoutes.Add((x, y, candidate["excavation_approach_cost"] != null));
                         return new JsonObject { ["error"] = "cannot_reach_collect_target", ["navigation"] = approach };
                     }
                 }

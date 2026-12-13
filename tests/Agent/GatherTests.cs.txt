@@ -108,6 +108,7 @@ static class GatherTests
             && stalledResult["blocked_sources"].AsArray().Count == 2
             && stalledResult["last_result"]["result"]["navigation"]["reason"].ToString() == "local_oscillation",
             "gather failed to try distinct sources once or lost their navigation blockers");
+        await RouteRetry();
         var isolatedSource = new World { NavigationIsolated = true };
         var isolated = await Gather.Run(Targets, 5, isolatedSource, default);
         Check(isolatedSource.Actions.Count == 2 && isolated["outcome"].ToString() == "navigation_no_progress"
@@ -313,6 +314,20 @@ static class GatherTests
         TempleTargets();
         WeaponSuitability();
         await PickupCapacity();
+    }
+
+    internal static async Task RouteRetry()
+    {
+        foreach (int approachCount in new[] { 1, 2 })
+        {
+            var routes = new World { FirstNavigationStalled = true, ApproachCount = approachCount };
+            var retried = await Gather.Run(new[] { Targets[0] }, 5, routes, default);
+            Check(routes.Actions.Count == approachCount
+                && retried["outcome"]?.ToString() == (approachCount == 2 ? "enough" : "navigation_no_progress")
+                && retried["blocked_sources"].AsArray().Count == 1,
+                "a failed approach hid another approach to the same source or lost the navigation failure");
+        }
+        Console.WriteLine("PASS: gather changes route strategy while retaining failed-route evidence");
     }
 
     static void CombatDamageObservation()
@@ -1388,7 +1403,7 @@ static class GatherTests
         public bool LostMiningReach, RecoverOnRetry, PickupBlocked, FullDuringAction, TypeSpaceBlocked;
         public bool FarEnemy, EnemyApproaches, FirstNavigationStalled;
         public bool NavigationIsolated;
-        public int MiningDamage, DesertDestinations, MovingSightLosses;
+        public int MiningDamage, DesertDestinations, MovingSightLosses, ApproachCount;
         public CancellationTokenSource Cancel;
         public int Stops, Observations;
         readonly Dictionary<int, int> counts = new() { [10] = 0, [20] = 0 };
@@ -1403,9 +1418,12 @@ static class GatherTests
                 ["x"] = type, ["y"] = 0, ["can_pickup"] = Drop && type == 10 ? JsonValue.Create(!PickupBlocked) : null,
                 ["blocked_reason"] = kind == "npc" && FarEnemy && !(EnemyApproaches && Actions.Contains("tile"))
                     ? "combat_out_of_range" : null };
+            var tile = Candidate(10, Drop ? "drop" : "tile");
+            if (ApproachCount > 0) tile["approach_id"] = Actions.Count == 0 ? "open-route" : "excavated-route";
             return Task.FromResult(new JsonObject { ["counts"] = new JsonObject { ["10"] = counts[10], ["20"] = counts[20] },
                 ["item_space"] = new JsonObject { ["10"] = !TypeSpaceBlocked, ["20"] = true },
-                ["candidates"] = Empty ? new JsonArray() : new JsonArray(Candidate(10, Drop ? "drop" : "tile"), Candidate(20, "npc")),
+                ["candidates"] = Empty || ApproachCount > 0 && Actions.Count >= ApproachCount
+                    ? new JsonArray() : new JsonArray(tile, Candidate(20, "npc")),
                 ["error"] = Dead ? "interrupted_by_death" : Ambiguous && Stops == 0 ? "ambiguous_tile_name" : null,
                 ["source_error"] = Ambiguous && Stops == 0 ? new JsonObject { ["error"] = "ambiguous_tile_name",
                     ["name_candidates"] = new JsonArray(new JsonObject { ["internal"] = "ActualTile" }) } : null });
