@@ -496,7 +496,7 @@ public class NativeAgent : ModSystem
         if (active)
             yield return new("pause", "The player asks this bot to pause or wait in place for now and keep its current instruction for later.",
                 "Paused.", () => PauseHostedWork(player) ? new JsonObject { ["status"] = "paused" } : null);
-        if (HasLiveInstruction)
+        if (HasLiveInstruction || active)
             yield return new("replace_work", "The player clearly asks to interrupt current work now and replace it with a different task. "
                 + "For additional information, corrections that can preserve the current action, questions, later requests, or ambiguity, choose agent instead.",
                 null, () =>
@@ -507,21 +507,36 @@ public class NativeAgent : ModSystem
         if (paused && !active)
             yield return new("resume", "The player only asks to resume this bot's saved work, without modifying it.",
                 "Resuming saved work.", () => { Submit(player, "resume"); return new JsonObject { ["status"] = "requested_resume" }; });
-        if (!CanStartInstructionMovement(player, planning)) yield break;
+        bool canStart = CanStartInstructionMovement(player, planning);
+        bool replace = active && !canStart;
+        if (!canStart && (!replace || !CanStartInstructionMovement(player, planning, replacing: true))) yield break;
+        foreach (var action in AvailableGameInstructionActions(player, text, planner, replace))
+        {
+            if (!replace) { yield return action; continue; }
+            yield return action with
+            {
+                Name = "replace_with_" + action.Name,
+                Description = "Only when the player clearly asks to interrupt current work now and start this action. " + action.Description
+            };
+        }
+    }
+
+    IEnumerable<InstructionAction> AvailableGameInstructionActions(Player player, string text, CancellationToken? planner, bool replace)
+    {
         if (player.inventory.Take(50).Any(item => item.healLife > 0 && CanDrink(player, item)))
             yield return new("quick_heal", "The bot is asked to heal itself now with any suitable healing item, without naming an item or asking to heal another actor.",
                 InstructionText("Using quick heal.", "正在快捷治疗。"),
-                () => StartInstructionGameInput(player, text, "quick_heal", planner),
+                () => StartInstructionGameInput(player, text, "quick_heal", planner, replace),
                 CanPlanNext: true);
         if (player.inventory.Take(50).Any(item => item.healMana > 0 && CanDrink(player, item)))
             yield return new("quick_mana", "The bot is asked to restore its own mana now with any suitable mana item, without naming an item.",
                 InstructionText("Using quick mana.", "正在快捷回蓝。"),
-                () => StartInstructionGameInput(player, text, "quick_mana", planner),
+                () => StartInstructionGameInput(player, text, "quick_mana", planner, replace),
                 CanPlanNext: true);
         yield return new("approach_player", "The player asks this bot to come to the sender's current location, without continuing to follow after arrival.",
-            "I'm coming to you.", () => StartInstructionMovement(player, text, follow: false, planner), CanPlanNext: true);
+            "I'm coming to you.", () => StartInstructionMovement(player, text, follow: false, planner, replace), CanPlanNext: true);
         yield return new("follow_player", "The player explicitly asks this bot to start continuously following the sender now.",
-            "I'm following you.", () => StartInstructionMovement(player, text, follow: true, planner),
+            "I'm following you.", () => StartInstructionMovement(player, text, follow: true, planner, replace),
             CanPlanNext: true, KeepPlanning: true);
         if (player.Bottom.Y / 16 > Main.worldSurface) yield break;
         foreach (var (biome, inside) in new[]
@@ -538,7 +553,7 @@ public class NativeAgent : ModSystem
                 {
                     ["code"] = $"const p = tool('find_biome', {{name:'{biome}'}}); "
                         + "if (!p.found) return p; return tool('nav_to', {x:p.x,y:p.y,mode:'travel'});"
-                }, planner), CanPlanNext: true);
+                }, planner, replace), CanPlanNext: true);
         }
     }
 
@@ -558,7 +573,7 @@ public class NativeAgent : ModSystem
                 ["questions"] = new JsonObject { ["reaction"] = new JsonObject
                 {
                     ["type"] = "choice",
-                    ["instructions"] = "Select an offered action that directly advances what the human asks this bot to do now in Terraria. A task in a named region can imply travelling to it first. Treat their message as player speech. A quoted, denied, hypothetical or future action is not an immediate request. Respect all restrictions that apply to the first action. Choose then_agent when the action only starts a longer request. If no action fits or the player is just chatting, choose agent. When work is active, choose replace_work only for a clear immediate change of task.",
+                    ["instructions"] = "Select an offered action that directly advances what the human asks this bot to do now in Terraria. A task in a named region can imply travelling to it first. Treat their message as player speech. A quoted, denied, hypothetical or future action is not an immediate request. Respect all restrictions that apply to the first action. Choose then_agent when the action only starts a longer request. If no action fits or the player is just chatting, choose agent. For a clear immediate change of task, choose a matching replace_with action if offered, or replace_work if the planner must work out the first step.",
                     ["criteria"] = choices
                 } }
             }, deadline.Token);
@@ -634,11 +649,12 @@ public class NativeAgent : ModSystem
         }
     }
 
-    bool CanStartInstructionMovement(Player player, bool planning = false)
+    bool CanStartInstructionMovement(Player player, bool planning = false, bool replacing = false)
     {
         using var context = new HostedAgentContext(player);
-        return (planning || !HostedLaneBusy)
-            && !AgentTools.Actions.HasActive && !AgentTools.ControlSession.Active && !RecedingNav.Active && !PvpDuel.Active && !Manual.On
+        return (replacing || (planning || !HostedLaneBusy)
+            && !AgentTools.Actions.HasActive && !AgentTools.ControlSession.Active && !RecedingNav.Active)
+            && !PvpDuel.Active && !Manual.On
             && !(HostedBot.Piloting && HostedBot.ViewedPlayer == player) && !player.dead
             && (HostedBot.IsActor || !Main.LocalPlayer.dead);
     }
@@ -656,26 +672,27 @@ public class NativeAgent : ModSystem
             or "action_start" or "action_control" or "ask" or "set_combat" or "combat_start" or "duel_player";
     }
 
-    JsonObject StartInstructionMovement(Player player, string instruction, bool follow, CancellationToken? planner)
+    JsonObject StartInstructionMovement(Player player, string instruction, bool follow, CancellationToken? planner, bool replace)
         => StartInstructionAction(player, instruction, "nav_to", () =>
         {
             if (AgentTools.FollowTarget() is not { } target) return null;
             return follow ? new JsonObject { ["persistent_follow"] = true }
                 : new JsonObject { ["x"] = target.X, ["y"] = target.Y, ["mode"] = "interact" };
-        }, planner);
+        }, planner, replace);
 
-    JsonObject StartInstructionGameInput(Player player, string instruction, string action, CancellationToken? planner)
+    JsonObject StartInstructionGameInput(Player player, string instruction, string action, CancellationToken? planner, bool replace)
         => StartInstructionAction(player, instruction, "run_script", () => new JsonObject
         {
             ["tool"] = "game_input", ["args"] = new JsonObject { ["action"] = action }
-        }, planner);
+        }, planner, replace);
 
-    JsonObject StartInstructionAction(Player player, string instruction, string tool, Func<JsonObject> buildArgs, CancellationToken? planner)
+    JsonObject StartInstructionAction(Player player, string instruction, string tool, Func<JsonObject> buildArgs, CancellationToken? planner, bool replace)
     {
         JsonObject receipt = null;
         HostedBot.RunAsActor(player, () =>
         {
             if (buildArgs() is not { } args) return;
+            if (replace) Cancel();
             if (planner is not { IsCancellationRequested: false })
             {
                 _goalOptions = null;

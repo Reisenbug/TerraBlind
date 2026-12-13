@@ -3459,11 +3459,15 @@ public sealed class ControlTrial : ModSystem
                 .Invoke(host, new object[] { a });
             var previous = (HttpClient)httpField.GetValue(current);
             httpField.SetValue(current, fakeDecisionClient);
+            a.statLife = a.statLifeMax2 - 25;
+            a.ClearBuff(BuffID.PotionSickness);
+            a.potionDelay = 0;
+            a.inventory[23] = new Item(ItemID.LesserHealingPotion, 2);
             string previousKey = Config.I.TypeSafeKey;
             try
             {
                 Config.I.TypeSafeKey = "local-decision-test";
-                string id = $"#{a.whoAmI}", text = "现在立刻停下手上的事，往丛林去。";
+                string id = $"#{a.whoAmI}", text = "现在立刻停下手上的事，给自己补血，再往丛林去。";
                 new AgentChatCommand().Action(null, $"/tb {id} {text}", new[] { id, text });
             }
             finally { Config.I.TypeSafeKey = previousKey; }
@@ -3472,17 +3476,26 @@ public sealed class ControlTrial : ModSystem
         try
         {
             var request = await decision.Request.Task.WaitAsync(TimeSpan.FromSeconds(2));
-            Check(request["questions"]["reaction"]["criteria"]["replace_work"] != null
-                && request["state"]["current_instruction"].ToString() == "Return to the player.",
-                "Decision did not receive the running task and replacement option");
+            bool openAi = request["questions"] is JsonArray;
+            var offered = openAi ? request["questions"].AsArray().Single(question => question["name"].ToString() == "reaction")
+                ["choices"].AsArray().Select(option => option["value"].ToString())
+                : request["questions"]["reaction"]["criteria"].AsObject().Select(option => option.Key);
+            var facts = openAi ? request["input"][0]["content"][0]["data"] : request["state"];
+            Check(offered.Contains("replace_work") && offered.Contains("replace_with_quick_heal_then_agent")
+                && facts["current_instruction"].ToString() == "Return to the player.",
+                "Decision did not receive the running task and fast replacement option");
             await DelayFrames(4);
             Check(await OnMain(() => a.controlLeft), "the running input was interrupted while Decision was pending");
-            decision.Choice.SetResult("replace_work");
+            decision.Choice.SetResult("replace_with_quick_heal_then_agent");
             for (int frame = 0; frame < 14 && await OnMain(() => a.controlLeft); frame++)
                 await DelayFrames(1);
             Check(!await OnMain(() => a.controlLeft), "Decision's replacement did not release the current input");
             replacementRequest = await Receive();
             Check(Input(replacementRequest.Messages).Contains("往丛林去"), "Decision's objective did not reach the planner");
+            for (int frame = 0; frame < 90 && await OnMain(() => a.CountItem(ItemID.LesserHealingPotion) == 2); frame++)
+                await DelayFrames(1);
+            Check(await OnMain(() => a.CountItem(ItemID.LesserHealingPotion) == 1 && a.statLife == a.statLifeMax2),
+                "the replacement waited for the new planner response instead of healing");
         }
         finally
         {
@@ -3501,7 +3514,7 @@ public sealed class ControlTrial : ModSystem
             a.fallStart = (int)(a.position.Y / 16);
             return true;
         });
-        Console.WriteLine("HOSTED_FOLLOWUP_PASS advice_kept_input=true explicit_replace=true decision_replace=true decision_wait_preserved_input=true");
+        Console.WriteLine("HOSTED_FOLLOWUP_PASS advice_kept_input=true explicit_replace=true decision_replace=true decision_wait_preserved_input=true replacement_healed_before_planner=true");
 
         var navigation = await OnMain(() => (West: (int)(origins.First / 16) - 5,
             East: (int)(origins.First / 16) + 5, Y: (int)((human.Bottom.Y - 1) / 16)));
