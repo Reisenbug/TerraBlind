@@ -381,6 +381,8 @@ public static class AgentScript
         var treasure = tools.First(t => t["function"]?["name"]?.ToString() == "collect_treasure")["function"];
         treasure["description"] = treasure["description"].ToString() + "上锁箱复用原版右键交互检查钥匙与解锁条件并消耗钥匙，再开箱取物；chest_was_locked记录采集前锁状态。";
         var navigation = tools.First(t => t["function"]?["name"]?.ToString() == "nav_to")["function"];
+        navigation["parameters"]["properties"]["open_only"] = new JsonObject { ["type"] = "boolean",
+            ["description"] = "Reach a standing position through dry open terrain without mining or placing tiles. Use on a local_only descent target." };
         navigation["description"] = navigation["description"].ToString()
             + "默认travel进入请求路点附近的交接范围；mine接近待挖实心目标，interact按交互距离接近目标，stand搜索精确落脚位置。";
         var run = tools.First(t => t["function"]?["name"]?.ToString() == "run_script")["function"];
@@ -412,6 +414,8 @@ public static class AgentScript
         var descent = tools.First(t => t["function"]?["name"]?.ToString() == "descent_route")["function"];
         descent["parameters"]["properties"]["prefetch"] = new JsonObject { ["type"] = "boolean",
             ["description"] = "在查近路或继续行动时提前计算主道。立即返回prefetch_status，后续用同一name/dry查询；接驳点按届时的位置计算。" };
+        tools.First(t => t["function"]?["name"]?.ToString() == "early_descent")["function"]["parameters"]["properties"]["local_only"]
+            = new JsonObject { ["type"] = "boolean", ["description"] = "Find a lower standing cell in the current dry, open cave within the local observation budget. Returns target and the estimated open path cost." };
         foreach (var (tool, field) in new[] { ("task_plan", "steps"), ("task_plan_patch", "add_nodes") })
         {
             var definition = tools.First(t => t["function"]?["name"]?.ToString() == tool)["function"];

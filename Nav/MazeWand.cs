@@ -650,8 +650,8 @@ namespace TerraBlind
 
         internal static Dictionary<(int x, int y), (int junction, int cost)> OpenResourceApproaches(
             IReadOnlyList<(int x, int y)> spine, int budget, IReadOnlyCollection<(int x, int y)> destinations = null,
-            CancellationToken token = default)
-            => ResourceApproaches(spine, budget, null, destinations, token);
+            CancellationToken token = default, bool dry = false)
+            => ResourceApproaches(spine, budget, null, destinations, token, dry);
 
         internal static Dictionary<(int x, int y), (int junction, int cost)> ExcavatedResourceApproaches(
             (int x, int y) origin, int budget, (int power, float swingFrames) miningTool)
@@ -659,7 +659,7 @@ namespace TerraBlind
 
         static Dictionary<(int x, int y), (int junction, int cost)> ResourceApproaches(
             IReadOnlyList<(int x, int y)> spine, int budget, (int power, float swingFrames)? miningTool,
-            IReadOnlyCollection<(int x, int y)> destinations = null, CancellationToken token = default)
+            IReadOnlyCollection<(int x, int y)> destinations = null, CancellationToken token = default, bool dry = false)
         {
             var costs = new Dictionary<(int x, int y), (int junction, int cost)>();
             var pending = destinations == null ? null : new HashSet<(int x, int y)>(destinations);
@@ -671,7 +671,7 @@ namespace TerraBlind
                 if (terrainCosts.TryGetValue(cell, out var cached)) return cached;
                 var (x, y) = cell;
                 bool eligible = WorldGen.InWorld(x, y, 4) && !TerrainInspection.UndergroundDesertWall(x, y);
-                if (eligible && miningTool.HasValue)
+                if (eligible && (dry || miningTool.HasValue))
                     eligible = !Predicates.IsAnyLiquid(x, y) && !Predicates.IsAnyLiquid(x, y - 1)
                         && !Predicates.IsAnyLiquid(x, y - 2);
                 return terrainCosts[cell] = eligible ? PrepareStepCost(x, y, miningTool.GetValueOrDefault()) : (Impassable, 0, 0);

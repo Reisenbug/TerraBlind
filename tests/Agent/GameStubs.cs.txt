@@ -939,7 +939,7 @@ namespace TerraBlind
         internal static Func<IReadOnlyList<(int x, int y)>, int, Dictionary<(int x, int y), (int junction, int cost)>> ResourceApproachTest;
         internal static Dictionary<(int x, int y), (int junction, int cost)> OpenResourceApproaches(
             IReadOnlyList<(int x, int y)> spine, int budget, IReadOnlyCollection<(int x, int y)> destinations = null,
-            CancellationToken token = default)
+            CancellationToken token = default, bool dry = false)
             => ResourceApproachTest?.Invoke(spine, budget) ?? spine.Select((cell, index) => (cell, index)).DistinctBy(entry => entry.cell)
                 .ToDictionary(entry => entry.cell, entry => (entry.index, 0));
         internal static Dictionary<(int x, int y), (int junction, int cost)> ExcavatedResourceApproaches(

@@ -8345,6 +8345,38 @@ public sealed partial class BehaviorTrial : ModSystem
             Console.WriteLine($"HOSTED_QUEEN_START seed={Main.ActiveWorldFileData.SeedText} bot={bot.whoAmI} bot_start={bot.position} human={human.whoAmI} human_start={human.position} model={Config.I.AgentCodexModel} resumed={resumed}");
             return (Bot: bot, Human: human, HumanStart: human.position, Resumed: resumed);
         });
+        if (Environment.GetEnvironmentVariable("TB_HOSTED_LOCAL_DESCENT") is { } localDescent)
+        {
+            var coordinates = localDescent.Split(',');
+            var origin = (x: int.Parse(coordinates[0]), y: int.Parse(coordinates[1]));
+            float shift = coordinates.Length > 2 ? float.Parse(coordinates[2], System.Globalization.CultureInfo.InvariantCulture) : 0;
+            await OnMain(() =>
+            {
+                var bot = setup.Bot;
+                var position = new Vector2(origin.x * 16 + 8 + shift - bot.width / 2f, (origin.y + 1) * 16 - bot.height);
+                if (!WorldGen.InWorld(origin.x, origin.y, 4) || Collision.SolidCollision(position, bot.width, bot.height))
+                    throw new InvalidOperationException("Recorded local descent start is obstructed.");
+                bot.Teleport(position);
+                bot.velocity = Vector2.Zero;
+                bot.fallStart = bot.fallStart2 = (int)(position.Y / 16);
+                return true;
+            });
+            var prefetch = await Call("descent_route", new JsonObject { ["name"] = "forest", ["dry"] = true, ["prefetch"] = true });
+            var route = await Call("early_descent", new JsonObject { ["local_only"] = true });
+            var target = route["target"] as JsonObject;
+            var approach = target == null ? null : await Call("nav_to", new JsonObject { ["x"] = target["x"].DeepClone(),
+                ["y"] = target["y"].DeepClone(), ["open_only"] = true, ["avoid_pressure_plates"] = true });
+            var actual = await OnMain(() => new JsonObject { ["x"] = ActExecutor.OriginCx(setup.Bot), ["y"] = ActExecutor.OriginCy(setup.Bot),
+                ["hp"] = setup.Bot.statLife, ["deaths"] = setup.Bot.numberOfDeathsPVE });
+            var report = new JsonObject { ["prefetch"] = prefetch["prefetch_status"]?.DeepClone(),
+                ["route"] = route, ["approach"] = approach, ["actual"] = actual };
+            File.WriteAllText(Path.Combine(Main.SavePath, "hosted-local-descent.json"), report.ToJsonString());
+            if (approach?["done"]?.GetValue<bool>() != true || actual["y"].GetValue<int>() <= origin.y
+                || actual["deaths"].GetValue<int>() != 0)
+                throw new InvalidOperationException("The natural local descent did not arrive: " + report);
+            Console.WriteLine("HOSTED_LOCAL_DESCENT_PASS " + report);
+            return;
+        }
         if (Environment.GetEnvironmentVariable("TB_HOSTED_PROJECTILE_CHECK") == "1")
         {
             await OnMain(() =>

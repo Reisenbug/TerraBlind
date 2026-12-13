@@ -4817,7 +4817,8 @@ public static partial class AgentTools
             case "nav_to":
                 if (Bool(args, "persistent_follow"))
                     return (await FollowTeammate(token)).ToJsonString(ModelJson);
-                result = await Navigate(args, token, useTaskArrival: true);
+                result = Bool(args, "open_only") ? await NavigateOpenDescent(args, token)
+                    : await Navigate(args, token, useTaskArrival: true);
                 break;
             case "mine_vein":
                 result = await MineVein(args, token);
@@ -5582,6 +5583,7 @@ public static partial class AgentTools
 
     static async Task<JsonObject> EarlyDescent(JsonObject args, CancellationToken token)
     {
+        if (Bool(args, "local_only")) return await LocalDescent(token);
         string biome = Text(args, "biome");
         string[] candidates = biome == "" ? new[] { "forest", "snow", "jungle" } : new[] { biome };
         if (candidates.Any(name => name is not ("forest" or "snow" or "jungle")))
@@ -5681,6 +5683,22 @@ public static partial class AgentTools
                 ["origin"] = origin,
                 ["candidates"] = new JsonArray(findings.Select(candidate => (JsonNode)candidate).ToArray()) };
         }, token);
+    }
+
+    static async Task<JsonObject> LocalDescent(CancellationToken token)
+    {
+        var origin = await NativeAgent.OnMain(DescentOrigin, token);
+        if (!Bool(origin, "below_surface"))
+            return new JsonObject { ["found"] = false, ["reason"] = "not_in_a_cave", ["origin"] = origin };
+        var start = (x: Int(origin, "x"), y: Int(origin, "y"));
+        var local = await Task.Run(() => MazeWand.OpenResourceApproaches(new[] { start },
+            MazeWand.FlatTripH(Int(origin, "radius")), token: token, dry: true), token);
+        var candidate = local.Where(entry => entry.Key.y > start.y).DefaultIfEmpty()
+            .MaxBy(entry => (entry.Key.y, -entry.Value.cost, -Math.Abs(entry.Key.x - start.x)));
+        return candidate.Key.y > start.y
+            ? new JsonObject { ["found"] = true, ["origin"] = origin, ["target"] = new JsonObject
+                { ["x"] = candidate.Key.x, ["y"] = candidate.Key.y, ["open_path_cost"] = candidate.Value.cost } }
+            : new JsonObject { ["found"] = false, ["reason"] = "no_lower_dry_approach", ["origin"] = origin };
     }
 
     static void AddEarlyResourceStops(JsonObject route, IReadOnlyList<(int x, int y)> spine)
@@ -5893,6 +5911,16 @@ public static partial class AgentTools
             DiagLog.Write($"[passing-crystal] target=({x},{y}) outcome={(health > before.Health ? "used" : "collected")} health_before={before.Health} health_after={health}");
         }
         finally { await NativeAgent.OnMain(() => { restore(); return true; }, default); }
+    }
+
+    static async Task<JsonObject> NavigateOpenDescent(JsonObject args, CancellationToken token)
+    {
+        var request = args.DeepClone().AsObject();
+        request["mode"] = "stand";
+        string rule = await NativeAgent.OnMain(() => Control.Deny(new[] { ControlBehavior.Mining, ControlBehavior.Placement },
+            ControlLifetime.Task, null, "Follow dry open terrain", (0, 0, Main.maxTilesX, Main.maxTilesY)), token);
+        try { return await Navigate(request, token, openTreasureRoute: true, dryField: true); }
+        finally { await NativeAgent.OnMain(() => { if (Control.Contains(rule)) Control.Release(rule); return true; }, default); }
     }
 
     internal static async Task<JsonObject> NavigateTreasure(JsonObject args, CancellationToken token, Func<JsonObject> interruption = null,
