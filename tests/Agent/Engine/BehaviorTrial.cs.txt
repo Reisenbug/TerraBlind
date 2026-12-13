@@ -8455,6 +8455,55 @@ public sealed partial class BehaviorTrial : ModSystem
             Console.WriteLine("HOSTED_TASK_LOOT_PASS future_recipe_stingers=9 health_pending=true");
             return;
         }
+        if (Environment.GetEnvironmentVariable("TB_HOSTED_WOUNDED_PLACEMENT") == "1")
+        {
+            var evidence = await OnMain(() =>
+            {
+                var bot = setup.Bot;
+                var runAsActor = typeof(HostedBot).GetMethod("RunAsActor", HiddenStatic, null,
+                    new[] { typeof(Player), typeof(Action) }, null);
+                JsonObject observed = null;
+                runAsActor.Invoke(null, new object[] { bot, (Action)(() =>
+                {
+                    var site = new Vector2(2117.6804f, 505.74042f) * 16;
+                    var half = new Vector2(bot.width, bot.height) / 2;
+                    if (Collision.SolidCollision(site - half, bot.width, bot.height))
+                        throw new InvalidOperationException("The recorded wound position is obstructed.");
+                    bot.Teleport(site - half);
+                    bot.velocity = Vector2.Zero;
+                    int npcId = NPC.NewNPC(bot.GetSource_Misc("wounded-placement"), (int)site.X - 32, (int)site.Y, NPCID.Crawdad2);
+                    var enemy = Main.npc[npcId];
+                    enemy.Center = site - new Vector2(34, 0);
+                    enemy.velocity = new Vector2(1, 0);
+                    bot.statLife = 49;
+                    bot.immune = false;
+                    bot.immuneTime = 0;
+                    bot.Hurt(PlayerDeathReason.ByNPC(npcId), 44, 1);
+                    bot.velocity = Vector2.Zero;
+                    bot.inventory[3] = new Item(ItemID.WoodPlatform, 20);
+                    bot.selectedItem = 3;
+                    bot.controlLeft = bot.controlRight = bot.controlJump = false;
+                    bot.controlUseItem = true;
+                    var tick = typeof(FightCoordinator).GetMethod("Tick", HiddenStatic, null,
+                        new[] { typeof(Player), typeof(bool), typeof(bool), typeof(bool) }, null);
+                    tick.Invoke(null, new object[] { bot, true, true, true });
+                    observed = new JsonObject { ["hp"] = bot.statLife, ["immune_frames"] = bot.immuneTime,
+                        ["building"] = bot.controlUseItem && bot.HeldItem.createTile >= 0,
+                        ["attacking"] = bot.controlUseItem && bot.HeldItem.damage > 0,
+                        ["held_item"] = bot.HeldItem.type, ["left"] = bot.controlLeft, ["right"] = bot.controlRight,
+                        ["jump"] = bot.controlJump, ["enemy_type"] = enemy.type, ["human_hp"] = setup.Human.statLife };
+                    FightCoordinator.Stop();
+                    enemy.active = false;
+                }) });
+                return observed;
+            });
+            File.WriteAllText(Path.Combine(Main.SavePath, "hosted-wounded-placement.json"), evidence.ToJsonString());
+            if (evidence["hp"].GetValue<int>() >= 28 || evidence["hp"].GetValue<int>() <= 0
+                || evidence["building"].GetValue<bool>() || !(evidence["right"].GetValue<bool>() || evidence["jump"].GetValue<bool>()))
+                throw new Exception("The next native controls still expose the wounded builder: " + evidence);
+            Console.WriteLine("HOSTED_WOUNDED_PLACEMENT_PASS " + evidence);
+            return;
+        }
         if (HostedQueenSetupCheck)
         {
             var status = await Call("boss_status", new JsonObject());

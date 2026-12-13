@@ -23,7 +23,7 @@ namespace TerraBlind
             public bool _usingItem;
             public bool _evading;
             public bool _evadeJumpHeld;
-            public (int Player, int Index, int Type)? _lethalContact;
+            public (int Player, int Index, int Type, double ObservedDamage)? _lethalContact;
             public int _animationSlot = -1;
             public Vector2 _animationAim;
             public NPC _animationTarget;
@@ -50,7 +50,7 @@ namespace TerraBlind
         private static ref bool _usingItem => ref BotState._usingItem;
         private static ref bool _evading => ref BotState._evading;
         private static ref bool _evadeJumpHeld => ref BotState._evadeJumpHeld;
-        private static ref (int Player, int Index, int Type)? _lethalContact => ref BotState._lethalContact;
+        private static ref (int Player, int Index, int Type, double ObservedDamage)? _lethalContact => ref BotState._lethalContact;
         private static ref int _animationSlot => ref BotState._animationSlot;
         private static ref Vector2 _animationAim => ref BotState._animationAim;
         private static ref NPC _animationTarget => ref BotState._animationTarget;
@@ -152,8 +152,13 @@ namespace TerraBlind
                 - Math.Max(0, player.statDefense - armorPenetration) * player.DefenseEffectiveness.Value)
                 * (1f - player.endurance)));
 
-        internal static void PreserveContactEscape(Player player, int index, int type)
-            => _lethalContact = (player.whoAmI, index, type);
+        internal static void PreserveContactEscape(Player player, int index, int type, double observedDamage = 0)
+        {
+            if (_lethalContact is { } previous && previous.Player == player.whoAmI
+                && previous.Index == index && previous.Type == type)
+                observedDamage = Math.Max(observedDamage, previous.ObservedDamage);
+            _lethalContact = (player.whoAmI, index, type, observedDamage);
+        }
 
         internal static void ClearContactEscape() => _lethalContact = null;
 
@@ -162,7 +167,7 @@ namespace TerraBlind
             if (_lethalContact is not { } threat || threat.Player != p.whoAmI) return null;
             var enemy = threat.Index >= 0 && threat.Index < Main.npc.Length ? Main.npc[threat.Index] : null;
             if (!p.dead && enemy is { active: true, friendly: false } && enemy.type == threat.Type
-                && EstimateIncomingDamage(p, enemy.damage) >= p.statLife) return enemy;
+                && Math.Max(threat.ObservedDamage, EstimateIncomingDamage(p, enemy.damage)) >= p.statLife) return enemy;
             ClearContactEscape();
             return null;
         }
@@ -537,6 +542,7 @@ namespace TerraBlind
             }
             bool evading = false;
             bool holdingJump = false;
+            bool contactEscape = false;
             if (allowMovement && (processing || IsActive) && !p.dead && !Manual.On && AgentNetwork.CanAutomate
                 && !PvpDuel.Active && !PlayerCombat.Active && !AgentTools.ContactEscapeActive
                 && !AgentTools.ControlSession.OwnsDirectMovement
@@ -562,12 +568,18 @@ namespace TerraBlind
                     p.controlJump = evade.Jump || escapingHoney && p.controlJump;
                     evading = true;
                     holdingJump = evade.Jump;
+                    contactEscape = ContactThreat(p) != null;
                 }
             }
             _evadeJumpHeld = holdingJump;
             if (evading != _evading)
                 DiagLog.Write($"[agent_evade] active={evading} tick={Main.GameUpdateCount} x={p.position.X} y={p.position.Y} hp={p.statLife}");
             _evading = evading;
+            if (contactEscape && primaryItemUse && p.HeldItem.createTile >= 0)
+            {
+                p.controlUseItem = false;
+                primaryItemUse = false;
+            }
             if (!AgentPermissions.CanAttack(delegated: true)) { Stop(); return; }
             if (_animationSlot >= 0 && p.itemAnimation > 0 && !p.dead && !Manual.On)
             {

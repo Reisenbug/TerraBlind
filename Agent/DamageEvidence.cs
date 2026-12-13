@@ -99,6 +99,12 @@ public class AgentDamageEvidence : ModPlayer
         }
         else if (AgentTools.LastDamage["attacker"]?["via"]?.ToString() == "projectile")
             AgentTools.LastProjectileDamage = AgentTools.LastDamage;
+        else if (!projectile && attacker is { active: true, friendly: false } && damage > 0
+            && System.Math.Max(damage, FightCoordinator.EstimateIncomingDamage(Player, attacker.damage)) >= Player.statLife - damage)
+        {
+            FightCoordinator.PreserveContactEscape(Player, attacker.whoAmI, attacker.type, damage);
+            DiagLog.Write($"[agent_contact_evade] armed_by_hit npc={attacker.whoAmI} damage={damage} hp_at_hook={Player.statLife}");
+        }
         DiagLog.Write("[agent_damage] " + AgentTools.LastDamage.ToJsonString());
         DiagLog.Write("[agent_damage_terrain] " + TerrainInspection.Read(12, Player).ToJsonString());
     }
