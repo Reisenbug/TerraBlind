@@ -443,7 +443,18 @@ namespace TerraBlind
 			string path = ctx.Request.Url.AbsolutePath;
 			string payload = ReadBody(ctx);
 			var query = ctx.Request.QueryString;
-			var result = path == "/item_info"
+			(int Status, string Body) result;
+			if (path == "/state" && NativeAgent.TaskActor is { } actor)
+			{
+				var snapshot = Main.RunOnMainThread(() =>
+				{
+					Snapshot observed = null;
+					HostedBot.RunAsActor(actor, () => observed = StateSnapshotPlayer.ReadSnapshotOnMain());
+					return observed;
+				}).WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
+				result = (200, StateSerializer.ToJson(snapshot));
+			}
+			else result = path == "/item_info"
 				? Main.RunOnMainThread(() => Dispatch(path, payload, query)).WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult()
 				: Dispatch(path, payload, query);
 			byte[] bytes = Encoding.UTF8.GetBytes(result.Body);

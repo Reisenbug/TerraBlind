@@ -1097,7 +1097,20 @@ namespace TerraBlind
 			// 手动开的观测工具,和自动化无关。所以挂在这条无条件的更新上
 			DynamiteMeter.Tick();
 
-			var snap = new Snapshot
+			if (!HostedBot.IsHosted(Player))
+				HttpServerSystem.LatestSnapshot = BuildSnapshot();
+			PhysicsRecorder.Capture(Player, Player.controlJump);
+		}
+
+		internal static Snapshot ReadSnapshotOnMain()
+		{
+			var snapshot = HttpServerSystem.LatestSnapshot;
+			var player = Main.LocalPlayer;
+			if (!HostedBot.IsHosted(player) || snapshot?.Tick == Main.GameUpdateCount) return snapshot;
+			return HttpServerSystem.LatestSnapshot = player.GetModPlayer<StateSnapshotPlayer>().BuildSnapshot();
+		}
+
+		private Snapshot BuildSnapshot() => new()
 			{
 				Tick = (long)Main.GameUpdateCount,
 				Player = new PlayerSnapshot
@@ -1143,10 +1156,6 @@ namespace TerraBlind
 				AvailableRecipes = BuildAvailableRecipes(),
 				DetectedTiles = BuildDetectedTiles(),
 			};
-
-			HttpServerSystem.LatestSnapshot = snap;
-			PhysicsRecorder.Capture(Player, Player.controlJump);
-		}
 
 		private WorldSnapshot BuildWorld()
 		{

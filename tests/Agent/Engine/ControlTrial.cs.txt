@@ -2528,6 +2528,42 @@ public sealed class ControlTrial : ModSystem
                 Console.WriteLine("HOSTED_SCALE " + row.ToJsonString());
             }
             if (verifyLookahead) Check(lookaheadIsolated == true, "another bot canceled a running navigation lookahead");
+            if (HostedNavScaleCheck)
+            {
+                var read = typeof(StateSnapshotPlayer).GetMethod("ReadSnapshotOnMain", hidden).CreateDelegate<Func<Snapshot>>();
+                var first = await OnMain(() =>
+                {
+                    Snapshot a = null, again = null, b = null;
+                    runAs(group[0], () => { group[0].statLife = 40; a = read(); again = read(); });
+                    runAs(group[1], () => { group[1].statLife = 80; b = read(); });
+                    Check(a.Player.Hp == 40 && b.Player.Hp == 80 && ReferenceEquals(a, again)
+                        && a.Tick == Main.GameUpdateCount && b.Tick == Main.GameUpdateCount
+                        && a.Tiles != null && b.Tiles != null,
+                        "hosted snapshots were stale, rebuilt in the same frame, or attributed to another bot");
+                    return a;
+                });
+                await DelayFrames(1);
+                await OnMain(() =>
+                {
+                    runAs(group[0], () =>
+                    {
+                        group[0].statLife = 55;
+                        var next = read();
+                        Check(next.Tick > first.Tick && next.Player.Hp == 55,
+                            "hosted snapshot was not refreshed on the next read");
+                    });
+                    return true;
+                });
+                await DelayFrames(1);
+                await OnMain(() => { group[0].statLife = 62; return true; });
+                using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(4) };
+                string port = Terraria.Program.LaunchParameters["-tbhttpport"];
+                var external = JsonNode.Parse(await http.GetStringAsync($"http://127.0.0.1:{port}/state"));
+                Check(external["player"]?["hp"]?.GetValue<int>() == 62
+                    && external["tick"]?.GetValue<long>() > first.Tick,
+                    "HTTP state did not refresh the selected bot's snapshot");
+                Console.WriteLine("HOSTED_SNAPSHOT_PASS same_tick_cached=true next_tick_fresh=true actors_isolated=true http_fresh=true");
+            }
         }
         finally
         {

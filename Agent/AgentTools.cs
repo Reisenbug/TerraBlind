@@ -2722,7 +2722,7 @@ public static partial class AgentTools
         JsonObject ReadSnapshot()
         {
             if (snapshot != null) return snapshot;
-            snapshot = JsonNode.Parse(StateSerializer.ToJson(HttpServerSystem.LatestSnapshot)) as JsonObject ?? new();
+            snapshot = JsonNode.Parse(StateSerializer.ToJson(StateSnapshotPlayer.ReadSnapshotOnMain())) as JsonObject ?? new();
             if (!includeTiles && Includes("tiles") && snapshot["tiles"] is JsonObject tiles)
             {
                 tiles.Remove("rows");

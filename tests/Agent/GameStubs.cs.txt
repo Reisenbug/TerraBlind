@@ -798,6 +798,7 @@ namespace TerraBlind
     }
     public static class StateSnapshotPlayer
     {
+        internal static object ReadSnapshotOnMain() => HttpServerSystem.LatestSnapshot;
         public static Func<bool> HellStart;
         public static Action ResumeConstruction;
         public static object ActiveConstruction, HeldConstruction;
