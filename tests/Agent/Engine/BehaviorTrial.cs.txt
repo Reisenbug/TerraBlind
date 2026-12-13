@@ -1016,7 +1016,8 @@ public sealed partial class BehaviorTrial : ModSystem
             Console.WriteLine(detail);
             File.WriteAllText(Path.Combine(Main.SavePath, "agent-engine-result.json"), new JsonObject { ["ok"] = ok, ["detail"] = detail }.ToJsonString());
             Console.Out.Flush();
-            if (HostedQueenRun) Main.instance.Exit();
+            if (HostedQueenRun || Environment.GetEnvironmentVariable("TB_RECORDED_PILLAR") is "1" or "local")
+                Main.instance.Exit();
             else if (ok || !FullQueenRun) Environment.Exit(ok ? 0 : 1);
         }
     }
