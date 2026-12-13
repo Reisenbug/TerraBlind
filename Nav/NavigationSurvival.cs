@@ -135,7 +135,8 @@ public static class NavigationSurvival
     {
         allowDefense = false;
         bool autonomous = RecedingNav.Active || AgentTools.AutonomyActive;
-        if (!(autonomous || NavigationAirPocket.Recovering) || !player.active || player.dead || Manual.On
+        bool airDuringBossFight = Dodge.Fighting && player.wet;
+        if (!(autonomous || airDuringBossFight || NavigationAirPocket.Recovering) || !player.active || player.dead || Manual.On
             || !AgentTools.ControlAllows(ControlBehavior.Survival, ControlChannels.All, delegated: true))
         {
             NavigationGrapple.CancelFallCatch(player);

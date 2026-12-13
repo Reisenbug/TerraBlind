@@ -104,6 +104,7 @@ namespace TerraBlind
 		static ref string _movementReason => ref BotState._movementReason;
 		public static ref string Last => ref BotState.Last;
 		internal static bool OwnsMovement { get => BotState.OwnsMovement; private set => BotState.OwnsMovement = value; }
+		internal static bool Fighting => Enabled && _inFight;
 		internal static void YieldMovement()
 		{
 			OwnsMovement = false;
