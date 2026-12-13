@@ -728,6 +728,13 @@ namespace TerraBlind
         internal static int[] PeekMovementControls(int maxFrames, bool traceUnavailable = true) => MovementControls.Take(maxFrames).ToArray();
         internal static (int Direction, float TargetX, float ArrivalPixels)? PeekWalkIntent() => null;
     }
+    public static class AgentProjectileEvidence
+    {
+        public static Microsoft.Xna.Framework.Vector2 Acceleration(Terraria.Projectile projectile) => Microsoft.Xna.Framework.Vector2.Zero;
+        public static Microsoft.Xna.Framework.Vector2 Project(Microsoft.Xna.Framework.Vector2 center,
+            Microsoft.Xna.Framework.Vector2 velocity, Microsoft.Xna.Framework.Vector2 acceleration, int ticks) => center + velocity * ticks;
+    }
+
     public static class CombatForecast
     {
         public static bool ReservesRoutePrefix;

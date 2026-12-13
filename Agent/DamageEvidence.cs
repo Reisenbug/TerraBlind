@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.DataStructures;
 using Terraria.ModLoader;
@@ -9,11 +10,52 @@ public sealed class AgentProjectileEvidence : GlobalProjectile
 {
     public override bool InstancePerEntity => true;
     public NPC SourceNpc { get; private set; }
+    uint lastMotionTick;
+    int consecutiveSamples;
+    Vector2 lastVelocity, velocityChange, measuredAcceleration;
     public override void OnSpawn(Projectile projectile, IEntitySource source)
     {
+        consecutiveSamples = 0;
         SourceNpc = source is EntitySource_Parent { Entity: NPC npc } ? npc
             : source is EntitySource_Parent { Entity: Projectile parent }
                 ? parent.GetGlobalProjectile<AgentProjectileEvidence>().SourceNpc : null;
+    }
+
+    public override void PostAI(Projectile projectile)
+    {
+        if (!projectile.hostile || projectile.damage <= 0 || projectile.extraUpdates != 0) return;
+        uint tick = Main.GameUpdateCount;
+        var velocity = projectile.velocity;
+        if (consecutiveSamples == 0 || tick - lastMotionTick != 1)
+        {
+            consecutiveSamples = 1;
+            measuredAcceleration = Vector2.Zero;
+        }
+        else
+        {
+            var change = velocity - lastVelocity;
+            measuredAcceleration = consecutiveSamples >= 2 && Vector2.DistanceSquared(change, velocityChange) < .0004f
+                ? change : Vector2.Zero;
+            velocityChange = change;
+            consecutiveSamples = 2;
+        }
+        lastMotionTick = tick;
+        lastVelocity = velocity;
+    }
+
+    internal static Vector2 Acceleration(Projectile projectile)
+    {
+        var sample = projectile.GetGlobalProjectile<AgentProjectileEvidence>();
+        return Main.GameUpdateCount - sample.lastMotionTick <= 1 && sample.lastVelocity == projectile.velocity
+            ? sample.measuredAcceleration : Vector2.Zero;
+    }
+
+    internal static Vector2 Project(Vector2 center, Vector2 velocity, Vector2 acceleration, int ticks)
+    {
+        if (acceleration == Vector2.Zero) return center + velocity * ticks;
+        int accelerating = System.Math.Min(24, ticks);
+        float steps = accelerating * (2 * ticks - accelerating + 1) / 2f;
+        return center + velocity * ticks + acceleration * steps;
     }
 }
 

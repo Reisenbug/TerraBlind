@@ -206,7 +206,7 @@ namespace TerraBlind
         {
             bool blocked = target != null && NeedsClearLine(p.HeldItem)
                 && !Collision.CanHitLine(p.Center, 4, 4, target.Center, 4, 4);
-            var shots = new List<(Projectile Shot, Vector2[] Path, int Damage)>();
+            var shots = new List<(Projectile Shot, Vector2[] Path, Vector2 Acceleration, int Damage)>();
             var enemies = new List<(NPC Enemy, Vector2[] Path)>();
             float sideSpeed = Math.Max(Math.Abs(p.velocity.X), Math.Max(p.maxRunSpeed, p.accRunSpeed));
             float verticalSpeed = p.velocity.Y * p.gravDir;
@@ -214,12 +214,13 @@ namespace TerraBlind
             float dropSpeed = Math.Max(verticalSpeed, p.maxFallSpeed);
             var center = p.Center;
             var playerTopLeft = center - new Vector2(p.width / 2f, p.height / 2f);
-            bool CanIntercept(Vector2 origin, Vector2 velocity, int width, int height, float margin, Vector2[] path = null)
+            bool CanIntercept(Vector2 origin, Vector2 velocity, int width, int height, float margin,
+                Vector2[] path = null, Vector2 acceleration = default)
             {
                 float halfWidth = (p.width + width) / 2f + margin, halfHeight = (p.height + height) / 2f + margin;
                 for (int frame = 1; frame <= (path?.Length ?? 24); frame++)
                 {
-                    var point = path == null ? origin + velocity * frame : path[frame - 1];
+                    var point = path == null ? AgentProjectileEvidence.Project(origin, velocity, acceleration, frame) : path[frame - 1];
                     var relative = point - center;
                     float down = relative.Y * p.gravDir;
                     if (Math.Abs(relative.X) < sideSpeed * frame + halfWidth
@@ -236,8 +237,9 @@ namespace TerraBlind
                         ProjectileID.JungleSpike => JungleSpikePath(shot),
                         _ => null
                     };
-                    if (CanIntercept(shot.Center, shot.velocity * (shot.extraUpdates + 1), shot.width, shot.height, 6, path))
-                        shots.Add((shot, path, EstimateProjectileDamage(p, shot)));
+                    var acceleration = path == null ? AgentProjectileEvidence.Acceleration(shot) : Vector2.Zero;
+                    if (CanIntercept(shot.Center, shot.velocity * (shot.extraUpdates + 1), shot.width, shot.height, 6, path, acceleration))
+                        shots.Add((shot, path, acceleration, EstimateProjectileDamage(p, shot)));
                 }
             foreach (var npc in Main.npc)
                 if (npc.active && !npc.friendly && !npc.townNPC && npc.damage > 0
@@ -326,10 +328,11 @@ namespace TerraBlind
                         (position.X - p.width / 2f) / 16, (position.Y - p.height / 2f) / 16, p.width / 16f, p.height / 16f))
                         return float.PositiveInfinity;
                     if (blocked && !Collision.CanHitLine(position, 4, 4, target.Center + target.velocity * frame, 4, 4)) score++;
-                    foreach (var (shot, path, damage) in shots)
+                    foreach (var (shot, path, projectileAcceleration, damage) in shots)
                     {
                         if (path != null && frame > path.Length) continue;
-                        Vector2 point = path == null ? shot.Center + shot.velocity * ((shot.extraUpdates + 1) * frame) : path[frame - 1];
+                        Vector2 point = path == null ? AgentProjectileEvidence.Project(shot.Center,
+                            shot.velocity * (shot.extraUpdates + 1), projectileAcceleration, frame) : path[frame - 1];
                         if (Math.Abs(point.X - position.X) < (p.width + shot.width) / 2f + 6
                             && Math.Abs(point.Y - position.Y) < (p.height + shot.height) / 2f + 6)
                         {

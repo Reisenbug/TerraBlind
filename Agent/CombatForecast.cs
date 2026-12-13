@@ -13,7 +13,8 @@ namespace TerraBlind;
 
 public sealed class CombatForecast : ModSystem
 {
-    readonly record struct PreviewProjectile(int Type, Vector2 Center, Vector2 Velocity, Point Size, int RemainingFrames, int Damage);
+    readonly record struct PreviewProjectile(int Type, Vector2 Center, Vector2 Velocity, Vector2 Acceleration,
+        Point Size, int RemainingFrames, int Damage);
 
     sealed record Forecast(long Id, long Tick, JsonObject Snapshot, JsonObject Scene, int[] Prefix,
         JsonObject Destination, Task<JsonObject> Work, JsonObject Anchor = null, int HandoffFrames = 0);
@@ -501,14 +502,16 @@ public sealed class CombatForecast : ModSystem
             int updatesPerTick = shot.extraUpdates + 1;
             int remaining = Math.Min(horizon, (shot.timeLeft - 1) / updatesPerTick + 1);
             var velocity = shot.velocity * updatesPerTick;
+            var acceleration = AgentProjectileEvidence.Acceleration(shot);
             var start = shot.Center;
-            var end = start + velocity * remaining;
+            var linearEnd = start + velocity * remaining;
+            var drift = AgentProjectileEvidence.Project(Vector2.Zero, Vector2.Zero, acceleration, remaining);
             var half = new Vector2(shot.width, shot.height) / 2;
-            var min = Vector2.Min(start, end) - half;
-            var max = Vector2.Max(start, end) + half;
+            var min = Vector2.Min(start, linearEnd) + Vector2.Min(Vector2.Zero, drift) - half;
+            var max = Vector2.Max(start, linearEnd) + Vector2.Max(Vector2.Zero, drift) + half;
             if (max.X <= tileArea.Left * 16 || min.X >= tileArea.Right * 16
                 || max.Y <= tileArea.Top * 16 || min.Y >= tileArea.Bottom * 16) continue;
-            shots.Add(new PreviewProjectile(shot.type, start, velocity, new Point(shot.width, shot.height), remaining,
+            shots.Add(new PreviewProjectile(shot.type, start, velocity, acceleration, new Point(shot.width, shot.height), remaining,
                 FightCoordinator.EstimateProjectileDamage(player, shot)));
         }
         return shots.ToArray();
@@ -526,12 +529,13 @@ public sealed class CombatForecast : ModSystem
             foreach (var shot in shots)
             {
                 if (tick > shot.RemainingFrames) continue;
-                var delta = center - (shot.Center + shot.Velocity * tick);
+                var delta = center - AgentProjectileEvidence.Project(shot.Center, shot.Velocity, shot.Acceleration, tick);
                 if (Math.Abs(delta.X) < half.X + shot.Size.X / 2f && Math.Abs(delta.Y) < half.Y + shot.Size.Y / 2f
                     && (hit == null || shot.Damage > hit.Value.Damage)) hit = shot;
             }
             if (hit is { } overlap)
-                return new JsonObject { ["frame"] = tick, ["projectile_type"] = overlap.Type, ["estimated_player_damage"] = overlap.Damage };
+                return new JsonObject { ["frame"] = tick, ["projectile_type"] = overlap.Type, ["estimated_player_damage"] = overlap.Damage,
+                    ["acceleration_pixels_per_tick2"] = new JsonArray(overlap.Acceleration.X, overlap.Acceleration.Y) };
         }
         return null;
     }

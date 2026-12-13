@@ -1019,6 +1019,7 @@ public sealed partial class BehaviorTrial : ModSystem
         bool ledge = offset == "ledge";
         bool transfer = offset is "bank" or "origin" or "ledge";
         bool expectContact = ledge && Environment.GetEnvironmentVariable("TB_LEDGE_EXPECT_CONTACT") == "1";
+        bool sampleProjectiles = Environment.GetEnvironmentVariable("TB_LEDGE_SAMPLE_PROJECTILES") == "1";
         string programs = Path.Combine(Main.SavePath, "TerraBlindAgent", "programs");
         JsonObject[] replay = null;
         var origin = new Vector2(35179.44f, 4374f);
@@ -1055,6 +1056,10 @@ public sealed partial class BehaviorTrial : ModSystem
         int TileType(int x, int y) => Main.tile[x, y].HasTile ? Main.tile[x, y].TileType : -1;
         var before = new int[width, height];
         var samples = new JsonArray();
+        var projectileSamples = new JsonArray();
+        var measureAcceleration = sampleProjectiles
+            ? (Func<Projectile, Vector2>)typeof(AgentProjectileEvidence).GetMethod("Acceleration", HiddenStatic).CreateDelegate(typeof(Func<Projectile, Vector2>))
+            : null;
         int trialSeconds = objective != null ? 150 : program != null && transfer ? 60 : 28;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(trialSeconds));
         using var route = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
@@ -1114,6 +1119,26 @@ public sealed partial class BehaviorTrial : ModSystem
             };
             sampleAirPocket = () =>
             {
+                if (sampleProjectiles)
+                {
+                    var shots = new JsonArray(Main.projectile.Where(shot => shot is { active: true, hostile: true, damage: > 0 }
+                        && Vector2.DistanceSquared(shot.Center, player.Center) <= 480 * 480).Select(shot =>
+                    {
+                        var acceleration = measureAcceleration(shot);
+                        return (JsonNode)new JsonObject
+                        {
+                            ["id"] = shot.whoAmI, ["type"] = shot.type, ["position"] = new JsonArray(shot.Center.X, shot.Center.Y),
+                            ["velocity"] = new JsonArray(shot.velocity.X, shot.velocity.Y), ["tile_collision"] = shot.tileCollide,
+                            ["acceleration"] = new JsonArray(acceleration.X, acceleration.Y)
+                        };
+                    }).ToArray());
+                    if (shots.Count > 0) projectileSamples.Add(new JsonObject
+                    {
+                        ["tick"] = Main.GameUpdateCount, ["player"] = new JsonArray(player.Center.X, player.Center.Y),
+                        ["velocity"] = new JsonArray(player.velocity.X, player.velocity.Y), ["hp"] = player.statLife,
+                        ["input"] = new JsonArray(player.controlLeft, player.controlRight, player.controlJump), ["shots"] = shots
+                    });
+                }
                 if (replay != null && replayIndex == replay.Length - 1) replayDone.TrySetResult(true);
                 bool died = deathTick < 0 && player.dead;
                 if (died)
@@ -1256,6 +1281,8 @@ public sealed partial class BehaviorTrial : ModSystem
                 ["result"] = result, ["samples"] = samples };
         });
         File.WriteAllText(Path.Combine(Main.SavePath, "recorded-pillar.json"), report.ToJsonString());
+        if (sampleProjectiles)
+            File.WriteAllText(Path.Combine(Main.SavePath, "recorded-pillar-projectiles.json"), projectileSamples.ToJsonString());
         Console.WriteLine($"RECORDED_PILLAR crossed={report["crossed"]} ticks={report["crossed_ticks"]} mined={report["mined"]} placed={report["placed"]} stop={report["stop"]}");
         if (expectContact)
         {
