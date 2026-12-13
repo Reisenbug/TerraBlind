@@ -969,7 +969,7 @@ public static partial class AgentTools
             {
                 ["nodes"] = nodes,
                 ["expected_revision"] = Plan.Revision,
-                ["instruction"] = "Start or retain the current action, then use task_plan_patch to prepare script and on_failure for these nodes while it runs."
+                ["instruction"] = "Keep the current action running and use task_plan_patch to prepare these nodes. Fill any missing conditions and prepare an executable script and recovery. Draft updates can be saved separately."
             };
         return receipt;
     }
@@ -4366,12 +4366,17 @@ public static partial class AgentTools
                         if (RequiresContinuousGoal)
                         {
                             foreach (var added in (args["add_nodes"] as JsonArray ?? new JsonArray()).OfType<JsonObject>())
-                                if (added["conditions"] is JsonArray { Count: > 0 } || added["depends_on"] is not JsonArray { Count: > 0 })
+                                if (added["depends_on"] is not JsonArray { Count: > 0 })
                                     ValidateGoalActionNode(added);
                             var existing = Plan.Snapshot()["steps"].AsArray();
                             foreach (var change in (args["nodes"] as JsonArray ?? new JsonArray()).OfType<JsonObject>()
-                                .Where(n => n["script"] != null || n["on_failure"] != null))
-                                ValidateGoalActionNode(change, existing.OfType<JsonObject>().FirstOrDefault(n => Text(n, "id") == Text(change, "id")));
+                                .Where(n => n["script"] != null || n["on_failure"] != null || n["depends_on"] != null))
+                            {
+                                var prior = existing.OfType<JsonObject>().FirstOrDefault(n => Text(n, "id") == Text(change, "id"));
+                                var prerequisites = change["depends_on"] ?? prior?["depends_on"];
+                                if (prerequisites is not JsonArray { Count: > 0 } || prior == null || !Bool(prior, "preparation_only"))
+                                    ValidateGoalActionNode(change, prior);
+                            }
                         }
                         Plan.Revise(AgentCatalog.ResolvePlanTypes(args), AgentTaskEvidence.Measure);
                         return Plan.Summary();

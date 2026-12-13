@@ -89,10 +89,17 @@ static class TaskPlanTests
         var patch = Parse("""
             {"reason":"publish researched gear","nodes":[{"id":"gear","conditions":[{"kind":"item","type":191,"count":1}],
              "script":"return tool('gather',{targets:[{item_type:191,count:1}]});",
-             "on_failure":"return tool('nav_to',{x:2,y:3});"}]}
+             "on_failure":"return tool('get_state');"}]}
             """);
         patch["expected_revision"] = restored.Revision;
         restored.Revise(patch, _ => 0);
+        Check(restored.NeedsPreparation("gear", _ => 0) && restored.Snapshot()["steps"][1]["conditions"].AsArray().Count == 1,
+            "saving researched conditions or the primary script lost the partial update or cleared preparation early");
+        var recovery = Parse("""
+            {"reason":"prepare recovery separately","nodes":[{"id":"gear","on_failure":"return tool('nav_to',{x:2,y:3});"}]}
+            """);
+        recovery["expected_revision"] = restored.Revision;
+        restored.Revise(recovery, _ => 0);
         Check(!restored.NeedsPreparation("gear", _ => 0) && restored.Script("gear")["code"] != null
             && restored.Advance("gear", _ => 1)["verified"].GetValue<bool>()
             && restored.VerifyFinal(_ => 1)["verified"].GetValue<bool>(), "a sealed draft could not execute and verify its actual conditions");
