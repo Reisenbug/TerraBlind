@@ -251,7 +251,7 @@ namespace Terraria
         public int[] grappling = { -1 };
         public float gravDir = 1, maxFallSpeed = 10;
         public int fallStart, extraFall;
-        public bool delayUseItem, mouseInterface;
+        public bool delayUseItem, mouseInterface, cursed, CCed;
         public bool ZoneSkyHeight, ZoneOverworldHeight, ZoneDirtLayerHeight, ZoneRockLayerHeight, ZoneUnderworldHeight;
         public bool ZoneJungle, ZoneDesert, ZoneSnow, ZoneBeach, ZoneDungeon, ZoneCorrupt, ZoneCrimson, ZoneHallow, ZoneLihzhardTemple, ZoneUndergroundDesert;
         public Func<Item, bool> ItemSpaceHandler;

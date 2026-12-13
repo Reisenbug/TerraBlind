@@ -2260,7 +2260,7 @@ public static partial class AgentTools
     }
     static string Text(JsonObject args, string key) => args[key]?.GetValue<string>() ?? "";
     static bool Bool(JsonObject args, string key) => args[key]?.GetValue<bool>() ?? false;
-    static JsonObject ApplyGameInput(JsonObject args)
+    internal static JsonObject ApplyGameInput(JsonObject args)
     {
         var player = Main.LocalPlayer;
         if (Main.gameMenu || !player.active || player.dead)

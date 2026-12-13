@@ -6,6 +6,8 @@ InstructionDecision: {
 	Replace: Switching tasks
 	Heal: Switching tasks · Heal
 	Mana: Switching tasks · Restore mana
+	RestoredHealth: Healed. Continuing current work.
+	RestoredMana: Restored mana. Continuing current work.
 	Approach: Switching tasks · Come to you
 	Follow: Switching tasks · Follow you
 	Travel: Switching tasks · Head to the {0}

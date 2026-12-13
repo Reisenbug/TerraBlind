@@ -3313,6 +3313,8 @@ public sealed class ControlTrial : ModSystem
             Config.I.AgentApiKey = "local-test";
             Config.I.AgentModel = "hosted-group-fixture";
             Config.I.TypeSafeKey = "";
+            typeof(JevCombat).GetField("_key", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)
+                .SetValue(null, "");
             Lighting.Mode = Terraria.Graphics.Light.LightMode.Retro;
             Main.musicVolume = 0;
             Check(HostedBot.Create() && HostedBot.Create(), "second bot could not join");
@@ -3461,6 +3463,9 @@ public sealed class ControlTrial : ModSystem
         for (int frame = 0; frame < 30 && !await OnMain(() => a.controlLeft); frame++)
             await DelayFrames(1);
         Check(await OnMain(() => a.controlLeft), "replacement action never started");
+
+        await CheckHostedRecoveryWhileMoving(a, mana: false);
+        await CheckHostedRecoveryWhileMoving(a, mana: true);
 
         var decision = new HostedInstructionDecisionFixture();
         using var fakeDecisionClient = new HttpClient(decision);
@@ -3687,6 +3692,77 @@ public sealed class ControlTrial : ModSystem
             }
             return true;
         });
+    }
+
+    async Task CheckHostedRecoveryWhileMoving(Player bot, bool mana)
+    {
+        var decision = new HostedInstructionDecisionFixture();
+        using var client = new HttpClient(decision);
+        const System.Reflection.BindingFlags hidden = System.Reflection.BindingFlags.NonPublic;
+        var http = typeof(NativeAgent).GetField("_http", hidden | System.Reflection.BindingFlags.Instance);
+        int potion = mana ? ItemID.LesserManaPotion : ItemID.LesserHealingPotion;
+        string choice = mana ? "restore_mana_while_working" : "heal_while_working";
+        var (session, originalHttp, previousCulture) = await OnMain(() =>
+        {
+            var host = typeof(NativeAgent).GetField("_instance", hidden | System.Reflection.BindingFlags.Static).GetValue(null);
+            var current = typeof(NativeAgent).GetMethod("Session", hidden | System.Reflection.BindingFlags.Instance)
+                .Invoke(host, new object[] { bot });
+            var original = (HttpClient)http.GetValue(current);
+            http.SetValue(current, client);
+            var culture = Terraria.Localization.Language.ActiveCulture;
+            Terraria.Localization.LanguageManager.Instance.SetLanguage(mana ? "zh-Hans" : "en-US");
+            if (mana) bot.statMana = 0;
+            else bot.statLife = bot.statLifeMax2 - 25;
+            bot.ClearBuff(BuffID.PotionSickness);
+            bot.potionDelay = 0;
+            bot.inventory[23] = new Item(potion, 2);
+            string key = Config.I.TypeSafeKey;
+            string message = mana ? "继续走，路上先回蓝。" : "继续走，路上先喝口血。";
+            try
+            {
+                Config.I.TypeSafeKey = "local-decision-test";
+                string id = $"#{bot.whoAmI}";
+                new AgentChatCommand().Action(null, $"/tb {id} {message}", new[] { id, message });
+            }
+            finally { Config.I.TypeSafeKey = key; }
+            return (current, original, culture);
+        });
+        try
+        {
+            var request = await decision.Request.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            var question = request["questions"];
+            var offered = question is JsonArray questions
+                ? questions.Single(q => q["name"].ToString() == "reaction")["choices"].AsArray().Select(option => option["value"].ToString())
+                : question["reaction"]["criteria"].AsObject().Select(option => option.Key);
+            bool recoveryOffered = offered.Contains(choice);
+            Console.WriteLine($"HOSTED_MOVING_RECOVERY_OFFER choice={choice} offered={recoveryOffered}");
+            Check(recoveryOffered, "Decision omitted recovery that preserves the moving action");
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            decision.Choice.SetResult(choice);
+            for (int frame = 0; frame < 30 && await OnMain(() => bot.CountItem(potion) == 2); frame++)
+                await DelayFrames(1);
+            await OnMain(() =>
+            {
+                int remaining = bot.CountItem(potion);
+                bool recovered = mana ? bot.statMana == bot.statManaMax2 : bot.statLife == bot.statLifeMax2;
+                Console.WriteLine($"HOSTED_MOVING_RECOVERY_RESULT choice={choice} elapsed_ms={timer.ElapsedMilliseconds} left={bot.controlLeft} recovered={recovered} potions={remaining}");
+                Check(bot.controlLeft && remaining == 1 && recovered, "the bot did not recover without interrupting movement");
+                var messages = (System.Collections.IList)typeof(AgentPanel).GetField("messages", hidden | System.Reflection.BindingFlags.Static).GetValue(null);
+                var reply = messages[messages.Count - 1];
+                Check(reply.GetType().GetProperty("Text").GetValue(reply)?.ToString()
+                    == (mana ? "已回蓝，继续当前行动。" : "Healed. Continuing current work."), "the localized recovery receipt was missing");
+                return true;
+            });
+        }
+        finally
+        {
+            await OnMain(() =>
+            {
+                http.SetValue(session, originalHttp);
+                Terraria.Localization.LanguageManager.Instance.SetLanguage(previousCulture);
+                return true;
+            });
+        }
     }
 
     async Task CheckHostedPanel()

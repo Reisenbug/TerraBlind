@@ -445,6 +445,8 @@ public class NativeAgent : ModSystem
                     ["message"] = text, ["bot_status"] = HostedStatus(player),
                     ["current_instruction"] = session.HasLiveInstruction ? session.hostedIntent : null,
                     ["bot_alive"] = !player.dead, ["human_alive"] = !Main.LocalPlayer.dead,
+                    ["missing_health"] = Math.Max(0, player.statLifeMax2 - player.statLife),
+                    ["missing_mana"] = Math.Max(0, player.statManaMax2 - player.statMana),
                     ["bot_above_world_surface"] = player.Bottom.Y / 16 <= Main.worldSurface,
                     ["human_distance_tiles"] = Microsoft.Xna.Framework.Vector2.Distance(player.Center, Main.LocalPlayer.Center) / 16
                 };
@@ -518,12 +520,33 @@ public class NativeAgent : ModSystem
         foreach (var action in AvailableGameInstructionActions(player, text, planner, replace))
         {
             if (!replace) { yield return action; continue; }
+            if (action.Name is "quick_heal" or "quick_mana" && CanRecoverWhileWorking(player))
+            {
+                bool mana = action.Name == "quick_mana";
+                yield return new(mana ? "restore_mana_while_working" : "heal_while_working",
+                    "Only if the player asks for this immediate recovery and current work can continue, with no other new action required. "
+                        + action.Description + " Keep the current task and its inputs.",
+                    Language.GetTextValue(mana ? "Mods.TerraBlind.AgentPanel.InstructionDecision.RestoredMana"
+                        : "Mods.TerraBlind.AgentPanel.InstructionDecision.RestoredHealth"),
+                    () =>
+                    {
+                        var result = AgentTools.ApplyGameInput(new JsonObject { ["action"] = action.Name });
+                        return ReadNumber(result[mana ? "mana_delta" : "health_delta"]) > 0 ? result : null;
+                    });
+            }
             yield return action with
             {
                 Name = "replace_with_" + action.Name,
                 Description = "Only when the player clearly asks to interrupt current work now and start this action. " + action.Description
             };
         }
+    }
+
+    static bool CanRecoverWhileWorking(Player player)
+    {
+        using var context = new HostedAgentContext(player);
+        return !player.cursed && !player.CCed
+            && AgentTools.ControlAllows(ControlBehavior.Workflow, ControlChannels.ItemUse, delegated: true);
     }
 
     IEnumerable<InstructionAction> AvailableGameInstructionActions(Player player, string text, CancellationToken? planner, bool replace)
