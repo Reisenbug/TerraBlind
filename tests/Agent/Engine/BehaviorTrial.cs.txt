@@ -1097,6 +1097,15 @@ public sealed partial class BehaviorTrial : ModSystem
         var before = new int[width, height];
         var samples = new JsonArray();
         var projectileSamples = new JsonArray();
+        if (program != null && transfer && objective == null)
+        {
+            var ready = typeof(VanillaNavigationDemo).GetProperty("WorkerReady",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            using var warmup = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+            while (!await OnMain(() => (bool)ready.GetValue(VanillaNavigationDemo.Instance)))
+                await Task.Delay(50, warmup.Token);
+            Console.WriteLine("PILLAR_SKILL_WORKER_READY");
+        }
         var measureAcceleration = sampleProjectiles
             ? (Func<Projectile, Vector2>)typeof(AgentProjectileEvidence).GetMethod("Acceleration", HiddenStatic).CreateDelegate(typeof(Func<Projectile, Vector2>))
             : null;
