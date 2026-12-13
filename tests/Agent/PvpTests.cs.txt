@@ -7,6 +7,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using TerraBlind;
+using TerraBlind.JevariaCombat;
 using Game = Terraria.Main;
 
 static class PvpTests
@@ -15,6 +16,7 @@ static class PvpTests
 
     public static async Task Run()
     {
+        CheckCombatContactForecast();
         var origin = new Vector2(0, 0);
         var target = new Vector2(300, 0);
         var straight = PvpTactics.Aim(origin, target, Vector2.Zero, 10, 0, (_, _) => true);
@@ -285,6 +287,37 @@ static class PvpTests
         Console.WriteLine("PASS: external action leases preserve tool input and activity budget, resume once and reject old-session cleanup");
         CheckCoverFight();
         await CheckLoadoutAdvice();
+    }
+
+    static void CheckCombatContactForecast()
+    {
+        var zero = Microsoft.Xna.Framework.Vector2.Zero;
+        var player = new CombatEntity(0, "Player", zero, zero, new(20, 40), 0);
+        CombatEntity Shot(int id, string name, float x, float y, float vx, float vy)
+            => new(id, name, new(x, y), new(vx, vy), new(4, 4), 30);
+        var miss = Shot(1, "crosses too early", 0, 100, 8, -4);
+        var hit = Shot(2, "diagonal hit", 100, 100, -4, -4);
+        var nextTick = Shot(3, "next tick", 13, 0, -4, 0);
+        var stationary = Shot(4, "stationary", 120, 0, 0, 0);
+        var overlap = Shot(5, "already touching", 10, 0, 0, 0);
+        var snapshot = new CombatSnapshot(0, 0, player, 100, 100, false, default, Array.Empty<CombatEntity>(),
+            Array.Empty<BossMotion>(), Array.Empty<CombatEntity>(), new[] { miss, hit, nextTick, stationary, overlap },
+            default, default, 0, false, false, false, false, false, 0, 0, "", Array.Empty<DodgeOption>(), DodgeIntent.Idle, 0);
+        JsonArray Projectiles(CombatSnapshot scene)
+            => JsonNode.Parse(DecisionFacts.State(scene, ""))["incoming_projectiles"].AsArray();
+        var incoming = Projectiles(snapshot);
+        Check(incoming[0]["name"].ToString() == "already touching"
+            && incoming[0]["frames_until_it_hits_me"].GetValue<int>() == 0, "existing contact did not rank first");
+        Check(incoming.Single(x => x["name"].ToString() == miss.Name)["frames_until_it_hits_me"].ToString() == "not heading at me",
+            "separate horizontal and vertical overlap windows were reported as a hit");
+        Check(incoming.Single(x => x["name"].ToString() == hit.Name)["frames_until_it_hits_me"].GetValue<int>() == 22,
+            "valid diagonal overlap lost its arrival time");
+        Check(incoming.Single(x => x["name"].ToString() == nextTick.Name)["frames_until_it_hits_me"].GetValue<int>() == 1,
+            "future contact was reported as an existing overlap");
+        var moving = Projectiles(snapshot with { Player = player with { Velocity = new(4, 0) } });
+        Check(moving.Single(x => x["name"].ToString() == stationary.Name)["frames_until_it_hits_me"].GetValue<int>() == 27,
+            "stationary projectile was hidden while the player moved into it");
+        Console.WriteLine("PASS: Jev projectile contact requires simultaneous hitbox overlap and uses relative velocity");
     }
 
     static bool JevariaCombatExtraJump() => TerraBlind.JevariaCombat.GameMovement.ExtraJumpObserved;

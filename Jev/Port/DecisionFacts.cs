@@ -50,14 +50,14 @@ public static class DecisionFacts
             incoming_projectiles = snapshot.Projectiles
                 .Select(entity => (Entity: entity, Frames: FramesUntilContact(entity, snapshot.Player)))
                 .Where(item => item.Frames >= 0 || Vector2.DistanceSquared(item.Entity.Center, snapshot.Player.Center) <= 30f * 30f * 16f * 16f)
-                .Where(item => item.Frames == 0 || Vector2.DistanceSquared(item.Entity.Center, snapshot.Player.Center) <= 96f * 96f ||
+                .Where(item => item.Frames >= 0 || Vector2.DistanceSquared(item.Entity.Center, snapshot.Player.Center) <= 96f * 96f ||
                     (item.Entity.Center.X < snapshot.Player.Center.X && item.Entity.Velocity.X > 0.1f) ||
                     (item.Entity.Center.X > snapshot.Player.Center.X && item.Entity.Velocity.X < -0.1f) ||
                     (item.Entity.Center.Y < snapshot.Player.Center.Y && item.Entity.Velocity.Y > 0.1f) ||
                     (item.Entity.Center.Y > snapshot.Player.Center.Y && item.Entity.Velocity.Y < -0.1f))
                 .OrderBy(item => item.Frames < 0 ? int.MaxValue : item.Frames)
                 .Take(12)
-                .Select(item => ProjectileThreat(item.Entity, snapshot)).ToArray(),
+                .Select(item => ProjectileThreat(item.Entity, snapshot, item.Frames)).ToArray(),
             room = new
             {
                 left = Room(snapshot.SolidDistances.Left, snapshot.WorldDistances.Left),
@@ -207,10 +207,10 @@ public static class DecisionFacts
             speed_upward = (int)(-entity.Velocity.Y * 60f / 16f),
             speed_cells_per_second = (int)((Math.Abs(entity.Velocity.X) + Math.Abs(entity.Velocity.Y)) * 60f / 16f),
             top_speed_in_the_last_second = (int)snapshot.BossMotion.FirstOrDefault(motion => motion.Id == entity.Id).BossFastestInTheLastSecond,
-            frames_until_it_hits_me = ContactTime(entity, snapshot.Player)
+            frames_until_it_hits_me = ContactTime(FramesUntilContact(entity, snapshot.Player))
         };
 
-    private static object ProjectileThreat(CombatEntity entity, CombatSnapshot snapshot) => new
+    private static object ProjectileThreat(CombatEntity entity, CombatSnapshot snapshot, int? frames = null) => new
     {
         name = entity.Name,
         damage_percent_of_my_hp = entity.Damage * 100 / Math.Max(1, snapshot.Health),
@@ -218,33 +218,30 @@ public static class DecisionFacts
         cells_above_me = (int)((snapshot.Player.Center.Y - entity.Center.Y) / 16f),
         speed_to_the_right = (int)(entity.Velocity.X * 60f / 16f),
         speed_upward = (int)(-entity.Velocity.Y * 60f / 16f),
-        frames_until_it_hits_me = ContactTime(entity, snapshot.Player)
+        frames_until_it_hits_me = ContactTime(frames ?? FramesUntilContact(entity, snapshot.Player))
     };
 
-    private static object ContactTime(CombatEntity entity, CombatEntity player)
-    {
-        int frames = FramesUntilContact(entity, player);
-        return frames >= 0 ? frames : "not heading at me";
-    }
+    private static object ContactTime(int frames) => frames >= 0 ? frames : "not heading at me";
 
     private static int FramesUntilContact(CombatEntity entity, CombatEntity player)
     {
-        float dx = entity.Center.X - player.Center.X;
-        float dy = entity.Center.Y - player.Center.Y;
-        float gapX = Math.Abs(dx) - (entity.Size.X + player.Size.X) * 0.5f;
-        float gapY = Math.Abs(dy) - (entity.Size.Y + player.Size.Y) * 0.5f;
-        if (gapX <= 0f && gapY <= 0f) return 0;
-
-        float relativeX = entity.Velocity.X - player.Velocity.X;
-        float relativeY = entity.Velocity.Y - player.Velocity.Y;
-        float closeX = dx > 0f ? -relativeX : relativeX;
-        float closeY = dy > 0f ? -relativeY : relativeY;
-        float framesX = gapX <= 0f ? 0f : closeX > 0.1f ? gapX / closeX : -1f;
-        float framesY = gapY <= 0f ? 0f : closeY > 0.1f ? gapY / closeY : -1f;
-        if (framesX < 0f || framesY < 0f) return -1;
-        float frames = Math.Max(framesX, framesY);
-        return frames > 600f ? -1 : (int)frames;
+        Vector2 offset = entity.Center - player.Center;
+        Vector2 velocity = entity.Velocity - player.Velocity;
+        Vector2 halfSize = (entity.Size + player.Size) * .5f;
+        float enter = 0f, leave = 600f;
+        if (!ClipContactAxis(offset.X, velocity.X, halfSize.X, ref enter, ref leave)
+            || !ClipContactAxis(offset.Y, velocity.Y, halfSize.Y, ref enter, ref leave)) return -1;
+        return (int)MathF.Ceiling(enter);
     }
 
+    private static bool ClipContactAxis(float offset, float velocity, float extent, ref float enter, ref float leave)
+    {
+        if (velocity == 0f) return MathF.Abs(offset) <= extent;
+        float near = (-extent - offset) / velocity;
+        float far = (extent - offset) / velocity;
+        enter = MathF.Max(enter, MathF.Min(near, far));
+        leave = MathF.Min(leave, MathF.Max(near, far));
+        return enter <= leave;
+    }
 }
 
