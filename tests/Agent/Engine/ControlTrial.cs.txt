@@ -342,7 +342,11 @@ public sealed class ControlTrial : ModSystem
     public override void PostUpdateEverything()
     {
         if (!enabled || finished) return;
-        if (explorationObjective == null) Main.soundVolume = Main.musicVolume = Main.ambientVolume = 0;
+        if (explorationObjective == null)
+        {
+            Main.musicVolume = 0;
+            if (!StaleNavPlacementCheck) Main.soundVolume = Main.ambientVolume = 0;
+        }
         Main.autoPause = false;
         if (explorationPauseTrial)
         {
@@ -454,7 +458,7 @@ public sealed class ControlTrial : ModSystem
             if (HostedProjectileProbe.Enabled || Environment.GetEnvironmentVariable("TB_HOSTED_FOLLOW_DEFENSE") == "1"
                 || Environment.GetEnvironmentVariable("TB_HOSTED_FAST_RECOVERY") == "1"
                 || Environment.GetEnvironmentVariable("TB_HOSTED_MULTI_CHECK") == "1"
-                || HostedRailCheck || HostedScaleCheck || ActionHistoryCheck)
+                || HostedRailCheck || HostedScaleCheck || ActionHistoryCheck || StaleNavPlacementCheck)
                 Main.instance.Exit();
         }
     }
@@ -619,6 +623,11 @@ public sealed class ControlTrial : ModSystem
         if (Environment.GetEnvironmentVariable("TB_BRIDGE_CLEARANCE_CHECK") == "1")
         {
             await CheckBridgeClearance();
+            return;
+        }
+        if (StaleNavPlacementCheck)
+        {
+            await CheckStaleNavigationPlacement();
             return;
         }
         if (Environment.GetEnvironmentVariable("TB_TOOL_REACH_CHECK") == "1")
@@ -3675,6 +3684,8 @@ public sealed class ControlTrial : ModSystem
         await CheckHostedPanel();
     }
 
+    static bool StaleNavPlacementCheck => Environment.GetEnvironmentVariable("TB_STALE_NAV_PLACEMENT_CHECK") == "1";
+
     async Task CheckStaleNavigationPlacement()
     {
         await OnMain(() =>
@@ -3684,6 +3695,7 @@ public sealed class ControlTrial : ModSystem
             var state = planner.GetProperty("BotState", hidden | System.Reflection.BindingFlags.Static).GetValue(null);
             var frames = state.GetType().GetField("_execFrames");
             var player = Main.LocalPlayer;
+            player.AddBuff(BuffID.Shine, 36000, quiet: true);
             int cx = (int)(player.Center.X / 16), cy = (int)(player.Center.Y / 16);
             var cells = (from dx in Enumerable.Range(-4, 9) from dy in Enumerable.Range(-3, 5)
                          select new Point(cx + dx, cy + dy)).ToArray();
@@ -3721,6 +3733,26 @@ public sealed class ControlTrial : ModSystem
                 Check(player.controlUseItem && Math.Abs(Main.screenPosition.X + Main.mouseX - (supported.X * 16 + 8)) <= 1
                         && Math.Abs(Main.screenPosition.Y + Main.mouseY - (supported.Y * 16 + 8)) <= 1,
                     "navigator suppressed a feasible placement or aimed at the wrong location");
+                StateSpacePlanner.StopNav();
+                int npcIndex = NPC.NewNPC(player.GetSource_Misc("nav-placement-occupancy"),
+                    supported.X * 16 + 8, supported.Y * 16 + 16, NPCID.GreenSlime);
+                Check(npcIndex < Main.maxNPCs, "could not spawn placement blocker");
+                var blocker = Main.npc[npcIndex];
+                blocker.Center = new Vector2(supported.X * 16 + 8, supported.Y * 16 + 8);
+                try
+                {
+                    Check(!Collision.EmptyTile(supported.X, supported.Y, ignoreTiles: true),
+                        "native collision did not identify the blocking actor");
+                    ReplayAt(supported);
+                    Console.WriteLine($"NAV_PLACEMENT_ACTOR_SAMPLE target={supported} pressed={player.controlUseItem} fail={StateSpacePlanner.ExecFailCode}");
+                    Check(!player.controlUseItem && !StateSpacePlanner.IsActive
+                        && StateSpacePlanner.ExecFailCode == "local_edge_placement_actor_overlap",
+                        "navigator clicked an anchored tile that a blocking actor occupied");
+                }
+                finally { blocker.active = false; }
+                StateSpacePlanner.StopNav();
+                ReplayAt(supported);
+                Check(player.controlUseItem, "navigator suppressed placement after the actor moved away");
                 Console.WriteLine("STALE_NAV_PLACEMENT_PASS world_unchanged=true rejected_in_ticks=1 blocked_inputs=0 supported_inputs=1");
             }
             finally

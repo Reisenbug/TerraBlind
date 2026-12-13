@@ -1091,6 +1091,8 @@ namespace TerraBlind
                     + $"{(nearbyLanding ? "HIT nearby support" : hit ? "HIT" : $"MISS d=({dxc},{dyc})")}{(_lastPillar ? " pillar" : "")} "
                     + $"px={p.position.X:0.#},{p.position.Y:0.#} cols[{bl}..{br}] feet={feetRow} under={(under == "" ? "空" : under.Trim())}{gap}");
                 StateSpacePlanner.ReportLanding(f.Item1, f.Item2, t.Item1, t.Item2, cell.Item1, cell.Item2, hit);
+                if (!hit && StateSpacePlanner.ExecFailCode == "local_edge_placement_actor_overlap")
+                    _preferPlacementFreeEdge = true;
                 if (!hit && StateSpacePlanner.ExecFailCode is "local_edge_drift" or "local_edge_stuck" or "local_edge_placement_blocked"
                     && FightCoordinator.EvasionRevision == _lastEdgeEvasionRevision && !p.immune
                     && _lastEdgeContext == EdgeContext(p, f, t))

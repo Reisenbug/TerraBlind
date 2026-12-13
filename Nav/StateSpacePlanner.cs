@@ -4971,10 +4971,17 @@ namespace TerraBlind
                 var tile = Main.tile[x, y];
                 if (tile.HasTile && !Main.tileCut[tile.TileType]) reason = "occupied";
                 else if (!MazeWand.PlatformAnchor(x, y)) reason = "no_anchor";
-                else return false;
+                else
+                {
+                    if (Predicates.IsLava(x, y)) return false;
+                    int slot = NavCoordinator.PlatformInventorySlot(player);
+                    if (slot < 0 || ItemUseCoordinator.PlatformPlacementBlocker(player.inventory[slot], x, y) != "actor_overlap")
+                        return false;
+                    reason = "actor_overlap";
+                }
             }
             player.controlUseItem = false;
-            _execFailCode = "local_edge_placement_blocked";
+            _execFailCode = reason == "actor_overlap" ? "local_edge_placement_actor_overlap" : "local_edge_placement_blocked";
             EventLog.W(Ev.Place, $"REJECT ({x},{y}) reason={reason} before_input=true");
             _airPlace = null;
             PlaceFailed("placement_blocked");
