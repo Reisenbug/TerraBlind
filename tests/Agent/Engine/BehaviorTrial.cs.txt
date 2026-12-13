@@ -1624,9 +1624,18 @@ public sealed partial class BehaviorTrial : ModSystem
             arrival = await Call("action_query", new JsonObject { ["handle"] = handle, ["wait_ms"] = 250 });
         }
         while (arrival["status"]?.ToString() == "running");
-        var report = new JsonObject { ["before"] = before, ["after"] = after, ["arrival"] = arrival, ["original_handle"] = handle };
+        var support = await OnMain(() => new JsonObject
+        {
+            ["half_block"] = Main.tile[x, y + 1].IsHalfBlock,
+            ["foot_offset_pixels"] = Main.LocalPlayer.Bottom.Y - (y + 1) * 16f
+        });
+        var report = new JsonObject { ["before"] = before, ["after"] = after, ["arrival"] = arrival,
+            ["original_handle"] = handle, ["stand_support"] = support };
+        var stand = arrival["result"]?["arrival"];
         if (arrival["status"]?.ToString() != "completed" || arrival["attempt"]?.GetValue<int>() != 1
-            || arrival["result"]?["arrival"]?["at_target_tile"]?.GetValue<bool>() != true)
+            || arrival["handle"]?.ToString() != handle || stand?["at_requested_stand"]?.GetValue<bool>() != true
+            || (stand["at_target_tile"]?.GetValue<bool>() != true
+                && (support["half_block"]?.GetValue<bool>() != true || support["foot_offset_pixels"]?.GetValue<float>() != 8f)))
             throw new InvalidOperationException("policy refresh did not preserve the native route: " + report);
         Console.WriteLine($"LIVE_POLICY_REFRESH_PASS original_handle={handle} skill_revision=1->2 attempt=1");
         return report;

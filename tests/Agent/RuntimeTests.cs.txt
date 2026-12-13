@@ -6913,8 +6913,28 @@ static class RuntimeTests
                 && Game.LocalPlayer.itemAnimation == 3 && Game.LocalPlayer.itemTime == 8
                 && !FightCoordinator.NavigationSnapshotPending, "legacy stand approach waited for an unused native snapshot or interrupted the animation");
             Check(standResult["arrival"]?["mode"]?.ToString() == "stand"
+                && standResult["arrival"]?["check"]?.ToString() == "stand_position"
+                && standResult["arrival"]?["at_requested_stand"]?.GetValue<bool>() == true
                 && standResult["arrival"]?["at_target_tile"]?.GetValue<bool>() == true,
                 "exact standing did not expose its actual footing");
+            var standMatch = RecedingNav.StandMatchTest;
+            try
+            {
+                var standAboveFeetRow = new JsonObject { ["x"] = 12, ["y"] = 33, ["mode"] = "stand" };
+                RecedingNav.StandMatchTest = (_, x, y) => x == 12 && y == 33;
+                var supported = await Execute(AgentTools.Navigate(standAboveFeetRow, default));
+                Check(supported["done"]?.GetValue<bool>() == true
+                    && supported["arrival"]?["at_requested_stand"]?.GetValue<bool>() == true
+                    && supported["arrival"]?["feet"]?["y"]?.GetValue<int>() == 34
+                    && supported["arrival"]?["at_target_tile"]?.GetValue<bool>() == false,
+                    "valid native standing rewrote the actual feet row or lost its verification");
+                RecedingNav.StandMatchTest = (_, _, _) => false;
+                var shortStand = await Execute(AgentTools.Navigate(standAboveFeetRow, default));
+                Check(shortStand["done"]?.GetValue<bool>() == false && shortStand["status"]?.ToString() == "stopped_short"
+                    && shortStand["arrival"]?["at_requested_stand"]?.GetValue<bool>() == false,
+                    "a nearby but unverified stand advanced the workflow");
+            }
+            finally { RecedingNav.StandMatchTest = standMatch; }
             Game.LocalPlayer.itemAnimation = Game.LocalPlayer.itemTime = 0;
             var nearby = await Execute(AgentTools.Navigate(new JsonObject { ["x"] = 17, ["y"] = 34, ["mode"] = "travel" }, default));
             Check(nearby["done"]?.GetValue<bool>() == true && nearby["arrival"]?["mode"]?.ToString() == "travel"

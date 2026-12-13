@@ -6476,10 +6476,12 @@ public static partial class AgentTools
             int footX = ActExecutor.OriginCx(p), footY = ActExecutor.OriginCy(p);
             int distance = Math.Max(Math.Abs(footX - gx), Math.Abs(footY - gy));
             bool reachMode = Bool(request, "reach");
+            bool standMode = Bool(request, "stand");
+            bool standingAtTarget = standMode && RecedingNav.IsStandingAt(p, gx, gy);
             string requestedMode = Text(args, "mode");
             string mode = requestedMode.Length > 0 ? requestedMode
                 : Bool(args, "stand") ? "stand" : Bool(args, "exact") ? "mine" : "reach";
-            bool arrived = reachMode ? CanReach(p) : distance <= 6;
+            bool arrived = standMode ? standingAtTarget : reachMode ? CanReach(p) : distance <= 6;
             if (reachMode && (Bool(args, "exact") || requestedMode == "mine"))
                 result["mode_adjustment"] = "non_solid_target_use_reach_then_use_tool";
             if (Bool(result, "done") && !arrived)
@@ -6487,12 +6489,14 @@ public static partial class AgentTools
             result["arrival"] = new JsonObject
             {
                 ["mode"] = mode,
-                ["check"] = reachMode ? boost.HasValue ? "tool_reach" : "interaction_reach" : "endpoint_distance",
+                ["check"] = standMode ? "stand_position"
+                    : reachMode ? boost.HasValue ? "tool_reach" : "interaction_reach" : "endpoint_distance",
                 ["target"] = new JsonObject { ["x"] = gx, ["y"] = gy },
                 ["feet"] = new JsonObject { ["x"] = footX, ["y"] = footY },
                 ["distance_tiles"] = distance,
                 ["at_target_tile"] = distance == 0
             };
+            if (standMode) result["arrival"]["at_requested_stand"] = standingAtTarget;
             if (!Bool(result, "done") && !Bool(result, "condition_met"))
             {
                 if (!Rejected(result)) result["error"] = "navigation_incomplete";

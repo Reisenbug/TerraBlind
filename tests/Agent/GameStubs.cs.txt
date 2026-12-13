@@ -901,6 +901,9 @@ namespace TerraBlind
     public static class RecedingNav
     {
         public enum Mode { Reach, Snap, Stand, Mine }
+        internal static Func<Terraria.Player, int, int, bool> StandMatchTest =
+            (_, x, y) => x == ActExecutor.TestOriginCx && y == ActExecutor.TestOriginCy;
+        internal static bool IsStandingAt(Terraria.Player player, int x, int y) => StandMatchTest(player, x, y);
         internal static (int X, int Y, Mode Mode)? DisplayGoal => null;
         internal static (int Cells, int MiningFrames) UpcomingExcavation(Terraria.Player player) => default;
         public static bool Active;

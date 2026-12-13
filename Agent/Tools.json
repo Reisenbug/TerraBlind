@@ -280,7 +280,7 @@
     "type": "function",
     "function": {
       "name": "nav_to",
-      "description": "移动到世界格坐标。travel可直接接收长途目的地，执行器会一路规划和续接。只有必须经过的洞口或绕障位置才单独设为中转点。mine用于挖掉实心目标；interact用于箱子等右键交互；stand用于精确落脚。如果下一步要对指定格挥镐、斧或锤，用use并传tool_slot，抵达按实际工具的使用范围判定。Use travel for the full destination; the navigator plans its own segments. For a follow-up aimed pickaxe, axe, or hammer action, use mode:'use' with tool_slot to stop within that tool's native reach.",
+      "description": "移动到世界格坐标。travel可直接接收长途目的地，执行器会一路规划和续接。只有必须经过的洞口或绕障位置才单独设为中转点。mine用于挖掉实心目标；interact用于箱子等右键交互；stand用于精确落脚，以arrival.at_requested_stand核对站位，半砖上实际脚底格可能相差一行。如果下一步要对指定格挥镐、斧或锤，用use并传tool_slot，抵达按实际工具的使用范围判定。Use travel for the full destination; the navigator plans its own segments. For stand mode, check arrival.at_requested_stand. The literal feet cell may differ by one row over a half block. For a follow-up aimed pickaxe, axe, or hammer action, use mode:'use' with tool_slot to stop within that tool's native reach.",
       "parameters": {
         "type": "object",
         "properties": {
