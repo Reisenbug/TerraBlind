@@ -574,6 +574,22 @@ static class CodexTests
         Check(JsonNode.DeepEquals(AgentModelOutput.Read(folded["report_id"].ToString()), write)
             && plan["steps"][0]["script"].ToString().Length == 8000,
             "folding discarded original source or altered the script-owned plan");
+        var policyFailure = new JsonObject
+        {
+            ["trace"] = new JsonArray(), ["task_plan"] = plan.DeepClone(),
+            ["tool_counts"] = new JsonObject { ["task_policy"] = 1 },
+            ["value"] = new JsonObject { ["error"] = "tool_exception", ["tool"] = "task_policy",
+                ["detail"] = "policy revision changed", ["task_plan"] = plan.DeepClone() }
+        };
+        var compactFailure = AgentModelOutput.Project("run_script", policyFailure);
+        Check(compactFailure["value"]["detail"].ToString() == "policy revision changed"
+            && compactFailure["value"]["task_plan"]["steps"][0]["script"] == null
+            && JsonNode.DeepEquals(compactFailure["value"]["task_plan"], compactFailure["task_plan"])
+            && JsonNode.DeepEquals(AgentModelOutput.Read(compactFailure["report_id"].ToString()), policyFailure),
+            "the repeated policy failure plan still carried source or its repair evidence was lost");
+        policyFailure["value"]["task_plan"]["revision"] = 1;
+        Check(JsonNode.DeepEquals(AgentModelOutput.Project("run_script", policyFailure)["value"], policyFailure["value"]),
+            "source from a different plan revision was treated as a duplicate");
         write["tool_counts"]["get_state"] = 1;
         Check(JsonNode.DeepEquals(AgentModelOutput.Project("run_script", write)["value"], write["value"])
             && AgentModelOutput.Project("run_script", write)["task_plan"]["steps"][0]["script"] == null

@@ -316,9 +316,14 @@ internal static class AgentModelOutput
             if (events.Count == 0) wake.Remove("events");
         }
         FoldPlanSources(brief["task_plan"]);
-        if (report["tool_counts"] is JsonObject counts && counts["get_state"] == null
-            && (counts["task_plan"] != null || counts["task_plan_patch"] != null))
-            FoldPlanSources(brief["value"]);
+        if (report["tool_counts"] is JsonObject counts && counts["get_state"] == null)
+        {
+            if (counts["task_plan"] != null || counts["task_plan_patch"] != null)
+                FoldPlanSources(brief["value"]);
+            else if (brief["value"] is JsonObject returned && report["task_plan"] is JsonObject plan
+                && JsonNode.DeepEquals(returned["task_plan"], plan))
+                FoldPlanSources(returned["task_plan"]);
+        }
         if (args?["tool"]?.ToString() == "get_state" && brief["value"] is JsonObject observed
             && observed["action_tasks"] is JsonArray observedActions)
         {
