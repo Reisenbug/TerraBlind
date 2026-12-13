@@ -2780,6 +2780,7 @@ public static partial class AgentTools
             observedPlayer["minecart"] = healthPlayer.mount.Active && healthPlayer.mount.Cart;
             observedPlayer["honey_slowed"] = healthPlayer.honeyWet && !healthPlayer.ignoreWater;
             observedPlayer["potion_delay_ticks"] = Main.LocalPlayer.potionDelay;
+            AddMovementEvasion(observedPlayer);
             observedPlayer["biome_flags"] = new JsonObject { ["jungle"] = healthPlayer.ZoneJungle,
                 ["crimson"] = healthPlayer.ZoneCrimson, ["corruption"] = healthPlayer.ZoneCorrupt,
                 ["hallow"] = healthPlayer.ZoneHallow, ["dungeon"] = healthPlayer.ZoneDungeon,
@@ -2946,6 +2947,16 @@ public static partial class AgentTools
         };
     }
 
+    static void AddMovementEvasion(JsonObject player)
+    {
+        uint revision = FightCoordinator.EvasionRevision;
+        if (revision != 0)
+            player["movement_evasion"] = new JsonObject
+            {
+                ["revision"] = revision, ["active"] = FightCoordinator.OwnsEvadeInput
+            };
+    }
+
     static Task<JsonObject> ObserveAction(CancellationToken token) => NativeAgent.OnMain(() =>
     {
         var player = Main.LocalPlayer;
@@ -2988,6 +2999,7 @@ public static partial class AgentTools
             ["pos"] = new JsonObject { ["x"] = ActExecutor.OriginCx(player), ["y"] = ActExecutor.OriginCy(player) },
             ["hp"] = player.statLife, ["on_ground"] = player.velocity.Y == 0f
         };
+        if (act.Started) AddMovementEvasion(result["state"].AsObject());
         result["got"] = got; result["lost"] = lost;
         result["task_plan"] = Plan.Summary();
         if (NativeAgent.GoalState?["host_wall_elapsed_seconds"] is JsonNode elapsed)

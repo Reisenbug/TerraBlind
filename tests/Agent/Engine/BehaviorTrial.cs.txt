@@ -1353,6 +1353,30 @@ public sealed partial class BehaviorTrial : ModSystem
         if (sampleProjectiles)
             File.WriteAllText(Path.Combine(Main.SavePath, "recorded-pillar-projectiles.json"), projectileSamples.ToJsonString());
         Console.WriteLine($"RECORDED_PILLAR crossed={report["crossed"]} ticks={report["crossed_ticks"]} mined={report["mined"]} placed={report["placed"]} stop={report["stop"]}");
+        if (Environment.GetEnvironmentVariable("TB_LEDGE_EVASION_EVIDENCE") == "1")
+        {
+            var trace = result["trace"].AsArray();
+            foreach (var (action, observation) in trace.Zip(trace.Skip(1)))
+            {
+                if (action["tool"]?.ToString() != "act" || observation["tool"]?.ToString() != "get_state")
+                    continue;
+                var receipt = JsonNode.Parse(action["result"].GetValue<string>());
+                var player = JsonNode.Parse(observation["result"].GetValue<string>())["player"];
+                if (receipt["outcome"]?.ToString() != "done" || receipt["state"]?["on_ground"]?.GetValue<bool>() != true
+                    || player?["dead"]?.GetValue<bool>() != false)
+                    continue;
+                uint atCompletion = receipt["state"]?["movement_evasion"]?["revision"]?.GetValue<uint>() ?? 0;
+                uint observed = player["movement_evasion"]?["revision"]?.GetValue<uint>() ?? 0;
+                if (observed <= atCompletion)
+                    continue;
+                report["evasion_at_completion"] = atCompletion;
+                report["evasion_observed"] = observed;
+                File.WriteAllText(Path.Combine(Main.SavePath, "recorded-pillar.json"), report.ToJsonString());
+                Console.WriteLine($"LEDGE_EVASION_EVIDENCE_PASS at_completion={atCompletion} observed={observed}");
+                return;
+            }
+            throw new InvalidOperationException("later native evasion was not distinguishable from a completed landing");
+        }
         if (expectContact)
         {
             var evidence = result["value"]?["contact"];
