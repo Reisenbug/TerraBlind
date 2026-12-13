@@ -263,6 +263,39 @@ static class ScriptTests
         finally { AgentTools.Stop(); AgentTools.NewTask(); AgentTools.Plan.Reset(); AgentTools.Actions.Reset(); agent.Unload(); }
     }
 
+    static async Task ReactionFailureAttribution()
+    {
+        foreach (bool foregroundFails in new[] { false, true })
+        {
+            var programs = new JsonArray(
+                new JsonObject { ["name"] = "travel_probe", ["revision"] = 1,
+                    ["code"] = "tool('get_state'); tool('nav_to',{x:50,y:20});" },
+                new JsonObject { ["name"] = "reaction_probe", ["revision"] = 1,
+                    ["code"] = "tool('get_state'); return {handled:true};" });
+            var result = await AgentScript.Run("""
+                on('tick',()=>skill('reaction_probe',1));
+                skill('travel_probe',1);
+                """, 5, (_, _) => { }, async (name, _, token) =>
+            {
+                var reactions = AgentScript.CurrentReactions.Value;
+                if (name == "get_state")
+                    return foregroundFails != reactions.Handling
+                        ? "{\"error\":\"observation_failed\"}" : "{}";
+                await reactions.Dispatch(new JsonObject { ["kind"] = "tick" }, token);
+                return "{\"done\":true}";
+            }, _ => Task.CompletedTask, default, programs: programs);
+            var calls = result["skill_calls"].AsArray();
+            var reaction = result["reactions"].AsArray().Single();
+            Check(result["ok"].GetValue<bool>() != foregroundFails
+                && (result["failure"] != null) == foregroundFails
+                && (calls[0]["last_failure"] != null) == foregroundFails
+                && (calls[1]["last_failure"] != null) != foregroundFails
+                && (reaction["last_execution"]?["failure"] != null) != foregroundFails,
+                "foreground and reaction recorded each other's failures: " + result);
+        }
+        Console.WriteLine("PASS: reaction tool failure stays with its own execution and skill");
+    }
+
     static async Task TaskDropDetour()
     {
         int pickups = 0;
@@ -4343,6 +4376,7 @@ static class ScriptTests
         await TestDecisionTravel();
         await TestJointDecision();
         await TestTacticalReactions();
+        await ReactionFailureAttribution();
         await ConcurrentPolicyContext();
         await BoundedCollectUse();
         TestMovementExposure();

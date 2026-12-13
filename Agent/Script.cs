@@ -614,7 +614,7 @@ public static class AgentScript
         bool inputEffects = false;
         Exception hostFailure = null;
         JsonObject wake = null;
-        JsonObject lastFailure = null;
+        JsonObject lastFailure = null, handlerFailure = null;
         string intentOwner = Guid.NewGuid().ToString("N");
         var intentDisplay = intentDisplays.Current;
         bool observingIntent = false;
@@ -689,11 +689,12 @@ public static class AgentScript
                     if (value)
                     {
                         handlerCalls = handlerSkillCalls = 0; reactionCount++;
+                        handlerFailure = null;
                         handlerProgress = new ScriptProgress(); handlerProgress.Begin();
                     }
                     else if (handlerProgress != null)
                     {
-                        handlerProgress.End(new JsonObject { ["value"] = JsonNode.Parse(facts) });
+                        handlerProgress.End(new JsonObject { ["value"] = JsonNode.Parse(facts), ["failure"] = handlerFailure });
                         reactionReports.Enqueue(handlerProgress.Summary());
                         if (reactionReports.Count > 8) reactionReports.Dequeue();
                         handlerProgress = null;
@@ -718,14 +719,16 @@ public static class AgentScript
                     if (observingIntent && (!PreparationOnly("tool(" + JsonValue.Create(name).ToJsonString() + ",{});")
                         || name == "game_api" || name == "script_program" && args["operation"]?.ToString() is not ("get" or "list" or "example")))
                         throw new InvalidOperationException("intent observation and verification callbacks are read-only: " + name);
+                    bool handling = reactions.Handling;
+                    ref JsonObject failure = ref (handling ? ref handlerFailure : ref lastFailure);
                     try { validate(name, args); }
                     catch (ArgumentException error)
                     {
                         var validationFailure = new JsonObject { ["tool"] = name, ["args"] = args.DeepClone(),
                             ["evidence"] = new JsonObject { ["error"] = "invalid_tool_arguments", ["detail"] = error.Message,
                                 ["executed"] = false, ["tool_schema"] = (error.Data["tool_schema"] as JsonNode)?.DeepClone() } };
-                        if (lastFailure == null) lastFailure = validationFailure;
-                        else lastFailure["validation_failure"] = validationFailure;
+                        if (failure == null) failure = validationFailure;
+                        else failure["validation_failure"] = validationFailure;
                         throw;
                     }
                     if ((reactions.Handling ? handlerCalls++ : mainCalls++) >= 100)
@@ -775,13 +778,14 @@ public static class AgentScript
                             foreach (string field in new[] { "error", "detail", "outcome", "accepted", "done", "status", "reason", "state", "pos", "arrival", "progress_idle_seconds", "stationary_seconds", "distance_pixels", "best_distance_pixels", "route_cost", "best_route_cost", "movement_trace", "active_handle", "name_candidates", "requested_name", "targets", "source_rules", "source_error", "last_result", "navigation", "contact_escape", "trap_tiles", "recovery_skill", "placed", "wanted" })
                                 if (toolResult[field] != null) facts[field] = toolResult[field].DeepClone();
                             if (toolResult["cells"] is JsonArray cells && cells.Count > 0) facts["last_cell"] = cells[^1]?.DeepClone();
-                            lastFailure = new JsonObject { ["tool"] = name, ["args"] = args.DeepClone(), ["evidence"] = facts };
-                            foreach (var call in skillCalls.Where(call => call["status"]?.ToString() == "running"))
+                            failure = new JsonObject { ["tool"] = name, ["args"] = args.DeepClone(), ["evidence"] = facts };
+                            foreach (var call in skillCalls.Where(call => call["status"]?.ToString() == "running"
+                                && call["reaction"].GetValue<bool>() == handling))
                                 call["last_failure"] = new JsonObject { ["tool"] = name, ["error"] = toolResult["error"]?.DeepClone(),
                                     ["reason"] = toolResult["reason"]?.DeepClone(), ["outcome"] = toolResult["outcome"]?.DeepClone() };
                         }
-                        else if (lastFailure?["tool"]?.ToString() == name
-                            && (name != "action_control" || JsonNode.DeepEquals(lastFailure["args"], args))) lastFailure = null;
+                        else if (failure?["tool"]?.ToString() == name
+                            && (name != "action_control" || JsonNode.DeepEquals(failure["args"], args))) failure = null;
                     }
                     if (name == "decision_point" && toolResult?["continue_script"]?.GetValue<bool>() != true
                         || toolResult?["host_yield"]?.GetValue<bool>() == true)
