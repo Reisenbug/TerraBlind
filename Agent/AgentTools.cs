@@ -5631,6 +5631,7 @@ public static partial class AgentTools
                 var dig = new HashSet<(int, int)>();
                 var digOrder = new List<(int, int)>();
                 string reason = null;
+                JsonObject obstruction = null;
                 var waypoints = new JsonArray();
                 var spine = new List<(int x, int y)>();
                 bool reached = false;
@@ -5642,12 +5643,20 @@ public static partial class AgentTools
                     int arrivalY = BlocksBody(x, y) && !BlocksBody(x, y - 1)
                         && !BlocksBody(x, y - 2) && !BlocksBody(x, y - 3) ? y - 1 : y;
                     int beforeDig = digOrder.Count;
-                    for (int dy = 0; dy < 3; dy++)
-                    for (int dx = -1; dx <= 1; dx++)
+                    for (int dy = 0; dy < 3 && reason == null; dy++)
+                    for (int dx = -1; dx <= 1 && reason == null; dx++)
                     {
                         int bodyY = arrivalY - dy;
-                        if (TerrainInspection.UndergroundDesertWall(x + dx, bodyY)) reason = "underground_desert";
-                        if (dx == 0 && BlocksBody(x, bodyY) && dig.Add((x, bodyY))) digOrder.Add((x, bodyY));
+                        if (TerrainInspection.UndergroundDesertWall(x + dx, bodyY)) { reason = "underground_desert"; continue; }
+                        if (dx != 0 || !BlocksBody(x, bodyY) || dig.Contains((x, bodyY))) continue;
+                        if (DigTable.NominalMineFrames(x, bodyY, miningTool.power, miningTool.swingFrames) >= DigTable.Unmineable)
+                        {
+                            reason = "unmineable_excavation";
+                            obstruction = new JsonObject { ["x"] = x, ["y"] = bodyY, ["type"] = Main.tile[x, bodyY].TileType };
+                            continue;
+                        }
+                        dig.Add((x, bodyY));
+                        digOrder.Add((x, bodyY));
                     }
                     if (reason != null || dig.Count > 8)
                     {
@@ -5676,6 +5685,7 @@ public static partial class AgentTools
                     ["approach_tiles"] = approach, ["depth_target"] = targetDepth,
                     ["score"] = approachCost + index * 3 + digFrames, ["nominal_dig_frames"] = digFrames,
                     ["waypoints"] = waypoints };
+                if (reason == "unmineable_excavation") findingsForRoute["obstruction"] = obstruction;
                 if (reason == null) AddEarlyResourceStops(findingsForRoute, spine);
                 findings.Add(findingsForRoute);
             }

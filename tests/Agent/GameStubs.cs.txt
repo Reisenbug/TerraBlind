@@ -780,8 +780,9 @@ namespace TerraBlind
     public static class DigTable
     {
         public const int Unmineable = 100000;
+        public static Func<int, int, int> TestFrames;
         public static int CostFrames(int x, int y) => 1;
-        public static int NominalMineFrames(int x, int y, int power, float swingFrames) => CostFrames(x, y);
+        public static int NominalMineFrames(int x, int y, int power, float swingFrames) => TestFrames?.Invoke(x, y) ?? CostFrames(x, y);
     }
     public static class Shop
     {

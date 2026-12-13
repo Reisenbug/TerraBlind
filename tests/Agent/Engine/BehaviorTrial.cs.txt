@@ -8345,6 +8345,17 @@ public sealed partial class BehaviorTrial : ModSystem
             Console.WriteLine($"HOSTED_QUEEN_START seed={Main.ActiveWorldFileData.SeedText} bot={bot.whoAmI} bot_start={bot.position} human={human.whoAmI} human_start={human.position} model={Config.I.AgentCodexModel} resumed={resumed}");
             return (Bot: bot, Human: human, HumanStart: human.position, Resumed: resumed);
         });
+        if (Environment.GetEnvironmentVariable("TB_HOSTED_SURFACE_DESCENT_CHECK") == "1")
+        {
+            var route = await Call("early_descent", new JsonObject { ["biome"] = "jungle" });
+            File.WriteAllText(Path.Combine(Main.SavePath, "hosted-surface-descent.json"), route.ToJsonString());
+            var candidate = route["candidates"]?.AsArray().Single();
+            if (route["found"]?.GetValue<bool>() != false
+                || candidate?["reason"]?.ToString() != "unmineable_excavation" || candidate["obstruction"] == null)
+                throw new Exception("Expected the isolated jungle entrance to expose its blocking tile: " + route);
+            Console.WriteLine("HOSTED_SURFACE_DESCENT_PASS " + candidate["obstruction"].ToJsonString());
+            return;
+        }
         if (Environment.GetEnvironmentVariable("TB_HOSTED_LOCAL_DESCENT") is { } localDescent)
         {
             var coordinates = localDescent.Split(',');

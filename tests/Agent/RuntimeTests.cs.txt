@@ -512,8 +512,18 @@ static class RuntimeTests
                 Check(blocked["found"].GetValue<bool>() == false
                     && blocked["candidates"][0]["reason"].ToString() == "surface_excavation",
                     "a continuous solid shaft was accepted as a walkable slope");
+                DigTable.TestFrames = (x, y) => x == 90 && y == 50 ? DigTable.Unmineable : 1;
+                var impenetrable = await Call("early_descent", new JsonObject { ["biome"] = "jungle" });
+                Check(impenetrable["found"].GetValue<bool>() == false
+                    && impenetrable["candidates"][0]["reason"]?.ToString() == "unmineable_excavation"
+                    && impenetrable["candidates"][0]["obstruction"]?["y"]?.GetValue<int>() == 50,
+                    "a route through an unmineable tile was priced as an actionable entrance");
             }
-            finally { foreach (var (point, tile) in savedTiles) Game.tile[point.x, point.y] = tile; }
+            finally
+            {
+                DigTable.TestFrames = null;
+                foreach (var (point, tile) in savedTiles) Game.tile[point.x, point.y] = tile;
+            }
 
             await TestIdleAction();
             await TestGatherIdleRecovery();
