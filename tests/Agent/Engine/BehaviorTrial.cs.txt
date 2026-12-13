@@ -2068,6 +2068,7 @@ public sealed partial class BehaviorTrial : ModSystem
         if (Environment.GetEnvironmentVariable("TB_COVER_PROBE") == "1") { await CoverTrial(); return; }
         if (Environment.GetEnvironmentVariable("TB_CRAFT_BATCH_PROBE") == "1") { await CraftBatchTrial(); return; }
         if (Environment.GetEnvironmentVariable("TB_FALL_CATCH_PROBE") == "1") { await FallCatchTrial(); return; }
+        if (Environment.GetEnvironmentVariable("TB_NATURAL_FALL_REPLAY") == "1") { await NaturalFallReplay(); return; }
         if (Environment.GetEnvironmentVariable("TB_FALL_PLACEMENT_PROBE") == "1") { await FallPlacementTrial(); return; }
         if (Environment.GetEnvironmentVariable("TB_CONSUMABLE_HANDOFF_PROBE") == "1") { await ConsumableHandoffTrial(); return; }
         if (Environment.GetEnvironmentVariable("TB_DESERT_CONTACT_PROBE") == "1") { await DesertContactTrial(); return; }
@@ -5290,6 +5291,93 @@ public sealed partial class BehaviorTrial : ModSystem
             || Math.Abs(report["arrow"]["x"].GetValue<float>() - report["arrow"]["wall_x"].GetValue<int>()) > 32)
             throw new Exception("native cover failed; inspect " + Path.Combine(Main.SavePath, "cover-native.json"));
         Console.WriteLine($"COVER_NATIVE_PASS cells=4 live_jev={!scriptedCover} protected_until_action_end=true slow_model_calls=0");
+    }
+
+    async Task NaturalFallReplay()
+    {
+        bool fromApproach = Environment.GetEnvironmentVariable("TB_FALL_REPLAY_APPROACH") == "1";
+        var frames = new JsonArray();
+        var itemChecks = new JsonArray();
+        void ObserveItemCheck(On_Player.orig_ItemCheck original, Player player)
+        {
+            if (player != HostedBot.Player || player.HeldItem.type != ItemID.WoodPlatform || !player.controlUseItem)
+            {
+                original(player);
+                return;
+            }
+            var sample = new JsonObject
+            {
+                ["tick"] = Main.GameUpdateCount, ["release"] = player.releaseUseItem,
+                ["delay"] = player.delayUseItem, ["interface"] = player.mouseInterface, ["no_items"] = player.noItems,
+                ["animation"] = player.itemAnimation, ["reuse_delay"] = player.reuseDelay,
+                ["target_x"] = Player.tileTargetX, ["target_y"] = Player.tileTargetY
+            };
+            original(player);
+            sample["after_animation"] = player.itemAnimation;
+            sample["after_release"] = player.releaseUseItem;
+            itemChecks.Add(sample);
+        }
+        var finishedReplay = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await OnMain(() =>
+        {
+            NativeAgent.Stop(); Halt.All(); Manual.On = false;
+            Concessions.Enabled = Combat.Enabled = Dodge.Enabled = false;
+            Main.playerInventory = false;
+            On_Player.ItemCheck += ObserveItemCheck;
+            Main.FrameSkipMode = Terraria.Enums.FrameSkipMode.On;
+            Lighting.Mode = Terraria.Graphics.Light.LightMode.Retro;
+            PathVisSystem.Enabled = PathVisSystem.ShowPlanner = true;
+            if (!HostedBot.Create() || Main.ActiveWorldFileData.SeedText != "1595678684")
+                throw new InvalidOperationException("fall replay requires the original acceptance world and a new hosted Bot");
+            var bot = HostedBot.Player;
+            HostedBot.TogglePilot();
+            var actor = typeof(HostedBot).GetMethod("RunAsActor", HiddenStatic, null,
+                new[] { typeof(Player), typeof(Action) }, null);
+            actor.Invoke(null, new object[] { bot, (Action)(() =>
+            {
+                var start = fromApproach ? new Vector2(28468.902f, 5774f) : new Vector2(28294.06f, 6058f);
+                if (Collision.SolidCollision(start, bot.width, bot.height))
+                    throw new InvalidOperationException("recorded fall origin changed");
+                bot.inventory[3] = new Item(ItemID.Wood, 9971);
+                bot.inventory[4] = new Item(ItemID.WoodPlatform, 150);
+                bot.position = start;
+                bot.velocity = fromApproach ? Vector2.Zero : new Vector2(-1.56f, 1.6f);
+                bot.fallStart = bot.fallStart2 = fromApproach ? (int)(start.Y / 16f) : 378;
+                bot.statLife = 100;
+                bot.releaseUseItem = false;
+                bot.AddBuff(BuffID.Shine, 36000, quiet: true);
+                if (!fromApproach) RecedingNav.Start(1767, 394, RecedingNav.Mode.Stand);
+            }) });
+            sampleAirPocket = () =>
+            {
+                var first = Main.tile[1769, 382];
+                var second = Main.tile[1768, 386];
+                frames.Add(new JsonObject
+                {
+                    ["x"] = bot.position.X, ["y"] = bot.position.Y, ["vx"] = bot.velocity.X, ["vy"] = bot.velocity.Y,
+                    ["hp"] = bot.statLife, ["dead"] = bot.dead, ["held"] = bot.HeldItem.type,
+                    ["platforms"] = bot.inventory[4].stack, ["release_use"] = bot.releaseUseItem,
+                    ["use"] = bot.controlUseItem, ["animation"] = bot.itemAnimation, ["item_time"] = bot.itemTime,
+                    ["first_tile"] = first.HasTile ? first.TileType : -1, ["first_wall"] = first.WallType,
+                    ["second_tile"] = second.HasTile ? second.TileType : -1, ["second_wall"] = second.WallType
+                });
+                if (bot.dead || frames.Count >= (fromApproach ? 300 : 90)) finishedReplay.TrySetResult(true);
+            };
+            return true;
+        });
+        var navigation = fromApproach
+            ? Call("nav_to", new JsonObject { ["x"] = 1767, ["y"] = 394, ["open_only"] = true, ["avoid_pressure_plates"] = true })
+            : null;
+        await finishedReplay.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        await OnMain(() => { sampleAirPocket = null; On_Player.ItemCheck -= ObserveItemCheck; return true; });
+        var report = new JsonObject { ["frames"] = frames, ["item_checks"] = itemChecks,
+            ["navigation"] = navigation?.IsCompletedSuccessfully == true ? navigation.Result : null };
+        File.WriteAllText(Path.Combine(Main.SavePath, "natural-fall-replay.json"), report.ToJsonString());
+        if (frames.Any(frame => frame["dead"].GetValue<bool>())
+            || !frames.Any(frame => frame["first_tile"].GetValue<int>() == TileID.Platforms
+                || frame["second_tile"].GetValue<int>() == TileID.Platforms))
+            throw new InvalidOperationException("Bot did not place a catch platform and survive the recorded fall");
+        Console.WriteLine($"NATURAL_FALL_REPLAY frames={frames.Count} end={frames[^1].ToJsonString()}");
     }
 
     async Task FallCatchTrial()

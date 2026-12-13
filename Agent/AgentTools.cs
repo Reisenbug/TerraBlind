@@ -5974,8 +5974,8 @@ public static partial class AgentTools
     {
         var request = args.DeepClone().AsObject();
         request["mode"] = "stand";
-        string rule = await NativeAgent.OnMain(() => Control.Deny(new[] { ControlBehavior.Mining, ControlBehavior.Placement },
-            ControlLifetime.Task, null, "Follow dry open terrain", (0, 0, Main.maxTilesX, Main.maxTilesY)), token);
+        string rule = await NativeAgent.OnMain(() => Control.DenyRouteEdits(new[] { ControlBehavior.Mining, ControlBehavior.Placement },
+            "Follow dry open terrain", (0, 0, Main.maxTilesX, Main.maxTilesY)), token);
         try { return await Navigate(request, token, openTreasureRoute: true, dryField: true); }
         finally { await NativeAgent.OnMain(() => { if (Control.Contains(rule)) Control.Release(rule); return true; }, default); }
     }
@@ -5989,8 +5989,8 @@ public static partial class AgentTools
         {
             if (excavation) return await Navigate(args, token, seconds: seconds, interruption: interruption,
                 dryField: dryField, surveyField: surveyField);
-            string rule = await NativeAgent.OnMain(() => Control.Deny(restrictions, ControlLifetime.Task,
-                null, "Use open terrain to approach treasure", (0, 0, Main.maxTilesX, Main.maxTilesY)), token);
+            string rule = await NativeAgent.OnMain(() => Control.DenyRouteEdits(restrictions,
+                "Use open terrain to approach treasure", (0, 0, Main.maxTilesX, Main.maxTilesY)), token);
             try { return await Navigate(args, token, seconds: local ? 3 : seconds, interruption: interruption, openTreasureRoute: true); }
             finally { await NativeAgent.OnMain(() => { if (Control.Contains(rule)) Control.Release(rule); return true; }, default); }
         }

@@ -147,6 +147,18 @@ static class ControlTests
             "local mining veto blocked unrelated actions or adjacent cells");
         policy.BeginTask();
         Check(policy.CheckAt(ControlBehavior.Mining, 23, 37) == null, "local task veto leaked into new task");
+        string route = policy.DenyRouteEdits(new[] { ControlBehavior.Mining, ControlBehavior.Placement },
+            "open terrain", (0, 0, 100, 100));
+        Check(policy.CheckAt(ControlBehavior.Placement, 23, 37)?["rule"].ToString() == route
+            && policy.CheckAt(ControlBehavior.Placement, 23, 37, survivalPlacement: true) == null
+            && policy.CheckAt(ControlBehavior.Mining, 23, 37, survivalPlacement: true)?["rule"].ToString() == route,
+            "route policy must only exempt survival placement");
+        string protectedRegion = policy.Deny(new[] { ControlBehavior.Placement }, ControlLifetime.Persistent, null,
+            "protect building", (20, 30, 10, 10));
+        Check(policy.CheckAt(ControlBehavior.Placement, 23, 37, survivalPlacement: true)?["rule"].ToString() == protectedRegion,
+            "survival placement bypassed explicit region protection");
+        policy.Release(protectedRegion);
+        policy.Release(route);
         string arena = policy.Deny(new[] { ControlBehavior.Navigation, ControlBehavior.Dodge }, ControlLifetime.Task, null,
             "stay in measured arena", (20, 30, 40, 20), outside: true);
         Check(!policy.ForbiddenAt(ControlBehavior.Navigation, 20, 30)

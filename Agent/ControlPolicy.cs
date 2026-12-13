@@ -20,6 +20,7 @@ public sealed class AgentControlPolicy
         public ControlBehavior[] Behaviors;
         public bool Ready;
         public bool Outside;
+        public bool RouteTerrainOnly;
         public (int X, int Y, int Width, int Height)? Region;
     }
 
@@ -80,6 +81,14 @@ public sealed class AgentControlPolicy
 
     public string Deny(IEnumerable<ControlBehavior> behaviors, ControlLifetime lifetime, string action, string reason,
         (int X, int Y, int Width, int Height)? region = null, bool outside = false)
+        => AddDeny(behaviors, lifetime, action, reason, region, outside, routeTerrainOnly: false);
+
+    internal string DenyRouteEdits(IEnumerable<ControlBehavior> behaviors, string reason,
+        (int X, int Y, int Width, int Height) region)
+        => AddDeny(behaviors, ControlLifetime.Task, null, reason, region, outside: false, routeTerrainOnly: true);
+
+    string AddDeny(IEnumerable<ControlBehavior> behaviors, ControlLifetime lifetime, string action, string reason,
+        (int X, int Y, int Width, int Height)? region, bool outside, bool routeTerrainOnly)
     {
         Validate(lifetime, action, reason);
         var values = behaviors.Distinct().ToArray();
@@ -92,7 +101,8 @@ public sealed class AgentControlPolicy
         if (region != null && values.Any(value => value is not (ControlBehavior.Mining or ControlBehavior.Placement or ControlBehavior.Navigation)
             && !(outside && value == ControlBehavior.Dodge)))
             throw new ArgumentException("区域禁令只支持navigation/mining/placement。");
-        return Add(new Rule { Behaviors = values, Lifetime = lifetime, Action = action, Reason = reason, Region = region, Outside = outside });
+        return Add(new Rule { Behaviors = values, Lifetime = lifetime, Action = action, Reason = reason,
+            Region = region, Outside = outside, RouteTerrainOnly = routeTerrainOnly });
     }
 
     string Add(Rule rule)
@@ -128,12 +138,16 @@ public sealed class AgentControlPolicy
     }
 
     public JsonObject CheckAt(ControlBehavior behavior, int x, int y)
+        => CheckAt(behavior, x, y, survivalPlacement: false);
+
+    internal JsonObject CheckAt(ControlBehavior behavior, int x, int y, bool survivalPlacement)
     {
         if (ProtectsHousing(behavior) && InHousing(x, y))
             return new JsonObject { ["error"] = "housing_protected", ["x"] = x, ["y"] = y,
                 ["behavior"] = behavior.ToString().ToLowerInvariant() };
         foreach (var rule in spatialRules)
             if (rule.Region is { } area && rule.Behaviors?.Contains(behavior) == true
+                && !(survivalPlacement && rule.RouteTerrainOnly && behavior == ControlBehavior.Placement)
                 && rule.Outside != (x >= area.X && y >= area.Y && x < (long)area.X + area.Width && y < (long)area.Y + area.Height))
             {
                 var denied = Denied(rule, "region_forbidden", behavior);

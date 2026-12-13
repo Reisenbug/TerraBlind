@@ -44,6 +44,10 @@ public static class NavigationSurvival
     static ref ulong nextFallCatchSearch => ref BotState.nextFallCatchSearch;
     public static int Interventions { get => BotState.Interventions; private set => BotState.Interventions = value; }
 
+    internal static bool OwnsPlacement(Player player, Item item, int x, int y)
+        => holdingPlacement && heldSlot == player.selectedItem && heldType == item.type
+            && webTarget.X == x && webTarget.Y == y;
+
     public static void Reset(Player player)
     {
         if (stashedSlot >= 0 && (player.inventory[heldSlot].type == heldType || player.inventory[heldSlot].IsAir))
@@ -169,7 +173,9 @@ public static class NavigationSurvival
         if (heldSlot >= 0 && holdingPlacement && (heldType == ItemID.Cobweb
             ? player.position.Y >= (webTarget.Y + 1) * 16 : player.Bottom.Y > webTarget.Y * 16))
         {
-            DiagLog.Write($"[survival-placement] outcome=missed target=({webTarget.X},{webTarget.Y}) pos=({player.position.X:0.##},{player.position.Y:0.##}) vx={player.velocity.X:0.##} vy={player.velocity.Y:0.##}");
+            var cell = Main.tile[webTarget.X, webTarget.Y];
+            var item = player.inventory[heldSlot];
+            DiagLog.Write($"[survival-placement] outcome=missed target=({webTarget.X},{webTarget.Y}) tile={(cell.HasTile ? cell.TileType : -1)} item={heldType} slot={heldSlot} selected={player.selectedItem} remaining={(item.type == heldType ? item.stack : 0)} release={player.releaseUseItem} animation={player.itemAnimation} item_time={player.itemTime} pos=({player.position.X:0.##},{player.position.Y:0.##}) vx={player.velocity.X:0.##} vy={player.velocity.Y:0.##}");
             Reset(player);
         }
         if (heldSlot >= 0)
@@ -479,7 +485,10 @@ public static class NavigationSurvival
         Interventions++;
         RecedingNav.InterruptForSurvival();
         ClearControls(player);
-        DiagLog.Write($"[survival] action={action} pos=({player.position.X:0.##},{player.position.Y:0.##}) vx={player.velocity.X:0.##} vy={player.velocity.Y:0.##} fall_start={player.fallStart} target=({webTarget.X},{webTarget.Y})");
+        string input = holdingPlacement
+            ? $" item={heldType} slot={heldSlot} selected={player.selectedItem} remaining={player.inventory[heldSlot].stack} release={player.releaseUseItem} animation={player.itemAnimation} item_time={player.itemTime}"
+            : "";
+        DiagLog.Write($"[survival] action={action} pos=({player.position.X:0.##},{player.position.Y:0.##}) vx={player.velocity.X:0.##} vy={player.velocity.Y:0.##} fall_start={player.fallStart} target=({webTarget.X},{webTarget.Y}){input}");
     }
 
     static void HoldItem(Player player, int slot)
