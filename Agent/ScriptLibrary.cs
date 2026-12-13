@@ -747,6 +747,7 @@ public sealed class ScriptLibrary
             on('tick',event=>{
               const action=event.execution, currentTool=action?.tool, traveling=currentTool==='nav_to';
               const c=tool('combat_assess',{radius:15,...(traveling&&!event.exploration_opportunities?{passing_chests:true}:{})}),p=c.player;
+              const objective=()=>event.goal?.objective??tool('get_state',{fields:['codex_goal']}).codex_goal?.native?.objective;
               let agentReview=null;
               const handled=()=>({handled:true,agent_review:agentReview});
               if(['nav_to','idle','fight'].includes(currentTool)&&!c.boss_present
@@ -864,8 +865,7 @@ public sealed class ScriptLibrary
               }
               if(!c.boss_present&&c.targets?.some(n=>n.attackable&&n.contact_damage>0
                   &&n.weapons?.some(w=>w.slot>=10&&w.has_ammo&&w.mana_available))){
-                const objective=tool('get_state',{fields:['codex_goal']}).codex_goal?.native?.objective;
-                const loadout=skill('combat_loadout',programs.combat_loadout.revision,{combat:c,instruction:objective,last_request:loadoutRequest});
+                const loadout=skill('combat_loadout',programs.combat_loadout.revision,{combat:c,instruction:objective(),last_request:loadoutRequest});
                 loadoutRequest=loadout.request_id??loadoutRequest;
               }
               let destination=traveling?action.args:null;
@@ -903,11 +903,10 @@ public sealed class ScriptLibrary
                 if(movementProgramName!==selectedProgram){
                   movementProgramName=selectedProgram;movementRequest=null;movementIntent=null;
                 }
-                const goal=tool('get_state',{fields:['codex_goal']}).codex_goal;
                 const intent=skill(selectedProgram,programs[selectedProgram].revision,{context:movementContext+':'+(idle?'idle:':'route:')+destination.x+':'+destination.y,
                   destination,execution:action,allow_cover:!construction,allow_navigation:feedbackNavigation,
                   recover_in_shelter:true,
-                  instruction:goal?.native?.objective??'Continue the current task while staying alive.',last_request:movementRequest,intent:movementIntent});
+                  instruction:objective()??'Continue the current task while staying alive.',last_request:movementRequest,intent:movementIntent});
                 movementRequest=intent.request_id??movementRequest;
                 movementIntent=intent.intent??null;
                 agentReview=intent.agent_review??null;

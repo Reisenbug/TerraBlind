@@ -421,7 +421,8 @@ static class ScriptTests
                             phase = i;
                             if (scenario == "idle_after_place" && i == 1) combat["player"]["pos"]["x"] = 320;
                             var reaction = await AgentScript.CurrentReactions.Value.Dispatch(new JsonObject {
-                            ["goal"] = progress ? new JsonObject { ["status"] = "active", ["objective"] = "finish within 25 minutes", ["elapsed_seconds"] = 900 } : null,
+                            ["goal"] = progress ? new JsonObject { ["status"] = "active", ["objective"] = "finish within 25 minutes", ["elapsed_seconds"] = 900 }
+                                : scenario == "navigation" ? new JsonObject { ["objective"] = "reach the cave" } : null,
                             ["kind"] = "tick", ["execution"] = new JsonObject { ["tool"] = scenario == "gather_scan" ? "gather" : scenario == "idle_after_place" && i == 1 ? "place_at" : scenario == "fight" ? "fight" : idle || scenario == "progress_stalled" ? "idle" : "nav_to",
                                 ["phase"] = scenario == "gather_scan" ? "observe_sources" : null,
                                 ["args"] = new JsonObject { ["x"] = 50, ["y"] = 20 } } }, token);
@@ -439,6 +440,9 @@ static class ScriptTests
                     }
                     if (name == "get_state" && args["fields"]?.AsArray().Any(field => field.ToString() == "healing_items") == true)
                         return """{"player":{"potion_delay_ticks":0},"healing_items":[]}""";
+                    if (name == "get_state" && scenario == "navigation" && args["fields"] is JsonArray fields
+                        && fields.Count == 1 && fields[0]?.ToString() == "codex_goal")
+                        throw new Exception("combat re-read the goal already supplied with its navigation event");
                     if (name == "get_state") return progress ? """
                         {"codex_goal":{"native":{"status":"active","objective":"finish within 25 minutes"},"host_wall_elapsed_seconds":900},
                          "task_plan":{"status":"active","revision":2,"current_step":"prepare","ready_steps":["prepare","resupply"],"steps":[{"id":"prepare","conditions":[{"kind":"position","x":10,"y":20}]}]},
