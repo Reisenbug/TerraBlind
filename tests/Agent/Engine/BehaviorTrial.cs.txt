@@ -8897,6 +8897,41 @@ public sealed partial class BehaviorTrial : ModSystem
             Console.WriteLine($"HOSTED_QUEEN_SETUP_PASS pilot=true bot_inventory=true shine=true human_inventory=false breath_hud_actor={setup.Bot.whoAmI} breath={displayedBotBreath}/{setup.Bot.breathMax}");
             return;
         }
+        if (Environment.GetEnvironmentVariable("TB_ATTACK_TILE_PROTECTION") == "1")
+        {
+            await OnMain(() =>
+            {
+                const int x = 3002, y = 377;
+                var bot = setup.Bot;
+                bool Present() => Main.tile[x, y].TileType == TileID.Larva && Main.tile[x, y].HasUnactuatedTile;
+                if (Main.ActiveWorldFileData.SeedText != "1664305935" || !Present())
+                    throw new Exception("attack tile protection requires the original larva");
+                var runAs = typeof(HostedBot).GetMethod("RunAsActor", HiddenStatic, null,
+                    new[] { typeof(Player), typeof(Action) }, null).CreateDelegate<Action<Player, Action>>();
+                var control = typeof(AgentTools).GetProperty("Control", HiddenStatic);
+                var projectileCut = typeof(Projectile).GetMethod("CutTilesAt", System.Reflection.BindingFlags.Instance
+                    | System.Reflection.BindingFlags.NonPublic);
+                runAs(bot, () =>
+                {
+                    var policy = (AgentControlPolicy)control.GetValue(null);
+                    int type = new Item(ItemID.BladeofGrass).shoot;
+                    var projectile = new Projectile();
+                    projectile.SetDefaults(type);
+                    projectile.owner = bot.whoAmI;
+                    void Sweep() => projectileCut.Invoke(projectile, new object[] { new Vector2(x * 16, y * 16), 48, 48 });
+                    string rule = policy.Deny(new[] { ControlBehavior.Mining }, ControlLifetime.Task, null,
+                        "Protect a world trigger outside the chosen fight", (x, y, 3, 3));
+                    Sweep();
+                    if (!Present() || NPC.AnyNPCs(NPCID.QueenBee)) throw new Exception("protected object broke during weapon cut");
+                    policy.Release(rule);
+                    Sweep();
+                    if (Present() || !NPC.AnyNPCs(NPCID.QueenBee)) throw new Exception("ordinary weapon cut was suppressed");
+                    Console.WriteLine("ATTACK_TILE_PROTECTION_PASS protected_intact=true released_triggered=true");
+                });
+                return true;
+            });
+            return;
+        }
         if (Environment.GetEnvironmentVariable("TB_VERIFY_BOSS_ARENA") == "1")
         {
             var bot = setup.Bot;

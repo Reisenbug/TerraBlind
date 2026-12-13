@@ -9,6 +9,7 @@ using MonoMod.Cil;
 using ReLogic.Utilities;
 using Terraria;
 using Terraria.Audio;
+using Terraria.Enums;
 using Terraria.ID;
 using Terraria.ModLoader;
 using Terraria.ModLoader.Default;
@@ -81,6 +82,7 @@ public sealed class HostedBot : ModSystem
         On_Player.Update += UpdateBot;
         On_Player.Hurt_HurtInfo_bool += ResolveHostedPvpHit;
         On_WorldGen.saveToonWhilePlaying += SaveHumanPlayer;
+        On_WorldGen.CanCutTile += CheckHostedAttackTileCut;
         On_Projectile.Update += UpdateProjectile;
         On_Projectile.Damage += RestoreProjectileActor;
         IL_Projectile.Damage += IncludeHostedProjectileTargets;
@@ -101,6 +103,7 @@ public sealed class HostedBot : ModSystem
             On_Player.Update -= UpdateBot;
             On_Player.Hurt_HurtInfo_bool -= ResolveHostedPvpHit;
             On_WorldGen.saveToonWhilePlaying -= SaveHumanPlayer;
+            On_WorldGen.CanCutTile -= CheckHostedAttackTileCut;
             On_Projectile.Update -= UpdateProjectile;
             On_Projectile.Damage -= RestoreProjectileActor;
             IL_Projectile.Damage -= IncludeHostedProjectileTargets;
@@ -397,6 +400,13 @@ public sealed class HostedBot : ModSystem
     {
         // A hosted actor is saved with the world; this routine writes the human's .plr.
         if (!IsActor) original();
+    }
+
+    static bool CheckHostedAttackTileCut(On_WorldGen.orig_CanCutTile original, int x, int y, TileCuttingContext context)
+    {
+        if (context is TileCuttingContext.AttackMelee or TileCuttingContext.AttackProjectile
+            && IsActor && !Manual.On && AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, x, y)) return false;
+        return original(x, y, context);
     }
 
     static void UpdateProjectile(On_Projectile.orig_Update original, Projectile projectile, int slot)
