@@ -84,7 +84,7 @@ internal static class LegacyMovementLookahead
         if (field == null) return;
         var goal = new Vector2(goalX * 16 + 8 - player.width / 2f, (goalY + 1) * 16 - player.height);
         var end = new Vector2(frames[^1].Px, frames[^1].Py);
-        var area = VanillaLocalPlanner.SnapshotArea(player, end, leadFrames: frames.Count);
+        var area = VanillaLocalPlanner.SnapshotArea(player, end);
         if (frames.Any(frame => !area.Contains((int)(frame.Px / 16), (int)(frame.Py / 16))
             || !area.Contains((int)((frame.Px + player.width) / 16), (int)((frame.Py + player.height) / 16)))) return;
         started = System.Diagnostics.Stopwatch.GetTimestamp();

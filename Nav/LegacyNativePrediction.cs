@@ -416,6 +416,7 @@ internal static class LegacyNativePrediction
                 UnsupportedPlacement = outcome == "complete" && result["placed"]?.GetValue<bool>() == true
                     && result["supported"]?.GetValue<bool>() == false;
                 var from = StateSpacePlanner.StandCell(player.position.X, player.position.Y);
+                if (UnsupportedPlacement) RecedingNav.RejectUnsupportedLanding(player, from, (plan.GoalWx, plan.GoalWy));
                 StateSpacePlanner.PenalizeEdges(new[] { (from.Item1, from.Item2, plan.GoalWx, plan.GoalWy) }, 200f);
                 int minHp = samples.Count > 0 ? samples.Min(frame => frame["hp"].GetValue<int>()) : -1;
                 DiagLog.Write($"[legacy-native-rejected] outcome={outcome} frames={samples.Count}/{frames.Count} hp={anchor["hp"]}->{minHp} dead={last?["dead"]} actual=({last?["x"]},{last?["y"]}) expected=({frames[^1].Px},{frames[^1].Py}) from=({from.Item1},{from.Item2}) goal=({plan.GoalWx},{plan.GoalWy}) placed={result["placed"]} supported={result["supported"]}");

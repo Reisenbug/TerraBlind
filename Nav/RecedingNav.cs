@@ -335,6 +335,13 @@ namespace TerraBlind
             => Active && cycle.TryGetBlockedContext(from, target, out int context)
                 && context == EdgeContext(player, from, target);
 
+        internal static void RejectUnsupportedLanding(Player player, (int, int) from, (int, int) target)
+        {
+            if (!Active) return;
+            cycle.Reject(from, target, EdgeContext(player, from, target));
+            DiagLog.Write($"[recede-edge-rejected] from={from} target={target} reason=native_unsupported_placement");
+        }
+
         static bool AttemptProgressed(Player player)
             => Vector2.DistanceSquared(player.position, _attemptStart) >= 1f
                 || TerrainStamp(player) != _attemptTerrain;
