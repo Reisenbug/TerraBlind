@@ -1356,6 +1356,7 @@ public sealed partial class BehaviorTrial : ModSystem
         {
             ["branches"] = new JsonArray(new JsonArray(new JsonArray(6, 12), new JsonArray(4, 18), new JsonArray(0, 35)))
         });
+        await Call("movement_preview", new JsonObject { ["branches"] = new JsonArray(new JsonArray(new JsonArray(0, 24))) });
         var act = await Call("act", JsonNode.Parse("""
             {"steps":[{"keys":["right","jump"],"until":{"frames":12}},{"keys":["jump"],"until":{"frames":18}},{"keys":[],"until":{"frames":35}}],"timeout_frames":77,"observe":true}
             """).AsObject());

@@ -38,7 +38,7 @@ public sealed class CombatForecast : ModSystem
         public JsonObject unavailable;
         public JsonObject deferredArgs;
         public long deferredTick;
-        public MovementReplay movementReplay;
+        public readonly Queue<MovementReplay> movementReplays = new();
         public ActReplay actReplay;
     }
 
@@ -81,7 +81,7 @@ public sealed class CombatForecast : ModSystem
         lifetime.Cancel(); lifetime.Dispose(); lifetime = new();
         pending = ready = prepared = null; retained.Clear(); context = null; unavailable = deferredArgs = null; lastAttempt = 0;
         reservedUntilTick = 0;
-        BotState.movementReplay = null;
+        BotState.movementReplays.Clear();
         BotState.actReplay = null;
     }
 
@@ -392,8 +392,10 @@ public sealed class CombatForecast : ModSystem
         if (platforms.Count == 0)
             await NativeAgent.OnMain(() =>
             {
-                BotState.movementReplay = new MovementReplay(Main.GameUpdateCount, request["snapshot"].AsObject(),
-                    captured.Start, sequences, result["branches"].AsArray());
+                var replays = BotState.movementReplays;
+                replays.Enqueue(new MovementReplay(Main.GameUpdateCount, request["snapshot"].AsObject(),
+                    captured.Start, sequences, result["branches"].AsArray()));
+                while (replays.Count > 4 || Main.GameUpdateCount - replays.Peek().Tick > 120) replays.Dequeue();
                 return true;
             }, token);
         return new JsonObject { ["status"] = "forecast", ["observed_tick"] = captured.Tick,
@@ -405,8 +407,7 @@ public sealed class CombatForecast : ModSystem
     internal static bool BindActReplay(JsonObject args)
     {
         BotState.actReplay = null;
-        if (BotState.movementReplay is not { } replay || Main.GameUpdateCount - replay.Tick > 120
-            || args["repeat"] != null || args["steps"] is not JsonArray steps) return false;
+        if (BotState.movementReplays.Count == 0 || args["repeat"] != null || args["steps"] is not JsonArray steps) return false;
         var inputs = new JsonArray();
         foreach (var step in steps)
         {
@@ -425,14 +426,21 @@ public sealed class CombatForecast : ModSystem
         }
         if (args["timeout_frames"] is JsonValue timeout && timeout.TryGetValue<int>(out int limit) && limit > 0 && limit < inputs.Count) return false;
         var player = Main.LocalPlayer;
-        if (!MatchesActPose(player, replay.Start) || replay.Start["release_jump"].GetValue<bool>() != player.releaseJump) return false;
-        int index = Array.FindIndex(replay.Inputs, branch => JsonNode.DeepEquals(branch, inputs));
-        if (index < 0 || replay.Results[index]["outcome"]?.ToString() != "complete"
-            || replay.Results[index]["frames"] is not JsonArray frames || frames.Count != inputs.Count) return false;
-        var tiles = VanillaFrame.ReadTiles(replay.Snapshot);
-        if (!ActTerrainMatches(replay.Snapshot, player, frames, tiles, 0, frames.Count)) return false;
-        BotState.actReplay = new ActReplay(Main.GameUpdateCount, replay.Snapshot, frames, tiles);
-        return true;
+        foreach (var replay in BotState.movementReplays.Reverse())
+        {
+            if (Main.GameUpdateCount - replay.Tick > 120 || !MatchesActPose(player, replay.Start)
+                || replay.Start["release_jump"].GetValue<bool>() != player.releaseJump) continue;
+            int index = Array.FindIndex(replay.Inputs, branch => JsonNode.DeepEquals(branch, inputs));
+            if (index < 0) continue;
+            var result = replay.Results[index];
+            if (result["outcome"]?.ToString() != "complete"
+                || result["frames"] is not JsonArray frames || frames.Count != inputs.Count) return false;
+            var tiles = VanillaFrame.ReadTiles(replay.Snapshot);
+            if (!ActTerrainMatches(replay.Snapshot, player, frames, tiles, 0, frames.Count)) continue;
+            BotState.actReplay = new ActReplay(Main.GameUpdateCount, replay.Snapshot, frames, tiles);
+            return true;
+        }
+        return false;
     }
 
     static bool MatchesActPose(Player player, JsonNode pose)
