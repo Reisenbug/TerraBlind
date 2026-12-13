@@ -1016,7 +1016,8 @@ public sealed partial class BehaviorTrial : ModSystem
             Console.WriteLine(detail);
             File.WriteAllText(Path.Combine(Main.SavePath, "agent-engine-result.json"), new JsonObject { ["ok"] = ok, ["detail"] = detail }.ToJsonString());
             Console.Out.Flush();
-            if (HostedQueenRun || Environment.GetEnvironmentVariable("TB_RECORDED_PILLAR") is "1" or "local")
+            if (HostedQueenRun || Environment.GetEnvironmentVariable("TB_RECORDED_PILLAR") is "1" or "local"
+                || Environment.GetEnvironmentVariable("TB_MOVEMENT_PREVIEW") is "1" or "platform" or "projectile")
                 Main.instance.Exit();
             else if (ok || !FullQueenRun) Environment.Exit(ok ? 0 : 1);
         }
@@ -1810,7 +1811,7 @@ public sealed partial class BehaviorTrial : ModSystem
         JsonArray Masks(bool jump) => new(Enumerable.Range(0, held + released)
             .Select(i => (JsonNode)JsonValue.Create((i < run ? 2 : 0) | (jump && i < held ? 4 : 0))).ToArray());
         var args = new JsonObject { ["branches"] = new JsonArray(Masks(false), Masks(true)) };
-        JsonObject platformPreview = null, emptyPreview = null;
+        JsonObject platformPreview = null, emptyPreview = null, platformRejection = null;
         if (platform)
         {
             var rows = Enumerable.Range(270, 4).Reverse().ToArray();
@@ -1827,9 +1828,27 @@ public sealed partial class BehaviorTrial : ModSystem
                 var placed = await Call("place_at", new JsonObject { ["item"] = "94", ["x"] = 2192, ["y"] = y, ["local"] = true });
                 if (placed["placed"]?.GetValue<int>() != 1) throw new Exception("could not place observed platform: " + placed);
             }
-            var occupied = await Call("movement_preview", request);
-            if (occupied["status"]?.ToString() != "unavailable")
-                throw new InvalidOperationException("platform preview overwrote real occupied cells: " + occupied);
+            var body = await OnMain(() =>
+            {
+                Rectangle hitbox = Main.LocalPlayer.Hitbox;
+                for (int y = hitbox.Top / 16; y <= (hitbox.Bottom - 1) / 16; y++)
+                for (int x = hitbox.Left / 16; x <= (hitbox.Right - 1) / 16; x++)
+                    if (!Main.tile[x, y].HasTile) return new Point(x, y);
+                throw new InvalidOperationException("the observation point has no empty cell inside the player collision box");
+            });
+            request["platforms"].AsArray().Add(new JsonArray(body.X, body.Y));
+            request["platforms"].AsArray().Add(new JsonArray(body.X + 64, body.Y));
+            platformRejection = await Call("movement_preview", request);
+            var blocked = platformRejection["blocked_platforms"] as JsonArray;
+            if (platformRejection["status"]?.ToString() != "unavailable" || platformRejection["branches"] != null
+                || blocked == null || blocked.Count != rows.Length + 2
+                || rows.Any(y => !blocked.Any(cell => cell["x"].GetValue<int>() == 2192 && cell["y"].GetValue<int>() == y
+                    && cell["cause"].ToString() == "occupied_tile" && cell["tile_type"].GetValue<int>() == TileID.Platforms))
+                || !blocked.Any(cell => cell["x"].GetValue<int>() == body.X && cell["y"].GetValue<int>() == body.Y
+                    && cell["cause"].ToString() == "player_overlap")
+                || !blocked.Any(cell => cell["x"].GetValue<int>() == body.X + 64 && cell["y"].GetValue<int>() == body.Y
+                    && cell["cause"].ToString() == "outside_snapshot"))
+                throw new InvalidOperationException("platform preview lost blocked-cell evidence: " + platformRejection);
         }
         var clock = Stopwatch.StartNew();
         var preview = await Call("movement_preview", args);
@@ -1913,7 +1932,7 @@ public sealed partial class BehaviorTrial : ModSystem
         float ascent = preview["start"]["feet_y"].GetValue<float>() - preview["branches"][1]["apex"]["feet_y"].GetValue<float>();
         var report = new JsonObject { ["preview"] = preview, ["projectile_preview"] = projectilePreview,
             ["platform_preview"] = platformPreview, ["empty_preview"] = emptyPreview,
-            ["batch_check"] = batchCheck,
+            ["batch_check"] = batchCheck, ["platform_rejection"] = platformRejection,
             ["preview_ms"] = previewMs, ["unchanged_before_execution"] = before == start,
             ["actual"] = new JsonArray(actual.X, actual.Y), ["error_pixels"] = error, ["act"] = act };
         File.WriteAllText(Path.Combine(Main.SavePath, "movement-preview.json"), report.ToJsonString());

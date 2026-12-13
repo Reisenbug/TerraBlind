@@ -310,19 +310,35 @@ public sealed class CombatForecast : ModSystem
         };
         var captured = await NativeAgent.OnMain(() =>
         {
+            static (Task<JsonObject> Work, JsonObject Start, uint Tick, int Width, int Height, PreviewProjectile[] Shots, JsonObject Failure)
+                Unavailable(string reason, JsonArray blocked = null)
+            {
+                var failure = new JsonObject { ["status"] = "unavailable", ["reason"] = reason };
+                if (blocked != null) failure["blocked_platforms"] = blocked;
+                return (null, null, 0, 0, 0, null, failure);
+            }
             var player = Main.LocalPlayer;
             if (player.dead || Main.netMode != Terraria.ID.NetmodeID.SinglePlayer || Main.ActiveWorldFileData?.IsCloudSave != false)
-                return (Work: (Task<JsonObject>)null, Start: (JsonObject)null, Tick: 0u, Width: 0, Height: 0, Shots: (PreviewProjectile[])null,
-                    Reason: player.dead ? "player_dead" : "local_world_required");
+                return Unavailable(player.dead ? "player_dead" : "local_world_required");
             int x = (int)player.Center.X / 16, y = (int)player.Center.Y / 16;
             try
             {
                 var area = Rectangle.Intersect(new Rectangle(x - 32, y - 24, 64, 80),
                     new Rectangle(0, 0, Main.maxTilesX, Main.maxTilesY));
+                var blocked = new JsonArray();
                 foreach (var cell in platforms)
-                    if (!area.Contains(cell) || Main.tile[cell.X, cell.Y].HasTile
-                        || player.Hitbox.Intersects(new Rectangle(cell.X * 16, cell.Y * 16, 16, 16)))
-                        throw new NotSupportedException("platform_target_outside_empty_snapshot: " + cell.X + "," + cell.Y);
+                {
+                    bool inSnapshot = area.Contains(cell);
+                    bool hasTile = inSnapshot && Main.tile[cell.X, cell.Y].HasTile;
+                    string cause = !inSnapshot ? "outside_snapshot" : hasTile ? "occupied_tile"
+                        : player.Hitbox.Intersects(new Rectangle(cell.X * 16, cell.Y * 16, 16, 16)) ? "player_overlap" : null;
+                    if (cause == null) continue;
+                    var evidence = new JsonObject { ["x"] = cell.X, ["y"] = cell.Y, ["cause"] = cause };
+                    if (hasTile) evidence["tile_type"] = Main.tile[cell.X, cell.Y].TileType;
+                    blocked.Add(evidence);
+                }
+                if (blocked.Count > 0)
+                    return Unavailable($"platform_target_outside_empty_snapshot: {blocked[0]["x"]},{blocked[0]["y"]}", blocked);
                 var snapshot = VanillaFrame.Capture(player, area, true);
                 if (platforms.Count > 0)
                 {
@@ -340,14 +356,14 @@ public sealed class CombatForecast : ModSystem
                 var start = VanillaPrediction.Observe(player, false);
                 var shots = CapturePreviewProjectiles(player, area, sequences.Max(sequence => sequence.Count));
                 return (Work: VanillaNavigationDemo.Instance.Observe(request, token), Start: start,
-                    Tick: Main.GameUpdateCount, Width: player.width, Height: player.height, Shots: shots, Reason: (string)null);
+                    Tick: Main.GameUpdateCount, Width: player.width, Height: player.height, Shots: shots, Failure: (JsonObject)null);
             }
             catch (NotSupportedException error)
             {
-                return (Work: (Task<JsonObject>)null, Start: (JsonObject)null, Tick: 0u, Width: 0, Height: 0, Shots: (PreviewProjectile[])null, Reason: error.Message);
+                return Unavailable(error.Message);
             }
         }, token);
-        if (captured.Work == null) return new JsonObject { ["status"] = "unavailable", ["reason"] = captured.Reason };
+        if (captured.Work == null) return captured.Failure;
         JsonObject result;
         try { result = await captured.Work; }
         catch (Exception error) when (!token.IsCancellationRequested
