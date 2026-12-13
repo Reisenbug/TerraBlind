@@ -3680,13 +3680,16 @@ public static partial class AgentTools
 
     static async Task<string> ExecuteCore(string name, JsonObject args, CancellationToken token)
     {
-        var before = await NativeAgent.OnMain(() =>
+        Dictionary<string, int> before = null;
+        if (name is "get_state" or "combat_assess" or "nearby_drops" or "jev_judge")
+            DiagLog.Write($"[agent] tool {name} {args}");
+        else before = await NativeAgent.OnMain(() =>
         {
             DiagLog.Write($"[agent] tool {name} {args}");
             if (!ObservationTool(name, args) && name is not ("say" or "ask" or "nav_intent")
                 && (name != "run_script" || !Actions.HasPrimaryControl))
                 NativeAgent.Progress("Starting " + name, "running " + name, visible: false);
-            return name is "get_state" or "say" or "ask" or "wiki_search" or "wiki_page" ? null : Inventory();
+            return name is "say" or "ask" or "wiki_search" or "wiki_page" ? null : Inventory();
         }, token);
         if (name == "get_state") return await State(token, Bool(args, "include_tiles"), Bool(args, "include_watch_history"), args["fields"] as JsonArray);
         if (name == "say")
