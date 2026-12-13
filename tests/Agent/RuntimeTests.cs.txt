@@ -2764,7 +2764,7 @@ static class RuntimeTests
             Game.SavePath = root;
             var saved = JsonNode.Parse(await Execute(AgentTools.Execute("script_program", new JsonObject
             { ["operation"] = "save", ["name"] = "observed", ["expected_revision"] = 0,
-                ["code"] = "return {status:'needs_review',reason:'fixture_observed'};" }, default)));
+                ["code"] = "return {ok:false,progress:true,status:'needs_review',reason:'fixture_observed'};" }, default)));
             Check(saved["revision"]?.GetValue<int>() == 1, "fixture skill was not saved through the public tool");
             await Execute(AgentTools.Execute("run_script", new JsonObject
             { ["program"] = "observed", ["expected_revision"] = 1, ["workflow"] = "runtime-program-fixture" }, default));
@@ -2775,7 +2775,8 @@ static class RuntimeTests
             var evidence = observed["runtime"][0];
             Check(evidence["calls"].GetValue<int>() == 2 && evidence["returned"].GetValue<int>() == 2
                 && evidence["review_returns"].GetValue<int>() == 2
-                && evidence["recent"][0]["result"]["reason"].ToString() == "fixture_observed",
+                && evidence["recent"].AsArray().All(sample => sample["result"]["reason"].ToString() == "fixture_observed"
+                    && sample["result"]["ok"]?.GetValue<bool>() == false && sample["result"]["progress"]?.GetValue<bool>() == true),
                 "public program and skill invocations did not retain their actual non-completion outcomes: " + observed);
             await Execute(AgentTools.Execute("script_program", new JsonObject { ["operation"] = "save", ["name"] = "cancelled",
                 ["expected_revision"] = 0, ["code"] = "tool('say',{text:'skill cancellation fixture entered'});tool('script_events',{wait_ms:2000});return {status:'done'};" }, default));

@@ -994,9 +994,12 @@ public static class AgentScript
                                 const value = run(input);
                                 if (value && typeof value.then === 'function') throw new Error('skill不支持Promise');
                                 const facts = {};
-                                if (value && typeof value === 'object')
+                                if (value && typeof value === 'object') {
                                     for (const field of ['status','reason','error','outcome'])
                                         if (Object.hasOwn(value, field) && typeof value[field] === 'string') facts[field] = value[field].slice(0,192);
+                                    for (const field of ['ok','progress'])
+                                        if (Object.hasOwn(value, field) && typeof value[field] === 'boolean') facts[field] = value[field];
+                                }
                                 exitSkill(index, stringify(facts));
                                 return value;
                             } finally { stepPrefix = previous; }
