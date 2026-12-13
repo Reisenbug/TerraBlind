@@ -1,3 +1,4 @@
+using System;
 using System.Net.Http;
 using System.Collections.Generic;
 using System.Text;
@@ -46,6 +47,9 @@ namespace TerraBlind
 		    public volatile Reply _pending;
 		    public int _requestSequence;
 		    public int _appliedSequence;
+		    public int _checkedDodgeSequence;
+		    public ulong _nextLiquidCheck;
+		    public DodgeAction? _liquidFallback;
 		    public DodgeAction _appliedAction = DodgeAction.Idle;
 		    public DodgeAction _completedAction = DodgeAction.Idle;
 		    public long _completedDurationMs;
@@ -353,6 +357,16 @@ namespace TerraBlind
 		static void Drive(Player p, NPC boss, int dist, DodgeAction action)
 		{
 			OwnsMovement = true;
+			var state = BotState;
+			if (state._checkedDodgeSequence != _appliedSequence || Main.GameUpdateCount >= state._nextLiquidCheck)
+			{
+				state._checkedDodgeSequence = _appliedSequence;
+				state._nextLiquidCheck = Main.GameUpdateCount + (ulong)Math.Max(1, DecisionTicks(LatencyMs));
+				state._liquidFallback = !RandomBrain && action == Action ? DryDodgeUntilReply(p, action, LatencyMs) : null;
+				if (state._liquidFallback is { } fallback)
+					DiagLog.Write($"[dodge] liquid recheck #{_appliedSequence} {ActionName(action)} -> {ActionName(fallback)}");
+			}
+			if (action == Action && state._liquidFallback is { } replacement) action = replacement;
 			var result = _movement.Apply(p, ToIntent(action),
 				_snapshot with { Sequence = (ulong)_appliedSequence });
 			_appliedAction = FromIntent(result.Applied);
@@ -641,15 +655,47 @@ namespace TerraBlind
 		}
 
 		internal static (string Liquid, int Ticks)? ForecastLiquidEntry(Player player, DodgeAction action)
+			=> ForecastDodge(player, action, (int)(IntentTtlMs * 60 / 1000), null).Entry;
+
+		internal static DodgeAction? DryDodgeUntilReply(Player player, DodgeAction action, int latencyMs)
+		{
+			int horizon = DecisionTicks(latencyMs);
+			if (horizon == 0 || ForecastDodge(player, action, horizon, null).Entry == null) return null;
+			var snapshot = _sensor.Capture(player, (ulong)_appliedSequence, ToIntent(action), 0);
+			if (snapshot == null) return null;
+
+			var threats = new List<Port.CombatEntity>(snapshot.Projectiles);
+			threats.AddRange(snapshot.Bosses);
+			threats.AddRange(snapshot.Parts);
+			foreach (var (entity, _) in Port.GameSensor.NearbyContactThreats(player, snapshot)) threats.Add(entity);
+			var (x, _) = Vec(action.Direction);
+			int escapeDirection = player.velocity.X != 0 ? -Math.Sign(player.velocity.X) : -x;
+			var drift = ForecastDodge(player, DodgeAction.Idle, horizon, threats);
+			if (drift.Known && drift.Entry == null && !drift.Contact) return DodgeAction.Idle;
+			foreach (var option in snapshot.AvailableActions)
+			{
+				var alternative = FromIntent(option.Intent, option.HookTarget);
+				if (escapeDirection == 0 || Vec(alternative.Direction) != (escapeDirection, 0)
+					|| alternative.Horizontal != Size.Small) continue;
+				var forecast = ForecastDodge(player, alternative, horizon, threats);
+				if (forecast.Known && forecast.Entry == null && !forecast.Contact) return alternative;
+			}
+			return null;
+		}
+
+		static int DecisionTicks(int latencyMs) => Math.Clamp((int)Math.Ceiling(latencyMs * .06), 0, (int)(IntentTtlMs * 60 / 1000));
+
+		static (bool Known, (string Liquid, int Ticks)? Entry, bool Contact) ForecastDodge(
+			Player player, DodgeAction action, int horizon, List<Port.CombatEntity> threats)
 		{
 			var (direction, vertical) = Vec(action.Direction);
 			bool startJump = vertical < 0 && player.velocity.Y == 0f && player.releaseJump;
 			bool continueJump = player.velocity.Y < 0f && player.jump > 0;
-			if (vertical > 0 || action.Direction == Dir.Stay && player.velocity == Vector2.Zero
+			if (vertical > 0
 				|| action.Horizontal is not (Size.None or Size.Small) || action.Vertical is not (Size.None or Size.Small)
 				|| player.ignoreWater || player.gravDir != 1f
 				|| player.mount.Active || player.grapCount != 0
-				|| player.width != PhysicsSimulator.PlayerW || player.height != PhysicsSimulator.PlayerH) return null;
+				|| player.width != PhysicsSimulator.PlayerW || player.height != PhysicsSimulator.PlayerH) return default;
 			bool up = Collision.up, down = Collision.down, stair = Collision.stair, stairFall = Collision.stairFall;
 			bool honey = Collision.honey, shimmer = Collision.shimmer;
 			try
@@ -657,7 +703,7 @@ namespace TerraBlind
 				bool initiallyWet = Collision.WetCollision(player.position, player.width, player.height);
 				if (initiallyWet && (Collision.honey || Collision.shimmer
 					|| Collision.LavaCollision(player.position, player.width, player.height)
-					|| Collision.DrownCollision(player.position, player.width, player.height, player.gravDir))) return null;
+					|| Collision.DrownCollision(player.position, player.width, player.height, player.gravDir))) return default;
 				var physics = PhysicsSimulator.Params.FromPlayer(player);
 				var state = new PhysicsSimulator.State
 				{
@@ -672,21 +718,30 @@ namespace TerraBlind
 					state.JumpHStart = PhysicsSimulator.JumpHeightAt(state, physics);
 				}
 				var input = new PhysicsSimulator.ControlInput { Left = direction < 0, Right = direction > 0, Jump = startJump || continueJump };
-				int horizon = (int)(IntentTtlMs * 60 / 1000);
 				for (int tick = 1; tick <= horizon; tick++)
 				{
 					var previous = state;
 					state = PhysicsSimulator.Step(state, input, physics);
 					var position = new Vector2(state.Px, state.Py);
-					if (state.Grounded && state.Vx == 0f && state.JumpFramesLeft == 0
-						&& position == new Vector2(previous.Px, previous.Py)) return null;
-					if (Collision.LavaCollision(position, player.width, player.height)) return ("lava", tick);
+					if (threats != null)
+					{
+						var center = position + player.Size * .5f;
+						foreach (var threat in threats)
+						{
+							var delta = threat.Center + threat.Velocity * tick - center;
+							var extent = (threat.Size + player.Size) * .5f;
+							if (Math.Abs(delta.X) < extent.X && Math.Abs(delta.Y) < extent.Y) return (true, null, true);
+						}
+					}
+					else if (state.Grounded && state.Vx == 0f && state.JumpFramesLeft == 0
+						&& position == new Vector2(previous.Px, previous.Py)) break;
+					if (Collision.LavaCollision(position, player.width, player.height)) return (true, ("lava", tick), false);
 					if (!Collision.WetCollision(position, player.width, player.height)) continue;
-					if (Collision.honey) return ("honey", tick);
-					if (Collision.shimmer) return ("shimmer", tick);
-					if (Collision.DrownCollision(position, player.width, player.height, player.gravDir)) return ("water deep enough to submerge your head", tick);
+					if (Collision.honey) return (true, ("honey", tick), false);
+					if (Collision.shimmer) return (true, ("shimmer", tick), false);
+					if (Collision.DrownCollision(position, player.width, player.height, player.gravDir)) return (true, ("water deep enough to submerge your head", tick), false);
 				}
-				return null;
+				return (true, null, false);
 			}
 			finally
 			{

@@ -8773,6 +8773,31 @@ public sealed partial class BehaviorTrial : ModSystem
                     || predicted is { } expected && Math.Abs(expected.Ticks - tick.Value) > 2)
                     throw new Exception("recorded shore dodge forecast disagreed with the actual route");
             }
+            var guarded = await OnMain(() =>
+            {
+                var bot = setup.Bot;
+                bot.Teleport(new Vector2(48508, 6502));
+                bot.velocity = Vector2.Zero;
+                var guard = typeof(Dodge).GetMethod("DryDodgeUntilReply", HiddenStatic);
+                var left = new DodgeAction(Dir.Left, Size.Small, Size.None);
+                int slot = Array.FindIndex(Main.npc, npc => !npc.active);
+                var encounter = Main.npc[slot];
+                encounter.SetDefaults(NPCID.QueenBee);
+                encounter.active = true;
+                encounter.whoAmI = slot;
+                try
+                {
+                    encounter.Center = bot.Center - new Vector2(600, 100);
+                    var dry = (DodgeAction?)guard.Invoke(null, new object[] { bot, left, 550 });
+                    var beforeLiquid = (DodgeAction?)guard.Invoke(null, new object[] { bot, left, 150 });
+                    encounter.Center = bot.Center;
+                    var pressured = (DodgeAction?)guard.Invoke(null, new object[] { bot, left, 550 });
+                    return dry == DodgeAction.Idle && beforeLiquid == null && pressured == null;
+                }
+                finally { encounter.active = false; }
+            });
+            if (!guarded) throw new Exception("landed dodge guard did not distinguish safe holding from urgent contact or a short safe move");
+            Console.WriteLine("SHORE_DODGE_GUARD_PASS");
             return;
         }
         string airPocketRegions = Environment.GetEnvironmentVariable("TB_AIR_POCKET_REGIONS");
