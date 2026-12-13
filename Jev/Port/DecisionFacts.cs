@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using Microsoft.Xna.Framework;
@@ -8,6 +9,8 @@ namespace TerraBlind.JevariaCombat;
 
 public static class DecisionFacts
 {
+    private const int DodgeForecastTicks = 36;
+
     public static string State(CombatSnapshot snapshot, string bossNotes) => State(snapshot, bossNotes, null);
 
     public static string State(CombatSnapshot snapshot, string bossNotes, System.Text.Json.Nodes.JsonObject agentConstraints)
@@ -82,8 +85,9 @@ public static class DecisionFacts
 
     public static string Describe(DodgeOption option, CombatSnapshot snapshot, bool pvp = false)
     {
-        if (pvp && option.Intent.Direction == DodgeDirection.Stay)
-            return "Hold position if it offers a useful firing angle or melee reach; otherwise reposition.";
+        if (option.Intent.Direction == DodgeDirection.Stay)
+            return (pvp ? "Hold position if it offers a useful firing angle or melee reach; otherwise reposition."
+                : DirectionDescription(DodgeDirection.Stay)) + " " + DescribeContact(snapshot, Vector2.Zero);
         bool pillion = snapshot.MountType == MountID.QueenSlime;
         return RouteDescription(option.Intent.Direction, snapshot, option.Intent.HorizontalSize,
             option.Intent.VerticalSize == Magnitude.Large, pvp) + " " + ActionDescription(option,
@@ -114,18 +118,17 @@ public static class DecisionFacts
     private static string RouteDescription(DodgeDirection direction, CombatSnapshot snapshot,
         Magnitude horizontalSize, bool burst, bool pvp)
     {
-        if (direction == DodgeDirection.Stay) return DirectionDescription(direction);
         (int x, int y) = Components(direction);
-        float horizontal = x == 0 ? 0f : (horizontalSize == Magnitude.Medium ? 20f : 12f) * x;
         float horizontalRoom = x < 0
-            ? Room(snapshot.SolidDistances.Left, snapshot.WorldDistances.Left) - GameMovement.HorizontalReserveCells * snapshot.MovementReserveScale
-            : Room(snapshot.SolidDistances.Right, snapshot.WorldDistances.Right) - GameMovement.HorizontalReserveCells * snapshot.MovementReserveScale;
+            ? Room(snapshot.SolidDistances.Left, snapshot.WorldDistances.Left)
+            : Room(snapshot.SolidDistances.Right, snapshot.WorldDistances.Right);
         float verticalRoom = y < 0
-            ? Room(snapshot.SolidDistances.Up, snapshot.WorldDistances.Up) - GameMovement.UpperReserveCells * snapshot.MovementReserveScale
-            : Room(snapshot.SolidDistances.Down, snapshot.WorldDistances.Down) - GameMovement.LowerReserveCells * snapshot.MovementReserveScale;
+            ? Room(snapshot.SolidDistances.Up, snapshot.WorldDistances.Up)
+            : Room(snapshot.SolidDistances.Down, snapshot.WorldDistances.Down);
+        float mobility = snapshot.HoneyWet ? .25f : 1f;
+        float horizontal = x * Math.Min((horizontalSize == Magnitude.Medium ? 20f : 12f) * mobility, horizontalRoom);
         float travelEstimate = burst ? (y < 0 ? 18f : 22f) : (y < 0 ? 10f : 18f);
-        float vertical = y * Math.Max(0f, Math.Min(travelEstimate, verticalRoom));
-        if (snapshot.HoneyWet) { horizontal *= .25f; vertical *= .25f; }
+        float vertical = y * Math.Min(travelEstimate * mobility, verticalRoom);
         Vector2 displacement = new(horizontal * 16f, vertical * 16f);
         Vector2 playerAfter = snapshot.Player.Center + displacement;
         string bossClearance = string.Join("; ", snapshot.Bosses.Concat(snapshot.Parts)
@@ -133,30 +136,41 @@ public static class DecisionFacts
             .Select(boss =>
             {
                 float current = Vector2.Distance(boss.Center, snapshot.Player.Center);
-                float after = Vector2.Distance(boss.Center + boss.Velocity * 36f, playerAfter);
+                float after = Vector2.Distance(boss.Center + boss.Velocity * DodgeForecastTicks, playerAfter);
                 if (pvp) return $"{boss.Name}: approximate distance {current:0} -> {after:0} pixels; an estimate, not a guaranteed position";
                 return $"{boss.Name}: {(after - current > 5f * 16f ? "opens space" :
                     after - current < -5f * 16f ? "closes space" : "little separation change")}";
             }));
-        int exposed = 0;
-        foreach (CombatEntity projectile in snapshot.Projectiles)
-        {
-            Vector2 relative = projectile.Center - snapshot.Player.Center;
-            Vector2 relativeStep = projectile.Velocity - displacement / 36f;
-            float speedSquared = relativeStep.LengthSquared();
-            float frame = speedSquared < 0.01f ? 36f :
-                Math.Clamp(-Vector2.Dot(relative, relativeStep) / speedSquared, 4f, 36f);
-            if ((relative + relativeStep * frame).LengthSquared() < 10f * 16f * 10f * 16f)
-                exposed++;
-        }
-        return $"{DirectionDescription(direction)} Approximate displacement over 0.6 seconds: " +
+        return $"{DirectionDescription(direction)} Approximate displacement over {DodgeForecastTicks} ticks: " +
             $"{horizontal:0} cells right, {vertical:0} cells down. " +
             (burst ? "Mount for faster vertical travel while holding W or S. " :
                 y == 0 ? "Ordinary horizontal travel. " : "Ordinary vertical travel. ") +
             $"{(pvp ? "Opponent distance" : "Boss clearance trend if current motion continues")}: {(bossClearance.Length == 0 ? "no nearby boss" : bossClearance)}. " +
-            $"Projectile corridor: {(exposed == 0 ? "clear" : exposed < 3 ? "exposed" : "crowded")}. " +
-            $"Available room beyond reserve: horizontal {(x == 0 ? 0f : Math.Max(0f, horizontalRoom)):0}, " +
-            $"vertical {(y == 0 ? 0f : Math.Max(0f, verticalRoom)):0} cells.";
+            DescribeContact(snapshot, displacement) + " " +
+            $"Room to obstacle: horizontal {(x == 0 ? 0f : horizontalRoom):0}, " +
+            $"vertical {(y == 0 ? 0f : verticalRoom):0} cells.";
+    }
+
+    private static string DescribeContact(CombatSnapshot snapshot, Vector2 displacement)
+    {
+        var projectedPlayer = snapshot.Player with { Velocity = displacement / DodgeForecastTicks };
+        int earliest = DodgeForecastTicks + 1;
+        string first = "";
+        void Check(IReadOnlyList<CombatEntity> entities, string kind)
+        {
+            foreach (var entity in entities)
+            {
+                int ticks = FramesUntilContact(entity, projectedPlayer, DodgeForecastTicks);
+                if (ticks < 0 || ticks >= earliest) continue;
+                earliest = ticks;
+                first = kind;
+            }
+        }
+        Check(snapshot.Projectiles, "projectile");
+        Check(snapshot.Bosses, "enemy body");
+        Check(snapshot.Parts, "enemy body");
+        return earliest <= DodgeForecastTicks ? $"Projected contact: {first} in {earliest} ticks."
+            : $"Linear estimate: no predicted contact in {DodgeForecastTicks} ticks.";
     }
 
     private static string ActionDescription(DodgeOption option, string mountName,
@@ -223,12 +237,12 @@ public static class DecisionFacts
 
     private static object ContactTime(int frames) => frames >= 0 ? frames : "not heading at me";
 
-    private static int FramesUntilContact(CombatEntity entity, CombatEntity player)
+    private static int FramesUntilContact(CombatEntity entity, CombatEntity player, int horizon = 600)
     {
         Vector2 offset = entity.Center - player.Center;
         Vector2 velocity = entity.Velocity - player.Velocity;
         Vector2 halfSize = (entity.Size + player.Size) * .5f;
-        float enter = 0f, leave = 600f;
+        float enter = 0f, leave = horizon;
         if (!ClipContactAxis(offset.X, velocity.X, halfSize.X, ref enter, ref leave)
             || !ClipContactAxis(offset.Y, velocity.Y, halfSize.Y, ref enter, ref leave)) return -1;
         return (int)MathF.Ceiling(enter);

@@ -317,6 +317,21 @@ static class PvpTests
         var moving = Projectiles(snapshot with { Player = player with { Velocity = new(4, 0) } });
         Check(moving.Single(x => x["name"].ToString() == stationary.Name)["frames_until_it_hits_me"].GetValue<int>() == 27,
             "stationary projectile was hidden while the player moved into it");
+        var crossing = Shot(6, "crossing shot", 100, 0, -5, 0);
+        var open = new BoundaryDistances(1920, 1920, 1920, 1920);
+        var actions = snapshot with { Projectiles = new[] { crossing }, SolidDistances = open, WorldDistances = open };
+        var right = new DodgeOption(new DodgeIntent(DodgeDirection.Right, Magnitude.Small, Magnitude.None, false), null);
+        var up = new DodgeOption(new DodgeIntent(DodgeDirection.Up, Magnitude.None, Magnitude.Small, false), null);
+        Check(DecisionFacts.Describe(new DodgeOption(DodgeIntent.Idle, null), actions).Contains("projectile in 18 ticks")
+            && DecisionFacts.Describe(right, actions).Contains("projectile in 9 ticks")
+            && DecisionFacts.Describe(up, actions).Contains("no predicted contact in 36 ticks"),
+            "move criteria did not distinguish holding, moving into the shot, and jumping clear");
+        var walled = actions with { SolidDistances = open with { Right = 0 } };
+        Check(DecisionFacts.Describe(right, walled).Contains("projectile in 18 ticks"),
+            "movement prediction traveled through a wall");
+        var narrow = actions with { SolidDistances = open with { Right = 64 } };
+        Check(DecisionFacts.Describe(right, narrow).Contains("projectile in 13 ticks"),
+            "movement prediction treated the reserved space in front of a wall as impassable");
         Console.WriteLine("PASS: Jev projectile contact requires simultaneous hitbox overlap and uses relative velocity");
     }
 
