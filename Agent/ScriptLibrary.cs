@@ -2304,6 +2304,20 @@ public sealed class ScriptLibrary
 
     string RevisionPath(string name, int revision) => Path.Combine(directory, "revisions", name, revision + ".json");
 
+    public JsonObject Restore(string name, int revision, int expectedRevision)
+    {
+        if (revision < 1) throw new ArgumentOutOfRangeException(nameof(revision));
+        lock (gate)
+        {
+            var source = GetRevision(name, revision);
+            if (source["found"]?.GetValue<bool>() != true)
+                return new JsonObject { ["error"] = "program_revision_not_found", ["name"] = name, ["revision"] = revision };
+            var result = Save(name, source["code"].GetValue<string>(), expectedRevision, revision);
+            result.Remove("code");
+            return result;
+        }
+    }
+
     public JsonArray List()
     {
         lock (gate)
@@ -2422,7 +2436,7 @@ public sealed class ScriptLibrary
         }
     }
 
-    public JsonObject Save(string name, string code, int expectedRevision)
+    public JsonObject Save(string name, string code, int expectedRevision, int? restoredFromRevision = null)
     {
         if (string.IsNullOrWhiteSpace(code) || code.Length > 16000)
             throw new ArgumentException("code必须是1..16000字符的JavaScript函数体。");
@@ -2458,6 +2472,7 @@ public sealed class ScriptLibrary
                     ["detail"] = error.Message, ["hint"] = "使用同步JavaScript函数体和tool()；不支持顶层await。原版本未修改。" };
             }
             var saved = new JsonObject { ["name"] = name, ["found"] = true, ["revision"] = revision + 1, ["code"] = code };
+            if (restoredFromRevision is int restored) saved["restored_from_revision"] = restored;
             Directory.CreateDirectory(directory);
             string path = FilePath(name), temporary = path + ".tmp";
             if (File.Exists(path))

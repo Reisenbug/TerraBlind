@@ -4711,6 +4711,16 @@ static class ScriptTests
             Check(library.Save("collect", "function main(){tool('gather',{});}", 3)["error"]?.ToString() == "program_missing_invocation"
                 && library.Get("collect")["revision"].GetValue<int>() == 3,
                 "uncalled entry function replaced the runnable continuation");
+            Check(library.Restore("collect", 5, 3)["error"]?.ToString() == "program_revision_not_found"
+                && library.Restore("collect", 1, 2)["error"]?.ToString() == "program_revision_conflict",
+                "restore accepted a missing source or overwrote a newer edit");
+            var restored = library.Restore("collect", 1, 3);
+            Check(restored["revision"]?.GetValue<int>() == 4 && restored["code"] == null
+                && reopened.Get("collect")["code"]?.ToString() == firstCode
+                && reopened.Get("collect")["restored_from_revision"]?.GetValue<int>() == 1
+                && reopened.GetRevision("collect", 3)["code"].ToString().Contains("return 'patched';")
+                && reopened.Restore("collect", 1, 4)["unchanged"]?.GetValue<bool>() == true,
+                "restore did not preserve the abandoned revision or the origin of the restored source");
             var explicitEntry = library.Save("explicit_entry", "function main(){return tool('get_state');} return main();", 0);
             int entryCalls = 0;
             var entryResult = await AgentScript.Run(explicitEntry["code"].ToString(), 5, (_, _) => { },

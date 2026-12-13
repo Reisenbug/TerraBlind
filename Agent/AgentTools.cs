@@ -3784,8 +3784,9 @@ public static partial class AgentTools
                     "get" => args["revision"] == null ? library.Get(Text(args, "name"))
                         : library.GetRevision(Text(args, "name"), Int(args, "revision", -1)),
                     "save" => library.Save(Text(args, "name"), Text(args, "code"), Int(args, "expected_revision", -1)),
+                    "restore" => library.Restore(Text(args, "name"), Int(args, "revision", -1), Int(args, "expected_revision", -1)),
                     "patch" => library.Patch(Text(args, "name"), Text(args, "old_text"), args["new_text"]?.GetValue<string>(), Int(args, "expected_revision", -1)),
-                    _ => throw new ArgumentException("operation需要list/get/save/patch/example。")
+                    _ => throw new ArgumentException("operation需要list/get/save/patch/restore/example。")
                 }).ToJsonString();
             case "control":
                 return (await ManageControl(args, token)).ToJsonString();

@@ -1243,7 +1243,27 @@ public sealed partial class BehaviorTrial : ModSystem
                 result = await RefreshPolicyDuringNaturalRoute(target.X, target.Y, route.Token);
             else if (program != null)
             {
-                var saved = new ScriptLibrary(programs).Get(program);
+                var library = new ScriptLibrary(programs);
+                var saved = library.Get(program);
+                if (Environment.GetEnvironmentVariable("TB_RECORDED_PILLAR_RESTORE") == "1")
+                {
+                    int revision = saved["revision"].GetValue<int>();
+                    const string replacement = "return {ok:false,status:'needs_review'};";
+                    var candidate = library.Save(program, replacement, revision);
+                    var restored = JsonNode.Parse(await AgentTools.Execute("script_program", new JsonObject
+                    {
+                        ["operation"] = "restore", ["name"] = program, ["revision"] = revision,
+                        ["expected_revision"] = candidate["revision"].GetValue<int>()
+                    }, route.Token));
+                    var restoredProgram = library.Get(program);
+                    if (restored["revision"]?.GetValue<int>() != revision + 2 || restored["code"] != null
+                        || restored["restored_from_revision"]?.GetValue<int>() != revision
+                        || !JsonNode.DeepEquals(restoredProgram["code"], saved["code"])
+                        || library.GetRevision(program, revision + 1)["code"]?.ToString() != replacement)
+                        throw new InvalidOperationException("the failed candidate or original navigation source was lost on restore");
+                    saved = restoredProgram;
+                    Console.WriteLine($"PILLAR_SKILL_RESTORE_PASS source={revision} candidate={revision + 1} restored={revision + 2}");
+                }
                 string call = $"skill({JsonValue.Create(program).ToJsonString()},{saved["revision"]},{{destination:{{x:{target.X},y:{target.Y}}}}})";
                 var invocation = transfer
                     ? new JsonObject { ["code"] = expectContact ? """
