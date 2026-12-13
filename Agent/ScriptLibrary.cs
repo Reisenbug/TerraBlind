@@ -948,10 +948,8 @@ public sealed class ScriptLibrary
               return handled();
             });
             on('action_failed',event=>{
-              const nav=event.result.last_result?.result?.navigation??event.result.navigation??event.result;
-              if(event.tool!=='nav_to'&&!['navigation_near_trap','navigation_contact_escape'].includes(nav.error)) return {retry:false};
-              return skill('recover_navigation',programs.recover_navigation.revision,{error:nav.error??nav.outcome,
-                destination:event.args,tile:nav.contact_escape?.predicted_tile,traps:nav.trap_tiles,allow_trigger_removal:true});
+              const failure=navigation_failure(event);
+              return failure?skill('recover_navigation',programs.recover_navigation.revision,{...failure,allow_trigger_removal:true}):{retry:false};
             });
             return {registered:true};
             """);
@@ -974,7 +972,7 @@ public sealed class ScriptLibrary
             return false;
             """);
         if (name == "recover_navigation") return Template(name,
-            "内置局部恢复技能，可直接调用revision=0。input含error、destination（原导航参数）、tile或traps、allow_trigger_removal。核对近身非实心接触伤害物或获准拆除的压力板，使用实际镐子并验证方块变化；retry只在修复验证后返回true。可保存同名实现来处理其他导航失败，显式重新设置正在运行的task_policy以加载修订。",
+            "内置局部恢复技能，可直接调用revision=0。input含error、destination（实际路线终点）、tool（原动作）、navigation（路线回执）、tile或traps、allow_trigger_removal。核对近身非实心接触伤害物或获准拆除的压力板，使用实际镐子并验证方块变化；retry只在修复验证后返回true。可保存同名实现来处理其他导航失败，显式重新设置正在运行的task_policy以加载修订。",
             """
             const contact=input.error==='navigation_contact_escape';
             const targets=contact?(input.tile?[input.tile]:[]):input.traps??[];
@@ -1722,10 +1720,8 @@ public sealed class ScriptLibrary
             on('inventory_full',()=>({handled:makeSpace()}));
             on('action_failed',event=>{
               if(event.result.outcome==='inventory_full') return {retry:makeSpace()};
-              const nav=event.result.last_result?.result?.navigation??event.result.navigation??event.result;
-              if(event.tool!=='nav_to'&&!['navigation_contact_escape','navigation_near_trap'].includes(nav.error)) return {retry:false};
-              return skill('recover_navigation',programs.recover_navigation.revision,{error:nav.error??nav.outcome,
-                destination:event.args,tile:nav.contact_escape?.predicted_tile,traps:nav.trap_tiles,allow_trigger_removal:config.allow_trigger_removal});
+              const failure=navigation_failure(event);
+              return failure?skill('recover_navigation',programs.recover_navigation.revision,{...failure,allow_trigger_removal:config.allow_trigger_removal}):{retry:false};
             });
             let combatChoice='',decisionWeapon=originalCombat.combat_weapon_type,jointChosen=false;
             on('tick',event=>{

@@ -1312,6 +1312,32 @@ static class ScriptTests
 
     static async Task NavigationRecoverySkill()
     {
+        var navigation = JsonNode.Parse("""
+            {"done":false,"outcome":"no_progress","reason":"local_route_cycle",
+             "arrival":{"mode":"reach","target":{"x":42,"y":35},"feet":{"x":40,"y":35}},
+             "movement_trace":{"columns":"start_tick,end_tick","samples":[[10,34]]}}
+            """).AsObject();
+        var relay = new JsonObject { ["name"] = "recover_navigation", ["revision"] = 1, ["code"] = "return input;" };
+        foreach (string action in new[] { "nav_to", "gather", "gather_after_arrival", "craft" })
+        {
+            var receipt = (JsonObject)navigation.DeepClone();
+            if (action == "gather_after_arrival") receipt["done"] = true;
+            var result = await AgentScript.Run("(function(){" + ScriptLibrary.Example("safety_reactions")["code"]
+                + "})();return tool('get_state');", 5, (_, _) => { }, async (_, _, token) =>
+                (await AgentScript.CurrentReactions.Value.Dispatch(new JsonObject { ["kind"] = "action_failed",
+                    ["tool"] = action == "gather_after_arrival" ? "gather" : action,
+                    ["args"] = new JsonObject { ["x"] = 99, ["y"] = 88 },
+                    ["result"] = action == "nav_to" ? receipt : action == "craft" ? new JsonObject { ["error"] = "no_materials" }
+                        : new JsonObject { ["last_result"] = new JsonObject { ["result"] = new JsonObject { ["navigation"] = receipt } } }
+                }, token)).ToJsonString(), _ => Task.CompletedTask, default, programs: new JsonArray(relay.DeepClone()));
+            var input = result["value"];
+            Check(result["ok"].GetValue<bool>() && (action is "nav_to" or "gather"
+                    ? JsonNode.DeepEquals(input["navigation"], navigation) && input["tool"]?.ToString() == action
+                        && input["destination"]?["x"]?.GetValue<int>() == 42
+                        && input["destination"]?["y"]?.GetValue<int>() == 35 && input["destination"]?["mode"]?.ToString() == "reach"
+                    : input["retry"]?.GetValue<bool>() == false && result["skill_calls"].AsArray().Count == 0),
+                "the saved recovery skill received missing or unrelated route evidence: " + action + " " + result);
+        }
         foreach (string scenario in new[] { "contact", "contact_offset", "contact_offset_solid", "plate", "solid", "changed", "absent_removed", "absent_replaced", "absent_unknown", "plate_removed", "failed", "plate_unreached", "unverified", "forbidden", "explosive", "policy_contact", "policy_plate" })
         {
             bool contact = scenario is not ("plate" or "plate_removed" or "plate_unreached" or "forbidden" or "explosive" or "policy_plate");

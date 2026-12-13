@@ -541,7 +541,7 @@ public static class AgentScript
         + "处理函数可返回{handled:true,agent_review:{key,reason,evidence}}请求Agent后台调整方案，原动作继续且处理函数保留。key标识同一问题，宿主按key去重并共享每指令6次机会唤醒预算；evidence保留关键现场，最多8000字符。"
         + "组合策略时先skill注册基础处理，再on(kind,handler,{append:true})追加该事件的处理；依注册顺序执行，handled:false交回审阅或retry:true重试时结束本次处理链。局部append处理也保留整趟task_policy的同名事件；on默认替换同名处理。intents的内部tick保留任务策略。task_policy只写skill调用和增补代码，完整技能保存在script_program。"
         + "挖掘、use_item、place_at和act执行期间同样投递事件：只读判断立即运行，处理函数的物品或移动动作在当前原子动作完成后交接；原动作结果先保存，随后主脚本继续。长段输入拆成有明确世界结果的短动作，让策略及时接手。"
-        + "on('action_failed',event=>...)接收tool/args/result；查证并完成修复后返回{retry:true}，宿主仅立即重试原调用一次，原失败保留记录；压力板、背包满等可在本地处理。处理失败返回证据给主脚本或显式decision_point。技能reactive_travel提供机会、背包、压力板、荆棘和战斗策略的可编辑示例。"
+        + "on('action_failed',event=>...)接收tool/args/result；navigation_failure(event)返回实际路线终点和导航回执，非导航失败返回null。查证并完成修复后返回{retry:true}，宿主仅立即重试原调用一次，原失败保留记录；压力板、背包满等可在本地处理。处理失败返回证据给主脚本或显式decision_point。技能reactive_travel提供机会、背包、压力板、荆棘和战斗策略的可编辑示例。"
         + "task_plan_patch带expected_revision和reason，nodes更新现节点，add_nodes插入机会或恢复节点；保留原意图、workflow、handle和step id。当前片段正常yield后续跑已保存新版本；already_running保留原执行，派发中的handle可为空。"
         + "父脚本运行时由它续接；脚本已退出且主动作独立运行时，action_queue在当前handle后排同节点run_script，args填task_node。"
         + "\n重复观察用get_state的fields选择当前判断所需字段，例如{fields:['player','inventory_slots','permanent_max_health']}；首次建立现场认识再读完整状态。模型收到的action_tasks保留活动句柄和最近结束的动作。更早的动作或源码用script_report({id:action_history.report_id})，已知句柄直接用action_query。连续采集用JS循环和实际库存/永久血量验证，下一目标提前准备在当前脚本或后继节点中。"
@@ -977,6 +977,19 @@ public static class AgentScript
                             if (json.length > 8000) throw new Error('step返回值超过8000字符');
                             complete(id, json);
                             return value;
+                        };
+                        const navigation_failure = event => {
+                            const result = event.result ?? {};
+                            const nested = result.last_result?.result?.navigation ?? result.navigation;
+                            const nav = nested ?? result;
+                            if (nav.done === true || nav.condition_met === true
+                                || !nested && event.tool !== 'nav_to' && !['navigation_near_trap','navigation_contact_escape'].includes(nav.error))
+                                return null;
+                            const destination = event.tool === 'nav_to' ? {...event.args} : {};
+                            if (nav.arrival?.target)
+                                Object.assign(destination, nav.arrival.target, {mode: nav.arrival.mode ?? destination.mode});
+                            return {error:nav.error ?? nav.outcome, destination, tool:event.tool, navigation:nav,
+                                tile:nav.contact_escape?.predicted_tile, traps:nav.trap_tiles};
                         };
                         const programs = {
                     """ + skillSource + """
