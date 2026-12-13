@@ -3467,6 +3467,7 @@ public sealed class ControlTrial : ModSystem
         Check(await OnMain(() => a.controlRight), "the bot never started the original action");
         await SendNatural("顺便一提，前面还有个箱子。");
         await SendNatural("继续走，确认一下我的消息。");
+        await SendNatural("更正一下，不用开箱，按原路走。");
         int continuedFrames = 0;
         for (int frame = 0; frame < 12; frame++)
         {
@@ -3482,10 +3483,13 @@ public sealed class ControlTrial : ModSystem
             "a message forwarded to the planner blocked the active script from handling a later message while moving");
         await Reply(originalResult.Request);
         var followup = await Receive();
-        Check(Input(followup.Messages).Contains("前面还有个箱子") && Input(followup.Messages).Contains("Follow-up trial")
-            && !Input(followup.Messages).Contains("确认一下我的消息"),
-            "the agent did not receive the follow-up with its original instruction");
-        Console.WriteLine("HOSTED_PLAYER_MESSAGE_PASS handled_once=true continued_moving=true declined_reached_agent=true");
+        string plannerInput = Input(followup.Messages);
+        int firstNote = plannerInput.IndexOf("前面还有个箱子", StringComparison.Ordinal);
+        int correction = plannerInput.IndexOf("不用开箱", StringComparison.Ordinal);
+        Check(firstNote >= 0 && correction > firstNote && plannerInput.Contains("Follow-up trial")
+            && !plannerInput.Contains("确认一下我的消息"),
+            "the planner did not receive both pending notes in one turn and in order");
+        Console.WriteLine("HOSTED_PLAYER_MESSAGE_PASS handled_once=true continued_moving=true planner_notes=2 planner_turns=1 in_order=true");
         await Reply(followup.Request, "return tool('act',{steps:[{keys:['left'],until:{frames:90}}]});");
         for (int frame = 0; frame < 30 && !await OnMain(() => a.controlLeft); frame++)
             await DelayFrames(1);

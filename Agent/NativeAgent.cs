@@ -518,15 +518,20 @@ public class NativeAgent : ModSystem
         }
     }
 
-    string TakePlayerFollowupForPlanner()
+    JsonArray TakePlayerFollowupsForPlanner()
     {
         lock (_policyMessages)
         {
             if (_policyMessages.Count == 0) return null;
-            var message = _policyMessages[0];
-            if (message.InScript || !message.NeedsAgent && AgentTools.Watches.Handles("player_message")) return null;
-            _policyMessages.RemoveAt(0);
-            return message.Text;
+            bool hasHandler = AgentTools.Watches.Handles("player_message");
+            JsonArray messages = null;
+            foreach (var message in _policyMessages)
+            {
+                if (message.InScript || !message.NeedsAgent && hasHandler) break;
+                (messages ??= new JsonArray()).Add(message.Text);
+            }
+            if (messages != null) _policyMessages.RemoveRange(0, messages.Count);
+            return messages;
         }
     }
 
@@ -2083,8 +2088,8 @@ public class NativeAgent : ModSystem
                     {
                         var request = await OnMain(() =>
                         {
-                            if (TakePlayerFollowupForPlanner() is { } nextMessage)
-                                return new JsonObject { ["policy_instruction"] = nextMessage };
+                            if (TakePlayerFollowupsForPlanner() is { } messages)
+                                return new JsonObject { ["policy_instructions"] = messages };
                             if (TakeScriptReviewRequest(goalOptions != null, token) is { } review)
                                 return review;
                             if (PvpDuel.Active)
@@ -2116,10 +2121,10 @@ public class NativeAgent : ModSystem
                             continue;
                         }
                         if (request["ended"] != null) input = null;
-                        else if (request["policy_instruction"] is JsonValue instruction)
-                            input = "玩家在当前任务期间发送消息：" + instruction.GetValue<string>()
+                        else if (request["policy_instructions"] is JsonArray instructions)
+                            input = "玩家在当前任务期间发来的消息（按发送顺序）：" + instructions.ToJsonString(AgentTools.ModelJson)
                                 + "\n当前任务：" + goal
-                                + "\n保留已完成的工作与仍符合任务的动作。根据消息回答或调整后续计划，只有需要纠正当前动作时才修改它。"
+                                + "\n综合这些消息，按玩家后续的明确更正调整计划。保留已完成的工作与仍符合任务的动作，只有需要纠正当前动作时才修改它。"
                                 + "\n现状：" + await Context();
                         else if (request["reviews"] is JsonArray reviews)
                         {
