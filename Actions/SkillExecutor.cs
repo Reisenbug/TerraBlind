@@ -346,8 +346,8 @@ namespace TerraBlind
                     bool pinnedOk = _pinnedCol != int.MinValue && Predicates.IsSolid(_pinnedCol, SupportRow(_pinnedCol, feetYNow));
                     _pillarCol = pinnedOk ? _pinnedCol : FootedCol(p, feetYNow);
                     _anchorWy = SupportRow(_pillarCol, feetYNow) - 1;
-                    while (_anchorWy > _targetWy - 1 && Main.tile[_pillarCol, _anchorWy].HasTile) _anchorWy--;
-                    if (!PlatAnchor(_pillarCol, _anchorWy))
+                    while (_anchorWy >= _targetWy && Main.tile[_pillarCol, _anchorWy].HasTile) _anchorWy--;
+                    if (_anchorWy >= _targetWy && !PlatAnchor(_pillarCol, _anchorWy))
                     {
                         DiagLog.Write($"[pillar] stop: no anchor at ({_pillarCol},{_anchorWy})");
                         Stop(); return;
@@ -362,15 +362,14 @@ namespace TerraBlind
                 // 悬空起步时第一跳还没发生,锚点仍是 Start 填的 int.MaxValue --
                 // 拿它当下标就是 IndexOutOfRange(整局刷屏)。等落地那一跳把锚定好再干活
                 if (_anchorWy == int.MaxValue) return;
+                while (_anchorWy >= _targetWy && Main.tile[_pillarCol, _anchorWy].HasTile) _anchorWy--;
+                if (_anchorWy < _targetWy) return;
                 if (LavaSafety.IsLava(_pillarCol, _anchorWy))
                 {
                     DiagLog.Write($"[pillar] stop: lava at ({_pillarCol},{_anchorWy})");
                     Stop(); return;
                 }
-                // 锚点已经有东西了(上一帧放上的)→ 往上找下一个空格
-                while (_anchorWy > _targetWy - 1 && Main.tile[_pillarCol, _anchorWy].HasTile) _anchorWy--;
-
-                bool canPlace = _anchorWy >= _targetWy - 1 && CanPlaceNow(p, _pillarCol, _anchorWy);
+                bool canPlace = CanPlaceNow(p, _pillarCol, _anchorWy);
                 string veto = canPlace ? "OK" : _placeVeto;
                 if (PillarTrace && veto != _lastAirVeto)
                 {

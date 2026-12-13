@@ -93,7 +93,13 @@ internal static class LegacyNativePrediction
             return StartPillar(player, candidate, goalX, goalY, allowItemCooldown);
         if (step.Pillar && step.MineTiles?.Count is not > 0
             && step.TargetCy < ActExecutor.OriginCy(player))
+        {
+            if (step.TargetCx == goalX && step.TargetCy == goalY && ActExecutor.OriginCx(player) == goalX
+                && player.Bottom.Y == (goalY + 2) * 16f && !Main.tile[goalX, goalY + 1].HasTile
+                && Predicates.IsGround(goalX, goalY + 2))
+                return false;
             return StartPillar(player, candidate, goalX, goalY, allowItemCooldown);
+        }
         var frames = step.Frames;
         if (step.Dig || step.Pillar || step.Bridge || frames == null || frames.Count is < 1 or > MaxReplayFrames) return false;
         if (!FallSafety.SafeTrajectory(player, player.position, frames) && NavigationSurvival.CanMitigateFall(player))

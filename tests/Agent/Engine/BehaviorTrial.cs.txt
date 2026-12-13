@@ -9057,6 +9057,43 @@ public sealed partial class BehaviorTrial : ModSystem
 
     async Task NavigationHazardCases(Player bot, string mode)
     {
+        if (mode is "recorded_stand" or "recorded_stand_warm")
+        {
+            if (mode == "recorded_stand_warm")
+            {
+                var ready = typeof(VanillaNavigationDemo).GetProperty("WorkerReady",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                using var warmup = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+                while (!await OnMain(() => (bool)ready.GetValue(VanillaNavigationDemo.Instance)))
+                    await Task.Delay(50, warmup.Token);
+            }
+            const int x = 2378, y = 268;
+            ulong start = await OnMain(() =>
+            {
+                Halt.All();
+                bot.Teleport(new Vector2(x * 16 + 8 + 6.23f - bot.width / 2f, (y + 1) * 16 + 8 - bot.height));
+                bot.velocity = Vector2.Zero;
+                bot.AddBuff(BuffID.Shine, 36000);
+                for (int tx = x - 1; tx <= x + 1; tx++)
+                for (int ty = y; ty <= y + 2; ty++)
+                {
+                    var tile = Main.tile[tx, ty];
+                    Console.WriteLine($"STAND_TILE {tx},{ty} tile={tile.HasUnactuatedTile} type={tile.TileType} half={tile.IsHalfBlock} slope={tile.Slope}");
+                }
+                return Main.GameUpdateCount;
+            });
+            var result = await Call("nav_to", new JsonObject {
+                ["x"] = x, ["y"] = y, ["mode"] = "stand", ["avoid_pressure_plates"] = true
+            });
+            var end = await OnMain(() => (Main.GameUpdateCount, bot.Bottom, bot.velocity,
+                Support: Main.tile[x, y + 1].TileType, Occupied: Main.tile[x, y].HasUnactuatedTile));
+            Console.WriteLine($"STAND_RECORDED_RESULT ticks={end.GameUpdateCount - start} bottom={end.Bottom} velocity={end.velocity} support={end.Support} occupied={end.Occupied} result={result}");
+            if (result["arrival"]?["at_target_tile"]?.GetValue<bool>() != true
+                || result["done"]?.GetValue<bool>() != true || end.Occupied || end.Support != TileID.Platforms
+                || result["lost"]?["Wood Platform"]?.GetValue<int>() != 1)
+                throw new Exception("recorded near stand did not arrive on a single platform");
+            return;
+        }
         if (mode == "recorded_bridge")
         {
             const int row = 246;

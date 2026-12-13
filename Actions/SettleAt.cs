@@ -12,9 +12,8 @@ namespace TerraBlind
 	// already bakes in boots/wings/honey/etc., so predicting with it never goes stale the way a hard-coded distance
 	// would.
 	//
-	// Each frame compare the remaining distance to that predicted slide:
-	//   remaining > slide  → not far enough; keep pushing toward the target
-	//   remaining ≤ slide  → release (or brake), momentum will carry us the rest of the way onto the cell
+	// Each frame, release if coasting ends inside the target interval.
+	// Otherwise press in the direction that brings the predicted stop closer to the interval.
 	// Done when centered within half a tile, ~stopped, on the ground, for a few frames.
 	public static class SettleAt
 	{
@@ -135,28 +134,9 @@ namespace TerraBlind
 			float slow = System.MathF.Max(p.runSlowdown, 0.01f);
 			float slide = vx * vx / (2f * slow);               // magnitude
 			float slideSigned = System.MathF.Sign(vx) * slide; // along the current motion
-
-			// If letting go now would carry us PAST the target, stop feeding speed, release, or brake if we are
-			// overshooting fast. Otherwise we still need more distance, so push toward the target.
-			bool wouldReachOrPass = System.MathF.Abs(slideSigned) >= System.MathF.Abs(err)
-									 && System.MathF.Sign(slideSigned) == System.MathF.Sign(err);
-
-			if (wouldReachOrPass)
-			{
-				// coasting will land us on (or past) the cell. If we are clearly going to overshoot, brake against
-				// the motion; otherwise release and let friction do the rest.
-				float overshoot = System.MathF.Abs(slideSigned) - System.MathF.Abs(err);
-				if (overshoot > _tol)
-				{
-					if (vx > 0f) p.controlLeft = true; else if (vx < 0f) p.controlRight = true;
-				}
-				// else release, the coast lands within tolerance.
-			}
-			else
-			{
-				// not enough momentum to reach the target → push toward it.
-				if (err > 0f) p.controlRight = true; else p.controlLeft = true;
-			}
+			float errorAtStop = err - slideSigned;
+			if (errorAtStop > _tol) p.controlRight = true;
+			else if (errorAtStop < -_tol) p.controlLeft = true;
 		}
 
 		public static string StatusJson()
