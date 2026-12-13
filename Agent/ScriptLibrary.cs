@@ -2067,16 +2067,19 @@ public sealed class ScriptLibrary
             return {status:'collected_route_resumed',collection:result.result,route:resumed};
             """);
         if (name == "use_life_crystals") return Template(name,
-            "用skill(name,0,{target_health,gather_args,route_biome},key)连续采集并使用生命水晶。route_biome可选forest、snow或jungle，且不能和固定source_area并用。指定后只找开阔或短挖水晶，找不到就沿天然主道继续探查。采集默认使用原版普通生命水晶方块 Heart。只吃背包水晶时仅填target_health。",
+            "采集并吃生命水晶时用skill(name,0,{target_health,route_biome:'auto'},key)，按估计行走和挖掘代价选择附近天然洞穴。明确要求群系时可填forest、snow或jungle。route_biome不能和固定source_area并用。采集默认使用原版普通生命水晶方块Heart。只吃背包水晶时仅填target_health。 To find and consume crystals, pass route_biome:'auto' or a required biome. Pass only target_health to consume crystals already carried.",
             """
             const config = typeof input==='undefined'?null:input;
             if(!config||!Number.isInteger(config.target_health)||config.target_health<100||config.target_health>400)
               throw new Error('Pass input.target_health between 100 and 400');
             const observe=()=>tool('get_state',{fields:['player','inventory_slots','permanent_max_health']});
-            const biome=config.route_biome;
-            if(biome&&config.gather_args?.source_area)
+            const routeBiome=config.route_biome;
+            let biome=routeBiome==='auto'?null:routeBiome;
+            if(routeBiome&&!['auto','forest','snow','jungle'].includes(routeBiome))
+              throw new Error('Pass route_biome: auto, forest, snow or jungle');
+            if(routeBiome&&config.gather_args?.source_area)
               throw new Error('route_biome cannot use a fixed source_area');
-            const gatherArgs=biome||config.gather_args?{...config.gather_args,
+            const gatherArgs=routeBiome||config.gather_args?{...config.gather_args,
               targets:(config.gather_args?.targets??[{item_type:29,count:1}]).map(target=>{
                 if(target.item_type!==29)return target;
                 return {...target,tile_names:(target.tile_names??['Heart']).map(name=>
@@ -2109,10 +2112,21 @@ public sealed class ScriptLibrary
               const x=player.pos.x/16,y=(player.pos.y+(player.size_pixels?.height??42))/16-1;
               const navigate=(gx,gy)=>rememberStand(tool('nav_to',{x:gx,y:gy,mode:'travel',avoid_pressure_plates:true}));
               if(cave===null){
-                if(!prefetched){tool('descent_route',{name:biome,dry:true,prefetch:true});prefetched=true;}
+                if(biome&&!prefetched){tool('descent_route',{name:biome,dry:true,prefetch:true});prefetched=true;}
                 const local=localAdvance();
                 if(local?.done===true)return local;
-                cave=tool('early_descent',{biome}).route?.waypoints??[];
+                const survey=tool('early_descent',biome?{biome}:{});
+                const selected=biome?survey.route:(survey.candidates??[])
+                  .filter(r=>r.reason==null&&r.waypoints?.length)
+                  .sort((a,b)=>a.score-b.score)[0];
+                if(!biome&&!selected)return {error:'natural_route_unavailable',
+                  candidates:survey.candidates?.map(({biome,reason,obstruction})=>({biome,reason,obstruction}))};
+                if(!biome){
+                  biome=selected.biome;
+                  tool('descent_route',{name:biome,dry:true,prefetch:true});
+                  prefetched=true;
+                }
+                cave=selected?.waypoints??[];
               }
               while(cave.length){
                 const point=cave.shift();
@@ -2157,13 +2171,14 @@ public sealed class ScriptLibrary
             while(state.permanent_max_health<config.target_health){
               let crystal=state.inventory_slots.find(i=>i.type===29&&i.stack>0);
               if(!crystal){
-                if(!gatherArgs) return {status:'missing_crystals',permanent_health:state.permanent_max_health,target:config.target_health};
-                const collection=tool('gather',{...gatherArgs,...(biome?{natural_crystal_routes:true}:{}),
+                if(!gatherArgs) return {status:'missing_crystals',permanent_health:state.permanent_max_health,
+                  target:config.target_health,next:'Pass route_biome:auto to find and collect crystals as well as consume them.'};
+                const collection=tool('gather',{...gatherArgs,...(routeBiome?{natural_crystal_routes:true}:{}),
                   crystal_route_count:Math.ceil((config.target_health-state.permanent_max_health)/20)});
                 state=observe();
                 if(state.permanent_max_health>=config.target_health) break;
                 crystal=state.inventory_slots.find(i=>i.type===29&&i.stack>0);
-                if(!crystal&&biome&&['source_unavailable','navigation_no_progress','early_underground_desert_destination'].includes(collection.outcome)){
+                if(!crystal&&routeBiome&&['source_unavailable','navigation_no_progress','early_underground_desert_destination'].includes(collection.outcome)){
                   const travel=advance(state.player);
                   if(travel.done===true){state=observe();continue;}
                   const local=localAdvance(true);

@@ -4523,15 +4523,17 @@ static class ScriptTests
                 _ => Task.CompletedTask, default);
             Check(!stalledCrystalRun["ok"].GetValue<bool>() && stalledCrystalRun["tool_calls"].GetValue<int>() == 100,
                 "repeated observations of identical health must not renew the tool budget");
-            foreach (string strategy in new[] { "local", "cave", "main", "alternate", "retreat" })
+            foreach (string strategy in new[] { "local", "cave", "main", "alternate", "retreat", "auto" })
             {
                 health = 200;
                 crystalSourceAvailable = false;
                 int descents = 0;
                 bool prefetched = false;
                 bool localCave = strategy == "cave";
+                bool auto = strategy == "auto";
                 string source = strategy == "main" ? ",gather_args:{targets:[{item_type:29,count:1,tile_names:['LifeCrystal']}]}" : "";
-                var caveCode = "return skill('use_life_crystals',1,{target_health:240,route_biome:'jungle'" + source + "},'health');";
+                string biome = auto ? "auto" : "jungle";
+                var caveCode = "return skill('use_life_crystals',1,{target_health:240,route_biome:'" + biome + "'" + source + "},'health');";
                 var caveCrystal = await AgentScript.Run(caveCode, 30, (_, _) => { }, (name, args, token) =>
                 {
                     if (name == "gather") Check(args["natural_crystal_routes"]?.GetValue<bool>() == true
@@ -4539,7 +4541,7 @@ static class ScriptTests
                         "cave collection must use the unambiguous Heart tile and avoid a long dry tunnel");
                     if (name == "early_descent")
                     {
-                        Check(prefetched, "local cave survey did not start alongside the long route search");
+                        Check(prefetched || auto, "local cave survey did not start alongside the long route search");
                         if (args["local_only"]?.GetValue<bool>() == true)
                         {
                             var target = new JsonObject { ["x"] = 10, ["y"] = descents == 0 ? 38 : 100 };
@@ -4550,6 +4552,17 @@ static class ScriptTests
                                 ? new JsonObject { ["found"] = true, ["target"] = target }.ToJsonString()
                                 : """{"found":false}""");
                         }
+                        if (auto)
+                        {
+                            Check(args["biome"] == null && !prefetched, "automatic descent prematurely chose a biome");
+                            return Task.FromResult("""
+                                {"found":true,"route":{"biome":"jungle"},"candidates":[
+                                  {"biome":"jungle","resource_yield":4,"score":180,"waypoints":[{"x":99,"y":38}]},
+                                  {"biome":"snow","reason":"unmineable_excavation","score":1,"waypoints":[{"x":20,"y":38}]},
+                                  {"biome":"forest","resource_yield":1,"score":30,"waypoints":[{"x":10,"y":38},{"x":10,"y":100}]}
+                                ]}
+                                """);
+                        }
                         return Task.FromResult(localCave
                             ? """{"found":true,"route":{"waypoints":[{"x":10,"y":38},{"x":10,"y":100}]}}""" : """{"found":false}""");
                     }
@@ -4557,7 +4570,7 @@ static class ScriptTests
                     {
                         if (args["prefetch"]?.GetValue<bool>() == true)
                         {
-                            Check(!prefetched && args["name"]?.ToString() == "jungle" && args["dry"]?.GetValue<bool>() == true,
+                            Check(!prefetched && args["name"]?.ToString() == (auto ? "forest" : "jungle") && args["dry"]?.GetValue<bool>() == true,
                                 "long route prefetch started more than once or used different route settings");
                             prefetched = true;
                             return Task.FromResult("""{"prefetch_status":"running"}""");
