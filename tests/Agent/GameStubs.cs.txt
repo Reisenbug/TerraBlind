@@ -888,6 +888,7 @@ namespace TerraBlind
     public static class NavigationAirPocket
     {
         public static int Recoveries => 0;
+        public static void Cancel(Terraria.Player player) { }
     }
 
     public static class NavigationMotionTrace

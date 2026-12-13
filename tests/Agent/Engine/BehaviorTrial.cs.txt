@@ -8480,6 +8480,8 @@ public sealed partial class BehaviorTrial : ModSystem
             }
             if (Environment.GetEnvironmentVariable("TB_HOSTED_LOCAL_DESCENT_SKILL") == "1")
             {
+                bool verifyAirRecovery = Environment.GetEnvironmentVariable("TB_HOSTED_LOCAL_DESCENT_VERIFY_AIR_RECOVERY") == "1";
+                var before = await OnMain(() => (Recoveries: NavigationAirPocket.Recoveries, Deaths: setup.Bot.numberOfDeathsPVE));
                 var skillResult = await Call("run_script", new JsonObject
                 {
                     ["code"] = "return skill('use_life_crystals',0,{target_health:120,route_biome:'auto'});",
@@ -8487,6 +8489,31 @@ public sealed partial class BehaviorTrial : ModSystem
                 });
                 File.WriteAllText(Path.Combine(Main.SavePath, "hosted-local-descent-skill.json"), skillResult.ToJsonString());
                 Console.WriteLine("HOSTED_LOCAL_DESCENT_SKILL " + skillResult["value"]?.ToJsonString());
+                if (verifyAirRecovery)
+                {
+                    var recoveryActive = typeof(NavigationAirPocket).GetProperty("Recovering", HiddenStatic);
+                    var taskActive = typeof(AgentTools).GetProperty("AutonomyActive", HiddenStatic);
+                    var clockStarted = Stopwatch.StartNew();
+                    bool recoveringWithoutTask = false;
+                    while (true)
+                    {
+                        var state = await OnMain(() => (Recovering: (bool)recoveryActive.GetValue(null),
+                            Recoveries: NavigationAirPocket.Recoveries, Autonomous: (bool)taskActive.GetValue(null),
+                            Breathing: !Collision.DrownCollision(setup.Bot.position, setup.Bot.width, setup.Bot.height, setup.Bot.gravDir),
+                            Breath: setup.Bot.breath, MaxBreath: setup.Bot.breathMax, Hp: setup.Bot.statLife,
+                            Deaths: setup.Bot.numberOfDeathsPVE, Position: setup.Bot.position));
+                        recoveringWithoutTask |= state.Recovering && !state.Autonomous;
+                        if (recoveringWithoutTask && state.Breathing && state.Breath == state.MaxBreath
+                            && state.Recoveries > before.Recoveries && state.Deaths == before.Deaths)
+                        {
+                            Console.WriteLine($"HOSTED_AIR_RECOVERY_AFTER_SCRIPT_PASS pos={state.Position} breath={state.Breath} hp={state.Hp} elapsed_ms={clockStarted.ElapsedMilliseconds}");
+                            break;
+                        }
+                        if (state.Deaths > before.Deaths || clockStarted.Elapsed.TotalSeconds > 35)
+                            throw new InvalidOperationException($"Water recovery after the script stopped did not finish: {state} active_after_script={recoveringWithoutTask}");
+                        await Task.Delay(30);
+                    }
+                }
                 return;
             }
             var prefetch = await Call("descent_route", new JsonObject { ["name"] = "forest", ["dry"] = true, ["prefetch"] = true });

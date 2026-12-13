@@ -574,6 +574,10 @@ namespace TerraBlind
 
         public static void Stop()
         {
+            if (Active && LastStop is ("repeated_action_failure" or "local_escape_search_budget" or "local_cycle_no_stable_start"
+                or "stuck" or "walled_in" or "hazard_route_blocked" or "pressure_plate_guard" or "route_field_error")
+                && Main.LocalPlayer is { } player)
+                NavigationAirPocket.NavigationFailed(player);
             NavigationGrapple.Reset();
             ResetHazards();
             ++_fieldGeneration;

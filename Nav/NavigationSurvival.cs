@@ -134,12 +134,13 @@ public static class NavigationSurvival
     internal static bool Apply(Player player, out bool allowDefense)
     {
         allowDefense = false;
-        if (!(RecedingNav.Active || AgentTools.AutonomyActive) || player.dead || Manual.On
+        bool autonomous = RecedingNav.Active || AgentTools.AutonomyActive;
+        if (!(autonomous || NavigationAirPocket.Recovering) || !player.active || player.dead || Manual.On
             || !AgentTools.ControlAllows(ControlBehavior.Survival, ControlChannels.All, delegated: true))
         {
             NavigationGrapple.CancelFallCatch(player);
             Reset(player);
-            NavigationAirPocket.Reset(player);
+            NavigationAirPocket.Cancel(player);
             return false;
         }
         if (NavigationAirPocket.Apply(player))
@@ -147,6 +148,7 @@ public static class NavigationSurvival
             allowDefense = NavigationAirPocket.AllowsDefense(player);
             return true;
         }
+        if (!autonomous) return false;
         if (NavigationGrapple.TickFallCatch(player, RecedingNav.HazardSnapshot)) return true;
         if (FallSafety.Immune(player))
         {

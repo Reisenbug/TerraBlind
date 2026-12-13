@@ -921,6 +921,7 @@ public class NativeAgent : ModSystem
         _cancel?.Cancel();
         if (releaseInputs)
         {
+            if (Main.LocalPlayer is { } player) NavigationAirPocket.Cancel(player);
             if (_finishPotion != null && ItemUseCoordinator.IsActive) ItemUseCoordinator.Stop();
             _finishPotion?.Invoke();
         }
