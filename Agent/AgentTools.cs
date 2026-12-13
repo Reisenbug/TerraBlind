@@ -5583,7 +5583,7 @@ public static partial class AgentTools
 
     static async Task<JsonObject> EarlyDescent(JsonObject args, CancellationToken token)
     {
-        if (Bool(args, "local_only")) return await LocalDescent(token);
+        if (Bool(args, "local_only")) return await LocalDescent(Bool(args, "survey_alternatives"), token);
         string biome = Text(args, "biome");
         string[] candidates = biome == "" ? new[] { "forest", "snow", "jungle" } : new[] { biome };
         if (candidates.Any(name => name is not ("forest" or "snow" or "jungle")))
@@ -5685,7 +5685,7 @@ public static partial class AgentTools
         }, token);
     }
 
-    static async Task<JsonObject> LocalDescent(CancellationToken token)
+    static async Task<JsonObject> LocalDescent(bool surveyAlternatives, CancellationToken token)
     {
         var origin = await NativeAgent.OnMain(DescentOrigin, token);
         if (!Bool(origin, "below_surface"))
@@ -5695,10 +5695,43 @@ public static partial class AgentTools
             MazeWand.FlatTripH(Int(origin, "radius")), token: token, dry: true), token);
         var candidate = local.Where(entry => entry.Key.y > start.y).DefaultIfEmpty()
             .MaxBy(entry => (entry.Key.y, -entry.Value.cost, -Math.Abs(entry.Key.x - start.x)));
-        return candidate.Key.y > start.y
+        var result = candidate.Key.y > start.y
             ? new JsonObject { ["found"] = true, ["origin"] = origin, ["target"] = new JsonObject
                 { ["x"] = candidate.Key.x, ["y"] = candidate.Key.y, ["open_path_cost"] = candidate.Value.cost } }
             : new JsonObject { ["found"] = false, ["reason"] = "no_lower_dry_approach", ["origin"] = origin };
+        if (!surveyAlternatives) return result;
+
+        var pick = await NativeAgent.OnMain(() => MazeWand.ReadMiningTool(), token);
+        result["alternatives"] = await Task.Run(() =>
+        {
+            int openBudget = MazeWand.FlatTripH(300), editBudget = MazeWand.FlatTripH(120);
+            var dry = MazeWand.OpenResourceApproaches(new[] { start }, openBudget, token: token, dry: true);
+            var wet = MazeWand.OpenResourceApproaches(new[] { start }, editBudget, token: token);
+            var excavated = pick.power > 0 ? MazeWand.ExcavatedResourceApproaches(start, editBudget, pick, token) : null;
+            JsonArray Summarize(Dictionary<(int x, int y), (int junction, int cost)> cells)
+                => new(cells.Where(cell => cell.Key.y > start.y).OrderBy(cell => cell.Value.cost)
+                    .ThenByDescending(cell => cell.Key.y).Take(6).Select(cell => (JsonNode)new JsonObject
+                    { ["x"] = cell.Key.x, ["y"] = cell.Key.y, ["cost"] = cell.Value.cost,
+                        ["falling_terrain"] = TerrainInspection.DestinationSandRisk(cell.Key.x, cell.Key.y) }).ToArray());
+            foreach (var (cell, dryPath) in dry)
+            {
+                if (wet.TryGetValue(cell, out var wetPath) && dryPath.cost <= wetPath.cost) wet.Remove(cell);
+                if (excavated != null && excavated.TryGetValue(cell, out var dugPath) && dryPath.cost <= dugPath.cost) excavated.Remove(cell);
+            }
+            var retreat = new JsonArray();
+            if (dry.Count > 0)
+            {
+                var edges = new[] { dry.MinBy(cell => (cell.Key.x, cell.Value.cost)), dry.MaxBy(cell => (cell.Key.x, -cell.Value.cost)),
+                    dry.MinBy(cell => (cell.Key.y, cell.Value.cost)) };
+                foreach (var edge in edges.DistinctBy(cell => cell.Key))
+                    if (edge.Key != start)
+                        retreat.Add(new JsonObject { ["x"] = edge.Key.x, ["y"] = edge.Key.y, ["cost"] = edge.Value.cost });
+            }
+            return new JsonObject { ["dry_path_budget"] = openBudget, ["alternative_path_budget"] = editBudget,
+                ["dry"] = Summarize(dry), ["dry_retreat"] = retreat, ["through_water"] = Summarize(wet),
+                ["with_excavation"] = excavated == null ? new JsonArray() : Summarize(excavated) };
+        }, token);
+        return result;
     }
 
     static void AddEarlyResourceStops(JsonObject route, IReadOnlyList<(int x, int y)> spine)

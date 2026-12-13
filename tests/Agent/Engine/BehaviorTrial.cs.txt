@@ -8361,6 +8361,13 @@ public sealed partial class BehaviorTrial : ModSystem
                 bot.fallStart = bot.fallStart2 = (int)(position.Y / 16);
                 return true;
             });
+            if (Environment.GetEnvironmentVariable("TB_HOSTED_LOCAL_DESCENT_SURVEY") == "1")
+            {
+                var map = await Call("early_descent", new JsonObject { ["local_only"] = true, ["survey_alternatives"] = true });
+                File.WriteAllText(Path.Combine(Main.SavePath, "hosted-local-descent-survey.json"), map.ToJsonString());
+                Console.WriteLine("HOSTED_LOCAL_DESCENT_SURVEY " + map.ToJsonString());
+                return;
+            }
             var prefetch = await Call("descent_route", new JsonObject { ["name"] = "forest", ["dry"] = true, ["prefetch"] = true });
             var route = await Call("early_descent", new JsonObject { ["local_only"] = true });
             var target = route["target"] as JsonObject;

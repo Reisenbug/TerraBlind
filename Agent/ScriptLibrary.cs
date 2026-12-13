@@ -2085,12 +2085,15 @@ public sealed class ScriptLibrary
               })}:null;
             let cave=null,line=[],cursor=0,loaded=false,nextOffset=null,prefetched=false;
             const localAttempts=new Set();
-            const localAdvance=()=>{
-              const nearby=tool('early_descent',{local_only:true});
-              if(!nearby.found)return null;
-              const {x,y}=nearby.target, key=x+','+y;
-              if(localAttempts.has(key))return null;
-              localAttempts.add(key);
+            let localSurvey=null;
+            const localAdvance=(searchFarther=false)=>{
+              const nearby=tool('early_descent',{local_only:true,survey_alternatives:searchFarther});
+              if(searchFarther)localSurvey={origin:nearby.origin,reason:nearby.reason,alternatives:nearby.alternatives};
+              const targets=[nearby.target,...(nearby.alternatives?.dry??[])];
+              const target=targets.find(p=>p&&!p.falling_terrain?.dense_falling_terrain&&!localAttempts.has(p.x+','+p.y));
+              if(!target)return null;
+              const {x,y}=target;
+              localAttempts.add(x+','+y);
               return tool('nav_to',{x,y,mode:'stand',open_only:true,avoid_pressure_plates:true});
             };
             const advance=player=>{
@@ -2154,9 +2157,9 @@ public sealed class ScriptLibrary
                 if(!crystal&&biome&&['source_unavailable','navigation_no_progress','early_underground_desert_destination'].includes(collection.outcome)){
                   const travel=advance(state.player);
                   if(travel.done===true){state=observe();continue;}
-                  const local=localAdvance();
+                  const local=localAdvance(true);
                   if(local?.done===true){state=observe();continue;}
-                  return {status:'needs_review',travel,collection,permanent_health:state.permanent_max_health};
+                  return {status:'needs_review',travel,local_survey:localSurvey,collection,permanent_health:state.permanent_max_health};
                 }
                 if(!crystal&&collection.outcome!=='enough') return {status:'needs_review',collection,permanent_health:state.permanent_max_health};
                 if(!crystal) return {status:'needs_review',reason:'collection_inventory_changed',collection};

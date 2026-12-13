@@ -654,8 +654,8 @@ namespace TerraBlind
             => ResourceApproaches(spine, budget, null, destinations, token, dry);
 
         internal static Dictionary<(int x, int y), (int junction, int cost)> ExcavatedResourceApproaches(
-            (int x, int y) origin, int budget, (int power, float swingFrames) miningTool)
-            => ResourceApproaches(new[] { origin }, budget, miningTool);
+            (int x, int y) origin, int budget, (int power, float swingFrames) miningTool, CancellationToken token = default)
+            => ResourceApproaches(new[] { origin }, budget, miningTool, token: token);
 
         static Dictionary<(int x, int y), (int junction, int cost)> ResourceApproaches(
             IReadOnlyList<(int x, int y)> spine, int budget, (int power, float swingFrames)? miningTool,

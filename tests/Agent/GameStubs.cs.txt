@@ -943,7 +943,7 @@ namespace TerraBlind
             => ResourceApproachTest?.Invoke(spine, budget) ?? spine.Select((cell, index) => (cell, index)).DistinctBy(entry => entry.cell)
                 .ToDictionary(entry => entry.cell, entry => (entry.index, 0));
         internal static Dictionary<(int x, int y), (int junction, int cost)> ExcavatedResourceApproaches(
-            (int x, int y) origin, int budget, (int power, float swingFrames) miningTool) => new();
+            (int x, int y) origin, int budget, (int power, float swingFrames) miningTool, CancellationToken token = default) => new();
         internal static bool HeadInLiquid(int x, int y) => false;
         internal static Dictionary<(int x, int y), int> BuildFieldMulti(List<(int x, int y)> sources,
             int minX, int maxX, int minY, int maxY, (int power, float swingFrames) miningTool,

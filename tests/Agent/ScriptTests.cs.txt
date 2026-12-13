@@ -4519,7 +4519,7 @@ static class ScriptTests
                 _ => Task.CompletedTask, default);
             Check(!stalledCrystalRun["ok"].GetValue<bool>() && stalledCrystalRun["tool_calls"].GetValue<int>() == 100,
                 "repeated observations of identical health must not renew the tool budget");
-            foreach (string strategy in new[] { "local", "cave", "main" })
+            foreach (string strategy in new[] { "local", "cave", "main", "alternate" })
             {
                 health = 200;
                 crystalSourceAvailable = false;
@@ -4537,9 +4537,14 @@ static class ScriptTests
                     {
                         Check(prefetched, "local cave survey did not start alongside the long route search");
                         if (args["local_only"]?.GetValue<bool>() == true)
-                            return Task.FromResult(strategy == "local" ? new JsonObject { ["found"] = true,
-                                ["target"] = new JsonObject { ["x"] = 10, ["y"] = descents == 0 ? 38 : 100 } }.ToJsonString()
+                        {
+                            var target = new JsonObject { ["x"] = 10, ["y"] = descents == 0 ? 38 : 100 };
+                            if (strategy == "alternate" && args["survey_alternatives"]?.GetValue<bool>() == true)
+                                return Task.FromResult(new JsonObject { ["found"] = false, ["alternatives"] = new JsonObject
+                                    { ["dry"] = new JsonArray(target) } }.ToJsonString());
+                            return Task.FromResult(strategy == "local" ? new JsonObject { ["found"] = true, ["target"] = target }.ToJsonString()
                                 : """{"found":false}""");
+                        }
                         return Task.FromResult(localCave
                             ? """{"found":true,"route":{"waypoints":[{"x":10,"y":38},{"x":10,"y":100}]}}""" : """{"found":false}""");
                     }
@@ -4552,6 +4557,7 @@ static class ScriptTests
                             prefetched = true;
                             return Task.FromResult("""{"prefetch_status":"running"}""");
                         }
+                        if (strategy == "alternate") return Task.FromResult("""{"found":false}""");
                         Check(strategy == "main" && args["name"]?.ToString() == "jungle" && args["dry"]?.GetValue<bool>() == true,
                             "cave collection requested a distant descent with a local continuation available");
                         var line = new JsonArray(Enumerable.Range(19, 120).Select(y => (JsonNode)new JsonArray(10, y)).ToArray());
@@ -4559,7 +4565,7 @@ static class ScriptTests
                     }
                     if (name == "nav_to")
                     {
-                        Check((args["open_only"]?.GetValue<bool>() == true) == (strategy == "local"),
+                        Check((args["open_only"]?.GetValue<bool>() == true) == (strategy is "local" or "alternate"),
                             "the local cave leg did not use the dry, terrain-preserving movement option");
                         Check(args["x"]?.GetValue<int>() == 10 && args["y"]?.GetValue<int>() > (descents == 0 ? 20 : 90),
                             "cave collection returned to a waypoint above the crystal detour");

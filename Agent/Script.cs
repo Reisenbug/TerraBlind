@@ -414,8 +414,11 @@ public static class AgentScript
         var descent = tools.First(t => t["function"]?["name"]?.ToString() == "descent_route")["function"];
         descent["parameters"]["properties"]["prefetch"] = new JsonObject { ["type"] = "boolean",
             ["description"] = "在查近路或继续行动时提前计算主道。立即返回prefetch_status，后续用同一name/dry查询；接驳点按届时的位置计算。" };
-        tools.First(t => t["function"]?["name"]?.ToString() == "early_descent")["function"]["parameters"]["properties"]["local_only"]
+        var earlyDescentArgs = tools.First(t => t["function"]?["name"]?.ToString() == "early_descent")["function"]["parameters"]["properties"];
+        earlyDescentArgs["local_only"]
             = new JsonObject { ["type"] = "boolean", ["description"] = "Find a lower standing cell in the current dry, open cave within the local observation budget. Returns target and the estimated open path cost." };
+        earlyDescentArgs["survey_alternatives"] = new JsonObject { ["type"] = "boolean",
+            ["description"] = "With local_only, survey farther lower standing positions in dry open terrain, through water, or using the current pickaxe. Also returns reachable dry retreat points, estimated costs and falling terrain evidence. Read only." };
         foreach (var (tool, field) in new[] { ("task_plan", "steps"), ("task_plan_patch", "add_nodes") })
         {
             var definition = tools.First(t => t["function"]?["name"]?.ToString() == tool)["function"];
