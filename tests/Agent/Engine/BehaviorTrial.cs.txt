@@ -8728,7 +8728,7 @@ public sealed partial class BehaviorTrial : ModSystem
             await NavigationHazardCases(setup.Bot, hazardCases);
             return;
         }
-        if (airPocketRegions is "1" or "inspect" or "extended" or "all" or "inspect_all" or "recorded_jungle_flood" or "recorded_boss_pool" or "unmineable_neighbor")
+        if (airPocketRegions is "1" or "inspect" or "extended" or "all" or "inspect_all" or "recorded_jungle_flood" or "recorded_boss_pool" or "recorded_boss_pool_airborne" or "unmineable_neighbor")
         {
             await AirPocketRegions(setup.Bot, airPocketRegions);
             return;
@@ -9260,19 +9260,22 @@ public sealed partial class BehaviorTrial : ModSystem
     {
         bool inspect = mode is "inspect" or "inspect_all";
         bool fast = Environment.GetEnvironmentVariable("TB_AIR_POCKET_FAST") == "1";
+        bool airbornePool = mode == "recorded_boss_pool_airborne";
+        bool bossPool = airbornePool || mode == "recorded_boss_pool";
         var clock = Stopwatch.StartNew();
         var sites = await OnMain(() =>
         {
             var result = new List<(string Name, int X, int Floor, float Offset, int Drop, int Breath)>();
-            if (mode == "recorded_boss_pool")
+            if (bossPool)
             {
                 const int left = 3018, floor = 418;
                 const float recordedX = 48299.08f;
-                var position = new Vector2(recordedX, floor * 16 - bot.height);
+                int drop = airbornePool ? 32 : 0;
+                var position = new Vector2(recordedX, floor * 16 - bot.height - drop);
                 if (Main.ActiveWorldFileData.SeedText != "1664305935" || Collision.SolidCollision(position, bot.width, bot.height)
                     || !Collision.DrownCollision(position, bot.width, bot.height, bot.gravDir))
                     throw new Exception("recorded boss pool requires the original submerged checkpoint");
-                result.Add((mode, left, floor, recordedX - (left * 16 + (32 - bot.width) / 2f), 0, 66));
+                result.Add((mode, left, floor, recordedX - (left * 16 + (32 - bot.width) / 2f), drop, 66));
                 return result;
             }
             if (mode == "recorded_jungle_flood")
@@ -9343,16 +9346,16 @@ public sealed partial class BehaviorTrial : ModSystem
                 Halt.All();
                 NavigationAirPocket.Reset(bot);
                 foreach (var item in bot.inventory) item.TurnToAir();
-                if (site.Name != "recorded_boss_pool")
+                if (!bossPool)
                 {
                     bot.inventory[0].SetDefaults(ItemID.CopperPickaxe);
                     bot.inventory[1] = new Item(ItemID.Wood, 999);
                 }
                 bot.selectedItem = 0;
                 if (bot.dead) bot.Spawn(PlayerSpawnContext.ReviveFromDeath);
-                bot.statLife = site.Name == "recorded_boss_pool" ? 300 : site.Name == "recorded_jungle_flood" ? 203 : 100;
+                bot.statLife = bossPool ? 300 : site.Name == "recorded_jungle_flood" ? 203 : 100;
                 bot.position = new Vector2(site.X * 16 + (32 - bot.width) / 2f + site.Offset, site.Floor * 16 - bot.height - site.Drop);
-                bot.velocity = Vector2.Zero;
+                bot.velocity = airbornePool ? Vector2.UnitY : Vector2.Zero;
                 bot.fallStart = bot.fallStart2 = (int)(bot.position.Y / 16);
                 bot.breath = Math.Min(bot.breathMax, site.Breath); bot.breathCD = 0;
                 bot.AddBuff(BuffID.Shine, 120, quiet: true);
@@ -9407,10 +9410,10 @@ public sealed partial class BehaviorTrial : ModSystem
                         if (initialTile == TileID.Containers && currentTile != initialTile) obstacleIntact = false;
                     }
                     bool builtPocket = recoveries > 0 && edits > 0 && nearby;
-                    bool reachedShore = site.Name is "unmineable_neighbor" or "recorded_boss_pool" && edits == 0 && bot.velocity.Y == 0
+                    bool reachedShore = (bossPool || site.Name == "unmineable_neighbor") && edits == 0 && bot.velocity.Y == 0
                         && bot.position.Y <= before.position.Y - 16 && !submerged;
                     bool passed = (builtPocket || reachedShore) && dryFrames >= 30 && !bot.dead && obstacleIntact;
-                    if (site.Name == "recorded_boss_pool") passed &= lowestBreath > 0;
+                    if (bossPool) passed &= lowestBreath > 0;
                     if (!passed && !bot.dead && elapsed < 1750 && !action.IsCompleted) return;
                     sampleAirPocket = null;
                     var chamber = new JsonArray();
@@ -9429,7 +9432,7 @@ public sealed partial class BehaviorTrial : ModSystem
                         ["ok"] = passed, ["frames"] = elapsed, ["initial_breath"] = before.breath, ["lowest_breath"] = lowestBreath,
                         ["breath"] = bot.breath, ["dead"] = bot.dead, ["hp"] = bot.statLife, ["dry_frames"] = dryFrames,
                         ["pockets"] = recoveries, ["tile_edits"] = edits, ["nearby"] = nearby, ["unmineable_intact"] = obstacleIntact,
-                        ["wood_used"] = site.Name == "recorded_boss_pool" ? 0 : 999 - bot.inventory[1].stack, ["floor_type"] = before.FloorType,
+                        ["wood_used"] = bossPool ? 0 : 999 - bot.inventory[1].stack, ["floor_type"] = before.FloorType,
                         ["first_air_frame"] = firstAir, ["x_end"] = bot.position.X / 16f, ["y_end"] = bot.position.Y / 16f,
                         ["model_calls"] = 0, ["reached_shore"] = reachedShore, ["failure_chamber"] = !passed ? chamber : null });
                 };

@@ -537,7 +537,7 @@ public static class NavigationAirPocket
                 failedSurfaceMoves = 0;
             if (!idleWithoutPocket && retry > 0 && budget > EscapeReserveFrames) return false;
             long tick = (long)Main.GameUpdateCount;
-            bool probeLongRoute = player.velocity.Y == 0 && tick >= nextSurfaceRouteProbe
+            bool probeLongRoute = !player.mount.Active && player.grapCount == 0 && tick >= nextSurfaceRouteProbe
                 && budget <= EscapeReserveFrames + SurfaceRouteHorizon;
             if (!idleWithoutPocket && budget > EscapeReserveFrames + 110 && !probeLongRoute) return false;
             if (probeLongRoute) nextSurfaceRouteProbe = tick + 15;
@@ -574,7 +574,7 @@ public static class NavigationAirPocket
             surfacePeakY = player.position.Y;
             surfaceBestBreath = player.breath;
             surfaceIdle = 0;
-            DiagLog.Write($"[survival-air] surfacing breath={player.breath} budget_frames={budget} direction={surfaceDirection} jump={surfaceUsesJump} repeat_jump={surfaceRepeatsJump} target_x={surfaceTargetX} estimated_frames={selected.Frames} x={surfaceOrigin.X:0.##} y={surfaceOrigin.Y:0.##}");
+            DiagLog.Write($"[survival-air] surfacing breath={player.breath} budget_frames={budget} direction={surfaceDirection} jump={surfaceUsesJump} repeat_jump={surfaceRepeatsJump} target_x={surfaceTargetX} estimated_frames={selected.Frames} x={surfaceOrigin.X:0.##} y={surfaceOrigin.Y:0.##} vy={player.velocity.Y:0.##}");
             AgentChat.Say("Low air. Surfacing.");
         }
         else
@@ -691,11 +691,16 @@ public static class NavigationAirPocket
         var state = new PhysicsSimulator.State
         {
             Px = origin.X, Py = origin.Y, Vx = velocity.X, Vy = velocity.Y,
-            Grounded = true, WasWet = Collision.WetCollision(origin, player.width, player.height)
+            Grounded = velocity.Y == 0f, WasWet = Collision.WetCollision(origin, player.width, player.height)
         };
-        if (jump) state.JumpFramesLeft = PhysicsSimulator.JumpHeightAt(state, parameters);
-        var input = new PhysicsSimulator.ControlInput { Left = direction < 0, Right = direction > 0, Jump = jump };
-        int fallStart = (int)(origin.Y / 16);
+        if (jump && state.Grounded) state.JumpFramesLeft = PhysicsSimulator.JumpHeightAt(state, parameters);
+        else if (repeatJump && jump && velocity.Y < 0f && player.jump > 0)
+        {
+            state.JumpFramesLeft = player.jump;
+            state.JumpHStart = PhysicsSimulator.JumpHeightAt(state, parameters);
+        }
+        var input = new PhysicsSimulator.ControlInput { Left = direction < 0, Right = direction > 0, Jump = state.JumpFramesLeft > 0 };
+        int fallStart = state.Grounded ? (int)(origin.Y / 16) : player.fallStart;
         (Vector2 Position, int Frames)? firstAir = null;
         var landing = origin;
         int breathingFrames = 0;
