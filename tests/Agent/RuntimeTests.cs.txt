@@ -6830,6 +6830,9 @@ static class RuntimeTests
     static async Task TestNavigationTerminalOutcomes()
     {
         var handler = HttpServerSystem.Handler;
+        var reach = Reach.InteractTest;
+        var evasionRevision = typeof(FightCoordinator).GetProperty("EvasionRevision", BindingFlags.Static | BindingFlags.NonPublic);
+        uint beforeEvasion = FightCoordinator.EvasionRevision;
         var position = Game.LocalPlayer.position;
         int heldSlot = Game.LocalPlayer.selectedItem;
         var heldItem = Game.LocalPlayer.inventory[heldSlot];
@@ -6895,6 +6898,28 @@ static class RuntimeTests
             Check(toolReach["done"]?.GetValue<bool>() == true && toolReach["arrival"]?["mode"]?.ToString() == "use"
                 && toolReach["arrival"]?["check"]?.ToString() == "tool_reach",
                 "tool-range navigation omitted its effective arrival check");
+            Reach.InteractTest = (player, x, _) => Math.Abs((int)(player.Center.X / 16) - x) <= 5;
+            foreach (bool evaded in new[] { false, true })
+            {
+                Game.LocalPlayer.position = new(192, 544);
+                int recoveryStarts = 0;
+                HttpServerSystem.Handler = (path, _) =>
+                {
+                    if (path == "/nav_recede") recoveryStarts++;
+                    if (path != "/nav_recede_done") return (200, "{}");
+                    if (recoveryStarts == 1)
+                    {
+                        Game.LocalPlayer.position = new(64, 544);
+                        if (evaded) evasionRevision.SetValue(null, beforeEvasion + 1);
+                    }
+                    else Game.LocalPlayer.position = new(192, 544);
+                    return (200, "{\"done\":true,\"status\":\"done\"}");
+                };
+                var outcome = await Execute(AgentTools.Navigate(new JsonObject { ["x"] = 17, ["y"] = 34, ["mode"] = "travel" }, default));
+                Check(outcome["done"].GetValue<bool>() == evaded && recoveryStarts == (evaded ? 2 : 1),
+                    $"evaded={evaded} route starts={recoveryStarts} rev={FightCoordinator.EvasionRevision}: {outcome}");
+            }
+            Reach.InteractTest = reach;
             foreach (string outcome in new[] { "failed", "stopped_short", "done" })
             {
                 AgentTools.Watches.Reset(); AgentTools.Recovery.Reset(); AgentTools.Workflows.Remove(workflow);
@@ -6934,6 +6959,8 @@ static class RuntimeTests
             AgentTools.Stop(); AgentTools.Actions.Reset(); AgentTools.Plan.Reset(); AgentTools.Watches.Reset();
             AgentTools.Workflows.Remove(workflow); HttpServerSystem.Handler = handler; Game.LocalPlayer.position = position;
             VanillaNavBridge.Enabled = false; FightCoordinator.NavigationSnapshotPending = false;
+            Reach.InteractTest = reach;
+            evasionRevision.SetValue(null, beforeEvasion);
             Game.LocalPlayer.inventory[heldSlot] = heldItem;
             Game.LocalPlayer.itemAnimation = animation; Game.LocalPlayer.itemTime = itemTime;
         }

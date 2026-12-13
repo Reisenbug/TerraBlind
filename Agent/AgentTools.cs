@@ -6074,6 +6074,7 @@ public static partial class AgentTools
         }, ct);
         var clearances = new JsonArray();
         var clearedSites = new HashSet<string>();
+        var displacedArrivals = new HashSet<(int, int)>();
         var clock = Stopwatch.StartNew();
         var crystalAttempts = new HashSet<(int, int)>();
         ulong nextCrystalScan = 0;
@@ -6101,6 +6102,7 @@ public static partial class AgentTools
         JsonObject result;
         while (true)
         {
+            uint evasionBeforeRoute = await NativeAgent.OnMain(() => FightCoordinator.EvasionRevision, token);
             bool reserve = await NativeAgent.OnMain(() =>
             {
                 if (!VanillaNavBridge.Enabled) return false;
@@ -6236,6 +6238,29 @@ public static partial class AgentTools
                 return progress.Observe(ProgressSeconds(), player.position.X, player.position.Y, distance, terrain, planning, routeCost);
                 }, token);
             }, onCompleted: receipt => Bool(receipt, "done") ? TryPassingCrystal(arrived: true) : Task.CompletedTask);
+            if (Bool(result, "done") && Bool(request, "reach") && Text(result, "outcome") != "timeout")
+            {
+                bool displaced = await NativeAgent.OnMain(() => !DiedSinceRouteStart() && !CanReach(Main.LocalPlayer)
+                    && FightCoordinator.EvasionRevision != evasionBeforeRoute, token);
+                if (displaced)
+                {
+                    progress.Pause(ProgressSeconds());
+                    while (await NativeAgent.OnMain(() => !DiedSinceRouteStart() && FightCoordinator.OwnsEvadeInput, token))
+                        await NativeAgent.NextUpdate(token, worldFrame: true);
+                    var rejoin = await NativeAgent.OnMain(() =>
+                    {
+                        var player = Main.LocalPlayer;
+                        var foot = (ActExecutor.OriginCx(player), ActExecutor.OriginCy(player));
+                        return !DiedSinceRouteStart() && !CanReach(player)
+                            && (seconds <= 0 || clock.Elapsed.TotalSeconds < seconds) && displacedArrivals.Add(foot);
+                    }, token);
+                    if (rejoin)
+                    {
+                        DiagLog.Write($"[agent_navigation_resume] reason=evasion_displaced_arrival target=({gx},{gy})");
+                        continue;
+                    }
+                }
+            }
             bool escaped = await NativeAgent.OnMain(() => Text(result, "status") == "failed" && Text(result, "reason") == "stopped" && LastContactEscape != null
                 && !ReferenceEquals(escapeBefore, LastContactEscape), token);
             if (!escaped) break;
