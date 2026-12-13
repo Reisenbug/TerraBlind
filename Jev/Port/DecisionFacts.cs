@@ -9,7 +9,7 @@ namespace TerraBlind.JevariaCombat;
 
 public static class DecisionFacts
 {
-    private const int DodgeForecastTicks = 36;
+    internal const int DodgeForecastTicks = 36;
 
     public static string State(CombatSnapshot snapshot, string bossNotes) => State(snapshot, bossNotes, null);
 
@@ -87,14 +87,14 @@ public static class DecisionFacts
         => Describe(option, snapshot, null, pvp);
 
     internal static string Describe(DodgeOption option, CombatSnapshot snapshot,
-        (CombatEntity Entity, int Health)[] contactThreats, bool pvp = false)
+        (CombatEntity Entity, int Health)[] contactThreats, bool pvp = false, Vector2[] trajectory = null)
     {
         if (option.Intent.Direction == DodgeDirection.Stay)
             return (pvp ? "Hold position if it offers a useful firing angle or melee reach; otherwise reposition."
-                : DirectionDescription(DodgeDirection.Stay)) + " " + DescribeContact(snapshot, Vector2.Zero, contactThreats);
+                : DirectionDescription(DodgeDirection.Stay)) + " " + DescribeContact(snapshot, Vector2.Zero, contactThreats, trajectory);
         bool pillion = snapshot.MountType == MountID.QueenSlime;
         return RouteDescription(option.Intent.Direction, snapshot, option.Intent.HorizontalSize,
-            option.Intent.VerticalSize == Magnitude.Large, pvp, contactThreats) + " " + ActionDescription(option,
+            option.Intent.VerticalSize == Magnitude.Large, pvp, contactThreats, trajectory) + " " + ActionDescription(option,
             pillion ? "Gelatinous Pillion" : "Slimy Saddle",
             pillion ? "It has faster horizontal steering and a short flight time" : "It has poor horizontal steering");
     }
@@ -120,7 +120,7 @@ public static class DecisionFacts
     }
 
     private static string RouteDescription(DodgeDirection direction, CombatSnapshot snapshot,
-        Magnitude horizontalSize, bool burst, bool pvp, (CombatEntity Entity, int Health)[] contactThreats)
+        Magnitude horizontalSize, bool burst, bool pvp, (CombatEntity Entity, int Health)[] contactThreats, Vector2[] trajectory)
     {
         (int x, int y) = Components(direction);
         float horizontalRoom = x < 0
@@ -134,6 +134,12 @@ public static class DecisionFacts
         float travelEstimate = burst ? (y < 0 ? 18f : 22f) : (y < 0 ? 10f : 18f);
         float vertical = y * Math.Min(travelEstimate * mobility, verticalRoom);
         Vector2 displacement = new(horizontal * 16f, vertical * 16f);
+        if (trajectory != null)
+        {
+            displacement = trajectory[^1] - snapshot.Player.Center;
+            horizontal = displacement.X / 16f;
+            vertical = displacement.Y / 16f;
+        }
         Vector2 playerAfter = snapshot.Player.Center + displacement;
         string bossClearance = string.Join("; ", snapshot.Bosses.Concat(snapshot.Parts)
             .Where(boss => Vector2.Distance(boss.Center, snapshot.Player.Center) < 70f * 16f)
@@ -145,25 +151,26 @@ public static class DecisionFacts
                 return $"{boss.Name}: {(after - current > 5f * 16f ? "opens space" :
                     after - current < -5f * 16f ? "closes space" : "little separation change")}";
             }));
-        return $"{DirectionDescription(direction)} Approximate displacement over {DodgeForecastTicks} ticks: " +
-            $"{horizontal:0} cells right, {vertical:0} cells down. " +
+        return $"{DirectionDescription(direction)} {(trajectory == null ? "Approximate" : "Simulated")} displacement over {DodgeForecastTicks} ticks: " +
+            $"{horizontal:0.#} cells right, {vertical:0.#} cells down. " +
             (burst ? "Mount for faster vertical travel while holding W or S. " :
                 y == 0 ? "Ordinary horizontal travel. " : "Ordinary vertical travel. ") +
             $"{(pvp ? "Opponent distance" : "Boss clearance trend if current motion continues")}: {(bossClearance.Length == 0 ? "no nearby boss" : bossClearance)}. " +
-            DescribeContact(snapshot, displacement, contactThreats) + " " +
+            DescribeContact(snapshot, displacement, contactThreats, trajectory) + " " +
             $"Room to obstacle: horizontal {(x == 0 ? 0f : horizontalRoom):0}, " +
             $"vertical {(y == 0 ? 0f : verticalRoom):0} cells.";
     }
 
     private static string DescribeContact(CombatSnapshot snapshot, Vector2 displacement,
-        (CombatEntity Entity, int Health)[] contactThreats)
+        (CombatEntity Entity, int Health)[] contactThreats, Vector2[] trajectory)
     {
         var projectedPlayer = snapshot.Player with { Velocity = displacement / DodgeForecastTicks };
         int earliest = DodgeForecastTicks + 1;
         string first = "";
         void Check(CombatEntity entity, string kind)
         {
-            int ticks = FramesUntilContact(entity, projectedPlayer, DodgeForecastTicks);
+            int ticks = trajectory == null ? FramesUntilContact(entity, projectedPlayer, DodgeForecastTicks)
+                : TraceContact(entity, snapshot.Player, trajectory, earliest);
             if (ticks < 0 || ticks >= earliest) return;
             earliest = ticks;
             first = kind;
@@ -174,7 +181,19 @@ public static class DecisionFacts
         if (contactThreats != null)
             foreach (var (entity, _) in contactThreats) Check(entity, entity.Name + " contact");
         return earliest <= DodgeForecastTicks ? $"Projected contact: {first} in {earliest} ticks."
-            : $"Linear estimate: no predicted contact in {DodgeForecastTicks} ticks.";
+            : $"{(trajectory == null ? "Linear estimate" : "Simulated movement")}: no predicted contact in {DodgeForecastTicks} ticks.";
+    }
+
+    private static int TraceContact(CombatEntity entity, CombatEntity player, Vector2[] trajectory, int earliest)
+    {
+        var extent = (entity.Size + player.Size) * .5f;
+        for (int tick = 0; tick < earliest && tick <= trajectory.Length; tick++)
+        {
+            var center = tick == 0 ? player.Center : trajectory[tick - 1];
+            var delta = entity.Center + entity.Velocity * tick - center;
+            if (MathF.Abs(delta.X) < extent.X && MathF.Abs(delta.Y) < extent.Y) return tick;
+        }
+        return -1;
     }
 
     private static string ActionDescription(DodgeOption option, string mountName,

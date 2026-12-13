@@ -338,6 +338,11 @@ static class PvpTests
         Check(DecisionFacts.Describe(right, withoutShots, contacts).Contains("Nearby Bee contact in 8 ticks")
             && DecisionFacts.Describe(up, withoutShots, contacts).Contains("no predicted contact in 36 ticks"),
             "move criteria did not distinguish walking into a nearby contact enemy from jumping away");
+        var falling = Enumerable.Range(1, 36).Select(tick => new Microsoft.Xna.Framework.Vector2(0, tick)).ToArray();
+        var below = new[] { (contactEnemy with { Center = new(0, 48), Velocity = zero }, 10) };
+        string fallingDescription = DecisionFacts.Describe(up, withoutShots, below, trajectory: falling);
+        Check(fallingDescription.Contains("2.3 cells down") && fallingDescription.Contains("Nearby Bee contact in 21 ticks"),
+            "an up input with downward simulated motion must report the actual vertical path and contact");
         Console.WriteLine("PASS: Jev projectile contact requires simultaneous hitbox overlap and uses relative velocity");
     }
 

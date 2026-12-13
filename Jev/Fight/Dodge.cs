@@ -631,14 +631,19 @@ namespace TerraBlind
 				_snapshot = _sensor.Capture(p, (ulong)_appliedSequence, ToIntent(_completedAction), _completedDurationMs);
 			var options = new Dictionary<string, DodgeAction>();
 			var sb = new StringBuilder();
+			var trajectory = new Vector2[Port.DecisionFacts.DodgeForecastTicks];
 			if (_snapshot != null)
 				foreach (var option in _snapshot.AvailableActions)
 				{
 					var action = FromIntent(option.Intent, option.HookTarget);
 					string name = ActionName(action);
 					options[name] = action;
-					string description = Port.DecisionFacts.Describe(option, _snapshot, contactThreats);
-					if (ForecastLiquidEntry(p, action) is { } entry)
+					var forecast = ForecastDodge(p, action, trajectory.Length, null, trajectory);
+					string description = Port.DecisionFacts.Describe(option, _snapshot, contactThreats,
+						trajectory: forecast.Known ? trajectory : null);
+					if (forecast.Known && Vec(action.Direction).Y < 0 && p.velocity.Y > 0f)
+						description += " No jump impulse is available while falling; the simulation shows motion before another jump can start.";
+					if ((forecast.Known ? forecast.Entry : ForecastLiquidEntry(p, action)) is { } entry)
 						description += action.Direction == Dir.Stay
 							? $" With no movement input, current momentum enters {entry.Liquid} after about {entry.Ticks} ticks."
 							: Vec(action.Direction).Y < 0 && p.velocity.Y != 0f
@@ -687,7 +692,7 @@ namespace TerraBlind
 		static int DecisionTicks(int latencyMs) => Math.Clamp((int)Math.Ceiling(latencyMs * .06), 0, (int)(IntentTtlMs * 60 / 1000));
 
 		static (bool Known, (string Liquid, int Ticks)? Entry, bool Contact) ForecastDodge(
-			Player player, DodgeAction action, int horizon, List<Port.CombatEntity> threats)
+			Player player, DodgeAction action, int horizon, List<Port.CombatEntity> threats, Vector2[] trajectory = null)
 		{
 			var (direction, vertical) = Vec(action.Direction);
 			bool startJump = vertical < 0 && player.velocity.Y == 0f && player.releaseJump;
@@ -697,14 +702,17 @@ namespace TerraBlind
 				|| player.ignoreWater || player.gravDir != 1f
 				|| player.mount.Active || player.grapCount != 0
 				|| player.width != PhysicsSimulator.PlayerW || player.height != PhysicsSimulator.PlayerH) return default;
+			if (trajectory != null && (player.wingTime > 0f || player.AnyExtraJumpUsable() || player.accFlipper
+				|| player.merman || player.honeyWet && vertical >= 0)) return default;
 			bool up = Collision.up, down = Collision.down, stair = Collision.stair, stairFall = Collision.stairFall;
 			bool honey = Collision.honey, shimmer = Collision.shimmer;
 			try
 			{
 				bool initiallyWet = Collision.WetCollision(player.position, player.width, player.height);
-				if (initiallyWet && (Collision.honey || Collision.shimmer
+				bool startsInHoney = initiallyWet && Collision.honey;
+				if (initiallyWet && (startsInHoney && trajectory == null || Collision.shimmer
 					|| Collision.LavaCollision(player.position, player.width, player.height)
-					|| Collision.DrownCollision(player.position, player.width, player.height, player.gravDir))) return default;
+					|| !startsInHoney && Collision.DrownCollision(player.position, player.width, player.height, player.gravDir))) return default;
 				var physics = PhysicsSimulator.Params.FromPlayer(player);
 				var state = new PhysicsSimulator.State
 				{
@@ -719,11 +727,13 @@ namespace TerraBlind
 					state.JumpHStart = PhysicsSimulator.JumpHeightAt(state, physics);
 				}
 				var input = new PhysicsSimulator.ControlInput { Left = direction < 0, Right = direction > 0, Jump = startJump || continueJump };
+				(string Liquid, int Ticks)? entry = null;
 				for (int tick = 1; tick <= horizon; tick++)
 				{
 					var previous = state;
 					state = PhysicsSimulator.Step(state, input, physics);
 					var position = new Vector2(state.Px, state.Py);
+					if (trajectory != null) trajectory[tick - 1] = position + player.Size * .5f;
 					if (threats != null)
 					{
 						var center = position + player.Size * .5f;
@@ -734,15 +744,20 @@ namespace TerraBlind
 							if (Math.Abs(delta.X) < extent.X && Math.Abs(delta.Y) < extent.Y) return (true, null, true);
 						}
 					}
-					else if (state.Grounded && state.Vx == 0f && state.JumpFramesLeft == 0
+					else if (trajectory == null && state.Grounded && state.Vx == 0f && state.JumpFramesLeft == 0
 						&& position == new Vector2(previous.Px, previous.Py)) break;
-					if (Collision.LavaCollision(position, player.width, player.height)) return (true, ("lava", tick), false);
-					if (!Collision.WetCollision(position, player.width, player.height)) continue;
-					if (Collision.honey) return (true, ("honey", tick), false);
-					if (Collision.shimmer) return (true, ("shimmer", tick), false);
-					if (Collision.DrownCollision(position, player.width, player.height, player.gravDir)) return (true, ("water deep enough to submerge your head", tick), false);
+					if (entry != null) continue;
+					if (Collision.LavaCollision(position, player.width, player.height)) entry = ("lava", tick);
+					else if (Collision.WetCollision(position, player.width, player.height))
+					{
+						if (Collision.honey) { if (!startsInHoney) entry = ("honey", tick); }
+						else if (Collision.shimmer) entry = ("shimmer", tick);
+						else if (Collision.DrownCollision(position, player.width, player.height, player.gravDir))
+							entry = ("water deep enough to submerge your head", tick);
+					}
+					if (entry != null && trajectory == null) break;
 				}
-				return (true, null, false);
+				return (true, entry, false);
 			}
 			finally
 			{
@@ -757,7 +772,7 @@ namespace TerraBlind
 			 + "\"Terraria boss fight. Choose one complete dodge action for the next reaction interval. "
 			 + "Check nearby contact enemies along with boss parts and shots. Avoid moving into a cluster of contact enemies, even when the boss is far away. "
 			 + "Frames until contact assumes our current velocities stay constant; use enemy health to identify its phase. "
-			 + "The projected contact in each option assumes its estimated movement starts immediately and threats keep their current velocities. "
+			 + "The projected contact assumes the move starts immediately and threats keep their current velocities. Compare the simulated displacement when shown, especially when falling. "
 			 + "Keep an escape route: do not run into a wall, floor or ceiling, or toward another threat. "
 			 + "Compare predicted liquid entry with alternatives on dry footing and the urgency of enemy contact. "
 			 + "Prefer the described fighting area and its verified routes when they remain usable. Leave it if needed to avoid an immediate threat, then return when safe. "

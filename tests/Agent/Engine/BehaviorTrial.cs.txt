@@ -8972,6 +8972,44 @@ public sealed partial class BehaviorTrial : ModSystem
             });
             if (!guarded) throw new Exception("landed dodge guard did not distinguish safe holding from urgent contact or a short safe move");
             Console.WriteLine("SHORE_DODGE_GUARD_PASS");
+            var falling = await OnMain(() =>
+            {
+                var bot = setup.Bot;
+                var position = new Vector2(48272.348f, 6533.269f);
+                bot.Teleport(position);
+                bot.velocity = new Vector2(-.32f, 3.01f);
+                bot.jump = 0;
+                bot.releaseJump = false;
+                if (!Collision.WetCollision(position, bot.width, bot.height) || !Collision.honey)
+                    throw new Exception("recorded falling dodge requires the original honey pool");
+                var path = new Vector2[36];
+                var method = typeof(Dodge).GetMethod("ForecastDodge", HiddenStatic);
+                var move = new DodgeAction(Dir.UpRight, Size.Small, Size.Small);
+                var result = ((bool Known, (string Liquid, int Ticks)? Entry, bool Contact))method.Invoke(null,
+                    new object[] { bot, move, path.Length, null, path });
+                return (result.Known, PredictedY: path[2].Y - bot.Center.Y);
+            });
+            var honeySamples = new List<float>();
+            await OnMain(() =>
+            {
+                sampleAirPocket = () =>
+                {
+                    var bot = setup.Bot;
+                    if (bot.controlRight && bot.controlJump) honeySamples.Add(bot.Center.Y);
+                };
+                return true;
+            });
+            try
+            {
+                await Call("act", new JsonObject { ["steps"] = new JsonArray(new JsonObject
+                    { ["keys"] = new JsonArray("right", "up", "jump"), ["until"] = new JsonObject { ["frames"] = 8 } }) });
+            }
+            finally { await OnMain(() => { sampleAirPocket = null; return true; }); }
+            if (honeySamples.Count < 4) throw new Exception("did not record four falling dodge updates");
+            float actualDown = honeySamples[3] - honeySamples[0];
+            Console.WriteLine($"HONEY_DODGE_FALLING predicted_down={falling.PredictedY:0.00} actual_down={actualDown:0.00}");
+            if (!falling.Known || falling.PredictedY <= 0f || actualDown <= 0f || Math.Abs(falling.PredictedY - actualDown) > 1.5f)
+                throw new Exception("falling dodge forecast promised an ascent in the honey pool");
             return;
         }
         string airPocketRegions = Environment.GetEnvironmentVariable("TB_AIR_POCKET_REGIONS");
