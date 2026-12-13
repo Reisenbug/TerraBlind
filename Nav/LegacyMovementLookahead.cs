@@ -11,19 +11,35 @@ namespace TerraBlind;
 
 internal static class LegacyMovementLookahead
 {
-    static Task<JsonObject> pending;
-    static CancellationTokenSource cancellation;
-    static JsonObject context;
-    static long started;
-    static long intentRevision;
-    static int dashType;
-    static int spliceFrame, spliceEndCost;
-    internal static bool DirectClimbPending { get; private set; }
+    sealed class ActorState
+    {
+        public Task<JsonObject> Pending;
+        public CancellationTokenSource Cancellation;
+        public JsonObject Context;
+        public long Started;
+        public long IntentRevision;
+        public int DashType;
+        public int SpliceFrame;
+        public int SpliceEndCost;
+        public bool DirectClimbPending;
+    }
+
+    static readonly HostedAgentState<ActorState> actorStates = new();
+    static ActorState BotState => actorStates.For(NativeAgent.TaskActor);
+    static Task<JsonObject> pending { get => BotState.Pending; set => BotState.Pending = value; }
+    static ref CancellationTokenSource cancellation => ref BotState.Cancellation;
+    static ref JsonObject context => ref BotState.Context;
+    static ref long started => ref BotState.Started;
+    static ref long intentRevision => ref BotState.IntentRevision;
+    static ref int dashType => ref BotState.DashType;
+    static ref int spliceFrame => ref BotState.SpliceFrame;
+    static ref int spliceEndCost => ref BotState.SpliceEndCost;
+    internal static bool DirectClimbPending { get => BotState.DirectClimbPending; private set => BotState.DirectClimbPending = value; }
     internal static bool Computing => pending is { IsCompleted: false } && cancellation?.IsCancellationRequested == false;
     internal static bool CanSplice => spliceFrame > 0 && pending is { IsCompletedSuccessfully: true }
         && StateSpacePlanner.AtReplayFrame(spliceFrame);
 
-    static bool CanForecast(Player player) => Main.netMode == 0 && VanillaNavigationDemo.Instance?.WorkerReady == true
+    static bool CanForecast(Player player) => Main.netMode == 0 && VanillaNavigationDemo.Instance?.WorkerReadyForLookahead == true
         && !player.mount.Active && player.grapCount == 0 && player.grappling[0] < 0
         && (player.itemAnimation <= 0 && player.itemTime <= 0 || player.HeldItem.pick > 0 || player.HeldItem.createTile >= 0);
 
@@ -59,9 +75,9 @@ internal static class LegacyMovementLookahead
             context = VanillaFrame.Capture(player, VanillaLocalPlanner.SnapshotArea(player, goal), true);
             cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(2));
             pending = VanillaNavigationDemo.Instance.Observe(new JsonObject {
-                ["command"] = "plan", ["snapshot"] = context.DeepClone(),
+                ["command"] = "plan", ["snapshot"] = context,
                 ["prefix"] = new JsonArray(JsonValue.Create(0)), ["x"] = goal.X, ["y"] = goal.Y, ["terminal"] = true
-            }, cancellation.Token);
+            }, cancellation.Token, waitForSlot: false);
             DirectClimbPending = true;
             DiagLog.Trc($"[recede-climb-start] goal=({goalX},{goalY}) rise={rise:0.##}");
         }
@@ -109,7 +125,7 @@ internal static class LegacyMovementLookahead
         int prefixLength = spliceFrame > 0 ? spliceFrame : frames.Count;
         var prefix = new JsonArray(frames.Take(prefixLength).Select(frame => JsonValue.Create(
             (frame.Left ? 1 : 0) | (frame.Right ? 2 : 0) | (frame.Jump ? 4 : 0) | (frame.Down ? 16 : 0))).ToArray());
-        var request = new JsonObject { ["command"] = "plan", ["snapshot"] = context.DeepClone(),
+        var request = new JsonObject { ["command"] = "plan", ["snapshot"] = context,
             ["prefix"] = prefix, ["x"] = goal.X, ["y"] = goal.Y,
             ["guidance"] = VanillaFrame.PackInts(guidance.ToArray()), ["terminal"] = false };
         float remainingX = goal.X - frames[^1].Px;
@@ -124,7 +140,7 @@ internal static class LegacyMovementLookahead
                 JsonValue.Create(0), JsonValue.Create(direction));
         }
         cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-        pending = VanillaNavigationDemo.Instance.Observe(request, cancellation.Token);
+        pending = VanillaNavigationDemo.Instance.Observe(request, cancellation.Token, waitForSlot: false);
         if (dashType != 0 || spliceFrame > 0) current.RequireFrameReplay = true;
         DiagLog.Write($"[recede-lookahead-start] prefix={prefixLength} segment={frames.Count} capture_ms={System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}");
     }
@@ -141,7 +157,7 @@ internal static class LegacyMovementLookahead
             if (!pending.IsCompleted)
             { DiagLog.Write($"[recede-lookahead-miss] not_ready elapsed_ms={System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}"); return null; }
             var result = pending.GetAwaiter().GetResult();
-            if (result["status"]?.GetValue<string>() != "planned"
+            if (result?["status"]?.GetValue<string>() != "planned"
                 || result["anchor"] is not JsonObject anchor)
             { DiagLog.Write("[recede-lookahead-miss] no_plan"); return null; }
             if (!VanillaAsyncMovement.StateMatches(player, anchor, true, out var reason, out var mismatch))

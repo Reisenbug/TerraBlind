@@ -96,10 +96,13 @@ public sealed class VanillaWorkerConnection : IDisposable
         catch (Exception error) when (error is IOException or ObjectDisposedException) { }
     }
 
-    public async Task<JsonObject> Send(JsonObject request, CancellationToken cancellation = default)
+    internal bool ReadyForOptionalRequest => serial.CurrentCount > 0;
+
+    public async Task<JsonObject> Send(JsonObject request, CancellationToken cancellation = default, bool waitForSlot = true)
     {
         long queuedAt = Stopwatch.GetTimestamp();
-        await serial.WaitAsync(cancellation);
+        if (waitForSlot) await serial.WaitAsync(cancellation);
+        else if (!await serial.WaitAsync(0, cancellation)) return null;
         try
         {
             var timer = Stopwatch.StartNew();

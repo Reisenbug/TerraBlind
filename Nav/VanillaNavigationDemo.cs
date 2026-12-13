@@ -150,11 +150,13 @@ public sealed class VanillaNavigationDemo : ModSystem
         DiagLog.Write("[engine-worker-start] prewarm=" + !running);
     }
 
-    internal async Task<JsonObject> Observe(JsonObject request, CancellationToken token)
+    internal bool WorkerReadyForLookahead => WorkerReady && worker.ReadyForOptionalRequest;
+
+    internal async Task<JsonObject> Observe(JsonObject request, CancellationToken token, bool waitForSlot = true)
     {
         EnsureWorker();
         var connection = worker?.Alive == true ? worker : await startup.WaitAsync(token);
-        return await Task.Run(() => connection.Send(request, token), token);
+        return await Task.Run(() => connection.Send(request, token, waitForSlot), token);
     }
 
     void WarmWorker()

@@ -2381,6 +2381,27 @@ public sealed class ControlTrial : ModSystem
         bool sampling = false;
         double playerMilliseconds = 0;
         long playerBytes = 0;
+        bool verifyLookahead = HostedNavScaleCheck && Environment.GetEnvironmentVariable("TB_HOSTED_NAV_LOOKAHEAD_ISOLATION") == "1";
+        bool? lookaheadIsolated = null;
+        const System.Reflection.BindingFlags hidden = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+        var lookahead = verifyLookahead ? typeof(RecedingNav).Assembly.GetType("TerraBlind.LegacyMovementLookahead") : null;
+        var pendingLookahead = lookahead?.GetProperty("pending", hidden);
+        var baselineLookahead = lookahead?.GetField("pending", hidden);
+        var resetLookahead = lookahead?.GetMethod("Reset", hidden).CreateDelegate<Action>();
+        var runLookaheadAs = verifyLookahead ? typeof(HostedBot).GetMethod("RunAsActor", hidden, null,
+            new[] { typeof(Player), typeof(Action) }, null).CreateDelegate<Action<Player, Action>>() : null;
+        void CheckLookaheadIsolation()
+        {
+            if (!verifyLookahead || lookaheadIsolated.HasValue || group.Count < 2) return;
+            object Request() => pendingLookahead?.GetValue(null) ?? baselineLookahead?.GetValue(null);
+            object before = null, after = null;
+            runLookaheadAs(group[0], () => before = Request());
+            if (before == null) return;
+            runLookaheadAs(group[1], resetLookahead);
+            runLookaheadAs(group[0], () => after = Request());
+            lookaheadIsolated = ReferenceEquals(before, after);
+            Console.WriteLine($"HOSTED_LOOKAHEAD_ISOLATION actor={group[0].whoAmI} other={group[1].whoAmI} kept_request={lookaheadIsolated}");
+        }
         void MeasurePlayer(On_Player.orig_Update orig, Player player, int slot)
         {
             long bytes = GC.GetAllocatedBytesForCurrentThread();
@@ -2399,8 +2420,11 @@ public sealed class ControlTrial : ModSystem
             playerBytes = 0;
             orig(main, gameTime);
             if (sampling && tick != Main.GameUpdateCount && samples.Count < 240)
+            {
                 samples.Add((System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds,
                     GC.GetAllocatedBytesForCurrentThread() - bytes, playerMilliseconds, playerBytes));
+                CheckLookaheadIsolation();
+            }
         }
         await OnMain(() =>
         {
@@ -2480,6 +2504,7 @@ public sealed class ControlTrial : ModSystem
                 results.Add(row);
                 Console.WriteLine("HOSTED_SCALE " + row.ToJsonString());
             }
+            if (verifyLookahead) Check(lookaheadIsolated == true, "another bot canceled a running navigation lookahead");
         }
         finally
         {
