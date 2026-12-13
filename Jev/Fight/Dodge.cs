@@ -677,7 +677,7 @@ namespace TerraBlind
 					var action = FromIntent(option.Intent, option.HookTarget);
 					string name = ActionName(action);
 					options[name] = action;
-					var forecast = ForecastDodge(p, action, trajectory.Length, null, trajectory);
+					var forecast = ForecastDodge(p, action, trajectory.Length, null, trajectory, followLanding: true);
 					string description = Port.DecisionFacts.Describe(option, _snapshot, contactThreats,
 						trajectory: forecast.Known ? trajectory : null);
 					if (forecast.Known && Vec(action.Direction).Y < 0 && p.velocity.Y > 0f)
@@ -719,13 +719,13 @@ namespace TerraBlind
 				foreach (var part in snapshot.Parts) if (part.Damage > 0) threats.Add(part);
 				foreach (var (entity, _) in Port.GameSensor.NearbyContactThreats(player, snapshot)) threats.Add(entity);
 			}
-			var selected = ForecastDodge(player, action, horizon, threats);
+			var selected = ForecastDodge(player, action, horizon, threats, followLanding: true);
 			if (waiting)
 			{
 				if (Vec(action.Direction).X != 0 && selected.Known && selected.Entry == null && !selected.Contact
 					&& snapshot.AvailableActions.Any(option => FromIntent(option.Intent, option.HookTarget) == action)) return action;
 				action = DodgeAction.Idle;
-				selected = ForecastDodge(player, action, horizon, threats);
+				selected = ForecastDodge(player, action, horizon, threats, followLanding: true);
 			}
 			if (!selected.Known || selected.Entry == null && !selected.Contact) return null;
 			var (x, y) = Vec(action.Direction);
@@ -737,7 +737,7 @@ namespace TerraBlind
 				var (ax, ay) = Vec(alternative.Direction);
 				int change = Math.Abs(ax - x) + Math.Abs(ay - y);
 				if (alternative == action || change >= bestChange) continue;
-				var forecast = ForecastDodge(player, alternative, horizon, threats);
+				var forecast = ForecastDodge(player, alternative, horizon, threats, followLanding: true);
 				if (!forecast.Known || forecast.Entry != null || forecast.Contact) continue;
 				fallback = alternative;
 				bestChange = change;
@@ -748,7 +748,8 @@ namespace TerraBlind
 		static int DecisionTicks(int latencyMs) => Math.Clamp((int)Math.Ceiling(latencyMs * .06), 0, (int)(IntentTtlMs * 60 / 1000));
 
 		static (bool Known, (string Liquid, int Ticks)? Entry, bool Contact) ForecastDodge(
-			Player player, DodgeAction action, int horizon, List<Port.CombatEntity> threats, Vector2[] trajectory = null)
+			Player player, DodgeAction action, int horizon, List<Port.CombatEntity> threats, Vector2[] trajectory = null,
+			bool followLanding = false)
 		{
 			var (direction, vertical) = Vec(action.Direction);
 			bool startJump = vertical < 0 && player.velocity.Y == 0f && player.releaseJump;
@@ -784,13 +785,15 @@ namespace TerraBlind
 				}
 				var input = new PhysicsSimulator.ControlInput { Left = direction < 0, Right = direction > 0, Jump = startJump || continueJump };
 				(string Liquid, int Ticks)? entry = null;
-				for (int tick = 1; tick <= horizon; tick++)
+				int limit = followLanding ? Math.Max(horizon, DecisionTicks((int)IntentTtlMs)) : horizon;
+				for (int tick = 1; tick <= limit; tick++)
 				{
+					if (tick > horizon && (initiallyWet || state.Grounded || state.Vy <= 0f)) break;
 					var previous = state;
 					state = PhysicsSimulator.Step(state, input, physics);
 					var position = new Vector2(state.Px, state.Py);
-					if (trajectory != null) trajectory[tick - 1] = position + player.Size * .5f;
-					if (threats != null)
+					if (trajectory != null && tick <= horizon) trajectory[tick - 1] = position + player.Size * .5f;
+					if (threats != null && tick <= horizon)
 					{
 						var center = position + player.Size * .5f;
 						foreach (var threat in threats)

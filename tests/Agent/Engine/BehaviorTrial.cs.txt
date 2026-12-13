@@ -8986,7 +8986,7 @@ public sealed partial class BehaviorTrial : ModSystem
                 var method = typeof(Dodge).GetMethod("ForecastDodge", HiddenStatic);
                 var move = new DodgeAction(Dir.UpRight, Size.Small, Size.Small);
                 var result = ((bool Known, (string Liquid, int Ticks)? Entry, bool Contact))method.Invoke(null,
-                    new object[] { bot, move, path.Length, null, path });
+                    new object[] { bot, move, path.Length, null, path, false });
                 return (result.Known, PredictedY: path[2].Y - bot.Center.Y);
             });
             var honeySamples = new List<float>();

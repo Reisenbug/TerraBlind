@@ -44,7 +44,7 @@ public sealed class ShoreDodgeServerProbe : ModSystem
             {
                 var path = new Vector2[33];
                 var forecast = typeof(Dodge).GetMethod("ForecastDodge", BindingFlags.Static | BindingFlags.NonPublic);
-                var ordinary = forecast.Invoke(null, new object[] { bot, move, path.Length, null, path });
+                var ordinary = forecast.Invoke(null, new object[] { bot, move, path.Length, null, path, false });
                 var moveBy = path[^1] - bot.Center;
                 throw new Exception($"shoreline dodge returned {replacement} for right and {safe} for holding; " +
                     $"forecast={ordinary} displacement={moveBy} wet={bot.wet} mount={bot.mount.Active} hooked={bot.grapCount}");
@@ -58,6 +58,19 @@ public sealed class ShoreDodgeServerProbe : ModSystem
             if (blocked != null || clear != move)
                 throw new Exception($"waiting dodge returned {blocked} with contact and {clear} on a clear route");
             Console.WriteLine("DODGE_WAITING_CONTINUITY_PASS clear=continued unsafe=discarded");
+            bot.position = new Vector2(48060.875f, 6038f);
+            bot.velocity = new Vector2(2.64f, 0f);
+            queen.Center = bot.Center - new Vector2(600, 100);
+            var forecastDrop = typeof(Dodge).GetMethod("ForecastDodge", BindingFlags.Static | BindingFlags.NonPublic);
+            (bool Known, (string Liquid, int Ticks)? Entry, bool Contact) Landing(DodgeAction action, bool follow) =>
+                ((bool, (string, int)?, bool))forecastDrop.Invoke(null, new object[] { bot, action, 16, null, null, follow });
+            var shortRoute = Landing(move, false);
+            var fullRoute = Landing(move, true);
+            var bailout = (DodgeAction?)check.Invoke(null, new object[] { bot, move, 265 });
+            Console.WriteLine($"DODGE_LEDGE_LANDING near={shortRoute.Entry} landing={fullRoute.Entry} bailout={bailout?.Direction}");
+            if (!shortRoute.Known || shortRoute.Entry != null || fullRoute.Entry is not { Liquid: "honey", Ticks: > 16 }
+                || bailout == null || Landing(bailout.Value, true).Entry != null)
+                throw new Exception("boss dodge did not detect the honey landing below the recorded ledge");
         }
         finally { queen.active = false; }
     }
