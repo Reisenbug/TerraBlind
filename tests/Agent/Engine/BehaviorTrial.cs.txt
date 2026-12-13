@@ -1715,7 +1715,7 @@ public sealed partial class BehaviorTrial : ModSystem
             var position = new Vector2(startX * 16 + 8 - player.width / 2f, (startY + 1) * 16 - player.height);
             if (Collision.SolidCollision(position, player.width, player.height))
                 throw new InvalidOperationException("the recorded natural approach is obstructed");
-            DiagLog.Trace = true;
+            DiagLog.Trace = Environment.GetEnvironmentVariable("TB_RECORDED_CRYSTAL_TRACE") == "1";
             Console.WriteLine($"RECORDED_CRYSTAL_TERRAIN start=({startX},{startY}) goal=({goalX},{goalY})");
             for (int y = goalY - 4; y <= startY + 10; y++)
             {
