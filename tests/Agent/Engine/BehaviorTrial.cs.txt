@@ -9098,7 +9098,7 @@ public sealed partial class BehaviorTrial : ModSystem
             });
             return;
         }
-        if (mode is "recorded_stand" or "recorded_stand_warm")
+        if (mode is "recorded_stand" or "recorded_stand_warm" or "recorded_stand_cold")
         {
             if (mode == "recorded_stand_warm")
             {
@@ -9108,6 +9108,7 @@ public sealed partial class BehaviorTrial : ModSystem
                 while (!await OnMain(() => (bool)ready.GetValue(VanillaNavigationDemo.Instance)))
                     await Task.Delay(50, warmup.Token);
             }
+            bool cold = mode == "recorded_stand_cold";
             const int x = 2378, y = 268;
             ulong start = await OnMain(() =>
             {
@@ -9115,6 +9116,8 @@ public sealed partial class BehaviorTrial : ModSystem
                 bot.Teleport(new Vector2(x * 16 + 8 + 6.23f - bot.width / 2f, (y + 1) * 16 + 8 - bot.height));
                 bot.velocity = Vector2.Zero;
                 bot.AddBuff(BuffID.Shine, 36000);
+                if (cold && bot.CountItem(ItemID.WoodPlatform) != 0)
+                    throw new Exception("cold stand trial already has platforms");
                 for (int tx = x - 1; tx <= x + 1; tx++)
                 for (int ty = y; ty <= y + 2; ty++)
                 {
@@ -9127,11 +9130,15 @@ public sealed partial class BehaviorTrial : ModSystem
                 ["x"] = x, ["y"] = y, ["mode"] = "stand", ["avoid_pressure_plates"] = true
             });
             var end = await OnMain(() => (Main.GameUpdateCount, bot.Bottom, bot.velocity,
-                Support: Main.tile[x, y + 1].TileType, Occupied: Main.tile[x, y].HasUnactuatedTile));
+                Support: Main.tile[x, y + 1].TileType, Occupied: Main.tile[x, y].HasUnactuatedTile,
+                Platforms: Enumerable.Range(x - 1, 3).Count(tx => Main.tile[tx, y + 1].HasUnactuatedTile
+                    && Main.tile[tx, y + 1].TileType == TileID.Platforms)));
             Console.WriteLine($"STAND_RECORDED_RESULT ticks={end.GameUpdateCount - start} bottom={end.Bottom} velocity={end.velocity} support={end.Support} occupied={end.Occupied} result={result}");
             if (result["arrival"]?["at_target_tile"]?.GetValue<bool>() != true
                 || result["done"]?.GetValue<bool>() != true || end.Occupied || end.Support != TileID.Platforms
-                || result["lost"]?["Wood Platform"]?.GetValue<int>() != 1)
+                || end.Platforms != 1
+                || cold && end.GameUpdateCount - start >= 120
+                || !cold && result["lost"]?["Wood Platform"]?.GetValue<int>() != 1)
                 throw new Exception("recorded near stand did not arrive on a single platform");
             return;
         }

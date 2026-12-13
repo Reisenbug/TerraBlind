@@ -1192,6 +1192,13 @@ namespace TerraBlind
                     RecoverNoProgress(p, cell, "terrain_preserving_trap");
                     return;
                 }
+                if (AgentTools.ControlAllows(ControlBehavior.Placement, ControlChannels.ItemUse, delegated: true)
+                    && PlatformStock.TrySupplyMissing(p))
+                {
+                    Trap.Reset();
+                    StuckSentinel.Reset();
+                    return;
+                }
                 // 【只观测,不接管】。下面那几条既判断又动手(TryEscape 开搜就返回、Unstick 直接派活),
                 // 换成 switch 会把副作用做两遍。先让它跟着跑,对不对看日志
                 Triage.Observe(new StuckScene

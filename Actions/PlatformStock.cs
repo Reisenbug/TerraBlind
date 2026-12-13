@@ -30,6 +30,20 @@ namespace TerraBlind
 		// 会让新一局开头几十秒不补货
 		public override void OnWorldLoad() => _nextTry = 0;
 
+		internal static bool TrySupplyMissing(Player player)
+		{
+			if (Main.GameUpdateCount < _nextTry || NavCoordinator.PlatformInventorySlot(player) >= 0
+				|| Predicates.Have(ItemID.Wood) <= WoodReserve || !Main.mouseItem.IsAir) return false;
+			int crafted = CraftCoordinator.Craft(ItemId, 1);
+			if (crafted == 0)
+			{
+				_nextTry = (int)Main.GameUpdateCount + (CraftCoordinator.LastStop == "no_recipe" ? ShortRetry : RetryCooldown);
+				return false;
+			}
+			DiagLog.Write($"[platstock] navigation crafted={crafted}");
+			return true;
+		}
+
 		public static void Tick()
 		{
 			var p = Main.LocalPlayer;
