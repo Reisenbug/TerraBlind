@@ -26,6 +26,8 @@ public class NativeAgent : ModSystem
     static readonly ConcurrentQueue<Action> WorldFrameQueue = new();
     static NativeAgent _instance;
     sealed record HostedNote(string From, string Name, string Text);
+    internal sealed record InstructionDecision(string Choice, string Message, long At);
+    InstructionDecision lastInstructionDecision;
     sealed record InstructionAction(string Name, string Description, string Receipt, Func<JsonObject> Apply,
         bool CanPlanNext = false, bool KeepPlanning = false);
     readonly ConcurrentDictionary<Player, NativeAgent> hostedSessions = new();
@@ -267,6 +269,9 @@ public class NativeAgent : ModSystem
         }
         return HasPausedHostedWork(player) ? "paused" : "idle";
     }
+
+    internal static InstructionDecision LatestHostedInstructionDecision(Player player)
+        => player == null ? null : _instance?.Session(player)?.lastInstructionDecision;
 
     internal static bool HasPausedHostedWork(Player player) => HostedBot.Identity(player) is { } id
         && _instance?.pausedHostedTasks.ContainsKey(id) == true;
@@ -631,6 +636,8 @@ public class NativeAgent : ModSystem
             if (!race.Parallel) DispatchInstruction(player, text);
             return;
         }
+        if ((name == "replace_work" || name.StartsWith("replace_with_", StringComparison.Ordinal)) && receipt["error"] == null)
+            lastInstructionDecision = new InstructionDecision(name, text, System.Diagnostics.Stopwatch.GetTimestamp());
         if (name != "replace_work")
             AgentPanel.Record(player.whoAmI, false, action.Receipt ?? receipt["status"]?.ToString());
         if (needsPlan)
@@ -906,6 +913,7 @@ public class NativeAgent : ModSystem
 
     void Cancel(bool releaseInputs = true)
     {
+        lastInstructionDecision = null;
         _pending = null;
         _pendingRace = null;
         _instructionHandoff = null;

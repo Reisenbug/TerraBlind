@@ -797,6 +797,12 @@ public sealed class AgentPanel : ModSystem
                         $"躲避 {fight.Boss.Name} 的攻击 · 视野内 {fight.Projectiles.Count} 枚弹幕。");
                 }
             }
+            else if (localActor && NativeAgent.LatestHostedInstructionDecision(hosted) is { } instruction
+                && Stopwatch.GetElapsedTime(instruction.At) < InventoryReceiptDisplay)
+            {
+                decision = InstructionDecisionText(instruction.Choice);
+                basis = Language.GetTextValue("Mods.TerraBlind.AgentPanel.InstructionDecision.Requested", instruction.Message);
+            }
             else if (activeActor && AgentScript.IntentStatusFor(hosted) is { } intent)
             {
                 if (intent["feedback"] is { } outcome && outcome["by_model"]?.GetValue<bool>() == true
@@ -871,6 +877,23 @@ public sealed class AgentPanel : ModSystem
                 pauseResume.SetText(canPause ? T("Pause", "暂停") : canResume ? T("Resume", "继续") : T("Explore", "自由发育"));
             LayoutSummary(detailsOpen && task != null, decision.Length != 0,
                 detailsOpen && fullReason.Length > 0, detailsOpen && inventorySummary.Length > 0, showTaskControl);
+        }
+
+        static string InstructionDecisionText(string choice)
+        {
+            const string key = "Mods.TerraBlind.AgentPanel.InstructionDecision.";
+            const string travel = "replace_with_travel_to_";
+            if (choice.StartsWith(travel, StringComparison.Ordinal))
+                return Language.GetTextValue(key + "Travel", Language.GetTextValue(key + "Biomes." + choice[travel.Length..]));
+            string action = choice switch
+            {
+                "replace_with_quick_heal" => "Heal",
+                "replace_with_quick_mana" => "Mana",
+                "replace_with_approach_player" => "Approach",
+                "replace_with_follow_player" => "Follow",
+                _ => "Replace"
+            };
+            return Language.GetTextValue(key + action);
         }
 
         void LayoutSummary(bool hasTask, bool hasDecision, bool hasBasis, bool hasInventory, bool hasPauseControl)

@@ -107,6 +107,7 @@ public sealed class ControlTrial : ModSystem
     Point? hostedUiPointer;
     string hostedUiState = "UISpawnState";
     bool hostedUiPressed;
+    TaskCompletionSource<bool> hostedUiUpdateObserved;
     int hostedUiPlayer = -1;
     int hostedSparkDustPeak;
     bool enabled, started, opened, finished;
@@ -209,7 +210,11 @@ public sealed class ControlTrial : ModSystem
         var input = (Main.mouseX, Main.mouseY, Main.mouseLeft, Main.mouseLeftRelease);
         (Main.mouseX, Main.mouseY, Main.mouseLeft, Main.mouseLeftRelease) = (pointer.X, pointer.Y, hostedUiPressed, hostedUiPressed);
         try { original(ui, time); }
-        finally { (Main.mouseX, Main.mouseY, Main.mouseLeft, Main.mouseLeftRelease) = input; }
+        finally
+        {
+            (Main.mouseX, Main.mouseY, Main.mouseLeft, Main.mouseLeftRelease) = input;
+            hostedUiUpdateObserved?.TrySetResult(true);
+        }
     }
 
     void CheckExplorationPauseInput(On_PlayerInput.orig_UpdateInput original)
@@ -3451,6 +3456,7 @@ public sealed class ControlTrial : ModSystem
         var decision = new HostedInstructionDecisionFixture();
         using var fakeDecisionClient = new HttpClient(decision);
         const System.Reflection.BindingFlags hidden = System.Reflection.BindingFlags.NonPublic;
+        const string replacementText = "现在立刻停下手上的事，给自己补血，再往丛林去。目的地标记是 UndergroundJungleNorthEntranceNearAbandonedMinecartTrack。";
         var httpField = typeof(NativeAgent).GetField("_http", hidden | System.Reflection.BindingFlags.Instance);
         var (session, previousHttp) = await OnMain(() =>
         {
@@ -3467,8 +3473,8 @@ public sealed class ControlTrial : ModSystem
             try
             {
                 Config.I.TypeSafeKey = "local-decision-test";
-                string id = $"#{a.whoAmI}", text = "现在立刻停下手上的事，给自己补血，再往丛林去。";
-                new AgentChatCommand().Action(null, $"/tb {id} {text}", new[] { id, text });
+                string id = $"#{a.whoAmI}";
+                new AgentChatCommand().Action(null, $"/tb {id} {replacementText}", new[] { id, replacementText });
             }
             finally { Config.I.TypeSafeKey = previousKey; }
             return (current, previous);
@@ -3496,6 +3502,7 @@ public sealed class ControlTrial : ModSystem
                 await DelayFrames(1);
             Check(await OnMain(() => a.CountItem(ItemID.LesserHealingPotion) == 1 && a.statLife == a.statLifeMax2),
                 "the replacement waited for the new planner response instead of healing");
+            await CheckReplacementPanel(a, b, replacementText);
         }
         finally
         {
@@ -3678,6 +3685,8 @@ public sealed class ControlTrial : ModSystem
         const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
         async Task Click(string button, int choice = -1)
         {
+            var pressed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var released = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             await OnMain(() =>
             {
                 var panel = ModContent.GetInstance<AgentPanel>();
@@ -3690,12 +3699,19 @@ public sealed class ControlTrial : ModSystem
                 hostedUiState = "PanelState";
                 hostedUiPointer = bounds.Center;
                 hostedUiPressed = true;
+                hostedUiUpdateObserved = pressed;
                 return true;
             });
-            await DelayFrames(3);
-            await OnMain(() => { hostedUiPressed = false; return true; });
-            await DelayFrames(3);
-            await OnMain(() => { hostedUiPointer = null; return true; });
+            try
+            {
+                await pressed.Task.WaitAsync(TimeSpan.FromSeconds(2));
+                await OnMain(() => { hostedUiPressed = false; hostedUiUpdateObserved = released; return true; });
+                await released.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            }
+            finally
+            {
+                await OnMain(() => { hostedUiPointer = null; hostedUiUpdateObserved = null; return true; });
+            }
         }
         await OnMain(() =>
         {
@@ -3818,6 +3834,54 @@ public sealed class ControlTrial : ModSystem
                 bot.position = originalPosition;
                 bot.statLife = originalLife;
                 Main.soundVolume = originalVolume;
+            }
+            return true;
+        });
+    }
+
+    async Task CheckReplacementPanel(Player target, Player other, string message)
+    {
+        await OnMain(() =>
+        {
+            const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            var type = typeof(AgentPanel).GetNestedType("PanelState", System.Reflection.BindingFlags.NonPublic);
+            var state = (Terraria.UI.UIState)Activator.CreateInstance(type, nonPublic: true);
+            state.Activate();
+            type.GetMethod("Toggle", fields).Invoke(state, null);
+            var open = type.GetField("detailsOpen", fields);
+            var refresh = type.GetField("refreshActivityAt", fields);
+            var update = type.GetMethod("UpdateActivity", fields);
+            var title = (Terraria.GameContent.UI.Elements.UIText)type.GetField("decisionText", fields).GetValue(state);
+            var reason = (Terraria.GameContent.UI.Elements.UIText)type.GetField("decisionBasis", fields).GetValue(state);
+            var surface = (Terraria.UI.UIElement)type.GetField("chatSurface", fields).GetValue(state);
+            var culture = Terraria.Localization.Language.ActiveCulture;
+            void Show(Player player)
+            {
+                refresh.SetValue(state, 0d);
+                update.Invoke(state, new object[] { player, null, 100d });
+            }
+            try
+            {
+                open.SetValue(state, true);
+                foreach (var (locale, expected) in new[] { ("en-US", "Switching tasks · Heal"), ("zh-Hans", "切换任务 · 先补血") })
+                {
+                    Terraria.Localization.LanguageManager.Instance.SetLanguage(locale);
+                    Show(target);
+                    Check(title.Text == expected && type.GetField("fullReason", fields).GetValue(state).ToString().Contains(message),
+                        "replacement decision label or full reason was missing: " + locale);
+                    var preview = reason.Text.Split('\n');
+                    Check(preview.Length is > 0 and <= 2 && preview.All(line => Terraria.GameContent.FontAssets.MouseText.Value.MeasureString(line).X * .73f <= 342f)
+                        && reason.GetDimensions().Y + reason.GetDimensions().Height < surface.GetDimensions().Y,
+                        "the replacement reason overflowed into chat: " + locale);
+                    Show(other);
+                    Check(title.Text != expected, "the decision appeared on the other bot: " + locale);
+                    Console.WriteLine($"HOSTED_REPLACEMENT_PANEL_PASS locale={locale} reason_rows={preview.Length} actor_scoped=true");
+                }
+            }
+            finally
+            {
+                Terraria.Localization.LanguageManager.Instance.SetLanguage(culture);
+                state.Deactivate();
             }
             return true;
         });

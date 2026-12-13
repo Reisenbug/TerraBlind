@@ -1,3 +1,23 @@
 More: 详情
 Less: 收起
 Why: 原因 · {0}
+
+InstructionDecision: {
+	Replace: 正在切换任务
+	Heal: 切换任务 · 先补血
+	Mana: 切换任务 · 先回蓝
+	Approach: 切换任务 · 先来找你
+	Follow: 切换任务 · 开始跟随你
+	Travel: 切换任务 · 前往{0}
+	Requested: 你要求切换任务。「{0}」
+
+	Biomes: {
+		jungle: 丛林
+		snow: 雪原
+		desert: 沙漠
+		dungeon: 地牢
+		corruption: 腐化之地
+		crimson: 猩红之地
+		hallow: 神圣之地
+	}
+}

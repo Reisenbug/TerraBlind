@@ -1,3 +1,23 @@
 More: Details
 Less: Less
 Why: Why · {0}
+
+InstructionDecision: {
+	Replace: Switching tasks
+	Heal: Switching tasks · Heal
+	Mana: Switching tasks · Restore mana
+	Approach: Switching tasks · Come to you
+	Follow: Switching tasks · Follow you
+	Travel: Switching tasks · Head to the {0}
+	Requested: You asked to switch tasks. “{0}”
+
+	Biomes: {
+		jungle: Jungle
+		snow: Snow biome
+		desert: Desert
+		dungeon: Dungeon
+		corruption: Corruption
+		crimson: Crimson
+		hallow: Hallow
+	}
+}
