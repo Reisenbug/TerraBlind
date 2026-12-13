@@ -8896,6 +8896,38 @@ public sealed partial class BehaviorTrial : ModSystem
             Console.WriteLine($"HOSTED_QUEEN_SETUP_PASS pilot=true bot_inventory=true shine=true human_inventory=false breath_hud_actor={setup.Bot.whoAmI} breath={displayedBotBreath}/{setup.Bot.breathMax}");
             return;
         }
+        if (Environment.GetEnvironmentVariable("TB_VERIFY_BOSS_ARENA") == "1")
+        {
+            var bot = setup.Bot;
+            await OnMain(() =>
+            {
+                bot.Teleport(new Vector2(48038, 6038));
+                bot.velocity = Vector2.Zero;
+                return true;
+            });
+            var route = new JsonArray(new JsonObject { ["x"] = 3003, ["y"] = 379 }, new JsonObject { ["x"] = 3004, ["y"] = 379 });
+            var region = new JsonObject { ["x"] = 2999, ["y"] = 366, ["width"] = 7, ["height"] = 14 };
+            var input = new JsonObject { ["route"] = route, ["region"] = region,
+                ["tactics"] = "Use the verified dry ledge and return to its waypoint after dodging." };
+            async Task<JsonObject> Verify() => await Call("run_script", new JsonObject
+            {
+                ["code"] = $"return skill('verify_boss_arena',0,{input.ToJsonString()});"
+            });
+            var valid = await Verify();
+            Console.WriteLine("VERIFY_BOSS_ARENA_RESULT " + valid.ToJsonString());
+            var accepted = valid["value"];
+            if (accepted?["status"]?.ToString() != "ready" || accepted?["verified"] is not JsonArray { Count: 3 })
+                throw new Exception("arena did not verify the actual round trip");
+            var repeated = (await Verify())["value"];
+            if (repeated?["rule"]?.ToString() != accepted["rule"]?.ToString())
+                throw new Exception("arena retry duplicated the restriction");
+            await OnMain(() => { bot.Teleport(new Vector2(48272.348f, 6533.269f)); return true; });
+            var unsafeRoute = (await Verify())["value"];
+            if (unsafeRoute?["status"]?.ToString() != "needs_preparation" || unsafeRoute?["verified"] is not JsonArray { Count: 0 })
+                throw new Exception("arena verified a route starting out of bounds");
+            Console.WriteLine("VERIFY_BOSS_ARENA_PASS dry_round_trip=3 rule_reused=true unsafe_rejected=true");
+            return;
+        }
         if (Environment.GetEnvironmentVariable("TB_RECORDED_SHORE_DODGE") == "1")
         {
             var forecast = typeof(Dodge).GetMethod("ForecastLiquidEntry", HiddenStatic);

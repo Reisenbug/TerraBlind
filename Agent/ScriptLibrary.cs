@@ -12,7 +12,7 @@ public sealed class ScriptLibrary
     public ScriptLibrary(string directory) => this.directory = directory;
     internal static string FunctionSource(string code) => "(function(input) {\n" + code + "\n});";
     static readonly string[] Templates = { "navigate_observe", "collect_detour", "passing_chest", "passing_plant", "use_life_crystals", "sample_tile_variants", "observe_boss_control", "recover_pressure_plate", "recover_navigation", "safety_reactions", "combat_approach", "combat_loadout", "inventory_space", "gather_route", "hunt_drops", "reactive_travel", "task_reactions", "decision_travel", "decision_reactions", "joint_reactions", "joint_combat", "build_combat_enclosure", "tactical_reactions", "travel_maneuver", "travel_intent", "resource_intents", "craft_batch", "restock_ammo", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations", "climb_existing_rope", "opportunity_decision" };
-    static readonly string[] BuiltIns = { "recover_navigation", "inventory_space", "travel_intent", "joint_combat", "build_combat_enclosure", "safety_reactions", "passing_chest", "passing_plant", "task_reactions", "combat_approach", "combat_loadout", "gather_route", "hunt_drops", "use_life_crystals", "resource_intents", "craft_batch", "restock_ammo", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations", "climb_existing_rope", "opportunity_decision", "review_goal_progress", "learned_follow_travel" };
+    static readonly string[] BuiltIns = { "recover_navigation", "inventory_space", "travel_intent", "joint_combat", "build_combat_enclosure", "safety_reactions", "passing_chest", "passing_plant", "task_reactions", "combat_approach", "combat_loadout", "verify_boss_arena", "gather_route", "hunt_drops", "use_life_crystals", "resource_intents", "craft_batch", "restock_ammo", "feedback_combat", "build_block_pattern", "travel_disarm_plates", "early_exploration_route", "ensure_town_housing", "invasion_response", "minecart_travel", "grapple_move", "bank_coins", "pack_workstations", "climb_existing_rope", "opportunity_decision", "review_goal_progress", "learned_follow_travel" };
     internal static string BuiltinIndex => string.Join("\n", BuiltIns.Select(name =>
         name + "@0: " + Example(name)["detail"].ToString().Split('。')[0]));
 
@@ -25,6 +25,50 @@ public sealed class ScriptLibrary
 
     public static JsonObject Example(string name)
     {
+        if (name == "verify_boss_arena") return Template(name,
+            "实走验证所选战斗路线并登记战斗边界。input.region为世界格{x,y,width,height}，route为至少两个已观察的stand落脚点{x,y}，当前须在范围内。沿原路往返，发现身体出界或碰液体即返回实证。可传tactics说明打法。仅ready后在同一脚本继续召唤；需要试跳或额外入场路线时由脚本另行验证。",
+            """
+            const {region,route,tactics}=input;
+            const integer = Number.isInteger;
+            if(!region||!['x','y','width','height'].every(k=>integer(region[k]))||region.x<0||region.y<0||region.width<1||region.height<1
+                ||!Array.isArray(route)||route.length<2||route.some(p=>!p||!integer(p.x)||!integer(p.y)))
+              throw new Error('verify_boss_arena needs a region and two or more stand points');
+            if(!route.some(p=>p.x!==route[0].x||p.y!==route[0].y)) throw new Error('Arena route needs distinct stand points');
+            if(route.some(p=>p.x<region.x||p.y<region.y||p.x>=region.x+region.width||p.y>=region.y+region.height))
+              throw new Error('Arena stand points must be inside the proposed region');
+            const match=rule=>rule.kind==='confine'&&rule.scope==='task'&&rule.behaviors.length===1&&rule.behaviors[0]==='dodge'
+              &&['x','y','width','height'].every(k=>rule.region?.[k]===region[k]);
+            const rules=tool('control',{operation:'status'}).overrides?.rules??[];
+            const conflicts=rules.filter(r=>r.kind==='confine'&&r.behaviors.includes('dodge')&&!match(r));
+            if(conflicts.length)return {status:'needs_preparation',reason:'existing_dodge_region',rules:conflicts.map(r=>r.id)};
+            const verified=[];
+            let unsafe=null;
+            const check=()=>{
+              const p=tool('get_state',{fields:['player']}).player;
+              if(!p||p.dead) unsafe={reason:'player_unavailable'};
+              else if(p.in_liquid) unsafe={reason:'entered_liquid',pos:p.pos};
+              else if(p.pos.x<region.x*16||p.pos.y<region.y*16||p.pos.x+p.width>(region.x+region.width)*16
+                  ||p.pos.y+p.height>(region.y+region.height)*16) unsafe={reason:'outside_region',pos:p.pos};
+              return unsafe!==null;
+            };
+            for(const point of [...route,...route.slice(0,-1).reverse()]){
+              const result=navigate_until({...point,mode:'stand',open_only:true},check);
+              if(unsafe||!result.done||!result.arrival?.at_requested_stand)
+                return {status:'needs_preparation',point,verified,...(unsafe??{reason:result.error??result.reason??'stance_not_reached'}),
+                  arrival:result.arrival};
+              if(check())return {status:'needs_preparation',point,verified,...unsafe};
+              verified.push(result.arrival.target);
+            }
+            if(tactics){
+              const receipt=tool('set_combat',{boss_tactics:tactics});
+              if(receipt.error)return {status:'needs_preparation',reason:receipt.error,verified};
+            }
+            const existing=rules.find(match);
+            const receipt=existing?null:tool('control',{operation:'confine',behaviors:['dodge'],scope:'task',region,reason:'Verified boss movement route'});
+            const rule=existing??receipt?.overrides?.rules?.find(r=>r.id===receipt.id&&match(r));
+            return rule?{status:'ready',region,verified,rule:rule.id}
+              :{status:'needs_preparation',reason:receipt?.error??'dodge_region_unconfirmed',verified};
+            """);
         if (name == "learned_follow_travel") return Template(name,
             "Consider a saved movement skill during follow navigation and keep following while the decision is pending.",
             """
