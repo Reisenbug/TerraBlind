@@ -50,7 +50,8 @@ public sealed class AgentTaskPlan
     public bool Incomplete => _steps.Any(s => s["status"]?.ToString() != "completed");
     static bool PreparationOnly(JsonObject step, bool requireActionPolicy)
         => step["conditions"].AsArray().Count == 0 || AgentScript.PreparationOnly(step["script"].ToString())
-            || requireActionPolicy && !AgentTools.HasGoalActionPolicy(step);
+            || requireActionPolicy && (step["depends_on"].AsArray().Count == 0
+                ? !AgentScript.ContainsInput(step["script"].ToString()) : !AgentTools.HasGoalActionPolicy(step));
 
     static bool NeedsPreparation(JsonObject step, Func<JsonObject, int> measure) => step?["preparation_only"]?.GetValue<bool>() == true
         && !ConditionsMet(step, measure);
@@ -72,7 +73,9 @@ public sealed class AgentTaskPlan
         var next = _steps.Where(s => s["status"]?.ToString() != "completed"
             && (s["id"]?.ToString() == owner
                 || s["depends_on"].AsArray().All(d => d?.ToString() == owner || completed.Contains(d.ToString())))).ToArray();
-        var direct = next.Where(s => NeedsPreparation(s, measure));
+        var direct = next.Where(s => NeedsPreparation(s, measure)
+            || _requireActionPolicy && owner != null && s["id"]?.ToString() == owner
+                && !ConditionsMet(s, measure) && !AgentTools.HasGoalActionPolicy(s));
         if (prefetchFollowing && owner != null)
         {
             var activeFrontier = next.Select(s => s["id"].ToString()).ToHashSet();
@@ -169,7 +172,7 @@ public sealed class AgentTaskPlan
         if (dag) ValidateProgression(parsed);
         if (requireActionPolicy && !parsed.Any(step => step["depends_on"].AsArray().Count == 0
             && step["preparation_only"]?.GetValue<bool>() == false))
-            throw new ArgumentException("action_handoff_required: 至少提交一个可立即执行的根节点及备用动作。");
+            throw new ArgumentException("action_handoff_required: 至少提交一个有实际验收条件和可执行脚本的根节点。");
         _steps.Clear(); _steps.AddRange(parsed); _goal = goal; _cursor = _progress = 0;
         _dag = dag;
         _requireActionPolicy = requireActionPolicy;
