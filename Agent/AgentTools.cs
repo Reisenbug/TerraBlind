@@ -4366,7 +4366,8 @@ public static partial class AgentTools
                         if (RequiresContinuousGoal)
                         {
                             foreach (var added in (args["add_nodes"] as JsonArray ?? new JsonArray()).OfType<JsonObject>())
-                                ValidateGoalActionNode(added);
+                                if (added["conditions"] is JsonArray { Count: > 0 } || added["depends_on"] is not JsonArray { Count: > 0 })
+                                    ValidateGoalActionNode(added);
                             var existing = Plan.Snapshot()["steps"].AsArray();
                             foreach (var change in (args["nodes"] as JsonArray ?? new JsonArray()).OfType<JsonObject>()
                                 .Where(n => n["script"] != null || n["on_failure"] != null))

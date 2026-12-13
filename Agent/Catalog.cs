@@ -18,7 +18,7 @@ public static class AgentCatalog
     public static JsonObject ResolvePlanTypes(JsonObject args)
     {
         var resolved = (JsonObject)args.DeepClone();
-        foreach (string field in new[] { "steps", "add_nodes" })
+        foreach (string field in new[] { "steps", "add_nodes", "nodes" })
         foreach (var step in resolved[field] as JsonArray ?? new JsonArray())
         foreach (var condition in step["conditions"] as JsonArray ?? new JsonArray())
         {
