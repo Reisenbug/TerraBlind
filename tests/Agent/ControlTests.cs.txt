@@ -157,6 +157,16 @@ static class ControlTests
             "protect building", (20, 30, 10, 10));
         Check(policy.CheckAt(ControlBehavior.Placement, 23, 37, survivalPlacement: true)?["rule"].ToString() == protectedRegion,
             "survival placement bypassed explicit region protection");
+        Check(policy.PressurePlateDisarmForbiddenAt(23, 37), "an open route without a disarm handoff allowed mining");
+        policy.Release(route);
+        route = policy.DenyRouteEdits(new[] { ControlBehavior.Mining }, "approach treasure", (0, 0, 100, 100),
+            pressurePlateHandoff: true);
+        Check(policy.ForbiddenAt(ControlBehavior.Mining, 23, 37) && !policy.PressurePlateDisarmForbiddenAt(23, 37),
+            "an open route must allow disarming a pressure plate without allowing ordinary mining");
+        string protectedMining = policy.Deny(new[] { ControlBehavior.Mining }, ControlLifetime.Persistent, null,
+            "protect building", (20, 30, 10, 10));
+        Check(policy.PressurePlateDisarmForbiddenAt(23, 37), "disarming bypassed explicit mining restrictions");
+        policy.Release(protectedMining);
         policy.Release(protectedRegion);
         policy.Release(route);
         string arena = policy.Deny(new[] { ControlBehavior.Navigation, ControlBehavior.Dodge }, ControlLifetime.Task, null,

@@ -647,7 +647,7 @@ namespace TerraBlind
                 if (approached && StartDisarm(player)) return true;
                 if (needsDetour && hazards.Nearby.Length > 0)
                 {
-                    if (!TryHazardDetour(player)) StopAtHazard("no_safe_local_exit");
+                    if (!TryHazardDetour(player, seekDisarm: !approached)) StopAtHazard("no_safe_local_exit");
                     return true;
                 }
             }
@@ -656,16 +656,19 @@ namespace TerraBlind
             {
                 searchingAroundHazard = false;
                 retreating = true;
+                detourAfterMove = approachingPlate;
                 return true;
             }
             if (TrapEscape.Busy)
             {
                 if (System.Diagnostics.Stopwatch.GetElapsedTime(hazardSearchStarted).TotalSeconds < 1.5) return true;
+                if (FallbackFromDisarmSearch(player)) return true;
                 StopAtHazard("local_detour_search_budget");
                 return true;
             }
             searchingAroundHazard = false;
             if (hazards.Known.Length == 0) return false;
+            if (FallbackFromDisarmSearch(player)) return true;
             StopAtHazard("local_detour_not_found");
             return true;
         }
@@ -681,6 +684,11 @@ namespace TerraBlind
         static bool StartDisarm(Player player)
         {
             if (!hazards.TryDisarm(player, out var plate, out disarmSlot)) return false;
+            if (AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, plate.X, plate.Y))
+            {
+                StopAtHazard("pressure_plate_in_reach");
+                return true;
+            }
             disarming = plate;
             disarmPreviousSlot = player.selectedItem;
             disarmAt = Main.GameUpdateCount;
@@ -706,12 +714,30 @@ namespace TerraBlind
             if (!TryHazardDetour(player)) StopAtHazard("no_safe_local_action");
         }
 
-        static bool TryHazardDetour(Player player)
+        static bool FallbackFromDisarmSearch(Player player)
+        {
+            if (!approachingPlate) return false;
+            approachingPlate = false;
+            TrapEscape.Reset();
+            return TryHazardDetour(player, seekDisarm: false);
+        }
+
+        static bool TryHazardDetour(Player player, bool seekDisarm = true)
         {
             var field = MazeWand.PeekFieldOrNull(_goalWx, _goalWy);
             var cell = StateSpacePlanner.StandCell(player.position.X, player.position.Y);
             if (field != null && player.velocity.Y == 0 && field.TryGetValue(cell, out int cost))
             {
+                if (seekDisarm && hazards.PlanDisarmApproach(player) is { } approach)
+                {
+                    TrapEscape.TryPressurePlateApproach(field, cell.Item1, cell.Item2, cost, approach.Plate, approach.CanReach);
+                    if (TrapEscape.Busy)
+                    {
+                        searchingAroundHazard = approachingPlate = true;
+                        hazardSearchStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+                        return true;
+                    }
+                }
                 bool dispatched = TrapEscape.TryHazardDetour(field, cell.Item1, cell.Item2, cost, _goalWx, _goalWy);
                 searchingAroundHazard = TrapEscape.Busy;
                 if (searchingAroundHazard) hazardSearchStarted = System.Diagnostics.Stopwatch.GetTimestamp();

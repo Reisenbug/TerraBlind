@@ -21,6 +21,7 @@ public sealed class AgentControlPolicy
         public bool Ready;
         public bool Outside;
         public bool RouteTerrainOnly;
+        public bool PressurePlateHandoff;
         public (int X, int Y, int Width, int Height)? Region;
     }
 
@@ -84,11 +85,12 @@ public sealed class AgentControlPolicy
         => AddDeny(behaviors, lifetime, action, reason, region, outside, routeTerrainOnly: false);
 
     internal string DenyRouteEdits(IEnumerable<ControlBehavior> behaviors, string reason,
-        (int X, int Y, int Width, int Height) region)
-        => AddDeny(behaviors, ControlLifetime.Task, null, reason, region, outside: false, routeTerrainOnly: true);
+        (int X, int Y, int Width, int Height) region, bool pressurePlateHandoff = false)
+        => AddDeny(behaviors, ControlLifetime.Task, null, reason, region, outside: false, routeTerrainOnly: true,
+            pressurePlateHandoff: pressurePlateHandoff);
 
     string AddDeny(IEnumerable<ControlBehavior> behaviors, ControlLifetime lifetime, string action, string reason,
-        (int X, int Y, int Width, int Height)? region, bool outside, bool routeTerrainOnly)
+        (int X, int Y, int Width, int Height)? region, bool outside, bool routeTerrainOnly, bool pressurePlateHandoff = false)
     {
         Validate(lifetime, action, reason);
         var values = behaviors.Distinct().ToArray();
@@ -102,7 +104,7 @@ public sealed class AgentControlPolicy
             && !(outside && value == ControlBehavior.Dodge)))
             throw new ArgumentException("区域禁令只支持navigation/mining/placement。");
         return Add(new Rule { Behaviors = values, Lifetime = lifetime, Action = action, Reason = reason,
-            Region = region, Outside = outside, RouteTerrainOnly = routeTerrainOnly });
+            Region = region, Outside = outside, RouteTerrainOnly = routeTerrainOnly, PressurePlateHandoff = pressurePlateHandoff });
     }
 
     string Add(Rule rule)
@@ -158,10 +160,17 @@ public sealed class AgentControlPolicy
     }
 
     public bool ForbiddenAt(ControlBehavior behavior, int x, int y)
+        => ForbiddenAt(behavior, x, y, pressurePlateHandoff: false);
+
+    internal bool PressurePlateDisarmForbiddenAt(int x, int y) => ForbiddenAt(ControlBehavior.Mining, x, y,
+        pressurePlateHandoff: true);
+
+    bool ForbiddenAt(ControlBehavior behavior, int x, int y, bool pressurePlateHandoff)
     {
         if (ProtectsHousing(behavior) && InHousing(x, y)) return true;
         foreach (var rule in spatialRules)
             if (rule.Region is { } area && rule.Behaviors.Contains(behavior)
+                && !(pressurePlateHandoff && rule.PressurePlateHandoff)
                 && rule.Outside != (x >= area.X && y >= area.Y && x < (long)area.X + area.Width && y < (long)area.Y + area.Height))
                 return true;
         return false;

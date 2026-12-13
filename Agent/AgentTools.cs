@@ -5990,7 +5990,8 @@ public static partial class AgentTools
             if (excavation) return await Navigate(args, token, seconds: seconds, interruption: interruption,
                 dryField: dryField, surveyField: surveyField);
             string rule = await NativeAgent.OnMain(() => Control.DenyRouteEdits(restrictions,
-                "Use open terrain to approach treasure", (0, 0, Main.maxTilesX, Main.maxTilesY)), token);
+                "Use open terrain to approach treasure", (0, 0, Main.maxTilesX, Main.maxTilesY),
+                pressurePlateHandoff: !local && Bool(args, "avoid_pressure_plates")), token);
             try { return await Navigate(args, token, seconds: local ? 3 : seconds, interruption: interruption, openTreasureRoute: true); }
             finally { await NativeAgent.OnMain(() => { if (Control.Contains(rule)) Control.Release(rule); return true; }, default); }
         }

@@ -294,7 +294,7 @@ namespace TerraBlind
         public static SSResult Plan(int goalWx, int goalWy, (float px, float py, float vx)? startOverride = null, int fieldGoalWx = -1, int fieldGoalWy = -1, int maxExp = MaxExpansions, int goalSnapCap = int.MaxValue, float fCutoffMul = 0f, bool coarseStates = false)
             => PlanWithCancellation(default, goalWx, goalWy, startOverride, fieldGoalWx, fieldGoalWy, maxExp, goalSnapCap, fCutoffMul, coarseStates);
 
-        internal static SSResult PlanWithCancellation(System.Threading.CancellationToken cancellation, int goalWx, int goalWy, (float px, float py, float vx)? startOverride = null, int fieldGoalWx = -1, int fieldGoalWy = -1, int maxExp = MaxExpansions, int goalSnapCap = int.MaxValue, float fCutoffMul = 0f, bool coarseStates = false, Player actor = null, Dictionary<(int, int), int> escapeField = null, int? escapeCostLimit = null, Dictionary<(int, int, int, int), float> landingPenalties = null)
+        internal static SSResult PlanWithCancellation(System.Threading.CancellationToken cancellation, int goalWx, int goalWy, (float px, float py, float vx)? startOverride = null, int fieldGoalWx = -1, int fieldGoalWy = -1, int maxExp = MaxExpansions, int goalSnapCap = int.MaxValue, float fCutoffMul = 0f, bool coarseStates = false, Player actor = null, Dictionary<(int, int), int> escapeField = null, int? escapeCostLimit = null, Dictionary<(int, int, int, int), float> landingPenalties = null, Func<Vector2, bool> landingGoal = null)
         {
             cancellation.ThrowIfCancellationRequested();
             var ctx = new PlanCtx { Coarse = coarseStates, Hazards = RecedingNav.HazardSnapshot,
@@ -338,7 +338,7 @@ namespace TerraBlind
             res.StartPx = startPx; res.StartPy = startPy;
             var (spx, spy) = StandCell(startPx, startPy);
             var walkGoal = new Microsoft.Xna.Framework.Vector2(goalCx - p.width / 2f, goalFeetY - p.height);
-            if (!escapeCostLimit.HasValue && !startOverride.HasValue && p.width == PhysicsSimulator.PlayerW && p.height == PhysicsSimulator.PlayerH
+            if (landingGoal == null && !escapeCostLimit.HasValue && !startOverride.HasValue && p.width == PhysicsSimulator.PlayerW && p.height == PhysicsSimulator.PlayerH
                 && MathF.Abs(walkGoal.X - startPx) <= WalkStridePx
                 && VanillaContactRegion.TryWalk(p, walkGoal, out _)
                 && VanillaContactRegion.ConnectedSupport(p.position, walkGoal, p.width, p.height))
@@ -456,7 +456,7 @@ namespace TerraBlind
                     }
                 }
 
-                if (!escapeCostLimit.HasValue && ReachedGoal(cur, goalCx, goalFeetY))
+                if (landingGoal == null && !escapeCostLimit.HasValue && ReachedGoal(cur, goalCx, goalFeetY))
                 {
                     found = true; goalNode = cur; break;
                 }
@@ -468,7 +468,7 @@ namespace TerraBlind
                 if (res.Explored.Count < 3000) res.Explored.Add((cur.Px, cur.Py));
                 var fromCell = Cell(cur);
                 foreach (var (next, frames, cost, pillar, digTiles) in Expand(ctx, cur, ph, goalCx, goalFeetY, holdOptions,
-                             platformTile, hasPickaxe, escapeCostLimit.HasValue ? ReachesEscapeExit : null))
+                             platformTile, hasPickaxe, escapeCostLimit.HasValue || landingGoal != null ? ReachesEscapeExit : null))
                 {
                     if (escapeCostLimit.HasValue) escapeEdges++;
                     var ck = Cell(next);
@@ -490,7 +490,7 @@ namespace TerraBlind
                         found = true;
                         goalNode = next;
                         (res.GoalWx, res.GoalWy) = (ck.Cx, ck.Cy);
-                        res.EscapeRouteCost = ctx.DistField[(ck.Cx, ck.Cy)];
+                        if (ctx.DistField.TryGetValue((ck.Cx, ck.Cy), out int routeCost)) res.EscapeRouteCost = routeCost;
                         break;
                     }
                     // 桥是累积的:走过它、在它上面跳,它都还在。BridgeEdges 自己已经写过落点了,
@@ -516,7 +516,9 @@ namespace TerraBlind
             if (escapeCostLimit.HasValue) LogEscapeExpansion(found ? "found" : "exhausted");
             bool ReachesEscapeExit(SSNode next)
             {
-                if (escapeCostLimit is not int limit || !next.Grounded) return false;
+                if (!next.Grounded) return false;
+                if (landingGoal != null) return landingGoal(new Vector2(next.Px, next.Py));
+                if (escapeCostLimit is not int limit) return false;
                 var cell = StandCell(next.Px, next.Py);
                 return cell != (spx, spy) && ctx.DistField.TryGetValue(cell, out int score) && score <= limit;
             }

@@ -54,13 +54,19 @@ namespace TerraBlind
 		}
 
 		static bool Box(Player p, int tx, int ty, int boost, int extra)
+			=> Box(p.position, p.width, p.height, tx, ty, boost, extra);
+
+		internal static bool CanMineFrom(Microsoft.Xna.Framework.Vector2 position, int width, int height, int tx, int ty, int boost)
+			=> Box(position, width, height, tx, ty, boost, 0);
+
+		static bool Box(Microsoft.Xna.Framework.Vector2 position, int width, int height, int tx, int ty, int boost, int extra)
 		{
 			float rx = Player.tileRangeX + boost + extra;
 			float ry = Player.tileRangeY + boost + extra;
-			return p.position.X / 16f - rx <= tx
-				&& (p.position.X + p.width) / 16f + rx - 1f >= tx
-				&& p.position.Y / 16f - ry <= ty
-				&& (p.position.Y + p.height) / 16f + ry - 2f >= ty;
+			return position.X / 16f - rx <= tx
+				&& (position.X + width) / 16f + rx - 1f >= tx
+				&& position.Y / 16f - ry <= ty
+				&& (position.Y + height) / 16f + ry - 2f >= ty;
 		}
 	}
 }

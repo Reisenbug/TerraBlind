@@ -148,8 +148,14 @@ namespace TerraBlind
         internal static bool TryHazardDetour(Dictionary<(int, int), int> field, int curCx, int curCy, int curH, int goalWx, int goalWy)
             => TryEscape(field, curCx, curCy, curH, goalWx, goalWy, preferLocalExit: true, hazardDetour: true);
 
+        internal static bool TryPressurePlateApproach(Dictionary<(int, int), int> field, int curCx, int curCy, int curH,
+            NavigationHazards.Trap plate, System.Func<Microsoft.Xna.Framework.Vector2, bool> canReach)
+            => TryEscape(field, curCx, curCy, curH, plate.X, plate.Y, preferLocalExit: true,
+                hazardDetour: true, landingGoal: canReach);
+
         static bool TryEscape(Dictionary<(int, int), int> field, int curCx, int curCy, int curH,
-                              int goalWx, int goalWy, bool preferLocalExit, bool hazardDetour = false)
+                              int goalWx, int goalWy, bool preferLocalExit, bool hazardDetour = false,
+                              System.Func<Microsoft.Xna.Framework.Vector2, bool> landingGoal = null)
         {
             int minDrop = preferLocalExit ? 1 : MinDrop;
             if (Busy || curH < minDrop) return false;
@@ -166,12 +172,12 @@ namespace TerraBlind
                 && curH != int.MaxValue && NavigationGrapple.EquippedHook(p) != null;
             int? exitLimit = searchForExit ? System.Math.Max(0, curH - MinDrop) : null;
             var penalties = searchForExit ? StateSpacePlanner.CaptureLandingPenalties() : null;
-            (int x, int y)? t = searchForExit || nearbyGoal ? (goalWx, goalWy) : hazardDetour
+            (int x, int y)? t = landingGoal != null || searchForExit || nearbyGoal ? (goalWx, goalWy) : hazardDetour
                 ? PickHazardExit(field, curCx, curCy)
                 : PickTarget(field, curCx, curCy, curH, preferLocalExit, minDrop);
             if (t == null) return false;
             var target = t.Value;
-            int tH = exitLimit ?? field[(target.x, target.y)];
+            int tH = exitLimit ?? field.GetValueOrDefault(target, curH);
 
             _reqAt = (curCx, curCy); _reqTo = (target.x, target.y); _reqH = curH; _reqTH = tH;
             int tx = target.x, ty = target.y;
@@ -185,13 +191,15 @@ namespace TerraBlind
             _search = System.Threading.Tasks.Task.Run(() =>
             {
                 try { return StateSpacePlanner.PlanWithCancellation(cancellation, tx, ty, start,
-                    fieldGoalWx: hazardDetour ? goalWx : -1, fieldGoalWy: hazardDetour ? goalWy : -1,
+                    fieldGoalWx: hazardDetour && landingGoal == null ? goalWx : -1,
+                    fieldGoalWy: hazardDetour && landingGoal == null ? goalWy : -1,
                     maxExp: hazardDetour ? 3000 : Budget, goalSnapCap: 0, coarseStates: true, actor: p,
-                    escapeField: searchForExit ? field : null, escapeCostLimit: exitLimit, landingPenalties: penalties); }
+                    escapeField: searchForExit ? field : null, escapeCostLimit: exitLimit, landingPenalties: penalties,
+                    landingGoal: landingGoal); }
                 catch (System.OperationCanceledException) { throw; }
                 catch (System.Exception e) { DiagLog.Write($"[escape] A* EXC {e.Message}"); return new StateSpacePlanner.SSResult(); }
             }, cancellation);
-            DiagLog.Write(searchForExit
+            DiagLog.Write(landingGoal != null ? $"[nav-hazard] search_disarm_stand from=({curCx},{curCy}) plate=({tx},{ty})" : searchForExit
                 ? $"[escape] A* searching from ({curCx},{curCy}) for a reachable landing H<={exitLimit}"
                 : $"[escape] A* 后台开搜 ({curCx},{curCy})→({tx},{ty})");
             return false;   // 这一帧没有路可派;调用方走 Commitment 兜底
