@@ -1,6 +1,7 @@
 using System;
 using System.Net.Http;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text;
 using System.Text.Json.Nodes;
 using Microsoft.Xna.Framework;
@@ -50,6 +51,8 @@ namespace TerraBlind
 		    public int _checkedDodgeSequence;
 		    public ulong _nextDodgeCheck;
 		    public DodgeAction? _dodgeFallback;
+		    public ulong _nextWaitingCheck;
+		    public DodgeAction? _waitingAction;
 		    public DodgeAction _appliedAction = DodgeAction.Idle;
 		    public DodgeAction _completedAction = DodgeAction.Idle;
 		    public long _completedDurationMs;
@@ -283,7 +286,22 @@ namespace TerraBlind
 				&& Combat.Enabled && AgentPermissions.CanAttack(delegated: true)
 				&& AttackState == "no firing solution"
 				&& TryDryFiringStep(p, boss, out action);
-			if (manualInput || _snapshot == null || !fresh && !localEscape && !reposition)
+			var state = BotState;
+			bool canBridge = !fresh && !manualInput && !localEscape && !reposition && !RandomBrain
+				&& _snapshot != null && LatencyMs > 0 && !RecedingNav.Active && !AgentTools.ControlSession.PrimaryActive;
+			if (!canBridge)
+			{
+				state._nextWaitingCheck = 0;
+				state._waitingAction = null;
+			}
+			else if (Main.GameUpdateCount >= state._nextWaitingCheck)
+			{
+				state._nextWaitingCheck = Main.GameUpdateCount + (ulong)Math.Max(1, DecisionTicks(LatencyMs) / 2);
+				state._waitingAction = SelectDodgeUntilReply(p, Action, LatencyMs, waiting: true);
+			}
+			bool bridging = state._waitingAction is { };
+			if (bridging) action = state._waitingAction.Value;
+			if (manualInput || _snapshot == null || !fresh && !localEscape && !reposition && !bridging)
 			{
 				AxisLock.Release(Owner);
 				_movement.Release(p);
@@ -299,9 +317,9 @@ namespace TerraBlind
 			if (!AxisLock.Take(Owner, Ax.Move | Ax.Jump | Ax.Vertical, () => Enabled))
 			{ Gate("Move axis taken by " + AxisLock.Held(Ax.Move)); _movement.Release(p); _appliedAction = DodgeAction.Idle; _lastApplied = ""; return; }
 
-			Gate(localEscape ? "local honey escape" : reposition ? "local firing step"
+			Gate(localEscape ? "local honey escape" : reposition ? "local firing step" : bridging ? "local dodge while decision is pending"
 				: $"driving {boss.TypeName} {dist}格 act={action.Direction}/{action.Horizontal}/{action.Vertical}");
-			Drive(p, boss, dist, action);
+			Drive(p, boss, dist, action, bridging);
 			if (fresh && !RandomBrain && !localEscape && !reposition
 				&& _appliedAction.Direction != Dir.Stay && _appliedAction.Direction == action.Direction)
 				AppliedDecisionDirection = _appliedAction.Direction;
@@ -373,19 +391,20 @@ namespace TerraBlind
 			(Dir)intent.Direction, System.Enum.Parse<Size>(intent.HorizontalSize.ToString()),
 			System.Enum.Parse<Size>(intent.VerticalSize.ToString()), hook);
 
-		static void Drive(Player p, NPC boss, int dist, DodgeAction action)
+		static void Drive(Player p, NPC boss, int dist, DodgeAction action, bool locallyValidated)
 		{
 			OwnsMovement = true;
 			var state = BotState;
-			if (state._checkedDodgeSequence != _appliedSequence || Main.GameUpdateCount >= state._nextDodgeCheck)
+			if (!locallyValidated && action == Action
+				&& (state._checkedDodgeSequence != _appliedSequence || Main.GameUpdateCount >= state._nextDodgeCheck))
 			{
 				state._checkedDodgeSequence = _appliedSequence;
 				state._nextDodgeCheck = Main.GameUpdateCount + (ulong)Math.Max(1, DecisionTicks(LatencyMs));
-				state._dodgeFallback = !RandomBrain && action == Action ? SaferDodgeUntilReply(p, action, LatencyMs) : null;
+				state._dodgeFallback = !RandomBrain ? SaferDodgeUntilReply(p, action, LatencyMs) : null;
 				if (state._dodgeFallback is { } fallback)
 					DiagLog.Write($"[dodge] live recheck #{_appliedSequence} {ActionName(action)} -> {ActionName(fallback)}");
 			}
-			if (action == Action && state._dodgeFallback is { } replacement) action = replacement;
+			if (!locallyValidated && action == Action && state._dodgeFallback is { } replacement) action = replacement;
 			var result = _movement.Apply(p, ToIntent(action),
 				_snapshot with { Sequence = (ulong)_appliedSequence });
 			_appliedAction = FromIntent(result.Applied);
@@ -684,6 +703,9 @@ namespace TerraBlind
 			=> ForecastDodge(player, action, (int)(IntentTtlMs * 60 / 1000), null).Entry;
 
 		internal static DodgeAction? SaferDodgeUntilReply(Player player, DodgeAction action, int latencyMs)
+			=> SelectDodgeUntilReply(player, action, latencyMs, waiting: false);
+
+		static DodgeAction? SelectDodgeUntilReply(Player player, DodgeAction action, int latencyMs, bool waiting)
 		{
 			int horizon = DecisionTicks(latencyMs);
 			if (horizon == 0 || player.honeyWet) return null;
@@ -698,6 +720,13 @@ namespace TerraBlind
 				foreach (var (entity, _) in Port.GameSensor.NearbyContactThreats(player, snapshot)) threats.Add(entity);
 			}
 			var selected = ForecastDodge(player, action, horizon, threats);
+			if (waiting)
+			{
+				if (Vec(action.Direction).X != 0 && selected.Known && selected.Entry == null && !selected.Contact
+					&& snapshot.AvailableActions.Any(option => FromIntent(option.Intent, option.HookTarget) == action)) return action;
+				action = DodgeAction.Idle;
+				selected = ForecastDodge(player, action, horizon, threats);
+			}
 			if (!selected.Known || selected.Entry == null && !selected.Contact) return null;
 			var (x, y) = Vec(action.Direction);
 			int bestChange = int.MaxValue;

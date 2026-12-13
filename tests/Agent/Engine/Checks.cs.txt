@@ -51,6 +51,13 @@ public sealed class ShoreDodgeServerProbe : ModSystem
             }
             Console.WriteLine("SHORE_DODGE_SERVER_PASS right=redirected stay=unchanged");
             CheckDecisionHandoff(bot, queen);
+            var waiting = typeof(Dodge).GetMethod("SelectDodgeUntilReply", BindingFlags.Static | BindingFlags.NonPublic);
+            var blocked = (DodgeAction?)waiting.Invoke(null, new object[] { bot, move, 550, true });
+            queen.Center = bot.Center - new Vector2(600, 100);
+            var clear = (DodgeAction?)waiting.Invoke(null, new object[] { bot, move, 550, true });
+            if (blocked != null || clear != move)
+                throw new Exception($"waiting dodge returned {blocked} with contact and {clear} on a clear route");
+            Console.WriteLine("DODGE_WAITING_CONTINUITY_PASS clear=continued unsafe=discarded");
         }
         finally { queen.active = false; }
     }
