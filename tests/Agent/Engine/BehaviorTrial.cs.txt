@@ -8897,6 +8897,75 @@ public sealed partial class BehaviorTrial : ModSystem
             Console.WriteLine($"HOSTED_QUEEN_SETUP_PASS pilot=true bot_inventory=true shine=true human_inventory=false breath_hud_actor={setup.Bot.whoAmI} breath={displayedBotBreath}/{setup.Bot.breathMax}");
             return;
         }
+        if (Environment.GetEnvironmentVariable("TB_AUTOMATIC_TILE_OBJECTS") == "1")
+        {
+            await OnMain(() =>
+            {
+                const int x = 3002, y = 377;
+                bool LarvaPresent() => Main.tile[x, y].HasUnactuatedTile && Main.tile[x, y].TileType == TileID.Larva;
+                var footprint = Terraria.ObjectData.TileObjectData.GetTileData(Main.tile[x, y]);
+                if (Main.ActiveWorldFileData.SeedText != "1664305935" || !LarvaPresent() || footprint is not { Width: 3, Height: 3 })
+                    throw new InvalidOperationException("automatic cuts require the recorded native 3x3 object");
+                var bot = setup.Bot;
+                var runAs = typeof(HostedBot).GetMethod("RunAsActor", HiddenStatic, null,
+                    new[] { typeof(Player), typeof(Action) }, null).CreateDelegate<Action<Player, Action>>();
+                runAs(bot, () =>
+                {
+                    Main.playerInventory = false;
+                    Manual.On = false;
+                    AgentPermissions.Reset();
+                    FightCoordinator.Stop();
+                    Combat.Enabled = Dodge.Enabled = false;
+                    foreach (var npc in Main.npc) npc.active = false;
+                    bot.position = new Vector2(48077.965f, 6038);
+                    bot.velocity = Vector2.Zero;
+                    bot.inventory[0] = new Item(ItemID.BladeofGrass);
+                    bot.selectedItem = 0;
+                    bot.itemAnimation = bot.itemTime = 0;
+                    bot.releaseUseItem = true;
+                    var enemy = Main.npc[NPC.NewNPC(bot.GetSource_Misc("automatic-cut-probe"),
+                        (int)bot.Center.X - 24, (int)bot.Center.Y, NPCID.Hornet)];
+                    enemy.Center = bot.Center - new Vector2(24, 0);
+                    var defense = typeof(FightCoordinator).GetMethods(HiddenStatic).Single(method => method.Name == "Tick");
+                    defense.Invoke(null, new object[] { bot, true, false, false, false });
+                    if (!bot.controlUseItem) throw new InvalidOperationException("the native defense did not attack");
+                    bot.ItemCheck();
+                    if (bot.itemAnimation == 0) throw new InvalidOperationException("the native defense did not start its swing");
+                    var melee = typeof(Player).GetMethod("ItemCheck_CutTiles", System.Reflection.BindingFlags.Instance
+                        | System.Reflection.BindingFlags.NonPublic);
+                    void MeleeCut() => melee.Invoke(bot, new object[] { bot.HeldItem,
+                        new Rectangle(x * 16, y * 16, 47, 47), new bool[Main.tileCut.Length] });
+                    MeleeCut();
+                    if (!LarvaPresent() || NPC.AnyNPCs(NPCID.QueenBee))
+                        throw new InvalidOperationException("automatic melee cut a native multi-tile object");
+                    var clearable = (from col in Enumerable.Range(x - 40, 80)
+                        from row in Enumerable.Range(y - 24, 48)
+                        let tile = Main.tile[col, row]
+                        where tile.HasUnactuatedTile && tile.TileType == TileID.Pots
+                            && Main.tileCut[tile.TileType] && WorldGen.CanCutTile(col, row, Terraria.Enums.TileCuttingContext.AttackMelee)
+                        select (col, row)).FirstOrDefault();
+                    if (clearable == default) throw new InvalidOperationException("native pot cutting was not available in the replay area");
+                    int id = Projectile.NewProjectile(bot.GetSource_ItemUse(bot.HeldItem),
+                        new Vector2(x * 16, y * 16), Vector2.Zero, bot.HeldItem.shoot, 10, 0, bot.whoAmI);
+                    FightCoordinator.Stop();
+                    bot.itemAnimation = bot.itemTime = 0;
+                    var projectileCut = typeof(Projectile).GetMethod("CutTilesAt", System.Reflection.BindingFlags.Instance
+                        | System.Reflection.BindingFlags.NonPublic);
+                    var update = typeof(HostedBot).GetMethod("UpdateProjectile", HiddenStatic)
+                        .CreateDelegate<Action<On_Projectile.orig_Update, Projectile, int>>();
+                    update((leaf, _) => projectileCut.Invoke(leaf, new object[] { new Vector2(x * 16, y * 16), 48, 48 }),
+                        Main.projectile[id], id);
+                    if (!LarvaPresent() || NPC.AnyNPCs(NPCID.QueenBee))
+                        throw new InvalidOperationException("delayed projectile lost the original swing protection");
+                    MeleeCut();
+                    if (LarvaPresent() || !NPC.AnyNPCs(NPCID.QueenBee))
+                        throw new InvalidOperationException("direct native cut could not trigger the object");
+                    Console.WriteLine("AUTOMATIC_TILE_OBJECTS_PASS melee_protected=true delayed_projectile_protected=true pot_cut_allowed=true direct_trigger_allowed=true");
+                });
+                return true;
+            });
+            return;
+        }
         if (Environment.GetEnvironmentVariable("TB_SCRIPT_CONTROL_LIFETIME") == "1")
         {
             await OnMain(() =>

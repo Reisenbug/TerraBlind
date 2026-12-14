@@ -14,6 +14,7 @@ using Terraria.ID;
 using Terraria.ModLoader;
 using Terraria.ModLoader.Default;
 using Terraria.ModLoader.IO;
+using Terraria.ObjectData;
 
 namespace TerraBlind;
 
@@ -25,6 +26,8 @@ public sealed class HostedBot : ModSystem
         public readonly string SessionId = sessionId;
         public Item Cursor = new(), GuideItem = new(), ReforgeItem = new();
         public bool InventoryOpen;
+        public bool PreserveSwingTileObjects;
+        public bool PilotItemInput;
         public int BlackFade;
         public int AimX, AimY, TargetX, TargetY;
         public (bool Mouse, bool Gamepad, bool Showing, int X, int Y) SmartCursor;
@@ -59,6 +62,7 @@ public sealed class HostedBot : ModSystem
     static Actor viewer, drawnPilot;
     static bool piloting;
     static bool resolvingPvpHit;
+    static Projectile updatingHostedProjectile;
     static int nextName;
 
     public static Player Player => bots.Count == 0 ? null : bots[0].Player;
@@ -351,6 +355,7 @@ public sealed class HostedBot : ModSystem
         if (Find(player) is { } bot)
             RunAsActor(bot, () =>
             {
+                bot.PilotItemInput = false;
                 original(player, slot);
                 if (!Main.hasFocus && !player.dead) ModInputSystem.CompleteHostedInputFrame(player);
             }, !InputLabWorld.Active && IsPiloted(player));
@@ -404,16 +409,39 @@ public sealed class HostedBot : ModSystem
 
     static bool CheckHostedAttackTileCut(On_WorldGen.orig_CanCutTile original, int x, int y, TileCuttingContext context)
     {
-        if (context is TileCuttingContext.AttackMelee or TileCuttingContext.AttackProjectile
-            && IsActor && !Manual.On && AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, x, y)) return false;
+        if (IsActor && (context is TileCuttingContext.AttackMelee or TileCuttingContext.AttackProjectile))
+        {
+            if (!Manual.On && AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, x, y)) return false;
+            bool incidental = context == TileCuttingContext.AttackProjectile && updatingHostedProjectile != null
+                ? updatingHostedProjectile.GetGlobalProjectile<AgentProjectileEvidence>().PreserveTileObjects
+                : PreservesTileObjects(Main.LocalPlayer);
+            if (incidental && TileObjectData.GetTileData(Main.tile[x, y]) is { } data
+                && (data.Width > 1 || data.Height > 1)) return false;
+        }
         return original(x, y, context);
     }
+
+    internal static void RecordSwing(Player player)
+    {
+        if (player == Main.LocalPlayer && Find(player) is { } bot)
+            bot.PreserveSwingTileObjects = !bot.PilotItemInput && !Manual.On
+                && (FightCoordinator.OwnsUseInput || Combat.AimTarget.HasValue);
+    }
+
+    internal static bool PreservesTileObjects(Player player)
+        => player == Main.LocalPlayer && player.itemAnimation > 0 && Find(player)?.PreserveSwingTileObjects == true;
 
     static void UpdateProjectile(On_Projectile.orig_Update original, Projectile projectile, int slot)
     {
         int owner = projectile.owner;
         if (owner >= 0 && owner < Main.maxPlayers && Find(Main.player[owner]) is { } bot)
-            RunAsActor(bot, () => original(projectile, slot));
+            RunAsActor(bot, () =>
+            {
+                var previous = updatingHostedProjectile;
+                updatingHostedProjectile = projectile;
+                try { original(projectile, slot); }
+                finally { updatingHostedProjectile = previous; }
+            });
         else original(projectile, slot);
     }
 
@@ -631,6 +659,7 @@ public sealed class HostedBot : ModSystem
         bool up = player.controlUp, down = player.controlDown, jump = player.controlJump;
         bool hook = player.controlHook, use = player.controlUseItem, interact = player.controlUseTile;
         bool mount = player.controlMount, toss = player.controlThrow;
+        if (Find(player) is { } bot) bot.PilotItemInput = use;
         int slot = player.selectedItem;
         var aim = (Main.mouseX, Main.mouseY, Terraria.Player.tileTargetX, Terraria.Player.tileTargetY);
         applyAgent();
@@ -645,4 +674,9 @@ public sealed class HostedBot : ModSystem
             (Main.mouseX, Main.mouseY, Terraria.Player.tileTargetX, Terraria.Player.tileTargetY) = aim;
         }
     }
+}
+
+public sealed class HostedCombatItem : GlobalItem
+{
+    public override void UseAnimation(Item item, Player player) => HostedBot.RecordSwing(player);
 }

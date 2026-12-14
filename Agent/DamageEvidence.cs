@@ -11,12 +11,16 @@ public sealed class AgentProjectileEvidence : GlobalProjectile
     internal const int AccelerationHorizon = 48;
     public override bool InstancePerEntity => true;
     public NPC SourceNpc { get; private set; }
+    internal bool PreserveTileObjects { get; private set; }
     uint lastMotionTick;
     int consecutiveSamples;
     Vector2 lastVelocity, velocityChange, measuredAcceleration;
     public override void OnSpawn(Projectile projectile, IEntitySource source)
     {
         consecutiveSamples = 0;
+        PreserveTileObjects = source is EntitySource_Parent { Entity: Projectile previous }
+            ? previous.GetGlobalProjectile<AgentProjectileEvidence>().PreserveTileObjects
+            : HostedBot.GetPlayer(projectile.owner) is { } owner && HostedBot.PreservesTileObjects(owner);
         SourceNpc = source is EntitySource_Parent { Entity: NPC npc } ? npc
             : source is EntitySource_Parent { Entity: Projectile parent }
                 ? parent.GetGlobalProjectile<AgentProjectileEvidence>().SourceNpc : null;
