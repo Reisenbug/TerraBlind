@@ -115,14 +115,20 @@ public sealed class ScriptLibrary
                 leader_vx:t.vx*direction,leader_dy:t.dy,gap_px:Math.round(gap(t))});
               const entry=describe(player,teammate,player.velocity);
               const samples=[];
+              let currentRoute=null;
               if(walking&&(walking.context!==context||walking.leader.trace_revision!==teammate.trace_revision||!player.pos))walking=null;
               if(walking){
                 const frames=terrain.tick-walking.tick;
-                if(frames>=walking.window){
-                  samples.push({entry:walking.entry,
+                if(frames>0){
+                  const trip={entry:walking.entry,
                     ...measure(walking.leader,teammate,player.pos.x-walking.pos.x,player.pos.y-walking.pos.y,frames),
-                    hp_change:player.hp-walking.hp});
-                  walking=null;
+                    hp_change:player.hp-walking.hp};
+                  currentRoute={frames,approach:Math.round(100*trip.progress_px/frames)/100,
+                    closing:Math.round(100*(trip.gap_before_px-trip.gap_after_px)/frames)/100};
+                  if(frames>=walking.window){
+                    samples.push(trip);
+                    walking=null;
+                  }
                 }
               }
               if(!walking&&player.pos){
@@ -133,11 +139,11 @@ public sealed class ScriptLibrary
               const variant=m=>[m.hash,m.motion.args];
               const experience=memory({entry,samples,variants:Object.fromEntries(Object.entries(options).map(([id,m])=>[id,variant(m)]))});
               const decision=tool('jev_judge',{channel:'follow_motion',context,
-                state:{instruction,teammate,player:scene.player,terrain,fall:scene.fall_forecast,experience,
+                state:{instruction,teammate,player:scene.player,terrain,fall:scene.fall_forecast,experience,current_route:currentRoute,
                   last_use:Object.fromEntries(Object.keys(options).filter(k=>outcomes[k]).map(k=>[k,outcomes[k]])),
                   threats:scene.targets.map(t=>({x:t.x,y:t.y,damage:t.contact_damage})),projectiles:scene.projectiles},
                 questions:{movement:{type:'choice',criteria,
-                  instructions:'Close the gap quickly and safely. Compare experience for ordinary follow and demonstrated moves. Rates in px/tick include execution overhead. Approach measures progress toward the initial target. Closing includes leader movement. Higher is better. Check sample count, damage and nearest entry terrain (rows face forward, vx toward leader). Treat sparse or dissimilar trials as uncertain. Use a move when it helps here or for requested safe practice. Respect skill prerequisites.'}}});
+                  instructions:'Catch up quickly and safely. Compare each move to continuing the current route for the same duration. current_route is live ordinary travel. Experience rates in px/tick include overhead. Positive closing means gaining on the moving leader, negative means falling behind even if approach toward their old position is positive. Compare the rates, terrain ahead, damage and distance to the leader. A move interrupts steering for its duration. Prefer follow unless a move offers an actual advantage here (including clearing an obstacle) or safe practice was requested. Respect skill prerequisites.'}}});
               if(decision.in_flight)reviewed=null;
               if(decision.status!=='ready'||decision.request_id===lastMove)return;
               lastMove=decision.request_id;
