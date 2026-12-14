@@ -4062,6 +4062,13 @@ public static partial class AgentTools
                         return new JsonObject { ["error"] = "program_revision_conflict", ["revision"] = program["revision"].DeepClone() }.ToJsonString();
                     source = program["code"].GetValue<string>();
                 }
+                string motionHash = Text(args, "motion_hash");
+                string sourceHash = program == null ? null : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                    System.Text.Encoding.UTF8.GetBytes(source)));
+                if (motionHash.Length > 0 && sourceHash != motionHash)
+                    throw new ArgumentException("Saved movement changed.");
+                bool movementOnly = program?["usage"] != null;
+                JsonObject motion = null;
                 string skillSavePath = Main.SavePath, skillWorld = Main.worldName + ":" + Main.worldID;
                 void RecordSkills(JsonObject report)
                 {
@@ -4069,8 +4076,7 @@ public static partial class AgentTools
                     if (program != null)
                     {
                         var record = new JsonObject { ["name"] = program["name"].DeepClone(), ["revision"] = program["revision"].DeepClone(),
-                            ["source_sha256"] = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
-                                System.Text.Encoding.UTF8.GetBytes(program["code"].ToString()))),
+                            ["source_sha256"] = sourceHash,
                             ["status"] = report["ok"]?.GetValue<bool>() == true ? "returned" : "interrupted",
                             ["elapsed_ms"] = report["elapsed_ms"].DeepClone(), ["tool_calls"] = report["tool_calls"].DeepClone(),
                             ["result"] = new JsonObject { ["error"] = report["error"]?.DeepClone() } };
@@ -4089,6 +4095,10 @@ public static partial class AgentTools
                             record["last_failure"] = new JsonObject { ["tool"] = failure["tool"]?.DeepClone(),
                                 ["error"] = failure["evidence"]?["error"]?.DeepClone(), ["reason"] = failure["evidence"]?["reason"]?.DeepClone(),
                                 ["outcome"] = failure["evidence"]?["outcome"]?.DeepClone() };
+                        if (movementOnly && motion != null && record["status"].ToString() == "returned"
+                            && record["last_failure"] == null && record["result"]["ok"]?.GetValue<bool>() != false
+                            && record["result"]["error"] == null && report["tool_counts"]?["act"]?.GetValue<int>() == 1)
+                            record["motion"] = motion;
                         records.Add(record);
                     }
                     if (records.Count == 0) return;
@@ -4119,6 +4129,11 @@ public static partial class AgentTools
                                 && Text(childArgs, "action") == "verify")
                                 childArgs["id"] = scriptOwner;
                             NativeAgent.ValidateTool(child, childArgs);
+                            if (!ScriptLibrary.MovementOnly(child, childArgs))
+                            {
+                                movementOnly = false;
+                                if (motionHash.Length > 0) throw new ArgumentException("Quick movement only allows movement keys and state reads.");
+                            }
                         },
                         async (child, childArgs, childToken) =>
                         {
@@ -4126,7 +4141,18 @@ public static partial class AgentTools
                             long previousInvocation = scriptInvocation.Value;
                             scriptInvocation.Value = currentInvocation;
                             ActionTasks.NodeContext.Value = scriptOwner;
-                            try { return await ExecuteScriptTool(child, childArgs, token, childToken, localEvents); }
+                            try
+                            {
+                                if (!movementOnly || child != "act")
+                                    return await ExecuteScriptTool(child, childArgs, token, childToken, localEvents);
+                                var start = await NativeAgent.OnMain(() => Main.LocalPlayer.position, childToken);
+                                string output = await ExecuteScriptTool(child, childArgs, token, childToken, localEvents);
+                                var delta = await NativeAgent.OnMain(() => Main.LocalPlayer.position - start, childToken);
+                                if (delta != Microsoft.Xna.Framework.Vector2.Zero && JsonNode.Parse(output)?["outcome"]?.ToString() == "done")
+                                    motion = new JsonObject { ["args"] = args["args"]?.DeepClone() ?? new JsonObject(),
+                                        ["dx"] = delta.X, ["dy"] = delta.Y };
+                                return output;
+                            }
                             finally { ActionTasks.NodeContext.Value = previousNode; scriptInvocation.Value = previousInvocation; }
                         },
                         async cleanupToken => await NativeAgent.OnMain(() =>

@@ -3718,6 +3718,12 @@ public sealed class ControlTrial : ModSystem
             var reused = await Perform(b, -1, "向左来一次晚风。");
             Check(learned.Any(c => c.Returned > 0 && reused.Any(r =>
                 r.Name == c.Name && r.Hash == c.Hash && r.Returned > c.Returned)), "the second bot did not reuse the same source");
+            if (Environment.GetEnvironmentVariable("TB_SKILL_CHAT") == "1")
+            {
+                var repeated = await Perform(a, -1, "向左来一次晚风。");
+                Check(reused.Any(c => c.Returned > 0 && repeated.Any(r =>
+                    r.Name == c.Name && r.Hash == c.Hash && r.Returned == c.Returned + 1)), "expected one reuse of the observed movement");
+            }
             return;
         }
         await Order(a, "First bot, tell the second bot that the bridge is ready.");

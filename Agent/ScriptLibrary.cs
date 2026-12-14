@@ -2404,7 +2404,14 @@ public sealed class ScriptLibrary
                 }).ToArray());
     }
 
-    internal JsonArray SavedIndex()
+    internal static bool MovementOnly(string tool, JsonObject args) => tool == "get_state"
+        || tool == "act" && args.All(p => p.Key is "steps" or "timeout_frames" or "observe")
+        && args["steps"] is JsonArray { Count: > 0 } steps && steps.All(s => s is JsonObject step
+            && step.All(p => p.Key is "keys" or "until" or "when" or "invariant")
+            && (step["keys"] == null || step["keys"] is JsonArray keys
+                && keys.All(k => k?.ToString() is "left" or "right" or "up" or "down" or "jump")));
+
+    internal JsonArray SavedIndex(bool includeMoves = false)
     {
         var index = new JsonArray();
         lock (gate)
@@ -2428,6 +2435,11 @@ public sealed class ScriptLibrary
                         if (stats["recent"] is JsonArray { Count: > 0 } recent)
                         {
                             var last = recent[^1];
+                            if (includeMoves && last["motion"] != null)
+                            {
+                                row["motion"] = last["motion"].DeepClone();
+                                row["hash"] = hash;
+                            }
                             row["last"] = last["status"]?.DeepClone();
                             if (last["result"] is JsonObject result)
                                 foreach (string field in new[] { "ok", "status", "outcome", "error" })
@@ -2506,7 +2518,7 @@ public sealed class ScriptLibrary
                         version["calls_with_tool_failure"] = version["calls_with_tool_failure"].GetValue<int>() + 1;
                     version["total_elapsed_ms"] = version["total_elapsed_ms"].GetValue<long>() + call["elapsed_ms"].GetValue<long>();
                     var sample = new JsonObject { ["utc"] = DateTime.UtcNow.ToString("O"), ["world"] = world };
-                    foreach (string field in new[] { "status", "elapsed_ms", "tool_calls", "result", "last_failure" })
+                    foreach (string field in new[] { "status", "elapsed_ms", "tool_calls", "result", "last_failure", "motion" })
                         if (call[field] != null) sample[field] = call[field].DeepClone();
                     var recent = version["recent"].AsArray(); recent.Add(sample);
                     while (recent.Count > 4) recent.RemoveAt(0);

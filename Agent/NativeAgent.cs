@@ -38,6 +38,7 @@ public class NativeAgent : ModSystem
         public readonly string BufferedFollowup;
         public CancellationToken? Planner;
         public bool AgentCommitted;
+        public readonly Dictionary<string, JsonNode> Moves = new();
         public Action Ready;
 
         public InstructionRace(bool parallel, string bufferedFollowup)
@@ -664,6 +665,21 @@ public class NativeAgent : ModSystem
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(request.Token);
             deadline.CancelAfter(TimeSpan.FromSeconds(race.Parallel ? 5 : 2));
+            if (race.Parallel)
+            {
+                var library = new ScriptLibrary(Path.Combine(Main.SavePath, "TerraBlindAgent", "programs"));
+                var skills = await Task.Run(() => library.SavedIndex(includeMoves: true), deadline.Token);
+                foreach (var skill in skills.Where(s => s["motion"] != null && s["usage"] != null))
+                {
+                    if (choices.Count >= 64) break;
+                    string id = "learned_move_" + race.Moves.Count;
+                    race.Moves.Add(id, skill);
+                    choices[id] = "Only for an explicit request to perform this named skill once with these exact parameters. "
+                        + "Never for teaching, modifying or a different direction. Observed displacement in pixels, right/down positive. "
+                        + new JsonObject { ["name"] = skill["name"].DeepClone(), ["usage"] = skill["usage"].DeepClone(),
+                            ["observed"] = skill["motion"].DeepClone() }.ToJsonString(AgentTools.ModelJson);
+                }
+            }
             var result = await ScriptDecision.Judge(_http, backend, new JsonObject
             {
                 ["state"] = facts,
@@ -724,7 +740,17 @@ public class NativeAgent : ModSystem
                     DiagLog.Write($"[agent-instruction-decision] ignored={choice} agent_committed={race.AgentCommitted}");
                 return;
             }
-            if (choice != null && choices.ContainsKey(choice))
+            if (choice != null && race.Moves.TryGetValue(choice, out var move) && CanStartInstructionMovement(player, planning: true))
+            {
+                string label = move["name"].ToString();
+                action = new(choice, label, InstructionText($"Using {label}.", $"正在使用{label}。"),
+                    () => StartInstructionAction(player, text, "run_script", () => new JsonObject
+                    {
+                        ["program"] = label, ["expected_revision"] = move["revision"].DeepClone(),
+                        ["motion_hash"] = move["hash"].DeepClone(), ["args"] = move["motion"]["args"].DeepClone()
+                    }, race.Planner, replace: false));
+            }
+            else if (choice != null && choices.ContainsKey(choice))
                 action = AvailableInstructionActions(player, text, race.Parallel, race.Planner).FirstOrDefault(candidate => candidate.Name == name
                     && (!needsPlan || candidate.CanPlanNext));
             if (action == null && choice is "quick_heal" or "quick_mana" or "quick_heal_then_agent" or "quick_mana_then_agent")
