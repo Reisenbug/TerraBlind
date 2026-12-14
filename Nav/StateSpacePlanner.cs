@@ -2821,6 +2821,39 @@ namespace TerraBlind
             && (_asyncPending && _asyncRes == null || _replanPending && _rollBgTask is { IsCompleted: false });
         public static bool ReservesItemUse => _airPlace.HasValue || _execFrames?.Exists(frame => frame.Place) == true;
 
+        internal static (int x, int y)? FirstWebInPath(Player player, Item pick)
+        {
+            var origin = player.position;
+            var drift = _execIdx > 0 && _execFrames != null && _execIdx <= _execFrames.Count
+                ? origin - new Vector2(_execFrames[_execIdx - 1].Px, _execFrames[_execIdx - 1].Py) : Vector2.Zero;
+            int count = Math.Min(pick.useTime, (_execFrames?.Count ?? 0) - _execIdx);
+            (int, int, int, int) last = default;
+            for (int i = 0; i <= Math.Max(0, count); i++)
+            {
+                var pos = origin;
+                if (i > 0)
+                {
+                    var f = _execFrames[_execIdx + i - 1];
+                    pos = new Vector2(f.Px, f.Py) + drift;
+                }
+                int left = (int)pos.X / 16, right = ((int)pos.X + player.width - 1) / 16;
+                int top = (int)pos.Y / 16, bottom = ((int)pos.Y + player.height - 1) / 16;
+                if (last == (left, right, top, bottom)) continue;
+                last = (left, right, top, bottom);
+                for (int x = left; x <= right; x++)
+                    for (int y = top; y <= bottom; y++)
+                    {
+                        if (!WorldGen.InWorld(x, y, 1)) continue;
+                        var tile = Main.tile[x, y];
+                        if (!tile.HasTile || tile.TileType != Terraria.ID.TileID.Cobweb || !Reach.CanMine(player, x, y, pick)
+                            || AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, x, y)) continue;
+                        if (DiagLog.Trace) DiagLog.Trc($"[web-contact] tile=({x},{y}) ahead={i}");
+                        return (x, y);
+                    }
+            }
+            return null;
+        }
+
         internal static (int Direction, float TargetX, float ArrivalPixels)? PeekWalkIntent()
             => _walkActive ? (_walkDir, _walkTargetCx * 16f + 8f, WalkArrivePx) : null;
 

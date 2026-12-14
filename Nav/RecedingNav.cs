@@ -264,24 +264,15 @@ namespace TerraBlind
 
         static void SmashWeb(Player p)
         {
-            int x0 = (int)(p.position.X / 16f), x1 = (int)((p.position.X + p.width) / 16f);
-            int y0 = (int)(p.position.Y / 16f), y1 = (int)((p.position.Y + p.height) / 16f);
-            for (int x = x0; x <= x1; x++)
-                for (int y = y0; y <= y1; y++)
-                {
-                    if (x < 0 || y < 0 || x >= Main.maxTilesX || y >= Main.maxTilesY) continue;
-                    var t = Main.tile[x, y];
-                    if (!t.HasTile || t.TileType != Terraria.ID.TileID.Cobweb) continue;
-                    int slot = -1, bp = 0;
-                    for (int i = 0; i < 10; i++)
-                    { var it = p.inventory[i]; if (it != null && !it.IsAir && it.pick > bp) { bp = it.pick; slot = i; } }
-                    if (slot < 0) return;
-                    p.selectedItem = slot;
-                    Main.SmartCursorWanted_Mouse = false;
-                    Cursor.AimTile(x, y);
-                    if (p.itemTime == 0) p.controlUseItem = true;
-                    return;
-                }
+            if (p.itemTime != 0) return;
+            int slot = -1, bp = 0;
+            for (int i = 0; i < 10; i++)
+            { var it = p.inventory[i]; if (it != null && !it.IsAir && it.pick > bp) { bp = it.pick; slot = i; } }
+            if (slot < 0 || StateSpacePlanner.FirstWebInPath(p, p.inventory[slot]) is not { } web) return;
+            p.selectedItem = slot;
+            Main.SmartCursorWanted_Mouse = false;
+            Cursor.AimTile(web.x, web.y);
+            p.controlUseItem = true;
         }
 
         static ref System.Threading.Tasks.Task<bool> fieldJob => ref BotState.fieldJob;

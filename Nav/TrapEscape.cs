@@ -96,6 +96,15 @@ namespace TerraBlind
         {
             if (_search == null || !_search.IsCompleted) return false;
             var search = _search;
+            var p = Main.LocalPlayer;
+            if (_searchGeneration == _generation && search.IsCompletedSuccessfully && search.Result.Found
+                && p.velocity.Y != 0f && p.velocity.X == _startVx
+                && p.position.X == _startPx && p.position.Y == _startPy
+                && System.Diagnostics.Stopwatch.GetElapsedTime(_searchStartedAt).TotalSeconds < 1.5)
+            {
+                DiagLog.Trc($"[escape] awaiting settled launch at={_reqAt} vy={p.velocity.Y}");
+                return false;
+            }
             _search = null;
             _searchCancellation?.Dispose(); _searchCancellation = null;
             if (_searchGeneration != _generation)
@@ -105,7 +114,6 @@ namespace TerraBlind
             }
             if (search.IsCanceled) return false;
             var res = search.GetAwaiter().GetResult();
-            var p = Main.LocalPlayer;
             const float horizontalPositionTolerance = .125f;
             if (res.Found && (System.MathF.Abs(p.position.X - res.StartPx) > horizontalPositionTolerance
                 || System.MathF.Abs(p.position.Y - res.StartPy) > .01f
