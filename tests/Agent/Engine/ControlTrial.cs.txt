@@ -3928,7 +3928,7 @@ public sealed class ControlTrial : ModSystem
                 if (Environment.GetEnvironmentVariable("TB_FOLLOW_RETURN") == "1")
                 {
                     bool bank = Environment.GetEnvironmentVariable("TB_FOLLOW_BANK") == "1";
-                    bool walk = Environment.GetEnvironmentVariable("TB_FOLLOW_WALK_REPLAY") == "1";
+                    bool replayWalk = Environment.GetEnvironmentVariable("TB_FOLLOW_WALK_REPLAY") == "1";
                     var runReturn = typeof(HostedBot).GetMethod("RunAsActor",
                         System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic,
                         null, new[] { typeof(Player), typeof(Action) }, null);
@@ -3940,7 +3940,7 @@ public sealed class ControlTrial : ModSystem
                     deadline.CancelAfter(TimeSpan.FromSeconds(15));
                     var (call, start) = await OnMain(() =>
                     {
-                        if (walk)
+                        if (replayWalk)
                         {
                             a.position = new Vector2(34116.76f, 5094);
                             human.Bottom = new Vector2(2142 * 16 + 8, 321 * 16);
@@ -3975,7 +3975,7 @@ public sealed class ControlTrial : ModSystem
                             bool done = !a.dead && a.velocity == Vector2.Zero && Reach.CanInteract(a,
                                 (int)(human.Center.X / 16), (int)(human.Bottom.Y / 16) - 1);
                             Console.WriteLine($"RETURN_TRACE tick={Main.GameUpdateCount} frames={Main.GameUpdateCount-start} pos={a.position} vx={a.velocity.X} done={done}");
-                            if (!bank && !walk) Check(a.position.X <= previousX, "return reversed on the clear track");
+                            if (!bank && !replayWalk) Check(a.position.X <= previousX, "return reversed on the clear track");
                             previousX = a.position.X;
                             return done;
                         })) return;
