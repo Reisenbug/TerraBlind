@@ -909,11 +909,15 @@ namespace TerraBlind
                 // 拿 CanPlace 判就会在够不着的地方报"到了",人站定却开不了箱。
                 if (p.velocity.Y == 0f && CanReachGoal(p))
                 {
-                    if (!StateSpacePlanner.ExecRunning && AgentTools.TryFollowStride(p, out var stride, out var target)
+                    if (AgentTools.TryFollowStride(p, out var stride, out var target)
                         && (hazards == null || NavigationHazards.EdgeSafe(hazards.Nearby, p.position, target, null, null)))
                     {
-                        VanillaPrediction.ApplyInput(p, new VanillaPrediction.Input(stride));
-                        return;
+                        if (!StateSpacePlanner.ExecRunning)
+                        {
+                            VanillaPrediction.ApplyInput(p, new VanillaPrediction.Input(stride));
+                            return;
+                        }
+                        if (p.velocity.X * (target.X - p.position.X) > 0) return;
                     }
                     DiagLog.Write($"[recede] 够到了 goal=({_goalWx},{_goalWy}) 人=({ActExecutor.OriginCx(p)},{ActExecutor.OriginCy(p)}) vx={p.velocity.X:0.##}");
                     if (System.MathF.Abs(p.velocity.X) > SettleAt.VxDead

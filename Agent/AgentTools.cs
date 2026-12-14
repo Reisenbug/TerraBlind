@@ -6493,7 +6493,7 @@ public static partial class AgentTools
                 crossing = passing;
                 nearbyRevision = nearby || passing ? trailRevision : null;
                 var waypoint = !passing && (!nearby || TryFollowStride(player, out _, out _)) ? target : null;
-                if (!player.dead && !leg.Active && waypoint != null)
+                if (!player.dead && !leg.Active && (waypoint != null || passing))
                 {
                     leg.Active = true;
                     leg.Tick = Main.GameUpdateCount;
