@@ -812,6 +812,11 @@ public sealed class CodexAgent : IDisposable
             while (true)
             {
                 var message = await _rpc.Next(timeout.Token);
+                if (message["method"]?.ToString() == "thread/tokenUsage/updated"
+                    && message["params"]?["threadId"]?.ToString() == _thread
+                    && message["params"]?["turnId"]?.ToString() == turn
+                    && message["params"]?["tokenUsage"] is JsonObject usage)
+                    RecordUsage(usage);
                 if (message["method"]?.ToString() == "turn/completed" && message["params"]?["turn"]?["id"]?.ToString() == turn) return;
                 if (message["id"] != null) await _rpc.Send(new JsonObject { ["id"] = message["id"].DeepClone(),
                     ["error"] = new JsonObject { ["code"] = -32800, ["message"] = "任务已取消。" } }, timeout.Token);

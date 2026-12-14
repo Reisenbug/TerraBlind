@@ -1081,11 +1081,12 @@ static class CodexTests
     static async Task VerifiedGoalWithOldYield()
     {
         var native = new NativeAgent();
-        var server = new Server { HoldFinalReply = true };
+        var server = new Server { HoldFinalReply = true, UsageOnInterrupt = 170 };
+        var codex = new CodexAgent((_, _) => server.Connect());
         Config.I.AgentUseCodex = true;
         native.Load();
         typeof(NativeAgent).GetField("_codex", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
-            .SetValue(native, new CodexAgent((_, _) => server.Connect()));
+            .SetValue(native, codex);
         server.AfterTool = calls =>
         {
             if (calls != 1) return;
@@ -1116,6 +1117,8 @@ static class CodexTests
                 "a retained workflow's old yield overrode confirmed goal completion");
             Check(server.Interrupts == 1 && server.Inputs.Count == 1,
                 "the host waited for the model to reply or opened another turn after verified completion");
+            Check(codex.TokenUsage["total"]["totalTokens"].GetValue<int>() == 170,
+                "host verification discarded the final in-flight usage notification");
             Console.WriteLine("PASS: verified game completion ends a pending model turn and ignores old yields");
         }
         finally { native.OnWorldUnload(); native.Unload(); Config.I.AgentUseCodex = false; }
@@ -1492,7 +1495,7 @@ static class CodexTests
     sealed class Server
     {
         readonly Lines _input = new();
-        public int Threads, Interrupts;
+        public int Threads, Interrupts, UsageOnInterrupt;
         public int Compactions, InputTokens, InputTokensAfterCompaction = 20000;
         public bool FailCompaction, HoldCompaction;
         string compactTurn;
@@ -1603,6 +1606,10 @@ static class CodexTests
                     return;
                 }
                 Reply(message["id"], new JsonObject());
+                if (UsageOnInterrupt > 0)
+                    Send(new JsonObject { ["method"] = "thread/tokenUsage/updated", ["params"] = new JsonObject
+                        { ["threadId"] = "thread", ["turnId"] = "turn" + _turn, ["tokenUsage"] = new JsonObject
+                            { ["total"] = new JsonObject { ["totalTokens"] = UsageOnInterrupt } } } });
                 if (compactTurn == null) Completed("interrupted");
                 else
                 {
