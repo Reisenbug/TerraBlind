@@ -42,7 +42,7 @@ public sealed class GameGather : IGatherWorld
     static int InventoryCount(Player player, int itemType) =>
         player.inventory.Where(i => !i.IsAir && i.type == itemType).Sum(i => i.stack);
 
-    internal async Task<JsonObject> Observe(CancellationToken token, bool reactive)
+    internal async Task<JsonObject> Observe(CancellationToken token, bool reactive, Func<JsonObject, bool> takeDrop = null)
     {
         if (reactive) await AgentTools.ReactAtBoundary(token, context: new JsonObject {
             ["tool"] = "gather", ["phase"] = "observe_sources" },
@@ -94,6 +94,11 @@ public sealed class GameGather : IGatherWorld
                 ["error"] = p.dead ? "interrupted_by_death" : null };
         }, token);
         if (scene["error"] != null) return scene;
+        if (takeDrop != null && scene["candidates"].AsArray().OfType<JsonObject>().Any(c =>
+                c["kind"].ToString() == "drop" && c["can_pickup"].GetValue<bool>() && takeDrop(c)
+                && _targets.Any(t => t.ItemType == c["item_type"].GetValue<int>()
+                    && scene["counts"][t.ItemType.ToString()].GetValue<int>() < t.Count)))
+            return scene;
         foreach (var target in _targets.Where(t => scene["counts"][t.ItemType.ToString()].GetValue<int>() < t.Count))
         foreach (string tile in target.Tiles)
         {

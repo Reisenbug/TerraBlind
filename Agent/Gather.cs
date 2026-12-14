@@ -104,11 +104,16 @@ public static class Gather
         int previousCount = 0;
         int Count(GatherTarget target) => scene?["counts"]?[target.ItemType.ToString()]?.GetValue<int>() ?? 0;
         static string AttemptKey(JsonObject source) => (source["approach_id"] ?? source["id"]).ToString();
+        bool Eligible(JsonObject c) => c["blocked_reason"] == null
+            && !unreachable.ContainsKey(AttemptKey(c)) && !combatBlocked.ContainsKey(AttemptKey(c))
+            && attempts.GetValueOrDefault(AttemptKey(c)) < 2;
         try
         {
             for (int step = 0; ; step++)
             {
-                scene = await world.Observe(budget.Token);
+                scene = world is GameGather game
+                    ? await game.Observe(budget.Token, reactive: true, takeDrop: c => (area == null || area.Contains(c)) && Eligible(c))
+                    : await world.Observe(budget.Token);
                 if (step == 0)
                     foreach (var target in targets) inventoryBefore[target.ItemType] = Count(target);
                 if (targets.All(t => Count(t) >= t.Count)) { outcome = "enough"; break; }
@@ -147,10 +152,7 @@ public static class Gather
                     ?? scene["item_space"]?[c["item_type"].ToString()]?.GetValue<bool>() ?? true;
                 var candidate = available
                     .Where(CanPickup)
-                    .Where(c => c["blocked_reason"] == null)
-                    .Where(c => !unreachable.ContainsKey(AttemptKey(c)))
-                    .Where(c => !combatBlocked.ContainsKey(AttemptKey(c)))
-                    .Where(c => attempts.GetValueOrDefault(AttemptKey(c)) < 2)
+                    .Where(Eligible)
                     .OrderByDescending(c => c["kind"].ToString() == "drop")
                     .ThenBy(c => c["crystal_route_rank"]?.GetValue<int>() ?? int.MaxValue)
                     .ThenByDescending(c => c["open_approach_cost"] != null)
