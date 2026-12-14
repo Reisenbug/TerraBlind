@@ -1016,7 +1016,7 @@ public sealed class ScriptLibrary
             return false;
             """);
         if (name == "recover_navigation") return Template(name,
-            "内置局部恢复技能，可直接调用revision=0。input含error、destination（实际路线终点）、tool（原动作）、navigation（路线回执）、tile或traps、allow_trigger_removal。核对近身非实心接触伤害物或获准拆除的压力板，使用实际镐子并验证方块变化；retry只在修复验证后返回true。可保存同名实现来处理其他导航失败，显式重新设置正在运行的task_policy以加载修订。",
+            "内置局部恢复技能，可直接调用revision=0。input含error、destination（实际路线终点）、tool（原动作）、navigation（路线回执）、tile或traps、allow_trigger_removal。核对近身非实心接触伤害物或获准拆除的压力板，使用实际镐子并验证方块变化；retry只在修复验证后返回true。可保存同名实现来处理其他导航失败，调用task_policy reload让运行中的策略加载修订。",
             """
             const contact=input.error==='navigation_contact_escape';
             const targets=contact?(input.tile?[input.tile]:[]):input.traps??[];

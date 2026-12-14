@@ -11222,6 +11222,10 @@ public sealed partial class BehaviorTrial : ModSystem
         if (Environment.GetEnvironmentVariable("TB_LIVE_OPPORTUNITY_DECISION") == "1")
         {
             bool collectResources = Environment.GetEnvironmentVariable("TB_LIVE_OPPORTUNITY_RESOURCES") == "1";
+            bool reloadPolicy = Environment.GetEnvironmentVariable("TB_LIVE_POLICY_RELOAD") == "1";
+            Task<JsonObject> SaveObserver(int revision, string kind) => Call("script_program", new JsonObject
+                { ["operation"] = "save", ["name"] = "trial_observer", ["expected_revision"] = revision,
+                    ["code"] = $"return '{kind}';" });
             var opportunityType = typeof(AgentTools).Assembly.GetType("TerraBlind.ExplorationOpportunities", throwOnError: true);
             var tickDecision = opportunityType.GetMethod("Tick", HiddenStatic)
                 .CreateDelegate<Action<Player, string, System.Net.Http.HttpClient, CancellationToken, bool>>();
@@ -11239,10 +11243,16 @@ public sealed partial class BehaviorTrial : ModSystem
                     ["conditions"] = new JsonArray(new JsonObject
                         { ["kind"] = "position", ["x"] = goalX, ["y"] = goalY, ["radius"] = 2, ["count"] = 1 }),
                     ["script"] = $"return tool('action_start',{{tool:'nav_to',args:{{x:{goalX},y:{goalY},mode:'stand'}}}});" }) });
-            if (collectResources)
+            if (collectResources || reloadPolicy)
             {
+                string observerPolicy = "skill('safety_reactions',0,{});";
+                if (reloadPolicy)
+                {
+                    await SaveObserver(0, "nearby_drop");
+                    observerPolicy += "on(skill('trial_observer',programs.trial_observer.revision,{}),()=>({handled:false}),{append:true});";
+                }
                 var policy = await Call("task_policy", new JsonObject { ["operation"] = "set", ["expected_revision"] = 0,
-                    ["code"] = "skill('safety_reactions',0,{});" });
+                    ["code"] = observerPolicy });
                 if (policy["active"]?.GetValue<bool>() != true) throw new Exception("resource policy did not start: " + policy);
             }
             int before = await OnMain(() =>
@@ -11275,6 +11285,20 @@ public sealed partial class BehaviorTrial : ModSystem
             var started = await Call("run_script", new JsonObject { ["task_node"] = "travel" });
             string handle = started["value"]?["handle"]?.ToString() ?? throw new Exception("natural decision route did not start: " + started);
             JsonObject arrival = started["value"].AsObject();
+            if (reloadPolicy)
+            {
+                await SaveObserver(1, "nearby_tile");
+                var pinned = await Call("task_policy", new JsonObject { ["operation"] = "get" });
+                var updated = await Call("task_policy", new JsonObject { ["operation"] = "reload", ["expected_revision"] = 1 });
+                var route = await Call("action_query", new JsonObject { ["handle"] = handle });
+                if (!pinned["events"].AsArray().Any(e => e.ToString() == "nearby_drop")
+                    || !updated["events"].AsArray().Any(e => e.ToString() == "nearby_tile")
+                    || updated["events"].AsArray().Any(e => e.ToString() == "nearby_drop")
+                    || updated["loaded_skill_revisions"]?["trial_observer"]?.GetValue<int>() != 2
+                    || route["status"]?.ToString() != "running")
+                    throw new Exception($"live reload failed: {pinned} {updated} {route}");
+                Console.WriteLine($"POLICY_RELOAD_LIVE handle={handle} revision=2 events=nearby_drop->nearby_tile");
+            }
             int after = before;
             bool resourceTransferred = false;
             bool ResourceCollected(JsonNode row) => row["kind"]?.ToString() == "gem"
@@ -11325,6 +11349,8 @@ public sealed partial class BehaviorTrial : ModSystem
             if ((collectResources ? collectedResources.Count == 0 : !selected || !observedTransfer || after <= before)
                 || arrival["status"]?.ToString() != "completed")
                 throw new Exception("live opportunity did not produce a model-selected, verified transfer and arrival");
+            if (reloadPolicy && (arrival["attempt"]?.GetValue<int>() != 1 || arrival["handle"]?.ToString() != handle))
+                throw new Exception("reload restarted the original route: " + arrival);
             Console.WriteLine($"OPPORTUNITY_DECISION_LIVE_PASS loot={after-before} same_handle={handle}");
             return;
         }
