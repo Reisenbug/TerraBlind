@@ -327,6 +327,18 @@ static class Tests
             Check(SlideIndex()["usage"].ToString() == usage && SlideIndex()["calls"] == null,
                 "restored skill should restore its description but must earn new evidence");
             Check(library.LearnedFollowSkills().Count == 0, "a revised skill must earn new evidence");
+            const string conditional = "return tool('act',{steps:[{keys:[input.key],until:{frames:1}}]});";
+            library.Save("conditional", conditional, 0);
+            string fingerprint = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(conditional)));
+            foreach (var (key, expectedHash, allowed) in new[] { ("left", fingerprint, true), ("throw", fingerprint, false), ("left", "old", false) })
+            {
+                int dispatched = 0;
+                var guarded = await AgentScript.Run($"return skill('conditional',1,{{key:'{key}'}},'test','{expectedHash}');",
+                    5, (_, _) => { }, (_, _, _) => { dispatched++; return Task.FromResult("{}"); },
+                    _ => Task.CompletedTask, default, programs: library.Callable());
+                Check(guarded["ok"].GetValue<bool>() == allowed && dispatched == (allowed ? 1 : 0),
+                    "travel skill did not respect source and live movement checks: " + guarded);
+            }
             Console.WriteLine("PASS: only the verified skill revision is reused, and navigation continues while Decision is pending");
         }
         finally { directory.Delete(recursive: true); }
