@@ -1330,6 +1330,29 @@ static class ScriptTests
              "movement_trace":{"columns":"start_tick,end_tick","samples":[[10,34]]}}
             """).AsObject();
         var relay = new JsonObject { ["name"] = "recover_navigation", ["revision"] = 1, ["code"] = "return input;" };
+        var death = await AgentScript.Run("""
+            const result={outcome:'interrupted_by_death',state_after_respawn:{hp:100}};
+            return [navigation_failure({tool:'nav_to',args:{x:10,y:10},result}),
+                navigation_failure({tool:'gather',result:{navigation:{...result,error:'navigation_interrupted_by_death'}}})];
+            """, 5, (_, _) => { }, (_, _, _) => throw new Exception("death classification invoked a tool"),
+            _ => Task.CompletedTask, default);
+        Check(death["value"]?.ToJsonString() == "[null,null]", "death triggered stale route repair: " + death);
+        var largeFailure = await AgentScript.Run("""
+            on('action_failed',event=>skill('recover_navigation',1,navigation_failure(event)));
+            return tool('nav_to',{x:42,y:35}).error;
+            """, 5, (_, _) => { }, (_, _, _) => Task.FromResult(new JsonObject
+            {
+                ["done"] = false, ["error"] = "navigation_incomplete",
+                ["movement_trace"] = new string('x', 49604), ["arrival"] = navigation["arrival"].DeepClone()
+            }.ToJsonString()), _ => Task.CompletedTask, default, programs: new JsonArray(new JsonObject
+            {
+                ["name"] = "recover_navigation", ["revision"] = 1,
+                ["code"] = "return {retry:false,reason:input.navigation.movement_trace.length===49604&&input.destination.x===42?'intact':'lost'};"
+            }));
+        var recovery = largeFailure["skill_calls"]?.AsArray().SingleOrDefault();
+        Check(largeFailure["ok"].GetValue<bool>() && recovery?["result"]?["reason"]?.ToString() == "intact"
+            && recovery["input"] == null && recovery["input_omitted_chars"].GetValue<int>() > 49604,
+            "large navigation evidence was lost or copied into the skill log: " + largeFailure["detail"]);
         foreach (string action in new[] { "nav_to", "gather", "gather_after_arrival", "craft" })
         {
             var receipt = (JsonObject)navigation.DeepClone();
