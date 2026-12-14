@@ -3928,17 +3928,27 @@ public sealed class ControlTrial : ModSystem
                 if (Environment.GetEnvironmentVariable("TB_FOLLOW_RETURN") == "1")
                 {
                     bool bank = Environment.GetEnvironmentVariable("TB_FOLLOW_BANK") == "1";
+                    bool walk = Environment.GetEnvironmentVariable("TB_FOLLOW_WALK_REPLAY") == "1";
                     var runReturn = typeof(HostedBot).GetMethod("RunAsActor",
                         System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic,
                         null, new[] { typeof(Player), typeof(Action) }, null);
-                    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
                     var ready = typeof(VanillaNavigationDemo).GetProperty("WorkerReadyForLookahead",
                         System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
                     while (!await OnMain(() => (bool)ready.GetValue(VanillaNavigationDemo.Instance)))
                         await Task.Delay(50, deadline.Token);
+                    deadline.CancelAfter(TimeSpan.FromSeconds(15));
                     var (call, start) = await OnMain(() =>
                     {
-                        if (bank)
+                        if (walk)
+                        {
+                            a.position = new Vector2(34116.76f, 5094);
+                            human.Bottom = new Vector2(2142 * 16 + 8, 321 * 16);
+                            Check(!Collision.SolidCollision(a.position, a.width, a.height)
+                                && !Collision.SolidCollision(human.position, human.width, human.height), "recorded route occupied");
+                            Console.WriteLine($"WALK_REPLAY start={a.position} target={human.Bottom} shine={a.HasBuff(BuffID.Shine)} prediction={PathVisSystem.ShowPlanner}");
+                        }
+                        else if (bank)
                         {
                             a.Bottom = new Vector2(34204.3f, 5072);
                             human.Bottom = new Vector2(34352, 4976);
@@ -3965,7 +3975,7 @@ public sealed class ControlTrial : ModSystem
                             bool done = !a.dead && a.velocity == Vector2.Zero && Reach.CanInteract(a,
                                 (int)(human.Center.X / 16), (int)(human.Bottom.Y / 16) - 1);
                             Console.WriteLine($"RETURN_TRACE tick={Main.GameUpdateCount} frames={Main.GameUpdateCount-start} pos={a.position} vx={a.velocity.X} done={done}");
-                            if (!bank) Check(a.position.X <= previousX, "return reversed on the clear track");
+                            if (!bank && !walk) Check(a.position.X <= previousX, "return reversed on the clear track");
                             previousX = a.position.X;
                             return done;
                         })) return;
