@@ -1087,6 +1087,8 @@ public class NativeAgent : ModSystem
                 AgentTools.Plan.SetObjective(null, AgentCatalog.BossNames);
             }
             receipt = AgentTools.Actions.Start(tool, args, _cancel.Token);
+            if (args["persistent_follow"]?.GetValue<bool>() == true && receipt?["error"] == null)
+                followStartChest = AgentTools.TeammateState()?["open_chest_tile"]?.DeepClone();
             if (planner == null || _goalOptions == null) hostedIntent = instruction;
             Status = "background action running";
         });
@@ -2164,8 +2166,7 @@ public class NativeAgent : ModSystem
             {
                 AgentTools.ObserveBossControl(Processing);
                 bool following = AgentTools.FollowingHuman;
-                if (!following) followStartChest = null;
-                else if (!ExplorationOpportunities.Active && followStartChest == null)
+                if (following && !ExplorationOpportunities.Active && followStartChest == null)
                     followStartChest = AgentTools.TeammateState()?["open_chest_tile"]?.DeepClone();
                 if (!PvpDuel.Active && (following || _goalOptions != null || AgentTools.Plan.Incomplete))
                     ExplorationOpportunities.Tick(Main.LocalPlayer,
