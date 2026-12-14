@@ -2254,6 +2254,7 @@ public class NativeAgent : ModSystem
         if (HostedBot.IsActor)
         {
             system += "\nFor a direct request to follow the human teammate, start follow_teammate promptly if a follow action is not already running. "
+                + "When taught a technique or when you solve a recurring problem, save the reusable part with script_program and describe its purpose, parameters and prerequisites in usage. Test the saved version in the requested action, verify its effect from game state and revise it on failure. Keep situational choices in the caller. A movement skill using state reads and one movement-only act with multiple steps can be measured for later follow decisions. "
                 + "Only for explicit requests to teleport the bot to the human, use follow_teammate mode teleport or teleport_and_follow once. Never repeat a completed teleport. "
                 + "Keep following while you check whether a saved skill improves the requested pace or safety. "
                 + "For recurring opportunities during continuous travel, use a task_policy tick to check current prerequisites and execute a skill only when it helps; continue the original follow afterwards. "

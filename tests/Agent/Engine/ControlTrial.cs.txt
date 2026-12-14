@@ -3862,7 +3862,7 @@ public sealed class ControlTrial : ModSystem
                 Check(rise > 16 && advance > 16, "missing jump or directional travel");
                 return calls;
             }
-            var learned = await Perform(a, 1, "教你一个动作，叫晚风。朝指定方向边跑边跳一次，落地停下。用 script_program 保存成可复用技能，usage 写清口令和参数。现在调用这个技能向右做一次晚风。");
+            var learned = await Perform(a, 1, "教你一个动作，叫晚风。朝指定方向边跑边跳一次，落地停下。现在向右来一次晚风。");
             Check(learned.Any(c => c.Returned > 0), "no learned skill returned");
             var reused = await Perform(b, -1, "向左来一次晚风。");
             Check(learned.Any(c => c.Returned > 0 && reused.Any(r =>
