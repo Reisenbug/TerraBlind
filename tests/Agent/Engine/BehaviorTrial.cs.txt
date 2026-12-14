@@ -10920,7 +10920,7 @@ public sealed partial class BehaviorTrial : ModSystem
                 if (!arrived || slopeResult["done"]?.GetValue<bool>() != true) throw new Exception("incorrect slope arrival");
                 return;
             }
-            if (learning is "dry" or "survey" or "plants")
+            if (learning is "dry" or "survey" or "plants" or "cave-skill")
             {
                 await OnMain(() =>
                 {
@@ -10934,6 +10934,18 @@ public sealed partial class BehaviorTrial : ModSystem
                     p.inventory[3].stack = 9999;
                     return true;
                 });
+                if (learning == "cave-skill")
+                {
+                    var caveSkill = await Call("run_script", new JsonObject
+                    {
+                        ["code"] = "return skill('use_life_crystals',0,{target_health:120,route_biome:'jungle'});",
+                        ["event_delivery"] = "script"
+                    });
+                    if (caveSkill["value"]?["status"]?.ToString() != "target_met" ||
+                        !await OnMain(() => Main.LocalPlayer.ConsumedLifeCrystals == 1 && !Main.LocalPlayer.dead))
+                        throw new Exception("cave skill failed " + caveSkill["value"]?.ToJsonString());
+                    return;
+                }
                 if (learning == "plants")
                 {
                     var plants = new JsonObject { ["targets"] = new JsonArray(new JsonObject {

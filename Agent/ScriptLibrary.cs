@@ -2211,23 +2211,29 @@ public sealed class ScriptLibrary
               const [goalX,goalY]=line[cursor];
               return navigate(goalX,goalY);
             };
-            let state=observe();
+            let state=observe(),expandSurvey=false;
             while(state.permanent_max_health<config.target_health){
               let crystal=state.inventory_slots.find(i=>i.type===29&&i.stack>0);
               if(!crystal){
                 if(!gatherArgs) return {status:'missing_crystals',permanent_health:state.permanent_max_health,
                   target:config.target_health,next:'Pass route_biome:auto to find and collect crystals as well as consume them.'};
-                const collection=tool('gather',{...gatherArgs,...(routeBiome?{natural_crystal_routes:true}:{}),
+                const natural=gatherArgs.natural_crystal_routes??!expandSurvey;
+                expandSurvey=false;
+                const collection=tool('gather',{...gatherArgs,...(routeBiome?{natural_crystal_routes:natural}:{}),
                   crystal_route_count:Math.ceil((config.target_health-state.permanent_max_health)/20)});
                 state=observe();
                 if(state.permanent_max_health>=config.target_health) break;
                 crystal=state.inventory_slots.find(i=>i.type===29&&i.stack>0);
-                if(!crystal&&routeBiome&&['source_unavailable','navigation_no_progress','early_underground_desert_destination'].includes(collection.outcome)){
+                if(!crystal&&routeBiome&&natural&&['source_unavailable','navigation_no_progress','early_underground_desert_destination'].includes(collection.outcome)){
                   const travel=advance(state.player);
                   if(travel.done===true){state=observe();continue;}
                   const local=localAdvance(true);
                   if(local?.done===true){state=observe();continue;}
                   const origin=localSurvey?.origin;
+                  if(origin?.below_surface&&collection.outcome==='source_unavailable'&&gatherArgs.natural_crystal_routes==null){
+                    expandSurvey=true;
+                    continue;
+                  }
                   const recent_stands=visitedStands.filter(p=>p.x!==origin?.x||p.y!==origin?.y).slice(-5).reverse();
                   return {status:'needs_review',travel,local_survey:localSurvey,recent_stands,collection,permanent_health:state.permanent_max_health};
                 }
