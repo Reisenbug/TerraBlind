@@ -12,6 +12,7 @@ namespace TerraBlind;
 internal static class LegacyNativePrediction
 {
     internal const int MaxReplayFrames = 240;
+    static readonly bool Profile = Environment.GetEnvironmentVariable("TB_NAV_PROFILE") == "1";
     sealed class ActorState
     {
         public Task<JsonObject> pending;
@@ -121,11 +122,14 @@ internal static class LegacyNativePrediction
                 (int)Math.Floor(minY / 16) - 8, (int)Math.Ceiling((maxX - minX) / 16) + 18,
                 (int)Math.Ceiling((maxY - minY) / 16) + 18), new Rectangle(0, 0, Main.maxTilesX, Main.maxTilesY));
             if (area.Width > 256 || area.Height > 256) return false;
+            long start = Profile ? GC.GetAllocatedBytesForCurrentThread() : 0;
             snapshot = VanillaFrame.Capture(player, area, true);
+            long captured = Profile ? GC.GetAllocatedBytesForCurrentThread() : 0;
             anchor = VanillaPrediction.Observe(player, false);
             plan = candidate;
             fieldGoalX = goalX; fieldGoalY = goalY;
             cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            long anchored = Profile ? GC.GetAllocatedBytesForCurrentThread() : 0;
             var request = new JsonObject {
                 ["command"] = "replay", ["snapshot"] = snapshot.DeepClone(), ["detailed"] = false,
                 ["stop_on_damage"] = DamageBudget(candidate, player.statLife) == 0,
@@ -140,10 +144,13 @@ internal static class LegacyNativePrediction
                 request["place_slot"] = placeSlot;
                 request["tile_x"] = placements[0].X; request["tile_y"] = placements[0].Y;
             }
+            long composed = Profile ? GC.GetAllocatedBytesForCurrentThread() : 0;
             pending = placements.Length == 0 && player.HasBuff(BuffID.Poisoned)
                 ? ReplayPoisonedTravel(request, player.statLife, cancellation.Token)
                 : placements.Length > 0 ? ReplayPlacementThroughLanding(request, frames[^1], cancellation.Token)
                 : VanillaNavigationDemo.Instance.Observe(request, cancellation.Token);
+            if (Profile)
+                DiagLog.Write($"[native-bytes] capture={captured-start} anchor={anchored-captured} request={composed-anchored} dispatch={GC.GetAllocatedBytesForCurrentThread()-composed}");
             DiagLog.Write($"[legacy-native-start] frames={frames.Count} placement={placements.Length == 1} target=({candidate.GoalWx},{candidate.GoalWy})");
             return true;
         }
