@@ -325,7 +325,7 @@ internal static class ExplorationOpportunities
         return true;
     }
 
-    internal static JsonObject Take()
+    internal static JsonObject Take(AgentScript.Reactions scope)
     {
         var idle = new JsonObject { ["active"] = actor != null && actor == Main.LocalPlayer && !goal.IsCancellationRequested };
         if (!canExecute || actor != Main.LocalPlayer || !SafeToAct(actor)
@@ -354,6 +354,7 @@ internal static class ExplorationOpportunities
             float dx = c.X + .5f - actor.Center.X / 16, dy = c.Y + .5f - actor.Center.Y / 16;
             result["mine_dir"] = Math.Abs(dx) >= Math.Abs(dy) ? dx >= 0 ? "right" : "left" : dy >= 0 ? "down" : "up";
             Note(e, "executing", e.Reason);
+            scope.DetourSafe = () => SafeToAct(Main.LocalPlayer);
             return result;
         }
         return idle;
@@ -367,6 +368,11 @@ internal static class ExplorationOpportunities
         bool verified = c.Kind == "chest" ? result?["new_chest_loot_verified"]?.GetValue<bool>() == true
             : c.ItemType is int type ? actor.CountItem(type) > e.CountBefore
             : result?["outcome"]?.ToString() is "done" or "removed" && !Available(e);
+        if (!verified && result?["outcome"]?.ToString() == "detour_yielded_to_danger")
+        {
+            Note(e, "later", "temporary_risk");
+            return new JsonObject { ["verified"] = false };
+        }
         if (!verified && result?["outcome"]?.ToString() == "input_yielded_to_primary")
         {
             Note(e, "take", e.Reason);

@@ -389,7 +389,7 @@ public static partial class AgentTools
                         if (!scope.Handling) throw new InvalidOperationException("Opportunity execution requires an active task policy event.");
                         return await NativeAgent.OnMain(() => !ReferenceEquals(taskPolicy, policy) ? "{}"
                             : (args["id"]?.ToString() is string id ? ExplorationOpportunities.Finish(id, args["result"])
-                                : ExplorationOpportunities.Take()).ToJsonString(), token);
+                                : ExplorationOpportunities.Take(scope)).ToJsonString(), token);
                     }
                     if (name == "watch")
                     {
@@ -6543,6 +6543,8 @@ public static partial class AgentTools
                 elapsed += (Stopwatch.GetElapsedTime(sampleStarted) - (NativeAgent.FrozenTime() - frozenAtSample)).TotalSeconds;
                 var interrupted = interruption?.Invoke();
                 if (interrupted != null) return interrupted;
+                if (reactions?.DetourSafe?.Invoke() == false)
+                    return new JsonObject { ["outcome"] = "detour_yielded_to_danger" };
                 var player = Main.LocalPlayer;
                 if (followTeammate)
                 {

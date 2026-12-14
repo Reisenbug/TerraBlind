@@ -1034,7 +1034,7 @@ namespace TerraBlind
             CancellationToken token, bool allowActions) { }
         internal static void Reset() { }
         internal static JsonArray Snapshot(Terraria.Player player) => new();
-        internal static JsonObject Take() => new();
+        internal static JsonObject Take(AgentScript.Reactions scope) => new();
         internal static JsonObject Finish(string id, JsonNode result) => new();
     }
 
