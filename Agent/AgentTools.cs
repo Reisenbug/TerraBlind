@@ -6571,8 +6571,10 @@ public static partial class AgentTools
         {
             if (FollowTarget() is not { } next) return false;
             var (x, y) = next;
-            if (x == gx && y == gy || !starting && Math.Max(Math.Abs(x - gx), Math.Abs(y - gy)) < 4) return true;
             var player = Main.LocalPlayer;
+            if (x == gx && y == gy) return true;
+            if (!starting && Math.Max(Math.Abs(x - gx), Math.Abs(y - gy)) < 4
+                && (!CanReach(player) || Reach.CanInteract(player, x, y))) return true;
             if (Control.CheckAt(ControlBehavior.Navigation, x, y) != null
                 || !Bool(args, "allow_underground_desert") && !Main.hardMode && y >= Main.worldSurface && TerrainInspection.UndergroundDesertWall(x, y)
                 || !Bool(args, "allow_dense_falling_terrain") && Math.Max(Math.Abs(x - ActExecutor.OriginCx(player)), Math.Abs(y - ActExecutor.OriginCy(player))) > 8

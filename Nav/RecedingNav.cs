@@ -534,9 +534,15 @@ namespace TerraBlind
 
         internal static bool RetargetFollow(int x, int y)
         {
-            if (!Active || _mode != Mode.Reach || _braking || HazardRecoveryActive || ComputingRoute
+            if (!Active || _mode != Mode.Reach || HazardRecoveryActive || ComputingRoute
                 || _failureRecoveryPending || _cycleEscapePending) return false;
-            if (Math.Max(Math.Abs(x - _goalWx), Math.Abs(y - _goalWy)) < 4) return false;
+            if (_braking)
+            {
+                if (Reach.CanInteract(Main.LocalPlayer, x, y)) return false;
+                SettleAt.Stop();
+                _braking = false;
+                DiagLog.Write($"[follow-brake-released] old=({_goalWx},{_goalWy}) live=({x},{y})");
+            }
             NavigationGrapple.Stop();
             _goalWx = x;
             _goalWy = y;
