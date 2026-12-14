@@ -3711,22 +3711,24 @@ public sealed class ControlTrial : ModSystem
                     Console.WriteLine($"SKILL_FOLLOW start={a.Center} leader={human.Center} shine={a.HasBuff(BuffID.Shine)} prediction={PathVisSystem.ShowPlanner}");
                     return true;
                 });
+                var away = await OnMain(() => human.Bottom);
+                int legs = Environment.GetEnvironmentVariable("TB_FOLLOW_REPEAT") == "1" ? 4 : 2;
                 var clockStart = System.Diagnostics.Stopwatch.StartNew();
                 await SendNatural(Environment.GetEnvironmentVariable("TB_FOLLOW_MESSAGE") ?? "尽快跟上我。");
-                bool returning = false;
+                int caught = 0;
                 for (int i = 0; i < 450; i++)
                 {
                     await Task.Delay(100);
                     if (!await OnMain(() => !a.dead && !human.dead && a.velocity == Vector2.Zero
                         && Reach.CanInteract(a, (int)(human.Center.X / 16), (int)(human.Bottom.Y / 16) - 1))) continue;
-                    Console.WriteLine($"SKILL_FOLLOW caught sample={i+1} returning={returning} elapsed_ms={clockStart.ElapsedMilliseconds} tick={Main.GameUpdateCount} pos={a.Center} leader={human.Center}");
-                    if (returning) return;
-                    returning = true;
+                    bool returning = ++caught % 2 == 0;
+                    Console.WriteLine($"SKILL_FOLLOW caught sample={i+1} returning={returning} elapsed_ms={clockStart.ElapsedMilliseconds} tick={Main.GameUpdateCount} pos={a.Center} leader={human.Center} leg={caught}");
+                    if (caught == legs) return;
                     await OnMain(() =>
                     {
-                        human.Bottom = home;
+                        human.Bottom = returning ? away : home;
                         human.velocity = Vector2.Zero;
-                        human.fallStart = human.fallStart2 = (int)(home.Y / 16);
+                        human.fallStart = human.fallStart2 = (int)(human.Bottom.Y / 16);
                         return true;
                     });
                 }
