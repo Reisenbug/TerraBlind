@@ -623,7 +623,7 @@ public static class AgentScript
         Func<string, JsonObject, CancellationToken, Task<string>> execute,
         Func<CancellationToken, Task> stop, CancellationToken token, ScriptProgress progress = null,
         Func<CancellationToken, Task<JsonObject>> observeEvent = null, JsonArray programs = null, Action<JsonObject> onResult = null,
-        Action<string> registerReaction = null, JsonObject programInput = null)
+        Action<string> registerReaction = null, JsonObject programInput = null, Action<JsonObject> onMotionReturn = null)
     {
         if (string.IsNullOrWhiteSpace(source) || source.Length > 16000)
             throw new ArgumentException("code必须是1..16000字符的JavaScript函数体，使用return返回结果。");
@@ -937,6 +937,7 @@ public static class AgentScript
                     call["elapsed_ms"] = clock.ElapsedMilliseconds - call["started_ms"].GetValue<long>();
                     call["tool_calls"] = calls - call["tool_calls_before"].GetValue<int>();
                     call["result"] = JsonNode.Parse(outcome);
+                    if (call["motion_replay"] != null) onMotionReturn?.Invoke(call.AsObject());
                 }));
                 string skillSource = string.Join(",", skills.Select(pair =>
                 {

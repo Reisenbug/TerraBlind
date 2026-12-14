@@ -685,7 +685,7 @@ public class NativeAgent : ModSystem
                 () => StartRendezvous(player, text, false, planner, replace), CanPlanNext: true);
             yield return new("teleport_and_follow", "The player explicitly requests both teleporting the bot to the human now and continuing to follow them.",
                 InstructionText("Teleported to you. Following.", "已传送到你身边，正在跟随。"),
-                () => StartRendezvous(player, text, true, planner, replace), CanPlanNext: true);
+                () => StartRendezvous(player, text, true, planner, replace), CanPlanNext: true, KeepPlanning: true);
         }
         yield return new("approach_player", "Walk to the sender's current location, without teleporting or continuing to follow after arrival.",
             "I'm coming to you.", () => StartInstructionMovement(player, text, follow: false, planner, replace), CanPlanNext: true);

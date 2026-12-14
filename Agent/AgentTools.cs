@@ -362,6 +362,7 @@ public static partial class AgentTools
     static async Task RunTaskPolicy(TaskPolicyInstance policy)
     {
         string savePath = Main.SavePath, world = Main.worldName + ":" + Main.worldID;
+        var library = new ScriptLibrary(System.IO.Path.Combine(savePath, "TerraBlindAgent", "programs"));
         try
         {
             policy.Report = await AgentScript.Run("(function(){\n" + policy.Code + "\n})();return tool('__task_policy_wait');", 120,
@@ -410,8 +411,14 @@ public static partial class AgentTools
                 onResult: report =>
                 {
                     policy.Report = report;
-                    if (report["skill_calls"] is JsonArray { Count: > 0 } calls)
-                        new ScriptLibrary(System.IO.Path.Combine(savePath, "TerraBlindAgent", "programs")).RecordCalls(calls, world);
+                    if (report["skill_calls"] is not JsonArray { Count: > 0 } calls) return;
+                    var remaining = calls.Where(c => c["motion_replay"] == null || c["status"]?.ToString() != "returned");
+                    library.RecordCalls(new JsonArray(remaining.Select(c => c.DeepClone()).ToArray()), world);
+                },
+                onMotionReturn: call =>
+                {
+                    try { library.RecordCalls(new JsonArray(call.DeepClone()), world); }
+                    catch (Exception error) { DiagLog.Write("[follow_motion] save failed: " + error.Message); }
                 });
         }
         catch (OperationCanceledException) when (policy.Lifetime.IsCancellationRequested) { }
