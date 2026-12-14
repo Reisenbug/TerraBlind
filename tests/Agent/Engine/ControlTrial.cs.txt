@@ -2430,7 +2430,8 @@ public sealed class ControlTrial : ModSystem
         var group = new List<Player>();
         var results = new JsonArray();
         bool extended = HostedNavScaleCheck && Environment.GetEnvironmentVariable("TB_HOSTED_NAV_EXTENDED") == "1";
-        int duration = extended ? 600 : 180;
+        bool single = extended && Environment.GetEnvironmentVariable("TB_HOSTED_NAV_SINGLE") == "1";
+        int duration = single ? 1800 : extended ? 600 : 180;
         var samples = new List<(double Milliseconds, long Bytes, double PlayerMilliseconds, long PlayerBytes)>(duration + 60);
         bool sampling = false;
         double playerMilliseconds = 0;
@@ -2566,7 +2567,7 @@ public sealed class ControlTrial : ModSystem
         });
         try
         {
-            foreach (int count in extended ? new[] { 1, 6, 12 } : HostedNavScaleCheck ? new[] { 1, 6 } : new[] { 0, 1, 12, 1, 0 })
+            foreach (int count in single ? new[] { 1 } : extended ? new[] { 1, 6, 12 } : HostedNavScaleCheck ? new[] { 1, 6 } : new[] { 0, 1, 12, 1, 0 })
             {
                 await OnMain(() =>
                 {
@@ -2654,6 +2655,7 @@ public sealed class ControlTrial : ModSystem
                 });
                 results.Add(row);
                 Console.WriteLine("HOSTED_SCALE " + row.ToJsonString());
+                if (single) return;
             }
             if (verifyLookahead) Check(lookaheadIsolated == true, "another bot canceled a running navigation lookahead");
             if (HostedNavScaleCheck)
