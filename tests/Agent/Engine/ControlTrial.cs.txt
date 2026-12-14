@@ -2616,7 +2616,9 @@ public sealed class ControlTrial : ModSystem
                         Config.I.AgentFreezeWhileThinking = false;
                         Config.I.AgentCodexModel = Environment.GetEnvironmentVariable("TB_LEARN_ROUTE_MODEL") ?? "gpt-6.3-astra";
                         string id = $"#{bot.whoAmI}";
-                        const string order = "/goal --tokens 800000 去附近探索，开箱拿战利品，把永久生命提升到至少120，再回来找我。";
+                        string objective = Environment.GetEnvironmentVariable("TB_HOSTED_LIVE_GOAL");
+                        if (string.IsNullOrWhiteSpace(objective)) objective = "去附近探索，开箱拿战利品，把永久生命提升到至少120，再回来找我。";
+                        string order = "/goal --tokens 800000 " + objective;
                         Console.WriteLine($"LIVE_ORDER model={Config.I.AgentCodexModel} order={order} pos={bot.Center / 16}");
                         new AgentChatCommand().Action(null, $"/tb {id} {order}", new[] { id, order });
                         return ((int X, int Y, float Start)?)null;
