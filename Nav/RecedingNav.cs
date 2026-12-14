@@ -770,7 +770,7 @@ namespace TerraBlind
 
         static bool TryHazardDetour(Player player, bool seekDisarm = true)
         {
-            var field = MazeWand.PeekFieldOrNull(_goalWx, _goalWy);
+            var field = MazeWand.PeekFieldOrNull(_goalWx, _goalWy, _dryField);
             var cell = StateSpacePlanner.StandCell(player.position.X, player.position.Y);
             if (field != null && player.velocity.Y == 0 && field.TryGetValue(cell, out int cost))
             {
@@ -1254,7 +1254,7 @@ namespace TerraBlind
                     CommitmentActive = Commitment.Active,
                     AnyPhysicsEdge = res != null && res.Steps.Count > 0,
                 });
-                var escField = MazeWand.PeekFieldOrNull(_goalWx, _goalWy);
+                var escField = MazeWand.PeekFieldOrNull(_goalWx, _goalWy, _dryField);
                 if (escField != null
                     && TrapEscape.TryEscape(escField, Trap.JustAt.x, Trap.JustAt.y, Trap.JustH, _goalWx, _goalWy))
                 {
@@ -1357,7 +1357,7 @@ namespace TerraBlind
         internal static bool UpgradeAfterMining(Player player, StateSpacePlanner.ExecStep step, float frames)
         {
             if (!Active || !player.AnyExtraJumpUsable()) return false;
-            var field = MazeWand.PeekFieldOrNull(_goalWx, _goalWy);
+            var field = MazeWand.PeekFieldOrNull(_goalWx, _goalWy, _dryField);
             var cell = StateSpacePlanner.StandCell(player.position.X, player.position.Y);
             if (field == null || !field.TryGetValue(cell, out int cost)) return false;
             var candidate = new StateSpacePlanner.SSResult { Found = true, StartPx = player.position.X,

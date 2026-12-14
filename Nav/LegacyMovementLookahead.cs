@@ -20,7 +20,7 @@ internal static class LegacyMovementLookahead
         public long IntentRevision;
         public int DashType;
         public int SpliceFrame;
-        public int SpliceEndCost;
+        public (int, int) SpliceEnd;
         public bool DirectClimbPending;
     }
 
@@ -33,7 +33,7 @@ internal static class LegacyMovementLookahead
     static ref long intentRevision => ref BotState.IntentRevision;
     static ref int dashType => ref BotState.DashType;
     static ref int spliceFrame => ref BotState.SpliceFrame;
-    static ref int spliceEndCost => ref BotState.SpliceEndCost;
+    static ref (int, int) spliceEnd => ref BotState.SpliceEnd;
     internal static bool DirectClimbPending { get => BotState.DirectClimbPending; private set => BotState.DirectClimbPending = value; }
     internal static bool Computing => pending is { IsCompleted: false } && cancellation?.IsCancellationRequested == false;
     internal static bool CanSplice => spliceFrame > 0 && pending is { IsCompletedSuccessfully: true }
@@ -96,7 +96,7 @@ internal static class LegacyMovementLookahead
     {
         var frames = current.Steps[0].Frames;
         if (frames == null || frames.Count < 30 || frames[0].Grapple.HasValue || frames.Any(frame => frame.Place)) return;
-        var field = MazeWand.PeekFieldOrNull(goalX, goalY);
+        var field = MazeWand.PeekFieldOrNull(goalX, goalY, RecedingNav.BreathableRoute);
         if (field == null) return;
         var goal = new Vector2(goalX * 16 + 8 - player.width / 2f, (goalY + 1) * 16 - player.height);
         var end = new Vector2(frames[^1].Px, frames[^1].Py);
@@ -111,7 +111,8 @@ internal static class LegacyMovementLookahead
         for (int x = area.Left; x < area.Right; x++)
         for (int y = area.Top; y < area.Bottom; y++)
             if (field.TryGetValue((x, y), out int cost)) { guidance.Add(x); guidance.Add(y); guidance.Add(cost); }
-        if (field.TryGetValue((current.GoalWx, current.GoalWy), out spliceEndCost))
+        spliceEnd = (current.GoalWx, current.GoalWy);
+        if (field.ContainsKey(spliceEnd))
         {
             for (int i = frames.Count - 1; i >= 30 && frames[i - 1].Vy == 0; i--)
             {
@@ -179,11 +180,12 @@ internal static class LegacyMovementLookahead
             var last = samples[useful - 1];
             var from = StateSpacePlanner.StandCell(player.position.X, player.position.Y);
             var cell = StateSpacePlanner.StandCell(last["x"].GetValue<float>(), last["y"].GetValue<float>());
-            var field = MazeWand.PeekFieldOrNull(goalX, goalY);
+            var field = MazeWand.PeekFieldOrNull(goalX, goalY, RecedingNav.BreathableRoute);
             int before = 0, after = 0;
             if (!DirectClimbPending && (field == null || MazeWand.FieldPickStale(field)
                 || !field.TryGetValue(from, out before) || !field.TryGetValue(cell, out after) || after >= before)) return null;
-            if (splicing && after >= spliceEndCost) return null;
+            int spliceEndCost = 0;
+            if (splicing && (field == null || !field.TryGetValue(spliceEnd, out spliceEndCost) || after >= spliceEndCost)) return null;
             var frames = new List<PhysicsSimulator.ControlInput>();
             for (int i = 0; i < useful; i++)
             {

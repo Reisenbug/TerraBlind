@@ -274,7 +274,7 @@ internal static class LegacyNativePrediction
             || frame["hp"].GetValue<int>() < anchor["hp"].GetValue<int>())) return null;
         var last = samples[^1];
         var cell = StateSpacePlanner.StandCell(last["x"].GetValue<float>(), last["y"].GetValue<float>());
-        var field = MazeWand.PeekFieldOrNull(fieldGoalX, fieldGoalY);
+        var field = MazeWand.PeekFieldOrNull(fieldGoalX, fieldGoalY, RecedingNav.BreathableRoute);
         if (field == null || !field.TryGetValue(cell, out int cost) || cost >= plan.CurH) return null;
         var proposal = result["proposal"];
         int placeAt = placement ? proposal["place_after"].GetValue<int>() : -1;
@@ -431,7 +431,7 @@ internal static class LegacyNativePrediction
                 var landing = new Vector2(last["x"].GetValue<float>(), last["y"].GetValue<float>());
                 var from = StateSpacePlanner.StandCell(player.position.X, player.position.Y);
                 var to = StateSpacePlanner.StandCell(landing.X, landing.Y);
-                var field = MazeWand.PeekFieldOrNull(fieldGoalX, fieldGoalY);
+                var field = MazeWand.PeekFieldOrNull(fieldGoalX, fieldGoalY, RecedingNav.BreathableRoute);
                 if (last["vy"].GetValue<float>() == 0
                     && VanillaContactRegion.Supported(landing, player.width, player.height)
                     && field != null && field.TryGetValue(from, out int startCost)
