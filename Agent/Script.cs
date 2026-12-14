@@ -491,10 +491,31 @@ public static class AgentScript
         parameters["required"] = new JsonArray();
     }
 
-    public static JsonArray EntryTools(JsonArray tools) => new(tools.Where(t =>
-        t["function"]?["name"]?.ToString() is "run_script" or "task_plan" or "get_state" or "say" or "ask" or "game_api" or "terrain_map"
-            or "ui_snapshot" or "ui_click" or "action_query" or "script_program" or "follow_teammate")
-        .Select(t => t.DeepClone()).ToArray());
+    public static JsonArray EntryTools(JsonArray tools, bool chat = false)
+    {
+        var entries = new JsonArray(tools.Where(t =>
+            t["function"]?["name"]?.ToString() is "run_script" or "task_plan" or "get_state" or "say" or "ask" or "game_api" or "terrain_map"
+                or "ui_snapshot" or "ui_click" or "action_query" or "script_program" or "follow_teammate")
+            .Select(t => t.DeepClone()).ToArray());
+        if (!chat) return entries;
+        foreach (var entry in entries)
+        {
+            var function = entry["function"];
+            switch (function["name"].ToString())
+            {
+                case "task_plan":
+                    function["description"] = "多步骤目标用mode:'dag'，给出可立即执行的根节点script、真实conditions和必要依赖。就绪节点自动执行并按现场验收，未完成会续接，避免重复动作。执行中可用task_plan_patch补充后续。特殊条件、恢复与替换规则查game_api({names:['task_plan']})。";
+                    break;
+                case "script_program":
+                    function["description"] = "跨会话保存同步JS技能。list列目录，get查源码和执行记录，example查示例。save写function(input)的函数体，patch替换唯一片段，restore恢复旧版。写入须expected_revision，新建用0。保存不执行；用run_script({program:name,expected_revision:revision,args:参数对象})或脚本内skill(name,revision,input)调用，另验效果。";
+                    break;
+                case "run_script":
+                    function["description"] = "单工具用tool和args，已保存技能用program、expected_revision和args，组合用code同步JS函数体。tool(name,args)直接返回对象，按键用tool('act',{steps:[{keys,until}]})，先查game_api。禁止await、Promise、嵌套run_script/ask、文件和网络。每段100次工具预算。动作交回观察时仍可运行，查handle和uncertain步骤再续接。DAG节点用task_node，稳定workflow配step保存进度，task_step verify验收。";
+                    break;
+            }
+        }
+        return entries;
+    }
 
     public static string Instructions(string system, JsonArray tools) =>
         "单次API用run_script({tool:名称,args:参数})；组合行为提交同步JavaScript，以tool(name,args)读取结果、循环和执行。"

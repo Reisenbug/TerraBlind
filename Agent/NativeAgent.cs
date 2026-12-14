@@ -2047,7 +2047,7 @@ public class NativeAgent : ModSystem
                     }.ToJsonString() + ");";
             }
         }
-        var entrySchemas = AgentScript.EntryTools(_schemas);
+        var entrySchemas = AgentScript.EntryTools(_schemas, chat: goalOptions == null);
         Progress(useCodex ? "Connecting to Codex." : "Connecting to the model.", "waiting for model", visible: false);
         DiagLog.Write($"[agent] backend={(useCodex ? "codex" : "api")} model={(useCodex ? codexModel : model)} api_revision={AgentTools.ApiRevision} assembly={typeof(NativeAgent).Assembly.ManifestModule.ModuleVersionId}");
         _running = Task.Run(async () =>

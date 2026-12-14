@@ -190,6 +190,14 @@ static class Tests
 
     static async Task LearnedFollow()
     {
+        var schemas = JsonNode.Parse(System.IO.File.ReadAllText("Agent/Tools.json")).AsArray();
+        AgentScript.DescribePrograms(schemas);
+        var full = AgentScript.EntryTools(schemas);
+        var chat = AgentScript.EntryTools(schemas, chat: true);
+        Check(chat.ToJsonString().Length < full.ToJsonString().Length && JsonNode.DeepEquals(full, AgentScript.EntryTools(schemas)),
+            "chat descriptions should be shorter without changing goal or lookup schemas");
+        foreach (var tool in chat.Concat(full)) tool["function"].AsObject().Remove("description");
+        Check(JsonNode.DeepEquals(chat, full), "chat lost a tool or changed its parameters");
         var input = new JsonObject { ["direction"] = "left'\n", ["__proto__"] = new JsonObject { ["flag"] = true } };
         var direct = await AgentScript.Run("return {direction:input.direction, own:Object.hasOwn(input,'__proto__'), inherited:!!input.flag};",
             5, (_, _) => { }, (_, _, _) => throw new InvalidOperationException(), _ => Task.CompletedTask, default, programInput: input);
