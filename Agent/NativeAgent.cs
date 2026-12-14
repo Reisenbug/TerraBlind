@@ -38,12 +38,13 @@ public class NativeAgent : ModSystem
         public readonly string BufferedFollowup;
         public CancellationToken? Planner;
         public bool AgentCommitted;
+        public Action Ready;
 
         public InstructionRace(bool parallel, string bufferedFollowup)
             => (Parallel, BufferedFollowup) = (parallel, bufferedFollowup);
     }
 
-    readonly Dictionary<Player, InstructionRace> instructionDecisions = new();
+    readonly Dictionary<Player, List<InstructionRace>> instructionDecisions = new();
     InstructionRace _pendingRace;
     readonly Dictionary<string, Queue<HostedNote>> hostedInboxes = new();
     readonly Dictionary<string, Queue<string>> pausedHostedTasks = new();
@@ -364,10 +365,13 @@ public class NativeAgent : ModSystem
 
     void CancelInstructionRace(Player player, bool preserveFollowup = false)
     {
-        if (!instructionDecisions.Remove(player, out var race)) return;
-        race.Request.Cancel();
-        if (preserveFollowup && race.BufferedFollowup != null && Session(player) is { HasLiveInstruction: true } session)
-            HostedBot.RunAsActor(player, () => session.QueuePlayerFollowup(race.BufferedFollowup));
+        if (!instructionDecisions.Remove(player, out var races)) return;
+        foreach (var race in races)
+        {
+            if (race.Ready == null) race.Request.Cancel();
+            if (preserveFollowup && race.BufferedFollowup != null && Session(player) is { HasLiveInstruction: true } session)
+                HostedBot.RunAsActor(player, () => session.QueuePlayerFollowup(race.BufferedFollowup));
+        }
     }
 
     public static void Submit(string text) => Submit(DefaultHostedTarget, text);
@@ -458,7 +462,6 @@ public class NativeAgent : ModSystem
                     ["bot_above_world_surface"] = player.Bottom.Y / 16 <= Main.worldSurface,
                     ["human_distance_tiles"] = Microsoft.Xna.Framework.Vector2.Distance(player.Center, Main.LocalPlayer.Center) / 16
                 };
-                self.CancelInstructionRace(player, preserveFollowup: true);
                 var decision = new InstructionRace(session.CanStartInstructionMovement(player),
                     session.HasLiveInstruction ? text : null);
                 if (decision.Parallel)
@@ -466,7 +469,9 @@ public class NativeAgent : ModSystem
                     self.DispatchInstruction(player, text);
                     session._pendingRace = decision;
                 }
-                self.instructionDecisions.Add(player, decision);
+                if (!self.instructionDecisions.TryGetValue(player, out var races))
+                    self.instructionDecisions[player] = races = new();
+                races.Add(decision);
                 _ = session.DecideHostedInstruction(player, text, backend, facts, choices, decision);
                 return;
             }
@@ -675,10 +680,23 @@ public class NativeAgent : ModSystem
             bool canceled = request.IsCancellationRequested;
             request.Dispose();
             var host = _instance;
-            if (host == null || !host.instructionDecisions.TryGetValue(player, out var current) || current != race) return;
-            host.instructionDecisions.Remove(player);
-            if (canceled || Main.gameMenu || !Config.I.AgentEnabled || HostedBot.GetPlayer(player.whoAmI) != player) return;
-            HostedBot.RunAsActor(player, () => ApplyInstructionChoice(player, text, choices, race, choice, clock.ElapsedMilliseconds));
+            if (canceled || host == null || !host.instructionDecisions.TryGetValue(player, out var races)
+                || !races.Contains(race)) return;
+            long elapsed = clock.ElapsedMilliseconds;
+            race.Ready = () =>
+            {
+                if (Main.gameMenu || !Config.I.AgentEnabled || HostedBot.GetPlayer(player.whoAmI) != player)
+                {
+                    host.CancelInstructionRace(player);
+                    return;
+                }
+                races.RemoveAt(races.Count - 1);
+                if (races.Count == 0) host.instructionDecisions.Remove(player);
+                else if (choice != "report_status") host.CancelInstructionRace(player, preserveFollowup: true);
+                HostedBot.RunAsActor(player, () => ApplyInstructionChoice(player, text, choices, race, choice, elapsed));
+            };
+            while (host.instructionDecisions.TryGetValue(player, out var active) && active[^1].Ready is { } apply)
+                apply();
         });
     }
 
@@ -2312,8 +2330,7 @@ public class NativeAgent : ModSystem
         RetireHostedSessions();
         using var context = new HostedAgentContext(null);
         ExplorationOpportunities.Reset();
-        foreach (var request in instructionDecisions.Values) request.Request.Cancel();
-        instructionDecisions.Clear();
+        foreach (var player in instructionDecisions.Keys.ToArray()) CancelInstructionRace(player);
         AgentTools.ResetTeammateTrail();
         SaveGoalDag();
         Cancel();
@@ -2345,8 +2362,7 @@ public class NativeAgent : ModSystem
     {
         RetireHostedSessions();
         using var context = new HostedAgentContext(null);
-        foreach (var request in instructionDecisions.Values) request.Request.Cancel();
-        instructionDecisions.Clear();
+        foreach (var player in instructionDecisions.Keys.ToArray()) CancelInstructionRace(player);
         _scriptWarmup?.Cancel();
         _scriptWarmup?.Dispose();
         Cancel();
