@@ -2390,8 +2390,31 @@ public sealed class ControlTrial : ModSystem
     static bool HostedScaleCheck => HostedNavScaleCheck || Environment.GetEnvironmentVariable("TB_HOSTED_SCALE_CHECK") == "1";
     static bool HostedRailCheck => Environment.GetEnvironmentVariable("TB_HOSTED_FOLLOW_RAIL") == "1";
 
+    sealed class AllocationSamples : System.Diagnostics.Tracing.EventListener
+    {
+        readonly ConcurrentDictionary<string, int> types = new();
+
+        protected override void OnEventSourceCreated(System.Diagnostics.Tracing.EventSource source)
+        {
+            if (source.Name == "Microsoft-Windows-DotNETRuntime")
+                EnableEvents(source, System.Diagnostics.Tracing.EventLevel.Verbose, (System.Diagnostics.Tracing.EventKeywords)1);
+        }
+
+        protected override void OnEventWritten(System.Diagnostics.Tracing.EventWrittenEventArgs e)
+        {
+            if (e.EventId == 10 && e.PayloadNames?.IndexOf("TypeName") is int i && i >= 0 && e.Payload[i] is string type)
+                types?.AddOrUpdate(type, 1, static (_, n) => n + 1);
+        }
+
+        public void Reset() => types.Clear();
+        public string Top() => string.Join(" ", types.OrderByDescending(pair => pair.Value).Take(12)
+            .Select(pair => $"{pair.Key}={pair.Value}"));
+    }
+
     async Task CheckHostedScale()
     {
+        using var allocations = Environment.GetEnvironmentVariable("TB_ALLOC_TYPES") == "1" ? new AllocationSamples() : null;
+        long processStart = 0, threadStart = 0;
         var create = typeof(NativeAgent).GetMethod("CreateHostedBot", System.Reflection.BindingFlags.NonPublic
             | System.Reflection.BindingFlags.Static).CreateDelegate<Func<Player>>();
         var remove = typeof(NativeAgent).GetMethod("RemoveHostedBot", System.Reflection.BindingFlags.NonPublic
@@ -2514,6 +2537,9 @@ public sealed class ControlTrial : ModSystem
                 var route = await OnMain(() =>
                 {
                     samples.Clear(); sampling = true;
+                    allocations?.Reset();
+                    processStart = GC.GetTotalAllocatedBytes(true);
+                    threadStart = GC.GetAllocatedBytesForCurrentThread();
                     if (!HostedNavScaleCheck) return ((int X, int Y, float Start)?)null;
                     int sx = Main.spawnTileX, gx = sx + (extended ? 210 : 70);
                     int Floor(int x) => Enumerable.Range(Main.spawnTileY - 30, 80).First(y => WorldGen.SolidTile(x, y));
@@ -2538,6 +2564,9 @@ public sealed class ControlTrial : ModSystem
                 var row = await OnMain(() =>
                 {
                     sampling = false;
+                    long mainBytes = GC.GetAllocatedBytesForCurrentThread() - threadStart;
+                    long otherBytes = GC.GetTotalAllocatedBytes(true) - processStart - mainBytes;
+                    if (allocations != null) Console.WriteLine($"ALLOCATION_TYPES bots={count} {allocations.Top()}");
                     double[] times = samples.Select(sample => sample.Milliseconds).Order().ToArray();
                     int[] slots = group.Select(bot => bot.whoAmI).Append(Main.myPlayer).ToArray();
                     long started = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -2546,6 +2575,7 @@ public sealed class ControlTrial : ModSystem
                     for (int i = 0; i < iterations; i++) _ = getPlayer(slots[i % slots.Length]);
                     long lookupBytes = GC.GetAllocatedBytesForCurrentThread() - allocation;
                     var report = new JsonObject { ["bots"] = count, ["frames"] = times.Length,
+                        ["main_thread_bytes"] = mainBytes, ["other_thread_bytes"] = otherBytes,
                         ["update_p50_ms"] = times[times.Length / 2], ["update_p95_ms"] = times[times.Length * 95 / 100],
                         ["update_p99_ms"] = times[times.Length * 99 / 100], ["update_max_ms"] = times[^1],
                         ["updates_over_budget"] = times.Count(t => t > 1000d / 60),
