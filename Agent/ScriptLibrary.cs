@@ -2548,11 +2548,13 @@ public sealed class ScriptLibrary
                 Jint.Engine.PrepareScript(wrapped);
                 var script = new Acornima.Parser().ParseScript(wrapped);
                 var function = (Acornima.Ast.FunctionExpression)((Acornima.Ast.ExpressionStatement)script.Body[0]).Expression;
-                if (function.Body.Body.Any(node => node is Acornima.Ast.FunctionDeclaration)
-                    && function.Body.Body.All(node => node is Acornima.Ast.FunctionDeclaration or Acornima.Ast.EmptyStatement))
+                static bool Uncalled(Acornima.Ast.Node node) => node is Acornima.Ast.FunctionDeclaration
+                    or Acornima.Ast.ExpressionStatement { Expression: Acornima.Ast.ArrowFunctionExpression or Acornima.Ast.FunctionExpression };
+                if (function.Body.Body.Any(Uncalled)
+                    && function.Body.Body.All(node => Uncalled(node) || node is Acornima.Ast.EmptyStatement))
                     return new JsonObject { ["error"] = "program_missing_invocation", ["name"] = name, ["revision"] = revision,
                         ["detail"] = "源码仅声明函数，没有执行它们。宿主执行的是函数体，不会自动调用main。",
-                        ["hint"] = "在末尾显式调用入口，例如return main();，或直接编写执行语句。原版本未修改。" };
+                        ["hint"] = "直接提交函数体，去掉外层 (input)=>{...} 包装，input 已提供。命名函数需显式调用，例如 return main(input);。原版本未修改。" };
             }
             catch (Jint.ScriptPreparationException failure) when (failure.InnerException is Acornima.ParseErrorException)
             {

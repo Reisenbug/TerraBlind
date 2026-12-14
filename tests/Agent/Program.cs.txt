@@ -208,6 +208,12 @@ static class Tests
         try
         {
             var library = new ScriptLibrary(directory.FullName);
+            foreach (string code in new[] { "(input)=>{return input.direction;};", "(function(input){return input;})", "function main(){}" })
+                Check(library.Save("uncalled", code, 0)["error"]?.ToString() == "program_missing_invocation",
+                    "accepted a program that only defines a function");
+            Check(!library.Get("uncalled")["found"].GetValue<bool>()
+                && library.Save("called", "return ((x)=>x)(input.direction);", 0)["revision"].GetValue<int>() == 1,
+                "failed saves consumed a revision or rejected an immediately invoked function");
             library.Save("试跑_2", "return input.direction;", 0);
             var named = await AgentScript.Run("return skill('试跑_2',1,{direction:'left'});",
                 5, (_, _) => { }, (_, _, _) => throw new InvalidOperationException(), _ => Task.CompletedTask, default,
