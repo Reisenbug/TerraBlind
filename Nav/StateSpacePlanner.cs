@@ -744,6 +744,12 @@ namespace TerraBlind
         // 地狱模式:掉进熔岩这把就完了,所以宁可慢也不发有风险的边。挖掘不受影响。
         sealed class ActorState
         {
+            public readonly Dictionary<(int, int, int, int), float> LandingPenalties = new();
+            public readonly List<(int, int)> RecentLandings = new();
+            public readonly HashSet<(int, int)> Visited = new();
+            public readonly Queue<(int, int)> VisitOrder = new();
+            public (int cx, int cy, int h) LastAt;
+            public (int gx, int gy) LastGoal;
             public bool PreciseMode;
             public List<PhysicsSimulator.ControlInput> _execFrames;
             public int _execIdx;
@@ -2487,7 +2493,8 @@ namespace TerraBlind
                 return null;
             }
             var node = new SSNode { Px = s.Px, Py = s.Py, Vx = s.Vx, Vy = s.Vy, Grounded = s.Grounded };
-            if (MathF.Abs(node.Px - cur.Px) < 1f && MathF.Abs(node.Py - cur.Py) < 1f)
+            bool brakedForTakeoff = walkStopPx.HasValue && landingPx.HasValue && MathF.Abs(node.Vx) < MathF.Abs(cur.Vx);
+            if (!brakedForTakeoff && MathF.Abs(node.Px - cur.Px) < 1f && MathF.Abs(node.Py - cur.Py) < 1f)
             {
                 if (SegDiag) SegLog($"[ss-seg] dir={dir} hold={hold} NULL: 没动 (dpx={node.Px - cur.Px:0.#} dpy={node.Py - cur.Py:0.#}) gnd={node.Grounded}");
                 return null;
@@ -3499,7 +3506,7 @@ namespace TerraBlind
 
         // 注意力失配记忆。【连续】的逐边权重,不是硬禁。真实落点比模拟落点差多少就记多少罚分(曼哈顿格,和 g/H 同单位)。
         // 永不为 ∞、永不删除候选(卡死在结构上仍不可能),且每周期衰减。这是它不退化成禁退的关键:被罚的边总会恢复。
-        static readonly System.Collections.Generic.Dictionary<(int, int, int, int), float> _miss = new();
+        static Dictionary<(int, int, int, int), float> _miss => BotState.LandingPenalties;
         internal static Dictionary<(int, int, int, int), float> CaptureLandingPenalties() => new(_miss);
         const float MissDecayTick = 0.93f;   // per-cycle decay → half-life ~10 cycles (a typical pit fall+climb loop)
         const float MissForgiveHit = 0.3f;   // an edge that DID reach its target this time is largely forgiven
@@ -3554,16 +3561,18 @@ namespace TerraBlind
                 // 罚【真去的】那条边,也罚【选的】那条边。只罚前者时罚分挂在 (from→real) 上,
                 // 而下一轮选的键是 (from→plan)。罚分永远压不到真正被反复挑中的那条边。
                 // 蜂蜜坑里 3070↔3072 弹了 9 个周期就是这么来的:每轮都重选 (…,608)→(3071,604)。
-                foreach (var ekey in new[] { (fromCx, fromCy, realCx, realCy), (fromCx, fromCy, planCx, planCy) })
+                void Penalize((int, int, int, int) ekey)
                 {
                     float cur = _miss.GetValueOrDefault(ekey);
                     _miss[ekey] = System.MathF.Min(cur + System.MathF.Max(inc0, cur), RevisitCap);
                 }
+                Penalize(key);
+                if (landed != (planCx, planCy)) Penalize((fromCx, fromCy, realCx, realCy));
             }
             _recent.Add(landed);
             if (_recent.Count > RecentLen) _recent.RemoveAt(0);
         }
-        static readonly System.Collections.Generic.List<(int, int)> _recent = new();
+        static List<(int, int)> _recent => BotState.RecentLandings;
         internal static int BestRecentCost(Dictionary<(int, int), int> field, int current)
         {
             foreach (var cell in _recent)
@@ -3579,17 +3588,17 @@ namespace TerraBlind
 
         // 最近站过的格子。只用来在 PUSH 时把"去过的"排到后面,不做循环判定、不禁止重访。
         const int VisitedLen = 40;
-        static readonly System.Collections.Generic.HashSet<(int, int)> _visited = new();
+        static HashSet<(int, int)> _visited => BotState.Visited;
         // 承诺要靠它区分"去过的死路"和"没去过的活路"
         public static bool WasVisited(int x, int y) => _visited.Contains((x, y));
-        static readonly System.Collections.Generic.Queue<(int, int)> _visitedQ = new();
+        static Queue<(int, int)> _visitedQ => BotState.VisitOrder;
         public static void ResetFloor() { _visited.Clear(); _visitedQ.Clear(); _recent.Clear(); }
         public static void RequestJiggle() { }
 
         // 区域内累积的边罚分。让循环无法复现的隐藏状态,也是"一条好边反而全场最贵"的原因。
         static ref List<Cand> _lastCands => ref BotState._lastCands;
-        static (int cx, int cy, int h) _lastAt;
-        static (int gx, int gy) _lastGoal;
+        static ref (int cx, int cy, int h) _lastAt => ref BotState.LastAt;
+        static ref (int gx, int gy) _lastGoal => ref BotState.LastGoal;
         public static string CaptureStuck(string why, string trail) =>
             StuckSnapshot.Capture(_lastAt.cx, _lastAt.cy, _lastAt.h, _lastGoal.gx, _lastGoal.gy, _lastCands, why, trail);
 
