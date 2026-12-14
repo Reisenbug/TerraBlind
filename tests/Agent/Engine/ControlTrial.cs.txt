@@ -3739,6 +3739,50 @@ public sealed class ControlTrial : ModSystem
             if (Environment.GetEnvironmentVariable("TB_SKILL_FOLLOW") == "1")
             {
                 var home = await OnMain(() => human.Bottom);
+                if (Environment.GetEnvironmentVariable("TB_WALK_LEADER") == "1")
+                {
+                    await SendNatural(Environment.GetEnvironmentVariable("TB_FOLLOW_MESSAGE") ?? "我带路，别传送，尽快跟紧我一起探索。");
+                    foreach (int direction in new[] { 1, -1, 1, -1 })
+                    {
+                        string key = direction > 0 ? "Right" : "Left";
+                        var start = await OnMain(() => (Human: human.Center.X, Bot: a.Center.X, Tick: Main.GameUpdateCount));
+                        float peak = 0;
+                        int movingTogether = 0;
+                        try
+                        {
+                            for (int frame = 0; frame < 480; frame++)
+                            {
+                                if (await OnMain(() =>
+                                {
+                                    Check(!human.dead && !a.dead, "death during moving follow");
+                                    peak = Math.Max(peak, Vector2.Distance(a.Center, human.Center));
+                                    if (human.velocity.X * direction > 0 && a.velocity.X * direction > 0) movingTogether++;
+                                    if ((human.Center.X - start.Human) * direction >= 42 * 16) return true;
+                                    hostedKeys = frame % 50 < 14 ? new[] { key, "Jump" } : new[] { key };
+                                    return false;
+                                })) break;
+                                await DelayFrames(1);
+                            }
+                        }
+                        finally { await OnMain(() => { hostedKeys = Array.Empty<string>(); return true; }); }
+                        var stop = await OnMain(() => Main.GameUpdateCount);
+                        for (int i = 0; i < 480; i++)
+                        {
+                            if (await OnMain(() => human.velocity == Vector2.Zero && a.velocity == Vector2.Zero &&
+                                Reach.CanInteract(a, (int)(human.Center.X / 16), (int)(human.Bottom.Y / 16) - 1))) break;
+                            await DelayFrames(1);
+                        }
+                        await OnMain(() =>
+                        {
+                            Console.WriteLine($"WALK_LEADER key={key} human_dx={human.Center.X-start.Human:F1} bot_dx={a.Center.X-start.Bot:F1} moving_together_samples={movingTogether} peak_gap_px={peak:F1} travel_ticks={stop-start.Tick} catch_ticks={Main.GameUpdateCount-stop} end_gap_px={Vector2.Distance(a.Center,human.Center):F1} shine={a.HasBuff(BuffID.Shine)} prediction={PathVisSystem.ShowPlanner}");
+                            Check((human.Center.X - start.Human) * direction >= 42 * 16, "leader did not traverse the route");
+                            Check(!human.dead && !a.dead && a.velocity == Vector2.Zero && human.velocity == Vector2.Zero &&
+                                Reach.CanInteract(a, (int)(human.Center.X / 16), (int)(human.Bottom.Y / 16) - 1), "missed moving leader");
+                            return true;
+                        });
+                    }
+                    return;
+                }
                 if (Environment.GetEnvironmentVariable("TB_FOLLOW_TRACK") == "1")
                     home = await OnMain(() =>
                     {
