@@ -104,6 +104,7 @@ namespace TerraBlind
             {
                 AccRun = 0.08f, MaxRun = MaxRunSpeed, AccRunSpeed = MaxRunSpeed,
                 RunSlowdown = 0.2f, Gravity = 0.4f, MaxFall = 10f, JumpSpeed = 5.01f,
+                JumpHeight = 15, TrackLiquid = true,
             };
         }
 
