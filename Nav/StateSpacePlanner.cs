@@ -274,6 +274,7 @@ namespace TerraBlind
         // 改成显式传递后可重入:执行器跨帧持一个 ctx,后台 lookahead 用自己的。
         public class PlanCtx
         {
+            internal readonly List<PhysicsSimulator.ControlInput> SegmentBuffer = new();
             internal NavigationHazards.Trap[] Hazards;
             internal Player GrapplePlayer;
             internal Item GrappleItem;
@@ -1034,9 +1035,11 @@ namespace TerraBlind
                 foreach (int hold in holdOptions)
                 {
                     if (dir == 0 && hold == 0) continue;   // standing still, not a move
-                    var seg = Prof(hold == 0 ? "walk" : "jump", () => SimulateSegment(cur, dir, hold, ph));
+                    var seg = Prof(hold == 0 ? "walk" : "jump", () => SimulateSegment(cur, dir, hold, ph, buffer: ctx.SegmentBuffer));
                     if (!seg.HasValue) continue;
                     if (segSeen != null && !segSeen.Add(StandCell(seg.Value.node.Px, seg.Value.node.Py))) continue;
+                    // Only retained candidates own frames. Subsequent simulations overwrite the scratch buffer.
+                    seg = (seg.Value.node, new List<PhysicsSimulator.ControlInput>(seg.Value.frames));
                     // 进展用【原始逐格】场判,不用块粗化的 Heuristic:8x8 块内部 H 是平的,块内任何移动都读成"没进展",
                     // 于是普通跳能过的矮坎也会触发挖掘。
                     if (RawProgress(ctx, cur, seg.Value.node))
@@ -1215,7 +1218,7 @@ namespace TerraBlind
             // 从崖边自由落体:脚下那列是空的(悬崖/竖井而非墙)就一路掉到真地板,和人一样(mined=0)。
             // DigDown 只探 DigMaxScan 深且必须挖,24 格的崖探不到底就作废;这条边覆盖任意深度,且排在 DigDown 前面。
             {
-                var fall = Prof("fall", () => FreeFall(cur, gdir, ph));
+                var fall = Prof("fall", () => FreeFall(cur, gdir, ph, ctx.SegmentBuffer));
                 if (fall.HasValue)
                     yield return (fall.Value.node, fall.Value.frames, fall.Value.frames.Count, false, null);
             }
@@ -2337,14 +2340,15 @@ namespace TerraBlind
         static void SegLog(string msg) { if (SegDiag) EventLog.W(Ev.Fail, msg); }
         static (SSNode node, List<PhysicsSimulator.ControlInput> frames)? SimulateSegment(
             SSNode cur, int dir, int hold, PhysicsSimulator.Params ph, float? landingPx = null, float? walkStopPx = null,
-            int frameLimit = MaxSegFrames)
+            int frameLimit = MaxSegFrames, List<PhysicsSimulator.ControlInput> buffer = null)
         {
             var s = new PhysicsSimulator.State
             {
                 Px = cur.Px, Py = cur.Py, Vx = cur.Vx, Vy = cur.Vy,
                 Grounded = true, JumpFramesLeft = hold,
             };
-            var frames = new List<PhysicsSimulator.ControlInput>();
+            var frames = buffer ?? new List<PhysicsSimulator.ControlInput>();
+            frames.Clear();
             bool everAirborne = false;
             float startPx = s.Px;
             int unchanged = 0;
@@ -2395,9 +2399,7 @@ namespace TerraBlind
                     if (footSupported && MathF.Abs(s.Px - previous.Px) < 0.05f && f >= 2) break; // wall: not advancing
                 }
                 // Once jump is released the same state produces the same steering and physics step.
-                if (!input.Jump && previous.Px == s.Px && previous.Py == s.Py && previous.Vx == s.Vx && previous.Vy == s.Vy
-                    && previous.Grounded == s.Grounded && previous.WasWet == s.WasWet
-                    && previous.JumpFramesLeft == s.JumpFramesLeft && previous.JumpHStart == s.JumpHStart)
+                if (!input.Jump && SameMotion(previous, s))
                 {
                     if (++unchanged >= FreezeTailKeep - 1) break;
                 }
@@ -2587,10 +2589,16 @@ namespace TerraBlind
         // 走下崖边顺着重力落到真地板。不挖,任意深度,全程按住 gdir(人下落时就是一直按着方向)。
         // 人根本没离地(这儿没崖,普通走路已覆盖)或引信内没落地,返回 null。
         const int FallMinDropPx = 32;   // must drop >=2 tiles, else it's a step plain walk/jump handles
-        static (SSNode node, List<PhysicsSimulator.ControlInput> frames)? FreeFall(SSNode cur, int gdir, PhysicsSimulator.Params ph)
+        static bool SameMotion(PhysicsSimulator.State a, PhysicsSimulator.State b)
+            => a.Px == b.Px && a.Py == b.Py && a.Vx == b.Vx && a.Vy == b.Vy
+                && a.Grounded == b.Grounded && a.WasWet == b.WasWet
+                && a.JumpFramesLeft == b.JumpFramesLeft && a.JumpHStart == b.JumpHStart;
+
+        static (SSNode node, List<PhysicsSimulator.ControlInput> frames)? FreeFall(SSNode cur, int gdir, PhysicsSimulator.Params ph,
+            List<PhysicsSimulator.ControlInput> frames)
         {
             var s = new PhysicsSimulator.State { Px = cur.Px, Py = cur.Py, Vx = cur.Vx, Vy = cur.Vy, Grounded = true };
-            var frames = new List<PhysicsSimulator.ControlInput>();
+            frames.Clear();
             bool everAirborne = false;
             float startPy = s.Py;
             for (int f = 0; f < MaxSegFrames; f++)
@@ -2599,7 +2607,9 @@ namespace TerraBlind
                 // drops vertically (a human doesn't keep steering mid-fall, holding it sails far past the target).
                 bool airborne = !s.Grounded;
                 var input = new PhysicsSimulator.ControlInput { Right = !airborne && gdir > 0, Left = !airborne && gdir < 0 };
+                var previous = s;
                 s = PhysicsSimulator.Step(s, input, ph);
+                if (SameMotion(previous, s)) return null;
                 input.Px = s.Px; input.Py = s.Py; input.Vx = s.Vx; input.Vy = s.Vy;
                 frames.Add(input);
                 if (!s.Grounded) everAirborne = true;
@@ -2613,7 +2623,7 @@ namespace TerraBlind
             // 不复查 IsFloorPublic:真实下落后物理 Step 返回的 Grounded 就是权威落点。
             // 假站位守卫会在 StandCell 把亚像素 py 向上取整时误杀真实的竖直下落 ((2944,364) 的 bug)。
             var node = new SSNode { Px = s.Px, Py = s.Py, Vx = s.Vx, Vy = s.Vy, Grounded = true };
-            return (node, frames);
+            return (node, new List<PhysicsSimulator.ControlInput>(frames));
         }
 
         // 站不上去的目标格 = 不可达,搜索会烧光整个预算。navwand 点击有两种:目标浮在空中,或点进了实心块。
