@@ -429,7 +429,7 @@ public sealed class ControlTrial : ModSystem
                 ["mushrooms"] = p.CountItem(ItemID.GlowingMushroom) });
         }
         foreach (var npc in Main.npc)
-            if (npc.whoAmI != interactionNpc && npc.whoAmI != additionalResident && !soulMobs.Contains(npc.whoAmI)) npc.active = false;
+            if (!LiveBotProfile && npc.whoAmI != interactionNpc && npc.whoAmI != additionalResident && !soulMobs.Contains(npc.whoAmI)) npc.active = false;
             else if (residentPositions != null && npc.active)
             {
                 if (residentPositions.TryGetValue(npc.whoAmI, out var previous) && Vector2.Distance(previous, npc.Center) > 128)
@@ -450,7 +450,8 @@ public sealed class ControlTrial : ModSystem
         if (trial?.IsCompleted == true)
         {
             if (trial.IsFaulted) Console.WriteLine("CONTROL_TAKEOVER_FAILED " + trial.Exception.GetBaseException());
-            else Console.WriteLine(HostedRailCheck ? "HOSTED_FOLLOW_RAIL_COMPLETE native_engine=true decision=live"
+            else Console.WriteLine(LiveBotProfile ? "HOSTED_PROFILE_END planner=live"
+                : HostedRailCheck ? "HOSTED_FOLLOW_RAIL_COMPLETE native_engine=true decision=live"
                 : Environment.GetEnvironmentVariable("TB_HOSTED_LIVE_SKILL") == "1"
                     ? "HOSTED_SKILL_COMPLETE native_engine=true planner=live"
                 : Environment.GetEnvironmentVariable("TB_HOSTED_LIVE_QUERY") == "1"
@@ -2393,6 +2394,7 @@ public sealed class ControlTrial : ModSystem
     }
 
     static bool HostedNavScaleCheck => Environment.GetEnvironmentVariable("TB_HOSTED_NAV_SCALE_CHECK") == "1";
+    static readonly bool LiveBotProfile = Environment.GetEnvironmentVariable("TB_HOSTED_LIVE_PROFILE") == "1";
     static bool HostedScaleCheck => HostedNavScaleCheck || Environment.GetEnvironmentVariable("TB_HOSTED_SCALE_CHECK") == "1";
     static bool HostedRailCheck => Environment.GetEnvironmentVariable("TB_HOSTED_FOLLOW_RAIL") == "1";
 
@@ -2430,8 +2432,9 @@ public sealed class ControlTrial : ModSystem
         var group = new List<Player>();
         var results = new JsonArray();
         bool extended = HostedNavScaleCheck && Environment.GetEnvironmentVariable("TB_HOSTED_NAV_EXTENDED") == "1";
-        bool single = extended && Environment.GetEnvironmentVariable("TB_HOSTED_NAV_SINGLE") == "1";
-        int duration = single ? 1800 : extended ? 600 : 180;
+        bool single = LiveBotProfile || extended && Environment.GetEnvironmentVariable("TB_HOSTED_NAV_SINGLE") == "1";
+        int duration = LiveBotProfile ? 5400 : single ? 1800 : extended ? 600 : 180;
+        int idle = 0, longest = 0, firstAction = -1;
         var samples = new List<(double Milliseconds, long Bytes, double PlayerMilliseconds, long PlayerBytes)>(duration + 60);
         bool sampling = false;
         double playerMilliseconds = 0;
@@ -2552,6 +2555,16 @@ public sealed class ControlTrial : ModSystem
                 if (extended && samples[^1].Milliseconds > 1000d / 60)
                     Console.WriteLine($"SLOW_UPDATE tick={Main.GameUpdateCount} bots={group.Count} total_ms={samples[^1].Milliseconds:0.###} players_ms={playerMilliseconds:0.###} gc_ms={(GC.GetTotalPauseDuration() - gcStart).TotalMilliseconds:0.###} main_bytes={samples[^1].Bytes} actor={slowestActor} actor_ms={slowestMs:0.###} nav_ms={slowestNavMs:0.###} actor_cpu_ms={slowestCpuMs:0.###}");
                 CheckLookaheadIsolation();
+                if (LiveBotProfile)
+                {
+                    var bot = group[0];
+                    bool acting = bot.velocity.LengthSquared() > .01f || bot.itemAnimation > 0 || bot.itemTime > 0;
+                    if (acting && firstAction < 0) firstAction = samples.Count;
+                    idle = acting || bot.dead || firstAction < 0 ? 0 : idle + 1;
+                    longest = Math.Max(longest, idle);
+                    if (samples.Count % 60 == 0)
+                        runAs(bot, () => Console.WriteLine($"LIVE_BOT frame={samples.Count} status={NativeAgent.Status} pos={bot.Center / 16} hp={bot.statLife}/{bot.statLifeMax} dead={bot.dead} idle={idle} use={bot.itemAnimation} nav={RecedingNav.Active}"));
+                }
             }
         }
         await OnMain(() =>
@@ -2594,6 +2607,18 @@ public sealed class ControlTrial : ModSystem
                     allocations?.Reset();
                     processStart = GC.GetTotalAllocatedBytes(true);
                     threadStart = GC.GetAllocatedBytesForCurrentThread();
+                    if (LiveBotProfile)
+                    {
+                        var bot = group[0];
+                        Config.I.AgentUseCodex = true;
+                        Config.I.AgentFreezeWhileThinking = false;
+                        Config.I.AgentCodexModel = Environment.GetEnvironmentVariable("TB_LEARN_ROUTE_MODEL") ?? "gpt-6.3-astra";
+                        string id = $"#{bot.whoAmI}";
+                        const string order = "/goal --tokens 800000 去附近探索，开箱拿战利品，把永久生命提升到至少120，再回来找我。";
+                        Console.WriteLine($"LIVE_ORDER model={Config.I.AgentCodexModel} order={order} pos={bot.Center / 16}");
+                        new AgentChatCommand().Action(null, $"/tb {id} {order}", new[] { id, order });
+                        return ((int X, int Y, float Start)?)null;
+                    }
                     if (!HostedNavScaleCheck) return ((int X, int Y, float Start)?)null;
                     int sx = Main.spawnTileX, gx = sx + (extended ? 210 : 70);
                     int Floor(int x) => Enumerable.Range(Main.spawnTileY - 30, 80).First(y => WorldGen.SolidTile(x, y));
@@ -2652,6 +2677,13 @@ public sealed class ControlTrial : ModSystem
                         ["player_update_bytes_per_frame"] = samples.Average(sample => sample.PlayerBytes),
                         ["lookup_ns"] = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalNanoseconds / iterations,
                         ["lookup_bytes_per_call"] = (double)lookupBytes / iterations };
+                    if (LiveBotProfile)
+                    {
+                        report["first_activity_frame"] = firstAction;
+                        report["longest_stationary_frames"] = longest;
+                        runAs(group[0], () => NativeAgent.Stop());
+                    }
+                    return report;
                 });
                 results.Add(row);
                 Console.WriteLine("HOSTED_SCALE " + row.ToJsonString());
