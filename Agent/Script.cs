@@ -697,6 +697,8 @@ public static class AgentScript
                                 var attempt = new JsonObject { ["tool"] = handlerFailure["tool"]?.DeepClone() };
                                 foreach (string field in new[] { "error", "reason", "outcome", "arrival", "last_cell", "placed" })
                                     if (failed[field] != null) attempt[field] = failed[field].DeepClone();
+                                if (failed["contact_escape"]?["predicted_tile"] is JsonObject tile)
+                                    attempt["predicted_tile"] = tile.DeepClone();
                                 decision ??= new JsonObject();
                                 decision["recovery_failure"] = attempt;
                                 if (decision["agent_review"]?["evidence"] is JsonObject evidence)

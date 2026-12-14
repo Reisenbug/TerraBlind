@@ -10872,14 +10872,16 @@ public sealed partial class BehaviorTrial : ModSystem
             if (failure["arrival"] == null || failure["done"]?.GetValue<bool>() != false)
                 throw new Exception("expected a real failed approach: " + initial);
             var evidence = new JsonObject { ["tool"] = "collect_treasure", ["args"] = args, ["result"] = failure.DeepClone() };
-            using var author = learning == "author" ? new CodexAgent() : null;
+            bool adapt = Environment.GetEnvironmentVariable("TB_LEARN_ROUTE_ADAPT") == "1";
+            using var author = learning == "author" || adapt ? new CodexAgent() : null;
             for (int round = 1; round <= (author == null ? 1 : 3); round++)
             {
-                if (author != null)
-                    await Review(evidence, session: author, reportName: $"route-review-{round}", navigation: true);
-                else
+                bool import = learning != "author" && round == 1;
+                if (import)
                     await Call("script_program", new JsonObject { ["operation"] = "save", ["name"] = "recover_navigation",
                         ["expected_revision"] = 0, ["code"] = JsonNode.Parse(File.ReadAllText(learning))["code"].DeepClone() });
+                else
+                    await Review(evidence, session: author, reportName: $"route-review-{round}", navigation: true);
                 policy = await Call("task_policy", new JsonObject { ["operation"] = "reload",
                     ["expected_revision"] = policy["revision"].DeepClone() });
                 if (policy["loaded_skill_revisions"]?["recover_navigation"] == null || policy["unchanged"] != null)
@@ -10892,7 +10894,7 @@ public sealed partial class BehaviorTrial : ModSystem
                 if (repaired["value"]?["task_policy_recovery"]?.GetValue<bool>() == true
                     && repaired["value"]?["new_chest_loot_verified"]?.GetValue<bool>() == true && delta > 0)
                 {
-                    Console.WriteLine($"ROUTE_LEARNING_PASS author={author != null} round={round} target={chestX},{chestY} delta={delta}");
+                    Console.WriteLine($"ROUTE_LEARNING_PASS author={!import} round={round} target={chestX},{chestY} delta={delta}");
                     return;
                 }
                 if (delta > 0) throw new Exception("loot gained outside verified recovery");
