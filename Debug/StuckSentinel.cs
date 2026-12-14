@@ -26,6 +26,7 @@ namespace TerraBlind
 		static int _nudgeLeft;
 		static int _nudgeDir;
 		static float _basePx, _basePy;
+		static bool _sampled;
 		static int _baseH = int.MaxValue;
 		static int _baseDig;
 		static int _baseSolids;
@@ -33,6 +34,7 @@ namespace TerraBlind
 		public static void Reset()
 		{
 			_sampleAge = 0; _anomalies = 0; _calm = 0; _nudgeLeft = 0; _nudgeDir = 0;
+			_sampled = false;
 			_baseH = int.MaxValue; _hAtEpisode = int.MaxValue;
 		}
 
@@ -48,21 +50,22 @@ namespace TerraBlind
 			if (_sampleAge < FlatWindow) return false;
 			_sampleAge = 0;
 
-			var field = MazeWand.GetField(goalWx, goalWy);
+			var field = MazeWand.PeekFieldOrNull(goalWx, goalWy, RecedingNav.BreathableRoute);
 			var (cx, cy) = StateSpacePlanner.StandCell(p.position.X, p.position.Y);
 			int h = field != null && field.TryGetValue((cx, cy), out int hv) ? hv : int.MaxValue;
 			int dig = DigSum(p);
 			int solids = SolidsNear(p);
 			float moved = System.Math.Abs(p.position.X - _basePx) + System.Math.Abs(p.position.Y - _basePy);
 
-			bool first = _baseH == int.MaxValue;
-			bool progress = moved > MovedPx || (h < _baseH) || (dig > _baseDig) || (solids != _baseSolids);
+			bool first = !_sampled;
+			_sampled = true;
+			bool progress = moved > MovedPx || (_baseH != int.MaxValue && h < _baseH) || (dig > _baseDig) || (solids != _baseSolids);
 			_basePx = p.position.X; _basePy = p.position.Y;
 			_baseH = h; _baseDig = dig; _baseSolids = solids;
 			if (first) return false;                      // no baseline yet, judge from the next window on
 
 			// real recovery: H fell below where this episode started → the safe steps worked, close the episode
-			if (_anomalies > 0 && h < _hAtEpisode) { _anomalies = 0; _hAtEpisode = int.MaxValue; }
+			if (_anomalies > 0 && _hAtEpisode != int.MaxValue && h < _hAtEpisode) { _anomalies = 0; _hAtEpisode = int.MaxValue; }
 			if (progress) return false;
 
 			// ANOMALY, everything flat for a full window
