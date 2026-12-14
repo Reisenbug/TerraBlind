@@ -341,7 +341,7 @@ static class ControlTests
             Check(trained["ok"].GetValue<bool>() && learned["args"]["key"].ToString() == "right"
                 && learned["avg_px_per_frame"][0].GetValue<double>() == 2.2 && learned["exit_velocity"][0].ToString() == "3",
                 "ordinary skill call did not teach the follow policy: " + trained);
-            foreach (var change in new[] { "land", "turn", "expired", "arrived", "stop", "moving" })
+            foreach (var change in new[] { "land", "turn", "expired", "arrived", "stop", "moving", "late_guard" })
             {
                 int tick = 0, moves = 0, polls = 0, guards = 0;
                 var source = "skill('learned_follow_travel',0,{skills:" + library.LearnedFollowSkills()
@@ -357,13 +357,13 @@ static class ControlTests
                             return "{}";
                         case "get_state":
                             if (args["fields"].AsArray().Count == 1 && args["fields"][0].ToString() == "player") guards++;
-                            return System.Text.Json.JsonSerializer.Serialize(new { snapshot_tick = tick, player = new { on_ground = landed, vel = new { x = 1 } },
+                            return System.Text.Json.JsonSerializer.Serialize(new { snapshot_tick = tick, player = new { tick = change == "late_guard" ? landed ? 16 : 8 : tick, on_ground = landed, vel = new { x = 1 } },
                                 teammate = new { id = 1, dx = landed ? change switch { "turn" => -400, "moving" or "stop" => 12, _ => 400 } : 400,
                                     vx = landed && change == "stop" ? 0 : 1,
                                     within_follow_range = landed && change == "arrived" } });
                         case "combat_assess":
                             return System.Text.Json.JsonSerializer.Serialize(new { player = new { on_ground = landed },
-                                terrain = new { origin = new { x = 100, y = 50 }, tick = change == "expired" && landed ? 20 : tick,
+                                terrain = new { origin = new { x = 100, y = 50 }, tick = change == "expired" && landed ? 20 : change == "late_guard" ? landed ? 16 : 5 : tick,
                                     trap_tiles = new int[0], contact_damage_tiles = new int[0], unstable_tiles = new int[0] },
                                 targets = new int[0], projectiles = new int[0] });
                         case "jev_judge":
@@ -374,7 +374,7 @@ static class ControlTests
                         default: throw new Exception(name);
                     }
                 }, _ => Task.CompletedTask, default, programs: library.Callable());
-                Check(result["ok"].GetValue<bool>() && moves == (change is "land" or "moving" ? 1 : 0)
+                Check(result["ok"].GetValue<bool>() && moves == (change is "land" or "moving" or "late_guard" ? 1 : 0)
                     && guards == moves + 1 && (moves == 0 || polls == 1), $"deferred motion {change}: guards={guards} polls={polls} moves={moves} {result}");
             }
             for (int i = 0; i < 2; i++) await Follow("""{"outcome":"done","motion_delta":{"dx":34,"dy":0}}""", true, overlapping: i == 1);
