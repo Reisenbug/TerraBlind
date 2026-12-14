@@ -10923,11 +10923,21 @@ public sealed partial class BehaviorTrial : ModSystem
             if (learning == "upper-crystal")
             {
                 int interrupted = 0, placedInputs = 0;
+                bool trace = Environment.GetEnvironmentVariable("TB_RECORDED_CRYSTAL_TRACE") == "1";
+                bool previousTrace = DiagLog.Trace;
                 void ObserveUse(On_Player.orig_ItemCheck original, Player p)
                 {
                     int anim = p.itemAnimation;
                     bool reserved = p == Main.LocalPlayer && p.controlUseItem && StateSpacePlanner.ReservesItemUse;
                     original(p);
+                    if (trace && p == Main.LocalPlayer)
+                    {
+                        int webs = 0;
+                        for (int x = (int)p.Left.X / 16; x <= ((int)p.Right.X - 1) / 16; x++)
+                            for (int y = (int)p.Top.Y / 16; y <= ((int)p.Bottom.Y - 1) / 16; y++)
+                                if (Main.tile[x, y].HasTile && Main.tile[x, y].TileType == TileID.Cobweb) webs++;
+                        DiagLog.Trc($"[crystal-motion] webs={webs} wet={p.wet} vx={p.velocity.X:0.##} vy={p.velocity.Y:0.##} L={p.controlLeft} R={p.controlRight} J={p.controlJump} item={p.HeldItem.type} anim={p.itemAnimation}");
+                    }
                     if (!reserved || p.itemAnimation <= anim) return;
                     if (p.HeldItem.pick > 0)
                     {
@@ -10949,6 +10959,8 @@ public sealed partial class BehaviorTrial : ModSystem
                     p.inventory[3].SetDefaults(ItemID.Wood);
                     p.inventory[3].stack = 9999;
                     if (Collision.SolidCollision(p.position, p.width, p.height)) throw new Exception("invalid upper crystal start");
+                    DiagLog.Trace = previousTrace || trace;
+                    Console.WriteLine($"UPPER_CRYSTAL_DISPLAY shine={p.HasBuff(BuffID.Shine)} prediction={PathVisSystem.Enabled && PathVisSystem.ShowPlanner}");
                     On_Player.ItemCheck += ObserveUse;
                     return true;
                 });
@@ -10961,7 +10973,7 @@ public sealed partial class BehaviorTrial : ModSystem
                 }
                 finally
                 {
-                    await OnMain(() => { On_Player.ItemCheck -= ObserveUse; return true; });
+                    await OnMain(() => { On_Player.ItemCheck -= ObserveUse; DiagLog.Trace = previousTrace; return true; });
                 }
                 Console.WriteLine($"UPPER_CRYSTAL placement_inputs={placedInputs} pick_conflicts={interrupted}");
                 if (placedInputs == 0 || interrupted != 0) throw new Exception("jump placement reservation failed");
