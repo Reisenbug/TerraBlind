@@ -2613,6 +2613,18 @@ public sealed class ControlTrial : ModSystem
                     sampling = false;
                     long mainBytes = GC.GetAllocatedBytesForCurrentThread() - threadStart;
                     long otherBytes = GC.GetTotalAllocatedBytes(true) - processStart - mainBytes;
+                    if (extended && group.Count > 1)
+                    {
+                        foreach (string name in new[] { "_recent", "_miss", "_visited", "_visitedQ" })
+                        {
+                            var history = new HashSet<object>(System.Collections.Generic.ReferenceEqualityComparer.Instance);
+                            var property = typeof(StateSpacePlanner).GetProperty(name, hidden);
+                            foreach (var bot in group)
+                                runAs(bot, () => Check(property?.GetValue(null) is { } value && history.Add(value),
+                                    $"navigation history {name} missing or shared at slot {bot.whoAmI}"));
+                        }
+                        Console.WriteLine($"HOSTED_HISTORY_ISOLATED bots={group.Count}");
+                    }
                     if (allocations != null) Console.WriteLine($"ALLOCATION_TYPES bots={count} {allocations.Top()}");
                     double[] times = samples.Select(sample => sample.Milliseconds).Order().ToArray();
                     int[] slots = group.Select(bot => bot.whoAmI).Append(Main.myPlayer).ToArray();
