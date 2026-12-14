@@ -773,7 +773,7 @@ public class NativeAgent : ModSystem
         try
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(request.Token);
-            deadline.CancelAfter(TimeSpan.FromSeconds(race.Parallel ? 5 : 2));
+            deadline.CancelAfter(TimeSpan.FromSeconds(5));
             if (race.Parallel)
             {
                 var library = new ScriptLibrary(Path.Combine(Main.SavePath, "TerraBlindAgent", "programs"));
