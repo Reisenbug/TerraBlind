@@ -4911,6 +4911,21 @@ public static partial class AgentTools
             case "nav_to":
                 if (Bool(args, "persistent_follow"))
                     return (await FollowTeammate(token)).ToJsonString(ModelJson);
+                if (Text(args, "mode") == "stand" && !Bool(args, "open_only") && args["collect_target"] is JsonObject resource)
+                {
+                    int tx = Int(resource, "x", -1), ty = Int(resource, "y", -1), type = Int(resource, "type", -1);
+                    JsonObject Ready()
+                    {
+                        var p = Main.LocalPlayer;
+                        if (p.dead || p.suffocating || !WorldGen.InWorld(tx, ty)) return null;
+                        var tile = Main.tile[tx, ty];
+                        return tile.HasUnactuatedTile && tile.TileType == type
+                            && CanCollect(p, tx, ty, MiningTool(p))
+                            ? new JsonObject { ["condition_met"] = true, ["outcome"] = "collect_target_in_reach" } : null;
+                    }
+                    result = await NativeAgent.OnMain(Ready, token) ?? await Navigate(args, token, interruption: Ready);
+                    break;
+                }
                 result = Bool(args, "open_only") ? await NavigateOpenDescent(args, token)
                     : await Navigate(args, token, useTaskArrival: true);
                 break;
@@ -6007,6 +6022,20 @@ public static partial class AgentTools
             DiagLog.Write($"[passing-crystal] decision=collect target=({choice.X},{choice.Y}) stand=({choice.StandX},{choice.StandY}) path_cost={choice.Cost} search_ms={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}");
         return choice;
     }
+
+    internal static Item MiningTool(Player player)
+    {
+        Item pick = null;
+        for (int i = 0; i < 50; i++)
+        {
+            var item = player.inventory[i];
+            if (!item.IsAir && item.pick > (pick?.pick ?? 0)) pick = item;
+        }
+        return pick;
+    }
+
+    internal static bool CanCollect(Player player, int x, int y, Item pick) =>
+        pick != null && Reach.CanMine(player, x, y, pick) && CrystalSight(player.Center, x, y);
 
     internal static bool CrystalSight(Microsoft.Xna.Framework.Vector2 from, int x, int y) => Collision.CanHitLine(from, 1, 1,
         new Microsoft.Xna.Framework.Vector2(x * 16 + 8, y * 16 + 8), 1, 1);

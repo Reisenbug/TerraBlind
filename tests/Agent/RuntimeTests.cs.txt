@@ -4635,6 +4635,22 @@ static class RuntimeTests
             {
                 Game.LocalPlayer.inventory[6] = new Terraria.Item { stack = 1, pick = 50 };
                 Game.tile[12, 34] = new Terraria.Tile { HasUnactuatedTile = true, TileType = 0 };
+                bool moving = false, stoppedForTool = false;
+                Reach.MineTest = (_, x, y) => moving && x == 12 && y == 34;
+                HttpServerSystem.Handler = (path, _) =>
+                {
+                    if (path == "/nav_recede") moving = true;
+                    if (path == "/nav_recede_stop") stoppedForTool = true;
+                    return (200, path == "/nav_recede_done" ? """{"done":false,"nav":true}""" : """{"ok":true}""");
+                };
+                var early = JsonNode.Parse(await Execute(AgentTools.Execute("nav_to", new JsonObject
+                {
+                    ["x"] = 10, ["y"] = 36, ["mode"] = "stand",
+                    ["collect_target"] = new JsonObject { ["x"] = 12, ["y"] = 34, ["type"] = 0 }
+                }, default)));
+                Check(stoppedForTool && early["condition_met"]?.GetValue<bool>() == true
+                    && early["arrival"]?["at_requested_stand"]?.GetValue<bool>() == false,
+                    "collection must end the approach without claiming exact standing: " + early);
                 Reach.MineTest = (player, x, y) =>
                 {
                     Check(player.selectedItem == 6, "mining distance used a different held tool");

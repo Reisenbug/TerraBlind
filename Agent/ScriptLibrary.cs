@@ -810,8 +810,9 @@ public sealed class ScriptLibrary
                       if(!result.done)return handled();
                     }else if(ambient.approach&&(ambient.reachability==='excavation_route_estimate'
                         ||ambient.reachability==='open_route_estimate'&&ambient.kind!=='drop')){
-                      result=tool('nav_to',{x:ambient.approach[0],y:ambient.approach[1],mode:'stand',avoid_pressure_plates:true});
-                      if(!result.done)return handled();
+                      result=tool('nav_to',{x:ambient.approach[0],y:ambient.approach[1],mode:'stand',avoid_pressure_plates:true,
+                        ...(ambient.tile_type!=null?{collect_target:{x:ambient.x,y:ambient.y,type:ambient.tile_type}}:{})});
+                      if(!result.done&&!result.condition_met)return handled();
                     }
                     if(ambient.kind==='chest') result=tool('collect_treasure',{x:ambient.x,y:ambient.y,passing:true});
                     else if(ambient.item_type!=null){

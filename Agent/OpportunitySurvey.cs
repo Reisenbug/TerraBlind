@@ -55,7 +55,7 @@ internal static class OpportunitySurvey
         int budget = MazeWand.FlatTripH(TravelBudget);
         var stands = MazeWand.OpenResourceApproaches(new[] { origin }, budget);
         Dictionary<(int x, int y), (int junction, int cost)> excavated = null;
-        var pick = player.inventory.Where(item => !item.IsAir && item.pick > 0).MaxBy(item => item.pick);
+        var pick = AgentTools.MiningTool(player);
         Dictionary<(int x, int y), (int junction, int cost)> ExcavationStands()
             => excavated ??= MazeWand.ExcavatedResourceApproaches(origin, MazeWand.FlatTripH(TravelBudget * 2), MazeWand.ReadMiningTool());
         int rx = Math.Max(TravelBudget, Main.screenWidth / 32);
@@ -194,8 +194,7 @@ internal static class OpportunitySurvey
             Dictionary<(int x, int y), (int junction, int cost)> field)
         {
             Vector2 targetCenter = new(target.X * 16 + 8, target.Y * 16 + 8);
-            if (!hazard && pick != null && Reach.CanMine(player, target.X, target.Y, pick)
-                && AgentTools.CrystalSight(player.Center, target.X, target.Y)) return (0, origin, true);
+            if (!hazard && AgentTools.CanCollect(player, target.X, target.Y, pick)) return (0, origin, true);
 
             int reachX = Math.Max(0, Player.tileRangeX + (pick?.tileBoost ?? 0));
             int reachY = Math.Max(0, Player.tileRangeY + (pick?.tileBoost ?? 0));
