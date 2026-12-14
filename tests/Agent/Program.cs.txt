@@ -287,15 +287,16 @@ static class Tests
                             await AgentScript.CurrentReactions.Value.Dispatch(tick, token);
                             return """{"done":true}""";
                         case "combat_assess":
-                            return invocation["fields"] != null
-                                ? ticks == 0 ? """{"rail_boost_targets":[{"x":30,"y":60,"direction":1,"run_start_x":28,"run_end_x":34}]}"""
+                            Check(invocation["fields"]?[0]?.ToString() == "follow_travel", "use one follow snapshot");
+                            var snapshot = JsonNode.Parse(ticks == 0 ? """{"rail_boost_targets":[{"x":30,"y":60,"direction":1,"run_start_x":28,"run_end_x":34}]}"""
                                     : scenario == "stale" ? """{"rail_boost_targets":[{"x":37,"y":60,"direction":1,"run_start_x":36,"run_end_x":39}]}"""
-                                    : """{"rail_boost_targets":[{"x":31,"y":60,"direction":1,"run_start_x":28,"run_end_x":34}]}"""
-                                : """{"player":{"hp":100}}""";
-                        case "get_state":
-                            return scenario == "arrived" && ticks > 0 ? """{"teammate":{"id":1,"dx":10,"dy":0,"within_follow_range":true}}"""
-                                : """{"teammate":{"id":1,"dx":224,"dy":0}}""";
+                                    : """{"rail_boost_targets":[{"x":31,"y":60,"direction":1,"run_start_x":28,"run_end_x":34}]}""");
+                            snapshot["teammate"] = JsonNode.Parse(scenario == "arrived" && ticks > 0
+                                ? """{"id":1,"dx":10,"dy":0,"within_follow_range":true}""" : """{"id":1,"dx":224,"dy":0}""");
+                            snapshot["running"] = new JsonObject { ["max_run_speed"] = 3 };
+                            return new JsonObject { ["follow_travel"] = snapshot }.ToJsonString();
                         case "jev_judge":
+                            Check(invocation["state"]?["running"]?["max_run_speed"]?.ToString() == "3", "missing running speed");
                             if (++requests == 1) return """{"status":"pending"}""";
                             return new JsonObject { ["status"] = "ready", ["request_id"] = 1,
                                 ["input_state"] = JsonNode.Parse("""{"rail":{"x":30,"y":60,"direction":1,"run_start_x":28,"run_end_x":34}}"""),

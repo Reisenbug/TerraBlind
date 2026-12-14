@@ -3827,6 +3827,7 @@ public static partial class AgentTools
                                 "player" => CombatPlayer(player),
                                 "cover_candidates" => CoverCandidates(player),
                                 "rail_boost_targets" => RailBoostTargets(player),
+                                "follow_travel" => FollowTravel(player, radius),
                                 _ => throw new ArgumentException("未知combat_assess字段：" + field)
                             };
                         return observation;
@@ -6989,6 +6990,29 @@ public static partial class AgentTools
                         ["line_or_reach_passed"] = FightCoordinator.CanHitTarget(p, entry.item, n.Center, n.width / 2f) };
                     }).ToArray())
             }).ToArray()) };
+    }
+
+    static JsonObject FollowTravel(Player player, int radius)
+    {
+        var teammate = TeammateState();
+        var snapshot = new JsonObject { ["teammate"] = teammate, ["tick"] = Main.GameUpdateCount };
+        if (teammate == null || Bool(teammate, "within_follow_range")) return snapshot;
+        var anchors = RailBoostTargets(player);
+        snapshot["rail_boost_targets"] = anchors;
+        if (anchors.Count == 0) return snapshot;
+        var scene = CombatAssessment(radius);
+        foreach (var field in new[] { "player", "rail_routes", "fall_forecast", "targets", "projectiles" })
+        {
+            var value = scene[field];
+            scene.Remove(field);
+            snapshot[field] = value;
+        }
+        snapshot["running"] = new JsonObject {
+            ["max_run_speed"] = player.maxRunSpeed, ["acc_run_speed"] = player.accRunSpeed,
+            ["acceleration"] = player.runAcceleration, ["slowdown"] = player.runSlowdown,
+            ["interaction_range_tiles"] = new JsonArray(Player.tileRangeX, Player.tileRangeY)
+        };
+        return snapshot;
     }
 
     internal static JsonArray RailBoostTargets(Player player)
