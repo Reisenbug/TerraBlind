@@ -772,6 +772,7 @@ static class CodexTests
         var state = JsonNode.Parse("""
             {"player":{"hp":100,"max_hp":100,"pos":{"x":10,"y":20}},
              "inventory_slots":[{"slot":0,"type":331,"stack":2,"name":"Spore"},{"slot":3,"type":9,"stack":20}],
+             "ammo_slots":{"0":{"type":40,"stack":10}},"coin_slots":{"3":{"type":71,"stack":1}},
              "combat":{"active":false,"session":0,"outcome":"idle","tick":1,"self":{"x":10}},
              "terrain":{"tick":1,"legend":"stable legend","rows":[".#"],"trap_tiles":[]},
              "town_npcs":[{"who":1,"name":"Guide","pos":{"x":10,"y":20}}],
@@ -783,6 +784,8 @@ static class CodexTests
             "automatic inventory snapshot was not keyed by actual slot");
         var accumulated = first["state"].AsObject().DeepClone().AsObject();
         state["inventory_slots"][0]["stack"] = 3;
+        state["ammo_slots"]["0"]["stack"] = 9;
+        state["coin_slots"].AsObject().Remove("3");
         state["inventory_slots"].AsArray().RemoveAt(1);
         state["player"]["pos"]["x"] = 12;
         state["combat"]["tick"] = 2; state["combat"]["self"]["x"] = 12;
@@ -793,6 +796,9 @@ static class CodexTests
         state["script_workflows"].AsObject().Remove("path/a");
         var patch = context.Capture(state);
         Check(patch["state"]["inventory_slots"]["0"].AsObject().Count == 1
+            && patch["state"]["ammo_slots"]["0"].AsObject().Count == 1
+            && patch["state"]["ammo_slots"]["0"]["stack"].GetValue<int>() == 9
+            && patch["removed"].AsArray().Any(path => path.ToString() == "/coin_slots/3")
             && patch["state"]["inventory_slots"]["0"]["stack"].GetValue<int>() == 3
             && patch["removed"].AsArray().Any(path => path.ToString() == "/inventory_slots/3")
             && patch["removed"].AsArray().Any(path => path.ToString() == "/script_workflows/path~1a"),

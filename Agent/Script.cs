@@ -497,7 +497,7 @@ public static class AgentScript
         + "顶层可直接提交task_plan。留出可立即执行的首节点，宿主会启动就绪脚本，后续调查与准备可以同时进行。action_query读取动作证据，script_program读取或修改技能源码。terrain_map默认返回现场图片；分析较大片地形时用format:'grid'一次获取坐标网格，精确施工再查所需方块。\n"
         + system
         + "\n同步JS函数体内tool直接返回对象。return只报告结果，不能启动动作。跨段用稳定workflow和step保存已核验的独立效果，uncertain先查实再重试。只返回决策字段，完整证据按report_id查script_report。重复观察用get_state({fields:[...]})。game_api({names:['run_script']})可查完整运行手册。"
-        + "\nfields填状态字段如['player','inventory_slots','permanent_max_health']，工具名不能作字段。纯咨询直接依据观察回复，不为汇报伪造任务验收条件。"
+        + "\n优先使用随附现场和增量，ammo_slots、coin_slots按各栏0..3索引非空槽。仅缺失或需刷新时查get_state，fields填状态字段如['player','inventory_slots','permanent_max_health']，工具名不能作字段。纯咨询直接依据观察回复，不为汇报伪造任务验收条件。"
         + "\n活跃/goal的task_plan使用mode:'dag'，每段写可执行script和真实验收条件，depends_on只列真正前置。行动中安排后继和on_failure，并列目标可独立推进。遇阻按现场换方案，保留已完成进度；task_plan_patch带expected_revision和reason。采集在step外按实际库存补差，核验真实结果。"
         + "\naction_start取得handle，已知后继用action_queue，需后台审阅用decision_point带continue_action和证据，期间继续行动。可恢复失败返回{status:'yield',continue_after:原失败句柄}，on_failure修复后恢复该句柄，续跑先查现场。"
         + "\n立即跟随用follow_teammate，临时离队后恢复。持续反应用task_policy，先get并保留safety_reactions，用on(kind,handler,{append:true})追加处理；持续观察用keep_alive:true和tick。player_message只在已处理时返回{handled:true}。watch订阅现场事件，jev_judge后台选动作，执行前复核现场。低血量是可读事件，当前动作继续。"

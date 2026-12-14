@@ -2831,6 +2831,20 @@ public static partial class AgentTools
         if (selected?.Contains("teammate_demonstration") == true) state["teammate_demonstration"] = TeammateDemonstrationState();
         if (Includes("combat")) state["combat"] = PvpDuel.Report();
         if (Includes("inventory_slots")) state["inventory_slots"] = PvpInventory.Snapshot();
+        JsonObject StorageSlots(int start)
+        {
+            var slots = new JsonObject();
+            for (int slot = 0; slot < 4 && start + slot < healthPlayer.inventory.Length; slot++)
+            {
+                var item = healthPlayer.inventory[start + slot];
+                if (item == null || item.IsAir) continue;
+                slots[slot.ToString()] = new JsonObject { ["type"] = item.type, ["prefix"] = item.prefix,
+                    ["stack"] = item.stack, ["name"] = item.Name };
+            }
+            return slots;
+        }
+        if (Includes("ammo_slots")) state["ammo_slots"] = StorageSlots(54);
+        if (Includes("coin_slots")) state["coin_slots"] = StorageSlots(50);
         if (selected?.Contains("inventory_counts") == true)
             state["inventory_counts"] = new JsonObject(healthPlayer.inventory.Take(58)
                 .Where((item, slot) => (slot < 50 || slot >= 54) && !item.IsAir && item.stack > 0)
