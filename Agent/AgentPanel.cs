@@ -1072,6 +1072,9 @@ public sealed class AgentPanel : ModSystem
         static readonly Color FocusBorder = new(112, 191, 170);
         bool focused;
         string draft = "";
+        string measuredDraft, visibleDraft;
+        float measuredWidth;
+        object measuredFont;
         public new string Text => draft;
         public override void LeftMouseDown(UIMouseEvent evt)
         {
@@ -1090,21 +1093,38 @@ public sealed class AgentPanel : ModSystem
             Main.CurrentInputTextTakerOverride = null;
             PlayerInput.WritingText = false;
         }
-        public new void SetText(string value) => draft = value;
+        public new void SetText(string value)
+        {
+            const int limit = 3900;
+            if (value.Length > limit)
+            {
+                int[] starts = StringInfo.ParseCombiningCharacters(value);
+                int index = Array.BinarySearch(starts, limit);
+                value = value[..starts[index >= 0 ? index : ~index - 1]];
+            }
+            draft = value;
+        }
 
         string VisibleText()
         {
             if (draft.Length == 0) return T("Message…", "发消息……");
             var font = FontAssets.MouseText.Value;
             float width = Math.Max(0, GetInnerDimensions().Width - 6);
-            int start = Math.Max(0, draft.Length - 128);
-            while (start < draft.Length)
+            if (measuredDraft == draft && measuredWidth == width && measuredFont == font) return visibleDraft;
+            measuredDraft = draft;
+            measuredWidth = width;
+            measuredFont = font;
+            string line = draft.Replace('\r', ' ').Replace('\n', ' ');
+            if (font.MeasureString(line).X * .83f <= width) return visibleDraft = line;
+            int[] starts = StringInfo.ParseCombiningCharacters(line);
+            int low = 1, high = starts.Length;
+            while (low < high)
             {
-                string display = (start == 0 ? "" : "…") + draft[start..];
-                if (font.MeasureString(display).X * .83f <= width) return display;
-                start += char.IsHighSurrogate(draft[start]) ? 2 : 1;
+                int mid = (low + high) / 2;
+                if (font.MeasureString("…" + line[starts[mid]..]).X * .83f <= width) high = mid;
+                else low = mid + 1;
             }
-            return "…";
+            return visibleDraft = low < starts.Length ? "…" + line[starts[low]..] : "";
         }
 
         public override void Update(GameTime time)
@@ -1125,15 +1145,15 @@ public sealed class AgentPanel : ModSystem
                 Main.CurrentInputTextTakerOverride = this;
                 PlayerInput.WritingText = true;
                 Main.instance.HandleIME();
-                draft = Main.GetInputText(draft);
-                if (draft.Length > 3900) draft = draft[..3900];
+                SetText(Main.GetInputText(draft));
                 if (Main.inputTextEscape) { Main.inputTextEscape = false; Unfocus(); }
                 else if (Main.inputTextEnter) { Main.inputTextEnter = false; send(); }
             }
             BackgroundColor = Field;
             BorderColor = focused ? FocusBorder : FieldBorder;
             TextColor = draft.Length == 0 ? new Color(155, 177, 203) : Color.White;
-            base.SetText(VisibleText());
+            string display = VisibleText();
+            if (base.Text != display) base.SetText(display);
             base.DrawSelf(batch);
         }
     }

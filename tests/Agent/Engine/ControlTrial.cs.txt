@@ -4266,6 +4266,20 @@ public sealed class ControlTrial : ModSystem
                         "chat wrapping inserted or lost text, or exceeded the row width: " + culture);
                     Check(Terraria.Localization.Language.GetTextValue("Mods.TerraBlind.AgentPanel.More") == detail,
                         "detail button localization missing: " + culture);
+                    var composer = (Terraria.UI.UIElement)Read("draft");
+                    var setDraft = composer.GetType().GetMethod("SetText", System.Reflection.BindingFlags.Instance
+                        | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.DeclaredOnly);
+                    var visible = composer.GetType().GetMethod("VisibleText", fields);
+                    var longText = text + "\n" + string.Concat(Enumerable.Repeat("a\u0301", 4));
+                    setDraft.Invoke(composer, new object[] { longText });
+                    string shown = (string)visible.Invoke(composer, null);
+                    Check(shown.StartsWith("…") && shown.EndsWith("a\u0301") && !shown.Contains('\n')
+                        && Terraria.GameContent.FontAssets.MouseText.Value.MeasureString(shown).X * .83f <= composer.GetInnerDimensions().Width - 6,
+                        "draft preview overflowed or split text: " + culture);
+                    setDraft.Invoke(composer, new object[] { new string('a', 3899) + "😀" });
+                    Check(((string)composer.GetType().GetField("draft", fields).GetValue(composer)).Length == 3899,
+                        "draft cut a surrogate pair at the message limit");
+                    setDraft.Invoke(composer, new object[] { "" });
                     Console.WriteLine($"HOSTED_CHAT_LOCALE_PASS culture={culture} rows={lines.Length} intact=true");
                 }
             }
