@@ -2463,6 +2463,41 @@ public sealed class ControlTrial : ModSystem
         using var navHook = extended ? new MonoMod.RuntimeDetour.Hook(typeof(RecedingNav).GetMethod("TickInner", hidden),
             (Action<Action>)MeasureNav) : null;
         int mainThread = Environment.CurrentManagedThreadId;
+        void ReportStage(string name, long start, double cpu)
+        {
+            double elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            if (sampling && elapsed > 5)
+                Console.WriteLine($"SLOW_NAV_STAGE tick={Main.GameUpdateCount} main={Environment.CurrentManagedThreadId == mainThread} stage={name} ms={elapsed:0.###} cpu_ms={cpuTime()-cpu:0.###}");
+        }
+        JsonObject MeasureCapture(Func<Player, Rectangle, bool, JsonObject> original, Player player, Rectangle area, bool navigation)
+        {
+            double cpu = cpuTime();
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            var result = original(player, area, navigation);
+            ReportStage("capture", start, cpu);
+            return result;
+        }
+        string MeasureRun(Func<string, string> original, string name)
+        {
+            double cpu = cpuTime();
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            var result = original(name);
+            ReportStage("run_file", start, cpu);
+            return result;
+        }
+        void MeasureEvent(Action<Ev, string> original, Ev category, string line)
+        {
+            double cpu = cpuTime();
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            original(category, line);
+            ReportStage("event", start, cpu);
+        }
+        using var captureHook = extended ? new MonoMod.RuntimeDetour.Hook(typeof(VanillaFrame).GetMethod("Capture"),
+            (Func<Func<Player, Rectangle, bool, JsonObject>, Player, Rectangle, bool, JsonObject>)MeasureCapture) : null;
+        using var runHook = extended ? new MonoMod.RuntimeDetour.Hook(typeof(DiagLog).GetMethod("StartRun"),
+            (Func<Func<string, string>, string, string>)MeasureRun) : null;
+        using var eventHook = extended ? new MonoMod.RuntimeDetour.Hook(typeof(TerraBlind.EventLog).GetMethod("W"),
+            (Action<Action<Ev, string>, Ev, string>)MeasureEvent) : null;
         void MeasureLog(Action<string> original, string line)
         {
             long start = System.Diagnostics.Stopwatch.GetTimestamp();
