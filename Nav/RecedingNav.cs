@@ -954,7 +954,6 @@ namespace TerraBlind
                 }
             }
 
-            if (!StateSpacePlanner.ExecRunning && AgentTools.YieldFollowLanding(p)) return;
             if (LegacyMovementLookahead.DirectClimbPending)
             {
                 if (LegacyMovementLookahead.Computing) return;
@@ -1076,6 +1075,7 @@ namespace TerraBlind
                 }
             }
             if (p.velocity.Y != 0f) return;                   // wait until landed + settled
+            if (AgentTools.YieldFollowLanding(p)) return;
             var prepared = LegacyMovementLookahead.Take(p, _goalWx, _goalWy);
             if (StateSpacePlanner.ExecRunning && prepared == null) return;
 
