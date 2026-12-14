@@ -6409,21 +6409,6 @@ public static partial class AgentTools
             {
                 var result = await Navigate(new JsonObject { ["x"] = goal.X, ["y"] = goal.Y,
                     ["follow_teammate"] = true }, token);
-                if (Text(result, "outcome") == "no_progress" && !Bool(result, "done"))
-                {
-                    var anchor = await NativeAgent.OnMain(() => FollowTarget() is { } target
-                        && Predicates.CanStand(target.X, target.Y) ? ((int X, int Y)?)target : null, token);
-                    if (anchor is { } stand)
-                    {
-                        DiagLog.Write($"[follow-recovery] reason={result["reason"]} leader_stand={stand}");
-                        var approach = await Navigate(new JsonObject { ["x"] = stand.X, ["y"] = stand.Y, ["mode"] = "stand" },
-                            token, interruption: () => FollowTarget() != stand || Reach.CanInteract(Main.LocalPlayer, stand.X, stand.Y)
-                                ? new JsonObject { ["condition_met"] = true } : null);
-                        if (Bool(approach, "done") || Bool(approach, "condition_met")) continue;
-                        approach["previous_failure"] = result;
-                        return approach;
-                    }
-                }
                 if (!Bool(result, "done") && Text(result, "error") is not ("teammate_trail_unavailable" or "teammate_moved"))
                     return result;
             }

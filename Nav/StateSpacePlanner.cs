@@ -1102,7 +1102,7 @@ namespace TerraBlind
                 }
             }
 
-            if (!anyProgress && !ctx.Coarse && ctx.DistField != null)
+            if (!anyProgress && ctx.DistField != null)
             {
                 foreach (int side in new[] { -1, 1 })
                 {
