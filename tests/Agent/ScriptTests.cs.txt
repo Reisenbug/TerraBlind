@@ -4562,7 +4562,7 @@ static class ScriptTests
             var collectedCrystals = await AgentScript.Run(collectCrystalCode, 30, (_, _) => { }, CrystalTool, _ => Task.CompletedTask, default, new ScriptProgress(), programs: library.Callable());
             Check(collectedCrystals["value"]?["status"]?.ToString() == "target_met" && health == 220
                 && uses == 6 && crystalCollections == 3 && crystalRouteCounts.SequenceEqual(new[] { 3, 2, 1 }),
-                "crystal skill failed to plan for the remaining crystals while collecting and using one at a time");
+                $"crystal skill failed to plan for the remaining crystals while collecting and using one at a time: hp={health} uses={uses} counts={string.Join(',', crystalRouteCounts)} result={collectedCrystals}");
             health = 200; crystalSourceAvailable = false;
             var unavailableCrystal = await AgentScript.Run(collectCrystalCode, 30, (_, _) => { }, CrystalTool, _ => Task.CompletedTask, default, new ScriptProgress(), programs: library.Callable());
             Check(unavailableCrystal["value"]?["collection"]?["outcome"]?.ToString() == "source_unavailable"
