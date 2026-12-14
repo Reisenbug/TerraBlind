@@ -2347,7 +2347,7 @@ namespace TerraBlind
             var frames = new List<PhysicsSimulator.ControlInput>();
             bool everAirborne = false;
             float startPx = s.Px;
-            int lastChange = 0;
+            int unchanged = 0;
             for (int f = 0; f < frameLimit; f++)
             {
                 int steer = dir;
@@ -2364,13 +2364,8 @@ namespace TerraBlind
                 {
                     Right = steer > 0, Left = steer < 0, Jump = f < hold,
                 };
-                float prevPx = s.Px;
                 var previous = s;
                 s = PhysicsSimulator.Step(s, input, ph);
-                if (previous.Px != s.Px || previous.Py != s.Py || previous.Vx != s.Vx || previous.Vy != s.Vy
-                    || previous.Grounded != s.Grounded || previous.WasWet != s.WasWet
-                    || previous.JumpFramesLeft != s.JumpFramesLeft || previous.JumpHStart != s.JumpHStart)
-                    lastChange = f + 1;
                 input.Px = s.Px; input.Py = s.Py; input.Vx = s.Vx; input.Vy = s.Vy;
                 frames.Add(input);
                 if (!s.Grounded) everAirborne = true;
@@ -2397,11 +2392,17 @@ namespace TerraBlind
                     // 走满一个完整步幅再结束,不是 24px。24px 时边死在加速斜坡里(0.08/帧,要 37 帧才到 maxRun),
                     // 于是每条走路边平均 ~1px/帧,看起来比跳慢得多,A* 在平地上就一路跳。步幅取一次跳的射程,两者才可比。
                     if (footSupported && MathF.Abs(s.Px - startPx) >= WalkStridePx) break;
-                    if (footSupported && MathF.Abs(s.Px - prevPx) < 0.05f && f >= 2) break; // wall: not advancing
+                    if (footSupported && MathF.Abs(s.Px - previous.Px) < 0.05f && f >= 2) break; // wall: not advancing
                 }
+                // Once jump is released the same state produces the same steering and physics step.
+                if (!input.Jump && previous.Px == s.Px && previous.Py == s.Py && previous.Vx == s.Vx && previous.Vy == s.Vy
+                    && previous.Grounded == s.Grounded && previous.WasWet == s.WasWet
+                    && previous.JumpFramesLeft == s.JumpFramesLeft && previous.JumpHStart == s.JumpHStart)
+                {
+                    if (++unchanged >= FreezeTailKeep - 1) break;
+                }
+                else unchanged = 0;
             }
-            if (frames.Count == MaxSegFrames && MazeWand.OnMainThread)
-                DiagLog.Write($"[segment-limit] from={StandCell(cur.Px, cur.Py)} dir={dir} hold={hold} changed={lastChange} end={StandCell(s.Px,s.Py)} v=({s.Vx},{s.Vy}) wet={s.WasWet} ground={s.Grounded}");
             if (frames.Count == 0)
             {
                 if (SegDiag) SegLog($"[ss-seg] dir={dir} hold={hold} NULL: 一帧都没有");
