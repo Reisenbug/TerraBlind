@@ -147,8 +147,18 @@ public sealed class ActionTasks
             if (entry?.Status != "failed") return null;
             if (entry.Tool is "nav_to" or "gather") return Snapshot(entry);
             if (entry.Tool != "run_script" || entry.Result is not JsonObject receipt || receipt["failure"] is not JsonObject failure
-                || failure["tool"]?.ToString() != "nav_to" || failure["args"] is not JsonObject args
+                || failure["args"] is not JsonObject args
                 || failure["evidence"] is not JsonObject evidence || evidence["executed"]?.ToString() == "false") return null;
+            if (failure["tool"]?.ToString() == "gather")
+            {
+                if (evidence["outcome"]?.ToString() != "navigation_no_progress"
+                    || evidence["last_result"]?["result"]?["navigation"] is not JsonObject route
+                    || route["executed"]?.ToString() == "false"
+                    || route["arrival"]?["target"] is not JsonObject stand) return null;
+                args = stand;
+                evidence = route;
+            }
+            else if (failure["tool"]?.ToString() != "nav_to") return null;
             var approach = Snapshot(entry);
             approach["tool"] = "nav_to";
             approach["args"] = args.DeepClone();

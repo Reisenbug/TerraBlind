@@ -399,6 +399,20 @@ static class ActionTests
                 && approach["args"]["x"].GetValue<int>() == 20 && approach["result"]["outcome"].ToString() == "no_progress"
                 : approach == null, "idle recovery lost the nested failure or acted on a route that never ran");
         }
+        var gather = JsonNode.Parse("""
+            {"ok":false,"failure":{"tool":"gather","args":{"targets":[]},"evidence":{"outcome":"navigation_no_progress",
+             "last_result":{"candidate":{"x":2376,"y":419},"result":{"navigation":{"outcome":"no_progress",
+             "arrival":{"target":{"x":2373,"y":420}}}}}}}}
+            """);
+        var wrapped = new ActionTasks((_, _, _) => Task.FromResult(gather.ToJsonString()),
+            _ => Task.FromResult(new JsonObject()), _ => Task.CompletedTask);
+        string script = wrapped.Start("run_script", new JsonObject(), default)["handle"].ToString();
+        while ((await wrapped.Query(script, 100, default))["status"].ToString() == "running") { }
+        var route = wrapped.LastFailedApproach();
+        Check(route?["tool"]?.ToString() == "nav_to" && route["args"]["x"].GetValue<int>() == 2373
+            && route["args"]["y"].GetValue<int>() == 420 && route["result"]["outcome"].ToString() == "no_progress"
+            && (await wrapped.Query(script, 0, default))["tool"].ToString() == "run_script",
+            "nested gathering lost the actual approach stand or exposed the script as a retryable gather");
         var reviewed = new ActionTasks((tool, _, _) => Task.FromResult(tool == "nav_to"
                 ? "{\"done\":false,\"outcome\":\"no_progress\"}"
                 : "{\"ok\":true,\"input_effects\":false,\"value\":{\"status\":\"review_queued\"}}"),
