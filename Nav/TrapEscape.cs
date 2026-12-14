@@ -37,7 +37,6 @@ namespace TerraBlind
             public (int x, int y) _reqTo;
             public int _reqH;
             public int _reqTH;
-            public int _floodPick;
         }
 
         static readonly HostedAgentState<ActorState> actorStates = new();
@@ -280,34 +279,52 @@ namespace TerraBlind
         // 到 Build/Pillar 格),泛洪一个都不收,于是报"可达区 1 格,整片都不比现在好",
         // A* 直接不搜。两套判据对同一个坑给出相反的答案,人就在 1101↔1102 之间来回摆。
         // 改成也收 Build(铺一块平台就站得住):那正是 A* 自己能走的边,给它当目标不会白烧。
-        static HashSet<(int x, int y)> Flood(int sx, int sy)
+        static List<(int x, int y)> Flood(int sx, int sy)
         {
-            // 镐力取一次就够。逐格问会把泛洪拖慢好几倍,而一次泛洪期间背包不会变
-            _floodPick = MazeWand.BestPickPower();
-            var seen = new HashSet<(int x, int y)> { (sx, sy) };
-            var q = new Queue<(int x, int y)>();
-            q.Enqueue((sx, sy));
-            while (q.Count > 0 && seen.Count < MaxRegion)
+            int pick = MazeWand.BestPickPower();
+            var cells = new Dictionary<(int, int), (Cell kind, bool tested)>(MaxRegion);
+            var seen = new List<(int x, int y)>(MaxRegion) { (sx, sy) };
+            cells[(sx, sy)] = (CellKind.Of(sx, sy), true);
+
+            // 【收 Build 不收 Pillar】。Build 是"旁边锚得住,铺一块平台就站得上",那是坑壁边上
+            // 实实在在的落脚点;Pillar 是"四周没锚点,只能从底下砌塔上来"。空中每一格都算 Pillar,
+            // 收了它泛洪会顺着天空铺到 MaxRegion,挑出一个几十格外的目标,又回到白烧预算。
+            //
+            // 【Solid 里挖得动的也收】。A* 自己是会挖的(DigThroughWall/DigDown/DigUp 都在它的边生成里),
+            // 可挑目标这一步原来只认"不动地形就能站"的格。人卡在黑曜石坑里,出去的唯一办法是挖穿墙,
+            // 泛洪里没有这条边,于是铺满 3000 格上限全在坑内绕,报"整片都不比现在好",A* 连搜都不搜。
+            // 现场:(1040,953) 一带 H 全在 2064~2186,五次 escape 全是这句。
+            // 挖不动的(黑曜石/蜂巢)照旧不收。那是物理不可能,不是贵
+            Cell Visit(int x, int y, bool landingOnly = false)
             {
-                var (x, y) = q.Dequeue();
+                if (!cells.TryGetValue((x, y), out var entry))
+                    entry = (CellKind.Of(x, y), false);
+                if (entry.tested) return entry.kind;
+                if (!landingOnly || entry.kind == Cell.Stand)
+                {
+                    entry.tested = true;
+                    if (entry.kind is Cell.Stand or Cell.Build || entry.kind == Cell.Solid && DigTable.MineableWith(x, y, pick))
+                        seen.Add((x, y));
+                }
+                cells[(x, y)] = entry;
+                return entry.kind;
+            }
+
+            for (int head = 0; head < seen.Count && seen.Count < MaxRegion; head++)
+            {
+                var (x, y) = seen[head];
                 // 横走:同高、上一阶、下一阶
                 for (int dx = -1; dx <= 1; dx += 2)
                     for (int dy = -1; dy <= 1; dy++)
-                        Push(seen, q, x + dx, y + dy);
+                        Visit(x + dx, y + dy);
                 // 跳:正上方 JumpReach 格内,中途不能有挡的
                 for (int d = 1; d <= JumpUp; d++)
-                {
-                    if (!CellKind.Passable(x, y - d)) break;
-                    Push(seen, q, x, y - d);
-                }
+                    if (Visit(x, y - d) == Cell.Lava) break;
                 // 掉:正下方一直到落地。【这一条必须用 Stands】
                 // 掉是被动的,人停在真有地的那行;用 CanStandAfterBuild 的话正下方第一格空气
                 // 就算"到了",等于原地悬空,再也找不到底
                 for (int d = 1; d <= FallDown; d++)
-                {
-                    if (CellKind.Of(x, y + d) == Cell.Solid) break;
-                    if (CellKind.Stands(x, y + d)) { Push(seen, q, x, y + d); break; }
-                }
+                    if (Visit(x, y + d, landingOnly: true) is Cell.Solid or Cell.Stand) break;
             }
             return seen;
         }
@@ -315,30 +332,5 @@ namespace TerraBlind
         const int MaxRegion = 3000;   // 泛洪上限。坑再大也就这么大,超了说明本来就不是"坑"
         const int JumpUp = 6;         // 和 MazeWand.JumpReach 一致
         const int FallDown = 30;
-
-        // 【收 Build 不收 Pillar】。Build 是"旁边锚得住,铺一块平台就站得上",那是坑壁边上
-        // 实实在在的落脚点;Pillar 是"四周没锚点,只能从底下砌塔上来"。空中每一格都算 Pillar,
-        // 收了它泛洪会顺着天空铺到 MaxRegion,挑出一个几十格外的目标,又回到白烧预算。
-        //
-        // 【Solid 里挖得动的也收】。A* 自己是会挖的(DigThroughWall/DigDown/DigUp 都在它的边生成里),
-        // 可挑目标这一步原来只认"不动地形就能站"的格。人卡在黑曜石坑里,出去的唯一办法是挖穿墙,
-        // 泛洪里没有这条边,于是铺满 3000 格上限全在坑内绕,报"整片都不比现在好",A* 连搜都不搜。
-        // 现场:(1040,953) 一带 H 全在 2064~2186,五次 escape 全是这句。
-        // 挖不动的(黑曜石/蜂巢)照旧不收。那是物理不可能,不是贵
-        static bool FloodOk(int x, int y)
-        {
-            var k = CellKind.Of(x, y);
-            if (k == Cell.Stand || k == Cell.Build) return true;
-            if (k != Cell.Solid) return false;
-            return DigTable.MineableWith(x, y, _floodPick);
-        }
-        static ref int _floodPick => ref BotState._floodPick;
-
-        static void Push(HashSet<(int x, int y)> seen, Queue<(int x, int y)> q, int x, int y)
-        {
-            if (!FloodOk(x, y)) return;
-            if (!seen.Add((x, y))) return;
-            q.Enqueue((x, y));
-        }
     }
 }
