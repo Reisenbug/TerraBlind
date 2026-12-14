@@ -3171,7 +3171,7 @@ public sealed class ControlTrial : ModSystem
             "rail boost or continued following was not observed: " + report);
     }
 
-    async Task CheckFollowDefense(Player human, Player bot)
+    async Task CheckFollowDefense(Player human, Player bot, bool multiple = false)
     {
         var asBot = typeof(HostedBot).GetMethod("RunAsActor",
             System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic, null,
@@ -3223,10 +3223,21 @@ public sealed class ControlTrial : ModSystem
             int hp = human.statLife;
             human.Hurt(PlayerDeathReason.ByNPC(attacker.whoAmI), 12, 0, dodgeable: false);
             Check(human.statLife < hp, "human did not receive the native NPC hit");
+            if (multiple)
+            {
+                var distant = Spawn(400);
+                human.immune = false;
+                human.immuneTime = 0;
+                hp = human.statLife;
+                human.Hurt(PlayerDeathReason.ByNPC(distant.whoAmI), 10, 0, dodgeable: false);
+                Check(human.statLife < hp, "second teammate hit did not register");
+                Console.WriteLine($"HOSTED_TWO_HITS near={attacker.whoAmI} far={distant.whoAmI} hp={human.statLife}");
+            }
             return (Attacker: attacker, Bystander: bystander);
         });
         var state = await BotTool("get_state", new() { ["fields"] = new JsonArray("teammate", "last_damage") });
-        Check(state["teammate"]?["recent_hit"]?["npc_index"]?.GetValue<int>() == enemies.Attacker.whoAmI
+        Console.WriteLine($"HOSTED_DEFENSE_EVIDENCE hit={state["teammate"]?["recent_hit"]}");
+        Check((multiple || state["teammate"]?["recent_hit"]?["npc_index"]?.GetValue<int>() == enemies.Attacker.whoAmI)
             && state["last_damage"] == null, "human hit evidence was missing or attributed to the bot");
         for (int frame = 0; frame < 90 && enemies.Attacker.life == 300 && enemies.Bystander.life == 300; frame++)
             await DelayFrames(1);
@@ -3606,6 +3617,11 @@ public sealed class ControlTrial : ModSystem
             return (first, second, owner);
         });
         await DelayFrames(3);
+        if (Environment.GetEnvironmentVariable("TB_HOSTED_MULTI_DEFENSE") == "1")
+        {
+            await CheckFollowDefense(human, a, multiple: true);
+            return;
+        }
         Task<bool> Order(Player player, string text) => OnMain(() =>
         {
             string id = $"#{player.whoAmI}";
