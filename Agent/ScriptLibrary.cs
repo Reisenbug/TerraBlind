@@ -143,7 +143,7 @@ public sealed class ScriptLibrary
                   last_use:Object.fromEntries(Object.keys(options).filter(k=>outcomes[k]).map(k=>[k,outcomes[k]])),
                   threats:scene.targets.map(t=>({x:t.x,y:t.y,damage:t.contact_damage})),projectiles:scene.projectiles},
                 questions:{movement:{type:'choice',criteria,
-                  instructions:'Catch up quickly and safely. Compare each move to continuing the current route for the same duration. current_route is live ordinary travel. Experience rates in px/tick include overhead. Positive closing means gaining on the moving leader, negative means falling behind even if approach toward their old position is positive. Compare the rates, terrain ahead, damage and distance to the leader. A move interrupts steering for its duration. Prefer follow unless a move offers an actual advantage here (including clearing an obstacle) or safe practice was requested. Respect skill prerequisites.'}}});
+                  instructions:'Catch up quickly and safely. Compare each move with continuing current_route for its duration. Experience rates in px/tick include overhead. Positive closing means gaining on the moving leader, negative means falling behind. same_profile compares terrain transitions ahead, not obstacle distances. Do not infer local speed from different terrain. Consider a safe move when the route is struggling and its measured trajectory clears the obstruction. Account for damage, loss of steering and skill prerequisites.'}}});
               if(decision.in_flight)reviewed=null;
               if(decision.status!=='ready'||decision.request_id===lastMove)return;
               lastMove=decision.request_id;
@@ -2596,8 +2596,10 @@ public sealed class ScriptLibrary
                 System.Text.Encoding.UTF8.GetBytes(variant.ToJsonString())));
         static double Number(JsonNode n) => n?.GetValue<double>() ?? 0;
         var entry = travel["entry"];
-        static string Tiles(JsonNode scene) => string.Join("/", scene["ahead"].AsArray().Select(r => r.ToString()));
+        static string Tiles(JsonNode scene) => string.Join("/", scene["ahead"].AsArray().Select(r => r.ToString().Replace('*', '.')));
+        static string Profile(string rows) => new(rows.Where((c, i) => i == 0 || c != rows[i - 1]).ToArray());
         var tiles = entry == null ? "" : Tiles(entry);
+        var profile = Profile(tiles);
         double Distance(JsonNode sample)
         {
             var prior = sample["entry"];
@@ -2637,14 +2639,17 @@ public sealed class ScriptLibrary
             foreach (var (id, variant) in variants)
             {
                 var key = Key(variant);
-                var near = history.Reverse().Where(r => r["key"].ToString() == key && Number(r["frames"]) > 0
+                var group = history.Reverse().Where(r => r["key"].ToString() == key && Number(r["frames"]) > 0
                     && r["entry"]?["gap_px"] != null && JsonNode.DeepEquals(entry["ground"], r["entry"]["ground"])
                     && Math.Sign(Number(entry["leader_vx"])) == Math.Sign(Number(r["entry"]["leader_vx"])))
-                    .OrderBy(Distance).Take(3).ToArray();
-                if (near.Length == 0) continue;
+                    .GroupBy(r => Profile(Tiles(r["entry"])))
+                    .OrderByDescending(g => g.Key == profile).ThenBy(g => g.Min(Distance)).FirstOrDefault();
+                if (group == null) continue;
+                var near = group.OrderBy(Distance).Take(3).ToArray();
                 double ticks = near.Sum(r => Number(r["frames"]));
                 experience[id] = new JsonObject
                 {
+                    ["same_profile"] = group.Key == profile,
                     ["samples"] = near.Length, ["ticks"] = ticks, ["nearest"] = near[0]["entry"].DeepClone(),
                     ["approach"] = Math.Round(near.Sum(r => Number(r["progress_px"])) / ticks, 2),
                     ["closing"] = Math.Round(near.Sum(r => Number(r["gap_before_px"]) - Number(r["gap_after_px"])) / ticks, 2),
