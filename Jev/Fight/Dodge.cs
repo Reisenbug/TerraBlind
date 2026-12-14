@@ -401,21 +401,24 @@ namespace TerraBlind
 			if (!RandomBrain && !locallyValidated && action == Action)
 			{
 				int responseTicks = DecisionTicks(LatencyMs);
+				int lookahead = Math.Max(responseTicks, Port.DecisionFacts.DodgeForecastTicks);
 				int contact = !p.immune && boss.damage > 0 && responseTicks > 0
 					? Port.DecisionFacts.FramesUntilContact(boss.Center - p.Center, boss.velocity - p.velocity,
-						(boss.Size + p.Size) * .5f, responseTicks)
+						(boss.Size + p.Size) * .5f, lookahead)
 					: -1;
 				bool newContact = contact >= 0 && !state._bossContactInWindow;
 				state._bossContactInWindow = contact >= 0;
-				bool scheduled = state._checkedDodgeSequence != _appliedSequence || Main.GameUpdateCount >= state._nextDodgeCheck;
-				if (scheduled || newContact)
+				bool newReply = state._checkedDodgeSequence != _appliedSequence;
+				if (newReply || newContact || Main.GameUpdateCount >= state._nextDodgeCheck)
 				{
 					state._checkedDodgeSequence = _appliedSequence;
-					state._nextDodgeCheck = Main.GameUpdateCount + (ulong)Math.Max(1, responseTicks);
-					var liveAction = !scheduled && state._dodgeFallback is { } held ? held : action;
-					var fallback = SaferDodgeUntilReply(p, liveAction, LatencyMs);
-					if (scheduled || fallback.HasValue) state._dodgeFallback = fallback;
-					if (!scheduled) DiagLog.Write($"[dodge] new contact #{_appliedSequence} in {contact} ticks action={ActionName(liveAction)} checked={ActionName(fallback ?? liveAction)}");
+					int delay = contact >= 0 ? Math.Min(responseTicks, contact / 2) : responseTicks;
+					state._nextDodgeCheck = Main.GameUpdateCount + (ulong)Math.Max(1, delay);
+					bool resume = newReply || contact < 0;
+					var liveAction = !resume && state._dodgeFallback is { } held ? held : action;
+					var fallback = ChooseDodge(p, liveAction, contact >= 0 ? lookahead : responseTicks, false);
+					if (resume || fallback.HasValue) state._dodgeFallback = fallback;
+					if (contact >= 0) DiagLog.Write($"[dodge] contact check #{_appliedSequence} in {contact} ticks action={ActionName(liveAction)} checked={ActionName(fallback ?? liveAction)}");
 					if (fallback is { } escape)
 						DiagLog.Write($"[dodge] live recheck #{_appliedSequence} {ActionName(liveAction)} -> {ActionName(escape)}");
 				}
@@ -741,8 +744,10 @@ namespace TerraBlind
 			=> SelectDodgeUntilReply(player, action, latencyMs, waiting: false);
 
 		static DodgeAction? SelectDodgeUntilReply(Player player, DodgeAction action, int latencyMs, bool waiting)
+			=> ChooseDodge(player, action, DecisionTicks(latencyMs), waiting);
+
+		static DodgeAction? ChooseDodge(Player player, DodgeAction action, int horizon, bool waiting)
 		{
-			int horizon = DecisionTicks(latencyMs);
 			if (horizon == 0 || player.honeyWet) return null;
 			var snapshot = _sensor.Capture(player, (ulong)_appliedSequence, ToIntent(action), 0);
 			if (snapshot == null) return null;
