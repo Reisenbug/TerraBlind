@@ -1103,11 +1103,14 @@ namespace TerraBlind
                     float takeoff = (lcx + (side > 0 ? 1 : 0)) * 16f - PhysicsSimulator.PlayerW / 2f;
                     if (side * (takeoff - cur.Px) <= 0) continue;
                     var shift = SimulateSegment(cur, side, 0, ph, landingPx: takeoff, walkStopPx: takeoff);
+                    if (ProfileShift)
+                        DiagLog.Write($"[ss-takeoff] x={cur.Px} vx={cur.Vx} y={cur.Py} target={takeoff} actual={shift?.node.Px},{shift?.node.Py} vx={shift?.node.Vx} frames={shift?.frames.Count}");
                     if (shift is not { } run || !run.node.Grounded || run.node.Py != cur.Py) continue;
                     var arc = SimulateSegment(run.node, 0, holdOptions[^1], ph, landingPx: takeoff);
+                    if (ProfileShift)
+                        DiagLog.Write($"[ss-takeoff-arc] target={takeoff} landed={arc?.node.Px},{arc?.node.Py} frames={arc?.frames.Count}");
                     if (arc is not { } jump || !jump.node.Grounded || !RawProgress(ctx, cur, jump.node)) continue;
                     run.frames.AddRange(jump.frames);
-                    DiagLog.Write($"[ss-shift-jump] from=({cur.Px},{cur.Py}) vx={cur.Vx} takeoff={run.node.Px} vx={run.node.Vx} landing=({jump.node.Px},{jump.node.Py})");
                     anyProgress = true;
                     vertRise = Math.Max(vertRise, dcy - StandCell(jump.node.Px, jump.node.Py).cy);
                     yield return (jump.node, run.frames, run.frames.Count, false, null);
@@ -2388,6 +2391,7 @@ namespace TerraBlind
         // SegDiag 只在【饥饿】和【一条边都没有】这两刻开,不会刷屏。所以它的输出必须走 EventLog,
         // 不能走默认关着的 Trc。上一次 EXPAND-EMPTY 只留下一句"一条边都没生成",理由全被开关吞了。
         static void SegLog(string msg) { if (SegDiag) EventLog.W(Ev.Fail, msg); }
+        static readonly bool ProfileShift = Environment.GetEnvironmentVariable("TB_NAV_PROFILE") == "1";
         static readonly bool VerifyPrefix = Environment.GetEnvironmentVariable("TB_VERIFY_JUMP_PREFIX") == "1";
         internal sealed class JumpPrefix
         {
