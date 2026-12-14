@@ -113,9 +113,12 @@ public sealed class ScriptLibrary
                 &&Math.abs(terrain.origin.x-reviewed.x)<radius&&Math.abs(terrain.origin.y-reviewed.y)<radius
                 &&terrain.tick-reviewed.tick<60)return;
               const {player}=scene;
-              const foot=terrain.player_bounds;
-              const ahead=foot?terrain.rows.slice(foot.bottom-terrain.origin.y-2,foot.bottom-terrain.origin.y+4)
-                .map(row=>(direction>0?row.slice(foot.right-terrain.origin.x+1):row.slice(0,foot.left-terrain.origin.x).split('').reverse().join('')).slice(0,radius)):[];
+              const aheadOf=map=>{
+                const foot=map.player_bounds;
+                return foot?map.rows.slice(foot.bottom-map.origin.y-2,foot.bottom-map.origin.y+4)
+                  .map(row=>(direction>0?row.slice(foot.right-map.origin.x+1):row.slice(0,foot.left-map.origin.x).split('').reverse().join('')).slice(0,radius)):[];
+              };
+              const ahead=aheadOf(terrain);
               const describe=(p,t,v)=>({ahead,ground:p.on_ground,vx:v?.x*direction,vy:v?.y,
                 leader_vx:t.vx*direction,leader_dy:t.dy,gap_px:Math.round(gap(t))});
               const entry=describe(player,teammate,player.velocity);
@@ -146,7 +149,9 @@ public sealed class ScriptLibrary
               const comparison=Object.fromEntries(Object.entries(options).filter(([,m])=>
                 Number.isFinite(teammate.vx)&&Number.isFinite(player.velocity?.x)&&m.motion.frames>0).map(([id,{motion}])=>{
                 const leader=teammate.dx+teammate.vx*motion.frames;
+                const prior=experience[id]?.closest_launch_terrain?.motion;
                 return [id,{move_gap_x_px:Math.round(leader-motion.dx),
+                  if_closest_terrain_repeats:prior?Math.round(teammate.dx+teammate.vx*prior.frames-prior.dx):null,
                   follow_gap_x_px:Math.round(leader-player.velocity.x*motion.frames),
                   beyond_map:Math.abs(motion.dx)>Math.min(60,Math.max(radius,reach))*16}];
               }));
@@ -188,6 +193,7 @@ public sealed class ScriptLibrary
                   const elapsed=after.snapshot_tick-before.snapshot_tick;
                   const result=measure(start,after.teammate,after.player.pos.x-before.player.pos.x,after.player.pos.y-before.player.pos.y,elapsed);
                   memory({samples:[{variant:variant(m),entry:describe(before.player,start,before.player.vel),
+                    launch_ahead:act.entry_terrain?aheadOf(act.entry_terrain):ahead,
                     actual_move:{dx:Math.round(dx),dy:Math.round(dy),frames:act.frames,entry_velocity:act.motion_delta.entry_velocity},
                     ...result,hp_change:outcomes[choice].hp_change}]});
                   outcomes[choice].trip=result;
@@ -2610,7 +2616,8 @@ public sealed class ScriptLibrary
                 System.Text.Encoding.UTF8.GetBytes(variant.ToJsonString())));
         static double Number(JsonNode n) => n?.GetValue<double>() ?? 0;
         var entry = travel["entry"];
-        static string Tiles(JsonNode scene) => string.Join("/", scene["ahead"].AsArray().Select(r => r.ToString().Replace('*', '.')));
+            static string Rows(JsonNode rows) => string.Join("/", rows.AsArray().Select(r => r.ToString().Replace('*', '.')));
+            static string Tiles(JsonNode scene) => Rows(scene["ahead"]);
         static string Profile(string rows) => new(rows.Where((c, i) => i == 0 || c != rows[i - 1]).ToArray());
         var tiles = entry == null ? "" : Tiles(entry);
         var profile = Profile(tiles);
@@ -2634,7 +2641,7 @@ public sealed class ScriptLibrary
             {
                 var key = Key(sample["variant"]);
                 var row = new JsonObject { ["key"] = key };
-                foreach (string field in new[] { "entry", "frames", "progress_px", "gap_before_px", "gap_after_px", "hp_change", "actual_move" })
+                foreach (string field in new[] { "entry", "frames", "progress_px", "gap_before_px", "gap_after_px", "hp_change", "actual_move", "launch_ahead" })
                     row[field] = sample[field]?.DeepClone();
                 history.Add(row);
                 var oldest = history.Reverse().Where(r => r["key"].ToString() == key).Skip(32).FirstOrDefault();
@@ -2654,12 +2661,26 @@ public sealed class ScriptLibrary
             foreach (var (id, variant) in variants)
             {
                 var key = Key(variant);
-                var group = history.Reverse().Where(r => r["key"].ToString() == key && Number(r["frames"]) > 0
-                    && r["entry"]?["gap_px"] != null && JsonNode.DeepEquals(entry["ground"], r["entry"]["ground"])
-                    && Math.Sign(Number(entry["leader_vx"])) == Math.Sign(Number(r["entry"]["leader_vx"])))
+                var matches = history.Reverse().Where(r => r["key"].ToString() == key && Number(r["frames"]) > 0
+                    && r["entry"]?["gap_px"] != null && JsonNode.DeepEquals(entry["ground"], r["entry"]["ground"])).ToArray();
+                var group = matches.Where(r => Math.Sign(Number(entry["leader_vx"])) == Math.Sign(Number(r["entry"]["leader_vx"])))
                     .GroupBy(r => Profile(Tiles(r["entry"])))
                     .OrderByDescending(g => g.Key == profile).ThenBy(g => g.Min(Distance)).FirstOrDefault();
-                if (group == null) continue;
+                var closest = matches.Where(r => r["actual_move"] != null && r["launch_ahead"] != null)
+                    .OrderBy(r =>
+                    {
+                        string other = Rows(r["launch_ahead"]);
+                        return Math.Abs(tiles.Length - other.Length) + tiles.Zip(other).Count(p => p.First != p.Second);
+                    }).ThenBy(Distance).FirstOrDefault();
+                var terrainExample = closest == null ? null : new JsonObject
+                {
+                    ["ahead"] = closest["launch_ahead"].DeepClone(), ["motion"] = closest["actual_move"].DeepClone()
+                };
+                if (group == null)
+                {
+                    if (terrainExample != null) experience[id] = new JsonObject { ["closest_launch_terrain"] = terrainExample };
+                    continue;
+                }
                 var near = group.OrderBy(Distance).Take(3).ToArray();
                 double ticks = near.Sum(r => Number(r["frames"]));
                 double Closed(JsonNode r) => Number(r["gap_before_px"]) - Number(r["gap_after_px"]);
@@ -2674,6 +2695,7 @@ public sealed class ScriptLibrary
                     ["same_profile"] = group.Key == profile,
                     ["samples"] = near.Length, ["ticks"] = ticks, ["nearest"] = near[0]["entry"].DeepClone(),
                     ["nearest_move"] = near[0]["actual_move"]?.DeepClone(),
+                    ["closest_launch_terrain"] = terrainExample,
                     ["approach"] = Math.Round(near.Sum(r => Number(r["progress_px"])) / ticks, 2),
                     ["closing"] = Math.Round(closing, 2),
                     ["hp_lost"] = near.Sum(r => Math.Max(0, -Number(r["hp_change"])))

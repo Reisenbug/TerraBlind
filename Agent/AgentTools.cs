@@ -5432,6 +5432,7 @@ public static partial class AgentTools
                     }, token))
                         return "{\"error\":\"cursor_changed_or_inventory_closed\"}";
                     bool measureMotion = AgentScript.CurrentReactions.Value?.MeasuringMotion == true;
+                    JsonObject movementTerrain = null;
                     Microsoft.Xna.Framework.Vector2 movementStart = default;
                     Microsoft.Xna.Framework.Vector2 movementVelocity = default;
                     JsonObject DispatchAct()
@@ -5441,6 +5442,7 @@ public static partial class AgentTools
                         {
                             movementStart = new(Main.LocalPlayer.position.X, Main.LocalPlayer.position.Y);
                             movementVelocity = new(Main.LocalPlayer.velocity.X, Main.LocalPlayer.velocity.Y);
+                            movementTerrain = TerrainInspection.Read(8);
                         }
                         var started = CallOnMain("/act", args, token);
                         act = (escape, !Rejected(started));
@@ -5466,12 +5468,20 @@ public static partial class AgentTools
                     if (!Rejected(result)) result = await Wait("/act_status", "active", "/act_stop", 120, token,
                         reactionContext: new JsonObject { ["tool"] = name, ["args"] = args.DeepClone() });
                     if (measureMotion && Text(result, "outcome") == "done" && result["player"]?["pos"] is JsonArray { Count: 2 } end)
+                    {
+                        result["entry_terrain"] = new JsonObject
+                        {
+                            ["origin"] = movementTerrain["origin"].DeepClone(),
+                            ["player_bounds"] = movementTerrain["player_bounds"].DeepClone(),
+                            ["rows"] = movementTerrain["rows"].DeepClone()
+                        };
                         result["motion_delta"] = new JsonObject
                         {
                             ["entry_velocity"] = new JsonArray(movementVelocity.X, movementVelocity.Y),
                             ["dx"] = end[0].GetValue<double>() - Math.Round(movementStart.X, 2),
                             ["dy"] = end[1].GetValue<double>() - Math.Round(movementStart.Y, 2)
                         };
+                    }
                 }
                 finally
                 {

@@ -247,6 +247,13 @@ static class ControlTests
                 && history.Count == 2, "follow experience mixed terrain, variant or skill version");
             next["_travel"]["entry"]["ahead"] = new JsonArray("~~~");
             var wet = library.FollowExperience(next["_travel"].AsObject());
+            var launch = library.FollowExperience(JsonNode.Parse("""
+                {"entry":{"ahead":["~~~"],"leader_vx":3},"variants":{"move_0":["test",{}]},
+                 "samples":[{"variant":["test",{}],"entry":{"gap_px":120,"ahead":["..."],"leader_vx":0},"frames":12,"launch_ahead":["~~~"],"actual_move":{"dx":22}},
+                 {"variant":["test",{}],"entry":{"gap_px":120,"ahead":["~~~"],"leader_vx":3},"frames":12,"launch_ahead":["..."],"actual_move":{"dx":100}}]}
+                """).AsObject())["move_0"];
+            Check(launch["closest_launch_terrain"]["motion"]["dx"].GetValue<int>() == 22
+                && launch["nearest_move"]["dx"].GetValue<int>() == 100, "launch terrain confused with earlier pursuit context");
             Check(!wet["follow"]["same_profile"].GetValue<bool>() && wet["move_1"]["same_profile"].GetValue<bool>()
                 && wet["move_1"]["gain_tiles_vs_follow"] == null
                 && wet["move_1"]["approach"].GetValue<double>() == 0.1, "dry approach speed attributed to a flooded route");
