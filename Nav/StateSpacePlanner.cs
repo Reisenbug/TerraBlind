@@ -4900,7 +4900,11 @@ namespace TerraBlind
             // record THIS frame's real state for next frame's prediction (before any early return below)
             _lastReal = new RealState { Px = p.position.X, Py = p.position.Y, Vx = p.velocity.X, Vy = p.velocity.Y, Grounded = p.velocity.Y == 0f, Valid = true };
 
-            if (falling && TryPlungeRescue(p, $"belowPlan={belowPlan:0.#}")) return;
+            if (falling && TryPlungeRescue(p, $"belowPlan={belowPlan:0.#}"))
+            {
+                if (_recedingEdge && RecedingNav.Active) Replan("drift");
+                return;
+            }
 
             // 卡住(速度偏差):计划要人这帧在动而真身被挡住(该有 |pf.Vx|,实际 |vx| ~0)。按位置距离判的检查看不见的那条轴。
             // 数连续被挡的帧,超过 StuckFrames 就从人真正所在的地方重规划。覆盖撞墙/卡坡这类否则会一路重规划风暴到 MaxReplans 的情况。
