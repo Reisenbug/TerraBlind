@@ -2300,8 +2300,8 @@ public sealed class ScriptLibrary
     string FilePath(string name)
     {
         if (string.IsNullOrEmpty(name) || name.Length > 80
-            || name.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '_' && c != '-'))
-            throw new ArgumentException("program名称只允许1..80个英文字母、数字、下划线或短横线。");
+            || name.Any(c => !char.IsLetterOrDigit(c) && c != '_' && c != '-'))
+            throw new ArgumentException("技能名限1到80个汉字、字母、数字、下划线或短横线。Skill names allow 1–80 letters, digits, underscores or hyphens.");
         return Path.Combine(directory, name + ".json");
     }
 

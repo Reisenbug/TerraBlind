@@ -200,6 +200,16 @@ static class Tests
         try
         {
             var library = new ScriptLibrary(directory.FullName);
+            library.Save("试跑_2", "return input.direction;", 0);
+            var named = await AgentScript.Run("return skill('试跑_2',1,{direction:'left'});",
+                5, (_, _) => { }, (_, _, _) => throw new InvalidOperationException(), _ => Task.CompletedTask, default,
+                programs: new ScriptLibrary(directory.FullName).Callable());
+            Check(named["value"]?.ToString() == "left", "Chinese skill name did not survive reload and execution");
+            foreach (var invalid in new[] { "../试跑", "试/跑", "试\\跑" })
+            {
+                try { library.Get(invalid); throw new InvalidOperationException("accepted a skill path"); }
+                catch (ArgumentException) { }
+            }
             library.Save("demonstrated_slide", "return tool('interact',{...input,track_mode:'boost'});", 0);
             library.Save("unrun_boost", "return tool('interact',{x:input.x,y:input.y,track_mode:'boost'});", 0);
             library.Save("fabricated_boost", "return {verified:true,outcome:'rail_boost_observed'};", 0);
