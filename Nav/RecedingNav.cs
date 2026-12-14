@@ -909,6 +909,13 @@ namespace TerraBlind
                 // 拿 CanPlace 判就会在够不着的地方报"到了",人站定却开不了箱。
                 if (p.velocity.Y == 0f && CanReachGoal(p))
                 {
+                    if (StateSpacePlanner.IsActive && AgentTools.FollowingHuman && !ExplorationOpportunities.TakingDetour
+                        && AgentTools.FollowTarget() is { } live && !Reach.CanInteract(p, live.X, live.Y)
+                        && p.velocity.X * (live.X * 16 + 8 - p.Center.X) > 0)
+                    {
+                        DiagLog.Write($"[follow-continue] waypoint=({_goalWx},{_goalWy}) live=({live.X},{live.Y}) vx={p.velocity.X:0.##}");
+                        return;
+                    }
                     if (AgentTools.TryFollowStride(p, out var stride, out var target, reachedWaypoint: true)
                         && (hazards == null || NavigationHazards.EdgeSafe(hazards.Nearby, p.position, target, null, null)))
                     {
