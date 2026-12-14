@@ -848,13 +848,30 @@ public static class VanillaNavBridge
     public static string CaptureGuidance(JsonObject snapshot)
     {
         if (field == null) return null;
-        var result = new List<int>();
         int x0 = snapshot["area"][0].GetValue<int>(), y0 = snapshot["area"][1].GetValue<int>();
         int width = snapshot["area"][2].GetValue<int>(), height = snapshot["area"][3].GetValue<int>();
-        for (int x = x0; x < x0 + width; x++)
-        for (int y = y0; y < y0 + height; y++)
-            if (field.TryGetValue((x, y), out int cost)) { result.Add(x); result.Add(y); result.Add(cost); }
-        return VanillaFrame.PackInts(result.ToArray());
+        return PackGuidance(field, new Rectangle(x0, y0, width, height), out _);
+    }
+
+    internal static string PackGuidance(Dictionary<(int, int), int> costs, Rectangle area, out int count)
+    {
+        var pool = System.Buffers.ArrayPool<int>.Shared;
+        var values = pool.Rent(3 * Math.Min(costs.Count, area.Width * area.Height));
+        try
+        {
+            int written = 0;
+            for (int x = area.Left; x < area.Right; x++)
+            for (int y = area.Top; y < area.Bottom; y++)
+            {
+                if (!costs.TryGetValue((x, y), out int cost)) continue;
+                values[written++] = x;
+                values[written++] = y;
+                values[written++] = cost;
+            }
+            count = written / 3;
+            return Convert.ToBase64String(System.Runtime.InteropServices.MemoryMarshal.AsBytes(values.AsSpan(0, written)));
+        }
+        finally { pool.Return(values); }
     }
 
     public static void TerrainAction()

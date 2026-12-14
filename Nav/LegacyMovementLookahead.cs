@@ -99,6 +99,14 @@ internal static class LegacyMovementLookahead
         if (frames == null || frames.Count < 30 || frames[0].Grapple.HasValue || frames.Any(frame => frame.Place)) return;
         var field = MazeWand.PeekFieldOrNull(goalX, goalY, RecedingNav.BreathableRoute);
         if (field == null) return;
+        spliceEnd = (current.GoalWx, current.GoalWy);
+        bool priced = field.TryGetValue(spliceEnd, out int endCost);
+        if (priced && endCost == 0 && StateSpacePlanner.StandCell(frames[^1].Px, frames[^1].Py) == spliceEnd)
+        {
+            if (Environment.GetEnvironmentVariable("TB_NAV_PROFILE") == "1")
+                DiagLog.Write($"[lookahead-at-goal] end={spliceEnd} frames={frames.Count}");
+            return;
+        }
         var goal = new Vector2(goalX * 16 + 8 - player.width / 2f, (goalY + 1) * 16 - player.height);
         var end = new Vector2(frames[^1].Px, frames[^1].Py);
         var area = VanillaLocalPlanner.SnapshotArea(player, end);
@@ -109,12 +117,7 @@ internal static class LegacyMovementLookahead
         if (intentRevision != 0) return;
         context = VanillaFrame.Capture(player, area, true);
         long captured = Stopwatch.GetTimestamp();
-        var guidance = new List<int>();
-        for (int x = area.Left; x < area.Right; x++)
-        for (int y = area.Top; y < area.Bottom; y++)
-            if (field.TryGetValue((x, y), out int cost)) { guidance.Add(x); guidance.Add(y); guidance.Add(cost); }
-        spliceEnd = (current.GoalWx, current.GoalWy);
-        if (field.ContainsKey(spliceEnd))
+        if (priced)
         {
             for (int i = frames.Count - 1; i >= 30 && frames[i - 1].Vy == 0; i--)
             {
@@ -130,7 +133,7 @@ internal static class LegacyMovementLookahead
             (frame.Left ? 1 : 0) | (frame.Right ? 2 : 0) | (frame.Jump ? 4 : 0) | (frame.Down ? 16 : 0))).ToArray());
         var request = new JsonObject { ["command"] = "plan", ["snapshot"] = context,
             ["prefix"] = prefix, ["x"] = goal.X, ["y"] = goal.Y,
-            ["guidance"] = VanillaFrame.PackInts(guidance.ToArray()), ["terminal"] = false };
+            ["guidance"] = VanillaNavBridge.PackGuidance(field, area, out int costs), ["terminal"] = false };
         long routed = Stopwatch.GetTimestamp();
         float remainingX = goal.X - frames[^1].Px;
         if (spliceFrame == 0 && player.dashType > 0 && player.dashDelay >= 0 && player.dashDelay < frames.Count
@@ -154,7 +157,7 @@ internal static class LegacyMovementLookahead
         if (dashType != 0 || spliceFrame > 0) current.RequireFrameReplay = true;
         long dispatched = Stopwatch.GetTimestamp();
         if (Environment.GetEnvironmentVariable("TB_NAV_PROFILE") == "1")
-            DiagLog.Write($"[lookahead-work] tiles={area.Width * area.Height} costs={guidance.Count / 3} snapshot_ms={Stopwatch.GetElapsedTime(started, captured).TotalMilliseconds:0.###} route_ms={Stopwatch.GetElapsedTime(captured, routed).TotalMilliseconds:0.###} controls_ms={Stopwatch.GetElapsedTime(routed, prepared).TotalMilliseconds:0.###} submit_ms={Stopwatch.GetElapsedTime(prepared, dispatched).TotalMilliseconds:0.###}");
+            DiagLog.Write($"[lookahead-work] tiles={area.Width * area.Height} costs={costs} snapshot_ms={Stopwatch.GetElapsedTime(started, captured).TotalMilliseconds:0.###} route_ms={Stopwatch.GetElapsedTime(captured, routed).TotalMilliseconds:0.###} controls_ms={Stopwatch.GetElapsedTime(routed, prepared).TotalMilliseconds:0.###} submit_ms={Stopwatch.GetElapsedTime(prepared, dispatched).TotalMilliseconds:0.###}");
         DiagLog.Write($"[recede-lookahead-start] prefix={prefixLength} segment={frames.Count} capture_ms={Stopwatch.GetElapsedTime(started, dispatched).TotalMilliseconds:0.###}");
     }
 
