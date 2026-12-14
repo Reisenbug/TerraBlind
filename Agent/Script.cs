@@ -1012,7 +1012,7 @@ public static class AgentScript
                             const result = event.result ?? {};
                             const nested = result.last_result?.result?.navigation ?? result.navigation;
                             const nav = nested ?? result;
-                            const failedArrival = nav.done === false && nav.arrival?.target && nav.arrival.check;
+                            const failedArrival = (nav.done === false || nav.error) && nav.arrival?.target && nav.arrival.check;
                             if (nav.done === true || nav.condition_met === true
                                 || !nested && !failedArrival && event.tool !== 'nav_to' && !['navigation_near_trap','navigation_contact_escape'].includes(nav.error))
                                 return null;

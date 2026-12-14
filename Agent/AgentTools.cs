@@ -6564,6 +6564,7 @@ public static partial class AgentTools
             if (standMode) result["arrival"]["at_requested_stand"] = standingAtTarget;
             if (!Bool(result, "done") && !Bool(result, "condition_met"))
             {
+                result["done"] = false;
                 if (!Rejected(result)) result["error"] = "navigation_incomplete";
                 if (NavigationMotionTrace.Read(p, motionSince) is { } motion) result["movement_trace"] = motion;
             }

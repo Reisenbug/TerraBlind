@@ -105,7 +105,7 @@ static class RuntimeTests
                         if (tool == "inspect_terrain") return """{"rows":[".#"]}""";
                         var failure = JsonNode.Parse("""
                             {"kind":"action_failed","task_node":"approach","tool":"collect_treasure","args":{"passing":true},
-                             "result":{"done":false,"error":"navigation_incomplete","arrival":{"check":"interaction_reach",
+                             "result":{"error":"no_open_treasure_route","outcome":"no_progress","arrival":{"check":"interaction_reach",
                              "target":{"x":7,"y":20},"feet":{"x":9,"y":38},"in_reach":false}}}
                             """).AsObject();
                         var reactions = AgentScript.CurrentReactions.Value;
