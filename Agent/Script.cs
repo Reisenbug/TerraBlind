@@ -826,7 +826,12 @@ public static class AgentScript
                         if (name == "act" && measuring.Length > 0)
                         {
                             foreach (var call in measuring.Where(movementCandidates.Contains))
+                            {
+                                if (toolResult["outcome"]?.ToString() == "invariant_broken"
+                                    && toolResult["observation"]?["inputs"] is JsonArray { Count: 0 })
+                                    call["motion_not_started"] = true;
                                 call["motion"] = ScriptLibrary.MeasuredMotion(toolResult, call["input"]);
+                            }
                         }
                         if (name == "interact" && args["track_mode"]?.ToString() == "boost"
                             && toolResult["outcome"]?.ToString() == "rail_boost_observed"

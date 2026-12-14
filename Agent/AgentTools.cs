@@ -2766,7 +2766,10 @@ public static partial class AgentTools
         State(token, includeTiles, includeWatchHistory, null);
 
     public static Task<string> State(CancellationToken token, bool includeTiles, bool includeWatchHistory,
-        JsonArray fields) => NativeAgent.OnMain(() =>
+        JsonArray fields) => State(token, includeTiles, includeWatchHistory, fields, OpeningAction.Value);
+
+    static Task<string> State(CancellationToken token, bool includeTiles, bool includeWatchHistory,
+        JsonArray fields, JsonObject openingAction) => NativeAgent.OnMain(() =>
     {
         string[] selected = fields?.Select(field => field.GetValue<string>()).Distinct().ToArray();
         if (selected is { Length: 0 } || selected?.Any(string.IsNullOrWhiteSpace) == true)
@@ -2888,6 +2891,7 @@ public static partial class AgentTools
         }
         if (Includes("other_players")) state["other_players"] = OtherPlayers();
         if (selected?.Contains("teammate") == true) state["teammate"] = TeammateState();
+        if (selected?.Contains("decision_first_action") == true) state["decision_first_action"] = openingAction?.DeepClone();
         if (selected?.Contains("teammate_trail") == true) state["teammate_trail"] = TeammateTrailState();
         if (selected?.Contains("teammate_demonstration") == true) state["teammate_demonstration"] = TeammateDemonstrationState();
         if (Includes("combat")) state["combat"] = PvpDuel.Report();

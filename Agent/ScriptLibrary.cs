@@ -151,7 +151,8 @@ public sealed class ScriptLibrary
               const {act,value}=skill(m.name,m.revision,m.motion.args,m.name,m.hash);
               const dx=act?.motion_delta?.dx??0;
               const applied=act?.outcome==='done'&&Math.sign(dx)===direction&&value?.ok!==false&&value?.done!==false&&!value?.error;
-              if(!act)reviewed={context,risk,...terrain.origin,tick:terrain.tick};
+              if(!act||act.outcome==='invariant_broken'&&act.observation?.inputs?.length===0)
+                reviewed={context,risk,...terrain.origin,tick:terrain.tick};
               else if(!applied)moves[moves.indexOf(m)]=null;
               else {
                 const after=tool('get_state',{fields:['teammate','player']});
@@ -2730,8 +2731,9 @@ public sealed class ScriptLibrary
                     var recent = version["recent"].AsArray();
                     bool replay = call["motion_replay"] != null;
                     bool success = SuccessfulCall(call.AsObject());
-                    bool skipped = replay && status == "returned" && call["motion_attempted"]?.GetValue<bool>() != true
-                        && call["motion"] == null && call["last_failure"] == null && call["result"]?["error"] == null;
+                    bool skipped = replay && status == "returned" && call["motion"] == null && call["result"]?["error"] == null
+                        && (call["motion_not_started"]?.GetValue<bool>() == true
+                            || call["motion_attempted"]?.GetValue<bool>() != true && call["last_failure"] == null);
                     if (skipped) sample["motion_skipped"] = true;
                     if (version["motions"] == null && recent.LastOrDefault()?["motion"] != null)
                         version["motions"] = RecentMotions(recent);
