@@ -357,7 +357,7 @@ static class ControlTests
                             return "{}";
                         case "get_state":
                             if (args["fields"].AsArray().Count == 1 && args["fields"][0].ToString() == "player") guards++;
-                            return System.Text.Json.JsonSerializer.Serialize(new { player = new { on_ground = landed },
+                            return System.Text.Json.JsonSerializer.Serialize(new { snapshot_tick = tick, player = new { on_ground = landed },
                                 teammate = new { id = 1, dx = landed && change == "turn" ? -400 : 400,
                                     within_follow_range = landed && change == "arrived" } });
                         case "combat_assess":
