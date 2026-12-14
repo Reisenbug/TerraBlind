@@ -671,6 +671,10 @@ public class NativeAgent : ModSystem
             yield return new("pause", "The player asks this bot to pause or wait in place for now and keep its current instruction for later.",
                 "Paused.", () => PauseHostedWork(player) ? new JsonObject { ["status"] = "paused" } : null);
         if (IsFollowing(player) && hostedIntent != null && _goalOptions == null)
+        {
+            yield return new("keep_supplies", "The human explicitly declines, cancels or postpones a handoff of carried items. Keep following without changing collection instructions. Exclude giving a portion now and keeping the rest.",
+                InstructionText("I'll keep the supplies and follow you.", "物品我先留着，继续跟你走。"),
+                () => new JsonObject { ["status"] = "retained" });
             yield return new("update_collection", "Keep following. Change what to collect or leave in the world, including chest reservations. Exclude handing over owned items, trades, crafting or leaving to find distant resources.",
                 InstructionText("Rechecking what to collect while following.", "继续跟随，按你的新要求重新判断哪些东西能拿。"),
                 () =>
@@ -678,6 +682,7 @@ public class NativeAgent : ModSystem
                     hostedIntent += "\nLater player instruction: " + text;
                     return new JsonObject { ["status"] = "updated" };
                 });
+        }
         if (HasLiveInstruction || active)
             yield return new("replace_work", "The player clearly asks to interrupt current work now and replace it with a different task. "
                 + "For additional information, corrections that can preserve the current action, questions, later requests, or ambiguity, choose agent instead.",
@@ -946,7 +951,7 @@ public class NativeAgent : ModSystem
             if (!race.GoalOpening)
             {
                 var compatible = new JsonObject { ["other"] = "No matching immediate request, unclear roles, or additional requirements that prevent this action." };
-                foreach (string key in new[] { "resume", "teleport_while_following", "follow_player", "approach_player", "update_collection", "give_to_sender" })
+                foreach (string key in new[] { "resume", "teleport_while_following", "follow_player", "approach_player", "update_collection", "give_to_sender", "keep_supplies" })
                     if (choices[key] is { } option) compatible[key] = option.DeepClone();
                 if (compatible.Count > 1) questions["continuity"] = new JsonObject
                 {
@@ -979,7 +984,7 @@ public class NativeAgent : ModSystem
             }, deadline.Token);
             choice = result["answers"]?["reaction"]?["choice"]?.ToString();
             if (result["answers"]?["continuity"]?["choice"]?.ToString() is { } compatibleChoice
-                && (choice == "agent" || choice == "update_collection" && compatibleChoice == "give_to_sender")
+                && (choice == "agent" || choice == "update_collection" && compatibleChoice is "give_to_sender" or "keep_supplies")
                 && questions["continuity"]?["criteria"]?[compatibleChoice] != null && compatibleChoice != "other")
             {
                 DiagLog.Write($"[agent-instruction-continuity] reaction={choice} choice={compatibleChoice}");
