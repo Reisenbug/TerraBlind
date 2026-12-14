@@ -3164,8 +3164,18 @@ public static partial class AgentTools
         or "find_descent" or "descent_route" or "slot_state" or "craft_recipes" or "mod_input_list"
         || name == "task_policy" && args?["operation"] is JsonValue operation
             && operation.TryGetValue<string>(out string requested) && requested == "get";
+    internal static readonly AsyncLocal<JsonObject> OpeningAction = new();
+
     public static async Task<string> Execute(string name, JsonObject args, CancellationToken token)
     {
+        if (name == "follow_teammate" && Text(args, "mode") is "teleport" or "teleport_and_follow"
+            && OpeningAction.Value is { } first && first["teleported_to_player"]?.GetValue<bool>() == true)
+        {
+            DiagLog.Write("[bot-rendezvous] already performed by Decision for this instruction");
+            if (Text(args, "mode") == "teleport" || first["action"]?.ToString() == "teleport_and_follow")
+                return new JsonObject { ["already_teleported"] = true, ["original_handle"] = first["handle"]?.DeepClone() }.ToJsonString();
+            args = new JsonObject { ["mode"] = "follow" };
+        }
         long id = Interlocked.Increment(ref invocationSequence);
         long started = Stopwatch.GetTimestamp();
         bool query = ObservationTool(name, args) || ReadsHousing(name, args);

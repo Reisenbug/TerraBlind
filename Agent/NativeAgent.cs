@@ -44,6 +44,8 @@ public class NativeAgent : ModSystem
         public readonly string BufferedFollowup;
         public CancellationToken? Planner;
         public bool AgentCommitted;
+        public volatile JsonObject FirstAction;
+        public bool Reported;
         public readonly Dictionary<string, JsonNode> Moves = new();
         public Action Ready;
 
@@ -903,6 +905,13 @@ public class NativeAgent : ModSystem
                 needsPlan |= action.KeepPlanning || race.GoalOpening;
                 if (race.Parallel && !needsPlan) Cancel();
                 receipt = action.Apply();
+                if (race.Parallel && receipt != null && receipt["error"] == null)
+                    race.FirstAction = new JsonObject
+                    {
+                        ["action"] = name,
+                        ["handle"] = receipt["handle"]?.DeepClone(),
+                        ["teleported_to_player"] = name is "teleport_to_player" or "teleport_and_follow"
+                    };
             }
         }
         if (receipt == null)
@@ -2296,8 +2305,24 @@ public class NativeAgent : ModSystem
                     if (race != null && CommitsFirstAction(tool, args))
                         lock (race) race.AgentCommitted = true;
                     modelPhase = "tool:" + tool;
-                    try { return await AttachScriptReview(await AgentTools.Execute(tool, args, ct), goalOptions != null, ct); }
-                    finally { modelPhase = "awaiting_model"; }
+                    try
+                    {
+                        AgentTools.OpeningAction.Value = race?.FirstAction;
+                        string output = await AttachScriptReview(await AgentTools.Execute(tool, args, ct), goalOptions != null, ct);
+                        if (race?.FirstAction == null || race.Reported) return output;
+                        JsonObject reply;
+                        try { reply = JsonNode.Parse(output) as JsonObject; }
+                        catch (System.Text.Json.JsonException) { return output; }
+                        if (reply == null) return output;
+                        reply["decision_first_action"] = race.FirstAction.DeepClone();
+                        race.Reported = true;
+                        return reply.ToJsonString(AgentTools.ModelJson);
+                    }
+                    finally
+                    {
+                        AgentTools.OpeningAction.Value = null;
+                        modelPhase = "awaiting_model";
+                    }
                 }
                 bool GoalReadyToFinish() => AgentTools.Plan.HasDag && !AgentTools.Plan.Incomplete
                     && !AgentTools.HasRunningScriptOrAction && !PvpDuel.Active && _idleReaction.IsCompleted
@@ -2313,7 +2338,7 @@ public class NativeAgent : ModSystem
                 }
                 var savedSkills = new ScriptLibrary(Path.Combine(cwd, "programs")).SavedIndex();
                 string input = goal + (race != null
-                    ? "\nDecision 可能并行启动第一步。执行前检查后台动作；若已有符合目标的动作，保留其句柄。持续行为可用 task_policy 补充；有明确后续步骤时登记 DAG 并用 action_queue 续接。"
+                    ? "\nDecision 可能并行启动第一步。工具返回的 decision_first_action 是已执行的首步，teleported_to_player 为 true 表示已传送，勿重复。执行前检查后台动作；若已有符合目标的动作，保留其句柄。持续行为可用 task_policy 补充；有明确后续步骤时登记 DAG 并用 action_queue 续接。"
                     : "") + (goalOptions?["resume_previous"]?.GetValue<bool>() == true
                     ? "\n已重新进入存档。先用当前游戏状态核对以前的进度，按实际缺口继续原目标。" : "")
                     + (savedSkills.Count == 0 ? "" : "\n已保存技能（说明仅供参考，返回不代表成功）。匹配请求、参数明确且低风险时"
@@ -2345,7 +2370,10 @@ public class NativeAgent : ModSystem
                         var request = await OnMain(() =>
                         {
                             if (TakePlayerFollowupsForPlanner() is { } messages)
+                            {
+                                race = null;
                                 return new JsonObject { ["policy_instructions"] = messages };
+                            }
                             if (goalOptions != null && GoalReadyToFinish())
                                 return new JsonObject { ["ended"] = true };
                             if (TakeScriptReviewRequest(goalOptions != null, token) is { } review)

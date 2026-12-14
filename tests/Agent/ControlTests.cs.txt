@@ -13,6 +13,21 @@ static class ControlTests
     {
         ActorStateSurvivesParallelContinuations().GetAwaiter().GetResult();
         FollowSkillEvidence().GetAwaiter().GetResult();
+        AgentTools.OpeningAction.Value = new JsonObject
+        {
+            ["action"] = "teleport_and_follow", ["teleported_to_player"] = true, ["handle"] = "existing-follow"
+        };
+        try
+        {
+            foreach (string mode in new[] { "teleport", "teleport_and_follow" })
+            {
+                var result = JsonNode.Parse(AgentTools.Execute("follow_teammate",
+                    new JsonObject { ["mode"] = mode }, default).GetAwaiter().GetResult());
+                Check(result["already_teleported"]?.GetValue<bool>() == true && result["original_handle"]?.ToString() == "existing-follow",
+                    "planner replayed the opening teleport");
+            }
+        }
+        finally { AgentTools.OpeningAction.Value = null; }
         var parallel = new AgentControlSession(new AgentControlPolicy());
         Check(parallel.Begin("nav_to", null, out long navTicket) == null, "navigation session failed");
         Check(parallel.Begin("fight", null, out long attackTicket) == null, "attack reserved navigation channel");
