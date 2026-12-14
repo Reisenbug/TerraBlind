@@ -104,6 +104,7 @@ public sealed class ControlTrial : ModSystem
     readonly ConcurrentQueue<Action> queue = new();
     bool hostedBotCheck, pilotLeft, pilotInventory;
     string[] hostedKeys = Array.Empty<string>();
+    Action sampleLearnedMotion;
     Point? hostedUiPointer;
     string hostedUiState = "UISpawnState";
     bool hostedUiPressed;
@@ -342,6 +343,7 @@ public sealed class ControlTrial : ModSystem
     public override void PostUpdateEverything()
     {
         if (!enabled || finished) return;
+        sampleLearnedMotion?.Invoke();
         if (explorationObjective == null)
         {
             Main.musicVolume = 0;
@@ -3875,6 +3877,19 @@ public sealed class ControlTrial : ModSystem
             {
                 var start = await OnMain(() => actor.Center);
                 var clock = System.Diagnostics.Stopwatch.StartNew();
+                long firstMotion = -1;
+                float rise = 0, advance = 0;
+                await OnMain(() =>
+                {
+                    sampleLearnedMotion = () =>
+                    {
+                        var delta = actor.Center - start;
+                        rise = Math.Max(rise, -delta.Y);
+                        advance = Math.Max(advance, direction * delta.X);
+                        if (firstMotion < 0 && advance > 0 && rise > 0) firstMotion = clock.ElapsedMilliseconds;
+                    };
+                    return true;
+                });
                 if (Environment.GetEnvironmentVariable("TB_SKILL_CHAT") == "1")
                     await OnMain(() =>
                     {
@@ -3883,19 +3898,14 @@ public sealed class ControlTrial : ModSystem
                         return true;
                     });
                 else await Order(actor, prompt);
-                long firstMotion = -1;
-                float rise = 0, advance = 0;
                 string lastStatus = null;
                 for (int i = 0; i < 550; i++)
                 {
                     await Task.Delay(100);
-                    var sample = await OnMain(() => (Delta: actor.Center - start, Status: (string)status.Invoke(null, new object[] { actor })));
-                    rise = Math.Max(rise, -sample.Delta.Y);
-                    advance = Math.Max(advance, direction * sample.Delta.X);
-                    if (firstMotion < 0 && advance > 0 && rise > 0) firstMotion = clock.ElapsedMilliseconds;
-                    lastStatus = sample.Status;
+                    lastStatus = await OnMain(() => (string)status.Invoke(null, new object[] { actor }));
                     if (lastStatus is "idle" or "complete" or "failed" or "waiting for answer") break;
                 }
+                await OnMain(() => { sampleLearnedMotion = null; return true; });
                 var calls = Directory.Exists(Path.Combine(root, "runtime"))
                     ? Directory.GetFiles(Path.Combine(root, "runtime"), "*.json")
                         .SelectMany(file => JsonNode.Parse(File.ReadAllText(file)).AsArray()
