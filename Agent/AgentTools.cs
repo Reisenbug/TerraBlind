@@ -3653,6 +3653,7 @@ public static partial class AgentTools
                     long opportunityVersion = 0;
                     bool motionChanged = false;
                     JsonObject motionLeader = null;
+                    long motionTick = 0;
                     var notices = await NativeAgent.OnMain(() =>
                     {
                         if (stillRelevant?.Invoke() == false) return null;
@@ -3660,7 +3661,11 @@ public static partial class AgentTools
                         {
                             var p = Main.LocalPlayer;
                             motionChanged = reactions.PendingMotionState != $"{(p.velocity.Y == 0f ? 1 : 0)}:{Math.Sign(p.dashDelay)}";
-                            if (motionChanged && HostedBot.IsActor) motionLeader = TeammateState();
+                            if (HostedBot.IsActor)
+                            {
+                                motionLeader = TeammateState();
+                                motionTick = (long)Main.GameUpdateCount;
+                            }
                         }
                         if (ReferenceEquals(reactions, global) && ExplorationOpportunities.Active)
                         {
@@ -3679,7 +3684,11 @@ public static partial class AgentTools
                         + CombatForecast.CompletionVersion + Interlocked.Read(ref combatPreparationVersion) + opportunityVersion, motionChanged)) notice = new JsonObject { ["kind"] = "tick" };
                     if (notice != null)
                     {
-                        if (motionLeader != null) notice["motion_leader"] = motionLeader;
+                        if (motionLeader != null)
+                        {
+                            notice["motion_leader"] = motionLeader;
+                            if (!motionChanged) notice["motion_unchanged_tick"] = motionTick;
+                        }
                         notice["execution"] = context?.DeepClone();
                         notice["task_node"] = ActionTasks.NodeContext.Value;
                         if (ReferenceEquals(reactions, global) && ExplorationOpportunities.Active)

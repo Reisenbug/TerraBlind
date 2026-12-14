@@ -253,6 +253,9 @@ public sealed class ScriptLibrary
                 lastRun=tried=reviewed=walking=null;return keepFollowing;
               }
               const direction=Math.sign(teammate.dx);
+              if(!trackSkill&&pending&&event.motion_unchanged_tick<=pending.until
+                  &&pending.context===[teammate.id,teammate.trace_revision,direction,lastApplied].join(':'))
+                return {handled:true,await_motion_change:pending.guard};
               if(!trackSkill){considerMove(teammate,direction);return {handled:true,await_motion_change:pending?.guard};}
               const rails=movement.rail_boost_targets?.filter(r=>r.direction===direction)??[];
               const first=rails.find(candidate=>sameRun(lastRun,candidate))??rails[0];

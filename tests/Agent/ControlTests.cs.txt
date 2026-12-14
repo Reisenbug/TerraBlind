@@ -353,7 +353,16 @@ static class ControlTests
                     {
                         case "nav_to":
                             var notice = JsonNode.Parse("""{"kind":"tick","execution":{"tool":"nav_to","args":{"follow_teammate":true}}}""").AsObject();
-                            for (tick = 1; tick <= 3; tick++) await AgentScript.CurrentReactions.Value.Dispatch(notice, token);
+                            for (tick = 1; tick <= 3; tick++)
+                            {
+                                var update = notice.DeepClone().AsObject();
+                                if (tick == 2)
+                                {
+                                    update["motion_leader"] = new JsonObject { ["id"] = 1, ["dx"] = 400 };
+                                    update["motion_unchanged_tick"] = change == "late_guard" ? 9 : tick;
+                                }
+                                await AgentScript.CurrentReactions.Value.Dispatch(update, token);
+                            }
                             return "{}";
                         case "get_state":
                             if (args["fields"].AsArray().Count == 1 && args["fields"][0].ToString() == "player") guards++;
@@ -362,6 +371,7 @@ static class ControlTests
                                     vx = landed && change == "stop" ? 0 : 1,
                                     within_follow_range = landed && change == "arrived" } });
                         case "combat_assess":
+                            Check(tick != 2, "unchanged guard re-read terrain while awaiting landing");
                             return System.Text.Json.JsonSerializer.Serialize(new { player = new { on_ground = landed },
                                 terrain = new { origin = new { x = 100, y = 50 }, tick = change == "expired" && landed ? 20 : change == "late_guard" ? landed ? 16 : 5 : tick,
                                     trap_tiles = new int[0], contact_damage_tiles = new int[0], unstable_tiles = new int[0] },
