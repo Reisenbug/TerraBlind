@@ -10861,13 +10861,14 @@ public sealed partial class BehaviorTrial : ModSystem
         });
         if (learning != null)
         {
+            int Owned(Player p) => p.CountItem(lootType) + p.armor.Where(i => i.type == lootType).Sum(i => i.stack);
             int before = await OnMain(() =>
             {
                 PathVisSystem.Enabled = PathVisSystem.ShowPlanner = true;
                 var p = Main.LocalPlayer;
                 p.position = new Vector2(goalX * 16, (goalY + 1) * 16 - p.height);
                 p.fallStart = p.fallStart2 = (int)p.position.Y / 16;
-                return p.CountItem(lootType);
+                return Owned(p);
             });
             if (learning == "goal")
             {
@@ -10888,12 +10889,12 @@ public sealed partial class BehaviorTrial : ModSystem
                         {
                             var p = Main.LocalPlayer;
                             var chest = Main.chest.FirstOrDefault(c => c != null && c.x == chestX && c.y == chestY);
-                            return (p.dead, delta: p.CountItem(lootType) - before, taken: chest != null &&
+                            return (p.dead, delta: Owned(p) - before, taken: chest != null &&
                                 !chest.item.Any(item => !item.IsAir && item.type == lootType), status: NativeAgent.Status);
                         });
                         Console.WriteLine($"ROUTE_GOAL_STATE second={i+1} status={sample.status} delta={sample.delta} taken={sample.taken}");
-                        if (sample.dead || sample.status is "failed" or "budgetLimited") break;
-                        if (sample.delta > 0 && sample.taken && sample.status == "complete") return;
+                        if (sample.status == "complete" && sample.delta > 0 && sample.taken) return;
+                        if (sample.dead || sample.status is "complete" or "failed" or "budgetLimited" or "needs_repair") break;
                     }
                     throw new Exception("goal did not finish with verified loot");
                 }
@@ -10928,7 +10929,7 @@ public sealed partial class BehaviorTrial : ModSystem
                     continue;
                 }
                 var repaired = await Attempt();
-                int delta = await OnMain(() => Main.LocalPlayer.CountItem(lootType) - before);
+                int delta = await OnMain(() => Owned(Main.LocalPlayer) - before);
                 if (repaired["value"]?["task_policy_recovery"]?.GetValue<bool>() == true
                     && repaired["value"]?["new_chest_loot_verified"]?.GetValue<bool>() == true && delta > 0)
                 {
