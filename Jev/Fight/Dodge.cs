@@ -51,6 +51,7 @@ namespace TerraBlind
 		    public int _checkedDodgeSequence;
 		    public ulong _nextDodgeCheck;
 		    public DodgeAction? _dodgeFallback;
+		    public int _blockedDodgeSequence = -1;
 		    public ulong _nextWaitingCheck;
 		    public DodgeAction? _waitingAction;
 		    public DodgeAction _appliedAction = DodgeAction.Idle;
@@ -228,6 +229,7 @@ namespace TerraBlind
 					Blocked = _lastBlocked,
 					Actions = _availableActions
 				};
+				_lastBlocked = "";
 				Fire(backend, Body(facts, criteria), request);
 			}
 			return true;
@@ -405,8 +407,25 @@ namespace TerraBlind
 					DiagLog.Write($"[dodge] live recheck #{_appliedSequence} {ActionName(action)} -> {ActionName(fallback)}");
 			}
 			if (!locallyValidated && action == Action && state._dodgeFallback is { } replacement) action = replacement;
-			var result = _movement.Apply(p, ToIntent(action),
-				_snapshot with { Sequence = (ulong)_appliedSequence });
+			var execution = _snapshot with { Sequence = (ulong)_appliedSequence };
+			var result = _movement.Apply(p, ToIntent(action), execution);
+			if (!RandomBrain && action.Direction != Dir.Stay && result.Applied.Direction == Port.DodgeDirection.Stay
+				&& result.Reason is "left blocked" or "right blocked" or "upper boundary" or "lower boundary" or "agent spatial constraint"
+				&& state._blockedDodgeSequence != _appliedSequence)
+			{
+				state._blockedDodgeSequence = _appliedSequence;
+				_lastBlocked = $"{ActionName(action)} was stopped: {result.Reason}.";
+				if (SaferDodgeUntilReply(p, DodgeAction.Idle, LatencyMs) is { } escape)
+				{
+					var applied = _movement.Apply(p, ToIntent(escape), execution);
+					if (applied.Applied.Direction != Port.DodgeDirection.Stay)
+					{
+						state._dodgeFallback = escape;
+						DiagLog.Write($"[dodge] blocked recheck #{_appliedSequence} {ActionName(action)} -> {ActionName(escape)} reason={result.Reason}");
+						result = applied;
+					}
+				}
+			}
 			_appliedAction = FromIntent(result.Applied);
 			if (_movementReason != result.Reason || _lastApplied != ActionName(_appliedAction))
 			{
@@ -640,6 +659,8 @@ namespace TerraBlind
 		static string Facts(Player p, NPC boss, (Port.CombatEntity Entity, int Health)[] contactThreats, string movementOwner)
 		{
 			string notes = FieldBooks(boss);
+			if (_lastBlocked.Length > 0)
+				notes += "\nLast rejected input: " + _lastBlocked + " Recheck the current options from the live position.";
 			if (movementOwner != null)
 				notes += $"\n{movementOwner} currently owns movement. Prepare a dodge for when movement control returns.";
 			if (AgentTools.BossTactics is string tactics)
@@ -695,7 +716,6 @@ namespace TerraBlind
 					sb.Append(Quote(name)).Append(':').Append(Quote(description));
 				}
 			_availableActions = options;
-			_lastBlocked = "";
 			return sb.ToString();
 		}
 
