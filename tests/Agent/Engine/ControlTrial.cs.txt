@@ -3735,6 +3735,9 @@ public sealed class ControlTrial : ModSystem
                 Config.I.AgentUseCodex = true;
                 Config.I.AgentCodexModel = Environment.GetEnvironmentVariable("TB_LEARN_ROUTE_MODEL") ?? "gpt-6.3-astra";
                 PathVisSystem.Enabled = PathVisSystem.ShowPlanner = true;
+                if (int.TryParse(Environment.GetEnvironmentVariable("TB_TEACH_ACCESSORY"), out int accessory))
+                    foreach (var learner in new[] { a, b })
+                        learner.armor[3].SetDefaults(accessory);
                 return true;
             });
             var root = Path.Combine(Main.SavePath, "TerraBlindAgent", "programs");
@@ -4068,7 +4071,8 @@ public sealed class ControlTrial : ModSystem
                 var start = await OnMain(() => actor.Center);
                 var clock = System.Diagnostics.Stopwatch.StartNew();
                 long firstMotion = -1;
-                float rise = 0, advance = 0;
+                float rise = 0, advance = 0, peakSpeed = 0;
+                int dashTicks = 0;
                 await OnMain(() =>
                 {
                     sampleLearnedMotion = () =>
@@ -4076,6 +4080,8 @@ public sealed class ControlTrial : ModSystem
                         var delta = actor.Center - start;
                         rise = Math.Max(rise, -delta.Y);
                         advance = Math.Max(advance, direction * delta.X);
+                        peakSpeed = Math.Max(peakSpeed, direction * actor.velocity.X);
+                        if (actor.dashDelay < 0 && direction * actor.velocity.X > 0) dashTicks++;
                         if (firstMotion < 0 && advance > 0 && rise > 0) firstMotion = clock.ElapsedMilliseconds;
                     };
                     return true;
@@ -4103,6 +4109,9 @@ public sealed class ControlTrial : ModSystem
                         .ToArray() : Array.Empty<(string Name, string Hash, int Returned)>();
                 Console.WriteLine($"HOSTED_LEARN actor={actor.whoAmI} rise={rise} advance={advance} first_motion_ms={firstMotion} status={lastStatus} elapsed_ms={clock.ElapsedMilliseconds} calls={string.Join(",", calls)}");
                 Check(lastStatus is "idle" or "complete", $"skill did not settle: {lastStatus}");
+                Console.WriteLine($"LEARN_SPEED actor={actor.whoAmI} peak={peakSpeed} dash_ticks={dashTicks}");
+                if (Environment.GetEnvironmentVariable("TB_TEACH_EXPECT_DASH") == "1")
+                    Check(dashTicks > 0, "no directional dash observed");
                 Check(rise > 16 && advance > 16, "missing jump or directional travel");
                 return calls;
             }
