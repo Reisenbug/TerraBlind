@@ -65,9 +65,9 @@ namespace TerraBlind
             {
                 lock (_lock)
                 {
-                    File.AppendAllText(Path.Combine(d, "all.log"), line);
+                    DiagLog.Append(Path.Combine(d, "all.log"), line);
                     string cp = PathFor(e);
-                    if (!string.IsNullOrEmpty(cp)) File.AppendAllText(cp, line);
+                    if (!string.IsNullOrEmpty(cp)) DiagLog.Append(cp, line);
                 }
             }
             catch { }
@@ -77,7 +77,15 @@ namespace TerraBlind
         {
             string d = Dir;
             if (string.IsNullOrEmpty(d)) return;
-            try { lock (_lock) { foreach (var f in Directory.GetFiles(d, "*.log")) File.Delete(f); } } catch { }
+            try
+            {
+                lock (_lock)
+                {
+                    DiagLog.Flush();
+                    foreach (var f in Directory.GetFiles(d, "*.log")) File.Delete(f);
+                }
+            }
+            catch { }
         }
     }
 }

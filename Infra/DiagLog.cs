@@ -10,7 +10,7 @@ namespace TerraBlind
         private static readonly Queue<(string path, string line)> _pending = new();
         private static System.Threading.Tasks.Task _writer;
 
-        private static void Append(string path, string line)
+        internal static void Append(string path, string line)
         {
             lock (_lock)
             {
@@ -56,6 +56,7 @@ namespace TerraBlind
         private static string _eventsPath;
         private static string _runPath;   // when set, Write goes here (one file per execution) instead of the shared log
         private static string _runsDir;
+        private static readonly Dictionary<string, int> _runNumbers = new();
 
         // Begin a per-execution log file. name = caller-built "sx_sy__gx_gy"; collisions get _2, _3, ... suffixes so
         // repeated runs between the same cells stay separate. all subsequent Write() calls land in this file until the
@@ -72,10 +73,13 @@ namespace TerraBlind
                         _runsDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(_logPath), "runs");
                         Directory.CreateDirectory(_runsDir);
                     }
-                    string p = System.IO.Path.Combine(_runsDir, name + ".log");
-                    for (int n = 2; File.Exists(p); n++) p = System.IO.Path.Combine(_runsDir, $"{name}_{n}.log");
-                    _runPath = p;
-                    File.WriteAllText(_runPath, "");
+                    _runNumbers.TryGetValue(name, out int n);
+                    do
+                    {
+                        n++;
+                        _runPath = Path.Combine(_runsDir, n == 1 ? name + ".log" : $"{name}_{n}.log");
+                    } while (File.Exists(_runPath));
+                    _runNumbers[name] = n;
                 }
                 catch { _runPath = null; }
                 return _runPath;
@@ -89,7 +93,14 @@ namespace TerraBlind
         private static int _ringHead = 0;
 
         // 换目录了就把缓存的路径丢掉,下次写日志重新取 --- 不清的话第二局还写第一局的文件
-        internal static void ResetPaths() { _logPath = null; _eventsPath = null; _runsDir = null; _runPath = null; }
+        internal static void ResetPaths()
+        {
+            lock (_lock)
+            {
+                _runNumbers.Clear();
+                _logPath = _eventsPath = _runsDir = _runPath = null;
+            }
+        }
 
         private static string LogPath
         {
