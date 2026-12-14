@@ -2467,7 +2467,6 @@ namespace TerraBlind
                     // 走满一个完整步幅再结束,不是 24px。24px 时边死在加速斜坡里(0.08/帧,要 37 帧才到 maxRun),
                     // 于是每条走路边平均 ~1px/帧,看起来比跳慢得多,A* 在平地上就一路跳。步幅取一次跳的射程,两者才可比。
                     if (footSupported && MathF.Abs(s.Px - startPx) >= WalkStridePx) break;
-                    if (footSupported && MathF.Abs(s.Px - previous.Px) < 0.05f && f >= 2) break; // wall: not advancing
                 }
                 // Once jump is released the same state produces the same steering and physics step.
                 if (!input.Jump && SameMotion(previous, s))
