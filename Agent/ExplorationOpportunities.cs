@@ -427,11 +427,13 @@ internal static class ExplorationOpportunities
                 Note(e, "failed", "no_longer_available");
                 continue;
             }
-            if (e.Reason == "on_route" && !AgentTools.CanCollect(actor, c.X, c.Y, AgentTools.MiningTool(actor))) continue;
+            bool passing = e.Reason == "on_route";
+            if (passing && !AgentTools.CanCollect(actor, c.X, c.Y, AgentTools.MiningTool(actor))) continue;
             if (c.Kind != "chest" && c.Kind != "drop" && !AgentTools.ControlAllows(ControlBehavior.Mining, ControlChannels.ItemUse, delegated: true))
                 continue;
             if (c.ItemType is int type) e.CountBefore = actor.CountItem(type);
             var result = Facts(c);
+            result["on_route"] = passing;
             result["active"] = true;
             result["count_before"] = e.CountBefore;
             result["approach"] = c.Approach is { } a ? new JsonArray(a.X, a.Y) : null;
@@ -440,7 +442,13 @@ internal static class ExplorationOpportunities
             result["mine_dir"] = Math.Abs(dx) >= Math.Abs(dy) ? dx >= 0 ? "right" : "left" : dy >= 0 ? "down" : "up";
             Note(e, "executing", e.Reason);
             var trip = BotState.detour = new Detour(e, actor);
-            scope.DetourSafe = () => trip.YieldReason == null && SafeToAct(Main.LocalPlayer);
+            scope.OnRouteOnly = passing;
+            scope.DetourSafe = () =>
+            {
+                if (passing && (!Available(e) || !AgentTools.CanCollect(actor, c.X, c.Y, AgentTools.MiningTool(actor))))
+                    trip.YieldReason = "no_longer_in_reach";
+                return trip.YieldReason == null && SafeToAct(Main.LocalPlayer);
+            };
             return result;
         }
         return idle;

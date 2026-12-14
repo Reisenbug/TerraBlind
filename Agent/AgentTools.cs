@@ -3715,6 +3715,12 @@ public static partial class AgentTools
                 or "place_at" or "build_bridge" or "act" or "collect_treasure" or "build_house" or "hell_run" or "combat_reposition";
             changesRoute |= name == "interact" && Text(args, "track_mode") is "ride" or "boost";
             bool needsItem = (AgentControlSession.RequiredChannels(name, args) & ControlChannels.ItemUse) != 0;
+            if (reactions.OnRouteOnly)
+            {
+                string skip = await NativeAgent.OnMain(() => reactions.DetourSafe?.Invoke() != true ? "detour_yielded"
+                    : Main.LocalPlayer.itemAnimation > 0 ? "input_yielded_to_primary" : null, ct);
+                if (skip != null) return new JsonObject { ["outcome"] = skip };
+            }
             if (navigating && changesRoute && needsItem && !paused && pause != null)
                 while (await NativeAgent.OnMain(() => !Main.LocalPlayer.dead && Main.LocalPlayer.itemAnimation > 0, ct))
                     await NativeAgent.NextUpdate(ct);
@@ -5752,6 +5758,8 @@ public static partial class AgentTools
                         ["x"] = x, ["y"] = y, ["type"] = (int)tile.TileType,
                         ["frame_x"] = (int)tile.TileFrameX, ["frame_y"] = (int)tile.TileFrameY }) : null };
         }, token);
+        if (AgentScript.CurrentReactions.Value?.OnRouteOnly == true && (target == null || !Bool(target, "in_reach")))
+            return new JsonObject { ["outcome"] = "detour_yielded" };
         if (target == null) return null;
         int collectSlot = Int(target, "slot", -1);
         if (collectSlot < 0) return new JsonObject { ["error"] = "no_collect_tool" };
@@ -6414,6 +6422,8 @@ public static partial class AgentTools
     {
         string owner = ActionTasks.NodeContext.Value;
         bool followTeammate = Bool(args, "follow_teammate");
+        if (AgentScript.CurrentReactions.Value?.OnRouteOnly == true)
+            return new JsonObject { ["outcome"] = "detour_yielded" };
         if (followTeammate && (Text(args, "mode") is not ("" or "travel") || Bool(args, "exact") || Bool(args, "stand")))
             return new JsonObject { ["error"] = "follow_requires_travel" };
         var region = await NativeAgent.OnMain(() =>

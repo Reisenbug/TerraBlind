@@ -911,6 +911,11 @@ public sealed class ScriptLibrary
                 if(ambient.id){
                   let result={error:'opportunity_execution_interrupted'};
                   try{
+                    if(ambient.on_route){
+                      result=ambient.kind==='chest'?tool('collect_treasure',{x:ambient.x,y:ambient.y,passing:true})
+                        :tool('mine',{dir:ambient.mine_dir,target_x:ambient.x,target_y:ambient.y});
+                      return handled();
+                    }
                     if(ambient.kind==='chest'){
                       result=tool('nav_to',{x:ambient.x,y:ambient.y,mode:'interact',avoid_pressure_plates:true});
                       if(!result.done)return handled();

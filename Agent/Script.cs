@@ -152,6 +152,7 @@ public static class AgentScript
         internal string ExecutionTool { get; private set; }
         internal volatile bool NavigationConditionMet;
         internal Func<bool> DetourSafe;
+        internal bool OnRouteOnly;
         public Func<string, JsonObject, CancellationToken, Task<JsonObject>> BeforeAction;
         public bool TryEnter()
         {
@@ -233,7 +234,7 @@ public static class AgentScript
                         }, null);
                     }
                     catch (Exception error) { request.Completion.TrySetException(error); }
-                    finally { Handling = false; Kind = ExecutionTool = null; DetourSafe = null; }
+                    finally { Handling = false; Kind = ExecutionTool = null; DetourSafe = null; OnRouteOnly = false; }
                     continue;
                 }
                 if (task.IsCompleted) return task.GetAwaiter().GetResult();
