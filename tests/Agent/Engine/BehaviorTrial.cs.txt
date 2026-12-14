@@ -10876,6 +10876,9 @@ public sealed partial class BehaviorTrial : ModSystem
                 await OnMain(() =>
                 {
                     Config.I.AgentUseCodex = true;
+                    if (Environment.GetEnvironmentVariable("TB_LEARN_ROUTE_MODEL") is { Length: > 0 } model)
+                        Config.I.AgentCodexModel = model;
+                    Console.WriteLine($"ROUTE_GOAL_DISPLAY shine={Main.LocalPlayer.HasBuff(BuffID.Shine)} prediction={PathVisSystem.Enabled && PathVisSystem.ShowPlanner}");
                     NativeAgent.Submit(prompt);
                     Console.WriteLine($"ROUTE_GOAL_START model={Config.I.AgentCodexModel} prompt={prompt}");
                     return true;
