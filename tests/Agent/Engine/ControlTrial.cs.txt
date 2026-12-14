@@ -3763,12 +3763,26 @@ public sealed class ControlTrial : ModSystem
                         Console.WriteLine($"SHARE site={chest.x},{chest.y} open={human.chest} index={index} types={string.Join(",",types)} shine={a.HasBuff(BuffID.Shine)} prediction={PathVisSystem.ShowPlanner}");
                         return (chest, index, types, stock: Counts(chest.item), bag: Counts(a.inventory), humanBag: Counts(human.inventory));
                     });
-                    await SendNatural("一起探险吧，我带路，你跟着我。");
+                    var isFollowing = typeof(NativeAgent).GetMethod("IsFollowing",
+                        System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+                    bool Following() => (bool)isFollowing.Invoke(null, new object[] { a });
+                    await SendNatural(Environment.GetEnvironmentVariable("TB_FOLLOW_MESSAGE") is { Length: > 0 } message
+                        ? message : "一起探险吧，我带路，你跟着我。");
+                    var wait = System.Diagnostics.Stopwatch.StartNew();
+                    while (!await OnMain(Following))
+                    {
+                        Check(wait.Elapsed.TotalSeconds < 20, "follow never started");
+                        await DelayFrames(2);
+                    }
+                    await OnMain(() => { Console.WriteLine($"SHARE following tick={Main.GameUpdateCount}"); return true; });
                     await DelayFrames(240);
                     await OnMain(() =>
                     {
+                        Check(Following(), "follow ended while player was browsing");
                         Check(human.chest == site.index, "player chest closed during follow");
-                        Check(site.chest.item.Sum(i => i.stack) == site.stock.Sum(), "bot took items while player was browsing");
+                        for (int k = 0; k < site.types.Length; k++)
+                            Check(site.chest.item.Where(i => i.type == site.types[k]).Sum(i => i.stack) == site.stock[k],
+                                "bot took items while player was browsing");
                         human.chest = -1;
                         Main.playerInventory = false;
                         human.position.X += 16;
@@ -3786,6 +3800,7 @@ public sealed class ControlTrial : ModSystem
                                 int removed = site.stock[k] - Count(site.chest.item);
                                 if (removed <= 0 || Count(a.inventory) - site.bag[k] != removed) continue;
                                 Check(Count(human.inventory) == site.humanBag[k], "human inventory changed");
+                                Check(Following(), "collecting interrupted follow");
                                 Console.WriteLine($"SHARE transferred tick={Main.GameUpdateCount} type={site.types[k]} count={removed}");
                                 return true;
                             }
