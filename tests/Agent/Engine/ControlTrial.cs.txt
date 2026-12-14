@@ -3815,6 +3815,7 @@ public sealed class ControlTrial : ModSystem
                 });
                 if (Environment.GetEnvironmentVariable("TB_FOLLOW_RETURN") == "1")
                 {
+                    bool bank = Environment.GetEnvironmentVariable("TB_FOLLOW_BANK") == "1";
                     var runReturn = typeof(HostedBot).GetMethod("RunAsActor",
                         System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic,
                         null, new[] { typeof(Player), typeof(Action) }, null);
@@ -3825,8 +3826,17 @@ public sealed class ControlTrial : ModSystem
                         await Task.Delay(50, deadline.Token);
                     var (call, start) = await OnMain(() =>
                     {
-                        a.position = new Vector2(64379.703f, 12006);
-                        human.Bottom = new Vector2(64008, 12032);
+                        if (bank)
+                        {
+                            a.Bottom = new Vector2(34204.3f, 5072);
+                            human.Bottom = new Vector2(34352, 4976);
+                            Check(!Collision.SolidCollision(a.position, a.width, a.height), "recorded bank occupied");
+                        }
+                        else
+                        {
+                            a.position = new Vector2(64379.703f, 12006);
+                            human.Bottom = new Vector2(64008, 12032);
+                        }
                         a.velocity = human.velocity = Vector2.Zero;
                         Task<string> order = null;
                         runReturn.Invoke(null, new object[] { a, (Action)(() =>
@@ -3840,9 +3850,10 @@ public sealed class ControlTrial : ModSystem
                         await Task.Delay(30);
                         if (await OnMain(() =>
                         {
-                            bool done = !a.dead && a.velocity == Vector2.Zero && Reach.CanInteract(a, 4000, 751);
+                            bool done = !a.dead && a.velocity == Vector2.Zero && Reach.CanInteract(a,
+                                (int)(human.Center.X / 16), (int)(human.Bottom.Y / 16) - 1);
                             Console.WriteLine($"RETURN_TRACE tick={Main.GameUpdateCount} frames={Main.GameUpdateCount-start} pos={a.position} vx={a.velocity.X} done={done}");
-                            Check(a.position.X <= previousX, "return reversed on the clear track");
+                            if (!bank) Check(a.position.X <= previousX, "return reversed on the clear track");
                             previousX = a.position.X;
                             return done;
                         })) return;
