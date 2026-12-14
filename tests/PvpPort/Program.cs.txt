@@ -153,6 +153,13 @@ class Program
         self.position.X += 32;
         Check(!GameMovement.BrakeAtArenaEdge(self), "the boundary brake took over from out-of-bounds recovery");
         policy.ArenaRight = null;
+        self.position = new Vector2(1600, 2000);
+        self.velocity = new Vector2(0, -2);
+        policy.ArenaTop = (self.position.Y - 8) / 16;
+        var partial = new GameMovement().Apply(self, intent, snapshot);
+        Check(self.controlRight && !self.controlJump && partial.Applied.Direction == DodgeDirection.Right,
+            "the upper boundary canceled the legal horizontal part of a diagonal dodge");
+        policy.ArenaTop = null;
         Console.WriteLine("PVP_PORT_CHECKS_COMPLETE real_engine_objects=true gameplay_loop=false");
     }
 
@@ -223,11 +230,12 @@ namespace TerraBlind
     {
         public float? ArenaRight;
         public float? ArenaBottom;
-        public bool HasSpatial(ControlBehavior behavior) => ArenaRight.HasValue || ArenaBottom.HasValue;
+        public float? ArenaTop;
+        public bool HasSpatial(ControlBehavior behavior) => ArenaRight.HasValue || ArenaBottom.HasValue || ArenaTop.HasValue;
         public bool ForbiddenAt(ControlBehavior behavior, int x, int y) => false;
         public bool BoundsAllowed(ControlBehavior behavior, float x, float y, float width, float height,
             (float X, float Y)? returningFrom = null) => (ArenaRight is not float right || x + width <= right)
-                && (ArenaBottom is not float bottom || y + height <= bottom);
+                && (ArenaBottom is not float bottom || y + height <= bottom) && (ArenaTop is not float top || y >= top);
     }
     public static class AgentTools { public static TestControl Control { get; } = new(); }
     public static class ActExecutor

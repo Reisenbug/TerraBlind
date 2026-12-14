@@ -254,9 +254,19 @@ public sealed class GameMovement : IMovementDriver
         }
         if (!WithinAgentRegion(player, horizontal, vertical, plannedHook))
         {
-            Release(player);
-            BrakeAtArenaEdge(player);
-            return new ActionResult(intent, DodgeIntent.Idle, "agent spatial constraint");
+            bool ordinaryDiagonal = horizontal != 0 && vertical != 0
+                && horizontalSize == Magnitude.Small && verticalSize == Magnitude.Small && plannedHook == null;
+            bool canMoveSideways = ordinaryDiagonal && WithinAgentRegion(player, horizontal, 0, null);
+            bool canMoveVertically = ordinaryDiagonal && WithinAgentRegion(player, 0, vertical, null);
+            if (canMoveSideways == canMoveVertically)
+            {
+                Release(player);
+                BrakeAtArenaEdge(player);
+                return new ActionResult(intent, DodgeIntent.Idle, "agent spatial constraint");
+            }
+            if (canMoveSideways) { vertical = 0; verticalSize = Magnitude.None; }
+            else { horizontal = 0; horizontalSize = Magnitude.None; }
+            reason = "kept allowed axis at arena boundary";
         }
         float reserve = honey ? Math.Min(snapshot.MovementReserveScale, .025f) : snapshot.MovementReserveScale;
         Rectangle box = player.Hitbox;

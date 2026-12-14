@@ -8533,6 +8533,7 @@ public sealed partial class BehaviorTrial : ModSystem
         bool acceptance = acceptanceResume || !string.IsNullOrWhiteSpace(HostedAcceptanceGoal);
         bool freshProgression = Environment.GetEnvironmentVariable("TB_HOSTED_FRESH_PROGRESSION") == "1";
         bool combatOnly = Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN_COMBAT_ONLY") == "1";
+        bool recordedArena = combatOnly && Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN_RECORDED_ARENA") == "1";
         string preflightGoal = Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN_PREFLIGHT_GOAL");
         string comparisonWeapon = Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN_WEAPON");
         bool coverHoney = combatOnly && Environment.GetEnvironmentVariable("TB_HOSTED_QUEEN_SOLID_COVER") == "1";
@@ -9492,10 +9493,36 @@ public sealed partial class BehaviorTrial : ModSystem
             if (combatOnly)
             {
                 if (!setup.Resumed || bot.ConsumedLifeCrystals < 10
-                    || comparisonWeapon == null && (bot.dead || bot.CountItem(ItemID.ThornChakram) == 0))
+                    || !recordedArena && comparisonWeapon == null && (bot.dead || bot.CountItem(ItemID.ThornChakram) == 0))
                     throw new InvalidOperationException("combat-only trial requires the prepared hive checkpoint");
                 int weapon = ItemID.ThornChakram;
-                if (comparisonWeapon != null)
+                if (recordedArena)
+                {
+                    const int x = 3013, y = 385;
+                    weapon = ItemID.BladeofGrass;
+                    int slot = Array.FindIndex(bot.inventory, item => item.type == weapon);
+                    var position = new Vector2(x * 16 + 8 - bot.width / 2f, y * 16 - bot.height);
+                    if (Main.ActiveWorldFileData.SeedText != "1664305935" || slot < 0
+                        || Main.tile[x, y].TileType != TileID.Platforms || !Main.tile[x, y].HasUnactuatedTile
+                        || Main.tile[x, 389].TileType != TileID.Platforms || !Main.tile[x, 389].HasUnactuatedTile
+                        || Collision.SolidCollision(position, bot.width, bot.height))
+                        throw new InvalidOperationException("arena combat replay requires the saved platforms and Blade of Grass");
+                    bot.Teleport(position);
+                    bot.velocity = Vector2.Zero;
+                    bot.dead = false;
+                    bot.respawnTimer = 0;
+                    bot.statLife = bot.statLifeMax2;
+                    bot.selectedItem = slot;
+                    typeof(HostedBot).GetMethod("RunAsActor", HiddenStatic, null, new[] { typeof(Player), typeof(Action) }, null)
+                        .Invoke(null, new object[] { bot, (Action)(() =>
+                        {
+                            var policy = (AgentControlPolicy)typeof(AgentTools).GetProperty("Control", HiddenStatic).GetValue(null);
+                            policy.Deny(new[] { ControlBehavior.Dodge }, ControlLifetime.Task, null,
+                                "Recorded hive combat region", (3002, 375, 27, 21), outside: true);
+                        }) });
+                    Console.WriteLine($"HOSTED_QUEEN_RECORDED_ARENA weapon={weapon} x={x} stand={y} hp={bot.statLife}");
+                }
+                else if (comparisonWeapon != null)
                 {
                     if (!ItemID.Search.TryGetId(comparisonWeapon, out weapon))
                         throw new InvalidOperationException("unknown comparison weapon: " + comparisonWeapon);
@@ -9561,7 +9588,7 @@ public sealed partial class BehaviorTrial : ModSystem
                         new[] { typeof(Player), typeof(Action) }, null)
                         .Invoke(null, new object[] { bot, (Action)(() => Main.playerInventory = false) });
                     CombatLoadout.PreferredType = weapon;
-                    Dodge.MovementReserveScale = .25f;
+                    Dodge.MovementReserveScale = recordedArena ? .15f : .25f;
                     Dodge.Enabled = Combat.Enabled = true;
                     Console.WriteLine("HOSTED_QUEEN_JEV_ONLY no_codex_goal=true");
                 }
