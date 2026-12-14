@@ -397,7 +397,7 @@ static class ControlTests
             Check(trained["ok"].GetValue<bool>() && learned["args"]["key"].ToString() == "right"
                 && learned["avg_px_per_frame"][0].GetValue<double>() == 2.2 && learned["exit_velocity"][0].ToString() == "3",
                 "ordinary skill call did not teach the follow policy: " + trained);
-            foreach (var change in new[] { "land", "turn", "expired", "arrived", "stop", "moving", "released", "late_guard" })
+            foreach (var change in new[] { "land", "turn", "expired", "arrived", "stop", "moving", "released", "late_guard", "sprint" })
             {
                 int tick = 0, moves = 0, polls = 0, guards = 0;
                 var source = "skill('learned_follow_travel',0,{skills:" + library.LearnedFollowSkills()
@@ -423,14 +423,14 @@ static class ControlTests
                         case "get_state":
                             if (args["fields"].AsArray().Count == 1 && args["fields"][0].ToString() == "player") guards++;
                             return System.Text.Json.JsonSerializer.Serialize(new { snapshot_tick = tick, player = new { tick = change == "late_guard" ? landed ? 16 : 8 : tick, on_ground = landed, vel = new { x = 1 } },
-                                teammate = new { id = 1, dx = landed ? change switch { "turn" => -400, "moving" or "stop" or "released" => 12, _ => 400 } : 400,
+                                teammate = new { id = 1, dx = change == "sprint" ? 30 : landed ? change switch { "turn" => -400, "moving" or "stop" or "released" => 12, _ => 400 } : 400,
                                     vy = 0, input_x = landed && change == "released" ? 0 : 1,
                                     vx = landed && change == "stop" ? 0 : 1,
                                     within_follow_range = landed && change == "arrived" } });
                         case "combat_assess":
                             Check(tick != 2, "unchanged guard re-read terrain while awaiting landing");
                             return System.Text.Json.JsonSerializer.Serialize(new { player = new { on_ground = landed,
-                                    velocity = new { x = 1, y = 0 }, pos = new { x = 1600, y = 800 }, size_pixels = new { width = 20 } },
+                                    velocity = new { x = change == "sprint" ? 13 : 1, y = 0 }, pos = new { x = 1600, y = 800 }, size_pixels = new { width = 20 } },
                                 terrain = new { rows = new[] { "........" }, origin = new { x = 100, y = 50 }, tick = change == "expired" && landed ? 20 : change == "late_guard" ? landed ? 16 : 5 : tick,
                                     trap_tiles = new int[0], contact_damage_tiles = new int[0], unstable_tiles = new int[0] },
                                 targets = new int[0], projectiles = new int[0] });
@@ -438,7 +438,12 @@ static class ControlTests
                             if (tick == 1)
                             {
                                 var projection = args["state"]["horizontal_estimate"]["comparison"]["move_0"]["demonstration"];
-                                Check(projection["now"]["move"].GetValue<int>() == 388 && projection["now"]["gain"].GetValue<int>() == 12
+                                if (change == "sprint")
+                                {
+                                    Check(projection["now"]["follow"].GetValue<int>() == 0 && projection["now"]["gain"].GetValue<int>() == -18
+                                        && projection["if_stops"]["gain"].GetValue<int>() == -8, "follow projected past a reachable leader");
+                                }
+                                else Check(projection["now"]["move"].GetValue<int>() == 388 && projection["now"]["gain"].GetValue<int>() == 12
                                     && projection["if_stops"]["move"].GetValue<int>() == 378, "wrong leader motion projection");
                             }
                             return ++polls == 1 ? """{"status":"ready","request_id":1,"result":{"answers":{"movement":{"choice":"move_0"}}}}""" : """{"status":"pending"}""";
@@ -448,7 +453,7 @@ static class ControlTests
                         default: throw new Exception(name);
                     }
                 }, _ => Task.CompletedTask, default, programs: library.Callable());
-                Check(result["ok"].GetValue<bool>() && moves == (change is "land" or "moving" or "late_guard" ? 1 : 0)
+                Check(result["ok"].GetValue<bool>() && moves == (change is "land" or "moving" or "late_guard" or "sprint" ? 1 : 0)
                     && guards == moves + 1 && (moves == 0 || polls == 1), $"deferred motion {change}: guards={guards} polls={polls} moves={moves} {result}");
             }
             for (int i = 0; i < 2; i++) await Follow("""{"outcome":"done","motion_delta":{"dx":34,"dy":0}}""", true, overlapping: i == 1);

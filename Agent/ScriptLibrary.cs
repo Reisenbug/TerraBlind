@@ -91,7 +91,8 @@ public sealed class ScriptLibrary
             const gap=t=>Math.hypot(t.dx,t.dy??0);
             const estimate=(t,vx,m)=>{
               const project=x=>{
-                const move=Math.round(x-m.dx),follow=Math.round(x-vx*m.frames);
+                const move=Math.round(x-m.dx),remaining=x-vx*m.frames;
+                const follow=remaining*t.dx<=0?0:Math.round(remaining);
                 return {move,follow,gain:Math.abs(follow)-Math.abs(move)};
               };
               const braking=t.vy===0&&t.input_x===0&&t.vx!==0;
@@ -197,7 +198,7 @@ public sealed class ScriptLibrary
               pending=null;
               const decision=retry?.decision??tool('jev_judge',{channel:'follow_motion',context,
                 state:{instruction,teammate,player:scene.player,terrain,fall:scene.fall_forecast,experience,current_route:currentRoute,
-                  horizontal_estimate:{baseline:Number.isFinite(pace)?'measured follow':'instantaneous velocity',assumes:'Signed horizontal gaps in px: now assumes leader stops if grounded with no horizontal input, otherwise keeps velocity. if_stops or if_coasts shows the alternative. Positive gain means the move ends closer than the baseline over the same time. Negative gain favors following. Prefer full_trip on matching terrain; closest_launch and demonstration exclude overhead. Airborne? Choose now for the next landing. after_landing assumes the gap persists. Navigation continues and launch is rechecked.',comparison},
+                  horizontal_estimate:{baseline:Number.isFinite(pace)?'measured follow':'instantaneous velocity',assumes:'Signed horizontal gaps in px. Follow brakes on reaching the leader. Now assumes leader stops if grounded without input, otherwise keeps velocity. Positive gain ends closer than following over equal time. Prefer full_trip on matching terrain; closest_launch and demonstration exclude overhead. Airborne? Choose for the next landing. after_landing assumes the gap persists. Navigation continues and launch is rechecked.',comparison},
                   last_use:Object.fromEntries(Object.keys(options).filter(k=>outcomes[k]).map(k=>[k,outcomes[k]])),
                   threats:scene.targets.map(t=>({x:t.x,y:t.y,damage:t.contact_damage})),projectiles:scene.projectiles},
                 questions:{movement:{type:'choice',criteria,
