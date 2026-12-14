@@ -37,6 +37,9 @@ public class NativeAgent : ModSystem
         public readonly bool Parallel;
         public bool GoalOpening;
         public JsonObject Descent;
+        public string NearbyTargets;
+        public (Chest chest, int x, int y)[] Chests;
+        public readonly Dictionary<string, (Chest chest, int x, int y)> Approaches = new();
         public readonly string BufferedFollowup;
         public CancellationToken? Planner;
         public bool AgentCommitted;
@@ -517,6 +520,18 @@ public class NativeAgent : ModSystem
             ["blood_moon"] = Main.bloodMoon
         };
         var decision = new InstructionRace(true, null) { GoalOpening = true };
+        if (Main.netMode == NetmodeID.SinglePlayer)
+        {
+            var (x, y) = StateSpacePlanner.StandCell(player.position.X, player.position.Y);
+            var chests = Main.chest.Where(c => c != null && Math.Abs(c.x - x) + Math.Abs(c.y - y) <= 250
+                && AgentTools.PassingChestEligible(c)).OrderBy(c => Math.Abs(c.x - x) + Math.Abs(c.y - y)).Take(4).ToArray();
+            if (chests.Length > 0)
+            {
+                decision.NearbyTargets = string.Join(", ", chests.Select(c => $"({c.x},{c.y})"));
+                facts["unlocked_nonempty_chests"] = decision.NearbyTargets;
+                decision.Chests = chests.Select(c => (c, c.x, c.y)).ToArray();
+            }
+        }
         QueueInstructionDecision(player, objective, backend, facts, choices, decision);
         return decision;
     }
@@ -709,6 +724,28 @@ public class NativeAgent : ModSystem
                         choices["explore_local_descent_then_agent"] = "Begin nearby exploration for underground loot or resources via the measured local_descent open route. No digging or building. Only when local exploration fits now and no specific destination takes precedence.";
                     }
                 }
+                if (race.Chests != null)
+                {
+                    var start = await OnMain(() => StateSpacePlanner.StandCell(player.position.X, player.position.Y), deadline.Token);
+                    var targets = race.Chests.Select(c => (c.x, c.y)).ToArray();
+                    var approaches = await Task.Run(() =>
+                    {
+                        var field = MazeWand.OpenResourceApproaches(new[] { start }, MazeWand.FlatTripH(250), token: deadline.Token, dry: true);
+                        var stands = field.Where(e => PathPlanner.IsFloorPublic(e.Key.x, e.Key.y + 1)).ToArray();
+                        return targets.Select(t => stands.DefaultIfEmpty().MinBy(e =>
+                            (Math.Abs(e.Key.x - t.x) + Math.Abs(e.Key.y - t.y), e.Value.cost))).ToArray();
+                    }, deadline.Token);
+                    for (int i = 0; i < targets.Length; i++)
+                    {
+                        var (x, y) = approaches[i].Key;
+                        var t = targets[i];
+                        int remaining = Math.Abs(x - t.x) + Math.Abs(y - t.y);
+                        if (remaining >= Math.Abs(start.Item1 - t.x) + Math.Abs(start.Item2 - t.y)) continue;
+                        string id = $"approach_chest_{i}_then_agent";
+                        race.Approaches[id] = (race.Chests[i].chest, x, y);
+                        choices[id] = $"For requested chest loot, advance toward chest {t} via dry waypoint ({x},{y}), route cost {approaches[i].Value.cost}, remaining Manhattan distance {remaining}. No digging, building or looting yet. Prefer a specific matching target over generic exploration.";
+                    }
+                }
                 var skills = await readSkills;
                 foreach (var skill in skills.Where(s => s["motions"] != null && s["usage"] != null))
                 foreach (var motion in skill["motions"].AsArray())
@@ -814,6 +851,14 @@ public class NativeAgent : ModSystem
                         ["motion_hash"] = move["hash"].DeepClone(), ["args"] = move["motion"]["args"].DeepClone()
                     }, race.Planner, replace: false));
             }
+            else if (choice != null && race.Approaches.TryGetValue(choice, out var approach)
+                && CanStartInstructionMovement(player, planning: true)
+                && Main.chest.Contains(approach.chest) && AgentTools.PassingChestEligible(approach.chest))
+                action = new(name, "", null, () => StartInstructionAction(player, text, "nav_to", () => new JsonObject
+                {
+                    ["x"] = approach.x, ["y"] = approach.y,
+                    ["mode"] = "stand", ["open_only"] = true, ["avoid_pressure_plates"] = true
+                }, race.Planner, replace: false));
             else if (choice == "explore_local_descent_then_agent" && race.Descent is { } target
                 && CanStartInstructionMovement(player, planning: true))
                 action = new(name, "", null, () => StartInstructionAction(player, text, "nav_to", () => new JsonObject
@@ -2217,6 +2262,7 @@ public class NativeAgent : ModSystem
                         + (goalOptions != null ? "在任务节点脚本中直接 skill(name,revision,参数对象)"
                             : "首步直接 run_script({program:name,expected_revision:revision,args:参数对象})")
                         + "，按实际效果验收。有疑问、近期失败或涉及重要消耗时先 script_program get 核对。\n" + savedSkills.ToJsonString(AgentTools.ModelJson))
+                    + (race?.NearbyTargets == null ? "" : "\n初始观察到未锁且非空的箱子坐标（尚未取物，未确认完整通路）：" + race.NearbyTargets)
                     + "\n现状：" + state;
                 while (true)
                 {

@@ -578,7 +578,7 @@ public static partial class AgentTools
     const int ChestSurveyInterval = 30;
     static readonly Dictionary<Player, (int Budget, long Tick, List<(Chest Chest, int Cost)> Chests)> chestSurveys = new();
 
-    static bool PassingChestEligible(Chest chest)
+    internal static bool PassingChestEligible(Chest chest)
         => chest != null && WorldGen.InWorld(chest.x, chest.y) && chest.item.Any(i => !i.IsAir)
             && !ControlSession.TargetsChest(chest.x, chest.y) && !Control.InHousing(chest.x, chest.y)
             && !Chest.IsLocked(chest.x, chest.y)
