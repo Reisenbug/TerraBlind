@@ -138,7 +138,8 @@ public sealed class ScriptLibrary
               }
               const variant=m=>[m.hash,m.motion.args];
               const experience=memory({entry,samples,variants:Object.fromEntries(Object.entries(options).map(([id,m])=>[id,variant(m)]))});
-              const comparison=Object.fromEntries(Object.entries(options).map(([id,{motion}])=>{
+              const comparison=Object.fromEntries(Object.entries(options).filter(([,m])=>
+                Number.isFinite(teammate.vx)&&Number.isFinite(player.velocity?.x)&&m.motion.frames>0).map(([id,{motion}])=>{
                 const leader=teammate.dx+teammate.vx*motion.frames;
                 return [id,{move_gap_x_px:Math.round(leader-motion.dx),
                   follow_gap_x_px:Math.round(leader-player.velocity.x*motion.frames),
