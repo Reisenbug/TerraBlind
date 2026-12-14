@@ -1008,6 +1008,7 @@ namespace TerraBlind
     }
     internal static class ExplorationOpportunities
     {
+        internal static Action TrackGather(JsonObject candidate) => null;
         internal static bool TileBusy;
         internal static bool HasPendingAction => false;
         internal static long ActionVersion => 0;

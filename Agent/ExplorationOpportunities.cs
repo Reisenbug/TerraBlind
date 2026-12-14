@@ -32,6 +32,7 @@ internal static class ExplorationOpportunities
     sealed class ActorState
     {
         public readonly Dictionary<string, Entry> entries = new();
+        public readonly List<(int X, int Y, int Type)> gathering = new();
         public Player actor;
         public int world;
         public CancellationToken goal;
@@ -59,9 +60,20 @@ internal static class ExplorationOpportunities
     internal static bool HasPendingAction => canExecute && entries.Values.Any(NeedsAction);
     internal static long ActionVersion => BotState.actionVersion;
 
+    internal static Action TrackGather(JsonObject candidate)
+    {
+        if (candidate["kind"]?.ToString() != "tile" || candidate["tile_type"] is not JsonValue type) return null;
+        var targets = BotState.gathering;
+        var target = (candidate["x"].GetValue<int>(), candidate["y"].GetValue<int>(), type.GetValue<int>());
+        targets.Add(target);
+        return () => targets.Remove(target);
+    }
+
     static bool NeedsAction(Entry e) => e.Present && e.Status == "take"
         && (e.Reason != "on_route" || e.Candidate.InReach && e.Candidate.EntityIndex == null)
-        && e.Candidate is not { Kind: "chest", InReach: true };
+        && e.Candidate is not { Kind: "chest", InReach: true }
+        && !BotState.gathering.Any(t => t.Type == e.Candidate.TileType &&
+            (e.Candidate.Footprint?.Contains(t.X, t.Y) ?? (e.Candidate.X == t.X && e.Candidate.Y == t.Y)));
 
     static void Note(Entry entry, string status, string reason, string provider = null)
     {

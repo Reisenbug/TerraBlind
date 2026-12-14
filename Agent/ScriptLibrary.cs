@@ -834,7 +834,7 @@ public sealed class ScriptLibrary
                 }
                 const drops=(ambient.active?[]:tool('nearby_drops',{radius:25}).drops??[]).filter(d=>d.can_pickup&&d.pickup_approach
                   &&!(d.liquid_type===1&&d.liquid_amount>0));
-                const s=traveling||drops.length?tool('get_state',{fields:['task_loot_needs','inventory_counts']}):null;
+                const s=!ambient.active&&(traveling||drops.length)?tool('get_state',{fields:['task_loot_needs','inventory_counts']}):null;
                 const needs=s&&Object.hasOwn(s,'task_loot_needs')?s.task_loot_needs:null;
                 if(traveling&&needs?.[331]){
                   const {key}=skill('passing_plant',0,{state:s,attempted:plants});

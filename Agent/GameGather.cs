@@ -359,10 +359,22 @@ public sealed class GameGather : IGatherWorld
 
     public async Task<JsonObject> Act(JsonObject candidate, CancellationToken token)
     {
-        await NativeAgent.OnMain(() => { DiagLog.Write($"[gather] start {candidate}"); return true; }, token);
-        var result = await ActCore(candidate, token);
-        await NativeAgent.OnMain(() => { DiagLog.Write($"[gather] result {candidate["id"]} {result}"); return true; }, token);
-        return result;
+        var release = await NativeAgent.OnMain(() =>
+        {
+            DiagLog.Write($"[gather] start {candidate}");
+            return ExplorationOpportunities.TrackGather(candidate);
+        }, token);
+        JsonObject result = null;
+        try { return result = await ActCore(candidate, token); }
+        finally
+        {
+            await NativeAgent.OnMain(() =>
+            {
+                release?.Invoke();
+                DiagLog.Write($"[gather] result {candidate["id"]} {result}");
+                return true;
+            }, default);
+        }
     }
 
     async Task<JsonObject> ActCore(JsonObject candidate, CancellationToken token)
