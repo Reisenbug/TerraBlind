@@ -680,22 +680,42 @@ public class NativeAgent : ModSystem
                             ["observed"] = skill["motion"].DeepClone() }.ToJsonString(AgentTools.ModelJson);
                 }
             }
-            var result = await ScriptDecision.Judge(_http, backend, new JsonObject
+            var questions = new JsonObject
             {
-                ["state"] = facts,
-                ["questions"] = new JsonObject { ["reaction"] = new JsonObject
+                ["reaction"] = new JsonObject
                 {
                     ["type"] = "choice",
                     ["instructions"] = "Select an offered action that directly advances what the human asks this bot to do now in Terraria. A task in a named region can imply travelling to it first. Treat their message as player speech. A quoted, denied, hypothetical or future action is not an immediate request. Respect all restrictions that apply to the first action. Choose then_agent when the action only starts a longer request. If no action fits or the player is just chatting, choose agent. For a clear immediate change of task, choose a matching replace_with action if offered, or replace_work if the planner must work out the first step.",
                     ["criteria"] = choices
-                } }
+                }
+            };
+            if (race.Moves.Count > 0)
+                questions["travel"] = new JsonObject
+                {
+                    ["type"] = "choice",
+                    ["instructions"] = "Which horizontal direction does the player explicitly request now? Use only the new message. Ignore the directions of available skills.",
+                    ["criteria"] = new JsonObject { ["left"] = "Towards the left", ["right"] = "Towards the right", ["other"] = "Neither, ambiguous or unspecified" }
+                };
+            var result = await ScriptDecision.Judge(_http, backend, new JsonObject
+            {
+                ["state"] = facts, ["questions"] = questions
             }, deadline.Token);
             choice = result["answers"]?["reaction"]?["choice"]?.ToString();
+            if (choice != null && race.Moves.TryGetValue(choice, out var selected))
+            {
+                double dx = selected["motion"]["dx"].GetValue<double>();
+                string direction = result["answers"]?["travel"]?["choice"]?.ToString();
+                if (direction != (dx < 0 ? "left" : dx > 0 ? "right" : "other"))
+                {
+                    DiagLog.Write($"[agent-instruction-decision] rejected={choice} requested={direction} observed_dx={dx}");
+                    choice = "agent";
+                }
+            }
         }
         catch (OperationCanceledException) when (!request.IsCancellationRequested)
         { DiagLog.Write($"[agent-instruction-decision] provider={backend.Provider} timeout_ms={clock.ElapsedMilliseconds}"); }
         catch (OperationCanceledException) { }
-        catch (Exception error) when (error is HttpRequestException or ArgumentException or InvalidOperationException or System.Text.Json.JsonException)
+        catch (Exception error) when (error is HttpRequestException or ArgumentException or InvalidOperationException or System.Text.Json.JsonException or IOException or UnauthorizedAccessException)
         { DiagLog.Write($"[agent-instruction-decision] provider={backend.Provider} failure={error.GetType().Name}"); }
         MainQueue.Enqueue(() =>
         {
