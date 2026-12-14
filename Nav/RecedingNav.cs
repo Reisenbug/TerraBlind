@@ -170,8 +170,7 @@ namespace TerraBlind
             int generation = ++_fieldGeneration;
             bool dry = _dryField;
             var player = Main.LocalPlayer;
-            int sx = player == null ? gx : (int)(player.Center.X / 16f);
-            int sy = player == null ? gy : (int)(player.Bottom.Y / 16f) - 1;
+            var (sx, sy) = player == null ? (gx, gy) : StateSpacePlanner.StandCell(player.position.X, player.position.Y);
             var miningTool = MazeWand.ReadMiningTool();
             bool preferOpenSurface = PrefersOpenSurface(sy, gy);
             long queuedAt = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -218,8 +217,7 @@ namespace TerraBlind
             int gx = _goalWx, gy = _goalWy;
             bool dry = _dryField;
             var p = Main.LocalPlayer;
-            int sx = p != null ? (int)(p.Center.X / 16f) : gx;
-            int sy = p != null ? (int)((p.position.Y + p.height) / 16f) - 1 : gy;
+            var (sx, sy) = p == null ? (gx, gy) : StateSpacePlanner.StandCell(p.position.X, p.position.Y);
             var miningTool = MazeWand.ReadMiningTool();
             bool preferOpenSurface = PrefersOpenSurface(sy, gy);
             DiagLog.Write($"[recede] field REBUILD ({why}) anchor=({sx},{sy})");
@@ -1169,6 +1167,7 @@ namespace TerraBlind
                 RebuildFieldAsync("pick change");
             if (!routeField.ContainsKey(cell))
             {
+                if (_rebuilding || !ReferenceEquals(routeField, MazeWand.PeekFieldOrNull(_goalWx, _goalWy, _dryField))) return;
                 if (cell != _offFieldCell) { _offFieldCell = cell; _offFieldTries = 0; }
                 if (++_offFieldTries <= 1)
                 {
