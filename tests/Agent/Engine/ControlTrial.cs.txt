@@ -3780,6 +3780,9 @@ public sealed class ControlTrial : ModSystem
             Check(offered.Contains("replace_work") && offered.Contains("replace_with_quick_heal_then_agent")
                 && facts["current_instruction"].ToString() == "Return to the player.",
                 "Decision did not receive the running task and fast replacement option");
+            await SendNatural("status");
+            await SendNatural("/goal status");
+            await SendNatural("goal status");
             await DelayFrames(4);
             Check(await OnMain(() => a.controlLeft), "the running input was interrupted while Decision was pending");
             decision.Choice.SetResult("replace_with_quick_heal_then_agent");
