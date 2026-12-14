@@ -3764,26 +3764,27 @@ public sealed class ControlTrial : ModSystem
                         await DelayFrames(1);
                     }
                     timer.Restart();
+                    int expected = int.Parse(Environment.GetEnvironmentVariable("TB_GIFT_EXPECTED") ?? "6");
                     await SendNatural(Environment.GetEnvironmentVariable("TB_FOLLOW_MESSAGE") ?? "给我六根火把，剩下的你留着。继续跟我走。");
                     while (true)
                     {
                         if (await OnMain(() =>
                         {
                             int sent = initial.sender - Torches(a), received = Torches(human) - initial.receiver;
-                            Check(sent <= 6 && received <= 6 && Torches(b) == initial.other, $"wrong transfer sent={sent} received={received}");
+                            Check(sent <= expected && received <= expected && Torches(b) == initial.other, $"wrong transfer sent={sent} received={received}");
                             Check(timer.Elapsed.TotalSeconds < 35, $"handoff timed out sent={sent} received={received} follow={Tracking()} gap={Vector2.Distance(a.Center,human.Center)}");
-                            return sent == 6 && received == 6 && Tracking();
+                            return sent == expected && received == expected && Tracking() && (expected > 0 || timer.Elapsed.TotalSeconds >= 10);
                         })) break;
                         await DelayFrames(1);
                     }
-                    Console.WriteLine($"GIFT received ms={timer.ElapsedMilliseconds}");
+                    Console.WriteLine($"GIFT verified count={expected} ms={timer.ElapsedMilliseconds}");
                     for (int frame = 0; frame < 120; frame++)
                     {
                         await DelayFrames(1);
                         await OnMain(() =>
                         {
                             int sent = initial.sender - Torches(a), received = Torches(human) - initial.receiver;
-                            Check(Tracking() && sent == 6 && received == 6 && Torches(b) == initial.other,
+                            Check(Tracking() && sent == expected && received == expected && Torches(b) == initial.other,
                                 $"handoff changed tick={Main.GameUpdateCount} sent={sent} received={received} other={Torches(b)} follow={Tracking()} held={human.HeldItem.type}/{a.HeldItem.type} animation={human.itemAnimation}/{a.itemAnimation}");
                             return true;
                         });
