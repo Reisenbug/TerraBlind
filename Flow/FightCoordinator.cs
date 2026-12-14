@@ -530,7 +530,8 @@ namespace TerraBlind
 
         internal static uint EvasionRevision { get => BotState.EvasionRevision; private set => BotState.EvasionRevision = value; }
 
-        internal static void Tick(Player p, bool processing, bool primaryItemUse = false, bool allowMovement = true)
+        internal static void Tick(Player p, bool processing, bool primaryItemUse = false, bool allowMovement = true,
+            bool bossOwnsUse = false)
         {
             AimTarget = null;
             if (HoldingFallProtection(p))
@@ -575,6 +576,13 @@ namespace TerraBlind
             if (evading != _evading)
                 DiagLog.Write($"[agent_evade] active={evading} tick={Main.GameUpdateCount} x={p.position.X} y={p.position.Y} hp={p.statLife}");
             _evading = evading;
+            if (bossOwnsUse)
+            {
+                _animationSlot = -1;
+                _animationTarget = null;
+                _usingItem = _idleDefense = false;
+                return;
+            }
             if (contactEscape && primaryItemUse && p.HeldItem.createTile >= 0)
             {
                 p.controlUseItem = false;
@@ -678,7 +686,8 @@ namespace TerraBlind
 
             p.selectedItem = weaponSlot;
             p.delayUseItem = p.mouseInterface = false;
-            p.controlUseItem = CanHitTarget(p, p.HeldItem, target.Center, target.width / 2f);
+            p.controlUseItem = CanHitTarget(p, p.HeldItem, target.Center, target.width / 2f)
+                && JevariaCombat.ProjectileAim.WantsUseInput(p, p.HeldItem);
             _usingItem = p.controlUseItem;
             RememberAnimation(p, true);
         }

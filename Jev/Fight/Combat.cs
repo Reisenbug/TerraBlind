@@ -260,13 +260,13 @@ namespace TerraBlind
 
 		public static void Tick() => Tick(BossOnField());
 
-		internal static void Tick(bool bossFight)
+		internal static bool Tick(bool bossFight)
 		{
 			AimTarget = null;
-			if (!Enabled || !AgentPermissions.Attack) { Release(); return; }
+			if (!Enabled || !AgentPermissions.Attack) { Release(); return false; }
 			var p = Main.LocalPlayer;
-			if (p == null || !p.active || p.dead || Manual.On) { Release(); return; }
-			if (FightCoordinator.HoldingFallProtection(p)) { Last = "fall protection"; return; }
+			if (p == null || !p.active || p.dead || Manual.On) { Release(); return false; }
+			if (FightCoordinator.HoldingFallProtection(p)) { Last = "fall protection"; return false; }
 			if (bossFight && (!Main.playerInventory || NativeAgent.Processing)
 				&& (p.statLife < p.statLifeMax2 * 0.5f || p.lavaWet)) p.QuickHeal();
 			if (bossFight)
@@ -275,17 +275,18 @@ namespace TerraBlind
 				{
 					Release();
 					Last = "item input in use";
-					return;
+					return false;
 				}
-				try { ApplyAttack(p, bossFight); }
+				try { ApplyAttack(p, bossFight, out bool ownsUse); return ownsUse; }
 				finally { AxisLock.Release(Owner); }
-				return;
 			}
-			ApplyAttack(p, bossFight);
+			ApplyAttack(p, bossFight, out _);
+			return false;
 		}
 
-		static void ApplyAttack(Player p, bool bossFight)
+		static void ApplyAttack(Player p, bool bossFight, out bool bossOwnsUse)
 		{
+			bossOwnsUse = bossFight;
 			var contactThreat = bossFight ? RecentContactThreat(p) ?? ImminentContactThreat(p) ?? ApproachingContactThreat(p) : null;
 			if (bossFight && contactThreat == null)
 			{
@@ -296,6 +297,7 @@ namespace TerraBlind
 					return;
 				}
 				Last = Dodge.AttackState;
+				bossOwnsUse = Last is not ("attack paused" or "no usable boss weapon");
 				if (Last != "no firing solution" || p.HeldItem.shoot <= ProjectileID.None) return;
 			}
 			else if (!bossFight) Dodge.EndBossAttack(p);

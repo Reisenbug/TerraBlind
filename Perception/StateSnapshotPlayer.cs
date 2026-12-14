@@ -598,8 +598,9 @@ namespace TerraBlind
 					&& !ItemUseCoordinator.IsActive && AgentPermissions.CanAttack(delegated: true))
 				{
 					AxisLock.Sweep();
-					Combat.Tick(Combat.BossOnField());
-					FightCoordinator.Tick(Player, AgentTools.AutonomyActive, Player.controlUseItem, allowMovement: false);
+					bool bossOwnsUse = Combat.Tick(Combat.BossOnField());
+					FightCoordinator.Tick(Player, AgentTools.AutonomyActive, Player.controlUseItem, allowMovement: false,
+						bossOwnsUse: bossOwnsUse);
 				}
 				return;
 			}
@@ -627,10 +628,11 @@ namespace TerraBlind
 			if (Player == Main.LocalPlayer && AgentNetwork.CanAutomate && !Manual.On)
 			{
 				if (!feedbackNavigation && !frameProgram) FeedbackControl.Apply(Player);
+				bool bossOwnsUse = false;
 				if (bossAttack || frameProgram && Dodge.Enabled && Combat.Enabled
 					&& !PvpDuel.Active && !PlayerCombat.Active && AgentPermissions.CanAttack(delegated: true)
 					&& Combat.BossOnField())
-					Combat.Tick(bossFight: true);
+					bossOwnsUse = Combat.Tick(bossFight: true);
 				if ((NativeAgent.Processing || FightCoordinator.IsActive) && (Player.controlUseItem || beforePrimary)
 					&& Player.itemAnimation == 0 && Player.itemTime == 0 && CombatLoadout.Usable(Player.HeldItem)
 					&& Main.GameUpdateCount - _primaryWeaponTraceTick >= 16)
@@ -639,7 +641,7 @@ namespace TerraBlind
 					DiagLog.Write($"[agent_item_input] before_primary={beforePrimary} after_primary={Player.controlUseItem} mouse_left={Main.mouseLeft} focused={Main.hasFocus} fight_use_prev={FightCoordinator.OwnsUseInput} weapon={Player.HeldItem.type} owner={AgentTools.ControlSession.Tool} nav={RecedingNav.Active} act={ActExecutor.IsActive} mine={MineCoordinator.IsActive} use_item={ItemUseCoordinator.IsActive} snapshot={FightCoordinator.NavigationSnapshotPending}");
 				}
 				var beforeFight = (Player.controlLeft, Player.controlRight, Player.controlJump);
-				FightCoordinator.Tick(Player, AgentTools.AutonomyActive, Player.controlUseItem);
+				FightCoordinator.Tick(Player, AgentTools.AutonomyActive, Player.controlUseItem, bossOwnsUse: bossOwnsUse);
 				if (Dodge.Enabled && Dodge.Snapshot != null && AgentTools.AutonomyActive && !Manual.On)
 					JevariaCombat.GameMovement.PreventHoneyPlatformDrop(Player);
 				if (Dodge.OwnsMovement && !Manual.On)

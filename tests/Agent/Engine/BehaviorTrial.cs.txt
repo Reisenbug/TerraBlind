@@ -8897,6 +8897,59 @@ public sealed partial class BehaviorTrial : ModSystem
             Console.WriteLine($"HOSTED_QUEEN_SETUP_PASS pilot=true bot_inventory=true shine=true human_inventory=false breath_hud_actor={setup.Bot.whoAmI} breath={displayedBotBreath}/{setup.Bot.breathMax}");
             return;
         }
+        if (Environment.GetEnvironmentVariable("TB_BOSS_ATTACK_RELEASE") == "1")
+        {
+            await OnMain(() =>
+            {
+                if (Main.ActiveWorldFileData.SeedText != "1664305935")
+                    throw new InvalidOperationException("attack release requires the recorded hive");
+                var bot = setup.Bot;
+                var runAs = typeof(HostedBot).GetMethod("RunAsActor", HiddenStatic, null,
+                    new[] { typeof(Player), typeof(Action) }, null).CreateDelegate<Action<Player, Action>>();
+                runAs(bot, () =>
+                {
+                    Main.playerInventory = false;
+                    AgentPermissions.Reset();
+                    Combat.Enabled = true;
+                    FightCoordinator.Stop();
+                    foreach (var npc in Main.npc) npc.active = false;
+                    bot.position = new Vector2(48065.547f, 6102);
+                    bot.velocity = Vector2.Zero;
+                    int id = NPC.NewNPC(bot.GetSource_Misc("boss-attack-release"), (int)bot.Center.X + 160,
+                        (int)bot.Center.Y, NPCID.QueenBee);
+                    Main.npc[id].Center = bot.Center + new Vector2(160, 0);
+                    Main.npc[id].velocity = Vector2.Zero;
+                    bot.inventory[0] = new Item(ItemID.BladeofGrass);
+                    bot.selectedItem = 0;
+                    bot.itemAnimation = bot.itemTime = 0;
+                    bot.controlUseItem = bot.controlUseTile = bot.controlHook = bot.releaseUseItem = false;
+                    var combat = typeof(Combat).GetMethod("Tick", HiddenStatic, null, new[] { typeof(bool) }, null);
+                    var defense = typeof(FightCoordinator).GetMethods(HiddenStatic)
+                        .Single(method => method.Name == "Tick");
+                    void Frame()
+                    {
+                        bot.controlUseItem = false;
+                        bool ownsUse = combat.Invoke(null, new object[] { true }) as bool? ?? true;
+                        Console.WriteLine($"BOSS_ATTACK_RELEASE_INPUT boss_owns={ownsUse} boss_use={bot.controlUseItem} release={bot.releaseUseItem}");
+                        var args = new List<object> { bot, true, bot.controlUseItem, false };
+                        if (defense.GetParameters().Length == 5) args.Add(ownsUse);
+                        defense.Invoke(null, args.ToArray());
+                    }
+                    Frame();
+                    if (bot.controlUseItem)
+                        throw new InvalidOperationException("general defense overwrote the boss controller's release frame");
+                    bot.ItemCheck();
+                    if (!bot.releaseUseItem) throw new InvalidOperationException("Terraria did not re-arm the weapon");
+                    Frame();
+                    if (!bot.controlUseItem) throw new InvalidOperationException("boss controller did not issue the next attack");
+                    bot.ItemCheck();
+                    if (bot.itemAnimation <= 0) throw new InvalidOperationException("Terraria did not start the next swing");
+                    Console.WriteLine("BOSS_ATTACK_RELEASE_PASS native_rearm=true native_next_swing=true");
+                });
+                return true;
+            });
+            return;
+        }
         if (Environment.GetEnvironmentVariable("TB_PLACEMENT_REACH_RECEIPT") == "1")
         {
             await OnMain(() =>
