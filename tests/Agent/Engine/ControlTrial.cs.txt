@@ -3711,6 +3711,39 @@ public sealed class ControlTrial : ModSystem
                     Console.WriteLine($"SKILL_FOLLOW start={a.Center} leader={human.Center} shine={a.HasBuff(BuffID.Shine)} prediction={PathVisSystem.ShowPlanner}");
                     return true;
                 });
+                if (Environment.GetEnvironmentVariable("TB_FOLLOW_RETURN") == "1")
+                {
+                    var runReturn = typeof(HostedBot).GetMethod("RunAsActor",
+                        System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic,
+                        null, new[] { typeof(Player), typeof(Action) }, null);
+                    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                    var ready = typeof(VanillaNavigationDemo).GetProperty("WorkerReadyForLookahead",
+                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                    while (!await OnMain(() => (bool)ready.GetValue(VanillaNavigationDemo.Instance)))
+                        await Task.Delay(50, deadline.Token);
+                    var (call, start) = await OnMain(() =>
+                    {
+                        a.position = new Vector2(64379.703f, 12006);
+                        human.Bottom = new Vector2(64008, 12032);
+                        a.velocity = human.velocity = Vector2.Zero;
+                        Task<string> order = null;
+                        runReturn.Invoke(null, new object[] { a, (Action)(() =>
+                            order = AgentTools.Execute("follow_teammate", new(), deadline.Token)) });
+                        return (order, Main.GameUpdateCount);
+                    });
+                    Check(JsonNode.Parse(await call)["handle"] != null, "return follow did not start");
+                    while (!deadline.IsCancellationRequested)
+                    {
+                        await Task.Delay(30);
+                        if (await OnMain(() =>
+                        {
+                            bool done = !a.dead && a.velocity == Vector2.Zero && Reach.CanInteract(a, 4000, 751);
+                            Console.WriteLine($"RETURN_TRACE tick={Main.GameUpdateCount} frames={Main.GameUpdateCount-start} pos={a.position} vx={a.velocity.X} done={done}");
+                            return done;
+                        })) return;
+                    }
+                    throw new Exception("return follow timed out");
+                }
                 var away = await OnMain(() => human.Bottom);
                 int legs = Environment.GetEnvironmentVariable("TB_FOLLOW_REPEAT") == "1" ? 4 : 2;
                 var clockStart = System.Diagnostics.Stopwatch.StartNew();
