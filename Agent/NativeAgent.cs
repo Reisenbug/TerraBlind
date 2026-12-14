@@ -792,14 +792,11 @@ public class NativeAgent : ModSystem
             ["item"] = new JsonObject { ["type"] = "choice", ["criteria"] = slots,
                 ["instructions"] = "Select a single stack that can satisfy the exact amount the human asks this bot to give them now. Choose none for missing quantities, insufficient stock, negation, other recipients, conditional or ambiguous instructions." }
         };
-        int digits = race.Offers.Max(o => o.Stack).ToString().Length;
-        for (int i = 0; i < digits; i++)
-        {
-            var values = new JsonObject { ["unknown"] = "Unspecified or cannot fit in " + digits + " digits" };
-            for (int d = 0; d < 10; d++) values["n" + d] = d.ToString();
-            questions["digit_" + i] = new JsonObject { ["type"] = "choice", ["criteria"] = values,
-                ["instructions"] = $"Requested transfer count, not remaining count. As a {digits}-digit decimal padded with leading zeros, select digit {i + 1} from the left (place value 10^{digits - i - 1})." };
-        }
+        var amounts = new JsonObject { ["unknown"] = "No exact matching quantity offered" };
+        int maximum = Math.Min(63, race.Offers.Max(o => o.Stack));
+        for (int i = 1; i <= maximum; i++) amounts[i.ToString()] = $"Give exactly {i}";
+        questions["quantity"] = new JsonObject { ["type"] = "choice", ["criteria"] = amounts,
+            ["instructions"] = "How many units does the sender ask to receive now? Select the exact number, never round or substitute another. Ignore how many should remain." };
         var result = await ScriptDecision.Judge(_http, backend, new JsonObject
         {
             ["state"] = new JsonObject { ["message"] = message }, ["questions"] = questions
@@ -807,13 +804,18 @@ public class NativeAgent : ModSystem
         string Answer(string key) => result["answers"]?[key]?["choice"]?.ToString();
         var selected = race.Offers.FirstOrDefault(o => Answer("item") == "slot_" + o.Slot);
         if (selected == null) return;
-        int count = 0;
-        for (int i = 0; i < digits; i++)
+        if (!int.TryParse(Answer("quantity"), out int count) || count < 1 || count > selected.Stack) return;
+        var verification = await ScriptDecision.Judge(_http, backend, new JsonObject
         {
-            if (Answer("digit_" + i) is not { Length: 2 } value || value[0] != 'n') return;
-            count = count * 10 + value[1] - '0';
-        }
-        if (count < 1 || count > selected.Stack) return;
+            ["state"] = new JsonObject { ["sender_message"] = message, ["proposed_item"] = selected.Label, ["give_count"] = count },
+            ["questions"] = new JsonObject { ["confirm"] = new JsonObject
+            {
+                ["type"] = "choice",
+                ["instructions"] = "Check the sender's own words against the proposed transfer. Reject unless the item, exact amount, direction (bot to sender) and timing (now) all match. Reject conditions, ambiguity and requests to keep the items.",
+                ["criteria"] = new JsonObject { ["reject"] = "Mismatch or uncertain", ["confirm"] = "Explicit exact match" }
+            } }
+        }, token);
+        if (verification["answers"]?["confirm"]?["choice"]?.ToString() != "confirm") return;
         race.Selected = selected;
         race.Quantity = count;
     }
@@ -1019,7 +1021,12 @@ public class NativeAgent : ModSystem
             if (choice == "give_to_sender" && race.Selected is { } gift && IsFollowing(player)
                 && HostedBot.CanJoinHuman(player, race.Recipient) && OfferAt(player, gift.Slot) == gift)
                 action = new(choice, "", InstructionText($"Gave you {gift.Label} × {race.Quantity}.", $"已给你 {gift.Label} × {race.Quantity}。"),
-                    () => HandOver(player, race.Recipient, gift.Slot, race.Quantity) ? new JsonObject { ["transferred"] = race.Quantity } : null);
+                    () =>
+                    {
+                        if (!HandOver(player, race.Recipient, gift.Slot, race.Quantity)) return null;
+                        DiagLog.Write($"[teammate-handoff] actor={player.whoAmI} recipient={race.Recipient.whoAmI} type={gift.Type} count={race.Quantity} before={gift.Stack} after={player.inventory[gift.Slot].stack}");
+                        return new JsonObject { ["transferred"] = race.Quantity };
+                    });
             else if (choice != null && race.Moves.TryGetValue(choice, out var move) && CanStartInstructionMovement(player, planning: true))
             {
                 string label = move["name"].ToString();
