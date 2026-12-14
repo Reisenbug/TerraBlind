@@ -669,15 +669,18 @@ public class NativeAgent : ModSystem
             {
                 var library = new ScriptLibrary(Path.Combine(Main.SavePath, "TerraBlindAgent", "programs"));
                 var skills = await Task.Run(() => library.SavedIndex(includeMoves: true), deadline.Token);
-                foreach (var skill in skills.Where(s => s["motion"] != null && s["usage"] != null))
+                foreach (var skill in skills.Where(s => s["motions"] != null && s["usage"] != null))
+                foreach (var motion in skill["motions"].AsArray())
                 {
                     if (choices.Count >= 64) break;
                     string id = "learned_move_" + race.Moves.Count;
-                    race.Moves.Add(id, skill);
+                    race.Moves.Add(id, new JsonObject { ["name"] = skill["name"].DeepClone(),
+                        ["revision"] = skill["revision"].DeepClone(), ["hash"] = skill["hash"].DeepClone(),
+                        ["motion"] = motion.DeepClone() });
                     choices[id] = "Only for an explicit request to perform this named skill once with these exact parameters. "
                         + "Never for teaching, modifying or a different direction. Observed displacement in pixels, right/down positive. "
                         + new JsonObject { ["name"] = skill["name"].DeepClone(), ["usage"] = skill["usage"].DeepClone(),
-                            ["observed"] = skill["motion"].DeepClone() }.ToJsonString(AgentTools.ModelJson);
+                            ["observed"] = motion.DeepClone() }.ToJsonString(AgentTools.ModelJson);
                 }
             }
             var questions = new JsonObject

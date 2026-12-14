@@ -2383,6 +2383,7 @@ public sealed class ScriptLibrary
                     {
                         entry["runtime"] = versions.LastOrDefault(v => v["revision"]?.ToString() == entry["revision"]?.ToString())?.DeepClone();
                         entry["runtime"]?.AsObject().Remove("recent");
+                        entry["runtime"]?.AsObject().Remove("motions");
                     }
                     return (JsonNode)entry;
                 }).ToArray());
@@ -2437,7 +2438,7 @@ public sealed class ScriptLibrary
                             var last = recent[^1];
                             if (includeMoves && last["motion"] != null)
                             {
-                                row["motion"] = last["motion"].DeepClone();
+                                row["motions"] = stats["motions"]?.DeepClone() ?? RecentMotions(recent);
                                 row["hash"] = hash;
                             }
                             row["last"] = last["status"]?.DeepClone();
@@ -2480,6 +2481,18 @@ public sealed class ScriptLibrary
         }
     }
 
+    static JsonArray RecentMotions(JsonArray recent)
+    {
+        var moves = new JsonArray();
+        foreach (var sample in recent.Reverse())
+        {
+            if (sample["motion"] is not JsonObject motion) break;
+            if (!moves.Any(m => JsonNode.DeepEquals(m["args"], motion["args"])))
+                moves.Add(motion.DeepClone());
+        }
+        return moves;
+    }
+
     public void RecordCalls(JsonArray calls, string world)
     {
         lock (gate)
@@ -2520,7 +2533,18 @@ public sealed class ScriptLibrary
                     var sample = new JsonObject { ["utc"] = DateTime.UtcNow.ToString("O"), ["world"] = world };
                     foreach (string field in new[] { "status", "elapsed_ms", "tool_calls", "result", "last_failure", "motion" })
                         if (call[field] != null) sample[field] = call[field].DeepClone();
-                    var recent = version["recent"].AsArray(); recent.Add(sample);
+                    var recent = version["recent"].AsArray();
+                    if (sample["motion"] is JsonObject motion)
+                    {
+                        var moves = version["motions"]?.AsArray() ?? RecentMotions(recent);
+                        var previous = moves.FirstOrDefault(m => JsonNode.DeepEquals(m["args"], motion["args"]));
+                        if (previous != null) moves.Remove(previous);
+                        moves.Insert(0, motion.DeepClone());
+                        if (moves.Count > 4) moves.RemoveAt(4);
+                        version["motions"] = moves;
+                    }
+                    else version.Remove("motions");
+                    recent.Add(sample);
                     while (recent.Count > 4) recent.RemoveAt(0);
                 }
                 while (versions.Count > 6) versions.RemoveAt(0);

@@ -3726,6 +3726,9 @@ public sealed class ControlTrial : ModSystem
                 var repeated = await Perform(a, -1, "向左来一次晚风。");
                 Check(reused.Any(c => c.Returned > 0 && repeated.Any(r =>
                     r.Name == c.Name && r.Hash == c.Hash && r.Returned == c.Returned + 1)), "expected one reuse of the observed movement");
+                var switched = await Perform(b, 1, "向右来一次晚风。");
+                Check(repeated.Any(c => c.Returned > 0 && switched.Any(r =>
+                    r.Name == c.Name && r.Hash == c.Hash && r.Returned == c.Returned + 1)), "expected one reuse after switching direction");
             }
             return;
         }
