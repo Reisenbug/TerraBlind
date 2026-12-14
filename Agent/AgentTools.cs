@@ -5360,14 +5360,30 @@ public static partial class AgentTools
                         return true;
                     }, token))
                         return "{\"error\":\"cursor_changed_or_inventory_closed\"}";
-                    result = await NativeAgent.OnMain(() =>
+                    JsonObject DispatchAct()
                     {
                         var escape = LastContactEscape;
                         var started = CallOnMain("/act", args, token);
                         act = (escape, !Rejected(started));
                         if (act.Item2) boundActReplay = CombatForecast.BindActReplay(args);
                         return started;
-                    }, token);
+                    }
+                    result = await NativeAgent.OnMain(DispatchAct, token);
+                    if (result["error"]?.ToString() == "combat_candidate_changed"
+                        && result["reason"]?.ToString().StartsWith("state_changed:", StringComparison.Ordinal) == true
+                        && args["combat_candidate"]?["decision_forecast_id"] is JsonValue original)
+                    {
+                        DiagLog.Write($"[combat_dispatch_refresh] reason={result["reason"]} decision={original}");
+                        var retry = args.DeepClone().AsObject();
+                        retry["combat_candidate"]["forecast_id"] = original.DeepClone();
+                        var refreshed = await CombatForecast.Refresh(retry, () => CombatAssessment(25), token);
+                        if (Rejected(refreshed)) result = refreshed;
+                        else
+                        {
+                            args = refreshed;
+                            result = await NativeAgent.OnMain(DispatchAct, token);
+                        }
+                    }
                     if (!Rejected(result)) result = await Wait("/act_status", "active", "/act_stop", 120, token,
                         reactionContext: new JsonObject { ["tool"] = name, ["args"] = args.DeepClone() });
                 }
