@@ -37,14 +37,6 @@ internal static class LegacyNativePrediction
 
     static ref Task<JsonObject> pending => ref BotState.pending;
     internal static bool Computing => pending is { IsCompleted: false };
-    internal static bool PredictingWalkToward(Player player, int x)
-    {
-        if (!Computing || searchingPlacement || plan?.Steps[0].Frames is not { Count: > 0 } frames
-            || player.position.X != plan.StartPx || player.position.Y != plan.StartPy) return false;
-        var first = frames[0];
-        return first.Right != first.Left && (first.Right ? 1 : -1) == Math.Sign(x * 16 + 8 - player.Center.X)
-            && !frames.Exists(f => f.Jump || f.Down || f.Place || f.Grapple.HasValue);
-    }
     internal static bool HoldingAnchor => pending != null || deferred != null;
     static ref CancellationTokenSource cancellation => ref BotState.cancellation;
     static ref StateSpacePlanner.SSResult plan => ref BotState.plan;
