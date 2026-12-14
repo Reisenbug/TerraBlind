@@ -451,6 +451,8 @@ public sealed class ControlTrial : ModSystem
         {
             if (trial.IsFaulted) Console.WriteLine("CONTROL_TAKEOVER_FAILED " + trial.Exception.GetBaseException());
             else Console.WriteLine(HostedRailCheck ? "HOSTED_FOLLOW_RAIL_COMPLETE native_engine=true decision=live"
+                : Environment.GetEnvironmentVariable("TB_HOSTED_LIVE_SKILL") == "1"
+                    ? "HOSTED_SKILL_COMPLETE native_engine=true planner=live"
                 : Environment.GetEnvironmentVariable("TB_HOSTED_LIVE_QUERY") == "1"
                     ? "HOSTED_QUERY_COMPLETE native_engine=true decision=live planner=fixture"
                     : Environment.GetEnvironmentVariable("TB_HOSTED_MULTI_CHECK") == "1"
@@ -3668,6 +3670,44 @@ public sealed class ControlTrial : ModSystem
             return true;
         });
 
+        if (Environment.GetEnvironmentVariable("TB_HOSTED_LIVE_SKILL") == "1")
+        {
+            await OnMain(() =>
+            {
+                Config.I.AgentUseCodex = true;
+                Config.I.AgentCodexModel = Environment.GetEnvironmentVariable("TB_LEARN_ROUTE_MODEL") ?? "gpt-6.3-astra";
+                PathVisSystem.Enabled = PathVisSystem.ShowPlanner = true;
+                return true;
+            });
+            var root = Path.Combine(Main.SavePath, "TerraBlindAgent", "programs");
+            var status = typeof(NativeAgent).GetMethod("HostedStatus", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            async Task<string> Perform(Player actor, int direction, string prompt)
+            {
+                var start = await OnMain(() => actor.Center);
+                await Order(actor, prompt);
+                float rise = 0, advance = 0;
+                for (int i = 0; i < 550; i++)
+                {
+                    await Task.Delay(100);
+                    var sample = await OnMain(() => (Delta: actor.Center - start, Status: (string)status.Invoke(null, new object[] { actor })));
+                    rise = Math.Max(rise, -sample.Delta.Y);
+                    advance = Math.Max(advance, direction * sample.Delta.X);
+                    if (sample.Status is "idle" or "complete" or "failed" or "waiting for answer") break;
+                }
+                var calls = Directory.Exists(Path.Combine(root, "runtime"))
+                    ? Directory.GetFiles(Path.Combine(root, "runtime"), "*.json")
+                        .SelectMany(file => JsonNode.Parse(File.ReadAllText(file)).AsArray()
+                            .Select(row => (Name: Path.GetFileNameWithoutExtension(file), Calls: row["calls"].GetValue<int>(), Hash: row["source_sha256"].ToString())))
+                        .ToArray() : Array.Empty<(string Name, int Calls, string Hash)>();
+                Console.WriteLine($"HOSTED_LEARN actor={actor.whoAmI} rise={rise} advance={advance} calls={string.Join(",", calls)}");
+                Check(rise > 16 && advance > 16, "missing jump or directional travel");
+                return calls.Single(c => c.Calls == (actor == a ? 1 : 2)).Hash;
+            }
+            string learned = await Perform(a, 1, "教你一个动作，叫晚风。朝指定方向边跑边跳一次，落地停下。用 script_program 保存成可复用技能，usage 写清口令和参数。现在调用这个技能向右做一次晚风。");
+            string reused = await Perform(b, -1, "向左来一次晚风。");
+            Check(learned == reused, "the second bot did not reuse the same source");
+            return;
+        }
         await Order(a, "First bot, tell the second bot that the bridge is ready.");
         var first = await Receive();
         Check(Input(first.Messages).Contains("First bot") && Input(first.Messages).Contains(b.name), "first command or peer roster was missing");
