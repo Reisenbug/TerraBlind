@@ -6,6 +6,11 @@ using Terraria;
 
 namespace TerraBlind.JevariaCombat;
 
+static class ProjectileAim
+{
+    internal static bool WantsUseInput(Player player, Item weapon) => true;
+}
+
 public class GameSensor
 {
     public const int WorldEdgeCells = 40;

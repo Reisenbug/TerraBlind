@@ -1225,6 +1225,11 @@ static class GatherTests
             FightCoordinator.Tick(p, true);
             Check(p.controlUseItem, "attack did not resume after placement finished");
             AgentTools.ControlSession.End(ticket);
+            p.controlUseItem = false;
+            FightCoordinator.Tick(p, true, bossOwnsUse: true);
+            Check(!p.controlUseItem && !FightCoordinator.IsIdleDefending, "general defense overwrote the boss release");
+            FightCoordinator.Tick(p, true);
+            Check(p.controlUseItem, "general defense did not resume when the boss yielded item input");
             foreach (var channels in new[] { ControlChannels.Movement, ControlChannels.ItemUse, ControlChannels.All })
             {
                 Check(AgentTools.ControlSession.Begin("act", null, out long direct, channels) == null,
