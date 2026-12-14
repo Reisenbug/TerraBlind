@@ -646,6 +646,14 @@ public class NativeAgent : ModSystem
         if (active)
             yield return new("pause", "The player asks this bot to pause or wait in place for now and keep its current instruction for later.",
                 "Paused.", () => PauseHostedWork(player) ? new JsonObject { ["status"] = "paused" } : null);
+        if (IsFollowing(player) && hostedIntent != null && _goalOptions == null)
+            yield return new("update_collection", "Keep following. The human changes what the bot should collect, may now take, or must leave for others along the way. Includes reversing an earlier reservation. Exclude trades, crafting or leaving to find distant resources.",
+                InstructionText("Rechecking what to collect while following.", "继续跟随，按你的新要求重新判断哪些东西能拿。"),
+                () =>
+                {
+                    hostedIntent += "\nLater player instruction: " + text;
+                    return new JsonObject { ["status"] = "updated" };
+                });
         if (HasLiveInstruction || active)
             yield return new("replace_work", "The player clearly asks to interrupt current work now and replace it with a different task. "
                 + "For additional information, corrections that can preserve the current action, questions, later requests, or ambiguity, choose agent instead.",
@@ -825,7 +833,7 @@ public class NativeAgent : ModSystem
             if (!race.GoalOpening)
             {
                 var compatible = new JsonObject { ["other"] = "No matching immediate request, unclear roles, or additional requirements that prevent this action." };
-                foreach (string key in new[] { "resume", "teleport_while_following", "follow_player", "approach_player" })
+                foreach (string key in new[] { "resume", "teleport_while_following", "follow_player", "approach_player", "update_collection" })
                     if (choices[key] is { } option) compatible[key] = option.DeepClone();
                 if (compatible.Count > 1) questions["continuity"] = new JsonObject
                 {

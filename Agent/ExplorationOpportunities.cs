@@ -379,7 +379,7 @@ internal static class ExplorationOpportunities
             if (following) questions[$"permission_{i}"] = new JsonObject
             {
                 ["type"] = "choice",
-                ["instructions"] = $"Read the human's objective. Does the human forbid this bot from taking candidates[{i}] or its contents? Resolve references using leader_chest_at_follow_start and coordinates. Ignore value, distance and safety.",
+                ["instructions"] = $"Does the human currently forbid this bot from taking candidates[{i}] or its contents? Read objective in chronological order. The latest instruction about this object overrides previous restrictions or permission. Resolve references using leader_chest_at_follow_start and coordinates. Ignore value, distance and safety.",
                 ["criteria"] = new JsonObject
                 {
                     ["reserved"] = "The player wants this left alone or saved for someone. Closing a container does not revoke that instruction.",
