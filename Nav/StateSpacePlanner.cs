@@ -2347,6 +2347,7 @@ namespace TerraBlind
             var frames = new List<PhysicsSimulator.ControlInput>();
             bool everAirborne = false;
             float startPx = s.Px;
+            int lastChange = 0;
             for (int f = 0; f < frameLimit; f++)
             {
                 int steer = dir;
@@ -2364,7 +2365,12 @@ namespace TerraBlind
                     Right = steer > 0, Left = steer < 0, Jump = f < hold,
                 };
                 float prevPx = s.Px;
+                var previous = s;
                 s = PhysicsSimulator.Step(s, input, ph);
+                if (previous.Px != s.Px || previous.Py != s.Py || previous.Vx != s.Vx || previous.Vy != s.Vy
+                    || previous.Grounded != s.Grounded || previous.WasWet != s.WasWet
+                    || previous.JumpFramesLeft != s.JumpFramesLeft || previous.JumpHStart != s.JumpHStart)
+                    lastChange = f + 1;
                 input.Px = s.Px; input.Py = s.Py; input.Vx = s.Vx; input.Vy = s.Vy;
                 frames.Add(input);
                 if (!s.Grounded) everAirborne = true;
@@ -2394,6 +2400,8 @@ namespace TerraBlind
                     if (footSupported && MathF.Abs(s.Px - prevPx) < 0.05f && f >= 2) break; // wall: not advancing
                 }
             }
+            if (frames.Count == MaxSegFrames && MazeWand.OnMainThread)
+                DiagLog.Write($"[segment-limit] from={StandCell(cur.Px, cur.Py)} dir={dir} hold={hold} changed={lastChange} end={StandCell(s.Px,s.Py)} v=({s.Vx},{s.Vy}) wet={s.WasWet} ground={s.Grounded}");
             if (frames.Count == 0)
             {
                 if (SegDiag) SegLog($"[ss-seg] dir={dir} hold={hold} NULL: 一帧都没有");
