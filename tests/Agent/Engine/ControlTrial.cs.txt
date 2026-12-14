@@ -3680,6 +3680,29 @@ public sealed class ControlTrial : ModSystem
                 return true;
             });
             var root = Path.Combine(Main.SavePath, "TerraBlindAgent", "programs");
+            if (Environment.GetEnvironmentVariable("TB_SKILL_FOLLOW") == "1")
+            {
+                await OnMain(() =>
+                {
+                    int x = (int)(a.Center.X / 16) + 48;
+                    int y = Enumerable.Range((int)(a.Bottom.Y / 16) - 32, 65).First(row =>
+                        WorldGen.SolidTile(x, row) && Enumerable.Range(row - 3, 3).All(r =>
+                            !WorldGen.SolidTile(x, r) && !WorldGen.SolidTile(x + 1, r) && Main.tile[x,r].LiquidAmount == 0));
+                    human.Bottom = new Vector2(x * 16 + 16, y * 16);
+                    human.fallStart = human.fallStart2 = y;
+                    Console.WriteLine($"SKILL_FOLLOW start={a.Center} leader={human.Center} shine={a.HasBuff(BuffID.Shine)} prediction={PathVisSystem.ShowPlanner}");
+                    return true;
+                });
+                await SendNatural("尽快跟上我。");
+                for (int i = 0; i < 450; i++)
+                {
+                    await Task.Delay(100);
+                    if (!await OnMain(() => Reach.CanInteract(a, (int)(human.Center.X / 16), (int)(human.Bottom.Y / 16) - 1))) continue;
+                    Console.WriteLine($"SKILL_FOLLOW caught sample={i+1}");
+                    return;
+                }
+                throw new Exception("follow did not reach the human");
+            }
             var status = typeof(NativeAgent).GetMethod("HostedStatus", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
             async Task<(string Name, string Hash, int Returned)[]> Perform(Player actor, int direction, string prompt)
             {

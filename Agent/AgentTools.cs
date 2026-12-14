@@ -269,7 +269,7 @@ public static partial class AgentTools
             if (record["request"] is not JsonValue request
                 || !request.TryGetValue<long>(out long id) || record["applied"] is not JsonValue applied
                 || !applied.TryGetValue<bool>(out bool success)) return;
-            if (channel is "combat" or "loadout")
+            if (channel is "combat" or "loadout" or "follow_motion")
                 DecisionChannels.RecordExecution(channel, id, success ? "applied" : "rejected");
         }
         catch (System.Text.Json.JsonException) { }

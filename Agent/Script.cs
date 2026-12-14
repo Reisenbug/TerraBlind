@@ -752,7 +752,7 @@ public static class AgentScript
                         handlerProgress = null;
                     }
                 }));
-                engine.SetValue("__gameTool", new Func<string, string, string>((name, json) =>
+                engine.SetValue("__gameTool", new Func<string, string, bool, string>((name, json, movementOnly) =>
                 {
                     budget.Token.ThrowIfCancellationRequested();
                     if (observeEvent != null)
@@ -763,6 +763,8 @@ public static class AgentScript
                     if (name is "run_script" or "ask") throw new InvalidOperationException("脚本内禁止嵌套run_script或ask；需要决策时return交回模型。");
                     if (json == null || json.Length > 32000) throw new ArgumentException("工具参数超过32000字符。");
                     var args = JsonNode.Parse(json) as JsonObject ?? throw new ArgumentException("工具参数必须是JSON对象。");
+                    if (movementOnly && !ScriptLibrary.MovementOnly(name, args))
+                        throw new ArgumentException("Travel skills may only read state and press movement keys.");
                     if (name == "action_control" && args["command"] == null && args["action"]?.ToString() == "resume")
                     {
                         args["command"] = "resume";
@@ -892,7 +894,7 @@ public static class AgentScript
                     ((reactions.Handling ? handlerProgress : progress) ?? throw new InvalidOperationException("step需要run_script.workflow。 ")).Enter(id).ToJsonString()));
                 engine.SetValue("__stepComplete", new Action<string, string>((id, json) =>
                     (reactions.Handling ? handlerProgress : progress).Complete(id, JsonNode.Parse(json)?["value"])));
-                engine.SetValue("__skillEnter", new Func<string, int, string, string, int>((name, revision, input, key) =>
+                engine.SetValue("__skillEnter", new Func<string, int, string, string, string, int>((name, revision, input, key, motionHash) =>
                 {
                     budget.Token.ThrowIfCancellationRequested();
                     int count = reactions.Handling ? ++handlerSkillCalls : ++mainSkillCalls;
@@ -907,6 +909,8 @@ public static class AgentScript
                             System.Text.Encoding.UTF8.GetBytes(executedCode))),
                         ["key"] = key, ["status"] = "running", ["reaction"] = reactions.Handling,
                         ["started_ms"] = clock.ElapsedMilliseconds, ["tool_calls_before"] = calls };
+                    if (motionHash.Length > 0 && record["source_sha256"].ToString() != motionHash)
+                        throw new ArgumentException("Travel skill source changed.");
                     if (input.Length <= 8000) record["input"] = JsonNode.Parse(input);
                     else record["input_omitted_chars"] = input.Length;
                     skillCalls.Add(record);
@@ -982,16 +986,17 @@ public static class AgentScript
                             } : handler);
                             register(kind, json => stringify(dispatch(parse(json))) ?? '{}', append);
                         };
+                        let movementOnly = false;
                         const tool = (name, args = {}) => {
                             if (name === 'step') throw new Error('step是JS内置函数，不是游戏API。请直接写step(id, () => valueOrAction)，不要写tool("step", ...)。修正调用并沿用原workflow，已完成步骤不会重做。');
-                            let result = parse(call(name, stringify(args)));
+                            let result = parse(call(name, stringify(args), movementOnly));
                             if (!handling && handlers.has('action_failed') && result &&
                                 (result.error || result.ok === false || result.accepted === false || ['interrupted','interrupted_by_death','no_progress','inventory_full'].includes(result.outcome))) {
                                 const decision = dispatch({kind:'action_failed',tool:name,args,result});
-                                if (decision?.retry === true) result = parse(call(name, stringify(args)));
+                                if (decision?.retry === true) result = parse(call(name, stringify(args), movementOnly));
                                 else if (decision?.agent_review) {
                                     const {reason, evidence} = decision.agent_review;
-                                    call('decision_point', stringify({reason,evidence}));
+                                    call('decision_point', stringify({reason,evidence}), movementOnly);
                                 }
                             }
                             if (name !== 'get_state' || result === null || typeof result !== 'object') return result;
@@ -1052,7 +1057,7 @@ public static class AgentScript
                         const programs = {
                     """ + skillSource + """
                         };
-                        const skill = (name, revision, input = {}, key = name) => {
+                        const skill = (name, revision, input = {}, key = name, motionHash = '') => {
                             if (!Object.hasOwn(programs, name)) throw new Error('unknown_saved_skill: ' + name);
                             const program = programs[name];
                             const run = program.revision === revision ? program.run : revision === 0 ? program.builtin : null;
@@ -1060,8 +1065,10 @@ public static class AgentScript
                             if (typeof key !== 'string' || !key.length) throw new Error('skill key needs a stable nonempty string');
                             const previous = stepPrefix;
                             stepPrefix += key + '/';
-                            const index = enterSkill(name, revision, stringify(input), stepPrefix);
+                            const priorMovement = movementOnly;
                             try {
+                                const index = enterSkill(name, revision, stringify(input), stepPrefix, motionHash);
+                                movementOnly = priorMovement || !!motionHash;
                                 const value = run(input);
                                 if (value && typeof value.then === 'function') throw new Error('skill不支持Promise');
                                 const facts = {};
@@ -1073,7 +1080,7 @@ public static class AgentScript
                                 }
                                 exitSkill(index, stringify(facts));
                                 return value;
-                            } finally { stepPrefix = previous; }
+                            } finally { stepPrefix = previous; movementOnly = priorMovement; }
                         };
                     """ + "const intentMemory=" + (progress?.IntentMemory?.ToJsonString() ?? "{}") + ";\n" + IntentRuntime
                     + $"\nconst value = (function({parameter}) {{\n{source}\n}})({argument});\n" + """

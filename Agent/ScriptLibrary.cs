@@ -73,6 +73,37 @@ public sealed class ScriptLibrary
             "Consider a saved movement skill during follow navigation and keep following while the decision is pending.",
             """
             const {skills,instruction}=input;
+            const moves=skills.filter(s=>s.effect==='motion');
+            const trackSkill=skills.find(s=>s.effect==='rail_boost');
+            let lastMove=null;
+            const considerMove=(teammate,direction)=>{
+              const criteria={follow:'Stay on the current route.'}, options={};
+              for(const m of moves){
+                if(Math.sign(m.motion.dx)!==direction)continue;
+                const id='move_'+Object.keys(options).length;
+                options[id]=m;
+                criteria[id]=m.name+' '+m.usage+' '+JSON.stringify(m.motion);
+              }
+              if(!Object.keys(options).length)return;
+              const scene=tool('combat_assess',{radius:8,terrain_radius:8});
+              const decision=tool('jev_judge',{channel:'follow_motion',context:teammate.id+':'+direction,
+                state:{instruction,teammate,player:scene.player,terrain:scene.terrain,fall:scene.fall_forecast,
+                  threats:scene.targets.map(t=>({x:t.x,y:t.y,damage:t.contact_damage})),projectiles:scene.projectiles},
+                questions:{movement:{type:'choice',criteria,
+                  instructions:'Choose a demonstrated move only if it helps close the gap faster or more safely than continuing navigation. Compare terrain, obstacles, velocity, hazards and the measured dx/dy in pixels (right/down positive). Avoid unnecessary maneuvers on clear ground.'}}});
+              if(decision.status!=='ready'||decision.request_id===lastMove)return;
+              lastMove=decision.request_id;
+              const choice=decision.result?.answers?.movement?.choice;
+              const m=options[choice];
+              if(!m)return;
+              const before=tool('get_state',{fields:['teammate','player']});
+              if(before.teammate?.id!==teammate.id||before.teammate.within_follow_range
+                  ||Math.sign(before.teammate.dx)!==direction||before.player.dead)return;
+              const receipt=skill(m.name,m.revision,m.motion.args,m.name,m.hash);
+              const dx=tool('get_state',{fields:['player']}).player.pos.x-before.player.pos.x;
+              print({decision:'follow_motion',request:lastMove,skill:m.name,dx,applied:Math.sign(dx)===direction,
+                outcome:receipt?.outcome??receipt?.error});
+            };
             let lastRun=null,tried=null,lastRequest=null;
             const sameRun=(a,b)=>a?.y===b.y&&a?.direction===b.direction
               &&a?.run_start_x===b.run_start_x&&a?.run_end_x===b.run_end_x;
@@ -86,14 +117,13 @@ public sealed class ScriptLibrary
               const teammate=tool('get_state',{fields:['teammate']}).teammate;
               if(!teammate||teammate.within_follow_range){lastRun=tried=null;return keepFollowing;}
               const direction=Math.sign(teammate.dx);
+              if(!trackSkill){considerMove(teammate,direction);return keepFollowing;}
               const nearby=tool('combat_assess',{fields:['rail_boost_targets']});
               const rails=nearby.rail_boost_targets?.filter(r=>r.direction===direction)??[];
               const first=rails.find(candidate=>sameRun(lastRun,candidate))??rails[0];
               const rail=first&&rails.filter(candidate=>sameRun(first,candidate)).at(-1);
               lastRun=rail??null;
-              if(!rail){tried=null;return keepFollowing;}
-              const trackSkill=skills.find(s=>s.effect==='rail_boost');
-              if(!trackSkill)return keepFollowing;
+              if(!rail){tried=null;considerMove(teammate,direction);return keepFollowing;}
               const context=[teammate.id,rail.y,rail.run_start_x,rail.run_end_x,direction,trackSkill.name,trackSkill.revision].join(':');
               if(context===tried)return keepFollowing;
               const movement=tool('combat_assess',{radius:8});
@@ -2466,10 +2496,13 @@ public sealed class ScriptLibrary
                 if (entry["runtime"] is not JsonArray versions) continue;
                 string hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
                     System.Text.Encoding.UTF8.GetBytes(entry["code"].ToString())));
-                var verified = versions.FirstOrDefault(version => version["accepts_rail_anchor"]?.GetValue<bool>() == true
-                    && version["revision"]?.ToString() == entry["revision"].ToString()
+                var verified = versions.FirstOrDefault(version => version["revision"]?.ToString() == entry["revision"].ToString()
                     && version["source_sha256"]?.ToString() == hash);
-                if (verified?["rail_boost_evidence"] is not JsonObject evidence) continue;
+                if (entry["usage"] != null && verified?["recent"] is JsonArray recent)
+                    foreach (var motion in verified["motions"]?.AsArray() ?? RecentMotions(recent))
+                        skills.Add(new JsonObject { ["name"] = entry["name"].DeepClone(), ["revision"] = entry["revision"].DeepClone(),
+                            ["effect"] = "motion", ["usage"] = entry["usage"].DeepClone(), ["hash"] = hash, ["motion"] = motion.DeepClone() });
+                if (verified?["accepts_rail_anchor"]?.GetValue<bool>() != true || verified["rail_boost_evidence"] is not JsonObject evidence) continue;
                 skills.Add(new JsonObject { ["name"] = entry["name"].DeepClone(), ["revision"] = entry["revision"].DeepClone(),
                     ["effect"] = "rail_boost", ["measured_boost"] = new JsonObject
                     {
