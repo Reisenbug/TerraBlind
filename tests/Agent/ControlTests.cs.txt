@@ -342,6 +342,9 @@ static class ControlTests
                             if (args["samples"].AsArray().Count > 0)
                             {
                                 var sample = args["samples"][0];
+                                if (receipt?.Contains("\"timeout\"") == true)
+                                    Check(sample["actual_move"]["timeout"].GetValue<bool>() && sample["actual_move"]["unmet"].ToString() == "on_ground",
+                                        "lost timeout evidence");
                                 Check(sample["frames"].GetValue<int>() == 20 && sample["progress_px"].GetValue<int>() == 38
                                     && sample["travel_px"]["dx"].GetValue<int>() == 38
                                     && sample["entry"]["ground"].GetValue<bool>(), "follow measurement excluded dispatch or used stale state");
@@ -371,7 +374,7 @@ static class ControlTests
                 }, _ => Task.CompletedTask, default, programs: current.Callable(),
                     onResult: result => current.RecordCalls(result["skill_calls"].AsArray(), "follow"));
                 Check(report["ok"].GetValue<bool>() && uses == (receipt == null ? 0 : 1)
-                    && requests == (success && receipt?.Contains("\"done\"") == true ? 2 : 1), "follow skill dispatch failed: " + report);
+                    && requests == (success && receipt?.Contains("motion_delta") == true ? 2 : 1), "follow skill dispatch failed: " + report);
                 var reload = new ScriptLibrary(directory.FullName);
                 var expected = success ? new[] { 34, -20 } : new[] { -20 };
                 if (success)
@@ -442,6 +445,7 @@ static class ControlTests
             }
             for (int i = 0; i < 2; i++) await Follow("""{"outcome":"done","motion_delta":{"dx":34,"dy":0}}""", true, overlapping: i == 1);
             await Follow(null, true);
+            await Follow("""{"outcome":"timeout","unmet_condition":"on_ground","frames":12,"motion_delta":{"dx":34,"dy":0}}""", true);
             await Follow("""{"outcome":"detour_yielded"}""", true);
             await Follow("""{"outcome":"input_yielded_to_primary"}""", true);
             await Follow("""{"outcome":"invariant_broken","observation":{"inputs":[]}}""", true);

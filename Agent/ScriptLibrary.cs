@@ -216,15 +216,16 @@ public sealed class ScriptLibrary
               if(!retry&&!act&&value?.ready===false&&guard&&m.motion.frames>0)
                 pending={decision,prior,guard:readiness(guard),context,hazards,until:(guard.tick??terrain.tick)+m.motion.frames};
               const dx=act?.motion_delta?.dx??0;
+              const timedOut=act?.outcome==='timeout'&&act.frames>0&&!!act.motion_delta;
               const applied=act?.outcome==='done'&&Math.sign(dx)===direction&&value?.ok!==false&&value?.done!==false&&!value?.error;
               if(!act||notStarted)
                 reviewed=pending?null:settled;
-              else if(!applied)moves[moves.indexOf(m)]=null;
+              else if(!applied&&!timedOut)moves[moves.indexOf(m)]=null;
               else {
                 lastApplied=lastMove;
                 const after=tool('get_state',{fields:['teammate','player']});
                 const start=before.teammate,dy=act.motion_delta.dy;
-                outcomes[choice]={dx,dy,frames:act.frames,entry_velocity:act.motion_delta.entry_velocity,
+                outcomes[choice]={dx,dy,frames:act.frames,timeout:timedOut,unmet:act.unmet_condition,entry_velocity:act.motion_delta.entry_velocity,
                   exit_velocity:act.player?.vel,apex:act.observation?.apex,
                   ...measure(start,after.teammate,dx,dy,act.frames),
                   hp_change:after.player.hp-before.player.hp};
@@ -234,14 +235,15 @@ public sealed class ScriptLibrary
                   const result=measure(start,after.teammate,after.player.pos.x-before.player.pos.x,after.player.pos.y-before.player.pos.y,elapsed);
                   memory({samples:[{variant:variant(m),entry:describe(before.player,start,before.player.vel),
                     launch_ahead:act.entry_terrain?aheadOf(act.entry_terrain):ahead,
-                    actual_move:{dx:Math.round(dx),dy:Math.round(dy),frames:act.frames,entry_velocity:act.motion_delta.entry_velocity},
+                    actual_move:{dx:Math.round(dx),dy:Math.round(dy),frames:act.frames,entry_velocity:act.motion_delta.entry_velocity,
+                      timeout:timedOut||undefined,unmet:act.unmet_condition},
                     ...result,hp_change:outcomes[choice].hp_change}]});
                   outcomes[choice].trip=result;
                 }
               }
               print({decision:'follow_motion',request:lastMove,skill:m.name,dx,applied,
                 deferred:!!pending,rechecked:!!retry,guard:act?undefined:guard,
-                measured:applied?outcomes[choice]:null,
+                measured:applied||timedOut?outcomes[choice]:null,
                 outcome:act?.outcome??act?.error??value?.error??'not_started'});
             };
             let lastRun=null,tried=null,lastRequest=null;
@@ -2743,6 +2745,7 @@ public sealed class ScriptLibrary
                                 ["ahead"] = (r["launch_ahead"] ?? r["entry"]["ahead"]).DeepClone(),
                                 ["dx"] = r["actual_move"]["dx"]?.DeepClone(), ["move_ticks"] = r["actual_move"]["frames"]?.DeepClone(),
                                 ["travel_px"] = r["travel_px"]?.DeepClone(), ["total_ticks"] = r["frames"].DeepClone(),
+                                ["timeout"] = r["actual_move"]["timeout"]?.DeepClone(), ["unmet"] = r["actual_move"]["unmet"]?.DeepClone(),
                                 ["gap_before_px"] = r["gap_before_px"].DeepClone(), ["gap_after_px"] = r["gap_after_px"].DeepClone(),
                                 ["hp_change"] = r["hp_change"]?.DeepClone()
                             });
@@ -2786,6 +2789,7 @@ public sealed class ScriptLibrary
                     ["same_profile"] = group.Key == profile,
                     ["after_landing"] = afterLanding,
                     ["samples"] = near.Length, ["ticks"] = ticks, ["nearest"] = near[0]["entry"].DeepClone(),
+                    ["timeouts"] = near.Count(r => r["actual_move"]?["timeout"]?.GetValue<bool>() == true),
                     ["nearest_move"] = near[0]["actual_move"]?.DeepClone(),
                     ["closest_launch_terrain"] = terrainExample,
                     ["approach"] = Math.Round(near.Sum(r => Number(r["progress_px"])) / ticks, 2),
@@ -2905,7 +2909,8 @@ public sealed class ScriptLibrary
                     if (skipped) sample["motion_skipped"] = true;
                     if (version["motions"] == null && recent.LastOrDefault()?["motion"] != null)
                         version["motions"] = RecentMotions(recent);
-                    if (!skipped && (call["motion"] != null || replay || !success))
+                    if (call["motion_timeout"] != null) sample["motion_timeout"] = true;
+                    else if (!skipped && (call["motion"] != null || replay || !success))
                     {
                         var moves = version["motions"]?.AsArray() ?? new JsonArray();
                         var args = call["motion"]?["args"] ?? call["input"];

@@ -835,6 +835,9 @@ public static class AgentScript
                                     && toolResult["observation"]?["inputs"] is JsonArray { Count: 0 })
                                     call["motion_not_started"] = true;
                                 call["motion"] = ScriptLibrary.MeasuredMotion(toolResult, call["input"]);
+                                if (call["motion_replay"] != null && toolResult["outcome"]?.ToString() == "timeout"
+                                    && toolResult["motion_delta"] != null && toolResult["frames"]?.GetValue<int>() > 0)
+                                    call["motion_timeout"] = true;
                             }
                         }
                         if (name == "interact" && args["track_mode"]?.ToString() == "boost"
