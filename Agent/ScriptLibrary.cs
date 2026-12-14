@@ -143,7 +143,7 @@ public sealed class ScriptLibrary
                   last_use:Object.fromEntries(Object.keys(options).filter(k=>outcomes[k]).map(k=>[k,outcomes[k]])),
                   threats:scene.targets.map(t=>({x:t.x,y:t.y,damage:t.contact_damage})),projectiles:scene.projectiles},
                 questions:{movement:{type:'choice',criteria,
-                  instructions:'Catch up quickly and safely. Compare each move with continuing current_route for its duration. Experience rates in px/tick include overhead. Positive closing means gaining on the moving leader, negative means falling behind. same_profile compares terrain transitions ahead, not obstacle distances. Do not infer local speed from different terrain. Consider a safe move when the route is struggling and its measured trajectory clears the obstruction. Account for damage, loss of steering and skill prerequisites.'}}});
+                  instructions:'Catch up quickly and safely. Compare each move with continuing current_route for its duration. Positive closing in px/tick means gaining on the moving leader. same_profile matches terrain transitions, not obstacle distances. gain_tiles_vs_follow estimates extra tiles closed over one move using matching historical rates including overhead. Its range compares observed extremes, not a guarantee. A single sample cannot establish consistency. Prefer follow when the gain is marginal, uncertain, or current steering is working better. A move gives up steering; use it for a clear speed advantage, a safe way past an obstacle or requested practice. Respect skill prerequisites.'}}});
               if(decision.in_flight)reviewed=null;
               if(decision.status!=='ready'||decision.request_id===lastMove)return;
               lastMove=decision.request_id;
@@ -2635,6 +2635,7 @@ public sealed class ScriptLibrary
             }
             var experience = new JsonObject();
             if (travel["variants"] is not JsonObject variants) return experience;
+            var rates = new System.Collections.Generic.Dictionary<string, (double Mean, double Min, double Max, double Duration)>();
             variants["follow"] = null;
             foreach (var (id, variant) in variants)
             {
@@ -2647,15 +2648,34 @@ public sealed class ScriptLibrary
                 if (group == null) continue;
                 var near = group.OrderBy(Distance).Take(3).ToArray();
                 double ticks = near.Sum(r => Number(r["frames"]));
+                double Closed(JsonNode r) => Number(r["gap_before_px"]) - Number(r["gap_after_px"]);
+                double closing = near.Sum(Closed) / ticks;
+                if (group.Key == profile && near.All(r => r["gap_before_px"] != null && r["gap_after_px"] != null))
+                {
+                    var speeds = near.Select(r => Closed(r) / Number(r["frames"])).ToArray();
+                    rates[id] = (closing, speeds.Min(), speeds.Max(), ticks / near.Length);
+                }
                 experience[id] = new JsonObject
                 {
                     ["same_profile"] = group.Key == profile,
                     ["samples"] = near.Length, ["ticks"] = ticks, ["nearest"] = near[0]["entry"].DeepClone(),
                     ["approach"] = Math.Round(near.Sum(r => Number(r["progress_px"])) / ticks, 2),
-                    ["closing"] = Math.Round(near.Sum(r => Number(r["gap_before_px"]) - Number(r["gap_after_px"])) / ticks, 2),
+                    ["closing"] = Math.Round(closing, 2),
                     ["hp_lost"] = near.Sum(r => Math.Max(0, -Number(r["hp_change"])))
                 };
             }
+            if (rates.TryGetValue("follow", out var follow))
+                foreach (var (id, move) in rates)
+                {
+                    if (id == "follow") continue;
+                    double Gain(double delta) => Math.Round(delta * move.Duration / 16, 2);
+                    experience[id]["gain_tiles_vs_follow"] = new JsonObject
+                    {
+                        ["mean"] = Gain(move.Mean - follow.Mean),
+                        ["low"] = Gain(move.Min - follow.Max),
+                        ["high"] = Gain(move.Max - follow.Min)
+                    };
+                }
             return experience;
         }
     }

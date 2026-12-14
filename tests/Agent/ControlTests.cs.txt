@@ -222,7 +222,7 @@ static class ControlTests
             library.Save("slide", code, 0, usage: "close a gap");
             var scene = JsonNode.Parse("""
                 {"_travel":{"entry":{"vx":2,"ahead":[".."]},"variants":{"move_0":["a",{"dir":1}]},
-                  "samples":[{"entry":{"vx":2,"ahead":[".."],"gap_px":200},"frames":50,"progress_px":82},
+                  "samples":[{"entry":{"vx":2,"ahead":[".."],"gap_px":200},"frames":50,"progress_px":82,"gap_before_px":200,"gap_after_px":160},
                     {"entry":{"vx":2,"ahead":["~~"],"gap_px":200},"variant":["a",{"dir":1}],"frames":50,"progress_px":5},
                     {"entry":{"vx":2,"ahead":[".*."],"gap_px":200},"variant":["a",{"dir":1}],"frames":50,"progress_px":125,"gap_before_px":200,"gap_after_px":100},
                     {"entry":{"vx":1,"ahead":[".."],"gap_px":200},"variant":["a",{"dir":1}],"frames":30,"progress_px":35,"gap_before_px":200,"gap_after_px":220,"hp_change":-8},
@@ -239,12 +239,16 @@ static class ControlTests
                 && history["follow"]["approach"].GetValue<double>() == 1.64
                 && history["move_1"]["approach"].GetValue<double>() == 2
                 && history["move_1"]["closing"].GetValue<double>() == 1
+                && history["move_1"]["gain_tiles_vs_follow"]["mean"].GetValue<double>() == 0.5
+                && history["move_1"]["gain_tiles_vs_follow"]["low"].GetValue<double>() == -3.67
+                && history["move_1"]["gain_tiles_vs_follow"]["high"].GetValue<double>() == 3
                 && history["move_1"]["hp_lost"].GetValue<double>() == 8
                 && history["move_1"]["samples"].GetValue<int>() == 2
                 && history.Count == 2, "follow experience mixed terrain, variant or skill version");
             next["_travel"]["entry"]["ahead"] = new JsonArray("~~~");
             var wet = library.FollowExperience(next["_travel"].AsObject());
             Check(!wet["follow"]["same_profile"].GetValue<bool>() && wet["move_1"]["same_profile"].GetValue<bool>()
+                && wet["move_1"]["gain_tiles_vs_follow"] == null
                 && wet["move_1"]["approach"].GetValue<double>() == 0.1, "dry approach speed attributed to a flooded route");
             string hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(code)));
             void Learn(int dx) => library.RecordCalls(new JsonArray(new JsonObject
