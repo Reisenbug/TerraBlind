@@ -217,7 +217,7 @@ static class RuntimeTests
             {
                 int starts = 0, stops = 0, loot = 0;
                 int navPolls = 0;
-                bool simulateJump = false;
+                bool simulateJump = false, allowExcavation = false;
                 RecedingNav.TestSegmentLanding = null;
                 MazeWand.Field = new System.Collections.Generic.Dictionary<(int, int), int> { [(100, 120)] = 0 };
                 Reach.InteractTest = (_, _, _) => false;
@@ -226,9 +226,9 @@ static class RuntimeTests
                     if (path == "/nav_recede")
                     {
                         starts++;
-                        Check(AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, 20, 20)
+                        Check(AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, 20, 20) == !allowExcavation
                             && !AgentTools.Control.ForbiddenAt(ControlBehavior.Placement, 20, 20),
-                            "treasure approach could excavate or unnecessarily banned placement");
+                            "treasure approach ignored excavation choice or unnecessarily banned placement");
                     }
                     if (path == "/nav_recede_stop") stops++;
                     if (path == "/collect_treasure") loot++;
@@ -263,6 +263,12 @@ static class RuntimeTests
                 var unsafeApproach = await Call("collect_treasure", new JsonObject { ["x"] = 101, ["y"] = 120 });
                 Check(unsafeApproach["error"]?.ToString() == "navigation_suffocating" && navPolls == 1 && stops == 2 && loot == 1,
                     "preserving a committed landing masked immediate danger");
+                p.suffocating = false;
+                allowExcavation = true;
+                navPolls = 0;
+                RecedingNav.TestSegmentLanding = null;
+                await Call("collect_treasure", new JsonObject { ["x"] = 100, ["y"] = 120, ["allow_excavation"] = true });
+                Check(starts == 4 && loot == 2 && stops == 2, "explicit excavation still required an open treasure field");
             }
             finally
             {

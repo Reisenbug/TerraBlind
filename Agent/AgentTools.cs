@@ -4524,7 +4524,8 @@ public static partial class AgentTools
                     return "{\"error\":\"chest_not_available_for_detour\"}";
                 await NativeAgent.OnMain(() => { ControlSession.BindChestTarget(targetChestX, targetChestY); return true; }, token);
                 result = await NavigateTreasure(new JsonObject { ["x"] = targetChestX, ["y"] = targetChestY, ["reach"] = true,
-                    ["avoid_pressure_plates"] = passingChest }, token, local: passingChest);
+                    ["avoid_pressure_plates"] = passingChest }, token, local: passingChest,
+                    excavation: !passingChest && Bool(args, "allow_excavation"));
                 if (result["done"]?.GetValue<bool>() != true) break;
                 var chestBefore = await NativeAgent.OnMain(() => AgentTaskEvidence.ObserveChest(targetChestX, targetChestY), token);
                 bool inventoryWasOpen = await NativeAgent.OnMain(() => Main.playerInventory, token);
