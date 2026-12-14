@@ -94,6 +94,7 @@ public sealed class AgentPanel : ModSystem
 
     internal static string DescribeStatus(Player player, string status)
     {
+        if (player?.dead == true) return RespawnStatus(player);
         if (status.StartsWith("running ", StringComparison.Ordinal))
         {
             if (RecedingNav.DisplayGoal is { } goal)
@@ -102,6 +103,13 @@ public sealed class AgentPanel : ModSystem
                 return player.controlLeft ? T("Moving left", "正在向左走") : T("Moving right", "正在向右走");
         }
         return PanelState.PlayerStatus(status);
+    }
+
+    static string RespawnStatus(Player player)
+    {
+        if (player.ghost || player.respawnTimer <= 0) return T("Dead", "已死亡");
+        int seconds = (player.respawnTimer + 59) / 60;
+        return T($"Respawning in {seconds}s", $"{seconds} 秒后复活");
     }
 
     internal static void Record(int bot, bool sent, string text)
@@ -799,7 +807,9 @@ public sealed class AgentPanel : ModSystem
             string current = Multiplayer ? bot == null ? "" : statuses.GetValueOrDefault(bot.Id, "")
                 : hosted == null ? NativeAgent.Status : NativeAgent.HostedStatus(hosted);
             bool localActor = !Multiplayer;
-            bool activeActor = localActor && current != "queued" && !current.StartsWith("paused", StringComparison.Ordinal)
+            var actor = localActor ? hosted ?? Main.LocalPlayer : null;
+            bool dead = actor?.dead == true;
+            bool activeActor = localActor && !dead && current != "queued" && !current.StartsWith("paused", StringComparison.Ordinal)
                 && (current != "idle" || RecedingNav.Active || Dodge.Enabled || FightCoordinator.IsActive);
             string task = activeActor ? AgentTools.Plan.CurrentDescription : null;
             string activity = PlayerStatus(current);
@@ -812,7 +822,9 @@ public sealed class AgentPanel : ModSystem
                     activity = T("Add a bot to get started.", "创建 Bot 后即可开始。");
             }
             string details = "", decision = "", basis = "";
-            if (activeActor && ThinkingPause.Frozen)
+            if (dead)
+                activity = RespawnStatus(actor);
+            else if (activeActor && ThinkingPause.Frozen)
                 activity = T("Game paused for planning", "游戏已暂停，等待规划");
             else if (activeActor && AgentTools.ContactEscapeActive)
                 activity = T("Moving away from danger", "正在离开危险地形");
@@ -837,7 +849,7 @@ public sealed class AgentPanel : ModSystem
                 activity = PlayerStatus("running " + tool);
             if (activeActor && ThinkingPause.IsStationary && ThinkingPause.StationarySeconds >= 2)
                 details += T($" · Still {ThinkingPause.StationarySeconds:0}s", $" · 原地 {ThinkingPause.StationarySeconds:0} 秒");
-            if (localActor && Dodge.Enabled && Dodge.OwnsMovement && Dodge.AppliedDecisionDirection is Dir direction)
+            if (localActor && !dead && Dodge.Enabled && Dodge.OwnsMovement && Dodge.AppliedDecisionDirection is Dir direction)
             {
                 decision = direction == Dir.Stay ? T("Holding position for this attack", "这次攻击先稳住位置")
                     : T("Dodging " + direction.ToString().ToLowerInvariant(), "正在走位 · " + Direction(direction));
@@ -848,7 +860,7 @@ public sealed class AgentPanel : ModSystem
                         $"躲避 {fight.Boss.Name} 的攻击 · 视野内 {fight.Projectiles.Count} 枚弹幕。");
                 }
             }
-            else if (localActor && NativeAgent.LatestHostedInstructionDecision(hosted) is { } instruction
+            else if (localActor && !dead && NativeAgent.LatestHostedInstructionDecision(hosted) is { } instruction
                 && Stopwatch.GetElapsedTime(instruction.At) < InventoryReceiptDisplay)
             {
                 decision = InstructionDecisionText(instruction.Choice);
@@ -1020,8 +1032,11 @@ public sealed class AgentPanel : ModSystem
             toggle.Recalculate();
         }
 
-        static string CompactStatus()
+        string CompactStatus()
         {
+            var actor = CurrentHosted;
+            if ((actor ?? Main.LocalPlayer)?.dead == true) return T(" · Dead", " · 已死亡");
+            using var context = actor == NativeAgent.TaskActor ? null : new HostedAgentContext(actor);
             if (Dodge.Enabled && Dodge.OwnsMovement && Dodge.AppliedDecisionDirection != null)
                 return T(" · Dodging", " · 走位");
             return NativeAgent.Status switch

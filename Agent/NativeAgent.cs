@@ -277,7 +277,7 @@ public class NativeAgent : ModSystem
     {
         if (_instance?.Session(player)?.status is { } status && status != "idle")
         {
-            if (status != "waiting for decision") return status;
+            if (status is not ("waiting for decision" or "background action running")) return status;
             using var context = new HostedAgentContext(player);
             return Status;
         }
