@@ -746,6 +746,8 @@ namespace TerraBlind
 		static DodgeAction? SelectDodgeUntilReply(Player player, DodgeAction action, int latencyMs, bool waiting)
 			=> ChooseDodge(player, action, DecisionTicks(latencyMs), waiting);
 
+		static readonly bool AuditDodge = Environment.GetEnvironmentVariable("TB_DODGE_AUDIT") == "1";
+
 		static DodgeAction? ChooseDodge(Player player, DodgeAction action, int horizon, bool waiting)
 		{
 			if (horizon == 0 || player.honeyWet) return null;
@@ -760,6 +762,19 @@ namespace TerraBlind
 				foreach (var (entity, _) in Port.GameSensor.NearbyContactThreats(player, snapshot)) threats.Add(entity);
 			}
 			var selected = ForecastDodge(player, action, horizon, threats, followLanding: true);
+			if (AuditDodge && !player.immune && (selected.ContactTick.HasValue || !selected.Known))
+			{
+				var line = new StringBuilder($"[dodge_audit] pos={player.Center / 16} vel={player.velocity} release={player.releaseJump} jump={player.jump} current={ActionName(action)}");
+				foreach (Dir dir in Enum.GetValues<Dir>())
+				{
+					var (dx, dy) = Vec(dir);
+					var trial = new DodgeAction(dir, dx == 0 ? Size.None : Size.Small, dy == 0 ? Size.None : Size.Small);
+					bool offered = snapshot.AvailableActions.Any(o => o.Intent == ToIntent(trial));
+					var f = ForecastDodge(player, trial, horizon, threats, followLanding: true);
+					line.Append($" {dir}{(offered ? "+" : "-")}{(!f.Known ? "?" : f.Entry?.Liquid ?? f.ContactTick?.ToString() ?? "clear")}");
+				}
+				DiagLog.Write(line.ToString());
+			}
 			if (waiting)
 			{
 				if (Vec(action.Direction).X != 0 && selected.Known && selected.Entry == null && !selected.ContactTick.HasValue
