@@ -73,6 +73,14 @@ public sealed class ActionTasks
     public string ActiveHandle { get { lock (gate) return active?.Id ?? attack?.Id; } }
     internal string PrimaryHandle { get { lock (gate) return active?.Id; } }
     internal string PrimaryTool { get { lock (gate) return active?.Tool; } }
+    internal bool PersistentlyFollowing
+    {
+        get
+        {
+            lock (gate) return active is { Tool: "nav_to", Status: "running", Requested: null } entry
+                && entry.Args["persistent_follow"]?.GetValue<bool>() == true;
+        }
+    }
     internal bool FollowingTeammate
     {
         get

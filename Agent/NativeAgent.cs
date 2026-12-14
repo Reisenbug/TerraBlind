@@ -342,8 +342,7 @@ public class NativeAgent : ModSystem
             || AgentTools.Actions.HasActive || PvpDuel.Active || status is "paused" or "needs_repair"))
             return null;
         if (_goalOptions != null && _pending == null && _codex != null) return new("/goal resume");
-        return new(hostedIntent, _goalOptions == null && AgentTools.Actions.FollowingTeammate
-            && AgentTools.Actions.RunningPrimary()?["args"]?["persistent_follow"]?.GetValue<bool>() == true);
+        return new(hostedIntent, _goalOptions == null && AgentTools.Actions.PersistentlyFollowing);
     }
 
     internal static Player CreateHostedBot()
@@ -658,6 +657,12 @@ public class NativeAgent : ModSystem
         foreach (var action in AvailableGameInstructionActions(player, text, planner, replace))
         {
             if (!replace) { yield return action; continue; }
+            if (action.Name == "teleport_and_follow" && IsFollowing(player))
+            {
+                yield return new("teleport_while_following", action.Description, action.Receipt,
+                    () => AgentTools.JoinTeammate() ? new JsonObject { ["arrived"] = true } : null);
+                continue;
+            }
             if (action.Name is "quick_heal" or "quick_mana" && CanRecoverWhileWorking(player))
             {
                 bool mana = action.Name == "quick_mana";
@@ -678,6 +683,12 @@ public class NativeAgent : ModSystem
                 Description = "Only when the player clearly asks to interrupt current work now and start this action. " + action.Description
             };
         }
+    }
+
+    static bool IsFollowing(Player player)
+    {
+        using var context = new HostedAgentContext(player);
+        return AgentTools.Actions.PersistentlyFollowing;
     }
 
     static bool CanRecoverWhileWorking(Player player)
