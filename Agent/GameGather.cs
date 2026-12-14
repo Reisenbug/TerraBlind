@@ -21,8 +21,8 @@ public sealed class GameGather : IGatherWorld
     readonly bool _naturalCrystalRoutes;
     readonly Dictionary<int, (NPC Entity, int Generation)> observedNpcs = new();
     readonly Dictionary<int, (Item Entity, int Generation)> observedDrops = new();
-    readonly HashSet<(int x, int y, bool excavation)> failedCrystalRoutes = new();
-    Dictionary<(int, int), int> drySurveyField;
+    readonly HashSet<(int x, int y, bool excavation)> failedTileRoutes = new();
+    readonly Dictionary<(int, int), Dictionary<(int, int), int>> dryFields = new();
     int dropGeneration;
     int npcGeneration;
     bool observedSources;
@@ -48,6 +48,7 @@ public sealed class GameGather : IGatherWorld
             ["tool"] = "gather", ["phase"] = "observe_sources" },
             stillRelevant: () => !observedSources || _targets.Any(t => InventoryCount(Main.LocalPlayer, t.ItemType) < t.Count));
         observedSources |= reactive;
+        dryFields.Clear();
         var scene = await NativeAgent.OnMain(() =>
         {
             var p = Main.LocalPlayer;
@@ -113,7 +114,67 @@ public sealed class GameGather : IGatherWorld
                     ["y"] = cell["y"].DeepClone(), ["distance"] = cell["dist"]?.DeepClone() ?? JsonValue.Create(0),
                     ["tile_type"] = cell["tile_type"]?.DeepClone(), ["frame_x"] = cell["frame_x"]?.DeepClone(), ["frame_y"] = cell["frame_y"]?.DeepClone() });
         }
+        await SurveyTileRoutes(scene["candidates"].AsArray(), token);
         return scene;
+    }
+
+    async Task SurveyTileRoutes(JsonArray candidates, CancellationToken token)
+    {
+        var cells = candidates.OfType<JsonObject>().Where(c => c["kind"]?.ToString() == "tile"
+            && c["approach_id"] == null && c["tile_type"] != null).ToList();
+        if (cells.Count == 0) return;
+        var (origin, tool) = await NativeAgent.OnMain(() =>
+        {
+            var p = Main.LocalPlayer;
+            cells.RemoveAll(c =>
+            {
+                int type = c["tile_type"].GetValue<int>();
+                return Main.tileSolid[type] && !Main.tileSolidTop[type] || Main.tileAxe[type] || Main.tileHammer[type];
+            });
+            return (StateSpacePlanner.StandCell(p.position.X, p.position.Y), MazeWand.ReadMiningTool());
+        }, token);
+        if (cells.Count == 0 || tool.power <= 0) return;
+        var open = await WorldNavigationWork.Run(world =>
+        {
+            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token, world);
+            return MazeWand.OpenResourceApproaches(new[] { origin }, MazeWand.FlatTripH(300), token: cancel.Token);
+        });
+        open.TryAdd(origin, (0, 0));
+        if (await Match(open, false) || _passingPickup) return;
+        var targets = cells.Select(c => (x: c["x"].GetValue<int>(), y: c["y"].GetValue<int>()))
+            .Where(t => Math.Max(Math.Abs(t.x - origin.Item1), Math.Abs(t.y - origin.Item2)) <= 300).ToArray();
+        if (targets.Length > 0 && await FindDryStand(targets, origin, tool, token) is { } stand)
+            await Match(new() { [(stand.x, stand.y)] = (0, stand.cost) }, true);
+
+        Task<bool> Match(Dictionary<(int, int), (int junction, int cost)> stands, bool dig) => NativeAgent.OnMain(() =>
+        {
+            var p = Main.LocalPlayer;
+            var pick = p.inventory.Take(50).Where(i => !i.IsAir && i.pick > 0).MaxBy(i => i.pick);
+            bool moved = StateSpacePlanner.StandCell(p.position.X, p.position.Y) != origin;
+            foreach (var c in cells)
+            {
+                int x = c["x"].GetValue<int>(), y = c["y"].GetValue<int>();
+                if (moved || pick == null || failedTileRoutes.Contains((x, y, dig))
+                    || AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, x, y))
+                {
+                    c["blocked_reason"] = moved ? "survey_origin_moved" : "unavailable_approach";
+                    continue;
+                }
+                var best = MiningStand(p, pick, x, y, stands);
+                if (best.cost == int.MaxValue)
+                {
+                    c["blocked_reason"] = "no_stand_in_survey";
+                    continue;
+                }
+                c.Remove("blocked_reason");
+                c[dig ? "excavation_approach_cost" : "open_approach_cost"] = best.cost;
+                if (dig) c["dry_approach"] = true;
+                c["approach_x"] = best.x;
+                c["approach_y"] = best.y;
+                c["approach_id"] = $"{c["id"]}:{(dig ? "dig" : "open")}";
+            }
+            return moved || cells.Any(c => c["approach_id"] != null);
+        }, token);
     }
 
     async Task AddCrystalCandidates(JsonArray candidates, GatherTarget target, int needed, CancellationToken token, bool retryMoved = true)
@@ -177,7 +238,6 @@ public sealed class GameGather : IGatherWorld
     async Task SurveyCrystals(JsonArray candidates, GatherTarget target, (int, int) origin,
         (int power, float swingFrames) miningTool, int needed, CancellationToken token)
     {
-        drySurveyField = null;
         const int surveyRadius = 300;
         int budget = MazeWand.FlatTripH(surveyRadius);
         var stands = await Task.Run(() => MazeWand.OpenResourceApproaches(new[] { origin }, budget), token);
@@ -190,7 +250,6 @@ public sealed class GameGather : IGatherWorld
 
         int left = Math.Max(4, origin.Item1 - 160), right = Math.Min(Main.maxTilesX - 5, origin.Item1 + 160);
         int top = Math.Max(4, origin.Item2 - 80), bottom = Math.Min(Main.maxTilesY - 5, origin.Item2 + 160);
-        var timer = Stopwatch.StartNew();
         var crystals = await Task.Run(() =>
         {
             var nearby = CrystalTiles(left, right, top, bottom).ToArray();
@@ -199,53 +258,8 @@ public sealed class GameGather : IGatherWorld
                 Math.Max(4, origin.Item2 - surveyRadius), Math.Min(Main.maxTilesY - 5, origin.Item2 + surveyRadius)).ToArray();
         }, token);
         if (crystals.Length == 0) return;
-        var sources = await NativeAgent.OnMain(() =>
-        {
-            var player = Main.LocalPlayer;
-            var pick = player.inventory.Take(50).Where(item => !item.IsAir && item.pick > 0).MaxBy(item => item.pick);
-            var sites = new HashSet<(int x, int y)>();
-            if (pick == null || StateSpacePlanner.StandCell(player.position.X, player.position.Y) != origin) return sites;
-            foreach (var (x, y) in crystals)
-            {
-                if (!Main.tile[x, y].HasUnactuatedTile || Main.tile[x, y].TileType != TileID.Heart
-                    || failedCrystalRoutes.Contains((x, y, true))
-                    || AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, x, y)) continue;
-                int rx = Player.tileRangeX + pick.tileBoost + 2;
-                int ry = Player.tileRangeY + pick.tileBoost + 3;
-                left = Math.Min(left, Math.Max(4, x - rx));
-                right = Math.Max(right, Math.Min(Main.maxTilesX - 5, x + rx));
-                top = Math.Min(top, Math.Max(4, y - ry));
-                bottom = Math.Max(bottom, Math.Min(Main.maxTilesY - 5, y + ry));
-                for (int sx = Math.Max(left, x - rx); sx <= Math.Min(right, x + rx); sx++)
-                for (int sy = Math.Max(top, y - ry); sy <= Math.Min(bottom, y + ry); sy++)
-                    if (!MazeWand.HeadInLiquid(sx, sy) && CellKind.Stands(sx, sy)
-                        && CanMineFrom(player, pick, (sx, sy), x, y, current: false)) sites.Add((sx, sy));
-            }
-            return sites;
-        }, token);
-        if (sources.Count == 0) return;
-        var route = await Task.Run(() =>
-        {
-            bool reached = false;
-            bool StopAfterOrigin((int, int) cell, int cost)
-            {
-                if (reached || token.IsCancellationRequested) return true;
-                reached = cell == origin;
-                return false;
-            }
-            var field = MazeWand.BuildFieldMulti(sources.ToList(), left, right, top, bottom, miningTool, StopAfterOrigin, dry: true);
-            token.ThrowIfCancellationRequested();
-            if (!field.TryGetValue(origin, out int cost)) return null;
-            var line = MazeWand.TraceDescent(field, origin.Item1, origin.Item2, miningTool);
-            if (line.Count == 0 || !sources.Contains(line[^1])) return null;
-            DiagLog.Write($"[crystal-route] origin={origin} stand={line[^1]} cost={cost} cells={line.Count} sources={crystals.Length} survey_ms={timer.ElapsedMilliseconds}");
-            return new { Field = field, Stand = line[^1], Cost = cost };
-        }, token);
-        if (route != null)
-        {
-            var approach = new Dictionary<(int x, int y), (int junction, int cost)> { [route.Stand] = (0, route.Cost) };
-            if (await Scan(approach, excavation: true, dryField: true)) drySurveyField = route.Field;
-        }
+        if (await FindDryStand(crystals, origin, miningTool, token) is { } route)
+            await Scan(new() { [(route.x, route.y)] = (0, route.cost) }, excavation: true, dryField: true);
 
         IEnumerable<(int x, int y)> CrystalTiles(int xMin, int xMax, int yMin, int yMax)
         {
@@ -266,18 +280,6 @@ public sealed class GameGather : IGatherWorld
             }
         }
 
-        static bool CanMineFrom(Player player, Item pick, (int x, int y) stand, int x, int y, bool current)
-        {
-            float px = current ? player.position.X : stand.x * 16 + 8 - player.width / 2f;
-            float py = current ? player.position.Y : (stand.y + 1) * 16 - player.height;
-            float tolerance = current ? 0 : 8;
-            int rx = Math.Max(0, Player.tileRangeX + pick.tileBoost);
-            int ry = Math.Max(0, Player.tileRangeY + pick.tileBoost);
-            return x >= (px + tolerance) / 16f - rx && x <= (px - tolerance + player.width) / 16f + rx - 1
-                && y >= (py + tolerance) / 16f - ry && y <= (py - tolerance + player.height) / 16f + ry - 2
-                && AgentTools.CrystalSight(new Vector2(px + player.width / 2f, py + player.height / 2f), x, y);
-        }
-
         Task<bool> Scan(Dictionary<(int x, int y), (int junction, int cost)> approaches, bool excavation, bool dryField = false) => NativeAgent.OnMain(() =>
         {
             var p = Main.LocalPlayer;
@@ -295,15 +297,9 @@ public sealed class GameGather : IGatherWorld
             var found = new List<(int cost, JsonObject candidate)>();
             foreach (var (x, y) in CrystalTiles(left, right, top, bottom))
             {
-                if (failedCrystalRoutes.Contains((x, y, excavation))) continue;
+                if (failedTileRoutes.Contains((x, y, excavation))) continue;
                 var tile = Main.tile[x, y];
-                var best = (x: 0, y: 0, cost: int.MaxValue);
-                for (int sx = x - standMarginX; sx <= x + standMarginX; sx++)
-                for (int sy = y - standMarginY; sy <= y + standMarginY; sy++)
-                {
-                    if (!approaches.TryGetValue((sx, sy), out var path) || path.cost >= best.cost) continue;
-                    if (CanMineFrom(p, pick, (sx, sy), x, y, current: path.cost == 0)) best = (sx, sy, path.cost);
-                }
+                var best = MiningStand(p, pick, x, y, approaches);
                 if (best.cost == int.MaxValue) continue;
                 var candidate = Candidate(target.ItemType, "tile", 0, x, y, p);
                 candidate["id"] = $"{target.ItemType}:tile:{x}:{y}";
@@ -321,6 +317,87 @@ public sealed class GameGather : IGatherWorld
             foreach (var entry in found.OrderBy(entry => entry.cost).Take(12)) candidates.Add(entry.candidate);
             return found.Count > 0;
         }, token);
+    }
+
+    async Task<(int x, int y, int cost)?> FindDryStand((int x, int y)[] targets, (int, int) origin,
+        (int power, float swingFrames) miningTool, CancellationToken token)
+    {
+        var timer = Stopwatch.StartNew();
+        int left = Math.Max(4, origin.Item1 - 160), right = Math.Min(Main.maxTilesX - 5, origin.Item1 + 160);
+        int top = Math.Max(4, origin.Item2 - 80), bottom = Math.Min(Main.maxTilesY - 5, origin.Item2 + 160);
+        var sources = await NativeAgent.OnMain(() =>
+        {
+            var player = Main.LocalPlayer;
+            var pick = player.inventory.Take(50).Where(item => !item.IsAir && item.pick > 0).MaxBy(item => item.pick);
+            var sites = new HashSet<(int x, int y)>();
+            if (pick == null || StateSpacePlanner.StandCell(player.position.X, player.position.Y) != origin) return sites;
+            foreach (var (x, y) in targets)
+            {
+                if (!Main.tile[x, y].HasUnactuatedTile
+                    || failedTileRoutes.Contains((x, y, true))
+                    || AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, x, y)) continue;
+                int rx = Player.tileRangeX + pick.tileBoost + 2;
+                int ry = Player.tileRangeY + pick.tileBoost + 3;
+                left = Math.Min(left, Math.Max(4, x - rx));
+                right = Math.Max(right, Math.Min(Main.maxTilesX - 5, x + rx));
+                top = Math.Min(top, Math.Max(4, y - ry));
+                bottom = Math.Max(bottom, Math.Min(Main.maxTilesY - 5, y + ry));
+                for (int sx = Math.Max(left, x - rx); sx <= Math.Min(right, x + rx); sx++)
+                for (int sy = Math.Max(top, y - ry); sy <= Math.Min(bottom, y + ry); sy++)
+                    if (!MazeWand.HeadInLiquid(sx, sy) && CellKind.Stands(sx, sy)
+                        && CanMineFrom(player, pick, (sx, sy), x, y, current: false)) sites.Add((sx, sy));
+            }
+            return sites;
+        }, token);
+        if (sources.Count == 0) return null;
+        return await WorldNavigationWork.Run(world =>
+        {
+            bool reached = false;
+            bool StopAfterOrigin((int, int) cell, int cost)
+            {
+                if (reached || token.IsCancellationRequested || world.IsCancellationRequested) return true;
+                reached = cell == origin;
+                return false;
+            }
+            var field = MazeWand.BuildFieldMulti(sources.ToList(), left, right, top, bottom, miningTool, StopAfterOrigin, dry: true);
+            world.ThrowIfCancellationRequested();
+            token.ThrowIfCancellationRequested();
+            if (!field.TryGetValue(origin, out int cost)) return null;
+            var line = MazeWand.TraceDescent(field, origin.Item1, origin.Item2, miningTool);
+            if (line.Count == 0 || !sources.Contains(line[^1])) return null;
+            DiagLog.Write($"[gather-route] origin={origin} stand={line[^1]} cost={cost} cells={line.Count} sources={targets.Length} survey_ms={timer.ElapsedMilliseconds}");
+            dryFields[line[^1]] = field;
+            return ((int x, int y, int cost)?)(line[^1].Item1, line[^1].Item2, cost);
+        });
+    }
+
+    static (int x, int y, int cost) MiningStand(Player p, Item pick, int x, int y,
+        Dictionary<(int x, int y), (int junction, int cost)> approaches)
+    {
+        int rx = Math.Max(0, Player.tileRangeX + pick.tileBoost);
+        int ry = Math.Max(0, Player.tileRangeY + pick.tileBoost);
+        int mx = rx + (p.width + 15) / 16, my = ry + (p.height + 15) / 16;
+        var best = (x: 0, y: 0, cost: int.MaxValue);
+        for (int sx = x - mx; sx <= x + mx; sx++)
+        for (int sy = y - my; sy <= y + my; sy++)
+        {
+            if (!approaches.TryGetValue((sx, sy), out var path) || path.cost >= best.cost) continue;
+            if (CanMineFrom(p, pick, (sx, sy), x, y, path.cost == 0))
+                best = (sx, sy, path.cost);
+        }
+        return best;
+    }
+
+    static bool CanMineFrom(Player p, Item pick, (int x, int y) stand, int x, int y, bool current)
+    {
+        float px = current ? p.position.X : stand.x * 16 + 8 - p.width / 2f;
+        float py = current ? p.position.Y : (stand.y + 1) * 16 - p.height;
+        float tolerance = current ? 0 : 8;
+        int rx = Math.Max(0, Player.tileRangeX + pick.tileBoost);
+        int ry = Math.Max(0, Player.tileRangeY + pick.tileBoost);
+        return x >= (px + tolerance) / 16f - rx && x <= (px - tolerance + p.width) / 16f + rx - 1
+            && y >= (py + tolerance) / 16f - ry && y <= (py - tolerance + p.height) / 16f + ry - 2
+            && AgentTools.CrystalSight(new Vector2(px + p.width / 2f, py + p.height / 2f), x, y);
     }
 
     static JsonObject Candidate(int item, string kind, int who, float x, float y, Player p) => new()
@@ -413,32 +490,36 @@ public sealed class GameGather : IGatherWorld
             if (!unchanged) return new JsonObject { ["error"] = "target_changed" };
             if (candidate["approach_x"] is JsonValue approachX && candidate["approach_y"] is JsonValue approachY)
             {
-                JsonObject CrystalReady()
+                JsonObject TileReady()
                 {
                     var p = Main.LocalPlayer;
                     if (p.dead || p.suffocating) return null;
                     var tile = Main.tile[x, y];
-                    if (!tile.HasUnactuatedTile || tile.TileType != TileID.Heart)
+                    if (!tile.HasUnactuatedTile || tile.TileType != candidate["tile_type"].GetValue<int>()
+                        || candidate["frame_x"] is JsonValue fx && tile.TileFrameX != fx.GetValue<int>()
+                        || candidate["frame_y"] is JsonValue fy && tile.TileFrameY != fy.GetValue<int>())
                         return new JsonObject { ["outcome"] = "target_changed" };
                     var pick = p.inventory.Take(50).Where(i => !i.IsAir && i.pick > 0).MaxBy(i => i.pick);
                     return pick != null && Reach.CanMine(p, x, y, pick) && AgentTools.CrystalSight(p.Center, x, y)
-                        ? new JsonObject { ["outcome"] = "crystal_in_reach" } : null;
+                        ? new JsonObject { ["outcome"] = "tile_in_reach" } : null;
                 }
-                var ready = await NativeAgent.OnMain(CrystalReady, token);
+                var ready = await NativeAgent.OnMain(TileReady, token);
                 if (ready == null)
                 {
                     int airRecoveries = await NativeAgent.OnMain(() => NavigationAirPocket.Recoveries, token);
                     var destination = new JsonObject { ["x"] = approachX.GetValue<int>(), ["y"] = approachY.GetValue<int>(),
                         ["mode"] = "stand", ["avoid_pressure_plates"] = true };
                     JsonObject GoalReady() => Satisfied()
-                        ?? (StateSpacePlanner.ReservesItemUse ? null : CrystalReady())
+                        ?? (StateSpacePlanner.ReservesItemUse ? null : TileReady())
                         ?? (NavigationAirPocket.Recoveries != airRecoveries
-                            ? new JsonObject { ["outcome"] = "crystal_route_air_rescue" } : null);
+                            ? new JsonObject { ["outcome"] = "tile_route_air_rescue" } : null);
                     var approach = await AgentTools.NavigateTreasure(destination, token, GoalReady,
                         excavation: candidate["excavation_approach_cost"] != null,
-                        dryField: candidate["dry_approach"]?.GetValue<bool>() == true, surveyField: drySurveyField);
+                        dryField: candidate["dry_approach"]?.GetValue<bool>() == true,
+                        surveyField: candidate["dry_approach"]?.GetValue<bool>() == true
+                            ? dryFields.GetValueOrDefault((approachX.GetValue<int>(), approachY.GetValue<int>())) : null);
                     if (approach["outcome"]?.ToString() is "target_changed" or "target_satisfied") return approach;
-                    ready = await NativeAgent.OnMain(CrystalReady, token);
+                    ready = await NativeAgent.OnMain(TileReady, token);
                     if (ready == null)
                     {
                         if (approach["error"]?.ToString() == "navigation_contact_escape"
@@ -448,14 +529,14 @@ public sealed class GameGather : IGatherWorld
                             && cleared["grounded"]?.GetValue<bool>() == true)
                         {
                             approach["outcome"] = "no_progress";
-                            approach["reason"] = "crystal_route_contact_cleared";
+                            approach["reason"] = "tile_route_contact_cleared";
                         }
-                        if (approach["outcome"]?.ToString() is "no_progress" or "no_route" or "crystal_route_air_rescue")
-                            failedCrystalRoutes.Add((x, y, candidate["excavation_approach_cost"] != null));
+                        if (approach["outcome"]?.ToString() is "no_progress" or "no_route" or "tile_route_air_rescue")
+                            failedTileRoutes.Add((x, y, candidate["excavation_approach_cost"] != null));
                         return new JsonObject { ["error"] = "cannot_reach_collect_target", ["navigation"] = approach };
                     }
                 }
-                if (ready["outcome"]?.ToString() != "crystal_in_reach") return ready;
+                if (ready["outcome"]?.ToString() != "tile_in_reach") return ready;
             }
             var existing = await NativeAgent.OnMain(() => Main.item.Take(Main.maxItems)
                 .Where(item => item.active && item.type == requested.ItemType).ToHashSet(ReferenceEqualityComparer.Instance), token);

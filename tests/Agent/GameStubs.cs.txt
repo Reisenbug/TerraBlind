@@ -934,6 +934,11 @@ namespace TerraBlind
     {
         internal static bool Stands(int x, int y) => false;
     }
+    static class WorldNavigationWork
+    {
+        internal static Task<T> Run<T>(Func<CancellationToken, T> work) => Task.Run(() => work(default));
+    }
+
     public static class MazeWand
     {
         internal static (int power, float swingFrames) ReadMiningTool() => default;

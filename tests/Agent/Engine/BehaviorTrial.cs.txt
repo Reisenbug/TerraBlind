@@ -10920,7 +10920,7 @@ public sealed partial class BehaviorTrial : ModSystem
                 if (!arrived || slopeResult["done"]?.GetValue<bool>() != true) throw new Exception("incorrect slope arrival");
                 return;
             }
-            if (learning is "dry" or "survey")
+            if (learning is "dry" or "survey" or "plants")
             {
                 await OnMain(() =>
                 {
@@ -10934,6 +10934,17 @@ public sealed partial class BehaviorTrial : ModSystem
                     p.inventory[3].stack = 9999;
                     return true;
                 });
+                if (learning == "plants")
+                {
+                    var plants = new JsonObject { ["targets"] = new JsonArray(new JsonObject {
+                        ["item_type"] = (int)ItemID.JungleSpores, ["count"] = 3,
+                        ["tile_names"] = new JsonArray("JunglePlants"), ["tile_frame_x"] = 144 }) };
+                    await Call("gather_observe", plants);
+                    await Call("gather", plants);
+                    if (!await OnMain(() => Main.LocalPlayer.CountItem(ItemID.JungleSpores) >= 3 && !Main.LocalPlayer.dead))
+                        throw new Exception("gather did not deliver three spores");
+                    return;
+                }
                 await Call("gather", new JsonObject { ["targets"] = new JsonArray(new JsonObject {
                     ["item_type"] = (int)ItemID.LifeCrystal, ["count"] = 1, ["tile_names"] = new JsonArray("Heart") }) });
                 if (!await OnMain(() => Main.LocalPlayer.CountItem(ItemID.LifeCrystal) > 0))
