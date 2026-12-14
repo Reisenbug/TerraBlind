@@ -152,11 +152,14 @@ public sealed class VanillaNavigationDemo : ModSystem
 
     internal bool WorkerReadyForLookahead => WorkerReady && worker.ReadyForOptionalRequest;
 
-    internal async Task<JsonObject> Observe(JsonObject request, CancellationToken token, bool waitForSlot = true)
+    internal Task<JsonObject> Observe(JsonObject request, CancellationToken token, bool waitForSlot = true)
+        => SubmitObservation(() => request, token, waitForSlot);
+
+    internal async Task<JsonObject> SubmitObservation(Func<JsonObject> prepare, CancellationToken token, bool waitForSlot)
     {
         EnsureWorker();
         var connection = worker?.Alive == true ? worker : await startup.WaitAsync(token);
-        return await Task.Run(() => connection.Send(request, token, waitForSlot), token);
+        return await Task.Run(() => connection.Send(prepare(), token, waitForSlot), token);
     }
 
     void WarmWorker()

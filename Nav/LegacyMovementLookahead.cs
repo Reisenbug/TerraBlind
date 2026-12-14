@@ -133,7 +133,7 @@ internal static class LegacyMovementLookahead
             (frame.Left ? 1 : 0) | (frame.Right ? 2 : 0) | (frame.Jump ? 4 : 0) | (frame.Down ? 16 : 0))).ToArray());
         var request = new JsonObject { ["command"] = "plan", ["snapshot"] = context,
             ["prefix"] = prefix, ["x"] = goal.X, ["y"] = goal.Y,
-            ["guidance"] = VanillaNavBridge.PackGuidance(field, area, out int costs), ["terminal"] = false };
+            ["terminal"] = false };
         long routed = Stopwatch.GetTimestamp();
         float remainingX = goal.X - frames[^1].Px;
         if (spliceFrame == 0 && player.dashType > 0 && player.dashDelay >= 0 && player.dashDelay < frames.Count
@@ -153,11 +153,19 @@ internal static class LegacyMovementLookahead
         }
         long prepared = Stopwatch.GetTimestamp();
         cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-        pending = VanillaNavigationDemo.Instance.Observe(request, cancellation.Token, waitForSlot: false);
+        bool profile = Environment.GetEnvironmentVariable("TB_NAV_PROFILE") == "1";
+        pending = VanillaNavigationDemo.Instance.SubmitObservation(() =>
+        {
+            long packing = Stopwatch.GetTimestamp();
+            request["guidance"] = VanillaNavBridge.PackGuidance(field, area, out int costs);
+            if (profile)
+                DiagLog.Write($"[lookahead-guidance] costs={costs} pack_ms={Stopwatch.GetElapsedTime(packing).TotalMilliseconds:0.###}");
+            return request;
+        }, cancellation.Token, waitForSlot: false);
         if (dashType != 0 || spliceFrame > 0) current.RequireFrameReplay = true;
         long dispatched = Stopwatch.GetTimestamp();
-        if (Environment.GetEnvironmentVariable("TB_NAV_PROFILE") == "1")
-            DiagLog.Write($"[lookahead-work] tiles={area.Width * area.Height} costs={costs} snapshot_ms={Stopwatch.GetElapsedTime(started, captured).TotalMilliseconds:0.###} route_ms={Stopwatch.GetElapsedTime(captured, routed).TotalMilliseconds:0.###} controls_ms={Stopwatch.GetElapsedTime(routed, prepared).TotalMilliseconds:0.###} submit_ms={Stopwatch.GetElapsedTime(prepared, dispatched).TotalMilliseconds:0.###}");
+        if (profile)
+            DiagLog.Write($"[lookahead-work] tiles={area.Width * area.Height} snapshot_ms={Stopwatch.GetElapsedTime(started, captured).TotalMilliseconds:0.###} route_ms={Stopwatch.GetElapsedTime(captured, routed).TotalMilliseconds:0.###} controls_ms={Stopwatch.GetElapsedTime(routed, prepared).TotalMilliseconds:0.###} submit_ms={Stopwatch.GetElapsedTime(prepared, dispatched).TotalMilliseconds:0.###}");
         DiagLog.Write($"[recede-lookahead-start] prefix={prefixLength} segment={frames.Count} capture_ms={Stopwatch.GetElapsedTime(started, dispatched).TotalMilliseconds:0.###}");
     }
 
