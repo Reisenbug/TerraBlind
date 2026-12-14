@@ -258,11 +258,14 @@ static class ControlTests
                 {"entry":{"ahead":["..######","~~######","########","########","########","########"]},"variants":{"left":["ledge",{}]},
                  "samples":[{"variant":["ledge",{}],"entry":{"gap_px":164,"ahead":["..######","~~######"]},"frames":40,
                     "launch_ahead":[".######","~######","#######","#######","#######","#######"],"actual_move":{"dx":-63,"frames":24},
-                    "progress_px":80,"gap_before_px":164,"gap_after_px":188},
+                    "progress_px":80,"travel_px":{"dx":-72,"dy":-75},"gap_before_px":164,"gap_after_px":188},
                    {"variant":["ledge",{}],"entry":{"gap_px":222,"ahead":["*#######","########"]},"frames":64,
                     "launch_ahead":["..*####",".######","#######","#######","#######","#######"],"actual_move":{"dx":-290}}]}
                 """).AsObject())["left"];
             Check(ledge["closest_launch_terrain"]["motion"]["dx"].GetValue<int>() == -63
+                && ledge["closest_launch_terrain"]["same_profile"].GetValue<bool>()
+                && ledge["closest_launch_terrain"]["trip"]["travel_px"]["dx"].GetValue<int>() == -72
+                && ledge["closest_launch_terrain"]["trip"]["total_ticks"].GetValue<int>() == 40
                 && ledge["closest_launch_terrain"]["trip"]["approach"].GetValue<double>() == 2
                 && ledge["closest_launch_terrain"]["trip"]["gap_after_px"].GetValue<int>() == 188,
                 "terrain rows shifted when matching seven visible columns against eight");
@@ -315,6 +318,7 @@ static class ControlTests
                             {
                                 var sample = args["samples"][0];
                                 Check(sample["frames"].GetValue<int>() == 20 && sample["progress_px"].GetValue<int>() == 38
+                                    && sample["travel_px"]["dx"].GetValue<int>() == 38
                                     && sample["entry"]["ground"].GetValue<bool>(), "follow measurement excluded dispatch or used stale state");
                             }
                             return current.FollowExperience(args).ToJsonString();

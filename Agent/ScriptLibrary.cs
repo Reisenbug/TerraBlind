@@ -95,7 +95,8 @@ public sealed class ScriptLibrary
                 follow_gap_x_px:Math.round(leader-vx*m.frames)};
             };
             const measure=(start,end,dx,dy,frames)=>({
-              frames,gap_before_px:Math.round(gap(start)),gap_after_px:end?.id===start.id?Math.round(gap(end)):null,
+              frames,travel_px:{dx:Math.round(dx),dy:Math.round(dy)},
+              gap_before_px:Math.round(gap(start)),gap_after_px:end?.id===start.id?Math.round(gap(end)):null,
               progress_px:Math.round(gap(start)-Math.hypot(start.dx-dx,(start.dy??0)-dy))
             });
             const considerMove=(teammate,direction)=>{
@@ -170,18 +171,21 @@ public sealed class ScriptLibrary
                   return {...estimate(teammate,player.velocity.x,m),
                     beyond_map:x<terrain.origin.x*16||x+player.size_pixels.width>(terrain.origin.x+terrain.rows[0].length)*16};
                 };
-                const prior=experience[id]?.closest_launch_terrain?.motion;
-                return [id,{demonstration:compare(motion),closest_launch:prior?.frames>0?compare(prior):null}];
+                const launch=experience[id]?.closest_launch_terrain;
+                const trip=launch?.trip;
+                const full=trip?.travel_px&&trip.total_ticks>0?compare({...trip.travel_px,frames:trip.total_ticks}):null;
+                return [id,{full_trip:full,closest_launch:launch?.motion?.frames>0?compare(launch.motion):null,
+                  demonstration:full&&launch.same_profile?undefined:compare(motion)}];
               }));
               const retry=pending;
               pending=null;
               const decision=retry?.decision??tool('jev_judge',{channel:'follow_motion',context,
                 state:{instruction,teammate,player:scene.player,terrain,fall:scene.fall_forecast,experience,current_route:currentRoute,
-                  horizontal_estimate:{assumes:'Leader keeps velocity. Compare move vs coasting within each pair only. Smaller absolute gap is closer. Prefer closest_launch if its terrain and entry speed fit. after_landing describes previous grounded trips, not airborne speed. You can select a move before landing: navigation continues while its guard waits for readiness. Evaluate likely landing terrain and the remaining gap.',comparison},
+                  horizontal_estimate:{assumes:'Leader keeps velocity. Compare move vs coasting within each pair only. Smaller absolute gap is closer. Prefer full_trip (includes handoff) on matching terrain with similar entry speed. closest_launch and demonstration exclude overhead. after_landing describes previous grounded trips, not airborne speed. Navigation continues while a selected move waits for readiness. Evaluate likely landing terrain and the remaining gap.',comparison},
                   last_use:Object.fromEntries(Object.keys(options).filter(k=>outcomes[k]).map(k=>[k,outcomes[k]])),
                   threats:scene.targets.map(t=>({x:t.x,y:t.y,damage:t.contact_damage})),projectiles:scene.projectiles},
                 questions:{movement:{type:'choice',criteria,
-                  instructions:'Catch up quickly and safely. Compare approach (own progress toward the initial target in px/tick including handoff) with current_route. Closing also reflects how the leader moved. Prefer comparable real trips over demonstrations. closest_launch_terrain.trip includes overhead; horizontal_estimate ignores it. same_profile matches terrain transitions, not obstacle distances. gain_tiles_vs_follow uses historical closing rates and observed extremes, not guarantees. Check the live route and landing. Try an untested move when the projected advantage is clear. Keep steering for hazards, marginal or conflicting evidence, or overshoot.'}}});
+                  instructions:'Catch up quickly and safely. Compare approach (own progress toward the initial target in px/tick including handoff) with current_route. Closing also reflects how the leader moved. Prefer comparable full trips over demonstrations. same_profile matches terrain transitions, not obstacle distances. gain_tiles_vs_follow uses historical closing rates and observed extremes, not guarantees. Check the live route and landing. Try an untested move when the projected advantage is clear. Keep steering for hazards, marginal or conflicting evidence, or overshoot.'}}});
               if(decision.in_flight)reviewed=null;
               if(decision.status!=='ready'||(!retry&&decision.request_id===lastMove))return;
               lastMove=decision.request_id;
@@ -2696,7 +2700,7 @@ public sealed class ScriptLibrary
             {
                 var key = Key(sample["variant"]);
                 var row = new JsonObject { ["key"] = key };
-                foreach (string field in new[] { "entry", "frames", "progress_px", "gap_before_px", "gap_after_px", "hp_change", "actual_move", "launch_ahead" })
+                foreach (string field in new[] { "entry", "frames", "travel_px", "progress_px", "gap_before_px", "gap_after_px", "hp_change", "actual_move", "launch_ahead" })
                     row[field] = sample[field]?.DeepClone();
                 history.Add(row);
                 var oldest = history.Reverse().Where(r => r["key"].ToString() == key).Skip(32).FirstOrDefault();
@@ -2746,9 +2750,11 @@ public sealed class ScriptLibrary
                 var terrainExample = closest == null ? null : new JsonObject
                 {
                     ["ahead"] = closest["launch_ahead"].DeepClone(), ["motion"] = closest["actual_move"].DeepClone(),
+                    ["same_profile"] = Profile(Rows(closest["launch_ahead"])) == profile,
                     ["trip"] = closest["progress_px"] == null ? null : new JsonObject
                     {
                         ["total_ticks"] = closest["frames"].DeepClone(),
+                        ["travel_px"] = closest["travel_px"]?.DeepClone(),
                         ["approach"] = Math.Round(Number(closest["progress_px"]) / Number(closest["frames"]), 2),
                         ["gap_before_px"] = closest["gap_before_px"]?.DeepClone(),
                         ["gap_after_px"] = closest["gap_after_px"]?.DeepClone()
