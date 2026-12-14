@@ -16,6 +16,7 @@ internal static class ExplorationOpportunities
     sealed class Entry(OpportunityCandidate candidate, ulong tick)
     {
         internal OpportunityCandidate Candidate = candidate;
+        internal bool CanApproach => Candidate.RouteCost.HasValue && Candidate.BlockedReason == null;
         internal string Status = "";
         internal string MarkerStatus = "";
         internal string Reason = "";
@@ -135,15 +136,18 @@ internal static class ExplorationOpportunities
             {
                 if (!entries.TryGetValue(c.Id, out var e))
                     entries.Add(c.Id, e = new Entry(c, now));
-                bool changed = e.Candidate.InReach != c.InReach || e.Candidate.RouteCost.HasValue != c.RouteCost.HasValue
-                    || e.Candidate.RequiresExcavation != c.RequiresExcavation || e.Candidate.BlockedReason != c.BlockedReason;
+                bool couldApproach = e.CanApproach;
+                bool changed = e.Candidate.InReach != c.InReach || e.Candidate.RequiresExcavation != c.RequiresExcavation;
                 e.Candidate = c;
                 e.LastSeen = now;
                 e.Present = true;
                 if (c.Hazard) Note(e, "hazard", "observed_route_hazard");
+                else if (!e.CanApproach && e.Status == "take")
+                    Note(e, "later", c.BlockedReason ?? "no_route_estimate");
                 else if (e.Status is "" or "left_range"
-                    || changed && e.Status is ("later" or "pass" or "failed")
-                    || contextChanged && e.Status is ("later" or "pass"))
+                    || e.CanApproach && (!couldApproach && e.Status is ("later" or "pass" or "failed" or "judging")
+                        || changed && e.Status is ("later" or "pass" or "failed")
+                        || contextChanged && e.Status is ("later" or "pass")))
                     Note(e, "discovered", "observed");
             }
             foreach (var e in entries.Values)
@@ -179,7 +183,7 @@ internal static class ExplorationOpportunities
                 int split = choice.IndexOf('_');
                 Note(e, choice[..split], choice[(split + 1)..], result["provider"]?.ToString());
                 e.RetryAt = now + 180;
-                if (e.Status == "take" && (e.Candidate.BlockedReason != null || !e.Candidate.RouteCost.HasValue))
+                if (e.Status == "take" && !e.CanApproach)
                     Note(e, "later", e.Candidate.BlockedReason ?? "no_route_estimate");
             }
         }
@@ -198,7 +202,7 @@ internal static class ExplorationOpportunities
         }
         if (pending != null || now < nextRequest) return;
         var batch = entries.Values.Where(e => e.Present && (e.Status == "discovered"
-                || e.Status == "later" && now >= e.RetryAt && e.Candidate.BlockedReason == null && e.Reason != "no_route_estimate"))
+                || e.Status == "later" && now >= e.RetryAt && (e.CanApproach || e.Reason == "decision_unavailable")))
             .OrderBy(e => e.Status == "discovered" ? 0 : 1).ThenBy(e => e.Changed)
             .ThenBy(e => e.Candidate.RouteCost ?? int.MaxValue).Take(8).ToArray();
         if (batch.Length == 0) return;
