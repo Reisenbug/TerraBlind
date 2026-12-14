@@ -678,9 +678,18 @@ public class NativeAgent : ModSystem
                 InstructionText("Using quick mana.", "正在快捷回蓝。"),
                 () => StartInstructionGameInput(player, text, "quick_mana", planner, replace),
                 CanPlanNext: true);
-        yield return new("approach_player", "The player asks this bot to come to the sender's current location, without continuing to follow after arrival.",
+        if (AgentTools.CanJoinTeammate(player))
+        {
+            yield return new("teleport_to_player", "Only if the player explicitly asks the bot to teleport to the human now, once. Not walking, following, or teleporting the human.",
+                InstructionText("Teleported to you.", "已传送到你身边。"),
+                () => StartRendezvous(player, text, false, planner, replace), CanPlanNext: true);
+            yield return new("teleport_and_follow", "The player explicitly requests both teleporting the bot to the human now and continuing to follow them.",
+                InstructionText("Teleported to you. Following.", "已传送到你身边，正在跟随。"),
+                () => StartRendezvous(player, text, true, planner, replace), CanPlanNext: true);
+        }
+        yield return new("approach_player", "Walk to the sender's current location, without teleporting or continuing to follow after arrival.",
             "I'm coming to you.", () => StartInstructionMovement(player, text, follow: false, planner, replace), CanPlanNext: true);
-        yield return new("follow_player", "The player explicitly asks this bot to start continuously following the sender now.",
+        yield return new("follow_player", "The player asks this bot to continuously follow the sender, without requesting teleportation.",
             "I'm following you.", () => StartInstructionMovement(player, text, follow: true, planner, replace),
             CanPlanNext: true, KeepPlanning: true);
         if (player.Bottom.Y / 16 > Main.worldSurface) yield break;
@@ -957,6 +966,14 @@ public class NativeAgent : ModSystem
         }
         return AgentControlSession.ActionTool(tool) || tool is "task_plan" or "task_plan_patch" or "follow_teammate"
             or "action_start" or "action_control" or "ask" or "set_combat" or "combat_start" or "duel_player";
+    }
+
+    JsonObject StartRendezvous(Player player, string text, bool follow, CancellationToken? planner, bool replace)
+    {
+        if (!AgentTools.JoinTeammate()) return null;
+        if (follow) return StartInstructionMovement(player, text, true, planner, replace);
+        if (replace) Cancel();
+        return new JsonObject { ["arrived"] = true };
     }
 
     JsonObject StartInstructionMovement(Player player, string instruction, bool follow, CancellationToken? planner, bool replace)
@@ -2224,6 +2241,7 @@ public class NativeAgent : ModSystem
         if (HostedBot.IsActor)
         {
             system += "\nFor a direct request to follow the human teammate, start follow_teammate promptly if a follow action is not already running. "
+                + "Only for explicit requests to teleport the bot to the human, use follow_teammate mode teleport or teleport_and_follow once. Never repeat a completed teleport. "
                 + "Keep following while you check whether a saved skill improves the requested pace or safety. "
                 + "For recurring opportunities during continuous travel, use a task_policy tick to check current prerequisites and execute a skill only when it helps; continue the original follow afterwards. "
                 + "Use get_state({fields:['teammate','teammate_trail']}) for the human teammate and their recent route. teammate.recent_hits lists active attackers newest first, one hit per NPC. Check which threats still need help. For a single-player duel with the human, read teammate.id and other_players, then use combat_start with that ID once the human enables PvP and is on an opposing team or no team."

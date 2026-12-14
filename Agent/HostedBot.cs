@@ -77,6 +77,30 @@ public sealed class HostedBot : ModSystem
     internal static string Identity(Player player) => Find(player)?.SessionId;
     internal static Player GetPlayer(string identity) => bots.Find(bot => bot.SessionId == identity)?.Player;
     internal static Player GetPlayer(int slot) => FindSlot(slot)?.Player;
+    internal static bool CanJoinHuman(Player bot, Player human)
+    {
+        if (Main.netMode != NetmodeID.SinglePlayer || !IsHosted(bot) || IsHosted(human) || IsPiloted(bot)
+            || bot is not { active: true, dead: false, ghost: false }
+            || human is not { active: true, dead: false, ghost: false }
+            || Main.player[human.whoAmI] != human || bot.hostile && human.hostile && (bot.team == 0 || bot.team != human.team))
+            return false;
+        var position = human.Bottom - new Vector2(bot.width / 2f, bot.height);
+        return WorldGen.InWorld((int)(human.Center.X / 16), (int)(human.Center.Y / 16))
+            && !Collision.SolidCollision(position, bot.width, bot.height)
+            && !Collision.LavaCollision(position, bot.width, bot.height);
+    }
+
+    internal static bool JoinHuman(Player human)
+    {
+        var bot = Main.LocalPlayer;
+        if (!CanJoinHuman(bot, human)) return false;
+        var destination = human.Bottom;
+        var start = bot.Bottom;
+        bot.UnityTeleport(destination - new Vector2(bot.width / 2f, bot.height));
+        bool arrived = Vector2.DistanceSquared(bot.Bottom, destination) <= 1;
+        DiagLog.Write($"[bot-rendezvous] tick={Main.GameUpdateCount} actor={bot.whoAmI} from={start} target={destination} after={bot.Bottom} human={human.Bottom} arrived={arrived}");
+        return arrived;
+    }
     static Actor FindSlot(int slot) => (uint)slot < (uint)actorsBySlot.Length ? actorsBySlot[slot] : null;
     static Actor Find(Player player) => player != null && FindSlot(player.whoAmI) is { } bot && bot.Player == player ? bot : null;
 

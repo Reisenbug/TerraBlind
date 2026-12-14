@@ -4421,6 +4421,16 @@ public static partial class AgentTools
                 if (!await NativeAgent.OnMain(() => HostedBot.IsActor && trailPlayer != Main.LocalPlayer
                     && Main.netMode == NetmodeID.SinglePlayer, token))
                     return "{\"error\":\"follow_requires_local_hosted_bot\"}";
+                var meeting = Text(args, "mode");
+                if (meeting is "teleport" or "teleport_and_follow")
+                {
+                    if (!await NativeAgent.OnMain(() => !PvpDuel.Active && !Manual.On && !Actions.HasPrimaryControl
+                        && !ControlSession.Active && !RecedingNav.Active && JoinTeammate(), token))
+                        return "{\"error\":\"teammate_teleport_unavailable\"}";
+                    if (meeting == "teleport") return "{\"arrived\":true}";
+                }
+                else if (!string.IsNullOrEmpty(meeting) && meeting != "follow")
+                    return "{\"error\":\"invalid_follow_mode\"}";
                 return Actions.Start("nav_to", new JsonObject { ["persistent_follow"] = true }, token).ToJsonString();
             case "action_start":
                 if (Actions.RunningScript)
@@ -6252,6 +6262,9 @@ public static partial class AgentTools
         resumed["verified_pressure_plate_removal"] = disarmed;
         return resumed;
     }
+
+    internal static bool CanJoinTeammate(Player bot) => HostedBot.CanJoinHuman(bot, trailPlayer);
+    internal static bool JoinTeammate() => HostedBot.JoinHuman(trailPlayer);
 
     internal static (int X, int Y)? FollowTarget()
     {
