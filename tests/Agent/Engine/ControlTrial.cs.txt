@@ -2462,6 +2462,17 @@ public sealed class ControlTrial : ModSystem
         }
         using var navHook = extended ? new MonoMod.RuntimeDetour.Hook(typeof(RecedingNav).GetMethod("TickInner", hidden),
             (Action<Action>)MeasureNav) : null;
+        int mainThread = Environment.CurrentManagedThreadId;
+        void MeasureLog(Action<string> original, string line)
+        {
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            original(line);
+            double elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            if (sampling && elapsed > 5)
+                Console.WriteLine($"SLOW_NAV_LOG tick={Main.GameUpdateCount} main={Environment.CurrentManagedThreadId == mainThread} ms={elapsed:0.###} entry={line[..Math.Min(60, line.Length)]}");
+        }
+        using var logHook = extended ? new MonoMod.RuntimeDetour.Hook(typeof(DiagLog).GetMethod("Write"),
+            (Action<Action<string>, string>)MeasureLog) : null;
         void MeasurePlayer(On_Player.orig_Update orig, Player player, int slot)
         {
             navMs = 0;
@@ -2483,6 +2494,7 @@ public sealed class ControlTrial : ModSystem
         }
         void Measure(On_Main.orig_Update orig, Main main, GameTime gameTime)
         {
+            mainThread = Environment.CurrentManagedThreadId;
             uint tick = Main.GameUpdateCount;
             var gcStart = extended ? GC.GetTotalPauseDuration() : default;
             long bytes = GC.GetAllocatedBytesForCurrentThread();
