@@ -451,7 +451,11 @@ public sealed class ControlTrial : ModSystem
         {
             if (trial.IsFaulted) Console.WriteLine("CONTROL_TAKEOVER_FAILED " + trial.Exception.GetBaseException());
             else Console.WriteLine(HostedRailCheck ? "HOSTED_FOLLOW_RAIL_COMPLETE native_engine=true decision=live"
-                : "CONTROL_TAKEOVER_COMPLETE native_engine=true model_calls=0");
+                : Environment.GetEnvironmentVariable("TB_HOSTED_LIVE_QUERY") == "1"
+                    ? "HOSTED_QUERY_COMPLETE native_engine=true decision=live planner=fixture"
+                    : Environment.GetEnvironmentVariable("TB_HOSTED_MULTI_CHECK") == "1"
+                        ? "CONTROL_TAKEOVER_COMPLETE native_engine=true planner=fixture"
+                        : "CONTROL_TAKEOVER_COMPLETE native_engine=true model_calls=0");
             File.WriteAllText(Path.Combine(Main.SavePath, "agent-engine-result.json"),
                 new JsonObject { ["ok"] = !trial.IsFaulted, ["detail"] = trial.Exception?.GetBaseException().ToString() ?? "control takeover verified" }.ToJsonString());
             finished = true;
@@ -3735,7 +3739,8 @@ public sealed class ControlTrial : ModSystem
         Check(!await OnMain(() => a.controlLeft), "an explicit replacement did not release the old input");
         var replacementRequest = await Receive();
         Check(Input(replacementRequest.Messages).Contains("Return to the player."), "replacement did not reach the planner");
-        await Reply(replacementRequest.Request, "return tool('act',{steps:[{keys:['left'],until:{frames:90}}]});");
+        bool liveQuery = Environment.GetEnvironmentVariable("TB_HOSTED_LIVE_QUERY") == "1";
+        await Reply(replacementRequest.Request, "return tool('act',{steps:[{keys:['left'],until:{frames:" + (liveQuery ? 240 : 90) + "}}]});");
         for (int frame = 0; frame < 30 && !await OnMain(() => a.controlLeft); frame++)
             await DelayFrames(1);
         Check(await OnMain(() => a.controlLeft), "replacement action never started");
@@ -3743,7 +3748,7 @@ public sealed class ControlTrial : ModSystem
         await CheckHostedRecoveryWhileMoving(a, mana: false);
         await CheckHostedRecoveryWhileMoving(a, mana: true);
 
-        if (Environment.GetEnvironmentVariable("TB_HOSTED_LIVE_QUERY") == "1")
+        if (liveQuery)
         {
             await OnMain(() =>
             {
@@ -3755,15 +3760,20 @@ public sealed class ControlTrial : ModSystem
             });
             await SendNatural("继续往左走，现在马上喝一瓶治疗药水。");
             await SendNatural("你现在在干嘛？");
-            int moving = 0;
+            bool healedWhileMoving = false;
             for (int i = 0; i < 150; i++)
             {
                 await DelayFrames(1);
-                if (await OnMain(() => a.controlLeft)) moving++;
+                var state = await OnMain(() => (a.controlLeft, Potions: a.CountItem(ItemID.LesserHealingPotion)));
+                if (state.Potions == 2) continue;
+                healedWhileMoving = state.controlLeft;
+                break;
             }
+            var finished = await Receive();
+            await Reply(finished.Request);
             var counts = await OnMain(() => (a.statLife, Potions: a.CountItem(ItemID.LesserHealingPotion)));
-            Console.WriteLine($"HOSTED_LIVE_QUERY hp={counts.statLife} potions={counts.Potions} moving={moving}");
-            Check(counts.Potions == 1 && moving > 0, "status follow-up lost the healing instruction or interrupted movement");
+            Console.WriteLine($"HOSTED_LIVE_QUERY hp={counts.statLife} potions={counts.Potions} healed_while_moving={healedWhileMoving}");
+            Check(counts.Potions == 1 && healedWhileMoving, "status follow-up lost the healing instruction or interrupted movement");
             return;
         }
 
