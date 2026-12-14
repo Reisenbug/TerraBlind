@@ -1060,7 +1060,7 @@ static class CodexTests
     static async Task VerifiedGoalWithOldYield()
     {
         var native = new NativeAgent();
-        var server = new Server();
+        var server = new Server { HoldFinalReply = true };
         Config.I.AgentUseCodex = true;
         native.Load();
         typeof(NativeAgent).GetField("_codex", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
@@ -1093,7 +1093,9 @@ static class CodexTests
             }
             Check(NativeAgent.Status == "complete" && AgentTools.Workflows["old-recovery"].Yielded,
                 "a retained workflow's old yield overrode confirmed goal completion");
-            Console.WriteLine("PASS: a retained yield cannot override verified native goal completion");
+            Check(server.Interrupts == 1 && server.Inputs.Count == 1,
+                "the host waited for the model to reply or opened another turn after verified completion");
+            Console.WriteLine("PASS: verified game completion ends a pending model turn and ignores old yields");
         }
         finally { native.OnWorldUnload(); native.Unload(); Config.I.AgentUseCodex = false; }
     }

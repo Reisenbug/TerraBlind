@@ -2067,6 +2067,18 @@ public class NativeAgent : ModSystem
                     try { return await AttachScriptReview(await AgentTools.Execute(tool, args, ct), goalOptions != null, ct); }
                     finally { modelPhase = "awaiting_model"; }
                 }
+                bool GoalReadyToFinish() => AgentTools.Plan.HasDag && !AgentTools.Plan.Incomplete
+                    && !AgentTools.HasRunningScriptOrAction && !PvpDuel.Active && _idleReaction.IsCompleted
+                    && AgentTools.Plan.VerifyFinal(AgentTaskEvidence.Measure)["verified"]?.GetValue<bool>() == true;
+                async Task WaitForVerifiedGoal(CancellationToken ct)
+                {
+                    while (!await OnMain(() =>
+                    {
+                        lock (_policyMessages) if (_policyMessages.Count > 0) return false;
+                        return GoalReadyToFinish();
+                    }, ct))
+                        await Task.Delay(100, ct);
+                }
                 string input = goal + (race != null
                     ? "\nDecision 可能并行启动第一步。执行前检查后台动作；若已有符合目标的动作，保留其句柄。持续行为可用 task_policy 补充；有明确后续步骤时登记 DAG 并用 action_queue 续接。"
                     : "") + (goalOptions?["resume_previous"]?.GetValue<bool>() == true
@@ -2083,7 +2095,7 @@ public class NativeAgent : ModSystem
                                 {
                                     modelContext.Reset();
                                     return Context();
-                                });
+                                }, waitForVerifiedGoal: goalOptions == null ? null : WaitForVerifiedGoal);
                         else
                             await _conversation.RunAsync(input, url, key, model, system, entrySchemas, ExecuteFromModel, Say, token);
                     }
@@ -2096,6 +2108,8 @@ public class NativeAgent : ModSystem
                         {
                             if (TakePlayerFollowupsForPlanner() is { } messages)
                                 return new JsonObject { ["policy_instructions"] = messages };
+                            if (goalOptions != null && GoalReadyToFinish())
+                                return new JsonObject { ["ended"] = true };
                             if (TakeScriptReviewRequest(goalOptions != null, token) is { } review)
                                 return review;
                             if (PvpDuel.Active)

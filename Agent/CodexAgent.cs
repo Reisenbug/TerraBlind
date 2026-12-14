@@ -538,7 +538,8 @@ public sealed class CodexAgent : IDisposable
     public async Task RunAsync(string input, string executable, string cwd, string model, string system, JsonArray tools,
         Func<string, JsonObject, CancellationToken, Task<string>> execute, Action<string> say, CancellationToken token,
         JsonObject goalOptions = null, Func<Task<string>> refreshContext = null, Func<Task<bool>> canCompact = null,
-        Func<Task<bool>> canStartCompaction = null, Func<bool> proposalAccepted = null, Func<Task<string>> recoverContext = null)
+        Func<Task<bool>> canStartCompaction = null, Func<bool> proposalAccepted = null, Func<Task<string>> recoverContext = null,
+        Func<CancellationToken, Task> waitForVerifiedGoal = null)
     {
         try { await RunTurn(input); }
         catch (CodexDisconnectedException) when (recoverContext != null && !token.IsCancellationRequested)
@@ -551,17 +552,30 @@ public sealed class CodexAgent : IDisposable
         }
 
         Task RunTurn(string prompt) => RunTurnAsync(prompt, executable, cwd, model, system, tools, execute, say, token,
-            goalOptions, refreshContext, canCompact, canStartCompaction, proposalAccepted);
+            goalOptions, refreshContext, canCompact, canStartCompaction, proposalAccepted, waitForVerifiedGoal);
     }
 
     async Task RunTurnAsync(string input, string executable, string cwd, string model, string system, JsonArray tools,
         Func<string, JsonObject, CancellationToken, Task<string>> execute, Action<string> say, CancellationToken token,
         JsonObject goalOptions, Func<Task<string>> refreshContext, Func<Task<bool>> canCompact,
-        Func<Task<bool>> canStartCompaction, Func<bool> proposalAccepted)
+        Func<Task<bool>> canStartCompaction, Func<bool> proposalAccepted, Func<CancellationToken, Task> waitForVerifiedGoal)
     {
         string turn = null;
         var elapsed = Stopwatch.StartNew();
         long lastToolFinished = 0;
+        using var receive = waitForVerifiedGoal == null ? null : CancellationTokenSource.CreateLinkedTokenSource(token);
+        Task verification = null;
+        bool hostVerified = false;
+        async Task ObserveVerification()
+        {
+            try
+            {
+                await waitForVerifiedGoal(receive.Token);
+                hostVerified = true;
+                receive.Cancel();
+            }
+            catch (OperationCanceledException) when (receive.IsCancellationRequested) { }
+        }
         try
         {
             await Ensure(executable, cwd, model, system, tools, token, goalOptions != null);
@@ -599,6 +613,7 @@ public sealed class CodexAgent : IDisposable
             }, token);
             turn = started["turn"]?["id"]?.GetValue<string>() ?? throw new IOException("Codex 没有返回执行编号。");
             _activeTurn = turn;
+            if (receive != null) verification = ObserveVerification();
             TurnsStarted++;
             lastToolFinished = elapsed.ElapsedMilliseconds;
             DiagLog.Write($"[agent-timing] phase=turn_started turn={turn} elapsed_ms={lastToolFinished}");
@@ -606,7 +621,7 @@ public sealed class CodexAgent : IDisposable
             var delivered = new System.Collections.Generic.HashSet<string>();
             while (true)
             {
-                var message = await _rpc.Next(token);
+                var message = await _rpc.Next(receive?.Token ?? token);
                 string method = message["method"]?.GetValue<string>();
                 var args = message["params"] as JsonObject;
                 if (message["id"] != null)
@@ -676,6 +691,11 @@ public sealed class CodexAgent : IDisposable
                 }
             }
         }
+        catch (OperationCanceledException) when (hostVerified && !token.IsCancellationRequested)
+        {
+            DiagLog.Write("[agent_goal_verified] ending active model turn=" + turn);
+            await Interrupt(turn);
+        }
         catch (OperationCanceledException)
         {
             await Interrupt(turn);
@@ -691,7 +711,15 @@ public sealed class CodexAgent : IDisposable
             try { await SuspendGoal("blocked", deadline.Token); } catch { }
             Dispose(); throw;
         }
-        finally { if (_activeTurn == turn) _activeTurn = null; }
+        finally
+        {
+            if (receive != null)
+            {
+                receive.Cancel();
+                if (verification != null) await verification;
+            }
+            if (_activeTurn == turn) _activeTurn = null;
+        }
     }
 
     async Task<JsonObject> ReadGoal(CancellationToken token)
