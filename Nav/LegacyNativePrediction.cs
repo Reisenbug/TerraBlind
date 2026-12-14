@@ -131,7 +131,7 @@ internal static class LegacyNativePrediction
             cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(2));
             long anchored = Profile ? GC.GetAllocatedBytesForCurrentThread() : 0;
             var request = new JsonObject {
-                ["command"] = "replay", ["snapshot"] = snapshot.DeepClone(), ["detailed"] = false,
+                ["command"] = "replay", ["snapshot"] = snapshot, ["detailed"] = false,
                 ["stop_on_damage"] = DamageBudget(candidate, player.statLife) == 0,
                 ["controls"] = new JsonArray(frames.Select(frame => JsonValue.Create(
                     (frame.Left ? 1 : 0) | (frame.Right ? 2 : 0) | (frame.Jump ? 4 : 0) | (frame.Down ? 16 : 0))).ToArray())
@@ -227,7 +227,7 @@ internal static class LegacyNativePrediction
             anchor = VanillaPrediction.Observe(player, false);
             plan = candidate; searchingPlacement = true; fieldGoalX = goalX; fieldGoalY = goalY;
             cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-            pending = SearchPlacement(snapshot.DeepClone().AsObject(), slot, x, y,
+            pending = SearchPlacement(snapshot, slot, x, y,
                 Math.Sign(candidate.Steps[0].TargetCx - x), player.AnyExtraJumpUsable(), cancellation.Token);
             DiagLog.Write($"[legacy-native-pillar] target=({candidate.GoalWx},{candidate.GoalWy})");
             return true;
