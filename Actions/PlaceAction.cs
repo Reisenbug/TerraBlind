@@ -40,6 +40,7 @@ namespace TerraBlind
 		    public string Reason = "";
 		    public int _stopWx = -1;
 		    public int _stopWy = -1;
+		    public bool _stopInReach;
 		}
 
 		static readonly HostedAgentState<ActorState> actorStates = new();
@@ -67,6 +68,7 @@ namespace TerraBlind
 		public static int PlacedCount => _placedCount;
 		private static ref int _stopWx => ref BotState._stopWx;
 		private static ref int _stopWy => ref BotState._stopWy;
+		private static ref bool _stopInReach => ref BotState._stopInReach;
 
 		// THE one item resolver every action goes through. `spec` is either a numeric item id ("965") or a display
 		// name ("绳"). Ids are the stable key, language-independent, alias-free, so a caller that knows what it
@@ -279,6 +281,9 @@ namespace TerraBlind
 
 			_stopWx = c.Wx; _stopWy = c.Wy;
 			Reason = ItemUseCoordinator.Reason.Length > 0 ? ItemUseCoordinator.Reason : o;
+			var p = Main.LocalPlayer;
+			_stopInReach = Reason != "out_of_reach" && p != null && p.inventory[_slot] is { IsAir: false } material
+				&& Reach.CanPlace(p, c.Wx, c.Wy, material);
 			Record(c.Wx, c.Wy, Reason, -1);
 			_failedCount++;
 			Outcome = "blocked";
@@ -318,7 +323,7 @@ namespace TerraBlind
 					var t = Main.tile[_stopWx, _stopWy];
 					sb.Append(",\"stopped_cell\":{\"has_tile\":").Append(t.HasTile ? "true" : "false")
 					  .Append(",\"type\":").Append(t.HasTile ? t.TileType : -1)
-					  .Append(",\"in_reach\":").Append(p != null && Reach.CanPlace(p, _stopWx, _stopWy) ? "true" : "false").Append('}');
+					  .Append(",\"in_reach\":").Append(_stopInReach ? "true" : "false").Append('}');
 				}
 			}
 			if (p != null)

@@ -7294,7 +7294,14 @@ public static partial class AgentTools
         }
         var response = new JsonObject { ["ok"] = placed == count, ["outcome"] = placed == count ? "done" : placed > 0 ? "partial" : "stuck",
             ["placed"] = placed, ["wanted"] = count, ["cells"] = cells };
-        if (cover && cells.LastOrDefault()?["error"] is JsonNode error) response["error"] = error.DeepClone();
+        if (placed != count && cells.LastOrDefault() is JsonObject failed)
+        {
+            string reason = Text(failed, "reason");
+            if (string.IsNullOrEmpty(reason)) reason = Text(failed, "error");
+            if (!string.IsNullOrEmpty(reason)) response["reason"] = reason;
+            if ((failed["stopped_at"] ?? failed["world"]) is JsonNode target) response["stopped_at"] = target.DeepClone();
+            if (cover && failed["error"] is JsonNode error) response["error"] = error.DeepClone();
+        }
         return response;
     }
 

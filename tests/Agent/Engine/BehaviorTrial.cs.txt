@@ -8897,6 +8897,55 @@ public sealed partial class BehaviorTrial : ModSystem
             Console.WriteLine($"HOSTED_QUEEN_SETUP_PASS pilot=true bot_inventory=true shine=true human_inventory=false breath_hud_actor={setup.Bot.whoAmI} breath={displayedBotBreath}/{setup.Bot.breathMax}");
             return;
         }
+        if (Environment.GetEnvironmentVariable("TB_PLACEMENT_REACH_RECEIPT") == "1")
+        {
+            await OnMain(() =>
+            {
+                const int x = 3008, y = 392;
+                if (Main.ActiveWorldFileData.SeedText != "1664305935" || Main.tile[x, y].HasTile)
+                    throw new InvalidOperationException("placement reach requires the unmodified target in the recorded hive");
+                var bot = setup.Bot;
+                var runAs = typeof(HostedBot).GetMethod("RunAsActor", HiddenStatic, null,
+                    new[] { typeof(Player), typeof(Action) }, null).CreateDelegate<Action<Player, Action>>();
+                runAs(bot, () =>
+                {
+                    bot.Center = new Vector2(3008.875f, 386.41357f) * 16f;
+                    bot.inventory[0] = new Item(ItemID.Rope, 20);
+                    bot.inventory[4] = new Item(ItemID.WoodPlatform, 20);
+                    bot.selectedItem = 0;
+                    bool heldRange = Reach.CanPlace(bot, x, y);
+                    bot.selectedItem = 4;
+                    bool materialRange = Reach.CanPlace(bot, x, y);
+                    bot.selectedItem = 0;
+                    Console.WriteLine($"PLACEMENT_REACH_MEASURED position={bot.position} target={x},{y} held_boost={bot.inventory[0].tileBoost} material_boost={bot.inventory[4].tileBoost} held_range={heldRange} material_range={materialRange}");
+                    if (!heldRange || materialRange)
+                        throw new InvalidOperationException("placement reach fixture did not separate the materials");
+                    if (!PlaceAction.Start(ItemID.WoodPlatform.ToString(), x, y, 1, 0, 0, true, out string why))
+                        throw new InvalidOperationException("placement failed to start: " + why);
+                    ItemUseCoordinator.ApplyControls();
+                    PlaceAction.Tick();
+                    var receipt = JsonNode.Parse(PlaceAction.StatusJson());
+                    bot.position.Y += 32f;
+                    var later = JsonNode.Parse(PlaceAction.StatusJson());
+                    if (receipt["reason"]?.ToString() != "out_of_reach"
+                        || receipt["stopped_cell"]?["in_reach"]?.GetValue<bool>() != false
+                        || later["stopped_cell"]?["in_reach"]?.GetValue<bool>() != false)
+                        throw new InvalidOperationException($"placement runtime and receipt disagree: attempted={receipt} later={later}");
+                    Console.WriteLine("PLACEMENT_REACH_RECEIPT_PASS attempted_out_of_reach=true receipt_unchanged_after_movement=true");
+                    Main.tile[x + 1, y].ResetToType(TileID.Stone);
+                    if (!PlaceAnywhere.Start(ItemID.WoodPlatform.ToString(), x, y, out string followup))
+                        throw new InvalidOperationException("placement follow-up failed to start: " + followup);
+                    PlaceAnywhere.Tick();
+                    if (!PlaceAction.IsRunning)
+                        throw new InvalidOperationException("closer placement did not dispatch after the earlier failure");
+                    PlaceAnywhere.Stop();
+                    PlaceAction.Stop();
+                    Console.WriteLine("PLACEMENT_REACH_FOLLOWUP_PASS dispatch_after_local_failure=true");
+                });
+                return true;
+            });
+            return;
+        }
         if (Environment.GetEnvironmentVariable("TB_ATTACK_TILE_PROTECTION") == "1")
         {
             await OnMain(() =>
