@@ -35,6 +35,7 @@ public class NativeAgent : ModSystem
     {
         public readonly CancellationTokenSource Request = new();
         public readonly bool Parallel;
+        public bool GoalOpening;
         public readonly string BufferedFollowup;
         public CancellationToken? Planner;
         public bool AgentCommitted;
@@ -476,10 +477,7 @@ public class NativeAgent : ModSystem
                     self.DispatchInstruction(player, text);
                     session._pendingRace = decision;
                 }
-                if (!self.instructionDecisions.TryGetValue(player, out var races))
-                    self.instructionDecisions[player] = races = new();
-                races.Add(decision);
-                _ = session.DecideHostedInstruction(player, text, backend, facts, choices, decision);
+                session.QueueInstructionDecision(player, text, backend, facts, choices, decision);
                 return;
             }
         }
@@ -489,6 +487,37 @@ public class NativeAgent : ModSystem
     void DispatchInstruction(Player player, string text, bool replace = false)
     {
         HostedBot.RunAsActor(player, () => SubmitForActor(player, text, replace));
+    }
+
+    void QueueInstructionDecision(Player player, string text, DecisionBackend backend, JsonObject facts,
+        JsonObject choices, InstructionRace decision)
+    {
+        var requests = _instance.instructionDecisions;
+        if (!requests.TryGetValue(player, out var races)) requests[player] = races = new();
+        races.Add(decision);
+        _ = DecideHostedInstruction(player, text, backend, facts, choices, decision);
+    }
+
+    InstructionRace StartGoalOpening(Player player, string objective)
+    {
+        if (!CanStartInstructionMovement(player)) return null;
+        var backend = DecisionBackend.Select();
+        if (string.IsNullOrWhiteSpace(backend.Key)) return null;
+        var choices = new JsonObject { ["agent"] = "Leave the first action to the planner if none safely advances the goal now." };
+        foreach (var action in AvailableGameInstructionActions(player, objective, null, false))
+            if (action.CanPlanNext) choices[action.Name + "_then_agent"] = action.Description;
+        var facts = new JsonObject
+        {
+            ["message"] = objective, ["planner_running"] = true,
+            ["hp"] = player.statLife, ["max_hp"] = player.statLifeMax2,
+            ["missing_mana"] = Math.Max(0, player.statManaMax2 - player.statMana),
+            ["bot_above_world_surface"] = player.Bottom.Y / 16 <= Main.worldSurface,
+            ["wet"] = player.wet, ["breath"] = player.breath, ["night"] = !Main.dayTime,
+            ["blood_moon"] = Main.bloodMoon
+        };
+        var decision = new InstructionRace(true, null) { GoalOpening = true };
+        QueueInstructionDecision(player, objective, backend, facts, choices, decision);
+        return decision;
     }
 
     bool HasLiveInstruction => _pending != null || _running?.IsCompleted == false && _cancel?.IsCancellationRequested == false;
@@ -636,6 +665,13 @@ public class NativeAgent : ModSystem
         yield return new("follow_player", "The player explicitly asks this bot to start continuously following the sender now.",
             "I'm following you.", () => StartInstructionMovement(player, text, follow: true, planner, replace),
             CanPlanNext: true, KeepPlanning: true);
+        yield return new("explore_local_descent",
+            "Begin nearby exploration for underground loot or resources via a dry open route. No digging, item collection or combat commitment. Only if local exploration fits now and no specific destination takes precedence.",
+            null, () => StartInstructionAction(player, text, "run_script", () => new JsonObject
+            {
+                ["code"] = "const route=tool('early_descent',{local_only:true}); if(!route.target)return route;"
+                    + "const {x,y}=route.target;return tool('nav_to',{x,y,mode:'stand',open_only:true,avoid_pressure_plates:true});"
+            }, planner, replace), CanPlanNext: true, KeepPlanning: true);
         if (player.Bottom.Y / 16 > Main.worldSurface) yield break;
         foreach (var (biome, inside) in new[]
         {
@@ -780,7 +816,8 @@ public class NativeAgent : ModSystem
                 DiagLog.Write($"[agent-instruction-recovery] unavailable={choice} hp={player.statLife}/{player.statLifeMax2} mana={player.statMana}/{player.statManaMax2} potion_delay={player.potionDelay} action={AgentTools.Actions.PrimaryTool} control={AgentTools.ControlSession.Tool} nav={RecedingNav.Active} parallel={race.Parallel}");
             if (action != null)
             {
-                needsPlan |= action.KeepPlanning;
+                if (race.GoalOpening && !race.Planner.HasValue) return;
+                needsPlan |= action.KeepPlanning || race.GoalOpening;
                 if (race.Parallel && !needsPlan) Cancel();
                 receipt = action.Apply();
             }
@@ -863,7 +900,7 @@ public class NativeAgent : ModSystem
                 AgentTools.Plan.SetObjective(null, AgentCatalog.BossNames);
             }
             receipt = AgentTools.Actions.Start(tool, args, _cancel.Token);
-            hostedIntent = instruction;
+            if (planner == null || _goalOptions == null) hostedIntent = instruction;
             Status = "background action running";
         });
         return receipt;
@@ -2033,8 +2070,10 @@ public class NativeAgent : ModSystem
             AgentTools.NewTask(goal);
         }
         var token = _cancel.Token;
-        if (race != null) race.Planner = token;
         openingModelCall = goalOptions?["resume_previous"]?.GetValue<bool>() != true;
+        if (race == null && openingModelCall && goalOptions != null && HostedBot.IsActor)
+            race = StartGoalOpening(Main.LocalPlayer, goal);
+        if (race != null) race.Planner = token;
         auditedPositionKnown = false;
         announcedGoalStages.Clear();
         feedbackActorWasDead = feedbackAwaitingAction = false;
