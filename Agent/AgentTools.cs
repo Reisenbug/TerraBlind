@@ -4148,7 +4148,7 @@ public static partial class AgentTools
                                 var start = await NativeAgent.OnMain(() => Main.LocalPlayer.position, childToken);
                                 string output = await ExecuteScriptTool(child, childArgs, token, childToken, localEvents);
                                 var delta = await NativeAgent.OnMain(() => Main.LocalPlayer.position - start, childToken);
-                                if (delta != Microsoft.Xna.Framework.Vector2.Zero && JsonNode.Parse(output)?["outcome"]?.ToString() == "done")
+                                if ((delta.X != 0 || delta.Y != 0) && JsonNode.Parse(output)?["outcome"]?.ToString() == "done")
                                     motion = new JsonObject { ["args"] = args["args"]?.DeepClone() ?? new JsonObject(),
                                         ["dx"] = delta.X, ["dy"] = delta.Y };
                                 return output;

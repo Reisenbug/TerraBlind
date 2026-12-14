@@ -190,6 +190,14 @@ static class Tests
 
     static async Task LearnedFollow()
     {
+        var motion = JsonNode.Parse("""{"steps":[{"keys":["right","jump"],"until":{"state":{"on_ground":false}}}]}""").AsObject();
+        Check(ScriptLibrary.MovementOnly("act", motion) && !ScriptLibrary.MovementOnly("use_item", motion),
+            "movement reuse must be limited to movement inputs and observation");
+        motion["steps"][0]["use"] = true;
+        Check(!ScriptLibrary.MovementOnly("act", motion), "item use mixed with movement was allowed");
+        motion["steps"][0].AsObject().Remove("use");
+        motion["steps"][0]["keys"].AsArray().Add("throw");
+        Check(!ScriptLibrary.MovementOnly("act", motion), "throwing an item was allowed as movement");
         var schemas = JsonNode.Parse(System.IO.File.ReadAllText("Agent/Tools.json")).AsArray();
         AgentScript.DescribePrograms(schemas);
         var full = AgentScript.EntryTools(schemas);
