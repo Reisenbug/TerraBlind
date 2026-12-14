@@ -257,11 +257,14 @@ static class ControlTests
             var ledge = library.FollowExperience(JsonNode.Parse("""
                 {"entry":{"ahead":["..######","~~######","########","########","########","########"]},"variants":{"left":["ledge",{}]},
                  "samples":[{"variant":["ledge",{}],"entry":{"gap_px":164,"ahead":["..######","~~######"]},"frames":40,
-                    "launch_ahead":[".######","~######","#######","#######","#######","#######"],"actual_move":{"dx":-63}},
+                    "launch_ahead":[".######","~######","#######","#######","#######","#######"],"actual_move":{"dx":-63,"frames":24},
+                    "progress_px":80,"gap_before_px":164,"gap_after_px":188},
                    {"variant":["ledge",{}],"entry":{"gap_px":222,"ahead":["*#######","########"]},"frames":64,
                     "launch_ahead":["..*####",".######","#######","#######","#######","#######"],"actual_move":{"dx":-290}}]}
                 """).AsObject())["left"];
-            Check(ledge["closest_launch_terrain"]["motion"]["dx"].GetValue<int>() == -63,
+            Check(ledge["closest_launch_terrain"]["motion"]["dx"].GetValue<int>() == -63
+                && ledge["closest_launch_terrain"]["trip"]["approach"].GetValue<double>() == 2
+                && ledge["closest_launch_terrain"]["trip"]["gap_after_px"].GetValue<int>() == 188,
                 "terrain rows shifted when matching seven visible columns against eight");
             var airborne = library.FollowExperience(JsonNode.Parse("""
                 {"entry":{"ahead":["..."],"ground":false,"leader_vx":3},"variants":{"forward":["jump",{}],"reverse":["jump",{"back":true}]},

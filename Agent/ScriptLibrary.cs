@@ -181,7 +181,7 @@ public sealed class ScriptLibrary
                   last_use:Object.fromEntries(Object.keys(options).filter(k=>outcomes[k]).map(k=>[k,outcomes[k]])),
                   threats:scene.targets.map(t=>({x:t.x,y:t.y,damage:t.contact_damage})),projectiles:scene.projectiles},
                 questions:{movement:{type:'choice',criteria,
-                  instructions:'Catch up quickly and safely. Compare each move with continuing current_route for its duration. Positive closing in px/tick means gaining on the moving leader. same_profile matches terrain transitions, not obstacle distances. gain_tiles_vs_follow estimates extra tiles closed over one move using matching historical rates including overhead. Its range compares observed extremes, not a guarantee. A single sample cannot establish consistency. Check live prerequisites, terrain along the move and landing safety first. If safe and horizontal_estimate shows a substantially smaller absolute gap, try the demonstrated move even without prior pursuit samples. Learn from the observed outcome. Keep steering for hazards, marginal gain, overshoot or when recent results favor following.'}}});
+                  instructions:'Catch up quickly and safely. Compare approach (own progress toward the initial target in px/tick including handoff) with current_route. Closing also reflects how the leader moved. Prefer comparable real trips over demonstrations. closest_launch_terrain.trip includes overhead; horizontal_estimate ignores it. same_profile matches terrain transitions, not obstacle distances. gain_tiles_vs_follow uses historical closing rates and observed extremes, not guarantees. Check the live route and landing. Try an untested move when the projected advantage is clear. Keep steering for hazards, marginal or conflicting evidence, or overshoot.'}}});
               if(decision.in_flight)reviewed=null;
               if(decision.status!=='ready'||(!retry&&decision.request_id===lastMove))return;
               lastMove=decision.request_id;
@@ -2745,7 +2745,14 @@ public sealed class ScriptLibrary
                     .OrderBy(r => Differences(Rows(r["launch_ahead"]))).ThenBy(Distance).FirstOrDefault();
                 var terrainExample = closest == null ? null : new JsonObject
                 {
-                    ["ahead"] = closest["launch_ahead"].DeepClone(), ["motion"] = closest["actual_move"].DeepClone()
+                    ["ahead"] = closest["launch_ahead"].DeepClone(), ["motion"] = closest["actual_move"].DeepClone(),
+                    ["trip"] = closest["progress_px"] == null ? null : new JsonObject
+                    {
+                        ["total_ticks"] = closest["frames"].DeepClone(),
+                        ["approach"] = Math.Round(Number(closest["progress_px"]) / Number(closest["frames"]), 2),
+                        ["gap_before_px"] = closest["gap_before_px"]?.DeepClone(),
+                        ["gap_after_px"] = closest["gap_after_px"]?.DeepClone()
+                    }
                 };
                 if (group == null)
                 {
