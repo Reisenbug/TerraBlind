@@ -133,20 +133,23 @@ namespace TerraBlind
         struct Label { public float G, Vx, Vy; }
 
         // TEMP scan profiler: which edge type eats the search. reset per Plan, dumped after jptally. T<name>(()=>expr).
-        static readonly Dictionary<string, (int n, long ticks)> _prof = new();
+        [ThreadStatic] static Dictionary<string, (int n, long ticks, long bytes)> profile;
+        static Dictionary<string, (int n, long ticks, long bytes)> _prof => profile ??= new();
         static T Prof<T>(string k, System.Func<T> f)
         {
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            long bytes = GC.GetAllocatedBytesForCurrentThread();
             var r = f();
-            var c = _prof.TryGetValue(k, out var v) ? v : (0, 0L);
-            _prof[k] = (c.Item1 + 1, c.Item2 + System.Diagnostics.Stopwatch.GetTimestamp() - t0);
+            var c = _prof.GetValueOrDefault(k);
+            _prof[k] = (c.n + 1, c.ticks + System.Diagnostics.Stopwatch.GetTimestamp() - t0,
+                c.bytes + GC.GetAllocatedBytesForCurrentThread() - bytes);
             return r;
         }
         static void DumpProf()
         {
             double f = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
             var sb = new System.Text.StringBuilder("[ss-prof]");
-            foreach (var kv in _prof) sb.Append($" {kv.Key}={kv.Value.n}x/{kv.Value.ticks * f:0}ms");
+            foreach (var kv in _prof) sb.Append($" {kv.Key}={kv.Value.n}x/{kv.Value.ticks * f:0.##}ms/{kv.Value.bytes}B");
             DiagLog.Write(sb.ToString());
         }
 
@@ -3667,6 +3670,8 @@ namespace TerraBlind
                             && TrimFrozenTail(frames).Count > LegacyNativePrediction.MaxReplayFrames);
             var _candLog = DiagLog.Trace ? new System.Text.StringBuilder() : null;
             var _swCycle = System.Diagnostics.Stopwatch.StartNew();
+            _prof.Clear();
+            long expansionBytes = GC.GetAllocatedBytesForCurrentThread();
             var projectilePressure = FightCoordinator.ProjectilePressure(p);
             bool preferGrappleProgress = PreserveTerrain && ctx.GrappleItem != null && curH != int.MaxValue
                 && projectilePressure.Source == null && !RiskLayer.Enabled && !Commitment.Active
@@ -3762,6 +3767,12 @@ namespace TerraBlind
                     DiagLog.Trc($"[recede-grapple-early] from=({curCx},{curCy}) to=({ncx},{ncy}) gain={curH - total:0.0}");
                     break;
                 }
+            }
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - expansionBytes;
+            if (allocated > 500000 || _swCycle.Elapsed.TotalMilliseconds > 16.67)
+            {
+                DiagLog.Write($"[segment-profile] actor={p.whoAmI} at=({curCx},{curCy}) candidates={cands.Count} bytes={allocated} ms={_swCycle.Elapsed.TotalMilliseconds:0.###}");
+                DumpProf();
             }
             if (ctx.HazardBlocked && bestDropTotal == float.MaxValue) return new SSResult { BlockedByHazard = true };
             if (blockedByCycle && bestDropTotal == float.MaxValue) return new SSResult { BlockedByCycle = true };
