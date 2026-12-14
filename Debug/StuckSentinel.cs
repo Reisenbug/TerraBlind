@@ -17,78 +17,88 @@ namespace TerraBlind
 		const int GiveUpAnomalies = 4;  // 4th anomaly in one episode → abandon the leg (~6-8s worst case)
 		const float MovedPx = 24f;      // net displacement over the window that counts as motion (1.5 cells)
 
-		public static bool Nudging => _nudgeLeft > 0;
+		static readonly HostedAgentState<Progress> actors = new();
+		static Progress Current => actors.For(NativeAgent.TaskActor);
 
-		static int _sampleAge;
-		static int _anomalies;
-		static int _calm;               // ticks since the last anomaly
-		static int _hAtEpisode = int.MaxValue;   // H when the current stuck episode began, dropping below = real recovery
-		static int _nudgeLeft;
-		static int _nudgeDir;
-		static float _basePx, _basePy;
-		static bool _sampled;
-		static int _baseH = int.MaxValue;
-		static int _baseDig;
-		static int _baseSolids;
+		public static bool Nudging => Current.Nudging;
+		public static void Reset() => Current.Reset();
+		public static bool Tick(Player p, int goalWx, int goalWy) => Current.Tick(p, goalWx, goalWy);
 
-		public static void Reset()
+		sealed class Progress
 		{
-			_sampleAge = 0; _anomalies = 0; _calm = 0; _nudgeLeft = 0; _nudgeDir = 0;
-			_sampled = false;
-			_baseH = int.MaxValue; _hAtEpisode = int.MaxValue;
-		}
+			public bool Nudging => _nudgeLeft > 0;
 
-		// Per-frame. Returns true when the leg should be abandoned (caller reports "stuck" and stops).
-		public static bool Tick(Player p, int goalWx, int goalWy)
-		{
-			if (_nudgeLeft > 0) { ApplyNudge(p); return false; }
+			int _sampleAge;
+			int _anomalies;
+			int _calm;               // ticks since the last anomaly
+			int _hAtEpisode = int.MaxValue;   // H when the current stuck episode began, dropping below = real recovery
+			int _nudgeLeft;
+			int _nudgeDir;
+			float _basePx, _basePy;
+			bool _sampled;
+			int _baseH = int.MaxValue;
+			int _baseDig;
+			int _baseSolids;
 
-			_calm++;
-			if (_anomalies > 0 && _calm >= CalmTicks) { _anomalies = 0; _hAtEpisode = int.MaxValue; }
+			public void Reset()
+			{
+				_sampleAge = 0; _anomalies = 0; _calm = 0; _nudgeLeft = 0; _nudgeDir = 0;
+				_sampled = false;
+				_baseH = int.MaxValue; _hAtEpisode = int.MaxValue;
+			}
 
-			_sampleAge++;
-			if (_sampleAge < FlatWindow) return false;
-			_sampleAge = 0;
+			// Per-frame. Returns true when the leg should be abandoned (caller reports "stuck" and stops).
+			public bool Tick(Player p, int goalWx, int goalWy)
+			{
+				if (_nudgeLeft > 0) { ApplyNudge(p); return false; }
 
-			var field = MazeWand.PeekFieldOrNull(goalWx, goalWy, RecedingNav.BreathableRoute);
-			var (cx, cy) = StateSpacePlanner.StandCell(p.position.X, p.position.Y);
-			int h = field != null && field.TryGetValue((cx, cy), out int hv) ? hv : int.MaxValue;
-			int dig = DigSum(p);
-			int solids = SolidsNear(p);
-			float moved = System.Math.Abs(p.position.X - _basePx) + System.Math.Abs(p.position.Y - _basePy);
+				_calm++;
+				if (_anomalies > 0 && _calm >= CalmTicks) { _anomalies = 0; _hAtEpisode = int.MaxValue; }
 
-			bool first = !_sampled;
-			_sampled = true;
-			bool progress = moved > MovedPx || (_baseH != int.MaxValue && h < _baseH) || (dig > _baseDig) || (solids != _baseSolids);
-			_basePx = p.position.X; _basePy = p.position.Y;
-			_baseH = h; _baseDig = dig; _baseSolids = solids;
-			if (first) return false;                      // no baseline yet, judge from the next window on
+				_sampleAge++;
+				if (_sampleAge < FlatWindow) return false;
+				_sampleAge = 0;
 
-			// real recovery: H fell below where this episode started → the safe steps worked, close the episode
-			if (_anomalies > 0 && _hAtEpisode != int.MaxValue && h < _hAtEpisode) { _anomalies = 0; _hAtEpisode = int.MaxValue; }
-			if (progress) return false;
+				var field = MazeWand.PeekFieldOrNull(goalWx, goalWy, RecedingNav.BreathableRoute);
+				var (cx, cy) = StateSpacePlanner.StandCell(p.position.X, p.position.Y);
+				int h = field != null && field.TryGetValue((cx, cy), out int hv) ? hv : int.MaxValue;
+				int dig = DigSum(p);
+				int solids = SolidsNear(p);
+				float moved = System.Math.Abs(p.position.X - _basePx) + System.Math.Abs(p.position.Y - _basePy);
 
-			// ANOMALY, everything flat for a full window
-			_calm = 0;
-			_anomalies++;
-			if (_anomalies == 1) _hAtEpisode = h;
-			EventLog.W(Ev.Sentinel, $"anomaly {_anomalies}/{GiveUpAnomalies} at ({cx},{cy}) H={h} moved={moved:0}px dig={dig} solids={solids}");
-			if (_anomalies >= GiveUpAnomalies) return true;
+				bool first = !_sampled;
+				_sampled = true;
+				bool progress = moved > MovedPx || (_baseH != int.MaxValue && h < _baseH) || (dig > _baseDig) || (solids != _baseSolids);
+				_basePx = p.position.X; _basePy = p.position.Y;
+				_baseH = h; _baseDig = dig; _baseSolids = solids;
+				if (first) return false;                      // no baseline yet, judge from the next window on
 
-			// SAFE STEP: abort whatever the executor was doing and take one manual sideways hop; alternate the
-			// direction each try so two nudges probe both sides. Never a ban, never a backtrack rule, one step.
-            RecedingNav.InterruptForRecovery();
-			_nudgeDir = _nudgeDir == 0 ? OpenDir(p, cx, cy) : -_nudgeDir;
-			_nudgeLeft = NudgeTicks;
-			Chatter.Say($"[TerraBlind] sentinel: flat {FlatWindow} ticks — safe step {(_nudgeDir > 0 ? "right" : "left")} ({_anomalies}/{GiveUpAnomalies})");
-			return false;
-		}
+				// real recovery: H fell below where this episode started → the safe steps worked, close the episode
+				if (_anomalies > 0 && _hAtEpisode != int.MaxValue && h < _hAtEpisode) { _anomalies = 0; _hAtEpisode = int.MaxValue; }
+				if (progress) return false;
 
-		static void ApplyNudge(Player p)
-		{
-			_nudgeLeft--;
-			if (_nudgeDir > 0) p.controlRight = true; else p.controlLeft = true;
-			if (_nudgeLeft > NudgeTicks - 10) p.controlJump = true;   // a small hop clears lips/half-bricks
+				// ANOMALY, everything flat for a full window
+				_calm = 0;
+				_anomalies++;
+				if (_anomalies == 1) _hAtEpisode = h;
+				EventLog.W(Ev.Sentinel, $"anomaly {_anomalies}/{GiveUpAnomalies} at ({cx},{cy}) H={h} moved={moved:0}px dig={dig} solids={solids}");
+				if (_anomalies >= GiveUpAnomalies) return true;
+
+				// SAFE STEP: abort whatever the executor was doing and take one manual sideways hop; alternate the
+				// direction each try so two nudges probe both sides. Never a ban, never a backtrack rule, one step.
+				RecedingNav.InterruptForRecovery();
+				_nudgeDir = _nudgeDir == 0 ? OpenDir(p, cx, cy) : -_nudgeDir;
+				_nudgeLeft = NudgeTicks;
+				Chatter.Say($"[TerraBlind] sentinel: flat {FlatWindow} ticks — safe step {(_nudgeDir > 0 ? "right" : "left")} ({_anomalies}/{GiveUpAnomalies})");
+				return false;
+			}
+
+			void ApplyNudge(Player p)
+			{
+				_nudgeLeft--;
+				if (_nudgeDir > 0) p.controlRight = true; else p.controlLeft = true;
+				if (_nudgeLeft > NudgeTicks - 10) p.controlJump = true;   // a small hop clears lips/half-bricks
+			}
 		}
 
 		// which side has more open body-height cells two columns out, step toward space, not into the wall
