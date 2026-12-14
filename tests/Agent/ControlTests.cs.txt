@@ -397,7 +397,7 @@ static class ControlTests
             Check(trained["ok"].GetValue<bool>() && learned["args"]["key"].ToString() == "right"
                 && learned["avg_px_per_frame"][0].GetValue<double>() == 2.2 && learned["exit_velocity"][0].ToString() == "3",
                 "ordinary skill call did not teach the follow policy: " + trained);
-            foreach (var change in new[] { "land", "turn", "expired", "arrived", "stop", "moving", "late_guard" })
+            foreach (var change in new[] { "land", "turn", "expired", "arrived", "stop", "moving", "released", "late_guard" })
             {
                 int tick = 0, moves = 0, polls = 0, guards = 0;
                 var source = "skill('learned_follow_travel',0,{skills:" + library.LearnedFollowSkills()
@@ -423,7 +423,8 @@ static class ControlTests
                         case "get_state":
                             if (args["fields"].AsArray().Count == 1 && args["fields"][0].ToString() == "player") guards++;
                             return System.Text.Json.JsonSerializer.Serialize(new { snapshot_tick = tick, player = new { tick = change == "late_guard" ? landed ? 16 : 8 : tick, on_ground = landed, vel = new { x = 1 } },
-                                teammate = new { id = 1, dx = landed ? change switch { "turn" => -400, "moving" or "stop" => 12, _ => 400 } : 400,
+                                teammate = new { id = 1, dx = landed ? change switch { "turn" => -400, "moving" or "stop" or "released" => 12, _ => 400 } : 400,
+                                    vy = 0, input_x = landed && change == "released" ? 0 : 1,
                                     vx = landed && change == "stop" ? 0 : 1,
                                     within_follow_range = landed && change == "arrived" } });
                         case "combat_assess":

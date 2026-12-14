@@ -2703,6 +2703,7 @@ public static partial class AgentTools
             ["hp"] = leader.statLife, ["max_hp"] = leader.statLifeMax2,
             ["x"] = leader.position.X, ["y"] = leader.position.Y,
             ["vx"] = leader.velocity.X, ["vy"] = leader.velocity.Y,
+            ["input_x"] = (leader.controlRight ? 1 : 0) - (leader.controlLeft ? 1 : 0),
             ["dx"] = delta.X, ["dy"] = delta.Y, ["trace_revision"] = trailRevision,
             ["within_follow_range"] = FollowTarget() is { } target && Reach.CanInteract(bot, target.X, target.Y),
             ["recent_hit"] = hits.Count > 0 ? hits[0].DeepClone() : null,

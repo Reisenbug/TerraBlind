@@ -94,7 +94,10 @@ public sealed class ScriptLibrary
                 const move=Math.round(x-m.dx),follow=Math.round(x-vx*m.frames);
                 return {move,follow,gain:Math.abs(follow)-Math.abs(move)};
               };
-              return {frames:m.frames,now:project(t.dx+t.vx*m.frames),if_stops:t.vx?project(t.dx):undefined};
+              const braking=t.vy===0&&t.input_x===0&&t.vx!==0;
+              const coasting=project(t.dx+t.vx*m.frames),stopped=project(t.dx);
+              return braking?{frames:m.frames,now:stopped,if_coasts:coasting}
+                :{frames:m.frames,now:coasting,if_stops:t.vx?stopped:undefined};
             };
             const launchOptions=(motion,launch)=>{
               const trip=launch?.trip;
@@ -192,7 +195,7 @@ public sealed class ScriptLibrary
               pending=null;
               const decision=retry?.decision??tool('jev_judge',{channel:'follow_motion',context,
                 state:{instruction,teammate,player:scene.player,terrain,fall:scene.fall_forecast,experience,current_route:currentRoute,
-                  horizontal_estimate:{assumes:'Signed horizontal gaps in px: now assumes current leader velocity, if_stops assumes they stop. Positive gain means the move ends closer than coasting for the same duration. Negative gain favors following. Prefer full_trip on matching terrain; closest_launch and demonstration exclude overhead. Airborne? Choose now for the next landing. after_landing assumes the gap persists. Navigation continues and launch is rechecked.',comparison},
+                  horizontal_estimate:{assumes:'Signed horizontal gaps in px: now assumes leader stops if grounded with no horizontal input, otherwise keeps velocity. if_stops or if_coasts shows the alternative. Positive gain means the move ends closer than coasting for the same duration. Negative gain favors following. Prefer full_trip on matching terrain; closest_launch and demonstration exclude overhead. Airborne? Choose now for the next landing. after_landing assumes the gap persists. Navigation continues and launch is rechecked.',comparison},
                   last_use:Object.fromEntries(Object.keys(options).filter(k=>outcomes[k]).map(k=>[k,outcomes[k]])),
                   threats:scene.targets.map(t=>({x:t.x,y:t.y,damage:t.contact_damage})),projectiles:scene.projectiles},
                 questions:{movement:{type:'choice',criteria,
