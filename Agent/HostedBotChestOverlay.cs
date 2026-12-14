@@ -135,6 +135,8 @@ public sealed class HostedBotChestOverlay : ModSystem
         {
             "judging" when marker.MarkerStatus != "" => chinese ? "正在复核" : "Re-evaluating",
             "judging" => chinese ? "正在判断" : "Evaluating",
+            "take" when marker.Reason == "on_route" => chinese ? "路过时拿" : "Pick up if passing",
+            "take" when marker.Reason == "useful_upgrade" => chinese ? "值得绕路" : "Worth a detour",
             "take" => chinese ? "准备获取" : "Selected",
             "later" => chinese ? "暂缓获取" : "Deferred",
             "pass" => chinese ? "已略过" : "Skipped",
@@ -147,6 +149,7 @@ public sealed class HostedBotChestOverlay : ModSystem
         };
         string reason = marker.Reason switch
         {
+            "on_route" when marker.Status == "take" => "",
             "low_cost" or "on_route" => chinese ? "顺路" : "On the way",
             "useful_loot" or "useful_upgrade" => chinese ? "可能有用" : "Potential upgrade",
             "temporary_risk" => chinese ? "目前有风险" : "Temporary risk",
@@ -158,6 +161,10 @@ public sealed class HostedBotChestOverlay : ModSystem
             "no_open_approach" => chinese ? "未找到可直接到达的站位" : "No open approach found",
             "no_route_estimate" => chinese ? "搜索范围内没有路线估价" : "No route estimate within search budget",
             "locked" => chinese ? "上锁" : "Locked",
+            "protected_location" => chinese ? "该位置受保护" : "Protected location",
+            "no_pickaxe" => chinese ? "没有可用的镐" : "No usable pickaxe",
+            "inventory_full" => chinese ? "背包已满" : "Inventory full",
+            "no_longer_available" => chinese ? "目标已消失" : "Target no longer available",
             "decision_unavailable" => chinese ? "暂时无法作出判断" : "Decision unavailable",
             "verified_transfer" => chinese ? "已核对入包" : "Inventory transfer verified",
             "no_verified_effect" => chinese ? "未确认获取" : "Collection not verified",
