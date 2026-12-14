@@ -62,8 +62,8 @@ public sealed class ShoreDodgeServerProbe : ModSystem
             bot.velocity = new Vector2(2.64f, 0f);
             queen.Center = bot.Center - new Vector2(600, 100);
             var forecastDrop = typeof(Dodge).GetMethod("ForecastDodge", BindingFlags.Static | BindingFlags.NonPublic);
-            (bool Known, (string Liquid, int Ticks)? Entry, bool Contact) Landing(DodgeAction action, bool follow) =>
-                ((bool, (string, int)?, bool))forecastDrop.Invoke(null, new object[] { bot, action, 16, null, null, follow });
+            (bool Known, (string Liquid, int Ticks)? Entry, int? ContactTick) Landing(DodgeAction action, bool follow) =>
+                ((bool, (string, int)?, int?))forecastDrop.Invoke(null, new object[] { bot, action, 16, null, null, follow });
             var shortRoute = Landing(move, false);
             var fullRoute = Landing(move, true);
             var bailout = (DodgeAction?)check.Invoke(null, new object[] { bot, move, 265 });

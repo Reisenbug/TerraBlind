@@ -9383,7 +9383,7 @@ public sealed partial class BehaviorTrial : ModSystem
                 var path = new Vector2[36];
                 var method = typeof(Dodge).GetMethod("ForecastDodge", HiddenStatic);
                 var move = new DodgeAction(Dir.UpRight, Size.Small, Size.Small);
-                var result = ((bool Known, (string Liquid, int Ticks)? Entry, bool Contact))method.Invoke(null,
+                var result = ((bool Known, (string Liquid, int Ticks)? Entry, int? ContactTick))method.Invoke(null,
                     new object[] { bot, move, path.Length, null, path, false });
                 return (result.Known, PredictedY: path[2].Y - bot.Center.Y);
             });

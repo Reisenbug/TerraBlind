@@ -742,32 +742,40 @@ namespace TerraBlind
 			var selected = ForecastDodge(player, action, horizon, threats, followLanding: true);
 			if (waiting)
 			{
-				if (Vec(action.Direction).X != 0 && selected.Known && selected.Entry == null && !selected.Contact
+				if (Vec(action.Direction).X != 0 && selected.Known && selected.Entry == null && !selected.ContactTick.HasValue
 					&& snapshot.AvailableActions.Any(option => FromIntent(option.Intent, option.HookTarget) == action)) return action;
 				action = DodgeAction.Idle;
 				selected = ForecastDodge(player, action, horizon, threats, followLanding: true);
 			}
-			if (!selected.Known || selected.Entry == null && !selected.Contact) return null;
+			if (!selected.Known || selected.Entry == null && !selected.ContactTick.HasValue) return null;
 			var (x, y) = Vec(action.Direction);
-			int bestChange = int.MaxValue;
+			int bestContactTick = selected.ContactTick ?? horizon + 1;
+			bool bestEntersLiquid = selected.Entry != null;
+			int bestChange = 0;
 			DodgeAction? fallback = null;
 			foreach (var option in snapshot.AvailableActions)
 			{
 				var alternative = FromIntent(option.Intent, option.HookTarget);
 				var (ax, ay) = Vec(alternative.Direction);
 				int change = Math.Abs(ax - x) + Math.Abs(ay - y);
-				if (alternative == action || change >= bestChange) continue;
+				if (alternative == action) continue;
 				var forecast = ForecastDodge(player, alternative, horizon, threats, followLanding: true);
-				if (!forecast.Known || forecast.Entry != null || forecast.Contact) continue;
+				if (!forecast.Known || forecast.Entry != null) continue;
+				int contactTick = forecast.ContactTick ?? horizon + 1;
+				if (contactTick < bestContactTick || contactTick == bestContactTick && !bestEntersLiquid && change >= bestChange) continue;
 				fallback = alternative;
+				bestContactTick = contactTick;
+				bestEntersLiquid = false;
 				bestChange = change;
 			}
+			if (fallback is { } escape && selected.ContactTick is int previousContact && bestContactTick > previousContact && bestContactTick <= horizon)
+				DiagLog.Write($"[dodge] bought time {ActionName(action)} -> {ActionName(escape)} contact={previousContact}->{bestContactTick} ticks");
 			return fallback;
 		}
 
 		static int DecisionTicks(int latencyMs) => Math.Clamp((int)Math.Ceiling(latencyMs * .06), 0, (int)(IntentTtlMs * 60 / 1000));
 
-		static (bool Known, (string Liquid, int Ticks)? Entry, bool Contact) ForecastDodge(
+		static (bool Known, (string Liquid, int Ticks)? Entry, int? ContactTick) ForecastDodge(
 			Player player, DodgeAction action, int horizon, List<Port.CombatEntity> threats, Vector2[] trajectory = null,
 			bool followLanding = false)
 		{
@@ -805,6 +813,7 @@ namespace TerraBlind
 				}
 				var input = new PhysicsSimulator.ControlInput { Left = direction < 0, Right = direction > 0, Jump = startJump || continueJump };
 				(string Liquid, int Ticks)? entry = null;
+				int? contactTick = null;
 				int limit = followLanding ? Math.Max(horizon, DecisionTicks((int)IntentTtlMs)) : horizon;
 				for (int tick = 1; tick <= limit; tick++)
 				{
@@ -813,17 +822,19 @@ namespace TerraBlind
 					state = PhysicsSimulator.Step(state, input, physics);
 					var position = new Vector2(state.Px, state.Py);
 					if (trajectory != null && tick <= horizon) trajectory[tick - 1] = position + player.Size * .5f;
-					if (threats != null && tick <= horizon)
+					if (threats != null && tick <= horizon && !contactTick.HasValue)
 					{
 						var center = position + player.Size * .5f;
 						foreach (var threat in threats)
 						{
 							var delta = threat.Center + threat.Velocity * tick - center;
 							var extent = (threat.Size + player.Size) * .5f;
-							if (Math.Abs(delta.X) < extent.X && Math.Abs(delta.Y) < extent.Y) return (true, null, true);
+							if (Math.Abs(delta.X) >= extent.X || Math.Abs(delta.Y) >= extent.Y) continue;
+							contactTick = tick;
+							break;
 						}
 					}
-					else if (trajectory == null && state.Grounded && state.Vx == 0f && state.JumpFramesLeft == 0
+					else if (threats == null && trajectory == null && state.Grounded && state.Vx == 0f && state.JumpFramesLeft == 0
 						&& position == new Vector2(previous.Px, previous.Py)) break;
 					if (entry != null) continue;
 					if (Collision.LavaCollision(position, player.width, player.height)) entry = ("lava", tick);
@@ -836,7 +847,7 @@ namespace TerraBlind
 					}
 					if (entry != null && trajectory == null) break;
 				}
-				return (true, entry, false);
+				return (true, entry, contactTick);
 			}
 			finally
 			{
