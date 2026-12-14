@@ -216,12 +216,13 @@ public sealed class AgentPanel : ModSystem
         UIList chat;
         UIScrollbar chatScrollbar;
         (bool Task, bool Decision, bool Basis, bool Inventory, bool PauseControl)? summaryLayout;
-        readonly Dictionary<int, string> drafts = new();
+        readonly record struct DraftTarget(int Slot, string Identity);
+        readonly Dictionary<DraftTarget, string> drafts = new();
         DraftField draft;
         Player removalTarget;
         int selected = -1, shownBot = int.MinValue, shownVersion = -1;
         string shownChatCulture;
-        int draftBot = int.MinValue;
+        DraftTarget? draftBot;
         Vector2? windowPosition, dragOffset;
         double refreshActivityAt, highlightUntil;
         string lastActivity, lastDecision, compactLabel, inventoryDetail = "", fullActivity = "", fullReason = "";
@@ -229,6 +230,9 @@ public sealed class AgentPanel : ModSystem
         int opacity = 100;
         Bot Current => bots.FirstOrDefault(bot => bot.Id == selected && Main.player[bot.Id].active && Main.player[bot.Id].name == bot.Name);
         Player CurrentHosted => HostedBot.GetPlayer(selected) ?? HostedBot.Player;
+        static DraftTarget Recipient(Bot bot, Player hosted) => Multiplayer
+            ? new(bot?.Id ?? -2, bot?.Name)
+            : new(hosted?.whoAmI ?? -1, HostedBot.Identity(hosted));
         public bool Open { get; private set; }
 
         static void Place(UIElement element, float x, float y, float width, float height)
@@ -521,6 +525,7 @@ public sealed class AgentPanel : ModSystem
             var player = removalTarget;
             CloseRemoval();
             if (player == null) return;
+            var target = Recipient(null, player);
             string result = NativeAgent.RemoveHostedBot(player, dropItems);
             notice = result switch
             {
@@ -532,8 +537,8 @@ public sealed class AgentPanel : ModSystem
             if (result == "removed")
             {
                 messages.RemoveAll(message => message.Bot == player.whoAmI);
-                drafts.Remove(player.whoAmI);
-                if (draftBot == player.whoAmI) { draftBot = int.MinValue; draft.SetText(""); }
+                drafts.Remove(target);
+                if (draftBot == target) { draftBot = null; draft.SetText(""); }
                 messageVersion++;
                 selected = HostedBot.Player?.whoAmI ?? -1;
             }
@@ -563,14 +568,14 @@ public sealed class AgentPanel : ModSystem
         {
             drafts.Clear();
             selected = -1;
-            draftBot = int.MinValue;
+            draftBot = null;
             draft?.SetText("");
         }
 
-        void ShowDraft(int conversation)
+        void ShowDraft(DraftTarget conversation)
         {
             if (draftBot == conversation) return;
-            if (draftBot != int.MinValue) drafts[draftBot] = draft.Text;
+            if (draftBot is { } previous) drafts[previous] = draft.Text;
             draftBot = conversation;
             draft.Unfocus();
             draft.SetText(drafts.GetValueOrDefault(conversation, ""));
@@ -617,9 +622,15 @@ public sealed class AgentPanel : ModSystem
         {
             string instruction = draft.Text.Trim();
             if (instruction.Length == 0) return;
+            var bot = Multiplayer ? Current : null;
+            var hosted = Multiplayer ? null : CurrentHosted;
+            if (draftBot != Recipient(bot, hosted))
+            {
+                notice = T("Bot changed. Draft kept, message not sent.", "Bot 已切换。消息未发送，草稿保留在原对话中。");
+                return;
+            }
             if (Multiplayer)
             {
-                var bot = Current;
                 if (bot == null || bot.Owner != Main.myPlayer) { notice = T("Bind a bot first.", "请先绑定 AI。"); return; }
                 if (!AgentNetwork.Request(bot.Id, "task " + instruction, fromPanel: true)) return;
             }
@@ -630,7 +641,7 @@ public sealed class AgentPanel : ModSystem
                     notice = T("Enable the Agent in mod settings.", "请在模组设置启用 Agent。");
                     return;
                 }
-                if (CurrentHosted is not { } hosted)
+                if (hosted == null)
                 {
                     notice = T("Add a bot to send it instructions.", "先创建 Bot，再向它发指令。");
                     return;
@@ -686,8 +697,9 @@ public sealed class AgentPanel : ModSystem
             var bot = Multiplayer ? Current : null;
             var hosted = Multiplayer ? null : CurrentHosted;
             if (hosted != null) selected = hosted.whoAmI;
-            int conversation = Multiplayer ? bot?.Id ?? -2 : hosted?.whoAmI ?? -1;
-            ShowDraft(conversation);
+            var recipient = Recipient(bot, hosted);
+            int conversation = recipient.Slot;
+            ShowDraft(recipient);
             headline.SetText(hosted?.name ?? bot?.Name ?? (Multiplayer ? T("Online AI", "在线 AI") : "TerraBlind"));
             var player = Multiplayer ? null : hosted ?? Main.LocalPlayer;
             healthBar.Ratio = player == null ? 0f : Math.Clamp(player.statLife / (float)Math.Max(1, player.statLifeMax2), 0f, 1f);

@@ -4382,6 +4382,22 @@ public sealed class ControlTrial : ModSystem
         await SelectOther(1);
         await DelayFrames(2);
         Check(await DraftText() == "A draft for the second bot", "switching back did not restore the draft");
+        await OnMain(() =>
+        {
+            var state = State();
+            var field = Read("draft");
+            field.GetType().GetMethod("SetText", System.Reflection.BindingFlags.Instance
+                | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.DeclaredOnly)
+                .Invoke(field, new object[] { "status" });
+            state.GetType().GetMethod("Cycle", fields).Invoke(state, new object[] { -1 });
+            state.GetType().GetMethod("Send", fields).Invoke(state, null);
+            return true;
+        });
+        await DelayFrames(2);
+        Check(await DraftText() == "", "switch-frame send copied the previous draft");
+        await SelectOther(1);
+        await DelayFrames(2);
+        Check(await DraftText() == "status", "switch-frame send consumed the previous bot's draft");
         Console.WriteLine("HOSTED_CHAT_DRAFT_PASS target_isolated=true restored=true");
     }
 
