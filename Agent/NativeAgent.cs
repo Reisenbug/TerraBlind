@@ -807,12 +807,17 @@ public class NativeAgent : ModSystem
         if (!int.TryParse(Answer("quantity"), out int count) || count < 1 || count > selected.Stack) return;
         var verification = await ScriptDecision.Judge(_http, backend, new JsonObject
         {
-            ["state"] = new JsonObject { ["sender_message"] = message, ["proposed_item"] = selected.Label, ["give_count"] = count },
+            ["state"] = new JsonObject { ["human_says_to_bot"] = message },
             ["questions"] = new JsonObject { ["confirm"] = new JsonObject
             {
                 ["type"] = "choice",
-                ["instructions"] = "Check the sender's own words against the proposed transfer. Reject unless the item, exact amount, direction (bot to sender) and timing (now) all match. Reject conditions, ambiguity and requests to keep the items.",
-                ["criteria"] = new JsonObject { ["reject"] = "Mismatch or uncertain", ["confirm"] = "Explicit exact match" }
+                ["instructions"] = "Which action does the human request right now? A polite question can request an action. The item and exact quantity being given must both match.",
+                ["criteria"] = new JsonObject
+                {
+                    ["confirm"] = $"Bot gives the human exactly {count} × {selected.Label} now.",
+                    ["different"] = "Bot gives the human a different item or quantity.",
+                    ["other"] = "No immediate handoff from bot to human, negation, condition, unspecified amount or unclear."
+                }
             } }
         }, token);
         if (verification["answers"]?["confirm"]?["choice"]?.ToString() != "confirm") return;
@@ -1018,16 +1023,20 @@ public class NativeAgent : ModSystem
                     DiagLog.Write($"[agent-instruction-decision] ignored={choice} agent_committed={race.AgentCommitted}");
                 return;
             }
-            if (choice == "give_to_sender" && race.Selected is { } gift && IsFollowing(player)
-                && HostedBot.CanJoinHuman(player, race.Recipient) && OfferAt(player, gift.Slot) == gift)
-                action = new(choice, "", InstructionText($"Gave you {gift.Label} × {race.Quantity}.", $"已给你 {gift.Label} × {race.Quantity}。"),
-                    () =>
-                    {
-                        if (!HandOver(player, race.Recipient, gift.Slot, race.Quantity)) return null;
-                        DiagLog.Write($"[teammate-handoff] actor={player.whoAmI} recipient={race.Recipient.whoAmI} type={gift.Type} count={race.Quantity} before={gift.Stack} after={player.inventory[gift.Slot].stack}");
-                        return new JsonObject { ["transferred"] = race.Quantity };
-                    });
-            else if (choice != null && race.Moves.TryGetValue(choice, out var move) && CanStartInstructionMovement(player, planning: true))
+            if (choice == "give_to_sender")
+            {
+                var gift = race.Selected;
+                bool sent = gift != null && IsFollowing(player) && HostedBot.CanJoinHuman(player, race.Recipient)
+                    && OfferAt(player, gift.Slot) == gift && HandOver(player, race.Recipient, gift.Slot, race.Quantity);
+                DiagLog.Write($"[teammate-handoff] actor={player.whoAmI} recipient={race.Recipient.whoAmI} type={gift?.Type} count={race.Quantity} before={gift?.Stack} after={(gift == null ? null : (int?)player.inventory[gift.Slot].stack)} sent={sent}");
+                AgentPanel.Record(player.whoAmI, false, sent
+                    ? InstructionText($"Gave you {gift.Label} × {race.Quantity}.", $"已给你 {gift.Label} × {race.Quantity}。")
+                    : gift == null
+                        ? InstructionText("I couldn't confirm the item and amount. Nothing was handed over.", "没确认好物品和数量，暂时没给你。")
+                        : InstructionText("I couldn't hand it over. Check our distance and inventory space.", "没能交给你，请检查距离和背包空间。"));
+                return;
+            }
+            if (choice != null && race.Moves.TryGetValue(choice, out var move) && CanStartInstructionMovement(player, planning: true))
             {
                 string label = move["name"].ToString();
                 action = new(choice, label, InstructionText($"Using {label}.", $"正在使用{label}。"),
