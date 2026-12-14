@@ -1027,6 +1027,7 @@ namespace TerraBlind
         internal static Action TrackGather(JsonObject candidate) => null;
         internal static bool TileBusy;
         internal static bool HasPendingAction => false;
+        internal static bool TakingDetour => false;
         internal static long ActionVersion => 0;
         internal static bool TryClaimTile(int x, int y, int type, out Action<bool> finish)
         {
