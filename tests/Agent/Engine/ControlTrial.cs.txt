@@ -3732,6 +3732,7 @@ public sealed class ControlTrial : ModSystem
                         return (order, Main.GameUpdateCount);
                     });
                     Check(JsonNode.Parse(await call)["handle"] != null, "return follow did not start");
+                    float previousX = float.PositiveInfinity;
                     while (!deadline.IsCancellationRequested)
                     {
                         await Task.Delay(30);
@@ -3739,6 +3740,8 @@ public sealed class ControlTrial : ModSystem
                         {
                             bool done = !a.dead && a.velocity == Vector2.Zero && Reach.CanInteract(a, 4000, 751);
                             Console.WriteLine($"RETURN_TRACE tick={Main.GameUpdateCount} frames={Main.GameUpdateCount-start} pos={a.position} vx={a.velocity.X} done={done}");
+                            Check(a.position.X <= previousX, "return reversed on the clear track");
+                            previousX = a.position.X;
                             return done;
                         })) return;
                     }

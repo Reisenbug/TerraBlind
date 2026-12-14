@@ -140,10 +140,37 @@ internal static class LegacyMovementLookahead
             request["continuation"] = new JsonArray(JsonValue.Create(0), JsonValue.Create(direction),
                 JsonValue.Create(0), JsonValue.Create(direction));
         }
+        else if (RunToStop(player, frames[prefixLength - 1], goal) is { } run)
+        {
+            request["continuation"] = run;
+            request["recover"] = true;
+        }
         cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         pending = VanillaNavigationDemo.Instance.Observe(request, cancellation.Token, waitForSlot: false);
         if (dashType != 0 || spliceFrame > 0) current.RequireFrameReplay = true;
         DiagLog.Write($"[recede-lookahead-start] prefix={prefixLength} segment={frames.Count} capture_ms={System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}");
+    }
+
+    static JsonArray RunToStop(Player player, PhysicsSimulator.ControlInput start, Vector2 goal)
+    {
+        float distance = Math.Abs(goal.X - start.Px);
+        if (start.Vy != 0 || Math.Abs(start.Py - goal.Y) > 16 || player.runSlowdown <= 0
+            || distance == 0 || distance > Math.Max(Math.Abs(start.Vx), player.accRunSpeed) * VanillaLocalPlanner.Horizon)
+            return null;
+        var physics = PhysicsSimulator.Params.FromPlayer(player);
+        var state = new PhysicsSimulator.State { Px = start.Px, Py = start.Py, Vx = start.Vx, Grounded = true };
+        int sign = Math.Sign(goal.X - start.Px);
+        var input = new PhysicsSimulator.ControlInput { Left = sign < 0, Right = sign > 0 };
+        for (int i = 1; i < VanillaLocalPlanner.Horizon; i++)
+        {
+            state = PhysicsSimulator.Step(state, input, physics);
+            if (!state.Grounded || state.Vx == 0) return null;
+            float speed = sign * state.Vx;
+            if (speed <= 0 || sign * (goal.X - state.Px) > speed * speed / (2 * player.runSlowdown)) continue;
+            int key = (int)(sign < 0 ? VanillaKeys.Left : VanillaKeys.Right);
+            return new JsonArray(Enumerable.Repeat(key, i).Append(0).Select(k => JsonValue.Create(k)).ToArray());
+        }
+        return null;
     }
 
     internal static StateSpacePlanner.SSResult Take(Player player, int goalX, int goalY)
@@ -204,7 +231,7 @@ internal static class LegacyMovementLookahead
                 int landings = 0;
                 for (int i = 1; i < frames.Count; i++)
                     if (frames[i].Vy == 0 && frames[i - 1].Vy > 0) landings++;
-                DiagLog.Write($"[lookahead-landing] from={from} to={cell} first={first + 1} total={useful} landings={landings} end_v={frames[^1].Vx:0.##},{frames[^1].Vy:0.##}");
+                DiagLog.Write($"[lookahead-landing] from={from} to={cell} first={first + 1} total={useful} landings={landings} end_v={frames[^1].Vx:0.##},{frames[^1].Vy:0.##} selected={result["selected"]}");
             }
             next.Steps.Add(new StateSpacePlanner.ExecStep { TargetCx = cell.Item1, TargetCy = cell.Item2,
                 Frames = frames, LandPx = frames[^1].Px, LandPy = frames[^1].Py });
