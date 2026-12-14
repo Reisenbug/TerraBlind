@@ -3855,7 +3855,8 @@ public sealed class ControlTrial : ModSystem
                 if (Environment.GetEnvironmentVariable("TB_WALK_LEADER") == "1")
                 {
                     await SendNatural(Environment.GetEnvironmentVariable("TB_FOLLOW_MESSAGE") ?? "我带路，别传送，尽快跟紧我一起探索。");
-                    foreach (int direction in new[] { 1, -1, 1, -1 })
+                    int firstDirection = Environment.GetEnvironmentVariable("TB_WALK_REVERSE") == "1" ? -1 : 1;
+                    foreach (int direction in new[] { firstDirection, -firstDirection, firstDirection, -firstDirection })
                     {
                         string key = direction > 0 ? "Right" : "Left";
                         var start = await OnMain(() => (Human: human.Center.X, Bot: a.Center.X, Tick: Main.GameUpdateCount));
