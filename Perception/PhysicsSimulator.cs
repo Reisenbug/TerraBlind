@@ -26,12 +26,9 @@ namespace TerraBlind
         public const int PlayerW = 20;
         public const int PlayerH = 42;
 
-        static readonly bool VerifyOpenSpace = System.Environment.GetEnvironmentVariable("TB_VERIFY_OPEN_SPACE") == "1";
-        static long checks, emptyChecks, changes;
-
         static bool EmptyBody(float x, float y)
         {
-            if (x < 0 || y < 0 || x + PlayerW >= Main.maxTilesX * 16 || y + PlayerH >= Main.maxTilesY * 16)
+            if (!(x >= 0 && y >= 0 && x + PlayerW < Main.maxTilesX * 16 && y + PlayerH < Main.maxTilesY * 16))
                 return false;
             for (int i = (int)(x / 16); i * 16 < x + PlayerW; i++)
                 for (int j = (int)(y / 16); j * 16 < y + PlayerH; j++)
@@ -354,19 +351,9 @@ namespace TerraBlind
             // lifts the player along a slope / half-brick face. without this the sim "walked through" slope half-bricks
             // the real game pushes up, the player gets lifted ~8px and, if a ceiling is above, jams (vx clips next
             // frame). modelling it makes the planner see the genuine block instead of a phantom flat walk.
+            if (!EmptyBody(nx, ny))
             {
                 var slope = Terraria.Collision.SlopeCollision(new Vector2(nx, ny), new Vector2(result.X, result.Y), PlayerW, PlayerH, ph.Gravity, ft);
-                if (VerifyOpenSpace)
-                {
-                    if (EmptyBody(nx, ny))
-                    {
-                        System.Threading.Interlocked.Increment(ref emptyChecks);
-                        if (slope.X != nx || slope.Y != ny || slope.Z != result.X || slope.W != result.Y)
-                            System.Threading.Interlocked.Increment(ref changes);
-                    }
-                    long total = System.Threading.Interlocked.Increment(ref checks);
-                    if (total % 50000 == 0) DiagLog.Write($"[slope-check] calls={total} empty={emptyChecks} changed={changes}");
-                }
                 nx = slope.X; ny = slope.Y; result.X = slope.Z; result.Y = slope.W;
             }
 
