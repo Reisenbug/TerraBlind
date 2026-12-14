@@ -564,7 +564,7 @@ public class NativeAgent : ModSystem
         bool active = CanPauseHostedWork(player);
         bool paused = HasPausedHostedWork(player);
         yield return new("report_status", "The player only asks what this bot is doing or whether its work is active. Report the runtime's current status.",
-            null, () => new JsonObject { ["status"] = HostedStatus(player) });
+            null, () => new JsonObject { ["status"] = AgentPanel.DescribeStatus(player, HostedStatus(player)) });
         if (active || paused)
             yield return new("stop", "The player explicitly asks to abandon this bot's current or suspended work now. Discard that work and release control.",
                 "Stopped.", () => { StopHostedInstruction(player); return new JsonObject { ["status"] = "stopped" }; },
@@ -917,7 +917,7 @@ public class NativeAgent : ModSystem
             self.Cancel();
         }
         if (text.Trim() is "stop" or "停止") { CancelCurrent(); self.hostedIntent = null; AgentChat.Say("Stopped."); return; }
-        if (text.Trim() == "status") { AgentChat.Say(Status); return; }
+        if (text.Trim() == "status") { AgentChat.Say(AgentPanel.DescribeStatus(player, Status)); return; }
         bool goalCommand = text.StartsWith("/goal ", StringComparison.Ordinal) || text.StartsWith("goal ", StringComparison.Ordinal);
         if (goalCommand)
         {

@@ -92,6 +92,18 @@ public sealed class AgentPanel : ModSystem
         }, InterfaceScaleType.UI));
     }
 
+    internal static string DescribeStatus(Player player, string status)
+    {
+        if (status.StartsWith("running ", StringComparison.Ordinal))
+        {
+            if (RecedingNav.DisplayGoal is { } goal)
+                return T($"Heading to ({goal.X}, {goal.Y})", $"正在前往 ({goal.X}, {goal.Y})");
+            if (status == "running act" && player != null && player.controlLeft != player.controlRight)
+                return player.controlLeft ? T("Moving left", "正在向左走") : T("Moving right", "正在向右走");
+        }
+        return PanelState.PlayerStatus(status);
+    }
+
     internal static void Record(int bot, bool sent, string text)
     {
         if (string.IsNullOrWhiteSpace(text)) return;
@@ -1022,7 +1034,7 @@ public sealed class AgentPanel : ModSystem
             };
         }
 
-        static string PlayerStatus(string status) => status switch
+        internal static string PlayerStatus(string status) => status switch
         {
             "waiting for decision" or "waiting for model" or "queued" => T("Planning the next step", "正在安排下一步"),
             "waiting for answer" => T("Waiting for your reply", "等待你的回复"),
