@@ -49,6 +49,8 @@ namespace TerraBlind
 		    public int _requestSequence;
 		    public int _appliedSequence;
 		    public int _checkedDodgeSequence;
+		    public int _expiredJumpSequence = -1;
+		    public bool _recheckOnLanding;
 		    public ulong _nextDodgeCheck;
 		    public bool _bossContactInWindow;
 		    public DodgeAction? _dodgeFallback;
@@ -398,8 +400,15 @@ namespace TerraBlind
 		{
 			OwnsMovement = true;
 			var state = BotState;
-			if (!RandomBrain && !locallyValidated && action == Action)
+			bool modelMove = !RandomBrain && !locallyValidated && action == Action;
+			if (modelMove)
 			{
+				if (state._expiredJumpSequence == _appliedSequence)
+				{
+					var horizontal = Vec(action.Direction).X;
+					action = horizontal == 0 ? DodgeAction.Idle :
+						new DodgeAction(horizontal < 0 ? Dir.Left : Dir.Right, action.Horizontal, Size.None, action.HookTarget);
+				}
 				int responseTicks = DecisionTicks(LatencyMs);
 				int lookahead = Math.Max(responseTicks, Port.DecisionFacts.DodgeForecastTicks);
 				int contact = !p.immune && boss.damage > 0 && responseTicks > 0
@@ -409,7 +418,9 @@ namespace TerraBlind
 				bool newContact = contact >= 0 && !state._bossContactInWindow;
 				state._bossContactInWindow = contact >= 0;
 				bool newReply = state._checkedDodgeSequence != _appliedSequence;
-				if (newReply || newContact || Main.GameUpdateCount >= state._nextDodgeCheck)
+				bool landed = state._recheckOnLanding && p.velocity.Y == 0f && p.releaseJump;
+				if (newReply || landed) state._recheckOnLanding = false;
+				if (newReply || newContact || landed || Main.GameUpdateCount >= state._nextDodgeCheck)
 				{
 					state._checkedDodgeSequence = _appliedSequence;
 					int delay = contact >= 0 ? Math.Min(responseTicks, contact / 2) : responseTicks;
@@ -417,15 +428,25 @@ namespace TerraBlind
 					bool resume = newReply || contact < 0;
 					var liveAction = !resume && state._dodgeFallback is { } held ? held : action;
 					var fallback = ChooseDodge(p, liveAction, contact >= 0 ? lookahead : responseTicks, false);
+					if (landed) DiagLog.Write($"[dodge] landing recheck #{_appliedSequence} {ActionName(liveAction)} -> {ActionName(fallback ?? liveAction)}");
 					if (resume || fallback.HasValue) state._dodgeFallback = fallback;
 					if (contact >= 0) DiagLog.Write($"[dodge] contact check #{_appliedSequence} in {contact} ticks action={ActionName(liveAction)} checked={ActionName(fallback ?? liveAction)}");
 					if (fallback is { } escape)
 						DiagLog.Write($"[dodge] live recheck #{_appliedSequence} {ActionName(liveAction)} -> {ActionName(escape)}");
 				}
 			}
-			if (!RandomBrain && !locallyValidated && action == Action && state._dodgeFallback is { } replacement) action = replacement;
+			if (modelMove && state._dodgeFallback is { } replacement) action = replacement;
 			var execution = _snapshot with { Sequence = (ulong)_appliedSequence };
 			var result = _movement.Apply(p, ToIntent(action), execution);
+			if (modelMove && action.Vertical == Size.Small && Vec(action.Direction).Y < 0
+				&& result.Reason is "jump unavailable in air" or "upper boundary")
+			{
+				if (action == Action) state._expiredJumpSequence = _appliedSequence;
+				state._dodgeFallback = FromIntent(result.Applied, action.HookTarget);
+				state._recheckOnLanding = true;
+				state._nextDodgeCheck = Main.GameUpdateCount + 1;
+				DiagLog.Write($"[dodge] expired jump #{_appliedSequence} {result.Reason} vy={p.velocity.Y:R}");
+			}
 			if (!RandomBrain && action.Direction != Dir.Stay && result.Applied.Direction == Port.DodgeDirection.Stay
 				&& result.Reason is "left blocked" or "right blocked" or "upper boundary" or "lower boundary" or "agent spatial constraint"
 				&& state._blockedDodgeSequence != _appliedSequence)
