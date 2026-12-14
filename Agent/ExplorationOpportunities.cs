@@ -60,7 +60,7 @@ internal static class ExplorationOpportunities
     internal static long ActionVersion => BotState.actionVersion;
 
     static bool NeedsAction(Entry e) => e.Present && e.Status == "take"
-        && (e.Reason != "on_route" || e.Candidate.InReach)
+        && (e.Reason != "on_route" || e.Candidate.InReach && e.Candidate.EntityIndex == null)
         && e.Candidate is not { Kind: "chest", InReach: true };
 
     static void Note(Entry entry, string status, string reason, string provider = null)
@@ -233,12 +233,21 @@ internal static class ExplorationOpportunities
             ["inventory_columns"] = new JsonArray("type", "name", "count"),
             ["inventory"] = new JsonArray(player.inventory.Take(50).Where(i => !i.IsAir)
                 .Select(i => (JsonNode)new JsonArray(i.type, i.Name, i.stack)).ToArray()),
-            ["nearby_hazards"] = new JsonArray(entries.Values.Where(e => e.Present && e.Candidate.Hazard)
-                .OrderBy(e => e.Candidate.RouteCost ?? int.MaxValue).Take(12)
-                .Select(e => (JsonNode)Facts(e.Candidate)).ToArray()),
             ["route_cost_units"] = "Relative navigation cost, including digging for excavation_route_estimate. Null means no approach estimated in the current search budget.",
             ["candidates"] = new JsonArray(batch.Select(e => (JsonNode)Facts(e.Candidate)).ToArray())
         };
+        var hazards = new JsonArray();
+        foreach (var e in entries.Values.Where(e => e.Present && e.Candidate.Hazard)
+            .OrderBy(e => e.Candidate.RouteCost ?? int.MaxValue).Take(12))
+        {
+            var facts = Facts(e.Candidate);
+            if (hazards.Count == 0)
+                context["hazard_columns"] = new JsonArray(facts.Select(pair => (JsonNode)pair.Key).ToArray());
+            var values = facts.Select(pair => pair.Value).ToArray();
+            facts.Clear();
+            hazards.Add(new JsonArray(values));
+        }
+        context["nearby_hazards"] = hazards;
         var questions = new JsonObject();
         for (int i = 0; i < batch.Length; i++)
         {
@@ -321,9 +330,7 @@ internal static class ExplorationOpportunities
                 Note(e, "failed", "no_longer_available");
                 continue;
             }
-            if (e.Reason == "on_route" && !(c.EntityIndex is int index
-                ? GameGather.InGrabRange(actor, Main.item[index])
-                : AgentTools.CanCollect(actor, c.X, c.Y, AgentTools.MiningTool(actor)))) continue;
+            if (e.Reason == "on_route" && !AgentTools.CanCollect(actor, c.X, c.Y, AgentTools.MiningTool(actor))) continue;
             if (c.Kind != "chest" && c.Kind != "drop" && !AgentTools.ControlAllows(ControlBehavior.Mining, ControlChannels.ItemUse, delegated: true))
                 continue;
             if (c.ItemType is int type) e.CountBefore = actor.CountItem(type);
