@@ -248,7 +248,7 @@ static class ControlTests
                     ["args"] = new JsonObject { ["key"] = dx > 0 ? "right" : "left" } }
             }), "training");
             Learn(-20);
-            async Task Follow(string receipt, bool success)
+            async Task Follow(string receipt, bool success, bool overlapping = false)
             {
                 var current = new ScriptLibrary(directory.FullName);
                 var source = "skill('learned_follow_travel',0,{instruction:'follow',remember:true,skills:"
@@ -261,6 +261,7 @@ static class ControlTests
                     {
                         case "nav_to":
                             var tick = JsonNode.Parse("""{"kind":"tick","execution":{"tool":"nav_to","args":{"follow_teammate":true}}}""").AsObject();
+                            if (overlapping) await scope.Dispatch(tick, token);
                             await scope.Dispatch(tick, token);
                             await scope.Dispatch(tick, token);
                             return """{"done":true}""";
@@ -278,6 +279,11 @@ static class ControlTests
                             return current.FollowExperience(args).ToJsonString();
                         case "combat_assess": return """{"player":{"hp":100},"terrain":{"origin":{"x":100,"y":50},"tick":10,"trap_tiles":[],"contact_damage_tiles":[],"unstable_tiles":[]},"targets":[],"projectiles":[]}""";
                         case "jev_judge":
+                            if (overlapping)
+                            {
+                                overlapping = false;
+                                return """{"status":"ready","request_id":0,"in_flight":true,"result":{"answers":{"movement":{"choice":"follow"}}}}""";
+                            }
                             requests++;
                             if (requests == 2)
                             {
@@ -312,7 +318,7 @@ static class ControlTests
             Check(trained["ok"].GetValue<bool>() && learned["args"]["key"].ToString() == "right"
                 && learned["avg_px_per_frame"][0].GetValue<double>() == 2.2 && learned["exit_velocity"][0].ToString() == "3",
                 "ordinary skill call did not teach the follow policy: " + trained);
-            for (int i = 0; i < 2; i++) await Follow("""{"outcome":"done","motion_delta":{"dx":34,"dy":0}}""", true);
+            for (int i = 0; i < 2; i++) await Follow("""{"outcome":"done","motion_delta":{"dx":34,"dy":0}}""", true, overlapping: i == 1);
             await Follow(null, true);
             await Follow("""{"outcome":"invariant_broken","observation":{"inputs":[]}}""", true);
             await Follow("""{"outcome":"invariant_broken","observation":{"inputs":[{"right":true}]}}""", false);
