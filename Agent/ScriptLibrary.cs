@@ -84,6 +84,11 @@ public sealed class ScriptLibrary
             const memory=args=>input.remember?tool('__follow_experience',args):{};
             const outcomes={};
             const gap=t=>Math.hypot(t.dx,t.dy??0);
+            const estimate=(t,vx,m)=>{
+              const leader=t.dx+t.vx*m.frames;
+              return {frames:m.frames,move_gap_x_px:Math.round(leader-m.dx),
+                follow_gap_x_px:Math.round(leader-vx*m.frames)};
+            };
             const measure=(start,end,dx,dy,frames)=>({
               frames,gap_before_px:Math.round(gap(start)),gap_after_px:end?.id===start.id?Math.round(gap(end)):null,
               progress_px:Math.round(gap(start)-Math.hypot(start.dx-dx,(start.dy??0)-dy))
@@ -154,10 +159,8 @@ public sealed class ScriptLibrary
               const comparison=pending?{}:Object.fromEntries(Object.entries(options).filter(([,m])=>
                 Number.isFinite(teammate.vx)&&Number.isFinite(player.velocity?.x)&&m.motion.frames>0).map(([id,{motion}])=>{
                 const compare=m=>{
-                  const leader=teammate.dx+teammate.vx*m.frames;
                   const x=player.pos.x+m.dx;
-                  return {frames:m.frames,move_gap_x_px:Math.round(leader-m.dx),
-                    follow_gap_x_px:Math.round(leader-player.velocity.x*m.frames),
+                  return {...estimate(teammate,player.velocity.x,m),
                     beyond_map:x<terrain.origin.x*16||x+player.size_pixels.width>(terrain.origin.x+terrain.rows[0].length)*16};
                 };
                 const prior=experience[id]?.closest_launch_terrain?.motion;
@@ -184,10 +187,18 @@ public sealed class ScriptLibrary
                 player:{...player,vel:player.velocity}}:tool('get_state',{fields:['teammate','player']});
               if(before.teammate?.id!==teammate.id||before.teammate.trace_revision!==teammate.trace_revision||before.teammate.within_follow_range
                   ||Math.sign(before.teammate.dx)!==direction||before.player.dead)return;
+              const prior=retry?.prior??experience[choice]?.closest_launch_terrain?.motion;
+              if(Number.isFinite(before.teammate.vx)&&Number.isFinite(before.player.vel?.x)&&m.motion.frames>0){
+                const checks=[m.motion,prior].filter(a=>a?.frames>0).map(a=>estimate(before.teammate,before.player.vel.x,a));
+                if(checks.every(c=>direction*c.move_gap_x_px<0&&Math.abs(c.move_gap_x_px)>Math.abs(c.follow_gap_x_px))){
+                  print({decision:'follow_motion',request:lastMove,skill:m.name,applied:false,outcome:'overshoot',checks});
+                  return;
+                }
+              }
               walking=null;
               const {act,value,entry:guard}=skill(m.name,m.revision,m.motion.args,m.name,m.hash);
               if(!retry&&!act&&value?.ready===false&&guard&&m.motion.frames>0)
-                pending={decision,guard:readiness(guard),context,hazards,until:terrain.tick+m.motion.frames};
+                pending={decision,prior,guard:readiness(guard),context,hazards,until:terrain.tick+m.motion.frames};
               const dx=act?.motion_delta?.dx??0;
               const applied=act?.outcome==='done'&&Math.sign(dx)===direction&&value?.ok!==false&&value?.done!==false&&!value?.error;
               if(!act||act.outcome==='invariant_broken'&&act.observation?.inputs?.length===0)
