@@ -6393,7 +6393,7 @@ public static partial class AgentTools
     internal static bool TryFollowStride(Player player, out VanillaKeys keys, out Microsoft.Xna.Framework.Vector2 destination)
     {
         keys = VanillaKeys.None;
-        destination = player.position;
+        destination = new Microsoft.Xna.Framework.Vector2(player.position.X, player.position.Y);
         if (!FollowingHuman || trailPlayer is not { active: true, dead: false } leader || player == leader
             || FollowTarget() is not { } live || !Reach.CanInteract(player, live.X, live.Y)) return false;
         float dx = leader.Center.X - player.Center.X;
