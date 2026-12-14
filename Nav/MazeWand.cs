@@ -373,9 +373,8 @@ namespace TerraBlind
             {
                 var (x, y) = path[i];
                 var cost = PrepareStepCost(x, y, tool);
-                mining += cost.digFrames;
-                if (x == path[i - 1].Item1 && cost.extraDigFrames < DigTable.Unmineable)
-                    mining += cost.extraDigFrames;
+                int frames = cost.Mining(x != path[i - 1].Item1, y < path[i - 1].Item2);
+                if (frames < DigTable.Unmineable) mining += frames;
             }
             return (path.Count - 1, mining);
         }
@@ -469,7 +468,7 @@ namespace TerraBlind
                     frontierLimit = priority.cost + startFrontierAllowance;
                 }
 
-                (int fixedCost, int digFrames, int extraDigFrames) cellCost = default;
+                StepPrice cellCost = default;
                 bool cellPrepared = false;
 
                 for (int i = 0; i < 4; i++)
@@ -678,8 +677,8 @@ namespace TerraBlind
             var pending = destinations == null ? null : new HashSet<(int x, int y)>(destinations);
             var settled = destinations == null ? null : new Dictionary<(int x, int y), (int junction, int cost)>();
             var queue = new PriorityQueue<(int x, int y), int>();
-            var terrainCosts = new Dictionary<(int, int), (int fixedCost, int digFrames, int extraDigFrames)>();
-            (int fixedCost, int digFrames, int extraDigFrames) Terrain((int x, int y) cell)
+            var terrainCosts = new Dictionary<(int, int), StepPrice>();
+            StepPrice Terrain((int x, int y) cell)
             {
                 if (terrainCosts.TryGetValue(cell, out var cached)) return cached;
                 var (x, y) = cell;
@@ -688,9 +687,9 @@ namespace TerraBlind
                 if (eligible && miningTool.HasValue)
                     eligible = !Predicates.IsAnyLiquid(x, y) && !Predicates.IsAnyLiquid(x, y - 1)
                         && !Predicates.IsAnyLiquid(x, y - 2);
-                return terrainCosts[cell] = eligible ? PrepareStepCost(x, y, miningTool.GetValueOrDefault()) : (Impassable, 0, 0);
+                return terrainCosts[cell] = eligible ? PrepareStepCost(x, y, miningTool.GetValueOrDefault()) : new StepPrice(Impassable);
             }
-            bool Passable((int fixedCost, int digFrames, int extraDigFrames) terrain)
+            bool Passable(StepPrice terrain)
                 => terrain.fixedCost < 0 && (miningTool.HasValue || terrain.digFrames == 0);
             for (int i = 0; i < spine.Count; i++)
                 if (Passable(Terrain(spine[i])) && costs.TryAdd(spine[i], (i, 0))) queue.Enqueue(spine[i], 0);
@@ -767,22 +766,27 @@ namespace TerraBlind
             return (power, swingFrames);
         }
 
-        static (int fixedCost, int digFrames, int extraDigFrames) PrepareStepCost(
+        readonly record struct StepPrice(int fixedCost, int digFrames = 0, int top = 0, int bottom = 0)
+        {
+            public int Mining(bool horizontal, bool up) => horizontal ? digFrames : up ? top : bottom;
+        }
+
+        static StepPrice PrepareStepCost(
             int cx, int cy, (int power, float swingFrames) miningTool, System.Func<int, int, int> mineFrames = null,
             AgentControlPolicy control = null)
         {
             for (int row = 0; row < 3; row++)
             {
-                if (control.ForbiddenAt(ControlBehavior.Navigation, cx, cy - row)) return (Impassable, 0, 0);
+                if (control.ForbiddenAt(ControlBehavior.Navigation, cx, cy - row)) return new(Impassable);
                 if (control.ForbiddenAt(ControlBehavior.Mining, cx, cy - row)
-                    && SolidAnyShape(cx, cy - row)) return (Impassable, 0, 0);
+                    && SolidAnyShape(cx, cy - row)) return new(Impassable);
             control ??= AgentTools.Control;
             }
             // 岩浆=重开,所以是【真禁行】不是"贵"。以前记的是有限高价,绕路一贵线就直接从岩浆里穿过去。
             // 而且人有 3 格高:只看脚下那格,贴着岩浆面走(头胸泡在里面)照样算干燥。
             for (int r = 0; r < 3; r++)
             for (int dx = -1; dx <= 1; dx++)
-                if (IsLava(cx + dx, cy - r)) return (Impassable, 0, 0);
+                if (IsLava(cx + dx, cy - r)) return new(Impassable);
             // 压力板踩下去就触发,有的连着岩浆陷阱。能绕就绕,绕不开也别当免费。
             for (int r = 0; r < 3; r++)
             {
@@ -790,7 +794,7 @@ namespace TerraBlind
                 if (py2 < 0 || py2 >= Main.maxTilesY || cx < 0 || cx >= Main.maxTilesX) continue;
                 var pt = Main.tile[cx, py2];
                 if (pt.HasTile && (pt.TileType == TileID.PressurePlates || pt.TileType == TileID.WeightedPressurePlate))
-                    return (PlateCost, 0, 0);
+                    return new(PlateCost);
             }
             // 人 3 行高,只看脚下会把烟囱当免费爬。斜砖只在脚那行豁免(胸口一块斜砖就卡住);
             // 上锁的门另判:MineableWith 说能挖,可神庙门没钥匙砸不开
@@ -798,12 +802,12 @@ namespace TerraBlind
             {
                 int dy2 = cy - r;
                 if (dy2 < 0 || dy2 >= Main.maxTilesY || cx < 0 || cx >= Main.maxTilesX) continue;
-                if (WorldGen.IsLockedDoor(cx, dy2)) return (Impassable, 0, 0);
+                if (WorldGen.IsLockedDoor(cx, dy2)) return new(Impassable);
             }
 
             // 数出到底要挖几格,不只是"要不要挖":身体 3 行高,横着进一格得挖 1~3 格,价钱差 3 倍。
             // 一律按一格收费的话,一层薄壳和三层实心同价,场就分不出该从哪儿破。
-            int digFrames = 0;
+            int digFrames = 0, top = 0, bottom = 0;
             int height = PartialFooting(cx, cy) ? 4 : 3;
             for (int r = 0; r < height; r++)
             {
@@ -811,21 +815,25 @@ namespace TerraBlind
                 if (!solid) continue;
                 int frames = mineFrames?.Invoke(cx, cy - r)
                     ?? DigTable.NominalMineFrames(cx, cy - r, miningTool.power, miningTool.swingFrames);
-                if (frames >= DigTable.Unmineable) return (Impassable, 0, 0);
+                if (frames >= DigTable.Unmineable) return new(Impassable);
+                if (r >= 2) top += frames;
+                if (r == 0) bottom = frames;
                 digFrames += frames;
             }
             if (digFrames > 0 || !ColumnOpen(cx - 1, cy) && !ColumnOpen(cx + 1, cy))
             {
-                int sideFrames = System.Math.Min(ColumnMiningFrames(cx - 1, cy, miningTool, mineFrames, control),
-                    ColumnMiningFrames(cx + 1, cy, miningTool, mineFrames, control));
-                if (digFrames > 0) return (-1, digFrames, sideFrames);
-                if (sideFrames < DigTable.Unmineable) return (-1, sideFrames, 0);
-                if (!CellKind.Stands(cx, cy)) return (Impassable, 0, 0);
+                var left = ColumnMiningFrames(cx - 1, cy, miningTool, mineFrames, control);
+                var right = ColumnMiningFrames(cx + 1, cy, miningTool, mineFrames, control);
+                var side = left.total <= right.total ? left : right;
+                if (side.total < DigTable.Unmineable)
+                    return new(-1, digFrames > 0 ? digFrames : side.total, top + side.top, bottom + side.bottom);
+                if (digFrames > 0) return new(-1, digFrames, DigTable.Unmineable, DigTable.Unmineable);
+                if (!CellKind.Stands(cx, cy)) return new(Impassable);
             }
-            return (-1, 0, 0);
+            return new(-1);
         }
 
-        static int StepCost(int cx, int cy, int nx, int ny, (int fixedCost, int digFrames, int extraDigFrames) cellCost, Cell? cellKind = null)
+        static int StepCost(int cx, int cy, int nx, int ny, StepPrice cellCost, Cell? cellKind = null)
         {
             if (cellCost.fixedCost >= 0) return cellCost.fixedCost;
             bool horizontal = cx != nx;
@@ -833,11 +841,11 @@ namespace TerraBlind
             if (wall)
             {
                 if (cy <= ny && NavigationHazards.ReleasesFallingBlock(cx, cy - (PartialFooting(cx, cy) ? 3 : 2))) return Impassable;
-                if (!horizontal && cellCost.extraDigFrames >= DigTable.Unmineable) return Impassable;
+                int mining = cellCost.Mining(horizontal, cy < ny);
+                if (mining >= DigTable.Unmineable) return Impassable;
                 if (cy < ny && NavigationHazards.ReleasesFallingBlock(cx - 1, cy - 2)
                     && NavigationHazards.ReleasesFallingBlock(cx + 1, cy - 2)) return Impassable;
-                return cellCost.digFrames + (horizontal ? 0 : cellCost.extraDigFrames + (cy < ny ? DigUpLift : 0))
-                    + MediumExtra(cx, cy);
+                return mining + (horizontal ? 0 : cy < ny ? DigUpLift : MoveDown) + MediumExtra(cx, cy);
             }
             if (VanillaNavBridge.Enabled)
                 return (horizontal ? MoveSide : cy > ny ? MoveDown : MoveUp) + MediumExtra(cx, cy);
@@ -932,21 +940,23 @@ namespace TerraBlind
         static bool ColumnOpen(int c, int cy)
             => !PathPlanner.IsBlockPublic(c, cy) && !SolidAnyShape(c, cy - 1) && !SolidAnyShape(c, cy - 2);
 
-        static int ColumnMiningFrames(int c, int cy, (int power, float swingFrames) miningTool,
+        static (int total, int top, int bottom) ColumnMiningFrames(int c, int cy, (int power, float swingFrames) miningTool,
             System.Func<int, int, int> mineFrames, AgentControlPolicy control)
         {
-            int total = 0;
+            int total = 0, top = 0, bottom = 0;
             for (int r = 0; r < 3; r++)
             {
                 int y = cy - r;
                 if (!SolidAnyShape(c, y)) continue;
-                if (control.ForbiddenAt(ControlBehavior.Mining, c, y)) return DigTable.Unmineable;
+                if (control.ForbiddenAt(ControlBehavior.Mining, c, y)) return (DigTable.Unmineable, 0, 0);
                 int frames = mineFrames?.Invoke(c, y)
                     ?? DigTable.NominalMineFrames(c, y, miningTool.power, miningTool.swingFrames);
-                if (frames >= DigTable.Unmineable) return DigTable.Unmineable;
+                if (frames >= DigTable.Unmineable) return (DigTable.Unmineable, 0, 0);
+                if (r == 2) top = frames;
+                if (r == 0) bottom = frames;
                 total += frames;
             }
-            return total;
+            return (total, top, bottom);
         }
 
         // solid of ANY shape (full, slope, half-brick), what the body envelope collides with above the feet row
