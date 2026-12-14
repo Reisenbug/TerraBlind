@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -107,6 +108,7 @@ internal static class LegacyMovementLookahead
         intentRevision = AgentNavigationIntent.RevisionFor(goalX, goalY);
         if (intentRevision != 0) return;
         context = VanillaFrame.Capture(player, area, true);
+        long captured = Stopwatch.GetTimestamp();
         var guidance = new List<int>();
         for (int x = area.Left; x < area.Right; x++)
         for (int y = area.Top; y < area.Bottom; y++)
@@ -129,6 +131,7 @@ internal static class LegacyMovementLookahead
         var request = new JsonObject { ["command"] = "plan", ["snapshot"] = context,
             ["prefix"] = prefix, ["x"] = goal.X, ["y"] = goal.Y,
             ["guidance"] = VanillaFrame.PackInts(guidance.ToArray()), ["terminal"] = false };
+        long routed = Stopwatch.GetTimestamp();
         float remainingX = goal.X - frames[^1].Px;
         if (spliceFrame == 0 && player.dashType > 0 && player.dashDelay >= 0 && player.dashDelay < frames.Count
             && Math.Sign(remainingX) == Math.Sign(frames[^1].Vx)
@@ -145,10 +148,14 @@ internal static class LegacyMovementLookahead
             request["continuation"] = run;
             request["recover"] = true;
         }
+        long prepared = Stopwatch.GetTimestamp();
         cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         pending = VanillaNavigationDemo.Instance.Observe(request, cancellation.Token, waitForSlot: false);
         if (dashType != 0 || spliceFrame > 0) current.RequireFrameReplay = true;
-        DiagLog.Write($"[recede-lookahead-start] prefix={prefixLength} segment={frames.Count} capture_ms={System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}");
+        long dispatched = Stopwatch.GetTimestamp();
+        if (Environment.GetEnvironmentVariable("TB_NAV_PROFILE") == "1")
+            DiagLog.Write($"[lookahead-work] tiles={area.Width * area.Height} costs={guidance.Count / 3} snapshot_ms={Stopwatch.GetElapsedTime(started, captured).TotalMilliseconds:0.###} route_ms={Stopwatch.GetElapsedTime(captured, routed).TotalMilliseconds:0.###} controls_ms={Stopwatch.GetElapsedTime(routed, prepared).TotalMilliseconds:0.###} submit_ms={Stopwatch.GetElapsedTime(prepared, dispatched).TotalMilliseconds:0.###}");
+        DiagLog.Write($"[recede-lookahead-start] prefix={prefixLength} segment={frames.Count} capture_ms={Stopwatch.GetElapsedTime(started, dispatched).TotalMilliseconds:0.###}");
     }
 
     static JsonArray RunToStop(Player player, PhysicsSimulator.ControlInput start, Vector2 goal)
