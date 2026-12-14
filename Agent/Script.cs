@@ -147,6 +147,7 @@ public static class AgentScript
         Action retired;
         public bool Active { get; private set; } = true;
         public bool Handling { get; set; }
+        internal bool MeasuringMotion { get; set; }
         internal string Kind { get; private set; }
         internal string ExecutionTool { get; private set; }
         internal volatile bool NavigationConditionMet;
@@ -800,6 +801,7 @@ public static class AgentScript
                     inputEffects |= AgentControlSession.ActionTool(name) || controlOperation == "claim";
                     inTool = true;
                     (reactions.Handling ? handlerProgress : progress)?.StartCall(name, args);
+                    reactions.MeasuringMotion = movementOnly && name == "act";
                     string result = reactions.Await(execute(name, args, budget.Token));
                     (reactions.Handling ? handlerProgress : progress)?.Record(name, args, result);
                     inTool = false;
@@ -810,6 +812,16 @@ public static class AgentScript
                         inputEffects = true;
                     if (toolResult != null)
                     {
+                        if (movementOnly && name == "act" && toolResult["outcome"]?.ToString() == "done"
+                            && toolResult["motion_delta"] is JsonObject delta
+                            && (delta["dx"].GetValue<double>() != 0 || delta["dy"].GetValue<double>() != 0))
+                        {
+                            foreach (var call in skillCalls.Where(call => call["status"]?.ToString() == "running"
+                                && call["reaction"].GetValue<bool>() == handling && call["motion_replay"] != null
+                                && call["input"] is JsonObject))
+                                call["motion"] = new JsonObject { ["args"] = call["input"].DeepClone(),
+                                    ["dx"] = delta["dx"].DeepClone(), ["dy"] = delta["dy"].DeepClone() };
+                        }
                         if (name == "interact" && args["track_mode"]?.ToString() == "boost"
                             && toolResult["outcome"]?.ToString() == "rail_boost_observed"
                             && toolResult["verified"]?.GetValue<bool>() == true)
@@ -912,6 +924,7 @@ public static class AgentScript
                         ["started_ms"] = clock.ElapsedMilliseconds, ["tool_calls_before"] = calls };
                     if (motionHash.Length > 0 && record["source_sha256"].ToString() != motionHash)
                         throw new ArgumentException("Travel skill source changed.");
+                    if (motionHash.Length > 0) record["motion_replay"] = true;
                     if (input.Length != 0) record["input"] = JsonNode.Parse(input);
                     else record["input_omitted_chars"] = inputSize;
                     skillCalls.Add(record);
@@ -1083,7 +1096,7 @@ public static class AgentScript
                                 if (value && typeof value === 'object') {
                                     for (const field of ['status','reason','error','outcome'])
                                         if (Object.hasOwn(value, field) && typeof value[field] === 'string') facts[field] = value[field].slice(0,192);
-                                    for (const field of ['ok','progress'])
+                                    for (const field of ['ok','progress','done'])
                                         if (Object.hasOwn(value, field) && typeof value[field] === 'boolean') facts[field] = value[field];
                                 }
                                 exitSkill(index, stringify(facts));

@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace TerraBlind;
@@ -78,9 +79,9 @@ public sealed class ScriptLibrary
             let lastMove=null,reviewed=null;
             const considerMove=(teammate,direction)=>{
               const criteria={follow:'Stay on the current route.'}, options={};
-              for(const m of moves){
-                if(Math.sign(m.motion.dx)!==direction)continue;
-                const id='move_'+Object.keys(options).length;
+              for(const [i,m] of moves.entries()){
+                if(!m||Math.sign(m.motion.dx)!==direction)continue;
+                const id='move_'+i;
                 options[id]=m;
                 criteria[id]=m.name+' '+m.usage+' '+JSON.stringify(m.motion);
               }
@@ -108,8 +109,9 @@ public sealed class ScriptLibrary
               if(before.teammate?.id!==teammate.id||before.teammate.within_follow_range
                   ||Math.sign(before.teammate.dx)!==direction||before.player.dead)return;
               const {act,value}=skill(m.name,m.revision,m.motion.args,m.name,m.hash);
-              const dx=tool('get_state',{fields:['player']}).player.pos.x-before.player.pos.x;
+              const dx=act?.motion_delta?.dx??0;
               const applied=act?.outcome==='done'&&Math.sign(dx)===direction&&value?.ok!==false&&value?.done!==false&&!value?.error;
+              if(!applied)moves[moves.indexOf(m)]=null;
               print({decision:'follow_motion',request:lastMove,skill:m.name,dx,applied,
                 outcome:act?.outcome??act?.error??value?.error??'not_started'});
             };
@@ -2478,7 +2480,7 @@ public sealed class ScriptLibrary
                         if (stats["recent"] is JsonArray { Count: > 0 } recent)
                         {
                             var last = recent[^1];
-                            if (includeMoves && last["motion"] != null)
+                            if (includeMoves && (stats["motions"] is JsonArray { Count: > 0 } || last["motion"] != null))
                             {
                                 row["motions"] = stats["motions"]?.DeepClone() ?? RecentMotions(recent);
                                 row["hash"] = hash;
@@ -2538,6 +2540,11 @@ public sealed class ScriptLibrary
         return moves;
     }
 
+    internal static bool SuccessfulCall(JsonObject call) => call["status"]?.ToString() == "returned"
+        && call["last_failure"] == null && call["result"]?["error"] == null
+        && call["result"]?["ok"]?.GetValue<bool>() != false && call["result"]?["done"]?.GetValue<bool>() != false
+        && call["result"]?["status"]?.ToString() is not ("failed" or "needs_review");
+
     public void RecordCalls(JsonArray calls, string world)
     {
         lock (gate)
@@ -2576,19 +2583,29 @@ public sealed class ScriptLibrary
                         version["calls_with_tool_failure"] = version["calls_with_tool_failure"].GetValue<int>() + 1;
                     version["total_elapsed_ms"] = version["total_elapsed_ms"].GetValue<long>() + call["elapsed_ms"].GetValue<long>();
                     var sample = new JsonObject { ["utc"] = DateTime.UtcNow.ToString("O"), ["world"] = world };
-                    foreach (string field in new[] { "status", "elapsed_ms", "tool_calls", "result", "last_failure", "motion" })
+                    foreach (string field in new[] { "status", "elapsed_ms", "tool_calls", "result", "last_failure" })
                         if (call[field] != null) sample[field] = call[field].DeepClone();
                     var recent = version["recent"].AsArray();
-                    if (sample["motion"] is JsonObject motion)
+                    bool replay = call["motion_replay"] != null;
+                    bool success = SuccessfulCall(call.AsObject());
+                    if (call["motion"] != null || replay || !success || version["motions"] == null && recent.LastOrDefault()?["motion"] != null)
                     {
                         var moves = version["motions"]?.AsArray() ?? RecentMotions(recent);
-                        var previous = moves.FirstOrDefault(m => JsonNode.DeepEquals(m["args"], motion["args"]));
+                        var args = call["motion"]?["args"] ?? (replay || !success ? call["input"] : null);
+                        var previous = moves.FirstOrDefault(m => JsonNode.DeepEquals(m["args"], args));
+                        if (args == null && !success) moves.Clear();
                         if (previous != null) moves.Remove(previous);
-                        moves.Insert(0, motion.DeepClone());
-                        if (moves.Count > 4) moves.RemoveAt(4);
-                        version["motions"] = moves;
+                        static int Direction(JsonNode m) => Math.Sign(m["dx"].Deserialize<double>());
+                        if (success && call["motion"] is JsonObject motion
+                            && (!replay || previous != null && Direction(previous) == Direction(motion)))
+                        {
+                            sample["motion"] = motion.DeepClone();
+                            moves.Insert(0, motion.DeepClone());
+                            if (moves.Count > 4) moves.RemoveAt(4);
+                        }
+                        if (moves.Count > 0) version["motions"] = moves;
+                        else version.Remove("motions");
                     }
-                    else version.Remove("motions");
                     recent.Add(sample);
                     while (recent.Count > 4) recent.RemoveAt(0);
                 }

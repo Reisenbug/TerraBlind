@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using TerraBlind;
 
@@ -11,6 +12,7 @@ static class ControlTests
     public static void Run()
     {
         ActorStateSurvivesParallelContinuations().GetAwaiter().GetResult();
+        FollowSkillEvidence().GetAwaiter().GetResult();
         var parallel = new AgentControlSession(new AgentControlPolicy());
         Check(parallel.Begin("nav_to", null, out long navTicket) == null, "navigation session failed");
         Check(parallel.Begin("fight", null, out long attackTicket) == null, "attack reserved navigation channel");
@@ -193,6 +195,69 @@ static class ControlTests
             "the displayed dodge boundary also blocked a return route");
         policy.Release(dodgeOnly);
         Console.WriteLine("PASS: rejected excavation remains forbidden after handback while other terrain actions remain available");
+    }
+
+    static async Task FollowSkillEvidence()
+    {
+        var directory = System.IO.Directory.CreateTempSubdirectory("tb-follow-evidence-");
+        try
+        {
+            const string code = "tool('act',{steps:[{keys:[input.key],until:{frames:10}}]});return {ok:true};";
+            var library = new ScriptLibrary(directory.FullName);
+            library.Save("slide", code, 0, usage: "close a gap");
+            string hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(code)));
+            void Learn(int dx) => library.RecordCalls(new JsonArray(new JsonObject
+            {
+                ["name"] = "slide", ["revision"] = 1, ["source_sha256"] = hash, ["elapsed_ms"] = 1L,
+                ["status"] = "returned", ["motion"] = new JsonObject { ["dx"] = dx, ["dy"] = 0,
+                    ["args"] = new JsonObject { ["key"] = dx > 0 ? "right" : "left" } }
+            }), "training");
+            Learn(-20);
+            async Task Follow(string receipt, bool success)
+            {
+                var current = new ScriptLibrary(directory.FullName);
+                var source = "skill('learned_follow_travel',0,{instruction:'follow',skills:"
+                    + current.LearnedFollowSkills().ToJsonString() + "});return tool('nav_to',{});";
+                int uses = 0, requests = 0;
+                var report = await AgentScript.Run(source, 5, (_, _) => { }, async (name, args, token) =>
+                {
+                    var scope = AgentScript.CurrentReactions.Value;
+                    switch (name)
+                    {
+                        case "nav_to":
+                            var tick = JsonNode.Parse("""{"kind":"tick","execution":{"tool":"nav_to","args":{"follow_teammate":true}}}""").AsObject();
+                            await scope.Dispatch(tick, token);
+                            if (!success) await scope.Dispatch(tick, token);
+                            return """{"done":true}""";
+                        case "get_state": return """{"player":{"dead":false},"teammate":{"dx":400,"id":1}}""";
+                        case "combat_assess": return """{"player":{"hp":100},"terrain":{"trap_tiles":[],"contact_damage_tiles":[],"unstable_tiles":[]},"targets":[],"projectiles":[]}""";
+                        case "jev_judge":
+                            requests++;
+                            return """{"status":"ready","request_id":1,"result":{"answers":{"movement":{"choice":"move_0"}}}}""";
+                        case "act":
+                            Check(scope.MeasuringMotion && args["steps"][0]["keys"][0].ToString() == "right", "unmeasured follow replay");
+                            uses++;
+                            return receipt;
+                        default: throw new Exception(name);
+                    }
+                }, _ => Task.CompletedTask, default, programs: current.Callable(),
+                    onResult: result => current.RecordCalls(result["skill_calls"].AsArray(), "follow"));
+                Check(report["ok"].GetValue<bool>() && uses == 1 && requests == 1, "follow skill dispatch failed: " + report);
+                var reload = new ScriptLibrary(directory.FullName);
+                var expected = success ? new[] { 34, -20 } : new[] { -20 };
+                Check(reload.LearnedFollowSkills().Select(s => s["motion"]["dx"].GetValue<int>()).SequenceEqual(expected)
+                    && reload.SavedIndex(true).Single()["motions"].AsArray().Select(m => m["dx"].GetValue<int>()).SequenceEqual(expected),
+                    "follow and quick movement diverged after replay: " + report);
+            }
+            Learn(22);
+            for (int i = 0; i < 2; i++) await Follow("""{"outcome":"done","motion_delta":{"dx":34,"dy":0}}""", true);
+            await Follow("""{"outcome":"done","motion_delta":{"dx":-3,"dy":0}}""", false);
+            Learn(22);
+            await Follow("""{"outcome":"done"}""", false);
+            Learn(22);
+            await Follow("""{"outcome":"no_progress"}""", false);
+        }
+        finally { directory.Delete(recursive: true); }
     }
 
     static async Task ActorStateSurvivesParallelContinuations()
