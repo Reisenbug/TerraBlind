@@ -4532,6 +4532,7 @@ static class ScriptTests
             Task<string> CrystalTool(string name, JsonObject args, CancellationToken token)
             {
                 if (name == "get_state") return Task.FromResult(new JsonObject { ["permanent_max_health"] = health,
+                    ["depth"] = new JsonObject { ["underground"] = false, ["cavern"] = false, ["underworld"] = false },
                     ["player"] = new JsonObject { ["pos"] = new JsonObject { ["x"] = 160, ["y"] = 320 } },
                     ["inventory_slots"] = new JsonArray(new JsonObject { ["type"] = 29, ["stack"] = crystals, ["slot"] = 7 }) }.ToJsonString());
                 if (name == "use_item")
@@ -4612,14 +4613,14 @@ static class ScriptTests
                 bool prefetched = false;
                 bool localCave = strategy == "cave";
                 bool auto = strategy == "auto";
-                string source = strategy == "main" ? ",gather_args:{targets:[{item_type:29,count:1,tile_names:['LifeCrystal']}]}" : "";
+                string source = strategy == "main" ? ",gather_args:{natural_crystal_routes:true,targets:[{item_type:29,count:1,tile_names:['LifeCrystal']}]}" : "";
                 string biome = auto ? "auto" : "jungle";
                 var caveCode = "return skill('use_life_crystals',1,{target_health:240,route_biome:'" + biome + "'" + source + "},'health');";
                 var caveCrystal = await AgentScript.Run(caveCode, 30, (_, _) => { }, (name, args, token) =>
                 {
-                    if (name == "gather") Check(args["natural_crystal_routes"]?.GetValue<bool>() == true
+                    if (name == "gather") Check(args["natural_crystal_routes"]?.GetValue<bool>() == (health == 200 || strategy == "main")
                         && args["targets"][0]["tile_names"][0]?.ToString() == "Heart",
-                        "cave collection must use the unambiguous Heart tile and avoid a long dry tunnel");
+                        "cave collection must expand underground unless the caller explicitly requires natural routes");
                     if (name == "early_descent")
                     {
                         Check(prefetched || auto, "local cave survey did not start alongside the long route search");
@@ -4675,6 +4676,7 @@ static class ScriptTests
                     if (name == "get_state" && health == 220)
                     {
                         return Task.FromResult(new JsonObject { ["permanent_max_health"] = health,
+                            ["depth"] = new JsonObject { ["underground"] = false, ["cavern"] = true, ["underworld"] = false },
                             ["player"] = new JsonObject { ["pos"] = new JsonObject { ["x"] = 160, ["y"] = 1440 } },
                             ["inventory_slots"] = new JsonArray(new JsonObject { ["type"] = 29, ["stack"] = crystals, ["slot"] = 7 }) }.ToJsonString());
                     }
