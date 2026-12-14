@@ -465,6 +465,7 @@ public static class AgentScript
         programs["parameters"]["properties"]["revision"] = new JsonObject { ["type"] = "integer", ["minimum"] = 0,
             ["description"] = "get读取指定版本，省略则读当前版。restore指定要恢复的已保存版本（>=1）。" };
         programs["description"] = programs["description"].ToString()
+            + "技能code是function(input)的函数体。调用者局部变量（如on回调的event）不可见，所需参数从input读取。"
             + "list包含内置技能模板(template:true,revision:0)和已保存技能；callable:true可直接skill(name,revision,input)调用。get读取源码，可按任务修改并save为新修订；其余模板填写config后保存调用。模板标识不代表实机验收。task_reactions注册沿途采集、背包和默认自保；gather_route按已查证路点续采；use_life_crystals验证永久生命增长；craft_batch按目标库存连续制作，可使用已知station或在材料、条件齐备时查找附近所需制作站；combat_approach选择有射界的实际站位。"
             + "list的archived_revisions给出可查旧源码，get指定revision读取。restore用revision和expected_revision恢复旧源码为新修订，返回恢复来源；再用新版本执行并核对现场效果。example返回可编辑JS示例，name为空列出名称；采集分散资源时先让gather_observe比较可达路线并让gather选择来源。find_tiles的dist用于定位。只有明确指定某个方块或已确认该处路线好走才锁定source_area。探索途中连续采生命水晶并使用时，给use_life_crystals传target_health和route_biome:'auto'，有明确地点要求时改为指定群系。只传target_health仅食用背包内已有水晶。默认采原版普通水晶 Heart，找不到就沿主洞继续移动。inventory_full时按本任务库存策略腾位，再重试。sample_tile_variants演示按现场变体试采、保存所得及同句柄恢复。";
         var events = tools.First(t => t["function"]?["name"]?.ToString() == "script_events")["function"];
@@ -994,12 +995,13 @@ public static class AgentScript
                             const result = event.result ?? {};
                             const nested = result.last_result?.result?.navigation ?? result.navigation;
                             const nav = nested ?? result;
+                            const failedArrival = nav.done === false && nav.arrival?.target && nav.arrival.check;
                             if (nav.done === true || nav.condition_met === true
-                                || !nested && event.tool !== 'nav_to' && !['navigation_near_trap','navigation_contact_escape'].includes(nav.error))
+                                || !nested && !failedArrival && event.tool !== 'nav_to' && !['navigation_near_trap','navigation_contact_escape'].includes(nav.error))
                                 return null;
                             const destination = event.tool === 'nav_to' ? {...event.args} : {};
                             if (nav.arrival?.target)
-                                Object.assign(destination, nav.arrival.target, {mode: nav.arrival.mode ?? destination.mode});
+                                Object.assign(destination, nav.arrival.target, {mode: nav.arrival.mode === 'reach' ? 'interact' : nav.arrival.mode ?? destination.mode});
                             return {error:nav.error ?? nav.outcome, destination, tool:event.tool, navigation:nav,
                                 tile:nav.contact_escape?.predicted_tile, traps:nav.trap_tiles};
                         };

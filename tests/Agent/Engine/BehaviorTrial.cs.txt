@@ -440,7 +440,7 @@ public sealed partial class BehaviorTrial : ModSystem
         : Environment.GetEnvironmentVariable("TB_OPPORTUNITY_AGENT_LIVE") == "1"
             || Environment.GetEnvironmentVariable("TB_SOURCE_KNOWLEDGE_AGENT") == "1" ? 9600 : 7200;
     const int ReviewExecutionFrames = (45 + 20 + 20 + 5) * 60;
-    async Task<JsonObject> Review(JsonObject wake, bool materials = false, CodexAgent session = null, string reportName = "behavior-review")
+    async Task<JsonObject> Review(JsonObject wake, bool materials = false, CodexAgent session = null, string reportName = "behavior-review", bool navigation = false)
     {
         if (!ModLoader.TryGetMod("TerraBlind", out var mod)) throw new Exception("production mod missing");
         var schemas = JsonNode.Parse(Encoding.UTF8.GetString(mod.GetFileBytes("Agent/Tools.json"))).AsArray();
@@ -459,7 +459,14 @@ public sealed partial class BehaviorTrial : ModSystem
         using var ownedAgent = session == null ? new CodexAgent() : null;
         var agent = session ?? ownedAgent;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(materials ? 45 : 90));
-        string request = materials
+        string request = navigation
+            ? "Inspect this actual failure and save a reusable revision of recover_navigation with script_program. "
+                + "Read the built-in contract. The caller already passes the parsed failure as input. "
+                + "Repair the observed failure class. Merely delegating it back to the failing revision cannot solve it. "
+                + "Preserve existing handling for unrelated cases. Never hardcode coordinates or change permissions. "
+                + "Diagnose and perform a bounded recovery, returning retry:true only after verifying that the original tool can now retry. "
+                + "The host will reload your code and test it independently. Evidence:\n"
+            : materials
             ? "Inspect the failed material collection and save a JavaScript continuation named material_recovery. Do not execute it during this review. "
                 + "Goal: preserve completed opportunistic chest/crystal collection and continue obtaining the recipe materials for Thorn Chakram. "
                 + "Use current evidence to choose the next concrete recovery action; retain existing gather/navigation handles and progress. "
@@ -530,7 +537,7 @@ public sealed partial class BehaviorTrial : ModSystem
         { ["model"] = "gpt-6-luna", ["calls"] = calls, ["tool_calls"] = reviewCalls,
             ["replies"] = replies, ["usage"] = agent.TokenUsage }.ToJsonString());
         }
-        return await Call("script_program", new JsonObject { ["operation"] = "get", ["name"] = materials ? "material_recovery" : "combat_loot_return" });
+        return await Call("script_program", new JsonObject { ["operation"] = "get", ["name"] = navigation ? "recover_navigation" : materials ? "material_recovery" : "combat_loot_return" });
     }
     volatile bool descentProfileReady;
 
@@ -10745,6 +10752,8 @@ public sealed partial class BehaviorTrial : ModSystem
 
     async Task NaturalOpportunities()
     {
+        string learning = Environment.GetEnvironmentVariable("TB_LEARN_ROUTE");
+        int skip = int.TryParse(Environment.GetEnvironmentVariable("TB_LEARN_ROUTE_SKIP"), out var count) ? count : 0;
         int chestX = 0, chestY = 0, heartX = 0, heartY = 0, lootType = 0, goalX = 0, goalY = 0;
         await OnMain(() =>
         {
@@ -10822,6 +10831,7 @@ public sealed partial class BehaviorTrial : ModSystem
                         heartX = x; heartY = y; goalX = goal.Value.X; goalY = goal.Value.Y - 1; found = true;
                     }
                 if (!found) continue;
+                if (learning != null && (goalY - chest.y < 12 || skip-- > 0)) continue;
                 chestX = chest.x; chestY = chest.y; lootType = chest.item.First(i => !i.IsAir && i.type != ItemID.Wood).type;
                 originX = start.Value.X; floor = start.Value.Y;
                 break;
@@ -10837,6 +10847,52 @@ public sealed partial class BehaviorTrial : ModSystem
             Console.WriteLine($"OPPORTUNITY_NATURAL start={originX},{floor} chest={chestX},{chestY} heart={heartX},{heartY} goal={goalX},{goalY} loot={lootType} fixture_tile_edits=0");
             return true;
         });
+        if (learning != null)
+        {
+            int before = await OnMain(() =>
+            {
+                PathVisSystem.Enabled = PathVisSystem.ShowPlanner = true;
+                var p = Main.LocalPlayer;
+                p.position = new Vector2(goalX * 16, (goalY + 1) * 16 - p.height);
+                p.fallStart = p.fallStart2 = (int)p.position.Y / 16;
+                return p.CountItem(lootType);
+            });
+            var policy = await Call("task_policy", new JsonObject { ["operation"] = "set", ["expected_revision"] = 0,
+                ["code"] = "skill('safety_reactions',0,{});" });
+            var args = new JsonObject { ["x"] = chestX, ["y"] = chestY, ["passing"] = true };
+            Task<JsonObject> Attempt() => Call("run_script", new JsonObject
+                { ["code"] = "return tool('collect_treasure'," + args.ToJsonString() + ");", ["event_delivery"] = "script" });
+            var initial = await Attempt();
+            var failure = initial["value"] as JsonObject ?? initial;
+            if (failure["arrival"] == null || failure["done"]?.GetValue<bool>() != false)
+                throw new Exception("expected a real failed approach: " + initial);
+            var evidence = new JsonObject { ["tool"] = "collect_treasure", ["args"] = args, ["result"] = failure.DeepClone() };
+            using var author = learning == "author" ? new CodexAgent() : null;
+            for (int round = 1; round <= (author == null ? 1 : 3); round++)
+            {
+                if (author != null)
+                    await Review(evidence, session: author, reportName: $"route-review-{round}", navigation: true);
+                else
+                    await Call("script_program", new JsonObject { ["operation"] = "save", ["name"] = "recover_navigation",
+                        ["expected_revision"] = 0, ["code"] = JsonNode.Parse(File.ReadAllText(learning))["code"].DeepClone() });
+                policy = await Call("task_policy", new JsonObject { ["operation"] = "reload",
+                    ["expected_revision"] = policy["revision"].DeepClone() });
+                if (policy["loaded_skill_revisions"]?["recover_navigation"] == null || policy["unchanged"] != null)
+                    throw new Exception("no new recovery skill was loaded");
+                var repaired = await Attempt();
+                int delta = await OnMain(() => Main.LocalPlayer.CountItem(lootType) - before);
+                if (repaired["value"]?["task_policy_recovery"]?.GetValue<bool>() == true
+                    && repaired["value"]?["new_chest_loot_verified"]?.GetValue<bool>() == true && delta > 0)
+                {
+                    Console.WriteLine($"ROUTE_LEARNING_PASS author={author != null} round={round} target={chestX},{chestY} delta={delta}");
+                    return;
+                }
+                if (delta > 0) throw new Exception("loot gained outside verified recovery");
+                evidence["failed_attempt"] = (repaired["value"] ?? repaired).DeepClone();
+                evidence["reaction"] = (await Call("task_policy", new JsonObject { ["operation"] = "get" }))["last_reaction"]?.DeepClone();
+            }
+            throw new Exception("no verified navigation recovery");
+        }
         if (Environment.GetEnvironmentVariable("TB_DAG_HANDOFF") == "1")
         {
             var timer = System.Diagnostics.Stopwatch.StartNew();

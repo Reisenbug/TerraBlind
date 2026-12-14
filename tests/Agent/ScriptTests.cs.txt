@@ -30,6 +30,18 @@ static class ScriptTests
 
     static async Task PassingChestDetour()
     {
+        var receipt = await AgentScript.Run("""
+            const event={tool:'collect_treasure',args:{x:1,y:2,passing:true},result:{done:false,error:'navigation_incomplete',
+              arrival:{mode:'reach',check:'interaction_reach',target:{x:7,y:20}}}};
+            const failure=navigation_failure(event);
+            return {failure,success:navigation_failure({...event,result:{...event.result,done:true}}),
+              unrelated:navigation_failure({...event,result:{error:'locked',done:false}})};
+            """, 5, (_, _) => { }, (_, _, _) => throw new Exception("classification should not call tools"),
+            _ => Task.CompletedTask, default);
+        var destination = receipt["value"]?["failure"]?["destination"];
+        Check(destination?["x"]?.GetValue<int>() == 7 && destination["mode"]?.ToString() == "interact"
+            && receipt["value"]["success"] == null && receipt["value"]["unrelated"] == null,
+            "navigation recovery lost an embedded arrival or classified a non-navigation error: " + receipt);
         var calls = new List<int>();
         var result = await AgentScript.Run("""
             const input={destination:{x:40,y:20},tried:{},
