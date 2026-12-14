@@ -822,15 +822,15 @@ public class NativeAgent : ModSystem
                     ["criteria"] = choices
                 }
             };
-            if (choices.ContainsKey("resume") || choices.ContainsKey("teleport_while_following"))
+            if (!race.GoalOpening)
             {
-                var compatible = new JsonObject { ["other"] = "No explicit request for any listed operation, or there are additional changes." };
-                foreach (string key in new[] { "resume", "teleport_while_following" })
+                var compatible = new JsonObject { ["other"] = "No matching immediate request, unclear roles, or additional requirements that prevent this action." };
+                foreach (string key in new[] { "resume", "teleport_while_following", "follow_player", "approach_player" })
                     if (choices[key] is { } option) compatible[key] = option.DeepClone();
-                questions["continuity"] = new JsonObject
+                if (compatible.Count > 1) questions["continuity"] = new JsonObject
                 {
                     ["type"] = "choice",
-                    ["instructions"] = "Does the latest message directly request one of these operations on the existing task? Consider ordinary conversational phrasing in any language. Exclude negations, hypotheticals and future plans.",
+                    ["instructions"] = "What coordination does the sender explicitly request now? Resolve who leads and who follows. If the human leads and asks the bot to stay with them, following applies even if already nearby. Exclude negations, hypotheticals and future plans. Do not infer a request from an invitation alone.",
                     ["criteria"] = compatible
                 };
             }
@@ -858,7 +858,7 @@ public class NativeAgent : ModSystem
             }, deadline.Token);
             choice = result["answers"]?["reaction"]?["choice"]?.ToString();
             if (choice == "agent" && result["answers"]?["continuity"]?["choice"]?.ToString() is { } compatibleChoice
-                && compatibleChoice is "resume" or "teleport_while_following" && choices.ContainsKey(compatibleChoice))
+                && questions["continuity"]?["criteria"]?[compatibleChoice] != null && compatibleChoice != "other")
             {
                 DiagLog.Write($"[agent-instruction-continuity] reaction=agent choice={compatibleChoice}");
                 choice = compatibleChoice;
