@@ -1,8 +1,10 @@
 using System;
+using System.Buffers;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -14,7 +16,8 @@ public sealed class VanillaWorkerConnection : IDisposable
     Process process;
     TcpClient client;
     StreamReader reader;
-    StreamWriter writer;
+    NetworkStream stream;
+    readonly ArrayBufferWriter<byte> outgoing = new();
     readonly SemaphoreSlim serial = new(1);
     readonly object scheduling = new();
     CancellationTokenSource lookahead;
@@ -77,8 +80,8 @@ public sealed class VanillaWorkerConnection : IDisposable
             await ready.Task.WaitAsync(TimeSpan.FromSeconds(90), cancellation);
             worker.client = new TcpClient { NoDelay = true };
             await worker.client.ConnectAsync(IPAddress.Loopback, port, cancellation);
-            worker.reader = new StreamReader(worker.client.GetStream());
-            worker.writer = new StreamWriter(worker.client.GetStream()) { AutoFlush = true };
+            worker.stream = worker.client.GetStream();
+            worker.reader = new StreamReader(worker.stream);
             lock (worker.lifetime) worker.StartupTiming["connected_ms"] = timer.Elapsed.TotalMilliseconds;
             return worker;
         }
@@ -88,7 +91,14 @@ public sealed class VanillaWorkerConnection : IDisposable
     async Task Write(JsonObject request)
     {
         await writes.WaitAsync();
-        try { await writer.WriteLineAsync(request.ToJsonString()); }
+        try
+        {
+            outgoing.ResetWrittenCount();
+            using (var json = new Utf8JsonWriter(outgoing)) request.WriteTo(json);
+            outgoing.GetSpan(1)[0] = (byte)'\n';
+            outgoing.Advance(1);
+            await stream.WriteAsync(outgoing.WrittenMemory);
+        }
         finally { writes.Release(); }
     }
 
