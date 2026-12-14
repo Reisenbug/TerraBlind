@@ -1131,19 +1131,35 @@ namespace TerraBlind
                 var (fcx, fcy) = StandCell(cur.Px, cur.Py);
                 int dropLc = (int)(cur.Px / 16f);
                 int dropRc = (int)((cur.Px + PhysicsSimulator.PlayerW - 1f) / 16f);
-                bool anyPlat = PathPlanner.PlatformPublic(dropLc, fcy + 1) || PathPlanner.PlatformPublic(dropRc, fcy + 1);
-                bool anySolid = DigSolid(dropLc, fcy + 1) || DigSolid(dropRc, fcy + 1);
-                bool plat = anyPlat && !anySolid;
-                // 只报脚下真有平台却不生成 drop 边的那种((1097,390) 那次)。plat=false 是理应不生成
-                // (踩实地/自由落体归 FreeFall),原来全打,40 条真问题被 17000 条噪音淹掉
-                if (anyPlat && anySolid) EventLog.W(Ev.Fail, $"DROP-NULL support plat={anyPlat} solid={anySolid} cols[{dropLc}..{dropRc}] row={fcy + 1}");
-                if (plat)
+                bool leftPlatform = PathPlanner.PlatformPublic(dropLc, fcy + 1);
+                bool rightPlatform = PathPlanner.PlatformPublic(dropRc, fcy + 1);
+                var release = cur;
+                List<PhysicsSimulator.ControlInput> approach = null;
+                bool canDrop = leftPlatform || rightPlatform;
+                if (canDrop && (DigSolid(dropLc, fcy + 1) || DigSolid(dropRc, fcy + 1)))
+                {
+                    canDrop = false;
+                    int side = leftPlatform ? -1 : 1;
+                    float center = (leftPlatform ? dropRc : dropLc + 1) * 16f - PhysicsSimulator.PlayerW / 2f;
+                    if (SimulateSegment(cur, side, 0, ph, landingPx: center, walkStopPx: center) is { } run
+                        && run.node.Grounded && run.node.Py == cur.Py)
+                    {
+                        int left = (int)(run.node.Px / 16f);
+                        int right = (int)((run.node.Px + PhysicsSimulator.PlayerW - 1f) / 16f);
+                        canDrop = !DigSolid(left, fcy + 1) && !DigSolid(right, fcy + 1)
+                            && (PathPlanner.PlatformPublic(left, fcy + 1) || PathPlanner.PlatformPublic(right, fcy + 1));
+                        release = run.node;
+                        approach = run.frames;
+                    }
+                }
+                if (canDrop)
                 {
                     // 人从平台上下来是按住 Down 加一个方向,一路滑到真正的地板,不是停在下面一格。
                     // 左/右/直三种都发,让 A* 挑那条顺着斜缝滑到底的。
                     foreach (int ddir in new[] { dirToGoal, -dirToGoal, 0 })
                     {
-                        var drop = Prof("drop", () => SimulateDrop(cur, ddir, ph));
+                        var drop = Prof("drop", () => SimulateDrop(release, ddir, ph));
+                        if (drop.HasValue && approach != null) drop.Value.frames.InsertRange(0, approach);
                         if (drop.HasValue)
                             yield return (drop.Value.node, drop.Value.frames, drop.Value.frames.Count, false, null);
                         else
