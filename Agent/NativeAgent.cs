@@ -481,9 +481,14 @@ public class NativeAgent : ModSystem
                             + " Do this immediately and let the agent handle additional explicitly requested, compatible work afterwards.";
                 }
                 bool following = IsFollowing(player);
+                SavedInstruction suspended = null;
+                if (choices.ContainsKey("resume") && HostedBot.Identity(player) is { } actorId
+                    && self.pausedHostedTasks.TryGetValue(actorId, out var savedTasks))
+                    savedTasks.TryPeek(out suspended);
                 var facts = new JsonObject
                 {
                     ["message"] = text, ["bot_status"] = HostedStatus(player),
+                    ["paused_instruction"] = suspended?.Following == true ? "Continuously follow the sender." : suspended?.Text,
                     ["current_instruction"] = following ? "Continuously follow the sender." : session.HasLiveInstruction ? session.hostedIntent : null,
                     ["current_motion"] = new JsonObject
                     {
@@ -817,6 +822,18 @@ public class NativeAgent : ModSystem
                     ["criteria"] = choices
                 }
             };
+            if (choices.ContainsKey("resume") || choices.ContainsKey("teleport_while_following"))
+            {
+                var compatible = new JsonObject { ["other"] = "No explicit request for any listed operation, or there are additional changes." };
+                foreach (string key in new[] { "resume", "teleport_while_following" })
+                    if (choices[key] is { } option) compatible[key] = option.DeepClone();
+                questions["continuity"] = new JsonObject
+                {
+                    ["type"] = "choice",
+                    ["instructions"] = "Does the latest message directly request one of these operations on the existing task? Consider ordinary conversational phrasing in any language. Exclude negations, hypotheticals and future plans.",
+                    ["criteria"] = compatible
+                };
+            }
             if (race.Descent != null && race.Approaches.Count > 0)
             {
                 var next = new JsonObject { ["agent"] = "No suitable destination. Let the planner decide." };
@@ -840,6 +857,12 @@ public class NativeAgent : ModSystem
                 ["state"] = facts, ["questions"] = questions
             }, deadline.Token);
             choice = result["answers"]?["reaction"]?["choice"]?.ToString();
+            if (choice == "agent" && result["answers"]?["continuity"]?["choice"]?.ToString() is { } compatibleChoice
+                && compatibleChoice is "resume" or "teleport_while_following" && choices.ContainsKey(compatibleChoice))
+            {
+                DiagLog.Write($"[agent-instruction-continuity] reaction=agent choice={compatibleChoice}");
+                choice = compatibleChoice;
+            }
             if (choice == "explore_local_descent_then_agent")
                 race.NextApproach = result["answers"]?["after_descent"]?["choice"]?.ToString();
             if (choice != null && race.Moves.TryGetValue(choice, out var selected))
