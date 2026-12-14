@@ -276,6 +276,24 @@ internal static class ExplorationOpportunities
             && tile.TileFrameX == c.FrameX && tile.TileFrameY == c.FrameY;
     }
 
+    internal static bool TryClaimTile(int x, int y, int type, out Action<bool> finish)
+    {
+        finish = null;
+        if (!Active || actor != Main.LocalPlayer || world != Main.worldID) return true;
+        var entry = entries.Values.FirstOrDefault(e => e.Present && e.Candidate.TileType == type
+            && (e.Candidate.Footprint?.Contains(x, y) ?? (e.Candidate.X == x && e.Candidate.Y == y)));
+        if (entry == null) return true;
+        if (entry.Status is "executing" or "collected") return false;
+        Note(entry, "executing", "passing_detour");
+        finish = verified =>
+        {
+            if (entry.Status != "executing" || !entries.TryGetValue(entry.Candidate.Id, out var current)
+                || current != entry) return;
+            Note(entry, verified ? "collected" : "discovered", verified ? "verified_transfer" : "no_verified_effect");
+        };
+        return true;
+    }
+
     internal static JsonObject Take()
     {
         var idle = new JsonObject { ["active"] = actor != null && actor == Main.LocalPlayer && !goal.IsCancellationRequested };

@@ -5978,7 +5978,7 @@ public static partial class AgentTools
     internal static bool CrystalSight(Microsoft.Xna.Framework.Vector2 from, int x, int y) => Collision.CanHitLine(from, 1, 1,
         new Microsoft.Xna.Framework.Vector2(x * 16 + 8, y * 16 + 8), 1, 1);
 
-    static async Task CollectPassingCrystal(PassingCrystal crystal, CancellationToken token)
+    static async Task CollectPassingCrystal(PassingCrystal crystal, CancellationToken token, Func<Task> pause = null)
     {
         int x = crystal.X, y = crystal.Y;
         bool InReach()
@@ -5988,9 +5988,14 @@ public static partial class AgentTools
                 && !Control.ForbiddenAt(ControlBehavior.Mining, x, y) && player.inventory[crystal.Slot].pick > 0
                 && Reach.CanMine(player, x, y, player.inventory[crystal.Slot]) && CrystalSight(player.Center, x, y);
         }
-        var restore = await NativeAgent.OnMain(ControlSession.SuspendPrimary, token);
+        Action<bool> finish = null;
+        bool collected = false;
+        if (!await NativeAgent.OnMain(() => ExplorationOpportunities.TryClaimTile(x, y, TileID.Heart, out finish), token)) return;
+        Action restore = null;
         try
         {
+            if (pause != null) await pause();
+            restore = await NativeAgent.OnMain(ControlSession.SuspendPrimary, token);
             if (!await NativeAgent.OnMain(InReach, token))
             {
                 var approach = await NavigateTreasure(new JsonObject { ["x"] = crystal.StandX, ["y"] = crystal.StandY,
@@ -6013,6 +6018,7 @@ public static partial class AgentTools
                 DiagLog.Write($"[passing-crystal] target=({x},{y}) outcome={gathered["outcome"]}");
                 return;
             }
+            collected = true;
             var use = await NativeAgent.OnMain(() =>
             {
                 var player = Main.LocalPlayer;
@@ -6026,7 +6032,7 @@ public static partial class AgentTools
             int health = await NativeAgent.OnMain(() => Main.LocalPlayer.statLifeMax, token);
             DiagLog.Write($"[passing-crystal] target=({x},{y}) outcome={(health > before.Health ? "used" : "collected")} health_before={before.Health} health_after={health}");
         }
-        finally { await NativeAgent.OnMain(() => { restore(); return true; }, default); }
+        finally { await NativeAgent.OnMain(() => { finish?.Invoke(collected); restore?.Invoke(); return true; }, default); }
     }
 
     static async Task<JsonObject> NavigateOpenDescent(JsonObject args, CancellationToken token)
@@ -6311,11 +6317,18 @@ public static partial class AgentTools
             {
                 var crystal = await ProbeCrystal(arrived);
                 if (crystal == null) return;
-                await PauseRoute(token);
-                try { await CollectPassingCrystal(crystal, token); }
+                bool paused = false;
+                try
+                {
+                    await CollectPassingCrystal(crystal, token, async () =>
+                    {
+                        await PauseRoute(token);
+                        paused = true;
+                    });
+                }
                 finally
                 {
-                    if (!arrived && !token.IsCancellationRequested && !await NativeAgent.OnMain(() => Main.LocalPlayer.dead, token))
+                    if (paused && !arrived && !token.IsCancellationRequested && !await NativeAgent.OnMain(() => Main.LocalPlayer.dead, token))
                         await ResumeRoute(token);
                 }
             }

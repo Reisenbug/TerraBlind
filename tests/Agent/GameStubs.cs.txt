@@ -1008,6 +1008,12 @@ namespace TerraBlind
     }
     internal static class ExplorationOpportunities
     {
+        internal static bool TileBusy;
+        internal static bool TryClaimTile(int x, int y, int type, out Action<bool> finish)
+        {
+            finish = null;
+            return !TileBusy;
+        }
         internal static bool Active => false;
         internal static void Tick(Terraria.Player player, string objective, System.Net.Http.HttpClient http,
             CancellationToken token, bool allowActions) { }
