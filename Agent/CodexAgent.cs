@@ -618,6 +618,7 @@ public sealed class CodexAgent : IDisposable
             lastToolFinished = elapsed.ElapsedMilliseconds;
             DiagLog.Write($"[agent-timing] phase=turn_started turn={turn} elapsed_ms={lastToolFinished}");
             int callsSinceCheckpoint = 0;
+            var turnState = new AgentModelOutput.TurnState();
             long checkpointTokens = GoalTokens;
             var delivered = new System.Collections.Generic.HashSet<string>();
             while (true)
@@ -639,7 +640,7 @@ public sealed class CodexAgent : IDisposable
                             if (_rpc == null) throw new IOException("Codex轮次交接连接已关闭。");
                             return;
                         }
-                        bool accepted = await Tool(message, tools, execute, token);
+                        bool accepted = await Tool(message, tools, execute, token, turnState);
                         if (accepted && goalOptions != null && HasActiveManagedGoal
                             && _goal["tokenBudget"] is JsonValue budget && GoalTokens < budget.GetValue<long>()
                             && GoalTokens > checkpointTokens)
@@ -658,6 +659,7 @@ public sealed class CodexAgent : IDisposable
                 if (args?["threadId"]?.ToString() != _thread) continue;
                 if (method == "item/completed" && args["item"]?["type"]?.ToString() == "contextCompaction")
                 {
+                    turnState = new AgentModelOutput.TurnState();
                     ContextRevision++; Compactions++; measureAfterCompaction = true;
                     if (refreshContext != null && !await Steer("宿主当前工作状态：" + await refreshContext() + GoalNotice(), token)) ContextRevision++;
                 }
@@ -769,7 +771,8 @@ public sealed class CodexAgent : IDisposable
         return new JsonObject { ["verified"] = true, ["evidence"] = evidence, ["goal"] = GoalState };
     }
 
-    async Task<bool> Tool(JsonObject request, JsonArray tools, Func<string, JsonObject, CancellationToken, Task<string>> execute, CancellationToken token)
+    async Task<bool> Tool(JsonObject request, JsonArray tools, Func<string, JsonObject, CancellationToken, Task<string>> execute,
+        CancellationToken token, AgentModelOutput.TurnState turnState = null)
     {
         string output;
         string image = null;
@@ -788,7 +791,10 @@ public sealed class CodexAgent : IDisposable
                 var result = JsonNode.Parse(output);
                 success = !AgentTools.Rejected(result as JsonObject);
                 if (success && AgentImages.ReturnsImage(name)) image = AgentImages.Take(result);
-                output = AgentModelOutput.Project(name, result, args)?.ToJsonString(AgentTools.ModelJson) ?? "null";
+                var projected = AgentModelOutput.Project(name, result, args);
+                if (success && name == "get_state" && turnState != null && projected is JsonObject state)
+                    projected = turnState.Observe(state, args["fields"] as JsonArray);
+                output = projected?.ToJsonString(AgentTools.ModelJson) ?? "null";
             }
             catch (System.Text.Json.JsonException) { }
         }

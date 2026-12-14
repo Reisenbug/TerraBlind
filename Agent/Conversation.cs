@@ -288,6 +288,42 @@ public sealed class AgentBudgetExceededException : InvalidOperationException
 
 internal static class AgentModelOutput
 {
+    internal sealed class TurnState
+    {
+        readonly Dictionary<string, JsonNode> previous = new();
+
+        internal JsonObject Observe(JsonObject state, JsonArray fields)
+        {
+            if (fields == null || fields.Count == 0)
+            {
+                previous.Clear();
+                return state;
+            }
+            var unchanged = new JsonArray();
+            foreach (var field in fields)
+            {
+                if (field?.ToString() is not string key) continue;
+                if (state[key] is not (JsonObject or JsonArray))
+                {
+                    previous.Remove(key);
+                    continue;
+                }
+                if (fields.Count > 1 && previous.TryGetValue(key, out var last) && JsonNode.DeepEquals(last, state[key]))
+                    unchanged.Add(key);
+                else previous[key] = state[key].DeepClone();
+            }
+            if (unchanged.Count == 0) return state;
+            var compact = (JsonObject)state.DeepClone();
+            foreach (var field in unchanged) compact.Remove(field.ToString());
+            compact["unchanged_since_last_read"] = unchanged;
+            compact["read_full"] = "Request one field at a time with get_state.";
+            int saved = state.ToJsonString(AgentTools.ModelJson).Length - compact.ToJsonString(AgentTools.ModelJson).Length;
+            if (saved <= 0) return state;
+            DiagLog.Write($"[agent-state-delta] saved_chars={saved} fields={unchanged.ToJsonString()}");
+            return compact;
+        }
+    }
+
     static readonly Dictionary<string, JsonNode> reports = new();
     static readonly Queue<string> order = new();
     static readonly object gate = new();

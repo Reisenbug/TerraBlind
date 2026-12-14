@@ -334,6 +334,22 @@ static class CodexTests
         finally { if (Directory.Exists(packageRoot)) Directory.Delete(packageRoot, true); }
         await PromptContinuity();
         await ModelResults();
+        var turn = new AgentModelOutput.TurnState();
+        var fields = new JsonArray("task_plan", "player");
+        var first = new JsonObject { ["task_plan"] = new JsonObject { ["objective"] = new string('a', 800), ["step"] = 1 },
+            ["player"] = new JsonObject { ["hp"] = 10 }, ["snapshot_tick"] = 10 };
+        Check(turn.Observe(first, fields)["task_plan"] != null, "first state was abbreviated");
+        var next = (JsonObject)first.DeepClone();
+        next["player"]["hp"] = 100;
+        next["snapshot_tick"] = 25;
+        var delta = turn.Observe(next, fields);
+        Check(delta["unchanged_since_last_read"]?[0]?.ToString() == "task_plan" && delta["task_plan"] == null
+            && delta["player"]["hp"].GetValue<int>() == 100 && delta["snapshot_tick"].GetValue<int>() == 25
+            && next["task_plan"] != null, "state delta lost current data or mutated the source");
+        Check(turn.Observe(next, new JsonArray("task_plan"))["task_plan"] != null
+            && new AgentModelOutput.TurnState().Observe(next, fields)["task_plan"] != null, "full reads must restore the plan");
+        next["task_plan"]["step"] = 2;
+        Check(turn.Observe(next, fields)["task_plan"]?["step"]?.GetValue<int>() == 2, "changed plan was hidden");
         ContextChanges();
         ContextPatches();
         await HistoryCompaction();
