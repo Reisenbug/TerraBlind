@@ -405,10 +405,6 @@ public class NativeAgent : ModSystem
         var self = _instance;
         if (self == null) return;
         if (player != null && HostedBot.GetPlayer(player.whoAmI) != player) return;
-        if (player != null)
-            self.CancelInstructionRace(player, preserveFollowup: !text.TrimStart().StartsWith("/", StringComparison.Ordinal)
-                && text.Trim() is not ("stop" or "停止" or "resume" or "继续" or "status")
-                && !text.StartsWith("goal ", StringComparison.Ordinal));
         if (player != null && text.Trim() is "stop" or "停止")
         {
             self.StopHostedInstruction(player);
@@ -462,6 +458,7 @@ public class NativeAgent : ModSystem
                     ["bot_above_world_surface"] = player.Bottom.Y / 16 <= Main.worldSurface,
                     ["human_distance_tiles"] = Microsoft.Xna.Framework.Vector2.Distance(player.Center, Main.LocalPlayer.Center) / 16
                 };
+                self.CancelInstructionRace(player, preserveFollowup: true);
                 var decision = new InstructionRace(session.CanStartInstructionMovement(player),
                     session.HasLiveInstruction ? text : null);
                 if (decision.Parallel)
@@ -479,7 +476,7 @@ public class NativeAgent : ModSystem
 
     void DispatchInstruction(Player player, string text, bool replace = false)
     {
-        HostedBot.RunAsActor(player, () => SubmitForActor(text, replace));
+        HostedBot.RunAsActor(player, () => SubmitForActor(player, text, replace));
     }
 
     bool HasLiveInstruction => _pending != null || _running?.IsCompleted == false && _cancel?.IsCancellationRequested == false;
@@ -883,21 +880,26 @@ public class NativeAgent : ModSystem
         }
     }
 
-    static void SubmitForActor(string text, bool replace)
+    static void SubmitForActor(Player player, string text, bool replace)
     {
         if (!AgentNetwork.CanAutomate) { AgentChat.Say("Use /ai <player> task <instruction> to contact the AI player."); return; }
         if (!Config.I.AgentEnabled) { AgentChat.Say("The built-in agent is disabled."); return; }
         var self = Current;
         if (self == null) return;
         if (string.IsNullOrWhiteSpace(text)) { AgentChat.Say("Enter an instruction."); return; }
-        if (text.Trim() is "stop" or "停止") { self.Cancel(); self.hostedIntent = null; AgentChat.Say("Stopped."); return; }
+        void CancelCurrent()
+        {
+            if (player != null) _instance.CancelInstructionRace(player);
+            self.Cancel();
+        }
+        if (text.Trim() is "stop" or "停止") { CancelCurrent(); self.hostedIntent = null; AgentChat.Say("Stopped."); return; }
         if (text.Trim() == "status") { AgentChat.Say(Status); return; }
         bool goalCommand = text.StartsWith("/goal ", StringComparison.Ordinal) || text.StartsWith("goal ", StringComparison.Ordinal);
         if (goalCommand)
         {
             string objective = text[(text.IndexOf(' ') + 1)..].Trim();
             if (objective == "status") { AgentChat.Say(GoalState?.ToJsonString() ?? "No Codex goal."); return; }
-            if (objective is "pause" or "stop") { self.Cancel(); AgentChat.Say("Goal paused. Progress saved."); return; }
+            if (objective is "pause" or "stop") { CancelCurrent(); AgentChat.Say("Goal paused. Progress saved."); return; }
             if (!Config.I.AgentUseCodex) { AgentChat.Say("/goal requires the Codex backend."); return; }
             if (objective == "resume")
             {
@@ -905,7 +907,7 @@ public class NativeAgent : ModSystem
                 if (self._goalOptions == null) { AgentChat.Say("There is no goal to resume."); return; }
                 if (GoalState?["native"]?["status"]?.ToString() is "budgetLimited" or "usageLimited" or "complete")
                 { AgentChat.Say("The goal is complete or has reached its limit. Start a new goal with a new budget."); return; }
-                self.Cancel();
+                CancelCurrent();
                 self._goalOptions["request"] = Guid.NewGuid().ToString("N");
                 self._goalOptions["resume_previous"] = true;
                 self.hostedIntent = text;
@@ -920,7 +922,7 @@ public class NativeAgent : ModSystem
                 budget = amount; objective = parts[2];
             }
             if (string.IsNullOrWhiteSpace(objective)) { AgentChat.Say("Enter a goal."); return; }
-            self.Cancel();
+            CancelCurrent();
             self._goalOptions = new JsonObject { ["objective"] = objective, ["request"] = Guid.NewGuid().ToString("N") };
             if (budget.HasValue) self._goalOptions["tokenBudget"] = budget.Value;
             self.hostedIntent = text;
@@ -944,7 +946,7 @@ public class NativeAgent : ModSystem
             self.QueuePlayerFollowup(text);
             return;
         }
-        self.Cancel();
+        CancelCurrent();
         self._goalOptions = null;
         self.hostedIntent = text;
         self._pending = text;
