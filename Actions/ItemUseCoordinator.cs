@@ -304,6 +304,15 @@ namespace TerraBlind
 				}
 			}
 
+			ControlBehavior? edit = _placeType >= 0 ? ControlBehavior.Placement
+				: _watchType >= 0 ? ControlBehavior.Mining : null;
+			if (edit is { } behavior
+				&& (!AgentTools.ControlAllows(behavior, ControlChannels.ItemUse, delegated: true)
+					|| AgentTools.Control.ForbiddenAt(behavior, SnappedWx, SnappedWy)))
+			{
+				Outcome = "no_progress"; Reason = "control_forbidden"; _active = null;
+				p.controlUseItem = false; return;
+			}
 			if ((_placeType >= 0 && LavaSafety.IsLava(req.TargetWx, req.TargetWy))
 				|| (IsCollectTool(p.inventory[slot]) && !LavaSafety.CanMine(SnappedWx, SnappedWy)))
 			{

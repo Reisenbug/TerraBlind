@@ -562,8 +562,8 @@ public sealed class ActionTasks
             token.ThrowIfCancellationRequested();
             if (handingOff) throw new InvalidOperationException("已有控制交接正在进行。");
             handingOff = true; generation = ++handoffGeneration;
-            previous = active;
-            previousAttack = attack;
+            previous = active?.Id == caller.Value ? null : active;
+            previousAttack = attack?.Id == caller.Value ? null : attack;
             if (previous != null) { previous.Requested = "paused"; previous.Cancel.Cancel(); }
             if (previousAttack != null) { previousAttack.Requested = "paused"; previousAttack.Cancel.Cancel(); }
         }

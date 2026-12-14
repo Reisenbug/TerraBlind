@@ -4093,6 +4093,7 @@ public static partial class AgentTools
                     await NativeAgent.OnMain(() =>
                     {
                         RestoreScriptBossControl(currentInvocation);
+                        Control.EndAction(ScriptControlScope(currentInvocation));
                         Watches.EndHandlers(handlerReader);
                         return true;
                     }, default);

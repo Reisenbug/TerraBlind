@@ -120,6 +120,12 @@ namespace TerraBlind
 			if (req == null) return;
 			var p = Main.LocalPlayer;
 			if (p == null || !p.active) { Finish("stopped", "no_player"); return; }
+			if (!AgentTools.ControlAllows(ControlBehavior.Mining, ControlChannels.ItemUse, delegated: true))
+			{
+				p.controlUseItem = false;
+				Finish("control_forbidden", "挖掘已被当前控制规则禁止");
+				return;
+			}
 			bool Required(int x, int y) => DigSolid(x, y)
 				&& (!req.OnlyPlannedTiles || req.MineTiles?.Contains((x, y)) == true);
 
@@ -252,6 +258,12 @@ namespace TerraBlind
 			}
 			_idleFrames = 0;
 
+			if (AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, tx, ty))
+			{
+				p.controlUseItem = p.controlLeft = p.controlRight = p.controlDown = false;
+				Finish("control_forbidden", $"挖掘({tx},{ty})已被当前控制规则禁止");
+				return;
+			}
 			if (!LavaSafety.CanMine(tx, ty))
 			{
 				p.controlUseItem = p.controlLeft = p.controlRight = p.controlDown = false;

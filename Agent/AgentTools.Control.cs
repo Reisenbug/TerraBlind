@@ -11,6 +11,8 @@ public static partial class AgentTools
     public static bool ControlAllows(ControlBehavior behavior, ControlChannels channels, bool delegated = false)
         => ControlSession.Check(behavior, channels, delegated) == null;
 
+    static string ScriptControlScope(long invocation) => $"script:{invocation}";
+
     static async Task<JsonObject> ManageControl(JsonObject args, CancellationToken token)
     {
         string operation = Text(args, "operation");
@@ -29,18 +31,22 @@ public static partial class AgentTools
             }, token);
             if (released != null) return released;
         }
-        if (ControlSession.Active && !Actions.HasActive)
-            return new JsonObject { ["error"] = "control_direct_action_busy", ["detail"] = "当前直接动作尚未清理，不能宣告接管。" };
-
+        string pendingClaim = null;
         if (operation != "release")
         {
             string scope = args["scope"] == null ? "task" : Text(args, "scope");
             if (!Enum.TryParse<ControlLifetime>(scope, true, out var lifetime) || !Enum.IsDefined(lifetime))
                 throw new ArgumentException("scope需要action/task/persistent。");
             string handle = Text(args, "action");
-            if (lifetime == ControlLifetime.Action && !Actions.Summary().Any(item => item["handle"]?.ToString() == handle
-                && item["status"]?.ToString() is "running" or "paused"))
-                throw new ArgumentException("action需要尚未结束的真实动作句柄。");
+            bool scriptScope = lifetime == ControlLifetime.Action && handle.Length == 0 && scriptInvocation.Value != 0;
+            if (scriptScope) handle = ScriptControlScope(scriptInvocation.Value);
+            void CheckLifetime()
+            {
+                if (lifetime == ControlLifetime.Action && !scriptScope
+                    && !Actions.Summary().Any(item => item["handle"]?.ToString() == handle
+                        && item["status"]?.ToString() is "running" or "paused"))
+                    throw new ArgumentException("action需要尚未结束的真实动作句柄，或由当前脚本自动绑定。");
+            }
             string reason = Text(args, "reason");
             if (operation == "claim")
             {
@@ -48,7 +54,13 @@ public static partial class AgentTools
                 foreach (var value in args["channels"]?.AsArray() ?? new JsonArray())
                     channels |= value?.ToString() switch { "movement" => ControlChannels.Movement,
                         "item_use" => ControlChannels.ItemUse, _ => throw new ArgumentException("未知控制通道。") };
-                id = await NativeAgent.OnMain(() => Control.Claim(channels, lifetime, handle, reason), token);
+                var claim = await NativeAgent.OnMain(() =>
+                {
+                    CheckLifetime();
+                    return ControlSession.Active && !Actions.HasActive ? null : Control.Claim(channels, lifetime, handle, reason);
+                }, token);
+                if (claim == null) return DirectControlBusy();
+                id = pendingClaim = claim;
             }
             else
             {
@@ -60,35 +72,53 @@ public static partial class AgentTools
                 if (args["region"] is JsonObject area)
                     region = (area["x"].GetValue<int>(), area["y"].GetValue<int>(),
                         area["width"].GetValue<int>(), area["height"].GetValue<int>());
-                if (operation == "confine" && behaviors.Length == 1 && behaviors[0] == ControlBehavior.Dodge)
-                    return await NativeAgent.OnMain(() =>
-                    {
-                        string rule = Control.Deny(behaviors, lifetime, handle, reason, region, outside: true);
-                        return new JsonObject { ["status"] = "ready", ["id"] = rule, ["overrides"] = Control.Snapshot() };
-                    }, token);
-                id = await NativeAgent.OnMain(() => Control.Deny(behaviors, lifetime, handle, reason, region, operation == "confine"), token);
+                return await NativeAgent.OnMain(() =>
+                {
+                    CheckLifetime();
+                    string rule = Control.Deny(behaviors, lifetime, handle, reason, region, outside: operation == "confine");
+                    return new JsonObject { ["status"] = "ready", ["id"] = rule, ["overrides"] = Control.Snapshot() };
+                }, token);
             }
         }
-        var result = await Actions.Handoff(async valid =>
+        else if (ControlSession.Active && !Actions.HasActive) return DirectControlBusy();
+
+        bool confirmed = false;
+        try
         {
-            await NativeAgent.OnMain(() =>
+            var result = await Actions.Handoff(async valid =>
             {
-                if (!valid()) throw new OperationCanceledException();
-                StopInputs();
-                return true;
+                await NativeAgent.OnMain(() =>
+                {
+                    if (!valid()) throw new OperationCanceledException();
+                    StopInputs();
+                    return true;
+                }, token);
+                while (await NativeAgent.OnMain(() => Terraria.Main.LocalPlayer.itemAnimation > 0, token))
+                    await Task.Delay(16, token);
+                await NativeAgent.OnMain(() =>
+                {
+                    if (!valid()) throw new OperationCanceledException();
+                    if (operation == "claim") Control.ConfirmReleased(id);
+                    else Control.Release(id);
+                    return true;
+                }, token);
             }, token);
-            while (await NativeAgent.OnMain(() => Terraria.Main.LocalPlayer.itemAnimation > 0, token))
-                await Task.Delay(16, token);
-            await NativeAgent.OnMain(() =>
-            {
-                if (!valid()) throw new OperationCanceledException();
-                if (operation == "claim") Control.ConfirmReleased(id);
-                if (operation == "release") Control.Release(id);
-                return true;
-            }, token);
-        }, token);
-        result["id"] = id;
-        result["overrides"] = await NativeAgent.OnMain(Control.Snapshot, token);
-        return result;
+            result["id"] = id;
+            result["overrides"] = await NativeAgent.OnMain(Control.Snapshot, token);
+            confirmed = result["status"]?.ToString() == "ready";
+            return result;
+        }
+        finally
+        {
+            if (pendingClaim != null && !confirmed)
+                await NativeAgent.OnMain(() =>
+                {
+                    if (Control.Contains(pendingClaim)) Control.Release(pendingClaim);
+                    return true;
+                }, default);
+        }
     }
+
+    static JsonObject DirectControlBusy() => new()
+    { ["error"] = "control_direct_action_busy", ["detail"] = "当前直接动作尚未清理，不能宣告接管。" };
 }

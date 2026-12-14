@@ -8897,6 +8897,65 @@ public sealed partial class BehaviorTrial : ModSystem
             Console.WriteLine($"HOSTED_QUEEN_SETUP_PASS pilot=true bot_inventory=true shine=true human_inventory=false breath_hud_actor={setup.Bot.whoAmI} breath={displayedBotBreath}/{setup.Bot.breathMax}");
             return;
         }
+        if (Environment.GetEnvironmentVariable("TB_SCRIPT_CONTROL_LIFETIME") == "1")
+        {
+            await OnMain(() =>
+            {
+                setup.Bot.Teleport(new Vector2(48055.57f, 6038));
+                setup.Bot.velocity = Vector2.Zero;
+                return true;
+            });
+            await Call("task_plan", new JsonObject { ["goal"] = "Verify script control lifetime", ["mode"] = "dag",
+                ["steps"] = new JsonArray(new JsonObject { ["id"] = "recovery", ["description"] = "Recovery action",
+                    ["depends_on"] = new JsonArray(), ["script"] = "return {status:'ready'};",
+                    ["conditions"] = new JsonArray(new JsonObject { ["kind"] = "permanent_health", ["count"] = 400 }) }) });
+            async Task<JsonObject> Script(string code)
+            {
+                var launched = await Call("run_script", new JsonObject { ["code"] = code, ["background"] = true,
+                    ["task_node"] = "recovery", ["workflow"] = "control-" + Guid.NewGuid().ToString("N") });
+                string handle = launched["handle"]?.ToString() ?? throw new InvalidOperationException("script did not start: " + launched);
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+                while (true)
+                {
+                    deadline.Token.ThrowIfCancellationRequested();
+                    var result = await Call("action_query", new JsonObject { ["handle"] = handle, ["wait_ms"] = 200 });
+                    if (result["status"]?.ToString() is not ("queued" or "running")) return result;
+                }
+            }
+            var recovered = await Script("""
+                const rule=tool('control',{operation:'deny',behaviors:['dodge','attack','survival'],scope:'task',reason:'Temporary escape'});
+                if(rule.status!=='ready')throw new Error(JSON.stringify(rule));
+                try {
+                  const moved=tool('act',{steps:[{keys:['right'],until:{frames:12}}]});
+                  return {moved,installed:tool('control',{operation:'status'}).overrides.rules.some(r=>r.id===rule.id)};
+                } finally {tool('control',{operation:'release',id:rule.id});}
+                """);
+            Console.WriteLine("SCRIPT_CONTROL_RECOVERY_RESULT " + recovered.ToJsonString());
+            var value = recovered["result"]?["value"];
+            if (recovered["status"]?.ToString() != "completed" || value?["moved"]?["outcome"]?.ToString() != "done"
+                || value["installed"]?.GetValue<bool>() != true)
+                throw new InvalidOperationException("policy update interrupted its calling script: " + recovered);
+            var claimed = await Script("""
+                const claim=tool('control',{operation:'claim',channels:['movement'],scope:'action',reason:'Claim from the running script'});
+                if(claim.status!=='ready'||claim.paused_action)throw new Error(JSON.stringify(claim));
+                return tool('act',{control_claim:claim.id,steps:[{keys:['left'],until:{frames:8}}]});
+                """);
+            if (claimed["status"]?.ToString() != "completed" || claimed["result"]?["value"]?["outcome"]?.ToString() != "done")
+                throw new InvalidOperationException("script could not acquire or exercise temporary input ownership: " + claimed);
+            var failing = await Script("""
+                const rule=tool('control',{operation:'deny',behaviors:['dodge'],scope:'action',reason:'Release when the script exits'});
+                if(rule.status!=='ready')throw new Error(JSON.stringify(rule));
+                throw new Error('scoped_policy_failure_probe');
+                """);
+            var remaining = await Call("control", new JsonObject { ["operation"] = "status" });
+            if (failing["status"]?.ToString() != "failed"
+                || failing["result"]?["detail"]?.ToString().Contains("scoped_policy_failure_probe") != true
+                || failing["result"]?["input_effects"]?.GetValue<bool>() != false
+                || remaining["overrides"]?["rules"] is not JsonArray { Count: 0 })
+                throw new InvalidOperationException($"temporary policy survived its owner: script={failing} remaining={remaining}");
+            Console.WriteLine("SCRIPT_CONTROL_LIFETIME_PASS recovery_act=done own_claim_act=done explicit_release=true failed_script_cleanup=true");
+            return;
+        }
         if (Environment.GetEnvironmentVariable("TB_BOSS_ATTACK_RELEASE") == "1")
         {
             await OnMain(() =>

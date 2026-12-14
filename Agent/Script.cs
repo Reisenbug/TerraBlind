@@ -742,7 +742,8 @@ public static class AgentScript
                     trace.Enqueue(entry);
                     if (trace.Count > 12) trace.Dequeue();
                     long started = clock.ElapsedMilliseconds;
-                    inputEffects |= AgentControlSession.ActionTool(name) || name == "control";
+                    string controlOperation = name == "control" ? args["operation"]?.ToString() : null;
+                    inputEffects |= AgentControlSession.ActionTool(name) || controlOperation == "claim";
                     inTool = true;
                     (reactions.Handling ? handlerProgress : progress)?.StartCall(name, args);
                     string result = reactions.Await(execute(name, args, budget.Token));
@@ -751,6 +752,8 @@ public static class AgentScript
                     JsonObject toolResult = null;
                     try { toolResult = JsonNode.Parse(result) as JsonObject; }
                     catch (System.Text.Json.JsonException) { }
+                    if (controlOperation == "release" && toolResult?.ContainsKey("paused_action") == true)
+                        inputEffects = true;
                     if (toolResult != null)
                     {
                         if (name == "interact" && args["track_mode"]?.ToString() == "boost"
