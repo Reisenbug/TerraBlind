@@ -879,10 +879,12 @@ namespace TerraBlind
             else if (_startupSurveyField is { } survey &&
                 survey.ContainsKey(StateSpacePlanner.StandCell(p.position.X, p.position.Y)))
                 routeField = survey;
-            // 蜘蛛网压身体会把移动拖到爬(原版要 20-100 tick 才顶开),一镐就没,所以主动砸
-            if (routeField != null && !VanillaNavigationDemo.Instance.NavigationOwned && !StateSpacePlanner.PreserveTerrain) SmashWeb(p);
-            // 抢同一帧的 controlUseItem,网优先(网拖慢移动,罐子晚一帧无所谓)
-            if (routeField != null && !VanillaNavigationDemo.Instance.NavigationOwned && !StateSpacePlanner.PreserveTerrain && !p.controlUseItem) SmashPot(p);
+            if (routeField != null && !VanillaNavigationDemo.Instance.NavigationOwned && !StateSpacePlanner.PreserveTerrain
+                && !p.controlUseItem && !StateSpacePlanner.ReservesItemUse)
+            {
+                SmashWeb(p);
+                if (!p.controlUseItem) SmashPot(p);
+            }
 
             // EXACT (mining): the goal is a solid ore the body can't stand on, arrival is the tile being MINED OUT.
             // The field digs a shaft toward it; the moment that cell is no longer a block, we've reached (dug) it.

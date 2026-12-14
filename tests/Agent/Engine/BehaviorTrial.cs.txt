@@ -10922,6 +10922,16 @@ public sealed partial class BehaviorTrial : ModSystem
             }
             if (learning == "upper-crystal")
             {
+                int interrupted = 0, placedInputs = 0;
+                void ObserveUse(On_Player.orig_ItemCheck original, Player p)
+                {
+                    int anim = p.itemAnimation;
+                    bool reserved = p == Main.LocalPlayer && p.controlUseItem && StateSpacePlanner.ReservesItemUse;
+                    original(p);
+                    if (!reserved || p.itemAnimation <= anim) return;
+                    if (p.HeldItem.pick > 0) interrupted++;
+                    if (p.HeldItem.createTile >= 0) placedInputs++;
+                }
                 await OnMain(() =>
                 {
                     var p = Main.LocalPlayer;
@@ -10935,12 +10945,22 @@ public sealed partial class BehaviorTrial : ModSystem
                     p.inventory[3].SetDefaults(ItemID.Wood);
                     p.inventory[3].stack = 9999;
                     if (Collision.SolidCollision(p.position, p.width, p.height)) throw new Exception("invalid upper crystal start");
+                    On_Player.ItemCheck += ObserveUse;
                     return true;
                 });
-                await Call("gather", new JsonObject {
-                    ["source_area"] = new JsonObject { ["x"] = 3688, ["y"] = 684, ["width"] = 4, ["height"] = 4 },
-                    ["targets"] = new JsonArray(new JsonObject {
-                        ["item_type"] = (int)ItemID.LifeCrystal, ["count"] = 1, ["tile_names"] = new JsonArray("Heart") }) });
+                try
+                {
+                    await Call("gather", new JsonObject {
+                        ["source_area"] = new JsonObject { ["x"] = 3688, ["y"] = 684, ["width"] = 4, ["height"] = 4 },
+                        ["targets"] = new JsonArray(new JsonObject {
+                            ["item_type"] = (int)ItemID.LifeCrystal, ["count"] = 1, ["tile_names"] = new JsonArray("Heart") }) });
+                }
+                finally
+                {
+                    await OnMain(() => { On_Player.ItemCheck -= ObserveUse; return true; });
+                }
+                Console.WriteLine($"UPPER_CRYSTAL placement_inputs={placedInputs} pick_conflicts={interrupted}");
+                if (placedInputs == 0 || interrupted != 0) throw new Exception("jump placement reservation failed");
                 if (!await OnMain(() => Main.LocalPlayer.CountItem(ItemID.LifeCrystal) > 0 && !Main.LocalPlayer.dead))
                     throw new Exception("upper crystal not delivered");
                 return;
