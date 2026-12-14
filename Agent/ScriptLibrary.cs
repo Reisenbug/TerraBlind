@@ -138,8 +138,15 @@ public sealed class ScriptLibrary
               }
               const variant=m=>[m.hash,m.motion.args];
               const experience=memory({entry,samples,variants:Object.fromEntries(Object.entries(options).map(([id,m])=>[id,variant(m)]))});
+              const comparison=Object.fromEntries(Object.entries(options).map(([id,{motion}])=>{
+                const leader=teammate.dx+teammate.vx*motion.frames;
+                return [id,{move_gap_x_px:Math.round(leader-motion.dx),
+                  follow_gap_x_px:Math.round(leader-player.velocity.x*motion.frames),
+                  beyond_map:Math.abs(motion.dx)>radius*16}];
+              }));
               const decision=tool('jev_judge',{channel:'follow_motion',context,
                 state:{instruction,teammate,player:scene.player,terrain,fall:scene.fall_forecast,experience,current_route:currentRoute,
+                  horizontal_estimate:{assumes:'Leader keeps velocity. Compare demonstrated displacement with coasting at current speed over the same frames. Smaller absolute gap is closer. Terrain and timing may differ.',comparison},
                   last_use:Object.fromEntries(Object.keys(options).filter(k=>outcomes[k]).map(k=>[k,outcomes[k]])),
                   threats:scene.targets.map(t=>({x:t.x,y:t.y,damage:t.contact_damage})),projectiles:scene.projectiles},
                 questions:{movement:{type:'choice',criteria,
