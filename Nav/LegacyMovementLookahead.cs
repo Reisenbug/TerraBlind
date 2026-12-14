@@ -198,6 +198,14 @@ internal static class LegacyMovementLookahead
             var next = new StateSpacePlanner.SSResult { Found = true, NativeVerified = true,
                 StartPx = player.position.X, StartPy = player.position.Y, CurH = before,
                 GoalWx = cell.Item1, GoalWy = cell.Item2, CostFrames = frames.Count, ExecFrames = frames };
+            if (Environment.GetEnvironmentVariable("TB_NAV_PROFILE") == "1")
+            {
+                int first = frames.FindIndex(frame => frame.Vy == 0 && StateSpacePlanner.StandCell(frame.Px, frame.Py) == cell);
+                int landings = 0;
+                for (int i = 1; i < frames.Count; i++)
+                    if (frames[i].Vy == 0 && frames[i - 1].Vy > 0) landings++;
+                DiagLog.Write($"[lookahead-landing] from={from} to={cell} first={first + 1} total={useful} landings={landings} end_v={frames[^1].Vx:0.##},{frames[^1].Vy:0.##}");
+            }
             next.Steps.Add(new StateSpacePlanner.ExecStep { TargetCx = cell.Item1, TargetCy = cell.Item2,
                 Frames = frames, LandPx = frames[^1].Px, LandPy = frames[^1].Py });
             if (dash)
