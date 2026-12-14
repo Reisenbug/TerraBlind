@@ -222,18 +222,23 @@ static class ControlTests
             library.Save("slide", code, 0, usage: "close a gap");
             var scene = JsonNode.Parse("""
                 {"_travel":{"entry":{"vx":2,"ahead":[".."]},"variants":{"move_0":["a",{"dir":1}]},
-                  "samples":[{"entry":{"vx":2,"ahead":[".."]},"frames":50,"progress_px":82},
-                    {"entry":{"vx":2,"ahead":[".."]},"variant":["a",{"dir":1}],"frames":50,"progress_px":125},
-                    {"entry":{"vx":0,"ahead":["##"]},"variant":["a",{"dir":1}],"frames":50,"progress_px":10}]}}
+                  "samples":[{"entry":{"vx":2,"ahead":[".."],"gap_px":200},"frames":50,"progress_px":82},
+                    {"entry":{"vx":2,"ahead":[".."],"gap_px":200},"variant":["a",{"dir":1}],"frames":50,"progress_px":125,"gap_before_px":200,"gap_after_px":100},
+                    {"entry":{"vx":1,"ahead":[".."],"gap_px":200},"variant":["a",{"dir":1}],"frames":30,"progress_px":35,"gap_before_px":200,"gap_after_px":220,"hp_change":-8},
+                    {"entry":{"vx":2,"ahead":[".."],"gap_px":200,"leader_vx":3},"variant":["a",{"dir":1}],"frames":50,"progress_px":10},
+                    {"entry":{"vx":2,"ahead":[".."],"gap_px":200,"ground":false},"variant":["a",{"dir":1}],"frames":50,"progress_px":10}]}}
                 """).AsObject();
             library.FollowExperience(scene["_travel"].AsObject());
             var next = JsonNode.Parse("""
-                {"_travel":{"entry":{"vx":2,"ahead":[".."]},"variants":{"move_1":["a",{"dir":1}],
+                {"_travel":{"entry":{"vx":2,"ahead":[".."],"gap_px":200},"variants":{"move_1":["a",{"dir":1}],
                    "move_0":["a",{"dir":-1}],"move_2":["b",{"dir":1}]},"samples":[]}}
                 """).AsObject();
             var history = new ScriptLibrary(directory.FullName).FollowExperience(next["_travel"].AsObject());
-            Check(history["follow"]["progress_px"].GetValue<int>() == 82
-                && history["move_1"]["progress_px"].GetValue<int>() == 125
+            Check(history["follow"]["approach"].GetValue<double>() == 1.64
+                && history["move_1"]["approach"].GetValue<double>() == 2
+                && history["move_1"]["closing"].GetValue<double>() == 1
+                && history["move_1"]["hp_lost"].GetValue<double>() == 8
+                && history["move_1"]["samples"].GetValue<int>() == 2
                 && history.Count == 2, "follow experience mixed terrain, variant or skill version");
             string hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(code)));
             void Learn(int dx) => library.RecordCalls(new JsonArray(new JsonObject

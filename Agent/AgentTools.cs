@@ -3875,7 +3875,11 @@ public static partial class AgentTools
                     int sceneRadius = Int(args, "radius", 25);
                     var scene = CombatAssessment(sceneRadius);
                     if (Bool(args, "passing_chests")) scene["passing_chests"] = PassingChestCandidates(Main.LocalPlayer, sceneRadius);
-                    if (args["terrain_radius"] != null) scene["terrain"] = TerrainInspection.Read(Int(args, "terrain_radius"));
+                    if (args["terrain_radius"] != null)
+                    {
+                        scene["terrain"] = TerrainInspection.Read(Int(args, "terrain_radius"));
+                        if (HostedBot.IsActor) scene["teammate"] = TeammateState();
+                    }
                     if (Bool(args, "forecast"))
                     {
                         scene["forecast"] = CombatForecast.Poll(args, scene);

@@ -94,6 +94,12 @@ public sealed class ScriptLibrary
               }
               if(!Object.keys(options).length){walking=null;return;}
               const radius=8,scene=tool('combat_assess',{radius,terrain_radius:radius});
+              if('teammate' in scene){
+                if(scene.teammate?.id!==teammate.id||scene.teammate.within_follow_range||Math.sign(scene.teammate.dx)!==direction){
+                  walking=null;return;
+                }
+                teammate=scene.teammate;
+              }
               const {near_body_tiles,...terrain}=scene.terrain;
               const context=teammate.id+':'+direction;
               const risk=[scene.targets.length,scene.projectiles.length,scene.player.hp,scene.player.on_ground,
@@ -105,16 +111,25 @@ public sealed class ScriptLibrary
               const foot=terrain.player_bounds;
               const ahead=foot?terrain.rows.slice(foot.bottom-terrain.origin.y-2,foot.bottom-terrain.origin.y+4)
                 .map(row=>direction>0?row.slice(foot.right-terrain.origin.x+1):row.slice(0,foot.left-terrain.origin.x).split('').reverse().join('')):[];
-              const entry={ahead,ground:player.on_ground,vx:player.velocity?.x*direction,vy:player.velocity?.y,
-                leader_vx:teammate.vx*direction,leader_dy:teammate.dy};
+              const describe=(p,t,v)=>({ahead,ground:p.on_ground,vx:v?.x*direction,vy:v?.y,
+                leader_vx:t.vx*direction,leader_dy:t.dy,gap_px:Math.round(gap(t))});
+              const entry=describe(player,teammate,player.velocity);
               const samples=[];
-              if(walking&&walking.context===context&&walking.leader.trace_revision===teammate.trace_revision&&player.pos){
+              if(walking&&(walking.context!==context||walking.leader.trace_revision!==teammate.trace_revision||!player.pos))walking=null;
+              if(walking){
                 const frames=terrain.tick-walking.tick;
-                if(frames>0&&frames<=120)samples.push({entry:walking.entry,
-                  ...measure(walking.leader,teammate,player.pos.x-walking.pos.x,player.pos.y-walking.pos.y,frames),
-                  hp_change:player.hp-walking.hp});
+                if(frames>=walking.window){
+                  samples.push({entry:walking.entry,
+                    ...measure(walking.leader,teammate,player.pos.x-walking.pos.x,player.pos.y-walking.pos.y,frames),
+                    hp_change:player.hp-walking.hp});
+                  walking=null;
+                }
               }
-              walking=player.pos?{context,tick:terrain.tick,leader:teammate,entry,pos:player.pos,hp:player.hp}:null;
+              if(!walking&&player.pos){
+                const durations=Object.values(options).map(m=>m.motion.frames).filter(n=>n>0).sort((a,b)=>a-b);
+                walking={context,tick:terrain.tick,leader:teammate,entry,pos:player.pos,hp:player.hp,
+                  window:durations[Math.floor(durations.length/2)]??1};
+              }
               const variant=m=>[m.hash,m.motion.args];
               const experience=memory({entry,samples,variants:Object.fromEntries(Object.entries(options).map(([id,m])=>[id,variant(m)]))});
               const decision=tool('jev_judge',{channel:'follow_motion',context,
@@ -122,7 +137,7 @@ public sealed class ScriptLibrary
                   last_use:Object.fromEntries(Object.keys(options).filter(k=>outcomes[k]).map(k=>[k,outcomes[k]])),
                   threats:scene.targets.map(t=>({x:t.x,y:t.y,damage:t.contact_damage})),projectiles:scene.projectiles},
                 questions:{movement:{type:'choice',criteria,
-                  instructions:'Prefer a demonstrated move if it helps close the gap faster or more safely, or the player requests practice and conditions are safe. Compare hazards and experience from similar trips with ordinary follow. Entry vx is toward leader, ahead rows face forward from body to below feet. Compare progress_px per frame toward the initial target and gap reduction per frame including leader movement. Account for different starting speeds, leader velocity, terrain and damage. Samples are observations, not guarantees. Check last_use on this trip. Avoid unnecessary maneuvers on clear ground.'}}});
+                  instructions:'Close the gap quickly and safely. Compare experience for ordinary follow and demonstrated moves. Rates in px/tick include execution overhead. Approach measures progress toward the initial target. Closing includes leader movement. Higher is better. Check sample count, damage and nearest entry terrain (rows face forward, vx toward leader). Treat sparse or dissimilar trials as uncertain. Use a move when it helps here or for requested safe practice. Respect skill prerequisites.'}}});
               if(decision.status!=='ready'||decision.request_id===lastMove)return;
               lastMove=decision.request_id;
               const choice=decision.result?.answers?.movement?.choice;
@@ -145,8 +160,14 @@ public sealed class ScriptLibrary
                   exit_velocity:act.player?.vel,apex:act.observation?.apex,
                   ...measure(start,after.teammate,dx,dy,act.frames),
                   hp_change:after.player.hp-before.player.hp};
-                if(after.teammate?.id===start.id&&after.teammate.trace_revision===start.trace_revision&&!after.player.dead)
-                  memory({samples:[{variant:variant(m),entry,...outcomes[choice]}]});
+                if(after.teammate?.id===start.id&&after.teammate.trace_revision===start.trace_revision&&!after.player.dead
+                    &&after.snapshot_tick>before.snapshot_tick){
+                  const elapsed=after.snapshot_tick-before.snapshot_tick;
+                  const result=measure(start,after.teammate,after.player.pos.x-before.player.pos.x,after.player.pos.y-before.player.pos.y,elapsed);
+                  memory({samples:[{variant:variant(m),entry:describe(before.player,start,before.player.vel),
+                    ...result,hp_change:outcomes[choice].hp_change}]});
+                  outcomes[choice].trip=result;
+                }
               }
               print({decision:'follow_motion',request:lastMove,skill:m.name,dx,applied,
                 measured:applied?outcomes[choice]:null,
@@ -2560,16 +2581,17 @@ public sealed class ScriptLibrary
                 System.Text.Encoding.UTF8.GetBytes(variant.ToJsonString())));
         static double Number(JsonNode n) => n?.GetValue<double>() ?? 0;
         var entry = travel["entry"];
+        static string Tiles(JsonNode scene) => string.Join("/", scene["ahead"].AsArray().Select(r => r.ToString()));
+        var tiles = entry == null ? "" : Tiles(entry);
         double Distance(JsonNode sample)
         {
             var prior = sample["entry"];
-            var tiles = string.Concat(entry["ahead"].AsArray().Select(r => r.ToString()));
-            var other = string.Concat(prior["ahead"].AsArray().Select(r => r.ToString()));
-            return (JsonNode.DeepEquals(entry["ground"], prior["ground"]) ? 0 : 1)
-                + Math.Abs(Number(entry["vx"]) - Number(prior["vx"]))
+            var other = Tiles(prior);
+            return Math.Abs(Number(entry["vx"]) - Number(prior["vx"]))
                 + Math.Abs(Number(entry["vy"]) - Number(prior["vy"]))
                 + Math.Abs(Number(entry["leader_vx"]) - Number(prior["leader_vx"]))
-                + Math.Abs(Number(entry["leader_dy"]) - Number(prior["leader_dy"])) / 16
+                + (Math.Abs(Number(entry["leader_dy"]) - Number(prior["leader_dy"]))
+                    + Math.Abs(Number(entry["gap_px"]) - Number(prior["gap_px"]))) / Number(sample["frames"])
                 + tiles.Zip(other).Count(p => p.First != p.Second) / (double)Math.Max(1, tiles.Length);
         }
         var path = Path.Combine(directory, "experience", "follow.json");
@@ -2600,11 +2622,19 @@ public sealed class ScriptLibrary
             foreach (var (id, variant) in variants)
             {
                 var key = Key(variant);
-                var best = history.Reverse().Where(r => r["key"].ToString() == key).MinBy(Distance);
-                if (best == null) continue;
-                var copy = best.DeepClone().AsObject();
-                copy.Remove("key");
-                experience[id] = copy;
+                var near = history.Reverse().Where(r => r["key"].ToString() == key && Number(r["frames"]) > 0
+                    && r["entry"]?["gap_px"] != null && JsonNode.DeepEquals(entry["ground"], r["entry"]["ground"])
+                    && Math.Sign(Number(entry["leader_vx"])) == Math.Sign(Number(r["entry"]["leader_vx"])))
+                    .OrderBy(Distance).Take(3).ToArray();
+                if (near.Length == 0) continue;
+                double ticks = near.Sum(r => Number(r["frames"]));
+                experience[id] = new JsonObject
+                {
+                    ["samples"] = near.Length, ["ticks"] = ticks, ["nearest"] = near[0]["entry"].DeepClone(),
+                    ["approach"] = Math.Round(near.Sum(r => Number(r["progress_px"])) / ticks, 2),
+                    ["closing"] = Math.Round(near.Sum(r => Number(r["gap_before_px"]) - Number(r["gap_after_px"])) / ticks, 2),
+                    ["hp_lost"] = near.Sum(r => Math.Max(0, -Number(r["hp_change"])))
+                };
             }
             return experience;
         }
