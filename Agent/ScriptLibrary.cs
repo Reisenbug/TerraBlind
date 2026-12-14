@@ -80,7 +80,7 @@ public sealed class ScriptLibrary
             });
             const trackSkill=skills.find(s=>s.effect==='rail_boost');
             let lastMove=null,reviewed=null,walking=null,lastApplied=null,pending=null;
-            const readiness=p=>[p.on_ground,p.dash?.active,p.dash?.cooldown_ticks>0].join(':');
+            const readiness=p=>[p.on_ground?1:0,p.dash?.active?-1:p.dash?.cooldown_ticks>0?1:0].join(':');
             const memory=args=>input.remember?tool('__follow_experience',args):{};
             const outcomes={};
             const gap=t=>Math.hypot(t.dx,t.dy??0);
@@ -230,12 +230,12 @@ public sealed class ScriptLibrary
               const teammate=trackSkill?movement?.teammate:tool('get_state',{fields:['teammate']}).teammate;
               if(!teammate||teammate.within_follow_range){lastRun=tried=reviewed=walking=pending=null;return keepFollowing;}
               const direction=Math.sign(teammate.dx);
-              if(!trackSkill){considerMove(teammate,direction);return keepFollowing;}
+              if(!trackSkill){considerMove(teammate,direction);return {handled:true,await_motion_change:pending?.guard};}
               const rails=movement.rail_boost_targets?.filter(r=>r.direction===direction)??[];
               const first=rails.find(candidate=>sameRun(lastRun,candidate))??rails[0];
               const rail=first&&rails.filter(candidate=>sameRun(first,candidate)).at(-1);
               lastRun=rail??null;
-              if(!rail){tried=null;considerMove(teammate,direction);return keepFollowing;}
+              if(!rail){tried=null;considerMove(teammate,direction);return {handled:true,await_motion_change:pending?.guard};}
               pending=null;
               walking=null;
               const context=[teammate.id,rail.y,rail.run_start_x,rail.run_end_x,direction,trackSkill.name,trackSkill.revision].join(':');

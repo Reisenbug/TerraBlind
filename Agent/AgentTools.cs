@@ -3651,9 +3651,15 @@ public static partial class AgentTools
                 {
                     bool ready = false;
                     long opportunityVersion = 0;
+                    bool motionChanged = false;
                     var notices = await NativeAgent.OnMain(() =>
                     {
                         if (stillRelevant?.Invoke() == false) return null;
+                        if (reactions.PendingMotionState != null)
+                        {
+                            var p = Main.LocalPlayer;
+                            motionChanged = reactions.PendingMotionState != $"{(p.velocity.Y == 0f ? 1 : 0)}:{Math.Sign(p.dashDelay)}";
+                        }
                         if (ReferenceEquals(reactions, global) && ExplorationOpportunities.Active)
                         {
                             opportunityVersion = ExplorationOpportunities.ActionVersion;
@@ -3668,7 +3674,7 @@ public static partial class AgentTools
                     if (notices == null) return null;
                     var notice = notices.FirstOrDefault()?.AsObject();
                     if (notice == null && includeTick && kinds.Contains("tick") && reactions.TickDue(DecisionChannels.CompletionVersion
-                        + CombatForecast.CompletionVersion + Interlocked.Read(ref combatPreparationVersion) + opportunityVersion)) notice = new JsonObject { ["kind"] = "tick" };
+                        + CombatForecast.CompletionVersion + Interlocked.Read(ref combatPreparationVersion) + opportunityVersion, motionChanged)) notice = new JsonObject { ["kind"] = "tick" };
                     if (notice != null)
                     {
                         notice["execution"] = context?.DeepClone();
@@ -3763,6 +3769,8 @@ public static partial class AgentTools
                     ["elapsed_seconds"] = goal["host_wall_elapsed_seconds"]?.DeepClone() };
             long started = Stopwatch.GetTimestamp();
             var decision = await reactions.Dispatch(notice, token);
+            if (Text(notice, "kind") == "tick")
+                reactions.PendingMotionState = following ? decision?["await_motion_change"]?.ToString() : null;
             JsonObject review = null;
             if (decision?["agent_review"] is JsonObject request)
                 review = await NativeAgent.OnMain(() =>

@@ -175,9 +175,10 @@ public static class AgentScript
             if (!wait) finish();
         }
         long lastTick, lastDecisionVersion;
-        public bool TickDue(long decisionVersion = 0)
+        internal string PendingMotionState;
+        public bool TickDue(long decisionVersion = 0, bool motionChanged = false)
         {
-            if (decisionVersion == lastDecisionVersion && Stopwatch.GetElapsedTime(lastTick).TotalMilliseconds < 250) return false;
+            if (!motionChanged && decisionVersion == lastDecisionVersion && Stopwatch.GetElapsedTime(lastTick).TotalMilliseconds < 250) return false;
             lastDecisionVersion = decisionVersion;
             lastTick = Stopwatch.GetTimestamp();
             return true;
