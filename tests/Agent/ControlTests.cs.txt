@@ -428,11 +428,18 @@ static class ControlTests
                                     within_follow_range = landed && change == "arrived" } });
                         case "combat_assess":
                             Check(tick != 2, "unchanged guard re-read terrain while awaiting landing");
-                            return System.Text.Json.JsonSerializer.Serialize(new { player = new { on_ground = landed },
-                                terrain = new { origin = new { x = 100, y = 50 }, tick = change == "expired" && landed ? 20 : change == "late_guard" ? landed ? 16 : 5 : tick,
+                            return System.Text.Json.JsonSerializer.Serialize(new { player = new { on_ground = landed,
+                                    velocity = new { x = 1, y = 0 }, pos = new { x = 1600, y = 800 }, size_pixels = new { width = 20 } },
+                                terrain = new { rows = new[] { "........" }, origin = new { x = 100, y = 50 }, tick = change == "expired" && landed ? 20 : change == "late_guard" ? landed ? 16 : 5 : tick,
                                     trap_tiles = new int[0], contact_damage_tiles = new int[0], unstable_tiles = new int[0] },
                                 targets = new int[0], projectiles = new int[0] });
                         case "jev_judge":
+                            if (tick == 1)
+                            {
+                                var projection = args["state"]["horizontal_estimate"]["comparison"]["move_0"]["demonstration"];
+                                Check(projection["now"]["move"].GetValue<int>() == 388 && projection["now"]["gain"].GetValue<int>() == 12
+                                    && projection["if_stops"]["move"].GetValue<int>() == 378, "wrong leader motion projection");
+                            }
                             return ++polls == 1 ? """{"status":"ready","request_id":1,"result":{"answers":{"movement":{"choice":"move_0"}}}}""" : """{"status":"pending"}""";
                         case "act":
                             moves++;

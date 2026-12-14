@@ -90,9 +90,18 @@ public sealed class ScriptLibrary
             const outcomes={};
             const gap=t=>Math.hypot(t.dx,t.dy??0);
             const estimate=(t,vx,m)=>{
-              const leader=t.dx+t.vx*m.frames;
-              return {frames:m.frames,move_gap_x_px:Math.round(leader-m.dx),
-                follow_gap_x_px:Math.round(leader-vx*m.frames)};
+              const project=x=>{
+                const move=Math.round(x-m.dx),follow=Math.round(x-vx*m.frames);
+                return {move,follow,gain:Math.abs(follow)-Math.abs(move)};
+              };
+              return {frames:m.frames,now:project(t.dx+t.vx*m.frames),if_stops:t.vx?project(t.dx):undefined};
+            };
+            const launchOptions=(motion,launch)=>{
+              const trip=launch?.trip;
+              const full=Number.isFinite(trip?.travel_px?.dx)&&trip.total_ticks>0
+                ?{...trip.travel_px,frames:trip.total_ticks}:null;
+              return {full_trip:full,closest_launch:launch?.motion?.frames>0?launch.motion:null,
+                demonstration:full&&launch.same_profile?null:motion};
             };
             const measure=(start,end,dx,dy,frames)=>({
               frames,travel_px:{dx:Math.round(dx),dy:Math.round(dy)},
@@ -163,7 +172,7 @@ public sealed class ScriptLibrary
                   window:durations[Math.floor(durations.length/2)]??1};
               }
               const variant=m=>[m.hash,m.motion.args];
-              const experience=pending?{}:memory({entry,samples,variants:Object.fromEntries(Object.entries(options).map(([id,m])=>[id,variant(m)]))});
+              const experience=memory({entry,samples,variants:Object.fromEntries(Object.entries(options).map(([id,m])=>[id,variant(m)]))});
               const comparison=pending?{}:Object.fromEntries(Object.entries(options).filter(([,m])=>
                 Number.isFinite(teammate.vx)&&Number.isFinite(player.velocity?.x)&&m.motion.frames>0).map(([id,{motion}])=>{
                 const compare=m=>{
@@ -171,22 +180,19 @@ public sealed class ScriptLibrary
                   return {...estimate(teammate,player.velocity.x,m),
                     beyond_map:x<terrain.origin.x*16||x+player.size_pixels.width>(terrain.origin.x+terrain.rows[0].length)*16};
                 };
-                const launch=experience[id]?.closest_launch_terrain;
-                const trip=launch?.trip;
-                const full=trip?.travel_px&&trip.total_ticks>0?compare({...trip.travel_px,frames:trip.total_ticks}):null;
+                const launch=launchOptions(motion,experience[id]?.closest_launch_terrain);
                 const after_landing=experience[id]?.after_landing?.map(r=>{
                   const measured=r.travel_px?{dx:r.travel_px.dx,frames:r.total_ticks}:{dx:r.dx,frames:r.move_ticks};
                   return measured.frames>0&&Number.isFinite(measured.dx)
                     ?{...compare(measured),includes_handoff:!!r.travel_px}:null;
                 });
-                return [id,{full_trip:full,after_landing,closest_launch:launch?.motion?.frames>0?compare(launch.motion):null,
-                  demonstration:full&&launch.same_profile?undefined:compare(motion)}];
+                return [id,{...Object.fromEntries(Object.entries(launch).filter(([,v])=>v).map(([k,v])=>[k,compare(v)])),after_landing}];
               }));
               const retry=pending;
               pending=null;
               const decision=retry?.decision??tool('jev_judge',{channel:'follow_motion',context,
                 state:{instruction,teammate,player:scene.player,terrain,fall:scene.fall_forecast,experience,current_route:currentRoute,
-                  horizontal_estimate:{assumes:'Leader keeps velocity. Smaller absolute gap is closer. Compare each move with coasting for the same duration. Prefer full_trip on matching terrain with similar entry speed. closest_launch and demonstration exclude overhead. after_landing projects each grounded example from the current gap if it persists until landing. Selecting a move now lets navigation continue until ready; the gap is rechecked before launch. Compare the likely landing terrain with the examples.',comparison},
+                  horizontal_estimate:{assumes:'Signed horizontal gaps in px: now assumes current leader velocity, if_stops assumes they stop. Positive gain means the move ends closer than coasting for the same duration. Negative gain favors following. Prefer full_trip on matching terrain; closest_launch and demonstration exclude overhead. Airborne? Choose now for the next landing. after_landing assumes the gap persists. Navigation continues and launch is rechecked.',comparison},
                   last_use:Object.fromEntries(Object.keys(options).filter(k=>outcomes[k]).map(k=>[k,outcomes[k]])),
                   threats:scene.targets.map(t=>({x:t.x,y:t.y,damage:t.contact_damage})),projectiles:scene.projectiles},
                 questions:{movement:{type:'choice',criteria,
@@ -203,10 +209,10 @@ public sealed class ScriptLibrary
                 player:{...player,vel:player.velocity}}:tool('get_state',{fields:['teammate','player']});
               if(before.teammate?.id!==teammate.id||before.teammate.trace_revision!==teammate.trace_revision||before.teammate.within_follow_range
                   ||Math.sign(before.teammate.dx)!==direction||before.player.dead)return;
-              const prior=retry?.prior??experience[choice]?.closest_launch_terrain?.motion;
               if(Number.isFinite(before.teammate.vx)&&Number.isFinite(before.player.vel?.x)&&m.motion.frames>0){
-                const checks=[m.motion,prior].filter(a=>a?.frames>0).map(a=>estimate(before.teammate,before.player.vel.x,a));
-                if(checks.every(c=>direction*c.move_gap_x_px<0&&Math.abs(c.move_gap_x_px)>Math.abs(c.follow_gap_x_px))){
+                const checks=Object.values(launchOptions(m.motion,experience[choice]?.closest_launch_terrain))
+                  .filter(a=>a?.frames>0).map(a=>estimate(before.teammate,before.player.vel.x,a));
+                if(checks.every(c=>direction*c.now.move<0&&c.now.gain<0)){
                   print({decision:'follow_motion',request:lastMove,skill:m.name,applied:false,outcome:'overshoot',checks});
                   return;
                 }
@@ -214,7 +220,7 @@ public sealed class ScriptLibrary
               walking=null;
               const {act,value,entry:guard,notStarted}=skill(m.name,m.revision,m.motion.args,m.name,m.hash);
               if(!retry&&!act&&value?.ready===false&&guard&&m.motion.frames>0)
-                pending={decision,prior,guard:readiness(guard),context,hazards,until:(guard.tick??terrain.tick)+m.motion.frames};
+                pending={decision,guard:readiness(guard),context,hazards,until:(guard.tick??terrain.tick)+m.motion.frames};
               const dx=act?.motion_delta?.dx??0;
               const timedOut=act?.outcome==='timeout'&&act.frames>0&&!!act.motion_delta;
               const applied=act?.outcome==='done'&&Math.sign(dx)===direction&&value?.ok!==false&&value?.done!==false&&!value?.error;
