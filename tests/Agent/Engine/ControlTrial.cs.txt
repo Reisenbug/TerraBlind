@@ -2520,6 +2520,8 @@ public sealed class ControlTrial : ModSystem
             (Action<Action<string>, string>)MeasureLog) : null;
         void MeasurePlayer(On_Player.orig_Update orig, Player player, int slot)
         {
+            if (LiveBotProfile && !player.dead && !player.HasBuff(BuffID.Shine))
+                player.AddBuff(BuffID.Shine, 36000, quiet: true);
             navMs = 0;
             double cpuStart = extended && sampling ? cpuTime() : 0;
             long bytes = GC.GetAllocatedBytesForCurrentThread();
@@ -2639,7 +2641,25 @@ public sealed class ControlTrial : ModSystem
                     }
                     return (gx, gy - 1, sx * 16 + 8f);
                 });
-                await DelayFrames(duration);
+                if (single && Environment.GetEnvironmentVariable("TB_PROFILE_TERRAIN_MAP") == "1")
+                {
+                    for (int i = 0; i < 3; i++)
+                    {
+                        await DelayFrames(180);
+                        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                        int before = samples.Count;
+                        var map = await Call("terrain_map", new JsonObject { ["x"] = 2099, ["y"] = 365, ["width"] = 200, ["height"] = 150 });
+                        Check(map["ok"]?.GetValue<bool>() == true, map.ToJsonString());
+                        var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(started);
+                        await DelayFrames(2);
+                        await OnMain(() =>
+                        {
+                            Console.WriteLine($"MAP_PROFILE ms={elapsed.TotalMilliseconds:F2} peak_ms={samples.Skip(before).Max(s => s.Milliseconds):F2} path={map["image_path"]}");
+                            return true;
+                        });
+                    }
+                }
+                else await DelayFrames(duration);
                 var row = await OnMain(() =>
                 {
                     sampling = false;
