@@ -983,8 +983,9 @@ public class NativeAgent : ModSystem
                 ["state"] = facts, ["questions"] = questions
             }, deadline.Token);
             choice = result["answers"]?["reaction"]?["choice"]?.ToString();
+            static bool Supplies(string action) => action is "give_to_sender" or "update_collection" or "keep_supplies";
             if (result["answers"]?["continuity"]?["choice"]?.ToString() is { } compatibleChoice
-                && (choice == "agent" || choice == "update_collection" && compatibleChoice is "give_to_sender" or "keep_supplies")
+                && choice != compatibleChoice && (choice == "agent" || Supplies(choice) && Supplies(compatibleChoice))
                 && questions["continuity"]?["criteria"]?[compatibleChoice] != null && compatibleChoice != "other")
             {
                 DiagLog.Write($"[agent-instruction-continuity] reaction={choice} choice={compatibleChoice}");
