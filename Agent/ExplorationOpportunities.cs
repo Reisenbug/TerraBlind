@@ -40,6 +40,7 @@ internal static class ExplorationOpportunities
         public ulong nextRequest;
         public Batch pending;
         public bool canExecute;
+        public long actionVersion;
     }
 
     static readonly HostedAgentState<ActorState> actorStates = new();
@@ -55,11 +56,17 @@ internal static class ExplorationOpportunities
     static ref Batch pending => ref BotState.pending;
     static ref bool canExecute => ref BotState.canExecute;
     internal static bool Active => actor != null && !goal.IsCancellationRequested;
+    internal static bool HasPendingAction => canExecute && entries.Values.Any(NeedsAction);
+    internal static long ActionVersion => BotState.actionVersion;
+
+    static bool NeedsAction(Entry e) => e.Present && e.Status == "take"
+        && e.Candidate is not { Kind: "chest", InReach: true };
 
     static void Note(Entry entry, string status, string reason, string provider = null)
     {
         if (entry.Status == status && entry.Reason == reason) return;
         entry.Status = status;
+        if (status == "take") BotState.actionVersion++;
         entry.Reason = reason;
         if (status is not ("discovered" or "judging" or "left_range"))
             entry.MarkerStatus = status;
@@ -300,8 +307,7 @@ internal static class ExplorationOpportunities
         if (!canExecute || actor != Main.LocalPlayer || !SafeToAct(actor)
             || !AgentTools.ControlAllows(ControlBehavior.Workflow, ControlChannels.ItemUse, delegated: true))
             return idle;
-        foreach (var e in entries.Values.Where(e => e.Present && e.Status == "take"
-                && e.Candidate is not { Kind: "chest", InReach: true })
+        foreach (var e in entries.Values.Where(NeedsAction)
             .OrderBy(e => e.Candidate.RouteCost ?? int.MaxValue).ThenBy(e => e.Changed))
         {
             var c = e.Candidate;

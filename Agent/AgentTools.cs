@@ -3590,9 +3590,16 @@ public static partial class AgentTools
             {
                 decision = await ServiceReaction(reactions, async () =>
                 {
+                    bool ready = false;
+                    long opportunityVersion = 0;
                     var notices = await NativeAgent.OnMain(() =>
                     {
                         if (stillRelevant?.Invoke() == false) return null;
+                        if (ReferenceEquals(reactions, global) && ExplorationOpportunities.Active)
+                        {
+                            opportunityVersion = ExplorationOpportunities.ActionVersion;
+                            ready = ExplorationOpportunities.HasPendingAction;
+                        }
                         var watched = Watches.TakeForScript(kinds);
                         if (watched.Count == 0 && kinds.Contains("player_message")
                             && (playerMessage = NativeAgent.ClaimPlayerFollowup()) != null)
@@ -3602,13 +3609,16 @@ public static partial class AgentTools
                     if (notices == null) return null;
                     var notice = notices.FirstOrDefault()?.AsObject();
                     if (notice == null && includeTick && kinds.Contains("tick") && reactions.TickDue(DecisionChannels.CompletionVersion
-                        + CombatForecast.CompletionVersion + Interlocked.Read(ref combatPreparationVersion))) notice = new JsonObject { ["kind"] = "tick" };
+                        + CombatForecast.CompletionVersion + Interlocked.Read(ref combatPreparationVersion) + opportunityVersion)) notice = new JsonObject { ["kind"] = "tick" };
                     if (notice != null)
                     {
                         notice["execution"] = context?.DeepClone();
                         notice["task_node"] = ActionTasks.NodeContext.Value;
                         if (ReferenceEquals(reactions, global) && ExplorationOpportunities.Active)
+                        {
                             notice["exploration_opportunities"] = true;
+                            if (ready) notice["opportunity_ready"] = true;
+                        }
                     }
                     return notice;
                 }, token, pause, resume);

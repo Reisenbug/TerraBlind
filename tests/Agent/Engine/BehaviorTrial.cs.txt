@@ -10731,6 +10731,18 @@ public sealed partial class BehaviorTrial : ModSystem
         }
     }
 
+    sealed class LateDecision : System.Net.Http.HttpClientHandler
+    {
+        int requests;
+        protected override async Task<System.Net.Http.HttpResponseMessage> SendAsync(
+            System.Net.Http.HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var response = base.SendAsync(request, cancellationToken);
+            if (Interlocked.Increment(ref requests) == 1) await Task.Delay(1500);
+            return await response;
+        }
+    }
+
     async Task NaturalOpportunities()
     {
         int chestX = 0, chestY = 0, heartX = 0, heartY = 0, lootType = 0, goalX = 0, goalY = 0;
@@ -11231,7 +11243,8 @@ public sealed partial class BehaviorTrial : ModSystem
                 .CreateDelegate<Action<Player, string, System.Net.Http.HttpClient, CancellationToken, bool>>();
             var observe = opportunityType.GetMethod("Snapshot", HiddenStatic).CreateDelegate<Func<Player, JsonArray>>();
             var reset = opportunityType.GetMethod("Reset", HiddenStatic).CreateDelegate<Action>();
-            using var http = new System.Net.Http.HttpClient();
+            bool lateDecision = Environment.GetEnvironmentVariable("TB_LIVE_LATE_DECISION") == "1";
+            using var http = lateDecision ? new System.Net.Http.HttpClient(new LateDecision()) : new System.Net.Http.HttpClient();
             using var decisions = new CancellationTokenSource();
             var samples = new JsonArray();
             string objective = collectResources
@@ -11243,7 +11256,7 @@ public sealed partial class BehaviorTrial : ModSystem
                     ["conditions"] = new JsonArray(new JsonObject
                         { ["kind"] = "position", ["x"] = goalX, ["y"] = goalY, ["radius"] = 2, ["count"] = 1 }),
                     ["script"] = $"return tool('action_start',{{tool:'nav_to',args:{{x:{goalX},y:{goalY},mode:'stand'}}}});" }) });
-            if (collectResources || reloadPolicy)
+            if (collectResources || reloadPolicy || lateDecision)
             {
                 string observerPolicy = "skill('safety_reactions',0,{});";
                 if (reloadPolicy)
@@ -11306,7 +11319,7 @@ public sealed partial class BehaviorTrial : ModSystem
             var clock = Stopwatch.StartNew();
             try
             {
-                while (clock.Elapsed < TimeSpan.FromSeconds(collectResources ? 24 : 12))
+                while (clock.Elapsed < TimeSpan.FromSeconds(collectResources || lateDecision ? 24 : 12))
                 {
                     arrival = await Call("action_query", new JsonObject { ["handle"] = handle, ["wait_ms"] = 250 });
                     (after, resourceTransferred) = await OnMain(() =>
@@ -11351,6 +11364,9 @@ public sealed partial class BehaviorTrial : ModSystem
                 throw new Exception("live opportunity did not produce a model-selected, verified transfer and arrival");
             if (reloadPolicy && (arrival["attempt"]?.GetValue<int>() != 1 || arrival["handle"]?.ToString() != handle))
                 throw new Exception("reload restarted the original route: " + arrival);
+            if (lateDecision && !transitions.Any(row => row["id"]?.ToString() == $"chest:{chestX}:{chestY}"
+                && row["status"]?.ToString() == "executing" && row["cost"]?.GetValue<int>() > 0))
+                throw new Exception("decision arrived without a detour");
             Console.WriteLine($"OPPORTUNITY_DECISION_LIVE_PASS loot={after-before} same_handle={handle}");
             return;
         }

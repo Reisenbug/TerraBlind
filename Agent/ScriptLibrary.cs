@@ -796,7 +796,7 @@ public sealed class ScriptLibrary
               const handled=()=>({handled:true,agent_review:agentReview});
               if(['nav_to','idle','fight'].includes(currentTool)&&!c.boss_present
                   &&!c.projectiles?.length&&!c.targets?.some(n=>n.attackable&&n.contact_damage>0&&n.distance_tiles<=5)
-                  &&!p.dead&&!p.suffocating&&(c.fall_forecast?.damage??0)<=0&&(lootPending||Date.now()-lastLootScan>=1000)){
+                  &&!p.dead&&!p.suffocating&&(c.fall_forecast?.damage??0)<=0&&(event.opportunity_ready||lootPending||Date.now()-lastLootScan>=1000)){
                 lootPending=false;
                 lastLootScan=Date.now();
                 if(ammo?.units===0){skill('restock_ammo',0,ammo);ammo=null;return handled();}
@@ -805,8 +805,11 @@ public sealed class ScriptLibrary
                 if(ambient.id){
                   let result={error:'opportunity_execution_interrupted'};
                   try{
-                    if(ambient.approach&&(ambient.reachability==='excavation_route_estimate'
-                        ||ambient.reachability==='open_route_estimate'&&ambient.kind!=='chest'&&ambient.kind!=='drop')){
+                    if(ambient.kind==='chest'){
+                      result=tool('nav_to',{x:ambient.x,y:ambient.y,mode:'interact',avoid_pressure_plates:true});
+                      if(!result.done)return handled();
+                    }else if(ambient.approach&&(ambient.reachability==='excavation_route_estimate'
+                        ||ambient.reachability==='open_route_estimate'&&ambient.kind!=='drop')){
                       result=tool('nav_to',{x:ambient.approach[0],y:ambient.approach[1],mode:'stand',avoid_pressure_plates:true});
                       if(!result.done)return handled();
                     }
