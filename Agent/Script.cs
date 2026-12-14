@@ -449,7 +449,7 @@ public static class AgentScript
             conditionList.AsObject().Remove("minItems");
         }
         planPatch["description"] = planPatch["description"].ToString()
-            + "nodes可为缺少验收条件的草稿首次填入conditions。已有条件照常通过changes更正允许的字段。";
+            + "nodes可为草稿填写conditions。未完成的中间施工节点可把tiles条件和script一并改为现场验证的新布局，保留相同条件数量和方块类型。终点施工条件保持原样。";
         foreach (var (tool, field) in new[] { ("task_plan", "steps"), ("task_plan_patch", "add_nodes"), ("task_plan_patch", "nodes") })
             tools.First(t => t["function"]?["name"]?.ToString() == tool)["function"]["parameters"]["properties"][field]["items"]["properties"]["on_failure"]
                 = new JsonObject { ["type"] = "string", ["maxLength"] = 16000,

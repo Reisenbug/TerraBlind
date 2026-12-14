@@ -371,6 +371,7 @@ public sealed class AgentTaskPlan
             step["added_revision"] = _revision;
         }
         var seen = new HashSet<string>();
+        var layoutEdits = new List<string>();
         foreach (var change in changes)
         {
             string id = change["id"]?.GetValue<string>();
@@ -389,8 +390,17 @@ public sealed class AgentTaskPlan
                 step["depends_on"] = (change["depends_on"] as JsonArray ?? throw new ArgumentException("depends_on需要数组。")).DeepClone();
             if (change["conditions"] != null)
             {
-                if (step["conditions"].AsArray().Count > 0 || change["conditions"] is not JsonArray { Count: > 0 })
-                    throw new ArgumentException("conditions只用于给尚无验收条件的草稿填入非空条件。");
+                if (change["conditions"] is not JsonArray { Count: > 0 } conditions)
+                    throw new ArgumentException("conditions需要非空数组。");
+                var previous = step["conditions"].AsArray();
+                if (previous.Count > 0)
+                {
+                    if (previous.Count != conditions.Count || !previous.Zip(conditions).All(pair =>
+                        pair.First["kind"]?.ToString() == "tiles" && pair.Second?["kind"]?.ToString() == "tiles"
+                        && JsonNode.DeepEquals(pair.First["type"], pair.Second["type"])))
+                        throw new ArgumentException("现有conditions仅允许修正中间施工布局，保留条件数量和方块类型。");
+                    layoutEdits.Add(id);
+                }
                 var draft = step.DeepClone().AsObject();
                 draft["conditions"] = change["conditions"].DeepClone();
                 var prepared = ParseSteps(new JsonArray(draft), true, measure, _requireActionPolicy)[0];
@@ -407,9 +417,14 @@ public sealed class AgentTaskPlan
                 ["before_script"] = _steps.First(s => s["id"]?.ToString() == id)["script"].DeepClone(),
                 ["before_on_failure"] = _steps.First(s => s["id"]?.ToString() == id)["on_failure"]?.DeepClone(),
                 ["before_dependencies"] = _steps.First(s => s["id"]?.ToString() == id)["depends_on"].DeepClone() });
+            if (layoutEdits.Contains(id))
+                history[^1]["before_conditions"] = _steps.First(s => s["id"]?.ToString() == id)["conditions"].DeepClone();
         }
         revised.AddRange(added);
         ValidateDependencies(revised);
+        foreach (string id in layoutEdits)
+            if (!HasDependent(_steps, id) || !HasDependent(revised, id))
+                throw new InvalidOperationException("终点施工验收条件必须保留。");
         ValidateProgression(revised);
         _steps.Clear(); _steps.AddRange(revised);
         if (!Ready(_steps[_cursor]))
@@ -419,6 +434,9 @@ public sealed class AgentTaskPlan
         }
         _lastEditRevision = ++_revision;
         return Snapshot();
+
+        static bool HasDependent(List<JsonObject> steps, string id)
+            => steps.Any(step => step["depends_on"].AsArray().Any(dependency => dependency.ToString() == id));
     }
 
     public JsonObject Patch(JsonObject args, Func<JsonObject, int> measure)

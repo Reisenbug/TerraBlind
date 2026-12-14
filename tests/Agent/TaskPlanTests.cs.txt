@@ -510,6 +510,32 @@ static class TaskPlanTests
 
     static void VerifyTiles()
     {
+        var layout = new AgentTaskPlan();
+        layout.Create(Parse("""
+            {"goal":"build and use a platform","mode":"dag","steps":[
+             {"id":"platform","description":"build the intermediate platform","script":"return tool('build_bridge',{});",
+              "conditions":[{"kind":"tiles","type":19,"x":3000,"y":381,"width":19,"height":1,"count":19}]},
+             {"id":"final","description":"finish the arena","depends_on":["platform"],"script":"return tool('build_bridge',{});",
+              "conditions":[{"kind":"tiles","type":19,"x":3010,"y":392,"width":20,"height":1,"count":20}]}]}
+            """), _ => 0);
+        var patch = Parse("""
+            {"reason":"observed a usable nearby layout","nodes":[{"id":"platform","script":"return tool('build_bridge',{from_x:3005,to_x:3014,y:380});",
+             "conditions":[{"kind":"tiles","type":19,"x":3005,"y":380,"width":10,"height":1,"count":10}]}]}
+            """);
+        var before = layout.Snapshot();
+        patch["expected_revision"] = layout.Revision;
+        var adapted = layout.Revise(patch, _ => 0);
+        Check(adapted["steps"][0]["conditions"][0]["y"].GetValue<int>() == 380
+            && adapted["steps"][0]["best_actual"][0].GetValue<int>() == 0
+            && JsonNode.DeepEquals(adapted["steps"][1], before["steps"][1])
+            && JsonNode.DeepEquals(adapted["steps"][0]["workflow"], before["steps"][0]["workflow"]),
+            "layout change rebuilt the graph, changed the terminal goal or fabricated build progress");
+        patch["nodes"][0]["id"] = "final";
+        patch["expected_revision"] = layout.Revision;
+        try { layout.Revise(patch, _ => 0); throw new Exception("terminal platform condition was overwritten"); }
+        catch (InvalidOperationException) { }
+        Check(JsonNode.DeepEquals(layout.Snapshot(), adapted), "rejected terminal layout change mutated the graph");
+
         var original = new[] { Main.tile[910, 910], Main.tile[911, 910], Main.tile[912, 910] };
         try
         {
