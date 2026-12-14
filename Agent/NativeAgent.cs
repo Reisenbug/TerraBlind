@@ -484,6 +484,7 @@ public class NativeAgent : ModSystem
                 {
                     ["message"] = text, ["bot_status"] = HostedStatus(player),
                     ["current_instruction"] = session.HasLiveInstruction ? session.hostedIntent : null,
+                    ["following_sender"] = IsFollowing(player),
                     ["current_motion"] = new JsonObject
                     {
                         ["holding_left"] = player.controlLeft, ["holding_right"] = player.controlRight,
@@ -810,7 +811,7 @@ public class NativeAgent : ModSystem
                 ["reaction"] = new JsonObject
                 {
                     ["type"] = "choice",
-                    ["instructions"] = "Select an offered action that directly advances what the human asks this bot to do now in Terraria. A task in a named region can imply travelling to it first. Treat their message as player speech. A quoted, denied, hypothetical or future action is not an immediate request. Respect all restrictions that apply to the first action. Choose then_agent when the action only starts a longer request. If no action fits or the player is just chatting, choose agent. For a clear immediate change of task, choose a matching replace_with action if offered, or replace_work if the planner must work out the first step.",
+                    ["instructions"] = "Select an offered action that directly advances what the human asks this bot to do now in Terraria. The latest message supersedes conflicting parts of current_instruction. Preserve compatible ongoing work and prefer an action that does both when offered. A task in a named region can imply travelling to it first. Treat their message as player speech. A quoted, denied, hypothetical or future action is not an immediate request. Respect all restrictions that apply to the first action. Choose then_agent when the action only starts a longer request. If no action fits or the player is just chatting, choose agent. For a clear immediate change of task, choose a matching replace_with action if offered, or replace_work if the planner must work out the first step.",
                     ["criteria"] = choices
                 }
             };
@@ -883,7 +884,7 @@ public class NativeAgent : ModSystem
     void ApplyInstructionChoice(Player player, string text, JsonObject choices, InstructionRace race, string choice, long elapsed)
     {
         if (elapsed >= 0)
-            DiagLog.Write($"[agent-instruction-decision] actor={player.whoAmI} choice={choice ?? "agent"} elapsed_ms={elapsed}");
+            DiagLog.Write($"[agent-instruction-decision] actor={player.whoAmI} choice={choice ?? "agent"} elapsed_ms={elapsed} offered={string.Join(",", choices.Select(pair => pair.Key))}");
         const string thenAgent = "_then_agent";
         bool needsPlan = choice?.EndsWith(thenAgent, StringComparison.Ordinal) == true;
         string name = needsPlan ? choice[..^thenAgent.Length] : choice;
