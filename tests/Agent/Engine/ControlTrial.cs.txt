@@ -2671,6 +2671,14 @@ public sealed class ControlTrial : ModSystem
                     Check(firstRun.AccRunSpeed > walk.AccRunSpeed && nextRun.AccRunSpeed == firstRun.AccRunSpeed
                         && before.Vx == after.Vx && before.Vy == after.Vy && before.Px == after.Px && before.Py == after.Py,
                         "another bot changed the captured movement or the running forecast");
+                    start.Vx = 0;
+                    start.JumpFramesLeft = 3;
+                    var jump = new PhysicsSimulator.ControlInput { Jump = true };
+                    var firstJump = PhysicsSimulator.Step(start, jump);
+                    var secondJump = PhysicsSimulator.Step(firstJump, jump);
+                    Console.WriteLine($"HOSTED_DEFAULT_JUMP vy={firstJump.Vy}->{secondJump.Vy} remaining={secondJump.JumpFramesLeft}");
+                    Check(firstJump.Vy < 0 && secondJump.Vy == firstJump.Vy && secondJump.JumpFramesLeft == 1,
+                        "default forecast lost its jump hold after switching actors");
                     return true;
                 });
             }
