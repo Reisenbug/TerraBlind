@@ -566,7 +566,8 @@ namespace TerraBlind
             if (player == null || !player.active || player.dead || !WorldGen.InWorld(_goalWx, _goalWy)) return false;
             if (_mode == Mode.Mine) return !Predicates.IsSolid(_goalWx, _goalWy);
             if (_mode == Mode.Reach)
-                return player.velocity.Y == 0 && System.MathF.Abs(player.velocity.X) <= SettleAt.VxDead && CanReachGoal(player);
+                return player.velocity.Y == 0 && System.MathF.Abs(player.velocity.X) <= SettleAt.VxDead && CanReachGoal(player)
+                    && !AgentTools.TryFollowStride(player, out _, out _);
             float dx = System.MathF.Abs(player.Center.X - (_goalWx * 16 + 8));
             return dx <= GoalDistPx && System.MathF.Abs(player.Bottom.Y - (_goalWy + 1) * 16f) <= GoalDistPx;
         }
@@ -908,6 +909,12 @@ namespace TerraBlind
                 // 拿 CanPlace 判就会在够不着的地方报"到了",人站定却开不了箱。
                 if (p.velocity.Y == 0f && CanReachGoal(p))
                 {
+                    if (!StateSpacePlanner.ExecRunning && AgentTools.TryFollowStride(p, out var stride, out var target)
+                        && (hazards == null || NavigationHazards.EdgeSafe(hazards.Nearby, p.position, target, null, null)))
+                    {
+                        VanillaPrediction.ApplyInput(p, new VanillaPrediction.Input(stride));
+                        return;
+                    }
                     DiagLog.Write($"[recede] 够到了 goal=({_goalWx},{_goalWy}) 人=({ActExecutor.OriginCx(p)},{ActExecutor.OriginCy(p)}) vx={p.velocity.X:0.##}");
                     if (System.MathF.Abs(p.velocity.X) > SettleAt.VxDead
                         && SettleAt.StartWithin(Predicates.PillarCol(p), CanReachGoal))

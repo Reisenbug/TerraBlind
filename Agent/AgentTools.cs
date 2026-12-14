@@ -6390,6 +6390,21 @@ public static partial class AgentTools
         return WorldGen.InWorld(x, y) ? (x, y) : null;
     }
 
+    internal static bool TryFollowStride(Player player, out VanillaKeys keys, out Microsoft.Xna.Framework.Vector2 destination)
+    {
+        keys = VanillaKeys.None;
+        destination = player.position;
+        if (!FollowingHuman || trailPlayer is not { active: true, dead: false } leader || player == leader
+            || FollowTarget() is not { } live || !Reach.CanInteract(player, live.X, live.Y)) return false;
+        float dx = leader.Center.X - player.Center.X;
+        int input = (leader.controlRight ? 1 : 0) - (leader.controlLeft ? 1 : 0);
+        if (input * dx <= 0 || input * leader.velocity.X <= 0) return false;
+        destination.X += dx;
+        return VanillaContactRegion.TryWalk(player, destination, out keys)
+            && Control.BoundsAllowed(ControlBehavior.Navigation, Math.Min(player.position.X, destination.X) / 16,
+                player.position.Y / 16, (Math.Abs(dx) + player.width) / 16, player.height / 16f);
+    }
+
     sealed class FollowMeasurements
     {
         public readonly JsonArray Recent = new();
@@ -6442,7 +6457,8 @@ public static partial class AgentTools
             {
                 var target = FollowTarget();
                 var player = Main.LocalPlayer;
-                var waypoint = target is { } point && !Reach.CanInteract(player, point.X, point.Y) ? target : null;
+                var waypoint = target is { } point && (!Reach.CanInteract(player, point.X, point.Y)
+                    || TryFollowStride(player, out _, out _)) ? target : null;
                 if (!player.dead && !leg.Active && waypoint != null)
                 {
                     leg.Active = true;
