@@ -13,6 +13,7 @@ static class ControlTests
     {
         ActorStateSurvivesParallelContinuations().GetAwaiter().GetResult();
         FollowSkillEvidence().GetAwaiter().GetResult();
+        TeammateHandoff();
         AgentTools.OpeningAction.Value = new JsonObject
         {
             ["action"] = "teleport_and_follow", ["teleported_to_player"] = true, ["handle"] = "existing-follow"
@@ -210,6 +211,27 @@ static class ControlTests
             "the displayed dodge boundary also blocked a return route");
         policy.Release(dodgeOnly);
         Console.WriteLine("PASS: rejected excavation remains forbidden after handback while other terrain actions remain available");
+    }
+
+    static void TeammateHandoff()
+    {
+        var from = new Terraria.Player();
+        var to = new Terraria.Player();
+        var stack = from.inventory[15] = new Terraria.Item { type = 42, stack = 37, favorited = true };
+        Check(!NativeAgent.HandOver(from, to, 15, 6), "gave a favorited stack");
+        stack.favorited = false;
+        Check(!NativeAgent.HandOver(from, to, 15, 38), "gave more than available");
+        var clear = Terraria.Collision.Clear;
+        try
+        {
+            Terraria.Collision.Clear = false;
+            Check(!NativeAgent.HandOver(from, to, 15, 6), "passed items through a wall");
+        }
+        finally { Terraria.Collision.Clear = clear; }
+        Check(NativeAgent.HandOver(from, to, 15, 6) && stack.stack == 31 && to.inventory[0].stack == 6, "wrong split");
+        Check(NativeAgent.HandOver(from, to, 15, 3) && stack.stack == 28 && to.inventory[0].stack == 9, "wrong merge");
+        foreach (var item in to.inventory) item.stack = item.maxStack;
+        Check(!NativeAgent.HandOver(from, to, 15, 1) && stack.stack == 28, "lost items in full bag");
     }
 
     static async Task FollowSkillEvidence()

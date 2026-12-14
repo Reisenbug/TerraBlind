@@ -31,6 +31,7 @@ public class NativeAgent : ModSystem
     sealed record InstructionAction(string Name, string Description, string Receipt, Func<JsonObject> Apply,
         bool CanPlanNext = false, bool KeepPlanning = false);
     readonly ConcurrentDictionary<Player, NativeAgent> hostedSessions = new();
+    sealed record Offer(int Slot, int Type, int Prefix, int Stack, string Label);
     sealed class InstructionRace
     {
         public readonly CancellationTokenSource Request = new();
@@ -47,6 +48,10 @@ public class NativeAgent : ModSystem
         public volatile JsonObject FirstAction;
         public bool Reported;
         public readonly Dictionary<string, JsonNode> Moves = new();
+        public Player Recipient;
+        public Offer[] Offers;
+        public Offer Selected;
+        public int Quantity;
         public Action Ready;
 
         public InstructionRace(bool parallel, string bufferedFollowup)
@@ -509,6 +514,14 @@ public class NativeAgent : ModSystem
                 };
                 var decision = new InstructionRace(session.CanStartInstructionMovement(player),
                     session.HasLiveInstruction ? text : null);
+                if (following && HostedBot.CanJoinHuman(player, Main.LocalPlayer))
+                {
+                    decision.Recipient = Main.LocalPlayer;
+                    decision.Offers = Enumerable.Range(0, 50).Where(i => !player.inventory[i].IsAir && !player.inventory[i].favorited)
+                        .Select(i => OfferAt(player, i)).ToArray();
+                    if (decision.Offers.Length > 0)
+                        choices["give_to_sender"] = "The sender asks to receive a specific quantity of one item from this bot's own bag now, while keeping the follow. Exclude collecting, trades, offers to the bot, questions about inventory, and future or denied requests.";
+                }
                 if (decision.Parallel)
                 {
                     self.DispatchInstruction(player, text);
@@ -652,7 +665,7 @@ public class NativeAgent : ModSystem
             yield return new("pause", "The player asks this bot to pause or wait in place for now and keep its current instruction for later.",
                 "Paused.", () => PauseHostedWork(player) ? new JsonObject { ["status"] = "paused" } : null);
         if (IsFollowing(player) && hostedIntent != null && _goalOptions == null)
-            yield return new("update_collection", "Keep following. The human changes what the bot should collect, may now take, or must leave for others along the way. Includes reversing an earlier reservation. Exclude trades, crafting or leaving to find distant resources.",
+            yield return new("update_collection", "Keep following. Change what to collect or leave in the world, including chest reservations. Exclude handing over owned items, trades, crafting or leaving to find distant resources.",
                 InstructionText("Rechecking what to collect while following.", "继续跟随，按你的新要求重新判断哪些东西能拿。"),
                 () =>
                 {
@@ -764,6 +777,70 @@ public class NativeAgent : ModSystem
         }
     }
 
+    static Offer OfferAt(Player p, int slot)
+    {
+        var item = p.inventory[slot];
+        return new(slot, item.type, item.prefix, item.stack, item.AffixName());
+    }
+
+    async Task SelectHandoff(InstructionRace race, string message, DecisionBackend backend, CancellationToken token)
+    {
+        var slots = new JsonObject { ["none"] = "No explicit, unambiguous immediate request from the sender for an available item and exact positive quantity." };
+        foreach (var offer in race.Offers) slots["slot_" + offer.Slot] = $"{offer.Label} × {offer.Stack}";
+        var questions = new JsonObject
+        {
+            ["item"] = new JsonObject { ["type"] = "choice", ["criteria"] = slots,
+                ["instructions"] = "Select a single stack that can satisfy the exact amount the human asks this bot to give them now. Choose none for missing quantities, insufficient stock, negation, other recipients, conditional or ambiguous instructions." }
+        };
+        int digits = race.Offers.Max(o => o.Stack).ToString().Length;
+        for (int i = 0; i < digits; i++)
+        {
+            var values = new JsonObject { ["unknown"] = "Unspecified or cannot fit in " + digits + " digits" };
+            for (int d = 0; d < 10; d++) values["n" + d] = d.ToString();
+            questions["digit_" + i] = new JsonObject { ["type"] = "choice", ["criteria"] = values,
+                ["instructions"] = $"Requested transfer count, not remaining count. As a {digits}-digit decimal padded with leading zeros, select digit {i + 1} from the left (place value 10^{digits - i - 1})." };
+        }
+        var result = await ScriptDecision.Judge(_http, backend, new JsonObject
+        {
+            ["state"] = new JsonObject { ["message"] = message }, ["questions"] = questions
+        }, token);
+        string Answer(string key) => result["answers"]?[key]?["choice"]?.ToString();
+        var selected = race.Offers.FirstOrDefault(o => Answer("item") == "slot_" + o.Slot);
+        if (selected == null) return;
+        int count = 0;
+        for (int i = 0; i < digits; i++)
+        {
+            if (Answer("digit_" + i) is not { Length: 2 } value || value[0] != 'n') return;
+            count = count * 10 + value[1] - '0';
+        }
+        if (count < 1 || count > selected.Stack) return;
+        race.Selected = selected;
+        race.Quantity = count;
+    }
+
+    internal static bool HandOver(Player bot, Player human, int slot, int count)
+    {
+        var item = bot.inventory[slot];
+        if (item.IsAir || item.favorited || count < 1 || count > item.stack
+            || slot == bot.selectedItem && (bot.itemAnimation > 0 || bot.itemTime > 0)
+            || !Reach.CanInteract(bot, (int)(human.Center.X / 16), (int)(human.Bottom.Y / 16) - 1)
+            || !Collision.CanHitLine(bot.Center, 1, 1, human.Center, 1, 1)) return false;
+        int empty = -1;
+        for (int i = 0; i < 50; i++)
+        {
+            var target = human.inventory[i];
+            if (target.IsAir) { if (empty < 0) empty = i; continue; }
+            if (target.type != item.type || target.prefix != item.prefix || target.maxStack - target.stack < count
+                || !ItemLoader.CanStack(target, item)) continue;
+            ItemLoader.StackItems(target, item, out int moved, numToTransfer: count);
+            if (item.stack <= 0) item.TurnToAir();
+            return moved == count;
+        }
+        if (empty < 0) return false;
+        human.inventory[empty] = ItemLoader.TransferWithLimit(item, count);
+        return human.inventory[empty].stack == count;
+    }
+
     async Task DecideHostedInstruction(Player player, string text, DecisionBackend backend, JsonObject facts,
         JsonObject choices, InstructionRace race)
     {
@@ -870,6 +947,7 @@ public class NativeAgent : ModSystem
                 ["state"] = facts, ["questions"] = questions
             }, deadline.Token);
             choice = result["answers"]?["reaction"]?["choice"]?.ToString();
+            if (choice == "give_to_sender") await SelectHandoff(race, text, backend, deadline.Token);
             if (choice == "agent" && result["answers"]?["continuity"]?["choice"]?.ToString() is { } compatibleChoice
                 && questions["continuity"]?["criteria"]?[compatibleChoice] != null && compatibleChoice != "other")
             {
@@ -938,7 +1016,11 @@ public class NativeAgent : ModSystem
                     DiagLog.Write($"[agent-instruction-decision] ignored={choice} agent_committed={race.AgentCommitted}");
                 return;
             }
-            if (choice != null && race.Moves.TryGetValue(choice, out var move) && CanStartInstructionMovement(player, planning: true))
+            if (choice == "give_to_sender" && race.Selected is { } gift && IsFollowing(player)
+                && HostedBot.CanJoinHuman(player, race.Recipient) && OfferAt(player, gift.Slot) == gift)
+                action = new(choice, "", InstructionText($"Gave you {gift.Label} × {race.Quantity}.", $"已给你 {gift.Label} × {race.Quantity}。"),
+                    () => HandOver(player, race.Recipient, gift.Slot, race.Quantity) ? new JsonObject { ["transferred"] = race.Quantity } : null);
+            else if (choice != null && race.Moves.TryGetValue(choice, out var move) && CanStartInstructionMovement(player, planning: true))
             {
                 string label = move["name"].ToString();
                 action = new(choice, label, InstructionText($"Using {label}.", $"正在使用{label}。"),
