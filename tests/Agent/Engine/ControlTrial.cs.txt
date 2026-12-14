@@ -3756,6 +3756,25 @@ public sealed class ControlTrial : ModSystem
                         Console.WriteLine($"GIFT start gap={Vector2.Distance(a.Center,human.Center)} shine={a.HasBuff(BuffID.Shine)} prediction={PathVisSystem.ShowPlanner}");
                         return (sender: Torches(a), receiver: Torches(human), other: Torches(b));
                     });
+                    bool distant = Environment.GetEnvironmentVariable("TB_GIFT_WALK") == "1";
+                    bool InReach() => Reach.CanInteract(a, (int)(human.Center.X / 16), (int)(human.Bottom.Y / 16) - 1)
+                        && Collision.CanHitLine(a.Center, 1, 1, human.Center, 1, 1);
+                    if (distant)
+                    {
+                        try
+                        {
+                            for (int frame = 0; frame < 480; frame++)
+                            {
+                                if (await OnMain(() =>
+                                {
+                                    hostedKeys = frame % 50 < 14 ? new[] { "Right", "Jump" } : new[] { "Right" };
+                                    return human.Center.X - a.Center.X >= 42 * 16;
+                                })) break;
+                                await DelayFrames(1);
+                            }
+                        }
+                        finally { await OnMain(() => { hostedKeys = Array.Empty<string>(); return true; }); }
+                    }
                     await SendNatural("跟我一起探洞，走路跟着我，别传送。");
                     var timer = System.Diagnostics.Stopwatch.StartNew();
                     while (!await OnMain(Tracking))
@@ -3765,12 +3784,19 @@ public sealed class ControlTrial : ModSystem
                     }
                     timer.Restart();
                     int expected = int.Parse(Environment.GetEnvironmentVariable("TB_GIFT_EXPECTED") ?? "6");
+                    if (distant) await OnMain(() =>
+                    {
+                        Console.WriteLine($"GIFT requested gap={Vector2.Distance(a.Center,human.Center)}");
+                        Check(!InReach(), "already in reach");
+                        return true;
+                    });
                     await SendNatural(Environment.GetEnvironmentVariable("TB_FOLLOW_MESSAGE") ?? "给我六根火把，剩下的你留着。继续跟我走。");
                     while (true)
                     {
                         if (await OnMain(() =>
                         {
                             int sent = initial.sender - Torches(a), received = Torches(human) - initial.receiver;
+                            Check(received == 0 || InReach(), "handoff outside reach");
                             Check(sent <= expected && received <= expected && Torches(b) == initial.other, $"wrong transfer sent={sent} received={received}");
                             Check(timer.Elapsed.TotalSeconds < 35, $"handoff timed out sent={sent} received={received} follow={Tracking()} gap={Vector2.Distance(a.Center,human.Center)}");
                             return sent == expected && received == expected && Tracking() && (expected > 0 || timer.Elapsed.TotalSeconds >= 10);
