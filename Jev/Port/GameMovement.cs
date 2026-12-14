@@ -131,7 +131,7 @@ public sealed class GameMovement : IMovementDriver
                 if (hookTarget is null && !upMount) continue;
                 if (hookTarget is null && horizontalHook) continue;
             }
-            if (!WithinAgentRegion(player, x, y, hookTarget)) continue;
+            if (!WithinAgentRegion(player, x, y, hookTarget, verticalSize)) continue;
             options.Add(new DodgeOption(new DodgeIntent(Compose(x, y), horizontalSize,
                 verticalSize, false), hookTarget is Vector2 point
                     ? Vector2.Distance(player.Center, point) / 16f : null, hookTarget));
@@ -252,12 +252,12 @@ public sealed class GameMovement : IMovementDriver
             vertical = 0; verticalSize = Magnitude.None;
             reason = "honey below platform";
         }
-        if (!WithinAgentRegion(player, horizontal, vertical, plannedHook))
+        if (!WithinAgentRegion(player, horizontal, vertical, plannedHook, verticalSize))
         {
             bool ordinaryDiagonal = horizontal != 0 && vertical != 0
                 && horizontalSize == Magnitude.Small && verticalSize == Magnitude.Small && plannedHook == null;
-            bool canMoveSideways = ordinaryDiagonal && WithinAgentRegion(player, horizontal, 0, null);
-            bool canMoveVertically = ordinaryDiagonal && WithinAgentRegion(player, 0, vertical, null);
+            bool canMoveSideways = ordinaryDiagonal && WithinAgentRegion(player, horizontal, 0, null, Magnitude.None);
+            bool canMoveVertically = ordinaryDiagonal && WithinAgentRegion(player, 0, vertical, null, verticalSize);
             if (canMoveSideways == canMoveVertically)
             {
                 Release(player);
@@ -502,7 +502,7 @@ public sealed class GameMovement : IMovementDriver
         finally { Collision.up = up; Collision.down = down; }
     }
 
-    static bool WithinAgentRegion(Player player, int horizontal, int vertical, Vector2? hook)
+    static bool WithinAgentRegion(Player player, int horizontal, int vertical, Vector2? hook, Magnitude verticalSize)
     {
         var policy = AgentTools.Control;
         if (!policy.HasSpatial(ControlBehavior.Dodge) || horizontal == 0 && vertical == 0) return true;
@@ -513,6 +513,13 @@ public sealed class GameMovement : IMovementDriver
         float jump = Math.Max(Player.jumpSpeed + player.jumpSpeedBoost, Math.Max(0, -player.velocity.Y));
         float verticalReach = vertical < 0 ? jump * Player.jumpHeight + jump * jump / (2 * Math.Max(.01f, player.gravity)) + 16
             : Math.Max(16, Math.Abs(player.velocity.Y) * 12 + 16);
+        if (vertical < 0 && verticalSize == Magnitude.Small && hook == null && !player.mount.Active
+            && !player.wet && player.gravDir == 1 && player.gravity > 0 && player.wingTime <= 0 && !player.AnyExtraJumpUsable())
+        {
+            int hold = player.velocity.Y == 0 ? Player.jumpHeight : Math.Max(0, player.jump);
+            float rise = hold > 0 ? Math.Max(0, jump - player.gravity) : Math.Max(0, -player.velocity.Y);
+            verticalReach = hold * rise + rise * rise / (2 * player.gravity);
+        }
         var origin = (player.position.X / 16, player.position.Y / 16);
         bool Allowed(float x, float y) => policy.BoundsAllowed(ControlBehavior.Dodge, x / 16, y / 16, player.width / 16f, player.height / 16f,
             returningFrom: origin);

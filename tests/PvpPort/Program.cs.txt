@@ -155,10 +155,25 @@ class Program
         policy.ArenaRight = null;
         self.position = new Vector2(1600, 2000);
         self.velocity = new Vector2(0, -2);
+        self.gravity = .4f;
+        self.gravDir = 1;
+        Player.jumpHeight = 15;
+        Player.jumpSpeed = 5.01f;
+        self.jump = 1;
         policy.ArenaTop = (self.position.Y - 8) / 16;
         var partial = new GameMovement().Apply(self, intent, snapshot);
         Check(self.controlRight && !self.controlJump && partial.Applied.Direction == DodgeDirection.Right,
             "the upper boundary canceled the legal horizontal part of a diagonal dodge");
+        policy.ArenaTop = (self.position.Y - 40) / 16;
+        Check(sensor.CapturePlayer(self, target, 2, DodgeIntent.Idle, 0).AvailableActions.Any(o => o.Intent == intent),
+            "a nearly complete jump was charged a second full jump at the arena ceiling");
+        self.velocity.Y = 0;
+        Check(!sensor.CapturePlayer(self, target, 3, DodgeIntent.Idle, 0).AvailableActions.Any(o => o.Intent == intent),
+            "an entire jump cannot fit in the same remaining space");
+        policy.ArenaTop = (self.position.Y - 118) / 16;
+        var room = sensor.CapturePlayer(self, target, 4, DodgeIntent.Idle, 0);
+        Check(room.AvailableActions.Any(o => o.Intent == intent) && new GameMovement().Apply(self, intent, room).Applied == intent,
+            "a legal jump was lost between planning and execution");
         policy.ArenaTop = null;
         Console.WriteLine("PVP_PORT_CHECKS_COMPLETE real_engine_objects=true gameplay_loop=false");
     }
