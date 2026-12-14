@@ -491,8 +491,10 @@ public class NativeAgent : ModSystem
                 var facts = new JsonObject
                 {
                     ["message"] = text, ["bot_status"] = HostedStatus(player),
-                    ["paused_instruction"] = suspended?.Following == true ? "Continuously follow the sender." : suspended?.Text,
-                    ["current_instruction"] = following ? "Continuously follow the sender." : session.HasLiveInstruction ? session.hostedIntent : null,
+                    ["paused_instruction"] = suspended?.Text,
+                    ["current_instruction"] = session.HasLiveInstruction || following ? session.hostedIntent : null,
+                    ["following_sender"] = following,
+                    ["paused_following_sender"] = suspended?.Following == true,
                     ["current_motion"] = new JsonObject
                     {
                         ["holding_left"] = player.controlLeft, ["holding_right"] = player.controlRight,
@@ -666,7 +668,7 @@ public class NativeAgent : ModSystem
                     return new JsonObject { ["status"] = "replaced" };
                 });
         if (paused && (!active || planning))
-            yield return new("resume", "The player only asks to resume this bot's saved work, without modifying it.",
+            yield return new("resume", "The player wants the interrupted activity to continue now under its original constraints. A go-ahead after a temporary hold is sufficient. Exclude changes to the task, future plans and requests to keep waiting.",
                 "Resuming saved work.", () => { Submit(player, "resume"); return new JsonObject { ["status"] = "requested_resume" }; });
         bool canStart = CanStartInstructionMovement(player, planning);
         bool replace = active && !canStart;
@@ -841,7 +843,7 @@ public class NativeAgent : ModSystem
                 if (compatible.Count > 1) questions["continuity"] = new JsonObject
                 {
                     ["type"] = "choice",
-                    ["instructions"] = "What coordination does the sender explicitly request now? Resolve who leads and who follows. If the human leads and asks the bot to stay with them, following applies even if already nearby. Exclude negations, hypotheticals and future plans. Do not infer a request from an invitation alone.",
+                    ["instructions"] = "What coordination does the sender request now? Resolve references to previous work using paused_instruction. When paused, a request to continue the same activity means resume even if the player does not repeat the task. Resolve who leads and who follows. If the human leads and asks the bot to stay with them, following applies even if already nearby. Exclude negations, hypotheticals and future plans. Do not infer a request from an invitation alone.",
                     ["criteria"] = compatible
                 };
             }
