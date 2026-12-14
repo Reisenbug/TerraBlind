@@ -2425,6 +2425,14 @@ public sealed class ScriptLibrary
                     {
                         row["calls"] = stats["calls"]?.DeepClone();
                         row["tool_failures"] = stats["calls_with_tool_failure"]?.DeepClone();
+                        if (stats["recent"] is JsonArray { Count: > 0 } recent)
+                        {
+                            var last = recent[^1];
+                            row["last"] = last["status"]?.DeepClone();
+                            if (last["result"] is JsonObject result)
+                                foreach (string field in new[] { "ok", "status", "outcome", "error" })
+                                    if (result[field] != null) row["last_" + field] = result[field].DeepClone();
+                        }
                     }
                 }
                 index.Add(row);

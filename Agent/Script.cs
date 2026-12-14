@@ -484,7 +484,7 @@ public static class AgentScript
         parameters["properties"]["args"] = new JsonObject { ["type"] = "object", ["description"] = "program的args作为技能的input对象，默认{}。tool的args按game_api定义传入。逐帧按键用act，先查其定义。" };
         parameters["properties"]["program"] = new JsonObject { ["type"] = "string", ["description"] = "已保存程序名称；与code/tool三选一。" };
         parameters["properties"]["expected_revision"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1,
-            ["description"] = "使用program时必填，必须匹配刚读取的源码版本。" };
+            ["description"] = "使用program时必填，直接用技能索引或保存结果的revision。版本冲突时重新get核对。" };
         parameters["properties"]["event_delivery"] = new JsonObject { ["type"] = "string",
             ["enum"] = new JsonArray("agent", "script"),
             ["description"] = "事件由脚本通过script_events读取。长动作可提前返回handle/events供脚本处理，原动作继续运行。模型审阅须由脚本显式请求。" };

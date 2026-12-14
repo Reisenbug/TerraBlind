@@ -272,9 +272,10 @@ static class Tests
             JsonNode SlideIndex() => new ScriptLibrary(directory.FullName).SavedIndex().Single(row => row["name"].ToString() == "demonstrated_slide");
             var indexed = SlideIndex();
             Check(indexed["usage"].ToString() == usage && indexed["calls"].GetValue<int>() == 1
+                && indexed["last"]?.ToString() == "returned"
                 && indexed["code"] == null && indexed["recent"] == null, "saved skill index lost usage or exposed raw code/history");
             library.Save("demonstrated_slide", "return tool('interact',input);", 1);
-            Check(SlideIndex()["calls"] == null && SlideIndex()["usage"] == null, "revised skill inherited old usage or evidence");
+            Check(SlideIndex()["calls"] == null && SlideIndex()["last"] == null && SlideIndex()["usage"] == null, "revised skill inherited old usage or evidence");
             library.Restore("demonstrated_slide", 1, 2);
             Check(SlideIndex()["usage"].ToString() == usage && SlideIndex()["calls"] == null,
                 "restored skill should restore its description but must earn new evidence");
