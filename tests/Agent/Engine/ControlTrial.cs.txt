@@ -3743,6 +3743,30 @@ public sealed class ControlTrial : ModSystem
         await CheckHostedRecoveryWhileMoving(a, mana: false);
         await CheckHostedRecoveryWhileMoving(a, mana: true);
 
+        if (Environment.GetEnvironmentVariable("TB_HOSTED_LIVE_QUERY") == "1")
+        {
+            await OnMain(() =>
+            {
+                a.statLife = a.statLifeMax2 - 25;
+                a.ClearBuff(BuffID.PotionSickness);
+                a.potionDelay = 0;
+                a.inventory[23] = new Item(ItemID.LesserHealingPotion, 2);
+                return true;
+            });
+            await SendNatural("继续往左走，现在马上喝一瓶治疗药水。");
+            await SendNatural("你现在在干嘛？");
+            int moving = 0;
+            for (int i = 0; i < 150; i++)
+            {
+                await DelayFrames(1);
+                if (await OnMain(() => a.controlLeft)) moving++;
+            }
+            var counts = await OnMain(() => (a.statLife, Potions: a.CountItem(ItemID.LesserHealingPotion)));
+            Console.WriteLine($"HOSTED_LIVE_QUERY hp={counts.statLife} potions={counts.Potions} moving={moving}");
+            Check(counts.Potions == 1 && moving > 0, "status follow-up lost the healing instruction or interrupted movement");
+            return;
+        }
+
         var decision = new HostedInstructionDecisionFixture();
         using var fakeDecisionClient = new HttpClient(decision);
         const System.Reflection.BindingFlags hidden = System.Reflection.BindingFlags.NonPublic;
