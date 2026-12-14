@@ -7,6 +7,51 @@ namespace TerraBlind
     public static class DiagLog
     {
         private static readonly object _lock = new object();
+        private static readonly Queue<(string path, string line)> _pending = new();
+        private static System.Threading.Tasks.Task _writer;
+
+        private static void Append(string path, string line)
+        {
+            lock (_lock)
+            {
+                while (_pending.Count >= RingSize) System.Threading.Monitor.Wait(_lock);
+                _pending.Enqueue((path, line));
+                _writer ??= System.Threading.Tasks.Task.Run(Drain);
+            }
+        }
+
+        private static void Drain()
+        {
+            while (true)
+            {
+                string path, line;
+                lock (_lock)
+                {
+                    if (_pending.Count == 0)
+                    {
+                        _writer = null;
+                        return;
+                    }
+                    (path, line) = _pending.Dequeue();
+                    if (_pending.Count > 0 && _pending.Peek().path == path)
+                    {
+                        var batch = new System.Text.StringBuilder(line);
+                        while (_pending.Count > 0 && _pending.Peek().path == path)
+                            batch.Append(_pending.Dequeue().line);
+                        line = batch.ToString();
+                    }
+                    System.Threading.Monitor.PulseAll(_lock);
+                }
+                try { File.AppendAllText(path, line); } catch { }
+            }
+        }
+
+        internal static void Flush()
+        {
+            System.Threading.Tasks.Task writer;
+            lock (_lock) writer = _writer;
+            writer?.Wait();
+        }
         private static string _logPath;
         private static string _eventsPath;
         private static string _runPath;   // when set, Write goes here (one file per execution) instead of the shared log
@@ -71,7 +116,7 @@ namespace TerraBlind
         {
             string p = _runPath ?? LogPath;
             if (string.IsNullOrEmpty(p)) return;
-            try { lock (_lock) { File.AppendAllText(p, $"{Main.GameUpdateCount} {msg}\n"); } } catch { }
+            Append(p, $"{Main.GameUpdateCount} {msg}\n");
         }
 
         // 高频逐帧诊断走这个。Trace 关着就是一次布尔判断,零 IO、零字符串拼接(调用方用 interpolation 时仍会拼,
@@ -90,7 +135,7 @@ namespace TerraBlind
                 {
                     _ring[_ringHead] = json;
                     _ringHead = (_ringHead + 1) % RingSize;
-                    File.AppendAllText(_eventsPath, json + "\n");
+                    Append(_eventsPath, json + "\n");
                 }
             }
             catch { }
