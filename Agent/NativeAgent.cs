@@ -733,11 +733,12 @@ public class NativeAgent : ModSystem
                     var approaches = await Task.Run(() =>
                     {
                         var field = MazeWand.OpenResourceApproaches(new[] { start }, MazeWand.FlatTripH(250), token: deadline.Token, dry: true);
-                        var stands = field.Where(e => PathPlanner.IsFloorPublic(e.Key.x, e.Key.y + 1)).ToArray();
-                        return targets.Select(t => stands.DefaultIfEmpty().MinBy(e =>
+                        var stands = field.Where(e => Predicates.CanStand(e.Key.x, e.Key.y)).ToArray();
+                        if (stands.Length == 0) return null;
+                        return targets.Select(t => stands.MinBy(e =>
                             (Math.Abs(e.Key.x - t.x) + Math.Abs(e.Key.y - t.y), e.Value.cost))).ToArray();
                     }, deadline.Token);
-                    for (int i = 0; i < targets.Length; i++)
+                    for (int i = 0; approaches != null && i < targets.Length; i++)
                     {
                         var (x, y) = approaches[i].Key;
                         var t = targets[i];
@@ -840,7 +841,8 @@ public class NativeAgent : ModSystem
 
     void ApplyInstructionChoice(Player player, string text, JsonObject choices, InstructionRace race, string choice, long elapsed)
     {
-        DiagLog.Write($"[agent-instruction-decision] actor={player.whoAmI} choice={choice ?? "agent"} elapsed_ms={elapsed}");
+        if (elapsed >= 0)
+            DiagLog.Write($"[agent-instruction-decision] actor={player.whoAmI} choice={choice ?? "agent"} elapsed_ms={elapsed}");
         const string thenAgent = "_then_agent";
         bool needsPlan = choice?.EndsWith(thenAgent, StringComparison.Ordinal) == true;
         string name = needsPlan ? choice[..^thenAgent.Length] : choice;
@@ -931,7 +933,7 @@ public class NativeAgent : ModSystem
             || AgentTools.ContactEscapeActive || AgentTools.Actions.LatestPrimary() is not { } last
             || last["handle"]?.ToString() != pending.handle || last["status"]?.ToString() != "completed") return;
         DiagLog.Write($"[goal-opening] predecessor={pending.handle} next={race.NextApproach}");
-        ApplyInstructionChoice(player, pending.objective, new JsonObject(), race, race.NextApproach, 0);
+        ApplyInstructionChoice(player, pending.objective, new JsonObject(), race, race.NextApproach, -1);
     }
 
     bool CanStartInstructionMovement(Player player, bool planning = false, bool replacing = false)
