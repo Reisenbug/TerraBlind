@@ -10896,12 +10896,13 @@ public sealed partial class BehaviorTrial : ModSystem
                     return true;
                 });
                 var ascent = Call("nav_to", new JsonObject { ["x"] = 3704, ["y"] = 677, ["mode"] = "travel" });
+                int minimumLife = 120;
                 while (!ascent.IsCompleted)
-                    if (await OnMain(() => Main.LocalPlayer.dead || Main.LocalPlayer.statLife < 120))
-                        throw new Exception("damage during ascent");
+                    minimumLife = Math.Min(minimumLife, await OnMain(() => Main.LocalPlayer.dead ? 0 : Main.LocalPlayer.statLife));
                 var fallingResult = await ascent;
                 bool safe = await OnMain(() => !Main.LocalPlayer.dead && Main.LocalPlayer.statLife >= 120 && Main.LocalPlayer.Center.Y < 780 * 16);
-                if (!safe || fallingResult["done"]?.GetValue<bool>() != true) throw new Exception("unsafe ascent");
+                if (!safe || minimumLife < 120 || fallingResult["done"]?.GetValue<bool>() != true)
+                    throw new Exception($"ascent failed: minimum life {minimumLife}, arrival {fallingResult["arrival"]}");
                 return;
             }
             if (learning == "slope")

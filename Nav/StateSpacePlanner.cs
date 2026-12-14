@@ -3376,6 +3376,12 @@ namespace TerraBlind
             if (_recent.Count > RecentLen) _recent.RemoveAt(0);
         }
         static readonly System.Collections.Generic.List<(int, int)> _recent = new();
+        internal static int BestRecentCost(Dictionary<(int, int), int> field, int current)
+        {
+            foreach (var cell in _recent)
+                if (field.TryGetValue(cell, out int cost) && cost < current) current = cost;
+            return current;
+        }
         internal static bool RepeatedLanding((int, int) current, (int, int) other)
             => current != other && _recent.Count >= 5 && _recent[^1] == current && _recent[^2] == other
                 && _recent[^3] == current && _recent[^4] == other && _recent[^5] == current;
