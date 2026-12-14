@@ -9,6 +9,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Terraria;
+using Terraria.DataStructures;
 using Terraria.GameContent;
 using Terraria.ID;
 
@@ -3690,7 +3691,7 @@ public static partial class AgentTools
                 string skip = await NativeAgent.OnMain(() =>
                     FollowTarget() is not { } target ? "teammate_trail_unavailable"
                         : Reach.CanInteract(Main.LocalPlayer, target.X, target.Y) ? "follow_already_in_range"
-                        : !Reach.CanInteract(Main.LocalPlayer, Int(args, "x"), Int(args, "y")) ? "rail_anchor_out_of_reach"
+                        : !CanInteractWithRail(Main.LocalPlayer, Int(args, "x"), Int(args, "y")) ? "rail_anchor_out_of_reach"
                         : null, ct);
                 if (skip != null) return new JsonObject { ["outcome"] = skip };
             }
@@ -7074,6 +7075,9 @@ public static partial class AgentTools
         return snapshot;
     }
 
+    static bool CanInteractWithRail(Player player, int x, int y) =>
+        player.IsInTileInteractionRange(x, y, TileReachCheckSettings.Simple);
+
     internal static JsonArray RailBoostTargets(Player player)
     {
         var targets = new JsonArray();
@@ -7084,7 +7088,7 @@ public static partial class AgentTools
         for (int x = cx - Player.tileRangeX - 1; x <= cx + Player.tileRangeX; x++)
         for (int y = cy - Player.tileRangeY - 1; y <= cy + Player.tileRangeY; y++)
         {
-            if (!WorldGen.InWorld(x, y) || !Reach.CanInteract(player, x, y)) continue;
+            if (!WorldGen.InWorld(x, y) || !CanInteractWithRail(player, x, y)) continue;
             var tile = Main.tile[x, y];
             if (!tile.HasUnactuatedTile || tile.TileType != TileID.MinecartTrack
                 || Control.ForbiddenAt(ControlBehavior.Navigation, x, y)) continue;
@@ -7146,7 +7150,7 @@ public static partial class AgentTools
                 int x = feetX + dx * direction;
                 for (int y = feetY - 1; y <= feetY + 1; y++)
                 {
-                    if (!Clear(x, y) || !Reach.CanInteract(player, x, y)) continue;
+                    if (!Clear(x, y) || !CanInteractWithRail(player, x, y)) continue;
                     int span = 1;
                     while (span < 24 && Clear(x + span * direction, y)) span++;
                     if (span < 16) continue;

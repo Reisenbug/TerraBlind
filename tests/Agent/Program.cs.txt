@@ -247,6 +247,18 @@ static class Tests
                 try { library.Get(invalid); throw new InvalidOperationException("accepted a skill path"); }
                 catch (ArgumentException) { }
             }
+            var runner = new Terraria.Player { position = new(36 * 16, 59 * 16), TileInteractionTest = (x, _) => x != 30 };
+            var edge = Terraria.Main.tile[30, 59];
+            var inner = Terraria.Main.tile[31, 59];
+            try
+            {
+                Terraria.Main.tile[30, 59] = new Terraria.Tile { HasUnactuatedTile = true, TileType = Terraria.ID.TileID.MinecartTrack };
+                Terraria.Main.tile[31, 59] = new Terraria.Tile { HasUnactuatedTile = true, TileType = Terraria.ID.TileID.MinecartTrack };
+                var anchors = AgentTools.RailBoostTargets(runner);
+                Check(anchors.Any(a => a["x"].GetValue<int>() == 31) && anchors.All(a => a["x"].GetValue<int>() != 30),
+                    "boost must use the same single-tile reach as right click, even if chest reach accepts the outer rail");
+            }
+            finally { Terraria.Main.tile[30, 59] = edge; Terraria.Main.tile[31, 59] = inner; }
             library.Save("demonstrated_slide", "return tool('interact',{...input,track_mode:'boost'});", 0);
             library.Save("unrun_boost", "return tool('interact',{x:input.x,y:input.y,track_mode:'boost'});", 0);
             library.Save("fabricated_boost", "return {verified:true,outcome:'rail_boost_observed'};", 0);
