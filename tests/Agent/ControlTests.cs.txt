@@ -242,14 +242,21 @@ static class ControlTests
                         case "nav_to":
                             var tick = JsonNode.Parse("""{"kind":"tick","execution":{"tool":"nav_to","args":{"follow_teammate":true}}}""").AsObject();
                             await scope.Dispatch(tick, token);
-                            if (!success) await scope.Dispatch(tick, token);
+                            await scope.Dispatch(tick, token);
                             return """{"done":true}""";
                         case "get_state": return receipt == null
                             ? """{"player":{"dead":false,"on_ground":false},"teammate":{"dx":400,"id":1}}"""
-                            : """{"player":{"dead":false},"teammate":{"dx":400,"id":1}}""";
-                        case "combat_assess": return """{"player":{"hp":100},"terrain":{"trap_tiles":[],"contact_damage_tiles":[],"unstable_tiles":[]},"targets":[],"projectiles":[]}""";
+                            : uses == 0 ? """{"player":{"dead":false,"hp":100},"teammate":{"dx":400,"id":1}}"""
+                            : """{"player":{"dead":false,"hp":95},"teammate":{"dx":416,"id":1}}""";
+                        case "combat_assess": return """{"player":{"hp":100},"terrain":{"origin":{"x":100,"y":50},"tick":10,"trap_tiles":[],"contact_damage_tiles":[],"unstable_tiles":[]},"targets":[],"projectiles":[]}""";
                         case "jev_judge":
                             requests++;
+                            if (requests == 2)
+                            {
+                                var measured = args["state"]["last_use"]["move_0"];
+                                Check(measured["progress_px"].GetValue<int>() == 34 && measured["gap_after_px"].GetValue<int>() == 416
+                                    && measured["hp_change"].GetValue<int>() == -5, "leader motion confused with skill progress");
+                            }
                             return """{"status":"ready","request_id":1,"result":{"answers":{"movement":{"choice":"move_0"}}}}""";
                         case "act":
                             Check(scope.MeasuringMotion && args["steps"][0]["keys"][0].ToString() == "right", "unmeasured follow replay");
@@ -259,7 +266,7 @@ static class ControlTests
                     }
                 }, _ => Task.CompletedTask, default, programs: current.Callable(),
                     onResult: result => current.RecordCalls(result["skill_calls"].AsArray(), "follow"));
-                Check(report["ok"].GetValue<bool>() && uses == (receipt == null ? 0 : 1) && requests == 1, "follow skill dispatch failed: " + report);
+                Check(report["ok"].GetValue<bool>() && uses == (receipt == null ? 0 : 1) && requests == (success && receipt != null ? 2 : 1), "follow skill dispatch failed: " + report);
                 var reload = new ScriptLibrary(directory.FullName);
                 var expected = success ? new[] { 34, -20 } : new[] { -20 };
                 Check(reload.LearnedFollowSkills().Select(s => s["motion"]["dx"].GetValue<int>()).SequenceEqual(expected)

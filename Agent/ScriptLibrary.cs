@@ -77,6 +77,7 @@ public sealed class ScriptLibrary
             const moves=skills.filter(s=>s.effect==='motion');
             const trackSkill=skills.find(s=>s.effect==='rail_boost');
             let lastMove=null,reviewed=null;
+            const outcomes={};
             const considerMove=(teammate,direction)=>{
               const criteria={follow:'Stay on the current route.'}, options={};
               for(const [i,m] of moves.entries()){
@@ -96,9 +97,10 @@ public sealed class ScriptLibrary
                 &&terrain.tick-reviewed.tick<60)return;
               const decision=tool('jev_judge',{channel:'follow_motion',context,
                 state:{instruction,teammate,player:scene.player,terrain,fall:scene.fall_forecast,
+                  last_use:Object.fromEntries(Object.keys(options).filter(k=>outcomes[k]).map(k=>[k,outcomes[k]])),
                   threats:scene.targets.map(t=>({x:t.x,y:t.y,damage:t.contact_damage})),projectiles:scene.projectiles},
                 questions:{movement:{type:'choice',criteria,
-                  instructions:'Prefer a demonstrated move if it helps close the gap faster or more safely, or the player requests practice and conditions are safe. Compare terrain, obstacles, hazards and measured dx/dy in pixels (right/down positive). Compare average pixels per frame and exit velocity against current travel. One sample may reflect different entry speed or terrain. Avoid unnecessary maneuvers on clear ground.'}}});
+                  instructions:'Prefer a demonstrated move if it helps close the gap faster or more safely, or the player requests practice and conditions are safe. Compare terrain, obstacles, hazards and measured dx/dy in pixels (right/down positive). Compare average pixels per frame and exit velocity against current travel. Check last_use for observed results in this trip. Positive progress_px means moving closer to the leader’s starting position, while gap_after_px includes leader movement. Consider lost speed or damage before repeating in similar terrain. Avoid unnecessary maneuvers on clear ground.'}}});
               if(decision.status!=='ready'||decision.request_id===lastMove)return;
               lastMove=decision.request_id;
               const choice=decision.result?.answers?.movement?.choice;
@@ -113,7 +115,18 @@ public sealed class ScriptLibrary
               const applied=act?.outcome==='done'&&Math.sign(dx)===direction&&value?.ok!==false&&value?.done!==false&&!value?.error;
               if(!act)reviewed={context,risk,...terrain.origin,tick:terrain.tick};
               else if(!applied)moves[moves.indexOf(m)]=null;
+              else {
+                const after=tool('get_state',{fields:['teammate','player']});
+                const gap=t=>Math.hypot(t.dx,t.dy??0);
+                const start=before.teammate,dy=act.motion_delta.dy;
+                outcomes[choice]={dx,dy,frames:act.frames,entry_velocity:act.motion_delta.entry_velocity,
+                  exit_velocity:act.player?.vel,apex:act.observation?.apex,
+                  gap_before_px:Math.round(gap(start)),gap_after_px:after.teammate?.id===start.id?Math.round(gap(after.teammate)):null,
+                  progress_px:Math.round(gap(start)-Math.hypot(start.dx-dx,(start.dy??0)-dy)),
+                  hp_change:after.player.hp-before.player.hp};
+              }
               print({decision:'follow_motion',request:lastMove,skill:m.name,dx,applied,
+                measured:applied?outcomes[choice]:null,
                 outcome:act?.outcome??act?.error??value?.error??'not_started'});
             };
             let lastRun=null,tried=null,lastRequest=null;
