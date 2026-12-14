@@ -7,17 +7,20 @@ namespace TerraBlind;
 
 public sealed class AgentRecovery
 {
-    readonly Dictionary<string, int> attempts = new();
+    readonly Dictionary<string, (int Count, (int X, int Y)? OutOfReach)> attempts = new();
     readonly Dictionary<string, int> gatherBest = new();
     readonly List<(string Key, JsonObject Value)> history = new();
     JsonObject latest;
     int revision, offered, rounds;
     public int Revision => revision;
-    public bool Denied(string tool, JsonObject args, (int X, int Y)? surveyOrigin = null)
+    public bool Denied(string tool, JsonObject args, (int X, int Y)? surveyOrigin = null,
+        Func<int, int, bool> canInteract = null)
     {
         string key = tool + ":" + args.ToJsonString();
-        return attempts.GetValueOrDefault(key) >= 3
-            || surveyOrigin is { } origin && attempts.GetValueOrDefault(SurveyKey(key, origin)) >= 3;
+        if (surveyOrigin is { } origin && attempts.GetValueOrDefault(SurveyKey(key, origin)).Count >= 3) return true;
+        var previous = attempts.GetValueOrDefault(key);
+        if (previous.Count < 3) return false;
+        return previous.OutOfReach is not { } target || canInteract?.Invoke(target.X, target.Y) != true;
     }
 
     static string SurveyKey(string key, (int X, int Y) origin) => $"{key}@{origin.X},{origin.Y}";
@@ -60,10 +63,16 @@ public sealed class AgentRecovery
                 progressed |= known && actual > bestActual;
                 gatherBest[itemKey] = known ? Math.Max(bestActual, actual) : actual;
             }
-            if (progressed) { attempts[key] = 0; rounds = 0; }
+            if (progressed) { attempts.Remove(key); rounds = 0; }
         }
-        int count = attempts.GetValueOrDefault(key) + 1;
-        attempts[key] = count;
+        int count = attempts.GetValueOrDefault(key).Count + 1;
+        (int X, int Y)? unreachable = null;
+        if (result["arrival"] is JsonObject arrival && arrival["check"]?.ToString() == "interaction_reach"
+            && arrival["in_reach"]?.ToString() == "false" && arrival["target"] is JsonObject point
+            && point["x"] is JsonValue x && x.TryGetValue<int>(out int tx)
+            && point["y"] is JsonValue y && y.TryGetValue<int>(out int ty))
+            unreachable = (tx, ty);
+        attempts[key] = (count, unreachable);
         var evidence = Evidence(result);
         if (emptySurvey) evidence["survey_origin"] = new JsonObject { ["x"] = surveyOrigin.Value.X, ["y"] = surveyOrigin.Value.Y };
         latest = new JsonObject { ["tool"] = tool, ["args"] = args.DeepClone(), ["evidence"] = evidence,

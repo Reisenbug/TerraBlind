@@ -10874,12 +10874,13 @@ public sealed partial class BehaviorTrial : ModSystem
             var evidence = new JsonObject { ["tool"] = "collect_treasure", ["args"] = args, ["result"] = failure.DeepClone() };
             bool adapt = Environment.GetEnvironmentVariable("TB_LEARN_ROUTE_ADAPT") == "1";
             using var author = learning == "author" || adapt ? new CodexAgent() : null;
-            for (int round = 1; round <= (author == null ? 1 : 3); round++)
+            string revision = Environment.GetEnvironmentVariable("TB_LEARN_ROUTE_REVISION");
+            for (int round = 1; round <= (author != null ? 3 : revision != null ? 2 : 1); round++)
             {
-                bool import = learning != "author" && round == 1;
+                bool import = learning != "author" && (round == 1 || round == 2 && revision != null);
                 if (import)
                     await Call("script_program", new JsonObject { ["operation"] = "save", ["name"] = "recover_navigation",
-                        ["expected_revision"] = 0, ["code"] = JsonNode.Parse(File.ReadAllText(learning))["code"].DeepClone() });
+                        ["expected_revision"] = round - 1, ["code"] = JsonNode.Parse(File.ReadAllText(round == 1 ? learning : revision))["code"].DeepClone() });
                 else
                     await Review(evidence, session: author, reportName: $"route-review-{round}", navigation: true);
                 policy = await Call("task_policy", new JsonObject { ["operation"] = "reload",

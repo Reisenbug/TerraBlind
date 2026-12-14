@@ -47,6 +47,20 @@ static class ActionTests
             && failedResult["result"]["detail"].ToString() == failureDetail,
             "action summary lost bounded failure context or changed the full evidence");
         var recovery = new AgentRecovery();
+        var approach = new JsonObject { ["x"] = 12, ["y"] = 14 };
+        for (int i = 0; i < 3; i++)
+            recovery.Record("interact", approach, new JsonObject
+            {
+                ["error"] = "navigation_incomplete",
+                ["arrival"] = new JsonObject { ["check"] = "interaction_reach", ["in_reach"] = false, ["target"] = approach.DeepClone() }
+            }.ToJsonString());
+        Check(recovery.Denied("interact", approach, canInteract: (_, _) => false)
+            && !recovery.Denied("interact", approach, canInteract: (x, y) => x == 12 && y == 14),
+            "interaction guard ignored verified reach change");
+        recovery.Record("interact", approach, "{\"error\":\"locked\"}");
+        Check(recovery.Denied("interact", approach, canInteract: (_, _) => true),
+            "old approach failure bypassed an unrelated interaction failure");
+        recovery.Reset();
         var gatherArgs = JsonNode.Parse("{\"targets\":[{\"item_type\":209,\"count\":9}]}").AsObject();
         void RecordStock(int count) => recovery.Record("gather", gatherArgs, new JsonObject
         {

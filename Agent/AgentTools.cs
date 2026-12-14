@@ -3186,7 +3186,8 @@ public static partial class AgentTools
             ? await NativeAgent.OnMain(() => (ActExecutor.OriginCx(Main.LocalPlayer), ActExecutor.OriginCy(Main.LocalPlayer)), token)
             : null;
         if (!ObservationTool(name, args) && !readsHousing && Recovery.Revision > 0
-            && await NativeAgent.OnMain(() => Recovery.Denied(name, args, surveyOrigin), token))
+            && await NativeAgent.OnMain(() => Recovery.Denied(name, args, surveyOrigin,
+                (x, y) => Reach.CanInteract(Main.LocalPlayer, x, y)), token))
             return new JsonObject { ["error"] = "repeated_failure_blocked", ["detail"] = "相同参数已失败3次，必须修正方案。",
                 ["recovery"] = await NativeAgent.OnMain(Recovery.Snapshot, token) }.ToJsonString();
         bool needsLivingPlayer = AgentControlSession.ActionTool(name) && !readsHousing
@@ -6559,6 +6560,7 @@ public static partial class AgentTools
                 ["distance_tiles"] = distance,
                 ["at_target_tile"] = distance == 0
             };
+            if (reachMode && !standMode) result["arrival"]["in_reach"] = arrived;
             if (standMode) result["arrival"]["at_requested_stand"] = standingAtTarget;
             if (!Bool(result, "done") && !Bool(result, "condition_met"))
             {
