@@ -346,7 +346,7 @@ static class ControlTests
                 }, _ => Task.CompletedTask, default, programs: current.Callable(),
                     onResult: result => current.RecordCalls(result["skill_calls"].AsArray(), "follow"));
                 Check(report["ok"].GetValue<bool>() && uses == (receipt == null ? 0 : 1)
-                    && requests == (success && receipt != null && !receipt.Contains("invariant_broken") ? 2 : 1), "follow skill dispatch failed: " + report);
+                    && requests == (success && receipt?.Contains("\"done\"") == true ? 2 : 1), "follow skill dispatch failed: " + report);
                 var reload = new ScriptLibrary(directory.FullName);
                 var expected = success ? new[] { 34, -20 } : new[] { -20 };
                 if (success)
@@ -417,6 +417,8 @@ static class ControlTests
             }
             for (int i = 0; i < 2; i++) await Follow("""{"outcome":"done","motion_delta":{"dx":34,"dy":0}}""", true, overlapping: i == 1);
             await Follow(null, true);
+            await Follow("""{"outcome":"detour_yielded"}""", true);
+            await Follow("""{"outcome":"input_yielded_to_primary"}""", true);
             await Follow("""{"outcome":"invariant_broken","observation":{"inputs":[]}}""", true);
             await Follow("""{"outcome":"invariant_broken","observation":{"inputs":[{"right":true}]}}""", false);
             Learn(34);

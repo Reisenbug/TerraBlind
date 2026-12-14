@@ -829,7 +829,8 @@ public static class AgentScript
                         {
                             foreach (var call in measuring.Where(movementCandidates.Contains))
                             {
-                                if (toolResult["outcome"]?.ToString() == "invariant_broken"
+                                if (toolResult["outcome"]?.ToString() is "detour_yielded" or "input_yielded_to_primary"
+                                    || toolResult["outcome"]?.ToString() == "invariant_broken"
                                     && toolResult["observation"]?["inputs"] is JsonArray { Count: 0 })
                                     call["motion_not_started"] = true;
                                 call["motion"] = ScriptLibrary.MeasuredMotion(toolResult, call["input"]);
@@ -945,7 +946,7 @@ public static class AgentScript
                     skillCalls.Add(record);
                     return skillCalls.Count - 1;
                 }));
-                engine.SetValue("__skillExit", new Action<int, string>((index, outcome) =>
+                engine.SetValue("__skillExit", new Func<int, string, bool>((index, outcome) =>
                 {
                     var call = skillCalls[index];
                     call["status"] = "returned";
@@ -954,6 +955,7 @@ public static class AgentScript
                     call["result"] = JsonNode.Parse(outcome);
                     movementCandidates.Remove(call.AsObject());
                     if (call["motion_replay"] != null || call["motion"] != null) onMotionReturn?.Invoke(call.AsObject());
+                    return call["motion_not_started"]?.GetValue<bool>() == true;
                 }));
                 string skillSource = string.Join(",", skills.Select(pair =>
                 {
@@ -1120,8 +1122,8 @@ public static class AgentScript
                                     for (const field of ['ok','progress','done'])
                                         if (Object.hasOwn(value, field) && typeof value[field] === 'boolean') facts[field] = value[field];
                                 }
-                                exitSkill(index, stringify(facts));
-                                return motionHash ? {value,act:movementReceipt,entry:movementEntry} : value;
+                                const notStarted = exitSkill(index, stringify(facts));
+                                return motionHash ? {value,act:movementReceipt,entry:movementEntry,notStarted} : value;
                             } finally { stepPrefix = previous; movementOnly = priorMovement; }
                         };
                     """ + "const intentMemory=" + (progress?.IntentMemory?.ToJsonString() ?? "{}") + ";\n" + IntentRuntime

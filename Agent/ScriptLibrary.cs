@@ -207,12 +207,12 @@ public sealed class ScriptLibrary
                 }
               }
               walking=null;
-              const {act,value,entry:guard}=skill(m.name,m.revision,m.motion.args,m.name,m.hash);
+              const {act,value,entry:guard,notStarted}=skill(m.name,m.revision,m.motion.args,m.name,m.hash);
               if(!retry&&!act&&value?.ready===false&&guard&&m.motion.frames>0)
                 pending={decision,prior,guard:readiness(guard),context,hazards,until:(guard.tick??terrain.tick)+m.motion.frames};
               const dx=act?.motion_delta?.dx??0;
               const applied=act?.outcome==='done'&&Math.sign(dx)===direction&&value?.ok!==false&&value?.done!==false&&!value?.error;
-              if(!act||act.outcome==='invariant_broken'&&act.observation?.inputs?.length===0)
+              if(!act||notStarted)
                 reviewed=pending?null:settled;
               else if(!applied)moves[moves.indexOf(m)]=null;
               else {
@@ -2893,9 +2893,9 @@ public sealed class ScriptLibrary
                     var recent = version["recent"].AsArray();
                     bool replay = call["motion_replay"] != null;
                     bool success = SuccessfulCall(call.AsObject());
-                    bool skipped = replay && status == "returned" && call["motion"] == null && call["result"]?["error"] == null
+                    bool skipped = replay && status == "returned" && call["motion"] == null
                         && (call["motion_not_started"]?.GetValue<bool>() == true
-                            || call["motion_attempted"]?.GetValue<bool>() != true && call["last_failure"] == null);
+                            || call["motion_attempted"]?.GetValue<bool>() != true && call["last_failure"] == null && call["result"]?["error"] == null);
                     if (skipped) sample["motion_skipped"] = true;
                     if (version["motions"] == null && recent.LastOrDefault()?["motion"] != null)
                         version["motions"] = RecentMotions(recent);
