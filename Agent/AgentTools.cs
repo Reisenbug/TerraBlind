@@ -4087,9 +4087,11 @@ public static partial class AgentTools
                     {
                         var record = new JsonObject { ["name"] = program["name"].DeepClone(), ["revision"] = program["revision"].DeepClone(),
                             ["source_sha256"] = sourceHash,
+                            ["input"] = args["args"]?.DeepClone() ?? new JsonObject(),
                             ["status"] = report["ok"]?.GetValue<bool>() == true ? "returned" : "interrupted",
                             ["elapsed_ms"] = report["elapsed_ms"].DeepClone(), ["tool_calls"] = report["tool_calls"].DeepClone(),
                             ["result"] = new JsonObject { ["error"] = report["error"]?.DeepClone() } };
+                        if (motionHash.Length > 0) record["motion_replay"] = true;
                         if (report["rail_boost_evidence"] is JsonObject evidence)
                             record["rail_boost_evidence"] = evidence.DeepClone();
                         if (report["value"] is JsonObject returned)
@@ -4097,7 +4099,7 @@ public static partial class AgentTools
                             foreach (string field in new[] { "status", "reason", "error", "outcome" })
                                 if (returned[field] is JsonValue value && value.TryGetValue<string>(out string text))
                                     record["result"][field] = text[..Math.Min(text.Length, 192)];
-                            foreach (string field in new[] { "ok", "progress" })
+                            foreach (string field in new[] { "ok", "progress", "done" })
                                 if (returned[field] is JsonValue value && value.TryGetValue<bool>(out bool flag))
                                     record["result"][field] = flag;
                         }
@@ -4105,9 +4107,8 @@ public static partial class AgentTools
                             record["last_failure"] = new JsonObject { ["tool"] = failure["tool"]?.DeepClone(),
                                 ["error"] = failure["evidence"]?["error"]?.DeepClone(), ["reason"] = failure["evidence"]?["reason"]?.DeepClone(),
                                 ["outcome"] = failure["evidence"]?["outcome"]?.DeepClone() };
-                        if (movementOnly && motion != null && record["status"].ToString() == "returned"
-                            && record["last_failure"] == null && record["result"]["ok"]?.GetValue<bool>() != false
-                            && record["result"]["error"] == null && report["tool_counts"]?["act"]?.GetValue<int>() == 1)
+                        if (movementOnly && motion != null && ScriptLibrary.SuccessfulCall(record)
+                            && report["tool_counts"]?["act"]?.GetValue<int>() == 1)
                             record["motion"] = motion;
                         records.Add(record);
                     }
@@ -5376,9 +5377,12 @@ public static partial class AgentTools
                         return true;
                     }, token))
                         return "{\"error\":\"cursor_changed_or_inventory_closed\"}";
+                    bool measureMotion = AgentScript.CurrentReactions.Value?.MeasuringMotion == true;
+                    Microsoft.Xna.Framework.Vector2 movementStart = default;
                     JsonObject DispatchAct()
                     {
                         var escape = LastContactEscape;
+                        if (measureMotion) movementStart = new(Main.LocalPlayer.position.X, Main.LocalPlayer.position.Y);
                         var started = CallOnMain("/act", args, token);
                         act = (escape, !Rejected(started));
                         if (act.Item2) boundActReplay = CombatForecast.BindActReplay(args);
@@ -5402,6 +5406,12 @@ public static partial class AgentTools
                     }
                     if (!Rejected(result)) result = await Wait("/act_status", "active", "/act_stop", 120, token,
                         reactionContext: new JsonObject { ["tool"] = name, ["args"] = args.DeepClone() });
+                    if (measureMotion && Text(result, "outcome") == "done" && result["player"]?["pos"] is JsonArray { Count: 2 } end)
+                        result["motion_delta"] = new JsonObject
+                        {
+                            ["dx"] = end[0].GetValue<double>() - Math.Round(movementStart.X, 2),
+                            ["dy"] = end[1].GetValue<double>() - Math.Round(movementStart.Y, 2)
+                        };
                 }
                 finally
                 {
