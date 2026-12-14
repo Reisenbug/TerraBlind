@@ -1140,7 +1140,9 @@ namespace TerraBlind
                 {
                     canDrop = false;
                     int side = leftPlatform ? -1 : 1;
-                    float center = (leftPlatform ? dropRc : dropLc + 1) * 16f - PhysicsSimulator.PlayerW / 2f;
+                    float center = (leftPlatform ? dropLc + 1 : dropRc) * 16f - PhysicsSimulator.PlayerW / 2f;
+                    if (ProfileShift)
+                        DiagLog.Write($"[ss-drop-align] x={cur.Px} cols={dropLc}..{dropRc} leftPlatform={leftPlatform} target={center}");
                     if (SimulateSegment(cur, side, 0, ph, landingPx: center, walkStopPx: center) is { } run
                         && run.node.Grounded && run.node.Py == cur.Py)
                     {
