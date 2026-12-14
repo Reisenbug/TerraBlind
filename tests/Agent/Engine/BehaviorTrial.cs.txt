@@ -10870,6 +10870,21 @@ public sealed partial class BehaviorTrial : ModSystem
                 p.fallStart = p.fallStart2 = (int)p.position.Y / 16;
                 return Owned(p);
             });
+            if (learning == "slope")
+            {
+                int x = goalX - 4, y = goalY + 5;
+                var slopeResult = await Call("nav_to", new JsonObject { ["x"] = x, ["y"] = y, ["mode"] = "stand",
+                    ["open_only"] = true, ["avoid_pressure_plates"] = true });
+                await Task.Delay(300);
+                bool arrived = await OnMain(() =>
+                {
+                    var p = Main.LocalPlayer;
+                    Console.WriteLine($"SLOPE_STAND feet={p.Bottom} velocity={p.velocity} origin={ActExecutor.OriginCx(p)},{ActExecutor.OriginCy(p)} support={Main.tile[x+1,y].Slope}/{Main.tile[x+1,y+1].Slope} grounded={VanillaContactRegion.Supported(p.position,p.width,p.height)}");
+                    return ActExecutor.OriginCx(p) == x && ActExecutor.OriginCy(p) == y && p.velocity == Vector2.Zero;
+                });
+                if (!arrived || slopeResult["done"]?.GetValue<bool>() != true) throw new Exception("incorrect slope arrival");
+                return;
+            }
             if (learning == "dry")
             {
                 await OnMain(() =>

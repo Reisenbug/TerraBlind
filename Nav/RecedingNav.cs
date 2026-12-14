@@ -570,6 +570,27 @@ namespace TerraBlind
             return dx <= GoalDistPx && System.MathF.Abs(player.Bottom.Y - (_goalWy + 1) * 16f) <= GoalDistPx;
         }
 
+        static bool OnStandSlope(Player player, int x, int y)
+        {
+            if (player.gravDir != 1f || ActExecutor.OriginCx(player) != x || ActExecutor.OriginCy(player) != y)
+                return false;
+            float depth = player.Bottom.Y - y * 16f;
+            if (depth <= 0 || depth >= 16) return false;
+            for (int col = (int)(player.Left.X / 16); col <= (int)(player.Right.X / 16); col++)
+            {
+                var tile = Main.tile[col, y];
+                if (!tile.HasUnactuatedTile || !Main.tileSolid[tile.TileType] || Main.tileSolidTop[tile.TileType]) continue;
+                float surface = tile.Slope switch
+                {
+                    Terraria.ID.SlopeType.SlopeDownLeft => player.Left.X - col * 16f,
+                    Terraria.ID.SlopeType.SlopeDownRight => (col + 1) * 16f - player.Right.X,
+                    _ => -1f
+                };
+                if (MathF.Abs(depth - surface) < .01f) return true;
+            }
+            return false;
+        }
+
         internal static bool IsStandingAt(Player player, int x, int y)
         {
             if (player == null || !player.active || player.dead || !WorldGen.InWorld(x, y)) return false;
@@ -577,6 +598,7 @@ namespace TerraBlind
             float floorOffset = player.Bottom.Y - (y + 1) * 16f;
             if (player.velocity.Y != 0f || System.MathF.Abs(player.velocity.X) > SettleAt.VxDead || dx > StandDistPx) return false;
             if (ActExecutor.OriginCy(player) == y && System.MathF.Abs(floorOffset) <= StandDistPx) return true;
+            if (OnStandSlope(player, x, y)) return true;
             if (floorOffset != 8f || player.gravDir != 1f || !WorldGen.InWorld(x, y + 1)) return false;
             var support = Main.tile[x, y + 1];
             return support.HasUnactuatedTile && support.IsHalfBlock
@@ -914,8 +936,10 @@ namespace TerraBlind
                 }
                 var standTarget = new Vector2(gx - p.width / 2f, p.position.Y);
                 if (_mode == Mode.Stand && !VanillaNavBridge.Enabled && !_standAlignmentTried && p.velocity.Y == 0f
-                    && p.gravDir == 1f && System.MathF.Abs(fy - gy) <= StandDistPx
-                    && VanillaContactRegion.ConnectedSupport(p.position, standTarget, p.width, p.height)
+                    && p.gravDir == 1f
+                    && ((System.MathF.Abs(fy - gy) <= StandDistPx
+                        && VanillaContactRegion.ConnectedSupport(p.position, standTarget, p.width, p.height))
+                        || (System.MathF.Abs(cx - gx) <= StandDistPx && OnStandSlope(p, _goalWx, _goalWy)))
                     && AgentTools.Control.BoundsAllowed(ControlBehavior.Navigation, Math.Min(p.position.X, standTarget.X) / 16f,
                         p.position.Y / 16f, (Math.Abs(standTarget.X - p.position.X) + p.width) / 16f, p.height / 16f)
                     && (hazards == null || NavigationHazards.EdgeSafe(hazards.Known, p.position, standTarget, null, null)))
