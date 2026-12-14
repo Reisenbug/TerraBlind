@@ -480,11 +480,11 @@ public class NativeAgent : ModSystem
                         choices[action.Name + "_then_agent"] = action.Description
                             + " Do this immediately and let the agent handle additional explicitly requested, compatible work afterwards.";
                 }
+                bool following = IsFollowing(player);
                 var facts = new JsonObject
                 {
                     ["message"] = text, ["bot_status"] = HostedStatus(player),
-                    ["current_instruction"] = session.HasLiveInstruction ? session.hostedIntent : null,
-                    ["following_sender"] = IsFollowing(player),
+                    ["current_instruction"] = following ? "Continuously follow the sender." : session.HasLiveInstruction ? session.hostedIntent : null,
                     ["current_motion"] = new JsonObject
                     {
                         ["holding_left"] = player.controlLeft, ["holding_right"] = player.controlRight,
