@@ -275,6 +275,7 @@ namespace TerraBlind
         public class PlanCtx
         {
             internal readonly List<PhysicsSimulator.ControlInput> SegmentBuffer = new();
+            internal readonly JumpPrefix Prefix = new();
             internal NavigationHazards.Trap[] Hazards;
             internal Player GrapplePlayer;
             internal Item GrappleItem;
@@ -1032,10 +1033,27 @@ namespace TerraBlind
             var segSeen = ctx.Coarse ? new HashSet<(int, int)>() : null;
             foreach (int dir in new[] { dirToGoal, -dirToGoal, 0 })
             {
+                ctx.Prefix.Length = 0;
                 foreach (int hold in holdOptions)
                 {
                     if (dir == 0 && hold == 0) continue;   // standing still, not a move
-                    var seg = Prof(hold == 0 ? "walk" : "jump", () => SimulateSegment(cur, dir, hold, ph, buffer: ctx.SegmentBuffer));
+                    var prefix = hold > 0 ? ctx.Prefix : null;
+                    int reused = prefix?.Length ?? 0;
+                    var seg = Prof(hold == 0 ? "walk" : "jump", () => SimulateSegment(cur, dir, hold, ph, buffer: ctx.SegmentBuffer, prefix: prefix));
+                    if (VerifyPrefix && hold > 0)
+                    {
+                        var reference = SimulateSegment(cur, dir, hold, ph, buffer: prefix.Reference);
+                        bool same = reference.HasValue == seg.HasValue && prefix.Reference.Count == ctx.SegmentBuffer.Count;
+                        for (int i = 0; same && i < prefix.Reference.Count; i++)
+                        {
+                            var a = prefix.Reference[i];
+                            var b = ctx.SegmentBuffer[i];
+                            same = a.Px == b.Px && a.Py == b.Py && a.Vx == b.Vx && a.Vy == b.Vy
+                                && a.Jump == b.Jump && a.Left == b.Left && a.Right == b.Right;
+                        }
+                        if (!same || ++prefix.Checks % 100 == 0 || prefix.Checks == 8)
+                            DiagLog.Write($"[jump-compare] same={same} checks={prefix.Checks} dir={dir} hold={hold} reused={reused} frames={prefix.Reference.Count}");
+                    }
                     if (!seg.HasValue) continue;
                     if (segSeen != null && !segSeen.Add(StandCell(seg.Value.node.Px, seg.Value.node.Py))) continue;
                     // Only retained candidates own frames. Subsequent simulations overwrite the scratch buffer.
@@ -2338,21 +2356,31 @@ namespace TerraBlind
         // SegDiag 只在【饥饿】和【一条边都没有】这两刻开,不会刷屏。所以它的输出必须走 EventLog,
         // 不能走默认关着的 Trc。上一次 EXPAND-EMPTY 只留下一句"一条边都没生成",理由全被开关吞了。
         static void SegLog(string msg) { if (SegDiag) EventLog.W(Ev.Fail, msg); }
+        static readonly bool VerifyPrefix = Environment.GetEnvironmentVariable("TB_VERIFY_JUMP_PREFIX") == "1";
+        internal sealed class JumpPrefix
+        {
+            internal int Length, Checks;
+            internal PhysicsSimulator.State State;
+            internal bool Airborne;
+            internal readonly List<PhysicsSimulator.ControlInput> Reference = VerifyPrefix ? new() : null;
+        }
+
         static (SSNode node, List<PhysicsSimulator.ControlInput> frames)? SimulateSegment(
             SSNode cur, int dir, int hold, PhysicsSimulator.Params ph, float? landingPx = null, float? walkStopPx = null,
-            int frameLimit = MaxSegFrames, List<PhysicsSimulator.ControlInput> buffer = null)
+            int frameLimit = MaxSegFrames, List<PhysicsSimulator.ControlInput> buffer = null, JumpPrefix prefix = null)
         {
-            var s = new PhysicsSimulator.State
+            int start = prefix?.Length ?? 0;
+            var s = start > 0 ? prefix.State : new PhysicsSimulator.State
             {
                 Px = cur.Px, Py = cur.Py, Vx = cur.Vx, Vy = cur.Vy,
-                Grounded = true, JumpFramesLeft = hold,
+                Grounded = true, JumpFramesLeft = prefix == null ? hold : int.MaxValue,
             };
             var frames = buffer ?? new List<PhysicsSimulator.ControlInput>();
-            frames.Clear();
-            bool everAirborne = false;
+            frames.RemoveRange(start, frames.Count - start);
+            bool everAirborne = start > 0 && prefix.Airborne;
             float startPx = s.Px;
             int unchanged = 0;
-            for (int f = 0; f < frameLimit; f++)
+            for (int f = start; f < frameLimit; f++)
             {
                 int steer = dir;
                 if (landingPx.HasValue)
@@ -2385,6 +2413,13 @@ namespace TerraBlind
                     frames.Add(sf);
                     s = settle;
                     break;
+                }
+                if (prefix != null && f + 1 == hold)
+                {
+                    prefix.Length = frames.Count;
+                    prefix.State = s;
+                    prefix.Airborne = everAirborne;
+                    s.JumpFramesLeft = s.JumpHStart = 0;
                 }
                 if (s.Grounded && hold == 0)
                 {
