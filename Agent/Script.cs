@@ -148,6 +148,7 @@ public static class AgentScript
         public bool Active { get; private set; } = true;
         public bool Handling { get; set; }
         internal bool MeasuringMotion { get; set; }
+        internal JsonObject FollowObservation, MotionLeader;
         internal string Kind { get; private set; }
         internal string ExecutionTool { get; private set; }
         internal volatile bool NavigationConditionMet;
@@ -224,6 +225,7 @@ public static class AgentScript
                     if (request.Completion.Task.IsCompleted) continue;
                     if (request.Token.IsCancellationRequested) { request.Completion.TrySetCanceled(request.Token); continue; }
                     Handling = true;
+                    FollowObservation = MotionLeader = null;
                     Kind = request.Event["kind"]?.ToString();
                     ExecutionTool = request.Event["execution"]?["tool"]?.ToString();
                     try
@@ -816,6 +818,7 @@ public static class AgentScript
                         if (name == "act") call["motion_attempted"] = true;
                     }
                     reactions.MeasuringMotion = name == "act" && measuring.Any(movementCandidates.Contains);
+                    reactions.MotionLeader = movementOnly && reactions.MeasuringMotion ? reactions.FollowObservation : null;
                     string result = reactions.Await(execute(name, args, budget.Token));
                     (reactions.Handling ? handlerProgress : progress)?.Record(name, args, result);
                     inTool = false;
@@ -826,6 +829,9 @@ public static class AgentScript
                         inputEffects = true;
                     if (toolResult != null)
                     {
+                        if (handling && !movementOnly && name is "combat_assess" or "get_state"
+                            && toolResult["teammate"] is JsonObject leader)
+                            reactions.FollowObservation = leader;
                         if (name == "act" && measuring.Length > 0)
                         {
                             foreach (var call in measuring.Where(movementCandidates.Contains))

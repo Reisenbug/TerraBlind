@@ -253,6 +253,15 @@ static class ControlTests
         leader.controlRight = false;
         leader.controlLeft = true;
         Check(!AgentTools.CrossingOver(bot, leader), "ignored a midair reversal");
+        var expected = new JsonObject { ["id"] = leader.whoAmI, ["trace_revision"] = 2, ["dx"] = -229, ["input_x"] = -1 };
+        leader.position.X = -247;
+        Check(!AgentTools.FollowLaunchChanged(expected, bot, leader, 2), "normal motion invalidated pursuit");
+        leader.controlLeft = false;
+        Check(AgentTools.FollowLaunchChanged(expected, bot, leader, 2), "launched after the leader released direction");
+        leader.controlLeft = true;
+        Check(AgentTools.FollowLaunchChanged(expected, bot, leader, 3), "launched across a teleport");
+        leader.position.X = 1;
+        Check(AgentTools.FollowLaunchChanged(expected, bot, leader, 2), "launched at a leader now behind us");
     }
 
     static async Task FollowSkillEvidence()

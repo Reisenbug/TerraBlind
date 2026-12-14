@@ -5466,6 +5466,7 @@ public static partial class AgentTools
                     }, token))
                         return "{\"error\":\"cursor_changed_or_inventory_closed\"}";
                     bool measureMotion = AgentScript.CurrentReactions.Value?.MeasuringMotion == true;
+                    var expectedLeader = AgentScript.CurrentReactions.Value?.MotionLeader;
                     JsonObject movementTerrain = null;
                     JsonObject movementLeader = null;
                     Microsoft.Xna.Framework.Vector2 movementStart = default;
@@ -5473,6 +5474,11 @@ public static partial class AgentTools
                     JsonObject DispatchAct()
                     {
                         var escape = LastContactEscape;
+                        if (expectedLeader != null && FollowingHuman && FollowLaunchChanged(expectedLeader, Main.LocalPlayer, trailPlayer, trailRevision))
+                        {
+                            DiagLog.Write($"[follow-launch-changed] expected_input={expectedLeader["input_x"]} leader_velocity={trailPlayer?.velocity}");
+                            return new JsonObject { ["outcome"] = "input_yielded_to_primary", ["reason"] = "leader_changed" };
+                        }
                         if (measureMotion)
                         {
                             movementStart = new(Main.LocalPlayer.position.X, Main.LocalPlayer.position.Y);
@@ -5508,7 +5514,8 @@ public static partial class AgentTools
                             result = await NativeAgent.OnMain(DispatchAct, token);
                         }
                     }
-                    if (!Rejected(result)) result = await Wait("/act_status", "active", "/act_stop", 120, token,
+                    if (!Rejected(result) && Text(result, "outcome") != "input_yielded_to_primary")
+                        result = await Wait("/act_status", "active", "/act_stop", 120, token,
                         reactionContext: new JsonObject { ["tool"] = name, ["args"] = args.DeepClone() });
                     if (measureMotion && Text(result, "outcome") is "done" or "timeout" && result["player"]?["pos"] is JsonArray { Count: 2 } end)
                     {
@@ -6474,6 +6481,15 @@ public static partial class AgentTools
         state.Follow = measurements;
         try { return await FollowTeammate(measurements, token); }
         finally { Interlocked.CompareExchange(ref state.Follow, null, measurements); }
+    }
+
+    internal static bool FollowLaunchChanged(JsonObject expected, Player player, Player leader, int revision)
+    {
+        if (leader is not { active: true, dead: false } || leader.whoAmI != Int(expected, "id")
+            || revision != Int(expected, "trace_revision")) return true;
+        int input = (leader.controlRight ? 1 : 0) - (leader.controlLeft ? 1 : 0);
+        return input != Int(expected, "input_x")
+            || (leader.Center.X - player.Center.X) * expected["dx"].Deserialize<double>() <= 0;
     }
 
     internal static bool CrossingOver(Player player, Player leader)
