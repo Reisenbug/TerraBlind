@@ -374,6 +374,11 @@ static class CodexTests
             && prompt.Contains("action_queue") && prompt.Contains("uncertain") && prompt.Contains("script_report")
             && prompt.Contains("低血量是可读事件") && !prompt.Contains("\"parameters\":"),
             "prompt cleanup lost executable, recovery or lookup contracts");
+        var schemas = JsonNode.Parse(File.ReadAllText("Agent/Tools.json")).AsArray();
+        JsonObject Lookup(string name) => AgentScript.DescribeApi(schemas, new JsonObject { ["names"] = new JsonArray(name) });
+        Check(!prompt.Contains(AgentScript.RuntimeInstructions) && Lookup("get_state")["runtime"] == null
+            && Lookup("run_script")["runtime"]?.ToString() == AgentScript.RuntimeInstructions,
+            "full runtime manual must be available only on explicit lookup");
         Console.WriteLine("PASS: prompts retain runtime contracts; goals are sent on first/change/compaction without repeated accounting");
     }
 
