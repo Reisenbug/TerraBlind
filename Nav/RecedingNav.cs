@@ -381,8 +381,7 @@ namespace TerraBlind
                 StuckSentinel.Reset();
                 return;
             }
-            if ((reason == "local_route_cycle" || reason == "terrain_preserving_trap")
-                && player.velocity != Vector2.Zero)
+            if (!_failureRecoveryTried && player.velocity != Vector2.Zero)
             {
                 if (player.velocity.Y == 0f && !SettleAt.IsRunning
                     && VanillaContactRegion.ConnectedSupport(player.position,
@@ -445,6 +444,13 @@ namespace TerraBlind
             if (TrapEscape.Poll())
             {
                 _failureRecoveryPending = false;
+                if (StateSpacePlanner.ExecRunning && StateSpacePlanner.LastExecResult is { } plan)
+                {
+                    var p = Main.LocalPlayer;
+                    _attemptStart = p.position;
+                    _attemptTerrain = TerrainStamp(p);
+                    TrackLanding(p, StateSpacePlanner.StandCell(p.position.X, p.position.Y), plan);
+                }
                 StuckSentinel.Reset(); return;
             }
             if (TrapEscape.Busy && System.Diagnostics.Stopwatch.GetElapsedTime(_failureRecoveryStartedAt).TotalSeconds < LocalRecoveryBudgetSeconds) return;
@@ -1219,7 +1225,11 @@ namespace TerraBlind
             { RecoverNoProgress(p, cell, "local_route_cycle"); return; }
             // 贪心当场承认走不动(物理候选没一个降 H)。这是它的理论缺陷,补丁修不好。
             // 只在这一刻叫 A*,而且只搜"出这个坑"那一小段。别处照旧走贪心,它的好处一条不丢。
-            if (Trap.JustTrapped)
+            bool canExcavate = _dryField && !StateSpacePlanner.PreserveTerrain &&
+                res?.Steps.Count > 0 && res.Steps[0] is { Dig: true, MineTiles.Count: > 0 };
+            if (Trap.JustTrapped && canExcavate)
+                DiagLog.Write($"[recede-excavate] from={cell} target=({res.GoalWx},{res.GoalWy}) tiles={res.Steps[0].MineTiles.Count}");
+            if (Trap.JustTrapped && !canExcavate)
             {
                 if (StateSpacePlanner.PreserveTerrain)
                 {
@@ -1397,15 +1407,21 @@ namespace TerraBlind
                     return;
                 }
             }
-            _lastFrom = cell; _lastTarget = target; _haveLast = true;
-            _lastEdgeEvasionRevision = FightCoordinator.EvasionRevision;
-            _lastEdgeContext = EdgeContext(player, cell, target);
-            _lastPillar = res.Steps.Count > 0 && res.Steps[0].Pillar;
-            _lastLandPx = res.Steps.Count > 0 ? res.Steps[0].LandPx : 0f;
-            _lastLandPy = res.Steps.Count > 0 ? res.Steps[0].LandPy : 0f;
+            TrackLanding(player, cell, res);
             StateSpacePlanner.DispatchRecedingEdge(res);
             if (StateSpacePlanner.ExecRunning && !res.ControlledDive)
                 LegacyMovementLookahead.Start(Main.LocalPlayer, res, _goalWx, _goalWy);
+        }
+
+        static void TrackLanding(Player player, (int, int) cell, StateSpacePlanner.SSResult res)
+        {
+            var target = (res.GoalWx, res.GoalWy);
+            _lastFrom = cell; _lastTarget = target; _haveLast = true;
+            _lastEdgeEvasionRevision = FightCoordinator.EvasionRevision;
+            _lastEdgeContext = EdgeContext(player, cell, target);
+            _lastPillar = res.Steps.Count > 0 && res.Steps[^1].Pillar;
+            _lastLandPx = res.Steps.Count > 0 ? res.Steps[^1].LandPx : 0f;
+            _lastLandPy = res.Steps.Count > 0 ? res.Steps[^1].LandPy : 0f;
         }
 
         internal static bool LethalLanding(Player player, PhysicsSimulator.ControlInput last)

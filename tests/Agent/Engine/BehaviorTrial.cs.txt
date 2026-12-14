@@ -10920,6 +10920,31 @@ public sealed partial class BehaviorTrial : ModSystem
                 if (!arrived || slopeResult["done"]?.GetValue<bool>() != true) throw new Exception("incorrect slope arrival");
                 return;
             }
+            if (learning == "upper-crystal")
+            {
+                await OnMain(() =>
+                {
+                    var p = Main.LocalPlayer;
+                    p.position = new Vector2(58995.324f, 14470f);
+                    p.velocity = Vector2.Zero;
+                    p.fallStart = p.fallStart2 = (int)p.position.Y / 16;
+                    p.ConsumedLifeCrystals = 1;
+                    p.statLife = p.statLifeMax = p.statLifeMax2 = 120;
+                    p.inventory[1].SetDefaults(ItemID.CopperShortsword);
+                    p.inventory[2].SetDefaults(ItemID.CopperAxe);
+                    p.inventory[3].SetDefaults(ItemID.Wood);
+                    p.inventory[3].stack = 9999;
+                    if (Collision.SolidCollision(p.position, p.width, p.height)) throw new Exception("invalid upper crystal start");
+                    return true;
+                });
+                await Call("gather", new JsonObject {
+                    ["source_area"] = new JsonObject { ["x"] = 3688, ["y"] = 684, ["width"] = 4, ["height"] = 4 },
+                    ["targets"] = new JsonArray(new JsonObject {
+                        ["item_type"] = (int)ItemID.LifeCrystal, ["count"] = 1, ["tile_names"] = new JsonArray("Heart") }) });
+                if (!await OnMain(() => Main.LocalPlayer.CountItem(ItemID.LifeCrystal) > 0 && !Main.LocalPlayer.dead))
+                    throw new Exception("upper crystal not delivered");
+                return;
+            }
             if (learning is "dry" or "survey" or "plants" or "cave-skill")
             {
                 await OnMain(() =>
