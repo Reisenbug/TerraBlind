@@ -2647,6 +2647,32 @@ public sealed class ControlTrial : ModSystem
                     && external["tick"]?.GetValue<long>() > first.Tick,
                     "HTTP state did not refresh the selected bot's snapshot");
                 Console.WriteLine("HOSTED_SNAPSHOT_PASS player_projection=true same_tick_cached=true next_tick_fresh=true actors_isolated=true http_fresh=true");
+                await OnMain(() =>
+                {
+                    group[0].armor[3] = new Item(ItemID.HermesBoots);
+                    return true;
+                });
+                await DelayFrames(3);
+                await OnMain(() =>
+                {
+                    var runner = group[0];
+                    var walker = group[1];
+                    PhysicsSimulator.CaptureBaked(runner);
+                    var firstRun = PhysicsSimulator.Params.FromPlayer(runner);
+                    var start = new PhysicsSimulator.State { Px = Main.spawnTileX * 16, Py = (Main.spawnTileY - 8) * 16,
+                        Vx = firstRun.MaxRun, Grounded = true };
+                    var right = new PhysicsSimulator.ControlInput { Right = true };
+                    var before = PhysicsSimulator.Step(start, right, firstRun);
+                    PhysicsSimulator.CaptureBaked(walker);
+                    var walk = PhysicsSimulator.Params.FromPlayer(walker);
+                    var after = PhysicsSimulator.Step(start, right, firstRun);
+                    var nextRun = PhysicsSimulator.Params.FromPlayer(runner);
+                    Console.WriteLine($"HOSTED_SPEED runner={firstRun.AccRunSpeed} walker={walk.AccRunSpeed} reread={nextRun.AccRunSpeed} vx={before.Vx}->{after.Vx}");
+                    Check(firstRun.AccRunSpeed > walk.AccRunSpeed && nextRun.AccRunSpeed == firstRun.AccRunSpeed
+                        && before.Vx == after.Vx && before.Vy == after.Vy && before.Px == after.Px && before.Py == after.Py,
+                        "another bot changed the captured movement or the running forecast");
+                    return true;
+                });
             }
         }
         finally
