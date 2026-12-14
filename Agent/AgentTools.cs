@@ -5467,6 +5467,7 @@ public static partial class AgentTools
                         return "{\"error\":\"cursor_changed_or_inventory_closed\"}";
                     bool measureMotion = AgentScript.CurrentReactions.Value?.MeasuringMotion == true;
                     JsonObject movementTerrain = null;
+                    JsonObject movementLeader = null;
                     Microsoft.Xna.Framework.Vector2 movementStart = default;
                     Microsoft.Xna.Framework.Vector2 movementVelocity = default;
                     JsonObject DispatchAct()
@@ -5477,6 +5478,14 @@ public static partial class AgentTools
                             movementStart = new(Main.LocalPlayer.position.X, Main.LocalPlayer.position.Y);
                             movementVelocity = new(Main.LocalPlayer.velocity.X, Main.LocalPlayer.velocity.Y);
                             movementTerrain = TerrainInspection.Read(8);
+                            if (FollowingHuman && trailPlayer is { active: true, dead: false } leader)
+                                movementLeader = new JsonObject
+                                {
+                                    ["tick"] = Main.GameUpdateCount,
+                                    ["dx"] = leader.Center.X - Main.LocalPlayer.Center.X,
+                                    ["vx"] = leader.velocity.X,
+                                    ["input_x"] = (leader.controlRight ? 1 : 0) - (leader.controlLeft ? 1 : 0)
+                                };
                         }
                         var started = CallOnMain("/act", args, token);
                         act = (escape, !Rejected(started));
@@ -5511,6 +5520,7 @@ public static partial class AgentTools
                         };
                         result["motion_delta"] = new JsonObject
                         {
+                            ["leader_at_launch"] = movementLeader,
                             ["entry_velocity"] = new JsonArray(movementVelocity.X, movementVelocity.Y),
                             ["dx"] = end[0].GetValue<double>() - Math.Round(movementStart.X, 2),
                             ["dy"] = end[1].GetValue<double>() - Math.Round(movementStart.Y, 2)

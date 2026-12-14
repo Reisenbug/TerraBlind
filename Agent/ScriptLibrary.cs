@@ -151,7 +151,7 @@ public sealed class ScriptLibrary
               };
               const ahead=aheadOf(terrain);
               const describe=(p,t,v)=>({ahead,direction,ground:p.on_ground,vx:v?.x*direction,vy:v?.y,
-                leader_vx:t.vx*direction,leader_dy:t.dy,gap_px:Math.round(gap(t))});
+                leader_vx:t.vx*direction,leader_input:t.input_x*direction,leader_dy:t.dy,gap_px:Math.round(gap(t))});
               const entry=describe(player,teammate,player.velocity);
               const samples=[];
               let currentRoute=null;
@@ -238,6 +238,7 @@ public sealed class ScriptLibrary
                 const after=tool('get_state',{fields:['teammate','player']});
                 const start=before.teammate,dy=act.motion_delta.dy;
                 outcomes[choice]={dx,dy,frames:act.frames,timeout:timedOut,unmet:act.unmet_condition,entry_velocity:act.motion_delta.entry_velocity,
+                  leader_at_launch:act.motion_delta.leader_at_launch,
                   exit_velocity:act.player?.vel,apex:act.observation?.apex,
                   ...measure(start,after.teammate,dx,dy,act.frames),
                   hp_change:after.player.hp-before.player.hp};
@@ -248,6 +249,7 @@ public sealed class ScriptLibrary
                   memory({samples:[{variant:variant(m),entry:describe(before.player,start,before.player.vel),
                     launch_ahead:act.entry_terrain?aheadOf(act.entry_terrain):ahead,
                     actual_move:{dx:Math.round(dx),dy:Math.round(dy),frames:act.frames,entry_velocity:act.motion_delta.entry_velocity,
+                      leader_at_launch:act.motion_delta.leader_at_launch,
                       timeout:timedOut||undefined,unmet:act.unmet_condition},
                     ...result,hp_change:outcomes[choice].hp_change}]});
                   outcomes[choice].trip=result;
