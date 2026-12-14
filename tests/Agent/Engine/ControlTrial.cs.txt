@@ -3766,23 +3766,28 @@ public sealed class ControlTrial : ModSystem
                     var isFollowing = typeof(NativeAgent).GetMethod("IsFollowing",
                         System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
                     bool Following() => (bool)isFollowing.Invoke(null, new object[] { a });
+                    bool reserved = Environment.GetEnvironmentVariable("TB_CHEST_RESERVED") == "1";
+                    void CheckStock()
+                    {
+                        for (int k = 0; k < site.types.Length; k++)
+                            Check(site.chest.item.Where(i => i.type == site.types[k]).Sum(i => i.stack) == site.stock[k],
+                                "bot took reserved items");
+                    }
+                    var wait = System.Diagnostics.Stopwatch.StartNew();
                     await SendNatural(Environment.GetEnvironmentVariable("TB_FOLLOW_MESSAGE") is { Length: > 0 } message
                         ? message : "一起探险吧，我带路，你跟着我。");
-                    var wait = System.Diagnostics.Stopwatch.StartNew();
                     while (!await OnMain(Following))
                     {
                         Check(wait.Elapsed.TotalSeconds < 20, "follow never started");
                         await DelayFrames(2);
                     }
-                    await OnMain(() => { Console.WriteLine($"SHARE following tick={Main.GameUpdateCount}"); return true; });
+                    await OnMain(() => { Console.WriteLine($"SHARE following tick={Main.GameUpdateCount} ms={wait.ElapsedMilliseconds}"); return true; });
                     await DelayFrames(240);
                     await OnMain(() =>
                     {
                         Check(Following(), "follow ended while player was browsing");
                         Check(human.chest == site.index, "player chest closed during follow");
-                        for (int k = 0; k < site.types.Length; k++)
-                            Check(site.chest.item.Where(i => i.type == site.types[k]).Sum(i => i.stack) == site.stock[k],
-                                "bot took items while player was browsing");
+                        CheckStock();
                         human.chest = -1;
                         Main.playerInventory = false;
                         human.position.X += 16;
@@ -3794,6 +3799,12 @@ public sealed class ControlTrial : ModSystem
                         if (await OnMain(() =>
                         {
                             Check(!a.dead && !human.dead, "death during shared exploration");
+                            if (reserved)
+                            {
+                                CheckStock();
+                                Check(Following(), "bot abandoned follow instead of respecting reservation");
+                                return false;
+                            }
                             for (int k = 0; k < site.types.Length; k++)
                             {
                                 int Count(Item[] items) => items.Where(item => item.type == site.types[k]).Sum(item => item.stack);
@@ -3808,7 +3819,9 @@ public sealed class ControlTrial : ModSystem
                         })) return;
                         await DelayFrames(3);
                     }
-                    throw new Exception("no verified transfer after player left the chest");
+                    if (!reserved) throw new Exception("no verified transfer after player left the chest");
+                    Console.WriteLine("SHARE reserved chest intact while following");
+                    return;
                 }
                 if (Environment.GetEnvironmentVariable("TB_WALK_LEADER") == "1")
                 {
