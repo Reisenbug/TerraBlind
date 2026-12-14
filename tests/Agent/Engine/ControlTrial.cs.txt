@@ -3683,7 +3683,24 @@ public sealed class ControlTrial : ModSystem
             if (Environment.GetEnvironmentVariable("TB_SKILL_FOLLOW") == "1")
             {
                 var home = await OnMain(() => human.Bottom);
-                await OnMain(() =>
+                if (Environment.GetEnvironmentVariable("TB_FOLLOW_TRACK") == "1")
+                    home = await OnMain(() =>
+                    {
+                        const int y = 751;
+                        bool Clear(int x) => Main.tile[x,y].HasUnactuatedTile && Main.tile[x,y].TileType == TileID.MinecartTrack
+                            && !Collision.SolidCollision(new Vector2(x * 16 + 8 - a.width / 2f, y * 16 - a.height), a.width, a.height);
+                        int left = 4004, right = left;
+                        while (Clear(left - 1)) left--;
+                        while (Clear(right + 1)) right++;
+                        Check(Clear(4004) && right - left > 10, $"missing clear track {left}..{right}");
+                        a.Bottom = new Vector2((left + 1) * 16 + 8, y * 16);
+                        human.Bottom = new Vector2((right - 1) * 16 + 8, y * 16);
+                        a.fallStart = a.fallStart2 = human.fallStart = human.fallStart2 = y;
+                        a.velocity = human.velocity = Vector2.Zero;
+                        Console.WriteLine($"SKILL_FOLLOW track={left}..{right} start={a.Center} leader={human.Center} shine={a.HasBuff(BuffID.Shine)} prediction={PathVisSystem.ShowPlanner}");
+                        return a.Bottom;
+                    });
+                else await OnMain(() =>
                 {
                     int x = (int)(a.Center.X / 16) + 48;
                     int y = Enumerable.Range((int)(a.Bottom.Y / 16) - 32, 65).First(row =>
@@ -3694,6 +3711,7 @@ public sealed class ControlTrial : ModSystem
                     Console.WriteLine($"SKILL_FOLLOW start={a.Center} leader={human.Center} shine={a.HasBuff(BuffID.Shine)} prediction={PathVisSystem.ShowPlanner}");
                     return true;
                 });
+                var clockStart = System.Diagnostics.Stopwatch.StartNew();
                 await SendNatural(Environment.GetEnvironmentVariable("TB_FOLLOW_MESSAGE") ?? "尽快跟上我。");
                 bool returning = false;
                 for (int i = 0; i < 450; i++)
@@ -3701,7 +3719,7 @@ public sealed class ControlTrial : ModSystem
                     await Task.Delay(100);
                     if (!await OnMain(() => !a.dead && !human.dead && a.velocity == Vector2.Zero
                         && Reach.CanInteract(a, (int)(human.Center.X / 16), (int)(human.Bottom.Y / 16) - 1))) continue;
-                    Console.WriteLine($"SKILL_FOLLOW caught sample={i+1} returning={returning}");
+                    Console.WriteLine($"SKILL_FOLLOW caught sample={i+1} returning={returning} elapsed_ms={clockStart.ElapsedMilliseconds} tick={Main.GameUpdateCount} pos={a.Center} leader={human.Center}");
                     if (returning) return;
                     returning = true;
                     await OnMain(() =>
