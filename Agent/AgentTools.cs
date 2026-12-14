@@ -968,16 +968,18 @@ public static partial class AgentTools
             receipt["prepare_before_handoff"] = new JsonObject
             {
                 ["nodes"] = nodes,
+                ["needs_primary"] = new JsonArray(nodes.Where(node => Plan.NeedsPreparation(node.ToString(), AgentTaskEvidence.Measure))
+                    .Select(node => node.DeepClone()).ToArray()),
                 ["expected_revision"] = Plan.Revision,
-                ["instruction"] = "Keep the current action running and use task_plan_patch to prepare these nodes. Fill any missing conditions and prepare an executable script and recovery. Draft updates can be saved separately."
+                ["instruction"] = "Keep the current action running. First publish missing conditions or primary scripts for needs_primary. Other listed nodes only need optional recovery. A prepared primary can hand off after verified prerequisites."
             };
         return receipt;
     }
 
     internal static void ValidateGoalActionNode(JsonObject node, JsonObject previous = null)
     {
-        if (!HasGoalActionPolicy(node, previous))
-            throw new ArgumentException($"action_handoff_required: 节点 {node["id"]} 需要预写可执行的 script 和 on_failure。后者必须能依据实时状态发出另一项推进目标的动作。");
+        if (!AgentScript.ContainsInput((node["script"] ?? previous?["script"])?.ToString()))
+            throw new ArgumentException($"action_handoff_required: 节点 {node["id"]} 需要可执行的 script。");
     }
 
     internal static bool HasGoalActionPolicy(JsonObject node, JsonObject previous = null)
@@ -3957,7 +3959,7 @@ public static partial class AgentTools
                     {
                         var script = Plan.Script(nodeId);
                         if (!temporary && RequiresContinuousGoal && Plan.NeedsPreparation(nodeId, AgentTaskEvidence.Measure))
-                            throw new InvalidOperationException("node_awaiting_preparation: 先补齐节点 script 和 on_failure。");
+                            throw new InvalidOperationException("node_awaiting_preparation: 先补齐节点的执行脚本和验收条件。");
                         if (temporary && Text(args, "workflow") == script["workflow"]?.ToString())
                             throw new ArgumentException("临时恢复workflow须与原节点workflow不同，保留原步骤进度。");
                         if (singleToolObservation) return script;

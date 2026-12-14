@@ -3256,13 +3256,13 @@ static class RuntimeTests
             ["script"] = "return tool('nav_to',{x:30,y:40});",
             ["on_failure"] = "return tool('nav_to',{x:25,y:40});" };
         AgentTools.ValidateGoalActionNode(executableNode);
+        AgentTools.ValidateGoalActionNode(new JsonObject { ["id"] = "travel", ["script"] = executableNode["script"].DeepClone() });
         AgentTools.ValidateGoalActionNode(new JsonObject { ["id"] = "travel",
             ["script"] = "return tool('nav_to',{x:32,y:40});" }, executableNode);
         foreach (JsonObject incomplete in new[]
         {
             new JsonObject { ["id"] = "travel", ["on_failure"] = executableNode["on_failure"].DeepClone() },
-            new JsonObject { ["id"] = "travel", ["script"] = executableNode["script"].DeepClone() },
-            new JsonObject { ["id"] = "travel", ["script"] = executableNode["script"].DeepClone(), ["on_failure"] = "return {status:'blocked'};" }
+            new JsonObject { ["id"] = "travel", ["script"] = "return tool('get_state',{});" }
         })
         {
             bool rejected = false;
@@ -3270,7 +3270,7 @@ static class RuntimeTests
             catch (ArgumentException error) when (error.Message.StartsWith("action_handoff_required")) { rejected = true; }
             Check(rejected, "goal accepted a missing or non-actionable script");
         }
-        Console.WriteLine("PASS: continuous goal nodes must publish executable primary and fallback scripts");
+        Console.WriteLine("PASS: continuous goal nodes require an executable primary, with recovery tracked independently");
         var incrementalPlan = new AgentTaskPlan();
         var travelRoot = (JsonObject)executableNode.DeepClone();
         travelRoot["description"] = "Start traveling now";
@@ -3282,7 +3282,8 @@ static class RuntimeTests
         var registered = incrementalPlan.Create(new JsonObject { ["goal"] = "incremental plan", ["mode"] = "dag",
             ["steps"] = new JsonArray(travelRoot, next) }, _ => 0, requireActionPolicy: true);
         Check(registered["ready_steps"].AsArray().Single().ToString() == "travel"
-            && incrementalPlan.PreparationNodes("travel", _ => 0).Select(node => node.ToString()).SequenceEqual(new[] { "travel", "next" }),
+            && incrementalPlan.PreparationNodes("travel", _ => 0).Select(node => node.ToString()).SequenceEqual(new[] { "travel", "next" })
+            && !incrementalPlan.NeedsPreparation("next", _ => 0),
             "a usable root could not start before its recovery or the unfinished policies were invisible");
         incrementalPlan.Revise(new JsonObject { ["expected_revision"] = registered["revision"].DeepClone(),
             ["reason"] = "prepare a fallback during travel", ["nodes"] = new JsonArray(new JsonObject
@@ -3299,7 +3300,7 @@ static class RuntimeTests
             && restored["steps"][1]["on_failure"]?.ToString() == executableNode["on_failure"].ToString()
             && restored["steps"][1]["best_actual"][0].GetValue<int>() == 0,
             "DAG restore lost verified progress or reused stale measurements for pending work");
-        Console.WriteLine("PASS: an executable root starts with a draft successor and fallback publication seals the successor");
+        Console.WriteLine("PASS: executable nodes stay ready while missing recovery remains visible");
         async Task TestScriptReviewToolReply()
         {
             Agent.Load(); NativeAgent.Stop(); AgentTools.NewTask();
@@ -3359,14 +3360,14 @@ static class RuntimeTests
                 var patched = JsonNode.Parse(await Execute(AgentTools.Execute("task_plan_patch", new JsonObject
                 {
                     ["expected_revision"] = preparation["expected_revision"].DeepClone(),
-                    ["reason"] = "prepare successor before arrival", ["nodes"] = new JsonArray(new JsonObject
-                        { ["id"] = "travel", ["on_failure"] = executableNode["on_failure"].DeepClone() }, new JsonObject
-                        { ["id"] = "next", ["on_failure"] = executableNode["on_failure"].DeepClone() })
+                    ["reason"] = "prepare root recovery before arrival", ["nodes"] = new JsonArray(new JsonObject
+                        { ["id"] = "travel", ["on_failure"] = executableNode["on_failure"].DeepClone() })
                 }, default)));
-                Check(patched["error"] == null && patched["prepare_before_handoff"] == null
+                Check(patched["error"] == null && patched["prepare_before_handoff"]?["nodes"]?.AsArray().Single().ToString() == "next"
+                    && patched["prepare_before_handoff"]?["needs_primary"] is JsonArray { Count: 0 }
                     && !AgentTools.Plan.NeedsPreparation("next", _ => 0) && starts == 1
                     && AgentTools.Actions.PrimaryHandle == launch["handle"].ToString(),
-                    "prepared successor remained in the model's draft list: " + patched);
+                    "recovery preparation blocked an executable successor or replaced the running action: " + patched);
                 Game.LocalPlayer.inventory[49] = new Terraria.Item { type = 1, stack = 1 };
                 finishTravel = true;
                 var handoff = System.Diagnostics.Stopwatch.StartNew();
@@ -3376,7 +3377,7 @@ static class RuntimeTests
                     return starts >= 2;
                 });
                 Check(starts == 2 && handoff.ElapsedMilliseconds < 1000 && !AgentTools.Watches.HasScriptReviews,
-                    "the prepared successor waited for another review instead of taking over");
+                    "the executable successor waited for optional recovery instead of taking over");
                 Console.WriteLine($"SCRIPT_REVIEW_TOOL_REPLY_PASS handoff_ms={handoff.ElapsedMilliseconds} model_calls=0");
             }
             finally

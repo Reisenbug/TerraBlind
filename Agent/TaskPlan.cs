@@ -50,8 +50,7 @@ public sealed class AgentTaskPlan
     public bool Incomplete => _steps.Any(s => s["status"]?.ToString() != "completed");
     static bool PreparationOnly(JsonObject step, bool requireActionPolicy)
         => step["conditions"].AsArray().Count == 0 || AgentScript.PreparationOnly(step["script"].ToString())
-            || requireActionPolicy && (step["depends_on"].AsArray().Count == 0
-                ? !AgentScript.ContainsInput(step["script"].ToString()) : !AgentTools.HasGoalActionPolicy(step));
+            || requireActionPolicy && !AgentScript.ContainsInput(step["script"].ToString());
 
     static bool NeedsPreparation(JsonObject step, Func<JsonObject, int> measure) => step?["preparation_only"]?.GetValue<bool>() == true
         && !ConditionsMet(step, measure);
@@ -73,16 +72,16 @@ public sealed class AgentTaskPlan
         var next = _steps.Where(s => s["status"]?.ToString() != "completed"
             && (s["id"]?.ToString() == owner
                 || s["depends_on"].AsArray().All(d => d?.ToString() == owner || completed.Contains(d.ToString())))).ToArray();
-        var direct = next.Where(s => NeedsPreparation(s, measure)
-            || _requireActionPolicy && owner != null && s["id"]?.ToString() == owner
-                && !ConditionsMet(s, measure) && !AgentTools.HasGoalActionPolicy(s));
+        bool NeedsPlanWork(JsonObject step) => NeedsPreparation(step, measure)
+            || _requireActionPolicy && !ConditionsMet(step, measure) && !AgentTools.HasGoalActionPolicy(step);
+        var direct = next.Where(NeedsPlanWork);
         if (prefetchFollowing && owner != null)
         {
             var activeFrontier = next.Select(s => s["id"].ToString()).ToHashSet();
             direct = direct.Concat(_steps.Where(s => s["status"]?.ToString() != "completed"
                 && !activeFrontier.Contains(s["id"].ToString())
                 && s["depends_on"].AsArray().All(d => activeFrontier.Contains(d.ToString()) || completed.Contains(d.ToString()))
-                && NeedsPreparation(s, measure)).Take(1));
+                && NeedsPlanWork(s)).Take(1));
         }
         return new JsonArray(direct
             .Select(s => s["id"].DeepClone()).ToArray());

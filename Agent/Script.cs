@@ -399,7 +399,7 @@ public static class AgentScript
             + "动作、库存、危险与沿途机会都是脚本可读取的事件。附近箱子须由脚本主动订阅。宿主不发起模型审阅；脚本需要协助时显式调用decision_point或返回agent_review。";
         var plan = tools.First(t => t["function"]?["name"]?.ToString() == "task_plan")["function"];
         plan["description"] = plan["description"].ToString()
-            + "开局先提交有真实验收条件和可执行script的根节点。若现场尚不清楚，根节点的on_failure可以在行动开始后补齐。后续节点可先只写id、description和depends_on，等根节点运行时再用task_plan_patch的nodes补齐conditions和执行代码。草稿不能验收或执行。"
+            + "开局先提交有真实验收条件和可执行script的根节点，能确定的后续一起提交。未知后续可先登记为草稿，当前动作运行时先用task_plan_patch补齐conditions和script。条件及脚本齐备后可自动接班；on_failure可以在行动中补齐。"
             + "按玩家原始目标保持阶段顺序。额外装备或支线只在解决现场证实的阻塞时成为必经步骤；推进肉山时，可选Boss应排在这条主线之外。"
             + "节点可提供on_failure（JS函数体），在赶路时提前准备失败恢复；task_plan_patch nodes仅修改on_failure时保持当前动作运行，空串移除。宿主直接运行已保存恢复，保留原script与step进度。failure包含handle/tool/args/attempt/result；脚本内工具失败时，tool/args/result指实际失败的工具，script_action保存外层动作，handle仍用于恢复原流程。核验修复后在同段JS恢复failure.handle。需要主模型协助时调用decision_point并附证据。死亡和窒息独立处理。"
             + "DAG后台动作成功结束后，宿主按真实条件验收所属节点，并自动运行current_step中下一个就绪节点的已保存script，无需模型再次run_script。"
@@ -525,7 +525,7 @@ public static class AgentScript
         + "玩家示范后用get_state({fields:['teammate_demonstration']})读取近期输入变化及实际结果。收到复做指令后，用当前对象和位置参数重做，以实际效果核对，再用script_program保存可复用技能。玩家要求跟随时复用已验证的技能，可将其作为沿途动作接入跟随策略。"
         + "接近期间可用navigate_until(navArgs,()=>只读条件)。条件必须返回boolean；开始前及导航tick检查，满足后停止接近，返回condition_met:true，随后直接执行并核验下一步。用于实际可制作、可操作等就绪条件；坐标到达仍由done:true表示。主脚本调用，条件内只允许查询。"
         + "每step结果限8000字符，return限16000字符；print每条限1000字符，log_truncations记录截断。只返回决策字段，完整执行轨迹按report_id用script_report查询。tool_counts表示请求次数，效果用真实状态核验。"
-        + "\nDAG执行：先提交至少一个带验收条件和可执行script的根节点，让第一步立即执行。行动中为根节点补齐可执行的on_failure。后续节点的验收条件尚不清楚时，先保存名称及依赖，行动中用task_plan_patch补齐。depends_on只写动作成立所需的前置，优先级用节点顺序表达。共享入口的采集、搜刮和材料准备通常是就绪的并列节点，先执行优先项并在途中为其他项准备脚本。主动作受阻就切换到可执行的并列项，审阅在行动期间进行。节点完成由游戏状态验收。"
+        + "\nDAG执行：先提交一个可立即开跑的根节点和已经能确定的后续。每段写下验收条件和可执行script；当前动作运行时优先补齐下一段，再补失败恢复。前置验收通过后自动运行准备好的后续。depends_on只写动作成立所需的前置；主动作受阻时可切换到可执行的并列项。"
         + "主线暂时没有可执行动作时，默认继续发育。按当前装备、地形和最终目标选能立即推进的事，例如沿天然通道探索、拿顺路资源、提升血量和装备、补足弹药与补给。提前把合适的发育动作写进on_failure或独立节点，主线重新可执行时接回。所有动作遵守玩家的明确要求。"
         + "把并列工作分别接到它们真正依赖的节点上。例如准备战场和取得武器可独立进行，战斗依赖两者。准备采集失败分支时，为缺少可打目标的现场准备另一个实际动作（找另一处可达来源、取可见掉落、准备制作站或推进已经就绪的并列节点）。调用fight前确认目标可用，fight返回no_actionable_target后继续尝试准备好的下一项。"
         + "建战斗平台前先用inspect_terrain或block_region查看现场，按可用宽高、液面和角色移动力规划平台长度、层数和间距。空间允许时用多层并留出升降通道。蜂蜜场地把主要走位段放在液面之上，并从低处验证能回到干燥平台。观察后才提交具体铺设坐标，完工后核对方块、液面和至少一条实际走位路线。"
