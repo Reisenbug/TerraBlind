@@ -83,7 +83,8 @@ internal static class ExplorationOpportunities
 
     static bool NeedsAction(Entry e) => e.Present && e.Status == "take"
         && (e.Reason != "on_route" || e.Candidate.InReach && e.Candidate.EntityIndex == null)
-        && e.Candidate is not { Kind: "chest", InReach: true }
+        && (e.Candidate.Kind != "chest" || !e.Candidate.InReach
+            && !AgentTools.ControlSession.TargetsChest(e.Candidate.X, e.Candidate.Y))
         && !BotState.gathering.Any(t => t.Type == e.Candidate.TileType &&
             (e.Candidate.Footprint?.Contains(t.X, t.Y) ?? (e.Candidate.X == t.X && e.Candidate.Y == t.Y)));
 
