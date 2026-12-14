@@ -894,13 +894,13 @@ public static class AgentScript
                     ((reactions.Handling ? handlerProgress : progress) ?? throw new InvalidOperationException("step需要run_script.workflow。 ")).Enter(id).ToJsonString()));
                 engine.SetValue("__stepComplete", new Action<string, string>((id, json) =>
                     (reactions.Handling ? handlerProgress : progress).Complete(id, JsonNode.Parse(json)?["value"])));
-                engine.SetValue("__skillEnter", new Func<string, int, string, string, string, int>((name, revision, input, key, motionHash) =>
+                engine.SetValue("__skillEnter", new Func<string, int, string, int, string, string, int>((name, revision, input, inputSize, key, motionHash) =>
                 {
                     budget.Token.ThrowIfCancellationRequested();
                     int count = reactions.Handling ? ++handlerSkillCalls : ++mainSkillCalls;
                     if (count > 64) throw hostFailure = new InvalidOperationException($"单次脚本或事件的技能调用为{count}次，上限64次。");
-                    if (input.Length > (reactions.Handling ? 32000 : 8000))
-                        throw hostFailure = new InvalidOperationException($"技能input为{input.Length}字符，上限{(reactions.Handling ? 32000 : 8000)}字符。");
+                    if (!reactions.Handling && inputSize > 8000)
+                        throw hostFailure = new InvalidOperationException($"技能input为{inputSize}字符，上限8000字符。");
                     if (skillCalls.Count >= 64 && skillCalls.All(call => call["status"]?.ToString() != "running")) skillCalls.Clear();
                     var saved = skills[name];
                     string executedCode = revision == saved["revision"].GetValue<int>() ? saved["code"].ToString() : saved["builtin_code"].ToString();
@@ -911,8 +911,8 @@ public static class AgentScript
                         ["started_ms"] = clock.ElapsedMilliseconds, ["tool_calls_before"] = calls };
                     if (motionHash.Length > 0 && record["source_sha256"].ToString() != motionHash)
                         throw new ArgumentException("Travel skill source changed.");
-                    if (input.Length <= 8000) record["input"] = JsonNode.Parse(input);
-                    else record["input_omitted_chars"] = input.Length;
+                    if (input.Length != 0) record["input"] = JsonNode.Parse(input);
+                    else record["input_omitted_chars"] = inputSize;
                     skillCalls.Add(record);
                     return skillCalls.Count - 1;
                 }));
@@ -1047,6 +1047,8 @@ public static class AgentScript
                             const result = event.result ?? {};
                             const nested = result.last_result?.result?.navigation ?? result.navigation;
                             const nav = nested ?? result;
+                            if (result.outcome === 'interrupted_by_death' || nav.outcome === 'interrupted_by_death'
+                                || nav.error === 'navigation_interrupted_by_death') return null;
                             const failedArrival = (nav.done === false || nav.error) && nav.arrival?.target && nav.arrival.check;
                             if (nav.done === true || nav.condition_met === true
                                 || !nested && !failedArrival && event.tool !== 'nav_to' && !['navigation_near_trap','navigation_contact_escape'].includes(nav.error))
@@ -1071,7 +1073,8 @@ public static class AgentScript
                             const priorMovement = movementOnly;
                             if (motionHash && !priorMovement) movementReceipt = null;
                             try {
-                                const index = enterSkill(name, revision, stringify(input), stepPrefix, motionHash);
+                                const snapshot = stringify(input);
+                                const index = enterSkill(name, revision, snapshot.length <= 8000 ? snapshot : '', snapshot.length, stepPrefix, motionHash);
                                 movementOnly = priorMovement || !!motionHash;
                                 const value = run(input);
                                 if (value && typeof value.then === 'function') throw new Error('skill不支持Promise');

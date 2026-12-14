@@ -3215,7 +3215,8 @@ public static partial class AgentTools
             while (await NativeAgent.OnMain(() => Main.LocalPlayer.dead, token)) await Task.Delay(250, token);
             return new JsonObject { ["outcome"] = "interrupted_by_death",
                 ["detail"] = "Respawned; re-evaluate this action against fresh state instead of replaying its old arguments.",
-                ["state_after_respawn"] = JsonNode.Parse(await State(token)) }.ToJsonString();
+                ["state_after_respawn"] = JsonNode.Parse(await State(token, false, false,
+                    new JsonArray("player"))) }.ToJsonString();
         }
         bool external = name is "nav_to" or "mine" or "mine_vein" or "chop_wood" or "use_item"
             or "place_at" or "build_bridge" or "act" or "interact" or "loot_all" or "craft_into_inventory" or "inventory_swap" or "combat_reposition"
