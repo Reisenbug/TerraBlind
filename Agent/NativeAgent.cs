@@ -2078,7 +2078,12 @@ public class NativeAgent : ModSystem
                     try
                     {
                         if (useCodex)
-                            await codex.RunAsync(input, codexPath, cwd, codexModel, system, entrySchemas, ExecuteFromModel, Say, token, goalOptions);
+                            await codex.RunAsync(input, codexPath, cwd, codexModel, system, entrySchemas, ExecuteFromModel, Say, token, goalOptions,
+                                recoverContext: () =>
+                                {
+                                    modelContext.Reset();
+                                    return Context();
+                                });
                         else
                             await _conversation.RunAsync(input, url, key, model, system, entrySchemas, ExecuteFromModel, Say, token);
                     }

@@ -44,6 +44,7 @@ static class CodexTests
         await NativeGoalProtocol();
         await VerifiedGoalWithOldYield();
         await NativeBackgroundReview();
+        await NativeTransportRecovery();
         var launch = new System.Diagnostics.ProcessStartInfo();
         launch.Environment.Clear();
         CodexAgent.ApplySystemProxy(launch, new System.Net.WebProxy("http://127.0.0.1:12345"));
@@ -951,6 +952,74 @@ static class CodexTests
         }
     }
 
+    static async Task NativeTransportRecovery()
+    {
+        var native = new NativeAgent();
+        var first = new Server { HoldFinalReply = true };
+        var replacement = new Server { HoldFinalReply = true };
+        var oldHandler = HttpServerSystem.Handler;
+        int connections = 0;
+        string handle = null;
+        Config.I.AgentUseCodex = true;
+        native.Load();
+        using var agent = new CodexAgent((_, _) =>
+        {
+            if (++connections == 1) return first.Connect();
+            replacement.Goal = (JsonObject)first.Goal.DeepClone();
+            return replacement.Connect();
+        });
+        typeof(NativeAgent).GetField("_codex", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+            .SetValue(native, agent);
+        HttpServerSystem.Handler = (_, _) => (200, "{\"done\":false}");
+        first.AfterTool = count =>
+        {
+            if (count != 1) return;
+            _ = NativeAgent.OnMain(() =>
+            {
+                handle = AgentTools.Actions.Start("nav_to", new JsonObject { ["x"] = 900, ["y"] = 100 }, default)["handle"].ToString();
+                return true;
+            }, default);
+        };
+
+        try
+        {
+            NativeAgent.Submit("/goal continue the route after planner disconnect");
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (handle == null)
+            {
+                Check(DateTime.UtcNow < deadline, "transport fixture did not start navigation");
+                native.PostUpdateEverything(); await Task.Delay(5);
+            }
+            first.Drop();
+            while (replacement.ToolResponses.Count == 0)
+            {
+                Check(DateTime.UtcNow < deadline, "transport fixture did not reconnect");
+                Check(AgentTools.Actions.ActiveHandle == handle,
+                    $"disconnect changed action: status={NativeAgent.Status} connections={connections} active={AgentTools.Actions.ActiveHandle} wanted={handle} last={AgentChat.Messages.LastOrDefault()}");
+                native.PostUpdateEverything(); await Task.Delay(5);
+            }
+            Check(connections == 2 && first.Stopped && replacement.Threads == 0
+                && replacement.ResumeArgs?["threadId"]?.ToString() == "thread" && replacement.GoalSets == 0,
+                "reconnect did not preserve the existing thread and goal");
+            Check(replacement.Inputs.Single().Contains(handle) && AgentTools.Actions.ActiveHandle == handle,
+                "reconnect lost the actionable live snapshot");
+
+            replacement.Drop();
+            while (NativeAgent.Status != "failed" || NativeAgent.Processing)
+            {
+                Check(DateTime.UtcNow < deadline, "transport fixture looped after the second EOF");
+                native.PostUpdateEverything(); await Task.Delay(5);
+            }
+            Check(connections == 2 && NativeAgent.Status == "failed", "transport retry was not bounded");
+            Console.WriteLine("PASS: Codex EOF resumes the same native goal and action, and retries once");
+        }
+        finally
+        {
+            NativeAgent.Stop(); native.OnWorldUnload(); native.Unload();
+            HttpServerSystem.Handler = oldHandler; Config.I.AgentUseCodex = false;
+        }
+    }
+
     static async Task NativeGoalProtocol(bool largeHistory = false)
     {
         var native = new NativeAgent();
@@ -1551,7 +1620,10 @@ static class CodexTests
         readonly Channel<string> _lines = Channel.CreateUnbounded<string>();
         public void Add(string line) => _lines.Writer.TryWrite(line);
         public void End() => _lines.Writer.TryComplete();
-        public override ValueTask<string> ReadLineAsync(CancellationToken token) => _lines.Reader.ReadAsync(token);
+        public override async ValueTask<string> ReadLineAsync(CancellationToken token)
+        {
+            return await _lines.Reader.WaitToReadAsync(token) && _lines.Reader.TryRead(out string line) ? line : null;
+        }
     }
     sealed class Writer : TextWriter
     {

@@ -32,6 +32,8 @@ internal static class AgentImages
             ? "data:image/png;base64," + Convert.ToBase64String(png) : null;
 }
 
+internal sealed class CodexDisconnectedException(string message, Exception cause = null) : IOException(message, cause);
+
 public sealed class CodexConnection : IDisposable
 {
     readonly TextReader _reader;
@@ -52,7 +54,7 @@ public sealed class CodexConnection : IDisposable
 
     async Task Read()
     {
-        Exception error = new IOException("Codex 后台连接已关闭。");
+        Exception error = new CodexDisconnectedException("Codex 后台连接已关闭。");
         try
         {
             while (await _reader.ReadLineAsync(_lifetime.Token) is string line)
@@ -64,6 +66,7 @@ public sealed class CodexConnection : IDisposable
                     && _pending.TryRemove(number, out var result)) result.TrySetResult(message);
             }
         }
+        catch (IOException ex) { error = new CodexDisconnectedException("Codex 后台读取失败。", ex); }
         catch (Exception ex) { if (!_lifetime.IsCancellationRequested) error = new IOException("Codex 协议连接失败。", ex); }
         finally
         {
@@ -78,10 +81,12 @@ public sealed class CodexConnection : IDisposable
         await _write.WaitAsync(token);
         try
         {
-            if (Closed) throw new IOException("Codex 后台连接已关闭。");
+            if (Closed) throw new CodexDisconnectedException("Codex 后台连接已关闭。");
             await _writer.WriteLineAsync(message.ToJsonString().AsMemory(), token);
             await _writer.FlushAsync(token);
         }
+        catch (IOException ex) when (ex is not CodexDisconnectedException)
+        { throw new CodexDisconnectedException("Codex 后台写入失败。", ex); }
         finally { _write.Release(); }
     }
 
@@ -100,7 +105,12 @@ public sealed class CodexConnection : IDisposable
         finally { _pending.TryRemove(id, out _); }
     }
 
-    public ValueTask<JsonObject> Next(CancellationToken token) => _events.Reader.ReadAsync(token);
+    public async ValueTask<JsonObject> Next(CancellationToken token)
+    {
+        try { return await _events.Reader.ReadAsync(token); }
+        catch (ChannelClosedException ex) when (ex.InnerException is CodexDisconnectedException disconnected)
+        { throw disconnected; }
+    }
 
     public void Dispose()
     {
@@ -442,12 +452,17 @@ public sealed class CodexAgent : IDisposable
     {
         string signature = executable + "\n" + cwd + "\n" + model + "\n" + system + "\n" + tools.ToJsonString() + "\n" + managedGoal;
         if (_rpc?.Closed == false && _thread != null && _signature == signature) return;
-        Dispose();
-        _signature = signature;
-        _usage = null; UsageUpdates = TurnsStarted = ContextRevision = 0;
-        compactAtInput = ContextTokenLimit; measureAfterCompaction = false; Compactions = 0; LastCompactionError = null;
-        lock (_goalGate) { _goal = null; _goalRequest = null; _goalHistory.Clear(); }
-        _deliveredGoal = null; _deliveredGoalRevision = -1;
+        string reconnectThread = _signature == signature ? _thread : null;
+        CloseConnection();
+        if (reconnectThread == null)
+        {
+            _signature = signature;
+            _usage = null; UsageUpdates = TurnsStarted = ContextRevision = 0;
+            compactAtInput = ContextTokenLimit; measureAfterCompaction = false; Compactions = 0; LastCompactionError = null;
+            lock (_goalGate) { _goal = null; _goalRequest = null; _goalHistory.Clear(); }
+            _deliveredGoal = null; _deliveredGoalRevision = -1;
+        }
+        else ContextRevision++;
         _rpc = _connect(executable, cwd);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromSeconds(30));
@@ -476,7 +491,7 @@ public sealed class CodexAgent : IDisposable
                     ["inputSchema"] = function["parameters"].DeepClone() });
             }
             string checkpoint = SessionDirectory == null ? null : Path.Combine(SessionDirectory, managedGoal ? "goal-thread" : "chat-thread");
-            string saved = checkpoint != null && File.Exists(checkpoint) ? File.ReadAllText(checkpoint).Trim() : null;
+            string saved = reconnectThread ?? (checkpoint != null && File.Exists(checkpoint) ? File.ReadAllText(checkpoint).Trim() : null);
             var args = new JsonObject
             {
                 ["cwd"] = cwd, ["ephemeral"] = !managedGoal && checkpoint == null, ["environments"] = new JsonArray(),
@@ -523,7 +538,26 @@ public sealed class CodexAgent : IDisposable
     public async Task RunAsync(string input, string executable, string cwd, string model, string system, JsonArray tools,
         Func<string, JsonObject, CancellationToken, Task<string>> execute, Action<string> say, CancellationToken token,
         JsonObject goalOptions = null, Func<Task<string>> refreshContext = null, Func<Task<bool>> canCompact = null,
-        Func<Task<bool>> canStartCompaction = null, Func<bool> proposalAccepted = null)
+        Func<Task<bool>> canStartCompaction = null, Func<bool> proposalAccepted = null, Func<Task<string>> recoverContext = null)
+    {
+        try { await RunTurn(input); }
+        catch (CodexDisconnectedException) when (recoverContext != null && !token.IsCancellationRequested)
+        {
+            DiagLog.Write("[agent_transport] reconnecting");
+            string current = await recoverContext();
+            await RunTurn("模型连接中断，继续当前任务。上条请求附在下方。先核对最新游戏状态、任务进度和动作句柄，保留仍在执行的工作，确认效果后再决定是否重发工具调用。\n"
+                + input + "\n断线后最新状态：" + current);
+            DiagLog.Write("[agent_transport] recovered");
+        }
+
+        Task RunTurn(string prompt) => RunTurnAsync(prompt, executable, cwd, model, system, tools, execute, say, token,
+            goalOptions, refreshContext, canCompact, canStartCompaction, proposalAccepted);
+    }
+
+    async Task RunTurnAsync(string input, string executable, string cwd, string model, string system, JsonArray tools,
+        Func<string, JsonObject, CancellationToken, Task<string>> execute, Action<string> say, CancellationToken token,
+        JsonObject goalOptions, Func<Task<string>> refreshContext, Func<Task<bool>> canCompact,
+        Func<Task<bool>> canStartCompaction, Func<bool> proposalAccepted)
     {
         string turn = null;
         var elapsed = Stopwatch.StartNew();
@@ -650,6 +684,7 @@ public sealed class CodexAgent : IDisposable
             throw;
         }
         catch (GoalBudgetExceededException) { throw; }
+        catch (CodexDisconnectedException) { CloseConnection(); throw; }
         catch
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
@@ -681,7 +716,7 @@ public sealed class CodexAgent : IDisposable
 
     public Task<JsonObject> SuspendGoal(string status, CancellationToken token)
     {
-        if (_goal == null) return Task.FromResult<JsonObject>(null);
+        if (_goal == null || _rpc?.Closed != false) return Task.FromResult(GoalState);
         if (status is not ("paused" or "blocked" or "budgetLimited")) throw new ArgumentException("无效目标停止状态。");
         if (_goal["status"]?.ToString() is "complete" or "budgetLimited" or "usageLimited") return Task.FromResult(GoalState);
         return MutateGoal(new JsonObject { ["status"] = status, ["origin"] = "automatic" }, token);
@@ -759,9 +794,15 @@ public sealed class CodexAgent : IDisposable
         catch { Dispose(); }
     }
 
+    void CloseConnection()
+    {
+        _rpc?.Dispose(); _rpc = null;
+    }
+
     public void Dispose()
     {
-        _rpc?.Dispose(); _rpc = null; _thread = null; _signature = null;
+        CloseConnection();
+        _thread = null; _signature = null;
     }
 }
 
