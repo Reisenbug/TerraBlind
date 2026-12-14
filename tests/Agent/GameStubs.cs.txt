@@ -238,6 +238,7 @@ namespace Terraria
         public bool IsInTileInteractionRange(int x, int y, DataStructures.TileReachCheckSettings settings)
             => TileInteractionTest?.Invoke(x, y) ?? TerraBlind.Reach.CanInteract(this, x, y);
         public Item trashItem = new();
+        public int dashType, dashDelay;
         public Item[] armor = Enumerable.Range(0, 20).Select(_ => new Item()).ToArray();
         public Item[] miscEquips = Enumerable.Range(0, 5).Select(_ => new Item()).ToArray();
         public bool IsItemSlotUnlockedAndUsable(int slot) => slot < 8 || slot >= 10 && slot < 18;

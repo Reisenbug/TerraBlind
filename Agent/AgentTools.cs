@@ -2843,6 +2843,7 @@ public static partial class AgentTools
             observedPlayer["coins"] = Math.Min(int.MaxValue, Terraria.Utils.CoinsCount(out _, healthPlayer.inventory));
             observedPlayer["pos"] = new JsonObject { ["x"] = healthPlayer.position.X, ["y"] = healthPlayer.position.Y };
             observedPlayer["vel"] = new JsonObject { ["x"] = healthPlayer.velocity.X, ["y"] = healthPlayer.velocity.Y };
+            observedPlayer["dash"] = DashState(healthPlayer);
             observedPlayer["dead"] = Main.LocalPlayer.dead;
             observedPlayer["suffocating"] = Main.LocalPlayer.suffocating;
             observedPlayer["minecart"] = healthPlayer.mount.Active && healthPlayer.mount.Cart;
@@ -3884,6 +3885,13 @@ public static partial class AgentTools
                     }
                     int sceneRadius = Int(args, "radius", 25);
                     var scene = CombatAssessment(sceneRadius);
+                    if (Bool(args, "movement_loadout"))
+                    {
+                        scene["player"]["dash"] = DashState(Main.LocalPlayer);
+                        scene["player"]["equipped"] = new JsonArray(Equipment.Snapshot()
+                            .Where(i => i["unlocked"].GetValue<bool>() && i["type"].GetValue<int>() > 0)
+                            .Select(i => (JsonNode)new JsonObject { ["name"] = i["name"].ToString(), ["type"] = i["type"].GetValue<int>() }).ToArray());
+                    }
                     if (Bool(args, "passing_chests")) scene["passing_chests"] = PassingChestCandidates(Main.LocalPlayer, sceneRadius);
                     if (args["terrain_radius"] != null)
                     {
@@ -6975,6 +6983,11 @@ public static partial class AgentTools
         } while (deadline.Elapsed.TotalSeconds < (cast ? 2 : 8));
         return new JsonObject { ["error"] = "fishing_input_not_confirmed", ["state"] = await NativeAgent.OnMain(FishingStatus, token) };
     }
+
+    static JsonObject DashState(Player p) => new()
+    {
+        ["type"] = p.dashType, ["active"] = p.dashDelay < 0, ["cooldown_ticks"] = Math.Max(0, p.dashDelay)
+    };
 
     static JsonObject CombatPlayer(Player p) => new()
     {

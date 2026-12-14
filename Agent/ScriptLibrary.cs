@@ -93,7 +93,7 @@ public sealed class ScriptLibrary
                 criteria[id]=m.name+' '+m.usage+' '+JSON.stringify(m.motion);
               }
               if(!Object.keys(options).length){walking=null;return;}
-              const radius=8,scene=tool('combat_assess',{radius,terrain_radius:radius});
+              const radius=8,scene=tool('combat_assess',{radius,terrain_radius:radius,movement_loadout:true});
               if('teammate' in scene){
                 if(scene.teammate?.id!==teammate.id||scene.teammate.within_follow_range||Math.sign(scene.teammate.dx)!==direction){
                   walking=null;return;
