@@ -5114,7 +5114,7 @@ static class RuntimeTests
                         { ["task_node"] = "next", ["background"] = true }, default)));
                     Check(scriptConflict["error"]?.ToString() == "action_busy" && scriptConflict["active_handle"]?.ToString() == handle
                         && NativeAgent.Status == "running nav_to" && RecedingNav.Active,
-                        "a rejected background script hid ongoing navigation from its caller or status display");
+                        $"a rejected background script hid ongoing navigation: expected={handle} actual={scriptConflict["active_handle"]} error={scriptConflict["error"]} status={NativeAgent.Status} nav={RecedingNav.Active}");
                 }
                 finally { AgentTools.Plan.Reset(); }
                 Check(query["status"].ToString() == "running" && query["observation"]["hp"].GetValue<int>() == Game.LocalPlayer.statLife,
