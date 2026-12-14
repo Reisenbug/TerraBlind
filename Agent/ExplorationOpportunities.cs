@@ -60,14 +60,15 @@ internal static class ExplorationOpportunities
     internal static long ActionVersion => BotState.actionVersion;
 
     static bool NeedsAction(Entry e) => e.Present && e.Status == "take"
+        && (e.Reason != "on_route" || e.Candidate.InReach)
         && e.Candidate is not { Kind: "chest", InReach: true };
 
     static void Note(Entry entry, string status, string reason, string provider = null)
     {
         if (entry.Status == status && entry.Reason == reason) return;
         entry.Status = status;
-        if (status == "take") BotState.actionVersion++;
         entry.Reason = reason;
+        if (NeedsAction(entry)) BotState.actionVersion++;
         if (status is not ("discovered" or "judging" or "left_range"))
             entry.MarkerStatus = status;
         entry.Changed = Main.GameUpdateCount;
@@ -76,7 +77,7 @@ internal static class ExplorationOpportunities
         {
             ["id"] = target.Id, ["kind"] = target.Kind, ["name"] = target.Name,
             ["x"] = target.X, ["y"] = target.Y, ["status"] = status, ["reason"] = reason,
-            ["provider"] = provider, ["cost"] = target.RouteCost
+            ["provider"] = provider, ["cost"] = target.RouteCost, ["in_reach"] = target.InReach
         }.ToJsonString());
     }
 
@@ -144,10 +145,12 @@ internal static class ExplorationOpportunities
                 if (!entries.TryGetValue(c.Id, out var e))
                     entries.Add(c.Id, e = new Entry(c, now));
                 bool couldApproach = e.CanApproach;
+                bool actionable = NeedsAction(e);
                 bool changed = e.Candidate.InReach != c.InReach || e.Candidate.RequiresExcavation != c.RequiresExcavation;
                 e.Candidate = c;
                 e.LastSeen = now;
                 e.Present = true;
+                if (!actionable && NeedsAction(e)) BotState.actionVersion++;
                 if (c.Hazard) Note(e, "hazard", "observed_route_hazard");
                 else if (!e.CanApproach && e.Status == "take")
                     Note(e, "later", c.BlockedReason ?? "no_route_estimate");
@@ -245,8 +248,8 @@ internal static class ExplorationOpportunities
                 ["instructions"] = $"Assess candidates[{i}] independently for this objective. Favor a safe, accessible chest or useful resource on the route. Consider inventory, upgrades, danger, and travel needed to get back to the objective. If the grapple slot is empty, weigh accessible gems that finish or materially advance one hook recipe as mobility and knockback protection. Count only gems of the required kind. Defer likely valuable objects if current work or danger is temporary.",
                 ["criteria"] = new JsonObject
                 {
-                    ["take_on_route"] = "Collect now with little extra work",
-                    ["take_useful_upgrade"] = "Collect now because the benefit justifies the detour",
+                    ["take_on_route"] = "Collect only when in reach along the current path. Do not redirect movement.",
+                    ["take_useful_upgrade"] = "Redirect movement now for a goal resource or upgrade worth a separate trip.",
                     ["later_temporary_risk"] = "Retain while danger or access makes collection impractical",
                     ["later_competing_work"] = "Retain for a better moment during the current task",
                     ["pass_detour_cost"] = "Skip because the expected work outweighs the benefit",
@@ -318,6 +321,9 @@ internal static class ExplorationOpportunities
                 Note(e, "failed", "no_longer_available");
                 continue;
             }
+            if (e.Reason == "on_route" && !(c.EntityIndex is int index
+                ? GameGather.InGrabRange(actor, Main.item[index])
+                : AgentTools.CanCollect(actor, c.X, c.Y, AgentTools.MiningTool(actor)))) continue;
             if (c.Kind != "chest" && c.Kind != "drop" && !AgentTools.ControlAllows(ControlBehavior.Mining, ControlChannels.ItemUse, delegated: true))
                 continue;
             if (c.ItemType is int type) e.CountBefore = actor.CountItem(type);
@@ -344,7 +350,7 @@ internal static class ExplorationOpportunities
             : result?["outcome"]?.ToString() is "done" or "removed" && !Available(e);
         if (!verified && result?["outcome"]?.ToString() == "input_yielded_to_primary")
         {
-            Note(e, "take", "competing_work");
+            Note(e, "take", e.Reason);
             return new JsonObject { ["verified"] = false };
         }
         Note(e, verified ? "collected" : "failed", verified ? "verified_transfer"
