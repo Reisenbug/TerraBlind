@@ -640,7 +640,7 @@
     "type": "function",
     "function": {
       "name": "act",
-      "description": "最底层的动作原语——按键+光标+使用,你自己编排。上面那些工具做不到的事(搭绳梯、边爬边放、钩爪、骑坐骑、精确连放)就用这个。\nsteps 数组【串行】执行,一个 step 内的所有字段【同时】生效。\n坐标一律相对【脚下那一格】(origin):dx>0 向右, dy>0 向下。[0,0]=人所在的格,[0,1]=踩着的地板。origin 每帧跟着人走,所以 rel 适合边走边做;要钉死在一个世界格上用 at。\n字段:keys 数组(left/right/up/down/jump/use_tile/throw/hook/mount)、rel或at [dx,dy]=光标位置、slot=用哪个槽的东西(0-57,抄 get_state)、use=true 持续使用手上的东西、until=这步什么时候算完(【必填】)、invariant=这步成立的前提,一旦破了立刻停下报告。\nuntil 五选一:{\"frames\":N} 按住N帧 / {\"times\":N} 用N次 / {\"consumed\":{\"item\":物品ID,\"n\":N}} 消耗掉N个 / {\"moved\":{\"dx\":0,\"dy\":-5}} 移动了几格 / {\"tile\":{\"rel\":[0,-1],\"has\":true}} 某格出现/消失了方块。\ninvariant 三选一:{\"on_rope\":true} 必须挂在绳上 / {\"cursor_in_reach\":true} 光标必须够得到 / {\"on_ground\":true} 必须站地上。\n返回 outcome:done=完成;no_progress=进度卡住不动了;invariant_broken=前提破了;timeout=超时。失败时【会把现场原样给你】——光标在哪一格、够不够得到、那格有没有方块、有没有可附着的邻居、人在哪/在不在绳上/站没站地、手上拿的什么还剩几个。why 数组列出可疑项。【看现场自己想明白哪一步错了再改】,别原样重发。",
+      "description": "最底层的动作原语——按键+光标+使用,你自己编排。上面那些工具做不到的事(搭绳梯、边爬边放、钩爪、骑坐骑、精确连放)就用这个。\nsteps 数组【串行】执行,一个 step 内的所有字段【同时】生效。\n坐标一律相对【脚下那一格】(origin):dx>0 向右, dy>0 向下。[0,0]=人所在的格,[0,1]=踩着的地板。origin 每帧跟着人走,所以 rel 适合边走边做;要钉死在一个世界格上用 at。\n字段:keys 数组(left/right/up/down/jump/use_tile/throw/hook/mount)、rel或at [dx,dy]=光标位置、slot=用哪个槽的东西(0-57,抄 get_state)、use=true 持续使用手上的东西、until=这步什么时候算完(【必填】)、invariant=这步成立的前提,一旦破了立刻停下报告。\nuntil 六选一:{state:{...}} 每帧输入前检查，已满足则该步零输入，等状态恢复要先观察离开原状态 / {\"frames\":N} 按住N帧 / {\"times\":N} 用N次 / {\"consumed\":{\"item\":物品ID,\"n\":N}} 消耗掉N个 / {\"moved\":{\"dx\":0,\"dy\":-5}} 移动了几格 / {\"tile\":{\"rel\":[0,-1],\"has\":true}} 某格出现/消失了方块。\ninvariant 三选一:{\"on_rope\":true} 必须挂在绳上 / {\"cursor_in_reach\":true} 光标必须够得到 / {\"on_ground\":true} 必须站地上。\n返回 outcome:done=步骤结束，需核对实际效果;no_progress=进度卡住不动了;invariant_broken=前提破了;timeout=超时。失败时【会把现场原样给你】——光标在哪一格、够不够得到、那格有没有方块、有没有可附着的邻居、人在哪/在不在绳上/站没站地、手上拿的什么还剩几个。why 数组列出可疑项。【看现场自己想明白哪一步错了再改】,别原样重发。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -685,7 +685,7 @@
                 },
                 "until": {
                   "type": "object",
-                  "description": "结束条件，必填。可填 {state:{...}} 使用与when相同的条件，条件满足当帧停止该步输入。"
+                  "description": "必填。state与when同格式，输入前已满足则跳过该步。跳跃应先按到on_ground:false，再等on_ground:true，需要停稳再核对水平速度。"
                 },
                 "invariant": {
                   "type": "object",

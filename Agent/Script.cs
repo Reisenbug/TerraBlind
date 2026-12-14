@@ -510,7 +510,7 @@ public static class AgentScript
                     function["description"] = "跨会话保存同步JS技能。list列目录，get查源码和执行记录，example查示例。save写function(input)的函数体，patch替换唯一片段，restore恢复旧版。写入须expected_revision，新建用0。保存不执行；用run_script({program:name,expected_revision:revision,args:参数对象})或脚本内skill(name,revision,input)调用，另验效果。";
                     break;
                 case "run_script":
-                    function["description"] = "单工具用tool和args，已保存技能用program、expected_revision和args，组合用code同步JS函数体。tool(name,args)直接返回对象，按键用tool('act',{steps:[{keys,until}]})，先查game_api。禁止await、Promise、嵌套run_script/ask、文件和网络。每段100次工具预算。动作交回观察时仍可运行，查handle和uncertain步骤再续接。DAG节点用task_node，稳定workflow配step保存进度，task_step verify验收。";
+                    function["description"] = "单工具用tool和args，已保存技能用program、expected_revision和args，组合用code同步JS函数体。tool(name,args)直接返回对象，按键用tool('act',{steps:[{keys,until}]})，先查game_api。until.state在输入前检查，已满足则跳过；等恢复须先离开原状态，核实实际位移。禁止await、Promise、嵌套run_script/ask、文件和网络。每段100次工具预算。动作交回观察时仍可运行，查handle和uncertain步骤再续接。DAG节点用task_node，稳定workflow配step保存进度，task_step verify验收。";
                     break;
             }
         }
