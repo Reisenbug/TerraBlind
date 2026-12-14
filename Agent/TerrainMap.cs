@@ -47,8 +47,20 @@ public static class TerrainMap
         {
             device.SetRenderTarget(texture);
             device.Clear(new Color(8, 12, 18));
-            batch.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.PointClamp, DepthStencilState.None, RasterizerState.CullNone);
-            void Box(Rectangle rect, Color color) => batch.Draw(TextureAssets.MagicPixel.Value, rect, color);
+            void Begin() => batch.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.PointClamp, DepthStencilState.None, RasterizerState.CullNone);
+            Begin();
+            int boxes = 0;
+            void Box(Rectangle rect, Color color)
+            {
+                if (boxes == 2048)
+                {
+                    batch.End();
+                    Begin();
+                    boxes = 0;
+                }
+                batch.Draw(TextureAssets.MagicPixel.Value, rect, color);
+                boxes++;
+            }
             void Text(string value, int x, int y, Color color, float size = .7f)
                 => batch.DrawString(FontAssets.MouseText.Value, value, new Vector2(x, y), color, 0, Vector2.Zero, size, SpriteEffects.None, 0);
             void Outline(Rectangle r, Color color)
@@ -59,6 +71,8 @@ public static class TerrainMap
             Text($"LIVE TERRAIN   tile x={left}..{left + width - 1}   y={top}..{top + height - 1}", 10, 5, Color.White);
             Text("P=player  bright=solid  dark=wall  orange=falling  red=trap", 10, imageHeight - 39, Color.White, .6f);
             Text("Blue=water  red=lava  gold=honey  violet=shimmer  grid=10 tiles", 10, imageHeight - 21, Color.LightGray, .6f);
+            batch.End();
+            Begin();
             for (int y = top; y < top + height; y++)
             for (int x = left; x < left + width; x++)
             {
@@ -82,10 +96,12 @@ public static class TerrainMap
                 if (foreground)
                 {
                     int type = tile.TileType;
-                    string name = Lang.GetMapObjectName(map.Type);
-                    if (string.IsNullOrWhiteSpace(name)) name = TileID.Search.GetName(type);
-                    var old = legend.GetValueOrDefault(type, (name, raw, 0));
-                    legend[type] = (old.Item1, raw, old.Item3 + 1);
+                    if (!legend.TryGetValue(type, out var old))
+                    {
+                        old.Name = Lang.GetMapObjectName(map.Type);
+                        if (string.IsNullOrWhiteSpace(old.Name)) old.Name = TileID.Search.GetName(type);
+                    }
+                    legend[type] = (old.Name, raw, old.Cells + 1);
                 }
             }
             for (int x = left + (10 - left % 10) % 10; x < left + width; x += 10)
