@@ -18,6 +18,7 @@ public sealed class ThinkingPause : ModSystem
     static Vector2 previousPosition;
     static int uncoveredFrames, uncoveredRun, longestUncoveredRun;
     static int decisionFrames, decisionIdleFrames, decisionIdleRun, longestDecisionIdleRun;
+    static int idleBesideLeader, idlePredicting, idlePursuing;
     static long decisionIdleSince;
     static bool decisionIdleLogged;
     static long stationarySince;
@@ -147,7 +148,20 @@ public sealed class ThinkingPause : ModSystem
         decisionIdleRun = decisionIdle ? decisionIdleRun + 1 : 0;
         if (decisionIdle) decisionIdleFrames++;
         longestDecisionIdleRun = Math.Max(longestDecisionIdleRun, decisionIdleRun);
-        if (decisionIdle && decisionIdleSince == 0) decisionIdleSince = Stopwatch.GetTimestamp();
+        if (decisionIdle)
+        {
+            if (decisionIdleSince == 0)
+            {
+                decisionIdleSince = Stopwatch.GetTimestamp();
+                idleBesideLeader = idlePredicting = idlePursuing = 0;
+            }
+            if (LegacyNativePrediction.HoldingAnchor) idlePredicting++;
+            else if (AgentTools.FollowingHuman && AgentTools.FollowTarget() is { } point)
+            {
+                if (Reach.CanInteract(player, point.X, point.Y)) idleBesideLeader++;
+                else idlePursuing++;
+            }
+        }
         if (decisionIdle && !decisionIdleLogged && Stopwatch.GetElapsedTime(decisionIdleSince).TotalMilliseconds > 1000)
         {
             decisionIdleLogged = true;
@@ -160,6 +174,7 @@ public sealed class ThinkingPause : ModSystem
         {
             if (decisionIdleLogged)
                 DiagLog.Write($"[agent_decision_idle_end] tick={Main.GameUpdateCount} elapsed_ms={Stopwatch.GetElapsedTime(decisionIdleSince).TotalMilliseconds:0}" +
+                    $" beside_leader_ticks={idleBesideLeader} predicting_ticks={idlePredicting} pursuing_ticks={idlePursuing}" +
                     $" moved={decisionMoving} owner={AgentTools.ControlSession.Tool} status={NativeAgent.Status}");
             decisionIdleSince = 0;
             decisionIdleLogged = false;
