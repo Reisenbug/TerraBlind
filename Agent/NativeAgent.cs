@@ -523,7 +523,10 @@ public class NativeAgent : ModSystem
                     decision.Offers = Enumerable.Range(0, 50).Where(i => !player.inventory[i].IsAir && !player.inventory[i].favorited)
                         .Select(i => OfferAt(player, i)).ToArray();
                     if (decision.Offers.Length > 0)
-                        choices["give_to_sender"] = "The sender asks to receive a specific quantity of one item from this bot's own bag now, while keeping the follow. Exclude collecting, trades, offers to the bot, questions about inventory, and future or denied requests.";
+                    {
+                        facts["bot_bag"] = string.Join(", ", decision.Offers.Select(o => $"{o.Stack} × {o.Label}"));
+                        choices["give_to_sender"] = "Give the human a requested quantity from bot_bag. Keep following and deliver when close, even if currently far apart. The human may tell the bot to keep the remainder. Exclude requests to collect new items, offers to the bot, future or denied requests.";
+                    }
                 }
                 if (decision.Parallel)
                 {
@@ -943,7 +946,7 @@ public class NativeAgent : ModSystem
             if (!race.GoalOpening)
             {
                 var compatible = new JsonObject { ["other"] = "No matching immediate request, unclear roles, or additional requirements that prevent this action." };
-                foreach (string key in new[] { "resume", "teleport_while_following", "follow_player", "approach_player", "update_collection" })
+                foreach (string key in new[] { "resume", "teleport_while_following", "follow_player", "approach_player", "update_collection", "give_to_sender" })
                     if (choices[key] is { } option) compatible[key] = option.DeepClone();
                 if (compatible.Count > 1) questions["continuity"] = new JsonObject
                 {
@@ -975,13 +978,14 @@ public class NativeAgent : ModSystem
                 ["state"] = facts, ["questions"] = questions
             }, deadline.Token);
             choice = result["answers"]?["reaction"]?["choice"]?.ToString();
-            if (choice == "give_to_sender") await SelectHandoff(race, text, backend, deadline.Token);
-            if (choice == "agent" && result["answers"]?["continuity"]?["choice"]?.ToString() is { } compatibleChoice
+            if (result["answers"]?["continuity"]?["choice"]?.ToString() is { } compatibleChoice
+                && (choice == "agent" || choice == "update_collection" && compatibleChoice == "give_to_sender")
                 && questions["continuity"]?["criteria"]?[compatibleChoice] != null && compatibleChoice != "other")
             {
-                DiagLog.Write($"[agent-instruction-continuity] reaction=agent choice={compatibleChoice}");
+                DiagLog.Write($"[agent-instruction-continuity] reaction={choice} choice={compatibleChoice}");
                 choice = compatibleChoice;
             }
+            if (choice == "give_to_sender") await SelectHandoff(race, text, backend, deadline.Token);
             if (choice == "explore_local_descent_then_agent")
                 race.NextApproach = result["answers"]?["after_descent"]?["choice"]?.ToString();
             if (choice != null && race.Moves.TryGetValue(choice, out var selected))
