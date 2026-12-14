@@ -16,6 +16,8 @@ public sealed class VanillaWorkerConnection : IDisposable
     StreamReader reader;
     StreamWriter writer;
     readonly SemaphoreSlim serial = new(1);
+    readonly object scheduling = new();
+    CancellationTokenSource lookahead;
     readonly SemaphoreSlim writes = new(1);
     long nextRequest;
     TextWriter log;
@@ -101,8 +103,30 @@ public sealed class VanillaWorkerConnection : IDisposable
     public async Task<JsonObject> Send(JsonObject request, CancellationToken cancellation = default, bool waitForSlot = true)
     {
         long queuedAt = Stopwatch.GetTimestamp();
-        if (waitForSlot) await serial.WaitAsync(cancellation);
-        else if (!await serial.WaitAsync(0, cancellation)) return null;
+        var caller = cancellation;
+        if (waitForSlot)
+        {
+            Task slot;
+            lock (scheduling)
+            {
+                slot = serial.WaitAsync(cancellation);
+                if (!slot.IsCompleted) lookahead?.Cancel();
+            }
+            await slot;
+        }
+        else
+        {
+            bool speculative = request["terminal"]?.GetValue<bool>() == false;
+            lock (scheduling)
+            {
+                if (!serial.Wait(0, cancellation)) return null;
+                if (speculative)
+                {
+                    lookahead = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+                    cancellation = lookahead.Token;
+                }
+            }
+        }
         try
         {
             var timer = Stopwatch.StartNew();
@@ -128,7 +152,19 @@ public sealed class VanillaWorkerConnection : IDisposable
             result["response_wait_ms"] = responseMs;
             return result;
         }
-        finally { serial.Release(); }
+        catch (OperationCanceledException) when (lookahead != null && !caller.IsCancellationRequested && cancellation.IsCancellationRequested)
+        {
+            return null;
+        }
+        finally
+        {
+            lock (scheduling)
+            {
+                lookahead?.Dispose();
+                lookahead = null;
+                serial.Release();
+            }
+        }
     }
 
     void OnProcessExit(object sender, EventArgs args) => Dispose();
