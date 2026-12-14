@@ -842,6 +842,7 @@ namespace TerraBlind
                 return;
             }
             _waitOn = "";
+            TrapEscape.CancelDepartedSearch(p);
             if (hazards != null)
             {
                 hazards.Observe(p);

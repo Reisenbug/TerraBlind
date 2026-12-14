@@ -66,6 +66,23 @@ namespace TerraBlind
 
         public static void Reset()
         {
+            CancelSearch();
+            _fails = 0; _lastH = int.MinValue;
+            heldAnchors.Clear();
+        }
+
+        internal static void CancelDepartedSearch(Player player)
+        {
+            if (!Busy || !StateSpacePlanner.ExecRunning || AtSearchStart(player, _startPx, _startPy)) return;
+            DiagLog.Write($"[escape] superseded by movement from {_reqAt} actor={player.whoAmI}");
+            CancelSearch();
+        }
+
+        static bool AtSearchStart(Player player, float x, float y)
+            => System.MathF.Abs(player.position.X - x) <= .125f && System.MathF.Abs(player.position.Y - y) <= .01f;
+
+        static void CancelSearch()
+        {
             var search = _search;
             var source = _searchCancellation;
             _search = null; _searchCancellation = null;
@@ -73,8 +90,7 @@ namespace TerraBlind
             if (search != null)
                 _ = search.ContinueWith(task => { _ = task.Exception; source?.Dispose(); }, System.Threading.Tasks.TaskScheduler.Default);
             else source?.Dispose();
-            _fails = 0; _lastH = int.MinValue;
-            heldAnchors.Clear(); _holdingAnchor = false;
+            _holdingAnchor = false;
             _generation++;
         }
 
@@ -113,9 +129,7 @@ namespace TerraBlind
             }
             if (search.IsCanceled) return false;
             var res = search.GetAwaiter().GetResult();
-            const float horizontalPositionTolerance = .125f;
-            if (res.Found && (System.MathF.Abs(p.position.X - res.StartPx) > horizontalPositionTolerance
-                || System.MathF.Abs(p.position.Y - res.StartPy) > .01f
+            if (res.Found && (!AtSearchStart(p, res.StartPx, res.StartPy)
                 || System.MathF.Abs(p.velocity.X - _startVx) > .01f || p.velocity.Y != 0f))
             {
                 DiagLog.Write($"[escape] discard moved start d=({p.position.X - res.StartPx:0.##},{p.position.Y - res.StartPy:0.##}) vx={_startVx:0.##}->{p.velocity.X:0.##} vy={p.velocity.Y:0.##} steps={res.Steps.Count}");
@@ -177,8 +191,9 @@ namespace TerraBlind
                 && field.ContainsKey((goalWx, goalWy));
             var p = Main.LocalPlayer;
             bool breathableRoute = RecedingNav.BreathableRoute;
-            bool searchForExit = !hazardDetour && curH != int.MaxValue;
-            int baseline = searchForExit ? StateSpacePlanner.BestRecentCost(field, curH) : curH;
+            bool searchForExit = !hazardDetour && curH != int.MaxValue
+                && (preferLocalExit || breathableRoute || StateSpacePlanner.PreserveTerrain && NavigationGrapple.EquippedHook(p) != null);
+            int baseline = preferLocalExit && searchForExit ? StateSpacePlanner.BestRecentCost(field, curH) : curH;
             int? exitLimit = searchForExit ? System.Math.Max(0, baseline - minDrop) : null;
             var penalties = searchForExit ? StateSpacePlanner.CaptureLandingPenalties() : null;
             (int x, int y)? t = landingGoal != null || searchForExit || nearbyGoal ? (goalWx, goalWy) : hazardDetour
