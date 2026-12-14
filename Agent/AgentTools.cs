@@ -368,7 +368,7 @@ public static partial class AgentTools
             policy.Report = await AgentScript.Run("(function(){\n" + policy.Code + "\n})();return tool('__task_policy_wait');", 120,
                 (name, args) =>
                 {
-                    if (name is not ("__task_policy_wait" or "__inventory_maintenance" or "__exploration_opportunity"))
+                    if (name is not ("__task_policy_wait" or "__inventory_maintenance" or "__exploration_opportunity" or "__follow_experience"))
                         NativeAgent.ValidateTool(name, args);
                 },
                 async (name, args, token) =>
@@ -406,10 +406,11 @@ public static partial class AgentTools
                             throw new InvalidOperationException("策略初始化阶段只注册on、设置watch和读取资料；动作写在事件处理函数中。");
                         return await Execute(name, args, token);
                     }
-                    if (name == "jev_judge" && args["channel"]?.ToString() == "follow_motion" && args["state"] is JsonObject state)
+                    if (name == "__follow_experience")
                     {
-                        try { library.FollowExperience(state); }
+                        try { return library.FollowExperience(args).ToJsonString(); }
                         catch (Exception error) { DiagLog.Write("[follow_motion] experience unavailable: " + error.Message); }
+                        return "{}";
                     }
                     return await ExecuteScriptTool(name, args, token, token);
                 }, _ => Task.CompletedTask, policy.Lifetime.Token, programs: policy.Programs,

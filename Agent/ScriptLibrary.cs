@@ -76,7 +76,8 @@ public sealed class ScriptLibrary
             const {skills,instruction}=input;
             const moves=skills.filter(s=>s.effect==='motion');
             const trackSkill=skills.find(s=>s.effect==='rail_boost');
-            let lastMove=null,reviewed=null,walking=null,replay=null;
+            let lastMove=null,reviewed=null,walking=null;
+            const memory=args=>input.remember?tool('__follow_experience',args):{};
             const outcomes={};
             const gap=t=>Math.hypot(t.dx,t.dy??0);
             const measure=(start,end,dx,dy,frames)=>({
@@ -107,7 +108,6 @@ public sealed class ScriptLibrary
               const entry={ahead,ground:player.on_ground,vx:player.velocity?.x*direction,vy:player.velocity?.y,
                 leader_vx:teammate.vx*direction,leader_dy:teammate.dy};
               const samples=[];
-              if(replay){samples.push(replay);replay=null;}
               if(walking&&walking.context===context&&walking.leader.trace_revision===teammate.trace_revision&&player.pos){
                 const frames=terrain.tick-walking.tick;
                 if(frames>0&&frames<=120)samples.push({entry:walking.entry,
@@ -116,9 +116,9 @@ public sealed class ScriptLibrary
               }
               walking=player.pos?{context,tick:terrain.tick,leader:teammate,entry,pos:player.pos,hp:player.hp}:null;
               const variant=m=>[m.hash,m.motion.args];
+              const experience=memory({entry,samples,variants:Object.fromEntries(Object.entries(options).map(([id,m])=>[id,variant(m)]))});
               const decision=tool('jev_judge',{channel:'follow_motion',context,
-                state:{instruction,teammate,player:scene.player,terrain,fall:scene.fall_forecast,
-                  _travel:{entry,samples,variants:Object.fromEntries(Object.entries(options).map(([id,m])=>[id,variant(m)]))},
+                state:{instruction,teammate,player:scene.player,terrain,fall:scene.fall_forecast,experience,
                   last_use:Object.fromEntries(Object.keys(options).filter(k=>outcomes[k]).map(k=>[k,outcomes[k]])),
                   threats:scene.targets.map(t=>({x:t.x,y:t.y,damage:t.contact_damage})),projectiles:scene.projectiles},
                 questions:{movement:{type:'choice',criteria,
@@ -146,7 +146,7 @@ public sealed class ScriptLibrary
                   ...measure(start,after.teammate,dx,dy,act.frames),
                   hp_change:after.player.hp-before.player.hp};
                 if(after.teammate?.id===start.id&&after.teammate.trace_revision===start.trace_revision&&!after.player.dead)
-                  replay={variant:variant(m),entry,...outcomes[choice]};
+                  memory({samples:[{variant:variant(m),entry,...outcomes[choice]}]});
               }
               print({decision:'follow_motion',request:lastMove,skill:m.name,dx,applied,
                 measured:applied?outcomes[choice]:null,
@@ -2553,10 +2553,8 @@ public sealed class ScriptLibrary
         return index;
     }
 
-    internal void FollowExperience(JsonObject state)
+    internal JsonObject FollowExperience(JsonObject travel)
     {
-        if (state["_travel"] is not JsonObject travel) return;
-        state.Remove("_travel");
         static string Key(JsonNode variant) => variant == null ? "follow" :
             Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
                 System.Text.Encoding.UTF8.GetBytes(variant.ToJsonString())));
@@ -2597,7 +2595,7 @@ public sealed class ScriptLibrary
                 File.Move(path + ".tmp", path, true);
             }
             var experience = new JsonObject();
-            var variants = travel["variants"].AsObject();
+            if (travel["variants"] is not JsonObject variants) return experience;
             variants["follow"] = null;
             foreach (var (id, variant) in variants)
             {
@@ -2608,7 +2606,7 @@ public sealed class ScriptLibrary
                 copy.Remove("key");
                 experience[id] = copy;
             }
-            state["experience"] = experience;
+            return experience;
         }
     }
 

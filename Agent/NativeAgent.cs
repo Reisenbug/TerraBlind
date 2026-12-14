@@ -2263,7 +2263,7 @@ public class NativeAgent : ModSystem
             if (movementSkills.Count > 0)
                 safetyPolicy += "skill('learned_follow_travel',0," + new JsonObject
                 {
-                    ["instruction"] = goal, ["skills"] = movementSkills
+                    ["instruction"] = goal, ["skills"] = movementSkills, ["remember"] = true
                 }.ToJsonString() + ");";
         }
         var entrySchemas = AgentScript.EntryTools(_schemas, chat: goalOptions == null);
