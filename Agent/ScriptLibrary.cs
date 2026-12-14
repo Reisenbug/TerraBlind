@@ -187,6 +187,8 @@ public sealed class ScriptLibrary
                     beyond_map:x<terrain.origin.x*16||x+player.size_pixels.width>(terrain.origin.x+terrain.rows[0].length)*16};
                 };
                 const launch=launchOptions(motion,experience[id]?.closest_launch_terrain);
+                const recent=outcomes[id]?.trip;
+                if(recent?.frames>0)launch.last_trip={...recent.travel_px,frames:recent.frames};
                 const after_landing=experience[id]?.after_landing?.map(r=>{
                   const measured=r.travel_px?{dx:r.travel_px.dx,frames:r.total_ticks}:{dx:r.dx,frames:r.move_ticks};
                   return measured.frames>0&&Number.isFinite(measured.dx)
@@ -202,7 +204,7 @@ public sealed class ScriptLibrary
                   last_use:Object.fromEntries(Object.keys(options).filter(k=>outcomes[k]).map(k=>[k,outcomes[k]])),
                   threats:scene.targets.map(t=>({x:t.x,y:t.y,damage:t.contact_damage})),projectiles:scene.projectiles},
                 questions:{movement:{type:'choice',criteria,
-                  instructions:'Catch up quickly and safely. Compare projected gaps over equal time. Use teammate.horizontal_run and recent holds to weigh continued travel against stopping during the move. Past holds are evidence, never a schedule. Historical closing includes leader movement; approach measures progress toward the initial target. Prefer comparable full trips over demonstrations. same_profile matches terrain transitions, not obstacle distances. Check the live route and landing. Try an untested move when the projected advantage is clear. Keep steering for hazards, marginal or conflicting evidence, or overshoot.'}}});
+                  instructions:'Catch up quickly and safely. Compare projected gaps over equal time. Use teammate.horizontal_run and recent holds to weigh continued travel against stopping during the move. Past holds are evidence, never a schedule. Historical closing includes leader movement; approach measures progress toward the initial target. Prefer comparable full trips over demonstrations. last_trip projects the most recent attempt including handoff. If it lost ground, check what changed before repeating it. same_profile matches terrain transitions, not obstacle distances. Check the live route and landing. Try an untested move when the projected advantage is clear. Keep steering for hazards, marginal or conflicting evidence, or overshoot.'}}});
               if(decision.in_flight)reviewed=null;
               if(decision.status!=='ready'||(!retry&&decision.request_id===lastMove))return;
               lastMove=decision.request_id;
