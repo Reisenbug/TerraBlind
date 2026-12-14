@@ -3707,9 +3707,15 @@ public sealed class ControlTrial : ModSystem
             Human: Math.Abs(human.Center.X - origins.Human)));
         Check(overlaps > 0 && motion.First > 12 && motion.Second > 12 && motion.Human < 1,
             $"physical controls overlapped incorrectly: shared frames={overlaps} movement={motion}");
+        const string usage = "Read unread teammate notes without sending a reply.";
+        const string source = "return tool('bot_message',{operation:'read'});";
+        var library = new ScriptLibrary(Path.Combine(Main.SavePath, "TerraBlindAgent", "programs"));
+        library.Save("team_inbox", source, 0, usage: usage);
         await Order(a, "First bot, read the reply.");
         var query = await Receive();
-        await Reply(query.Request, "return tool('bot_message',{operation:'read'});");
+        Check(Input(query.Messages).Contains(usage) && !Input(query.Messages).Contains(source),
+            "new task should discover saved skill usage without resending its source");
+        await Reply(query.Request, "return skill('team_inbox',1,{});");
         var result = await Receive();
         Check(Receipt(result.Messages)["messages"].AsArray().Single()["from"].GetValue<int>() == b.whoAmI
             && Receipt(result.Messages)["messages"][0]["text"].ToString() == "Received", "first bot did not receive the reply");

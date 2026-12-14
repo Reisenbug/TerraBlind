@@ -261,7 +261,17 @@ static class Tests
                     "learned movement must execute only after selection, once per opportunity: " + result);
                 if (scenario == "arrived") Check(requests == 1, "do not request a boost after catching up");
             }
+            const string usage = "Use at a reachable anchor with x,y. Verify actual acceleration.";
+            library.Save("demonstrated_slide", library.Get("demonstrated_slide")["code"].ToString(), 1, usage: usage);
+            JsonNode SlideIndex() => new ScriptLibrary(directory.FullName).SavedIndex().Single(row => row["name"].ToString() == "demonstrated_slide");
+            var indexed = SlideIndex();
+            Check(indexed["usage"].ToString() == usage && indexed["calls"].GetValue<int>() == 1
+                && indexed["code"] == null && indexed["recent"] == null, "saved skill index lost usage or exposed raw code/history");
             library.Save("demonstrated_slide", "return tool('interact',input);", 1);
+            Check(SlideIndex()["calls"] == null && SlideIndex()["usage"] == null, "revised skill inherited old usage or evidence");
+            library.Restore("demonstrated_slide", 1, 2);
+            Check(SlideIndex()["usage"].ToString() == usage && SlideIndex()["calls"] == null,
+                "restored skill should restore its description but must earn new evidence");
             Check(library.LearnedFollowSkills().Count == 0, "a revised skill must earn new evidence");
             Console.WriteLine("PASS: only the verified skill revision is reused, and navigation continues while Decision is pending");
         }
