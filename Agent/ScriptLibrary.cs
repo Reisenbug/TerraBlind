@@ -2656,11 +2656,26 @@ public sealed class ScriptLibrary
                 System.Text.Encoding.UTF8.GetBytes(variant.ToJsonString())));
         static double Number(JsonNode n) => n?.GetValue<double>() ?? 0;
         var entry = travel["entry"];
-            static string Rows(JsonNode rows) => string.Join("/", rows.AsArray().Select(r => r.ToString().Replace('*', '.')));
-            static string Tiles(JsonNode scene) => Rows(scene["ahead"]);
-        static string Profile(string rows) => new(rows.Where((c, i) => i == 0 || c != rows[i - 1]).ToArray());
-        var tiles = entry == null ? "" : Tiles(entry);
+        static string[] Rows(JsonNode rows) => rows.AsArray().Select(r => r.ToString().Replace('*', '.')).ToArray();
+        static string[] Tiles(JsonNode scene) => Rows(scene["ahead"]);
+        static string Profile(string[] rows) => string.Join("/", rows.Select(row =>
+            new string(row.Where((c, i) => i == 0 || c != row[i - 1]).ToArray())));
+        var tiles = entry == null ? Array.Empty<string>() : Tiles(entry);
         var profile = Profile(tiles);
+        int Differences(string[] other)
+        {
+            int mismatch = 0;
+            for (int y = 0; y < Math.Max(tiles.Length, other.Length); y++)
+            {
+                var a = y < tiles.Length ? tiles[y] : "";
+                var b = y < other.Length ? other[y] : "";
+                mismatch += Math.Abs(a.Length - b.Length);
+                for (int x = 0; x < Math.Min(a.Length, b.Length); x++)
+                    if (a[x] != b[x]) mismatch++;
+            }
+            return mismatch;
+        }
+        int cells = Math.Max(1, tiles.Sum(row => row.Length));
         double Distance(JsonNode sample)
         {
             var prior = sample["entry"];
@@ -2670,7 +2685,7 @@ public sealed class ScriptLibrary
                 + Math.Abs(Number(entry["leader_vx"]) - Number(prior["leader_vx"]))
                 + (Math.Abs(Number(entry["leader_dy"]) - Number(prior["leader_dy"]))
                     + Math.Abs(Number(entry["gap_px"]) - Number(prior["gap_px"]))) / Number(sample["frames"])
-                + tiles.Zip(other).Count(p => p.First != p.Second) / (double)Math.Max(1, tiles.Length);
+                + Differences(other) / (double)cells;
         }
         var path = Path.Combine(directory, "experience", "follow.json");
         lock (gate)
@@ -2727,11 +2742,7 @@ public sealed class ScriptLibrary
                     .GroupBy(r => Profile(Tiles(r["entry"])))
                     .OrderByDescending(g => g.Key == profile).ThenBy(g => g.Min(Distance)).FirstOrDefault();
                 var closest = matches.Where(r => r["actual_move"] != null && r["launch_ahead"] != null)
-                    .OrderBy(r =>
-                    {
-                        string other = Rows(r["launch_ahead"]);
-                        return Math.Abs(tiles.Length - other.Length) + tiles.Zip(other).Count(p => p.First != p.Second);
-                    }).ThenBy(Distance).FirstOrDefault();
+                    .OrderBy(r => Differences(Rows(r["launch_ahead"]))).ThenBy(Distance).FirstOrDefault();
                 var terrainExample = closest == null ? null : new JsonObject
                 {
                     ["ahead"] = closest["launch_ahead"].DeepClone(), ["motion"] = closest["actual_move"].DeepClone()
