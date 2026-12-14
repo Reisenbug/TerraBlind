@@ -206,14 +206,25 @@ public sealed class CombatForecast : ModSystem
         }
         if (ready != null && (long)Main.GameUpdateCount - ready.Tick < 120)
         {
-            var result = ready.Work.Result.DeepClone().AsObject();
-            foreach (var movement in result["movements"].AsArray())
+            var source = ready.Work.Result;
+            var result = new JsonObject();
+            foreach (var field in source)
+                if (field.Key != "movements") result[field.Key] = field.Value?.DeepClone();
+            var movements = new JsonArray();
+            foreach (var movement in source["movements"].AsArray())
             {
-                movement.AsObject().Remove("trajectory"); movement.AsObject().Remove("controls");
-                if (movement["end"] is JsonObject end)
-                    movement["end"] = new JsonObject { ["x"] = end["x"].DeepClone(), ["y"] = end["y"].DeepClone(),
-                        ["vx"] = end["vx"].DeepClone(), ["vy"] = end["vy"].DeepClone(), ["grounded"] = end["grounded"].DeepClone() };
+                var summary = new JsonObject();
+                foreach (var field in movement.AsObject())
+                {
+                    if (field.Key is "trajectory" or "controls") continue;
+                    summary[field.Key] = field.Key == "end" && field.Value is JsonObject end
+                        ? new JsonObject { ["x"] = end["x"].DeepClone(), ["y"] = end["y"].DeepClone(),
+                            ["vx"] = end["vx"].DeepClone(), ["vy"] = end["vy"].DeepClone(), ["grounded"] = end["grounded"].DeepClone() }
+                        : field.Value?.DeepClone();
+                }
+                movements.Add(summary);
             }
+            result["movements"] = movements;
             result["age_frames"] = (long)Main.GameUpdateCount - ready.Tick;
             result["in_flight"] = pending != null;
             return result;
