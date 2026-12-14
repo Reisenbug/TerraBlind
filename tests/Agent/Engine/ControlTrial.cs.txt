@@ -3855,7 +3855,7 @@ public sealed class ControlTrial : ModSystem
                     var pausedMethod = typeof(NativeAgent).GetMethod("HasPausedHostedWork",
                         System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
                     bool Paused() => (bool)pausedMethod.Invoke(null, new object[] { a });
-                    async Task Order(string label, string message, Func<bool> observed)
+                    async Task VerifyOrder(string label, string message, Func<bool> observed)
                     {
                         var started = System.Diagnostics.Stopwatch.StartNew();
                         await SendNatural(message);
@@ -3873,14 +3873,14 @@ public sealed class ControlTrial : ModSystem
                         throw new Exception("dialogue did not produce " + label);
                     }
                     var origin = await OnMain(() => a.Center.X);
-                    await Order("follow", "我往前探路，你一直跟紧我，走过来，不要传送。", () => a.Center.X > origin + 32 && a.controlRight);
-                    await Order("pause", "等一下，先在原地等我，待会儿再接着走。", () => Paused() && a.velocity == Vector2.Zero);
+                    await VerifyOrder("follow", "我往前探路，你一直跟紧我，走过来，不要传送。", () => a.Center.X > origin + 32 && a.controlRight);
+                    await VerifyOrder("pause", "等一下，先在原地等我，待会儿再接着走。", () => Paused() && a.velocity == Vector2.Zero);
                     var held = await OnMain(() => a.Center);
                     await DelayFrames(60);
                     Check(await OnMain(() => Paused() && a.Center == held), "bot kept moving during pause");
-                    await Order("resume", "好了，可以接着刚才的事了。", () => !Paused() && a.controlRight && a.Center.X > held.X + 16);
+                    await VerifyOrder("resume", "好了，可以接着刚才的事了。", () => !Paused() && a.controlRight && a.Center.X > held.X + 16);
                     var previous = await OnMain(() => a.Center);
-                    await Order("join", "现在直接传送到我旁边，之后继续跟着我走。", () =>
+                    await VerifyOrder("join", "现在直接传送到我旁边，之后继续跟着我走。", () =>
                     {
                         bool jumped = Vector2.Distance(a.Center, previous) > 100 && Vector2.Distance(a.Center, human.Center) < 96;
                         previous = a.Center;
