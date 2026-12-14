@@ -3682,6 +3682,7 @@ public sealed class ControlTrial : ModSystem
             var root = Path.Combine(Main.SavePath, "TerraBlindAgent", "programs");
             if (Environment.GetEnvironmentVariable("TB_SKILL_FOLLOW") == "1")
             {
+                var home = await OnMain(() => human.Bottom);
                 await OnMain(() =>
                 {
                     int x = (int)(a.Center.X / 16) + 48;
@@ -3694,12 +3695,21 @@ public sealed class ControlTrial : ModSystem
                     return true;
                 });
                 await SendNatural("尽快跟上我。");
+                bool returning = false;
                 for (int i = 0; i < 450; i++)
                 {
                     await Task.Delay(100);
                     if (!await OnMain(() => Reach.CanInteract(a, (int)(human.Center.X / 16), (int)(human.Bottom.Y / 16) - 1))) continue;
-                    Console.WriteLine($"SKILL_FOLLOW caught sample={i+1}");
-                    return;
+                    Console.WriteLine($"SKILL_FOLLOW caught sample={i+1} returning={returning}");
+                    if (returning) return;
+                    returning = true;
+                    await OnMain(() =>
+                    {
+                        human.Bottom = home;
+                        human.velocity = Vector2.Zero;
+                        human.fallStart = human.fallStart2 = (int)(home.Y / 16);
+                        return true;
+                    });
                 }
                 throw new Exception("follow did not reach the human");
             }
