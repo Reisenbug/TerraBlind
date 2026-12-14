@@ -12,6 +12,7 @@ public sealed class AgentTaskPlan
     int _cursor;
     int _progress;
     int _revision;
+    int _lastEditRevision;
     bool _dag;
     bool _requireActionPolicy;
     bool _passingChestsOnly;
@@ -87,7 +88,7 @@ public sealed class AgentTaskPlan
             .Select(s => s["id"].DeepClone()).ToArray());
     }
 
-    public void Reset() { _steps.Clear(); _goal = null; _cursor = _progress = 0; _dag = _requireActionPolicy = false; SetObjective(null, null); _revision++; }
+    public void Reset() { _steps.Clear(); _goal = null; _cursor = _progress = 0; _dag = _requireActionPolicy = false; SetObjective(null, null); _lastEditRevision = ++_revision; }
 
     internal void SetObjective(string objective, Func<int, string[]> bossNames)
     {
@@ -176,7 +177,7 @@ public sealed class AgentTaskPlan
         _dag = dag;
         _requireActionPolicy = requireActionPolicy;
         SelectReady();
-        _revision++;
+        _lastEditRevision = ++_revision;
         return Snapshot();
     }
 
@@ -202,7 +203,7 @@ public sealed class AgentTaskPlan
         foreach (var step in _steps) step["preparation_only"] = PreparationOnly(step, true);
         _progress = 0;
         SelectReady();
-        _revision++;
+        _lastEditRevision = ++_revision;
     }
 
     static List<JsonObject> ParseSteps(JsonArray steps, bool dag, Func<JsonObject, int> measure, bool requireActionPolicy)
@@ -344,10 +345,17 @@ public sealed class AgentTaskPlan
         return new JsonObject { ["code"] = step["script"].DeepClone(), ["workflow"] = step["workflow"].DeepClone() };
     }
 
+    void CheckEditRevision(JsonObject args)
+    {
+        if (args["expected_revision"] is not JsonValue value || !value.TryGetValue<int>(out int expected)
+            || expected < _lastEditRevision || expected > _revision)
+            throw new InvalidOperationException($"计划内容已改变或版本无效。当前 task_plan.revision={_revision}，请核对后再提交。");
+    }
+
     public JsonObject Revise(JsonObject args, Func<JsonObject, int> measure)
     {
-        if (!_dag || !Incomplete || args["expected_revision"]?.GetValue<int>() != _revision)
-            throw new InvalidOperationException("需要当前未完成DAG的revision。");
+        if (!_dag || !Incomplete) throw new InvalidOperationException("需要未完成的DAG计划。");
+        CheckEditRevision(args);
         string reason = args["reason"]?.GetValue<string>();
         var changes = args["nodes"] as JsonArray ?? new JsonArray();
         var additions = args["add_nodes"] as JsonArray ?? new JsonArray();
@@ -409,14 +417,14 @@ public sealed class AgentTaskPlan
             if (_steps[_cursor]["status"]?.ToString() == "active") _steps[_cursor]["status"] = "pending";
             SelectReady();
         }
-        _revision++;
+        _lastEditRevision = ++_revision;
         return Snapshot();
     }
 
     public JsonObject Patch(JsonObject args, Func<JsonObject, int> measure)
     {
-        if (!Incomplete || args["expected_revision"]?.GetValue<int>() != _revision)
-            throw new InvalidOperationException("计划已改变或已完成，请重新读取task_plan.revision。");
+        if (!Incomplete) throw new InvalidOperationException("需要未完成的计划。");
+        CheckEditRevision(args);
         string reason = args["reason"]?.GetValue<string>();
         if (string.IsNullOrWhiteSpace(reason) || args["changes"] is not JsonArray changes || changes.Count is < 1 or > 32)
             throw new ArgumentException("修正需要reason与1..32项changes。");
@@ -461,7 +469,7 @@ public sealed class AgentTaskPlan
             if (history == null) edit.Step["condition_corrections"] = history = new JsonArray();
             history.Add(new JsonObject { ["before"] = edit.Before, ["after"] = edit.After.DeepClone(), ["reason"] = reason });
         }
-        _revision++;
+        _lastEditRevision = ++_revision;
         var result = Snapshot(); result["corrected"] = true; result["verified"] = false;
         return result;
     }

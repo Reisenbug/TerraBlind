@@ -411,15 +411,19 @@ static class TaskPlanTests
         Check(plan.Snapshot()["ready_steps"].ToJsonString() == "[\"a\",\"e\"]", "DAG did not expose independent roots");
         try { plan.Advance("b", Measure); throw new Exception("DAG bypassed prerequisite"); }
         catch (InvalidOperationException) { }
-        plan.Advance("a", Measure);
-        string workflow = plan.Script("b")["workflow"].ToString();
         int revision = plan.Snapshot()["revision"].GetValue<int>();
+        plan.Advance("a", Measure);
+        Check(plan.Revision > revision, "verified progress must still invalidate the persisted snapshot");
+        string workflow = plan.Script("b")["workflow"].ToString();
         var update = Parse("""
-            {"reason":"new observed route","nodes":[{"id":"b","script":"return 7;","depends_on":["a","c"]}]}
+            {"reason":"new observed route","nodes":[{"id":"b","script":"return 7;","depends_on":["a","c"],
+            "on_failure":"return tool('nav_to',{x:2,y:3});"}]}
             """);
         update["expected_revision"] = revision;
         plan.Revise(update, Measure);
-        Check(plan.Snapshot()["steps"][0]["status"].ToString() == "completed", "graph edit lost shared prerequisite evidence");
+        Check(plan.Snapshot()["steps"][0]["status"].ToString() == "completed"
+            && plan.Snapshot()["steps"][1]["on_failure"]?.ToString().Contains("nav_to") == true,
+            "progress-only version change rejected recovery or the edit lost shared prerequisite evidence");
         try { plan.Revise(update, Measure); throw new Exception("stale graph edit accepted"); }
         catch (InvalidOperationException) { }
         plan.Select("c"); plan.Advance("c", Measure);
@@ -462,9 +466,10 @@ static class TaskPlanTests
               {"id":"weapon","description":"wrong item identity","conditions":[{"kind":"item","type":190,"count":1}]},
               {"id":"final","description":"weapon and fresh kill","conditions":[{"kind":"item","type":190,"count":1},{"kind":"npc_kills","type":222,"count":1}]}]}
             """), Measure);
+        int revision = plan.Revision;
         plan.Advance("health", Measure); kills++;
         string health = plan.Snapshot()["steps"][0].ToJsonString();
-        int progress = plan.Progress, revision = plan.Snapshot()["revision"].GetValue<int>();
+        int progress = plan.Progress;
         var request = Parse($$"""
             {"expected_revision":{{revision}},"reason":"catalog confirmed identity","changes":[
               {"step":"weapon","condition":0,"expected_type":190,"type":191},
