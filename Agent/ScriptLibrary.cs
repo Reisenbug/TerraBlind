@@ -107,10 +107,11 @@ public sealed class ScriptLibrary
               const before=tool('get_state',{fields:['teammate','player']});
               if(before.teammate?.id!==teammate.id||before.teammate.within_follow_range
                   ||Math.sign(before.teammate.dx)!==direction||before.player.dead)return;
-              const receipt=skill(m.name,m.revision,m.motion.args,m.name,m.hash);
+              const {act,value}=skill(m.name,m.revision,m.motion.args,m.name,m.hash);
               const dx=tool('get_state',{fields:['player']}).player.pos.x-before.player.pos.x;
-              print({decision:'follow_motion',request:lastMove,skill:m.name,dx,applied:Math.sign(dx)===direction,
-                outcome:receipt?.outcome??receipt?.error});
+              const applied=act?.outcome==='done'&&Math.sign(dx)===direction&&value?.ok!==false&&value?.done!==false&&!value?.error;
+              print({decision:'follow_motion',request:lastMove,skill:m.name,dx,applied,
+                outcome:act?.outcome??act?.error??value?.error??'not_started'});
             };
             let lastRun=null,tried=null,lastRequest=null;
             const sameRun=(a,b)=>a?.y===b.y&&a?.direction===b.direction
