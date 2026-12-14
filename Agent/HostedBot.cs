@@ -77,13 +77,19 @@ public sealed class HostedBot : ModSystem
     internal static string Identity(Player player) => Find(player)?.SessionId;
     internal static Player GetPlayer(string identity) => bots.Find(bot => bot.SessionId == identity)?.Player;
     internal static Player GetPlayer(int slot) => FindSlot(slot)?.Player;
-    internal static bool CanJoinHuman(Player bot, Player human)
+    internal static bool CanAssistHuman(Player bot, Player human)
     {
         if (Main.netMode != NetmodeID.SinglePlayer || !IsHosted(bot) || IsHosted(human) || IsPiloted(bot)
             || bot is not { active: true, dead: false, ghost: false }
             || human is not { active: true, dead: false, ghost: false }
             || Main.player[human.whoAmI] != human || bot.hostile && human.hostile && (bot.team == 0 || bot.team != human.team))
             return false;
+        return true;
+    }
+
+    internal static bool CanJoinHuman(Player bot, Player human)
+    {
+        if (!CanAssistHuman(bot, human)) return false;
         var position = human.Bottom - new Vector2(bot.width / 2f, bot.height);
         return WorldGen.InWorld((int)(human.Center.X / 16), (int)(human.Center.Y / 16))
             && !Collision.SolidCollision(position, bot.width, bot.height)

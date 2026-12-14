@@ -32,6 +32,8 @@ public class NativeAgent : ModSystem
         bool CanPlanNext = false, bool KeepPlanning = false);
     readonly ConcurrentDictionary<Player, NativeAgent> hostedSessions = new();
     sealed record Offer(int Slot, int Type, int Prefix, int Stack, string Label);
+    sealed record Delivery(Player Recipient, Offer Gift, int Quantity, string Follow);
+    Delivery delivery;
     sealed class InstructionRace
     {
         public readonly CancellationTokenSource Request = new();
@@ -472,6 +474,7 @@ public class NativeAgent : ModSystem
             return;
         }
         var session = self.GetOrCreateSession(player);
+        session.delivery = null;
         if (!resume && player != null && Config.I.AgentEnabled && Main.netMode == NetmodeID.SinglePlayer
             && !string.IsNullOrWhiteSpace(text) && text.Length <= 400 && !text.TrimStart().StartsWith("/", StringComparison.Ordinal)
             && !text.StartsWith("goal ", StringComparison.Ordinal) && text.Trim() != "status"
@@ -514,7 +517,7 @@ public class NativeAgent : ModSystem
                 };
                 var decision = new InstructionRace(session.CanStartInstructionMovement(player),
                     session.HasLiveInstruction ? text : null);
-                if (following && HostedBot.CanJoinHuman(player, Main.LocalPlayer))
+                if (following && HostedBot.CanAssistHuman(player, Main.LocalPlayer))
                 {
                     decision.Recipient = Main.LocalPlayer;
                     decision.Offers = Enumerable.Range(0, 50).Where(i => !player.inventory[i].IsAir && !player.inventory[i].favorited)
@@ -825,13 +828,31 @@ public class NativeAgent : ModSystem
         race.Quantity = count;
     }
 
+    static bool WithinReach(Player bot, Player human) =>
+        Reach.CanInteract(bot, (int)(human.Center.X / 16), (int)(human.Bottom.Y / 16) - 1)
+        && Collision.CanHitLine(bot.Center, 1, 1, human.Center, 1, 1);
+
+    void AdvanceDelivery(Player bot)
+    {
+        var (human, gift, count, follow) = delivery;
+        bool valid = HostedBot.CanAssistHuman(bot, human) && AgentTools.Actions.PrimaryHandle == follow
+            && AgentTools.Actions.PersistentlyFollowing && !bot.inventory[gift.Slot].favorited
+            && OfferAt(bot, gift.Slot) == gift;
+        if (valid && !WithinReach(bot, human)) return;
+        delivery = null;
+        bool sent = valid && HandOver(bot, human, gift.Slot, count);
+        DiagLog.Write($"[teammate-handoff] actor={bot.whoAmI} recipient={human.whoAmI} type={gift.Type} count={count} before={gift.Stack} after={bot.inventory[gift.Slot].stack} sent={sent}");
+        AgentPanel.Record(bot.whoAmI, false, sent
+            ? InstructionText($"Gave you {gift.Label} × {count}.", $"已给你 {gift.Label} × {count}。")
+            : InstructionText("I couldn't hand it over. Check our follow and inventory.", "没能交给你，请检查跟随状态和背包。"));
+    }
+
     internal static bool HandOver(Player bot, Player human, int slot, int count)
     {
         var item = bot.inventory[slot];
         if (item.IsAir || item.favorited || count < 1 || count > item.stack
             || slot == bot.selectedItem && (bot.itemAnimation > 0 || bot.itemTime > 0)
-            || !Reach.CanInteract(bot, (int)(human.Center.X / 16), (int)(human.Bottom.Y / 16) - 1)
-            || !Collision.CanHitLine(bot.Center, 1, 1, human.Center, 1, 1)) return false;
+            || !WithinReach(bot, human)) return false;
         int empty = -1;
         for (int i = 0; i < 50; i++)
         {
@@ -1026,14 +1047,18 @@ public class NativeAgent : ModSystem
             if (choice == "give_to_sender")
             {
                 var gift = race.Selected;
-                bool sent = gift != null && IsFollowing(player) && HostedBot.CanJoinHuman(player, race.Recipient)
-                    && OfferAt(player, gift.Slot) == gift && HandOver(player, race.Recipient, gift.Slot, race.Quantity);
-                DiagLog.Write($"[teammate-handoff] actor={player.whoAmI} recipient={race.Recipient.whoAmI} type={gift?.Type} count={race.Quantity} before={gift?.Stack} after={(gift == null ? null : (int?)player.inventory[gift.Slot].stack)} sent={sent}");
-                AgentPanel.Record(player.whoAmI, false, sent
-                    ? InstructionText($"Gave you {gift.Label} × {race.Quantity}.", $"已给你 {gift.Label} × {race.Quantity}。")
-                    : gift == null
-                        ? InstructionText("I couldn't confirm the item and amount. Nothing was handed over.", "没确认好物品和数量，暂时没给你。")
-                        : InstructionText("I couldn't hand it over. Check our distance and inventory space.", "没能交给你，请检查距离和背包空间。"));
+                if (gift == null)
+                {
+                    AgentPanel.Record(player.whoAmI, false, InstructionText("I couldn't confirm the item and amount. Nothing was handed over.", "没确认好物品和数量，暂时没给你。"));
+                    return;
+                }
+                delivery = new(race.Recipient, gift, race.Quantity, AgentTools.Actions.PrimaryHandle);
+                AdvanceDelivery(player);
+                if (delivery != null)
+                {
+                    DiagLog.Write($"[teammate-handoff] pending actor={player.whoAmI} count={race.Quantity} gap={Microsoft.Xna.Framework.Vector2.Distance(player.Center, race.Recipient.Center)}");
+                    AgentPanel.Record(player.whoAmI, false, InstructionText($"I'll give you {gift.Label} × {race.Quantity} when I catch up.", $"等我跟上就给你 {gift.Label} × {race.Quantity}。"));
+                }
                 return;
             }
             if (choice != null && race.Moves.TryGetValue(choice, out var move) && CanStartInstructionMovement(player, planning: true))
@@ -1400,6 +1425,7 @@ public class NativeAgent : ModSystem
 
     void Cancel(bool releaseInputs = true)
     {
+        delivery = null;
         followStartChest = null;
         lastInstructionDecision = null;
         _pending = null;
@@ -2240,6 +2266,7 @@ public class NativeAgent : ModSystem
         if (worldAdvanced && !Main.gameMenu)
         {
             var player = Main.LocalPlayer;
+            if (delivery != null) AdvanceDelivery(player);
             if (!Manual.On && !PvpDuel.Active && !player.dead) _parallel.Poll(CancellationToken.None);
             if (_finishPotion != null && !ItemUseCoordinator.IsActive && player.itemAnimation == 0 && player.itemTime == 0)
             {

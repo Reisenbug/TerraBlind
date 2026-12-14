@@ -617,6 +617,7 @@ namespace TerraBlind
     public static class HostedBot
     {
         internal static bool CanJoinHuman(Terraria.Player bot, Terraria.Player human) => false;
+        internal static bool CanAssistHuman(Terraria.Player bot, Terraria.Player human) => false;
         internal static bool JoinHuman(Terraria.Player human) => false;
         public static Terraria.Player Player => null;
         public static bool Piloting => false;
