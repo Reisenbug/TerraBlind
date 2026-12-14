@@ -3223,9 +3223,11 @@ public sealed class ControlTrial : ModSystem
             int hp = human.statLife;
             human.Hurt(PlayerDeathReason.ByNPC(attacker.whoAmI), 12, 0, dodgeable: false);
             Check(human.statLife < hp, "human did not receive the native NPC hit");
+            int latest = attacker.whoAmI;
             if (multiple)
             {
                 var distant = Spawn(400);
+                latest = distant.whoAmI;
                 human.immune = false;
                 human.immuneTime = 0;
                 hp = human.statLife;
@@ -3233,11 +3235,13 @@ public sealed class ControlTrial : ModSystem
                 Check(human.statLife < hp, "second teammate hit did not register");
                 Console.WriteLine($"HOSTED_TWO_HITS near={attacker.whoAmI} far={distant.whoAmI} hp={human.statLife}");
             }
-            return (Attacker: attacker, Bystander: bystander);
+            return (Attacker: attacker, Bystander: bystander, Latest: latest);
         });
         var state = await BotTool("get_state", new() { ["fields"] = new JsonArray("teammate", "last_damage") });
         Console.WriteLine($"HOSTED_DEFENSE_EVIDENCE hit={state["teammate"]?["recent_hit"]}");
-        Check((multiple || state["teammate"]?["recent_hit"]?["npc_index"]?.GetValue<int>() == enemies.Attacker.whoAmI)
+        Check(state["teammate"]?["recent_hit"]?["npc_index"]?.GetValue<int>() == enemies.Latest
+            && state["teammate"]?["recent_hits"] is JsonArray hits && hits.Count == (multiple ? 2 : 1)
+            && hits[^1]["npc_index"].GetValue<int>() == enemies.Attacker.whoAmI
             && state["last_damage"] == null, "human hit evidence was missing or attributed to the bot");
         for (int frame = 0; frame < 90 && enemies.Attacker.life == 300 && enemies.Bystander.life == 300; frame++)
             await DelayFrames(1);
@@ -3246,6 +3250,7 @@ public sealed class ControlTrial : ModSystem
         float afterShotX = await OnMain(() =>
         {
             enemies.Attacker.active = enemies.Bystander.active = false;
+            Main.npc[enemies.Latest].active = false;
             human.position.X += 144;
             return bot.position.X;
         });
@@ -3255,6 +3260,8 @@ public sealed class ControlTrial : ModSystem
             $"bot did not catch up after helping the player: moved={bot.position.X - afterShotX:F1} gap={human.position.X - bot.position.X:F1}");
         var action = await BotTool("action_query", new() { ["handle"] = handle, ["wait_ms"] = 0 });
         Check(action["status"]?.ToString() == "running", "helping stopped the follow action");
+        var after = await BotTool("get_state", new() { ["fields"] = new JsonArray("teammate") });
+        Check(after["teammate"]?["recent_hits"] is JsonArray { Count: 0 }, "inactive attackers retained in teammate state");
         Console.WriteLine($"HOSTED_FOLLOW_DEFENSE_PASS attacker_hp={enemies.Attacker.life} bystander_hp={enemies.Bystander.life} same_handle=true follow_px={bot.position.X - afterShotX:F1}");
     }
 

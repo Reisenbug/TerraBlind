@@ -707,7 +707,7 @@ namespace TerraBlind
             var damage = AgentTools.LastDamage;
             var attacker = damage?["attacker"];
             bool attackerOnly = ApproachingHellSite;
-            var teammateAttacker = idle && !attackerOnly ? AgentTools.FollowDefenseTarget(p) : null;
+            bool defendingTeammate = idle && !attackerOnly && AgentTools.Actions.FollowingTeammate;
             long age = (long)Main.GameUpdateCount - (damage?["tick"]?.GetValue<long>() ?? -1000);
             for (int i = 0; i < Main.maxNPCs; i++)
             {
@@ -737,7 +737,7 @@ namespace TerraBlind
                 int slot = CombatLoadout.Select(p, npc, allowPickaxeFallback: true,
                     allowAlternative: idle && recentAttacker && age <= 60 && attacker?["via"]?.ToString() == "contact");
                 if (slot < 0) continue;
-                int priority = recentAttacker ? 2 : npc == teammateAttacker
+                int priority = recentAttacker ? 2 : defendingTeammate && AgentTools.RecentlyHitTeammate(p, npc)
                     && CanHitTarget(p, p.inventory[slot], npc.Center, npc.width / 2f) ? 1 : 0;
                 if (priority > bestPriority || priority == bestPriority && dist < bestDist)
                 {
