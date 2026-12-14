@@ -2090,9 +2090,13 @@ public class NativeAgent : ModSystem
             if (worldAdvanced)
             {
                 AgentTools.ObserveBossControl(Processing);
-                if (!PvpDuel.Active && (_goalOptions != null || AgentTools.Plan.Incomplete))
-                    ExplorationOpportunities.Tick(Main.LocalPlayer, _goalOptions?["objective"]?.ToString() ?? AgentTools.Plan.Objective, _http,
-                        _cancel.Token, goalRunning && !openingModelCall && AgentTools.Plan.Incomplete);
+                bool following = AgentTools.FollowingHuman;
+                if (!PvpDuel.Active && (following || _goalOptions != null || AgentTools.Plan.Incomplete))
+                    ExplorationOpportunities.Tick(Main.LocalPlayer,
+                        _goalOptions?["objective"]?.ToString() ?? (following ? hostedIntent : AgentTools.Plan.Objective), _http,
+                        _cancel.Token, following ? AgentTools.FollowTarget() != null : goalRunning && !openingModelCall && AgentTools.Plan.Incomplete);
+                else if (ExplorationOpportunities.Active)
+                    ExplorationOpportunities.Reset();
                 if (AgentTools.Watches.LootChestsInReach)
                     AgentTools.LootPassingChest(allowIdle: goalRunning && !openingModelCall);
                 if (goalRunning && _goalOptions != null || AgentTools.Actions.HasActive || AgentTools.ControlSession.Active

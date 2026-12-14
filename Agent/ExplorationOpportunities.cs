@@ -277,6 +277,11 @@ internal static class ExplorationOpportunities
             ["route_cost_units"] = "Relative navigation cost, including digging for excavation_route_estimate. Null means no approach estimated in the current search budget.",
             ["candidates"] = new JsonArray(batch.Select(e => (JsonNode)Facts(e.Candidate)).ToArray())
         };
+        if (AgentTools.FollowingHuman)
+        {
+            context["leader"] = AgentTools.TeammateState();
+            context["cooperation"] = "The human leads. Leader dx/dy are relative pixels and velocity is pixels/tick. Respect their restrictions. Stay together, especially if separated, moving away or under attack. Avoid competing for what they are collecting. Only detour for shared exploration when it helps the team and you can catch up. Reconsider any active trip if the human moved on.";
+        }
         var hazards = new JsonArray();
         foreach (var e in entries.Values.Where(e => e.Present && e.Candidate.Hazard)
             .OrderBy(e => e.Candidate.RouteCost ?? int.MaxValue).Take(12))

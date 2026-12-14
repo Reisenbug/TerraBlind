@@ -592,6 +592,7 @@ public static partial class AgentTools
 
     internal static bool PassingChestEligible(Chest chest)
         => chest != null && WorldGen.InWorld(chest.x, chest.y) && chest.item.Any(i => !i.IsAir)
+            && chest != HumanOpenChest()
             && !ControlSession.TargetsChest(chest.x, chest.y) && !Control.InHousing(chest.x, chest.y)
             && !Chest.IsLocked(chest.x, chest.y)
             && Main.tile[chest.x, chest.y].TileType is not (TileID.FakeContainers or TileID.FakeContainers2);
@@ -680,7 +681,7 @@ public static partial class AgentTools
         bool canLootWhileIdle = allowIdle && !ControlSession.PrimaryActive && !ActExecutor.IsActive && !RecedingNav.Active
             && !Watches.HasRecoveryBlocker && !Actions.CurrentNodeWork().Paused && p.itemAnimation == 0;
         bool navigating = ControlSession.PrimaryActive && ControlSession.Tool == "nav_to";
-        return (Actions.HasPrimaryControl || navigating || canLootWhileIdle) && Plan.Incomplete
+        return (Actions.HasPrimaryControl || navigating || canLootWhileIdle) && (Plan.Incomplete || FollowingHuman)
             && Main.netMode == Terraria.ID.NetmodeID.SinglePlayer && !p.dead && !Manual.On
             && p.chest < 0 && !TreasureGrab.IsRunning && !ContactEscapeActive
             && ControlAllows(ControlBehavior.Workflow, ControlChannels.ItemUse, delegated: true);
@@ -2667,7 +2668,12 @@ public static partial class AgentTools
         };
     }
 
-    static JsonObject TeammateState()
+    internal static bool FollowingHuman => BotState.Follow != null && HostedBot.IsActor;
+
+    static Chest HumanOpenChest() => HostedBot.IsActor && trailPlayer is { active: true, dead: false } leader
+        && (uint)leader.chest < Main.chest.Length ? Main.chest[leader.chest] : null;
+
+    internal static JsonObject TeammateState()
     {
         var bot = Main.LocalPlayer;
         if (!HostedBot.IsActor || trailPlayer is not { active: true } leader || leader == bot) return null;
@@ -2686,6 +2692,8 @@ public static partial class AgentTools
         return new JsonObject
         {
             ["id"] = leader.whoAmI, ["name"] = leader.name,
+            ["held"] = leader.HeldItem?.Name, ["using_item"] = leader.controlUseItem || leader.itemAnimation > 0,
+            ["open_chest_tile"] = HumanOpenChest() is { } chest ? new JsonArray(chest.x, chest.y) : null,
             ["hp"] = leader.statLife, ["max_hp"] = leader.statLifeMax2,
             ["x"] = leader.position.X, ["y"] = leader.position.Y,
             ["vx"] = leader.velocity.X, ["vy"] = leader.velocity.Y,
