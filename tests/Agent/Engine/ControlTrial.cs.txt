@@ -3694,7 +3694,7 @@ public sealed class ControlTrial : ModSystem
                     Console.WriteLine($"SKILL_FOLLOW start={a.Center} leader={human.Center} shine={a.HasBuff(BuffID.Shine)} prediction={PathVisSystem.ShowPlanner}");
                     return true;
                 });
-                await SendNatural("尽快跟上我。");
+                await SendNatural(Environment.GetEnvironmentVariable("TB_FOLLOW_MESSAGE") ?? "尽快跟上我。");
                 bool returning = false;
                 for (int i = 0; i < 450; i++)
                 {

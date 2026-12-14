@@ -75,7 +75,7 @@ public sealed class ScriptLibrary
             const {skills,instruction}=input;
             const moves=skills.filter(s=>s.effect==='motion');
             const trackSkill=skills.find(s=>s.effect==='rail_boost');
-            let lastMove=null;
+            let lastMove=null,reviewed=null;
             const considerMove=(teammate,direction)=>{
               const criteria={follow:'Stay on the current route.'}, options={};
               for(const m of moves){
@@ -85,17 +85,25 @@ public sealed class ScriptLibrary
                 criteria[id]=m.name+' '+m.usage+' '+JSON.stringify(m.motion);
               }
               if(!Object.keys(options).length)return;
-              const scene=tool('combat_assess',{radius:8,terrain_radius:8});
-              const decision=tool('jev_judge',{channel:'follow_motion',context:teammate.id+':'+direction,
-                state:{instruction,teammate,player:scene.player,terrain:scene.terrain,fall:scene.fall_forecast,
+              const radius=8,scene=tool('combat_assess',{radius,terrain_radius:radius});
+              const {near_body_tiles,...terrain}=scene.terrain;
+              const context=teammate.id+':'+direction;
+              const risk=[scene.targets.length,scene.projectiles.length,scene.player.hp,
+                terrain.trap_tiles.length,terrain.contact_damage_tiles.length,terrain.unstable_tiles.length].join(':');
+              if(reviewed?.context===context&&reviewed.risk===risk
+                &&Math.abs(terrain.origin.x-reviewed.x)<radius&&Math.abs(terrain.origin.y-reviewed.y)<radius
+                &&terrain.tick-reviewed.tick<60)return;
+              const decision=tool('jev_judge',{channel:'follow_motion',context,
+                state:{instruction,teammate,player:scene.player,terrain,fall:scene.fall_forecast,
                   threats:scene.targets.map(t=>({x:t.x,y:t.y,damage:t.contact_damage})),projectiles:scene.projectiles},
                 questions:{movement:{type:'choice',criteria,
-                  instructions:'Choose a demonstrated move only if it helps close the gap faster or more safely than continuing navigation. Compare terrain, obstacles, velocity, hazards and the measured dx/dy in pixels (right/down positive). Avoid unnecessary maneuvers on clear ground.'}}});
+                  instructions:'Prefer a demonstrated move if it helps close the gap faster or more safely, or the player requests practice and conditions are safe. Compare terrain, obstacles, velocity, hazards and the measured dx/dy in pixels (right/down positive). Avoid unnecessary maneuvers on clear ground.'}}});
               if(decision.status!=='ready'||decision.request_id===lastMove)return;
               lastMove=decision.request_id;
               const choice=decision.result?.answers?.movement?.choice;
               const m=options[choice];
-              if(!m)return;
+              if(!m){reviewed={context,risk,...terrain.origin,tick:terrain.tick};return;}
+              reviewed=null;
               const before=tool('get_state',{fields:['teammate','player']});
               if(before.teammate?.id!==teammate.id||before.teammate.within_follow_range
                   ||Math.sign(before.teammate.dx)!==direction||before.player.dead)return;
@@ -115,7 +123,7 @@ public sealed class ScriptLibrary
                 return keepFollowing;
               }
               const teammate=tool('get_state',{fields:['teammate']}).teammate;
-              if(!teammate||teammate.within_follow_range){lastRun=tried=null;return keepFollowing;}
+              if(!teammate||teammate.within_follow_range){lastRun=tried=reviewed=null;return keepFollowing;}
               const direction=Math.sign(teammate.dx);
               if(!trackSkill){considerMove(teammate,direction);return keepFollowing;}
               const nearby=tool('combat_assess',{fields:['rail_boost_targets']});
