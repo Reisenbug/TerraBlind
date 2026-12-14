@@ -10920,8 +10920,9 @@ public sealed partial class BehaviorTrial : ModSystem
                 if (!arrived || slopeResult["done"]?.GetValue<bool>() != true) throw new Exception("incorrect slope arrival");
                 return;
             }
-            if (learning == "upper-crystal")
+            if (learning is "upper-crystal" or "mixed-field-crystal")
             {
+                bool mixed = learning == "mixed-field-crystal", compared = false;
                 int interrupted = 0, placedInputs = 0;
                 bool trace = Environment.GetEnvironmentVariable("TB_RECORDED_CRYSTAL_TRACE") == "1";
                 bool previousTrace = DiagLog.Trace;
@@ -10930,6 +10931,14 @@ public sealed partial class BehaviorTrial : ModSystem
                     int anim = p.itemAnimation;
                     bool reserved = p == Main.LocalPlayer && p.controlUseItem && StateSpacePlanner.ReservesItemUse;
                     original(p);
+                    if (mixed && !compared && p == Main.LocalPlayer && RecedingNav.FieldReady &&
+                        RecedingNav.BreathableRoute && RecedingNav.DisplayGoal is { } goal)
+                    {
+                        var unrestricted = MazeWand.GetField(goal.X, goal.Y);
+                        var dry = MazeWand.PeekFieldOrNull(goal.X, goal.Y, true);
+                        compared = dry != null && !ReferenceEquals(dry, unrestricted);
+                        Console.WriteLine($"MIXED_FIELD goal={goal} distinct={compared}");
+                    }
                     if (trace && p == Main.LocalPlayer)
                     {
                         int webs = 0;
@@ -10949,7 +10958,7 @@ public sealed partial class BehaviorTrial : ModSystem
                 await OnMain(() =>
                 {
                     var p = Main.LocalPlayer;
-                    p.position = new Vector2(58995.324f, 14470f);
+                    p.position = mixed ? new Vector2(59952.8f, 12406f) : new Vector2(58995.324f, 14470f);
                     p.velocity = Vector2.Zero;
                     p.fallStart = p.fallStart2 = (int)p.position.Y / 16;
                     p.ConsumedLifeCrystals = 1;
@@ -10967,7 +10976,7 @@ public sealed partial class BehaviorTrial : ModSystem
                 try
                 {
                     await Call("gather", new JsonObject {
-                        ["source_area"] = new JsonObject { ["x"] = 3688, ["y"] = 684, ["width"] = 4, ["height"] = 4 },
+                        ["source_area"] = new JsonObject { ["x"] = mixed ? 3802 : 3688, ["y"] = mixed ? 656 : 684, ["width"] = 4, ["height"] = 4 },
                         ["targets"] = new JsonArray(new JsonObject {
                             ["item_type"] = (int)ItemID.LifeCrystal, ["count"] = 1, ["tile_names"] = new JsonArray("Heart") }) });
                 }
@@ -10976,7 +10985,8 @@ public sealed partial class BehaviorTrial : ModSystem
                     await OnMain(() => { On_Player.ItemCheck -= ObserveUse; DiagLog.Trace = previousTrace; return true; });
                 }
                 Console.WriteLine($"UPPER_CRYSTAL placement_inputs={placedInputs} pick_conflicts={interrupted}");
-                if (placedInputs == 0 || interrupted != 0) throw new Exception("jump placement reservation failed");
+                if (mixed && !compared) throw new Exception("route field collision was not exercised");
+                if (!mixed && placedInputs == 0 || interrupted != 0) throw new Exception("jump placement reservation failed");
                 if (!await OnMain(() => Main.LocalPlayer.CountItem(ItemID.LifeCrystal) > 0 && !Main.LocalPlayer.dead))
                     throw new Exception("upper crystal not delivered");
                 return;
