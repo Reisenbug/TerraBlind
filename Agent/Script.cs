@@ -951,7 +951,7 @@ public static class AgentScript
                             handlers.set(kind, options.append && previous ? event => {
                                 const first = previous(event);
                                 if (first?.handled === false || first?.retry === true) return first;
-                                return {...first, ...handler(event)};
+                                return {...first, ...handler(event, first)};
                             } : handler);
                             register(kind, json => stringify(dispatch(parse(json))) ?? '{}', append);
                         };

@@ -96,6 +96,32 @@ static class RuntimeTests
                     && repair["evidence"]["result"]["reason"].ToString() == shortage["reason"].ToString(),
                     "goal script lost the native construction rejection: " + policy);
                 Console.WriteLine("PASS: a rejected native construction supplies one actionable review to its goal node");
+                var embedded = await AgentScript.Run("""
+                    skill('safety_reactions',0,{});
+                    """ + "\n" + NativeAgent.GoalFailureReviewPolicy + "\nreturn tool('fixture_failure');", 8,
+                    (_, _) => { }, async (tool, _, token) =>
+                    {
+                        if (tool == "get_state") return """{"player":{"hp":100}}""";
+                        if (tool == "inspect_terrain") return """{"rows":[".#"]}""";
+                        var failure = JsonNode.Parse("""
+                            {"kind":"action_failed","task_node":"approach","tool":"collect_treasure","args":{"passing":true},
+                             "result":{"done":false,"error":"navigation_incomplete","arrival":{"check":"interaction_reach",
+                             "target":{"x":7,"y":20},"feet":{"x":9,"y":38},"in_reach":false}}}
+                            """).AsObject();
+                        var reactions = AgentScript.CurrentReactions.Value;
+                        Check((await reactions.Dispatch(failure, token))["agent_review"] == null,
+                            "passing attempt woke the goal agent");
+                        failure["args"]["passing"] = false;
+                        return (await reactions.Dispatch(failure, token)).ToJsonString();
+                    }, _ => Task.CompletedTask, default,
+                    programs: new JsonArray(ScriptLibrary.Example("safety_reactions"), ScriptLibrary.Example("recover_navigation")));
+                var observed = embedded["value"]?["agent_review"]?["evidence"];
+                Check(observed?["navigation"]?["arrival"]?["feet"]?["y"]?.GetValue<int>() == 38
+                    && observed["navigation"]["target"]["x"].GetValue<int>() == 7
+                    && observed["recovery"]["reason"].ToString() == "uncovered_failure"
+                    && observed["recovery"]["revision"].GetValue<int>() == 0
+                    && observed["terrain"]["rows"][0].ToString() == ".#",
+                    "goal review lost embedded navigation or previous recovery: " + embedded);
                 var codexField = typeof(NativeAgent).GetField("_codex", BindingFlags.Instance | BindingFlags.NonPublic);
                 var priorCodex = codexField.GetValue(Agent);
                 using var managed = new CodexAgent();
@@ -131,7 +157,7 @@ static class RuntimeTests
                     for (int i = 0; i < 6; i++) AgentTools.Watches.RequestTacticalReview("tactical:" + i, "optional", null);
                     Check(AgentTools.Watches.RequestTacticalReview("over-limit", "optional", null)["status"]?.ToString() == "deferred",
                         "fixture did not exhaust the tactical budget");
-                    var deferred = (Dictionary<string, int>)typeof(AgentTools).GetField("deferredNodes",
+                    var deferred = (Dictionary<string, int>)typeof(AgentTools).GetProperty("deferredNodes",
                         BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
                     deferred[AgentTools.Plan.Script("workshop")["workflow"].ToString()] = AgentTools.Plan.ExecutionRevision("workshop");
                     await Call("task_policy", new JsonObject { ["operation"] = "set", ["expected_revision"] = 1,
