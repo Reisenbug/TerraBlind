@@ -440,12 +440,22 @@ public sealed class ActionTasks
 
     Entry Find(string id) => entries.TryGetValue(id, out var entry) ? entry : throw new ArgumentException("未知动作句柄。");
 
-    public async Task<JsonObject> Query(string id, int waitMs, CancellationToken token)
+    public async Task<JsonObject> Query(string id, int waitMs, CancellationToken token, Func<bool> reviewPending = null)
     {
         Task running;
         lock (gate) running = Find(id).Running;
         if (waitMs > 0 && !running.IsCompleted)
-            await Task.WhenAny(running, Task.Delay(Math.Clamp(waitMs, 0, 1000), token)).WaitAsync(token);
+        {
+            long until = Environment.TickCount64 + Math.Min(waitMs, 15000);
+            while (!running.IsCompleted && reviewPending?.Invoke() != true)
+            {
+                long left = until - Environment.TickCount64;
+                if (left <= 0) break;
+                int delay = (int)(reviewPending == null ? left : Math.Min(left, 100));
+                await Task.WhenAny(running, Task.Delay(delay, token)).WaitAsync(token);
+                token.ThrowIfCancellationRequested();
+            }
+        }
         var current = await observe(token);
         lock (gate)
         {

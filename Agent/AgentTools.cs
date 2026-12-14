@@ -4381,7 +4381,9 @@ public static partial class AgentTools
                 result = Actions.Start(actionTool, actionArgs, token);
                 return result.ToJsonString();
             case "action_query":
-                result = await Actions.Query(Text(args, "handle"), Int(args, "wait_ms", 0), token);
+                var reviewWatch = Watches;
+                result = await Actions.Query(Text(args, "handle"), Int(args, "wait_ms", 0), token,
+                    AgentScript.CurrentReactions.Value == null ? () => reviewWatch.HasScriptReviews : null);
                 await NativeAgent.OnMain(() => { Watches.AcknowledgeCompletion(result); return true; }, token);
                 return result.ToJsonString();
             case "action_control":

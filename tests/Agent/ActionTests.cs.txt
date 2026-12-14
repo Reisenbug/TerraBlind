@@ -119,6 +119,13 @@ static class ActionTests
         Check(running["task_node"].ToString() == "collection-node", "action query omitted owning node");
         Check(running["status"].ToString() == "running" && running["observation"]["stock"].GetValue<int>() == 3,
             "query could not observe inventory while collection was in flight");
+        var review = Signal();
+        var waiting = actions.Query(id, 15000, default, () => review.Task.IsCompleted);
+        await Task.Delay(1100);
+        Check(!waiting.IsCompleted, "a running action woke the model after one second without a review");
+        review.SetResult(true);
+        Check((await waiting.WaitAsync(TimeSpan.FromSeconds(1)))["status"].ToString() == "running",
+            "script review could not interrupt observation without stopping the action");
         var pause = actions.Control(id, "pause", null, default);
         await cleaning.Task.WaitAsync(TimeSpan.FromSeconds(3));
         Check(!pause.IsCompleted && actions.HasActive, "pause released input before cancellation cleanup finished");
