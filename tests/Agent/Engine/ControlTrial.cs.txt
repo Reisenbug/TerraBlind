@@ -457,7 +457,7 @@ public sealed class ControlTrial : ModSystem
             finished = true;
             if (HostedProjectileProbe.Enabled || Environment.GetEnvironmentVariable("TB_HOSTED_FOLLOW_DEFENSE") == "1"
                 || Environment.GetEnvironmentVariable("TB_HOSTED_FAST_RECOVERY") == "1"
-                || Environment.GetEnvironmentVariable("TB_HOSTED_MULTI_CHECK") == "1"
+                || hostedBotCheck
                 || HostedRailCheck || HostedScaleCheck || ActionHistoryCheck || StaleNavPlacementCheck)
                 Main.instance.Exit();
         }
