@@ -294,12 +294,15 @@ static class ControlTests
             var airborne = library.FollowExperience(JsonNode.Parse("""
                 {"entry":{"ahead":["..."],"ground":false,"leader_vx":3},"variants":{"forward":["jump",{}],"reverse":["jump",{"back":true}]},
                  "samples":[{"variant":["jump",{}],"entry":{"gap_px":120,"ground":true,"ahead":["..."],"leader_vx":2},
-                   "frames":25,"launch_ahead":["..#"],"actual_move":{"dx":80},"gap_before_px":120,"gap_after_px":140,"hp_change":-5},
+                   "frames":25,"travel_px":{"dx":90,"dy":-14},"launch_ahead":["..#"],"actual_move":{"dx":80,"frames":18},"gap_before_px":120,"gap_after_px":140,"hp_change":-5},
                   {"variant":["jump",{}],"entry":{"gap_px":120,"ground":true,"ahead":["..."],"leader_vx":0},
                    "frames":25,"actual_move":{"dx":80},"gap_before_px":120,"gap_after_px":40}]}
                 """).AsObject());
             Check(airborne["forward"]["after_landing"].AsArray().Count == 1
                 && airborne["forward"]["after_landing"][0]["gap_after_px"].GetValue<int>() == 140
+                && airborne["forward"]["after_landing"][0]["travel_px"]["dx"].GetValue<int>() == 90
+                && airborne["forward"]["after_landing"][0]["total_ticks"].GetValue<int>() == 25
+                && airborne["forward"]["after_landing"][0]["move_ticks"].GetValue<int>() == 18
                 && airborne["forward"]["after_landing"][0]["ahead"][0].ToString() == "..#"
                 && airborne["forward"]["closing"] == null && airborne["forward"]["closest_launch_terrain"] == null
                 && airborne["reverse"] == null, "grounded trips leaked into airborne motion or lost negative outcomes");

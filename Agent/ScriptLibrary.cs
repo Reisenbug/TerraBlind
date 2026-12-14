@@ -174,14 +174,19 @@ public sealed class ScriptLibrary
                 const launch=experience[id]?.closest_launch_terrain;
                 const trip=launch?.trip;
                 const full=trip?.travel_px&&trip.total_ticks>0?compare({...trip.travel_px,frames:trip.total_ticks}):null;
-                return [id,{full_trip:full,closest_launch:launch?.motion?.frames>0?compare(launch.motion):null,
+                const after_landing=experience[id]?.after_landing?.map(r=>{
+                  const measured=r.travel_px?{dx:r.travel_px.dx,frames:r.total_ticks}:{dx:r.dx,frames:r.move_ticks};
+                  return measured.frames>0&&Number.isFinite(measured.dx)
+                    ?{...compare(measured),includes_handoff:!!r.travel_px}:null;
+                });
+                return [id,{full_trip:full,after_landing,closest_launch:launch?.motion?.frames>0?compare(launch.motion):null,
                   demonstration:full&&launch.same_profile?undefined:compare(motion)}];
               }));
               const retry=pending;
               pending=null;
               const decision=retry?.decision??tool('jev_judge',{channel:'follow_motion',context,
                 state:{instruction,teammate,player:scene.player,terrain,fall:scene.fall_forecast,experience,current_route:currentRoute,
-                  horizontal_estimate:{assumes:'Leader keeps velocity. Compare move vs coasting within each pair only. Smaller absolute gap is closer. Prefer full_trip (includes handoff) on matching terrain with similar entry speed. closest_launch and demonstration exclude overhead. after_landing describes previous grounded trips, not airborne speed. Navigation continues while a selected move waits for readiness. Evaluate likely landing terrain and the remaining gap.',comparison},
+                  horizontal_estimate:{assumes:'Leader keeps velocity. Smaller absolute gap is closer. Compare each move with coasting for the same duration. Prefer full_trip on matching terrain with similar entry speed. closest_launch and demonstration exclude overhead. after_landing projects each grounded example from the current gap if it persists until landing. Selecting a move now lets navigation continue until ready; the gap is rechecked before launch. Compare the likely landing terrain with the examples.',comparison},
                   last_use:Object.fromEntries(Object.keys(options).filter(k=>outcomes[k]).map(k=>[k,outcomes[k]])),
                   threats:scene.targets.map(t=>({x:t.x,y:t.y,damage:t.contact_damage})),projectiles:scene.projectiles},
                 questions:{movement:{type:'choice',criteria,
@@ -2736,7 +2741,8 @@ public sealed class ScriptLibrary
                         foreach (var r in grounded)
                             afterLanding.Add(new JsonObject {
                                 ["ahead"] = (r["launch_ahead"] ?? r["entry"]["ahead"]).DeepClone(),
-                                ["dx"] = r["actual_move"]["dx"]?.DeepClone(), ["total_ticks"] = r["frames"].DeepClone(),
+                                ["dx"] = r["actual_move"]["dx"]?.DeepClone(), ["move_ticks"] = r["actual_move"]["frames"]?.DeepClone(),
+                                ["travel_px"] = r["travel_px"]?.DeepClone(), ["total_ticks"] = r["frames"].DeepClone(),
                                 ["gap_before_px"] = r["gap_before_px"].DeepClone(), ["gap_after_px"] = r["gap_after_px"].DeepClone(),
                                 ["hp_change"] = r["hp_change"]?.DeepClone()
                             });
