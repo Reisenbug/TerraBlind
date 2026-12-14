@@ -1033,7 +1033,7 @@ namespace TerraBlind
         }
         internal static bool Active => false;
         internal static void Tick(Terraria.Player player, string objective, System.Net.Http.HttpClient http,
-            CancellationToken token, bool allowActions) { }
+            CancellationToken token, bool allowActions, JsonNode followStartChest = null) { }
         internal static void Reset() { }
         internal static JsonArray Snapshot(Terraria.Player player) => new();
         internal static JsonObject Take(AgentScript.Reactions scope) => new();
