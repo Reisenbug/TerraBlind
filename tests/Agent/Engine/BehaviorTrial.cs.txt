@@ -10870,6 +10870,26 @@ public sealed partial class BehaviorTrial : ModSystem
                 p.fallStart = p.fallStart2 = (int)p.position.Y / 16;
                 return Owned(p);
             });
+            if (learning == "dry")
+            {
+                await OnMain(() =>
+                {
+                    var p = Main.LocalPlayer;
+                    p.position = new Vector2((goalX - 4) * 16, (goalY + 6) * 16 - p.height);
+                    p.fallStart = p.fallStart2 = (int)p.position.Y / 16;
+                    p.inventory[1].SetDefaults(ItemID.CopperShortsword);
+                    p.inventory[1].stack = 1;
+                    p.inventory[2].SetDefaults(ItemID.CopperAxe);
+                    p.inventory[3].SetDefaults(ItemID.Wood);
+                    p.inventory[3].stack = 9999;
+                    return true;
+                });
+                await Call("gather", new JsonObject { ["targets"] = new JsonArray(new JsonObject {
+                    ["item_type"] = (int)ItemID.LifeCrystal, ["count"] = 1, ["tile_names"] = new JsonArray("Heart") }) });
+                if (!await OnMain(() => Main.LocalPlayer.CountItem(ItemID.LifeCrystal) > 0))
+                    throw new Exception("dry excavation did not deliver a crystal");
+                return;
+            }
             if (learning is "goal" or "expedition" or "forage")
             {
                 string prompt = learning switch

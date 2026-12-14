@@ -327,11 +327,11 @@ namespace TerraBlind
             float goalCx = goalWx * 16f + 8f;
             float goalFeetY = (goalWy + 1) * 16f;
 
-            int platformSlot = PreserveTerrain || breathableRoute ? -1 : NavCoordinator.FindPlatformSlot(p);
+            int platformSlot = PreserveTerrain ? -1 : NavCoordinator.FindPlatformSlot(p);
             int platformTile = platformSlot >= 0 ? p.inventory[platformSlot].createTile : -1;
             // 走 ClearWay.PickSlot:它连背包一起找,找到会搬上热键栏。
             // 只扫热键栏 10 格的话,镐在背包里就等于没镐,整棵挖掘边全不生成。
-            bool hasPickaxe = !PreserveTerrain && !breathableRoute && ClearWay.PickSlot(p) >= 0;
+            bool hasPickaxe = !PreserveTerrain && ClearWay.PickSlot(p) >= 0;
 
             float startPx = startOverride?.px ?? p.position.X;
             float startPy = startOverride?.py ?? p.position.Y;
@@ -3509,10 +3509,10 @@ namespace TerraBlind
                 if (sig != _lastParamsSig) { _lastParamsSig = sig; DiagLog.Trc($"[ss-params] {sig}"); }
             }
             int platformTile = -1;
-            int slot = includePlacement && !breathable ? NavCoordinator.FindPlatformSlot(p) : -1;
+            int slot = includePlacement && !PreserveTerrain ? NavCoordinator.FindPlatformSlot(p) : -1;
             if (includePlacement && slot >= 0) platformTile = p.inventory[slot].createTile;
             bool hasPick = false;
-            if (!breathable && !MazeWand.UsesOpenSurface(field))
+            if (!PreserveTerrain && !MazeWand.UsesOpenSurface(field))
                 for (int i = 0; i < 10; i++) { var it = p.inventory[i]; if (it != null && !it.IsAir && it.pick > 0) { hasPick = true; break; } }
 
             Trap.FootBlockCol = -1;   // 这一周期重新算。留着上一周期的会在早就走开的地方触发换站位

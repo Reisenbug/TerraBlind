@@ -1197,16 +1197,22 @@ namespace TerraBlind
             // 只在这一刻叫 A*,而且只搜"出这个坑"那一小段。别处照旧走贪心,它的好处一条不丢。
             if (Trap.JustTrapped)
             {
-                if (_dryField || StateSpacePlanner.PreserveTerrain)
+                if (StateSpacePlanner.PreserveTerrain)
                 {
                     RecoverNoProgress(p, cell, "terrain_preserving_trap");
                     return;
                 }
                 if (AgentTools.ControlAllows(ControlBehavior.Placement, ControlChannels.ItemUse, delegated: true)
+                    && !AgentTools.Control.ForbiddenAt(ControlBehavior.Placement, cell.Item1, cell.Item2)
                     && PlatformStock.TrySupplyMissing(p))
                 {
                     Trap.Reset();
                     StuckSentinel.Reset();
+                    return;
+                }
+                if (_dryField)
+                {
+                    RecoverNoProgress(p, cell, "breathable_route_trap");
                     return;
                 }
                 // 【只观测,不接管】。下面那几条既判断又动手(TryEscape 开搜就返回、Unstick 直接派活),
