@@ -3794,6 +3794,35 @@ public sealed class ControlTrial : ModSystem
                         Console.WriteLine($"SHARE released tick={Main.GameUpdateCount}");
                         return true;
                     });
+                    if (Environment.GetEnvironmentVariable("TB_SHARE_DIALOGUE") == "1")
+                    {
+                        var pausedMethod = typeof(NativeAgent).GetMethod("HasPausedHostedWork",
+                            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+                        bool Paused() => (bool)pausedMethod.Invoke(null, new object[] { a });
+                        async Task ChangeFollow(string order, bool pause)
+                        {
+                            wait.Restart();
+                            await SendNatural(order);
+                            while (!await OnMain(() =>
+                            {
+                                CheckStock();
+                                return pause ? Paused() && !Following() : !Paused() && Following();
+                            }))
+                            {
+                                Check(wait.Elapsed.TotalSeconds < 18, "follow order not applied: " + order);
+                                await DelayFrames(2);
+                            }
+                            Console.WriteLine($"SHARE pause={pause} ms={wait.ElapsedMilliseconds}");
+                        }
+                        await ChangeFollow("等一下，先在原地等我，待会儿再接着走。", true);
+                        await DelayFrames(60);
+                        await ChangeFollow("好了，可以接着刚才的事了。", false);
+                        await DelayFrames(180);
+                        await OnMain(() => { CheckStock(); Check(Following(), "follow lost on resume"); return true; });
+                        reserved = false;
+                        Console.WriteLine("SHARE permission changed");
+                        await SendNatural("我改主意了，刚才留给我的箱子你现在可以拿了，顺手拿完继续跟着我。");
+                    }
                     for (int i = 0; i < 120; i++)
                     {
                         if (await OnMain(() =>
