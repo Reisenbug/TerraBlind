@@ -1166,6 +1166,7 @@ public class NativeAgent : ModSystem
     void RecordActionFrame(bool goalRunning)
     {
         var player = Main.LocalPlayer;
+        if (HostedBot.IsActor) AgentTools.ObserveFollowArrival(player);
         float dx = player.position.X - auditedPosition.X, dy = player.position.Y - auditedPosition.Y;
         bool moved = auditedPositionKnown && !auditedPlayerWasDead && dx * dx + dy * dy > .0025f;
         if (moved && goalRunning && !player.dead && dx * dx + dy * dy > 128f * 128f

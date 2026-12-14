@@ -140,9 +140,10 @@ public sealed class ScriptLibrary
                 &&r.x>=rail.run_start_x&&r.x<=rail.run_end_x&&r.ride_tiles*16<Math.abs(teammate.dx));
               const decision=tool('jev_judge',{channel:'learned_follow',context,interval_ms:2500,max_age_ms:3000,
                 state:{instruction,teammate,destination,player:movement.player,running:movement.running,rail,ride:ride??null,measured_boost:trackSkill.measured_boost,
+                  recent_arrivals:movement.recent_arrivals,
                   fall_forecast:movement.fall_forecast,targets:movement.targets,projectiles:movement.projectiles},
                 questions:{movement:{type:'choice',
-                  instructions:'Minimize time to stop within interaction range (x,y tiles, 16 pixels per tile). The bot keeps running during this decision. Compare closing time using teammate velocity, run acceleration and speed limits versus measured launch speed in pixels per tick (boost magnitude applies in either direction). Allow for braking, overshooting and hazards. A ride requires mounting, accelerating and dismounting. Respect explicit practice requests when safe.',
+                  instructions:'Minimize time to stop within interaction range (x,y tiles, 16 pixels per tile). The bot keeps running during this decision. Compare closing time using teammate velocity, run acceleration and speed limits versus measured launch speed in pixels per tick (boost magnitude applies in either direction). Compare recent stop_ticks only for similar gaps and leader movement in pixels. Allow for braking, overshooting and hazards. A ride requires mounting, accelerating and dismounting. Respect explicit practice requests when safe.',
                   criteria:{follow:'Continue walking.',ride:'Only if ride is present, ride its short stretch then dismount.',skill:'Use the saved rail boost at a still reachable anchor ahead and continue following.'}}}});
               if(decision.status!=='ready'||decision.request_id===lastRequest
                   ||!sameRun(decision.input_state?.rail,rail))return keepFollowing;

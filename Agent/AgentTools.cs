@@ -20,6 +20,7 @@ public static partial class AgentTools
     {
         public (int Type, int Prefix)? cursorWorldItem;
         public RailBoost railBoost;
+        public FollowMeasurements Follow;
         public volatile TaskPolicyInstance taskPolicy;
         public readonly object combatPreparationGate = new();
         public CombatPreparation combatPreparation;
@@ -146,6 +147,7 @@ public static partial class AgentTools
         }
         if (outcome == null) return;
         bool ok = outcome == "rail_boost_observed";
+        if (ok && BotState.Follow is { Active: true } follow) follow.Boosts++;
         var result = new JsonObject { ["outcome"] = outcome, ["verified"] = ok,
             ["error"] = ok ? null : outcome, ["interact_tick"] = attempt.Started, ["jump_tick"] = attempt.JumpTick,
             ["vx_before"] = attempt.BeforeSpeed, ["vx_after"] = player.velocity.X };
@@ -6238,7 +6240,51 @@ public static partial class AgentTools
         return WorldGen.InWorld(x, y) ? (x, y) : null;
     }
 
+    sealed class FollowMeasurements
+    {
+        public readonly JsonArray Recent = new();
+        public bool Active, Cart;
+        public int Boosts, Life;
+        public ulong Tick;
+        public Microsoft.Xna.Framework.Vector2 Start, LeaderStart;
+        public Player Leader;
+    }
+
+    internal static void ObserveFollowArrival(Player player)
+    {
+        if (BotState.Follow is not { Active: true } leg) return;
+        if (player.dead || trailPlayer != leg.Leader || FollowTarget() is not { } target)
+        {
+            leg.Active = false;
+            return;
+        }
+        leg.Cart |= player.mount.Active && player.mount.Cart;
+        if (player.velocity != Microsoft.Xna.Framework.Vector2.Zero || !Reach.CanInteract(player, target.X, target.Y)) return;
+        leg.Active = false;
+        var gap = leg.LeaderStart - leg.Start;
+        var leaderMove = leg.Leader.Center - leg.LeaderStart;
+        var result = new JsonObject {
+            ["start_dx"] = gap.X, ["start_dy"] = gap.Y,
+            ["leader_dx"] = leaderMove.X, ["leader_dy"] = leaderMove.Y,
+            ["end_dx"] = leg.Leader.Center.X - player.Center.X, ["end_dy"] = leg.Leader.Center.Y - player.Center.Y,
+            ["stop_ticks"] = Main.GameUpdateCount - leg.Tick, ["hp_delta"] = player.statLife - leg.Life,
+            ["boosts"] = leg.Boosts, ["rode_cart"] = leg.Cart
+        };
+        leg.Recent.Add(result);
+        if (leg.Recent.Count > 4) leg.Recent.RemoveAt(0);
+        DiagLog.Write("[follow_arrival] " + result.ToJsonString());
+    }
+
     static async Task<JsonObject> FollowTeammate(CancellationToken token)
+    {
+        var state = BotState;
+        var measurements = new FollowMeasurements();
+        state.Follow = measurements;
+        try { return await FollowTeammate(measurements, token); }
+        finally { Interlocked.CompareExchange(ref state.Follow, null, measurements); }
+    }
+
+    static async Task<JsonObject> FollowTeammate(FollowMeasurements leg, CancellationToken token)
     {
         while (true)
         {
@@ -6246,7 +6292,19 @@ public static partial class AgentTools
             {
                 var target = FollowTarget();
                 var player = Main.LocalPlayer;
-                return (player.dead, target is { } point && !Reach.CanInteract(player, point.X, point.Y) ? target : null);
+                var waypoint = target is { } point && !Reach.CanInteract(player, point.X, point.Y) ? target : null;
+                if (!player.dead && !leg.Active && waypoint != null)
+                {
+                    leg.Active = true;
+                    leg.Tick = Main.GameUpdateCount;
+                    leg.Start = player.Center;
+                    leg.Leader = trailPlayer;
+                    leg.LeaderStart = trailPlayer.Center;
+                    leg.Life = player.statLife;
+                    leg.Boosts = 0;
+                    leg.Cart = false;
+                }
+                return (player.dead, waypoint);
             }, token);
             if (dead) return new JsonObject { ["done"] = false, ["outcome"] = "interrupted_by_death" };
             if (waypoint is { } goal)
@@ -7000,6 +7058,7 @@ public static partial class AgentTools
         var anchors = RailBoostTargets(player);
         snapshot["rail_boost_targets"] = anchors;
         if (anchors.Count == 0) return snapshot;
+        if (BotState.Follow?.Recent is { Count: > 0 } recent) snapshot["recent_arrivals"] = recent.DeepClone();
         var scene = CombatAssessment(radius);
         foreach (var field in new[] { "player", "rail_routes", "fall_forecast", "targets", "projectiles" })
         {
