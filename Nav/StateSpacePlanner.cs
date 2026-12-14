@@ -38,6 +38,7 @@ namespace TerraBlind
             public float Px, Py, Vx, Vy;
             public bool Grounded;
             public bool ExactDigFooting;
+            internal MineDir? HorizontalDig;
             internal Point? HookAnchor;
         }
 
@@ -496,8 +497,18 @@ namespace TerraBlind
                     }
                     // 桥是累积的:走过它、在它上面跳,它都还在。BridgeEdges 自己已经写过落点了,
                     // 这里只补其他边。不继承的话,过了桥再走一步,桥就"消失"了
-                    if (ctx.Laid != null && ctx.Laid.TryGetValue(cur, out var carry) && !ctx.Laid.ContainsKey(next))
-                        ctx.Laid[next] = carry;
+                    if (ctx.Laid != null && (frames != null || pillar || digTiles != null))
+                    {
+                        ctx.Laid.TryGetValue(cur, out var carry);
+                        if (frames?.Exists(f => f.Place) == true)
+                        {
+                            carry = carry == null ? new() : new(carry);
+                            foreach (var f in frames)
+                                if (f.Place) carry.Add((f.PlaceCx, f.PlaceCy));
+                        }
+                        if (carry != null) ctx.Laid[next] = carry;
+                        else ctx.Laid.Remove(next);
+                    }
                     open.Enqueue(next, ng + HeuristicWeight * Heuristic(ctx, next, goalCx, goalFeetY, ph));
                 }
                 if (expandStart != 0)
@@ -576,8 +587,9 @@ namespace TerraBlind
                     else if (e.digTiles != null)
                     {
                         var (prevCx, prevCy) = StandCell(e.prev.Px, e.prev.Py);
-                        MineDir d = kcy > prevCy ? MineDir.Down
-                                  : kcx > prevCx ? MineDir.Right : MineDir.Left;
+                        if (k.HorizontalDig.HasValue) (kcx, kcy) = RawCell(k.Px, k.Py);
+                        MineDir d = k.HorizontalDig ?? (kcy > prevCy ? MineDir.Down
+                                  : kcx > prevCx ? MineDir.Right : MineDir.Left);
                         // 【站位就是落点那一列】:DigDown 侧身时落点由挪过去的列算出,kcx 本身就是要站的列。
                         // 【绝不另存 static 字典】:A* 在后台线程写、主线程读,撞上就整个 tick 挂掉
                         int standCx = d == MineDir.Down && kcx != prevCx ? kcx : -1;
@@ -1471,8 +1483,7 @@ namespace TerraBlind
                     int fc = DigTable.CostFrames(c, y);
                     if (fc >= DigTable.Unmineable) continue;   // 这格挖不动,看下一格
                     SegLog($"[ss-digbody] 身体压着的({c},{y})是实心,挖开它 {fc}帧");
-                    var node = new SSNode { Px = npx, Py = cur.Py, Vx = 0f, Vy = 0f, Grounded = true };
-                    return (node, new List<(int, int)> { (c, y) }, fc);
+                    return HorizontalExcavation(ctx, gdir, npx, cur.Py, new() { (c, y) }, fc);
                 }
             return null;
         }
@@ -1715,8 +1726,41 @@ namespace TerraBlind
             float npx = x * 16f + 8f - PhysicsSimulator.PlayerW / 2f;
             float npy = (ccy + 1) * 16f - PhysicsSimulator.PlayerH;
             if (!CanExcavateBody(npx, npy)) return null;
-            var node = new SSNode { Px = npx, Py = npy, Vx = 0f, Vy = 0f, Grounded = true };
-            return (node, tiles, cost);
+            return HorizontalExcavation(ctx, dir, npx, npy, tiles, cost);
+        }
+
+        static (SSNode node, List<(int wx, int wy)> tiles, float cost)? HorizontalExcavation(
+            PlanCtx ctx, int dir, float px, float py, List<(int, int)> tiles, float cost)
+        {
+            var (cx, cy) = RawCell(px, py);
+            var (left, right) = Predicates.BodyCols(px, PhysicsSimulator.PlayerW);
+            var player = Main.LocalPlayer;
+            int fallStart = (int)(py / 16);
+            for (int row = cy + 1; row <= cy + 1 + FallProbe && row < Main.maxTilesY; row++)
+            {
+                bool supported = false;
+                for (int x = left; x <= right; x++)
+                {
+                    if (Predicates.IsLava(x, row)) return null;
+                    supported |= HasSupport(x, row);
+                }
+                if (!supported)
+                {
+                    fallStart = FallSafety.ResetDistance(player, new Vector2(px, row * 16f - player.height), fallStart, 1, int.MaxValue);
+                    continue;
+                }
+                if (row > cy + 1)
+                {
+                    py = row * 16f - PhysicsSimulator.PlayerH;
+                    if (!ctx.DistField.ContainsKey((cx, row - 1))
+                        || FallSafety.LandingDamage(player, new Vector2(px, py), fallStart) > 0 && !NavigationSurvival.CanMitigateFall(player))
+                        return null;
+                    if (DiagLog.Trace) DiagLog.Trc($"[ss-side-drop] column={cx} from={cy} landing={row - 1}");
+                }
+                return (new SSNode { Px = px, Py = py, Grounded = true,
+                    HorizontalDig = dir > 0 ? MineDir.Right : MineDir.Left }, tiles, cost);
+            }
+            return null;
         }
 
         const float VerticalJumpVxMax = 0.5f;
@@ -4120,7 +4164,7 @@ namespace TerraBlind
                 steps.Add(new ExecStep { Pillar = true, TargetCx = tcx, TargetCy = tcy, Frames = null });
             else if (dig != null)
             {
-                MineDir d = tcy > fcy ? MineDir.Down : tcx > fcx ? MineDir.Right : MineDir.Left;
+                MineDir d = to.HorizontalDig ?? (tcy > fcy ? MineDir.Down : tcx > fcx ? MineDir.Right : MineDir.Left);
                 steps.Add(new ExecStep { Dig = true, DigDir = d, TargetCx = tcx, TargetCy = tcy, MineTiles = dig,
                     DigStandCx = d == MineDir.Down && tcx != fcx ? tcx : -1,
                     DigFootprint = d == MineDir.Down && tcx != fcx && to.ExactDigFooting ? Predicates.TouchCols(to.Px, PhysicsSimulator.PlayerW) : null });
