@@ -538,7 +538,7 @@ namespace TerraBlind
             }
             catch { }
             bool mainThread = System.Threading.Thread.CurrentThread.ManagedThreadId == _mainThreadId;
-            EventLog.W(Ev.Field, $"goal=({gx},{gy}) {sw.Elapsed.TotalMilliseconds:0}ms cells={dist.Count} {(mainThread ? "MAIN" : "bg")}");
+            EventLog.W(Ev.Field, $"goal=({gx},{gy}) {sw.Elapsed.TotalMilliseconds:0}ms cells={dist.Count} {(mainThread ? "MAIN" : "bg")} dry={dry} caller={who}");
             DiagLog.Write($"[field-timing] goal=({gx},{gy}) elapsed_ms={sw.Elapsed.TotalMilliseconds:0.###} cells={dist.Count} stand_checks={standCosts.Count} stand_cache_hits={standCacheHits} dominated_edges={dominatedEdges} main={mainThread}");
             return dist;
         }
