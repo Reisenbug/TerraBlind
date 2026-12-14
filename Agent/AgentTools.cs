@@ -406,6 +406,11 @@ public static partial class AgentTools
                             throw new InvalidOperationException("策略初始化阶段只注册on、设置watch和读取资料；动作写在事件处理函数中。");
                         return await Execute(name, args, token);
                     }
+                    if (name == "jev_judge" && args["channel"]?.ToString() == "follow_motion" && args["state"] is JsonObject state)
+                    {
+                        try { library.FollowExperience(state); }
+                        catch (Exception error) { DiagLog.Write("[follow_motion] experience unavailable: " + error.Message); }
+                    }
                     return await ExecuteScriptTool(name, args, token, token);
                 }, _ => Task.CompletedTask, policy.Lifetime.Token, programs: policy.Programs,
                 onResult: report =>

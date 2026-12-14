@@ -76,8 +76,13 @@ public sealed class ScriptLibrary
             const {skills,instruction}=input;
             const moves=skills.filter(s=>s.effect==='motion');
             const trackSkill=skills.find(s=>s.effect==='rail_boost');
-            let lastMove=null,reviewed=null;
+            let lastMove=null,reviewed=null,walking=null,replay=null;
             const outcomes={};
+            const gap=t=>Math.hypot(t.dx,t.dy??0);
+            const measure=(start,end,dx,dy,frames)=>({
+              frames,gap_before_px:Math.round(gap(start)),gap_after_px:end?.id===start.id?Math.round(gap(end)):null,
+              progress_px:Math.round(gap(start)-Math.hypot(start.dx-dx,(start.dy??0)-dy))
+            });
             const considerMove=(teammate,direction)=>{
               const criteria={follow:'Stay on the current route.'}, options={};
               for(const [i,m] of moves.entries()){
@@ -86,7 +91,7 @@ public sealed class ScriptLibrary
                 options[id]=m;
                 criteria[id]=m.name+' '+m.usage+' '+JSON.stringify(m.motion);
               }
-              if(!Object.keys(options).length)return;
+              if(!Object.keys(options).length){walking=null;return;}
               const radius=8,scene=tool('combat_assess',{radius,terrain_radius:radius});
               const {near_body_tiles,...terrain}=scene.terrain;
               const context=teammate.id+':'+direction;
@@ -95,12 +100,29 @@ public sealed class ScriptLibrary
               if(reviewed?.context===context&&reviewed.risk===risk
                 &&Math.abs(terrain.origin.x-reviewed.x)<radius&&Math.abs(terrain.origin.y-reviewed.y)<radius
                 &&terrain.tick-reviewed.tick<60)return;
+              const {player}=scene;
+              const foot=terrain.player_bounds;
+              const ahead=foot?terrain.rows.slice(foot.bottom-terrain.origin.y-2,foot.bottom-terrain.origin.y+4)
+                .map(row=>direction>0?row.slice(foot.right-terrain.origin.x+1):row.slice(0,foot.left-terrain.origin.x).split('').reverse().join('')):[];
+              const entry={ahead,ground:player.on_ground,vx:player.velocity?.x*direction,vy:player.velocity?.y,
+                leader_vx:teammate.vx*direction,leader_dy:teammate.dy};
+              const samples=[];
+              if(replay){samples.push(replay);replay=null;}
+              if(walking&&walking.context===context&&walking.leader.trace_revision===teammate.trace_revision&&player.pos){
+                const frames=terrain.tick-walking.tick;
+                if(frames>0&&frames<=120)samples.push({entry:walking.entry,
+                  ...measure(walking.leader,teammate,player.pos.x-walking.pos.x,player.pos.y-walking.pos.y,frames),
+                  hp_change:player.hp-walking.hp});
+              }
+              walking=player.pos?{context,tick:terrain.tick,leader:teammate,entry,pos:player.pos,hp:player.hp}:null;
+              const variant=m=>[m.hash,m.motion.args];
               const decision=tool('jev_judge',{channel:'follow_motion',context,
                 state:{instruction,teammate,player:scene.player,terrain,fall:scene.fall_forecast,
+                  _travel:{entry,samples,variants:Object.fromEntries(Object.entries(options).map(([id,m])=>[id,variant(m)]))},
                   last_use:Object.fromEntries(Object.keys(options).filter(k=>outcomes[k]).map(k=>[k,outcomes[k]])),
                   threats:scene.targets.map(t=>({x:t.x,y:t.y,damage:t.contact_damage})),projectiles:scene.projectiles},
                 questions:{movement:{type:'choice',criteria,
-                  instructions:'Prefer a demonstrated move if it helps close the gap faster or more safely, or the player requests practice and conditions are safe. Compare terrain, obstacles, hazards and measured dx/dy in pixels (right/down positive). Compare average pixels per frame and exit velocity against current travel. Check last_use for observed results in this trip. Positive progress_px means moving closer to the leader’s starting position, while gap_after_px includes leader movement. Consider lost speed or damage before repeating in similar terrain. Avoid unnecessary maneuvers on clear ground.'}}});
+                  instructions:'Prefer a demonstrated move if it helps close the gap faster or more safely, or the player requests practice and conditions are safe. Compare hazards and experience from similar trips with ordinary follow. Entry vx is toward leader, ahead rows face forward from body to below feet. Compare progress_px per frame toward the initial target and gap reduction per frame including leader movement. Account for different starting speeds, leader velocity, terrain and damage. Samples are observations, not guarantees. Check last_use on this trip. Avoid unnecessary maneuvers on clear ground.'}}});
               if(decision.status!=='ready'||decision.request_id===lastMove)return;
               lastMove=decision.request_id;
               const choice=decision.result?.answers?.movement?.choice;
@@ -110,6 +132,7 @@ public sealed class ScriptLibrary
               const before=tool('get_state',{fields:['teammate','player']});
               if(before.teammate?.id!==teammate.id||before.teammate.within_follow_range
                   ||Math.sign(before.teammate.dx)!==direction||before.player.dead)return;
+              walking=null;
               const {act,value}=skill(m.name,m.revision,m.motion.args,m.name,m.hash);
               const dx=act?.motion_delta?.dx??0;
               const applied=act?.outcome==='done'&&Math.sign(dx)===direction&&value?.ok!==false&&value?.done!==false&&!value?.error;
@@ -117,13 +140,13 @@ public sealed class ScriptLibrary
               else if(!applied)moves[moves.indexOf(m)]=null;
               else {
                 const after=tool('get_state',{fields:['teammate','player']});
-                const gap=t=>Math.hypot(t.dx,t.dy??0);
                 const start=before.teammate,dy=act.motion_delta.dy;
                 outcomes[choice]={dx,dy,frames:act.frames,entry_velocity:act.motion_delta.entry_velocity,
                   exit_velocity:act.player?.vel,apex:act.observation?.apex,
-                  gap_before_px:Math.round(gap(start)),gap_after_px:after.teammate?.id===start.id?Math.round(gap(after.teammate)):null,
-                  progress_px:Math.round(gap(start)-Math.hypot(start.dx-dx,(start.dy??0)-dy)),
+                  ...measure(start,after.teammate,dx,dy,act.frames),
                   hp_change:after.player.hp-before.player.hp};
+                if(after.teammate?.id===start.id&&after.teammate.trace_revision===start.trace_revision&&!after.player.dead)
+                  replay={variant:variant(m),entry,...outcomes[choice]};
               }
               print({decision:'follow_motion',request:lastMove,skill:m.name,dx,applied,
                 measured:applied?outcomes[choice]:null,
@@ -136,12 +159,12 @@ public sealed class ScriptLibrary
               const destination=event.execution?.args;
               const keepFollowing={handled:true};
               if(event.execution?.tool!=='nav_to'||!destination?.follow_teammate){
-                lastRun=tried=null;
+                lastRun=tried=walking=null;
                 return keepFollowing;
               }
               const movement=trackSkill?tool('combat_assess',{radius:8,fields:['follow_travel']}).follow_travel:null;
               const teammate=trackSkill?movement?.teammate:tool('get_state',{fields:['teammate']}).teammate;
-              if(!teammate||teammate.within_follow_range){lastRun=tried=reviewed=null;return keepFollowing;}
+              if(!teammate||teammate.within_follow_range){lastRun=tried=reviewed=walking=null;return keepFollowing;}
               const direction=Math.sign(teammate.dx);
               if(!trackSkill){considerMove(teammate,direction);return keepFollowing;}
               const rails=movement.rail_boost_targets?.filter(r=>r.direction===direction)??[];
@@ -149,6 +172,7 @@ public sealed class ScriptLibrary
               const rail=first&&rails.filter(candidate=>sameRun(first,candidate)).at(-1);
               lastRun=rail??null;
               if(!rail){tried=null;considerMove(teammate,direction);return keepFollowing;}
+              walking=null;
               const context=[teammate.id,rail.y,rail.run_start_x,rail.run_end_x,direction,trackSkill.name,trackSkill.revision].join(':');
               if(context===tried)return keepFollowing;
               const {x,y}=rail;
@@ -2527,6 +2551,65 @@ public sealed class ScriptLibrary
             }
         }
         return index;
+    }
+
+    internal void FollowExperience(JsonObject state)
+    {
+        if (state["_travel"] is not JsonObject travel) return;
+        state.Remove("_travel");
+        static string Key(JsonNode variant) => variant == null ? "follow" :
+            Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                System.Text.Encoding.UTF8.GetBytes(variant.ToJsonString())));
+        static double Number(JsonNode n) => n?.GetValue<double>() ?? 0;
+        var entry = travel["entry"];
+        double Distance(JsonNode sample)
+        {
+            var prior = sample["entry"];
+            var tiles = string.Concat(entry["ahead"].AsArray().Select(r => r.ToString()));
+            var other = string.Concat(prior["ahead"].AsArray().Select(r => r.ToString()));
+            return (JsonNode.DeepEquals(entry["ground"], prior["ground"]) ? 0 : 1)
+                + Math.Abs(Number(entry["vx"]) - Number(prior["vx"]))
+                + Math.Abs(Number(entry["vy"]) - Number(prior["vy"]))
+                + Math.Abs(Number(entry["leader_vx"]) - Number(prior["leader_vx"]))
+                + Math.Abs(Number(entry["leader_dy"]) - Number(prior["leader_dy"])) / 16
+                + tiles.Zip(other).Count(p => p.First != p.Second) / (double)Math.Max(1, tiles.Length);
+        }
+        var path = Path.Combine(directory, "experience", "follow.json");
+        lock (gate)
+        {
+            var history = File.Exists(path) ? JsonNode.Parse(File.ReadAllText(path)).AsArray() : new JsonArray();
+            var samples = travel["samples"].AsArray();
+            foreach (var sample in samples)
+            {
+                var key = Key(sample["variant"]);
+                var row = new JsonObject { ["key"] = key };
+                foreach (string field in new[] { "entry", "frames", "progress_px", "gap_before_px", "gap_after_px", "hp_change" })
+                    row[field] = sample[field]?.DeepClone();
+                history.Add(row);
+                var oldest = history.Reverse().Where(r => r["key"].ToString() == key).Skip(32).FirstOrDefault();
+                if (oldest != null) history.Remove(oldest);
+                if (history.Count > 256) history.RemoveAt(0);
+            }
+            if (samples.Count > 0)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                File.WriteAllText(path + ".tmp", history.ToJsonString());
+                File.Move(path + ".tmp", path, true);
+            }
+            var experience = new JsonObject();
+            var variants = travel["variants"].AsObject();
+            variants["follow"] = null;
+            foreach (var (id, variant) in variants)
+            {
+                var key = Key(variant);
+                var best = history.Reverse().Where(r => r["key"].ToString() == key).MinBy(Distance);
+                if (best == null) continue;
+                var copy = best.DeepClone().AsObject();
+                copy.Remove("key");
+                experience[id] = copy;
+            }
+            state["experience"] = experience;
+        }
     }
 
     internal JsonArray LearnedFollowSkills()

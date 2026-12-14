@@ -220,6 +220,21 @@ static class ControlTests
             const string code = "if(tool('get_state',{fields:['player']}).player.on_ground===false)return {done:false};tool('act',{steps:[{keys:[input.key],until:{frames:10}}]});return {ok:true};";
             var library = new ScriptLibrary(directory.FullName);
             library.Save("slide", code, 0, usage: "close a gap");
+            var scene = JsonNode.Parse("""
+                {"_travel":{"entry":{"vx":2,"ahead":[".."]},"variants":{"move_0":["a",{"dir":1}]},
+                  "samples":[{"entry":{"vx":2,"ahead":[".."]},"frames":50,"progress_px":82},
+                    {"entry":{"vx":2,"ahead":[".."]},"variant":["a",{"dir":1}],"frames":50,"progress_px":125},
+                    {"entry":{"vx":0,"ahead":["##"]},"variant":["a",{"dir":1}],"frames":50,"progress_px":10}]}}
+                """).AsObject();
+            library.FollowExperience(scene);
+            var next = JsonNode.Parse("""
+                {"_travel":{"entry":{"vx":2,"ahead":[".."]},"variants":{"move_1":["a",{"dir":1}],
+                   "move_0":["a",{"dir":-1}],"move_2":["b",{"dir":1}]},"samples":[]}}
+                """).AsObject();
+            new ScriptLibrary(directory.FullName).FollowExperience(next);
+            Check(next["_travel"] == null && next["experience"]["follow"]["progress_px"].GetValue<int>() == 82
+                && next["experience"]["move_1"]["progress_px"].GetValue<int>() == 125
+                && next["experience"].AsObject().Count == 2, "follow experience mixed terrain, variant or skill version");
             string hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(code)));
             void Learn(int dx) => library.RecordCalls(new JsonArray(new JsonObject
             {
