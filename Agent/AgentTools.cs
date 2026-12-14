@@ -4098,7 +4098,11 @@ public static partial class AgentTools
                             ["status"] = report["ok"]?.GetValue<bool>() == true ? "returned" : "interrupted",
                             ["elapsed_ms"] = report["elapsed_ms"].DeepClone(), ["tool_calls"] = report["tool_calls"].DeepClone(),
                             ["result"] = new JsonObject { ["error"] = report["error"]?.DeepClone() } };
-                        if (motionHash.Length > 0) record["motion_replay"] = true;
+                        if (motionHash.Length > 0)
+                        {
+                            record["motion_replay"] = true;
+                            record["motion_attempted"] = report["tool_counts"]?["act"] != null;
+                        }
                         if (report["rail_boost_evidence"] is JsonObject evidence)
                             record["rail_boost_evidence"] = evidence.DeepClone();
                         if (report["value"] is JsonObject returned)

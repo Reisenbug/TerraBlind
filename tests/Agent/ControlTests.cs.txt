@@ -202,7 +202,7 @@ static class ControlTests
         var directory = System.IO.Directory.CreateTempSubdirectory("tb-follow-evidence-");
         try
         {
-            const string code = "tool('act',{steps:[{keys:[input.key],until:{frames:10}}]});return {ok:true};";
+            const string code = "if(tool('get_state',{fields:['player']}).player.on_ground===false)return {done:false};tool('act',{steps:[{keys:[input.key],until:{frames:10}}]});return {ok:true};";
             var library = new ScriptLibrary(directory.FullName);
             library.Save("slide", code, 0, usage: "close a gap");
             string hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(code)));
@@ -229,7 +229,9 @@ static class ControlTests
                             await scope.Dispatch(tick, token);
                             if (!success) await scope.Dispatch(tick, token);
                             return """{"done":true}""";
-                        case "get_state": return """{"player":{"dead":false},"teammate":{"dx":400,"id":1}}""";
+                        case "get_state": return receipt == null
+                            ? """{"player":{"dead":false,"on_ground":false},"teammate":{"dx":400,"id":1}}"""
+                            : """{"player":{"dead":false},"teammate":{"dx":400,"id":1}}""";
                         case "combat_assess": return """{"player":{"hp":100},"terrain":{"trap_tiles":[],"contact_damage_tiles":[],"unstable_tiles":[]},"targets":[],"projectiles":[]}""";
                         case "jev_judge":
                             requests++;
@@ -242,7 +244,7 @@ static class ControlTests
                     }
                 }, _ => Task.CompletedTask, default, programs: current.Callable(),
                     onResult: result => current.RecordCalls(result["skill_calls"].AsArray(), "follow"));
-                Check(report["ok"].GetValue<bool>() && uses == 1 && requests == 1, "follow skill dispatch failed: " + report);
+                Check(report["ok"].GetValue<bool>() && uses == (receipt == null ? 0 : 1) && requests == 1, "follow skill dispatch failed: " + report);
                 var reload = new ScriptLibrary(directory.FullName);
                 var expected = success ? new[] { 34, -20 } : new[] { -20 };
                 Check(reload.LearnedFollowSkills().Select(s => s["motion"]["dx"].GetValue<int>()).SequenceEqual(expected)
@@ -251,6 +253,7 @@ static class ControlTests
             }
             Learn(22);
             for (int i = 0; i < 2; i++) await Follow("""{"outcome":"done","motion_delta":{"dx":34,"dy":0}}""", true);
+            await Follow(null, true);
             await Follow("""{"outcome":"done","motion_delta":{"dx":-3,"dy":0}}""", false);
             Learn(22);
             await Follow("""{"outcome":"done"}""", false);

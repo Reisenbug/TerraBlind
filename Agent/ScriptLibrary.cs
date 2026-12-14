@@ -89,7 +89,7 @@ public sealed class ScriptLibrary
               const radius=8,scene=tool('combat_assess',{radius,terrain_radius:radius});
               const {near_body_tiles,...terrain}=scene.terrain;
               const context=teammate.id+':'+direction;
-              const risk=[scene.targets.length,scene.projectiles.length,scene.player.hp,
+              const risk=[scene.targets.length,scene.projectiles.length,scene.player.hp,scene.player.on_ground,
                 terrain.trap_tiles.length,terrain.contact_damage_tiles.length,terrain.unstable_tiles.length].join(':');
               if(reviewed?.context===context&&reviewed.risk===risk
                 &&Math.abs(terrain.origin.x-reviewed.x)<radius&&Math.abs(terrain.origin.y-reviewed.y)<radius
@@ -111,7 +111,8 @@ public sealed class ScriptLibrary
               const {act,value}=skill(m.name,m.revision,m.motion.args,m.name,m.hash);
               const dx=act?.motion_delta?.dx??0;
               const applied=act?.outcome==='done'&&Math.sign(dx)===direction&&value?.ok!==false&&value?.done!==false&&!value?.error;
-              if(!applied)moves[moves.indexOf(m)]=null;
+              if(!act)reviewed={context,risk,...terrain.origin,tick:terrain.tick};
+              else if(!applied)moves[moves.indexOf(m)]=null;
               print({decision:'follow_motion',request:lastMove,skill:m.name,dx,applied,
                 outcome:act?.outcome??act?.error??value?.error??'not_started'});
             };
@@ -2588,10 +2589,15 @@ public sealed class ScriptLibrary
                     var recent = version["recent"].AsArray();
                     bool replay = call["motion_replay"] != null;
                     bool success = SuccessfulCall(call.AsObject());
-                    if (call["motion"] != null || replay || !success || version["motions"] == null && recent.LastOrDefault()?["motion"] != null)
+                    bool skipped = replay && status == "returned" && call["motion_attempted"]?.GetValue<bool>() != true
+                        && call["motion"] == null && call["last_failure"] == null && call["result"]?["error"] == null;
+                    if (skipped) sample["motion_skipped"] = true;
+                    if (version["motions"] == null && recent.LastOrDefault()?["motion"] != null)
+                        version["motions"] = RecentMotions(recent);
+                    if (!skipped && (call["motion"] != null || replay || !success))
                     {
-                        var moves = version["motions"]?.AsArray() ?? RecentMotions(recent);
-                        var args = call["motion"]?["args"] ?? (replay || !success ? call["input"] : null);
+                        var moves = version["motions"]?.AsArray() ?? new JsonArray();
+                        var args = call["motion"]?["args"] ?? call["input"];
                         var previous = moves.FirstOrDefault(m => JsonNode.DeepEquals(m["args"], args));
                         if (args == null && !success) moves.Clear();
                         if (previous != null) moves.Remove(previous);

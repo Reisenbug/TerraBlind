@@ -802,6 +802,10 @@ public static class AgentScript
                     inTool = true;
                     (reactions.Handling ? handlerProgress : progress)?.StartCall(name, args);
                     reactions.MeasuringMotion = movementOnly && name == "act";
+                    if (reactions.MeasuringMotion)
+                        foreach (var call in skillCalls.Where(c => c["status"]?.ToString() == "running"
+                            && c["reaction"].GetValue<bool>() == handling && c["motion_replay"] != null))
+                            call["motion_attempted"] = true;
                     string result = reactions.Await(execute(name, args, budget.Token));
                     (reactions.Handling ? handlerProgress : progress)?.Record(name, args, result);
                     inTool = false;
