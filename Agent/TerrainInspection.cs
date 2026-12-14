@@ -374,12 +374,13 @@ public static class TerrainInspection
 
     public static JsonObject Read(int radius) => Read(radius, Main.LocalPlayer);
 
-    internal static JsonObject Read(int radius, Player player)
+    internal static JsonObject Read(int radius, Player player, int reachX = 0)
     {
         if (radius is < 2 or > 12) throw new ArgumentException("radius须2..12格。");
         int cx = (int)player.Center.X / 16, cy = (int)player.Center.Y / 16;
-        int left = Math.Max(1, cx - radius), top = Math.Max(1, cy - radius);
-        int right = Math.Min(Main.maxTilesX - 2, cx + radius), bottom = Math.Min(Main.maxTilesY - 2, cy + radius);
+        reachX = Math.Clamp(reachX, -60, 60);
+        int left = Math.Max(1, cx + Math.Min(-radius, reachX)), top = Math.Max(1, cy - radius);
+        int right = Math.Min(Main.maxTilesX - 2, cx + Math.Max(radius, reachX)), bottom = Math.Min(Main.maxTilesY - 2, cy + radius);
         int bodyLeft = (int)Math.Floor(player.position.X / 16), bodyTop = (int)Math.Floor(player.position.Y / 16);
         int bodyRight = (int)Math.Floor((player.position.X + player.width - 1) / 16);
         int bodyBottom = (int)Math.Floor((player.position.Y + player.height - 1) / 16);

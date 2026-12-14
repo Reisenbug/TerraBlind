@@ -3895,7 +3895,7 @@ public static partial class AgentTools
                     if (Bool(args, "passing_chests")) scene["passing_chests"] = PassingChestCandidates(Main.LocalPlayer, sceneRadius);
                     if (args["terrain_radius"] != null)
                     {
-                        scene["terrain"] = TerrainInspection.Read(Int(args, "terrain_radius"));
+                        scene["terrain"] = TerrainInspection.Read(Int(args, "terrain_radius"), Main.LocalPlayer, Int(args, "terrain_reach_x", 0));
                         if (HostedBot.IsActor) scene["teammate"] = TeammateState();
                     }
                     if (Bool(args, "forecast"))

@@ -93,7 +93,8 @@ public sealed class ScriptLibrary
                 criteria[id]=m.name+' '+m.usage+' '+JSON.stringify(m.motion);
               }
               if(!Object.keys(options).length){walking=null;return;}
-              const radius=8,scene=tool('combat_assess',{radius,terrain_radius:radius,movement_loadout:true});
+              const radius=8,reach=Math.ceil(Math.max(...Object.values(options).map(m=>Math.abs(m.motion.dx)))/16)+1;
+              const scene=tool('combat_assess',{radius,terrain_radius:radius,terrain_reach_x:direction*reach,movement_loadout:true});
               if('teammate' in scene){
                 if(scene.teammate?.id!==teammate.id||scene.teammate.within_follow_range||Math.sign(scene.teammate.dx)!==direction){
                   walking=null;return;
@@ -110,7 +111,7 @@ public sealed class ScriptLibrary
               const {player}=scene;
               const foot=terrain.player_bounds;
               const ahead=foot?terrain.rows.slice(foot.bottom-terrain.origin.y-2,foot.bottom-terrain.origin.y+4)
-                .map(row=>direction>0?row.slice(foot.right-terrain.origin.x+1):row.slice(0,foot.left-terrain.origin.x).split('').reverse().join('')):[];
+                .map(row=>(direction>0?row.slice(foot.right-terrain.origin.x+1):row.slice(0,foot.left-terrain.origin.x).split('').reverse().join('')).slice(0,radius)):[];
               const describe=(p,t,v)=>({ahead,ground:p.on_ground,vx:v?.x*direction,vy:v?.y,
                 leader_vx:t.vx*direction,leader_dy:t.dy,gap_px:Math.round(gap(t))});
               const entry=describe(player,teammate,player.velocity);
@@ -143,7 +144,7 @@ public sealed class ScriptLibrary
                 const leader=teammate.dx+teammate.vx*motion.frames;
                 return [id,{move_gap_x_px:Math.round(leader-motion.dx),
                   follow_gap_x_px:Math.round(leader-player.velocity.x*motion.frames),
-                  beyond_map:Math.abs(motion.dx)>radius*16}];
+                  beyond_map:Math.abs(motion.dx)>Math.min(60,Math.max(radius,reach))*16}];
               }));
               const decision=tool('jev_judge',{channel:'follow_motion',context,
                 state:{instruction,teammate,player:scene.player,terrain,fall:scene.fall_forecast,experience,current_route:currentRoute,
