@@ -6407,15 +6407,18 @@ public static partial class AgentTools
         return WorldGen.InWorld(x, y) ? (x, y) : null;
     }
 
-    internal static bool TryFollowStride(Player player, out VanillaKeys keys, out Microsoft.Xna.Framework.Vector2 destination)
+    internal static bool TryFollowStride(Player player, out VanillaKeys keys, out Microsoft.Xna.Framework.Vector2 destination, bool reachedWaypoint = false)
     {
         keys = VanillaKeys.None;
         destination = new Microsoft.Xna.Framework.Vector2(player.position.X, player.position.Y);
         if (!FollowingHuman || ExplorationOpportunities.TakingDetour || trailPlayer is not { active: true, dead: false } leader || player == leader
-            || FollowTarget() is not { } live || !Reach.CanInteract(player, live.X, live.Y)) return false;
+            || FollowTarget() is not { } live) return false;
+        bool nearby = Reach.CanInteract(player, live.X, live.Y);
+        if (!nearby && !reachedWaypoint) return false;
+        if (!nearby) destination.Y = leader.Bottom.Y - player.height;
         float dx = leader.Center.X - player.Center.X;
         int input = (leader.controlRight ? 1 : 0) - (leader.controlLeft ? 1 : 0);
-        if (input * dx <= 0 || input * leader.velocity.X <= 0) return false;
+        if ((nearby || input != 0) && (input * dx <= 0 || input * leader.velocity.X <= 0)) return false;
         destination.X += dx;
         return VanillaContactRegion.TryWalk(player, destination, out keys)
             && Control.BoundsAllowed(ControlBehavior.Navigation, Math.Min(player.position.X, destination.X) / 16,

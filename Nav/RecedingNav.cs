@@ -909,7 +909,7 @@ namespace TerraBlind
                 // 拿 CanPlace 判就会在够不着的地方报"到了",人站定却开不了箱。
                 if (p.velocity.Y == 0f && CanReachGoal(p))
                 {
-                    if (AgentTools.TryFollowStride(p, out var stride, out var target)
+                    if (AgentTools.TryFollowStride(p, out var stride, out var target, reachedWaypoint: true)
                         && (hazards == null || NavigationHazards.EdgeSafe(hazards.Nearby, p.position, target, null, null)))
                     {
                         if (!StateSpacePlanner.ExecRunning)
