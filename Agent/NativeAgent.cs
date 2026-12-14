@@ -2045,11 +2045,6 @@ public class NativeAgent : ModSystem
                     {
                         ["instruction"] = goal, ["skills"] = movementSkills
                     }.ToJsonString() + ");";
-                var savedSkills = Directory.EnumerateFiles(skillsDirectory, "*.json")
-                    .Select(Path.GetFileNameWithoutExtension).OrderBy(name => name, StringComparer.Ordinal).ToArray();
-                if (savedSkills.Length > 0)
-                    system += "\nSaved player skills: " + string.Join(", ", savedSkills)
-                        + ". Read a relevant skill with script_program get to check its parameters before using it.";
             }
         }
         var entrySchemas = AgentScript.EntryTools(_schemas);
@@ -2111,10 +2106,12 @@ public class NativeAgent : ModSystem
                     }, ct))
                         await Task.Delay(100, ct);
                 }
+                var savedSkills = new ScriptLibrary(Path.Combine(cwd, "programs")).SavedIndex();
                 string input = goal + (race != null
                     ? "\nDecision 可能并行启动第一步。执行前检查后台动作；若已有符合目标的动作，保留其句柄。持续行为可用 task_policy 补充；有明确后续步骤时登记 DAG 并用 action_queue 续接。"
                     : "") + (goalOptions?["resume_previous"]?.GetValue<bool>() == true
                     ? "\n已重新进入存档。先用当前游戏状态核对以前的进度，按实际缺口继续原目标。" : "")
+                    + (savedSkills.Count == 0 ? "" : "\n已保存技能索引（作者说明仅作参考，调用次数不代表成功）。按需用 script_program get 核对参数和实测记录：" + savedSkills.ToJsonString(AgentTools.ModelJson))
                     + "\n现状：" + state;
                 while (true)
                 {

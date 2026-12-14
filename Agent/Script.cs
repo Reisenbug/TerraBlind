@@ -462,6 +462,8 @@ public static class AgentScript
         var programs = tools.First(t => t["function"]?["name"]?.ToString() == "script_program")["function"];
         programs["parameters"]["properties"]["operation"]["enum"].AsArray().Add("example");
         programs["parameters"]["properties"]["operation"]["enum"].AsArray().Add("restore");
+        programs["parameters"]["properties"]["usage"] = new JsonObject { ["type"] = "string", ["maxLength"] = 160,
+            ["description"] = "save/patch时写一句适用场景、input参数和效果核验方式，供后续任务发现。改源码时重新填写，省略会清除旧说明。" };
         programs["parameters"]["properties"]["revision"] = new JsonObject { ["type"] = "integer", ["minimum"] = 0,
             ["description"] = "get读取指定版本，省略则读当前版。restore指定要恢复的已保存版本（>=1）。" };
         programs["description"] = programs["description"].ToString()

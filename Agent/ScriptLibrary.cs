@@ -2358,7 +2358,7 @@ public sealed class ScriptLibrary
             var source = GetRevision(name, revision);
             if (source["found"]?.GetValue<bool>() != true)
                 return new JsonObject { ["error"] = "program_revision_not_found", ["name"] = name, ["revision"] = revision };
-            var result = Save(name, source["code"].GetValue<string>(), expectedRevision, revision);
+            var result = Save(name, source["code"].GetValue<string>(), expectedRevision, revision, source["usage"]?.ToString());
             result.Remove("code");
             return result;
         }
@@ -2402,6 +2402,35 @@ public sealed class ScriptLibrary
                         program["builtin_code"] = Example(name)["code"].DeepClone();
                     return (JsonNode)program;
                 }).ToArray());
+    }
+
+    internal JsonArray SavedIndex()
+    {
+        var index = new JsonArray();
+        lock (gate)
+        {
+            if (!Directory.Exists(directory)) return index;
+            foreach (string file in Directory.EnumerateFiles(directory, "*.json").OrderBy(path => path, StringComparer.Ordinal))
+            {
+                var entry = Get(Path.GetFileNameWithoutExtension(file));
+                var row = new JsonObject { ["name"] = entry["name"].DeepClone(), ["revision"] = entry["revision"].DeepClone() };
+                if (entry["usage"] != null) row["usage"] = entry["usage"].DeepClone();
+                if (entry["runtime"] is JsonArray history)
+                {
+                    string hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                        System.Text.Encoding.UTF8.GetBytes(entry["code"].ToString())));
+                    var stats = history.FirstOrDefault(v => JsonNode.DeepEquals(v["revision"], entry["revision"])
+                        && v["source_sha256"]?.ToString() == hash);
+                    if (stats != null)
+                    {
+                        row["calls"] = stats["calls"]?.DeepClone();
+                        row["tool_failures"] = stats["calls_with_tool_failure"]?.DeepClone();
+                    }
+                }
+                index.Add(row);
+            }
+        }
+        return index;
     }
 
     internal JsonArray LearnedFollowSkills()
@@ -2482,8 +2511,9 @@ public sealed class ScriptLibrary
         }
     }
 
-    public JsonObject Save(string name, string code, int expectedRevision, int? restoredFromRevision = null)
+    public JsonObject Save(string name, string code, int expectedRevision, int? restoredFromRevision = null, string usage = null)
     {
+        if (usage?.Length > 160) throw new ArgumentException("usage must be at most 160 characters.");
         if (string.IsNullOrWhiteSpace(code) || code.Length > 16000)
             throw new ArgumentException("code必须是1..16000字符的JavaScript函数体。");
         lock (gate)
@@ -2495,6 +2525,12 @@ public sealed class ScriptLibrary
                     ["expected_revision"] = expectedRevision, ["revision"] = revision };
             if (previous["template"]?.GetValue<bool>() != true && previous["code"]?.ToString() == code)
             {
+                if (usage != null && usage != previous["usage"]?.ToString())
+                {
+                    if (string.IsNullOrWhiteSpace(usage)) previous.Remove("usage");
+                    else previous["usage"] = usage;
+                    WriteProgram(FilePath(name), previous);
+                }
                 previous["unchanged"] = true;
                 return previous;
             }
@@ -2518,9 +2554,10 @@ public sealed class ScriptLibrary
                     ["detail"] = error.Message, ["hint"] = "使用同步JavaScript函数体和tool()；不支持顶层await。原版本未修改。" };
             }
             var saved = new JsonObject { ["name"] = name, ["found"] = true, ["revision"] = revision + 1, ["code"] = code };
+            if (!string.IsNullOrWhiteSpace(usage)) saved["usage"] = usage;
             if (restoredFromRevision is int restored) saved["restored_from_revision"] = restored;
             Directory.CreateDirectory(directory);
-            string path = FilePath(name), temporary = path + ".tmp";
+            string path = FilePath(name);
             if (File.Exists(path))
             {
                 string archive = RevisionPath(name, revision);
@@ -2531,13 +2568,18 @@ public sealed class ScriptLibrary
                     File.Move(archive + ".tmp", archive);
                 }
             }
-            File.WriteAllText(temporary, saved.ToJsonString());
-            File.Move(temporary, path, true);
+            WriteProgram(path, saved);
             return saved;
         }
     }
 
-    public JsonObject Patch(string name, string oldText, string newText, int expectedRevision)
+    static void WriteProgram(string path, JsonObject program)
+    {
+        File.WriteAllText(path + ".tmp", program.ToJsonString());
+        File.Move(path + ".tmp", path, true);
+    }
+
+    public JsonObject Patch(string name, string oldText, string newText, int expectedRevision, string usage = null)
     {
         if (string.IsNullOrEmpty(oldText) || newText == null) throw new ArgumentException("patch需要非空old_text和new_text。");
         lock (gate)
@@ -2550,7 +2592,7 @@ public sealed class ScriptLibrary
             int start = code?.IndexOf(oldText, StringComparison.Ordinal) ?? -1;
             if (start < 0 || code.IndexOf(oldText, start + 1, StringComparison.Ordinal) >= 0)
                 return new JsonObject { ["error"] = "program_patch_not_unique", ["name"] = name, ["revision"] = revision };
-            return Save(name, code[..start] + newText + code[(start + oldText.Length)..], expectedRevision);
+            return Save(name, code[..start] + newText + code[(start + oldText.Length)..], expectedRevision, usage: usage);
         }
     }
 }
