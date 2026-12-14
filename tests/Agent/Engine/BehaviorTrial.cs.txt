@@ -10870,11 +10870,27 @@ public sealed partial class BehaviorTrial : ModSystem
                 p.fallStart = p.fallStart2 = (int)p.position.Y / 16;
                 return Owned(p);
             });
-            if (learning == "goal")
+            if (learning is "goal" or "expedition" or "forage")
             {
-                string prompt = $"/goal --tokens 400000 打开坐标 ({chestX},{chestY}) 的箱子，拿走里面的物品。";
+                string prompt = learning switch
+                {
+                    "expedition" => $"/goal --tokens 800000 永久生命升到至少120，取空 ({chestX},{chestY}) 的箱子并装备里面的云朵瓶，最后回到起点 ({goalX},{goalY}) 五格以内。顺序自定。",
+                    "forage" => "/goal --tokens 800000 在地下丛林探索，永久生命升到至少160，背包里同时带着至少3个丛林孢子。自己找路线，尽快完成。",
+                    _ => $"/goal --tokens 400000 打开坐标 ({chestX},{chestY}) 的箱子，拿走里面的物品。"
+                };
                 await OnMain(() =>
                 {
+                    if (learning != "goal")
+                    {
+                        var player = Main.LocalPlayer;
+                        player.inventory[1].SetDefaults(ItemID.CopperShortsword);
+                        player.inventory[1].stack = 1;
+                        player.inventory[2].SetDefaults(ItemID.CopperAxe);
+                        player.inventory[3].SetDefaults(ItemID.Wood);
+                        player.inventory[3].stack = 9999;
+                        if (learning == "expedition" && lootType != ItemID.CloudinaBottle)
+                            throw new Exception("comparison chest lacks the expected accessory");
+                    }
                     Config.I.AgentUseCodex = true;
                     if (Environment.GetEnvironmentVariable("TB_LEARN_ROUTE_MODEL") is { Length: > 0 } model)
                         Config.I.AgentCodexModel = model;
@@ -10892,11 +10908,21 @@ public sealed partial class BehaviorTrial : ModSystem
                         {
                             var p = Main.LocalPlayer;
                             var chest = Main.chest.FirstOrDefault(c => c != null && c.x == chestX && c.y == chestY);
-                            return (p.dead, delta: Owned(p) - before, taken: chest != null &&
+                            float distance = Vector2.Distance(p.Center / 16f, new Vector2(goalX + .5f, goalY + .5f));
+                            return (p.dead, hp: 100 + p.ConsumedLifeCrystals * 20, spores: p.CountItem(ItemID.JungleSpores),
+                                equipped: p.armor.Skip(3).Take(5).Any(item => item.type == ItemID.CloudinaBottle),
+                                empty: chest != null && chest.item.All(item => item.IsAir), distance,
+                                delta: Owned(p) - before, taken: chest != null &&
                                 !chest.item.Any(item => !item.IsAir && item.type == lootType), status: NativeAgent.Status);
                         });
-                        Console.WriteLine($"ROUTE_GOAL_STATE second={i+1} status={sample.status} delta={sample.delta} taken={sample.taken}");
-                        if (sample.status == "complete" && sample.delta > 0 && sample.taken) return;
+                        Console.WriteLine($"ROUTE_GOAL_STATE second={i+1} status={sample.status} delta={sample.delta} taken={sample.taken} empty={sample.empty} hp={sample.hp} spores={sample.spores} equipped={sample.equipped} distance={sample.distance:F2} dead={sample.dead}");
+                        bool verified = learning switch
+                        {
+                            "expedition" => sample.hp >= 120 && sample.empty && sample.equipped && sample.distance <= 5,
+                            "forage" => sample.hp >= 160 && sample.spores >= 3,
+                            _ => sample.delta > 0 && sample.taken
+                        };
+                        if (!sample.dead && sample.status == "complete" && verified) return;
                         if (sample.dead || sample.status is "complete" or "failed" or "budgetLimited" or "needs_repair") break;
                     }
                     throw new Exception("goal did not finish with verified loot");
