@@ -832,7 +832,10 @@ namespace TerraBlind
             bool wall = cellCost.digFrames > 0;
             if (wall)
             {
+                if (cy <= ny && NavigationHazards.ReleasesFallingBlock(cx, cy - (PartialFooting(cx, cy) ? 3 : 2))) return Impassable;
                 if (!horizontal && cellCost.extraDigFrames >= DigTable.Unmineable) return Impassable;
+                if (cy < ny && NavigationHazards.ReleasesFallingBlock(cx - 1, cy - 2)
+                    && NavigationHazards.ReleasesFallingBlock(cx + 1, cy - 2)) return Impassable;
                 return cellCost.digFrames + (horizontal ? 0 : cellCost.extraDigFrames + (cy < ny ? DigUpLift : 0))
                     + MediumExtra(cx, cy);
             }

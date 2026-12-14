@@ -139,6 +139,14 @@ internal sealed class NavigationHazards
         return EdgeSafe(traps, start, end, step.Frames, step.MineTiles, step.Frames is { Count: > 0 } ? step.Frames[^1].Vx : 0);
     }
 
+    internal static bool ReleasesFallingBlock(int x, int y)
+    {
+        if (!WorldGen.InWorld(x, y, 1)) return false;
+        var above = Main.tile[x, y - 1];
+        return above.HasUnactuatedTile && TileID.Sets.Falling[above.TileType]
+            && Main.tile[x, y].HasUnactuatedTile;
+    }
+
     internal static bool EditSafe(Trap[] traps, int x, int y)
         => !traps.Any(t => t.Type != TileID.PressurePlates && Math.Abs(x - t.X) <= 1 && y >= t.Y - 1 && y <= t.Y + 1);
 

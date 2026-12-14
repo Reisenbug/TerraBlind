@@ -212,6 +212,7 @@ namespace TerraBlind
         {
             var p = Main.LocalPlayer;
             var traps = RecedingNav.HazardSnapshot;
+            if (traps is not { Length: > 0 }) return null;
             var obstacle = System.Linq.Enumerable.MinBy(traps,
                 tile => System.Math.Abs(cx - tile.X) + System.Math.Abs(cy - tile.Y));
             int direction = cx <= obstacle.X ? 1 : -1;

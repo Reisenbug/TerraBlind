@@ -10870,6 +10870,40 @@ public sealed partial class BehaviorTrial : ModSystem
                 p.fallStart = p.fallStart2 = (int)p.position.Y / 16;
                 return Owned(p);
             });
+            if (learning == "falling")
+            {
+                await OnMain(() =>
+                {
+                    var p = Main.LocalPlayer;
+                    p.position = new Vector2(60129.2f, 12950f);
+                    p.velocity = Vector2.Zero;
+                    p.fallStart = p.fallStart2 = (int)p.position.Y / 16;
+                    p.ConsumedLifeCrystals = 1;
+                    p.statLife = p.statLifeMax = p.statLifeMax2 = 120;
+                    p.inventory[1].SetDefaults(ItemID.CopperShortsword);
+                    p.inventory[2].SetDefaults(ItemID.CopperAxe);
+                    p.inventory[3].SetDefaults(ItemID.Wood);
+                    p.inventory[3].stack = 9999;
+                    p.inventory[4].SetDefaults(ItemID.WoodPlatform);
+                    p.inventory[4].stack = 108;
+                    for (int y = 787; y <= 812; y++)
+                        Console.WriteLine($"FALLING {y} " + string.Concat(Enumerable.Range(3753, 11).Select(x =>
+                        {
+                            var t = Main.tile[x, y];
+                            return !t.HasUnactuatedTile ? '.' : TileID.Sets.Falling[t.TileType] ? 'F' : Main.tileSolid[t.TileType] ? '#' : 'o';
+                        })));
+                    if (Collision.SolidCollision(p.position, p.width, p.height)) throw new Exception("invalid start");
+                    return true;
+                });
+                var ascent = Call("nav_to", new JsonObject { ["x"] = 3704, ["y"] = 677, ["mode"] = "travel" });
+                while (!ascent.IsCompleted)
+                    if (await OnMain(() => Main.LocalPlayer.dead || Main.LocalPlayer.statLife < 120))
+                        throw new Exception("damage during ascent");
+                var fallingResult = await ascent;
+                bool safe = await OnMain(() => !Main.LocalPlayer.dead && Main.LocalPlayer.statLife >= 120 && Main.LocalPlayer.Center.Y < 780 * 16);
+                if (!safe || fallingResult["done"]?.GetValue<bool>() != true) throw new Exception("unsafe ascent");
+                return;
+            }
             if (learning == "slope")
             {
                 int x = goalX - 4, y = goalY + 5;

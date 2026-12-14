@@ -931,7 +931,8 @@ namespace TerraBlind
             {
                 var (ex, ey) = StandCell(e.next.Px, e.next.Py);
                 if (AgentTools.Control.ForbiddenAt(ControlBehavior.Navigation, ex, ey)
-                    || e.digTiles?.Exists(tile => AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, tile.Item1, tile.Item2)) == true
+                    || e.digTiles?.Exists(tile => NavigationHazards.ReleasesFallingBlock(tile.Item1, tile.Item2)
+                        || AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, tile.Item1, tile.Item2)) == true
                     || e.frames?.Exists(frame => frame.Place
                         && AgentTools.Control.ForbiddenAt(ControlBehavior.Placement, frame.PlaceCx, frame.PlaceCy)) == true)
                     continue;
@@ -3938,6 +3939,7 @@ namespace TerraBlind
                     if (cost + dig.cost > MaxSegFrames || dig.tiles.Exists(t =>
                             !LavaSafety.CanMine(t.Item1, t.Item2)
                             || AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, t.Item1, t.Item2)
+                            || NavigationHazards.ReleasesFallingBlock(t.Item1, t.Item2)
                             || ctx.Hazards != null && !NavigationHazards.EditSafe(ctx.Hazards, t.Item1, t.Item2)))
                         break;
                     var end = new Vector2(dig.node.Px, dig.node.Py);
