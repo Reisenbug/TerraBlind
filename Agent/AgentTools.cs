@@ -6466,16 +6466,33 @@ public static partial class AgentTools
         finally { Interlocked.CompareExchange(ref state.Follow, null, measurements); }
     }
 
+    internal static bool CrossingOver(Player player, Player leader)
+    {
+        float dx = leader.Center.X - player.Center.X;
+        int input = (leader.controlRight ? 1 : 0) - (leader.controlLeft ? 1 : 0);
+        return input * dx < 0 && input * leader.velocity.X > 0 && leader.velocity.Y != 0
+            && (leader.Center.Y - player.Center.Y) * leader.gravDir < 0;
+    }
+
     static async Task<JsonObject> FollowTeammate(FollowMeasurements leg, CancellationToken token)
     {
+        int? nearbyRevision = null;
+        bool crossing = false;
         while (true)
         {
             var (dead, waypoint, opportunity) = await NativeAgent.OnMain(() =>
             {
                 var target = FollowTarget();
                 var player = Main.LocalPlayer;
-                var waypoint = target is { } point && (!Reach.CanInteract(player, point.X, point.Y)
-                    || TryFollowStride(player, out _, out _)) ? target : null;
+                bool nearby = target is { } point && Reach.CanInteract(player, point.X, point.Y);
+                bool passing = !nearby && nearbyRevision == trailRevision && target is { } live
+                    && Reach.CanInteract(player, live.X, (int)(player.Center.Y / 16))
+                    && CrossingOver(player, trailPlayer);
+                if (passing && !crossing)
+                    DiagLog.Write($"[follow-crossing] offset={trailPlayer.Center - player.Center} velocity={trailPlayer.velocity}");
+                crossing = passing;
+                nearbyRevision = nearby || passing ? trailRevision : null;
+                var waypoint = !passing && (!nearby || TryFollowStride(player, out _, out _)) ? target : null;
                 if (!player.dead && !leg.Active && waypoint != null)
                 {
                     leg.Active = true;
@@ -6489,7 +6506,7 @@ public static partial class AgentTools
                     leg.PeakGap = 0;
                     leg.Cart = false;
                 }
-                return (player.dead, waypoint, waypoint == null && target != null
+                return (player.dead, waypoint, waypoint == null && nearby
                     && player.velocity == Microsoft.Xna.Framework.Vector2.Zero && ExplorationOpportunities.HasPendingAction);
             }, token);
             if (dead) return new JsonObject { ["done"] = false, ["outcome"] = "interrupted_by_death" };

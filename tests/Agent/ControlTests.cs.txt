@@ -13,6 +13,7 @@ static class ControlTests
     {
         ActorStateSurvivesParallelContinuations().GetAwaiter().GetResult();
         FollowSkillEvidence().GetAwaiter().GetResult();
+        PassingLeader();
         TeammateHandoff();
         AgentTools.OpeningAction.Value = new JsonObject
         {
@@ -232,6 +233,26 @@ static class ControlTests
         Check(NativeAgent.HandOver(from, to, 15, 3) && stack.stack == 28 && to.inventory[0].stack == 9, "wrong merge");
         foreach (var item in to.inventory) item.stack = item.maxStack;
         Check(!NativeAgent.HandOver(from, to, 15, 1) && stack.stack == 28, "lost items in full bag");
+    }
+
+    static void PassingLeader()
+    {
+        var bot = new Terraria.Player();
+        var leader = new Terraria.Player { controlRight = true };
+        leader.position.X = -36;
+        leader.position.Y = -84;
+        leader.velocity.X = 2.72f;
+        leader.velocity.Y = 2.59f;
+        Check(AgentTools.CrossingOver(bot, leader), "chased the departing takeoff point");
+        leader.position.X = 1;
+        Check(!AgentTools.CrossingOver(bot, leader), "held after the leader crossed");
+        leader.position.X = -36;
+        leader.velocity.Y = 0;
+        Check(!AgentTools.CrossingOver(bot, leader), "ignored a leader on a higher ledge");
+        leader.velocity.Y = -3;
+        leader.controlRight = false;
+        leader.controlLeft = true;
+        Check(!AgentTools.CrossingOver(bot, leader), "ignored a midair reversal");
     }
 
     static async Task FollowSkillEvidence()
