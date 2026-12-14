@@ -177,7 +177,7 @@ public sealed class ScriptLibrary
               pending=null;
               const decision=retry?.decision??tool('jev_judge',{channel:'follow_motion',context,
                 state:{instruction,teammate,player:scene.player,terrain,fall:scene.fall_forecast,experience,current_route:currentRoute,
-                  horizontal_estimate:{assumes:'Leader keeps velocity. Compare move vs coasting within each pair only. Smaller absolute gap is closer. Prefer closest_launch if its terrain and entry speed fit; a mismatched example is not predictive.',comparison},
+                  horizontal_estimate:{assumes:'Leader keeps velocity. Compare move vs coasting within each pair only. Smaller absolute gap is closer. Prefer closest_launch if its terrain and entry speed fit. after_landing describes previous grounded trips, not airborne speed. You can select a move before landing: navigation continues while its guard waits for readiness. Evaluate likely landing terrain and the remaining gap.',comparison},
                   last_use:Object.fromEntries(Object.keys(options).filter(k=>outcomes[k]).map(k=>[k,outcomes[k]])),
                   threats:scene.targets.map(t=>({x:t.x,y:t.y,damage:t.contact_damage})),projectiles:scene.projectiles},
                 questions:{movement:{type:'choice',criteria,
@@ -2701,8 +2701,28 @@ public sealed class ScriptLibrary
             foreach (var (id, variant) in variants)
             {
                 var key = Key(variant);
-                var matches = history.Reverse().Where(r => r["key"].ToString() == key && Number(r["frames"]) > 0
-                    && r["entry"]?["gap_px"] != null && JsonNode.DeepEquals(entry["ground"], r["entry"]["ground"])).ToArray();
+                var trips = history.Reverse().Where(r => r["key"].ToString() == key && Number(r["frames"]) > 0
+                    && r["entry"]?["gap_px"] != null).ToArray();
+                var matches = trips.Where(r => JsonNode.DeepEquals(entry["ground"], r["entry"]["ground"])).ToArray();
+                JsonArray afterLanding = null;
+                if (variant != null && entry["ground"]?.GetValue<bool>() == false)
+                {
+                    var grounded = trips.Where(r => r["entry"]["ground"]?.GetValue<bool>() == true
+                        && r["actual_move"] != null && r["gap_before_px"] != null && r["gap_after_px"] != null
+                        && Math.Sign(Number(entry["leader_vx"])) == Math.Sign(Number(r["entry"]["leader_vx"])))
+                        .OrderBy(Distance).Take(3).ToArray();
+                    if (grounded.Length > 0)
+                    {
+                        afterLanding = new JsonArray();
+                        foreach (var r in grounded)
+                            afterLanding.Add(new JsonObject {
+                                ["ahead"] = (r["launch_ahead"] ?? r["entry"]["ahead"]).DeepClone(),
+                                ["dx"] = r["actual_move"]["dx"]?.DeepClone(), ["total_ticks"] = r["frames"].DeepClone(),
+                                ["gap_before_px"] = r["gap_before_px"].DeepClone(), ["gap_after_px"] = r["gap_after_px"].DeepClone(),
+                                ["hp_change"] = r["hp_change"]?.DeepClone()
+                            });
+                    }
+                }
                 var group = matches.Where(r => Math.Sign(Number(entry["leader_vx"])) == Math.Sign(Number(r["entry"]["leader_vx"])))
                     .GroupBy(r => Profile(Tiles(r["entry"])))
                     .OrderByDescending(g => g.Key == profile).ThenBy(g => g.Min(Distance)).FirstOrDefault();
@@ -2718,7 +2738,8 @@ public sealed class ScriptLibrary
                 };
                 if (group == null)
                 {
-                    if (terrainExample != null) experience[id] = new JsonObject { ["closest_launch_terrain"] = terrainExample };
+                    if (terrainExample != null || afterLanding != null)
+                        experience[id] = new JsonObject { ["closest_launch_terrain"] = terrainExample, ["after_landing"] = afterLanding };
                     continue;
                 }
                 var near = group.OrderBy(Distance).Take(3).ToArray();
@@ -2733,6 +2754,7 @@ public sealed class ScriptLibrary
                 experience[id] = new JsonObject
                 {
                     ["same_profile"] = group.Key == profile,
+                    ["after_landing"] = afterLanding,
                     ["samples"] = near.Length, ["ticks"] = ticks, ["nearest"] = near[0]["entry"].DeepClone(),
                     ["nearest_move"] = near[0]["actual_move"]?.DeepClone(),
                     ["closest_launch_terrain"] = terrainExample,

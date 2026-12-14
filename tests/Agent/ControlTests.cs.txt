@@ -254,6 +254,18 @@ static class ControlTests
                 """).AsObject())["move_0"];
             Check(launch["closest_launch_terrain"]["motion"]["dx"].GetValue<int>() == 22
                 && launch["nearest_move"]["dx"].GetValue<int>() == 100, "launch terrain confused with earlier pursuit context");
+            var airborne = library.FollowExperience(JsonNode.Parse("""
+                {"entry":{"ahead":["..."],"ground":false,"leader_vx":3},"variants":{"forward":["jump",{}],"reverse":["jump",{"back":true}]},
+                 "samples":[{"variant":["jump",{}],"entry":{"gap_px":120,"ground":true,"ahead":["..."],"leader_vx":2},
+                   "frames":25,"launch_ahead":["..#"],"actual_move":{"dx":80},"gap_before_px":120,"gap_after_px":140,"hp_change":-5},
+                  {"variant":["jump",{}],"entry":{"gap_px":120,"ground":true,"ahead":["..."],"leader_vx":0},
+                   "frames":25,"actual_move":{"dx":80},"gap_before_px":120,"gap_after_px":40}]}
+                """).AsObject());
+            Check(airborne["forward"]["after_landing"].AsArray().Count == 1
+                && airborne["forward"]["after_landing"][0]["gap_after_px"].GetValue<int>() == 140
+                && airborne["forward"]["after_landing"][0]["ahead"][0].ToString() == "..#"
+                && airborne["forward"]["closing"] == null && airborne["forward"]["closest_launch_terrain"] == null
+                && airborne["reverse"] == null, "grounded trips leaked into airborne motion or lost negative outcomes");
             Check(!wet["follow"]["same_profile"].GetValue<bool>() && wet["move_1"]["same_profile"].GetValue<bool>()
                 && wet["move_1"]["gain_tiles_vs_follow"] == null
                 && wet["move_1"]["approach"].GetValue<double>() == 0.1, "dry approach speed attributed to a flooded route");
