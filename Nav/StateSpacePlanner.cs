@@ -275,6 +275,7 @@ namespace TerraBlind
         public class PlanCtx
         {
             internal readonly List<PhysicsSimulator.ControlInput> SegmentBuffer = new();
+            internal List<PhysicsSimulator.ControlInput> ForwardBuffer;
             internal readonly JumpPrefix Prefix = new();
             internal NavigationHazards.Trap[] Hazards;
             internal Player GrapplePlayer;
@@ -494,7 +495,9 @@ namespace TerraBlind
                     else if (F_Dominance && Dominated(list, ng, next.Vx, next.Vy)) continue;
                     if (!coarseStates) list.RemoveAll(l => l.G >= ng - 0.01f && MathF.Abs(l.Vx) <= MathF.Abs(next.Vx) + 0.01f && MathF.Sign(l.Vx) == MathF.Sign(next.Vx) && MathF.Abs(l.Vy - next.Vy) < VxQuant);
                     list.Add(new Label { G = ng, Vx = next.Vx, Vy = next.Vy });
-                    came[next] = (cur, frames, ng, pillar, digTiles);
+                    var retained = ReferenceEquals(frames, ctx.SegmentBuffer)
+                        ? new List<PhysicsSimulator.ControlInput>(frames) : frames;
+                    came[next] = (cur, retained, ng, pillar, digTiles);
                     if (ReachesEscapeExit(next))
                     {
                         found = true;
@@ -1056,8 +1059,8 @@ namespace TerraBlind
                     }
                     if (!seg.HasValue) continue;
                     if (segSeen != null && !segSeen.Add(StandCell(seg.Value.node.Px, seg.Value.node.Py))) continue;
-                    // Only retained candidates own frames. Subsequent simulations overwrite the scratch buffer.
-                    seg = (seg.Value.node, new List<PhysicsSimulator.ControlInput>(seg.Value.frames));
+                    // Coarse A* borrows the segment until MoveNext and copies only improved paths into came.
+                    if (!ctx.Coarse) seg = (seg.Value.node, new List<PhysicsSimulator.ControlInput>(seg.Value.frames));
                     // 进展用【原始逐格】场判,不用块粗化的 Heuristic:8x8 块内部 H 是平的,块内任何移动都读成"没进展",
                     // 于是普通跳能过的矮坎也会触发挖掘。
                     if (RawProgress(ctx, cur, seg.Value.node))
@@ -1066,7 +1069,18 @@ namespace TerraBlind
                         if (!PreciseMode && platformTile >= 0 && dir == dirToGoal)
                         {
                             float cost = seg.Value.frames.Count + Heuristic(ctx, seg.Value.node, goalCx, goalFeetY, ph);
-                            if (cost < naturalCost) { naturalForward = seg; naturalCost = cost; }
+                            if (cost < naturalCost)
+                            {
+                                naturalCost = cost;
+                                naturalForward = seg;
+                                if (ctx.Coarse)
+                                {
+                                    ctx.ForwardBuffer ??= new();
+                                    ctx.ForwardBuffer.Clear();
+                                    ctx.ForwardBuffer.AddRange(seg.Value.frames);
+                                    naturalForward = (seg.Value.node, ctx.ForwardBuffer);
+                                }
+                            }
                         }
                     }
                     var (_, segFeetCy) = StandCell(seg.Value.node.Px, seg.Value.node.Py);
