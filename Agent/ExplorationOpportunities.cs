@@ -45,7 +45,6 @@ internal static class ExplorationOpportunities
         public readonly Dictionary<string, Entry> entries = new();
         public readonly HashSet<string> reserved = new();
         public string order;
-        public JsonNode initialChest;
         public readonly List<(int X, int Y, int Type)> gathering = new();
         public Player actor;
         public int world;
@@ -123,7 +122,6 @@ internal static class ExplorationOpportunities
         }
         entries.Clear();
         BotState.reserved.Clear();
-        BotState.initialChest = null;
         BotState.order = null;
         BotState.detour = null;
         actor = null;
@@ -153,7 +151,8 @@ internal static class ExplorationOpportunities
         ["item_type"] = c.ItemType, ["tile_type"] = c.TileType
     };
 
-    internal static void Tick(Player player, string objective, HttpClient http, CancellationToken token, bool allowActions)
+    internal static void Tick(Player player, string objective, HttpClient http, CancellationToken token, bool allowActions,
+        JsonNode followStartChest = null)
     {
         bool following = AgentTools.FollowingHuman;
         string order = following ? objective ?? "" : null;
@@ -164,7 +163,6 @@ internal static class ExplorationOpportunities
             world = Main.worldID;
             goal = token;
             BotState.order = order;
-            if (following) BotState.initialChest = AgentTools.TeammateState()?["open_chest_tile"]?.DeepClone();
         }
         canExecute = allowActions && !Manual.On && !player.dead && !player.suffocating;
         if (player.dead && BotState.detour is { } interrupted)
@@ -320,7 +318,7 @@ internal static class ExplorationOpportunities
         if (following)
         {
             context["leader"] = AgentTools.TeammateState();
-            context["leader_chest_at_follow_start"] = BotState.initialChest?.DeepClone();
+            context["leader_chest_at_follow_start"] = followStartChest?.DeepClone();
             if (leader is { } target)
             {
                 context["leader_tile"] = new JsonArray(target.X, target.Y);

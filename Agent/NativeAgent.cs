@@ -57,14 +57,16 @@ public class NativeAgent : ModSystem
     InstructionRace _pendingRace;
     (InstructionRace race, string handle, string objective)? openingContinuation;
     readonly Dictionary<string, Queue<HostedNote>> hostedInboxes = new();
-    sealed record SavedInstruction(string Text, bool Following = false)
+    sealed record SavedInstruction(string Text, bool Following = false, JsonNode InitialChest = null)
     {
-        public JsonNode Save() => Following ? new JsonObject { ["text"] = Text, ["following"] = true } : JsonValue.Create(Text);
+        public JsonNode Save() => Following ? new JsonObject { ["text"] = Text, ["following"] = true,
+            ["initial_chest"] = InitialChest?.DeepClone() } : JsonValue.Create(Text);
         public static SavedInstruction Load(JsonNode task) => task is JsonObject
-            ? new(task["text"].ToString(), task["following"]?.GetValue<bool>() == true) : new(task.ToString());
+            ? new(task["text"].ToString(), task["following"]?.GetValue<bool>() == true, task["initial_chest"]?.DeepClone()) : new(task.ToString());
     }
     readonly Dictionary<string, Queue<SavedInstruction>> pausedHostedTasks = new();
     string hostedIntent;
+    JsonNode followStartChest;
     HttpClient _http;
     AgentConversation _conversation;
     CodexAgent _codex;
@@ -342,7 +344,7 @@ public class NativeAgent : ModSystem
             || AgentTools.Actions.HasActive || PvpDuel.Active || status is "paused" or "needs_repair"))
             return null;
         if (_goalOptions != null && _pending == null && _codex != null) return new("/goal resume");
-        return new(hostedIntent, _goalOptions == null && AgentTools.Actions.PersistentlyFollowing);
+        return new(hostedIntent, _goalOptions == null && AgentTools.Actions.PersistentlyFollowing, followStartChest);
     }
 
     internal static Player CreateHostedBot()
@@ -453,6 +455,7 @@ public class NativeAgent : ModSystem
                 if (bot.CanStartInstructionMovement(player, planning: true)
                     && bot.StartInstructionMovement(player, text, true, null, false) is { } receipt && receipt["error"] == null)
                 {
+                    bot.followStartChest = saved.InitialChest;
                     bot.PlanAfterFirstAction(text, "follow_player", receipt);
                     return;
                 }
@@ -1295,6 +1298,7 @@ public class NativeAgent : ModSystem
 
     void Cancel(bool releaseInputs = true)
     {
+        followStartChest = null;
         lastInstructionDecision = null;
         _pending = null;
         _pendingRace = null;
@@ -2160,10 +2164,14 @@ public class NativeAgent : ModSystem
             {
                 AgentTools.ObserveBossControl(Processing);
                 bool following = AgentTools.FollowingHuman;
+                if (!following) followStartChest = null;
+                else if (!ExplorationOpportunities.Active && followStartChest == null)
+                    followStartChest = AgentTools.TeammateState()?["open_chest_tile"]?.DeepClone();
                 if (!PvpDuel.Active && (following || _goalOptions != null || AgentTools.Plan.Incomplete))
                     ExplorationOpportunities.Tick(Main.LocalPlayer,
                         _goalOptions?["objective"]?.ToString() ?? (following ? hostedIntent : AgentTools.Plan.Objective), _http,
-                        _cancel.Token, following ? AgentTools.FollowTarget() != null : goalRunning && !openingModelCall && AgentTools.Plan.Incomplete);
+                        _cancel.Token, following ? AgentTools.FollowTarget() != null : goalRunning && !openingModelCall && AgentTools.Plan.Incomplete,
+                        followStartChest);
                 else if (ExplorationOpportunities.Active)
                     ExplorationOpportunities.Reset();
                 if (!following && AgentTools.Watches.LootChestsInReach)
