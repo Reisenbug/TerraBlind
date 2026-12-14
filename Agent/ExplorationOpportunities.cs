@@ -27,7 +27,18 @@ internal static class ExplorationOpportunities
         internal int CountBefore;
     }
 
-    sealed record Batch(Entry[] Entries, Task<JsonObject> Response, CancellationTokenSource Lifetime);
+    sealed class Detour(Entry entry, Player player)
+    {
+        internal readonly Entry Target = entry;
+        internal readonly ulong Started = Main.GameUpdateCount;
+        internal readonly int InitialHp = player.statLife;
+        internal readonly int? InitialCost = entry.Candidate.RouteCost;
+        internal readonly Microsoft.Xna.Framework.Vector2 Origin = player.Center;
+        internal ulong NextReview = Main.GameUpdateCount + 60;
+        internal string YieldReason;
+    }
+
+    sealed record Batch(Entry[] Entries, Task<JsonObject> Response, CancellationTokenSource Lifetime, Detour Review);
 
     sealed class ActorState
     {
@@ -40,6 +51,7 @@ internal static class ExplorationOpportunities
         public ulong nextSurvey;
         public ulong nextRequest;
         public Batch pending;
+        public Detour detour;
         public bool canExecute;
         public long actionVersion;
     }
@@ -106,6 +118,7 @@ internal static class ExplorationOpportunities
             }, TaskScheduler.Default);
         }
         entries.Clear();
+        BotState.detour = null;
         actor = null;
         relevance = default;
         nextSurvey = nextRequest = 0;
@@ -143,6 +156,11 @@ internal static class ExplorationOpportunities
             goal = token;
         }
         canExecute = allowActions && !Manual.On && !player.dead && !player.suffocating;
+        if (player.dead && BotState.detour is { } interrupted)
+        {
+            BotState.detour = null;
+            Note(interrupted.Target, "later", "temporary_risk");
+        }
         if (player.dead || Manual.On || player != Main.LocalPlayer) return;
         ulong now = Main.GameUpdateCount;
         if (now >= nextSurvey)
@@ -189,6 +207,13 @@ internal static class ExplorationOpportunities
             try { result = work.Response.GetAwaiter().GetResult(); }
             catch (Exception error) { DiagLog.Write("[exploration_decision_error] " + error.Message); }
             finally { work.Lifetime.Dispose(); }
+            if (work.Review is { } trip && trip == BotState.detour && !trip.Target.Candidate.InReach
+                && trip.Target.Status == "executing")
+            {
+                string choice = result?["answers"]?["detour"]?["choice"]?.ToString();
+                if (choice is "temporary_risk" or "competing_work" or "detour_cost") trip.YieldReason = choice;
+                DiagLog.Write($"[agent_detour_review] target={trip.Target.Candidate.Id} choice={choice ?? "unavailable"} age={now - trip.Started}");
+            }
             for (int i = 0; i < work.Entries.Length; i++)
             {
                 var e = work.Entries[i];
@@ -223,11 +248,14 @@ internal static class ExplorationOpportunities
             }
         }
         if (pending != null || now < nextRequest) return;
+        var review = BotState.detour;
+        if (review == null || review.YieldReason != null || now < review.NextReview
+            || review.Target.Status != "executing" || review.Target.Candidate.InReach) review = null;
         var batch = entries.Values.Where(e => e.Present && (e.Status == "discovered"
                 || e.Status == "later" && now >= e.RetryAt && (e.CanApproach || e.Reason == "decision_unavailable")))
             .OrderBy(e => e.Status == "discovered" ? 0 : 1).ThenBy(e => e.Changed)
-            .ThenBy(e => e.Candidate.RouteCost ?? int.MaxValue).Take(8).ToArray();
-        if (batch.Length == 0) return;
+            .ThenBy(e => e.Candidate.RouteCost ?? int.MaxValue).Take(review == null ? 8 : 7).ToArray();
+        if (batch.Length == 0 && review == null) return;
 
         var route = RecedingNav.DisplayGoal;
         string[] equipmentColumns = { "slot", "kind", "unlocked", "type", "name", "stack", "prefix", "defense" };
@@ -261,6 +289,38 @@ internal static class ExplorationOpportunities
         }
         context["nearby_hazards"] = hazards;
         var questions = new JsonObject();
+        if (review != null)
+        {
+            review.NextReview = now + 60;
+            var trip = Facts(review.Target.Candidate);
+            trip["elapsed_ticks"] = now - review.Started;
+            trip["initial_hp"] = review.InitialHp;
+            trip["initial_route_cost"] = review.InitialCost;
+            trip["start_xy"] = new JsonArray(review.Origin.X / 16, review.Origin.Y / 16);
+            trip["last_survey_age"] = now - review.Target.LastSeen;
+            trip["nearest_hostiles"] = new JsonArray(Main.npc
+                .Where(n => n is { active: true, friendly: false, damage: > 0 })
+                .OrderBy(n => Microsoft.Xna.Framework.Vector2.DistanceSquared(n.Center, player.Center))
+                .Take(3).Select(n => (JsonNode)new JsonObject
+                {
+                    ["name"] = n.FullName, ["hp"] = n.life, ["raw_damage"] = n.damage,
+                    ["relative_tiles"] = new JsonArray((n.Center.X - player.Center.X) / 16, (n.Center.Y - player.Center.Y) / 16),
+                    ["velocity_px_tick"] = new JsonArray(n.velocity.X, n.velocity.Y)
+                }).ToArray());
+            context["active_detour"] = trip;
+            questions["detour"] = new JsonObject
+            {
+                ["type"] = "choice",
+                ["instructions"] = "The current destination serves an optional detour. Compare actual progress, danger and its remaining benefit against resuming the main step and other candidates. A stale survey is not evidence of progress.",
+                ["criteria"] = new JsonObject
+                {
+                    ["continue"] = "Continue collecting this worthwhile target.",
+                    ["temporary_risk"] = "Yield to immediate threats and reconsider later.",
+                    ["competing_work"] = "Defer for more urgent work.",
+                    ["detour_cost"] = "Skip this trip because the remaining benefit does not justify the effort."
+                }
+            };
+        }
         for (int i = 0; i < batch.Length; i++)
         {
             questions[$"candidate_{i}"] = new JsonObject
@@ -284,7 +344,7 @@ internal static class ExplorationOpportunities
         var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
         lifetime.CancelAfter(TimeSpan.FromSeconds(8));
         pending = new Batch(batch, ScriptDecision.Judge(http, backend,
-            new JsonObject { ["state"] = context, ["questions"] = questions }, lifetime.Token), lifetime);
+            new JsonObject { ["state"] = context, ["questions"] = questions }, lifetime.Token), lifetime, review);
     }
 
     static bool SafeToAct(Player p) => !p.dead && !p.suffocating && !p.lavaWet && !AgentTools.ContactEscapeActive
@@ -354,7 +414,8 @@ internal static class ExplorationOpportunities
             float dx = c.X + .5f - actor.Center.X / 16, dy = c.Y + .5f - actor.Center.Y / 16;
             result["mine_dir"] = Math.Abs(dx) >= Math.Abs(dy) ? dx >= 0 ? "right" : "left" : dy >= 0 ? "down" : "up";
             Note(e, "executing", e.Reason);
-            scope.DetourSafe = () => SafeToAct(Main.LocalPlayer);
+            var trip = BotState.detour = new Detour(e, actor);
+            scope.DetourSafe = () => trip.YieldReason == null && SafeToAct(Main.LocalPlayer);
             return result;
         }
         return idle;
@@ -365,12 +426,16 @@ internal static class ExplorationOpportunities
         if (actor != Main.LocalPlayer || !entries.TryGetValue(id, out var e) || e.Status != "executing")
             return new JsonObject();
         var c = e.Candidate;
+        var trip = BotState.detour;
+        if (trip?.Target == e) BotState.detour = null;
         bool verified = c.Kind == "chest" ? result?["new_chest_loot_verified"]?.GetValue<bool>() == true
             : c.ItemType is int type ? actor.CountItem(type) > e.CountBefore
             : result?["outcome"]?.ToString() is "done" or "removed" && !Available(e);
-        if (!verified && result?["outcome"]?.ToString() == "detour_yielded_to_danger")
+        if (!verified && result?["outcome"]?.ToString() == "detour_yielded")
         {
-            Note(e, "later", "temporary_risk");
+            string reason = trip?.Target == e ? trip.YieldReason ?? "temporary_risk" : "temporary_risk";
+            Note(e, reason == "detour_cost" ? "pass" : "later", reason);
+            e.RetryAt = Main.GameUpdateCount + 180;
             return new JsonObject { ["verified"] = false };
         }
         if (!verified && result?["outcome"]?.ToString() == "input_yielded_to_primary")

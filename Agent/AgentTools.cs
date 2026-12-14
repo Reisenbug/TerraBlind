@@ -6544,7 +6544,7 @@ public static partial class AgentTools
                 var interrupted = interruption?.Invoke();
                 if (interrupted != null) return interrupted;
                 if (reactions?.DetourSafe?.Invoke() == false)
-                    return new JsonObject { ["outcome"] = "detour_yielded_to_danger" };
+                    return new JsonObject { ["outcome"] = "detour_yielded" };
                 var player = Main.LocalPlayer;
                 if (followTeammate)
                 {
