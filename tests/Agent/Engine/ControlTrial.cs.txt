@@ -3699,7 +3699,8 @@ public sealed class ControlTrial : ModSystem
                 for (int i = 0; i < 450; i++)
                 {
                     await Task.Delay(100);
-                    if (!await OnMain(() => Reach.CanInteract(a, (int)(human.Center.X / 16), (int)(human.Bottom.Y / 16) - 1))) continue;
+                    if (!await OnMain(() => !a.dead && !human.dead && a.velocity == Vector2.Zero
+                        && Reach.CanInteract(a, (int)(human.Center.X / 16), (int)(human.Bottom.Y / 16) - 1))) continue;
                     Console.WriteLine($"SKILL_FOLLOW caught sample={i+1} returning={returning}");
                     if (returning) return;
                     returning = true;
