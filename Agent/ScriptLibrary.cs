@@ -149,7 +149,7 @@ public sealed class ScriptLibrary
                   .map(row=>(direction>0?row.slice(foot.right-map.origin.x+1):row.slice(0,foot.left-map.origin.x).split('').reverse().join('')).slice(0,radius)):[];
               };
               const ahead=aheadOf(terrain);
-              const describe=(p,t,v)=>({ahead,ground:p.on_ground,vx:v?.x*direction,vy:v?.y,
+              const describe=(p,t,v)=>({ahead,direction,ground:p.on_ground,vx:v?.x*direction,vy:v?.y,
                 leader_vx:t.vx*direction,leader_dy:t.dy,gap_px:Math.round(gap(t))});
               const entry=describe(player,teammate,player.velocity);
               const samples=[];
@@ -176,11 +176,13 @@ public sealed class ScriptLibrary
               }
               const variant=m=>[m.hash,m.motion.args];
               const experience=memory({entry,samples,variants:Object.fromEntries(Object.entries(options).map(([id,m])=>[id,variant(m)]))});
+              const pace=experience.follow?.forward_px_per_tick;
+              const followVx=p=>Number.isFinite(pace)&&p.on_ground===entry.ground?direction*pace:(p.vel??p.velocity).x;
               const comparison=pending?{}:Object.fromEntries(Object.entries(options).filter(([,m])=>
                 Number.isFinite(teammate.vx)&&Number.isFinite(player.velocity?.x)&&m.motion.frames>0).map(([id,{motion}])=>{
                 const compare=m=>{
                   const x=player.pos.x+m.dx;
-                  return {...estimate(teammate,player.velocity.x,m),
+                  return {...estimate(teammate,followVx(player),m),
                     beyond_map:x<terrain.origin.x*16||x+player.size_pixels.width>(terrain.origin.x+terrain.rows[0].length)*16};
                 };
                 const launch=launchOptions(motion,experience[id]?.closest_launch_terrain);
@@ -195,11 +197,11 @@ public sealed class ScriptLibrary
               pending=null;
               const decision=retry?.decision??tool('jev_judge',{channel:'follow_motion',context,
                 state:{instruction,teammate,player:scene.player,terrain,fall:scene.fall_forecast,experience,current_route:currentRoute,
-                  horizontal_estimate:{assumes:'Signed horizontal gaps in px: now assumes leader stops if grounded with no horizontal input, otherwise keeps velocity. if_stops or if_coasts shows the alternative. Positive gain means the move ends closer than coasting for the same duration. Negative gain favors following. Prefer full_trip on matching terrain; closest_launch and demonstration exclude overhead. Airborne? Choose now for the next landing. after_landing assumes the gap persists. Navigation continues and launch is rechecked.',comparison},
+                  horizontal_estimate:{baseline:Number.isFinite(pace)?'measured follow':'instantaneous velocity',assumes:'Signed horizontal gaps in px: now assumes leader stops if grounded with no horizontal input, otherwise keeps velocity. if_stops or if_coasts shows the alternative. Positive gain means the move ends closer than the baseline over the same time. Negative gain favors following. Prefer full_trip on matching terrain; closest_launch and demonstration exclude overhead. Airborne? Choose now for the next landing. after_landing assumes the gap persists. Navigation continues and launch is rechecked.',comparison},
                   last_use:Object.fromEntries(Object.keys(options).filter(k=>outcomes[k]).map(k=>[k,outcomes[k]])),
                   threats:scene.targets.map(t=>({x:t.x,y:t.y,damage:t.contact_damage})),projectiles:scene.projectiles},
                 questions:{movement:{type:'choice',criteria,
-                  instructions:'Catch up quickly and safely. Compare approach (own progress toward the initial target in px/tick including handoff) with current_route. Closing also reflects how the leader moved. Prefer comparable full trips over demonstrations. same_profile matches terrain transitions, not obstacle distances. gain_tiles_vs_follow uses historical closing rates and observed extremes, not guarantees. Check the live route and landing. Try an untested move when the projected advantage is clear. Keep steering for hazards, marginal or conflicting evidence, or overshoot.'}}});
+                  instructions:'Catch up quickly and safely. Compare projected gaps over equal time. Historical closing includes leader movement; approach measures progress toward the initial target. Prefer comparable full trips over demonstrations. same_profile matches terrain transitions, not obstacle distances. Check the live route and landing. Try an untested move when the projected advantage is clear. Keep steering for hazards, marginal or conflicting evidence, or overshoot.'}}});
               if(decision.in_flight)reviewed=null;
               if(decision.status!=='ready'||(!retry&&decision.request_id===lastMove))return;
               lastMove=decision.request_id;
@@ -214,7 +216,7 @@ public sealed class ScriptLibrary
                   ||Math.sign(before.teammate.dx)!==direction||before.player.dead)return;
               if(Number.isFinite(before.teammate.vx)&&Number.isFinite(before.player.vel?.x)&&m.motion.frames>0){
                 const checks=Object.values(launchOptions(m.motion,experience[choice]?.closest_launch_terrain))
-                  .filter(a=>a?.frames>0).map(a=>estimate(before.teammate,before.player.vel.x,a));
+                  .filter(a=>a?.frames>0).map(a=>estimate(before.teammate,followVx(before.player),a));
                 if(checks.every(c=>direction*c.now.move<0&&c.now.gain<0)){
                   print({decision:'follow_motion',request:lastMove,skill:m.name,applied:false,outcome:'overshoot',checks});
                   return;
@@ -2731,7 +2733,6 @@ public sealed class ScriptLibrary
             }
             var experience = new JsonObject();
             if (travel["variants"] is not JsonObject variants) return experience;
-            var rates = new System.Collections.Generic.Dictionary<string, (double Mean, double Min, double Max, double Duration)>();
             variants["follow"] = null;
             foreach (var (id, variant) in variants)
             {
@@ -2788,11 +2789,6 @@ public sealed class ScriptLibrary
                 double ticks = near.Sum(r => Number(r["frames"]));
                 double Closed(JsonNode r) => Number(r["gap_before_px"]) - Number(r["gap_after_px"]);
                 double closing = near.Sum(Closed) / ticks;
-                if (group.Key == profile && near.All(r => r["gap_before_px"] != null && r["gap_after_px"] != null))
-                {
-                    var speeds = near.Select(r => Closed(r) / Number(r["frames"])).ToArray();
-                    rates[id] = (closing, speeds.Min(), speeds.Max(), ticks / near.Length);
-                }
                 experience[id] = new JsonObject
                 {
                     ["same_profile"] = group.Key == profile,
@@ -2805,19 +2801,15 @@ public sealed class ScriptLibrary
                     ["closing"] = Math.Round(closing, 2),
                     ["hp_lost"] = near.Sum(r => Math.Max(0, -Number(r["hp_change"])))
                 };
-            }
-            if (rates.TryGetValue("follow", out var follow))
-                foreach (var (id, move) in rates)
+                if (variant == null && group.Key == profile)
                 {
-                    if (id == "follow") continue;
-                    double Gain(double delta) => Math.Round(delta * move.Duration / 16, 2);
-                    experience[id]["gain_tiles_vs_follow"] = new JsonObject
-                    {
-                        ["mean"] = Gain(move.Mean - follow.Mean),
-                        ["low"] = Gain(move.Min - follow.Max),
-                        ["high"] = Gain(move.Max - follow.Min)
-                    };
+                    var measured = group.Where(r => r["travel_px"]?["dx"] != null && Math.Abs(Number(r["entry"]["direction"])) == 1)
+                        .OrderBy(Distance).Take(3).ToArray();
+                    if (measured.Length > 0)
+                        experience[id]["forward_px_per_tick"] = measured.Sum(r => Number(r["travel_px"]["dx"]) * Number(r["entry"]["direction"]))
+                            / measured.Sum(r => Number(r["frames"]));
                 }
+            }
             return experience;
         }
     }
