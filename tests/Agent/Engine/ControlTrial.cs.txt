@@ -3741,6 +3741,60 @@ public sealed class ControlTrial : ModSystem
             if (Environment.GetEnvironmentVariable("TB_SKILL_FOLLOW") == "1")
             {
                 var home = await OnMain(() => human.Bottom);
+                if (Environment.GetEnvironmentVariable("TB_FOLLOW_SHARE") == "1")
+                {
+                    var site = await OnMain(() =>
+                    {
+                        var chest = Main.chest.Where(c => c != null && c.y < Main.worldSurface
+                            && Main.tile[c.x,c.y].TileType == TileID.Containers && !Chest.IsLocked(c.x,c.y)
+                            && c.item.Any(item => !item.IsAir)
+                            && Enumerable.Range(c.x - 2, 6).All(x => WorldGen.SolidTile(x, c.y + 2)
+                                && Enumerable.Range(c.y - 1, 3).All(y => !WorldGen.SolidTile(x,y) && Main.tile[x,y].LiquidAmount == 0)))
+                            .OrderBy(c => Math.Abs(c.x - Main.spawnTileX)).First();
+                        a.Bottom = new Vector2(chest.x * 16, (chest.y + 2) * 16);
+                        human.Bottom = a.Bottom + new Vector2(32, 0);
+                        a.fallStart = a.fallStart2 = human.fallStart = human.fallStart2 = chest.y + 2;
+                        human.velocity = a.velocity = Vector2.Zero;
+                        int index = Array.IndexOf(Main.chest, chest);
+                        Main.playerInventory = true;
+                        human.OpenChest(chest.x, chest.y, index);
+                        int[] types = chest.item.Where(i => !i.IsAir).Select(i => i.type).Distinct().ToArray();
+                        int[] Counts(Item[] items) => types.Select(t => items.Where(i => i.type == t).Sum(i => i.stack)).ToArray();
+                        Console.WriteLine($"SHARE site={chest.x},{chest.y} open={human.chest} index={index} types={string.Join(",",types)} shine={a.HasBuff(BuffID.Shine)} prediction={PathVisSystem.ShowPlanner}");
+                        return (chest, index, types, stock: Counts(chest.item), bag: Counts(a.inventory), humanBag: Counts(human.inventory));
+                    });
+                    await SendNatural("一起探险吧，我带路，你跟着我。");
+                    await DelayFrames(240);
+                    await OnMain(() =>
+                    {
+                        Check(human.chest == site.index, "player chest closed during follow");
+                        Check(site.chest.item.Sum(i => i.stack) == site.stock.Sum(), "bot took items while player was browsing");
+                        human.chest = -1;
+                        Main.playerInventory = false;
+                        human.position.X += 16;
+                        Console.WriteLine($"SHARE released tick={Main.GameUpdateCount}");
+                        return true;
+                    });
+                    for (int i = 0; i < 120; i++)
+                    {
+                        if (await OnMain(() =>
+                        {
+                            Check(!a.dead && !human.dead, "death during shared exploration");
+                            for (int k = 0; k < site.types.Length; k++)
+                            {
+                                int Count(Item[] items) => items.Where(item => item.type == site.types[k]).Sum(item => item.stack);
+                                int removed = site.stock[k] - Count(site.chest.item);
+                                if (removed <= 0 || Count(a.inventory) - site.bag[k] != removed) continue;
+                                Check(Count(human.inventory) == site.humanBag[k], "human inventory changed");
+                                Console.WriteLine($"SHARE transferred tick={Main.GameUpdateCount} type={site.types[k]} count={removed}");
+                                return true;
+                            }
+                            return false;
+                        })) return;
+                        await DelayFrames(3);
+                    }
+                    throw new Exception("no verified transfer after player left the chest");
+                }
                 if (Environment.GetEnvironmentVariable("TB_WALK_LEADER") == "1")
                 {
                     await SendNatural(Environment.GetEnvironmentVariable("TB_FOLLOW_MESSAGE") ?? "我带路，别传送，尽快跟紧我一起探索。");
