@@ -3777,14 +3777,18 @@ public sealed class ControlTrial : ModSystem
                         await DelayFrames(1);
                     }
                     Console.WriteLine($"GIFT received ms={timer.ElapsedMilliseconds}");
-                    await DelayFrames(120);
-                    await OnMain(() =>
+                    for (int frame = 0; frame < 120; frame++)
                     {
-                        Check(Tracking() && initial.sender - Torches(a) == 6 && Torches(human) - initial.receiver == 6
-                            && Torches(b) == initial.other, "duplicate transfer or lost follow");
-                        Console.WriteLine("GIFT exact_transfer_and_follow");
-                        return true;
-                    });
+                        await DelayFrames(1);
+                        await OnMain(() =>
+                        {
+                            int sent = initial.sender - Torches(a), received = Torches(human) - initial.receiver;
+                            Check(Tracking() && sent == 6 && received == 6 && Torches(b) == initial.other,
+                                $"handoff changed tick={Main.GameUpdateCount} sent={sent} received={received} other={Torches(b)} follow={Tracking()} held={human.HeldItem.type}/{a.HeldItem.type} animation={human.itemAnimation}/{a.itemAnimation}");
+                            return true;
+                        });
+                    }
+                    Console.WriteLine("GIFT exact_transfer_and_follow");
                     return;
                 }
                 if (Environment.GetEnvironmentVariable("TB_FOLLOW_SHARE") == "1")
