@@ -774,7 +774,8 @@ static class CodexTests
              "inventory_slots":[{"slot":0,"type":331,"stack":2,"name":"Spore"},{"slot":3,"type":9,"stack":20}],
              "ammo_slots":{"0":{"type":40,"stack":10}},"coin_slots":{"3":{"type":71,"stack":1}},
              "combat":{"active":false,"session":0,"outcome":"idle","tick":1,"self":{"x":10}},
-             "terrain":{"tick":1,"legend":"stable legend","rows":[".#"],"trap_tiles":[]},
+             "terrain":{"tick":1,"legend":"stable legend","rows":[".#"],"trap_tiles":[],"near_body_tiles":[
+                 {"x":10,"y":20,"type":1,"solid":true,"touch_damage":0},{"x":11,"y":20,"type":1,"solid":true,"touch_damage":0}]},
              "town_npcs":[{"who":1,"name":"Guide","pos":{"x":10,"y":20}}],
              "last_damage":null,"script_workflows":{"path/a":{"revision":1}}}
             """).AsObject();
@@ -783,6 +784,12 @@ static class CodexTests
         Check(first["state"]["inventory_slots"] is JsonObject && first["state"]["inventory_slots"]["0"]["stack"].GetValue<int>() == 2,
             "automatic inventory snapshot was not keyed by actual slot");
         var accumulated = first["state"].AsObject().DeepClone().AsObject();
+        Check(accumulated["terrain"]["common_to_all_near_body_tiles"]["touch_damage"].GetValue<int>() == 0
+            && accumulated["terrain"]["near_body_tiles"][0]["touch_damage"] == null
+            && accumulated["terrain"]["near_body_tiles"][1]["type"].GetValue<int>() == 1
+            && state["terrain"]["near_body_tiles"][0]["touch_damage"].GetValue<int>() == 0,
+            "shared tile attributes mutated raw terrain or removed tile identity");
+        state["terrain"]["near_body_tiles"][1]["touch_damage"] = 20;
         state["inventory_slots"][0]["stack"] = 3;
         state["ammo_slots"]["0"]["stack"] = 9;
         state["coin_slots"].AsObject().Remove("3");
@@ -815,6 +822,9 @@ static class CodexTests
                 else target[field.Key] = field.Value?.DeepClone();
         }
         Merge(accumulated, patch["state"].AsObject());
+        Check(patch["removed"].AsArray().Any(path => path.ToString() == "/terrain/common_to_all_near_body_tiles/touch_damage")
+            && accumulated["terrain"]["near_body_tiles"][1]["touch_damage"].GetValue<int>() == 20,
+            "tile damage change retained a stale shared value");
         foreach (var path in patch["removed"].AsArray())
         {
             var keys = path.ToString().Split('/').Skip(1).Select(key => key.Replace("~1", "/").Replace("~0", "~")).ToArray();

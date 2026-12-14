@@ -7669,6 +7669,18 @@ internal sealed class AgentContext
             current.Remove(field);
         if (state["inventory_slots"] is JsonArray inventory)
             current["inventory_slots"] = Index(inventory.Where(item => item["type"]?.GetValue<int>() > 0), "slot");
+        if (current["terrain"]?["near_body_tiles"] is JsonArray { Count: > 1 } tiles)
+        {
+            var shared = new JsonObject();
+            foreach (var field in tiles[0].AsObject().ToArray())
+            {
+                if (field.Key is "x" or "y" or "type" || field.Value == null
+                    || !tiles.All(tile => JsonNode.DeepEquals(tile[field.Key], field.Value))) continue;
+                shared[field.Key] = field.Value.DeepClone();
+                foreach (var tile in tiles) tile.AsObject().Remove(field.Key);
+            }
+            if (shared.Count > 0) current["terrain"]["common_to_all_near_body_tiles"] = shared;
+        }
         foreach (string field in new[] { "town_npcs", "enemies" })
             if (state[field] is JsonArray entities) current[field] = Index(entities, "who");
         if (state["combat"]?["active"]?.GetValue<bool>() == false)
