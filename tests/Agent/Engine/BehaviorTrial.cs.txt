@@ -10870,6 +10870,15 @@ public sealed partial class BehaviorTrial : ModSystem
                 p.fallStart = p.fallStart2 = (int)p.position.Y / 16;
                 return Owned(p);
             });
+            if (learning == "bot-nudge")
+            {
+                await OnMain(() =>
+                {
+                    NavigationExecutionChecks.VerifyNudgeHandoff();
+                    return true;
+                });
+                return;
+            }
             if (learning == "falling")
             {
                 await OnMain(() =>

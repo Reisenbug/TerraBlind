@@ -866,12 +866,17 @@ public static class NavigationExecutionChecks
 
     public static void VerifyNudgeHandoff()
     {
-        const BindingFlags hidden = BindingFlags.Static | BindingFlags.NonPublic;
-        var nav = typeof(RecedingNav); var sentinel = typeof(StuckSentinel);
-        string[] fields = { "_goalWx", "_goalWy", "_haveLast", "_failureRecoveryPending", "_noProgressSteps", "_failureRecoveryTried" };
-        var saved = fields.ToDictionary(name => name, name => nav.GetField(name, hidden).GetValue(null));
-        var savedSentinel = sentinel.GetFields(hidden).Where(field => !field.IsLiteral).ToDictionary(field => field, field => field.GetValue(null));
-        var player = Main.LocalPlayer;
+        var owner = Main.LocalPlayer;
+        if (!HostedBot.Create() || !HostedBot.Create()) throw new InvalidOperationException("two bots required");
+        var player = HostedBot.Player;
+        var other = Main.player.Single(p => p.active && p != owner && p != player);
+        foreach (var bot in new[] { player, other }) bot.AddBuff(BuffID.Shine, 36000);
+        var scope = typeof(RecedingNav).Assembly.GetType("TerraBlind.HostedAgentContext", true);
+        IDisposable Enter(Player actor) => (IDisposable)Activator.CreateInstance(scope,
+            BindingFlags.Instance | BindingFlags.NonPublic, null, new object[] { actor }, null);
+        using var context = Enter(player);
+        var nav = typeof(RecedingNav).GetProperty("BotState", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+        FieldInfo Field(string name) => nav.GetType().GetField(name);
         bool left = player.controlLeft, right = player.controlRight, jump = player.controlJump;
         int animation = player.itemAnimation, itemTime = player.itemTime;
         string mineOutcome = MineCoordinator.Outcome, itemOutcome = ItemUseCoordinator.Outcome;
@@ -880,24 +885,33 @@ public static class NavigationExecutionChecks
             if (RecedingNav.Active || StateSpacePlanner.ExecRunning || MineCoordinator.IsActive || SkillExecutor.IsActive || ItemUseCoordinator.IsActive)
                 throw new InvalidOperationException("nudge contract requires idle navigation");
             RecedingNav.Active = true;
-            nav.GetField("_goalWx", hidden).SetValue(null, 234); nav.GetField("_goalWy", hidden).SetValue(null, 567);
-            nav.GetField("_haveLast", hidden).SetValue(null, true);
-            sentinel.GetField("_anomalies", hidden).SetValue(null, 2);
-            sentinel.GetField("_nudgeLeft", hidden).SetValue(null, 18);
-            sentinel.GetField("_nudgeDir", hidden).SetValue(null, 1);
+            Field("_goalWx").SetValue(nav, 234); Field("_goalWy").SetValue(nav, 567);
+            Field("_haveLast").SetValue(nav, true);
+            StuckSentinel.Reset();
+            for (int tick = 0; tick < 59; tick++)
+                StuckSentinel.Tick(player, 234, 567);
+            if (StuckSentinel.Nudging) throw new InvalidOperationException("premature nudge");
             MineCoordinator.Start(new MineRequest()); SkillExecutor.StartDigRight();
             ItemUseCoordinator.Start(new ItemUseRequest { DurationTicks = 30 });
             player.itemAnimation = 3; player.itemTime = 8;
-            nav.GetMethod("InterruptForRecovery", hidden).Invoke(null, null);
+            StuckSentinel.Tick(player, 234, 567);
+            if (!StuckSentinel.Nudging) throw new InvalidOperationException("no stationary recovery");
+            bool leaked;
+            using (Enter(other))
+            {
+                leaked = StuckSentinel.Nudging;
+                StuckSentinel.Reset();
+            }
+            Console.WriteLine($"BOT_NUDGE leaked={leaked} retained={StuckSentinel.Nudging} shine={player.HasBuff(BuffID.Shine)} prediction={PathVisSystem.Enabled && PathVisSystem.ShowPlanner}");
+            if (leaked || !StuckSentinel.Nudging) throw new InvalidOperationException("recovery crossed actors");
             if (MineCoordinator.IsActive || SkillExecutor.IsActive || ItemUseCoordinator.IsActive || StateSpacePlanner.ExecRunning)
                 throw new InvalidOperationException("local recovery retained a competing old executor");
-            if (!RecedingNav.Active || (int)nav.GetField("_goalWx", hidden).GetValue(null) != 234
-                || (int)nav.GetField("_goalWy", hidden).GetValue(null) != 567 || (bool)nav.GetField("_haveLast", hidden).GetValue(null)
-                || (int)sentinel.GetField("_anomalies", hidden).GetValue(null) != 2)
+            if (!RecedingNav.Active || (int)Field("_goalWx").GetValue(nav) != 234
+                || (int)Field("_goalWy").GetValue(nav) != 567 || (bool)Field("_haveLast").GetValue(nav))
                 throw new InvalidOperationException("local recovery lost its goal, retained a stale landing or erased its recovery episode");
-            player.controlJump = false;
+            player.controlJump = player.controlLeft = player.controlRight = false;
             StuckSentinel.Tick(player, 234, 567);
-            if (!player.controlJump || !player.controlRight || MineCoordinator.IsActive)
+            if (!player.controlJump || player.controlLeft == player.controlRight || MineCoordinator.IsActive)
                 throw new InvalidOperationException("nudge failed to take movement after the old mining action released it");
             if (player.itemAnimation != 3 || player.itemTime != 8)
                 throw new InvalidOperationException("recovery cut an unfinished item animation");
@@ -908,8 +922,7 @@ public static class NavigationExecutionChecks
             MineCoordinator.Stop(); SkillExecutor.Stop(); ItemUseCoordinator.Stop();
             MineCoordinator.Outcome = mineOutcome; ItemUseCoordinator.Outcome = itemOutcome;
             RecedingNav.Active = false;
-            foreach (var entry in saved) nav.GetField(entry.Key, hidden).SetValue(null, entry.Value);
-            foreach (var entry in savedSentinel) entry.Key.SetValue(null, entry.Value);
+            StuckSentinel.Reset();
             player.controlLeft = left; player.controlRight = right; player.controlJump = jump;
             player.itemAnimation = animation; player.itemTime = itemTime;
         }
