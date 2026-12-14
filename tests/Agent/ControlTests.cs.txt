@@ -251,7 +251,7 @@ static class ControlTests
             async Task Follow(string receipt, bool success)
             {
                 var current = new ScriptLibrary(directory.FullName);
-                var source = "skill('learned_follow_travel',0,{instruction:'follow',skills:"
+                var source = "skill('learned_follow_travel',0,{instruction:'follow',remember:true,skills:"
                     + current.LearnedFollowSkills().ToJsonString() + "});return tool('nav_to',{});";
                 int uses = 0, requests = 0;
                 var report = await AgentScript.Run(source, 5, (_, _) => { }, async (name, args, token) =>
@@ -266,8 +266,16 @@ static class ControlTests
                             return """{"done":true}""";
                         case "get_state": return receipt == null
                             ? """{"player":{"dead":false,"on_ground":false},"teammate":{"dx":400,"id":1}}"""
-                            : uses == 0 ? """{"player":{"dead":false,"hp":100},"teammate":{"dx":400,"id":1}}"""
-                            : """{"player":{"dead":false,"hp":95},"teammate":{"dx":416,"id":1}}""";
+                            : uses == 0 ? """{"snapshot_tick":12,"player":{"dead":false,"on_ground":true,"vel":{"x":2,"y":0},"pos":{"x":0,"y":0},"hp":100},"teammate":{"dx":400,"id":1}}"""
+                            : """{"snapshot_tick":32,"player":{"dead":false,"pos":{"x":38,"y":0},"hp":95},"teammate":{"dx":416,"id":1}}""";
+                        case "__follow_experience":
+                            if (args["samples"].AsArray().Count > 0)
+                            {
+                                var sample = args["samples"][0];
+                                Check(sample["frames"].GetValue<int>() == 20 && sample["progress_px"].GetValue<int>() == 38
+                                    && sample["entry"]["ground"].GetValue<bool>(), "follow measurement excluded dispatch or used stale state");
+                            }
+                            return current.FollowExperience(args).ToJsonString();
                         case "combat_assess": return """{"player":{"hp":100},"terrain":{"origin":{"x":100,"y":50},"tick":10,"trap_tiles":[],"contact_damage_tiles":[],"unstable_tiles":[]},"targets":[],"projectiles":[]}""";
                         case "jev_judge":
                             requests++;
