@@ -6410,6 +6410,9 @@ public static partial class AgentTools
         public readonly JsonArray Recent = new();
         public bool Active, Cart;
         public int Boosts, Life;
+        public int Opposing, Diverging;
+        public float PeakGap;
+        public ulong LastSample;
         public ulong Tick;
         public Microsoft.Xna.Framework.Vector2 Start, LeaderStart;
         public Player Leader;
@@ -6424,6 +6427,18 @@ public static partial class AgentTools
             return;
         }
         leg.Cart |= player.mount.Active && player.mount.Cart;
+        if (leg.LastSample != Main.GameUpdateCount)
+        {
+            leg.LastSample = Main.GameUpdateCount;
+            var delta = leg.Leader.Center - player.Center;
+            leg.PeakGap = Math.Max(leg.PeakGap, delta.Length());
+            if (leg.Leader.velocity.X * player.velocity.X < 0)
+            {
+                if (leg.Opposing++ == 0)
+                    DiagLog.Write($"[follow-opposed] dx={delta.X:F1} dy={delta.Y:F1} bot={player.velocity} leader={leg.Leader.velocity}");
+                if (delta.X * player.velocity.X < 0) leg.Diverging++;
+            }
+        }
         if (player.velocity != Microsoft.Xna.Framework.Vector2.Zero || !Reach.CanInteract(player, target.X, target.Y)
             || leg.Leader.velocity != Microsoft.Xna.Framework.Vector2.Zero || Main.GameUpdateCount == leg.Tick) return;
         leg.Active = false;
@@ -6434,6 +6449,7 @@ public static partial class AgentTools
             ["leader_dx"] = leaderMove.X, ["leader_dy"] = leaderMove.Y,
             ["end_dx"] = leg.Leader.Center.X - player.Center.X, ["end_dy"] = leg.Leader.Center.Y - player.Center.Y,
             ["stop_ticks"] = Main.GameUpdateCount - leg.Tick, ["hp_delta"] = player.statLife - leg.Life,
+            ["opposing_ticks"] = leg.Opposing, ["diverging_ticks"] = leg.Diverging, ["peak_gap_px"] = leg.PeakGap,
             ["boosts"] = leg.Boosts, ["rode_cart"] = leg.Cart
         };
         leg.Recent.Add(result);
@@ -6469,6 +6485,8 @@ public static partial class AgentTools
                     leg.LeaderStart = trailPlayer.Center;
                     leg.Life = player.statLife;
                     leg.Boosts = 0;
+                    leg.Opposing = leg.Diverging = 0;
+                    leg.PeakGap = 0;
                     leg.Cart = false;
                 }
                 return (player.dead, waypoint, waypoint == null && target != null
