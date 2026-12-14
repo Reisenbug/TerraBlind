@@ -10929,7 +10929,11 @@ public sealed partial class BehaviorTrial : ModSystem
                     bool reserved = p == Main.LocalPlayer && p.controlUseItem && StateSpacePlanner.ReservesItemUse;
                     original(p);
                     if (!reserved || p.itemAnimation <= anim) return;
-                    if (p.HeldItem.pick > 0) interrupted++;
+                    if (p.HeldItem.pick > 0)
+                    {
+                        interrupted++;
+                        Console.WriteLine($"UPPER_CRYSTAL_CONFLICT tick={Main.GameUpdateCount} pos={p.position} item={p.HeldItem.type} target={Player.tileTargetX},{Player.tileTargetY}");
+                    }
                     if (p.HeldItem.createTile >= 0) placedInputs++;
                 }
                 await OnMain(() =>

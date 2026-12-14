@@ -3105,6 +3105,19 @@ namespace TerraBlind
                 && _lastExecResult?.StartupSegment != true && _lastExecResult?.ControlledDive != true) return;
 
             var st = _ssSteps[_ssStepIdx];
+            if (_ssStepIdx > 0 && _lastExecResult?.EscapeRouteCost != null && !NavigationGrapple.Holding
+                && _stepPhase == StepPhase.Executing && st.Frames is { Count: > 0 }
+                && VanillaContactRegion.Supported(p.position, p.width, p.height))
+            {
+                var previous = _ssSteps[_ssStepIdx - 1];
+                var landed = StandCell(p.position.X, p.position.Y);
+                if (landed.cy != previous.TargetCy && !Arrived(previous.TargetCx, previous.TargetCy, landed.cx, landed.cy))
+                {
+                    DiagLog.Write($"[ss-landing-changed] after={EdgeKind(previous)} planned=({previous.TargetCx},{previous.TargetCy}) actual={landed} skipped={_ssSteps.Count - _ssStepIdx}");
+                    _execFailCode = "local_edge_drift";
+                    StopSteps(); DiagLog.EndRun(); return;
+                }
+            }
             if (_ssStepIdx > 0 && _ssStepIdx == _ssSteps.Count - 1 && _ssPrevStep?.Dig == true
                 && MineCoordinator.Outcome == "done" && st.Pillar && st.MineTiles?.Count is not > 0
                 && RecedingNav.UpgradeAfterMining(p, st, EstStepFrames(st, p)))
@@ -4827,6 +4840,11 @@ namespace TerraBlind
             if (DiagLog.Trace && _execIdx % 15 == 0)
                 DiagLog.Trc($"[ss-exec] frame={_execIdx}/{_execFrames.Count} expect=({f.Px:0.#},{f.Py:0.#}) actual=({p.position.X:0.#},{p.position.Y:0.#}) drift={drift:0.#}");
 
+            if (_execIdx == 0 && p.controlUseItem && p.HeldItem.pick > 0 && ReservesItemUse)
+            {
+                DiagLog.Write($"[ss-place-reserved] release pick before launch target=({_execGoalWx},{_execGoalWy})");
+                p.controlUseItem = false;
+            }
             if (_execIdx == 0 && p.velocity.Y == 0f && !PlacementInputReady(p)
                 && _execFrames.Exists(fr => fr.Place))
             {
