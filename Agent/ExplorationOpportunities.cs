@@ -259,6 +259,19 @@ internal static class ExplorationOpportunities
         if (batch.Length == 0 && review == null) return;
 
         var route = RecedingNav.DisplayGoal;
+        var leader = AgentTools.FollowingHuman ? AgentTools.FollowTarget() : null;
+        var bot = player.Center / 16f;
+        JsonObject TripFacts(OpportunityCandidate candidate)
+        {
+            var facts = Facts(candidate);
+            if (leader is not { } target) return facts;
+            var approach = candidate.Approach ?? (candidate.X, candidate.Y);
+            var via = candidate.InReach ? bot : new Microsoft.Xna.Framework.Vector2(approach.X + .5f, approach.Y + .5f);
+            var goal = new Microsoft.Xna.Framework.Vector2(target.X + .5f, target.Y + .5f);
+            facts["extra_straight_line_tiles"] = Math.Round((via - bot).Length() + (goal - via).Length() - (goal - bot).Length(), 1);
+            facts["leader_gap_at_pickup_tiles"] = Math.Round((goal - via).Length(), 1);
+            return facts;
+        }
         string[] equipmentColumns = { "slot", "kind", "unlocked", "type", "name", "stack", "prefix", "defense" };
         var context = new JsonObject
         {
@@ -275,11 +288,17 @@ internal static class ExplorationOpportunities
             ["inventory"] = new JsonArray(player.inventory.Take(50).Where(i => !i.IsAir)
                 .Select(i => (JsonNode)new JsonArray(i.type, i.Name, i.stack)).ToArray()),
             ["route_cost_units"] = "Relative navigation cost, including digging for excavation_route_estimate. Null means no approach estimated in the current search budget.",
-            ["candidates"] = new JsonArray(batch.Select(e => (JsonNode)Facts(e.Candidate)).ToArray())
+            ["candidates"] = new JsonArray(batch.Select(e => (JsonNode)TripFacts(e.Candidate)).ToArray())
         };
         if (AgentTools.FollowingHuman)
         {
             context["leader"] = AgentTools.TeammateState();
+            if (leader is { } target)
+            {
+                context["leader_tile"] = new JsonArray(target.X, target.Y);
+                context["leader_gap_tiles"] = Math.Round(new Microsoft.Xna.Framework.Vector2(target.X + .5f - bot.X, target.Y + .5f - bot.Y).Length(), 1);
+                context["detour_estimate"] = "Extra straight-line tiles via pickup approach vs direct to leader, assuming a stationary leader and ignoring obstacles. Compare the resulting gap with the current gap. Prefer take_on_route over backtracking for incidental loot.";
+            }
             context["cooperation"] = "The human leads. Leader dx/dy are relative pixels and velocity is pixels/tick. Respect their restrictions. Stay together, especially if separated, moving away or under attack. Avoid competing for what they are collecting. Only detour for shared exploration when it helps the team and you can catch up. Reconsider any active trip if the human moved on.";
         }
         var hazards = new JsonArray();
@@ -298,7 +317,7 @@ internal static class ExplorationOpportunities
         if (review != null)
         {
             review.NextReview = now + 60;
-            var trip = Facts(review.Target.Candidate);
+            var trip = TripFacts(review.Target.Candidate);
             trip["elapsed_ticks"] = now - review.Started;
             trip["initial_hp"] = review.InitialHp;
             trip["initial_route_cost"] = review.InitialCost;
