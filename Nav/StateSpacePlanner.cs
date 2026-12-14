@@ -407,6 +407,7 @@ namespace TerraBlind
             long groundedTicks = 0, suspendedTicks = 0;
             bool escapeProfileLogged = false;
             SSNode goalNode = default; bool found = false;
+            float exitCost = float.PositiveInfinity;
             float bestDist = float.MaxValue;
             // 滚动(部分)规划:记住见过的最近的【落地】状态。目标超出预算时返回到它而不是失败,调用方走过去再重规划。
             // 必须落地:一段路以站定结束,下一段才有合法起点。
@@ -423,6 +424,7 @@ namespace TerraBlind
                     LogEscapeExpansion("cancelled");
                 cancellation.ThrowIfCancellationRequested();
                 if (!open.TryDequeue(out var cur, out float curF)) break;
+                if (found && curF >= exitCost) break;
                 // 最乐观的候选都超过阈值了 = 没路。死胡同在这里几十次展开就停,不用烧满预算
                 if (curF > fCut)
                 {
@@ -475,6 +477,7 @@ namespace TerraBlind
                     if (escapeCostLimit.HasValue) escapeEdges++;
                     var ck = Cell(next);
                     float ng = curG + cost + (ctx.LandingPenalties?.GetValueOrDefault((fromCell.Cx, fromCell.Cy, ck.Cx, ck.Cy)) ?? 0);
+                    if (ng >= exitCost) continue;
                     if (!labels.TryGetValue(ck, out var list)) { list = new List<Label>(); labels[ck] = list; }
                     // coarseStates:一个格只留一个标签,丢掉速度变体。正常规划不能这么干(斜坡连滑
                     // 要靠残速接力),但"出不出得去"跟残速无关,粗化后 open 会真空 = 确定不可达
@@ -490,10 +493,13 @@ namespace TerraBlind
                     if (ReachesEscapeExit(next))
                     {
                         found = true;
+                        exitCost = ng;
                         goalNode = next;
                         (res.GoalWx, res.GoalWy) = (ck.Cx, ck.Cy);
                         if (ctx.DistField.TryGetValue((ck.Cx, ck.Cy), out int routeCost)) res.EscapeRouteCost = routeCost;
-                        break;
+                        if (landingGoal != null) break;
+                        if (DiagLog.Trace) DiagLog.Trc($"[ss-exit] via=({fromCell.Cx},{fromCell.Cy}) target=({ck.Cx},{ck.Cy}) cost={ng:0.#} penalty={ng - curG - cost:0.#}");
+                        continue;
                     }
                     // 桥是累积的:走过它、在它上面跳,它都还在。BridgeEdges 自己已经写过落点了,
                     // 这里只补其他边。不继承的话,过了桥再走一步,桥就"消失"了
@@ -522,7 +528,7 @@ namespace TerraBlind
                         escapeProfileLogged = true;
                     }
                 }
-                if (found) break;
+                if (found && landingGoal != null) break;
             }
 
             if (escapeCostLimit.HasValue) LogEscapeExpansion(found ? "found" : "exhausted");
