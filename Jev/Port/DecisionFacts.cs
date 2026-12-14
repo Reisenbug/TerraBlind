@@ -31,7 +31,7 @@ public static class DecisionFacts
             my_speed_to_the_right = (int)(snapshot.Player.Velocity.X * (snapshot.HoneyWet ? .25f : 1f) * 60f / 16f),
             my_speed_upward = (int)(-snapshot.Player.Velocity.Y * (snapshot.HoneyWet ? .25f : 1f) * 60f / 16f),
             honey = new { touching = snapshot.HoneyWet, surface_below_feet_tiles = snapshot.HoneyBelowPixels / 16,
-                effect = "While touching honey, actual displacement is one quarter of velocity; upward escape takes priority. Platforms above honey support walking; descending through them enters the pool." },
+                effect = "Honey slows movement to a quarter speed. Escape upward. A lower platform can stop a drop before the pool." },
             movement = new
             {
                 can_double_jump = snapshot.CanDoubleJump,

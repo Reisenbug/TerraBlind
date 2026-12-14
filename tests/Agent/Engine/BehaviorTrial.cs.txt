@@ -9532,6 +9532,24 @@ public sealed partial class BehaviorTrial : ModSystem
                             var policy = (AgentControlPolicy)typeof(AgentTools).GetProperty("Control", HiddenStatic).GetValue(null);
                             policy.Deny(new[] { ControlBehavior.Dodge }, ControlLifetime.Task, null,
                                 "Recorded hive combat region", (3002, 375, 27, 21), outside: true);
+                            var probe = new Player { gravDir = 1, gravity = .4f, runAcceleration = .08f };
+                            var down = new TerraBlind.JevariaCombat.DodgeIntent(TerraBlind.JevariaCombat.DodgeDirection.Down,
+                                TerraBlind.JevariaCombat.Magnitude.None, TerraBlind.JevariaCombat.Magnitude.Small, false);
+                            var sensor = new TerraBlind.JevariaCombat.GameSensor();
+                            var driver = new TerraBlind.JevariaCombat.GameMovement();
+                            foreach (int floor in new[] { 385, 389 })
+                            {
+                                probe.position = new Vector2(3015.0525f * 16 - probe.width / 2f, floor * 16 - probe.height);
+                                var frame = sensor.CapturePlayer(probe, bot, (ulong)floor, down, 0);
+                                bool offered = frame.AvailableActions.Any(o => o.Intent == down);
+                                var applied = driver.Apply(probe, down, frame);
+                                typeof(TerraBlind.JevariaCombat.GameMovement).GetMethod("PreventHoneyPlatformDrop", HiddenStatic)
+                                    .Invoke(null, new object[] { probe });
+                                Console.WriteLine($"HIVE_DROP floor={floor} honey={frame.HoneyBelowPixels} solid={frame.SolidDistances.Down} offered={offered} applied={applied.Applied.Direction} down={probe.controlDown} reason={applied.Reason}");
+                                if (!frame.HoneyBelowPixels.HasValue || offered != (floor == 385) || probe.controlDown != offered
+                                    || (applied.Applied.Direction == down.Direction) != offered)
+                                    throw new Exception("Confined drop disagrees with recorded dry landing above honey");
+                            }
                         }) });
                     Console.WriteLine($"HOSTED_QUEEN_RECORDED_ARENA weapon={weapon} x={x} stand={y} hp={bot.statLife}");
                 }

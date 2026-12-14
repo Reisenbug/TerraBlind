@@ -82,7 +82,8 @@ public sealed class GameMovement : IMovementDriver
     {
         var options = new List<DodgeOption> { new(DodgeIntent.Idle, null) };
         bool honey = player.honeyWet && !player.ignoreWater;
-        bool honeyBelow = GameSensor.HoneyBelow(player).HasValue;
+        bool confined = AgentTools.Control.HasSpatial(ControlBehavior.Dodge);
+        float? honeyBelow = GameSensor.HoneyBelow(player);
         if (honey) reserveScale = Math.Min(reserveScale, .025f);
         (int X, Magnitude Size)[] horizontal =
         {
@@ -100,7 +101,7 @@ public sealed class GameMovement : IMovementDriver
         foreach (var (y, verticalSize) in vertical)
         {
             if (x == 0 && y == 0) continue;
-            if (y > 0 && (honey || honeyBelow)) continue;
+            if (y > 0 && (honey || !confined && honeyBelow.HasValue)) continue;
             if (y < 0 && verticalSize == Magnitude.Small && !honey && !CanRiseWithJump(player)) continue;
             if (Blocked(x, y, solid, world, player.velocity, reserveScale, horizontalSize == Magnitude.Small,
                 verticalSize == Magnitude.Small)) continue;
@@ -108,11 +109,11 @@ public sealed class GameMovement : IMovementDriver
             bool verticalHook = y < 0 && verticalSize >= Magnitude.Medium;
             bool upMount = y < 0 && verticalSize == Magnitude.Large;
             bool downMount = y > 0 && verticalSize == Magnitude.Large;
-            if (y > 0 && AgentTools.Control.HasSpatial(ControlBehavior.Dodge))
+            if (y > 0 && confined)
             {
                 if (downMount) continue;
                 if (!arenaDrops.TryGetValue(x, out bool hasLanding))
-                    arenaDrops[x] = hasLanding = ArenaDropHasLanding(player, x);
+                    arenaDrops[x] = hasLanding = ArenaDropHasLanding(player, x, honeyBelow);
                 if (!hasLanding) continue;
             }
             if ((upMount || downMount) && !hasMount || downMount && horizontalHook) continue;
@@ -172,7 +173,9 @@ public sealed class GameMovement : IMovementDriver
     internal static void PreventHoneyPlatformDrop(Player player)
     {
         if (!player.controlDown || player.honeyWet || player.ignoreWater || player.gravDir != 1
-            || player.waterWalk || player.waterWalk2 || !GameSensor.HoneyBelow(player).HasValue) return;
+            || player.waterWalk || player.waterWalk2 || GameSensor.HoneyBelow(player) is not float honeyBelow) return;
+        int horizontal = (player.controlRight ? 1 : 0) - (player.controlLeft ? 1 : 0);
+        if (AgentTools.Control.HasSpatial(ControlBehavior.Dodge) && ArenaDropHasLanding(player, horizontal, honeyBelow)) return;
         bool up = Collision.up, down = Collision.down;
         try
         {
@@ -247,7 +250,7 @@ public sealed class GameMovement : IMovementDriver
             verticalSize = snapshot.HasHook ? Magnitude.Medium : snapshot.HasMount ? Magnitude.Large : Magnitude.Small;
             reason = "honey escape";
         }
-        else if (vertical > 0 && GameSensor.HoneyBelow(player).HasValue)
+        else if (vertical > 0 && !AgentTools.Control.HasSpatial(ControlBehavior.Dodge) && GameSensor.HoneyBelow(player).HasValue)
         {
             vertical = 0; verticalSize = Magnitude.None;
             reason = "honey below platform";
@@ -468,7 +471,7 @@ public sealed class GameMovement : IMovementDriver
         {
             _arenaDropSequence = sequence;
             _arenaDropY = player.position.Y;
-            _arenaDropReleased = !ArenaDropHasLanding(player, horizontal);
+            _arenaDropReleased = !ArenaDropHasLanding(player, horizontal, GameSensor.HoneyBelow(player));
         }
         _arenaDropReleased |= ArenaDropCleared(_arenaDropY, player.position.Y);
         return !_arenaDropReleased;
@@ -476,7 +479,7 @@ public sealed class GameMovement : IMovementDriver
 
     internal static bool ArenaDropCleared(float startY, float currentY) => currentY >= startY + 1f;
 
-    static bool ArenaDropHasLanding(Player player, int horizontal)
+    static bool ArenaDropHasLanding(Player player, int horizontal, float? honeyBelow)
     {
         if (player.gravDir != 1 || player.mount.Active || player.grapCount > 0 || player.velocity.Y != 0) return false;
         var policy = AgentTools.Control;
@@ -495,6 +498,7 @@ public sealed class GameMovement : IMovementDriver
             {
                 float distance = Catch(position, 8);
                 position.Y += distance;
+                if (honeyBelow.HasValue && position.Y - start.Y >= honeyBelow.Value) return false;
                 if (distance < 8) return Inside(position);
             }
             return false;
