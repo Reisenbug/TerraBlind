@@ -3695,6 +3695,7 @@ public sealed class ControlTrial : ModSystem
                 else await Order(actor, prompt);
                 long firstMotion = -1;
                 float rise = 0, advance = 0;
+                string lastStatus = null;
                 for (int i = 0; i < 550; i++)
                 {
                     await Task.Delay(100);
@@ -3702,14 +3703,16 @@ public sealed class ControlTrial : ModSystem
                     rise = Math.Max(rise, -sample.Delta.Y);
                     advance = Math.Max(advance, direction * sample.Delta.X);
                     if (firstMotion < 0 && advance > 0 && rise > 0) firstMotion = clock.ElapsedMilliseconds;
-                    if (sample.Status is "idle" or "complete" or "failed" or "waiting for answer") break;
+                    lastStatus = sample.Status;
+                    if (lastStatus is "idle" or "complete" or "failed" or "waiting for answer") break;
                 }
                 var calls = Directory.Exists(Path.Combine(root, "runtime"))
                     ? Directory.GetFiles(Path.Combine(root, "runtime"), "*.json")
                         .SelectMany(file => JsonNode.Parse(File.ReadAllText(file)).AsArray()
                             .Select(row => (Name: Path.GetFileNameWithoutExtension(file), Hash: row["source_sha256"].ToString(), Returned: row["returned"].GetValue<int>())))
                         .ToArray() : Array.Empty<(string Name, string Hash, int Returned)>();
-                Console.WriteLine($"HOSTED_LEARN actor={actor.whoAmI} rise={rise} advance={advance} first_motion_ms={firstMotion} calls={string.Join(",", calls)}");
+                Console.WriteLine($"HOSTED_LEARN actor={actor.whoAmI} rise={rise} advance={advance} first_motion_ms={firstMotion} status={lastStatus} elapsed_ms={clock.ElapsedMilliseconds} calls={string.Join(",", calls)}");
+                Check(lastStatus is "idle" or "complete", $"skill did not settle: {lastStatus}");
                 Check(rise > 16 && advance > 16, "missing jump or directional travel");
                 return calls;
             }

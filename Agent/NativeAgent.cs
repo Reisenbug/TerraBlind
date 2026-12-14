@@ -1061,6 +1061,8 @@ public class NativeAgent : ModSystem
 
     internal static void Progress(string text, string status, bool visible = true)
     {
+        if (status == "waiting for decision" && Current is { HasLiveInstruction: false })
+            status = AgentTools.Actions.HasActive ? "background action running" : "idle";
         Status = status;
         if (Current is { } session) session._lastFeedback = DateTime.UtcNow;
         DiagLog.Write("[agent] " + status + " " + text);
