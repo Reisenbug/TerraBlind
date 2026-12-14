@@ -175,7 +175,7 @@ internal static class LegacyMovementLookahead
             if (dash && (player.dashType != dashType || player.dashDelay != 0
                 || anchor["dash_delay"]?.GetValue<int>() != 0
                 || !samples.Any(frame => frame["dash_delay"]?.GetValue<int>() < 0))) return null;
-            int useful = DirectClimbPending ? ClimbLength(player, goalX, goalY, anchor, samples) : UsefulLength(samples);
+            int useful = DirectClimbPending ? ClimbLength(player, goalX, goalY, anchor, samples) : TrimSettledTail(samples, player);
             if (useful == 0) return null;
             var last = samples[useful - 1];
             var from = StateSpacePlanner.StandCell(player.position.X, player.position.Y);
@@ -238,10 +238,20 @@ internal static class LegacyMovementLookahead
         return 0;
     }
 
-    internal static int UsefulLength(JsonArray samples)
+    internal static int UsefulLength(JsonArray samples) => TrimSettledTail(samples, null);
+
+    static int TrimSettledTail(JsonArray samples, Player player)
     {
-        bool Settled(JsonNode frame) => frame["grounded"]?.GetValue<bool>() == true
-            && MathF.Abs(frame["vx"].GetValue<float>()) <= SettleAt.VxDead && frame["vy"].GetValue<float>() == 0;
+        bool? supported = null;
+        bool Settled(JsonNode frame)
+        {
+            if (MathF.Abs(frame["vx"].GetValue<float>()) > SettleAt.VxDead || frame["vy"].GetValue<float>() != 0) return false;
+            if (frame["grounded"]?.GetValue<bool>() == true) return true;
+            if (player == null || player.gravDir != 1 || frame["x"].GetValue<float>() != samples[^1]["x"].GetValue<float>()
+                || frame["y"].GetValue<float>() != samples[^1]["y"].GetValue<float>()) return false;
+            return supported ??= VanillaContactRegion.Supported(
+                new Vector2(frame["x"].GetValue<float>(), frame["y"].GetValue<float>()), player.width, player.height);
+        }
         bool Same(JsonNode a, JsonNode b) => a["y"].GetValue<float>() == b["y"].GetValue<float>()
             && MathF.Abs(a["x"].GetValue<float>() - b["x"].GetValue<float>()) <= SettleAt.VxDead;
         int count = samples.Count;
