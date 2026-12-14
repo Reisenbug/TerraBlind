@@ -71,6 +71,7 @@ internal static class ExplorationOpportunities
     static ref Batch pending => ref BotState.pending;
     static ref bool canExecute => ref BotState.canExecute;
     internal static bool Active => actor != null && !goal.IsCancellationRequested;
+    internal static bool TakingDetour => BotState.detour != null;
     internal static bool HasPendingAction => canExecute && entries.Values.Any(NeedsAction);
     internal static long ActionVersion => BotState.actionVersion;
 
@@ -84,11 +85,14 @@ internal static class ExplorationOpportunities
     }
 
     static bool NeedsAction(Entry e) => e.Present && e.Status == "take"
-        && (e.Reason != "on_route" || e.Candidate.InReach && e.Candidate.EntityIndex == null)
+        && (e.Reason != "on_route" || e.Candidate.InReach && e.Candidate.EntityIndex == null
+            && !(AgentTools.FollowingHuman && RecedingNav.Active && RequiresMining(e.Candidate)))
         && (e.Candidate.Kind != "chest" || !e.Candidate.InReach
             && !AgentTools.ControlSession.TargetsChest(e.Candidate.X, e.Candidate.Y))
         && !BotState.gathering.Any(t => t.Type == e.Candidate.TileType &&
             (e.Candidate.Footprint?.Contains(t.X, t.Y) ?? (e.Candidate.X == t.X && e.Candidate.Y == t.Y)));
+
+    static bool RequiresMining(OpportunityCandidate candidate) => candidate.Kind is not ("chest" or "drop");
 
     static void Note(Entry entry, string status, string reason, string provider = null)
     {
@@ -385,14 +389,19 @@ internal static class ExplorationOpportunities
                     ["unclear"] = "There is a restriction but it is unclear if it applies here."
                 }
             };
+            bool interrupt = following && RequiresMining(batch[i].Candidate);
             questions[$"candidate_{i}"] = new JsonObject
             {
                 ["type"] = "choice",
                 ["instructions"] = $"Assess candidates[{i}] independently for this objective. Favor a safe, accessible chest or useful resource on the route. Consider inventory, upgrades, danger, and travel needed to get back to the objective. If the grapple slot is empty, weigh accessible gems that finish or materially advance one hook recipe as mobility and knockback protection. Count only gems of the required kind. Defer likely valuable objects if current work or danger is temporary.",
                 ["criteria"] = new JsonObject
                 {
-                    ["take_on_route"] = "Collect only when in reach along the current path. Do not redirect movement.",
-                    ["take_useful_upgrade"] = "Redirect movement now for a goal resource or upgrade worth a separate trip.",
+                    ["take_on_route"] = interrupt
+                        ? "Mine only at a natural stop in reach. Do not interrupt following."
+                        : "Collect only when in reach along the current path. Do not redirect movement.",
+                    ["take_useful_upgrade"] = interrupt
+                        ? "Pause pursuit to mine now, even if already in reach. Choose if worth falling behind."
+                        : "Redirect movement now for a goal resource or upgrade worth a separate trip.",
                     ["later_temporary_risk"] = "Retain while danger or access makes collection impractical",
                     ["later_competing_work"] = "Retain for a better moment during the current task",
                     ["pass_detour_cost"] = "Skip because the expected work outweighs the benefit",
@@ -466,7 +475,7 @@ internal static class ExplorationOpportunities
             }
             bool passing = e.Reason == "on_route";
             if (passing && !AgentTools.CanCollect(actor, c.X, c.Y, AgentTools.MiningTool(actor))) continue;
-            if (c.Kind != "chest" && c.Kind != "drop" && !AgentTools.ControlAllows(ControlBehavior.Mining, ControlChannels.ItemUse, delegated: true))
+            if (RequiresMining(c) && !AgentTools.ControlAllows(ControlBehavior.Mining, ControlChannels.ItemUse, delegated: true))
                 continue;
             if (c.ItemType is int type) e.CountBefore = actor.CountItem(type);
             var result = Facts(c);

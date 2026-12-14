@@ -6394,7 +6394,7 @@ public static partial class AgentTools
     {
         keys = VanillaKeys.None;
         destination = new Microsoft.Xna.Framework.Vector2(player.position.X, player.position.Y);
-        if (!FollowingHuman || trailPlayer is not { active: true, dead: false } leader || player == leader
+        if (!FollowingHuman || ExplorationOpportunities.TakingDetour || trailPlayer is not { active: true, dead: false } leader || player == leader
             || FollowTarget() is not { } live || !Reach.CanInteract(player, live.X, live.Y)) return false;
         float dx = leader.Center.X - player.Center.X;
         int input = (leader.controlRight ? 1 : 0) - (leader.controlLeft ? 1 : 0);
@@ -6453,7 +6453,7 @@ public static partial class AgentTools
     {
         while (true)
         {
-            var (dead, waypoint) = await NativeAgent.OnMain(() =>
+            var (dead, waypoint, opportunity) = await NativeAgent.OnMain(() =>
             {
                 var target = FollowTarget();
                 var player = Main.LocalPlayer;
@@ -6470,7 +6470,8 @@ public static partial class AgentTools
                     leg.Boosts = 0;
                     leg.Cart = false;
                 }
-                return (player.dead, waypoint);
+                return (player.dead, waypoint, waypoint == null && target != null
+                    && player.velocity == Microsoft.Xna.Framework.Vector2.Zero && ExplorationOpportunities.HasPendingAction);
             }, token);
             if (dead) return new JsonObject { ["done"] = false, ["outcome"] = "interrupted_by_death" };
             if (waypoint is { } goal)
@@ -6480,6 +6481,10 @@ public static partial class AgentTools
                 if (!Bool(result, "done") && Text(result, "error") is not ("teammate_trail_unavailable" or "teammate_moved"))
                     return result;
             }
+            else if (opportunity)
+                await ReactAtBoundary(token, context: new JsonObject { ["tool"] = "idle" },
+                    stillRelevant: () => FollowTarget() is { } live && Reach.CanInteract(Main.LocalPlayer, live.X, live.Y)
+                        && !TryFollowStride(Main.LocalPlayer, out _, out _));
             await NativeAgent.NextUpdate(token, worldFrame: true);
         }
     }
