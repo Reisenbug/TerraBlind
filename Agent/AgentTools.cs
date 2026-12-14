@@ -5218,8 +5218,15 @@ public static partial class AgentTools
                     int chest = Main.LocalPlayer.chest;
                     if (args["expected_container"] != null && Int(args, "expected_container") != chest)
                         return new JsonObject { ["error"] = "container_changed", ["container"] = chest };
+                    var before = Main.netMode == NetmodeID.SinglePlayer && chest >= 0 && chest < Main.chest.Length
+                        && Main.chest[chest] is { } source ? AgentTaskEvidence.ObserveChest(source.x, source.y) : null;
+                    var revision = AgentTaskEvidence.ChestRevision;
                     var loot = HttpServerSystem.LootOpenChest();
-                    if (chest >= 0 && Int(loot, "transferred_items") > 0) AgentTaskEvidence.NoteChestTransfer();
+                    if (chest >= 0 && Int(loot, "transferred_items") > 0)
+                    {
+                        loot["new_chest_loot_verified"] = AgentTaskEvidence.VerifyChest(before);
+                        if (revision == AgentTaskEvidence.ChestRevision) AgentTaskEvidence.NoteChestTransfer();
+                    }
                     return loot;
                 }, token);
                 break;

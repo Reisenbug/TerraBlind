@@ -1035,6 +1035,30 @@ static class RuntimeTests
                 Check(stopped && looted == 1, "cancelled queued operation still mutated inventory");
             }
 
+            Game.netMode = NetmodeID.SinglePlayer;
+            Game.LocalPlayer.chest = 0;
+            var chest = Game.chest[0] = new Terraria.Chest { x = 10, y = 20 };
+            chest.item[0] = new Terraria.Item { type = 53, stack = 1 };
+            var priorSlot = Game.LocalPlayer.inventory[0];
+            try
+            {
+                var condition = new JsonObject { ["kind"] = "chests_looted" };
+                int baseline = AgentTaskEvidence.Measure(condition);
+                var revision = AgentTaskEvidence.ChestRevision;
+                HttpServerSystem.Handler = (path, _) =>
+                {
+                    Check(path == "/loot_all", "unexpected transfer request");
+                    Game.LocalPlayer.inventory[0] = chest.item[0];
+                    chest.item[0] = new Terraria.Item();
+                    return (200, """{"ok":true,"transferred_items":1,"remaining_stacks":0}""");
+                };
+                var receipt = JsonNode.Parse(await Execute(AgentTools.Execute("loot_all", new JsonObject(), default)));
+                Check(receipt["new_chest_loot_verified"]?.GetValue<bool>() == true
+                    && AgentTaskEvidence.Measure(condition) == baseline + 1 && AgentTaskEvidence.ChestRevision == revision + 1
+                    && AgentTaskEvidence.PriorCollection(11, 21) != null, "loot_all and collect_treasure disagree on transfer proof");
+            }
+            finally { Game.LocalPlayer.inventory[0] = priorSlot; }
+
             Game.netMode = 1; Config.I.AiClient = true;
             foreach (string scenario in new[] { "ack", "other_chest", "death", "world_change", "cancel", "no_ack" })
             {
