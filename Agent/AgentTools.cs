@@ -6424,7 +6424,8 @@ public static partial class AgentTools
             return;
         }
         leg.Cart |= player.mount.Active && player.mount.Cart;
-        if (player.velocity != Microsoft.Xna.Framework.Vector2.Zero || !Reach.CanInteract(player, target.X, target.Y)) return;
+        if (player.velocity != Microsoft.Xna.Framework.Vector2.Zero || !Reach.CanInteract(player, target.X, target.Y)
+            || leg.Leader.velocity != Microsoft.Xna.Framework.Vector2.Zero || Main.GameUpdateCount == leg.Tick) return;
         leg.Active = false;
         var gap = leg.LeaderStart - leg.Start;
         var leaderMove = leg.Leader.Center - leg.LeaderStart;

@@ -508,8 +508,12 @@ internal static class ExplorationOpportunities
         var trip = BotState.detour;
         if (trip?.Target == e) BotState.detour = null;
         bool verified = c.Kind == "chest" ? result?["new_chest_loot_verified"]?.GetValue<bool>() == true
-            : c.ItemType is int type ? actor.CountItem(type) > e.CountBefore
-            : result?["outcome"]?.ToString() is "done" or "removed" && !Available(e);
+            : c.ItemType is int type && actor.CountItem(type) > e.CountBefore;
+        if (!verified && RequiresMining(c) && result?["outcome"]?.ToString() is "done" or "removed" && !Available(e))
+        {
+            Note(e, "harvested", "pickup_unverified");
+            return new JsonObject { ["verified"] = false, ["removed"] = true };
+        }
         if (!verified && result?["outcome"]?.ToString() == "detour_yielded")
         {
             string reason = trip?.Target == e ? trip.YieldReason ?? "temporary_risk" : "temporary_risk";

@@ -143,6 +143,7 @@ public sealed class HostedBotChestOverlay : ModSystem
             "hazard" => chinese ? "有危险" : "Hazard",
             "executing" => chinese ? "正在处理" : "In progress",
             "collected" => chinese ? "已获取" : "Collected",
+            "harvested" => chinese ? "已采下" : "Harvested",
             "failed" => chinese ? "未能获取" : "Collection failed",
             "left_range" => chinese ? "已离开观察范围" : "Out of observation range",
             _ => chinese ? "发现，等待判断" : "Spotted, awaiting evaluation"
@@ -168,6 +169,7 @@ public sealed class HostedBotChestOverlay : ModSystem
             "no_longer_available" => chinese ? "目标已消失" : "Target no longer available",
             "decision_unavailable" => chinese ? "暂时无法作出判断" : "Decision unavailable",
             "verified_transfer" => chinese ? "已核对入包" : "Inventory transfer verified",
+            "pickup_unverified" => chinese ? "尚未确认入包" : "Pickup unconfirmed",
             "no_verified_effect" => chinese ? "未确认获取" : "Collection not verified",
             null or "" or "observed" or "decision_pending" or "outside_observation" or "model_choice" or "passing_detour" => "",
             _ => marker.Reason
