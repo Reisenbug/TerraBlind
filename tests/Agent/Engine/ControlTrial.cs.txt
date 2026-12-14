@@ -3757,7 +3757,7 @@ public sealed class ControlTrial : ModSystem
                         return (sender: Torches(a), receiver: Torches(human), other: Torches(b));
                     });
                     await SendNatural("跟我一起探洞，走路跟着我，别传送。");
-                    var timer = Stopwatch.StartNew();
+                    var timer = System.Diagnostics.Stopwatch.StartNew();
                     while (!await OnMain(Tracking))
                     {
                         Check(timer.Elapsed.TotalSeconds < 20, "follow not active before handoff");
