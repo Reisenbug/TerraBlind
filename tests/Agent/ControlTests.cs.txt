@@ -314,6 +314,12 @@ static class ControlTests
                     && requests == (success && receipt != null && !receipt.Contains("invariant_broken") ? 2 : 1), "follow skill dispatch failed: " + report);
                 var reload = new ScriptLibrary(directory.FullName);
                 var expected = success ? new[] { 34, -20 } : new[] { -20 };
+                if (success)
+                {
+                    var demonstration = reload.LearnedFollowSkills()[0]["motion"]["demonstration"];
+                    Check(demonstration?["dx"]?.GetValue<int>() == 22 && demonstration["demonstration"] == null,
+                        "replays overwrote or nested the taught movement");
+                }
                 Check(reload.LearnedFollowSkills().Select(s => s["motion"]["dx"].GetValue<int>()).SequenceEqual(expected)
                     && reload.SavedIndex(true).Single()["motions"].AsArray().Select(m => m["dx"].GetValue<int>()).SequenceEqual(expected),
                     "follow and quick movement diverged after replay: " + report);

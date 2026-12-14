@@ -74,7 +74,10 @@ public sealed class ScriptLibrary
             "Consider a saved movement skill during follow navigation and keep following while the decision is pending.",
             """
             const {skills,instruction}=input;
-            const moves=skills.filter(s=>s.effect==='motion');
+            const moves=skills.filter(s=>s.effect==='motion').map(s=>{
+              const {demonstration,...latest}=s.motion;
+              return demonstration?{...s,motion:demonstration,latest}:s;
+            });
             const trackSkill=skills.find(s=>s.effect==='rail_boost');
             let lastMove=null,reviewed=null,walking=null,lastApplied=null;
             const memory=args=>input.remember?tool('__follow_experience',args):{};
@@ -90,7 +93,8 @@ public sealed class ScriptLibrary
                 if(!m||Math.sign(m.motion.dx)!==direction)continue;
                 const id='move_'+i;
                 options[id]=m;
-                criteria[id]=m.name+' '+m.usage+' '+JSON.stringify(m.motion);
+                criteria[id]=m.name+' '+m.usage+' '+JSON.stringify(m.motion)
+                  +(m.latest?' Last replay (different conditions possible): '+JSON.stringify(m.latest):'');
               }
               if(!Object.keys(options).length){walking=null;return;}
               const radius=8,reach=Math.ceil(Math.max(...Object.values(options).map(m=>Math.abs(m.motion.dx)))/16)+1;
@@ -184,6 +188,7 @@ public sealed class ScriptLibrary
                   const elapsed=after.snapshot_tick-before.snapshot_tick;
                   const result=measure(start,after.teammate,after.player.pos.x-before.player.pos.x,after.player.pos.y-before.player.pos.y,elapsed);
                   memory({samples:[{variant:variant(m),entry:describe(before.player,start,before.player.vel),
+                    actual_move:{dx:Math.round(dx),dy:Math.round(dy),frames:act.frames,entry_velocity:act.motion_delta.entry_velocity},
                     ...result,hp_change:outcomes[choice].hp_change}]});
                   outcomes[choice].trip=result;
                 }
@@ -2629,7 +2634,7 @@ public sealed class ScriptLibrary
             {
                 var key = Key(sample["variant"]);
                 var row = new JsonObject { ["key"] = key };
-                foreach (string field in new[] { "entry", "frames", "progress_px", "gap_before_px", "gap_after_px", "hp_change" })
+                foreach (string field in new[] { "entry", "frames", "progress_px", "gap_before_px", "gap_after_px", "hp_change", "actual_move" })
                     row[field] = sample[field]?.DeepClone();
                 history.Add(row);
                 var oldest = history.Reverse().Where(r => r["key"].ToString() == key).Skip(32).FirstOrDefault();
@@ -2668,6 +2673,7 @@ public sealed class ScriptLibrary
                 {
                     ["same_profile"] = group.Key == profile,
                     ["samples"] = near.Length, ["ticks"] = ticks, ["nearest"] = near[0]["entry"].DeepClone(),
+                    ["nearest_move"] = near[0]["actual_move"]?.DeepClone(),
                     ["approach"] = Math.Round(near.Sum(r => Number(r["progress_px"])) / ticks, 2),
                     ["closing"] = Math.Round(closing, 2),
                     ["hp_lost"] = near.Sum(r => Math.Max(0, -Number(r["hp_change"])))
@@ -2797,7 +2803,9 @@ public sealed class ScriptLibrary
                             && (!replay || previous != null && Direction(previous) == Direction(motion)))
                         {
                             sample["motion"] = motion.DeepClone();
-                            moves.Insert(0, motion.DeepClone());
+                            var saved = motion.DeepClone();
+                            if (replay) saved["demonstration"] = (previous["demonstration"] ?? previous).DeepClone();
+                            moves.Insert(0, saved);
                             if (moves.Count > 4) moves.RemoveAt(4);
                         }
                         if (moves.Count > 0) version["motions"] = moves;
