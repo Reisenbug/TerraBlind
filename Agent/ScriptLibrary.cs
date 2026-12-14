@@ -150,8 +150,8 @@ public sealed class ScriptLibrary
                   window:durations[Math.floor(durations.length/2)]??1};
               }
               const variant=m=>[m.hash,m.motion.args];
-              const experience=memory({entry,samples,variants:Object.fromEntries(Object.entries(options).map(([id,m])=>[id,variant(m)]))});
-              const comparison=Object.fromEntries(Object.entries(options).filter(([,m])=>
+              const experience=pending?{}:memory({entry,samples,variants:Object.fromEntries(Object.entries(options).map(([id,m])=>[id,variant(m)]))});
+              const comparison=pending?{}:Object.fromEntries(Object.entries(options).filter(([,m])=>
                 Number.isFinite(teammate.vx)&&Number.isFinite(player.velocity?.x)&&m.motion.frames>0).map(([id,{motion}])=>{
                 const compare=m=>{
                   const leader=teammate.dx+teammate.vx*m.frames;
@@ -180,7 +180,8 @@ public sealed class ScriptLibrary
               const settled=decision.in_flight?null:{context,risk,...terrain.origin,tick:terrain.tick};
               if(!m){reviewed=settled;return;}
               reviewed=null;
-              const before=tool('get_state',{fields:['teammate','player']});
+              const before=retry&&scene.teammate?{snapshot_tick:terrain.tick,teammate:scene.teammate,
+                player:{...player,vel:player.velocity}}:tool('get_state',{fields:['teammate','player']});
               if(before.teammate?.id!==teammate.id||before.teammate.trace_revision!==teammate.trace_revision||before.teammate.within_follow_range
                   ||Math.sign(before.teammate.dx)!==direction||before.player.dead)return;
               walking=null;
@@ -227,7 +228,7 @@ public sealed class ScriptLibrary
                 return keepFollowing;
               }
               const movement=trackSkill?tool('combat_assess',{radius:8,fields:['follow_travel']}).follow_travel:null;
-              const teammate=trackSkill?movement?.teammate:tool('get_state',{fields:['teammate']}).teammate;
+              const teammate=trackSkill?movement?.teammate:event.motion_leader??tool('get_state',{fields:['teammate']}).teammate;
               if(!teammate||teammate.within_follow_range){lastRun=tried=reviewed=walking=pending=null;return keepFollowing;}
               const direction=Math.sign(teammate.dx);
               if(!trackSkill){considerMove(teammate,direction);return {handled:true,await_motion_change:pending?.guard};}

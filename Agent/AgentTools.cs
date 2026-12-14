@@ -3652,6 +3652,7 @@ public static partial class AgentTools
                     bool ready = false;
                     long opportunityVersion = 0;
                     bool motionChanged = false;
+                    JsonObject motionLeader = null;
                     var notices = await NativeAgent.OnMain(() =>
                     {
                         if (stillRelevant?.Invoke() == false) return null;
@@ -3659,6 +3660,7 @@ public static partial class AgentTools
                         {
                             var p = Main.LocalPlayer;
                             motionChanged = reactions.PendingMotionState != $"{(p.velocity.Y == 0f ? 1 : 0)}:{Math.Sign(p.dashDelay)}";
+                            if (motionChanged && HostedBot.IsActor) motionLeader = TeammateState();
                         }
                         if (ReferenceEquals(reactions, global) && ExplorationOpportunities.Active)
                         {
@@ -3677,6 +3679,7 @@ public static partial class AgentTools
                         + CombatForecast.CompletionVersion + Interlocked.Read(ref combatPreparationVersion) + opportunityVersion, motionChanged)) notice = new JsonObject { ["kind"] = "tick" };
                     if (notice != null)
                     {
+                        if (motionLeader != null) notice["motion_leader"] = motionLeader;
                         notice["execution"] = context?.DeepClone();
                         notice["task_node"] = ActionTasks.NodeContext.Value;
                         if (ReferenceEquals(reactions, global) && ExplorationOpportunities.Active)
@@ -3895,6 +3898,7 @@ public static partial class AgentTools
                     var scene = CombatAssessment(sceneRadius);
                     if (Bool(args, "movement_loadout"))
                     {
+                        scene["player"]["dead"] = Main.LocalPlayer.dead;
                         scene["player"]["dash"] = DashState(Main.LocalPlayer);
                         scene["player"]["equipped"] = new JsonArray(Equipment.Snapshot()
                             .Where(i => i["unlocked"].GetValue<bool>() && i["type"].GetValue<int>() > 0)
