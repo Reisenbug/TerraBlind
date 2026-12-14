@@ -26,6 +26,19 @@ namespace TerraBlind
         public const int PlayerW = 20;
         public const int PlayerH = 42;
 
+        static readonly bool VerifyOpenSpace = System.Environment.GetEnvironmentVariable("TB_VERIFY_OPEN_SPACE") == "1";
+        static long checks, emptyChecks, changes;
+
+        static bool EmptyBody(float x, float y)
+        {
+            if (x < 0 || y < 0 || x + PlayerW >= Main.maxTilesX * 16 || y + PlayerH >= Main.maxTilesY * 16)
+                return false;
+            for (int i = (int)(x / 16); i * 16 < x + PlayerW; i++)
+                for (int j = (int)(y / 16); j * 16 < y + PlayerH; j++)
+                    if (Main.tile[i, j].HasTile) return false;
+            return true;
+        }
+
         // dry/wet/honey variants for the current plan, filled by Params.FromPlayer; Step switches per-frame at the
         // liquid surface. single-threaded planner, so static is safe.
         static Params _dry, _wet, _honey;
@@ -343,6 +356,17 @@ namespace TerraBlind
             // frame). modelling it makes the planner see the genuine block instead of a phantom flat walk.
             {
                 var slope = Terraria.Collision.SlopeCollision(new Vector2(nx, ny), new Vector2(result.X, result.Y), PlayerW, PlayerH, ph.Gravity, ft);
+                if (VerifyOpenSpace)
+                {
+                    if (EmptyBody(nx, ny))
+                    {
+                        System.Threading.Interlocked.Increment(ref emptyChecks);
+                        if (slope.X != nx || slope.Y != ny || slope.Z != result.X || slope.W != result.Y)
+                            System.Threading.Interlocked.Increment(ref changes);
+                    }
+                    long total = System.Threading.Interlocked.Increment(ref checks);
+                    if (total % 50000 == 0) DiagLog.Write($"[slope-check] calls={total} empty={emptyChecks} changed={changes}");
+                }
                 nx = slope.X; ny = slope.Y; result.X = slope.Z; result.Y = slope.W;
             }
 
