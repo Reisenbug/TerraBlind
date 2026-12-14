@@ -57,7 +57,13 @@ public class NativeAgent : ModSystem
     InstructionRace _pendingRace;
     (InstructionRace race, string handle, string objective)? openingContinuation;
     readonly Dictionary<string, Queue<HostedNote>> hostedInboxes = new();
-    readonly Dictionary<string, Queue<string>> pausedHostedTasks = new();
+    sealed record SavedInstruction(string Text, bool Following = false)
+    {
+        public JsonNode Save() => Following ? new JsonObject { ["text"] = Text, ["following"] = true } : JsonValue.Create(Text);
+        public static SavedInstruction Load(JsonNode task) => task is JsonObject
+            ? new(task["text"].ToString(), task["following"]?.GetValue<bool>() == true) : new(task.ToString());
+    }
+    readonly Dictionary<string, Queue<SavedInstruction>> pausedHostedTasks = new();
     string hostedIntent;
     HttpClient _http;
     AgentConversation _conversation;
@@ -312,12 +318,12 @@ public class NativeAgent : ModSystem
         var session = self.Session(player);
         if (session == null) return false;
         using var context = new HostedAgentContext(player);
-        string current = session.ResumableHostedInstruction();
+        var current = session.ResumableHostedInstruction();
         if (current == null) return false;
-        var paused = new Queue<string>();
+        var paused = new Queue<SavedInstruction>();
         paused.Enqueue(current);
         if (self.pausedHostedTasks.TryGetValue(id, out var previous))
-            foreach (string text in previous) paused.Enqueue(text);
+            foreach (var task in previous) paused.Enqueue(task);
         self.pausedHostedTasks[id] = paused;
         self.CancelInstructionRace(player);
         HostedBot.RunAsActor(player, () =>
@@ -329,13 +335,15 @@ public class NativeAgent : ModSystem
         return true;
     }
 
-    string ResumableHostedInstruction()
+    SavedInstruction ResumableHostedInstruction()
     {
         if (hostedIntent == null || !(_pending != null
             || _running?.IsCompleted == false && _cancel?.IsCancellationRequested == false
             || AgentTools.Actions.HasActive || PvpDuel.Active || status is "paused" or "needs_repair"))
             return null;
-        return _goalOptions != null && _pending == null && _codex != null ? "/goal resume" : hostedIntent;
+        if (_goalOptions != null && _pending == null && _codex != null) return new("/goal resume");
+        return new(hostedIntent, _goalOptions == null && AgentTools.Actions.FollowingTeammate
+            && AgentTools.Actions.RunningPrimary()?["args"]?["persistent_follow"]?.GetValue<bool>() == true);
     }
 
     internal static Player CreateHostedBot()
@@ -405,10 +413,10 @@ public class NativeAgent : ModSystem
     bool SavePausedExploration()
     {
         if (HostedBot.Identity(HostedAgentContext.Actor) is not { } id || _instance is not { } host) return false;
-        var paused = new Queue<string>();
-        paused.Enqueue(ExploreCommand);
+        var paused = new Queue<SavedInstruction>();
+        paused.Enqueue(new(ExploreCommand));
         if (host.pausedHostedTasks.TryGetValue(id, out var previous))
-            foreach (string task in previous) paused.Enqueue(task);
+            foreach (var task in previous) paused.Enqueue(task);
         host.pausedHostedTasks[id] = paused;
         hostedIntent = null;
         return true;
@@ -435,10 +443,21 @@ public class NativeAgent : ModSystem
                 return;
             }
             if (!Config.I.AgentEnabled) return;
-            text = paused.Dequeue();
+            var saved = paused.Dequeue();
+            text = saved.Text;
             if (paused.Count == 0) self.pausedHostedTasks.Remove(id);
             if (!text.StartsWith("/goal ", StringComparison.Ordinal) && !text.StartsWith("goal ", StringComparison.Ordinal)
                 && !text.EndsWith(HostedResumeNote, StringComparison.Ordinal)) text += HostedResumeNote;
+            if (saved.Following)
+            {
+                var bot = self.GetOrCreateSession(player);
+                if (bot.CanStartInstructionMovement(player, planning: true)
+                    && bot.StartInstructionMovement(player, text, true, null, false) is { } receipt && receipt["error"] == null)
+                {
+                    bot.PlanAfterFirstAction(text, "follow_player", receipt);
+                    return;
+                }
+            }
         }
         if (player != null && text.StartsWith(ReplaceCommand, StringComparison.Ordinal))
         {
@@ -630,7 +649,7 @@ public class NativeAgent : ModSystem
                     DispatchInstruction(player, text, replace: true);
                     return new JsonObject { ["status"] = "replaced" };
                 });
-        if (paused && !active)
+        if (paused && (!active || planning))
             yield return new("resume", "The player only asks to resume this bot's saved work, without modifying it.",
                 "Resuming saved work.", () => { Submit(player, "resume"); return new JsonObject { ["status"] = "requested_resume" }; });
         bool canStart = CanStartInstructionMovement(player, planning);
@@ -933,13 +952,18 @@ public class NativeAgent : ModSystem
                     openingContinuation = (race, handle.ToString(), text);
                 return;
             }
-            _goalOptions = null;
-            hostedIntent = text;
-            _pending = text + "\n首个动作已提交。保留仍在运行的动作，立即用 task_plan 登记后续步骤；"
+            PlanAfterFirstAction(text, name, receipt);
+        }
+    }
+
+    void PlanAfterFirstAction(string text, string name, JsonObject receipt)
+    {
+        _goalOptions = null;
+        hostedIntent = text;
+        _pending = text + "\n首个动作已提交。保留仍在运行的动作，立即用 task_plan 登记后续步骤；"
                 + "为可准备的后续步骤写脚本，用 action_queue 续接。按实际游戏状态验证首个动作的成果。"
                 + "\n动作回执：" + new JsonObject { ["action"] = name, ["receipt"] = receipt }.ToJsonString();
-            if (receipt["handle"] != null) _instructionHandoff = _pending;
-        }
+        if (receipt["handle"] != null) _instructionHandoff = _pending;
     }
 
     void ContinueOpening(Player player)
@@ -1082,10 +1106,10 @@ public class NativeAgent : ModSystem
             if (HostedBot.GetPlayer(id) is { } player && self.Session(player) is { } session)
             {
                 using var context = new HostedAgentContext(player);
-                if (session.ResumableHostedInstruction() is { } current) tasks.Add(current);
+                if (session.ResumableHostedInstruction() is { } current) tasks.Add(current.Save());
             }
             if (self.pausedHostedTasks.TryGetValue(id, out var paused))
-                foreach (string task in paused) tasks.Add(task);
+                foreach (var task in paused) tasks.Add(task.Save());
             if (notes.Count != 0 || tasks.Count != 0) work[id] = new JsonObject { ["inbox"] = notes, ["tasks"] = tasks };
         }
         return work.ToJsonString();
@@ -1101,7 +1125,7 @@ public class NativeAgent : ModSystem
             var tasks = pair.Value["tasks"].AsArray();
             if (inbox.Count != 0) self.hostedInboxes[pair.Key] = new(inbox.Select(note =>
                 new HostedNote(note["from"].ToString(), note["name"].ToString(), note["text"].ToString())));
-            if (tasks.Count != 0) self.pausedHostedTasks[pair.Key] = new(tasks.Select(task => task.ToString()));
+            if (tasks.Count != 0) self.pausedHostedTasks[pair.Key] = new(tasks.Select(SavedInstruction.Load));
         }
     }
 
