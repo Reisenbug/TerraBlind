@@ -90,8 +90,13 @@ public sealed class CombatForecast : ModSystem
 
     static void UpdateActor()
     {
+        if (Main.LocalPlayer.dead)
+        {
+            if (executing != null || context != null || deferredArgs != null) Close();
+            return;
+        }
         if (deferredArgs != null && pending == null && Volatile.Read(ref refreshing) == 0 && !ActExecutor.IsActive
-            && Main.LocalPlayer.itemAnimation == 0 && Main.LocalPlayer.itemTime == 0 && !Main.LocalPlayer.dead)
+            && Main.LocalPlayer.itemAnimation == 0 && Main.LocalPlayer.itemTime == 0)
         {
             var args = deferredArgs; deferredArgs = null; lastAttempt = 0;
             var result = Poll(args, AgentTools.CombatAssessment(args["radius"]?.GetValue<int>() ?? 25));
@@ -125,6 +130,7 @@ public sealed class CombatForecast : ModSystem
 
     public static JsonObject Poll(JsonObject args, JsonObject scene)
     {
+        if (Main.LocalPlayer.dead) return new JsonObject { ["status"] = "unavailable", ["reason"] = "player_dead" };
         string nextContext = args["context"]?.GetValue<string>();
         if (string.IsNullOrWhiteSpace(nextContext) || args["destination"] is not JsonObject destination)
             throw new ArgumentException("候选推演需要context和destination世界格坐标。");

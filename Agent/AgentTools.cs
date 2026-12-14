@@ -286,15 +286,20 @@ public static partial class AgentTools
         foreach (string kind in policy.Reactions.Kinds) Watches.RegisterHandler(policy.Id, kind);
     }
 
+    internal static void InvalidateScene()
+    {
+        ClearCombatPreparation();
+        AgentNavigationIntent.Reset();
+        CombatForecast.Reset();
+        DecisionChannels.Reset();
+    }
+
     internal static void ClearTaskPolicy(bool resetRevision = false)
     {
         FeedbackControl.Clear();
         FrameProgram.Clear();
-        ClearCombatPreparation();
+        InvalidateScene();
         if (resetRevision) AgentScript.ResetIntents();
-        AgentNavigationIntent.Reset();
-        CombatForecast.Reset();
-        DecisionChannels.Reset();
         var previous = taskPolicy; taskPolicy = null;
         taskPolicyEpoch++;
         taskPolicyRevision = resetRevision ? 0 : taskPolicyRevision + 1;

@@ -1146,6 +1146,10 @@ static class RuntimeTests
             AgentTools.PrepareCombatReaction(Request("right"), lifetime.Token);
             await PumpUntil(() => { AgentTools.PrepareCombatReaction(Request("right"), lifetime.Token); return starts == 3; });
             Check(maximum == 1 && running == 1, "superseded decisions ran concurrent physics preparations");
+            AgentTools.InvalidateScene();
+            await PumpUntil(() => running == 0);
+            AgentTools.PrepareCombatReaction(Request("right", 10), lifetime.Token);
+            Check(starts == 4 && running == 1, "a new scene reused the previous combat preparation");
             AgentTools.Stop();
             await PumpUntil(() => running == 0);
             Console.WriteLine($"COMBAT_PREPARATION pending_dispatch_ms={dispatch} duplicated=0 max_in_flight={maximum} model_calls=0");
@@ -3925,7 +3929,17 @@ static class RuntimeTests
                 catch (OperationCanceledException) { cancelled = true; }
                 Check(cancelled && Game.LocalPlayer.dead, "physical action ran before respawn");
             }
+            using var respawnDeadline = new CancellationTokenSource(3000);
+            var interrupted = AgentTools.Execute("act", new JsonObject { ["move_x"] = 1, ["ticks"] = 1 }, respawnDeadline.Token);
+            var respawn = Task.Delay(100);
+            await PumpUntil(() => respawn.IsCompleted);
             Game.LocalPlayer.dead = false;
+            var receipt = JsonNode.Parse(await Execute(interrupted));
+            var freshPlayer = receipt["state_after_respawn"];
+            Check(receipt["outcome"]?.ToString() == "interrupted_by_death"
+                && freshPlayer?["player"]?["dead"]?.GetValue<bool>() == false
+                && freshPlayer["snapshot_tick"] != null && freshPlayer["inventory"] == null
+                && freshPlayer["world"] == null, "respawn receipt must contain a fresh, projected player snapshot");
             Check(JsonNode.Parse(await Execute(AgentTools.State(default)))["player"]["dead"].GetValue<bool>() == false,
                 "respawn retained stale death state");
         }

@@ -2051,6 +2051,12 @@ public class NativeAgent : ModSystem
             && Status is not ("needs_repair" or "budgetLimited" or "failed");
         if (!Main.gameMenu && runtimeActive)
         {
+            if (worldAdvanced && Main.LocalPlayer.dead && !auditedPlayerWasDead)
+            {
+                openingContinuation = null;
+                AgentTools.InvalidateScene();
+                DiagLog.Write($"[agent_scene_invalidated] actor={Main.LocalPlayer.whoAmI} reason=death");
+            }
             SaveGoalDag();
             bool goalRunning = GoalState?["native"]?["status"]?.ToString() is string goalStatus ? goalStatus == "active" : Processing;
             if (worldAdvanced && goalRunning && openingContinuation != null) ContinueOpening(Main.LocalPlayer);
