@@ -8608,6 +8608,75 @@ public sealed partial class BehaviorTrial : ModSystem
             Console.WriteLine($"HOSTED_QUEEN_START seed={Main.ActiveWorldFileData.SeedText} bot={bot.whoAmI} bot_start={bot.position} human={human.whoAmI} human_start={human.position} model={Config.I.AgentCodexModel} resumed={resumed}");
             return (Bot: bot, Human: human, HumanStart: human.position, Resumed: resumed);
         });
+        if (Environment.GetEnvironmentVariable("TB_RECORDED_ARENA_DROP") == "1")
+        {
+            var bot = setup.Bot;
+            var driver = new TerraBlind.JevariaCombat.GameMovement();
+            var intent = new TerraBlind.JevariaCombat.DodgeIntent(TerraBlind.JevariaCombat.DodgeDirection.Down,
+                TerraBlind.JevariaCombat.Magnitude.None, TerraBlind.JevariaCombat.Magnitude.Small, false);
+            int frames = 0, drops = 0;
+            float deepestFeet = 0;
+            AgentControlPolicy policy = null;
+            string rule = null;
+            await OnMain(() =>
+            {
+                const int upper = 385, lower = 389;
+                bool Platform(int x, int y) => Main.tile[x, y].HasUnactuatedTile && Main.tile[x, y].TileType == TileID.Platforms;
+                var positions = Enumerable.Range(3006, 19).Where(x => Platform(x, upper) && Platform(x, lower))
+                    .Select(x => new Vector2(x * 16 + 8 - bot.width / 2f, upper * 16 - bot.height));
+                Vector2? dry = null;
+                foreach (var position in positions)
+                {
+                    bot.position = position;
+                    if (Collision.SolidCollision(position, bot.width, bot.height)
+                        || TerraBlind.JevariaCombat.GameSensor.HoneyBelow(bot).HasValue) continue;
+                    dry = position;
+                    break;
+                }
+                if (Main.ActiveWorldFileData.SeedText != "1664305935" || dry is not Vector2 landing)
+                    throw new InvalidOperationException("replay requires a dry column across both saved hive platforms");
+                bot.Teleport(landing);
+                bot.velocity = Vector2.Zero;
+                typeof(HostedBot).GetMethod("RunAsActor", HiddenStatic, null, new[] { typeof(Player), typeof(Action) }, null)
+                    .Invoke(null, new object[] { bot, (Action)(() =>
+                    {
+                        Main.playerInventory = false;
+                        policy = (AgentControlPolicy)typeof(AgentTools).GetProperty("Control", HiddenStatic).GetValue(null);
+                        rule = policy.Deny(new[] { ControlBehavior.Dodge }, ControlLifetime.Task, null,
+                            "Replay the recorded hive movement boundary", (3002, 375, 27, 21), outside: true);
+                    }) });
+                var sensor = new TerraBlind.JevariaCombat.GameSensor { MovementReserveScale = .15f };
+                var snapshot = sensor.CapturePlayer(bot, bot, 1, TerraBlind.JevariaCombat.DodgeIntent.Idle, 0);
+                BoundaryInputPlayer.Drive = player =>
+                {
+                    if (player != bot || frames >= 90) return;
+                    deepestFeet = Math.Max(deepestFeet, player.Bottom.Y / 16);
+                    var result = driver.Apply(player, intent, snapshot);
+                    if (frames is 0 or 45)
+                        Console.WriteLine($"RECORDED_ARENA_DROP_INPUT feet={player.Bottom} velocity={player.velocity} down={player.controlDown} reason={result.Reason}");
+                    if (player.controlDown) drops++;
+                    frames++;
+                };
+                return true;
+            });
+            try
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                while (await OnMain(() => frames) < 90) await Task.Delay(40, timeout.Token);
+                await OnMain(() =>
+                {
+                    if (drops == 0 || Math.Abs(bot.Bottom.Y / 16 - 389) > .125f || deepestFeet > 389.125f)
+                        throw new InvalidOperationException($"confined drop replay failed: inputs={drops} landed={bot.Bottom.Y / 16} deepest={deepestFeet}");
+                    Console.WriteLine($"RECORDED_ARENA_DROP_PASS frames={frames} down_frames={drops} deepest_feet={deepestFeet} model_calls=0");
+                    return true;
+                });
+            }
+            finally
+            {
+                await OnMain(() => { BoundaryInputPlayer.Drive = null; driver.Release(bot); policy.Release(rule); return true; });
+            }
+            return;
+        }
         if (Environment.GetEnvironmentVariable("TB_HOSTED_SURFACE_DESCENT_CHECK") == "1")
         {
             var route = await Call("early_descent", new JsonObject { ["biome"] = "jungle" });

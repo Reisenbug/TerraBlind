@@ -95,6 +95,7 @@ public sealed class GameMovement : IMovementDriver
             (-1, Magnitude.Large), (1, Magnitude.Small), (1, Magnitude.Large)
         };
         var hookTargets = new Dictionary<(int X, int Y, bool NearHorizontal), Vector2?>();
+        var arenaDrops = new Dictionary<int, bool>();
         foreach (var (x, horizontalSize) in horizontal)
         foreach (var (y, verticalSize) in vertical)
         {
@@ -107,6 +108,13 @@ public sealed class GameMovement : IMovementDriver
             bool verticalHook = y < 0 && verticalSize >= Magnitude.Medium;
             bool upMount = y < 0 && verticalSize == Magnitude.Large;
             bool downMount = y > 0 && verticalSize == Magnitude.Large;
+            if (y > 0 && AgentTools.Control.HasSpatial(ControlBehavior.Dodge))
+            {
+                if (downMount) continue;
+                if (!arenaDrops.TryGetValue(x, out bool hasLanding))
+                    arenaDrops[x] = hasLanding = ArenaDropHasLanding(player, x);
+                if (!hasLanding) continue;
+            }
             if ((upMount || downMount) && !hasMount || downMount && horizontalHook) continue;
             Vector2? hookTarget = null;
             if (horizontalHook || verticalHook)
@@ -137,6 +145,9 @@ public sealed class GameMovement : IMovementDriver
 
     private ulong _hookSequence;
     private ulong _jumpSequence;
+    private ulong? _arenaDropSequence;
+    private float _arenaDropY;
+    private bool _arenaDropReleased;
     internal bool CommitGrapple { get; init; }
     internal bool GrappleActive => _autoHookActive;
     private bool _autoHookActive;
@@ -394,6 +405,16 @@ public sealed class GameMovement : IMovementDriver
         }
         player.controlUp = player.grapCount == 0 && vertical < 0;
         player.controlDown = player.grapCount == 0 && vertical > 0;
+        if (player.controlDown && AgentTools.Control.HasSpatial(ControlBehavior.Dodge)
+            && (downMount || !ApplyArenaDrop(player, horizontal, snapshot.Sequence)))
+        {
+            if (_autoMountForDown) DismountAuto(player);
+            player.controlDown = false;
+            vertical = 0;
+            verticalSize = Magnitude.None;
+            downMount = false;
+            reason = "arena descent needs an in-bounds landing";
+        }
         bool useExtraJump = canJump && vertical < 0 &&
             (honey ? player.AnyExtraJumpUsable() : snapshot.CanDoubleJump) && _jumpSequence != snapshot.Sequence;
         player.controlJump = hookJump || ApplyJump(player, canJump && vertical < 0,
@@ -429,6 +450,44 @@ public sealed class GameMovement : IMovementDriver
             _mountFallSeen = true;
         var applied = new DodgeIntent(Compose(horizontal, vertical), horizontalSize, verticalSize, false);
         return new ActionResult(intent, applied, reason);
+    }
+
+    bool ApplyArenaDrop(Player player, int horizontal, ulong sequence)
+    {
+        if (_arenaDropSequence != sequence)
+        {
+            _arenaDropSequence = sequence;
+            _arenaDropY = player.position.Y;
+            _arenaDropReleased = !ArenaDropHasLanding(player, horizontal);
+        }
+        _arenaDropReleased |= player.position.Y >= _arenaDropY + 1f;
+        return !_arenaDropReleased;
+    }
+
+    static bool ArenaDropHasLanding(Player player, int horizontal)
+    {
+        if (player.gravDir != 1 || player.mount.Active || player.grapCount > 0 || player.velocity.Y != 0) return false;
+        var policy = AgentTools.Control;
+        var start = player.position;
+        var position = start + new Vector2(player.velocity.X + horizontal * player.runAcceleration, 0);
+        bool up = Collision.up, down = Collision.down;
+        try
+        {
+            float Catch(Vector2 at, float dy, bool drop = false) =>
+                Collision.TileCollision(at, new Vector2(0, dy), player.width, player.height, drop, drop).Y;
+            bool Inside(Vector2 at) => policy.BoundsAllowed(ControlBehavior.Dodge,
+                at.X / 16, at.Y / 16, player.width / 16f, player.height / 16f);
+            if (!Inside(position) || Catch(position, 1) >= 1 || Catch(position, 1, drop: true) < 1) return false;
+            position.Y += 1;
+            while (Inside(position) && position.Y + player.height < Main.maxTilesY * 16f)
+            {
+                float distance = Catch(position, 8);
+                position.Y += distance;
+                if (distance < 8) return Inside(position);
+            }
+            return false;
+        }
+        finally { Collision.up = up; Collision.down = down; }
     }
 
     static bool WithinAgentRegion(Player player, int horizontal, int vertical, Vector2? hook)

@@ -92,6 +92,26 @@ class Program
         edge.controlDown = true;
         GameMovement.PreventHoneyPlatformDrop(edge);
         Check(edge.controlDown, "Normal platform descent was suppressed");
+        var arenaDrop = new DodgeIntent(DodgeDirection.Down, Magnitude.None, Magnitude.Small, false);
+        var lowerPlatform = Game.tile[102, 154];
+        lowerPlatform.HasTile = true; lowerPlatform.TileType = TileID.Platforms;
+        var control = TerraBlind.AgentTools.Control;
+        control.ArenaBottom = 152;
+        var dropDriver = new GameMovement();
+        dropDriver.Apply(edge, arenaDrop, snapshot with { Sequence = 5 });
+        Check(!edge.controlDown, "Confined dodge dropped toward a landing outside the arena");
+        control.ArenaBottom = 155;
+        dropDriver.Apply(edge, arenaDrop, snapshot with { Sequence = 6 });
+        Check(edge.controlDown, "Confined dodge rejected a lower platform inside the arena");
+        edge.position.Y += 2;
+        dropDriver.Apply(edge, arenaDrop, snapshot with { Sequence = 6 });
+        Check(!edge.controlDown, "Confined dodge kept holding Down after clearing the first platform");
+        edge.position.Y = 154 * 16 - edge.height;
+        dropDriver.Apply(edge, arenaDrop, snapshot with { Sequence = 6 });
+        Check(!edge.controlDown, "The same decision dropped through a second platform");
+        control.ArenaBottom = null;
+        lowerPlatform.ClearEverything();
+        Console.WriteLine("ARENA_PLATFORM_DROP_PASS native_tile_collision=true one_platform_per_decision=true");
         for (int y = 124; y <= 130; y++)
         {
             var tile = Game.tile[132, y];
@@ -202,10 +222,12 @@ namespace TerraBlind
     public sealed class TestControl
     {
         public float? ArenaRight;
-        public bool HasSpatial(ControlBehavior behavior) => ArenaRight.HasValue;
+        public float? ArenaBottom;
+        public bool HasSpatial(ControlBehavior behavior) => ArenaRight.HasValue || ArenaBottom.HasValue;
         public bool ForbiddenAt(ControlBehavior behavior, int x, int y) => false;
         public bool BoundsAllowed(ControlBehavior behavior, float x, float y, float width, float height,
-            (float X, float Y)? returningFrom = null) => ArenaRight is not float right || x + width <= right;
+            (float X, float Y)? returningFrom = null) => (ArenaRight is not float right || x + width <= right)
+                && (ArenaBottom is not float bottom || y + height <= bottom);
     }
     public static class AgentTools { public static TestControl Control { get; } = new(); }
     public static class ActExecutor
