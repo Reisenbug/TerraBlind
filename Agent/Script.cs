@@ -175,7 +175,8 @@ public static class AgentScript
             if (!wait) finish();
         }
         long lastTick, lastDecisionVersion;
-        internal string PendingMotionState;
+        internal volatile string PendingMotionState;
+        internal long MotionUntil;
         public bool TickDue(long decisionVersion = 0, bool motionChanged = false)
         {
             if (!motionChanged && decisionVersion == lastDecisionVersion && Stopwatch.GetElapsedTime(lastTick).TotalMilliseconds < 250) return false;

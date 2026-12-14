@@ -264,13 +264,13 @@ public sealed class ScriptLibrary
               const direction=Math.sign(teammate.dx);
               if(!trackSkill&&pending&&event.motion_unchanged_tick<=pending.until
                   &&pending.context===[teammate.id,teammate.trace_revision,direction,lastApplied].join(':'))
-                return {handled:true,await_motion_change:pending.guard};
-              if(!trackSkill){considerMove(teammate,direction);return {handled:true,await_motion_change:pending?.guard};}
+                return {handled:true,await_motion_change:pending.guard,motion_until:pending.until};
+              if(!trackSkill){considerMove(teammate,direction);return {handled:true,await_motion_change:pending?.guard,motion_until:pending?.until};}
               const rails=movement.rail_boost_targets?.filter(r=>r.direction===direction)??[];
               const first=rails.find(candidate=>sameRun(lastRun,candidate))??rails[0];
               const rail=first&&rails.filter(candidate=>sameRun(first,candidate)).at(-1);
               lastRun=rail??null;
-              if(!rail){tried=null;considerMove(teammate,direction);return {handled:true,await_motion_change:pending?.guard};}
+              if(!rail){tried=null;considerMove(teammate,direction);return {handled:true,await_motion_change:pending?.guard,motion_until:pending?.until};}
               dismiss('rail_available');
               walking=null;
               const context=[teammate.id,rail.y,rail.run_start_x,rail.run_end_x,direction,trackSkill.name,trackSkill.revision].join(':');

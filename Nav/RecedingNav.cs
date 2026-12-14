@@ -954,6 +954,7 @@ namespace TerraBlind
                 }
             }
 
+            if (!StateSpacePlanner.ExecRunning && AgentTools.YieldFollowLanding(p)) return;
             if (LegacyMovementLookahead.DirectClimbPending)
             {
                 if (LegacyMovementLookahead.Computing) return;

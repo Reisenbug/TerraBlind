@@ -3628,6 +3628,15 @@ public static partial class AgentTools
         }
     }
 
+    internal static bool YieldFollowLanding(Player player)
+    {
+        if (player.velocity.Y != 0f || taskPolicy?.Reactions is not { Active: true } policy
+            || policy.PendingMotionState is not { } guard || !guard.StartsWith("0:", StringComparison.Ordinal)
+            || (long)Main.GameUpdateCount > policy.MotionUntil || !Actions.PersistentlyFollowing) return false;
+        DiagLog.Write($"[follow-landing] actor={player.whoAmI} until={policy.MotionUntil}");
+        return true;
+    }
+
     internal static async Task ReactAtBoundary(CancellationToken token,
         Func<CancellationToken, Task> pause = null, Func<CancellationToken, Task> resume = null,
         JsonObject context = null, Func<bool> stillRelevant = null, bool includeTick = true)
@@ -3782,7 +3791,10 @@ public static partial class AgentTools
             long started = Stopwatch.GetTimestamp();
             var decision = await reactions.Dispatch(notice, token);
             if (Text(notice, "kind") == "tick")
+            {
+                reactions.MotionUntil = decision?["motion_until"]?.GetValue<long>() ?? 0;
                 reactions.PendingMotionState = following ? decision?["await_motion_change"]?.ToString() : null;
+            }
             JsonObject review = null;
             if (decision?["agent_review"] is JsonObject request)
                 review = await NativeAgent.OnMain(() =>
