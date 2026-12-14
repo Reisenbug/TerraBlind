@@ -10862,6 +10862,36 @@ public sealed partial class BehaviorTrial : ModSystem
                 p.fallStart = p.fallStart2 = (int)p.position.Y / 16;
                 return p.CountItem(lootType);
             });
+            if (learning == "goal")
+            {
+                string prompt = $"/goal --tokens 400000 打开坐标 ({chestX},{chestY}) 的箱子，拿走里面的物品。";
+                await OnMain(() =>
+                {
+                    Config.I.AgentUseCodex = true;
+                    NativeAgent.Submit(prompt);
+                    Console.WriteLine($"ROUTE_GOAL_START model={Config.I.AgentCodexModel} prompt={prompt}");
+                    return true;
+                });
+                try
+                {
+                    for (int i = 0; i < 140; i++)
+                    {
+                        await Task.Delay(1000);
+                        var sample = await OnMain(() =>
+                        {
+                            var p = Main.LocalPlayer;
+                            var chest = Main.chest.FirstOrDefault(c => c != null && c.x == chestX && c.y == chestY);
+                            return (p.dead, delta: p.CountItem(lootType) - before, taken: chest != null &&
+                                !chest.item.Any(item => !item.IsAir && item.type == lootType), status: NativeAgent.Status);
+                        });
+                        Console.WriteLine($"ROUTE_GOAL_STATE second={i+1} status={sample.status} delta={sample.delta} taken={sample.taken}");
+                        if (sample.dead || sample.status is "failed" or "budgetLimited") break;
+                        if (sample.delta > 0 && sample.taken && sample.status == "complete") return;
+                    }
+                    throw new Exception("goal did not finish with verified loot");
+                }
+                finally { await OnMain(() => { NativeAgent.Stop(); return true; }); }
+            }
             var policy = await Call("task_policy", new JsonObject { ["operation"] = "set", ["expected_revision"] = 0,
                 ["code"] = "skill('safety_reactions',0,{});" });
             var args = new JsonObject { ["x"] = chestX, ["y"] = chestY, ["passing"] = true };
