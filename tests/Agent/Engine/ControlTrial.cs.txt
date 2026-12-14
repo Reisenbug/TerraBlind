@@ -3872,21 +3872,29 @@ public sealed class ControlTrial : ModSystem
                         }
                         throw new Exception("dialogue did not produce " + label);
                     }
+                    bool reverse = Environment.GetEnvironmentVariable("TB_DIALOGUE_REVERSE") == "1";
                     var origin = await OnMain(() => a.Center.X);
-                    await VerifyOrder("follow", "我往前探路，你一直跟紧我，走过来，不要传送。", () => a.Center.X > origin + 32 && a.controlRight);
-                    await VerifyOrder("pause", "等一下，先在原地等我，待会儿再接着走。", () => Paused() && a.velocity == Vector2.Zero);
+                    await VerifyOrder("follow", reverse ? "Stay close to me on foot as I scout ahead. No teleporting." : "我往前探路，你一直跟紧我，走过来，不要传送。",
+                        () => a.Center.X > origin + (reverse ? 22 * 16 : 32) && a.controlRight);
+                    await VerifyOrder("pause", reverse ? "Hold it, wait right there for a moment." : "等一下，先在原地等我，待会儿再接着走。", () => Paused() && a.velocity == Vector2.Zero);
                     var held = await OnMain(() => a.Center);
+                    if (reverse) await OnMain(() => { human.Bottom = home; human.velocity = Vector2.Zero; human.fallStart = human.fallStart2 = (int)(home.Y / 16); return true; });
                     await DelayFrames(60);
                     Check(await OnMain(() => Paused() && a.Center == held), "bot kept moving during pause");
-                    await VerifyOrder("resume", "好了，可以接着刚才的事了。", () => !Paused() && a.controlRight && a.Center.X > held.X + 16);
+                    await VerifyOrder("resume", reverse ? "All clear, pick up where you left off." : "好了，可以接着刚才的事了。", () =>
+                    {
+                        if (Paused()) return false;
+                        if (reverse) Check(!a.controlRight && a.Center.X <= held.X + 1, "resumed toward stale leader position");
+                        return reverse ? a.controlLeft && a.Center.X < held.X - 16 : a.controlRight && a.Center.X > held.X + 16;
+                    });
                     var previous = await OnMain(() => a.Center);
-                    await VerifyOrder("join", "现在直接传送到我旁边，之后继续跟着我走。", () =>
+                    await VerifyOrder("join", reverse ? "Teleport to my side now and keep following me." : "现在直接传送到我旁边，之后继续跟着我走。", () =>
                     {
                         bool jumped = Vector2.Distance(a.Center, previous) > 100 && Vector2.Distance(a.Center, human.Center) < 96;
                         previous = a.Center;
                         return jumped;
                     });
-                    await OnMain(() => { human.Bottom = home; human.velocity = Vector2.Zero; human.fallStart = human.fallStart2 = (int)(home.Y / 16); return true; });
+                    await OnMain(() => { human.Bottom = reverse ? away : home; human.velocity = Vector2.Zero; human.fallStart = human.fallStart2 = (int)(human.Bottom.Y / 16); return true; });
                     for (int i = 0; i < 900; i++)
                     {
                         if (await OnMain(() => !a.dead && !human.dead && a.velocity == Vector2.Zero
