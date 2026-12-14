@@ -651,6 +651,8 @@ namespace TerraBlind
     public static class TerrainMap
     {
         public static JsonObject Read(JsonObject args) => new() { ["stub"] = true };
+        internal static System.Threading.Tasks.Task<JsonObject> ReadAsync(JsonObject args)
+            => System.Threading.Tasks.Task.FromResult(Read(args));
     }
     public class TerraBlind : Terraria.ModLoader.Mod { }
     public class Config

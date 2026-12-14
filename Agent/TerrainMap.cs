@@ -1,9 +1,12 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Threading.Tasks;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using ReLogic.Graphics;
@@ -16,7 +19,9 @@ namespace TerraBlind;
 
 public static class TerrainMap
 {
-    public static JsonObject Read(JsonObject args)
+    public static JsonObject Read(JsonObject args) => ReadAsync(args).GetAwaiter().GetResult();
+
+    internal static Task<JsonObject> ReadAsync(JsonObject args)
     {
         int Number(string key, int fallback) => args[key]?.GetValue<int>() ?? fallback;
         var player = Main.LocalPlayer;
@@ -27,7 +32,7 @@ public static class TerrainMap
         int left = Math.Clamp(cx - width / 2, 1, Main.maxTilesX - width - 1);
         int top = Math.Clamp(cy - height / 2, 1, Main.maxTilesY - height - 1);
         string format = args["format"]?.GetValue<string>() ?? "image";
-        if (format == "grid") return ReadGrid(player, left, top, width, height);
+        if (format == "grid") return Task.FromResult(ReadGrid(player, left, top, width, height));
         if (format != "image") throw new ArgumentException("format须为image或grid。");
         const int margin = 54, header = 48, footer = 46;
         int imageWidth = width * scale + margin + 12, imageHeight = height * scale + header + footer;
@@ -118,13 +123,9 @@ public static class TerrainMap
             if (body.Intersects(new Rectangle(margin, header, width * scale, height * scale)))
             { Outline(body, Color.White); Text("P", body.Right + 2, body.Top - 10, Color.White, .7f); }
             batch.End();
-            using var stream = new MemoryStream();
-            texture.SaveAsPng(stream, imageWidth, imageHeight);
-            byte[] png = stream.ToArray();
-            string id = AgentImages.Register(png);
-            string directory = Path.Combine(Main.SavePath, "TerraBlindAgent", "maps"); Directory.CreateDirectory(directory);
-            string path = Path.Combine(directory, $"map-{Main.GameUpdateCount}-{id}.png"); File.WriteAllBytes(path, png);
-            return new JsonObject { ["ok"] = true, ["image_id"] = id, ["image_path"] = path, ["tick"] = Main.GameUpdateCount,
+            string directory = Path.Combine(Main.SavePath, "TerraBlindAgent", "maps");
+            uint tick = Main.GameUpdateCount;
+            var result = new JsonObject { ["ok"] = true, ["tick"] = tick,
                 ["bounds"] = new JsonObject { ["x"] = left, ["y"] = top, ["width"] = width, ["height"] = height },
                 ["pixel_origin"] = new JsonArray(margin, header), ["pixels_per_tile"] = scale, ["grid_tiles"] = 10,
                 ["coordinate_rule"] = "世界格x=bounds.x+(图片像素x-pixel_origin[0])/pixels_per_tile；y同理，向下增大。",
@@ -136,6 +137,25 @@ public static class TerrainMap
                     { ["tile_type"] = p.Key, ["name"] = p.Value.Name, ["tile_cells"] = p.Value.Cells,
                         ["rgb"] = new JsonArray((int)p.Value.Color.R, (int)p.Value.Color.G, (int)p.Value.Color.B) }).ToArray()),
                 ["detail"] = "用于布局和粗略地形判断。精确施工、碰撞和危险确认使用原始方块查询与实际执行结果。" };
+            int count = imageWidth * imageHeight;
+            var pixels = ArrayPool<Color>.Shared.Rent(count);
+            try { texture.GetData(pixels, 0, count); }
+            catch { ArrayPool<Color>.Shared.Return(pixels); throw; }
+            return Task.Run(() =>
+            {
+                using var stream = new MemoryStream();
+                var pin = GCHandle.Alloc(pixels, GCHandleType.Pinned);
+                try { FNA3D.WritePNGStream(stream, imageWidth, imageHeight, imageWidth, imageHeight, pin.AddrOfPinnedObject()); }
+                finally { pin.Free(); ArrayPool<Color>.Shared.Return(pixels); }
+                byte[] png = stream.ToArray();
+                string id = AgentImages.Register(png);
+                Directory.CreateDirectory(directory);
+                string path = Path.Combine(directory, $"map-{tick}-{id}.png");
+                File.WriteAllBytes(path, png);
+                result["image_id"] = id;
+                result["image_path"] = path;
+                return result;
+            });
         }
         finally { device.SetRenderTargets(previous); device.Viewport = viewport; }
     }

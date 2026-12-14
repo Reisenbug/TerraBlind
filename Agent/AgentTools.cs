@@ -3874,7 +3874,7 @@ public static partial class AgentTools
                 return (await NativeAgent.OnMain(() => TerrainInspection.BlockRegion(Int(args, "x", -1), Int(args, "y", -1),
                     Int(args, "width"), Int(args, "height")), token)).ToJsonString();
             case "terrain_map":
-                return (await NativeAgent.OnMain(() => TerrainMap.Read(args), token)).ToJsonString(ModelJson);
+                return (await NativeAgent.OnMain(() => TerrainMap.ReadAsync(args), token).Unwrap()).ToJsonString(ModelJson);
             case "ui_snapshot":
                 return (await AgentUi.Capture(token)).ToJsonString(ModelJson);
             case "ui_click":
