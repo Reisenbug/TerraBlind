@@ -1346,10 +1346,19 @@ static class ScriptTests
             Check(result["ok"].GetValue<bool>() && (action is "nav_to" or "gather"
                     ? JsonNode.DeepEquals(input["navigation"], navigation) && input["tool"]?.ToString() == action
                         && input["destination"]?["x"]?.GetValue<int>() == 42
-                        && input["destination"]?["y"]?.GetValue<int>() == 35 && input["destination"]?["mode"]?.ToString() == "reach"
+                        && input["destination"]?["y"]?.GetValue<int>() == 35 && input["destination"]?["mode"]?.ToString() == "interact"
                     : input["retry"]?.GetValue<bool>() == false && result["skill_calls"].AsArray().Count == 0),
                 "the saved recovery skill received missing or unrelated route evidence: " + action + " " + result);
         }
+        var rejected = await AgentScript.Run("""
+            on('action_failed',()=>{tool('nav_to',{x:4,y:2});return {retry:false,agent_review:{evidence:{}}};});
+            return tool('get_state');
+            """, 5, (_, _) => { }, async (name, _, token) => name == "nav_to"
+                ? """{"done":false,"error":"navigation_incomplete","arrival":{"feet":{"x":6,"y":8}}}"""
+                : (await AgentScript.CurrentReactions.Value.Dispatch(new JsonObject { ["kind"] = "action_failed" }, token)).ToJsonString(),
+            _ => Task.CompletedTask, default);
+        Check(rejected["value"]?["agent_review"]?["evidence"]?["recovery_failure"]?["arrival"]?["feet"]?["x"]?.GetValue<int>() == 6,
+            "failed recovery lost the actual landing before review: " + rejected);
         foreach (string scenario in new[] { "contact", "contact_offset", "contact_offset_solid", "plate", "solid", "changed", "absent_removed", "absent_replaced", "absent_unknown", "plate_removed", "failed", "plate_unreached", "unverified", "forbidden", "explosive", "policy_contact", "policy_plate" })
         {
             bool contact = scenario is not ("plate" or "plate_removed" or "plate_unreached" or "forbidden" or "explosive" or "policy_plate");

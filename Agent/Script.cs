@@ -688,7 +688,22 @@ public static class AgentScript
                     reactions.Register(kind, notice =>
                     {
                         engine.Constraints.Reset();
-                        try { return JsonNode.Parse(engine.Invoke(handler, notice.ToJsonString()).AsString())?.AsObject(); }
+                        try
+                        {
+                            var decision = JsonNode.Parse(engine.Invoke(handler, notice.ToJsonString()).AsString())?.AsObject();
+                            if (kind == "action_failed" && handlerFailure?["evidence"] is JsonObject failed
+                                && decision?["retry"]?.GetValue<bool>() != true)
+                            {
+                                var attempt = new JsonObject { ["tool"] = handlerFailure["tool"]?.DeepClone() };
+                                foreach (string field in new[] { "error", "reason", "outcome", "arrival", "last_cell", "placed" })
+                                    if (failed[field] != null) attempt[field] = failed[field].DeepClone();
+                                decision ??= new JsonObject();
+                                decision["recovery_failure"] = attempt;
+                                if (decision["agent_review"]?["evidence"] is JsonObject evidence)
+                                    evidence["recovery_failure"] = attempt.DeepClone();
+                            }
+                            return decision;
+                        }
                         finally { engine.Constraints.Reset(); }
                     }, append);
                     registerReaction?.Invoke(kind);

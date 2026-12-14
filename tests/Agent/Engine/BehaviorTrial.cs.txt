@@ -459,6 +459,7 @@ public sealed partial class BehaviorTrial : ModSystem
         using var ownedAgent = session == null ? new CodexAgent() : null;
         var agent = session ?? ownedAgent;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(materials ? 45 : 90));
+        string reviewModel = navigation ? Config.I.AgentCodexModel : "gpt-6-luna";
         string request = navigation
             ? "Inspect this actual failure and save a reusable revision of recover_navigation with script_program. "
                 + "Read the built-in contract. The caller already passes the parsed failure as input. "
@@ -484,17 +485,21 @@ public sealed partial class BehaviorTrial : ModSystem
         try
         {
         await agent.RunAsync(request + wake.ToJsonString(),
-            "", Path.Combine(Main.SavePath, "TerraBlindAgent"), "gpt-6-luna",
+            "", Path.Combine(Main.SavePath, "TerraBlindAgent"), reviewModel,
             "You review and edit saved Terraria JS behavior programs. tool(name,args) inside source uses the game APIs below. "
             + "You may only query or save source during this review. No shell/files/network. Existing workflow step results are reused on resume.\n"
             + "During review get_state is a compact current-state view, not the full runtime snapshot.\n"
             + "The saved program will execute under this production runtime contract (execution is not authorized during this review):\n"
-            + AgentScript.RuntimeInstructions + "\nThe following is an API purpose index, not parameter schemas. Before writing calls in saved source, use game_api with names to obtain exact schemas; reuse already obtained definitions.\n"
-            + definitions.ToJsonString(new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerOptions.Default)
-                { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }), entries,
+            + (navigation ? "Synchronous JS function(input). Fields: error, tool, destination (x, y, mode), navigation (the full failed receipt). "
+                + "Use tool(name,args) to read live observations and execute actions. skill(name,0,input) invokes the built-in version. "
+                + "Look up parameters via game_api. Available tools: " + string.Join(", ", definitions.Select(d => d["name"].ToString()))
+                : AgentScript.RuntimeInstructions + "\nThe following is an API purpose index, not parameter schemas. Before writing calls in saved source, use game_api with names to obtain exact schemas; reuse already obtained definitions.\n"
+                + definitions.ToJsonString(new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerOptions.Default)
+                    { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping })), entries,
             async (name, args, token) =>
             {
-                if (!allowed.Contains(name) || ++calls > 8) throw new InvalidOperationException("review tool budget or scope exceeded");
+                if (!allowed.Contains(name)) throw new InvalidOperationException("review tool scope exceeded");
+                if (++calls > 8 && !navigation) throw new InvalidOperationException("review tool budget exceeded");
                 if (materials && name == "script_program" && args["operation"]?.ToString() is not ("get" or "list")
                     && (args["name"]?.ToString() != "material_recovery" || args["operation"]?.ToString() is not ("save" or "patch")))
                     throw new InvalidOperationException("review may read programs but only edit material_recovery");
@@ -508,7 +513,7 @@ public sealed partial class BehaviorTrial : ModSystem
                     return value;
                 }
                 string output = await AgentTools.Execute(name, args, token);
-                if (name != "get_state") return Record(output);
+                if (name != "get_state" || args["fields"] is JsonArray) return Record(output);
                 var state = JsonNode.Parse(output);
                 var compact = new JsonObject();
                 foreach (string field in new[] { "player", "buffs", "enemies", "terrain", "healing_items", "health_dynamics", "task_plan", "permanent_max_health", "last_damage", "last_death", "control_overrides" })
@@ -534,7 +539,7 @@ public sealed partial class BehaviorTrial : ModSystem
         finally
         {
         File.WriteAllText(Path.Combine(Main.SavePath, reportName + ".json"), new JsonObject
-        { ["model"] = "gpt-6-luna", ["calls"] = calls, ["tool_calls"] = reviewCalls,
+        { ["model"] = reviewModel, ["calls"] = calls, ["tool_calls"] = reviewCalls,
             ["replies"] = replies, ["usage"] = agent.TokenUsage }.ToJsonString());
         }
         return await Call("script_program", new JsonObject { ["operation"] = "get", ["name"] = navigation ? "recover_navigation" : materials ? "material_recovery" : "combat_loot_return" });
@@ -10878,7 +10883,10 @@ public sealed partial class BehaviorTrial : ModSystem
                 policy = await Call("task_policy", new JsonObject { ["operation"] = "reload",
                     ["expected_revision"] = policy["revision"].DeepClone() });
                 if (policy["loaded_skill_revisions"]?["recover_navigation"] == null || policy["unchanged"] != null)
-                    throw new Exception("no new recovery skill was loaded");
+                {
+                    evidence["failed_attempt"] = "No changed revision saved. Check the tool response, then save a nonempty implementation.";
+                    continue;
+                }
                 var repaired = await Attempt();
                 int delta = await OnMain(() => Main.LocalPlayer.CountItem(lootType) - before);
                 if (repaired["value"]?["task_policy_recovery"]?.GetValue<bool>() == true

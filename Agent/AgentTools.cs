@@ -3735,6 +3735,7 @@ public static partial class AgentTools
                 ["outcome"] = decision?["outcome"]?.DeepClone(), ["reason"] = decision?["reason"]?.DeepClone(),
                 ["task_node"] = notice["task_node"]?.DeepClone() };
             if (review != null) record["agent_review"] = review;
+            if (decision?["recovery_failure"] is JsonObject failure) record["recovery_failure"] = failure.DeepClone();
             var observer = taskPolicy;
             if (ReferenceEquals(observer?.Reactions, reactions))
             {
