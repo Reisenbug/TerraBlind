@@ -217,7 +217,7 @@ static class ControlTests
         var directory = System.IO.Directory.CreateTempSubdirectory("tb-follow-evidence-");
         try
         {
-            const string code = "if(tool('get_state',{fields:['player']}).player.on_ground===false)return {done:false};tool('act',{steps:[{keys:[input.key],until:{frames:10}}]});return {ok:true};";
+            const string code = "if(tool('get_state',{fields:['player']}).player.on_ground===false)return {ready:false};tool('act',{steps:[{keys:[input.key],until:{frames:10}}]});return {ok:true};";
             var library = new ScriptLibrary(directory.FullName);
             library.Save("slide", code, 0, usage: "close a gap");
             var scene = JsonNode.Parse("""
@@ -341,6 +341,41 @@ static class ControlTests
             Check(trained["ok"].GetValue<bool>() && learned["args"]["key"].ToString() == "right"
                 && learned["avg_px_per_frame"][0].GetValue<double>() == 2.2 && learned["exit_velocity"][0].ToString() == "3",
                 "ordinary skill call did not teach the follow policy: " + trained);
+            foreach (var change in new[] { "land", "turn", "expired", "arrived" })
+            {
+                int tick = 0, moves = 0, polls = 0, guards = 0;
+                var source = "skill('learned_follow_travel',0,{skills:" + library.LearnedFollowSkills()
+                    + "});return tool('nav_to',{});";
+                var result = await AgentScript.Run(source, 5, (_, _) => { }, async (name, args, token) =>
+                {
+                    bool landed = tick >= 3;
+                    switch (name)
+                    {
+                        case "nav_to":
+                            var notice = JsonNode.Parse("""{"kind":"tick","execution":{"tool":"nav_to","args":{"follow_teammate":true}}}""").AsObject();
+                            for (tick = 1; tick <= 3; tick++) await AgentScript.CurrentReactions.Value.Dispatch(notice, token);
+                            return "{}";
+                        case "get_state":
+                            if (args["fields"].AsArray().Count == 1 && args["fields"][0].ToString() == "player") guards++;
+                            return System.Text.Json.JsonSerializer.Serialize(new { player = new { on_ground = landed },
+                                teammate = new { id = 1, dx = landed && change == "turn" ? -400 : 400,
+                                    within_follow_range = landed && change == "arrived" } });
+                        case "combat_assess":
+                            return System.Text.Json.JsonSerializer.Serialize(new { player = new { on_ground = landed },
+                                terrain = new { origin = new { x = 100, y = 50 }, tick = change == "expired" && landed ? 20 : tick,
+                                    trap_tiles = new int[0], contact_damage_tiles = new int[0], unstable_tiles = new int[0] },
+                                targets = new int[0], projectiles = new int[0] });
+                        case "jev_judge":
+                            return ++polls == 1 ? """{"status":"ready","request_id":1,"result":{"answers":{"movement":{"choice":"move_0"}}}}""" : """{"status":"pending"}""";
+                        case "act":
+                            moves++;
+                            return """{"outcome":"done","motion_delta":{"dx":22,"dy":0}}""";
+                        default: throw new Exception(name);
+                    }
+                }, _ => Task.CompletedTask, default, programs: library.Callable());
+                Check(result["ok"].GetValue<bool>() && moves == (change == "land" ? 1 : 0)
+                    && guards == moves + 1 && (moves == 0 || polls == 1), $"deferred motion {change}: guards={guards} polls={polls} moves={moves} {result}");
+            }
             for (int i = 0; i < 2; i++) await Follow("""{"outcome":"done","motion_delta":{"dx":34,"dy":0}}""", true, overlapping: i == 1);
             await Follow(null, true);
             await Follow("""{"outcome":"invariant_broken","observation":{"inputs":[]}}""", true);
