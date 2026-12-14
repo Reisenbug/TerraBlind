@@ -5859,7 +5859,7 @@ public static partial class AgentTools
         }, token);
     }
 
-    static async Task<JsonObject> LocalDescent(bool surveyAlternatives, CancellationToken token)
+    internal static async Task<JsonObject> LocalDescent(bool surveyAlternatives, CancellationToken token)
     {
         var origin = await NativeAgent.OnMain(() =>
         {
@@ -5873,8 +5873,6 @@ public static partial class AgentTools
             }
             return observed;
         }, token);
-        if (!Bool(origin, "below_surface"))
-            return new JsonObject { ["found"] = false, ["reason"] = "not_in_a_cave", ["origin"] = origin };
         var start = (x: Int(origin, "x"), y: Int(origin, "y"));
         var local = await Task.Run(() => MazeWand.OpenResourceApproaches(new[] { start },
             MazeWand.FlatTripH(Int(origin, "radius")), token: token, dry: true), token);

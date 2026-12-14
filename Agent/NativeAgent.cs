@@ -36,6 +36,7 @@ public class NativeAgent : ModSystem
         public readonly CancellationTokenSource Request = new();
         public readonly bool Parallel;
         public bool GoalOpening;
+        public JsonObject Descent;
         public readonly string BufferedFollowup;
         public CancellationToken? Planner;
         public bool AgentCommitted;
@@ -665,13 +666,6 @@ public class NativeAgent : ModSystem
         yield return new("follow_player", "The player explicitly asks this bot to start continuously following the sender now.",
             "I'm following you.", () => StartInstructionMovement(player, text, follow: true, planner, replace),
             CanPlanNext: true, KeepPlanning: true);
-        yield return new("explore_local_descent",
-            "Begin nearby exploration for underground loot or resources via a dry open route. No digging, item collection or combat commitment. Only if local exploration fits now and no specific destination takes precedence.",
-            null, () => StartInstructionAction(player, text, "run_script", () => new JsonObject
-            {
-                ["code"] = "const route=tool('early_descent',{local_only:true}); if(!route.target)return route;"
-                    + "const {x,y}=route.target;return tool('nav_to',{x,y,mode:'stand',open_only:true,avoid_pressure_plates:true});"
-            }, planner, replace), CanPlanNext: true, KeepPlanning: true);
         if (player.Bottom.Y / 16 > Main.worldSurface) yield break;
         foreach (var (biome, inside) in new[]
         {
@@ -704,7 +698,18 @@ public class NativeAgent : ModSystem
             if (race.Parallel)
             {
                 var library = new ScriptLibrary(Path.Combine(Main.SavePath, "TerraBlindAgent", "programs"));
-                var skills = await Task.Run(() => library.SavedIndex(includeMoves: true), deadline.Token);
+                var readSkills = Task.Run(() => library.SavedIndex(includeMoves: true), deadline.Token);
+                if (race.GoalOpening)
+                {
+                    var route = await AgentTools.LocalDescent(false, deadline.Token);
+                    if (route["target"] is JsonObject target)
+                    {
+                        race.Descent = target;
+                        facts["local_descent"] = route;
+                        choices["explore_local_descent_then_agent"] = "Begin nearby exploration for underground loot or resources via the measured local_descent open route. No digging or building. Only when local exploration fits now and no specific destination takes precedence.";
+                    }
+                }
+                var skills = await readSkills;
                 foreach (var skill in skills.Where(s => s["motions"] != null && s["usage"] != null))
                 foreach (var motion in skill["motions"].AsArray())
                 {
@@ -809,6 +814,13 @@ public class NativeAgent : ModSystem
                         ["motion_hash"] = move["hash"].DeepClone(), ["args"] = move["motion"]["args"].DeepClone()
                     }, race.Planner, replace: false));
             }
+            else if (choice == "explore_local_descent_then_agent" && race.Descent is { } target
+                && CanStartInstructionMovement(player, planning: true))
+                action = new(name, "", null, () => StartInstructionAction(player, text, "nav_to", () => new JsonObject
+                {
+                    ["x"] = target["x"].DeepClone(), ["y"] = target["y"].DeepClone(),
+                    ["mode"] = "stand", ["open_only"] = true, ["avoid_pressure_plates"] = true
+                }, race.Planner, replace: false));
             else if (choice != null && choices.ContainsKey(choice))
                 action = AvailableInstructionActions(player, text, race.Parallel, race.Planner).FirstOrDefault(candidate => candidate.Name == name
                     && (!needsPlan || candidate.CanPlanNext));
