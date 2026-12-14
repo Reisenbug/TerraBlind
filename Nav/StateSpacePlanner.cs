@@ -1096,6 +1096,24 @@ namespace TerraBlind
                 }
             }
 
+            if (!anyProgress && !ctx.Coarse && ctx.DistField != null)
+            {
+                foreach (int side in new[] { -1, 1 })
+                {
+                    float takeoff = (lcx + (side > 0 ? 1 : 0)) * 16f - PhysicsSimulator.PlayerW / 2f;
+                    if (side * (takeoff - cur.Px) <= 0) continue;
+                    var shift = SimulateSegment(cur, side, 0, ph, landingPx: takeoff, walkStopPx: takeoff);
+                    if (shift is not { } run || !run.node.Grounded || run.node.Py != cur.Py) continue;
+                    var arc = SimulateSegment(run.node, 0, holdOptions[^1], ph, landingPx: takeoff);
+                    if (arc is not { } jump || !jump.node.Grounded || !RawProgress(ctx, cur, jump.node)) continue;
+                    run.frames.AddRange(jump.frames);
+                    DiagLog.Write($"[ss-shift-jump] from=({cur.Px},{cur.Py}) vx={cur.Vx} takeoff={run.node.Px} vx={run.node.Vx} landing=({jump.node.Px},{jump.node.Py})");
+                    anyProgress = true;
+                    vertRise = Math.Max(vertRise, dcy - StandCell(jump.node.Px, jump.node.Py).cy);
+                    yield return (jump.node, run.frames, run.frames.Count, false, null);
+                }
+            }
+
             // 站平台(solidTop)上按住 Down 会掉下去。SimulateSegment 把平台当地板(Grounded),没这条就没有任何向下的边,
             // 目标在下方的平台格成死路(重规划风暴)。只在平台真撑着脚时发,否则和普通下落重复。
             {
