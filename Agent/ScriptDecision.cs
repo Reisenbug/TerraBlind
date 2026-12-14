@@ -243,8 +243,8 @@ public sealed class ScriptDecisionChannels
         }
         else if (channel == "learned_follow")
         {
-            description = choice == "skill" ? "Use rail boost, then follow" : "Keep following";
-            descriptionZh = choice == "skill" ? "用铁轨加速，再继续跟随" : "继续跟随";
+            description = choice == "skill" ? "Use rail boost, then follow" : choice == "ride" ? "Ride the minecart" : "Keep following";
+            descriptionZh = choice == "skill" ? "用铁轨加速，再继续跟随" : choice == "ride" ? "坐矿车跟上队友" : "继续跟随";
             basis = "Track ahead, teammate distance and measured boost speed";
             basisZh = "依据前方轨道、队友距离与实测加速速度";
         }

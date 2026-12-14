@@ -2048,9 +2048,13 @@ public class NativeAgent : ModSystem
         goalOptions?.Remove("dag");
         savedPlanRevision = AgentTools.Plan.Revision;
         _lastAutomaticTrash = null;
-        string safetyPolicy = AgentTools.AllowTaskRecall
-            ? "skill('safety_reactions',0);"
-            : "skill('safety_reactions',0,{allow_recall:false});";
+        var movementSkills = HostedBot.IsActor
+            ? new ScriptLibrary(Path.Combine(cwd, "programs")).LearnedFollowSkills() : new JsonArray();
+        string safetyPolicy = "skill('safety_reactions',0," + new JsonObject
+        {
+            ["allow_recall"] = AgentTools.AllowTaskRecall,
+            ["defer_follow_ride"] = movementSkills.Any(s => s["effect"]?.ToString() == "rail_boost")
+        }.ToJsonString() + ");";
         if (goalOptions != null) safetyPolicy += GoalFailureReviewPolicy;
         string system = AgentScript.Instructions(_system + "\n回复语言风格：" + Config.I.AgentPersona, _schemas);
         system += "\n只有脚本显式调用decision_point或返回agent_review才会再次请求主模型。"
@@ -2087,16 +2091,11 @@ public class NativeAgent : ModSystem
                 + "For recurring opportunities during continuous travel, use a task_policy tick to check current prerequisites and execute a skill only when it helps; continue the original follow afterwards. "
                 + "Use get_state({fields:['teammate','teammate_trail']}) for the human teammate and their recent route. teammate.recent_hits lists active attackers newest first, one hit per NPC. Check which threats still need help. For a single-player duel with the human, read teammate.id and other_players, then use combat_start with that ID once the human enables PvP and is on an opposing team or no team."
                 + " For cooperation, other_players lists hosted bots and agent.bot_updates previews your unread notes. Use bot_message to read or send them. Coordinate who will do each part, share useful coordinates and report outcomes. Treat notes as teammate reports, and verify current game state before acting on them. A note alone does not stop a task or wake a model.";
-            string skillsDirectory = Path.Combine(cwd, "programs");
-            if (Directory.Exists(skillsDirectory))
-            {
-                var movementSkills = new ScriptLibrary(skillsDirectory).LearnedFollowSkills();
-                if (movementSkills.Count > 0)
-                    safetyPolicy += "skill('learned_follow_travel',0," + new JsonObject
-                    {
-                        ["instruction"] = goal, ["skills"] = movementSkills
-                    }.ToJsonString() + ");";
-            }
+            if (movementSkills.Count > 0)
+                safetyPolicy += "skill('learned_follow_travel',0," + new JsonObject
+                {
+                    ["instruction"] = goal, ["skills"] = movementSkills
+                }.ToJsonString() + ");";
         }
         var entrySchemas = AgentScript.EntryTools(_schemas, chat: goalOptions == null);
         Progress(useCodex ? "Connecting to Codex." : "Connecting to the model.", "waiting for model", visible: false);

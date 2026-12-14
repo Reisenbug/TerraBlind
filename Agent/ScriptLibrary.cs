@@ -137,20 +137,22 @@ public sealed class ScriptLibrary
               if(context===tried)return keepFollowing;
               const movement=tool('combat_assess',{radius:8});
               const {x,y}=rail;
+              const ride=movement.rail_routes?.find(r=>r.direction===direction&&r.y===y
+                &&r.x>=rail.run_start_x&&r.x<=rail.run_end_x&&r.ride_tiles*16<Math.abs(teammate.dx));
               const decision=tool('jev_judge',{channel:'learned_follow',context,interval_ms:2500,max_age_ms:3000,
-                state:{instruction,teammate,destination,player:movement.player,rail,measured_boost:trackSkill.measured_boost,
+                state:{instruction,teammate,destination,player:movement.player,rail,ride:ride??null,measured_boost:trackSkill.measured_boost,
                   fall_forecast:movement.fall_forecast,targets:movement.targets,projectiles:movement.projectiles},
                 questions:{movement:{type:'choice',
-                  instructions:'Judge this continuous rail run. The bot keeps moving while you judge and will select a still-reachable anchor in this run. Compare the current horizontal speed with the observed boost speeds in pixels per tick. Choose skill when the player explicitly asked to use the boost and reachable track is ahead with no observed hazard. Otherwise choose it when it is likely to save time at acceptable risk.',
-                  criteria:{follow:'Continue the existing navigation.',skill:'Use the saved rail boost on this rail run, then continue following.'}}}});
+                  instructions:'Minimize time to stop within reach of the moving teammate. The bot keeps walking during this decision. Compare the remaining pixel gap, current velocity and measured launch speed in pixels per tick (boost magnitude applies in either direction). Allow for braking, overshooting and hazards. A ride requires mounting, accelerating and dismounting. Respect explicit practice requests when safe.',
+                  criteria:{follow:'Continue walking.',ride:'Only if ride is present, ride its short stretch then dismount.',skill:'Use the saved rail boost at a still reachable anchor ahead and continue following.'}}}});
               if(decision.status!=='ready'||decision.request_id===lastRequest
                   ||!sameRun(decision.input_state?.rail,rail))return keepFollowing;
               lastRequest=decision.request_id;
               const choice=decision.result?.answers?.movement?.choice;
               print({decision:'learned_follow',skill:trackSkill.name,choice,anchor:{x,y},gap_tiles:teammate.dx/16});
-              if(choice!=='skill')return keepFollowing;
+              if(choice!=='skill'&&!(choice==='ride'&&ride&&decision.input_state.ride))return keepFollowing;
               tried=context;
-              const receipt=skill(trackSkill.name,trackSkill.revision,{x,y});
+              const receipt=choice==='ride'?skill('minecart_travel',0,ride):skill(trackSkill.name,trackSkill.revision,{x,y});
               print({decision:'learned_follow',skill:trackSkill.name,receipt});
               return {...keepFollowing,outcome:receipt?.outcome??receipt?.error};
             },{append:true});
@@ -956,7 +958,8 @@ public sealed class ScriptLibrary
                 loadoutRequest=loadout.request_id??loadoutRequest;
               }
               let destination=traveling?action.args:null;
-              if(useMinecart&&destination&&(destination.mode==null||destination.mode==='travel')
+              if(useMinecart&&destination&&!(destination.follow_teammate&&options.defer_follow_ride)
+                  &&(destination.mode==null||destination.mode==='travel')
                   &&c.rail_routes?.length&&!c.boss_present&&!c.targets?.some(n=>n.attackable&&n.contact_damage>0&&n.distance_tiles<5)
                   &&!c.projectiles?.length&&Date.now()-lastRailAttempt>=5000){
                 const rail=c.rail_routes.find(r=>Math.abs(r.y-destination.y)<=8&&(destination.x-r.x)*r.direction>=r.ride_tiles+4);
