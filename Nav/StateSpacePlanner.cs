@@ -1102,24 +1102,29 @@ namespace TerraBlind
                 }
             }
 
-            if (!anyProgress && ctx.DistField != null)
+            if (!anyProgress && !ctx.Coarse && ctx.DistField != null)
             {
-                foreach (int side in new[] { -1, 1 })
+                float center = lcx * 16f + 8f - PhysicsSimulator.PlayerW / 2f;
+                foreach (float takeoff in new[] { center, center - 8f, center + 8f })
                 {
-                    float takeoff = (lcx + (side > 0 ? 1 : 0)) * 16f - PhysicsSimulator.PlayerW / 2f;
-                    if (side * (takeoff - cur.Px) <= 0) continue;
+                    int side = Math.Sign(takeoff - cur.Px);
+                    if (side == 0) continue;
                     var shift = SimulateSegment(cur, side, 0, ph, landingPx: takeoff, walkStopPx: takeoff);
                     if (ProfileShift)
                         DiagLog.Write($"[ss-takeoff] x={cur.Px} vx={cur.Vx} y={cur.Py} target={takeoff} actual={shift?.node.Px},{shift?.node.Py} vx={shift?.node.Vx} frames={shift?.frames.Count}");
                     if (shift is not { } run || !run.node.Grounded || run.node.Py != cur.Py) continue;
-                    var arc = SimulateSegment(run.node, 0, holdOptions[^1], ph, landingPx: takeoff);
-                    if (ProfileShift)
-                        DiagLog.Write($"[ss-takeoff-arc] target={takeoff} landed={arc?.node.Px},{arc?.node.Py} frames={arc?.frames.Count}");
-                    if (arc is not { } jump || !jump.node.Grounded || !RawProgress(ctx, cur, jump.node)) continue;
-                    run.frames.AddRange(jump.frames);
-                    anyProgress = true;
-                    vertRise = Math.Max(vertRise, dcy - StandCell(jump.node.Px, jump.node.Py).cy);
-                    yield return (jump.node, run.frames, run.frames.Count, false, null);
+                    foreach (int steer in new[] { 0, dirToGoal, -dirToGoal })
+                    {
+                        var arc = SimulateSegment(run.node, steer, holdOptions[^1], ph, landingPx: steer == 0 ? takeoff : null);
+                        if (ProfileShift)
+                            DiagLog.Write($"[ss-takeoff-arc] target={takeoff} steer={steer} landed={arc?.node.Px},{arc?.node.Py} frames={arc?.frames.Count}");
+                        if (arc is not { } jump || !jump.node.Grounded || !RawProgress(ctx, cur, jump.node)) continue;
+                        var frames = new List<PhysicsSimulator.ControlInput>(run.frames);
+                        frames.AddRange(jump.frames);
+                        anyProgress = true;
+                        vertRise = Math.Max(vertRise, dcy - StandCell(jump.node.Px, jump.node.Py).cy);
+                        yield return (jump.node, frames, frames.Count, false, null);
+                    }
                 }
             }
 
