@@ -617,7 +617,8 @@ public sealed class CodexAgent : IDisposable
             TurnsStarted++;
             lastToolFinished = elapsed.ElapsedMilliseconds;
             DiagLog.Write($"[agent-timing] phase=turn_started turn={turn} elapsed_ms={lastToolFinished}");
-            int toolCalls = 0;
+            int callsSinceCheckpoint = 0;
+            long checkpointTokens = GoalTokens;
             var delivered = new System.Collections.Generic.HashSet<string>();
             while (true)
             {
@@ -630,15 +631,22 @@ public sealed class CodexAgent : IDisposable
                     {
                         long toolStarted = elapsed.ElapsedMilliseconds;
                         DiagLog.Write($"[agent-timing] phase=tool_received turn={turn} tool={args["tool"]} elapsed_ms={toolStarted} response_gap_ms={toolStarted - lastToolFinished}");
-                        if (++toolCalls > 32)
+                        if (++callsSinceCheckpoint > 32)
                         {
                             if (goalOptions == null) throw new InvalidOperationException("本轮达到32次游戏工具调用上限；进度保留，目标未完成。");
-                            await Tool(message, tools, (_, _, _) => Task.FromResult("{\"error\":\"host_turn_limit\",\"not_executed\":true,\"detail\":\"本轮工具预算已用完；目标保持active，由宿主继续下一轮，不重建计划。\"}"), token);
+                            await Tool(message, tools, (_, _, _) => Task.FromResult("{\"error\":\"host_turn_limit\",\"not_executed\":true,\"detail\":\"本轮达到工具调用保护上限。进度保留，本次请求未执行。\"}"), token);
                             await Interrupt(turn);
                             if (_rpc == null) throw new IOException("Codex轮次交接连接已关闭。");
                             return;
                         }
-                        await Tool(message, tools, execute, token);
+                        bool accepted = await Tool(message, tools, execute, token);
+                        if (accepted && goalOptions != null && HasActiveManagedGoal
+                            && _goal["tokenBudget"] is JsonValue budget && GoalTokens < budget.GetValue<long>()
+                            && GoalTokens > checkpointTokens)
+                        {
+                            checkpointTokens = GoalTokens;
+                            callsSinceCheckpoint = 0;
+                        }
                         lastToolFinished = elapsed.ElapsedMilliseconds;
                         DiagLog.Write($"[agent-timing] phase=tool_returned turn={turn} tool={args["tool"]} elapsed_ms={lastToolFinished} tool_ms={lastToolFinished - toolStarted}");
                         if (proposalAccepted?.Invoke() == true) return;
@@ -761,7 +769,7 @@ public sealed class CodexAgent : IDisposable
         return new JsonObject { ["verified"] = true, ["evidence"] = evidence, ["goal"] = GoalState };
     }
 
-    async Task Tool(JsonObject request, JsonArray tools, Func<string, JsonObject, CancellationToken, Task<string>> execute, CancellationToken token)
+    async Task<bool> Tool(JsonObject request, JsonArray tools, Func<string, JsonObject, CancellationToken, Task<string>> execute, CancellationToken token)
     {
         string output;
         string image = null;
@@ -800,6 +808,7 @@ public sealed class CodexAgent : IDisposable
         {
             ["success"] = success, ["contentItems"] = content
         } }, token);
+        return success;
     }
 
     async Task Interrupt(string turn)

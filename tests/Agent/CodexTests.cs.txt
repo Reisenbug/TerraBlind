@@ -1196,6 +1196,18 @@ static class CodexTests
         Check(limited.Interrupts == 1 && limited.Goal["status"].ToString() == "budgetLimited",
             "budget did not interrupt or falsely completed goal");
         Console.WriteLine("PASS: actual token telemetry interrupts a budget-limited goal without completing it");
+        foreach (var (requests, failCalls, expected) in new[] { (33, false, 33), (35, false, 34), (33, true, 32) })
+        {
+            var serverLimit = new Server { RepeatedToolCalls = requests };
+            using var metered = new CodexAgent((_, _) => serverLimit.Connect());
+            int performed = 0;
+            await metered.RunAsync("work", "mock", "/tmp", "", "game", Tools,
+                (_, _, _) => { performed++; return Task.FromResult(failCalls ? "{\"error\":\"no_progress\"}" : "{}"); },
+                _ => { }, default, new JsonObject { ["objective"] = "metered", ["request"] = "metered", ["tokenBudget"] = 1000L });
+            Check(performed == expected && metered.TurnsStarted == 1 && serverLimit.Interrupts == (requests == expected ? 0 : 1),
+                $"metered turn performed {performed}/{requests} requests with rejected={failCalls}");
+        }
+        Console.WriteLine("PASS: metered goals execute request 33 once and retain protection on errors or frozen usage");
         var repeated = new Server { RepeatedToolCalls = 33 };
         using var bounded = new CodexAgent((_, _) => repeated.Connect());
         int executions = 0;
