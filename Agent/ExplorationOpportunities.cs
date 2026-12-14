@@ -38,11 +38,14 @@ internal static class ExplorationOpportunities
         internal string YieldReason;
     }
 
-    sealed record Batch(Entry[] Entries, Task<JsonObject> Response, CancellationTokenSource Lifetime, Detour Review);
+    sealed record Batch(Entry[] Entries, Task<JsonObject> Response, CancellationTokenSource Lifetime, Detour Review, bool CheckPermission);
 
     sealed class ActorState
     {
         public readonly Dictionary<string, Entry> entries = new();
+        public readonly HashSet<string> reserved = new();
+        public string order;
+        public JsonNode initialChest;
         public readonly List<(int X, int Y, int Type)> gathering = new();
         public Player actor;
         public int world;
@@ -119,6 +122,9 @@ internal static class ExplorationOpportunities
             }, TaskScheduler.Default);
         }
         entries.Clear();
+        BotState.reserved.Clear();
+        BotState.initialChest = null;
+        BotState.order = null;
         BotState.detour = null;
         actor = null;
         relevance = default;
@@ -149,12 +155,16 @@ internal static class ExplorationOpportunities
 
     internal static void Tick(Player player, string objective, HttpClient http, CancellationToken token, bool allowActions)
     {
-        if (actor != player || world != Main.worldID || goal != token)
+        bool following = AgentTools.FollowingHuman;
+        string order = following ? objective ?? "" : null;
+        if (actor != player || world != Main.worldID || goal != token || BotState.order != order)
         {
             Reset();
             actor = player;
             world = Main.worldID;
             goal = token;
+            BotState.order = order;
+            if (following) BotState.initialChest = AgentTools.TeammateState()?["open_chest_tile"]?.DeepClone();
         }
         canExecute = allowActions && !Manual.On && !player.dead && !player.suffocating;
         if (player.dead && BotState.detour is { } interrupted)
@@ -183,6 +193,7 @@ internal static class ExplorationOpportunities
                 e.Present = true;
                 if (!actionable && NeedsAction(e)) BotState.actionVersion++;
                 if (c.Hazard) Note(e, "hazard", "observed_route_hazard");
+                else if (BotState.reserved.Contains(c.Id)) Note(e, "pass", "player_reserved");
                 else if (!e.CanApproach && e.Status == "take")
                     Note(e, "later", c.BlockedReason ?? "no_route_estimate");
                 else if (e.Status is "" or "left_range"
@@ -218,6 +229,22 @@ internal static class ExplorationOpportunities
             for (int i = 0; i < work.Entries.Length; i++)
             {
                 var e = work.Entries[i];
+                if (work.CheckPermission)
+                {
+                    string permission = result?["answers"]?[$"permission_{i}"]?["choice"]?.ToString();
+                    if (permission == "reserved")
+                    {
+                        BotState.reserved.Add(e.Candidate.Id);
+                        Note(e, "pass", "player_reserved", result["provider"]?.ToString());
+                        continue;
+                    }
+                    if (permission != "allowed")
+                    {
+                        Note(e, "later", "decision_unavailable", "fallback");
+                        e.RetryAt = now + 180;
+                        continue;
+                    }
+                }
                 if (!e.Present || e.Status != "judging") continue;
                 string choice = result?["answers"]?[$"candidate_{i}"]?["choice"]?.ToString();
                 if (choice == null)
@@ -255,7 +282,7 @@ internal static class ExplorationOpportunities
         var batch = entries.Values.Where(e => e.Present && (e.Status == "discovered"
                 || e.Status == "later" && now >= e.RetryAt && (e.CanApproach || e.Reason == "decision_unavailable")))
             .OrderBy(e => e.Status == "discovered" ? 0 : 1).ThenBy(e => e.Changed)
-            .ThenBy(e => e.Candidate.RouteCost ?? int.MaxValue).Take(review == null ? 8 : 7).ToArray();
+            .ThenBy(e => e.Candidate.RouteCost ?? int.MaxValue).Take((review == null ? 8 : 7) / (following ? 2 : 1)).ToArray();
         if (batch.Length == 0 && review == null) return;
 
         var route = RecedingNav.DisplayGoal;
@@ -290,9 +317,10 @@ internal static class ExplorationOpportunities
             ["route_cost_units"] = "Relative navigation cost, including digging for excavation_route_estimate. Null means no approach estimated in the current search budget.",
             ["candidates"] = new JsonArray(batch.Select(e => (JsonNode)TripFacts(e.Candidate)).ToArray())
         };
-        if (AgentTools.FollowingHuman)
+        if (following)
         {
             context["leader"] = AgentTools.TeammateState();
+            context["leader_chest_at_follow_start"] = BotState.initialChest?.DeepClone();
             if (leader is { } target)
             {
                 context["leader_tile"] = new JsonArray(target.X, target.Y);
@@ -348,6 +376,17 @@ internal static class ExplorationOpportunities
         }
         for (int i = 0; i < batch.Length; i++)
         {
+            if (following) questions[$"permission_{i}"] = new JsonObject
+            {
+                ["type"] = "choice",
+                ["instructions"] = $"Read the human's objective. Does the human forbid this bot from taking candidates[{i}] or its contents? Resolve references using leader_chest_at_follow_start and coordinates. Ignore value, distance and safety.",
+                ["criteria"] = new JsonObject
+                {
+                    ["reserved"] = "The player wants this left alone or saved for someone. Closing a container does not revoke that instruction.",
+                    ["allowed"] = "No instruction against taking this candidate. Browsing alone does not reserve it.",
+                    ["unclear"] = "There is a restriction but it is unclear if it applies here."
+                }
+            };
             questions[$"candidate_{i}"] = new JsonObject
             {
                 ["type"] = "choice",
@@ -369,7 +408,7 @@ internal static class ExplorationOpportunities
         var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
         lifetime.CancelAfter(TimeSpan.FromSeconds(8));
         pending = new Batch(batch, ScriptDecision.Judge(http, backend,
-            new JsonObject { ["state"] = context, ["questions"] = questions }, lifetime.Token), lifetime, review);
+            new JsonObject { ["state"] = context, ["questions"] = questions }, lifetime.Token), lifetime, review, following);
     }
 
     static bool SafeToAct(Player p) => !p.dead && !p.suffocating && !p.lavaWet && !AgentTools.ContactEscapeActive
@@ -399,7 +438,7 @@ internal static class ExplorationOpportunities
         var entry = entries.Values.FirstOrDefault(e => e.Present && e.Candidate.TileType == type
             && (e.Candidate.Footprint?.Contains(x, y) ?? (e.Candidate.X == x && e.Candidate.Y == y)));
         if (entry == null) return true;
-        if (entry.Status is "executing" or "collected") return false;
+        if (entry.Status is "executing" or "collected" || BotState.reserved.Contains(entry.Candidate.Id)) return false;
         Note(entry, "executing", "passing_detour");
         finish = verified =>
         {

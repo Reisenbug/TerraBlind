@@ -154,6 +154,7 @@ public sealed class HostedBotChestOverlay : ModSystem
             "useful_loot" or "useful_upgrade" => chinese ? "可能有用" : "Potential upgrade",
             "temporary_risk" => chinese ? "目前有风险" : "Temporary risk",
             "competing_work" => chinese ? "优先处理当前任务" : "Current task takes priority",
+            "player_reserved" => chinese ? "按玩家要求保留" : "Reserved by player",
             "detour_cost" => chinese ? "绕路代价高" : "Costly detour",
             "unsafe_approach" => chinese ? "接近有危险" : "Unsafe approach",
             "low_value" => chinese ? "当前收益低" : "Low benefit",

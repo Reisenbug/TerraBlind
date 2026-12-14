@@ -729,7 +729,7 @@ public class NativeAgent : ModSystem
         }
         yield return new("approach_player", "Walk to the sender's current location, without teleporting or continuing to follow after arrival.",
             "I'm coming to you.", () => StartInstructionMovement(player, text, follow: false, planner, replace), CanPlanNext: true);
-        yield return new("follow_player", "The player asks this bot to continuously follow the sender, without requesting teleportation.",
+        yield return new("follow_player", "玩家带路，让 Bot 跟着走或同行。The human leads and wants this bot to follow, without teleporting.",
             "I'm following you.", () => StartInstructionMovement(player, text, follow: true, planner, replace),
             CanPlanNext: true, KeepPlanning: true);
         if (player.Bottom.Y / 16 > Main.worldSurface) yield break;
@@ -2158,7 +2158,7 @@ public class NativeAgent : ModSystem
                         _cancel.Token, following ? AgentTools.FollowTarget() != null : goalRunning && !openingModelCall && AgentTools.Plan.Incomplete);
                 else if (ExplorationOpportunities.Active)
                     ExplorationOpportunities.Reset();
-                if (AgentTools.Watches.LootChestsInReach)
+                if (!following && AgentTools.Watches.LootChestsInReach)
                     AgentTools.LootPassingChest(allowIdle: goalRunning && !openingModelCall);
                 if (goalRunning && _goalOptions != null || AgentTools.Actions.HasActive || AgentTools.ControlSession.Active
                     || AgentTools.TaskPolicyKeepsAlive)
