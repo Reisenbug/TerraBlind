@@ -2470,6 +2470,7 @@ public sealed class ScriptLibrary
             motion["avg_px_per_frame"] = new JsonArray(Math.Round(dx / frames, 2), Math.Round(dy / frames, 2));
         }
         if (result["player"]?["vel"] is JsonArray velocity) motion["exit_velocity"] = velocity.DeepClone();
+        if (result["observation"]?["apex"] is JsonObject apex) motion["apex"] = apex.DeepClone();
         return motion;
     }
 

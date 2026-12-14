@@ -6961,6 +6961,7 @@ public static partial class AgentTools
         ["can_breathe_submerged"] = p.gills || p.accMerman,
         ["pos"] = new JsonObject { ["x"] = p.position.X, ["y"] = p.position.Y },
         ["velocity"] = new JsonObject { ["x"] = p.velocity.X, ["y"] = p.velocity.Y },
+        ["on_ground"] = p.velocity.Y == 0f,
         ["size_pixels"] = new JsonObject { ["width"] = p.width, ["height"] = p.height },
         ["controls"] = new JsonObject { ["left"] = p.controlLeft, ["right"] = p.controlRight, ["jump"] = p.controlJump },
         ["extra_jump_available"] = p.AnyExtraJumpUsable(), ["wing_time"] = p.wingTime

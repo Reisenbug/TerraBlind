@@ -13,6 +13,10 @@ public sealed class ActionObservation : ModSystem
 {
     sealed class Trial
     {
+        public readonly Player Actor = Main.LocalPlayer;
+        public readonly Vector2 Start = Main.LocalPlayer.position;
+        public Vector2 Apex;
+        public long ApexFrame;
         public readonly string Id = Guid.NewGuid().ToString("N");
         public readonly long Tick = Main.GameUpdateCount;
         public readonly int Hp = Main.LocalPlayer.statLife;
@@ -22,7 +26,9 @@ public sealed class ActionObservation : ModSystem
         public int Samples;
     }
 
-    static Trial active;
+    static readonly Dictionary<int, Trial> trials = new();
+
+    public override void OnWorldUnload() => trials.Clear();
 
     public override void Load()
     {
@@ -32,20 +38,23 @@ public sealed class ActionObservation : ModSystem
 
     public override void Unload()
     {
-        active = null;
+        trials.Clear();
         AgentTools.BeginActObservation = AgentTools.EndActObservation = null;
     }
 
     static JsonObject Begin()
     {
-        if (active != null) return new JsonObject { ["error"] = "observation_busy" };
-        active = new Trial();
+        var active = new Trial();
+        int id = active.Actor.whoAmI;
+        if (trials.TryGetValue(id, out var prior) && prior.Actor == active.Actor)
+            return new JsonObject { ["error"] = "observation_busy" };
+        trials[id] = active;
         return new JsonObject { ["id"] = active.Id };
     }
 
     public static void RecordInput(Player player)
     {
-        if (active == null || player != Main.LocalPlayer) return;
+        if (!trials.TryGetValue(player.whoAmI, out var active) || player != active.Actor) return;
         var input = new JsonObject { ["left"] = player.controlLeft, ["right"] = player.controlRight,
             ["jump"] = player.controlJump, ["use"] = player.controlUseItem, ["use_tile"] = player.controlUseTile,
             ["slot"] = player.selectedItem, ["aim_x"] = Main.mouseX + Main.screenPosition.X,
@@ -58,7 +67,7 @@ public sealed class ActionObservation : ModSystem
 
     internal static void Hit(NPC npc, int owner, int projectile, int damage)
     {
-        if (active == null || owner != Main.myPlayer) return;
+        if (!trials.TryGetValue(owner, out var active) || Main.player[owner] != active.Actor) return;
         active.Hits.Add(new JsonObject { ["frame"] = (long)Main.GameUpdateCount - active.Tick,
             ["npc"] = npc.whoAmI, ["npc_type"] = npc.type, ["projectile_identity"] = projectile,
             ["damage"] = damage, ["hp_after"] = npc.life });
@@ -66,9 +75,21 @@ public sealed class ActionObservation : ModSystem
 
     public override void PostUpdateEverything()
     {
-        if (active == null || Main.gameMenu || active.Samples >= 1800) return;
-        var player = Main.LocalPlayer;
+        if (Main.gameMenu) return;
+        foreach (var trial in trials.Values) Sample(trial);
+    }
+
+    static void Sample(Trial active)
+    {
+        var player = active.Actor;
+        if (active.Samples >= 1800 || !player.active || Main.player[player.whoAmI] != player) return;
         long frame = (long)Main.GameUpdateCount - active.Tick;
+        var delta = player.position - active.Start;
+        if (delta.Y < active.Apex.Y)
+        {
+            active.Apex = delta;
+            active.ApexFrame = frame;
+        }
         var shots = new JsonArray();
         foreach (var shot in Main.projectile)
         {
@@ -101,11 +122,15 @@ public sealed class ActionObservation : ModSystem
 
     static JsonObject End()
     {
-        var trial = active; active = null;
-        if (trial == null) return new JsonObject { ["error"] = "observation_not_running" };
+        var player = Main.LocalPlayer;
+        if (!trials.TryGetValue(player.whoAmI, out var trial) || trial.Actor != player)
+            return new JsonObject { ["error"] = "observation_not_running" };
+        trials.Remove(player.whoAmI);
         var report = new JsonObject { ["id"] = trial.Id, ["ticks"] = (long)Main.GameUpdateCount - trial.Tick,
+            ["actor"] = player.whoAmI,
+            ["apex"] = new JsonObject { ["frame"] = trial.ApexFrame, ["dx"] = trial.Apex.X, ["dy"] = trial.Apex.Y },
             ["sampled_frames"] = trial.Samples, ["sample_limit"] = 1800,
-            ["hp_before"] = trial.Hp, ["hp_after"] = Main.LocalPlayer.statLife,
+            ["hp_before"] = trial.Hp, ["hp_after"] = player.statLife,
             ["inputs"] = trial.Inputs, ["projectiles"] = new JsonArray(trial.Shots.Values.Select(value => value.DeepClone()).ToArray()),
             ["hits"] = trial.Hits, ["damage"] = trial.Hits.Sum(hit => hit["damage"].GetValue<int>()) };
         string directory = Path.Combine(Main.SavePath, "TerraBlindAgent", "experiments");
