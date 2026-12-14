@@ -148,16 +148,19 @@ public sealed class ScriptLibrary
               const experience=memory({entry,samples,variants:Object.fromEntries(Object.entries(options).map(([id,m])=>[id,variant(m)]))});
               const comparison=Object.fromEntries(Object.entries(options).filter(([,m])=>
                 Number.isFinite(teammate.vx)&&Number.isFinite(player.velocity?.x)&&m.motion.frames>0).map(([id,{motion}])=>{
-                const leader=teammate.dx+teammate.vx*motion.frames;
+                const compare=m=>{
+                  const leader=teammate.dx+teammate.vx*m.frames;
+                  const x=player.pos.x+m.dx;
+                  return {frames:m.frames,move_gap_x_px:Math.round(leader-m.dx),
+                    follow_gap_x_px:Math.round(leader-player.velocity.x*m.frames),
+                    beyond_map:x<terrain.origin.x*16||x+player.size_pixels.width>(terrain.origin.x+terrain.rows[0].length)*16};
+                };
                 const prior=experience[id]?.closest_launch_terrain?.motion;
-                return [id,{move_gap_x_px:Math.round(leader-motion.dx),
-                  if_closest_terrain_repeats:prior?Math.round(teammate.dx+teammate.vx*prior.frames-prior.dx):null,
-                  follow_gap_x_px:Math.round(leader-player.velocity.x*motion.frames),
-                  beyond_map:Math.abs(motion.dx)>Math.min(60,Math.max(radius,reach))*16}];
+                return [id,{demonstration:compare(motion),closest_launch:prior?.frames>0?compare(prior):null}];
               }));
               const decision=tool('jev_judge',{channel:'follow_motion',context,
                 state:{instruction,teammate,player:scene.player,terrain,fall:scene.fall_forecast,experience,current_route:currentRoute,
-                  horizontal_estimate:{assumes:'Leader keeps velocity. Compare demonstrated displacement with coasting at current speed over the same frames. Smaller absolute gap is closer. Terrain and timing may differ.',comparison},
+                  horizontal_estimate:{assumes:'Leader keeps velocity. Compare move vs coasting within each pair only. Smaller absolute gap is closer. Prefer closest_launch if its terrain and entry speed fit; a mismatched example is not predictive.',comparison},
                   last_use:Object.fromEntries(Object.keys(options).filter(k=>outcomes[k]).map(k=>[k,outcomes[k]])),
                   threats:scene.targets.map(t=>({x:t.x,y:t.y,damage:t.contact_damage})),projectiles:scene.projectiles},
                 questions:{movement:{type:'choice',criteria,
