@@ -2400,7 +2400,9 @@ public sealed class ControlTrial : ModSystem
             | System.Reflection.BindingFlags.Static, null, new[] { typeof(int) }, null).CreateDelegate<Func<int, Player>>();
         var group = new List<Player>();
         var results = new JsonArray();
-        var samples = new List<(double Milliseconds, long Bytes, double PlayerMilliseconds, long PlayerBytes)>(240);
+        bool extended = HostedNavScaleCheck && Environment.GetEnvironmentVariable("TB_HOSTED_NAV_EXTENDED") == "1";
+        int duration = extended ? 600 : 180;
+        var samples = new List<(double Milliseconds, long Bytes, double PlayerMilliseconds, long PlayerBytes)>(duration + 60);
         bool sampling = false;
         double playerMilliseconds = 0;
         long playerBytes = 0;
@@ -2442,7 +2444,7 @@ public sealed class ControlTrial : ModSystem
             playerMilliseconds = 0;
             playerBytes = 0;
             orig(main, gameTime);
-            if (sampling && tick != Main.GameUpdateCount && samples.Count < 240)
+            if (sampling && tick != Main.GameUpdateCount && samples.Count < duration + 60)
             {
                 samples.Add((System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds,
                     GC.GetAllocatedBytesForCurrentThread() - bytes, playerMilliseconds, playerBytes));
@@ -2455,13 +2457,14 @@ public sealed class ControlTrial : ModSystem
             Lighting.Mode = Terraria.Graphics.Light.LightMode.Retro;
             Main.FrameSkipMode = Terraria.Enums.FrameSkipMode.On;
             Main.LocalPlayer.AddBuff(BuffID.Shine, 36000, quiet: true);
+            PathVisSystem.Enabled = PathVisSystem.ShowPlanner = true;
             On_Main.Update += Measure;
             On_Player.Update += MeasurePlayer;
             return true;
         });
         try
         {
-            foreach (int count in HostedNavScaleCheck ? new[] { 1, 6 } : new[] { 0, 1, 12, 1, 0 })
+            foreach (int count in extended ? new[] { 1, 6, 12 } : HostedNavScaleCheck ? new[] { 1, 6 } : new[] { 0, 1, 12, 1, 0 })
             {
                 await OnMain(() =>
                 {
@@ -2486,7 +2489,7 @@ public sealed class ControlTrial : ModSystem
                 {
                     samples.Clear(); sampling = true;
                     if (!HostedNavScaleCheck) return ((int X, int Y, float Start)?)null;
-                    int sx = Main.spawnTileX, gx = sx + 70;
+                    int sx = Main.spawnTileX, gx = sx + (extended ? 210 : 70);
                     int Floor(int x) => Enumerable.Range(Main.spawnTileY - 30, 80).First(y => WorldGen.SolidTile(x, y));
                     int sy = Floor(sx), gy = Floor(gx);
                     if (verifyRestricted && count == 6)
@@ -2505,7 +2508,7 @@ public sealed class ControlTrial : ModSystem
                     }
                     return (gx, gy - 1, sx * 16 + 8f);
                 });
-                await DelayFrames(180);
+                await DelayFrames(duration);
                 var row = await OnMain(() =>
                 {
                     sampling = false;
@@ -2518,6 +2521,10 @@ public sealed class ControlTrial : ModSystem
                     long lookupBytes = GC.GetAllocatedBytesForCurrentThread() - allocation;
                     var report = new JsonObject { ["bots"] = count, ["frames"] = times.Length,
                         ["update_p50_ms"] = times[times.Length / 2], ["update_p95_ms"] = times[times.Length * 95 / 100],
+                        ["update_p99_ms"] = times[times.Length * 99 / 100], ["update_max_ms"] = times[^1],
+                        ["updates_over_budget"] = times.Count(t => t > 1000d / 60),
+                        ["shine"] = group.All(bot => bot.HasBuff(BuffID.Shine)),
+                        ["prediction"] = PathVisSystem.Enabled && PathVisSystem.ShowPlanner,
                         ["update_bytes_per_frame"] = samples.Average(sample => sample.Bytes),
                         ["player_update_ms_per_frame"] = samples.Average(sample => sample.PlayerMilliseconds),
                         ["player_update_bytes_per_frame"] = samples.Average(sample => sample.PlayerBytes),
