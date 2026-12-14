@@ -6477,6 +6477,8 @@ public static partial class AgentTools
         Task<JsonObject> StartRoute(CancellationToken ct) => NativeAgent.OnMain(() =>
         {
             if (DiedSinceRouteStart()) return InterruptedByDeath();
+            if (followTeammate && !RefreshFollowTarget(starting: true))
+                return new JsonObject { ["error"] = "teammate_trail_unavailable" };
             if (boost.HasValue || dryField)
             {
                 if (!ControlAllows(ControlBehavior.Navigation, ControlChannels.All, delegated: true))
@@ -6490,6 +6492,23 @@ public static partial class AgentTools
             if (!Rejected(started)) RecedingNav.TrackHazards(acceptedTraps);
             return started;
         }, ct);
+        bool RefreshFollowTarget(bool starting)
+        {
+            if (FollowTarget() is not { } next) return false;
+            var (x, y) = next;
+            if (x == gx && y == gy || !starting && Math.Max(Math.Abs(x - gx), Math.Abs(y - gy)) < 4) return true;
+            var player = Main.LocalPlayer;
+            if (Control.CheckAt(ControlBehavior.Navigation, x, y) != null
+                || !Bool(args, "allow_underground_desert") && !Main.hardMode && y >= Main.worldSurface && TerrainInspection.UndergroundDesertWall(x, y)
+                || !Bool(args, "allow_dense_falling_terrain") && Math.Max(Math.Abs(x - ActExecutor.OriginCx(player)), Math.Abs(y - ActExecutor.OriginCy(player))) > 8
+                    && TerrainInspection.DestinationSandRisk(x, y) is { } risk && Bool(risk, "dense_falling_terrain"))
+                return true;
+            if (!starting && !RecedingNav.RetargetFollow(x, y)) return true;
+            if (starting) DiagLog.Write($"[follow-start] previous=({gx},{gy}) leader=({x},{y})");
+            request["gx"] = gx = x;
+            request["gy"] = gy = y;
+            return true;
+        }
         var clearances = new JsonArray();
         var clearedSites = new HashSet<string>();
         var displacedArrivals = new HashSet<(int, int)>();
@@ -6601,24 +6620,8 @@ public static partial class AgentTools
                 if (reactions?.DetourSafe?.Invoke() == false)
                     return new JsonObject { ["outcome"] = "detour_yielded" };
                 var player = Main.LocalPlayer;
-                if (followTeammate)
-                {
-                    var next = FollowTarget();
-                    if (next == null) return new JsonObject { ["error"] = "teammate_trail_unavailable" };
-                    var (x, y) = next.Value;
-                    if (Math.Max(Math.Abs(x - gx), Math.Abs(y - gy)) >= 4
-                        && Control.CheckAt(ControlBehavior.Navigation, x, y) == null
-                        && (Bool(args, "allow_underground_desert") || Main.hardMode || y < Main.worldSurface || !TerrainInspection.UndergroundDesertWall(x, y))
-                        && (Bool(args, "allow_dense_falling_terrain") || Math.Max(Math.Abs(x - ActExecutor.OriginCx(player)), Math.Abs(y - ActExecutor.OriginCy(player))) <= 8
-                            || TerrainInspection.DestinationSandRisk(x, y) is not { } risk || !Bool(risk, "dense_falling_terrain"))
-                        && RecedingNav.RetargetFollow(x, y))
-                    {
-                        gx = x;
-                        gy = y;
-                        request["gx"] = x;
-                        request["gy"] = y;
-                    }
-                }
+                if (followTeammate && !RefreshFollowTarget(starting: false))
+                    return new JsonObject { ["error"] = "teammate_trail_unavailable" };
                 bool planning = !RecedingNav.FieldReady;
                 if (lastPlanning != planning)
                 {
