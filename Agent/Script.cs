@@ -348,7 +348,8 @@ public static class AgentScript
             ["description"] = "整项任务共用的JS反应策略。先get读取源码和版本；调整治疗、武器等局部行为用patch，以old_text/new_text唯一替换并保留其余源码。set提交整套初始化源码：用on注册处理函数、watch配置观察，可调用已保存技能；动作放在处理函数中。所有DAG节点及后台动作自动使用此策略，局部on优先覆盖同名事件。策略闭包状态跨节点保留。更新先初始化新策略，成功后切换，当前动作和已进入的旧处理继续；失败保持旧策略。clear关闭未来反应，已发生的游戏效果保留。新指令任务及离开世界清除策略。",
             ["parameters"] = new JsonObject { ["type"] = "object", ["properties"] = new JsonObject
             {
-                ["operation"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("get", "set", "patch", "clear") },
+                ["operation"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("get", "set", "patch", "reload", "clear"),
+                    ["description"] = "get和reload返回loaded_skill_revisions，列出已加载的自定义技能版本。保存技能后用reload和策略expected_revision沿用源码及keep_alive，载入全部最新技能；有变更时重建闭包，已进入的处理继续用旧版。显式指定的技能版本不会自动改写。" },
                 ["keep_alive"] = new JsonObject { ["type"] = "boolean", ["description"] = "set时true让带tick处理器的持续行为跨动作空档继续运行。patch默认保留。结束条件满足时由Agent清除，玩家stop也会结束。" },
                 ["code"] = new JsonObject { ["type"] = "string", ["minLength"] = 1, ["maxLength"] = 15000 },
                 ["old_text"] = new JsonObject { ["type"] = "string", ["minLength"] = 1 },
@@ -502,7 +503,7 @@ public static class AgentScript
         + "\naction_start取得handle，已知后继用action_queue，需后台审阅用decision_point带continue_action和证据，期间继续行动。可恢复失败返回{status:'yield',continue_after:原失败句柄}，on_failure修复后恢复该句柄，续跑先查现场。"
         + "\n立即跟随用follow_teammate，临时离队后恢复。持续反应用task_policy，先get并保留safety_reactions，用on(kind,handler,{append:true})追加处理；持续观察用keep_alive:true和tick。player_message只在已处理时返回{handled:true}。watch订阅现场事件，jev_judge后台选动作，执行前复核现场。低血量是可读事件，当前动作继续。"
         + "\n多目标短程接续用intents。接近至可操作用navigate_until(navArgs,只读布尔条件)。地下优先就近续走天然通道；施工前查地形、液面和移动空间，完成后验证可通行。沿途按收益和代价判断开箱、采集、装备与补给，遵守玩家要求。未知玩法查对应wiki，示范读teammate_demonstration，act(observe:true)核验后再保存技能。"
-        + "\n可直接调用的内置技能目录。编写节点时复用适用技能；script_program get读取入参、源码和限制，skill(name,0,input)执行。技能可以修改后保存为新版本，效果按现场核验。\n"
+        + "\n可直接调用的内置技能目录。编写节点时复用适用技能；script_program get读取入参、源码和限制，skill(name,0,input)执行。技能可修改后保存，task_policy reload加载新版本供动态调用，效果按现场核验。\n"
         + ScriptLibrary.BuiltinIndex
         + "\n可通过脚本调用的 API。用 game_api({names:[所需工具名]}) 批量查询参数、用途和限制。\n"
         + string.Join(", ", tools.Select(t => t["function"]?["name"]?.ToString()));
@@ -525,7 +526,7 @@ public static class AgentScript
     public const string RuntimeInstructions =
         "\n运行约定：源码是同步JS函数体，tool直接返回对象；step保存可独立核验的小效果，跨段变量存于step返回值。"
         + "return结束当前脚本；status、continue、queued等自定义返回字段只报告结果。返回前从工具回执确认宿主已有活动句柄、已接受的后继，或仍在生效的任务级处理器。需要在角色暂时不动时持续观察外部条件，可用task_policy注册on('tick',...)：它在任务运行期间也能从空闲状态检查并启动动作。以条件变化触发下一步；把观察结果写进return或只空等固定帧数都不会建立持续观察。"
-        + "task_policy get的active和events确认处理器已注册；last_tick记录最近一次实际执行的tick；last_idle_action记录空闲处理器最近一次交给工具的动作及工具结果。没有动作的tick保留上一次动作回执。正在执行的策略固定使用启动时的技能版本。保存新技能后，以get返回的code、keep_alive和revision重新set即可加载新版，原动作继续。默认策略会将nav_to失败的原目的地和错误交给recover_navigation，可保存同名实现并通过现场状态验证修复后再retry。"
+        + "task_policy get的active和events确认处理器已注册；last_tick记录最近一次实际执行的tick；last_idle_action记录空闲处理器最近一次交给工具的动作及工具结果。没有动作的tick保留上一次动作回执。正在执行的策略固定使用启动时的技能版本。保存新技能后，以策略revision作expected_revision调用task_policy reload，再核对loaded_skill_revisions。默认策略会将nav_to失败的原目的地和错误交给recover_navigation，可保存同名实现并通过现场状态验证修复后再retry。"
         + "持续行为用task_policy set的keep_alive:true注册tick处理器，并在满足明确结束条件时请求审阅以清除策略。玩家新消息会交回当前Agent调整策略。当前导航或临时采集结束只更新各自结果。本地协作可用get_state的teammate_trail读取玩家已经走过的位置。临时离队完成或放弃时重新读取队友当前位置和轨迹再会合；优先使用最近可达的实际经过点，并在队友停下时继续观察。"
         + "主动作明确时直接启动，同时用task_policy准备附加行为。让tick根据当前目标和现场生成可直接运行的动作选项，把动作参数留在脚本里。多个可行选项用jev_judge后台选择，拿到结果后核对目标仍有效并直接调用动作工具；当前动作继续，空闲时可先执行已有把握且有用的选项。用实际库存、位置或动作回执更新进度。Agent审阅期间仍执行该策略。"
         + "本地Bot收到立即跟随玩家的请求，第一步直接调用follow_teammate。它会读取玩家当前位置来更新目标，玩家停下就留在附近，玩家再走就跟上。顺路采集等附加条件在跟随句柄运行时用task_policy处理，保留或恢复原跟随句柄。"

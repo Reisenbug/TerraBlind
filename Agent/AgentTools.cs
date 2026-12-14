@@ -216,7 +216,7 @@ public static partial class AgentTools
     internal static bool TaskPolicyKeepsAlive
         => taskPolicy is { KeepAlive: true, Reactions: { Active: true } reactions } && reactions.Has("tick");
 
-    internal static JsonObject TaskPolicyStatus(bool includeCode = false)
+    internal static JsonObject TaskPolicyStatus(bool includeCode = false, bool includeSkills = false)
     {
         var policy = taskPolicy;
         var result = new JsonObject { ["revision"] = taskPolicyRevision, ["active"] = policy?.Reactions?.Active == true,
@@ -225,6 +225,14 @@ public static partial class AgentTools
             ["watch"] = policy?.Watch?.DeepClone(), ["last_reaction"] = policy?.LastReaction?.DeepClone(),
             ["last_tick"] = policy?.LastTick?.DeepClone(), ["last_idle_action"] = policy?.LastIdleAction?.DeepClone() };
         if (includeCode) result["code"] = policy?.Code;
+        if ((includeCode || includeSkills) && policy?.Programs != null)
+        {
+            var revisions = new JsonObject();
+            foreach (var program in policy.Programs)
+                if (program["revision"].GetValue<int>() > 0)
+                    revisions[program["name"].ToString()] = program["revision"].DeepClone();
+            result["loaded_skill_revisions"] = revisions;
+        }
         return result;
     }
 
@@ -431,12 +439,23 @@ public static partial class AgentTools
                 throw new InvalidOperationException("任务或策略版本已改变，请重新读取。");
             ClearTaskPolicy(); return TaskPolicyStatus();
         }, token);
-        if (operation is not ("set" or "patch")) throw new ArgumentException("operation需要get/set/patch/clear。");
-        bool keepAlive = args["keep_alive"]?.GetValue<bool>() ??
-            (operation == "patch" && await NativeAgent.OnMain(() => taskPolicy?.KeepAlive == true, token));
+        if (operation is not ("set" or "patch" or "reload")) throw new ArgumentException("operation需要get/set/patch/reload/clear。");
+        bool reload = operation == "reload";
+        bool keepAlive = args["keep_alive"]?.GetValue<bool>() ?? false;
         string code = Text(args, "code");
+        if (reload)
+        {
+            if (args.ContainsKey("code") || args.ContainsKey("keep_alive") || args.ContainsKey("old_text") || args.ContainsKey("new_text"))
+                throw new ArgumentException("reload只接受expected_revision，修改源码请用set或patch。");
+            (code, keepAlive) = await NativeAgent.OnMain(() =>
+            {
+                var current = taskPolicy ?? throw new InvalidOperationException("没有可重载的任务策略。");
+                return (current.Code, current.KeepAlive);
+            }, token);
+        }
         if (operation == "patch")
         {
+            keepAlive = args["keep_alive"]?.GetValue<bool>() ?? await NativeAgent.OnMain(() => taskPolicy?.KeepAlive == true, token);
             string oldText = Text(args, "old_text"), newText = args["new_text"]?.GetValue<string>();
             if (oldText.Length == 0 || newText == null) throw new ArgumentException("patch需要非空old_text和new_text。");
             code = await NativeAgent.OnMain(() =>
@@ -460,7 +479,7 @@ public static partial class AgentTools
             var current = taskPolicy;
             if (current?.Code != code || current.Reactions?.Active != true || current.KeepAlive != keepAlive
                 || !JsonNode.DeepEquals(current.Programs, programs)) return null;
-            var status = TaskPolicyStatus(); status["unchanged"] = true; return status;
+            var status = TaskPolicyStatus(includeSkills: reload); status["unchanged"] = true; return status;
         }, token);
         if (unchanged != null) return unchanged;
         var candidate = new TaskPolicyInstance { Code = code, KeepAlive = keepAlive, Programs = programs };
@@ -484,7 +503,7 @@ public static partial class AgentTools
                 taskPolicy = candidate; taskPolicyRevision++;
                 RestoreTaskPolicyWatch();
                 previous?.Retire();
-                return TaskPolicyStatus();
+                return TaskPolicyStatus(includeSkills: reload);
             }, token);
         }
         catch { candidate.Retire(); throw; }

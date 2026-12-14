@@ -6676,10 +6676,16 @@ static class ScriptTests
             string handle = action["value"]["handle"].ToString();
             await Pump(() => started);
             Check((await SaveSkill(1, "new-policy"))["revision"].GetValue<int>() == 2, "failed to save replacement skill revision");
-            var updated = await Set(1, hotPolicy);
+            var pinned = await Call("task_policy", new JsonObject { ["operation"] = "get" });
+            Check(pinned["loaded_skill_revisions"]?[hotSkill]?.GetValue<int>() == 1,
+                "saving a skill changed the running policy without an explicit reload");
+            var updated = await Call("task_policy", new JsonObject { ["operation"] = "reload", ["expected_revision"] = 1 });
             replaced = true;
-            Check(updated["revision"].GetValue<int>() == 2 && navStarts == 1,
+            Check(updated["revision"].GetValue<int>() == 2 && updated["loaded_skill_revisions"]?[hotSkill]?.GetValue<int>() == 2 && navStarts == 1,
                 "updating policy restarted the route or failed to publish a revision");
+            var unchanged = await Call("task_policy", new JsonObject { ["operation"] = "reload", ["expected_revision"] = 2 });
+            Check(unchanged["unchanged"]?.GetValue<bool>() == true && unchanged["revision"].GetValue<int>() == 2,
+                "reload without a skill change replaced the running closure");
             var bad = await Set(2, "tool('watch',{events:['nearby_tile'],tile_types:[12]});throw new Error('broken candidate');");
             Check(bad["error"] != null && AgentTools.TaskPolicyStatus()["revision"].GetValue<int>() == 2
                 && AgentTools.Watches.Subscribed("nearby_chest") && !AgentTools.Watches.WatchesTile(12),
