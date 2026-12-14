@@ -10759,6 +10759,7 @@ public sealed partial class BehaviorTrial : ModSystem
     {
         string learning = Environment.GetEnvironmentVariable("TB_LEARN_ROUTE");
         int skip = int.TryParse(Environment.GetEnvironmentVariable("TB_LEARN_ROUTE_SKIP"), out var count) ? count : 0;
+        int depth = int.TryParse(Environment.GetEnvironmentVariable("TB_LEARN_ROUTE_DEPTH"), out var tiles) ? tiles : 0;
         int chestX = 0, chestY = 0, heartX = 0, heartY = 0, lootType = 0, goalX = 0, goalY = 0;
         await OnMain(() =>
         {
@@ -10826,6 +10827,12 @@ public sealed partial class BehaviorTrial : ModSystem
                 var start = Stand(chest.x - 5, chest.y + 2);
                 if (start == null) continue;
                 bool found = false;
+                if (learning != null && depth > 0)
+                {
+                    var lower = Stand(chest.x, chest.y + depth);
+                    if (lower == null) continue;
+                    goalX = lower.Value.X; goalY = lower.Value.Y - 1; found = true;
+                }
                 for (int x = Math.Max(1, chest.x - 25); x <= Math.Min(Main.maxTilesX - 2, chest.x + 25) && !found; x++)
                     for (int y = Math.Max(1, chest.y - 25); y <= Math.Min(Main.maxTilesY - 2, chest.y + 25) && !found; y++)
                     {
