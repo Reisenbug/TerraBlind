@@ -177,9 +177,8 @@ namespace TerraBlind
                 && field.ContainsKey((goalWx, goalWy));
             var p = Main.LocalPlayer;
             bool breathableRoute = RecedingNav.BreathableRoute;
-            bool searchForExit = !hazardDetour && curH != int.MaxValue
-                && (preferLocalExit || breathableRoute || StateSpacePlanner.PreserveTerrain && NavigationGrapple.EquippedHook(p) != null);
-            int baseline = preferLocalExit && searchForExit ? StateSpacePlanner.BestRecentCost(field, curH) : curH;
+            bool searchForExit = !hazardDetour && curH != int.MaxValue;
+            int baseline = searchForExit ? StateSpacePlanner.BestRecentCost(field, curH) : curH;
             int? exitLimit = searchForExit ? System.Math.Max(0, baseline - minDrop) : null;
             var penalties = searchForExit ? StateSpacePlanner.CaptureLandingPenalties() : null;
             (int x, int y)? t = landingGoal != null || searchForExit || nearbyGoal ? (goalWx, goalWy) : hazardDetour
