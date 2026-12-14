@@ -38,6 +38,7 @@ public class NativeAgent : ModSystem
         public bool GoalOpening;
         public JsonObject Descent;
         public string NearbyTargets;
+        public string NextApproach;
         public (Chest chest, int x, int y)[] Chests;
         public readonly Dictionary<string, (Chest chest, int x, int y)> Approaches = new();
         public readonly string BufferedFollowup;
@@ -52,6 +53,7 @@ public class NativeAgent : ModSystem
 
     readonly Dictionary<Player, List<InstructionRace>> instructionDecisions = new();
     InstructionRace _pendingRace;
+    (InstructionRace race, string handle, string objective)? openingContinuation;
     readonly Dictionary<string, Queue<HostedNote>> hostedInboxes = new();
     readonly Dictionary<string, Queue<string>> pausedHostedTasks = new();
     string hostedIntent;
@@ -770,6 +772,17 @@ public class NativeAgent : ModSystem
                     ["criteria"] = choices
                 }
             };
+            if (race.Descent != null && race.Approaches.Count > 0)
+            {
+                var next = new JsonObject { ["agent"] = "No suitable destination. Let the planner decide." };
+                foreach (var id in race.Approaches.Keys) next[id] = choices[id].DeepClone();
+                questions["after_descent"] = new JsonObject
+                {
+                    ["type"] = "choice",
+                    ["instructions"] = "Suppose the bot has reached local_descent successfully and is still waiting for the plan. Which destination advances the player's next requested objective? Respect the original order and restrictions. Do not travel for unrelated loot.",
+                    ["criteria"] = next
+                };
+            }
             if (race.Moves.Count > 0)
                 questions["travel"] = new JsonObject
                 {
@@ -782,6 +795,8 @@ public class NativeAgent : ModSystem
                 ["state"] = facts, ["questions"] = questions
             }, deadline.Token);
             choice = result["answers"]?["reaction"]?["choice"]?.ToString();
+            if (choice == "explore_local_descent_then_agent")
+                race.NextApproach = result["answers"]?["after_descent"]?["choice"]?.ToString();
             if (choice != null && race.Moves.TryGetValue(choice, out var selected))
             {
                 double dx = selected["motion"]["dx"].GetValue<double>();
@@ -893,6 +908,9 @@ public class NativeAgent : ModSystem
             if (race.Planner.HasValue)
             {
                 DiagLog.Write($"[agent-instruction-decision] parallel_action={name} handle={receipt["handle"]}");
+                if (choice == "explore_local_descent_then_agent" && receipt["handle"] is JsonValue handle
+                    && race.NextApproach is string next && race.Approaches.ContainsKey(next))
+                    openingContinuation = (race, handle.ToString(), text);
                 return;
             }
             _goalOptions = null;
@@ -902,6 +920,18 @@ public class NativeAgent : ModSystem
                 + "\n动作回执：" + new JsonObject { ["action"] = name, ["receipt"] = receipt }.ToJsonString();
             if (receipt["handle"] != null) _instructionHandoff = _pending;
         }
+    }
+
+    void ContinueOpening(Player player)
+    {
+        if (openingContinuation is not { } pending || AgentTools.Actions.HasPrimaryControl) return;
+        openingContinuation = null;
+        var race = pending.race;
+        if (race.Planner != _cancel?.Token || AgentTools.Plan.HasDag || player.dead || player.suffocating
+            || AgentTools.ContactEscapeActive || AgentTools.Actions.LatestPrimary() is not { } last
+            || last["handle"]?.ToString() != pending.handle || last["status"]?.ToString() != "completed") return;
+        DiagLog.Write($"[goal-opening] predecessor={pending.handle} next={race.NextApproach}");
+        ApplyInstructionChoice(player, pending.objective, new JsonObject(), race, race.NextApproach, 0);
     }
 
     bool CanStartInstructionMovement(Player player, bool planning = false, bool replacing = false)
@@ -1171,6 +1201,7 @@ public class NativeAgent : ModSystem
         lastInstructionDecision = null;
         _pending = null;
         _pendingRace = null;
+        openingContinuation = null;
         _instructionHandoff = null;
         bool stopActions = _running != null && !_running.IsCompleted && _cancel?.IsCancellationRequested == false;
         _cancel?.Cancel();
@@ -2020,6 +2051,7 @@ public class NativeAgent : ModSystem
         {
             SaveGoalDag();
             bool goalRunning = GoalState?["native"]?["status"]?.ToString() is string goalStatus ? goalStatus == "active" : Processing;
+            if (worldAdvanced && goalRunning && openingContinuation != null) ContinueOpening(Main.LocalPlayer);
             AgentTools.ContinueActionFrame(_cancel.Token, allowIdleAction: worldAdvanced && goalRunning);
             if (worldAdvanced)
             {
