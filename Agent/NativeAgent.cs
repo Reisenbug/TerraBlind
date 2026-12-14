@@ -785,12 +785,12 @@ public class NativeAgent : ModSystem
 
     async Task SelectHandoff(InstructionRace race, string message, DecisionBackend backend, CancellationToken token)
     {
-        var slots = new JsonObject { ["none"] = "No explicit, unambiguous immediate request from the sender for an available item and exact positive quantity." };
-        foreach (var offer in race.Offers) slots["slot_" + offer.Slot] = $"{offer.Label} × {offer.Stack}";
+        var slots = new JsonObject { ["none"] = "No matching item or ambiguous item identity." };
+        foreach (var offer in race.Offers) slots["slot_" + offer.Slot] = $"{offer.Label} (available: {offer.Stack})";
         var questions = new JsonObject
         {
             ["item"] = new JsonObject { ["type"] = "choice", ["criteria"] = slots,
-                ["instructions"] = "Select a single stack that can satisfy the exact amount the human asks this bot to give them now. Choose none for missing quantities, insufficient stock, negation, other recipients, conditional or ambiguous instructions." }
+                ["instructions"] = "Identify the requested Terraria item by name, translating between the speaker's language and inventory labels. Prefer a matching stack with sufficient stock. Quantity and transfer permission are checked separately." }
         };
         var amounts = new JsonObject { ["unknown"] = "No exact matching quantity offered" };
         int maximum = Math.Min(63, race.Offers.Max(o => o.Stack));
