@@ -8617,6 +8617,8 @@ public sealed partial class BehaviorTrial : ModSystem
                 TerraBlind.JevariaCombat.Magnitude.None, TerraBlind.JevariaCombat.Magnitude.Small, false);
             int frames = 0, drops = 0;
             float deepestFeet = 0;
+            var predictedPath = new Vector2[36];
+            float maximumForecastError = 0;
             AgentControlPolicy policy = null;
             string rule = null;
             await OnMain(() =>
@@ -8645,12 +8647,20 @@ public sealed partial class BehaviorTrial : ModSystem
                         policy = (AgentControlPolicy)typeof(AgentTools).GetProperty("Control", HiddenStatic).GetValue(null);
                         rule = policy.Deny(new[] { ControlBehavior.Dodge }, ControlLifetime.Task, null,
                             "Replay the recorded hive movement boundary", (3002, 375, 27, 21), outside: true);
+                        var forecast = typeof(Dodge).GetMethod("ForecastDodge", HiddenStatic);
+                        var drop = new DodgeAction(Dir.Down, Size.None, Size.Small);
+                        var prediction = ((bool Known, (string Liquid, int Ticks)? Entry, int? ContactTick))forecast.Invoke(null,
+                            new object[] { bot, drop, predictedPath.Length, null, predictedPath, true });
+                        if (!prediction.Known || prediction.Entry != null)
+                            throw new InvalidOperationException($"recorded platform drop forecast was {prediction}");
                     }) });
                 var sensor = new TerraBlind.JevariaCombat.GameSensor { MovementReserveScale = .15f };
                 var snapshot = sensor.CapturePlayer(bot, bot, 1, TerraBlind.JevariaCombat.DodgeIntent.Idle, 0);
                 BoundaryInputPlayer.Drive = player =>
                 {
                     if (player != bot || frames >= 90) return;
+                    if (frames > 0 && frames <= predictedPath.Length)
+                        maximumForecastError = Math.Max(maximumForecastError, Math.Abs(player.Center.Y - predictedPath[frames - 1].Y));
                     deepestFeet = Math.Max(deepestFeet, player.Bottom.Y / 16);
                     var result = driver.Apply(player, intent, snapshot);
                     if (frames is 0 or 45)
@@ -8668,6 +8678,9 @@ public sealed partial class BehaviorTrial : ModSystem
                 {
                     if (drops == 0 || Math.Abs(bot.Bottom.Y / 16 - 389) > .125f || deepestFeet > 389.125f)
                         throw new InvalidOperationException($"confined drop replay failed: inputs={drops} landed={bot.Bottom.Y / 16} deepest={deepestFeet}");
+                    Console.WriteLine($"RECORDED_ARENA_DROP_FORECAST frames={predictedPath.Length} max_y_error_px={maximumForecastError:0.00}");
+                    if (maximumForecastError > 2f)
+                        throw new InvalidOperationException("confined drop forecast differed from the native trajectory by more than two pixels");
                     Console.WriteLine($"RECORDED_ARENA_DROP_PASS frames={frames} down_frames={drops} deepest_feet={deepestFeet} model_calls=0");
                     return true;
                 });

@@ -782,8 +782,7 @@ namespace TerraBlind
 			var (direction, vertical) = Vec(action.Direction);
 			bool startJump = vertical < 0 && player.velocity.Y == 0f && player.releaseJump;
 			bool continueJump = player.velocity.Y < 0f && player.jump > 0;
-			if (vertical > 0
-				|| action.Horizontal is not (Size.None or Size.Small) || action.Vertical is not (Size.None or Size.Small)
+			if (action.Horizontal is not (Size.None or Size.Small) || action.Vertical is not (Size.None or Size.Small)
 				|| player.ignoreWater || player.gravDir != 1f
 				|| player.mount.Active || player.grapCount != 0
 				|| player.width != PhysicsSimulator.PlayerW || player.height != PhysicsSimulator.PlayerH) return default;
@@ -812,6 +811,9 @@ namespace TerraBlind
 					state.JumpHStart = PhysicsSimulator.JumpHeightAt(state, physics);
 				}
 				var input = new PhysicsSimulator.ControlInput { Left = direction < 0, Right = direction > 0, Jump = startJump || continueJump };
+				var policy = AgentTools.Control;
+				bool confinedDrop = vertical > 0 && policy.HasSpatial(ControlBehavior.Dodge);
+				input.Down = vertical > 0;
 				(string Liquid, int Ticks)? entry = null;
 				int? contactTick = null;
 				int limit = followLanding ? Math.Max(horizon, DecisionTicks((int)IntentTtlMs)) : horizon;
@@ -821,6 +823,12 @@ namespace TerraBlind
 					var previous = state;
 					state = PhysicsSimulator.Step(state, input, physics);
 					var position = new Vector2(state.Px, state.Py);
+					if (confinedDrop)
+					{
+						if (!policy.BoundsAllowed(ControlBehavior.Dodge, position.X / 16f, position.Y / 16f,
+							player.width / 16f, player.height / 16f)) return default;
+						input.Down &= !Port.GameMovement.ArenaDropCleared(player.position.Y, position.Y);
+					}
 					if (trajectory != null && tick <= horizon) trajectory[tick - 1] = position + player.Size * .5f;
 					if (threats != null && tick <= horizon && !contactTick.HasValue)
 					{
@@ -862,7 +870,7 @@ namespace TerraBlind
 			 + "\"Terraria boss fight. Choose one complete dodge action for the next reaction interval. "
 			 + "Check nearby contact enemies along with boss parts and shots. Avoid moving into a cluster of contact enemies, even when the boss is far away. "
 			 + "Frames until contact assumes our current velocities stay constant; use enemy health to identify its phase. "
-			 + "The projected contact assumes the move starts immediately and threats keep their current velocities. Compare the simulated displacement when shown, especially when falling. "
+			 + "The projected contact assumes the move starts immediately and threats keep their current velocities. Compare the simulated displacement, including platform changes, before a sideways rush cuts off the escape. "
 			 + "Keep an escape route: do not run into a wall, floor or ceiling, or toward another threat. "
 			 + "Compare predicted liquid entry with alternatives on dry footing and the urgency of enemy contact. "
 			 + "Prefer the described fighting area and its verified routes when they remain usable. Leave it if needed to avoid an immediate threat, then return when safe. "

@@ -470,9 +470,11 @@ public sealed class GameMovement : IMovementDriver
             _arenaDropY = player.position.Y;
             _arenaDropReleased = !ArenaDropHasLanding(player, horizontal);
         }
-        _arenaDropReleased |= player.position.Y >= _arenaDropY + 1f;
+        _arenaDropReleased |= ArenaDropCleared(_arenaDropY, player.position.Y);
         return !_arenaDropReleased;
     }
+
+    internal static bool ArenaDropCleared(float startY, float currentY) => currentY >= startY + 1f;
 
     static bool ArenaDropHasLanding(Player player, int horizontal)
     {
