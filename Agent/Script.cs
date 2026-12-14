@@ -637,6 +637,7 @@ public static class AgentScript
         var logTruncations = new JsonArray();
         var toolCounts = new JsonObject();
         var skillCalls = new JsonArray();
+        var movementCandidates = new HashSet<JsonObject>();
         JsonObject observedRailBoost = null;
         var skills = (programs ?? new JsonArray()).ToDictionary(p => p["name"].ToString(), p => p.AsObject());
         int calls = 0;
@@ -801,11 +802,17 @@ public static class AgentScript
                     inputEffects |= AgentControlSession.ActionTool(name) || controlOperation == "claim";
                     inTool = true;
                     (reactions.Handling ? handlerProgress : progress)?.StartCall(name, args);
-                    reactions.MeasuringMotion = movementOnly && name == "act";
-                    if (reactions.MeasuringMotion)
-                        foreach (var call in skillCalls.Where(c => c["status"]?.ToString() == "running"
-                            && c["reaction"].GetValue<bool>() == handling && c["motion_replay"] != null))
-                            call["motion_attempted"] = true;
+                    var measuring = movementCandidates.Where(c => c["reaction"].GetValue<bool>() == handling).ToArray();
+                    foreach (var call in measuring)
+                    {
+                        if (!ScriptLibrary.MovementOnly(name, args) || name == "act" && call["motion_attempted"] != null)
+                        {
+                            movementCandidates.Remove(call);
+                            call.Remove("motion");
+                        }
+                        if (name == "act") call["motion_attempted"] = true;
+                    }
+                    reactions.MeasuringMotion = name == "act" && measuring.Any(movementCandidates.Contains);
                     string result = reactions.Await(execute(name, args, budget.Token));
                     (reactions.Handling ? handlerProgress : progress)?.Record(name, args, result);
                     inTool = false;
@@ -816,15 +823,10 @@ public static class AgentScript
                         inputEffects = true;
                     if (toolResult != null)
                     {
-                        if (movementOnly && name == "act" && toolResult["outcome"]?.ToString() == "done"
-                            && toolResult["motion_delta"] is JsonObject delta
-                            && (delta["dx"].GetValue<double>() != 0 || delta["dy"].GetValue<double>() != 0))
+                        if (name == "act" && measuring.Length > 0)
                         {
-                            foreach (var call in skillCalls.Where(call => call["status"]?.ToString() == "running"
-                                && call["reaction"].GetValue<bool>() == handling && call["motion_replay"] != null
-                                && call["input"] is JsonObject))
-                                call["motion"] = new JsonObject { ["args"] = call["input"].DeepClone(),
-                                    ["dx"] = delta["dx"].DeepClone(), ["dy"] = delta["dy"].DeepClone() };
+                            foreach (var call in measuring.Where(movementCandidates.Contains))
+                                call["motion"] = ScriptLibrary.MeasuredMotion(toolResult, call["input"]);
                         }
                         if (name == "interact" && args["track_mode"]?.ToString() == "boost"
                             && toolResult["outcome"]?.ToString() == "rail_boost_observed"
@@ -931,6 +933,8 @@ public static class AgentScript
                     if (motionHash.Length > 0) record["motion_replay"] = true;
                     if (input.Length != 0) record["input"] = JsonNode.Parse(input);
                     else record["input_omitted_chars"] = inputSize;
+                    if (revision > 0 && record["input"] is JsonObject && (motionHash.Length > 0 || saved["usage"] != null))
+                        movementCandidates.Add(record);
                     skillCalls.Add(record);
                     return skillCalls.Count - 1;
                 }));
@@ -941,7 +945,8 @@ public static class AgentScript
                     call["elapsed_ms"] = clock.ElapsedMilliseconds - call["started_ms"].GetValue<long>();
                     call["tool_calls"] = calls - call["tool_calls_before"].GetValue<int>();
                     call["result"] = JsonNode.Parse(outcome);
-                    if (call["motion_replay"] != null) onMotionReturn?.Invoke(call.AsObject());
+                    movementCandidates.Remove(call.AsObject());
+                    if (call["motion_replay"] != null || call["motion"] != null) onMotionReturn?.Invoke(call.AsObject());
                 }));
                 string skillSource = string.Join(",", skills.Select(pair =>
                 {

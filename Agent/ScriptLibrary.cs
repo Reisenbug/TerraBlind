@@ -98,7 +98,7 @@ public sealed class ScriptLibrary
                 state:{instruction,teammate,player:scene.player,terrain,fall:scene.fall_forecast,
                   threats:scene.targets.map(t=>({x:t.x,y:t.y,damage:t.contact_damage})),projectiles:scene.projectiles},
                 questions:{movement:{type:'choice',criteria,
-                  instructions:'Prefer a demonstrated move if it helps close the gap faster or more safely, or the player requests practice and conditions are safe. Compare terrain, obstacles, velocity, hazards and the measured dx/dy in pixels (right/down positive). Avoid unnecessary maneuvers on clear ground.'}}});
+                  instructions:'Prefer a demonstrated move if it helps close the gap faster or more safely, or the player requests practice and conditions are safe. Compare terrain, obstacles, hazards and measured dx/dy in pixels (right/down positive). Compare average pixels per frame and exit velocity against current travel. One sample may reflect different entry speed or terrain. Avoid unnecessary maneuvers on clear ground.'}}});
               if(decision.status!=='ready'||decision.request_id===lastMove)return;
               lastMove=decision.request_id;
               const choice=decision.result?.answers?.movement?.choice;
@@ -2456,6 +2456,22 @@ public sealed class ScriptLibrary
             && step.All(p => p.Key is "keys" or "until" or "when" or "invariant")
             && (step["keys"] == null || step["keys"] is JsonArray keys
                 && keys.All(k => k?.ToString() is "left" or "right" or "up" or "down" or "jump")));
+
+    internal static JsonObject MeasuredMotion(JsonObject result, JsonNode input)
+    {
+        if (result?["outcome"]?.ToString() != "done" || result["motion_delta"] is not JsonObject delta) return null;
+        double dx = delta["dx"].Deserialize<double>(), dy = delta["dy"].Deserialize<double>();
+        if (dx == 0 && dy == 0) return null;
+        var motion = delta.DeepClone().AsObject();
+        motion["args"] = input?.DeepClone() ?? new JsonObject();
+        if (result["frames"] is JsonValue count && count.TryGetValue<int>(out var frames) && frames > 0)
+        {
+            motion["frames"] = frames;
+            motion["avg_px_per_frame"] = new JsonArray(Math.Round(dx / frames, 2), Math.Round(dy / frames, 2));
+        }
+        if (result["player"]?["vel"] is JsonArray velocity) motion["exit_velocity"] = velocity.DeepClone();
+        return motion;
+    }
 
     internal JsonArray SavedIndex(bool includeMoves = false)
     {

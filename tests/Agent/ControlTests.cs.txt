@@ -266,7 +266,16 @@ static class ControlTests
                     && reload.SavedIndex(true).Single()["motions"].AsArray().Select(m => m["dx"].GetValue<int>()).SequenceEqual(expected),
                     "follow and quick movement diverged after replay: " + report);
             }
-            Learn(22);
+            var trained = await AgentScript.Run("return skill('slide',1,{key:'right'});", 5, (_, _) => { },
+                (name, args, token) => Task.FromResult(name == "get_state" ? """{"player":{"on_ground":true}}"""
+                    : AgentScript.CurrentReactions.Value.MeasuringMotion
+                        ? """{"outcome":"done","frames":10,"player":{"vel":[3,0]},"motion_delta":{"dx":22,"dy":0,"entry_velocity":[0,0]}}"""
+                        : "{}"), _ => Task.CompletedTask, default, programs: library.Callable(),
+                onResult: result => library.RecordCalls(result["skill_calls"].AsArray(), "training"));
+            var learned = library.LearnedFollowSkills().First()["motion"];
+            Check(trained["ok"].GetValue<bool>() && learned["args"]["key"].ToString() == "right"
+                && learned["avg_px_per_frame"][0].GetValue<double>() == 2.2 && learned["exit_velocity"][0].ToString() == "3",
+                "ordinary skill call did not teach the follow policy: " + trained);
             for (int i = 0; i < 2; i++) await Follow("""{"outcome":"done","motion_delta":{"dx":34,"dy":0}}""", true);
             await Follow(null, true);
             await Follow("""{"outcome":"done","motion_delta":{"dx":-3,"dy":0}}""", false);

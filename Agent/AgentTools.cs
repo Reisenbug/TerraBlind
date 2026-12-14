@@ -412,7 +412,7 @@ public static partial class AgentTools
                 {
                     policy.Report = report;
                     if (report["skill_calls"] is not JsonArray { Count: > 0 } calls) return;
-                    var remaining = calls.Where(c => c["motion_replay"] == null || c["status"]?.ToString() != "returned");
+                    var remaining = calls.Where(c => c["motion_replay"] == null && c["motion"] == null || c["status"]?.ToString() != "returned");
                     library.RecordCalls(new JsonArray(remaining.Select(c => c.DeepClone()).ToArray()), world);
                 },
                 onMotionReturn: call =>
@@ -4185,12 +4185,9 @@ public static partial class AgentTools
                             {
                                 if (!movementOnly || child != "act")
                                     return await ExecuteScriptTool(child, childArgs, token, childToken, localEvents);
-                                var start = await NativeAgent.OnMain(() => Main.LocalPlayer.position, childToken);
+                                AgentScript.CurrentReactions.Value.MeasuringMotion = true;
                                 string output = await ExecuteScriptTool(child, childArgs, token, childToken, localEvents);
-                                var delta = await NativeAgent.OnMain(() => Main.LocalPlayer.position - start, childToken);
-                                if ((delta.X != 0 || delta.Y != 0) && JsonNode.Parse(output)?["outcome"]?.ToString() == "done")
-                                    motion = new JsonObject { ["args"] = args["args"]?.DeepClone() ?? new JsonObject(),
-                                        ["dx"] = delta.X, ["dy"] = delta.Y };
+                                motion = ScriptLibrary.MeasuredMotion(JsonNode.Parse(output) as JsonObject, args["args"]);
                                 return output;
                             }
                             finally { ActionTasks.NodeContext.Value = previousNode; scriptInvocation.Value = previousInvocation; }
@@ -5408,10 +5405,15 @@ public static partial class AgentTools
                         return "{\"error\":\"cursor_changed_or_inventory_closed\"}";
                     bool measureMotion = AgentScript.CurrentReactions.Value?.MeasuringMotion == true;
                     Microsoft.Xna.Framework.Vector2 movementStart = default;
+                    Microsoft.Xna.Framework.Vector2 movementVelocity = default;
                     JsonObject DispatchAct()
                     {
                         var escape = LastContactEscape;
-                        if (measureMotion) movementStart = new(Main.LocalPlayer.position.X, Main.LocalPlayer.position.Y);
+                        if (measureMotion)
+                        {
+                            movementStart = new(Main.LocalPlayer.position.X, Main.LocalPlayer.position.Y);
+                            movementVelocity = new(Main.LocalPlayer.velocity.X, Main.LocalPlayer.velocity.Y);
+                        }
                         var started = CallOnMain("/act", args, token);
                         act = (escape, !Rejected(started));
                         if (act.Item2) boundActReplay = CombatForecast.BindActReplay(args);
@@ -5438,6 +5440,7 @@ public static partial class AgentTools
                     if (measureMotion && Text(result, "outcome") == "done" && result["player"]?["pos"] is JsonArray { Count: 2 } end)
                         result["motion_delta"] = new JsonObject
                         {
+                            ["entry_velocity"] = new JsonArray(movementVelocity.X, movementVelocity.Y),
                             ["dx"] = end[0].GetValue<double>() - Math.Round(movementStart.X, 2),
                             ["dy"] = end[1].GetValue<double>() - Math.Round(movementStart.Y, 2)
                         };
