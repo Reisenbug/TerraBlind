@@ -136,8 +136,13 @@ public sealed class HostedBot : ModSystem
             bool humanTouches = !human.dead && human.Hitbox.Intersects(item.Hitbox) && CanPickUp(human, item);
             if (!humanTouches)
             {
-                Actor touching = bots.Find(bot => !bot.Player.dead && bot.Player.Hitbox.Intersects(item.Hitbox)
-                    && CanPickUp(bot.Player, item));
+                Actor touching = null;
+                foreach (var bot in bots)
+                {
+                    if (bot.Player.dead || !bot.Player.Hitbox.Intersects(item.Hitbox) || !CanPickUp(bot.Player, item)) continue;
+                    touching = bot;
+                    break;
+                }
                 if (touching != null)
                 {
                     item.playerIndexTheItemIsReservedFor = touching.Player.whoAmI;
@@ -435,15 +440,18 @@ public sealed class HostedBot : ModSystem
     {
         int owner = projectile.owner;
         if (owner >= 0 && owner < Main.maxPlayers && Find(Main.player[owner]) is { } bot)
-            RunAsActor(bot, () =>
-            {
-                var previous = updatingHostedProjectile;
-                updatingHostedProjectile = projectile;
-                try { original(projectile, slot); }
-                finally { updatingHostedProjectile = previous; }
-            });
+            UpdateOwnedProjectile(bot, original, projectile, slot);
         else original(projectile, slot);
     }
+
+    static void UpdateOwnedProjectile(Actor bot, On_Projectile.orig_Update original, Projectile projectile, int slot)
+        => RunAsActor(bot, () =>
+        {
+            var previous = updatingHostedProjectile;
+            updatingHostedProjectile = projectile;
+            try { original(projectile, slot); }
+            finally { updatingHostedProjectile = previous; }
+        });
 
     static void RestoreProjectileActor(On_Projectile.orig_Damage original, Projectile projectile)
     {
