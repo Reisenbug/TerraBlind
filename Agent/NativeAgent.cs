@@ -201,7 +201,7 @@ public class NativeAgent : ModSystem
         get
         {
             string status = Current?.status ?? "idle";
-            if (status != "waiting for decision") return status;
+            if (status is not ("waiting for decision" or "background action running")) return status;
             string tool = AgentTools.ControlSession.PrimaryActive ? AgentTools.ControlSession.Tool : AgentTools.Actions.PrimaryTool;
             return tool == null ? status : "running " + tool;
         }
