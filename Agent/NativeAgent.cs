@@ -658,10 +658,12 @@ public class NativeAgent : ModSystem
         foreach (var action in AvailableGameInstructionActions(player, text, planner, replace))
         {
             if (!replace) { yield return action; continue; }
-            if (action.Name == "teleport_and_follow" && IsFollowing(player))
+            if (action.Name is "teleport_to_player" or "teleport_and_follow" && IsFollowing(player))
             {
-                yield return new("teleport_while_following", action.Description, action.Receipt,
-                    () => AgentTools.JoinTeammate() ? new JsonObject { ["arrived"] = true } : null);
+                if (action.Name == "teleport_and_follow")
+                    yield return new("teleport_while_following",
+                        "Teleport to the sender now and keep the existing follow. Use for an explicit teleport request unless told to stop following.",
+                        action.Receipt, () => AgentTools.JoinTeammate() ? new JsonObject { ["arrived"] = true } : null);
                 continue;
             }
             if (action.Name is "quick_heal" or "quick_mana" && CanRecoverWhileWorking(player))
