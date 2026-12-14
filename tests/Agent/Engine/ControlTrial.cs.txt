@@ -2427,13 +2427,35 @@ public sealed class ControlTrial : ModSystem
             lookaheadIsolated = ReferenceEquals(before, after);
             Console.WriteLine($"HOSTED_LOOKAHEAD_ISOLATION actor={group[0].whoAmI} other={group[1].whoAmI} kept_request={lookaheadIsolated}");
         }
+        double navMs = 0, slowestMs = 0, slowestNavMs = 0, slowestCpuMs = 0;
+        int slowestActor = -1;
+        var cpuTime = typeof(RecedingNav).Assembly.GetType("TerraBlind.NavigationLatency")
+            .GetMethod("ThreadCpuMilliseconds", hidden).CreateDelegate<Func<double>>();
+        void MeasureNav(Action original)
+        {
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            original();
+            navMs += System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        }
+        using var navHook = extended ? new MonoMod.RuntimeDetour.Hook(typeof(RecedingNav).GetMethod("TickInner", hidden),
+            (Action<Action>)MeasureNav) : null;
         void MeasurePlayer(On_Player.orig_Update orig, Player player, int slot)
         {
+            navMs = 0;
+            double cpuStart = extended && sampling ? cpuTime() : 0;
             long bytes = GC.GetAllocatedBytesForCurrentThread();
             long start = System.Diagnostics.Stopwatch.GetTimestamp();
             orig(player, slot);
             if (!sampling) return;
-            playerMilliseconds += System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            double elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            if (extended && elapsed > slowestMs)
+            {
+                slowestMs = elapsed;
+                slowestActor = slot;
+                slowestNavMs = navMs;
+                slowestCpuMs = cpuTime() - cpuStart;
+            }
+            playerMilliseconds += elapsed;
             playerBytes += GC.GetAllocatedBytesForCurrentThread() - bytes;
         }
         void Measure(On_Main.orig_Update orig, Main main, GameTime gameTime)
@@ -2443,6 +2465,7 @@ public sealed class ControlTrial : ModSystem
             long bytes = GC.GetAllocatedBytesForCurrentThread();
             long start = System.Diagnostics.Stopwatch.GetTimestamp();
             playerMilliseconds = 0;
+            slowestMs = 0;
             playerBytes = 0;
             orig(main, gameTime);
             if (sampling && tick != Main.GameUpdateCount && samples.Count < duration + 60)
@@ -2450,7 +2473,7 @@ public sealed class ControlTrial : ModSystem
                 samples.Add((System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds,
                     GC.GetAllocatedBytesForCurrentThread() - bytes, playerMilliseconds, playerBytes));
                 if (extended && samples[^1].Milliseconds > 1000d / 60)
-                    Console.WriteLine($"SLOW_UPDATE tick={Main.GameUpdateCount} bots={group.Count} total_ms={samples[^1].Milliseconds:0.###} players_ms={playerMilliseconds:0.###} gc_ms={(GC.GetTotalPauseDuration() - gcStart).TotalMilliseconds:0.###} main_bytes={samples[^1].Bytes}");
+                    Console.WriteLine($"SLOW_UPDATE tick={Main.GameUpdateCount} bots={group.Count} total_ms={samples[^1].Milliseconds:0.###} players_ms={playerMilliseconds:0.###} gc_ms={(GC.GetTotalPauseDuration() - gcStart).TotalMilliseconds:0.###} main_bytes={samples[^1].Bytes} actor={slowestActor} actor_ms={slowestMs:0.###} nav_ms={slowestNavMs:0.###} actor_cpu_ms={slowestCpuMs:0.###}");
                 CheckLookaheadIsolation();
             }
         }
