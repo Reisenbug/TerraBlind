@@ -178,7 +178,8 @@ public sealed class GameGather : IGatherWorld
         (int power, float swingFrames) miningTool, int needed, CancellationToken token)
     {
         drySurveyField = null;
-        int budget = MazeWand.FlatTripH(300);
+        const int surveyRadius = 300;
+        int budget = MazeWand.FlatTripH(surveyRadius);
         var stands = await Task.Run(() => MazeWand.OpenResourceApproaches(new[] { origin }, budget), token);
         stands.TryAdd(origin, (0, 0));
         bool hasOpen = await Scan(stands, excavation: false);
@@ -189,18 +190,32 @@ public sealed class GameGather : IGatherWorld
 
         int left = Math.Max(4, origin.Item1 - 160), right = Math.Min(Main.maxTilesX - 5, origin.Item1 + 160);
         int top = Math.Max(4, origin.Item2 - 80), bottom = Math.Min(Main.maxTilesY - 5, origin.Item2 + 160);
+        var timer = Stopwatch.StartNew();
+        var crystals = await Task.Run(() =>
+        {
+            var nearby = CrystalTiles(left, right, top, bottom).ToArray();
+            if (nearby.Length != 0) return nearby;
+            return CrystalTiles(Math.Max(4, origin.Item1 - surveyRadius), Math.Min(Main.maxTilesX - 5, origin.Item1 + surveyRadius),
+                Math.Max(4, origin.Item2 - surveyRadius), Math.Min(Main.maxTilesY - 5, origin.Item2 + surveyRadius)).ToArray();
+        }, token);
+        if (crystals.Length == 0) return;
         var sources = await NativeAgent.OnMain(() =>
         {
             var player = Main.LocalPlayer;
             var pick = player.inventory.Take(50).Where(item => !item.IsAir && item.pick > 0).MaxBy(item => item.pick);
             var sites = new HashSet<(int x, int y)>();
             if (pick == null || StateSpacePlanner.StandCell(player.position.X, player.position.Y) != origin) return sites;
-            foreach (var (x, y) in CrystalTiles(left, right, top, bottom))
+            foreach (var (x, y) in crystals)
             {
-                if (failedCrystalRoutes.Contains((x, y, true))
+                if (!Main.tile[x, y].HasUnactuatedTile || Main.tile[x, y].TileType != TileID.Heart
+                    || failedCrystalRoutes.Contains((x, y, true))
                     || AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, x, y)) continue;
                 int rx = Player.tileRangeX + pick.tileBoost + 2;
                 int ry = Player.tileRangeY + pick.tileBoost + 3;
+                left = Math.Min(left, Math.Max(4, x - rx));
+                right = Math.Max(right, Math.Min(Main.maxTilesX - 5, x + rx));
+                top = Math.Min(top, Math.Max(4, y - ry));
+                bottom = Math.Max(bottom, Math.Min(Main.maxTilesY - 5, y + ry));
                 for (int sx = Math.Max(left, x - rx); sx <= Math.Min(right, x + rx); sx++)
                 for (int sy = Math.Max(top, y - ry); sy <= Math.Min(bottom, y + ry); sy++)
                     if (!MazeWand.HeadInLiquid(sx, sy) && CellKind.Stands(sx, sy)
@@ -223,7 +238,7 @@ public sealed class GameGather : IGatherWorld
             if (!field.TryGetValue(origin, out int cost)) return null;
             var line = MazeWand.TraceDescent(field, origin.Item1, origin.Item2, miningTool);
             if (line.Count == 0 || !sources.Contains(line[^1])) return null;
-            DiagLog.Write($"[crystal-route] origin={origin} stand={line[^1]} cost={cost} cells={line.Count}");
+            DiagLog.Write($"[crystal-route] origin={origin} stand={line[^1]} cost={cost} cells={line.Count} sources={crystals.Length} survey_ms={timer.ElapsedMilliseconds}");
             return new { Field = field, Stand = line[^1], Cost = cost };
         }, token);
         if (route != null)

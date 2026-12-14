@@ -10885,7 +10885,7 @@ public sealed partial class BehaviorTrial : ModSystem
                 if (!arrived || slopeResult["done"]?.GetValue<bool>() != true) throw new Exception("incorrect slope arrival");
                 return;
             }
-            if (learning == "dry")
+            if (learning is "dry" or "survey")
             {
                 await OnMain(() =>
                 {
@@ -10903,6 +10903,15 @@ public sealed partial class BehaviorTrial : ModSystem
                     ["item_type"] = (int)ItemID.LifeCrystal, ["count"] = 1, ["tile_names"] = new JsonArray("Heart") }) });
                 if (!await OnMain(() => Main.LocalPlayer.CountItem(ItemID.LifeCrystal) > 0))
                     throw new Exception("dry excavation did not deliver a crystal");
+                if (learning == "survey")
+                {
+                    var timer = System.Diagnostics.Stopwatch.StartNew();
+                    var next = await Call("gather_observe", new JsonObject { ["targets"] = new JsonArray(new JsonObject {
+                        ["item_type"] = (int)ItemID.LifeCrystal, ["count"] = 2, ["tile_names"] = new JsonArray("Heart") }) });
+                    var routes = next["candidates"].AsArray().Where(c => c["approach_id"] != null).ToArray();
+                    Console.WriteLine($"SURVEY_NEXT elapsed_ms={timer.ElapsedMilliseconds} routes={routes.Length} first={routes.FirstOrDefault()?.ToJsonString()}");
+                    if (routes.Length == 0) throw new Exception("no route after collecting the first crystal");
+                }
                 return;
             }
             if (learning is "goal" or "expedition" or "forage")
