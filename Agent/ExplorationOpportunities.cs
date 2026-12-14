@@ -204,6 +204,7 @@ internal static class ExplorationOpportunities
         if (batch.Length == 0) return;
 
         var route = RecedingNav.DisplayGoal;
+        string[] equipmentColumns = { "slot", "kind", "unlocked", "type", "name", "stack", "prefix", "defense" };
         var context = new JsonObject
         {
             ["objective"] = objective, ["step"] = AgentTools.Plan.CurrentDescription,
@@ -212,9 +213,12 @@ internal static class ExplorationOpportunities
             ["hp"] = player.statLife, ["max_hp"] = player.statLifeMax2, ["defense"] = (int)player.statDefense,
             ["safe_to_interrupt"] = SafeToAct(player),
             ["free_slots"] = player.inventory.Take(50).Count(i => i.IsAir),
-            ["equipment"] = Equipment.Snapshot(),
+            ["equipment_columns"] = new JsonArray(equipmentColumns.Select(c => (JsonNode)c).ToArray()),
+            ["equipment"] = new JsonArray(Equipment.Snapshot().Select(item => (JsonNode)new JsonArray(
+                equipmentColumns.Select(c => item[c]?.DeepClone()).ToArray())).ToArray()),
+            ["inventory_columns"] = new JsonArray("type", "name", "count"),
             ["inventory"] = new JsonArray(player.inventory.Take(50).Where(i => !i.IsAir)
-                .Select(i => (JsonNode)new JsonObject { ["type"] = i.type, ["name"] = i.Name, ["count"] = i.stack }).ToArray()),
+                .Select(i => (JsonNode)new JsonArray(i.type, i.Name, i.stack)).ToArray()),
             ["nearby_hazards"] = new JsonArray(entries.Values.Where(e => e.Present && e.Candidate.Hazard)
                 .OrderBy(e => e.Candidate.RouteCost ?? int.MaxValue).Take(12)
                 .Select(e => (JsonNode)Facts(e.Candidate)).ToArray()),
