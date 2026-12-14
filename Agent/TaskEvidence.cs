@@ -14,6 +14,7 @@ public class AgentTaskEvidence : GlobalNPC
     sealed class ChestEvidence
     {
         public readonly HashSet<(int X, int Y)> Looted = new(), Unlocked = new();
+        public readonly Dictionary<(int X, int Y), (int World, Chest Chest)> Emptied = new();
         public ulong Revision;
     }
 
@@ -21,26 +22,40 @@ public class AgentTaskEvidence : GlobalNPC
     static ChestEvidence Chests => chests.For(NativeAgent.TaskActor);
     internal static ulong ChestRevision => Chests.Revision;
     internal static void NoteChestTransfer() => Chests.Revision++;
-    internal static void Reset() { Kills.Clear(); Chests.Looted.Clear(); Chests.Unlocked.Clear(); Chests.Revision = 0; }
+    internal static void Reset() { Kills.Clear(); Chests.Looted.Clear(); Chests.Unlocked.Clear(); Chests.Emptied.Clear(); Chests.Revision = 0; }
 
-    internal sealed record ChestObservation(int X, int Y, bool Locked, Dictionary<int, int> Contents, Dictionary<int, int> Inventory);
+    internal sealed record ChestObservation(int X, int Y, bool Locked, Dictionary<int, int> Contents, Dictionary<int, int> Inventory,
+        int World, Chest Source);
     static Dictionary<int, int> Counts(IEnumerable<Item> items) => items.Where(i => i != null && !i.IsAir)
         .GroupBy(i => i.type).ToDictionary(g => g.Key, g => g.Sum(i => i.stack));
 
     internal static ChestObservation ObserveChest(int x, int y)
     {
         var chest = Main.chest.FirstOrDefault(c => c != null && x >= c.x && x < c.x + 2 && y >= c.y && y < c.y + 2);
-        return chest == null ? null : new ChestObservation(chest.x, chest.y, Chest.IsLocked(chest.x, chest.y), Counts(chest.item), Counts(Main.LocalPlayer.inventory));
+        return chest == null ? null : new ChestObservation(chest.x, chest.y, Chest.IsLocked(chest.x, chest.y), Counts(chest.item), Counts(Main.LocalPlayer.inventory),
+            Main.worldID, chest);
+    }
+
+    internal static JsonObject PriorCollection(int x, int y)
+    {
+        if (Main.netMode != NetmodeID.SinglePlayer || Chests.Emptied.Count == 0) return null;
+        var now = ObserveChest(x, y);
+        if (now == null || now.Locked || now.Contents.Count != 0
+            || !Chests.Emptied.TryGetValue((now.X, now.Y), out var prior)
+            || now.World != prior.World || !ReferenceEquals(now.Source, prior.Chest)) return null;
+        return new JsonObject { ["outcome"] = "done", ["reason"] = "already_collected",
+            ["anchor"] = new JsonArray(now.X, now.Y), ["new_chest_loot_verified"] = false };
     }
 
     internal static bool VerifyChest(ChestObservation before)
     {
         if (before == null || Main.netMode != NetmodeID.SinglePlayer) return false;
         var after = ObserveChest(before.X, before.Y);
-        if (after == null) return false;
+        if (after == null || before.World != after.World || !ReferenceEquals(before.Source, after.Source)) return false;
         bool transferred = before.Contents.Any(item => item.Value > after.Contents.GetValueOrDefault(item.Key)
             && after.Inventory.GetValueOrDefault(item.Key) > before.Inventory.GetValueOrDefault(item.Key));
         if (!transferred) return false;
+        if (after.Contents.Count == 0) Chests.Emptied[(after.X, after.Y)] = (after.World, after.Source);
         NoteChestTransfer();
         if (!Chests.Looted.Add((before.X, before.Y))) return false;
         if (before.Locked && !after.Locked) Chests.Unlocked.Add((before.X, before.Y));

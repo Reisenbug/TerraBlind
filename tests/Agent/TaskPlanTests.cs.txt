@@ -320,8 +320,21 @@ static class TaskPlanTests
         Check(!AgentTaskEvidence.VerifyChest(before), "opening unchanged chest counted as loot");
         chest.item[0].stack = 0;
         Check(!AgentTaskEvidence.VerifyChest(before), "chest removal without inventory gain counted as loot");
+        Check(AgentTaskEvidence.PriorCollection(20, 30) == null, "empty chest without a transfer was reused");
         Main.LocalPlayer.inventory[0].stack = 1;
         Check(AgentTaskEvidence.VerifyChest(before) && !AgentTaskEvidence.VerifyChest(before), "verified chest transfer missing or counted twice");
+        var prior = AgentTaskEvidence.PriorCollection(21, 31);
+        Check(prior?["reason"]?.ToString() == "already_collected" && prior["new_chest_loot_verified"].GetValue<bool>() == false,
+            "another cell of the emptied chest did not reuse its receipt");
+        chest.item[0].stack = 1;
+        Check(AgentTaskEvidence.PriorCollection(20, 30) == null, "refilled chest skipped");
+        chest.item[0].stack = 0;
+        Main.chest[0] = new Chest { x = 20, y = 30 };
+        Check(AgentTaskEvidence.PriorCollection(20, 30) == null, "replacement chest inherited the previous transfer");
+        Main.chest[0] = chest;
+        Main.worldID++;
+        Check(AgentTaskEvidence.PriorCollection(20, 30) == null, "another world inherited the previous transfer");
+        Main.worldID--;
         Check(plan.Advance("loot", AgentTaskEvidence.Measure)["verified"].GetValue<bool>(), "host chest evidence did not verify plan");
         plan.Create(Parse("""
             {"goal":"another chest","steps":[{"id":"loot","description":"loot new chest",

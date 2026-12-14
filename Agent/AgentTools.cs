@@ -4517,6 +4517,8 @@ public static partial class AgentTools
             case "collect_treasure":
                 int targetChestX = Int(args, "x"), targetChestY = Int(args, "y");
                 bool passingChest = Bool(args, "passing");
+                result = await NativeAgent.OnMain(() => AgentTaskEvidence.PriorCollection(targetChestX, targetChestY), token);
+                if (result != null) break;
                 if (passingChest && !await NativeAgent.OnMain(() => PassingChestEligible(
                     Main.chest.FirstOrDefault(chest => chest != null && chest.x == targetChestX && chest.y == targetChestY)), token))
                     return "{\"error\":\"chest_not_available_for_detour\"}";
