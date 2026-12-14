@@ -2595,6 +2595,9 @@ public static partial class AgentTools
     static readonly Queue<TrailPoint> teammateTrail = new();
     static Player trailPlayer;
     static TrailPoint lastTrailObservation, lastTrailPoint;
+    static TrailPoint horizontalStart;
+    static int horizontalInput;
+    static readonly Queue<(int Direction, ulong Ticks, float Dx)> recentRuns = new();
     static int trailRevision;
     readonly record struct TeammateHit(Player Victim, NPC Attacker, int NpcType, double Damage, ulong Tick, bool Projectile);
     static readonly List<TeammateHit> teammateHits = new();
@@ -2606,6 +2609,8 @@ public static partial class AgentTools
     internal static void ResetTeammateTrail()
     {
         teammateTrail.Clear();
+        horizontalInput = 0;
+        recentRuns.Clear();
         teammateDemonstration.Clear();
         teammateHits.Clear();
         lastDemonstrationFrame = default;
@@ -2629,6 +2634,17 @@ public static partial class AgentTools
         {
             ResetTeammateTrail();
             trailPlayer = player;
+        }
+        int direction = (player.controlRight ? 1 : 0) - (player.controlLeft ? 1 : 0);
+        if (direction != horizontalInput || next.Tick != lastTrailObservation.Tick + 1)
+        {
+            if (horizontalInput != 0 && next.Tick == lastTrailObservation.Tick + 1)
+            {
+                recentRuns.Enqueue((horizontalInput, next.Tick - horizontalStart.Tick, lastTrailObservation.X - horizontalStart.X));
+                if (recentRuns.Count > 8) recentRuns.Dequeue();
+            }
+            horizontalInput = direction;
+            horizontalStart = next;
         }
         int hookIndex = player.grappling[0];
         var hook = hookIndex >= 0 && hookIndex < Main.projectile.Length ? Main.projectile[hookIndex] : null;
@@ -2679,6 +2695,22 @@ public static partial class AgentTools
     static Chest HumanOpenChest() => HostedBot.IsActor && trailPlayer is { active: true, dead: false } leader
         && (uint)leader.chest < Main.chest.Length ? Main.chest[leader.chest] : null;
 
+    internal static JsonObject HorizontalRunHistory()
+    {
+        if (horizontalInput == 0) return null;
+        var previous = new JsonArray();
+        foreach (var run in recentRuns)
+            previous.Add(new JsonArray(run.Direction, run.Ticks, Math.Round(run.Dx)));
+        return new JsonObject
+        {
+            ["direction"] = horizontalInput,
+            ["held_ticks"] = lastTrailObservation.Tick - horizontalStart.Tick + 1,
+            ["dx_since_first_sample"] = Math.Round(lastTrailObservation.X - horizontalStart.X),
+            ["past_columns"] = new JsonArray("direction", "held_ticks", "dx_since_first_sample"),
+            ["past"] = previous
+        };
+    }
+
     internal static JsonObject TeammateState()
     {
         var bot = Main.LocalPlayer;
@@ -2704,6 +2736,7 @@ public static partial class AgentTools
             ["x"] = leader.position.X, ["y"] = leader.position.Y,
             ["vx"] = leader.velocity.X, ["vy"] = leader.velocity.Y,
             ["input_x"] = (leader.controlRight ? 1 : 0) - (leader.controlLeft ? 1 : 0),
+            ["horizontal_run"] = FollowingHuman ? HorizontalRunHistory() : null,
             ["dx"] = delta.X, ["dy"] = delta.Y, ["trace_revision"] = trailRevision,
             ["within_follow_range"] = FollowTarget() is { } target && Reach.CanInteract(bot, target.X, target.Y),
             ["recent_hit"] = hits.Count > 0 ? hits[0].DeepClone() : null,

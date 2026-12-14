@@ -14,6 +14,7 @@ static class ControlTests
         ActorStateSurvivesParallelContinuations().GetAwaiter().GetResult();
         FollowSkillEvidence().GetAwaiter().GetResult();
         PassingLeader();
+        LeaderRuns();
         TeammateHandoff();
         AgentTools.OpeningAction.Value = new JsonObject
         {
@@ -233,6 +234,39 @@ static class ControlTests
         Check(NativeAgent.HandOver(from, to, 15, 3) && stack.stack == 28 && to.inventory[0].stack == 9, "wrong merge");
         foreach (var item in to.inventory) item.stack = item.maxStack;
         Check(!NativeAgent.HandOver(from, to, 15, 1) && stack.stack == 28, "lost items in full bag");
+    }
+
+    static void LeaderRuns()
+    {
+        var tick = Terraria.Main.GameUpdateCount;
+        var leader = new Terraria.Player { controlLeft = true };
+        AgentTools.ResetTeammateTrail();
+        void Sample(float dx)
+        {
+            Terraria.Main.GameUpdateCount++;
+            leader.position.X += dx;
+            AgentTools.ObserveTeammateTrail(leader);
+        }
+        try
+        {
+            Sample(-1);
+            Sample(-3);
+            leader.controlLeft = false;
+            leader.controlRight = true;
+            Sample(1);
+            var run = AgentTools.HorizontalRunHistory();
+            Check(run["held_ticks"].GetValue<ulong>() == 1 && run["past"][0].ToJsonString() == "[-1,2,-3]", "mixed horizontal holds across reversal");
+            Sample(300);
+            Check(AgentTools.HorizontalRunHistory()["past"].AsArray().Count == 0, "carried old travel across teleport");
+            leader.controlRight = false;
+            Sample(1);
+            Check(AgentTools.HorizontalRunHistory() == null, "coasting counted as a held input");
+        }
+        finally
+        {
+            AgentTools.ResetTeammateTrail();
+            Terraria.Main.GameUpdateCount = tick;
+        }
     }
 
     static void PassingLeader()
