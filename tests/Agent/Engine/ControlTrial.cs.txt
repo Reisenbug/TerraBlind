@@ -3624,9 +3624,9 @@ public sealed class ControlTrial : ModSystem
             return (first, second, owner);
         });
         await DelayFrames(3);
-        if (Environment.GetEnvironmentVariable("TB_HOSTED_MULTI_DEFENSE") == "1")
+        if (Environment.GetEnvironmentVariable("TB_HOSTED_MULTI_DEFENSE") is "1" or "single")
         {
-            await CheckFollowDefense(human, a, multiple: true);
+            await CheckFollowDefense(human, a, multiple: Environment.GetEnvironmentVariable("TB_HOSTED_MULTI_DEFENSE") == "1");
             return;
         }
         Task<bool> Order(Player player, string text) => OnMain(() =>
