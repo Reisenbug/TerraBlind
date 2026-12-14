@@ -1016,13 +1016,17 @@ public static class AgentScript
                             } : handler);
                             register(kind, json => stringify(dispatch(parse(json))) ?? '{}', append);
                         };
-                        let movementOnly = false, movementReceipt = null;
+                        let movementOnly = false, movementReceipt = null, movementEntry = null;
                         const tool = (name, args = {}) => {
                             if (name === 'step') throw new Error('step是JS内置函数，不是游戏API。请直接写step(id, () => valueOrAction)，不要写tool("step", ...)。修正调用并沿用原workflow，已完成步骤不会重做。');
                             if (movementOnly && name === 'act' && movementReceipt)
                                 throw new Error('Only one observed movement may run per travel decision.');
                             let result = parse(call(name, stringify(args), movementOnly));
                             if (movementOnly && name === 'act') movementReceipt = result;
+                            if (movementOnly && name === 'get_state' && result?.player && !movementReceipt) {
+                                const {tick,on_ground,dash,vel} = result.player;
+                                movementEntry = {tick,on_ground,dash,vel};
+                            }
                             if (!handling && handlers.has('action_failed') && result &&
                                 (result.error || result.ok === false || result.accepted === false || ['interrupted','interrupted_by_death','no_progress','inventory_full'].includes(result.outcome))) {
                                 const decision = dispatch({kind:'action_failed',tool:name,args,result});
@@ -1101,7 +1105,7 @@ public static class AgentScript
                             const previous = stepPrefix;
                             stepPrefix += key + '/';
                             const priorMovement = movementOnly;
-                            if (motionHash && !priorMovement) movementReceipt = null;
+                            if (motionHash && !priorMovement) movementReceipt = movementEntry = null;
                             try {
                                 const snapshot = stringify(input);
                                 const index = enterSkill(name, revision, snapshot.length <= 8000 ? snapshot : '', snapshot.length, stepPrefix, motionHash);
@@ -1116,7 +1120,7 @@ public static class AgentScript
                                         if (Object.hasOwn(value, field) && typeof value[field] === 'boolean') facts[field] = value[field];
                                 }
                                 exitSkill(index, stringify(facts));
-                                return motionHash ? {value,act:movementReceipt} : value;
+                                return motionHash ? {value,act:movementReceipt,entry:movementEntry} : value;
                             } finally { stepPrefix = previous; movementOnly = priorMovement; }
                         };
                     """ + "const intentMemory=" + (progress?.IntentMemory?.ToJsonString() ?? "{}") + ";\n" + IntentRuntime

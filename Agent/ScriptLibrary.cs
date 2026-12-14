@@ -79,7 +79,8 @@ public sealed class ScriptLibrary
               return demonstration?{...s,motion:demonstration,latest}:s;
             });
             const trackSkill=skills.find(s=>s.effect==='rail_boost');
-            let lastMove=null,reviewed=null,walking=null,lastApplied=null;
+            let lastMove=null,reviewed=null,walking=null,lastApplied=null,pending=null;
+            const readiness=p=>[p.on_ground,p.dash?.active,p.dash?.cooldown_ticks>0].join(':');
             const memory=args=>input.remember?tool('__follow_experience',args):{};
             const outcomes={};
             const gap=t=>Math.hypot(t.dx,t.dy??0);
@@ -88,6 +89,8 @@ public sealed class ScriptLibrary
               progress_px:Math.round(gap(start)-Math.hypot(start.dx-dx,(start.dy??0)-dy))
             });
             const considerMove=(teammate,direction)=>{
+              const context=[teammate.id,teammate.trace_revision,direction,lastApplied].join(':');
+              if(pending?.context!==context)pending=null;
               const criteria={follow:'Stay on the current route.'}, options={};
               for(const [i,m] of moves.entries()){
                 if(!m||Math.sign(m.motion.dx)!==direction)continue;
@@ -101,14 +104,16 @@ public sealed class ScriptLibrary
               const scene=tool('combat_assess',{radius,terrain_radius:radius,terrain_reach_x:direction*reach,movement_loadout:true});
               if('teammate' in scene){
                 if(scene.teammate?.id!==teammate.id||scene.teammate.within_follow_range||Math.sign(scene.teammate.dx)!==direction){
-                  walking=null;return;
+                  pending=walking=null;return;
                 }
                 teammate=scene.teammate;
               }
               const {near_body_tiles,...terrain}=scene.terrain;
-              const context=[teammate.id,teammate.trace_revision,direction,lastApplied].join(':');
-              const risk=[scene.targets.length,scene.projectiles.length,scene.player.hp,scene.player.on_ground,
+              const hazards=[scene.targets.length,scene.projectiles.length,scene.player.hp,
                 terrain.trap_tiles.length,terrain.contact_damage_tiles.length,terrain.unstable_tiles.length].join(':');
+              const risk=hazards+':'+readiness(scene.player);
+              if(pending&&(terrain.tick>pending.until||hazards!==pending.hazards))pending=null;
+              if(pending&&readiness(scene.player)===pending.guard)return;
               if(reviewed?.context===context&&reviewed.risk===risk
                 &&Math.abs(terrain.origin.x-reviewed.x)<radius&&Math.abs(terrain.origin.y-reviewed.y)<radius
                 &&terrain.tick-reviewed.tick<60)return;
@@ -158,7 +163,9 @@ public sealed class ScriptLibrary
                 const prior=experience[id]?.closest_launch_terrain?.motion;
                 return [id,{demonstration:compare(motion),closest_launch:prior?.frames>0?compare(prior):null}];
               }));
-              const decision=tool('jev_judge',{channel:'follow_motion',context,
+              const retry=pending;
+              pending=null;
+              const decision=retry?.decision??tool('jev_judge',{channel:'follow_motion',context,
                 state:{instruction,teammate,player:scene.player,terrain,fall:scene.fall_forecast,experience,current_route:currentRoute,
                   horizontal_estimate:{assumes:'Leader keeps velocity. Compare move vs coasting within each pair only. Smaller absolute gap is closer. Prefer closest_launch if its terrain and entry speed fit; a mismatched example is not predictive.',comparison},
                   last_use:Object.fromEntries(Object.keys(options).filter(k=>outcomes[k]).map(k=>[k,outcomes[k]])),
@@ -166,7 +173,7 @@ public sealed class ScriptLibrary
                 questions:{movement:{type:'choice',criteria,
                   instructions:'Catch up quickly and safely. Compare each move with continuing current_route for its duration. Positive closing in px/tick means gaining on the moving leader. same_profile matches terrain transitions, not obstacle distances. gain_tiles_vs_follow estimates extra tiles closed over one move using matching historical rates including overhead. Its range compares observed extremes, not a guarantee. A single sample cannot establish consistency. Check live prerequisites, terrain along the move and landing safety first. If safe and horizontal_estimate shows a substantially smaller absolute gap, try the demonstrated move even without prior pursuit samples. Learn from the observed outcome. Keep steering for hazards, marginal gain, overshoot or when recent results favor following.'}}});
               if(decision.in_flight)reviewed=null;
-              if(decision.status!=='ready'||decision.request_id===lastMove)return;
+              if(decision.status!=='ready'||(!retry&&decision.request_id===lastMove))return;
               lastMove=decision.request_id;
               const choice=decision.result?.answers?.movement?.choice;
               const m=options[choice];
@@ -174,14 +181,16 @@ public sealed class ScriptLibrary
               if(!m){reviewed=settled;return;}
               reviewed=null;
               const before=tool('get_state',{fields:['teammate','player']});
-              if(before.teammate?.id!==teammate.id||before.teammate.within_follow_range
+              if(before.teammate?.id!==teammate.id||before.teammate.trace_revision!==teammate.trace_revision||before.teammate.within_follow_range
                   ||Math.sign(before.teammate.dx)!==direction||before.player.dead)return;
               walking=null;
-              const {act,value}=skill(m.name,m.revision,m.motion.args,m.name,m.hash);
+              const {act,value,entry:guard}=skill(m.name,m.revision,m.motion.args,m.name,m.hash);
+              if(!retry&&!act&&value?.ready===false&&guard&&m.motion.frames>0)
+                pending={decision,guard:readiness(guard),context,hazards,until:terrain.tick+m.motion.frames};
               const dx=act?.motion_delta?.dx??0;
               const applied=act?.outcome==='done'&&Math.sign(dx)===direction&&value?.ok!==false&&value?.done!==false&&!value?.error;
               if(!act||act.outcome==='invariant_broken'&&act.observation?.inputs?.length===0)
-                reviewed=settled;
+                reviewed=pending?null:settled;
               else if(!applied)moves[moves.indexOf(m)]=null;
               else {
                 lastApplied=lastMove;
@@ -203,6 +212,7 @@ public sealed class ScriptLibrary
                 }
               }
               print({decision:'follow_motion',request:lastMove,skill:m.name,dx,applied,
+                deferred:!!pending,rechecked:!!retry,guard:act?undefined:guard,
                 measured:applied?outcomes[choice]:null,
                 outcome:act?.outcome??act?.error??value?.error??'not_started'});
             };
@@ -213,12 +223,12 @@ public sealed class ScriptLibrary
               const destination=event.execution?.args;
               const keepFollowing={handled:true};
               if(event.execution?.tool!=='nav_to'||!destination?.follow_teammate){
-                lastRun=tried=walking=null;
+                lastRun=tried=walking=pending=null;
                 return keepFollowing;
               }
               const movement=trackSkill?tool('combat_assess',{radius:8,fields:['follow_travel']}).follow_travel:null;
               const teammate=trackSkill?movement?.teammate:tool('get_state',{fields:['teammate']}).teammate;
-              if(!teammate||teammate.within_follow_range){lastRun=tried=reviewed=walking=null;return keepFollowing;}
+              if(!teammate||teammate.within_follow_range){lastRun=tried=reviewed=walking=pending=null;return keepFollowing;}
               const direction=Math.sign(teammate.dx);
               if(!trackSkill){considerMove(teammate,direction);return keepFollowing;}
               const rails=movement.rail_boost_targets?.filter(r=>r.direction===direction)??[];
@@ -226,6 +236,7 @@ public sealed class ScriptLibrary
               const rail=first&&rails.filter(candidate=>sameRun(first,candidate)).at(-1);
               lastRun=rail??null;
               if(!rail){tried=null;considerMove(teammate,direction);return keepFollowing;}
+              pending=null;
               walking=null;
               const context=[teammate.id,rail.y,rail.run_start_x,rail.run_end_x,direction,trackSkill.name,trackSkill.revision].join(':');
               if(context===tried)return keepFollowing;
