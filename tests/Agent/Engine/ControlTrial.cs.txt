@@ -2448,6 +2448,8 @@ public sealed class ControlTrial : ModSystem
             {
                 samples.Add((System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds,
                     GC.GetAllocatedBytesForCurrentThread() - bytes, playerMilliseconds, playerBytes));
+                if (extended && samples[^1].Milliseconds > 1000d / 60)
+                    Console.WriteLine($"SLOW_UPDATE tick={Main.GameUpdateCount} bots={group.Count} total_ms={samples[^1].Milliseconds:0.###} players_ms={playerMilliseconds:0.###}");
                 CheckLookaheadIsolation();
             }
         }

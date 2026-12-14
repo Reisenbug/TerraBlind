@@ -247,7 +247,9 @@ namespace TerraBlind
         // 这片区域就是"这个坑"。区内 H 最低的格一定能到。A* 不会白搜。
         static (int x, int y)? PickTarget(Dictionary<(int, int), int> field, int cx, int cy, int curH, bool preferLocalExit, int minDrop)
         {
+            long started = System.Diagnostics.Stopwatch.GetTimestamp();
             var region = Flood(cx, cy);
+            double floodMs = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             (int x, int y)? best = null;
             int bestH = curH;
             int bestDistance = int.MaxValue;
@@ -261,12 +263,12 @@ namespace TerraBlind
             }
             if (best != null)
             {
-                DiagLog.Write($"[escape] 可达区 {region.Count} 格,区内最低 ({best.Value.x},{best.Value.y})H{bestH} 降{curH - bestH}");
+                DiagLog.Write($"[escape] 可达区 {region.Count} 格,区内最低 ({best.Value.x},{best.Value.y})H{bestH} 降{curH - bestH} flood_ms={floodMs:0.###}");
                 return best;
             }
             // 整片可达区都不比现在好 = 真死胡同,原路返回也出不去(泛洪已经含了回头路)。
             // 这时候没有"走一段就好"的解,交给调用方去做别的(挖墙/搭桥/放弃这一段)
-            DiagLog.Write($"[escape] 可达区 {region.Count} 格,最低 H{bestH} vs 现在 H{curH} — 整片都不比现在好");
+            DiagLog.Write($"[escape] 可达区 {region.Count} 格,最低 H{bestH} vs 现在 H{curH} — 整片都不比现在好 flood_ms={floodMs:0.###}");
             return null;
         }
 
