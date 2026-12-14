@@ -50,6 +50,7 @@ namespace TerraBlind
 		    public int _appliedSequence;
 		    public int _checkedDodgeSequence;
 		    public ulong _nextDodgeCheck;
+		    public bool _bossContactInWindow;
 		    public DodgeAction? _dodgeFallback;
 		    public int _blockedDodgeSequence = -1;
 		    public ulong _nextWaitingCheck;
@@ -397,16 +398,29 @@ namespace TerraBlind
 		{
 			OwnsMovement = true;
 			var state = BotState;
-			if (!locallyValidated && action == Action
-				&& (state._checkedDodgeSequence != _appliedSequence || Main.GameUpdateCount >= state._nextDodgeCheck))
+			if (!RandomBrain && !locallyValidated && action == Action)
 			{
-				state._checkedDodgeSequence = _appliedSequence;
-				state._nextDodgeCheck = Main.GameUpdateCount + (ulong)Math.Max(1, DecisionTicks(LatencyMs));
-				state._dodgeFallback = !RandomBrain ? SaferDodgeUntilReply(p, action, LatencyMs) : null;
-				if (state._dodgeFallback is { } fallback)
-					DiagLog.Write($"[dodge] live recheck #{_appliedSequence} {ActionName(action)} -> {ActionName(fallback)}");
+				int responseTicks = DecisionTicks(LatencyMs);
+				int contact = !p.immune && boss.damage > 0 && responseTicks > 0
+					? Port.DecisionFacts.FramesUntilContact(boss.Center - p.Center, boss.velocity - p.velocity,
+						(boss.Size + p.Size) * .5f, responseTicks)
+					: -1;
+				bool newContact = contact >= 0 && !state._bossContactInWindow;
+				state._bossContactInWindow = contact >= 0;
+				bool scheduled = state._checkedDodgeSequence != _appliedSequence || Main.GameUpdateCount >= state._nextDodgeCheck;
+				if (scheduled || newContact)
+				{
+					state._checkedDodgeSequence = _appliedSequence;
+					state._nextDodgeCheck = Main.GameUpdateCount + (ulong)Math.Max(1, responseTicks);
+					var liveAction = !scheduled && state._dodgeFallback is { } held ? held : action;
+					var fallback = SaferDodgeUntilReply(p, liveAction, LatencyMs);
+					if (scheduled || fallback.HasValue) state._dodgeFallback = fallback;
+					if (!scheduled) DiagLog.Write($"[dodge] new contact #{_appliedSequence} in {contact} ticks action={ActionName(liveAction)} checked={ActionName(fallback ?? liveAction)}");
+					if (fallback is { } escape)
+						DiagLog.Write($"[dodge] live recheck #{_appliedSequence} {ActionName(liveAction)} -> {ActionName(escape)}");
+				}
 			}
-			if (!locallyValidated && action == Action && state._dodgeFallback is { } replacement) action = replacement;
+			if (!RandomBrain && !locallyValidated && action == Action && state._dodgeFallback is { } replacement) action = replacement;
 			var execution = _snapshot with { Sequence = (ulong)_appliedSequence };
 			var result = _movement.Apply(p, ToIntent(action), execution);
 			if (!RandomBrain && action.Direction != Dir.Stay && result.Applied.Direction == Port.DodgeDirection.Stay
@@ -538,6 +552,7 @@ namespace TerraBlind
 		static void FightStart()
 		{
 			_inFight = true;
+			BotState._bossContactInWindow = false;
 			_fightStart = Main.GameUpdateCount;
 			_fightHits = _fightHitHp = _fightDotHp = _fightBossDmg = 0;
 			_prevHp = -1;
@@ -748,6 +763,7 @@ namespace TerraBlind
 				selected = ForecastDodge(player, action, horizon, threats, followLanding: true);
 			}
 			if (!selected.Known || selected.Entry == null && !selected.ContactTick.HasValue) return null;
+			if (selected.ContactTick.HasValue) horizon = Math.Max(horizon, Port.DecisionFacts.DodgeForecastTicks);
 			var (x, y) = Vec(action.Direction);
 			int bestContactTick = selected.ContactTick ?? horizon + 1;
 			bool bestEntersLiquid = selected.Entry != null;

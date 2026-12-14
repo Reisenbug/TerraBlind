@@ -261,10 +261,11 @@ public static class DecisionFacts
     private static object ContactTime(int frames) => frames >= 0 ? frames : "not heading at me";
 
     private static int FramesUntilContact(CombatEntity entity, CombatEntity player, int horizon = 600)
+        => FramesUntilContact(entity.Center - player.Center, entity.Velocity - player.Velocity,
+            (entity.Size + player.Size) * .5f, horizon);
+
+    internal static int FramesUntilContact(Vector2 offset, Vector2 velocity, Vector2 halfSize, int horizon)
     {
-        Vector2 offset = entity.Center - player.Center;
-        Vector2 velocity = entity.Velocity - player.Velocity;
-        Vector2 halfSize = (entity.Size + player.Size) * .5f;
         float enter = 0f, leave = horizon;
         if (!ClipContactAxis(offset.X, velocity.X, halfSize.X, ref enter, ref leave)
             || !ClipContactAxis(offset.Y, velocity.Y, halfSize.Y, ref enter, ref leave)) return -1;
