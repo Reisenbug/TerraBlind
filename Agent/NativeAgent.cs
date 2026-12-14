@@ -456,6 +456,12 @@ public class NativeAgent : ModSystem
                 {
                     ["message"] = text, ["bot_status"] = HostedStatus(player),
                     ["current_instruction"] = session.HasLiveInstruction ? session.hostedIntent : null,
+                    ["current_motion"] = new JsonObject
+                    {
+                        ["holding_left"] = player.controlLeft, ["holding_right"] = player.controlRight,
+                        ["holding_jump"] = player.controlJump, ["holding_down"] = player.controlDown,
+                        ["vx_right_positive"] = player.velocity.X, ["vy_down_positive"] = player.velocity.Y
+                    },
                     ["bot_alive"] = !player.dead, ["human_alive"] = !Main.LocalPlayer.dead,
                     ["missing_health"] = Math.Max(0, player.statLifeMax2 - player.statLife),
                     ["missing_mana"] = Math.Max(0, player.statManaMax2 - player.statMana),
@@ -587,7 +593,7 @@ public class NativeAgent : ModSystem
             {
                 bool mana = action.Name == "quick_mana";
                 yield return new(mana ? "restore_mana_while_working" : "heal_while_working",
-                    "Only if the player asks for this immediate recovery and current work can continue, with no other new action required. "
+                    "Prefer this for immediate recovery while continuing current work. Keeping the direction or inputs in current_motion is not a new task. "
                         + action.Description + " Keep the current task and its inputs.",
                     Language.GetTextValue(mana ? "Mods.TerraBlind.AgentPanel.InstructionDecision.RestoredMana"
                         : "Mods.TerraBlind.AgentPanel.InstructionDecision.RestoredHealth"),
@@ -615,12 +621,12 @@ public class NativeAgent : ModSystem
     IEnumerable<InstructionAction> AvailableGameInstructionActions(Player player, string text, CancellationToken? planner, bool replace)
     {
         if (player.inventory.Take(50).Any(item => item.healLife > 0 && CanDrink(player, item)))
-            yield return new("quick_heal", "The bot is asked to heal itself now with any suitable healing item, without naming an item or asking to heal another actor.",
+            yield return new("quick_heal", "Heal self now using any suitable healing potion. A generic request for a healing potion qualifies. Exclude requests for a specific item, tier or recipient other than self.",
                 InstructionText("Using quick heal.", "正在快捷治疗。"),
                 () => StartInstructionGameInput(player, text, "quick_heal", planner, replace),
                 CanPlanNext: true);
         if (player.inventory.Take(50).Any(item => item.healMana > 0 && CanDrink(player, item)))
-            yield return new("quick_mana", "The bot is asked to restore its own mana now with any suitable mana item, without naming an item.",
+            yield return new("quick_mana", "Restore own mana now using any suitable mana potion. A generic request for a mana potion qualifies. Exclude requests for a specific item, tier or recipient other than self.",
                 InstructionText("Using quick mana.", "正在快捷回蓝。"),
                 () => StartInstructionGameInput(player, text, "quick_mana", planner, replace),
                 CanPlanNext: true);
