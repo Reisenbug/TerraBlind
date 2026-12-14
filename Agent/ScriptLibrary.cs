@@ -76,7 +76,7 @@ public sealed class ScriptLibrary
             const {skills,instruction}=input;
             const moves=skills.filter(s=>s.effect==='motion');
             const trackSkill=skills.find(s=>s.effect==='rail_boost');
-            let lastMove=null,reviewed=null,walking=null;
+            let lastMove=null,reviewed=null,walking=null,lastApplied=null;
             const memory=args=>input.remember?tool('__follow_experience',args):{};
             const outcomes={};
             const gap=t=>Math.hypot(t.dx,t.dy??0);
@@ -101,7 +101,7 @@ public sealed class ScriptLibrary
                 teammate=scene.teammate;
               }
               const {near_body_tiles,...terrain}=scene.terrain;
-              const context=teammate.id+':'+direction;
+              const context=[teammate.id,teammate.trace_revision,direction,lastApplied].join(':');
               const risk=[scene.targets.length,scene.projectiles.length,scene.player.hp,scene.player.on_ground,
                 terrain.trap_tiles.length,terrain.contact_damage_tiles.length,terrain.unstable_tiles.length].join(':');
               if(reviewed?.context===context&&reviewed.risk===risk
@@ -138,11 +138,13 @@ public sealed class ScriptLibrary
                   threats:scene.targets.map(t=>({x:t.x,y:t.y,damage:t.contact_damage})),projectiles:scene.projectiles},
                 questions:{movement:{type:'choice',criteria,
                   instructions:'Close the gap quickly and safely. Compare experience for ordinary follow and demonstrated moves. Rates in px/tick include execution overhead. Approach measures progress toward the initial target. Closing includes leader movement. Higher is better. Check sample count, damage and nearest entry terrain (rows face forward, vx toward leader). Treat sparse or dissimilar trials as uncertain. Use a move when it helps here or for requested safe practice. Respect skill prerequisites.'}}});
+              if(decision.in_flight)reviewed=null;
               if(decision.status!=='ready'||decision.request_id===lastMove)return;
               lastMove=decision.request_id;
               const choice=decision.result?.answers?.movement?.choice;
               const m=options[choice];
-              if(!m){reviewed={context,risk,...terrain.origin,tick:terrain.tick};return;}
+              const settled=decision.in_flight?null:{context,risk,...terrain.origin,tick:terrain.tick};
+              if(!m){reviewed=settled;return;}
               reviewed=null;
               const before=tool('get_state',{fields:['teammate','player']});
               if(before.teammate?.id!==teammate.id||before.teammate.within_follow_range
@@ -152,9 +154,10 @@ public sealed class ScriptLibrary
               const dx=act?.motion_delta?.dx??0;
               const applied=act?.outcome==='done'&&Math.sign(dx)===direction&&value?.ok!==false&&value?.done!==false&&!value?.error;
               if(!act||act.outcome==='invariant_broken'&&act.observation?.inputs?.length===0)
-                reviewed={context,risk,...terrain.origin,tick:terrain.tick};
+                reviewed=settled;
               else if(!applied)moves[moves.indexOf(m)]=null;
               else {
+                lastApplied=lastMove;
                 const after=tool('get_state',{fields:['teammate','player']});
                 const start=before.teammate,dy=act.motion_delta.dy;
                 outcomes[choice]={dx,dy,frames:act.frames,entry_velocity:act.motion_delta.entry_velocity,
