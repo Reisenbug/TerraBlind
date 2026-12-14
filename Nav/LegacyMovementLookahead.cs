@@ -161,14 +161,22 @@ internal static class LegacyMovementLookahead
         var state = new PhysicsSimulator.State { Px = start.Px, Py = start.Py, Vx = start.Vx, Grounded = true };
         int sign = Math.Sign(goal.X - start.Px);
         var input = new PhysicsSimulator.ControlInput { Left = sign < 0, Right = sign > 0 };
-        for (int i = 1; i < VanillaLocalPlanner.Horizon; i++)
+        var flags = (Collision.up, Collision.down, Collision.stair, Collision.stairFall, Collision.honey, Collision.shimmer);
+        try
         {
-            state = PhysicsSimulator.Step(state, input, physics);
-            if (!state.Grounded || state.Vx == 0) return null;
-            float speed = sign * state.Vx;
-            if (speed <= 0 || sign * (goal.X - state.Px) > speed * speed / (2 * player.runSlowdown)) continue;
-            int key = (int)(sign < 0 ? VanillaKeys.Left : VanillaKeys.Right);
-            return new JsonArray(Enumerable.Repeat(key, i).Append(0).Select(k => JsonValue.Create(k)).ToArray());
+            for (int i = 1; i < VanillaLocalPlanner.Horizon; i++)
+            {
+                state = PhysicsSimulator.Step(state, input, physics);
+                if (!state.Grounded || state.Vx == 0) return null;
+                float speed = sign * state.Vx;
+                if (speed <= 0 || sign * (goal.X - state.Px) > speed * speed / (2 * player.runSlowdown)) continue;
+                int key = (int)(sign < 0 ? VanillaKeys.Left : VanillaKeys.Right);
+                return new JsonArray(Enumerable.Repeat(key, i).Append(0).Select(k => JsonValue.Create(k)).ToArray());
+            }
+        }
+        finally
+        {
+            (Collision.up, Collision.down, Collision.stair, Collision.stairFall, Collision.honey, Collision.shimmer) = flags;
         }
         return null;
     }
