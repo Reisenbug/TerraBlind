@@ -986,6 +986,13 @@ namespace TerraBlind
                 return;
             }
 
+            if (!_dryField && _mode == Mode.Reach && LegacyNativePrediction.PredictingWalkToward(p, _goalWx)
+                && StartLocalSegment(p, walkOnly: true))
+            {
+                LegacyNativePrediction.Reset();
+                DiagLog.Write($"[recede-walk-handoff] goal=({_goalWx},{_goalWy}) position={p.position}");
+                return;
+            }
             if (LegacyNativePrediction.Poll(p, out var nativePlan))
             {
                 if (nativePlan != null)
@@ -1298,7 +1305,7 @@ namespace TerraBlind
                 || !LegacyNativePrediction.Start(p, res, _goalWx, _goalWy)) DispatchLegacy(res, cell);
         }
 
-        static bool StartLocalSegment(Player player)
+        static bool StartLocalSegment(Player player, bool walkOnly = false)
         {
             var destination = new Vector2(_goalWx * 16 + 8 - player.width / 2f, (_goalWy + 1) * 16 - player.height);
             float dx = destination.X - player.position.X;
@@ -1310,6 +1317,7 @@ namespace TerraBlind
                 && (hazards == null || NavigationHazards.EdgeSafe(hazards.Nearby, player.position, walkTarget, null, null)))
             {
                 VanillaPrediction.ApplyInput(player, new VanillaPrediction.Input(keys));
+                if (walkOnly) return true;
                 if (!_startupWalkReported)
                 {
                     DiagLog.Write($"[recede-first-input] source=local_walk field_pending=true elapsed_ms={System.Diagnostics.Stopwatch.GetElapsedTime(_startedAt).TotalMilliseconds:0.###}");
@@ -1318,6 +1326,7 @@ namespace TerraBlind
                 return true;
             }
 
+            if (walkOnly) return false;
             int mobility = HashCode.Combine(player.releaseJump, player.wet, player.slowFall, player.mount.Active,
                 player.gravDir, player.grapCount, player.maxRunSpeed, player.jumpSpeedBoost);
             var stamp = (player.position, player.velocity, TerrainStamp(player), mobility, AgentTools.Control.Revision);
