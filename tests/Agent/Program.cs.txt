@@ -190,6 +190,12 @@ static class Tests
 
     static async Task LearnedFollow()
     {
+        var input = new JsonObject { ["direction"] = "left'\n", ["__proto__"] = new JsonObject { ["flag"] = true } };
+        var direct = await AgentScript.Run("return {direction:input.direction, own:Object.hasOwn(input,'__proto__'), inherited:!!input.flag};",
+            5, (_, _) => { }, (_, _, _) => throw new InvalidOperationException(), _ => Task.CompletedTask, default, programInput: input);
+        Check(direct["value"]?["direction"]?.ToString() == input["direction"].ToString()
+            && direct["value"]["own"].GetValue<bool>() && !direct["value"]["inherited"].GetValue<bool>(),
+            "saved program input must round-trip as JSON data");
         var directory = System.IO.Directory.CreateTempSubdirectory("tb-learned-follow-");
         try
         {

@@ -481,7 +481,7 @@ public static class AgentScript
         var parameters = tools.First(t => t["function"]?["name"]?.ToString() == "run_script")["function"]["parameters"];
         parameters["properties"]["tool"] = new JsonObject { ["type"] = "string", ["minLength"] = 1,
             ["description"] = "单次游戏API调用的名称；配合args使用，不必写JS。与code/program三选一，经过相同权限和参数校验。" };
-        parameters["properties"]["args"] = new JsonObject { ["type"] = "object", ["description"] = "tool对应的参数，先用game_api读取定义。" };
+        parameters["properties"]["args"] = new JsonObject { ["type"] = "object", ["description"] = "program的args作为技能的input对象，默认{}。tool的args按game_api定义传入。逐帧按键用act，先查其定义。" };
         parameters["properties"]["program"] = new JsonObject { ["type"] = "string", ["description"] = "已保存程序名称；与code/tool三选一。" };
         parameters["properties"]["expected_revision"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1,
             ["description"] = "使用program时必填，必须匹配刚读取的源码版本。" };
@@ -600,11 +600,13 @@ public static class AgentScript
         Func<string, JsonObject, CancellationToken, Task<string>> execute,
         Func<CancellationToken, Task> stop, CancellationToken token, ScriptProgress progress = null,
         Func<CancellationToken, Task<JsonObject>> observeEvent = null, JsonArray programs = null, Action<JsonObject> onResult = null,
-        Action<string> registerReaction = null)
+        Action<string> registerReaction = null, JsonObject programInput = null)
     {
         if (string.IsNullOrWhiteSpace(source) || source.Length > 16000)
             throw new ArgumentException("code必须是1..16000字符的JavaScript函数体，使用return返回结果。");
-        progress?.Begin(source);
+        string inputJson = programInput?.ToJsonString();
+        if (inputJson?.Length > 8000) throw new ArgumentException("program input超过8000字符。");
+        progress?.Begin(programInput is { Count: > 0 } ? source + "\0" + inputJson : source);
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
         var clock = Stopwatch.StartNew();
         var trace = new Queue<JsonNode>();
@@ -914,6 +916,8 @@ public static class AgentScript
                     return System.Text.Json.JsonSerializer.Serialize(pair.Key) + ":{revision:" + revision
                         + ",run:" + BuildFunction(pair.Value["code"].ToString(), revision) + builtin + "}";
                 }));
+                string parameter = inputJson == null ? "" : "input";
+                string argument = inputJson == null ? "" : "parse(" + JsonValue.Create(inputJson).ToJsonString() + ")";
                 string wrapper = """
                     (function(call, log, enter, complete, enterSkill, exitSkill, register, setHandling, setIntent, setNavigationCondition) {
                         delete globalThis.__gameTool;
@@ -1050,11 +1054,8 @@ public static class AgentScript
                                 return value;
                             } finally { stepPrefix = previous; }
                         };
-                    """ + "const intentMemory=" + (progress?.IntentMemory?.ToJsonString() ?? "{}") + ";\n" + IntentRuntime + """
-                        const value = (function() {
-                    """ + source + """
-
-                        })();
+                    """ + "const intentMemory=" + (progress?.IntentMemory?.ToJsonString() ?? "{}") + ";\n" + IntentRuntime
+                    + $"\nconst value = (function({parameter}) {{\n{source}\n}})({argument});\n" + """
                         if (value && typeof value.then === 'function') throw new Error('使用同步tool调用，不支持Promise返回');
                         const result = stringify({value});
                         return result;

@@ -4054,6 +4054,8 @@ public static partial class AgentTools
                 if (Text(args, "program") != "")
                 {
                     if (source != "") throw new ArgumentException("code与program不能同时提供。");
+                    if (args["args"] != null && args["args"] is not JsonObject)
+                        throw new ArgumentException("program的args必须为JSON对象。");
                     program = new ScriptLibrary(System.IO.Path.Combine(Main.SavePath, "TerraBlindAgent", "programs")).Get(Text(args, "program"));
                     if (program["found"]?.GetValue<bool>() != true) throw new ArgumentException("未知program。");
                     if (program["revision"].GetValue<int>() != Int(args, "expected_revision", -1))
@@ -4143,7 +4145,7 @@ public static partial class AgentTools
                         {
                             scriptReactions = AgentScript.CurrentReactions.Value;
                             NativeAgent.OnMain(() => { Watches.RegisterHandler(handlerReader, kind); return true; }, token).GetAwaiter().GetResult();
-                        });
+                        }, programInput: program == null ? null : args["args"] as JsonObject ?? new JsonObject());
                 }
                 finally
                 {
