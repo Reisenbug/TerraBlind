@@ -822,6 +822,43 @@ namespace TerraBlind
             }
         }
 
+        static bool ContinueAirborneFollow(Player player)
+        {
+            if (BotState.RefreshLeader == null || ExplorationOpportunities.TakingDetour || player.wet
+                || player.gravDir != 1 || player.mount.Active || player.grappling[0] >= 0
+                || AgentTools.FollowTarget() is not { } target || Reach.CanInteract(player, target.X, target.Y)) return false;
+            float goal = target.X * 16 + 8;
+            int direction = Math.Sign(goal - player.Center.X);
+            if (direction * player.velocity.X <= 0) return false;
+            var state = new PhysicsSimulator.State { Px = player.position.X, Py = player.position.Y,
+                Vx = player.velocity.X, Vy = player.velocity.Y };
+            var physics = PhysicsSimulator.Params.FromPlayer(player);
+            var input = new PhysicsSimulator.ControlInput { Left = direction < 0, Right = direction > 0 };
+            var from = player.position;
+            for (int frame = 1; frame <= 60; frame++)
+            {
+                state = PhysicsSimulator.Step(state, input, physics);
+                var to = new Vector2(state.Px, state.Py);
+                if (state.WasWet || !VanillaContactRegion.SafeBody(to, player.width, player.height)
+                    || !AgentTools.Control.BoundsAllowed(ControlBehavior.Navigation, to.X / 16, to.Y / 16, player.width / 16f, player.height / 16f)
+                    || hazards != null && !NavigationHazards.BodySafe(hazards.Nearby, from, to, player.width, player.height)) return false;
+                from = to;
+                if (!state.Grounded) continue;
+                float gap = direction * (goal - to.X - player.width * .5f);
+                if (gap < state.Vx * state.Vx / (2 * physics.RunSlowdown)
+                    || FallSafety.LandingDamage(player, to, player.fallStart) > 0
+                    || hazards != null && !NavigationHazards.CoastSafe(hazards.Nearby, to, state.Vx, player.width, player.height)) return false;
+                VanillaPrediction.ApplyInput(player, new VanillaPrediction.Input(direction < 0 ? VanillaKeys.Left : VanillaKeys.Right));
+                if (!_startupWalkReported)
+                {
+                    DiagLog.Write($"[recede-first-input] source=air_follow landing={to} frames={frame} gap={gap:F1} vx={player.velocity.X:F2}");
+                    _startupWalkReported = true;
+                }
+                return true;
+            }
+            return false;
+        }
+
         static void TickInner()
         {
             if (!Active) return;
@@ -1101,6 +1138,7 @@ namespace TerraBlind
                 return;
             }
 
+            if (p.velocity.Y != 0 && !StateSpacePlanner.ExecRunning && ContinueAirborneFollow(p)) return;
             bool splicing = LegacyMovementLookahead.CanSplice;
             if (StateSpacePlanner.ExecRunning && !StateSpacePlanner.ReplayAtHandoff && !splicing) return;
             if (!StateSpacePlanner.ExecRunning && p.wet && p.ShouldFloatInWater && _mode != Mode.Mine)
