@@ -88,6 +88,7 @@ public sealed class ScriptLibrary
             const readiness=p=>[p.on_ground?1:0,p.dash?.active?-1:p.dash?.cooldown_ticks>0?1:0].join(':');
             const memory=args=>input.remember?tool('__follow_experience',args):{};
             const outcomes={};
+            const observedReach={};
             const gap=t=>Math.hypot(t.dx,t.dy??0);
             const estimate=(t,vx,m)=>{
               const project=x=>{
@@ -137,8 +138,15 @@ public sealed class ScriptLibrary
                   +(m.latest?' Last replay (different conditions possible): '+JSON.stringify(m.latest):'');
               }
               if(!Object.keys(options).length){walking=null;return;}
-              const radius=8,reach=Math.ceil(Math.max(...Object.values(options).map(m=>Math.abs(m.motion.dx)))/16)+1;
-              const scene=tool('combat_assess',{radius,terrain_radius:radius,terrain_reach_x:direction*reach,movement_loadout:true});
+              const radius=8;
+              const extent=observedReach[direction]??={x:radius,y:radius};
+              const include=m=>{
+                if(!m)return;
+                extent.x=Math.max(extent.x,Math.ceil(Math.abs(m.dx)/16)+1);
+                extent.y=Math.max(extent.y,Math.ceil(Math.abs(m.dy??0)/16)+2);
+              };
+              for(const m of Object.values(options)){include(m.motion);include(m.latest);}
+              const scene=tool('combat_assess',{radius,terrain_radius:Math.min(12,extent.y),terrain_reach_x:direction*extent.x,movement_loadout:true});
               if('teammate' in scene){
                 if(scene.teammate?.id!==teammate.id||scene.teammate.within_follow_range||Math.sign(scene.teammate.dx)!==direction){
                   dismiss(scene.teammate?.within_follow_range?'arrived':'leader_changed');
@@ -204,15 +212,17 @@ public sealed class ScriptLibrary
               const comparison=pending?{}:Object.fromEntries(Object.entries(options).filter(([,m])=>
                 Number.isFinite(teammate.vx)&&Number.isFinite(player.velocity?.x)&&m.motion.frames>0).map(([id,{motion}])=>{
                 const compare=m=>{
-                  const x=player.pos.x+m.dx;
+                  include(m);
+                  const x=player.pos.x+m.dx,y=player.pos.y+(m.dy??0);
                   return {...estimate(teammate,followVx(player),m),
-                    beyond_map:x<terrain.origin.x*16||x+player.size_pixels.width>(terrain.origin.x+terrain.rows[0].length)*16};
+                    beyond_map:x<terrain.origin.x*16||x+player.size_pixels.width>(terrain.origin.x+terrain.rows[0].length)*16
+                      ||y<terrain.origin.y*16||y+player.size_pixels.height>(terrain.origin.y+terrain.rows.length)*16};
                 };
                 const launch=launchOptions(motion,experience[id]?.closest_launch_terrain);
                 const recent=outcomes[id]?.trip??experience[id]?.last_recorded_trip;
                 if(recent?.frames>0)launch.last_trip={...recent.travel_px,frames:recent.frames};
                 const after_landing=experience[id]?.after_landing?.map(r=>{
-                  const measured=r.travel_px?{dx:r.travel_px.dx,frames:r.total_ticks}:{dx:r.dx,frames:r.move_ticks};
+                  const measured=r.travel_px?{...r.travel_px,frames:r.total_ticks}:{dx:r.dx,dy:r.dy,frames:r.move_ticks};
                   return measured.frames>0&&Number.isFinite(measured.dx)
                     ?{...compare(measured),includes_handoff:!!r.travel_px}:null;
                 });
@@ -281,6 +291,7 @@ public sealed class ScriptLibrary
                       interrupted:interrupted||undefined,timeout:timedOut||undefined,unmet:act.unmet_condition},
                     ...result,hp_change:measured.hp_change}]});
                   measured.trip=result;
+                  include(result.travel_px);
                 }
                 if(!interrupted)outcomes[choice]=measured;
               }
@@ -2807,7 +2818,8 @@ public sealed class ScriptLibrary
                         foreach (var r in grounded)
                             afterLanding.Add(new JsonObject {
                                 ["ahead"] = (r["launch_ahead"] ?? r["entry"]["ahead"]).DeepClone(),
-                                ["dx"] = r["actual_move"]["dx"]?.DeepClone(), ["move_ticks"] = r["actual_move"]["frames"]?.DeepClone(),
+                                ["dx"] = r["actual_move"]["dx"]?.DeepClone(), ["dy"] = r["actual_move"]["dy"]?.DeepClone(),
+                                ["move_ticks"] = r["actual_move"]["frames"]?.DeepClone(),
                                 ["travel_px"] = r["travel_px"]?.DeepClone(), ["total_ticks"] = r["frames"].DeepClone(),
                                 ["finish"] = r["finish"]?.DeepClone(),
                                 ["timeout"] = r["actual_move"]["timeout"]?.DeepClone(), ["unmet"] = r["actual_move"]["unmet"]?.DeepClone(),

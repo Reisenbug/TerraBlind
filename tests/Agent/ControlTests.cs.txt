@@ -533,7 +533,15 @@ static class ControlTests
             foreach (var change in new[] { "land", "turn", "expired", "arrived", "stop", "moving", "released", "stopped_far", "late_guard", "sprint", "revised" })
             {
                 int tick = 0, moves = 0, polls = 0, guards = 0;
-                var source = "skill('learned_follow_travel',0,{skills:" + library.LearnedFollowSkills()
+                var skills = library.LearnedFollowSkills();
+                if (change == "land")
+                {
+                    var replay = skills[0]["motion"];
+                    replay["demonstration"] = replay.DeepClone();
+                    replay["dx"] = 357;
+                    replay["dy"] = 171;
+                }
+                var source = "skill('learned_follow_travel',0,{skills:" + skills
                     + "});return tool('nav_to',{});";
                 var result = await AgentScript.Run(source, 5, (_, _) => { }, async (name, args, token) =>
                 {
@@ -564,6 +572,9 @@ static class ControlTests
                                     within_follow_range = landed && change == "arrived" } });
                         case "combat_assess":
                             Check(tick != 2, "unchanged guard re-read terrain while awaiting landing");
+                            if (change == "land")
+                                Check(args["terrain_reach_x"].GetValue<int>() == 24 && args["terrain_radius"].GetValue<int>() == 12,
+                                    "follow map excluded the longer replay");
                             return System.Text.Json.JsonSerializer.Serialize(new { player = new { on_ground = landed,
                                     velocity = new { x = change == "sprint" ? 13 : 1, y = 0 }, pos = new { x = 1600, y = 800 }, size_pixels = new { width = 20 } },
                                 terrain = new { rows = new[] { "........" }, origin = new { x = 100, y = 50 }, tick = change == "expired" && landed ? 20 : change == "late_guard" ? landed ? 16 : 5 : tick,
