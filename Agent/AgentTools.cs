@@ -2733,16 +2733,19 @@ public static partial class AgentTools
         };
     }
 
-    internal static JsonObject ObservedBraking(float vx)
+    static (int Ticks, float Speed, float Dx)? BrakeSample(float vx)
     {
         if (vx == 0 || lastBrake.Count == 0) return null;
         int index = 0;
         float speed = Math.Abs(vx);
         while (index + 1 < lastBrake.Count && Math.Abs(lastBrake[index + 1].Vx) >= speed) index++;
         var sample = lastBrake[index];
-        return new JsonObject { ["ticks"] = lastBrake.Count - index, ["speed"] = Math.Round(Math.Abs(sample.Vx), 2),
-            ["dx"] = Math.Round((brakeEndX - sample.X) * Math.Clamp(vx / sample.Vx, -1f, 1f), 1) };
+        return (lastBrake.Count - index, Math.Abs(sample.Vx), (brakeEndX - sample.X) * Math.Clamp(vx / sample.Vx, -1f, 1f));
     }
+
+    internal static JsonObject ObservedBraking(float vx) => BrakeSample(vx) is { } sample
+        ? new JsonObject { ["ticks"] = sample.Ticks, ["speed"] = Math.Round(sample.Speed, 2),
+            ["dx"] = Math.Round(sample.Dx, 1) } : null;
 
     static bool HeadUnderWater(Player p) => Collision.DrownCollision(
         new Microsoft.Xna.Framework.Vector2(p.position.X, p.position.Y), p.width, p.height, p.gravDir);
@@ -6514,17 +6517,29 @@ public static partial class AgentTools
         if (!nearby) destination.Y = leader.Bottom.Y - player.height;
         float dx = leader.Center.X - player.Center.X;
         int input = (leader.controlRight ? 1 : 0) - (leader.controlLeft ? 1 : 0);
-        if ((nearby || input != 0) && (input * dx <= 0 || input * leader.velocity.X <= 0)) return false;
+        if (input != 0 && (input * dx <= 0 || input * leader.velocity.X <= 0)) return false;
+        if (nearby && input == 0)
+        {
+            if (!reachedWaypoint || player.velocity.X * dx <= 0 || leader.velocity.Y != 0) return false;
+            dx += BrakeSample(leader.velocity.X)?.Dx ?? 0;
+            if (player.velocity.X * dx <= 0) return false;
+        }
         destination.X += dx;
-        return VanillaContactRegion.TryWalk(player, destination, out keys)
+        bool walk = VanillaContactRegion.TryWalk(player, destination, out keys)
             && Control.BoundsAllowed(ControlBehavior.Navigation, Math.Min(player.position.X, destination.X) / 16,
                 player.position.Y / 16, (Math.Abs(dx) + player.width) / 16, player.height / 16f);
+        if (nearby && input == 0 && walk && BotState.Follow is { Active: true, Closing: false } leg)
+        {
+            leg.Closing = true;
+            DiagLog.Write($"[follow-coast] gap={leader.Center.X - player.Center.X:F1} projected={dx:F1} vx={player.velocity.X:F2}");
+        }
+        return walk;
     }
 
     sealed class FollowMeasurements
     {
         public readonly JsonArray Recent = new();
-        public bool Active, Cart;
+        public bool Active, Cart, Closing;
         public int Boosts, Life;
         public int Opposing, Diverging;
         public float PeakGap;
@@ -6621,6 +6636,7 @@ public static partial class AgentTools
                 if (!player.dead && !leg.Active && (waypoint != null || passing))
                 {
                     leg.Active = true;
+                    leg.Closing = false;
                     leg.Tick = Main.GameUpdateCount;
                     leg.Start = player.Center;
                     leg.Leader = trailPlayer;
