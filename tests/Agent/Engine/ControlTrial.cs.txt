@@ -3906,7 +3906,8 @@ public sealed class ControlTrial : ModSystem
                         Check(human.Center.X - a.Center.X >= 42 * 16, $"leader stalled human={human.Center} bot={a.Center}");
                         return true;
                     });
-                    if (Environment.GetEnvironmentVariable("TB_GIFT_LEDGE") == "1")
+                    bool returnLedge = Environment.GetEnvironmentVariable("TB_GIFT_LEDGE") == "return";
+                    if (returnLedge || Environment.GetEnvironmentVariable("TB_GIFT_LEDGE") == "1")
                     {
                         await DelayFrames(60);
                         await OnMain(() =>
@@ -3914,6 +3915,7 @@ public sealed class ControlTrial : ModSystem
                             a.Center = human.Center + new Vector2(-52.648438f, 24);
                             a.velocity = Vector2.Zero;
                             a.fallStart = a.fallStart2 = (int)(a.position.Y / 16);
+                            Console.WriteLine($"GIFT range={Player.tileRangeX},{Player.tileRangeY} line={Collision.CanHitLine(a.Center, 1, 1, human.Center, 1, 1)} solid={Collision.SolidCollision(a.position, a.width, a.height)}");
                             Check(Reach.CanInteract(a, (int)(human.Center.X / 16), (int)(human.Bottom.Y / 16) - 1)
                                 && !InReach() && !Collision.SolidCollision(a.position, a.width, a.height),
                                 $"missing obstructed handoff bot={a.Center} human={human.Center}");
@@ -3927,6 +3929,16 @@ public sealed class ControlTrial : ModSystem
                     {
                         Check(timer.Elapsed.TotalSeconds < 20, "follow not active before handoff");
                         await DelayFrames(1);
+                    }
+                    if (returnLedge)
+                    {
+                        while (!await OnMain(() => Tracking() && InReach() && a.velocity == Vector2.Zero && !a.dead && !human.dead))
+                        {
+                            Check(timer.Elapsed.TotalSeconds < 12, "follow stopped behind the ledge");
+                            await DelayFrames(1);
+                        }
+                        Console.WriteLine($"GIFT clear approach without request ms={timer.ElapsedMilliseconds}");
+                        return;
                     }
                     if (Environment.GetEnvironmentVariable("TB_FOLLOW_OBSERVE_AIR") == "1")
                     {
