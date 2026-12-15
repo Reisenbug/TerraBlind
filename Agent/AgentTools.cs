@@ -2717,6 +2717,7 @@ public static partial class AgentTools
             ["columns"] = "tick,x_px,y_px,vx_px_per_tick,vy_px_per_tick,aim_tile_x,aim_tile_y,held_item_type,input_mask,latched_projectile_type,minecart",
             ["input_mask"] = "bitwise OR: 1=jump, 2=right click, 4=left click, 8=left, 16=right, 32=up, 64=down, 128=grapple, 256=mount",
             ["sampling"] = "Post-update changes in controls, held item, velocity sign, latched hook or cart, plus latest tick. Keys may be held across rows.",
+            ["learning"] = "Infer which inputs cause the effect. Keep necessary releases and timing. For travel, hand control back with momentum once the effect is achieved. Use observed state for variable phases. Don't replay the demonstrator's final idle or braking unless stopping is part of the requested skill.",
             ["track_hook_type"] = ProjectileID.TrackHook,
             ["samples"] = samples
         };
