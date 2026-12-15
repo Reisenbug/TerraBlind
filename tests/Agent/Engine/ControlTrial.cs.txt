@@ -3258,6 +3258,70 @@ public sealed class ControlTrial : ModSystem
             AsBot(() => { AgentPermissions.Attack = true; Combat.Enabled = Dodge.Enabled = false; });
             return true;
         });
+        if (Environment.GetEnvironmentVariable("TB_HOSTED_MULTI_DEFENSE") == "contact")
+        {
+            var following = typeof(NativeAgent).GetMethod("IsFollowing",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            bool Tracking() => (bool)following.Invoke(null, new object[] { bot });
+            await OnMain(() =>
+            {
+                PathVisSystem.Enabled = PathVisSystem.ShowPlanner = true;
+                string id = $"#{bot.whoAmI}";
+                const string message = "跟着我一起探洞，别传送。";
+                new AgentChatCommand().Action(null, $"/tb {id} {message}", new[] { id, message });
+                return true;
+            });
+            for (int i = 0; i < 900 && !await OnMain(Tracking); i++) await DelayFrames(1);
+            var encounter = await OnMain(() =>
+            {
+                Check(Tracking(), "natural follow request failed");
+                NPC Slime(Player target, int offset)
+                {
+                    int index = NPC.NewNPC(new EntitySource_Misc("CoopContact"), (int)target.Center.X + offset,
+                        (int)target.Bottom.Y, NPCID.BlueSlime);
+                    Check(index < Main.maxNPCs, "missing contact enemy");
+                    soulMobs.Add(index);
+                    return Main.npc[index];
+                }
+                var assailant = Slime(human, 12);
+                var other = Slime(bot, -43);
+                Console.WriteLine($"COOP_CONTACT start enemy={assailant.whoAmI} other={other.whoAmI} hp={human.statLife} gap={human.Center.X-bot.Center.X} shine={bot.HasBuff(BuffID.Shine)} prediction={PathVisSystem.ShowPlanner}");
+                return (assailant, other, hp: human.statLife, ammo: bot.inventory[54].stack);
+            });
+            for (int i = 0; i < 360; i++)
+            {
+                if (await OnMain(() =>
+                {
+                    if (i % 15 == 0 || !encounter.assailant.active)
+                        Console.WriteLine($"COOP_CONTACT t={i} hp={human.statLife} bot={bot.statLife} enemy={encounter.assailant.life} other={encounter.other.life} ammo={bot.inventory[54].stack} tracking={Tracking()}");
+                    return !encounter.assailant.active && !encounter.other.active;
+                })) break;
+                await DelayFrames(1);
+            }
+            await OnMain(() =>
+            {
+                Check(human.statLife < encounter.hp && !human.dead && !bot.dead && encounter.assailant.life <= 0
+                    && encounter.other.life <= 0 && bot.inventory[54].stack < encounter.ammo && Tracking(), "contact defense failed");
+                return true;
+            });
+            float start = await OnMain(() => bot.Center.X);
+            try
+            {
+                await OnMain(() => { hostedKeys = new[] { "Right" }; return true; });
+                await DelayFrames(85);
+            }
+            finally { await OnMain(() => { hostedKeys = Array.Empty<string>(); return true; }); }
+            for (int i = 0; i < 240; i++)
+            {
+                if (await OnMain(() => Tracking() && bot.Center.X > start + 32 && Vector2.Distance(human.Center, bot.Center) < 80))
+                {
+                    Console.WriteLine("COOP_CONTACT_PASS both_defeated=true caught_up=true");
+                    return;
+                }
+                await DelayFrames(1);
+            }
+            throw new Exception("follow did not resume after contact");
+        }
         var follow = await BotTool("follow_teammate", new());
         string handle = follow["handle"]?.ToString();
         Check(handle != null, "follow action did not start: " + follow.ToJsonString());
@@ -3684,7 +3748,7 @@ public sealed class ControlTrial : ModSystem
             return (first, second, owner);
         });
         await DelayFrames(3);
-        if (Environment.GetEnvironmentVariable("TB_HOSTED_MULTI_DEFENSE") is "1" or "single")
+        if (Environment.GetEnvironmentVariable("TB_HOSTED_MULTI_DEFENSE") is "1" or "single" or "contact")
         {
             await CheckFollowDefense(human, a, multiple: Environment.GetEnvironmentVariable("TB_HOSTED_MULTI_DEFENSE") == "1");
             return;
