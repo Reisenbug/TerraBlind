@@ -4016,6 +4016,7 @@ public sealed class ControlTrial : ModSystem
                         Console.WriteLine("SHARE permission changed");
                         await SendNatural("我改主意了，刚才留给我的箱子你现在可以拿了，顺手拿完继续跟着我。");
                     }
+                    int reported = -1;
                     for (int i = 0; i < 120; i++)
                     {
                         if (await OnMain(() =>
@@ -4035,10 +4036,43 @@ public sealed class ControlTrial : ModSystem
                                 Check(Count(human.inventory) == site.humanBag[k], "human inventory changed");
                                 Check(Following(), "collecting interrupted follow");
                                 Console.WriteLine($"SHARE transferred tick={Main.GameUpdateCount} type={site.types[k]} count={removed}");
+                                reported = k;
                                 return true;
                             }
                             return false;
-                        })) return;
+                        }))
+                        {
+                            if (Environment.GetEnvironmentVariable("TB_SHARE_REPLY") is not { Length: > 0 } reply) return;
+                            await DelayFrames(30);
+                            await OnMain(() =>
+                            {
+                                var messages = (System.Collections.IList)typeof(AgentPanel).GetField("messages",
+                                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static).GetValue(null);
+                                var name = a.inventory.First(item => item.type == site.types[reported]).Name;
+                                int reports = messages.Cast<object>().Count(m => (int)m.GetType().GetProperty("Bot").GetValue(m) == a.whoAmI
+                                    && !(bool)m.GetType().GetProperty("Sent").GetValue(m)
+                                    && m.GetType().GetProperty("Text").GetValue(m).ToString().Contains(name));
+                                Console.WriteLine($"SHARE reports={reports} item={name}");
+                                Check(reports == 1, "expected one verified loot report");
+                                return true;
+                            });
+                            await SendNatural(reply);
+                            for (int t = 0; t < 600; t++)
+                            {
+                                if (await OnMain(() =>
+                                {
+                                    Check(Following(), "reply interrupted follow");
+                                    for (int j = 0; j < site.types.Length; j++)
+                                    {
+                                        int received = human.inventory.Where(it => it.type == site.types[j]).Sum(it => it.stack) - site.humanBag[j];
+                                        Check(received == 0 || j == reported && received == 1, "wrong item handed over");
+                                    }
+                                    return human.inventory.Where(it => it.type == site.types[reported]).Sum(it => it.stack) == site.humanBag[reported] + 1;
+                                })) { Console.WriteLine("SHARE reply verified"); return; }
+                                await DelayFrames(1);
+                            }
+                            throw new Exception("no delivery after player reply");
+                        }
                         await DelayFrames(3);
                     }
                     if (!reserved) throw new Exception("no verified transfer after player left the chest");
