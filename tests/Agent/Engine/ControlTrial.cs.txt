@@ -3826,6 +3826,57 @@ public sealed class ControlTrial : ModSystem
                     int Stock(Player p) => p.inventory.Where(i => i.type == giftType).Sum(i => i.stack);
                     var initial = await OnMain(() =>
                     {
+                        if (Environment.GetEnvironmentVariable("TB_CAVE_GIFT") == "1")
+                        {
+                            bool Floor(int x, int y) => WorldGen.SolidOrSlopedTile(x, y)
+                                && Main.tile[x, y - 1].LiquidAmount == 0
+                                && !Collision.SolidCollision(new Vector2(x * 16, y * 16 - 48), 16, 48);
+                            bool PlacePair()
+                            {
+                                for (int y = (int)Main.rockLayer; y < Main.maxTilesY - 250; y++)
+                                for (int x = 100; x < Main.maxTilesX - 150; x++)
+                                {
+                                    if (!Floor(x, y) || !Floor(x + 1, y)) continue;
+                                    int h = y, low = y, high = y, i = 2, gap = 0;
+                                    for (; i < 48; i++)
+                                    {
+                                        int next = h - 3;
+                                        while (next <= h + 3 && !Floor(x + i, next)) next++;
+                                        if (next > h + 3)
+                                        {
+                                            if (++gap > 3 || i >= 44) break;
+                                            continue;
+                                        }
+                                        gap = 0;
+                                        h = next;
+                                        low = Math.Min(low, h);
+                                        high = Math.Max(high, h);
+                                    }
+                                    if (i < 48 || high - low < 5) continue;
+                                    bool hazard = false;
+                                    for (int tx = x - 1; tx <= x + i && !hazard; tx++)
+                                    for (int ty = low - 8; ty <= high + 1; ty++)
+                                    {
+                                        var tile = Main.tile[tx, ty];
+                                        if (tile.HasUnactuatedTile && TileID.Sets.TouchDamageImmediate[tile.TileType] > 0)
+                                        {
+                                            hazard = true;
+                                            break;
+                                        }
+                                    }
+                                    if (hazard) continue;
+                                    var start = new Vector2((x + 1) * 16 - a.width / 2f, y * 16 - a.height);
+                                    if (Collision.HurtTiles(start, a.width, a.height, a).type >= 0) continue;
+                                    human.Bottom = a.Bottom = new Vector2((x + 1) * 16, y * 16);
+                                    human.velocity = a.velocity = Vector2.Zero;
+                                    a.fallStart = a.fallStart2 = human.fallStart = human.fallStart2 = y;
+                                    Console.WriteLine($"GIFT cavern x={x} y={y} floor={low}..{high}");
+                                    return true;
+                                }
+                                return false;
+                            }
+                            Check(PlacePair(), "no natural cavern route");
+                        }
                         a.inventory[Array.FindIndex(a.inventory, 10, 40, i => i.IsAir)] = new Item(giftType, giftStock);
                         Console.WriteLine($"GIFT start gap={Vector2.Distance(a.Center,human.Center)} shine={a.HasBuff(BuffID.Shine)} prediction={PathVisSystem.ShowPlanner} type={giftType} stock={Stock(a)}");
                         return (sender: Stock(a), receiver: Stock(human), other: Stock(b));
@@ -3842,6 +3893,7 @@ public sealed class ControlTrial : ModSystem
                                 if (await OnMain(() =>
                                 {
                                     hostedKeys = frame % 50 < 14 ? new[] { "Right", "Jump" } : new[] { "Right" };
+                                    Check(!human.dead && !a.dead, $"death before request human={human.Center} bot={a.Center}");
                                     return human.Center.X - a.Center.X >= 42 * 16;
                                 })) break;
                                 await DelayFrames(1);
@@ -3849,6 +3901,11 @@ public sealed class ControlTrial : ModSystem
                         }
                         finally { await OnMain(() => { hostedKeys = Array.Empty<string>(); return true; }); }
                     }
+                    if (distant) await OnMain(() =>
+                    {
+                        Check(human.Center.X - a.Center.X >= 42 * 16, $"leader stalled human={human.Center} bot={a.Center}");
+                        return true;
+                    });
                     await SendNatural("跟我一起探洞，走路跟着我，别传送。");
                     var timer = System.Diagnostics.Stopwatch.StartNew();
                     while (!await OnMain(Tracking))
