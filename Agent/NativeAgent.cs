@@ -832,15 +832,20 @@ public class NativeAgent : ModSystem
         if (!int.TryParse(Answer("quantity"), out int count) || count < 1 || count > selected.Stack) return;
         var verification = await ScriptDecision.Judge(_http, backend, new JsonObject
         {
-            ["state"] = new JsonObject { ["human_says_to_bot"] = message, ["pending_delivery"] = DeliveryFacts(race.PriorDelivery) },
+            ["state"] = new JsonObject
+            {
+                ["previous_order_before_edit"] = DeliveryFacts(race.PriorDelivery),
+                ["latest_human_message"] = message,
+                ["proposed_delivery"] = new JsonObject { ["item"] = selected.Label, ["quantity"] = count }
+            },
             ["questions"] = new JsonObject { ["confirm"] = new JsonObject
             {
                 ["type"] = "choice",
-                ["instructions"] = "Which transfer does the human authorize? A polite question can request an action. The item and exact quantity being given must both match. " + HandoffTiming,
+                ["instructions"] = "Check proposed_delivery against the latest human message. For an edit, inherit the unchanged fields from the previous order and replace the changed fields. Compare the resulting request only to the proposal. A polite question can request an action. " + HandoffTiming,
                 ["criteria"] = new JsonObject
                 {
-                    ["confirm"] = $"Bot gives the human exactly {count} × {selected.Label} as soon as in reach.",
-                    ["different"] = "Bot gives the human a different item or quantity.",
+                    ["confirm"] = $"The latest request authorizes giving exactly {count} × {selected.Label} to the human as soon as in reach.",
+                    ["different"] = $"The requested item is not {selected.Label} or the requested amount is not {count}.",
                     ["other"] = "No authorized handoff from bot to human, negation, additional condition beyond proximity, unspecified amount or unclear."
                 }
             } }
