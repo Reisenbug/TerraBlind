@@ -5631,7 +5631,7 @@ public static partial class AgentTools
                     if (!Rejected(result) && Text(result, "outcome") != "input_yielded_to_primary")
                         result = await Wait("/act_status", "active", "/act_stop", 120, token,
                         reactionContext: new JsonObject { ["tool"] = name, ["args"] = args.DeepClone() });
-                    if (measureMotion && Text(result, "outcome") is "done" or "timeout" && result["player"]?["pos"] is JsonArray { Count: 2 } end)
+                    if (measureMotion && Text(result, "outcome") is "done" or "timeout" or "follow_interrupted" && result["player"]?["pos"] is JsonArray { Count: 2 } end)
                     {
                         result["entry_terrain"] = new JsonObject
                         {

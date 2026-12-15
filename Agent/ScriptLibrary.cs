@@ -254,14 +254,16 @@ public sealed class ScriptLibrary
               const dx=act?.motion_delta?.dx??0;
               const timedOut=act?.outcome==='timeout'&&act.frames>0&&!!act.motion_delta;
               const applied=act?.outcome==='done'&&Math.sign(dx)===direction&&value?.ok!==false&&value?.done!==false&&!value?.error;
-              if(!act||notStarted||act.outcome==='follow_interrupted')
+              const interrupted=act?.outcome==='follow_interrupted';
+              let measured=null;
+              if(!act||notStarted||(interrupted&&!act.motion_delta))
                 reviewed=pending?null:settled;
-              else if(!applied&&!timedOut)moves[moves.indexOf(m)]=null;
+              else if(!applied&&!timedOut&&!interrupted)moves[moves.indexOf(m)]=null;
               else {
                 lastApplied=lastMove;
                 const after=tool('get_state',{fields:['teammate','player']});
                 const start=before.teammate,dy=act.motion_delta.dy;
-                outcomes[choice]={dx,dy,frames:act.frames,timeout:timedOut,unmet:act.unmet_condition,entry_velocity:act.motion_delta.entry_velocity,
+                measured={dx,dy,frames:act.frames,timeout:timedOut,unmet:act.unmet_condition,entry_velocity:act.motion_delta.entry_velocity,
                   leader_at_launch:act.motion_delta.leader_at_launch,
                   exit_velocity:act.player?.vel,apex:act.observation?.apex,
                   ...measure(start,after.teammate,dx,dy,act.frames),
@@ -276,14 +278,15 @@ public sealed class ScriptLibrary
                     launch_ahead:act.entry_terrain?aheadOf(act.entry_terrain):ahead,
                     actual_move:{dx:Math.round(dx),dy:Math.round(dy),frames:act.frames,entry_velocity:act.motion_delta.entry_velocity,
                       leader_at_launch:act.motion_delta.leader_at_launch,
-                      timeout:timedOut||undefined,unmet:act.unmet_condition},
-                    ...result,hp_change:outcomes[choice].hp_change}]});
-                  outcomes[choice].trip=result;
+                      interrupted:interrupted||undefined,timeout:timedOut||undefined,unmet:act.unmet_condition},
+                    ...result,hp_change:measured.hp_change}]});
+                  measured.trip=result;
                 }
+                if(!interrupted)outcomes[choice]=measured;
               }
               print({decision:'follow_motion',request:lastMove,skill:m.name,dx,applied,
                 deferred:!!pending,rechecked:!!retry,guard:act?undefined:guard,
-                measured:applied||timedOut?outcomes[choice]:null,
+                measured,
                 outcome:act?.outcome??act?.error??value?.error??'not_started'});
             };
             let lastRun=null,tried=null,lastRequest=null;
@@ -2766,8 +2769,17 @@ public sealed class ScriptLibrary
             foreach (var (id, variant) in variants)
             {
                 var key = Key(variant);
-                var trips = history.Reverse().Where(r => r["key"].ToString() == key && Number(r["frames"]) > 0
+                var records = history.Reverse().Where(r => r["key"].ToString() == key && Number(r["frames"]) > 0
                     && r["entry"]?["gap_px"] != null).ToArray();
+                static bool Interrupted(JsonNode r) => r["actual_move"]?["interrupted"]?.GetValue<bool>() == true;
+                var trips = records.Where(r => !Interrupted(r)).ToArray();
+                var stopped = records.FirstOrDefault(Interrupted);
+                var partialMove = stopped == null ? null : new JsonObject
+                {
+                    ["motion_until_release"] = stopped["actual_move"].DeepClone(),
+                    ["finish"] = stopped["finish"]?.DeepClone(),
+                    ["hp_change"] = stopped["hp_change"]?.DeepClone()
+                };
                 var matches = trips.Where(r => JsonNode.DeepEquals(entry["ground"], r["entry"]["ground"])).ToArray();
                 var last = variant == null ? null : trips.FirstOrDefault(r => r["finish"] != null && r["travel_px"]?["dx"] != null);
                 var lastTrip = last == null ? null : new JsonObject
@@ -2821,9 +2833,9 @@ public sealed class ScriptLibrary
                 };
                 if (group == null)
                 {
-                    if (terrainExample != null || afterLanding != null || lastTrip != null)
+                    if (terrainExample != null || afterLanding != null || lastTrip != null || partialMove != null)
                         experience[id] = new JsonObject { ["closest_launch_terrain"] = terrainExample, ["after_landing"] = afterLanding,
-                            ["last_recorded_trip"] = lastTrip };
+                            ["last_recorded_trip"] = lastTrip, ["last_leader_stop"] = partialMove };
                     continue;
                 }
                 var near = group.OrderBy(Distance).Take(3).ToArray();
@@ -2839,6 +2851,7 @@ public sealed class ScriptLibrary
                     ["nearest_move"] = near[0]["actual_move"]?.DeepClone(),
                     ["nearest_finish"] = near[0]["finish"]?.DeepClone(),
                     ["last_recorded_trip"] = lastTrip,
+                    ["last_leader_stop"] = partialMove,
                     ["closest_launch_terrain"] = terrainExample,
                     ["approach"] = Math.Round(near.Sum(r => Number(r["progress_px"])) / ticks, 2),
                     ["closing"] = Math.Round(closing, 2),

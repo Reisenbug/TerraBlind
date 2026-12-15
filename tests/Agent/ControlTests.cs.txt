@@ -455,7 +455,7 @@ static class ControlTests
                                     && sample["entry"]["ground"].GetValue<bool>(), "follow measurement excluded dispatch or used stale state");
                             }
                             return current.FollowExperience(args).ToJsonString();
-                        case "combat_assess": return """{"player":{"hp":100},"terrain":{"origin":{"x":100,"y":50},"tick":10,"trap_tiles":[],"contact_damage_tiles":[],"unstable_tiles":[]},"targets":[],"projectiles":[]}""";
+                        case "combat_assess": return """{"player":{"hp":100,"on_ground":true},"terrain":{"origin":{"x":100,"y":50},"tick":10,"trap_tiles":[],"contact_damage_tiles":[],"unstable_tiles":[]},"targets":[],"projectiles":[]}""";
                         case "jev_judge":
                             if (overlapping)
                             {
@@ -465,6 +465,15 @@ static class ControlTests
                             requests++;
                             if (requests == 2)
                             {
+                                if (receipt?.Contains("follow_interrupted") == true)
+                                {
+                                    var prior = args["state"]["experience"]["move_0"];
+                                    Check(prior["last_leader_stop"]["motion_until_release"]["dx"].GetValue<int>() == 14
+                                        && prior["last_leader_stop"]["hp_change"].GetValue<int>() == -5
+                                        && prior["nearest_move"]["dx"].GetValue<int>() == 34
+                                        && args["state"]["last_use"]["move_0"] == null, "partial pursuit changed full motion forecasts");
+                                    return """{"status":"ready","request_id":2,"result":{"answers":{"movement":{"choice":"follow"}}}}""";
+                                }
                                 var measured = args["state"]["last_use"]["move_0"];
                                 Check(measured["progress_px"].GetValue<int>() == 34 && measured["gap_after_px"].GetValue<int>() == 416
                                     && measured["hp_change"].GetValue<int>() == -5, "leader motion confused with skill progress");
@@ -572,6 +581,7 @@ static class ControlTests
             await Follow("""{"outcome":"detour_yielded"}""", true);
             await Follow("""{"outcome":"input_yielded_to_primary"}""", true);
             await Follow("""{"outcome":"follow_interrupted","frames":20}""", true);
+            await Follow("""{"outcome":"follow_interrupted","frames":7,"motion_delta":{"dx":14,"dy":-10}}""", true);
             await Follow("""{"outcome":"invariant_broken","observation":{"inputs":[]}}""", true);
             await Follow("""{"outcome":"invariant_broken","observation":{"inputs":[{"right":true}]}}""", false);
             Learn(34);
