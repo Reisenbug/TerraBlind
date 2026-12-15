@@ -3802,8 +3802,11 @@ public sealed class ControlTrial : ModSystem
                             Check(timer.Elapsed.TotalSeconds < 10 && !await OnMain(InReach), "no pending delivery before meeting");
                             await DelayFrames(1);
                         }
-                        await SendNatural(giftFollowup);
-                        Console.WriteLine($"GIFT followup sent ms={timer.ElapsedMilliseconds}");
+                        foreach (var line in giftFollowup.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+                        {
+                            await SendNatural(line);
+                            Console.WriteLine($"GIFT followup sent ms={timer.ElapsedMilliseconds}");
+                        }
                     }
                     while (true)
                     {
