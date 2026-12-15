@@ -232,7 +232,7 @@ public sealed class ScriptLibrary
               pending=null;
               const decision=retry?.decision??tool('jev_judge',{channel:'follow_motion',context,
                 state:{instruction,teammate,player:scene.player,terrain,fall:scene.fall_forecast,experience,current_route:currentRoute,
-                  horizontal_estimate:{baseline,assumes:'Signed horizontal gaps in px. Follow brakes on reaching the leader. Now assumes grounded release without input, otherwise keeps velocity. if_stops means release now. Release estimates use slide_px from the last ground stop with uniform deceleration, less reliable in air. Positive gain ends closer than following over equal time. Prefer full_trip on matching terrain; closest_launch and demonstration exclude overhead. Airborne? Choose for the next landing. after_landing assumes the gap persists. Navigation continues and launch is rechecked.',comparison},
+                  horizontal_estimate:{baseline,assumes:'Signed horizontal gaps in px. Follow brakes on reaching the leader. Now assumes grounded release without input, otherwise keeps velocity. if_stops means release now. Release estimates use slide_px from the last ground stop with uniform deceleration, less reliable in air. Positive gain ends closer than following over equal time. Prefer full_trip on matching terrain; closest_launch and demonstration exclude overhead. Weigh gains against prior_dx_error_px for this skill and match class (same_profile or different). Airborne? Choose for the next landing. after_landing assumes the gap persists. Navigation continues and launch is rechecked.',comparison},
                   last_use:Object.fromEntries(Object.keys(options).filter(k=>outcomes[k]).map(k=>[k,outcomes[k]])),
                   threats:scene.targets.map(t=>({x:t.x,y:t.y,damage:t.contact_damage})),projectiles:scene.projectiles},
                 questions:{movement:{type:'choice',criteria,
@@ -284,6 +284,11 @@ public sealed class ScriptLibrary
                   const travelX=after.player.pos.x-before.player.pos.x;
                   const result=measure(start,after.teammate,travelX,after.player.pos.y-before.player.pos.y,elapsed);
                   result.finish=finish(start,after.teammate,travelX);
+                  const prior=experience[choice]?.closest_launch_terrain;
+                  if(!interrupted&&Number.isFinite(prior?.motion?.dx)){
+                    result.launch_prediction={dx:prior.motion.dx,same_profile:prior.same_profile,
+                      abs_error_px:Math.round(Math.abs(dx-prior.motion.dx))};
+                  }
                   memory({samples:[{variant:variant(m),entry:describe(before.player,start,before.player.vel),
                     launch_ahead:act.entry_terrain?aheadOf(act.entry_terrain):ahead,
                     actual_move:{dx:Math.round(dx),dy:Math.round(dy),frames:act.frames,entry_velocity:act.motion_delta.entry_velocity,
@@ -2767,6 +2772,7 @@ public sealed class ScriptLibrary
                 var row = new JsonObject { ["key"] = key };
                 foreach (string field in new[] { "entry", "frames", "travel_px", "progress_px", "gap_before_px", "gap_after_px", "hp_change", "actual_move", "launch_ahead", "finish" })
                     row[field] = sample[field]?.DeepClone();
+                if (sample["launch_prediction"] != null) row["launch_prediction"] = sample["launch_prediction"].DeepClone();
                 history.Add(row);
                 var oldest = history.Reverse().Where(r => r["key"].ToString() == key).Skip(32).FirstOrDefault();
                 if (oldest != null) history.Remove(oldest);
@@ -2832,7 +2838,8 @@ public sealed class ScriptLibrary
                     .GroupBy(r => Profile(Tiles(r["entry"])))
                     .OrderByDescending(g => g.Key == profile).ThenBy(g => g.Min(Distance)).FirstOrDefault();
                 var closest = matches.Where(r => r["actual_move"] != null && r["launch_ahead"] != null)
-                    .OrderBy(r => Differences(Rows(r["launch_ahead"]))).ThenBy(Distance).FirstOrDefault();
+                    .OrderByDescending(r => Profile(Rows(r["launch_ahead"])) == profile)
+                    .ThenBy(r => Differences(Rows(r["launch_ahead"]))).ThenBy(Distance).FirstOrDefault();
                 var terrainExample = closest == null ? null : new JsonObject
                 {
                     ["ahead"] = closest["launch_ahead"].DeepClone(), ["motion"] = closest["actual_move"].DeepClone(),
@@ -2847,6 +2854,15 @@ public sealed class ScriptLibrary
                         ["gap_after_px"] = closest["gap_after_px"]?.DeepClone()
                     }
                 };
+                if (terrainExample != null)
+                {
+                    var errors = matches.Select(r => r["launch_prediction"])
+                        .Where(p => p?["abs_error_px"] != null && JsonNode.DeepEquals(p["same_profile"], terrainExample["same_profile"]))
+                        .Select(p => Number(p["abs_error_px"])).ToArray();
+                    if (errors.Length > 0)
+                        terrainExample["prior_dx_error_px"] = new JsonObject { ["samples"] = errors.Length,
+                            ["mean_abs"] = Math.Round(errors.Average(), 1), ["max_abs"] = errors.Max() };
+                }
                 if (group == null)
                 {
                     if (terrainExample != null || afterLanding != null || lastTrip != null || partialMove != null)
