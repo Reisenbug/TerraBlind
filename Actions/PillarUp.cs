@@ -25,6 +25,7 @@ namespace TerraBlind
 		    public Ph _ph = Ph.Idle;
 		    public string _item = "";
 		    public int _slot = -1;
+		    public int _itemType;
 		    public int _tileType = -1;
 		    public int _colCx;
 		    public int _want;
@@ -83,6 +84,7 @@ namespace TerraBlind
 			var it = p.inventory[_slot];
 			_tileType = (it != null && !it.IsAir) ? it.createTile : -1;
 			if (_tileType < 0) { why = "not_a_block"; Outcome = "no_item"; Reason = itemName; return false; }
+			BotState._itemType = it.type;
 
 			_item = itemName; _want = n < 1 ? 1 : n; _placed = 0;
 			_colCx = col >= 0 ? col : ActExecutor.OriginCx(p);
@@ -154,7 +156,20 @@ namespace TerraBlind
 			if (_wy != _lastWy) { _lastWy = _wy; _wyStuckFrames = 0; }
 			else if (++_wyStuckFrames > NoProgressFrames) { Reason = "unreachable"; Stuck(Diagnose("光标不动")); return; }
 
-			// (item already homed in the hotbar at Start, _slot is a stable 0-9 slot, no per-frame swapping.)
+			while (Filled(_wy))
+				if (!Advance()) return;
+			if (!InBounds(_colCx, _wy)) { Reason = "out_of_bounds"; Finish("blocked"); return; }
+			var material = p.inventory[_slot];
+			if (material.IsAir || material.type != BotState._itemType)
+			{
+				if (p.itemTime > 0 || p.itemAnimation > 0) return;
+				int slot = PlaceAction.HomeSlot(PlaceAction.FindSlotById(BotState._itemType));
+				if (slot < 0) { Reason = "pillar_material_unavailable"; Finish("no_item"); return; }
+				_slot = slot;
+				material = p.inventory[_slot];
+			}
+			if (ItemUseCoordinator.PlatformPlacementBlocker(material, _colCx, _wy) is string blocker && blocker != "actor_overlap")
+			{ Reason = blocker; Finish("blocked"); return; }
 
 			// STEP ASIDE, stand just LEFT of the target column, body clear of it, close enough to reach it. The body
 			// must not overlap the column (block/platform can't go inside the hitbox), and must be adjacent so the
@@ -171,7 +186,7 @@ namespace TerraBlind
 					return;
 				}
 				// body is entirely left of the column. Close the gap so the ground cell is reachable, then fill.
-				if (!Reach.CanPlace(p, _colCx, _baseWy)
+				if (!Reach.CanPlace(p, _colCx, _baseWy, material)
 					&& bodyR < _colCx - 1)
 				{
 					p.controlRight = true;
@@ -181,7 +196,7 @@ namespace TerraBlind
 				return;
 			}
 
-			bool inReach = Reach.CanPlace(p, _colCx, _wy);
+			bool inReach = Reach.CanPlace(p, _colCx, _wy, material);
 
 			if (_ph == Ph.Fill)
 			{
@@ -194,7 +209,6 @@ namespace TerraBlind
 				// map. The tile lands early in the useItem cycle, so waiting for the cycle to finish is both needless
 				// and unreliable, an autoReuse item's animation may never fall back to 0, which is exactly what pinned
 				// the cursor on the first cell forever. The map is the trigger; the animation is not consulted.
-				if (Filled(_wy)) { if (!Advance()) return; }
 				if (p.itemTime == 0) p.controlUseItem = true;
 				return;
 			}
@@ -207,7 +221,6 @@ namespace TerraBlind
 			if (inReach)
 			{
 				Aim(p);
-				if (Filled(_wy)) { if (!Advance()) return; }
 				if (p.itemTime == 0) p.controlUseItem = true;
 				return;
 			}

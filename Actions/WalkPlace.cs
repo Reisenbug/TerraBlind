@@ -25,6 +25,7 @@ namespace TerraBlind
 		    public bool _resolved;
 		    public int _frames;
 		    public int _pendingFrames;
+		    public int PlacedCount;
 		    public bool _armed;
 		    public string Outcome = "idle";
 		    public string Reason = "";
@@ -50,7 +51,7 @@ namespace TerraBlind
 		public static bool IsRunning => _running;
 		public static ref string Outcome => ref BotState.Outcome;   // idle running done timeout no_item
 		public static ref string Reason => ref BotState.Reason;
-		public static int PlacedCount { get; private set; }
+		public static int PlacedCount { get => BotState.PlacedCount; private set => BotState.PlacedCount = value; }
 
 		// targets: list of (wx, wy, itemName). destCx: the column to stop at. dir is inferred from start vs dest.
 		public static bool Start(int destCx, List<(int wx, int wy, string item)> targets, out string why)
@@ -73,7 +74,7 @@ namespace TerraBlind
 			_running = true;
 			Outcome = "running"; Reason = "";
 			var tl = new StringBuilder();
-			foreach (var t in _targets) tl.Append($"({t.Wx},{t.Wy}) ");
+			foreach (var t in _pending) tl.Append($"({t.wx},{t.wy}) ");
 			DiagLog.Write($"[walkplace] start dest={destCx} dir={_dir} 人在={ActExecutor.OriginCx(p)} 目标={tl.ToString().Trim()}");
 			return true;
 		}
@@ -203,6 +204,19 @@ namespace TerraBlind
 			return tile.HasTile && tile.TileType == t.TileType;
 		}
 
+		static bool Occupied(Item item, int wx, int wy, int direction)
+		{
+			if (!InBounds(wx, wy) || item.createTile < 0) return true;
+			var data = Terraria.ObjectData.TileObjectData.GetTileData(item.createTile, item.placeStyle);
+			if (data == null || data.Width == 1 && data.Height == 1)
+				return ItemUseCoordinator.PlatformPlacementBlocker(item, wx, wy) is "occupied" or "no_anchor" or "out_of_bounds";
+			for (int dx = 0; dx < data.Width; dx++)
+				for (int dy = 0; dy < data.Height; dy++)
+					if (PlaceSpot.Blocks(wx - data.Origin.X + dx, wy - data.Origin.Y + dy))
+						return !TileObject.CanPlace(wx, wy, item.createTile, item.placeStyle, direction, out _, onlyCheck: true);
+			return false;
+		}
+
 		public static void Tick()
 		{
 			if (!_running) return;
@@ -249,19 +263,19 @@ namespace TerraBlind
 			{
 				var t = _targets[i];
 				if (t.Done) continue;
-				if (Filled(t)) { t.Done = true; _targets[i] = t; PlacedCount++; continue; }
-				if (!Reach.CanPlace(p, t.Wx, t.Wy)) continue;
+				if (Filled(t)) { t.Done = true; _targets[i] = t; PlacedCount++; _pendingFrames = 0; continue; }
+				var held = p.inventory[t.Slot];
+				int re = held == null || held.IsAir || held.type != t.ItemType ? PlaceAction.FindSlotById(t.ItemType) : t.Slot;
+				if (re < 0 || !Reach.CanPlace(p, t.Wx, t.Wy, p.inventory[re]) || Occupied(p.inventory[re], t.Wx, t.Wy, p.direction)) continue;
 				pending = true;
 
 				if (!swungThisFrame && p.itemTime == 0)
 				{
 					// t.Slot 是 Arm 分的热键位,但中途别的动作可能把料挪走了。按【物品类型】认,
 					// 不认下标。认错下标 = 拿着别的东西挥一下,料没少但也没放上。
-					var held = p.inventory[t.Slot];
-					if (held == null || held.IsAir || held.type != t.ItemType)
+					if (re != t.Slot)
 					{
-						int re = PlaceAction.FindSlotById(t.ItemType);
-						if (re < 0) { DiagLog.Write($"[walkplace] 物品{t.ItemType} 没了,({t.Wx},{t.Wy}) 放不了"); continue; }
+						if (p.itemAnimation > 0) continue;
 						if (re > 9) { var sw = p.inventory[t.Slot]; p.inventory[t.Slot] = p.inventory[re]; p.inventory[re] = sw; }
 						else { t.Slot = re; _targets[i] = t; }
 						DiagLog.Write($"[walkplace] 物品{t.ItemType} 槽位漂了,重新定位到 {t.Slot}");

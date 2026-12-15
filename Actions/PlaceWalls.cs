@@ -19,11 +19,13 @@ namespace TerraBlind
 		{
 		    public bool _running;
 		    public int _slot = -1;
+		    public int _itemType;
 		    public int _wallType = -1;
 		    public readonly List<(int wx, int wy)> _cells = new();
 		    public int _i;
 		    public int _placed;
 		    public int _cellFrames;
+		    public string Outcome = "idle";
 		    public string Reason = "";
 		}
 
@@ -41,7 +43,7 @@ namespace TerraBlind
 		private const int MaxCellFrames = 240; // per-cell bound: can't reach even by jumping → give up on it
 
 		public static bool IsRunning => _running;
-		public static string Outcome = "idle"; // idle running done no_item incomplete
+		public static ref string Outcome => ref BotState.Outcome;
 		public static ref string Reason => ref BotState.Reason;
 		public static int Placed => _placed;
 
@@ -55,6 +57,7 @@ namespace TerraBlind
 			var it = p.inventory[_slot];
 			_wallType = (it != null && !it.IsAir) ? it.createWall : -1;
 			if (_wallType < 0) { why = "not_a_wall"; Outcome = "no_item"; Reason = itemName; return false; }
+			BotState._itemType = it.type;
 
 			_cells.Clear(); _cells.AddRange(cells);
 			_i = 0; _placed = 0; _cellFrames = 0;
@@ -97,16 +100,26 @@ namespace TerraBlind
 			// already carries our wall (we placed it, or spread from an earlier cell) → count and advance in order.
 			if (WallHere(wx, wy)) { _placed++; _i++; _cellFrames = 0; return; }
 
-			_cellFrames++;
-			if (_cellFrames > MaxCellFrames)
+			var material = p.inventory[_slot];
+			if (material.IsAir || material.type != BotState._itemType)
+			{
+				if (p.itemTime > 0 || p.itemAnimation > 0) return;
+				int slot = PlaceAction.HomeSlot(PlaceAction.FindSlotById(BotState._itemType));
+				if (slot < 0) { Reason = "wall_material_unavailable"; Outcome = "no_item"; _running = false; return; }
+				_slot = slot;
+				material = p.inventory[_slot];
+			}
+			bool canReachColumn = p.velocity.X != 0 || Reach.CanPlace(p, wx, (int)(p.Center.Y / 16f), material);
+			if (!InBounds(wx, wy) || !canReachColumn || ++_cellFrames > MaxCellFrames)
 			{
 				// couldn't get this cell walled even with jumping, skip it (report incomplete at the end) rather than
 				// hang. Strict order is preserved: we only move on after genuinely failing this one.
-				DiagLog.Write($"[walls] skip cell {_i} ({wx},{wy}) — unreachable");
+				Reason = !InBounds(wx, wy) ? "out_of_bounds" : !canReachColumn ? "out_of_reach_x" : "wall_not_placed";
+				DiagLog.Write($"[walls] skip cell {_i} ({wx},{wy}) — {Reason}");
 				_i++; _cellFrames = 0; return;
 			}
 
-			bool inReach = Reach.CanPlace(p, wx, wy);
+			bool inReach = Reach.CanPlace(p, wx, wy, material);
 			if (!inReach)
 			{
 				// too high to reach standing (short furniture / top row) → hop for it. controlDown never, that would
