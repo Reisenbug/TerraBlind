@@ -135,8 +135,7 @@ public sealed class ScriptLibrary
                 if(!m||Math.sign(m.motion.dx)!==direction)continue;
                 const id='move_'+i;
                 options[id]=m;
-                criteria[id]=m.name+' '+m.usage+' '+JSON.stringify(m.motion)
-                  +(m.latest?' Last replay (different conditions possible): '+JSON.stringify(m.latest):'');
+                criteria[id]=m.name+' '+m.usage+' '+JSON.stringify(m.motion);
               }
               if(!Object.keys(options).length){walking=null;return;}
               const radius=8;

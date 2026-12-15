@@ -650,6 +650,9 @@ static class ControlTests
                             if (tick == 1 && change != "parked")
                             {
                                 var projection = args["state"]["horizontal_estimate"]["comparison"]["move_0"]["demonstration"];
+                                if (change == "land")
+                                    Check(!args["questions"]["movement"]["criteria"]["move_0"].ToString().Contains("\"dx\":357"),
+                                        "terrain-specific replay leaked into the movement option");
                                 Check(projection["if_repeat_hold"]["samples"].GetValue<int>() == 2
                                     && projection["if_repeat_hold"]["ticks"].GetValue<int>() == 4
                                     && projection["if_repeat_hold"]["move"].GetValue<int>() == (change == "sprint" ? 12 : 382),
