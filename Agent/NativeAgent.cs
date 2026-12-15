@@ -895,7 +895,7 @@ public class NativeAgent : ModSystem
         foreach (var offer in race.Offers) OfferAmount(offer.Stack);
         for (int i = 1; i <= maximum && amounts.Count < 64; i++) OfferAmount(i);
         questions["quantity"] = new JsonObject { ["type"] = "choice", ["criteria"] = amounts,
-            ["instructions"] = "How many units does the sender ask to receive? Select the exact number, never round or substitute another. Ignore current holdings and how many should remain. " + HandoffTiming };
+            ["instructions"] = "Extract only the number of units the sender requests, including numbers written in words and polite questions. Ignore item identity, ordinal positions, current holdings and how many should remain. Timing and authorization are checked separately. Choose unknown if no exact amount is requested or offered." };
     }
 
     async Task VerifyHandoff(InstructionRace race, string message, JsonObject result, DecisionBackend backend, CancellationToken token)
