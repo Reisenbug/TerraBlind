@@ -877,7 +877,11 @@ public class NativeAgent : ModSystem
             ["type"] = "choice", ["criteria"] = slots,
             ["instructions"] = "Identify the carried item requested by name from the bot, translating between languages. Resolve corrections using pending_delivery, delivery_updates_oldest_first or earlier_unresolved_messages. Prefer a matching stack with sufficient stock. Otherwise choose none."
         };
-        int maximum = race.Offers.Max(o => o.Stack);
+        questions["quantity"] = QuantityQuestion(race, message, race.Offers.Max(o => o.Stack));
+    }
+
+    static JsonObject QuantityQuestion(InstructionRace race, string message, int maximum)
+    {
         var amounts = new JsonObject { ["unknown"] = "No exact matching quantity offered" };
         void OfferAmount(int n)
         {
@@ -894,17 +898,28 @@ public class NativeAgent : ModSystem
         if (race.PriorDelivery != null) OfferAmount(race.PriorDelivery.Quantity);
         foreach (var offer in race.Offers) OfferAmount(offer.Stack);
         for (int i = 1; i <= maximum && amounts.Count < 64; i++) OfferAmount(i);
-        questions["quantity"] = new JsonObject { ["type"] = "choice", ["criteria"] = amounts,
+        return new JsonObject { ["type"] = "choice", ["criteria"] = amounts,
             ["instructions"] = "Extract only the number of units the sender requests, including numbers written in words and polite questions. Ignore item identity, ordinal positions, current holdings and how many should remain. Timing and authorization are checked separately. Choose unknown if no exact amount is requested or offered." };
     }
 
     async Task VerifyHandoff(InstructionRace race, string message, JsonObject result, DecisionBackend backend, CancellationToken token)
     {
         string Answer(string key) => result["answers"]?[key]?["choice"]?.ToString();
-        if (!int.TryParse(Answer("quantity"), out int count) || count < 1) return;
-        var selected = int.TryParse(Answer("report_position"), out int position)
-            ? race.Offers.FirstOrDefault(o => o.Type == race.LootReport[position - 1].Type && count <= o.Stack)
-            : race.Offers.FirstOrDefault(o => Answer("item") == "slot_" + o.Slot && count <= o.Stack);
+        var matches = int.TryParse(Answer("report_position"), out int position)
+            ? race.Offers.Where(o => o.Type == race.LootReport[position - 1].Type).ToArray()
+            : race.Offers.Where(o => Answer("item") == "slot_" + o.Slot).ToArray();
+        if (matches.Length == 0) return;
+        if (!int.TryParse(Answer("quantity"), out int count))
+        {
+            var clarification = await ScriptDecision.Judge(_http, backend, new JsonObject
+            {
+                ["state"] = new JsonObject { ["message"] = message, ["requested_item"] = matches[0].Label,
+                    ["last_bot_loot_report"] = ReportFacts(race), ["pending_delivery"] = DeliveryFacts(race.PriorDelivery) },
+                ["questions"] = new JsonObject { ["quantity"] = QuantityQuestion(race, message, matches.Max(o => o.Stack)) }
+            }, token);
+            if (!int.TryParse(clarification["answers"]?["quantity"]?["choice"]?.ToString(), out count)) return;
+        }
+        var selected = matches.FirstOrDefault(o => count > 0 && count <= o.Stack);
         if (selected == null) return;
         var prior = race.PriorDelivery;
         bool quantityEdit = prior != null && prior.Gift == selected && prior.Quantity != count;
