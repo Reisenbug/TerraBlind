@@ -907,36 +907,57 @@ public class NativeAgent : ModSystem
             ["instructions"] = "Use equal_share for an explicit equal division of the carried stock. Otherwise extract the latest requested unit count, including numbers in words. Ignore ordinal positions and amounts to retain. Choose unknown when unclear." };
     }
 
-    async Task<string> CheckDeliveryEdit(InstructionRace race, DecisionBackend backend, CancellationToken token)
+    async Task<(string Item, string Quantity)> CheckDelivery(InstructionRace race, DecisionBackend backend, CancellationToken token)
     {
+        if (race.Offers is not { Length: > 0 }) return default;
         var prior = race.PriorDelivery;
-        if (prior == null) return null;
-        var current = race.Offers.FirstOrDefault(o => ReferenceEquals(o.Source, prior.Gift.Source)
-            && o.Type == prior.Gift.Type && o.Prefix == prior.Gift.Prefix);
-        if (current == null) return null;
-        var question = QuantityQuestion(race, race.DeliveryMessages, current.Stack);
-        question["instructions"] = "Independently check if the updates authorize a revised delivery of the SAME item to the human. "
-            + "Read updates in order. A replacement count alone refers to the pending item. Select the new total to GIVE, ignoring amounts retained. "
-            + "Use equal_share only for an explicit even division of the carried stock. Choose unknown for a different item, no edit, unclear or unauthorized. " + HandoffTiming;
+        var questions = new JsonObject();
+        var state = new JsonObject();
+        Offer current = null;
+        if (prior == null)
+        {
+            if (race.EarlierMessages is { Count: > 0 }) return default;
+            state["message"] = race.SupplyMessage;
+            AddHandoffQuestions(race, questions, race.SupplyMessage);
+            questions.Remove("report_position");
+            questions["item"]["instructions"] = "Which item does the human explicitly ask the bot to GIVE them now, by name? "
+                + "Choose none for offers to the bot, questions about stock, negation, ambiguous references or no authorized transfer. " + HandoffTiming;
+            questions["quantity"]["instructions"] = "How many units does the human authorize the bot to hand over? "
+                + "Ignore amounts retained. Use equal_share only for explicitly dividing the carried supply evenly. "
+                + "Choose unknown for no transfer, conditions other than meeting, or unclear amounts.";
+        }
+        else
+        {
+            current = race.Offers.FirstOrDefault(o => ReferenceEquals(o.Source, prior.Gift.Source)
+                && o.Type == prior.Gift.Type && o.Prefix == prior.Gift.Prefix);
+            if (current == null) return default;
+            state["pending_delivery"] = DeliveryFacts(prior);
+            state["available_now"] = current.Stack;
+            state["updates_oldest_first"] = race.DeliveryMessages;
+            var question = QuantityQuestion(race, race.DeliveryMessages, current.Stack);
+            question["instructions"] = "Independently check if the updates authorize a revised delivery of the SAME item to the human. "
+                + "Read updates in order. A replacement count alone refers to the pending item. Select the new total to GIVE, ignoring amounts retained. "
+                + "Use equal_share only for an explicit even division of the carried stock. Choose unknown for a different item, no edit, unclear or unauthorized. " + HandoffTiming;
+            questions["authorized_edit"] = question;
+        }
         try
         {
             var check = await ScriptDecision.Judge(_http, backend, new JsonObject
             {
-                ["state"] = new JsonObject { ["pending_delivery"] = DeliveryFacts(prior), ["available_now"] = current.Stack,
-                    ["updates_oldest_first"] = race.DeliveryMessages },
-                ["questions"] = new JsonObject { ["authorized_edit"] = question }
+                ["state"] = state, ["questions"] = questions
             }, token);
-            return check["answers"]?["authorized_edit"]?["choice"]?.ToString();
+            string Answer(string key) => check["answers"]?[key]?["choice"]?.ToString();
+            return current == null ? (Answer("item"), Answer("quantity")) : ("slot_" + current.Slot, Answer("authorized_edit"));
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { return null; }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { return default; }
         catch (Exception error) when (error is HttpRequestException or ArgumentException or InvalidOperationException or System.Text.Json.JsonException or IOException)
         {
-            DiagLog.Write($"[teammate-handoff] edit_check={error.GetType().Name}");
-            return null;
+            DiagLog.Write($"[teammate-handoff] delivery_check={error.GetType().Name}");
+            return default;
         }
     }
 
-    async Task VerifyHandoff(InstructionRace race, string message, JsonObject result, string authorizedEdit, DecisionBackend backend, CancellationToken token)
+    async Task VerifyHandoff(InstructionRace race, string message, JsonObject result, (string Item, string Quantity) authorized, DecisionBackend backend, CancellationToken token)
     {
         string Answer(string key) => result["answers"]?[key]?["choice"]?.ToString();
         var matches = int.TryParse(Answer("report_position"), out int position)
@@ -967,11 +988,12 @@ public class NativeAgent : ModSystem
         var prior = race.PriorDelivery;
         bool quantityEdit = prior != null && ReferenceEquals(prior.Gift.Source, selected.Source)
             && prior.Gift.Type == selected.Type && prior.Gift.Prefix == selected.Prefix && prior.Quantity != count;
-        if (quantityEdit && authorizedEdit == quantity && Answer("delivery") == "revise" && position == 0)
+        if (position == 0 && authorized.Item == "slot_" + selected.Slot && authorized.Quantity == quantity
+            && (prior == null || quantityEdit && Answer("delivery") == "revise"))
         {
             race.Selected = selected with { EqualShare = split };
             race.Quantity = count;
-            DiagLog.Write($"[teammate-handoff] parallel_edit={quantity} count={count}");
+            DiagLog.Write($"[teammate-handoff] parallel_order={quantity} revised={quantityEdit} count={count}");
             return;
         }
         var verification = await ScriptDecision.Judge(_http, backend, new JsonObject
@@ -1208,10 +1230,8 @@ public class NativeAgent : ModSystem
             {
                 ["state"] = facts, ["questions"] = questions
             }, deadline.Token);
-            var editCheck = CheckDeliveryEdit(race, backend, deadline.Token);
+            var deliveryCheck = CheckDelivery(race, backend, deadline.Token);
             var result = await reaction;
-            if (race.PriorDelivery != null && result["answers"]?["delivery"]?["choice"]?.ToString() != "revise")
-                deadline.Cancel();
             choice = result["answers"]?["reaction"]?["choice"]?.ToString();
             static bool Supplies(string action) => action is "give_to_sender" or "update_collection" or "keep_supplies";
             if (result["answers"]?["continuity"]?["choice"]?.ToString() is { } compatibleChoice
@@ -1241,7 +1261,8 @@ public class NativeAgent : ModSystem
                 choice = edit == "revise" ? "give_to_sender" : "keep_supplies";
                 DiagLog.Write($"[teammate-handoff] unresolved={race.EarlierMessages.Count} edit={edit}");
             }
-            if (choice == "give_to_sender") await VerifyHandoff(race, race.DeliveryMessages ?? text, result, await editCheck, backend, deadline.Token);
+            if (choice == "give_to_sender") await VerifyHandoff(race, race.DeliveryMessages ?? text, result, await deliveryCheck, backend, deadline.Token);
+            else if (!deliveryCheck.IsCompleted) deadline.Cancel();
             if (choice == "explore_local_descent_then_agent")
                 race.NextApproach = result["answers"]?["after_descent"]?["choice"]?.ToString();
             if (choice != null && race.Moves.TryGetValue(choice, out var selected))

@@ -3972,6 +3972,23 @@ public sealed class ControlTrial : ModSystem
                         Check(!InReach(), "already in reach");
                         return true;
                     });
+                    int witnessed = 0;
+                    bool MeasureTransfer(Func<Player, Player, int, int, bool> original, Player sender, Player recipient, int slot, int amount)
+                    {
+                        if (sender != a || recipient != human || sender.inventory[slot].type != giftType)
+                            return original(sender, recipient, slot, amount);
+                        bool reachable = InReach();
+                        bool sent = original(sender, recipient, slot, amount);
+                        if (sent)
+                        {
+                            Console.WriteLine($"GIFT transfer tick={Main.GameUpdateCount} gap={Vector2.Distance(a.Center,human.Center)} reachable={reachable} count={amount}");
+                            if (reachable) witnessed += amount;
+                        }
+                        return sent;
+                    }
+                    using var transferHook = new MonoMod.RuntimeDetour.Hook(typeof(NativeAgent).GetMethod("HandOver",
+                        System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic),
+                        (Func<Func<Player, Player, int, int, bool>, Player, Player, int, int, bool>)MeasureTransfer);
                     await SendNatural(Environment.GetEnvironmentVariable("TB_FOLLOW_MESSAGE") ?? "给我六根火把，剩下的你留着。继续跟我走。");
                     bool rearrange = Environment.GetEnvironmentVariable("TB_GIFT_MOVE_STACK") == "1";
                     if (Environment.GetEnvironmentVariable("TB_GIFT_FOLLOWUP") is { Length: > 0 } giftFollowup)
@@ -4011,7 +4028,7 @@ public sealed class ControlTrial : ModSystem
                         if (await OnMain(() =>
                         {
                             int sent = initial.sender - Stock(a), received = Stock(human) - initial.receiver;
-                            Check(received == 0 || InReach(), "handoff outside reach");
+                            Check(received == witnessed, $"handoff outside reach or unobserved received={received} witnessed={witnessed}");
                             Check(sent <= expected && received <= expected && Stock(b) == initial.other, $"wrong transfer sent={sent} received={received}");
                             if (rearrange && InReach() && received == 0 && timer.Elapsed.TotalSeconds > 12)
                                 throw new Exception("moved stack not delivered after meeting");
