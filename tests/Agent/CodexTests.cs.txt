@@ -33,6 +33,15 @@ static class CodexTests
                 && checkServer.AccountReadsWithoutRefresh == 1 && checkServer.Threads == 0 && checkServer.Stopped,
                 "backend check did not limit itself to local login status");
         }
+        var provider = new Server { LoggedIn = false, RequiresOpenaiAuth = false };
+        using (var custom = new CodexAgent((_, _) => provider.Connect()))
+        {
+            await custom.RunAsync("work", "mock", "/tmp", "", "game", Tools,
+                (_, _, _) => Task.FromResult("{}"), _ => { }, default);
+            Check(provider.ThreadArgs["model"] == null && provider.ThreadArgs["serviceTier"] == null
+                && provider.ThreadArgs["config"]["features.fast_mode"] == null && provider.Efforts.Single() == null
+                && provider.ToolResponses.Count > 0, "custom provider lost CLI defaults or failed to use a game tool");
+        }
         using (var unavailable = new CodexAgent((_, _) => throw new System.ComponentModel.Win32Exception()))
             Check((await unavailable.CheckLogin("mock", "/tmp", false, default)).Contains("installation and path"),
                 "backend check did not explain an unavailable CLI");
@@ -183,7 +192,7 @@ static class CodexTests
                 native.PostUpdateEverything(); await Task.Delay(5);
             }
             Check(AgentChat.Messages.Last() == "完成了" && hosted.ToolResponses.Count == 1, "NativeAgent did not use Codex game tools");
-            Check(hosted.ThreadArgs["model"].ToString() == "gpt-6-luna", "game Agent did not select Luna when model was unset");
+            Check(!hosted.ThreadArgs.ContainsKey("model"), "game Agent overrode the CLI model when the field was blank");
             native.OnWorldUnload();
             Check(hosted.Stopped, "world unload did not dispose Codex process");
         }
@@ -1529,6 +1538,7 @@ static class CodexTests
         string compactTurn;
         public Action AfterCompaction;
         int _turn;
+        public bool RequiresOpenaiAuth = true;
         public bool Stopped, LoggedIn = true, FailTurn, EmitCompaction, HoldFinalReply, RejectSteer, RejectIdleInterrupt;
         public int AccountReadsWithoutRefresh;
         public string ToolName = "get_state";
@@ -1582,7 +1592,8 @@ static class CodexTests
             else if (method == "account/read")
             {
                 if (message["params"]?["refreshToken"]?.GetValue<bool>() == false) AccountReadsWithoutRefresh++;
-                Reply(message["id"], new JsonObject { ["account"] = LoggedIn ? new JsonObject { ["type"] = "chatgpt" } : null });
+                Reply(message["id"], new JsonObject { ["requiresOpenaiAuth"] = RequiresOpenaiAuth,
+                    ["account"] = LoggedIn ? new JsonObject { ["type"] = "chatgpt" } : null });
             }
             else if (method == "config/read") Reply(message["id"], JsonNode.Parse("{\"config\":{\"mcp_servers\":{\"unrelated\":{}}}}").AsObject());
             else if (method == "thread/start")
@@ -1611,7 +1622,7 @@ static class CodexTests
             else if (method == "thread/goal/get") Reply(message["id"], new JsonObject { ["goal"] = Goal?.DeepClone() });
             else if (method == "turn/start")
             {
-                Efforts.Add(message["params"]["effort"].ToString());
+                Efforts.Add(message["params"]["effort"]?.ToString());
                 string input = message["params"]["input"][0]["text"].ToString();
                 Inputs.Add(input);
                 _turn++;

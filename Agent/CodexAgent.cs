@@ -292,8 +292,11 @@ public sealed class CodexAgent : IDisposable
         {
             using var rpc = _connect(executable, cwd);
             started = true;
-            bool loggedIn = await ReadAccount(rpc, deadline.Token).ConfigureAwait(false);
-            return loggedIn
+            var auth = await ReadAccount(rpc, deadline.Token).ConfigureAwait(false);
+            if (auth == Auth.Provider)
+                return chinese ? "Codex 已启动，当前服务无需 OpenAI 登录。尚未测试模型请求。"
+                    : "Codex started. This provider requires no OpenAI login. Model access has not been tested.";
+            return auth == Auth.SignedIn
                 ? (chinese ? "Codex 启动成功，账号已登录。" : "Codex started. You are signed in.")
                 : (chinese ? "Codex 尚未登录。请运行 codex login。" : "Codex is signed out. Run codex login.");
         }
@@ -308,7 +311,10 @@ public sealed class CodexAgent : IDisposable
         }
     }
 
-    static async Task<bool> ReadAccount(CodexConnection rpc, CancellationToken token)
+    enum Auth { SignedOut, SignedIn, Provider }
+    Auth _auth;
+
+    static async Task<Auth> ReadAccount(CodexConnection rpc, CancellationToken token)
     {
         await rpc.Request("initialize", new JsonObject
         {
@@ -317,7 +323,8 @@ public sealed class CodexAgent : IDisposable
         }, token).ConfigureAwait(false);
         await rpc.Send(new JsonObject { ["method"] = "initialized" }, token).ConfigureAwait(false);
         var account = await rpc.Request("account/read", new JsonObject { ["refreshToken"] = false }, token).ConfigureAwait(false);
-        return account["account"] != null;
+        if (account["requiresOpenaiAuth"]?.GetValue<bool>() == false) return Auth.Provider;
+        return account["account"] != null ? Auth.SignedIn : Auth.SignedOut;
     }
 
     public static string ResolveExecutable(string configured)
@@ -468,11 +475,12 @@ public sealed class CodexAgent : IDisposable
         deadline.CancelAfter(TimeSpan.FromSeconds(30));
         try
         {
-            if (!await ReadAccount(_rpc, deadline.Token)) throw new InvalidOperationException("Codex 尚未登录，请在终端执行 codex login。");
+            _auth = await ReadAccount(_rpc, deadline.Token);
+            if (_auth == Auth.SignedOut) throw new InvalidOperationException("Codex 尚未登录，请在终端执行 codex login。");
             var config = await _rpc.Request("config/read", new JsonObject { ["includeLayers"] = false }, deadline.Token);
             var overrides = new JsonObject();
             overrides["features.goals"] = false;
-            overrides["features.fast_mode"] = true;
+            if (_auth == Auth.SignedIn) overrides["features.fast_mode"] = true;
             if (config["config"]?["mcp_servers"] is JsonObject servers)
                 foreach (var server in servers) overrides[$"mcp_servers.{server.Key}.enabled"] = false;
             var dynamicTools = new JsonArray();
@@ -495,12 +503,13 @@ public sealed class CodexAgent : IDisposable
             var args = new JsonObject
             {
                 ["cwd"] = cwd, ["ephemeral"] = !managedGoal && checkpoint == null, ["environments"] = new JsonArray(),
-                ["approvalPolicy"] = "never", ["sandbox"] = "read-only", ["serviceTier"] = "fast", ["baseInstructions"] = system,
+                ["approvalPolicy"] = "never", ["sandbox"] = "read-only", ["baseInstructions"] = system,
                 ["developerInstructions"] = "这是 Terraria 游戏会话。只用宿主提供的游戏工具完成任务，通过 ask 向玩家提问。允许通过 script_program 编写和修改游戏行为 JavaScript，通过 run_script 执行；遵守宿主提供的脚本接口和当前任务授权。不要修改模组源码、直接读写文件或使用终端。"
                     + "外层Codex exec与游戏run_script是两个执行环境：外层只有注册的tools函数，get_state/game_api/run_script返回JSON字符串。例：const s=JSON.parse(await tools.get_state({})); text(s.player.hp); 不要把字符串当对象。"
                     + "game_api列出的其余函数仅能在run_script代码里用tool(name,args)调用；不能写tools.inspect_terrain等未注册函数。游戏脚本内的tool已经返回解析后的对象，无需JSON.parse。",
                 ["dynamicTools"] = dynamicTools, ["config"] = overrides
             };
+            if (_auth == Auth.SignedIn) args["serviceTier"] = "fast";
             if (!string.IsNullOrWhiteSpace(model)) args["model"] = model;
             if (MeasureGoal)
                 DiagLog.Write("[agent-measure-setup] " + new JsonObject
@@ -606,11 +615,13 @@ public sealed class CodexAgent : IDisposable
                 input += GoalNotice();
             }
             if (MeasureGoal) DiagLog.Write("[agent-measure-input] " + JsonValue.Create(input).ToJsonString());
-            var started = await _rpc.Request("turn/start", new JsonObject
+            var turnArgs = new JsonObject
             {
-                ["threadId"] = _thread, ["effort"] = goalOptions == null ? "low" : "medium",
+                ["threadId"] = _thread,
                 ["input"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = input })
-            }, token);
+            };
+            if (_auth == Auth.SignedIn) turnArgs["effort"] = goalOptions == null ? "low" : "medium";
+            var started = await _rpc.Request("turn/start", turnArgs, token);
             turn = started["turn"]?["id"]?.GetValue<string>() ?? throw new IOException("Codex 没有返回执行编号。");
             _activeTurn = turn;
             if (receive != null) verification = ObserveVerification();

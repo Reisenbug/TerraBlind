@@ -2683,7 +2683,6 @@ public class NativeAgent : ModSystem
         }
         string codexPath = Config.I.AgentCodexPath;
         string codexModel = Config.I.AgentCodexModel?.Trim();
-        if (string.IsNullOrEmpty(codexModel)) codexModel = "gpt-6-luna";
         string cwd = System.IO.Path.Combine(Main.SavePath, "TerraBlindAgent");
         var goalOptions = _goalOptions?.DeepClone() as JsonObject;
         if (!useCodex) CloseCodex();

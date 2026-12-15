@@ -58,8 +58,8 @@ namespace TerraBlind
 		[DefaultValue("")]
 		public string AgentCodexPath = "";
 
-		[DefaultValue("gpt-6.2-sol")]
-		public string AgentCodexModel = "gpt-6.2-sol";
+		[DefaultValue("")]
+		public string AgentCodexModel = "";
 
 		[DefaultValue("")]
 		public string AgentApiKey = "";

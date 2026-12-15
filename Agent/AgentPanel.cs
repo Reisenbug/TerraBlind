@@ -304,7 +304,7 @@ public sealed class AgentPanel : ModSystem
             apiCheckButton.Height.Set(21, 0);
             apiCheckButton.SetPadding(0);
             apiCheckButton.OnMouseOver += (_, _) => Main.instance.MouseText(Config.I.AgentUseCodex
-                ? T("Checks that Codex starts and is signed in.", "检查 Codex 能否启动及是否已登录。")
+                ? T("Checks Codex startup and the provider's login requirements.", "检查 Codex 能否启动，以及当前服务是否需要登录。")
                 : T("Sends one test request to the selected API.", "向当前 API 发送一次测试请求。"));
             var copyInfo = Button(window, T("Copy info", "复制信息"), 264, 26, 89, CopySupportInfo);
             copyInfo.Height.Set(21, 0);
