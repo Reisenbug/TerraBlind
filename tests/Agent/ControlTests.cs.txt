@@ -354,7 +354,8 @@ static class ControlTests
                 && ledge["closest_launch_terrain"]["trip"]["travel_px"]["dx"].GetValue<int>() == -72
                 && ledge["closest_launch_terrain"]["trip"]["total_ticks"].GetValue<int>() == 40
                 && ledge["closest_launch_terrain"]["trip"]["finish"]["gap_forward_px"].GetValue<int>() == -35
-                && ledge["nearest_finish"]["leader_forward_px"].GetValue<int>() == -127
+                && ledge["closest_launch_terrain"]["trip"]["finish"]["leader_forward_px"].GetValue<int>() == -127
+                && ledge["nearest_move"]["dx"].GetValue<int>() == -290 && ledge["nearest_finish"] == null
                 && ledge["closest_launch_terrain"]["trip"]["approach"].GetValue<double>() == 2
                 && ledge["closest_launch_terrain"]["trip"]["gap_after_px"].GetValue<int>() == 188,
                 "terrain rows shifted when matching seven visible columns against eight");
