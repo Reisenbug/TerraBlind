@@ -4439,6 +4439,43 @@ public sealed class ControlTrial : ModSystem
                 Check(rise > 16 && advance > 16, "missing jump or directional travel");
                 return calls;
             }
+            if (Environment.GetEnvironmentVariable("TB_PLAYER_LESSON") == "1")
+            {
+                await OnMain(() => { human.armor[3].SetDefaults(a.armor[3].type); return true; });
+                await DelayFrames(20);
+                var origin = await OnMain(() => human.Center);
+                bool dashed = false;
+                try
+                {
+                    int i = 0;
+                    await OnMain(() =>
+                    {
+                        sampleLearnedMotion = () =>
+                        {
+                            hostedKeys = i++ switch
+                            {
+                                1 => Array.Empty<string>(),
+                                >= 4 and < 17 => new[] { "Right", "Jump" },
+                                >= 35 => Array.Empty<string>(),
+                                _ => new[] { "Right" }
+                            };
+                            dashed |= human.dashDelay < 0;
+                        };
+                        return true;
+                    });
+                    await DelayFrames(40);
+                }
+                finally { await OnMain(() => { sampleLearnedMotion = null; hostedKeys = Array.Empty<string>(); return true; }); }
+                await DelayFrames(70);
+                await OnMain(() =>
+                {
+                    var read = typeof(AgentTools).GetMethod("TeammateDemonstrationState",
+                        System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+                    Console.WriteLine($"TEACHER dashed={dashed} travel={human.Center-origin} demo={((JsonObject)read.Invoke(null, null)).ToJsonString()}");
+                    Check(dashed && human.Center.X > origin.X && !human.dead, "player demonstration failed");
+                    return true;
+                });
+            }
             var learned = await Perform(a, 1, Environment.GetEnvironmentVariable("TB_TEACH_MESSAGE")
                 ?? "教你一个动作，叫晚风。朝指定方向边跑边跳一次，落地停下。现在向右来一次晚风。");
             Check(learned.Any(c => c.Returned > 0), "no learned skill returned");
