@@ -883,7 +883,7 @@ namespace TerraBlind
                         if (!WorldGen.InWorld(x, ccy + 1, 1)) { blocked = true; blockAt = x; break; }
                         if (!Predicates.IsGround(x, ccy + 1))
                         {
-                            if (Predicates.IsLava(x, ccy + 1) || AgentTools.Control.ForbiddenAt(ControlBehavior.Placement, x, ccy + 1)
+                            if (PlaceSpot.Blocks(x, ccy + 1) || Predicates.IsLava(x, ccy + 1) || AgentTools.Control.ForbiddenAt(ControlBehavior.Placement, x, ccy + 1)
                                 || ctx.Hazards != null && !NavigationHazards.EditSafe(ctx.Hazards, x, ccy + 1))
                             { blocked = true; blockAt = x; break; }
                             lay++; layCells.Add((x, ccy + 1));
@@ -2147,8 +2147,7 @@ namespace TerraBlind
         {
             if (wx < 0 || wy < 0 || wx >= Main.maxTilesX || wy >= Main.maxTilesY) return false;
             if (PhysicsSimulator.PreviewPlatform(wx, wy)) return false;
-            var t = Main.tile[wx, wy];
-            if (t.HasTile && !Main.tileCut[t.TileType]) return false;
+            if (PlaceSpot.Blocks(wx, wy)) return false;
             if (Predicates.IsLava(wx, wy)) return false;
             return MazeWand.PlatformAnchor(wx, wy)
                 || PhysicsSimulator.PreviewPlatform(wx - 1, wy) || PhysicsSimulator.PreviewPlatform(wx + 1, wy)
@@ -2168,7 +2167,7 @@ namespace TerraBlind
             if (baseCol == int.MinValue) return null;          // no supported foot column, nothing to extend from
             int placeCx = baseCol + dir, placeCy = footRow;
             int scy = footRow - 1;                              // standing (head) row above the support
-            if (PathPlanner.IsBlockPublic(placeCx, placeCy)) return null;       // already solid there
+            if (!CanPlaceReal(placeCx, placeCy)) return null;
             if (PathPlanner.IsBlockPublic(placeCx, scy)) return null;          // walk target (head) blocked
             DiagLog.Write($"[bridge-dbg] dir={dir} px={cur.Px:0.#} footCols[{lcol}..{rcol}] baseCol={baseCol} placeCx={placeCx} placeCy={placeCy}");
 
@@ -3359,7 +3358,7 @@ namespace TerraBlind
                 int span = Math.Abs(st.TargetCx - first) + 1;
                 int slot = NavCoordinator.FindPlatformSlot(p);
                 string it = slot >= 0 ? p.inventory[slot].type.ToString() : "94";
-                if (!BridgeBuilder.Start(it, direction > 0 ? "right" : "left", span, first, row, out string bw, exactSegment: !PreciseMode))
+                if (!BridgeBuilder.Start(it, direction > 0 ? "right" : "left", span, first, row, out string bw, exactSegment: !PreciseMode, acceptFooting: true))
                     DiagLog.Write($"[ss-bridge] 起不来 span={span} → {bw}");
                 else
                     DiagLog.Write($"[ss-bridge] 铺{span}格 {ccx}→{st.TargetCx} 脚下行{ActExecutor.OriginCy(p) + 1}");
@@ -5226,8 +5225,7 @@ namespace TerraBlind
             if (!WorldGen.InWorld(x, y, 1)) reason = "out_of_bounds";
             else
             {
-                var tile = Main.tile[x, y];
-                if (tile.HasTile && !Main.tileCut[tile.TileType]) reason = "occupied";
+                if (PlaceSpot.Blocks(x, y)) reason = "occupied";
                 else if (!MazeWand.PlatformAnchor(x, y)) reason = "no_anchor";
                 else
                 {

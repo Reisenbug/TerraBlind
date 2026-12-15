@@ -322,7 +322,7 @@ namespace TerraBlind
 			if (_placeType >= 0 && PlatformPlacementBlocker(p.inventory[slot], req.TargetWx, req.TargetWy) is string blockage)
 			{
 				Outcome = "not_placed"; Reason = blockage; _active = null;
-				DiagLog.Write($"[item_use] refused platform at ({req.TargetWx},{req.TargetWy}) before swing: {blockage}");
+				DiagLog.Write($"[item_use] refused placement at ({req.TargetWx},{req.TargetWy}) before swing: {blockage}");
 				return;
 			}
 			float worldX = req.TargetWx * 16f + 8f;
@@ -370,10 +370,17 @@ namespace TerraBlind
 		internal static string PlatformPlacementBlocker(Item item, int x, int y)
 		{
 			int type = item.createTile;
-			if (type < 0 || type >= TileID.Count || !TileID.Sets.Platforms[type]
-				|| TileObjectData.CustomPlace(type, item.placeStyle)) return null;
+			if (type < 0 || type >= Main.tileSolid.Length || TileObjectData.CustomPlace(type, item.placeStyle)) return null;
+			bool platform = TileID.Sets.Platforms[type];
+			if (!platform && (!Main.tileSolid[type] || Main.tileFrameImportant[type])) return null;
 			if (!WorldGen.InWorld(x, y, 1)) return "out_of_bounds";
 			var target = Main.tile[x, y];
+			if (target.HasTile && target.TileType == type) return null;
+			if (PlaceSpot.Blocks(x, y))
+				return Main.LocalPlayer.TileReplacementEnabled && Main.LocalPlayer.GetBestPickaxe() != null
+					&& WorldGen.WouldTileReplacementWork((ushort)type, x, y) && WorldGen.IsTileReplacable(x, y)
+					? null : "occupied";
+			if (!platform) return null;
 			if (!target.HasTile && Main.tileSolid[type] && !Collision.EmptyTile(x, y, ignoreTiles: true))
 				return "actor_overlap";
 			if (target.HasTile || MazeWand.PlatformAnchor(x, y)) return null;

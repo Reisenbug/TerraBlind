@@ -139,7 +139,7 @@ namespace TerraBlind
 		{
 			why = default;
 			if (!Predicates.InBounds(wx, wy)) { why = new Blocker(BlockKind.Hopeless, wx, wy, "越界"); return false; }
-			if (Main.tile[wx, wy].HasTile)
+			if (Blocks(wx, wy))
 			{ why = new Blocker(BlockKind.Terrain, wx, wy, "格子被占"); return false; }
 			// 方块和平台都要贴着东西才放得住。没锚点就造一个
 			if (!MazeWand.PlatformAnchor(wx, wy))

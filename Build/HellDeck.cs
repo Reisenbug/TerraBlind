@@ -26,7 +26,7 @@ namespace TerraBlind
 		    public int _frames;
 		    public int _cellFrames;
 		    public bool _running;
-		    public int _skips;
+		    public bool AwaitingPlacement;
 		    public string Outcome = "idle";
 		    public string Reason = "";
 		    public int Placed;
@@ -43,8 +43,6 @@ namespace TerraBlind
 		private static ref bool _running => ref BotState._running;
 
 		private const int MaxCellFrames = 240;
-		private const int MaxSkips = 4;
-		private static ref int _skips => ref BotState._skips;
 
 		public static bool IsRunning => _running;
 		public static ref string Outcome => ref BotState.Outcome;
@@ -83,7 +81,7 @@ namespace TerraBlind
 			if (Main.LocalPlayer == null) { why = "no_player"; return false; }
 			_item = itemName;
 			_plan = Expand(line);
-			_idx = 0; _frames = 0; _cellFrames = 0; Placed = 0; _skips = 0;
+			_idx = 0; _frames = 0; _cellFrames = 0; Placed = 0; BotState.AwaitingPlacement = false;
 			_running = true; Outcome = "running"; Reason = "";
 			int have = 0;
 			foreach (var c in _plan) if (Predicates.IsSolid(c.X, c.Y)) have++;
@@ -106,6 +104,18 @@ namespace TerraBlind
 			// 这里【不】开物块替换:替换会把已有的方块也换掉,白费料。桥面要的是"方块留着、别的挖掉"。
 			if (p.TileReplacementEnabled) p.builderAccStatus[10] = 1;
 
+			if (BotState.AwaitingPlacement)
+			{
+				if (PlaceAction.IsRunning) return;
+				BotState.AwaitingPlacement = false;
+				var target = _plan[_idx];
+				if (IsDeckBlock(target.X, target.Y)) Placed++;
+				else if (PlaceAction.Reason is not ("actor_overlap" or "out_of_reach"))
+				{
+					Fail($"({target.X},{target.Y}) {PlaceAction.Outcome} {PlaceAction.Reason}");
+					return;
+				}
+			}
 			// 已经是【方块】的当已铺好跳过。平台不算。平台 tileSolid 也是 true,
 			// 拿 IsSolid 判会把平台当成铺好的留在桥面上,而平台停不住雷管。
 			while (_idx < _plan.Count && IsDeckBlock(_plan[_idx].X, _plan[_idx].Y))
@@ -118,21 +128,10 @@ namespace TerraBlind
 			}
 
 			var cell = _plan[_idx];
-			// 岩浆格放不进去(vanilla 只挡空格子),跳过它继续往前。卡在这儿等没有意义
 			if (Predicates.IsLava(cell.X, cell.Y))
-			{
-				DiagLog.Write($"[helldeck] ({cell.X},{cell.Y})是岩浆,跳过");
-				_idx++; _cellFrames = 0; return;
-			}
-
-			// 跳过会在桥面上留洞,雷管从那儿掉下去。连着跳几格就说明有系统性原因,别闷头跳完 170 格
+			{ Fail($"({cell.X},{cell.Y}) lava_risk"); return; }
 			if (++_cellFrames > MaxCellFrames)
-			{
-				DiagLog.Write($"[helldeck] ({cell.X},{cell.Y})铺不上,跳过 已铺{Placed} 连跳{_skips + 1}");
-				_idx++; _cellFrames = 0;
-				if (++_skips >= MaxSkips) { Fail($"连着{_skips}格铺不上,停在({cell.X},{cell.Y})"); }
-				return;
-			}
+			{ Fail($"({cell.X},{cell.Y}) timeout"); return; }
 
 			// 够不着就先走过去:BridgeBuilder 那套"手够不着就挪脚"这里同样需要
 			if (!Reach.CanPlace(p, cell.X, cell.Y))
@@ -169,9 +168,9 @@ namespace TerraBlind
 			if (_cellFrames % 90 == 1)
 				DiagLog.Write($"[helldeck] 铺({cell.X},{cell.Y}){(cell.Anchor ? "锚" : "")} f={_cellFrames} " +
 					$"人{bl}..{br}脚{fy} 那格={(Predicates.IsSolid(cell.X, cell.Y) ? "实心" : "空")} 进度{_idx}/{_plan.Count}");
-			if (!PlaceAction.IsRunning)
-				PlaceAction.Start(_item, cell.X, cell.Y, 1, 0, 0, true, out _);
-			if (Predicates.IsSolid(cell.X, cell.Y)) { Placed++; _idx++; _cellFrames = 0; _skips = 0; }
+			if (PlaceAction.IsRunning || ItemUseCoordinator.IsActive) return;
+			BotState.AwaitingPlacement = PlaceAction.Start(_item, cell.X, cell.Y, 1, 0, 0, true, out string why);
+			if (!BotState.AwaitingPlacement) Fail($"({cell.X},{cell.Y}) {why}");
 		}
 
 		static void Fail(string reason)

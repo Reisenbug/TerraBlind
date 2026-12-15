@@ -26,6 +26,7 @@ namespace TerraBlind
 		    public int _phaseFrames;
 		    public bool _tapped;
 		    public string Outcome = "idle";
+		    public (int x, int y)? Pending;
 		    public string Reason = "";
 		}
 
@@ -62,6 +63,7 @@ namespace TerraBlind
 			_slot = PlaceAction.HomeInHotbar(itemName);
 			if (_slot < 0) { why = "no_item"; Outcome = "no_item"; Reason = itemName; return false; }
 			_item = itemName;
+			BotState.Pending = null;
 			_targetWy = targetWy;
 			_placed = 0; _frames = 0; _phaseFrames = 0; _tapped = false;
 			_col = int.MinValue; _platY = int.MinValue;
@@ -85,6 +87,21 @@ namespace TerraBlind
 			if (!Predicates.InBounds(x, y)) return false;
 			var t = Main.tile[x, y];
 			return Predicates.IsPlatform(x, y);
+		}
+
+		static void Place(int x, int y)
+		{
+			if (PlaceAction.IsRunning) return;
+			if (BotState.Pending == (x, y) && PlaceAction.Outcome == "blocked" &&
+				PlaceAction.Reason is "occupied" or "no_anchor" or "rejected" or "rejected_no_anchor_hint")
+			{
+				BotState.Pending = null;
+				Stuck(new Blocker(BlockKind.Terrain, x, y, PlaceAction.Reason), $"({x},{y}) {PlaceAction.Reason}");
+				return;
+			}
+			if (PlaceAction.Start(_item, x, y, 1, 0, 0, true, out string why))
+				BotState.Pending = (x, y);
+			else Done("blocked", why);
 		}
 
 		public static void Tick()
@@ -148,21 +165,7 @@ namespace TerraBlind
 					}
 					// 脚下全是砖(从主道下来就是这样)→ 直接【物块替换】成平台:对着那格用平台就换掉了。
 					// 挖掉再放会有一帧没落脚点,替换没有这个空窗,人原地就站到平台上。
-					if (plat == int.MinValue)
-					{
-						if (!PlaceAction.IsRunning)
-						{
-							PlaceAction.Start(_item, bl, feetY + 1, 1, 0, 0, true, out _);
-							DiagLog.Write($"[platdown] 脚下全砖 → 替换({bl},{feetY + 1})成平台");
-						}
-						return;
-					}
-					// 旁边那列有砖挡着沉不下去。一样替换掉,不用绕路走位
-					if (!PlaceAction.IsRunning)
-					{
-						PlaceAction.Start(_item, brick, feetY + 1, 1, 0, 0, true, out _);
-						DiagLog.Write($"[platdown] 砖{brick}挡着 → 替换成平台");
-					}
+					Place(brick == int.MinValue ? bl : brick, feetY + 1);
 					return;
 
 				// 放置:往那块平台的下面一格放。下面是砖就靠物块替换换掉。厚砖层这样一格一格啃,
@@ -187,8 +190,7 @@ namespace TerraBlind
 					// 直接放弃,整条流程为一格岩浆判死。报 NoFooting 让它改用方块/pillar
 					if (!Predicates.IsSolid(need, _platY + 1) && Predicates.IsLava(need, _platY + 1))
 					{ Stuck(new Blocker(BlockKind.NoFooting, need, _platY + 1, "岩浆上留不住平台"), $"下面是岩浆 ({need},{_platY + 1})"); return; }
-					if (!PlaceAction.IsRunning)
-						PlaceAction.Start(_item, need, _platY + 1, 1, 0, 0, true, out _);
+					Place(need, _platY + 1);
 					return;
 
 				// 下移:按【一下】S。按住的话人会一路穿到底。之前掉 12 格就是这么来的。

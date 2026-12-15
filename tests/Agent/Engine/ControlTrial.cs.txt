@@ -466,6 +466,9 @@ public sealed class ControlTrial : ModSystem
             finished = true;
             if (HostedProjectileProbe.Enabled || Environment.GetEnvironmentVariable("TB_HOSTED_FOLLOW_DEFENSE") == "1"
                 || Environment.GetEnvironmentVariable("TB_HOSTED_FAST_RECOVERY") == "1"
+                || Environment.GetEnvironmentVariable("TB_BRIDGE_REPLAY") == "1"
+                || Environment.GetEnvironmentVariable("TB_HOUSE_REENTRY") == "1"
+                || Environment.GetEnvironmentVariable("TB_BRIDGE_CLEARANCE_CHECK") == "1"
                 || hostedBotCheck
                 || HostedRailCheck || HostedScaleCheck || ActionHistoryCheck || StaleNavPlacementCheck)
                 Main.instance.Exit();
@@ -627,6 +630,133 @@ public sealed class ControlTrial : ModSystem
         if (Environment.GetEnvironmentVariable("TB_CURSOR_INPUT_CHECK") == "1")
         {
             await CheckCursorInput();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("TB_HOUSE_REENTRY") == "1")
+        {
+            const int x = 2818, y = 283;
+            await OnMain(() =>
+            {
+                Halt.All();
+                PathVisSystem.Enabled = PathVisSystem.ShowPlanner = true;
+                var p = Main.LocalPlayer;
+                p.AddBuff(BuffID.Shine, 36000);
+                p.inventory[3] = new Item(ItemID.Wood, 500);
+                p.inventory[4] = new Item(ItemID.WoodPlatform, 80);
+                p.inventory[5] = new Item(ItemID.Torch, 10);
+                p.inventory[6] = new Item(ItemID.WoodWall, 100);
+                p.inventory[7] = new Item(ItemID.WorkBench);
+                p.inventory[8] = new Item(ItemID.WoodenChair);
+                p.inventory[9] = new Item(ItemID.WoodenTable);
+                p.Teleport(new Vector2(x * 16 + 8 - p.width / 2, y * 16 - p.height));
+                p.velocity = Vector2.Zero;
+                Check(HouseBuilder.Start(1, 1, x, y, out string why), why);
+                return true;
+            });
+            bool resumed = false;
+            for (int i = 0; i < 1000; i++)
+            {
+                await DelayFrames(2);
+                if (await OnMain(() =>
+                {
+                    bool frame = Enumerable.Range(1, HouseBuilder.RoomWidth).All(dx =>
+                        Main.tile[x+dx,y].HasTile && Main.tile[x+dx,y].TileType == TileID.WoodBlock &&
+                        Main.tile[x+dx-1,y-HouseBuilder.PillarH].HasTile && Main.tile[x+dx-1,y-HouseBuilder.PillarH].TileType == TileID.Platforms);
+                    if (resumed) Check(frame, "reentry dismantled the existing frame");
+                    if (frame && !resumed && !BridgeBuilder.IsRunning)
+                    {
+                        Console.WriteLine("HOUSE_RESUME " + HouseBuilder.StatusJson());
+                        HouseBuilder.Stop();
+                        Check(HouseBuilder.Start(1, 1, x, y, out string why), why);
+                        resumed = true;
+                    }
+                    return !HouseBuilder.IsRunning;
+                })) break;
+            }
+            await OnMain(() =>
+            {
+                Console.WriteLine($"HOUSE_RESULT resumed={resumed} {HouseBuilder.StatusJson()}");
+                Check(resumed && HouseBuilder.Outcome == "done", "house reentry failed");
+                return true;
+            });
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("TB_BRIDGE_REPLAY") == "1")
+        {
+            const int row = 283, obstacle = 2828;
+            var tick = await OnMain(() =>
+            {
+                Halt.All();
+                PathVisSystem.Enabled = PathVisSystem.ShowPlanner = true;
+                var p = Main.LocalPlayer;
+                p.AddBuff(BuffID.Shine, 36000);
+                p.inventory[4] = new Item(ItemID.WoodPlatform, 80);
+                p.inventory[5] = new Item(ItemID.CopperAxe);
+                p.Teleport(new Vector2(2815 * 16 + 8 - p.width / 2, row * 16 - p.height));
+                p.velocity = Vector2.Zero;
+                Console.WriteLine("BRIDGE_ROW " + string.Join(" ", Enumerable.Range(2815, 16).Select(x =>
+                    $"{x}={(Main.tile[x,row].HasTile ? Main.tile[x,row].TileType : -1)}")));
+                Check(BridgeBuilder.Start(ItemID.WoodPlatform.ToString(), "right", 12, 2819, row, out string why), why);
+                return Main.GameUpdateCount;
+            });
+            bool attemptedBlockedCell = false;
+            for (int i = 0; i < 400 && await OnMain(() =>
+            {
+                if (BridgeBuilder.NextWx == obstacle && ItemUseCoordinator.IsActive) attemptedBlockedCell = true;
+                return BridgeBuilder.IsRunning;
+            }); i++) await DelayFrames(1);
+            await OnMain(() =>
+            {
+                var p = Main.LocalPlayer;
+                Console.WriteLine($"BRIDGE_REPLAY ticks={Main.GameUpdateCount-tick} shine={p.HasBuff(BuffID.Shine)} prediction={PathVisSystem.ShowPlanner} result={BridgeBuilder.StatusJson()}");
+                Check(!attemptedBlockedCell && !PathPlanner.CanPlacePlatformAt(obstacle, row) && BridgeBuilder.NextWx == obstacle &&
+                    BridgeBuilder.Reason == "occupied" && Main.tile[obstacle,row].HasTile &&
+                    Enumerable.Range(2819, 9).All(x => Main.tile[x,row].HasTile && Main.tile[x,row].TileType == TileID.Platforms), "bridge prefix or blocker changed");
+                return true;
+            });
+            var bridge = await Call("build_bridge", new JsonObject { ["from_x"] = 2819, ["to_x"] = 2830,
+                ["y"] = row, ["item_type"] = (int)ItemID.WoodPlatform, ["clear_tile_types"] = new JsonArray((int)TileID.Trees) });
+            Console.WriteLine("BRIDGE_RESUMED " + bridge.ToJsonString());
+            Check(bridge["outcome"]?.ToString() == "done" && bridge["cleared"]?[0]?["x"]?.GetValue<int>() == obstacle &&
+                await OnMain(() => Enumerable.Range(2819, 12).All(x => Main.tile[x,row].HasTile &&
+                    Main.tile[x,row].TileType == TileID.Platforms)), "incomplete bridge after authorized clearing");
+            await OnMain(() =>
+            {
+                var p = Main.LocalPlayer;
+                p.inventory[2] = new Item(ItemID.CopperPickaxe);
+                p.builderAccStatus[10] = 0;
+                p.Teleport(new Vector2(2817 * 16 - p.width / 2, row * 16 - p.height));
+                p.velocity = Vector2.Zero;
+                Check(PlaceAction.Start(ItemID.WoodPlatform.ToString(), 2817, row, 1, 0, 0, true, out var why), why);
+                return true;
+            });
+            await DelayFrames(5);
+            var descent = await OnMain(() =>
+            {
+                var p = Main.LocalPlayer;
+                Check(PlaceAction.Outcome == "blocked" && PlaceAction.Reason == "occupied",
+                    "tree support should reject replacement before input");
+                var site = (from x in Enumerable.Range(Main.spawnTileX - 80, 160)
+                            from y in Enumerable.Range(Main.spawnTileY - 40, 100)
+                            where Enumerable.Range(x, 2).All(c =>
+                                Enumerable.Range(y-3, 3).All(r => !PlaceSpot.Blocks(c,r) && Main.tile[c,r].LiquidAmount == 0)
+                                && Enumerable.Range(y, 2).All(r => Predicates.IsWall(c,r) && DigTable.CostFrames(c,r) < DigTable.Unmineable))
+                            select (x,y)).First();
+                p.Teleport(new Vector2((site.x + 1) * 16 - p.width / 2, site.y * 16 - p.height));
+                p.velocity = Vector2.Zero;
+                Console.WriteLine($"DESCENT site={site}");
+                Check(PlatformDown.Start(ItemID.WoodPlatform.ToString(), site.y, out string why), why);
+                return site;
+            });
+            for (int i = 0; i < 360 && await OnMain(() => PlatformDown.IsRunning); i++) await DelayFrames(1);
+            await OnMain(() =>
+            {
+                int feet = ActExecutor.OriginCy(Main.LocalPlayer);
+                Console.WriteLine($"BRIDGE_DOWN {PlatformDown.Outcome} feet={feet} reason={PlatformDown.Reason}");
+                Check(PlatformDown.Outcome == "done" && feet == descent.y && Predicates.IsPlatform(descent.x, descent.y + 1),
+                    "downward platform replacement failed");
+                return true;
+            });
             return;
         }
         if (Environment.GetEnvironmentVariable("TB_BRIDGE_CLEARANCE_CHECK") == "1")

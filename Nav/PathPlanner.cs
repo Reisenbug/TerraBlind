@@ -214,42 +214,14 @@ namespace TerraBlind
         }
 
         public static bool CanPlacePlatformAt(int wx, int wy)
-        {
-            if (wx < 0 || wy < 0 || wx >= Main.maxTilesX || wy >= Main.maxTilesY) return false;
-            var t = Main.tile[wx, wy];
-            if (t != null && t.HasTile && !Main.tileCut[t.TileType]) return false;
-            for (int dx = -1; dx <= 1; dx++)
-                for (int dy = -1; dy <= 1; dy++)
-                {
-                    int nx = wx + dx, ny = wy + dy;
-                    if (nx < 0 || ny < 0 || nx >= Main.maxTilesX || ny >= Main.maxTilesY) continue;
-                    var nb = Main.tile[nx, ny];
-                    if (nb == null) continue;
-                    if (nb.HasTile) return true;
-                    if (nb.WallType > 0) return true;
-                }
-            return false;
-        }
+            => !PlaceSpot.Blocks(wx, wy) && MazeWand.AnchorFor(wx, wy);
 
         // CanPlacePlatformAt with simulated already-placed tiles
         private static bool CanPlacePlatformAtWith(int wx, int wy, HashSet<(int, int)> placed)
         {
-            if (wx < 0 || wy < 0 || wx >= Main.maxTilesX || wy >= Main.maxTilesY) return false;
-            var t = Main.tile[wx, wy];
-            if (t != null && t.HasTile && !Main.tileCut[t.TileType]) return false;
-            if (placed.Contains((wx, wy))) return false; // already placed here
-            for (int dx = -1; dx <= 1; dx++)
-                for (int dy = -1; dy <= 1; dy++)
-                {
-                    int nx = wx + dx, ny = wy + dy;
-                    if (placed.Contains((nx, ny))) return true; // neighbor is a placed tile
-                    if (nx < 0 || ny < 0 || nx >= Main.maxTilesX || ny >= Main.maxTilesY) continue;
-                    var nb = Main.tile[nx, ny];
-                    if (nb == null) continue;
-                    if (nb.HasTile) return true;
-                    if (nb.WallType > 0) return true;
-                }
-            return false;
+            if (placed.Contains((wx, wy)) || PlaceSpot.Blocks(wx, wy) || Predicates.IsLava(wx, wy)) return false;
+            return MazeWand.PlatformAnchor(wx, wy) || placed.Contains((wx - 1, wy)) || placed.Contains((wx + 1, wy))
+                || placed.Contains((wx, wy - 1)) || placed.Contains((wx, wy + 1));
         }
 
         private static bool Solid(int wx, int wy) => IsBlock(wx, wy);

@@ -30,6 +30,8 @@ namespace TerraBlind
 		    public readonly List<Cell> _queue = new();
 		    public int _qi;
 		    public int _slot = -1;
+		    public int ItemType;
+		    public int TileType;
 		    public string _itemName = "";
 		    public bool _running;
 		    public readonly List<Res> _cells = new();
@@ -180,13 +182,15 @@ namespace TerraBlind
 			var p = Main.LocalPlayer;
 			if (p == null) { why = "no_player"; return false; }
 
-			_slot = HomeInHotbar(itemName);   // home once in the hotbar; every cell in a run uses that stable slot
+			_slot = HomeInHotbar(itemName);
 			if (_slot < 0)
 			{
 				why = "no_item"; Outcome = "no_item"; Reason = itemName;
 				return false;
 			}
 
+			BotState.ItemType = p.inventory[_slot].type;
+			BotState.TileType = p.inventory[_slot].createTile;
 			int ox = absolute ? 0 : ActExecutor.OriginCx(p);
 			int oy = absolute ? 0 : ActExecutor.OriginCy(p);
 			_queue.Clear();
@@ -218,7 +222,7 @@ namespace TerraBlind
 			// Only skip when the cell ALREADY holds the very tile this item makes, that is genuinely nothing to do.
 			// Anything else in the cell (grass, vines, decorations) does not stop a placement, and refusing to swing
 			// at it would skip a placement the game allows. Swing, then let the map say what happened.
-			int wantTile = WantTileType();
+			int wantTile = BotState.TileType;
 			if (InBounds(c.Wx, c.Wy) && Main.tile[c.Wx, c.Wy].HasTile
 				&& wantTile >= 0 && Main.tile[c.Wx, c.Wy].TileType == wantTile)
 			{
@@ -227,17 +231,22 @@ namespace TerraBlind
 				NextCell();
 				return;
 			}
+			var held = Main.LocalPlayer.inventory[_slot];
+			if (held.IsAir || held.type != BotState.ItemType)
+			{
+				_slot = HomeSlot(FindSlotById(BotState.ItemType));
+				if (_slot < 0)
+				{
+					_stopWx = c.Wx; _stopWy = c.Wy; _stopInReach = false;
+					Outcome = Reason = "no_item";
+					Record(c.Wx, c.Wy, Reason, -1);
+					_failedCount++;
+					_running = false;
+					return;
+				}
+			}
 			ItemUseCoordinator.Start(new ItemUseRequest
 			{ TargetWx = c.Wx, TargetWy = c.Wy, Slot = _slot, DurationTicks = 0, Strict = false });
-		}
-
-		// the tile type the held item creates, what "placed" must mean for this run.
-		private static int WantTileType()
-		{
-			var p = Main.LocalPlayer;
-			if (p == null || _slot < 0 || _slot >= p.inventory.Length) return -1;
-			var it = p.inventory[_slot];
-			return (it != null && !it.IsAir) ? it.createTile : -1;
 		}
 
 		private static void Record(int wx, int wy, string what, int type)

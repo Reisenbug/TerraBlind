@@ -7160,7 +7160,7 @@ public static partial class AgentTools
                 return new JsonObject { ["error"] = "house_site_has_no_construction_footing", ["x"] = x, ["y"] = y };
             int footing = y + ladder;
             if (AtSite(footing)) return null;
-            if (!HouseBuilder.PrepareTorches(Int(args, "rooms", 4), out string why))
+            if (!HouseBuilder.PrepareSiteTorches(x, y, Int(args, "dir", 1), Int(args, "rooms", 4), out string why))
                 return new JsonObject { ["accepted"] = false, ["reason"] = why };
             return new JsonObject { ["x"] = outside, ["y"] = footing, ["mode"] = "stand" };
         }, token);

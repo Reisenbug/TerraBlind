@@ -1009,6 +1009,7 @@ namespace TerraBlind
     public static class HouseBuilder
     {
         public static bool TestHasTorches = true;
+        public static bool PrepareSiteTorches(int x, int y, int dir, int rooms, out string why) => PrepareTorches(rooms, out why);
         public static bool PrepareTorches(int rooms, out string why)
         {
             why = TestHasTorches ? "" : $"missing_torches: have 0, need {rooms}";

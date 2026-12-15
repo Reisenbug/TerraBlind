@@ -32,6 +32,7 @@ namespace TerraBlind
 		    public int _slot = -1;
 		    public int _tileType;
 		    public bool _exactSegment;
+		    public bool AcceptFooting;
 		    public int _dir = 1;
 		    public int _want;
 		    public int _placed;
@@ -106,7 +107,7 @@ namespace TerraBlind
 
 		// startWx/startWy: 从哪一格开始铺。传了就照着铺,人自己走过去够。铺哪儿是调用方定的,
 		// 不该跟着身体停在哪儿走。不传(int.MinValue)才退回"从我站的地方往外铺"。
-		public static bool Start(string itemName, string dir, int n, int startWx, int startWy, out string why, bool exactSegment = false)
+		public static bool Start(string itemName, string dir, int n, int startWx, int startWy, out string why, bool exactSegment = false, bool acceptFooting = false)
 		{
 			why = "";
 			var p = Main.LocalPlayer;
@@ -136,6 +137,7 @@ namespace TerraBlind
 			_want = n < 1 ? 1 : n; _placed = 0; _already = 0;
 			_tileType = p.inventory[_slot].createTile;
 			_exactSegment = exactSegment;
+			BotState.AcceptFooting = acceptFooting;
 			_swingIssued = false;
 			Outcome = "running"; Reason = "";
 			_ph = Ph.Lay;
@@ -240,7 +242,7 @@ namespace TerraBlind
 				Finish("blocked");
 				return;
 			}
-			if (handReady && _exactSegment && (Predicates.IsGround(_targetWx, _rowWy) || PlaceSpot.Blocks(_targetWx, _rowWy)))
+			if (handReady && (PlaceSpot.Blocks(_targetWx, _rowWy) || _exactSegment && Predicates.IsGround(_targetWx, _rowWy)))
 			{
 				Reason = "occupied";
 				Finish("blocked");
@@ -376,7 +378,8 @@ namespace TerraBlind
 		{
 			if (!InBounds(x, y)) return false;
 			var t = Main.tile[x, y];
-			return t.HasUnactuatedTile && t.TileType == _tileType;
+			return t.HasUnactuatedTile && (t.TileType == _tileType || BotState.AcceptFooting &&
+				Predicates.IsGround(x, y) && !TerrainInspection.BurnsOnContact(Main.LocalPlayer, x, y) && !Predicates.IsLava(x, y));
 		}
 
 		private static bool InBounds(int x, int y) => x >= 0 && y >= 0 && x < Main.maxTilesX && y < Main.maxTilesY;
