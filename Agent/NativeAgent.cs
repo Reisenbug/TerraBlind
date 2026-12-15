@@ -53,6 +53,7 @@ public class NativeAgent : ModSystem
         public readonly Dictionary<string, JsonNode> Moves = new();
         public Player Recipient;
         public Delivery PriorDelivery;
+        public string DeliveryMessages;
         public bool PreserveDelivery;
         public Offer[] Offers;
         public Offer Selected;
@@ -528,10 +529,21 @@ public class NativeAgent : ModSystem
                         .Select(i => OfferAt(player, i)).ToArray();
                     if (decision.Offers.Length > 0)
                     {
+                        if (priorDelivery == null && self.instructionDecisions.TryGetValue(player, out var pending)
+                            && pending.Count > 0 && pending[^1].PriorDelivery is { } previous)
+                        {
+                            var superseded = pending[^1];
+                            priorDelivery = previous;
+                            decision.DeliveryMessages = superseded.DeliveryMessages + "\n";
+                            pending.RemoveAt(pending.Count - 1);
+                            if (superseded.Ready == null) superseded.Request.Cancel();
+                        }
                         if (priorDelivery?.Recipient == decision.Recipient)
                         {
                             decision.PriorDelivery = priorDelivery;
+                            decision.DeliveryMessages += text;
                             facts["pending_delivery"] = DeliveryFacts(priorDelivery);
+                            facts["delivery_updates_oldest_first"] = decision.DeliveryMessages;
                         }
                         facts["bot_bag"] = string.Join(", ", decision.Offers.Select(o => $"{o.Stack} × {o.Label}"));
                         choices["give_to_sender"] = "Give the human a requested quantity from bot_bag while continuing to follow. The human may tell the bot to keep the remainder. Exclude gathering new items or offers to the bot. " + HandoffTiming;
@@ -991,11 +1003,11 @@ public class NativeAgent : ModSystem
                 questions["delivery"] = new JsonObject
                 {
                     ["type"] = "choice",
-                    ["instructions"] = "What does the latest message do to the pending delivery from the bot to the human?",
+                    ["instructions"] = "Apply delivery_updates_oldest_first to pending_delivery in order. A new quantity alone changes the amount of the same item. The latest correction overrides earlier quantities. Unrelated chat does not undo a cancellation or edit. What is the final effect relative to the original order?",
                     ["criteria"] = new JsonObject
                     {
                         ["retain"] = "Unrelated conversation, status question or compatible instruction. The existing delivery remains authorized without changes.",
-                        ["revise"] = "The human explicitly changes the requested item or quantity. Resolve references using pending_delivery.",
+                        ["revise"] = "The requested item or quantity changes, including a correction that gives only a new amount.",
                         ["withdraw"] = "Cancel, delay, add a condition, or otherwise make authorization unclear."
                     }
                 };
@@ -1038,7 +1050,7 @@ public class NativeAgent : ModSystem
                 else if (choice == "give_to_sender") choice = "keep_supplies";
                 DiagLog.Write($"[teammate-handoff] disposition={disposition} preserve={race.PreserveDelivery}");
             }
-            if (choice == "give_to_sender") await SelectHandoff(race, text, backend, deadline.Token);
+            if (choice == "give_to_sender") await SelectHandoff(race, race.DeliveryMessages ?? text, backend, deadline.Token);
             if (choice == "explore_local_descent_then_agent")
                 race.NextApproach = result["answers"]?["after_descent"]?["choice"]?.ToString();
             if (choice != null && race.Moves.TryGetValue(choice, out var selected))
