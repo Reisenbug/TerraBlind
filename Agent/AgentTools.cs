@@ -5581,6 +5581,7 @@ public static partial class AgentTools
                         return "{\"error\":\"cursor_changed_or_inventory_closed\"}";
                     bool measureMotion = AgentScript.CurrentReactions.Value?.MeasuringMotion == true;
                     var expectedLeader = AgentScript.CurrentReactions.Value?.MotionLeader;
+                    var pursuitDecisions = expectedLeader == null ? null : DecisionChannels;
                     JsonObject movementTerrain = null;
                     JsonObject movementLeader = null;
                     Microsoft.Xna.Framework.Vector2 movementStart = default;
@@ -5588,6 +5589,11 @@ public static partial class AgentTools
                     JsonObject DispatchAct()
                     {
                         var escape = LastContactEscape;
+                        if (pursuitDecisions != null && FollowingHuman && pursuitDecisions.ChoiceRevised("follow_motion", "movement"))
+                        {
+                            DiagLog.Write("[follow-launch-changed] newer movement choice");
+                            return new JsonObject { ["outcome"] = "input_yielded_to_primary", ["reason"] = "movement_choice_revised" };
+                        }
                         if (expectedLeader != null && FollowingHuman && FollowLaunchChanged(expectedLeader, Main.LocalPlayer, trailPlayer, trailRevision))
                         {
                             DiagLog.Write($"[follow-launch-changed] expected_input={expectedLeader["input_x"]} leader_velocity={trailPlayer?.velocity}");

@@ -13,6 +13,7 @@ static class ControlTests
     {
         ActorStateSurvivesParallelContinuations().GetAwaiter().GetResult();
         FollowSkillEvidence().GetAwaiter().GetResult();
+        CheckPendingChoice().GetAwaiter().GetResult();
         PassingLeader();
         LeaderRuns();
         TeammateHandoff();
@@ -282,6 +283,24 @@ static class ControlTests
             AgentTools.ResetTeammateTrail();
             Terraria.Main.GameUpdateCount = tick;
         }
+    }
+
+    static async Task CheckPendingChoice()
+    {
+        var channels = new ScriptDecisionChannels();
+        var args = JsonNode.Parse("""
+            {"channel":"follow_motion","context":"lead","interval_ms":100,"state":{},
+             "questions":{"movement":{"type":"choice","criteria":{"move":"jump","follow":"walk"}}}}
+            """).AsObject();
+        var revision = new TaskCompletionSource<JsonObject>();
+        channels.Poll(args, (_, _) => Task.FromResult(JsonNode.Parse("""{"answers":{"movement":{"choice":"move"}}}""").AsObject()));
+        await Task.Delay(110);
+        var first = channels.Poll(args, (_, _) => revision.Task);
+        Check(first["status"].ToString() == "ready" && !channels.ChoiceRevised("follow_motion","movement"), "blocked on an unresolved choice");
+        revision.SetResult(JsonNode.Parse("""{"answers":{"movement":{"choice":"follow"}}}""").AsObject());
+        Check(System.Threading.SpinWait.SpinUntil(() => channels.ChoiceRevised("follow_motion","movement"), 1000), "stale movement survived a changed choice");
+        Check(channels.Poll(args, (_, _) => revision.Task)["result"]["answers"]["movement"]["choice"].ToString() == "follow"
+            && !channels.ChoiceRevised("follow_motion","movement"), "dispatch check consumed the newer answer");
     }
 
     static void PassingLeader()

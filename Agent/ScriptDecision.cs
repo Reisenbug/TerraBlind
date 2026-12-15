@@ -168,6 +168,7 @@ public sealed class ScriptDecisionChannels
         public string Context;
         public JsonObject Questions;
         public long Started, AnswerStarted, CompletedAt, AnswerCompletedAt, Sequence;
+        public int MaxAgeMs;
         public CancellationTokenSource Lifetime = new();
         public Task<JsonObject> Pending;
         public JsonObject Input, Answer;
@@ -180,6 +181,19 @@ public sealed class ScriptDecisionChannels
     long completionVersion;
     Display latest;
     public long CompletionVersion => Interlocked.Read(ref completionVersion);
+    internal bool ChoiceRevised(string name, string question)
+    {
+        lock (gate)
+        {
+            if (!channels.TryGetValue(name, out var current) || current.Pending is not { IsCompletedSuccessfully: true } pending
+                || Stopwatch.GetElapsedTime(current.Started).TotalMilliseconds > current.MaxAgeMs) return false;
+            var prior = current.Answer?["result"]?["answers"]?[question]?["choice"]?.ToString();
+            var answer = pending.Result;
+            var next = answer?["answers"]?[question]?["choice"]?.ToString();
+            return prior != null && next != null && prior != next && answer["error"] == null
+                && current.Questions[question]?["criteria"]?[next] != null;
+        }
+    }
     internal Display Latest { get { lock (gate) return latest; } }
 
     internal void RecordExecution(string channel, long request, string outcome)
@@ -401,6 +415,7 @@ public sealed class ScriptDecisionChannels
                 current.Input = (JsonObject)request["state"].DeepClone();
                 current.Questions = (JsonObject)request["questions"].DeepClone();
                 current.Started = Stopwatch.GetTimestamp(); current.Sequence = ++sequence;
+                current.MaxAgeMs = maxAge;
                 var lifetime = current.Lifetime.Token;
                 current.CompletedAt = 0;
                 current.Pending = Task.Run(async () =>
