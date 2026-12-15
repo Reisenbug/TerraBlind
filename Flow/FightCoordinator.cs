@@ -692,6 +692,16 @@ namespace TerraBlind
             RememberAnimation(p, true);
         }
 
+        static float ContactTime(Player player, NPC enemy, int horizon)
+        {
+            var half = new Vector2((player.width + enemy.width) * .5f, (player.height + enemy.height) * .5f);
+            float time = TerrainInspection.RayEntry(enemy.Center - player.Center, enemy.velocity - player.velocity,
+                -half, half, horizon);
+            if (!float.IsFinite(time) || time == 0 || enemy.noTileCollide) return time;
+            return Collision.CanHitLine(enemy.position, enemy.width, enemy.height, player.position, player.width, player.height)
+                ? time : float.PositiveInfinity;
+        }
+
         private static NPC FindNearest(Player p, bool idle, out int weaponSlot, out bool delegatedBossInRange, bool closeOnly = false)
         {
             weaponSlot = -1;
@@ -708,6 +718,8 @@ namespace TerraBlind
             var attacker = damage?["attacker"];
             bool attackerOnly = ApproachingHellSite;
             bool defendingTeammate = idle && !attackerOnly && AgentTools.Actions.FollowingTeammate;
+            var leader = defendingTeammate ? AgentTools.DefenseLeader(p) : null;
+            float bestContact = float.PositiveInfinity;
             long age = (long)Main.GameUpdateCount - (damage?["tick"]?.GetValue<long>() ?? -1000);
             for (int i = 0; i < Main.maxNPCs; i++)
             {
@@ -737,10 +749,23 @@ namespace TerraBlind
                 int slot = CombatLoadout.Select(p, npc, allowPickaxeFallback: true,
                     allowAlternative: idle && recentAttacker && age <= 60 && attacker?["via"]?.ToString() == "contact");
                 if (slot < 0) continue;
-                int priority = recentAttacker ? 2 : defendingTeammate && AgentTools.RecentlyHitTeammate(p, npc)
-                    && CanHitTarget(p, p.inventory[slot], npc.Center, npc.width / 2f) ? 1 : 0;
-                if (priority > bestPriority || priority == bestPriority && dist < bestDist)
+                int priority = recentAttacker ? 3 : 0;
+                float contact = float.PositiveInfinity;
+                if (defendingTeammate && CanHitTarget(p, p.inventory[slot], npc.Center, npc.width / 2f))
                 {
+                    if (leader != null)
+                    {
+                        var weapon = p.inventory[slot];
+                        int horizon = CombinedHooks.TotalAnimationTime(weapon.useAnimation, p, weapon);
+                        contact = Math.Min(ContactTime(p, npc, horizon), ContactTime(leader, npc, horizon));
+                    }
+                    if (!recentAttacker)
+                        priority = float.IsFinite(contact) ? 2 : AgentTools.RecentlyHitTeammate(p, npc) ? 1 : 0;
+                }
+                if (priority > bestPriority || priority == bestPriority &&
+                    (contact < bestContact || contact == bestContact && dist < bestDist))
+                {
+                    bestContact = contact;
                     bestDist = dist;
                     best = npc;
                     bestPriority = priority;

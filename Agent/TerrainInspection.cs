@@ -102,7 +102,7 @@ public static class TerrainInspection
             : $"{cover["kind"]}:{cover["target"]}:{cover["cells"].ToJsonString()}";
     }
 
-    static float RayEntry(Vector2 start, Vector2 velocity, Vector2 low, Vector2 high, float until)
+    internal static float RayEntry(Vector2 start, Vector2 velocity, Vector2 low, Vector2 high, float until)
     {
         float enter = 0;
         return Clip(start.X, velocity.X, low.X, high.X, ref enter, ref until)

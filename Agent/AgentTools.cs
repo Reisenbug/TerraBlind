@@ -2792,6 +2792,9 @@ public static partial class AgentTools
             && attacker.CanBeChasedBy(bot);
     }
 
+    internal static Player DefenseLeader(Player bot) =>
+        trailPlayer != null && HostedBot.CanAssistHuman(bot, trailPlayer) ? trailPlayer : null;
+
     internal static bool RecentlyHitTeammate(Player bot, NPC npc)
     {
         foreach (var hit in teammateHits)
