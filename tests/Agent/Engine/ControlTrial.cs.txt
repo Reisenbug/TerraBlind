@@ -3821,12 +3821,14 @@ public sealed class ControlTrial : ModSystem
                     var follow = typeof(NativeAgent).GetMethod("IsFollowing",
                         System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
                     bool Tracking() => (bool)follow.Invoke(null, new object[] { a });
-                    int Torches(Player p) => p.inventory.Where(i => i.type == ItemID.Torch).Sum(i => i.stack);
+                    int giftType = int.Parse(Environment.GetEnvironmentVariable("TB_GIFT_TYPE") ?? ItemID.Torch.ToString());
+                    int giftStock = int.Parse(Environment.GetEnvironmentVariable("TB_GIFT_STOCK") ?? "37");
+                    int Stock(Player p) => p.inventory.Where(i => i.type == giftType).Sum(i => i.stack);
                     var initial = await OnMain(() =>
                     {
-                        a.inventory[Array.FindIndex(a.inventory, 10, 40, i => i.IsAir)] = new Item(ItemID.Torch, 37);
-                        Console.WriteLine($"GIFT start gap={Vector2.Distance(a.Center,human.Center)} shine={a.HasBuff(BuffID.Shine)} prediction={PathVisSystem.ShowPlanner}");
-                        return (sender: Torches(a), receiver: Torches(human), other: Torches(b));
+                        a.inventory[Array.FindIndex(a.inventory, 10, 40, i => i.IsAir)] = new Item(giftType, giftStock);
+                        Console.WriteLine($"GIFT start gap={Vector2.Distance(a.Center,human.Center)} shine={a.HasBuff(BuffID.Shine)} prediction={PathVisSystem.ShowPlanner} type={giftType} stock={Stock(a)}");
+                        return (sender: Stock(a), receiver: Stock(human), other: Stock(b));
                     });
                     bool distant = Environment.GetEnvironmentVariable("TB_GIFT_WALK") == "1";
                     bool InReach() => Reach.CanInteract(a, (int)(human.Center.X / 16), (int)(human.Bottom.Y / 16) - 1)
@@ -3907,9 +3909,9 @@ public sealed class ControlTrial : ModSystem
                     {
                         if (await OnMain(() =>
                         {
-                            int sent = initial.sender - Torches(a), received = Torches(human) - initial.receiver;
+                            int sent = initial.sender - Stock(a), received = Stock(human) - initial.receiver;
                             Check(received == 0 || InReach(), "handoff outside reach");
-                            Check(sent <= expected && received <= expected && Torches(b) == initial.other, $"wrong transfer sent={sent} received={received}");
+                            Check(sent <= expected && received <= expected && Stock(b) == initial.other, $"wrong transfer sent={sent} received={received}");
                             Check(timer.Elapsed.TotalSeconds < 35, $"handoff timed out sent={sent} received={received} follow={Tracking()} gap={Vector2.Distance(a.Center,human.Center)}");
                             return sent == expected && received == expected && Tracking() && (expected > 0 || timer.Elapsed.TotalSeconds >= 10);
                         })) break;
@@ -3921,9 +3923,9 @@ public sealed class ControlTrial : ModSystem
                         await DelayFrames(1);
                         await OnMain(() =>
                         {
-                            int sent = initial.sender - Torches(a), received = Torches(human) - initial.receiver;
-                            Check(Tracking() && sent == expected && received == expected && Torches(b) == initial.other,
-                                $"handoff changed tick={Main.GameUpdateCount} sent={sent} received={received} other={Torches(b)} follow={Tracking()} held={human.HeldItem.type}/{a.HeldItem.type} animation={human.itemAnimation}/{a.itemAnimation}");
+                            int sent = initial.sender - Stock(a), received = Stock(human) - initial.receiver;
+                            Check(Tracking() && sent == expected && received == expected && Stock(b) == initial.other,
+                                $"handoff changed tick={Main.GameUpdateCount} sent={sent} received={received} other={Stock(b)} follow={Tracking()} held={human.HeldItem.type}/{a.HeldItem.type} animation={human.itemAnimation}/{a.itemAnimation}");
                             return true;
                         });
                     }
