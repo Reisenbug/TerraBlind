@@ -56,6 +56,7 @@ public class NativeAgent : ModSystem
         public string DeliveryMessages;
         public string SupplyMessage;
         public JsonArray EarlierMessages;
+        public bool SupersedesSupplyRequest;
         public bool PreserveDelivery;
         public bool ReportWhileRevising;
         public Offer[] Offers;
@@ -396,12 +397,14 @@ public class NativeAgent : ModSystem
         return result;
     }
 
-    void CancelInstructionRace(Player player, bool preserveFollowup = false)
+    void CancelInstructionRace(Player player, bool preserveFollowup = false, InstructionRace replacement = null)
     {
         if (!instructionDecisions.Remove(player, out var races)) return;
         foreach (var race in races)
         {
             if (race.Ready == null) race.Request.Cancel();
+            if (replacement?.SupersedesSupplyRequest == true && race.Recipient == replacement.Recipient
+                && race.SupplyMessage != null) continue;
             if (preserveFollowup && race.BufferedFollowup != null && Session(player) is { HasLiveInstruction: true } session)
                 HostedBot.RunAsActor(player, () => session.QueuePlayerFollowup(race.BufferedFollowup));
         }
@@ -1026,6 +1029,18 @@ public class NativeAgent : ModSystem
                         ["withdraw"] = "Cancel, delay, add a condition, or otherwise make authorization unclear."
                     }
                 };
+            else if (race.EarlierMessages is { Count: > 0 })
+                questions["delivery"] = new JsonObject
+                {
+                    ["type"] = "choice",
+                    ["instructions"] = "Does message amend a request in earlier_unresolved_messages for the bot to give the human carried items? A correction can omit the item name.",
+                    ["criteria"] = new JsonObject
+                    {
+                        ["revise"] = "Change the item or quantity of that transfer and still give it to the human.",
+                        ["withdraw"] = "Cancel or postpone that transfer.",
+                        ["other"] = "No earlier transfer, independent request, question, or unclear reference."
+                    }
+                };
             if (race.Descent != null && race.Approaches.Count > 0)
             {
                 var next = new JsonObject { ["agent"] = "No suitable destination. Let the planner decide." };
@@ -1069,6 +1084,14 @@ public class NativeAgent : ModSystem
                 else if (choice == "give_to_sender") choice = "keep_supplies";
                 DiagLog.Write($"[teammate-handoff] disposition={disposition} preserve={race.PreserveDelivery}");
             }
+            else if (race.EarlierMessages is { Count: > 0 }
+                && result["answers"]?["delivery"]?["choice"]?.ToString() is string edit
+                && edit is "revise" or "withdraw")
+            {
+                race.SupersedesSupplyRequest = true;
+                choice = edit == "revise" ? "give_to_sender" : "keep_supplies";
+                DiagLog.Write($"[teammate-handoff] unresolved={race.EarlierMessages.Count} edit={edit}");
+            }
             if (choice == "give_to_sender") await SelectHandoff(race, race.DeliveryMessages ?? text, backend, deadline.Token);
             if (choice == "explore_local_descent_then_agent")
                 race.NextApproach = result["answers"]?["after_descent"]?["choice"]?.ToString();
@@ -1105,7 +1128,7 @@ public class NativeAgent : ModSystem
                 }
                 races.RemoveAt(races.Count - 1);
                 if (races.Count == 0) host.instructionDecisions.Remove(player);
-                else if (choice != "report_status") host.CancelInstructionRace(player, preserveFollowup: true);
+                else if (choice != "report_status") host.CancelInstructionRace(player, preserveFollowup: true, replacement: race);
                 HostedBot.RunAsActor(player, () => ApplyInstructionChoice(player, text, choices, race, choice, elapsed));
             };
             while (host.instructionDecisions.TryGetValue(player, out var active) && active[^1].Ready is { } apply)
