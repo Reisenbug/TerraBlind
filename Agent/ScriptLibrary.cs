@@ -96,17 +96,23 @@ public sealed class ScriptLibrary
                 return {move,follow,gain:Math.abs(follow)-Math.abs(move)};
               };
               const braking=t.vy===0&&t.input_x===0&&t.vx!==0;
-              const coasting=project(t.dx+t.vx*m.frames),stopped=project(t.dx);
-              const slide=frames=>t.observed_braking?.ticks<=frames?t.observed_braking.dx:0;
+              const coasting=project(t.dx+t.vx*m.frames);
+              const release=ticks=>{
+                const stop=t.observed_braking;
+                const fraction=stop?.ticks>0?Math.min(1,(m.frames-ticks)/stop.ticks):0;
+                const slide=fraction?Math.round(stop.dx*fraction*(2-fraction)):0;
+                return {...project(t.dx+t.vx*ticks+slide),slide_px:slide||undefined};
+              };
+              const stopped=release(0);
               const run=t.horizontal_run;
               const remaining=run?.past?.map(r=>r[1]-run.held_ticks).filter(n=>n>=0).sort((a,b)=>a-b);
               if(remaining?.length&&t.vx*t.input_x>0){
                 const mid=Math.floor(remaining.length/2);
                 const ticks=remaining.length%2?remaining[mid]:Math.round((remaining[mid-1]+remaining[mid])/2);
                 if(ticks<m.frames)return {frames:m.frames,now:coasting,if_stops:stopped,
-                  if_repeat_hold:{ticks,samples:remaining.length,slide_px:slide(m.frames-ticks),...project(t.dx+t.vx*ticks+slide(m.frames-ticks))}};
+                  if_repeat_hold:{ticks,samples:remaining.length,...release(ticks)}};
               }
-              return braking?{frames:m.frames,now:project(t.dx+slide(m.frames)),slide_px:slide(m.frames),if_coasts:coasting}
+              return braking?{frames:m.frames,now:stopped,if_coasts:coasting}
                 :{frames:m.frames,now:coasting,if_stops:t.vx?stopped:undefined};
             };
             const launchOptions=(motion,launch)=>{
@@ -216,7 +222,7 @@ public sealed class ScriptLibrary
               pending=null;
               const decision=retry?.decision??tool('jev_judge',{channel:'follow_motion',context,
                 state:{instruction,teammate,player:scene.player,terrain,fall:scene.fall_forecast,experience,current_route:currentRoute,
-                  horizontal_estimate:{baseline,assumes:'Signed horizontal gaps in px. Follow brakes on reaching the leader. Now assumes grounded release includes slide_px from the last measured stop, otherwise keeps velocity. Positive gain ends closer than following over equal time. Prefer full_trip on matching terrain; closest_launch and demonstration exclude overhead. Airborne? Choose for the next landing. after_landing assumes the gap persists. Navigation continues and launch is rechecked.',comparison},
+                  horizontal_estimate:{baseline,assumes:'Signed horizontal gaps in px. Follow brakes on reaching the leader. Now assumes grounded release without input, otherwise keeps velocity. if_stops means release now. Release estimates use slide_px from the last ground stop with uniform deceleration, less reliable in air. Positive gain ends closer than following over equal time. Prefer full_trip on matching terrain; closest_launch and demonstration exclude overhead. Airborne? Choose for the next landing. after_landing assumes the gap persists. Navigation continues and launch is rechecked.',comparison},
                   last_use:Object.fromEntries(Object.keys(options).filter(k=>outcomes[k]).map(k=>[k,outcomes[k]])),
                   threats:scene.targets.map(t=>({x:t.x,y:t.y,damage:t.contact_damage})),projectiles:scene.projectiles},
                 questions:{movement:{type:'choice',criteria,
