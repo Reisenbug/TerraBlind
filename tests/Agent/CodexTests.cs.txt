@@ -1221,33 +1221,26 @@ static class CodexTests
         Check(limited.Interrupts == 1 && limited.Goal["status"].ToString() == "budgetLimited",
             "budget did not interrupt or falsely completed goal");
         Console.WriteLine("PASS: actual token telemetry interrupts a budget-limited goal without completing it");
-        foreach (var (requests, failCalls, expected) in new[] { (33, false, 33), (35, false, 34), (33, true, 32) })
+        await LongToolTurns();
+    }
+
+    static async Task LongToolTurns()
+    {
+        foreach (var mode in new[] { "chat", "goal", "metered" })
         {
-            var serverLimit = new Server { RepeatedToolCalls = requests };
-            using var metered = new CodexAgent((_, _) => serverLimit.Connect());
-            int performed = 0;
-            await metered.RunAsync("work", "mock", "/tmp", "", "game", Tools,
-                (_, _, _) => { performed++; return Task.FromResult(failCalls ? "{\"error\":\"no_progress\"}" : "{}"); },
-                _ => { }, default, new JsonObject { ["objective"] = "metered", ["request"] = "metered", ["tokenBudget"] = 1000L });
-            Check(performed == expected && metered.TurnsStarted == 1 && serverLimit.Interrupts == (requests == expected ? 0 : 1),
-                $"metered turn performed {performed}/{requests} requests with rejected={failCalls}");
+            var repeated = new Server { RepeatedToolCalls = 80 };
+            using var agent = new CodexAgent((_, _) => repeated.Connect());
+            var options = mode == "chat" ? null : new JsonObject { ["objective"] = mode, ["request"] = mode };
+            if (mode == "metered") options["tokenBudget"] = 1000L;
+            int executions = 0;
+            await agent.RunAsync("work", "mock", "/tmp", "", "game", Tools,
+                (_, _, _) => Task.FromResult(++executions <= 40 ? "{\"error\":\"no_progress\"}" : "{}"),
+                _ => { }, default, options);
+            Check(executions == 80 && repeated.ToolResponses.Count == 80 && agent.TurnsStarted == 1
+                && repeated.Interrupts == 0 && (options == null || repeated.Goal["status"].ToString() == "active"),
+                $"{mode} interrupted or lost tool results after {executions} calls");
         }
-        Console.WriteLine("PASS: metered goals execute request 33 once and retain protection on errors or frozen usage");
-        var repeated = new Server { RepeatedToolCalls = 33 };
-        using var bounded = new CodexAgent((_, _) => repeated.Connect());
-        int executions = 0;
-        var loopOptions = new JsonObject { ["objective"] = "bounded failures", ["request"] = "retry" };
-        await bounded.RunAsync("retry", "mock", "/tmp", "", "game", Tools,
-            (_, _, _) => { executions++; return Task.FromResult("{\"error\":\"no_progress\"}"); }, _ => { }, default, loopOptions);
-        Check(executions == 32 && repeated.Goal["status"].ToString() == "active" && !repeated.Stopped && repeated.Interrupts == 1
-            && repeated.ToolResponses.Last()["contentItems"][0]["text"].ToString().Contains("host_turn_limit"),
-            "turn limit executed the rejected call, stopped the goal or disposed its connection");
-        repeated.RepeatedToolCalls = repeated.ToolResponses.Count + 1;
-        await bounded.RunAsync("continue", "mock", "/tmp", "", "game", Tools,
-            (_, _, _) => { executions++; return Task.FromResult("{}"); }, _ => { }, default, loopOptions);
-        Check(executions == 33 && repeated.Threads == 1 && repeated.Goal["status"].ToString() == "active",
-            "next turn failed to continue on the same goal and thread");
-        Console.WriteLine("PASS: managed goal keeps the per-turn effect bound and continues on the same thread after budget handoff");
+        Console.WriteLine("PASS: chat, goal and metered goal each execute 80 tool calls in one turn including 40 errors");
     }
 
     public static async Task InputOptimizationModel()
