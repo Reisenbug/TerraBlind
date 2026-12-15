@@ -59,6 +59,7 @@ public class AgentTaskEvidence : GlobalNPC
         NoteChestTransfer();
         if (!Chests.Looted.Add((before.X, before.Y))) return false;
         if (before.Locked && !after.Locked) Chests.Unlocked.Add((before.X, before.Y));
+        if (AgentTools.FollowingHuman) NativeAgent.ReportSharedLoot(before, after);
         return true;
     }
 
