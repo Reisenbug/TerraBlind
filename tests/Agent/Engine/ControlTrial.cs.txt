@@ -4148,8 +4148,30 @@ public sealed class ControlTrial : ModSystem
                         bool earlyRelease = false;
                         double? predictedSlide = null;
                         int movingTogether = 0;
+                        void Release()
+                        {
+                            hostedKeys = Array.Empty<string>();
+                            releaseX = human.Center.X;
+                            var prediction = brake?.Invoke(null, new object[] { human.velocity.X }) as JsonObject;
+                            predictedSlide = prediction?["dx"]?.GetValue<double>();
+                        }
                         try
                         {
+                            if (stopDuringMove) await OnMain(() =>
+                            {
+                                sampleLearnedMotion = () =>
+                                {
+                                    if (!ActExecutor.IsActive || human.velocity.Y != 0 || human.velocity.X * direction <= 0
+                                        || (a.velocity.X - human.velocity.X) * direction <= 0
+                                        || (human.Center.X - a.Center.X) * direction is not (> 0 and < 106)) return;
+                                    Console.WriteLine($"RELEASE_IN_PURSUIT tick={Main.GameUpdateCount} gap={human.Center.X-a.Center.X:F1} bot_vx={a.velocity.X:F2} human_vx={human.velocity.X:F2}");
+                                    sampleLearnedMotion = null;
+                                    stopDuringMove = false;
+                                    earlyRelease = true;
+                                    Release();
+                                };
+                                return true;
+                            });
                             for (int frame = 0; frame < 480; frame++)
                             {
                                 if (await OnMain(() =>
@@ -4157,15 +4179,7 @@ public sealed class ControlTrial : ModSystem
                                     Check(!human.dead && !a.dead, "death during moving follow");
                                     peak = Math.Max(peak, Vector2.Distance(a.Center, human.Center));
                                     if (human.velocity.X * direction > 0 && a.velocity.X * direction > 0) movingTogether++;
-                                    if ((human.Center.X - tripStart) * direction >= 42 * 16) return true;
-                                    if (stopDuringMove && ActExecutor.IsActive && human.velocity.Y == 0 &&
-                                        (a.velocity.X - human.velocity.X) * direction > 0 && (human.Center.X - a.Center.X) * direction is > 0 and < 106)
-                                    {
-                                        Console.WriteLine($"RELEASE_IN_PURSUIT tick={Main.GameUpdateCount} gap={human.Center.X-a.Center.X:F1} bot_vx={a.velocity.X:F2} human_vx={human.velocity.X:F2}");
-                                        stopDuringMove = false;
-                                        earlyRelease = true;
-                                        return true;
-                                    }
+                                    if (earlyRelease || (human.Center.X - tripStart) * direction >= 42 * 16) return true;
                                     hostedKeys = frame % 50 < 14 ? new[] { key, "Jump" } : new[] { key };
                                     return false;
                                 })) break;
@@ -4176,10 +4190,8 @@ public sealed class ControlTrial : ModSystem
                         {
                             await OnMain(() =>
                             {
-                                hostedKeys = Array.Empty<string>();
-                                releaseX = human.Center.X;
-                                var prediction = brake?.Invoke(null, new object[] { human.velocity.X }) as JsonObject;
-                                predictedSlide = prediction?["dx"]?.GetValue<double>();
+                                sampleLearnedMotion = null;
+                                if (!earlyRelease) Release();
                                 return true;
                             });
                         }
