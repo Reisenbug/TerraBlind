@@ -833,7 +833,7 @@ public class NativeAgent : ModSystem
         ["item"] = pending.Gift.Label, ["quantity"] = pending.Quantity
     };
 
-    static void AddHandoffQuestions(InstructionRace race, JsonObject questions)
+    static void AddHandoffQuestions(InstructionRace race, JsonObject questions, string message)
     {
         var slots = new JsonObject { ["none"] = "No matching item or ambiguous item identity." };
         foreach (var offer in race.Offers) slots["slot_" + offer.Slot] = $"{offer.Label} (available: {offer.Stack})";
@@ -843,33 +843,32 @@ public class NativeAgent : ModSystem
             ["instructions"] = "Identify the carried item requested from the bot, translating between languages. Resolve corrections using pending_delivery, delivery_updates_oldest_first or earlier_unresolved_messages. Prefer a matching stack with sufficient stock. Otherwise choose none."
         };
         int maximum = race.Offers.Max(o => o.Stack);
-        if (maximum > 63)
-        {
-            var digits = new JsonObject { ["unknown"] = "No clear requested quantity or more than four digits" };
-            for (int i = 0; i <= 9; i++) digits[i.ToString()] = i.ToString();
-            foreach (var place in HandoffPlaces)
-                questions[place] = new JsonObject
-                {
-                    ["type"] = "choice", ["criteria"] = digits.DeepClone(),
-                    ["instructions"] = $"Return the {place} digit of the latest quantity requested FROM the bot, as four decimal digits padded on the left with zeros. Ignore existing holdings and amounts to keep. Use unknown if unclear."
-                };
-            return;
-        }
         var amounts = new JsonObject { ["unknown"] = "No exact matching quantity offered" };
-        for (int i = 1; i <= maximum; i++) amounts[i.ToString()] = $"Give exactly {i}";
+        void OfferAmount(int n)
+        {
+            if (n > 0 && n <= maximum && amounts.Count < 64) amounts[n.ToString()] = $"Give exactly {n}";
+        }
+        for (int end = message.Length; end > 0 && amounts.Count < 64;)
+        {
+            if (!char.IsAsciiDigit(message[end - 1])) { end--; continue; }
+            int start = end - 1;
+            while (start > 0 && char.IsAsciiDigit(message[start - 1])) start--;
+            if (int.TryParse(message.AsSpan(start, end - start), out int n)) OfferAmount(n);
+            end = start;
+        }
+        if (race.PriorDelivery != null) OfferAmount(race.PriorDelivery.Quantity);
+        foreach (var offer in race.Offers) OfferAmount(offer.Stack);
+        for (int i = 1; i <= maximum && amounts.Count < 64; i++) OfferAmount(i);
         questions["quantity"] = new JsonObject { ["type"] = "choice", ["criteria"] = amounts,
             ["instructions"] = "How many units does the sender ask to receive? Select the exact number, never round or substitute another. Ignore current holdings and how many should remain. " + HandoffTiming };
     }
-
-    static readonly string[] HandoffPlaces = { "thousands", "hundreds", "tens", "ones" };
 
     async Task VerifyHandoff(InstructionRace race, string message, JsonObject result, DecisionBackend backend, CancellationToken token)
     {
         string Answer(string key) => result["answers"]?[key]?["choice"]?.ToString();
         var selected = race.Offers.FirstOrDefault(o => Answer("item") == "slot_" + o.Slot);
         if (selected == null) return;
-        string amount = Answer("quantity") ?? string.Concat(HandoffPlaces.Select(Answer));
-        if (!int.TryParse(amount, out int count) || count < 1 || count > selected.Stack) return;
+        if (!int.TryParse(Answer("quantity"), out int count) || count < 1 || count > selected.Stack) return;
         var prior = race.PriorDelivery;
         bool quantityEdit = prior != null && prior.Gift == selected && prior.Quantity != count;
         var verification = await ScriptDecision.Judge(_http, backend, new JsonObject
@@ -1028,7 +1027,7 @@ public class NativeAgent : ModSystem
                     ["criteria"] = compatible
                 };
             }
-            if (race.Offers is { Length: > 0 }) AddHandoffQuestions(race, questions);
+            if (race.Offers is { Length: > 0 }) AddHandoffQuestions(race, questions, race.DeliveryMessages ?? text);
             if (race.PriorDelivery != null)
                 questions["delivery"] = new JsonObject
                 {
