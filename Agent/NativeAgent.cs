@@ -52,6 +52,8 @@ public class NativeAgent : ModSystem
         public bool Reported;
         public readonly Dictionary<string, JsonNode> Moves = new();
         public Player Recipient;
+        public Delivery PriorDelivery;
+        public bool PreserveDelivery;
         public Offer[] Offers;
         public Offer Selected;
         public int Quantity;
@@ -475,6 +477,7 @@ public class NativeAgent : ModSystem
             return;
         }
         var session = self.GetOrCreateSession(player);
+        var priorDelivery = session.delivery;
         session.delivery = null;
         if (!resume && player != null && Config.I.AgentEnabled && Main.netMode == NetmodeID.SinglePlayer
             && !string.IsNullOrWhiteSpace(text) && text.Length <= 400 && !text.TrimStart().StartsWith("/", StringComparison.Ordinal)
@@ -525,6 +528,11 @@ public class NativeAgent : ModSystem
                         .Select(i => OfferAt(player, i)).ToArray();
                     if (decision.Offers.Length > 0)
                     {
+                        if (priorDelivery?.Recipient == decision.Recipient)
+                        {
+                            decision.PriorDelivery = priorDelivery;
+                            facts["pending_delivery"] = DeliveryFacts(priorDelivery);
+                        }
                         facts["bot_bag"] = string.Join(", ", decision.Offers.Select(o => $"{o.Stack} × {o.Label}"));
                         choices["give_to_sender"] = "Give the human a requested quantity from bot_bag while continuing to follow. The human may tell the bot to keep the remainder. Exclude gathering new items or offers to the bot. " + HandoffTiming;
                     }
@@ -795,6 +803,11 @@ public class NativeAgent : ModSystem
         return new(slot, item.type, item.prefix, item.stack, item.AffixName());
     }
 
+    static JsonObject DeliveryFacts(Delivery pending) => pending == null ? null : new JsonObject
+    {
+        ["item"] = pending.Gift.Label, ["quantity"] = pending.Quantity
+    };
+
     async Task SelectHandoff(InstructionRace race, string message, DecisionBackend backend, CancellationToken token)
     {
         var slots = new JsonObject { ["none"] = "No matching item or ambiguous item identity." };
@@ -811,7 +824,7 @@ public class NativeAgent : ModSystem
             ["instructions"] = "How many units does the sender ask to receive? Select the exact number, never round or substitute another. Ignore current holdings and how many should remain. " + HandoffTiming };
         var result = await ScriptDecision.Judge(_http, backend, new JsonObject
         {
-            ["state"] = new JsonObject { ["message"] = message }, ["questions"] = questions
+            ["state"] = new JsonObject { ["message"] = message, ["pending_delivery"] = DeliveryFacts(race.PriorDelivery) }, ["questions"] = questions
         }, token);
         string Answer(string key) => result["answers"]?[key]?["choice"]?.ToString();
         var selected = race.Offers.FirstOrDefault(o => Answer("item") == "slot_" + o.Slot);
@@ -819,7 +832,7 @@ public class NativeAgent : ModSystem
         if (!int.TryParse(Answer("quantity"), out int count) || count < 1 || count > selected.Stack) return;
         var verification = await ScriptDecision.Judge(_http, backend, new JsonObject
         {
-            ["state"] = new JsonObject { ["human_says_to_bot"] = message },
+            ["state"] = new JsonObject { ["human_says_to_bot"] = message, ["pending_delivery"] = DeliveryFacts(race.PriorDelivery) },
             ["questions"] = new JsonObject { ["confirm"] = new JsonObject
             {
                 ["type"] = "choice",
@@ -961,6 +974,18 @@ public class NativeAgent : ModSystem
                     ["criteria"] = compatible
                 };
             }
+            if (race.PriorDelivery != null)
+                questions["delivery"] = new JsonObject
+                {
+                    ["type"] = "choice",
+                    ["instructions"] = "What does the latest message do to the pending delivery from the bot to the human?",
+                    ["criteria"] = new JsonObject
+                    {
+                        ["retain"] = "Unrelated conversation, status question or compatible instruction. The existing delivery remains authorized without changes.",
+                        ["revise"] = "The human explicitly changes the requested item or quantity. Resolve references using pending_delivery.",
+                        ["withdraw"] = "Cancel, delay, add a condition, or otherwise make authorization unclear."
+                    }
+                };
             if (race.Descent != null && race.Approaches.Count > 0)
             {
                 var next = new JsonObject { ["agent"] = "No suitable destination. Let the planner decide." };
@@ -991,6 +1016,14 @@ public class NativeAgent : ModSystem
             {
                 DiagLog.Write($"[agent-instruction-continuity] reaction={choice} choice={compatibleChoice}");
                 choice = compatibleChoice;
+            }
+            if (race.PriorDelivery != null)
+            {
+                var disposition = result["answers"]?["delivery"]?["choice"]?.ToString();
+                race.PreserveDelivery = disposition == "retain" && choice is not ("keep_supplies" or "give_to_sender");
+                if (disposition == "revise") choice = "give_to_sender";
+                else if (choice == "give_to_sender") choice = "keep_supplies";
+                DiagLog.Write($"[teammate-handoff] disposition={disposition} preserve={race.PreserveDelivery}");
             }
             if (choice == "give_to_sender") await SelectHandoff(race, text, backend, deadline.Token);
             if (choice == "explore_local_descent_then_agent")
@@ -1055,6 +1088,7 @@ public class NativeAgent : ModSystem
                     DiagLog.Write($"[agent-instruction-decision] ignored={choice} agent_committed={race.AgentCommitted}");
                 return;
             }
+            if (race.PreserveDelivery && delivery == null) delivery = race.PriorDelivery;
             if (choice == "give_to_sender")
             {
                 var gift = race.Selected;
