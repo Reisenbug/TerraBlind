@@ -31,7 +31,7 @@ public class NativeAgent : ModSystem
     sealed record InstructionAction(string Name, string Description, string Receipt, Func<JsonObject> Apply,
         bool CanPlanNext = false, bool KeepPlanning = false);
     readonly ConcurrentDictionary<Player, NativeAgent> hostedSessions = new();
-    sealed record Offer(int Slot, int Type, int Prefix, int Stack, string Label);
+    internal sealed record Offer(int Slot, int Type, int Prefix, int Stack, string Label, Item Source);
     sealed record Delivery(Player Recipient, Offer Gift, int Quantity, string Follow);
     const string HandoffTiming = "An order to deliver as soon as the bot catches up counts as a current request. Delivery requires proximity and line of sight. Exclude other conditions, postponements, hypothetical or cancelled transfers.";
     Delivery delivery;
@@ -846,10 +846,10 @@ public class NativeAgent : ModSystem
         DiagLog.Write($"[loot-report] actor={Main.LocalPlayer.whoAmI} items={items}");
     }
 
-    static Offer OfferAt(Player p, int slot)
+    internal static Offer OfferAt(Player p, int slot)
     {
         var item = p.inventory[slot];
-        return new(slot, item.type, item.prefix, item.stack, item.AffixName());
+        return new(slot, item.type, item.prefix, item.stack, item.AffixName(), item);
     }
 
     static JsonObject DeliveryFacts(Delivery pending) => pending == null ? null : new JsonObject
@@ -922,7 +922,8 @@ public class NativeAgent : ModSystem
         var selected = matches.FirstOrDefault(o => count > 0 && count <= o.Stack);
         if (selected == null) return;
         var prior = race.PriorDelivery;
-        bool quantityEdit = prior != null && prior.Gift == selected && prior.Quantity != count;
+        bool quantityEdit = prior != null && selected != null && ReferenceEquals(prior.Gift.Source, selected.Source)
+            && prior.Gift.Type == selected.Type && prior.Gift.Prefix == selected.Prefix && prior.Quantity != count;
         var verification = await ScriptDecision.Judge(_http, backend, new JsonObject
         {
             ["state"] = new JsonObject
@@ -970,16 +971,26 @@ public class NativeAgent : ModSystem
         Reach.CanInteract(bot, (int)(human.Center.X / 16), (int)(human.Bottom.Y / 16) - 1)
         && Collision.CanHitLine(bot.Center, 1, 1, human.Center, 1, 1);
 
+    internal static int DeliverySlot(Player bot, Offer gift, int count)
+    {
+        var item = gift.Source;
+        if (item.IsAir || item.favorited || item.type != gift.Type || item.prefix != gift.Prefix
+            || count < 1 || item.stack < count) return -1;
+        return ReferenceEquals(bot.inventory[gift.Slot], item) ? gift.Slot
+            : Array.FindIndex(bot.inventory, 0, 50, candidate => ReferenceEquals(candidate, item));
+    }
+
     void AdvanceDelivery(Player bot)
     {
         var (human, gift, count, follow) = delivery;
-        bool valid = HostedBot.CanAssistHuman(bot, human) && AgentTools.Actions.PrimaryHandle == follow
-            && AgentTools.Actions.PersistentlyFollowing && !bot.inventory[gift.Slot].favorited
-            && OfferAt(bot, gift.Slot) == gift;
+        int slot = DeliverySlot(bot, gift, count);
+        bool valid = slot >= 0 && HostedBot.CanAssistHuman(bot, human) && AgentTools.Actions.PrimaryHandle == follow
+            && AgentTools.Actions.PersistentlyFollowing;
         if (valid && !WithinReach(bot, human)) return;
         delivery = null;
-        bool sent = valid && HandOver(bot, human, gift.Slot, count);
-        DiagLog.Write($"[teammate-handoff] actor={bot.whoAmI} recipient={human.whoAmI} type={gift.Type} count={count} before={gift.Stack} after={bot.inventory[gift.Slot].stack} sent={sent}");
+        int before = gift.Source.stack;
+        bool sent = valid && HandOver(bot, human, slot, count);
+        DiagLog.Write($"[teammate-handoff] actor={bot.whoAmI} recipient={human.whoAmI} type={gift.Type} count={count} before={before} after={gift.Source.stack} sent={sent} slot={gift.Slot}->{slot}");
         AgentPanel.Record(bot.whoAmI, false, sent
             ? InstructionText($"Gave you {gift.Label} × {count}.", $"已给你 {gift.Label} × {count}。")
             : InstructionText("I couldn't hand it over. Check our follow and inventory.", "没能交给你，请检查跟随状态和背包。"));

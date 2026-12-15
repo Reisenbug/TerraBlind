@@ -223,6 +223,19 @@ static class ControlTests
         var stack = from.inventory[15] = new Terraria.Item { type = 42, stack = 37, favorited = true };
         Check(!NativeAgent.HandOver(from, to, 15, 6), "gave a favorited stack");
         stack.favorited = false;
+        var gift = NativeAgent.OfferAt(from, 15);
+        from.inventory[15] = stack.Clone();
+        Check(NativeAgent.DeliverySlot(from, gift, 6) == -1, "substituted a lookalike");
+        from.inventory[17] = stack;
+        stack.stack = 7;
+        Check(NativeAgent.DeliverySlot(from, gift, 6) == 17, "lost moved stack after consuming some");
+        Check(NativeAgent.DeliverySlot(from, gift, 8) == -1, "lost quantity guard");
+        stack.favorited = true;
+        Check(NativeAgent.DeliverySlot(from, gift, 6) == -1, "lost favorite guard");
+        stack.favorited = false;
+        stack.stack = 37;
+        from.inventory[15] = stack;
+        from.inventory[17] = new Terraria.Item();
         Check(!NativeAgent.HandOver(from, to, 15, 38), "gave more than available");
         var clear = Terraria.Collision.Clear;
         try
