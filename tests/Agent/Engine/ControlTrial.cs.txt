@@ -3878,6 +3878,8 @@ public sealed class ControlTrial : ModSystem
                         }
                         throw new Exception("No breath exhaustion or health change while waiting for bot");
                     }
+                    initial = await OnMain(() => (sender: Stock(a), receiver: Stock(human), other: Stock(b)));
+                    Console.WriteLine($"GIFT at request sender={initial.sender} receiver={initial.receiver} other={initial.other}");
                     timer.Restart();
                     int expected = int.Parse(Environment.GetEnvironmentVariable("TB_GIFT_EXPECTED") ?? "6");
                     if (distant) await OnMain(() =>
