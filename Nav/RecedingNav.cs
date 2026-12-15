@@ -31,6 +31,7 @@ namespace TerraBlind
             public long hazardSearchStarted;
             public string _waitOn = "";
             public int _goalWx;
+            public Action RefreshLeader;
             public int _goalWy;
             public int _descentSteps;
             public Mode _mode;
@@ -460,6 +461,7 @@ namespace TerraBlind
             if (!AgentTools.ControlAllows(ControlBehavior.Navigation, ControlChannels.All, delegated: true))
             { LastStop = "agent_navigation_forbidden"; Stop(); return; }
             long requestedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+            BotState.RefreshLeader = null;
             // 【同一个目标已经在跑就别重来】。Start 会作废建场任务、清掉 Commitment/Trap
             // 的全部记录。每帧调一次的话场永远建不完,人一步不动,屏幕刷满 building field
             // (现场:WofPrep 的兜底每帧调,日志 6413~6857 连着几百条)。
@@ -531,6 +533,8 @@ namespace TerraBlind
             EventLog.W(Ev.Goal, $"new goal ({goalWx},{goalWy}) — building field");
             Chatter.Say($"[TerraBlind] receding nav → ({goalWx},{goalWy}) (building field…)");
         }
+
+        internal static void TrackLeader(Action refresh) => BotState.RefreshLeader = refresh;
 
         internal static bool RetargetFollow(int x, int y)
         {
@@ -610,6 +614,7 @@ namespace TerraBlind
 
         public static void Stop()
         {
+            BotState.RefreshLeader = null;
             if (Active && LastStop is ("repeated_action_failure" or "local_escape_search_budget" or "local_cycle_no_stable_start"
                 or "stuck" or "walled_in" or "hazard_route_blocked" or "pressure_plate_guard" or "route_field_error")
                 && Main.LocalPlayer is { } player)
@@ -909,8 +914,16 @@ namespace TerraBlind
                 // 拿 CanPlace 判就会在够不着的地方报"到了",人站定却开不了箱。
                 if (p.velocity.Y == 0f && CanReachGoal(p))
                 {
-                    if ((StateSpacePlanner.IsActive || StateSpacePlanner.StepsActive)
-                        && AgentTools.FollowingHuman && !ExplorationOpportunities.TakingDetour
+                    if (BotState.RefreshLeader is { } refresh && !ExplorationOpportunities.TakingDetour)
+                    {
+                        refresh();
+                        if (!CanReachGoal(p))
+                        {
+                            DiagLog.Write($"[follow-arrival-retarget] live=({_goalWx},{_goalWy})");
+                            return;
+                        }
+                    }
+                    if (StateSpacePlanner.IsActive && AgentTools.FollowingHuman && !ExplorationOpportunities.TakingDetour
                         && AgentTools.FollowTarget() is { } live && !Reach.CanInteract(p, live.X, live.Y)
                         && p.velocity.X * (live.X * 16 + 8 - p.Center.X) > 0)
                     {

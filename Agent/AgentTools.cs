@@ -6717,7 +6717,12 @@ public static partial class AgentTools
                 return new JsonObject { ["ok"] = true };
             }
             var started = CallOnMain("/nav_recede", request, ct);
-            if (!Rejected(started)) RecedingNav.TrackHazards(acceptedTraps);
+            if (!Rejected(started))
+            {
+                RecedingNav.TrackHazards(acceptedTraps);
+                if (followTeammate && RecedingNav.Active)
+                    RecedingNav.TrackLeader(() => { if (!ct.IsCancellationRequested) RefreshFollowTarget(starting: false); });
+            }
             return started;
         }, ct);
         bool RefreshFollowTarget(bool starting)

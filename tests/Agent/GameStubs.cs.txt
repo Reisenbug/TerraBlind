@@ -933,6 +933,7 @@ namespace TerraBlind
             => TestSegmentLanding is { } landing && field.ContainsKey(landing);
         internal static JsonArray NavigationAcceptedTraps;
         internal static void TrackHazards(JsonArray accepted) => NavigationAcceptedTraps = accepted;
+        internal static void TrackLeader(Action refresh) { }
         public static int Interrupts;
         internal static void InterruptForSurvival() => Interrupts++;
         public static int Starts;
