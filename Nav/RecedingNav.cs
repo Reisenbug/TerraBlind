@@ -826,10 +826,19 @@ namespace TerraBlind
         {
             if (BotState.RefreshLeader == null || ExplorationOpportunities.TakingDetour || player.wet
                 || player.gravDir != 1 || player.mount.Active || player.grappling[0] >= 0
-                || AgentTools.FollowTarget() is not { } target || Reach.CanInteract(player, target.X, target.Y)) return false;
-            float goal = target.X * 16 + 8;
-            int direction = Math.Sign(goal - player.Center.X);
-            if (direction * player.velocity.X <= 0) return false;
+                || AgentTools.FollowTarget() is not { } target || player.velocity.X == 0) return false;
+            float? stop = AgentTools.FollowStopX;
+            float goal = stop ?? target.X * 16 + 8;
+            int direction = Math.Sign(player.velocity.X);
+            bool braking = (goal - player.Center.X) * direction <= 0;
+            if (braking ? !stop.HasValue : Reach.CanInteract(player, target.X, target.Y)) return false;
+            var flags = (Collision.up, Collision.down, Collision.stair, Collision.stairFall, Collision.honey, Collision.shimmer);
+            try { return SteerToLanding(player, goal, braking ? -direction : direction, braking); }
+            finally { (Collision.up, Collision.down, Collision.stair, Collision.stairFall, Collision.honey, Collision.shimmer) = flags; }
+        }
+
+        static bool SteerToLanding(Player player, float goal, int direction, bool braking)
+        {
             var state = new PhysicsSimulator.State { Px = player.position.X, Py = player.position.Y,
                 Vx = player.velocity.X, Vy = player.velocity.Y };
             var physics = PhysicsSimulator.Params.FromPlayer(player);
@@ -843,15 +852,16 @@ namespace TerraBlind
                     || !AgentTools.Control.BoundsAllowed(ControlBehavior.Navigation, to.X / 16, to.Y / 16, player.width / 16f, player.height / 16f)
                     || hazards != null && !NavigationHazards.BodySafe(hazards.Nearby, from, to, player.width, player.height)) return false;
                 from = to;
+                if (braking && direction * state.Vx >= 0) input = default;
                 if (!state.Grounded) continue;
                 float gap = direction * (goal - to.X - player.width * .5f);
-                if (gap < state.Vx * state.Vx / (2 * physics.RunSlowdown)
+                if (!braking && gap < state.Vx * state.Vx / (2 * physics.RunSlowdown)
                     || FallSafety.LandingDamage(player, to, player.fallStart) > 0
                     || hazards != null && !NavigationHazards.CoastSafe(hazards.Nearby, to, state.Vx, player.width, player.height)) return false;
                 VanillaPrediction.ApplyInput(player, new VanillaPrediction.Input(direction < 0 ? VanillaKeys.Left : VanillaKeys.Right));
                 if (!_startupWalkReported)
                 {
-                    DiagLog.Write($"[recede-first-input] source=air_follow landing={to} frames={frame} gap={gap:F1} vx={player.velocity.X:F2}");
+                    DiagLog.Write($"[recede-first-input] source=air_follow braking={braking} landing={to} frames={frame} gap={gap:F1} vx={player.velocity.X:F2}");
                     _startupWalkReported = true;
                 }
                 return true;

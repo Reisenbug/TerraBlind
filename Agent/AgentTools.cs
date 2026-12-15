@@ -6540,6 +6540,9 @@ public static partial class AgentTools
         return WorldGen.InWorld(x, y) ? (x, y) : null;
     }
 
+    internal static float? FollowStopX => trailPlayer is { controlLeft: false, controlRight: false } leader
+        ? leader.Center.X + (BrakeSample(leader.velocity.X)?.Dx ?? 0) : null;
+
     internal static bool TryFollowStride(Player player, out VanillaKeys keys, out Microsoft.Xna.Framework.Vector2 destination, bool reachedWaypoint = false)
     {
         keys = VanillaKeys.None;
