@@ -22,7 +22,7 @@ namespace TerraBlind
 		private enum Ph
 		{
 			Idle, Clear, Lift, LiftStep, FloorAnchor, Floor,
-			MainPillar, SettleBelow, HopTop, SettleTop, Roof, MoveOver, Drop,
+			MainApproach, MainPillar, SettleBelow, HopTop, SettleTop, Roof, MoveOver, Drop,
 			SupportSettle, Support, BenchSettle, Bench, Craft, Tables, Chairs, WallSettle, WallHop, Walls, Torch,
 			FixStruct, FixCraft, Fix, Reclaim, Done
 		}
@@ -143,13 +143,14 @@ namespace TerraBlind
 				TraceItem(to.ToString(), H_CHAIR, "椅子");
 		}
 
-		static bool Retry(Ph ph, string what, string detail)
+		static void Retry(Ph ph, string what, string outcome, string reason, int x, int y)
 		{
 			if (_retryPh != ph) { _retryPh = ph; _retryN = 0; }
-			if (++_retryN > MaxRetry) return false;
-			DiagLog.Write($"[house] {what} 第{_retryN}/{MaxRetry}次重来:{detail}");
+			if (outcome == "no_item" || reason is "occupied" or "no_anchor" or "out_of_bounds" or "bridge_cell_unavailable"
+				|| ++_retryN > MaxRetry)
+			{ Fail($"{what}({x},{y}):{outcome}/{reason}"); return; }
+			DiagLog.Write($"[house] {what} 第{_retryN}/{MaxRetry}次重来:{outcome}/{reason}");
 			_ph = ph; _waited = 0;
-			return true;
 		}
 		private const int MaxLift = 40;
 	private static ref bool _liftColumnApproach => ref BotState._liftColumnApproach;
@@ -164,9 +165,21 @@ namespace TerraBlind
 		// 家具:大房子 3 桌 4 椅,单间 1 工作台 1 椅子(玩家定的,不是推出来的)
 		static int TableCount => _rooms >= 4 ? 3 : 0;
 		static int ChairCount => _rooms >= 4 ? 4 : 1;
-		static int WallCount => _rooms * 24;
 		// 每间一个火把。合不出来:配方要凝胶,不刷怪就只能开箱砸罐捡。是进屋前该备好的料
-		static int TorchCount => _rooms;
+		static int MissingTorches(int ax, int ay, int dir, int rooms)
+		{
+			int missing = 0;
+			for (int i = 0; i < System.Math.Max(1, rooms); i++)
+				if (!HasType(ax + (dir < 0 ? -1 : 1) * (2 + RoomWidth * i), ay - PillarH + 2, Terraria.ID.TileID.Torches)) missing++;
+			return missing;
+		}
+
+		internal static bool PrepareSiteTorches(int ax, int ay, int dir, int rooms, out string why)
+		{
+			int missing = MissingTorches(ax, ay, dir, rooms);
+			why = "";
+			return missing == 0 || PrepareTorches(missing, out why);
+		}
 
 		// 火把不挑种类:原版判房间要光源看的是 TileID.Sets.RoomNeeds.CountsAsTorch,
 		// 里面是 tile 4,而所有火把(蓝/骨/丛林/暗影…)放出来的都是 tile 4。
@@ -222,7 +235,7 @@ namespace TerraBlind
 		{
 			var p = Main.LocalPlayer;
 			if (p == null) { why = "no_player"; return false; }
-			if (!PrepareTorches(rooms, out why)) return false;
+			if (!PrepareSiteTorches(ax, ay, dir, rooms, out why)) return false;
 			_rooms = System.Math.Max(1, rooms);
 			_dir = dir >= 0 ? 1 : -1;
 			_x0 = ax; _ay = ay;
@@ -343,6 +356,31 @@ namespace TerraBlind
 		// 写成 -(PillarH-1) 时整个链条矮一格:人停 _floorRow-9,屋顶铺在第8格。
 		static int PillarTop => _floorRow - PillarH;
 
+		static bool FrameMatches(int x, int y)
+		{
+			if (!Predicates.InBounds(x, y)) return false;
+			var t = Main.tile[x, y];
+			if (!t.HasUnactuatedTile || t.IsHalfBlock || t.Slope != 0) return false;
+			if (y == _ay) return t.TileType == Terraria.ID.TileID.WoodBlock;
+			return (y == _ay - PillarH || (x - _x0) % RoomWidth == 0) && t.TileType == Terraria.ID.TileID.Platforms;
+		}
+
+		static bool CompleteLine(int x, int y, int dx, int dy, int count)
+		{
+			for (int i = 0; i < count; i++)
+				if (!FrameMatches(x + dx * i, y + dy * i)) return false;
+			return true;
+		}
+
+		static void NextSupport()
+		{
+			while (_roomIdx < _rooms && CompleteLine(Wx(1 + RoomWidth * _roomIdx), _ay - 1, 0, -1, SupportH))
+				_roomIdx++;
+			bool more = _roomIdx < _rooms;
+			Advance(more ? Ph.SupportSettle : Ph.BenchSettle);
+			SettleAt.Start(Wx(more ? 3 + RoomWidth * _roomIdx : LocalMax - 2), out _);
+		}
+
 		public static void Tick()
 		{
 			if (!IsRunning) return;
@@ -357,9 +395,6 @@ namespace TerraBlind
 
 			switch (_ph)
 			{
-				// 开工先清场:绿框(VisualizeBox 画的那个矩形)里的方块和【平台】全挖掉。
-				// 平台是重点。platdown 往下搭梯子时会在地板/屋顶那几行留下平台,
-				// bridge 只会把它当成"已经有了"(already=1/5),结构里就留着别人的平台。
 				case Ph.Clear:
 				{
 					// RecedingNav 也要挡:栈的 Approach 会派它去够远处那格,没挡住的话
@@ -369,7 +404,7 @@ namespace TerraBlind
 					{
 						var (cdx, cdy) = _clearList[_clearList.Count - 1];
 						bool blk = Predicates.IsWall(cdx, cdy), plat = Predicates.IsPlatform(cdx, cdy);
-						if (!blk && !plat) { _clearList.RemoveAt(_clearList.Count - 1); _digTries = 0; continue; }
+						if ((!blk && !plat) || FrameMatches(cdx, cdy)) { _clearList.RemoveAt(_clearList.Count - 1); _digTries = 0; continue; }
 						if (++_digTries > MaxDigTries)
 						{
 							DiagLog.Write($"[house] 清场({cdx},{cdy})弄不掉,跳过");
@@ -423,6 +458,11 @@ namespace TerraBlind
 							if (!Need(PlaceAnywhere.Start(Floor(), _x0, _ay, out string anchor), "地板支点", anchor)) return;
 							return;
 						}
+						if (CompleteLine(Wx(2), _ay, _dir, 0, Width))
+						{
+							Advance(Ph.MainApproach);
+							return;
+						}
 						Advance(Ph.Floor);
 						if (!Need(BridgeBuilder.Start(Floor(), _dir > 0 ? "right" : "left", Width, _x0 + _dir, _ay, out string wf), "铺地板", wf)) return;
 						return;
@@ -472,8 +512,33 @@ namespace TerraBlind
 					if (BridgeBuilder.IsRunning) return;
 					if (BridgeBuilder.Outcome != "done")
 					{
-						if (Retry(Ph.Lift, "地板", $"{BridgeBuilder.Outcome}/{BridgeBuilder.Reason}")) return;
-						Fail($"地板:{BridgeBuilder.Outcome}/{BridgeBuilder.Reason}"); return;
+						Retry(Ph.Lift, "地板", BridgeBuilder.Outcome, BridgeBuilder.Reason, BridgeBuilder.NextWx, BridgeBuilder.RowWy);
+						return;
+					}
+					goto case Ph.MainApproach;
+
+				case Ph.MainApproach:
+					if (CompleteLine(MainCol, _ay - 1, 0, -1, PillarH))
+					{
+						if (CompleteLine(_x0, PillarTop, _dir, 0, Width))
+						{
+							_roofRow = PillarTop;
+							_roomIdx = 0;
+							NextSupport();
+							return;
+						}
+						Advance(Ph.SettleBelow);
+						SettleAt.Start(MainCol, out _);
+						return;
+					}
+					if (SettleAt.IsRunning) return;
+					if (!Reach.CanPlace(p, MainCol, _ay - 1) || Predicates.BodyOverlaps(p, MainCol, _ay - 1))
+					{
+						if (_ph == Ph.MainApproach && (SettleAt.Outcome == "timeout" || ActExecutor.OriginCx(p) == Wx(LocalMax - 2)))
+						{ Fail($"house_pillar_approach_failed ({MainCol},{_ay - 1})"); return; }
+						Advance(Ph.MainApproach);
+						SettleAt.Start(Wx(LocalMax - 2), out _);
+						return;
 					}
 					// 砌柱子前【不要】站到那一列:传了 col 的 PillarUp 不会 StepAside,身体占着就砌不上
 					Advance(Ph.MainPillar);
@@ -484,8 +549,8 @@ namespace TerraBlind
 					if (PillarUp.IsRunning) return;
 					if (PillarUp.Outcome != "done")
 					{
-						if (Retry(Ph.Floor, "主柱", $"{PillarUp.Outcome}/{PillarUp.Reason}")) return;
-						Fail($"主柱:{PillarUp.Outcome}/{PillarUp.Reason}"); return;
+						Retry(Ph.MainApproach, "主柱", PillarUp.Outcome, PillarUp.Reason, MainCol, _ay - 1 - PillarUp.Placed);
+						return;
 					}
 					Advance(Ph.SettleBelow);
 					SettleAt.Start(MainCol, out _);
@@ -526,8 +591,8 @@ namespace TerraBlind
 					if (BridgeBuilder.IsRunning) return;
 					if (BridgeBuilder.Outcome != "done")
 					{
-						if (Retry(Ph.SettleTop, "屋顶", $"{BridgeBuilder.Outcome}/{BridgeBuilder.Reason}")) return;
-						Fail($"屋顶:{BridgeBuilder.Outcome}/{BridgeBuilder.Reason}"); return;
+						Retry(Ph.SettleTop, "屋顶", BridgeBuilder.Outcome, BridgeBuilder.Reason, BridgeBuilder.NextWx, BridgeBuilder.RowWy);
+						return;
 					}
 					// 铺完屋顶横移 2 格再掉下去。落点就在支柱附近,而且不会站进要砌的那一格
 					Advance(Ph.MoveOver);
@@ -544,8 +609,7 @@ namespace TerraBlind
 				case Ph.Drop:
 					if (DropDown.IsRunning) return;
 					_roomIdx = 0;
-					Advance(Ph.SupportSettle);
-					SettleAt.Start(Wx(3), out _);
+					NextSupport();
 					return;
 
 				case Ph.SupportSettle:
@@ -558,24 +622,22 @@ namespace TerraBlind
 					if (PillarUp.IsRunning) return;
 					if (PillarUp.Outcome != "done")
 					{
-						if (Retry(Ph.SupportSettle, $"支柱{_roomIdx}", $"{PillarUp.Outcome}/{PillarUp.Reason}")) return;
-						Fail($"支柱{_roomIdx}:{PillarUp.Outcome}/{PillarUp.Reason}"); return;
-					}
-					if (++_roomIdx < _rooms)
-					{
-						Advance(Ph.SupportSettle);
-						SettleAt.Start(Wx(3 + RoomWidth * _roomIdx), out _);
+						Retry(Ph.SupportSettle, $"支柱{_roomIdx}", PillarUp.Outcome, PillarUp.Reason,
+							Wx(1 + RoomWidth * _roomIdx), _ay - 1 - PillarUp.Placed);
 						return;
 					}
-					// python: 支柱砌完 → settle wx(19) → 重读 floor_row = o["cy"] → 合工作台 → 放
-					Advance(Ph.BenchSettle);
-					SettleAt.Start(Wx(LocalMax - 2), out _);
+					_roomIdx++;
+					NextSupport();
 					return;
 
 				case Ph.BenchSettle:
 				{
 					if (SettleAt.IsRunning) return;
-					_floorRow = ActExecutor.OriginCy(p);
+					if (ActExecutor.OriginCy(p) != _ay - 1)
+					{ Fail($"house_floor_changed ({ActExecutor.OriginCx(p)},{ActExecutor.OriginCy(p)})"); return; }
+					_floorRow = _ay - 1;
+					if (HasType(Wx(LocalMax - 2), _floorRow, Terraria.ID.TileID.WorkBenches))
+					{ Advance(Ph.Craft); return; }
 
 					// 先合成再放:椅子和墙要工作台才能合,而工作台本身只要木材,徒手就能合。
 					// 之前直接去放,背包里没有 → WalkPlace.Start 立刻 return false,一帧就"失败"。
@@ -592,42 +654,42 @@ namespace TerraBlind
 
 				case Ph.Bench:
 					if (PlaceAction.IsRunning) return;
-					if (!Main.tile[Wx(LocalMax - 2), _floorRow].HasTile)
+					if (!HasType(Wx(LocalMax - 2), _floorRow, Terraria.ID.TileID.WorkBenches))
 					{ Fail($"工作台没放上 ({Wx(LocalMax - 2)},{_floorRow}):{PlaceAction.Outcome}"); return; }
 					Advance(Ph.Craft);
 					return;
 
 				case Ph.Craft:
 				{
-					// 背包不开就合不了:原版 AdjTiles()(扫身边工作台)只在 Main.playerInventory 时跑,
-					// 不跑 adjTile[] 就是空的,要工作台的配方永远不出现。人也一样,得开背包。
-					Main.playerInventory = true;
-					// 等【自己真要合的】那样出现:单间不做桌子,等木桌会一直等到超时
-					int waitFor = TableCount > 0 ? H_TABLE : H_CHAIR;
-					bool ready = false;
-					for (int ri = 0; ri < Main.numAvailableRecipes; ri++)
-						if (Main.recipe[Main.availableRecipe[ri]].createItem.type == waitFor)
-						{ ready = true; break; }
-					if (!ready) return;      // 等,由 StepTimeout 兜底
+					int needChairs = 0, needTables = 0, needWalls = 0;
+					for (int i = 0; i < ChairCount; i++)
+						if (!HasTypeNear(ChairCol(i), _floorRow, T_CHAIR)) needChairs++;
+					for (int i = 0; i < TableCount; i++)
+						if (!HasTypeNear(Wx(14 - RoomWidth * i), _floorRow, T_TABLE)) needTables++;
+					for (int i = 0; i < _rooms; i++)
+						foreach (var (dr, dc) in WallOrder)
+							if (Main.tile[Wx(RoomWidth * i + dc), _roofRow + dr].WallType == 0) needWalls++;
+					if (Predicates.Have(H_CHAIR) < needChairs || Predicates.Have(H_TABLE) < needTables || Predicates.Have(H_WALL) < needWalls)
+						Main.playerInventory = true;
 
 					// 椅子先合:桌子排第一时老是只出 2 张(合成本身报成功),换个顺序试
 					int chairs = Predicates.Have(H_CHAIR);
-					if (chairs < ChairCount)
+					if (chairs < needChairs)
 					{
-						CraftCoordinator.Craft(H_CHAIR, ChairCount - chairs);
+						CraftCoordinator.Craft(H_CHAIR, needChairs - chairs);
 						DiagLog.Write($"[house] craft chair +{CraftCoordinator.LastCrafted} overflow={CraftCoordinator.LastOverflow} stop={CraftCoordinator.LastStop} 现有={Predicates.Have(H_CHAIR)}");
 					}
-					if (TableCount > 0)
+					if (needTables > 0)
 					{
 						int tables = Predicates.Have(H_TABLE);
-						if (tables < TableCount)
+						if (tables < needTables)
 						{
-							CraftCoordinator.Craft(H_TABLE, TableCount - tables);
+							CraftCoordinator.Craft(H_TABLE, needTables - tables);
 							DiagLog.Write($"[house] craft table +{CraftCoordinator.LastCrafted} overflow={CraftCoordinator.LastOverflow} stop={CraftCoordinator.LastStop} 现有={Predicates.Have(H_TABLE)}");
 						}
 					}
 					int walls = Predicates.Have(H_WALL);
-					if (walls < WallCount) CraftCoordinator.Craft(H_WALL, WallCount - walls);
+					if (walls < needWalls) CraftCoordinator.Craft(H_WALL, needWalls - walls);
 
 					// 缺料不是失败,是让栈去弄:合不出就查来源表去采/去开箱。
 					// 火把例外 --- 要凝胶,这个阶段弄不到,直接说清楚
@@ -635,7 +697,7 @@ namespace TerraBlind
 						|| PlaceAction.IsRunning) return;
 					var want = new (int id, int n)[]
 					{
-						(H_TABLE, TableCount), (H_CHAIR, ChairCount), (H_WALL, WallCount)
+						(H_TABLE, needTables), (H_CHAIR, needChairs), (H_WALL, needWalls)
 					};
 					foreach (var (id, n) in want)
 					{
@@ -643,16 +705,18 @@ namespace TerraBlind
 						if (Unstick.Handle("house", Blocker.Item(id, n, "盖房缺料"))) return;
 						Fail($"弄不到 物品{id} {Predicates.Have(id)}/{n}:{Unstick.FailChain}"); return;
 					}
-					if (HaveTorch() < TorchCount)
-					{ Fail($"火把只有 {HaveTorch()}/{TorchCount},进屋前得先攒够(开箱砸罐)"); return; }
+					int missingTorches = MissingTorches(_x0, _ay, _dir, _rooms);
+					if (HaveTorch() < missingTorches)
+					{ Fail($"火把只有 {HaveTorch()}/{missingTorches},进屋前得先攒够(开箱砸罐)"); return; }
 
 					// 单间:工作台就在脚下,合完椅子直接原地放,不走来走去。
 					// 多间才需要 walk_place。桌 wx(14,9,4) 走到 wx(3),椅 wx(2,7,12,17) 走回 wx(19)。
-					if (TableCount > 0)
+					if (needTables > 0)
 					{
 						var tt = new List<(int, int, string)>();
 						for (int i = 0; i < TableCount; i++)
-							tt.Add((Wx(14 - RoomWidth * i), _floorRow, H_TABLE.ToString()));
+							if (!HasTypeNear(Wx(14 - RoomWidth * i), _floorRow, T_TABLE))
+								tt.Add((Wx(14 - RoomWidth * i), _floorRow, H_TABLE.ToString()));
 						DiagLog.Write($"[house] 摆桌前 背包桌子={Predicates.Have(H_TABLE)} 目标{tt.Count}个 mouseItem={(Main.mouseItem != null && !Main.mouseItem.IsAir ? Main.mouseItem.type + "x" + Main.mouseItem.stack : "空")} 分布={SlotDump(H_TABLE)}");
 						Advance(Ph.Tables);
 						if (!Need(WalkPlace.Start(Wx(3), tt, out string wt), "摆桌子", wt)) return;
@@ -660,6 +724,8 @@ namespace TerraBlind
 					}
 					// 椅子放在工作台旁边那格(人现在就站这儿)
 					Advance(Ph.Chairs);
+					if (needChairs == 0) return;
+					if (TableCount > 0) { Need(StartChairs(out string why), "摆椅子", why); return; }
 					if (!Need(PlaceAction.Start(H_CHAIR.ToString(), ChairCol(0), _floorRow, 1, 0, 0, true, out string wc0),
 						"放椅子", wc0)) return;
 					return;
@@ -704,13 +770,14 @@ namespace TerraBlind
 					// python 每间铺完墙紧接着放一个火把:place_at wx(col1+2), roof_row+2
 					_torchWx = Wx(1 + RoomWidth * _roomIdx + 2); _torchWy = _roofRow + 2;
 					Advance(Ph.Torch);
-					PlaceAction.Start(TorchId().ToString(), _torchWx, _torchWy, 1, 0, 0, true, out _);
+					if (!HasType(_torchWx, _torchWy, Terraria.ID.TileID.Torches))
+						Need(PlaceAction.Start(TorchId().ToString(), _torchWx, _torchWy, 1, 0, 0, true, out string torchWhy), "放火把", torchWhy);
 					return;
 
 				case Ph.Torch:
 					if (PlaceAction.IsRunning) return;
 					// NPC 要光源才肯住,少一个火把这间房就不算数
-					if (!Main.tile[_torchWx, _torchWy].HasTile)
+					if (!HasType(_torchWx, _torchWy, Terraria.ID.TileID.Torches))
 					{ Fail($"第{_roomIdx + 1}间火把没放上 ({_torchWx},{_torchWy}):{PlaceAction.Outcome}"); return; }
 					if (--_roomIdx >= 0)
 					{
@@ -899,7 +966,9 @@ namespace TerraBlind
 					// 而地板只从 _x0+_dir 起铺 Width 格:_x0 这一列清了永远不铺回来。
 					// Ph.Lift 要求人站在 (_x0,_ay) 上面(lcx==_x0 && lcy==_ay-1),挖了它人就踩空,
 					// 上不到左下角。只保这一格,上方照清。墙和柱子还要占那一列
-					if (ix == 0 && iy == 0) continue;
+					if (ix == 0 && iy == 0 || FrameMatches(cx, cy)) continue;
+					if (iy is 1 or 2 && ix % RoomWidth != 0 && Main.tile[cx, cy].HasTile &&
+						Main.tile[cx, cy].TileType is Terraria.ID.TileID.WorkBenches or T_TABLE or T_CHAIR) continue;
 					if (Predicates.IsWall(cx, cy) || Predicates.IsPlatform(cx, cy))
 						_clearList.Add((cx, cy));
 				}
@@ -1010,7 +1079,9 @@ namespace TerraBlind
 			int col1 = 1 + RoomWidth * room;
 			var cells = new List<(int, int)>();
 			foreach (var (dr, dc) in WallOrder)
-				cells.Add((Wx(col1 + (dc - 1)), _roofRow + dr));
+				if (Main.tile[Wx(col1 + dc - 1), _roofRow + dr].WallType == 0)
+					cells.Add((Wx(col1 + dc - 1), _roofRow + dr));
+			if (cells.Count == 0) return;
 			if (!Need(PlaceWalls.Start(H_WALL.ToString(), cells, out string ws9), "铺墙", ws9)) return;
 		}
 
@@ -1028,9 +1099,11 @@ namespace TerraBlind
 		{
 			var cc = new List<(int, int, string)>();
 			for (int i = 0; i < ChairCount; i++)
-				cc.Add((ChairCol(i), _floorRow, H_CHAIR.ToString()));
+				if (!HasTypeNear(ChairCol(i), _floorRow, T_CHAIR))
+					cc.Add((ChairCol(i), _floorRow, H_CHAIR.ToString()));
 			int dest = (_hopTries % 2 == 0) ? Wx(LocalMax - 2) : Wx(2);
 			DiagLog.Write($"[house] 摆椅前 背包椅子={Predicates.Have(H_CHAIR)} 目标{cc.Count}个 mouseItem={(Main.mouseItem != null && !Main.mouseItem.IsAir ? Main.mouseItem.type + "x" + Main.mouseItem.stack : "空")} 分布={SlotDump(H_CHAIR)}");
+			if (cc.Count == 0) { why = ""; return true; }
 			return WalkPlace.Start(dest, cc, out why);
 		}
 
