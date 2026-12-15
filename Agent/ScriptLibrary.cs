@@ -262,17 +262,19 @@ public sealed class ScriptLibrary
                 pending={decision,guard:readiness(guard),context,hazards,until:(guard.tick??terrain.tick)+m.motion.frames};
               const dx=act?.motion_delta?.dx??0;
               const timedOut=act?.outcome==='timeout'&&act.frames>0&&!!act.motion_delta;
-              const applied=act?.outcome==='done'&&Math.sign(dx)===direction&&value?.ok!==false&&value?.done!==false&&!value?.error;
+              const completed=act?.outcome==='done'&&Math.sign(dx)===direction&&!value?.error;
+              const checkFailed=completed&&(value?.ok===false||value?.done===false);
+              const applied=completed&&!checkFailed;
               const interrupted=act?.outcome==='follow_interrupted';
               let measured=null;
               if(!act||notStarted||(interrupted&&!act.motion_delta))
                 reviewed=pending?null:settled;
-              else if(!applied&&!timedOut&&!interrupted)moves[moves.indexOf(m)]=null;
+              else if(!completed&&!timedOut&&!interrupted)moves[moves.indexOf(m)]=null;
               else {
                 lastApplied=lastMove;
                 const after=tool('get_state',{fields:['teammate','player']});
                 const start=before.teammate,dy=act.motion_delta.dy;
-                measured={dx,dy,frames:act.frames,timeout:timedOut,unmet:act.unmet_condition,entry_velocity:act.motion_delta.entry_velocity,
+                measured={dx,dy,frames:act.frames,skill_check_failed:checkFailed||undefined,timeout:timedOut,unmet:act.unmet_condition,entry_velocity:act.motion_delta.entry_velocity,
                   leader_at_launch:act.motion_delta.leader_at_launch,
                   exit_velocity:act.player?.vel,apex:act.observation?.apex,
                   ...measure(start,after.teammate,dx,dy,act.frames),
@@ -291,7 +293,7 @@ public sealed class ScriptLibrary
                     launch_ahead:act.entry_terrain?aheadOf(act.entry_terrain):ahead,
                     actual_move:{dx:Math.round(dx),dy:Math.round(dy),frames:act.frames,entry_velocity:act.motion_delta.entry_velocity,
                       leader_at_launch:act.motion_delta.leader_at_launch,
-                      interrupted:interrupted||undefined,timeout:timedOut||undefined,unmet:act.unmet_condition},
+                      skill_check_failed:checkFailed||undefined,interrupted:interrupted||undefined,timeout:timedOut||undefined,unmet:act.unmet_condition},
                     ...result,hp_change:measured.hp_change}]});
                   measured.trip=result;
                   include(result.travel_px);
@@ -3011,8 +3013,13 @@ public sealed class ScriptLibrary
                         var args = call["motion"]?["args"] ?? call["input"];
                         var previous = moves.FirstOrDefault(m => JsonNode.DeepEquals(m["args"], args));
                         if (args == null && !success) moves.Clear();
-                        if (previous != null) moves.Remove(previous);
                         static int Direction(JsonNode m) => Math.Sign(m["dx"].Deserialize<double>());
+                        if (replay && previous != null && call["motion"] is JsonObject measured
+                            && Direction(previous) == Direction(measured) && status == "returned"
+                            && call["last_failure"] == null && call["result"]?["error"] == null
+                            && (call["result"]?["ok"]?.GetValue<bool>() == false || call["result"]?["done"]?.GetValue<bool>() == false))
+                            sample["failed_motion_check"] = measured.DeepClone();
+                        else if (previous != null) moves.Remove(previous);
                         if (success && call["motion"] is JsonObject motion
                             && (!replay || previous != null && Direction(previous) == Direction(motion)))
                         {

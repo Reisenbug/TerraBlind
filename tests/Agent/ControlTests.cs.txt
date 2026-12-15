@@ -394,7 +394,7 @@ static class ControlTests
         var directory = System.IO.Directory.CreateTempSubdirectory("tb-follow-evidence-");
         try
         {
-            const string code = "if(tool('get_state',{fields:['player']}).player.on_ground===false)return {ready:false};tool('act',{steps:[{keys:[input.key],until:{frames:10}}]});return {ok:true};";
+            const string code = "if(tool('get_state',{fields:['player']}).player.on_ground===false)return {ready:false};const a=tool('act',{steps:[{keys:[input.key],until:{frames:10}}]});return {ok:!(a.motion_delta?.dy < -100)};";
             var library = new ScriptLibrary(directory.FullName);
             library.Save("slide", code, 0, usage: "close a gap");
             var scene = JsonNode.Parse("""
@@ -562,6 +562,14 @@ static class ControlTests
                                     return """{"status":"ready","request_id":2,"result":{"answers":{"movement":{"choice":"follow"}}}}""";
                                 }
                                 var measured = args["state"]["last_use"]["move_0"];
+                                if (receipt?.Contains("-103") == true)
+                                {
+                                    var prior = args["state"]["experience"]["move_0"];
+                                    Check(measured["skill_check_failed"].GetValue<bool>()
+                                        && prior["nearest_move"]["skill_check_failed"].GetValue<bool>()
+                                        && prior["nearest_move"]["dx"].GetValue<int>() == 85, "lost measured travel on failed skill check");
+                                    return """{"status":"ready","request_id":2,"result":{"answers":{"movement":{"choice":"follow"}}}}""";
+                                }
                                 Check(measured["progress_px"].GetValue<int>() == 34 && measured["gap_after_px"].GetValue<int>() == 416
                                     && measured["hp_change"].GetValue<int>() == -5, "leader motion confused with skill progress");
                             }
@@ -678,6 +686,9 @@ static class ControlTests
                     && guards == moves + 1 && (moves == 0 || polls == 1), $"deferred motion {change}: guards={guards} polls={polls} moves={moves} {result}");
             }
             for (int i = 0; i < 2; i++) await Follow("""{"outcome":"done","motion_delta":{"dx":34,"dy":0}}""", true, overlapping: i == 1);
+            await Follow("""{"outcome":"done","frames":30,"motion_delta":{"dx":85,"dy":-103}}""", true);
+            Check(library.Get("slide")["runtime"][0]["recent"].AsArray().Last()["failed_motion_check"]["dx"].GetValue<int>() == 85,
+                "failed skill check erased a demonstrated direction or was counted as a successful example");
             await Follow(null, true);
             await Follow("""{"outcome":"timeout","unmet_condition":"on_ground","frames":12,"motion_delta":{"dx":34,"dy":0}}""", true);
             await Follow("""{"outcome":"detour_yielded"}""", true);
