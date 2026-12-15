@@ -363,6 +363,23 @@ static class ControlTests
         Check(AgentTools.PursuitPassedStop(expected, bot, leader, 2), "kept moving beyond a stopped leader");
         leader.position.X = -247;
         Check(!AgentTools.PursuitPassedStop(expected, bot, leader, 2), "abandoned an approach while still far away");
+        bot.velocity.X = -14.5f;
+        bot.runSlowdown = 0.2f;
+        leader.position.X = -436.3f;
+        expected["input_x"] = 0;
+        expected["x"] = leader.position.X;
+        var interact = Reach.InteractTest;
+        try
+        {
+            Reach.InteractTest = (_, _, _) => false;
+            Check(!AgentTools.PursuitPassedStop(expected, bot, leader, 2), "treated an already stationary destination as a sudden stop");
+            expected["input_x"] = -1;
+            Check(AgentTools.PursuitPassedStop(expected, bot, leader, 2), "lost braking after a new stop");
+            expected["input_x"] = 0;
+            Reach.InteractTest = (_, _, _) => true;
+            Check(AgentTools.PursuitPassedStop(expected, bot, leader, 2), "did not yield at the stationary destination");
+        }
+        finally { Reach.InteractTest = interact; }
     }
 
     static async Task FollowSkillEvidence()

@@ -6648,6 +6648,9 @@ public static partial class AgentTools
         float speed = direction * player.velocity.X;
         if (speed <= 0 || input == direction) return false;
         float remaining = direction * (leader.Center.X - player.Center.X + (BrakeSample(leader.velocity.X)?.Dx ?? 0));
+        if (input == 0 && Int(expected, "input_x") == 0 && leader.velocity.X == 0
+            && expected["x"]?.Deserialize<float>() == leader.position.X && remaining > 0)
+            return Reach.CanInteract(player, (int)(leader.Center.X / 16), (int)(leader.Bottom.Y / 16) - 1);
         return remaining <= speed * speed / (2 * player.runSlowdown);
     }
 
