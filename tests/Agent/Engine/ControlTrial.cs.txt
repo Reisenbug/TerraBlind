@@ -3782,6 +3782,20 @@ public sealed class ControlTrial : ModSystem
                         Check(timer.Elapsed.TotalSeconds < 20, "follow not active before handoff");
                         await DelayFrames(1);
                     }
+                    if (Environment.GetEnvironmentVariable("TB_FOLLOW_OBSERVE_AIR") == "1")
+                    {
+                        for (int sample = 0; sample < 70; sample++)
+                        {
+                            if (await OnMain(() =>
+                            {
+                                bool submerged = Collision.DrownCollision(human.position, human.width, human.height, human.gravDir);
+                                Console.WriteLine($"LEADER_AIR tick={Main.GameUpdateCount} hp={human.statLife} breath={human.breath}/{human.breathMax} submerged={submerged} gap={Vector2.Distance(a.Center,human.Center)} tracking={Tracking()}");
+                                return human.breath <= 0 || human.statLife < human.statLifeMax2;
+                            })) return;
+                            await DelayFrames(30);
+                        }
+                        throw new Exception("No breath exhaustion or health change while waiting for bot");
+                    }
                     timer.Restart();
                     int expected = int.Parse(Environment.GetEnvironmentVariable("TB_GIFT_EXPECTED") ?? "6");
                     if (distant) await OnMain(() =>
