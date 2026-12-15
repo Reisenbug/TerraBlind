@@ -322,6 +322,7 @@ internal static class ExplorationOpportunities
         if (following)
         {
             context["leader"] = AgentTools.TeammateState();
+            context["team_priority"] = "Check leader breath, health and recent_hits before starting or continuing a detour. If they are in danger, prioritize staying with them over optional loot. Being underwater with ample air alone is not an emergency.";
             context["leader_chest_at_follow_start"] = followStartChest?.DeepClone();
             if (leader is { } target)
             {

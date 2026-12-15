@@ -2606,8 +2606,11 @@ public static partial class AgentTools
     static readonly Queue<DemonstrationFrame> teammateDemonstration = new();
     static DemonstrationFrame lastDemonstrationFrame;
 
+    static bool leaderAirWarningSent;
+
     internal static void ResetTeammateTrail()
     {
+        leaderAirWarningSent = false;
         teammateTrail.Clear();
         horizontalInput = 0;
         recentRuns.Clear();
@@ -2627,6 +2630,7 @@ public static partial class AgentTools
         }
         var next = new TrailPoint(Main.GameUpdateCount, player.position.X, player.position.Y, player.velocity.Y);
         if (trailPlayer == player && next.Tick == lastTrailObservation.Tick) return;
+        if (player.breath >= player.breathMax) leaderAirWarningSent = false;
         static float DistanceSquared(TrailPoint a, TrailPoint b)
             => (a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y);
         if (trailPlayer != player || next.Tick < lastTrailObservation.Tick
@@ -2711,6 +2715,32 @@ public static partial class AgentTools
         };
     }
 
+    static bool HeadUnderWater(Player p) => Collision.DrownCollision(p.position, p.width, p.height, p.gravDir);
+
+    internal static JsonObject LeaderVitals(Player p, JsonObject state = null)
+    {
+        state ??= new JsonObject();
+        state["hp"] = p.statLife;
+        state["max_hp"] = p.statLifeMax2;
+        state["breath"] = p.breath;
+        state["max_breath"] = p.breathMax;
+        state["head_submerged"] = HeadUnderWater(p);
+        state["can_breathe_submerged"] = p.gills || p.accMerman;
+        state["suffocating"] = p.suffocating;
+        state["potion_delay_ticks"] = p.potionDelay;
+        return state;
+    }
+
+    internal static bool TakeLeaderAirWarning()
+    {
+        if (leaderAirWarningSent || trailPlayer is not { active: true, dead: false } p
+            || p.gills || p.accMerman || p.breath >= p.breathMax
+            || NavigationAirPocket.BreathBudget(p) > NavigationAirPocket.EscapeReserveFrames
+            || !HeadUnderWater(p)) return false;
+        leaderAirWarningSent = true;
+        return true;
+    }
+
     internal static JsonObject TeammateState()
     {
         var bot = Main.LocalPlayer;
@@ -2727,12 +2757,11 @@ public static partial class AgentTools
                 ["npc_type"] = hit.NpcType, ["via"] = hit.Projectile ? "projectile" : "contact"
             });
         }
-        return new JsonObject
+        return LeaderVitals(leader, new JsonObject
         {
             ["id"] = leader.whoAmI, ["name"] = leader.name,
             ["held"] = leader.HeldItem?.Name, ["using_item"] = leader.controlUseItem || leader.itemAnimation > 0,
             ["open_chest_tile"] = HumanOpenChest() is { } chest ? new JsonArray(chest.x, chest.y) : null,
-            ["hp"] = leader.statLife, ["max_hp"] = leader.statLifeMax2,
             ["x"] = leader.position.X, ["y"] = leader.position.Y,
             ["vx"] = leader.velocity.X, ["vy"] = leader.velocity.Y,
             ["input_x"] = (leader.controlRight ? 1 : 0) - (leader.controlLeft ? 1 : 0),
@@ -2741,7 +2770,7 @@ public static partial class AgentTools
             ["within_follow_range"] = FollowTarget() is { } target && Reach.CanInteract(bot, target.X, target.Y),
             ["recent_hit"] = hits.Count > 0 ? hits[0].DeepClone() : null,
             ["recent_hits"] = hits
-        };
+        });
     }
 
     internal static void RecordTeammateHit(Player victim, NPC attacker, double damage, bool projectile)

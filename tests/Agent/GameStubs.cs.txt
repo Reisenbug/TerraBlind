@@ -903,6 +903,8 @@ namespace TerraBlind
 
     public static class NavigationAirPocket
     {
+        public const int EscapeReserveFrames = 150;
+        public static int BreathBudget(Terraria.Player player) => player.breath * 7;
         public static int Recoveries => 0;
         public static void Cancel(Terraria.Player player) { }
     }

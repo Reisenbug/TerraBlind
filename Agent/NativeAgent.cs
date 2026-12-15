@@ -521,6 +521,7 @@ public class NativeAgent : ModSystem
                         ["vx_right_positive"] = player.velocity.X, ["vy_down_positive"] = player.velocity.Y
                     },
                     ["bot_alive"] = !player.dead, ["human_alive"] = !Main.LocalPlayer.dead,
+                    ["human_vitals"] = AgentTools.LeaderVitals(Main.LocalPlayer),
                     ["missing_health"] = Math.Max(0, player.statLifeMax2 - player.statLife),
                     ["missing_mana"] = Math.Max(0, player.statManaMax2 - player.statMana),
                     ["bot_above_world_surface"] = player.Bottom.Y / 16 <= Main.worldSurface,
@@ -2411,6 +2412,11 @@ public class NativeAgent : ModSystem
             {
                 AgentTools.ObserveBossControl(Processing);
                 bool following = AgentTools.FollowingHuman;
+                if (following && !Main.LocalPlayer.dead && AgentTools.TakeLeaderAirWarning())
+                {
+                    DiagLog.Write($"[leader_air_warning] actor={Main.LocalPlayer.whoAmI}");
+                    AgentChat.Say(InstructionText("You're running out of air! Surface now.", "你快没氧气了，快上浮换气！"), attention: true);
+                }
                 if (following && !ExplorationOpportunities.Active && followStartChest == null)
                     followStartChest = AgentTools.TeammateState()?["open_chest_tile"]?.DeepClone();
                 if (!PvpDuel.Active && (following || _goalOptions != null || AgentTools.Plan.Incomplete))
