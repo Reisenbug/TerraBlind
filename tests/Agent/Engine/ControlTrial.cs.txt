@@ -4213,7 +4213,9 @@ public sealed class ControlTrial : ModSystem
                                     && last[4].GetValue<float>() == 0, "demonstration missed direction or final resting position");
                             }
                             Console.WriteLine($"LEADER_STOP actual={slide:F1} predicted={predictedSlide:F1} error={Math.Abs(slide - (predictedSlide ?? 0)):F1} overshoot={overshoot:F1}");
-                            Check(earlyRelease || (human.Center.X - tripStart) * direction >= 42 * 16, "leader did not traverse the route");
+                            bool completedLeg = (human.Center.X - tripStart) * direction >= 42 * 16;
+                            Check(earlyRelease || completedLeg, "leader did not traverse the route");
+                            if (completedLeg) earlyRelease = false;
                             Check(!human.dead && !a.dead && a.velocity == Vector2.Zero && human.velocity == Vector2.Zero &&
                                 Reach.CanInteract(a, (int)(human.Center.X / 16), (int)(human.Bottom.Y / 16) - 1), "missed moving leader");
                             return true;
