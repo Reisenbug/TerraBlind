@@ -842,19 +842,34 @@ public class NativeAgent : ModSystem
             ["type"] = "choice", ["criteria"] = slots,
             ["instructions"] = "Identify the carried item requested from the bot, translating between languages. Resolve corrections using pending_delivery, delivery_updates_oldest_first or earlier_unresolved_messages. Prefer a matching stack with sufficient stock. Otherwise choose none."
         };
+        int maximum = race.Offers.Max(o => o.Stack);
+        if (maximum > 63)
+        {
+            var digits = new JsonObject { ["unknown"] = "No clear requested quantity or more than four digits" };
+            for (int i = 0; i <= 9; i++) digits[i.ToString()] = i.ToString();
+            foreach (var place in HandoffPlaces)
+                questions[place] = new JsonObject
+                {
+                    ["type"] = "choice", ["criteria"] = digits.DeepClone(),
+                    ["instructions"] = $"Return the {place} digit of the latest quantity requested FROM the bot, as four decimal digits padded on the left with zeros. Ignore existing holdings and amounts to keep. Use unknown if unclear."
+                };
+            return;
+        }
         var amounts = new JsonObject { ["unknown"] = "No exact matching quantity offered" };
-        int maximum = Math.Min(63, race.Offers.Max(o => o.Stack));
         for (int i = 1; i <= maximum; i++) amounts[i.ToString()] = $"Give exactly {i}";
         questions["quantity"] = new JsonObject { ["type"] = "choice", ["criteria"] = amounts,
             ["instructions"] = "How many units does the sender ask to receive? Select the exact number, never round or substitute another. Ignore current holdings and how many should remain. " + HandoffTiming };
     }
+
+    static readonly string[] HandoffPlaces = { "thousands", "hundreds", "tens", "ones" };
 
     async Task VerifyHandoff(InstructionRace race, string message, JsonObject result, DecisionBackend backend, CancellationToken token)
     {
         string Answer(string key) => result["answers"]?[key]?["choice"]?.ToString();
         var selected = race.Offers.FirstOrDefault(o => Answer("item") == "slot_" + o.Slot);
         if (selected == null) return;
-        if (!int.TryParse(Answer("quantity"), out int count) || count < 1 || count > selected.Stack) return;
+        string amount = Answer("quantity") ?? string.Concat(HandoffPlaces.Select(Answer));
+        if (!int.TryParse(amount, out int count) || count < 1 || count > selected.Stack) return;
         var prior = race.PriorDelivery;
         bool quantityEdit = prior != null && prior.Gift == selected && prior.Quantity != count;
         var verification = await ScriptDecision.Judge(_http, backend, new JsonObject
