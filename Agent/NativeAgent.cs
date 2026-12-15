@@ -33,6 +33,7 @@ public class NativeAgent : ModSystem
     readonly ConcurrentDictionary<Player, NativeAgent> hostedSessions = new();
     sealed record Offer(int Slot, int Type, int Prefix, int Stack, string Label);
     sealed record Delivery(Player Recipient, Offer Gift, int Quantity, string Follow);
+    const string HandoffTiming = "An order to deliver as soon as the bot catches up counts as a current request. Delivery requires proximity and line of sight. Exclude other conditions, postponements, hypothetical or cancelled transfers.";
     Delivery delivery;
     sealed class InstructionRace
     {
@@ -525,7 +526,7 @@ public class NativeAgent : ModSystem
                     if (decision.Offers.Length > 0)
                     {
                         facts["bot_bag"] = string.Join(", ", decision.Offers.Select(o => $"{o.Stack} × {o.Label}"));
-                        choices["give_to_sender"] = "Give the human a requested quantity from bot_bag. Keep following and deliver when close, even if currently far apart. The human may tell the bot to keep the remainder. Exclude requests to collect new items, offers to the bot, future or denied requests.";
+                        choices["give_to_sender"] = "Give the human a requested quantity from bot_bag while continuing to follow. The human may tell the bot to keep the remainder. Exclude gathering new items or offers to the bot. " + HandoffTiming;
                     }
                 }
                 if (decision.Parallel)
@@ -807,7 +808,7 @@ public class NativeAgent : ModSystem
         int maximum = Math.Min(63, race.Offers.Max(o => o.Stack));
         for (int i = 1; i <= maximum; i++) amounts[i.ToString()] = $"Give exactly {i}";
         questions["quantity"] = new JsonObject { ["type"] = "choice", ["criteria"] = amounts,
-            ["instructions"] = "How many units does the sender ask to receive now? Select the exact number, never round or substitute another. Ignore how many should remain." };
+            ["instructions"] = "How many units does the sender ask to receive? Select the exact number, never round or substitute another. Ignore current holdings and how many should remain. " + HandoffTiming };
         var result = await ScriptDecision.Judge(_http, backend, new JsonObject
         {
             ["state"] = new JsonObject { ["message"] = message }, ["questions"] = questions
@@ -822,12 +823,12 @@ public class NativeAgent : ModSystem
             ["questions"] = new JsonObject { ["confirm"] = new JsonObject
             {
                 ["type"] = "choice",
-                ["instructions"] = "Which action does the human request right now? A polite question can request an action. The item and exact quantity being given must both match.",
+                ["instructions"] = "Which transfer does the human authorize? A polite question can request an action. The item and exact quantity being given must both match. " + HandoffTiming,
                 ["criteria"] = new JsonObject
                 {
-                    ["confirm"] = $"Bot gives the human exactly {count} × {selected.Label} now.",
+                    ["confirm"] = $"Bot gives the human exactly {count} × {selected.Label} as soon as in reach.",
                     ["different"] = "Bot gives the human a different item or quantity.",
-                    ["other"] = "No immediate handoff from bot to human, negation, condition, unspecified amount or unclear."
+                    ["other"] = "No authorized handoff from bot to human, negation, additional condition beyond proximity, unspecified amount or unclear."
                 }
             } }
         }, token);
