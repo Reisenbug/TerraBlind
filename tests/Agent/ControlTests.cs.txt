@@ -589,7 +589,7 @@ static class ControlTests
             Check(trained["ok"].GetValue<bool>() && learned["args"]["key"].ToString() == "right"
                 && learned["avg_px_per_frame"][0].GetValue<double>() == 2.2 && learned["exit_velocity"][0].ToString() == "3",
                 "ordinary skill call did not teach the follow policy: " + trained);
-            foreach (var change in new[] { "land", "turn", "expired", "arrived", "stop", "moving", "released", "stopped_far", "late_guard", "sprint", "revised" })
+            foreach (var change in new[] { "land", "turn", "expired", "arrived", "stop", "moving", "released", "stopped_far", "late_guard", "sprint", "revised", "parked" })
             {
                 int tick = 0, moves = 0, polls = 0, guards = 0;
                 var skills = library.LearnedFollowSkills();
@@ -614,7 +614,7 @@ static class ControlTests
                                 var update = notice.DeepClone().AsObject();
                                 if (tick == 2)
                                 {
-                                    update["motion_leader"] = new JsonObject { ["id"] = 1, ["dx"] = 400, ["input_x"] = 1 };
+                                    update["motion_leader"] = new JsonObject { ["id"] = 1, ["dx"] = 400, ["input_x"] = change == "parked" ? 0 : 1 };
                                     update["motion_unchanged_tick"] = change == "late_guard" ? 9 : tick;
                                     if (change == "revised") update["motion_revised"] = true;
                                 }
@@ -624,10 +624,10 @@ static class ControlTests
                         case "get_state":
                             if (args["fields"].AsArray().Count == 1 && args["fields"][0].ToString() == "player") guards++;
                             return System.Text.Json.JsonSerializer.Serialize(new { snapshot_tick = tick, player = new { tick = change == "late_guard" ? landed ? 16 : 8 : tick, on_ground = landed, vel = new { x = 1 } },
-                                teammate = new { id = 1, dx = change == "sprint" ? 30 : landed ? change switch { "turn" => -400, "moving" or "stop" or "released" => 12, _ => 400 } : 400,
-                                    vy = 0, input_x = landed && change is ("released" or "stopped_far") ? 0 : 1,
+                                teammate = new { id = 1, dx = change == "sprint" ? 30 : landed ? change switch { "turn" => -400, "moving" or "stop" or "released" => 12, "parked" => 19, _ => 400 } : 400,
+                                    vy = 0, input_x = change == "parked" || landed && change is ("released" or "stopped_far") ? 0 : 1,
                                     horizontal_run = new { held_ticks = 196, past = new[] { new[] { 1, 80 }, new[] { -1, 198 }, new[] { 1, 202 } } },
-                                    vx = landed && change == "stop" ? 0 : 1,
+                                    vx = change == "parked" || landed && change == "stop" ? 0 : 1,
                                     within_follow_range = landed && change == "arrived" } });
                         case "combat_assess":
                             Check(tick != 2, "unchanged guard re-read terrain while awaiting landing");
@@ -640,7 +640,7 @@ static class ControlTests
                                     trap_tiles = new int[0], contact_damage_tiles = new int[0], unstable_tiles = new int[0] },
                                 targets = new int[0], projectiles = new int[0] });
                         case "jev_judge":
-                            if (tick == 1)
+                            if (tick == 1 && change != "parked")
                             {
                                 var projection = args["state"]["horizontal_estimate"]["comparison"]["move_0"]["demonstration"];
                                 Check(projection["if_repeat_hold"]["samples"].GetValue<int>() == 2

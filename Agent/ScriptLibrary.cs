@@ -252,7 +252,8 @@ public sealed class ScriptLibrary
               if(Number.isFinite(before.teammate.vx)&&Number.isFinite(before.player.vel?.x)&&m.motion.frames>0){
                 const checks=Object.values(launchOptions(m.motion,experience[choice]?.closest_launch_terrain))
                   .filter(a=>a?.frames>0).map(a=>estimate(before.teammate,followVx(before.player),a));
-                if(checks.every(c=>direction*c.now.move<0&&c.now.gain<0)){
+                const stationary=before.teammate.input_x===0&&before.teammate.vx===0&&before.teammate.vy===0;
+                if(checks.every(c=>direction*c.now.move<0&&(stationary||c.now.gain<0))){
                   print({decision:'follow_motion',request:lastMove,skill:m.name,applied:false,outcome:'overshoot',checks});
                   return;
                 }
