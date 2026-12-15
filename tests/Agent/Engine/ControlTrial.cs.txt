@@ -3784,13 +3784,21 @@ public sealed class ControlTrial : ModSystem
                     }
                     if (Environment.GetEnvironmentVariable("TB_FOLLOW_OBSERVE_AIR") == "1")
                     {
+                        bool warnedBeforeDamage = false;
                         for (int sample = 0; sample < 70; sample++)
                         {
                             if (await OnMain(() =>
                             {
                                 bool submerged = Collision.DrownCollision(human.position, human.width, human.height, human.gravDir);
-                                Console.WriteLine($"LEADER_AIR tick={Main.GameUpdateCount} hp={human.statLife} breath={human.breath}/{human.breathMax} submerged={submerged} gap={Vector2.Distance(a.Center,human.Center)} tracking={Tracking()}");
-                                return human.breath <= 0 || human.statLife < human.statLifeMax2;
+                                var messages = (System.Collections.IList)typeof(AgentPanel).GetField("messages",
+                                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static).GetValue(null);
+                                int warnings = messages.Cast<object>().Count(m => (int)m.GetType().GetProperty("Bot").GetValue(m) == a.whoAmI
+                                    && m.GetType().GetProperty("Text").GetValue(m)?.ToString() is "You're running out of air! Surface now." or "你快没氧气了，快上浮换气！");
+                                Console.WriteLine($"LEADER_AIR tick={Main.GameUpdateCount} hp={human.statLife} breath={human.breath}/{human.breathMax} submerged={submerged} gap={Vector2.Distance(a.Center,human.Center)} tracking={Tracking()} warnings={warnings}");
+                                if (human.breath > 0 && human.statLife == human.statLifeMax2 && warnings == 1) warnedBeforeDamage = true;
+                                if (human.breath > 0 && human.statLife == human.statLifeMax2) return false;
+                                Check(warnedBeforeDamage && warnings == 1 && Tracking(), "expected a single timely warning without interrupting follow");
+                                return true;
                             })) return;
                             await DelayFrames(30);
                         }
