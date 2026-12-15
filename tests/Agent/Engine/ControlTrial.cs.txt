@@ -4198,6 +4198,20 @@ public sealed class ControlTrial : ModSystem
                         {
                             Console.WriteLine($"WALK_LEADER key={key} human_dx={human.Center.X-start.Human:F1} bot_dx={a.Center.X-start.Bot:F1} moving_together_samples={movingTogether} peak_gap_px={peak:F1} travel_ticks={stop-start.Tick} catch_ticks={Main.GameUpdateCount-stop} end_gap_px={Vector2.Distance(a.Center,human.Center):F1} shine={a.HasBuff(BuffID.Shine)} prediction={PathVisSystem.ShowPlanner}");
                             float slide = human.Center.X - releaseX;
+                            if (Environment.GetEnvironmentVariable("TB_CHECK_DEMO") == "1")
+                            {
+                                var read = typeof(AgentTools).GetMethod("TeammateDemonstrationState",
+                                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+                                var demo = (JsonObject)read.Invoke(null, null);
+                                var rows = demo["samples"].AsArray().Where(r => ulong.Parse(r[0].ToString()) >= start.Tick).ToArray();
+                                int bit = direction > 0 ? 16 : 8;
+                                bool held = rows.Any(r => (r[8].GetValue<int>() & bit) != 0);
+                                var last = rows.LastOrDefault();
+                                Console.WriteLine($"DEMO key={key} rows={rows.Length} held={held} last={last?.ToJsonString()} end={human.position} tick={Main.GameUpdateCount}");
+                                Check(held && (last[8].GetValue<int>() & 24) == 0 && last[1].GetValue<float>() == human.position.X
+                                    && last[2].GetValue<float>() == human.position.Y && last[3].GetValue<float>() == 0
+                                    && last[4].GetValue<float>() == 0, "demonstration missed direction or final resting position");
+                            }
                             Console.WriteLine($"LEADER_STOP actual={slide:F1} predicted={predictedSlide:F1} error={Math.Abs(slide - (predictedSlide ?? 0)):F1} overshoot={overshoot:F1}");
                             Check(earlyRelease || (human.Center.X - tripStart) * direction >= 42 * 16, "leader did not traverse the route");
                             Check(!human.dead && !a.dead && a.velocity == Vector2.Zero && human.velocity == Vector2.Zero &&
