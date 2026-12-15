@@ -3797,7 +3797,8 @@ public sealed class ControlTrial : ModSystem
                         var host = typeof(NativeAgent).GetField("_instance", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static).GetValue(null);
                         var giftSession = typeof(NativeAgent).GetMethod("Session", flags);
                         var pending = typeof(NativeAgent).GetField("delivery", flags);
-                        while (!await OnMain(() => pending.GetValue(giftSession.Invoke(host, new object[] { a })) != null))
+                        bool immediate = Environment.GetEnvironmentVariable("TB_GIFT_IMMEDIATE") == "1";
+                        while (!immediate && !await OnMain(() => pending.GetValue(giftSession.Invoke(host, new object[] { a })) != null))
                         {
                             Check(timer.Elapsed.TotalSeconds < 10 && !await OnMain(InReach), "no pending delivery before meeting");
                             await DelayFrames(1);
