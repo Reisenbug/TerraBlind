@@ -4106,7 +4106,7 @@ public sealed class ControlTrial : ModSystem
                                     if (human.velocity.X * direction > 0 && a.velocity.X * direction > 0) movingTogether++;
                                     if ((human.Center.X - start.Human) * direction >= 42 * 16) return true;
                                     if (stopDuringMove && ActExecutor.IsActive && human.velocity.Y == 0 &&
-                                        (a.velocity.X - human.velocity.X) * direction > 0 && (human.Center.X - a.Center.X) * direction > 0)
+                                        (a.velocity.X - human.velocity.X) * direction > 0 && (human.Center.X - a.Center.X) * direction is > 0 and < 106)
                                     {
                                         Console.WriteLine($"RELEASE_IN_PURSUIT tick={Main.GameUpdateCount} gap={human.Center.X-a.Center.X:F1} bot_vx={a.velocity.X:F2} human_vx={human.velocity.X:F2}");
                                         stopDuringMove = false;
