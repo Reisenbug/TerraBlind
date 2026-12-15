@@ -230,6 +230,13 @@ static class ControlTests
         stack.stack = 7;
         Check(NativeAgent.DeliverySlot(from, gift, 6) == 17, "lost moved stack after consuming some");
         Check(NativeAgent.DeliverySlot(from, gift, 8) == -1, "lost quantity guard");
+        var split = gift with { Stack = 36, EqualShare = true };
+        stack.stack = 36;
+        Check(NativeAgent.DeliverySlot(from, split, 18) == -1, "split ignored another stack");
+        from.inventory[15] = new Terraria.Item();
+        Check(NativeAgent.DeliverySlot(from, split, 18) == 17, "lost moved equal share");
+        stack.stack = 34;
+        Check(NativeAgent.DeliverySlot(from, split, 18) == -1, "gave a stale share");
         stack.favorited = true;
         Check(NativeAgent.DeliverySlot(from, gift, 6) == -1, "lost favorite guard");
         stack.favorited = false;

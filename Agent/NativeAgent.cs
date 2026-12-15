@@ -31,7 +31,7 @@ public class NativeAgent : ModSystem
     sealed record InstructionAction(string Name, string Description, string Receipt, Func<JsonObject> Apply,
         bool CanPlanNext = false, bool KeepPlanning = false);
     readonly ConcurrentDictionary<Player, NativeAgent> hostedSessions = new();
-    internal sealed record Offer(int Slot, int Type, int Prefix, int Stack, string Label, Item Source);
+    internal sealed record Offer(int Slot, int Type, int Prefix, int Stack, string Label, Item Source, bool EqualShare = false);
     sealed record Delivery(Player Recipient, Offer Gift, int Quantity, string Follow);
     const string HandoffTiming = "An order to deliver as soon as the bot catches up counts as a current request. Delivery requires proximity and line of sight. Exclude other conditions, postponements, hypothetical or cancelled transfers.";
     Delivery delivery;
@@ -854,7 +854,7 @@ public class NativeAgent : ModSystem
 
     static JsonObject DeliveryFacts(Delivery pending) => pending == null ? null : new JsonObject
     {
-        ["item"] = pending.Gift.Label, ["quantity"] = pending.Quantity
+        ["item"] = pending.Gift.Label, ["quantity"] = pending.Quantity, ["available_at_order"] = pending.Gift.Stack
     };
 
     static void AddHandoffQuestions(InstructionRace race, JsonObject questions, string message)
@@ -882,7 +882,11 @@ public class NativeAgent : ModSystem
 
     static JsonObject QuantityQuestion(InstructionRace race, string message, int maximum)
     {
-        var amounts = new JsonObject { ["unknown"] = "No exact matching quantity offered" };
+        var amounts = new JsonObject
+        {
+            ["unknown"] = "No exact matching quantity offered",
+            ["equal_share"] = "Explicitly split the bot's carried supply of this item evenly between bot and human. Excludes half of a previous order."
+        };
         void OfferAmount(int n)
         {
             if (n > 0 && n <= maximum && amounts.Count < 64) amounts[n.ToString()] = $"Give exactly {n}";
@@ -899,7 +903,7 @@ public class NativeAgent : ModSystem
         foreach (var offer in race.Offers) OfferAmount(offer.Stack);
         for (int i = 1; i <= maximum && amounts.Count < 64; i++) OfferAmount(i);
         return new JsonObject { ["type"] = "choice", ["criteria"] = amounts,
-            ["instructions"] = "Extract only the number of units the sender requests, including numbers written in words and polite questions. Ignore item identity, ordinal positions, current holdings and how many should remain. Timing and authorization are checked separately. Choose unknown if no exact amount is requested or offered." };
+            ["instructions"] = "Use equal_share for an explicit equal division of the carried stock. Otherwise extract the latest requested unit count, including numbers in words. Ignore ordinal positions and amounts to retain. Choose unknown when unclear." };
     }
 
     async Task VerifyHandoff(InstructionRace race, string message, JsonObject result, DecisionBackend backend, CancellationToken token)
@@ -909,7 +913,8 @@ public class NativeAgent : ModSystem
             ? race.Offers.Where(o => o.Type == race.LootReport[position - 1].Type).ToArray()
             : race.Offers.Where(o => Answer("item") == "slot_" + o.Slot).ToArray();
         if (matches.Length == 0) return;
-        if (!int.TryParse(Answer("quantity"), out int count))
+        string quantity = Answer("quantity");
+        if (quantity != "equal_share" && !int.TryParse(quantity, out _))
         {
             var clarification = await ScriptDecision.Judge(_http, backend, new JsonObject
             {
@@ -917,8 +922,16 @@ public class NativeAgent : ModSystem
                     ["last_bot_loot_report"] = ReportFacts(race), ["pending_delivery"] = DeliveryFacts(race.PriorDelivery) },
                 ["questions"] = new JsonObject { ["quantity"] = QuantityQuestion(race, message, matches.Max(o => o.Stack)) }
             }, token);
-            if (!int.TryParse(clarification["answers"]?["quantity"]?["choice"]?.ToString(), out count)) return;
+            quantity = clarification["answers"]?["quantity"]?["choice"]?.ToString();
         }
+        bool split = quantity == "equal_share";
+        int count;
+        if (split)
+        {
+            if (race.Offers.Count(o => o.Type == matches[0].Type) != 1 || matches[0].Stack % 2 != 0) return;
+            count = matches[0].Stack / 2;
+        }
+        else if (!int.TryParse(quantity, out count)) return;
         var selected = matches.FirstOrDefault(o => count > 0 && count <= o.Stack);
         if (selected == null) return;
         var prior = race.PriorDelivery;
@@ -932,15 +945,22 @@ public class NativeAgent : ModSystem
                 ["earlier_unresolved_messages"] = race.EarlierMessages?.DeepClone(),
                 ["latest_human_message"] = message,
                 ["last_bot_loot_report"] = ReportFacts(race),
-                ["proposed_delivery"] = new JsonObject { ["item"] = selected.Label, ["quantity"] = count }
+                ["proposed_delivery"] = new JsonObject { ["item"] = selected.Label, ["quantity"] = count,
+                    ["available"] = selected.Stack, ["remaining"] = selected.Stack - count }
             },
             ["questions"] = new JsonObject { ["confirm"] = new JsonObject
             {
                 ["type"] = "choice",
-                ["instructions"] = quantityEdit
+                ["instructions"] = split
+                    ? "What division of the bot's carried item does latest_human_message authorize? The game computes amounts. " + HandoffTiming
+                    : quantityEdit
                     ? "What edit does the human request to the already authorized order? A replacement quantity alone refers to the same item."
                     : "Check proposed_delivery against the latest human message. Resolve explicit references to reported finds using last_bot_loot_report in spoken order. Resolve omissions in an explicit correction using earlier_unresolved_messages in order. An earlier message alone cannot authorize a transfer. A polite question can request an action. " + HandoffTiming,
-                ["criteria"] = quantityEdit ? new JsonObject
+                ["criteria"] = split ? new JsonObject
+                {
+                    ["confirm"] = $"The human asks for equal shares of the bot's {selected.Label} for the two teammates, to be handed over on meeting.",
+                    ["other"] = "A different item, division of an earlier order only, no equal split requested, cancelled, unclear or conditional."
+                } : quantityEdit ? new JsonObject
                 {
                     ["confirm"] = $"Change the quantity from {prior.Quantity} to {count}. Keep the same item and delivery terms.",
                     ["other"] = "No edit, cancellation, delay, condition, unclear amount, different item or any other change."
@@ -954,7 +974,7 @@ public class NativeAgent : ModSystem
             } }
         }, token);
         if (verification["answers"]?["confirm"]?["choice"]?.ToString() != "confirm") return;
-        race.Selected = selected;
+        race.Selected = selected with { EqualShare = split };
         race.Quantity = count;
     }
 
@@ -974,6 +994,8 @@ public class NativeAgent : ModSystem
     internal static int DeliverySlot(Player bot, Offer gift, int count)
     {
         var item = gift.Source;
+        if (gift.EqualShare && (item.stack != gift.Stack || count * 2 != item.stack
+            || bot.inventory.Take(50).Any(i => !i.IsAir && !ReferenceEquals(i, item) && i.type == gift.Type))) return -1;
         if (item.IsAir || item.favorited || item.type != gift.Type || item.prefix != gift.Prefix
             || count < 1 || item.stack < count) return -1;
         return ReferenceEquals(bot.inventory[gift.Slot], item) ? gift.Slot
@@ -1111,7 +1133,7 @@ public class NativeAgent : ModSystem
                     ["criteria"] = new JsonObject
                     {
                         ["retain"] = "Unrelated conversation, status question or compatible instruction. The existing delivery remains authorized without changes.",
-                        ["revise"] = "The requested item or quantity changes, including a correction that gives only a new amount.",
+                        ["revise"] = "A new quantity, division of available supplies between teammates, or replacement item is requested. Giving a share on meeting is an active order.",
                         ["withdraw"] = "Cancel, delay, add a condition, or otherwise make authorization unclear."
                     }
                 };
