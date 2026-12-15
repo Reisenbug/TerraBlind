@@ -4371,6 +4371,37 @@ public sealed class ControlTrial : ModSystem
                 var clockStart = System.Diagnostics.Stopwatch.StartNew();
                 await SendNatural(Environment.GetEnvironmentVariable("TB_FOLLOW_MESSAGE") ?? "尽快跟上我。");
                 int caught = 0;
+                if (Environment.GetEnvironmentVariable("TB_TURN_ON_ARRIVAL") == "1")
+                {
+                    var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    float start = 0, backward = 0;
+                    ulong tick = 0;
+                    await OnMain(() =>
+                    {
+                        start = a.Center.X;
+                        tick = Main.GameUpdateCount;
+                        sampleLearnedMotion = () =>
+                        {
+                            if (done.Task.IsCompleted) return;
+                            if (human.dead || a.dead) { done.TrySetException(new Exception("death during return")); return; }
+                            int sign = caught % 2 == 0 ? 1 : -1;
+                            backward = Math.Max(backward, sign * (start - a.Center.X));
+                            if (a.velocity != Vector2.Zero || !Reach.CanInteract(a, (int)(human.Center.X / 16), (int)(human.Bottom.Y / 16) - 1)) return;
+                            Console.WriteLine($"TURN leg={++caught} ticks={Main.GameUpdateCount-tick} tick={Main.GameUpdateCount} backward={backward:F1} dx={a.Center.X-start:F1}");
+                            if (caught == legs) { done.TrySetResult(true); return; }
+                            human.Bottom = caught % 2 == 0 ? away : home;
+                            human.velocity = Vector2.Zero;
+                            human.fallStart = human.fallStart2 = (int)(human.Bottom.Y / 16);
+                            start = a.Center.X;
+                            backward = 0;
+                            tick = Main.GameUpdateCount;
+                        };
+                        return true;
+                    });
+                    try { await done.Task.WaitAsync(TimeSpan.FromSeconds(45)); }
+                    finally { await OnMain(() => { sampleLearnedMotion = null; return true; }); }
+                    return;
+                }
                 for (int i = 0; i < 450; i++)
                 {
                     await Task.Delay(100);
