@@ -81,11 +81,10 @@ namespace TerraBlind
                     }
                     else
                     {
-                        // placement completes on the swing budget (Outcome n/a); verify a tile actually appeared.
                         int wx = BuildOverlay.AnchorX + ev.Rcx, wy = BuildOverlay.AnchorY + ev.Rcy;
                         var t = Main.tile[wx, wy];
-                        if (t.HasTile || t.WallType > 0) Placed++;
-                        else { DiagLog.Write($"[build-replay] place {_i} left cell empty ({oc}) — skip"); Skipped++; }
+                        if (t.HasTile && t.TileType == ev.TileType) Placed++;
+                        else { DiagLog.Write($"[build-replay] place {_i} expected tile {ev.TileType} ({oc}) — skip"); Skipped++; }
                     }
                     Advance();
                     return;
@@ -108,7 +107,13 @@ namespace TerraBlind
             {
                 var ev = evs[_i];
                 int wx = BuildOverlay.AnchorX + ev.Rcx, wy = BuildOverlay.AnchorY + ev.Rcy;
-                if (ev.Act == "place" && BuildOverlay.IsConflict(wx, wy)) { Skipped++; _i++; continue; }
+                if (!WorldGen.InWorld(wx, wy, 1)) { Skipped++; _i++; continue; }
+                if (ev.Act == "place")
+                {
+                    var tile = Main.tile[wx, wy];
+                    if (tile.HasTile && tile.TileType == ev.TileType) { _i++; continue; }
+                    if (PlaceSpot.Blocks(wx, wy)) { Skipped++; _i++; continue; }
+                }
                 if (!SetStand(0)) { DiagLog.Write($"[build-replay] event {_i} no standable cell — skip"); Skipped++; _i++; continue; }
                 _navTry = 0;
                 _st = St.Nav;
@@ -150,6 +155,7 @@ namespace TerraBlind
                 // into the hotbar itself. non-strict: TrySnap leaves a build item's target untouched, so it swings at
                 // the exact cell; completes when the tile actually appears (or after its swing grace), not on a budget.
                 int slot = FindItemSlot(ev.Type);
+                if (PlaceSpot.Blocks(wx, wy)) { Skipped++; Advance(); return; }
                 if (slot < 0)
                 {
                     DiagLog.Write($"[build-replay] place {_i} item id={ev.Type} not in inventory — skip");
