@@ -2718,6 +2718,7 @@ public static partial class AgentTools
             ["input_mask"] = "bitwise OR: 1=jump, 2=right click, 4=left click, 8=left, 16=right, 32=up, 64=down, 128=grapple, 256=mount",
             ["sampling"] = "Post-update changes in controls, held item, velocity sign, latched hook or cart, plus latest tick. Keys may be held across rows.",
             ["learning"] = "Infer which inputs cause the effect. Keep necessary releases and timing. For travel, hand control back with momentum once the effect is achieved. Use observed state for variable phases. Don't replay the demonstrator's final idle or braking unless stopping is part of the requested skill.",
+            ["verification"] = "In a saved movement skill use const a=tool('act',{observe:true,steps}); inspect a.outcome, a.motion_delta (dx,dy in pixels when measured) and a.observation?.apex (frame,dx,dy; up is negative). A later get_state may already be falling or landed. Verify the effect during the action, not a fixed distance from one example. Return the measurements. If you revise the skill, verify that revision before claiming it works.",
             ["track_hook_type"] = ProjectileID.TrackHook,
             ["samples"] = samples
         };
