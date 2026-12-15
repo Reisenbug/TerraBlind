@@ -14,6 +14,11 @@ namespace TerraBlind;
 
 internal readonly struct DecisionBackend
 {
+    static HttpRequestMessage OpenAiRequest(HttpMethod method) => new(method, "https://api.openai.com/v1/decisions")
+    {
+        Version = System.Net.HttpVersion.Version20,
+        VersionPolicy = HttpVersionPolicy.RequestVersionOrLower
+    };
     static readonly Lazy<DecisionBackend?> configured = new(LoadOpenAi);
     internal bool UsesOpenAi { get; }
     internal string Key { get; }
@@ -22,6 +27,22 @@ internal readonly struct DecisionBackend
     { Key = key; UsesOpenAi = openAi; }
 
     internal static DecisionBackend Select() => configured.Value ?? new DecisionBackend(JevCombat.Key());
+
+    internal static async Task WarmConnection(HttpClient client, CancellationToken token)
+    {
+        if (string.IsNullOrWhiteSpace(configured.Value?.Key)) return;
+        var timer = Stopwatch.StartNew();
+        try
+        {
+            using var request = OpenAiRequest(HttpMethod.Options);
+            using var response = await client.SendAsync(request, token);
+            DiagLog.Write($"[decision-connect] status={(int)response.StatusCode} http={response.Version} elapsed_ms={timer.ElapsedMilliseconds}");
+        }
+        catch (Exception e) when (e is HttpRequestException or OperationCanceledException or ObjectDisposedException)
+        {
+            if (!token.IsCancellationRequested) DiagLog.Write($"[decision-connect] {e.GetType().Name}");
+        }
+    }
 
     static DecisionBackend? LoadOpenAi()
     {
@@ -66,8 +87,8 @@ internal readonly struct DecisionBackend
                     new JsonObject { ["type"] = "input_json", ["data"] = state.DeepClone() }) });
             body = new JsonObject { ["model"] = "gpt-6-luna", ["input"] = input, ["questions"] = questions }.ToJsonString();
         }
-        var request = new HttpRequestMessage(HttpMethod.Post, UsesOpenAi
-            ? "https://api.openai.com/v1/decisions" : "https://api.typesafe.ai/v1/systemone");
+        var request = UsesOpenAi ? OpenAiRequest(HttpMethod.Post)
+            : new HttpRequestMessage(HttpMethod.Post, "https://api.typesafe.ai/v1/systemone");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Key);
         request.Content = new StringContent(body, Encoding.UTF8, "application/json");
         return request;

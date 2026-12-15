@@ -97,6 +97,7 @@ public class NativeAgent : ModSystem
     readonly HashSet<string> announcedGoalStages = new();
     bool feedbackActorWasDead, feedbackAwaitingAction;
     CancellationTokenSource _scriptWarmup;
+    CancellationTokenSource _decisionWarmup;
     Task _running;
     TaskCompletionSource<string> _answer;
     string _pending, _instructionHandoff;
@@ -1715,7 +1716,15 @@ public class NativeAgent : ModSystem
     {
         if (InputLabWorld.Active) return;
         if (!Main.gameMenu && Main.netMode == NetmodeID.SinglePlayer && HostedBot.Player != null)
+        {
+            if (Config.I.AgentEnabled && _decisionWarmup == null)
+            {
+                _decisionWarmup = new CancellationTokenSource();
+                var token = _decisionWarmup.Token;
+                _ = Task.Run(() => DecisionBackend.WarmConnection(_http, token), token);
+            }
             AgentTools.ObserveTeammateTrail(Main.LocalPlayer);
+        }
         UpdateSessions(worldAdvanced: true);
     }
 
@@ -3008,8 +3017,16 @@ public class NativeAgent : ModSystem
         _ = Task.Run(() => AgentScript.WarmUp(token), token);
     }
 
+    void CancelDecisionWarmup()
+    {
+        _decisionWarmup?.Cancel();
+        _decisionWarmup?.Dispose();
+        _decisionWarmup = null;
+    }
+
     public override void OnWorldUnload()
     {
+        CancelDecisionWarmup();
         RetireHostedSessions();
         using var context = new HostedAgentContext(null);
         ExplorationOpportunities.Reset();
@@ -3043,6 +3060,7 @@ public class NativeAgent : ModSystem
 
     public override void Unload()
     {
+        CancelDecisionWarmup();
         RetireHostedSessions();
         using var context = new HostedAgentContext(null);
         foreach (var player in instructionDecisions.Keys.ToArray()) CancelInstructionRace(player);
