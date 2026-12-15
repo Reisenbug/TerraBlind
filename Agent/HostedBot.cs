@@ -200,7 +200,8 @@ public sealed class HostedBot : ModSystem
         in SoundStyle style, Vector2? position, SoundUpdateCallback callback)
     {
         bool actorSound = IsActor;
-        if (actorSound && ViewedPlayer != Main.LocalPlayer && !position.HasValue && !resolvingPvpHit)
+        if (actorSound && ViewedPlayer != Main.LocalPlayer && !position.HasValue && !resolvingPvpHit
+            && style.Type != SoundType.Ambient)
             return SlotId.Invalid;
         SoundStyle sound = style;
         var listener = actorSound || resolvingPvpHit || Following
