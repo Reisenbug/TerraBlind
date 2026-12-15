@@ -698,7 +698,8 @@ namespace TerraBlind
             float time = TerrainInspection.RayEntry(enemy.Center - player.Center, enemy.velocity - player.velocity,
                 -half, half, horizon);
             if (!float.IsFinite(time) || time == 0 || enemy.noTileCollide) return time;
-            return Collision.CanHitLine(enemy.position, enemy.width, enemy.height, player.position, player.width, player.height)
+            var topLeft = new Vector2(player.position.X, player.position.Y);
+            return Collision.CanHitLine(enemy.position, enemy.width, enemy.height, topLeft, player.width, player.height)
                 ? time : float.PositiveInfinity;
         }
 
