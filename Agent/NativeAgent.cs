@@ -830,6 +830,8 @@ public class NativeAgent : ModSystem
         var selected = race.Offers.FirstOrDefault(o => Answer("item") == "slot_" + o.Slot);
         if (selected == null) return;
         if (!int.TryParse(Answer("quantity"), out int count) || count < 1 || count > selected.Stack) return;
+        var prior = race.PriorDelivery;
+        bool quantityEdit = prior != null && prior.Gift == selected && prior.Quantity != count;
         var verification = await ScriptDecision.Judge(_http, backend, new JsonObject
         {
             ["state"] = new JsonObject
@@ -841,8 +843,14 @@ public class NativeAgent : ModSystem
             ["questions"] = new JsonObject { ["confirm"] = new JsonObject
             {
                 ["type"] = "choice",
-                ["instructions"] = "Check proposed_delivery against the latest human message. For an edit, inherit the unchanged fields from the previous order and replace the changed fields. Compare the resulting request only to the proposal. A polite question can request an action. " + HandoffTiming,
-                ["criteria"] = new JsonObject
+                ["instructions"] = quantityEdit
+                    ? "What edit does the human request to the already authorized order? A replacement quantity alone refers to the same item."
+                    : "Check proposed_delivery against the latest human message. A polite question can request an action. " + HandoffTiming,
+                ["criteria"] = quantityEdit ? new JsonObject
+                {
+                    ["confirm"] = $"Change the quantity from {prior.Quantity} to {count}. Keep the same item and delivery terms.",
+                    ["other"] = "No edit, cancellation, delay, condition, unclear amount, different item or any other change."
+                } : new JsonObject
                 {
                     ["confirm"] = $"The latest request authorizes giving exactly {count} × {selected.Label} to the human as soon as in reach.",
                     ["different"] = $"The requested item is not {selected.Label} or the requested amount is not {count}.",
