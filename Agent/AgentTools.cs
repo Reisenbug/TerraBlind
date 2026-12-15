@@ -2598,6 +2598,8 @@ public static partial class AgentTools
     static TrailPoint horizontalStart;
     static int horizontalInput;
     static readonly Queue<(int Direction, ulong Ticks, float Dx)> recentRuns = new();
+    static List<(float Vx, float X)> braking = new(), lastBrake = new();
+    static float brakeEndX;
     static int trailRevision;
     readonly record struct TeammateHit(Player Victim, NPC Attacker, int NpcType, double Damage, ulong Tick, bool Projectile);
     static readonly List<TeammateHit> teammateHits = new();
@@ -2614,6 +2616,8 @@ public static partial class AgentTools
         teammateTrail.Clear();
         horizontalInput = 0;
         recentRuns.Clear();
+        braking.Clear();
+        lastBrake.Clear();
         teammateDemonstration.Clear();
         teammateHits.Clear();
         lastDemonstrationFrame = default;
@@ -2640,6 +2644,20 @@ public static partial class AgentTools
             trailPlayer = player;
         }
         int direction = (player.controlRight ? 1 : 0) - (player.controlLeft ? 1 : 0);
+        var prev = lastDemonstrationFrame;
+        float vx = player.velocity.X;
+        if (direction == 0 && next.Tick == prev.Tick + 1 && prev.Vy == 0 && next.Vy == 0
+            && (horizontalInput != 0 || braking.Count > 0) && prev.Vx * vx >= 0 && Math.Abs(vx) < Math.Abs(prev.Vx))
+        {
+            braking.Add((prev.Vx, prev.X));
+            if (vx == 0)
+            {
+                (lastBrake, braking) = (braking, lastBrake);
+                brakeEndX = next.X;
+                braking.Clear();
+            }
+        }
+        else braking.Clear();
         if (direction != horizontalInput || next.Tick != lastTrailObservation.Tick + 1)
         {
             if (horizontalInput != 0 && next.Tick == lastTrailObservation.Tick + 1)
@@ -2715,6 +2733,17 @@ public static partial class AgentTools
         };
     }
 
+    internal static JsonObject ObservedBraking(float vx)
+    {
+        if (vx == 0 || lastBrake.Count == 0) return null;
+        int index = 0;
+        float speed = Math.Abs(vx);
+        while (index + 1 < lastBrake.Count && Math.Abs(lastBrake[index + 1].Vx) >= speed) index++;
+        var sample = lastBrake[index];
+        return new JsonObject { ["ticks"] = lastBrake.Count - index, ["speed"] = Math.Round(Math.Abs(sample.Vx), 2),
+            ["dx"] = Math.Round((brakeEndX - sample.X) * Math.Clamp(vx / sample.Vx, -1f, 1f), 1) };
+    }
+
     static bool HeadUnderWater(Player p) => Collision.DrownCollision(
         new Microsoft.Xna.Framework.Vector2(p.position.X, p.position.Y), p.width, p.height, p.gravDir);
 
@@ -2767,6 +2796,7 @@ public static partial class AgentTools
             ["vx"] = leader.velocity.X, ["vy"] = leader.velocity.Y,
             ["input_x"] = (leader.controlRight ? 1 : 0) - (leader.controlLeft ? 1 : 0),
             ["horizontal_run"] = FollowingHuman ? HorizontalRunHistory() : null,
+            ["observed_braking"] = FollowingHuman ? ObservedBraking(leader.velocity.X) : null,
             ["dx"] = delta.X, ["dy"] = delta.Y, ["trace_revision"] = trailRevision,
             ["within_follow_range"] = FollowTarget() is { } target && Reach.CanInteract(bot, target.X, target.Y),
             ["recent_hit"] = hits.Count > 0 ? hits[0].DeepClone() : null,

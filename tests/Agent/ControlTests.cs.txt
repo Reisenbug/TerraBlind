@@ -261,6 +261,21 @@ static class ControlTests
             leader.controlRight = false;
             Sample(1);
             Check(AgentTools.HorizontalRunHistory() == null, "coasting counted as a held input");
+            leader.controlRight = true;
+            leader.velocity.X = 3;
+            Sample(3);
+            leader.controlRight = false;
+            leader.velocity.X = 2;
+            Sample(2);
+            Check(AgentTools.ObservedBraking(3) == null, "learned from an incomplete stop");
+            leader.velocity.X = 1;
+            Sample(1);
+            leader.velocity.X = 0;
+            Sample(0);
+            Check(AgentTools.ObservedBraking(-3)["dx"].GetValue<double>() == -3 &&
+                AgentTools.ObservedBraking(2)["dx"].GetValue<double>() == 1, "incorrect mirrored or remaining braking displacement");
+            Sample(300);
+            Check(AgentTools.ObservedBraking(3) == null, "retained a stop across teleport");
         }
         finally
         {
