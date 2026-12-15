@@ -230,7 +230,7 @@ public sealed class ScriptLibrary
               pending=null;
               const decision=retry?.decision??tool('jev_judge',{channel:'follow_motion',context,
                 state:{instruction,teammate,player:scene.player,terrain,fall:scene.fall_forecast,experience,current_route:currentRoute,
-                  horizontal_estimate:{baseline,assumes:'Signed horizontal gaps in px. Follow brakes on reaching the leader. Now assumes grounded release without input, otherwise keeps velocity. if_stops means release now. Release estimates use slide_px from the last ground stop with uniform deceleration, less reliable in air. Positive gain ends closer than following over equal time. Prefer full_trip on matching terrain; closest_launch and demonstration exclude overhead. Weigh gains against prior_dx_error_px for this skill and match class (same_profile or different). Airborne? Choose for the next landing. after_landing assumes the gap persists. Navigation continues and launch is rechecked.',comparison},
+                  horizontal_estimate:{baseline,assumes:'Signed horizontal gaps in px. Follow brakes on reaching the leader. Now assumes grounded release without input, otherwise keeps velocity. if_stops means release now. Release estimates use slide_px from the last ground stop with uniform deceleration, less reliable in air. Positive gain ends closer than following over equal time. Prefer full_trip on matching terrain; closest_launch and demonstration exclude overhead. Weigh gains against prior_dx_error_px for the corresponding forecast source; never apply demonstration error to a measured trip. Airborne? Choose for the next landing. after_landing assumes the gap persists. Navigation continues and launch is rechecked.',comparison},
                   last_use:Object.fromEntries(Object.keys(options).filter(k=>outcomes[k]).map(k=>[k,outcomes[k]])),
                   threats:scene.targets.map(t=>({x:t.x,y:t.y,damage:t.contact_damage})),projectiles:scene.projectiles},
                 questions:{movement:{type:'choice',criteria,
@@ -247,9 +247,9 @@ public sealed class ScriptLibrary
                 player:{...player,vel:player.velocity}}:tool('get_state',{fields:['teammate','player']});
               if(before.teammate?.id!==teammate.id||before.teammate.trace_revision!==teammate.trace_revision||before.teammate.within_follow_range
                   ||before.teammate.input_x!==teammate.input_x||Math.sign(before.teammate.dx)!==direction||before.player.dead)return;
+              const forecasts=launchOptions(m.motion,experience[choice]?.closest_launch_terrain);
               if(Number.isFinite(before.teammate.vx)&&Number.isFinite(before.player.vel?.x)&&m.motion.frames>0){
-                const checks=Object.values(launchOptions(m.motion,experience[choice]?.closest_launch_terrain))
-                  .filter(a=>a?.frames>0).map(a=>estimate(before.teammate,followVx(before.player),a));
+                const checks=Object.values(forecasts).filter(a=>a?.frames>0).map(a=>estimate(before.teammate,followVx(before.player),a));
                 const stationary=before.teammate.input_x===0&&before.teammate.vx===0&&before.teammate.vy===0;
                 if(checks.every(c=>direction*c.now.move<0&&(stationary||c.now.gain<0))){
                   print({decision:'follow_motion',request:lastMove,skill:m.name,applied:false,outcome:'overshoot',checks});
@@ -283,11 +283,10 @@ public sealed class ScriptLibrary
                   const travelX=after.player.pos.x-before.player.pos.x;
                   const result=measure(start,after.teammate,travelX,after.player.pos.y-before.player.pos.y,elapsed);
                   result.finish=finish(start,after.teammate,travelX);
-                  const prior=experience[choice]?.closest_launch_terrain;
-                  if(!interrupted&&Number.isFinite(prior?.motion?.dx)){
-                    result.launch_prediction={dx:prior.motion.dx,same_profile:prior.same_profile,
-                      abs_error_px:Math.round(Math.abs(dx-prior.motion.dx))};
-                  }
+                  if(!interrupted)result.launch_prediction=Object.fromEntries(Object.entries(forecasts)
+                    .filter(([,f])=>f?.frames>0&&Number.isFinite(f.dx))
+                    .map(([source,f])=>[source,{dx:f.dx,frames:f.frames,
+                      abs_error_px:Math.round(Math.abs((source==='full_trip'?travelX:dx)-f.dx))}]));
                   memory({samples:[{variant:variant(m),entry:describe(before.player,start,before.player.vel),
                     launch_ahead:act.entry_terrain?aheadOf(act.entry_terrain):ahead,
                     actual_move:{dx:Math.round(dx),dy:Math.round(dy),frames:act.frames,entry_velocity:act.motion_delta.entry_velocity,
@@ -2855,12 +2854,16 @@ public sealed class ScriptLibrary
                 };
                 if (terrainExample != null)
                 {
-                    var errors = matches.Select(r => r["launch_prediction"])
-                        .Where(p => p?["abs_error_px"] != null && JsonNode.DeepEquals(p["same_profile"], terrainExample["same_profile"]))
-                        .Select(p => Number(p["abs_error_px"])).ToArray();
-                    if (errors.Length > 0)
-                        terrainExample["prior_dx_error_px"] = new JsonObject { ["samples"] = errors.Length,
-                            ["mean_abs"] = Math.Round(errors.Average(), 1), ["max_abs"] = errors.Max() };
+                    var bySource = new JsonObject();
+                    foreach (string source in new[] { "demonstration", "closest_launch", "full_trip" })
+                    {
+                        var errors = matches.Select(r => r["launch_prediction"]?[source]?["abs_error_px"])
+                            .Where(e => e != null).Select(Number).ToArray();
+                        if (errors.Length > 0)
+                            bySource[source] = new JsonObject { ["samples"] = errors.Length,
+                                ["mean_abs"] = Math.Round(errors.Average(), 1), ["max_abs"] = errors.Max() };
+                    }
+                    if (bySource.Count > 0) terrainExample["prior_dx_error_px"] = bySource;
                 }
                 if (group == null)
                 {

@@ -463,17 +463,19 @@ static class ControlTests
                 {"entry":{"ahead":["........","........","########"]},"variants":{"left":["flat",{}]},
                  "samples":[{"variant":["flat",{}],"entry":{"gap_px":180,"ahead":["........"]},"frames":52,
                     "launch_ahead":[".......",".......","#######"],"actual_move":{"dx":-299},
-                    "launch_prediction":{"same_profile":true,"abs_error_px":6}},
+                    "launch_prediction":{"closest_launch":{"abs_error_px":6},"full_trip":{"abs_error_px":11}}},
                    {"variant":["flat",{}],"entry":{"gap_px":180,"ahead":["........"]},"frames":31,
                     "launch_ahead":["........","........","*#######"],"actual_move":{"dx":-160},
-                    "launch_prediction":{"same_profile":false,"abs_error_px":145}},
+                    "launch_prediction":{"demonstration":{"abs_error_px":78},"same_profile":false,"abs_error_px":94}},
                    {"variant":["flat",{}],"entry":{"gap_px":180,"ahead":["........"]},"frames":11,
                     "launch_ahead":["........","........","########"],"actual_move":{"dx":-120,"interrupted":true},
-                    "launch_prediction":{"same_profile":true,"abs_error_px":179}}]}
+                    "launch_prediction":{"closest_launch":{"abs_error_px":179}}}]}
                 """).AsObject())["left"]["closest_launch_terrain"];
             Check(flat["motion"]["dx"].GetValue<int>() == -299
-                && flat["prior_dx_error_px"]["samples"].GetValue<int>() == 1
-                && flat["prior_dx_error_px"]["mean_abs"].GetValue<double>() == 6,
+                && flat["prior_dx_error_px"]["closest_launch"]["samples"].GetValue<int>() == 1
+                && flat["prior_dx_error_px"]["closest_launch"]["mean_abs"].GetValue<double>() == 6
+                && flat["prior_dx_error_px"]["full_trip"]["mean_abs"].GetValue<double>() == 11
+                && flat["prior_dx_error_px"]["demonstration"]["mean_abs"].GetValue<double>() == 78,
                 "one changed ledge cell outweighed a flat launch or mixed interrupted and mismatched evidence");
             var recalled = library.FollowExperience(JsonNode.Parse("""
                 {"entry":{"ahead":["..."],"ground":false,"leader_vx":2},"variants":{"left":["ledge",{}]},"samples":[]}
