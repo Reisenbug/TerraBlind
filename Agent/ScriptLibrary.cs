@@ -259,7 +259,8 @@ public sealed class ScriptLibrary
               walking=null;
               const {act,value,entry:guard,notStarted}=skill(m.name,m.revision,m.motion.args,m.name,m.hash);
               if(!retry&&!act&&value?.ready===false&&guard&&m.motion.frames>0)
-                pending={decision,guard:readiness(guard),context,hazards,until:(guard.tick??terrain.tick)+m.motion.frames};
+                pending={decision,guard:readiness(guard),context,hazards,airborne:guard.on_ground===false,
+                  window:m.motion.frames,until:(guard.tick??terrain.tick)+m.motion.frames};
               const dx=act?.motion_delta?.dx??0;
               const timedOut=act?.outcome==='timeout'&&act.frames>0&&!!act.motion_delta;
               const completed=act?.outcome==='done'&&Math.sign(dx)===direction&&!value?.error;
@@ -328,8 +329,10 @@ public sealed class ScriptLibrary
                 return keepFollowing;
               }
               if(!trackSkill&&pending&&event.motion_unchanged_tick<=pending.until
-                  &&pending.context===[teammate.id,teammate.trace_revision,direction,lastApplied,teammate.input_x].join(':'))
+                  &&pending.context===[teammate.id,teammate.trace_revision,direction,lastApplied,teammate.input_x].join(':')){
+                if(pending.airborne)pending.until=Math.max(pending.until,event.motion_unchanged_tick+pending.window);
                 return {handled:true,await_motion_change:pending.guard,motion_until:pending.until};
+              }
               if(!trackSkill){considerMove(teammate,direction);return {handled:true,await_motion_change:pending?.guard,motion_until:pending?.until};}
               const rails=movement.rail_boost_targets?.filter(r=>r.direction===direction)??[];
               const first=rails.find(candidate=>sameRun(lastRun,candidate))??rails[0];

@@ -606,7 +606,7 @@ static class ControlTests
             Check(trained["ok"].GetValue<bool>() && learned["args"]["key"].ToString() == "right"
                 && learned["avg_px_per_frame"][0].GetValue<double>() == 2.2 && learned["exit_velocity"][0].ToString() == "3",
                 "ordinary skill call did not teach the follow policy: " + trained);
-            foreach (var change in new[] { "land", "turn", "expired", "arrived", "stop", "moving", "released", "stopped_far", "late_guard", "sprint", "revised", "parked" })
+            foreach (var change in new[] { "land", "turn", "expired", "arrived", "stop", "moving", "released", "stopped_far", "late_guard", "long_flight", "sprint", "revised", "parked" })
             {
                 int tick = 0, moves = 0, polls = 0, guards = 0;
                 var skills = library.LearnedFollowSkills();
@@ -632,7 +632,7 @@ static class ControlTests
                                 if (tick == 2)
                                 {
                                     update["motion_leader"] = new JsonObject { ["id"] = 1, ["dx"] = 400, ["input_x"] = change == "parked" ? 0 : 1 };
-                                    update["motion_unchanged_tick"] = change == "late_guard" ? 9 : tick;
+                                    update["motion_unchanged_tick"] = change is "late_guard" or "long_flight" ? 9 : tick;
                                     if (change == "revised") update["motion_revised"] = true;
                                 }
                                 await AgentScript.CurrentReactions.Value.Dispatch(update, token);
@@ -653,7 +653,7 @@ static class ControlTests
                                     "follow map excluded the longer replay");
                             return System.Text.Json.JsonSerializer.Serialize(new { player = new { on_ground = landed,
                                     velocity = new { x = change == "sprint" ? 13 : 1, y = 0 }, pos = new { x = 1600, y = 800 }, size_pixels = new { width = 20 } },
-                                terrain = new { rows = new[] { "........" }, origin = new { x = 100, y = 50 }, tick = change == "expired" && landed ? 20 : change == "late_guard" ? landed ? 16 : 5 : tick,
+                                terrain = new { rows = new[] { "........" }, origin = new { x = 100, y = 50 }, tick = change == "expired" && landed ? 20 : change == "long_flight" && landed ? 16 : change == "late_guard" ? landed ? 16 : 5 : tick,
                                     trap_tiles = new int[0], contact_damage_tiles = new int[0], unstable_tiles = new int[0] },
                                 targets = new int[0], projectiles = new int[0] });
                         case "jev_judge":
@@ -682,7 +682,7 @@ static class ControlTests
                         default: throw new Exception(name);
                     }
                 }, _ => Task.CompletedTask, default, programs: library.Callable());
-                Check(result["ok"].GetValue<bool>() && moves == (change is "land" or "moving" or "late_guard" or "sprint" ? 1 : 0)
+                Check(result["ok"].GetValue<bool>() && moves == (change is "land" or "moving" or "late_guard" or "long_flight" or "sprint" ? 1 : 0)
                     && guards == moves + 1 && (moves == 0 || polls == 1), $"deferred motion {change}: guards={guards} polls={polls} moves={moves} {result}");
             }
             for (int i = 0; i < 2; i++) await Follow("""{"outcome":"done","motion_delta":{"dx":34,"dy":0}}""", true, overlapping: i == 1);
