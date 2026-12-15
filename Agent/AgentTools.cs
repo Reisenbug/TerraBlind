@@ -2812,7 +2812,7 @@ public static partial class AgentTools
             ["horizontal_run"] = FollowingHuman ? HorizontalRunHistory() : null,
             ["observed_braking"] = FollowingHuman ? ObservedBraking(leader.velocity.X) : null,
             ["dx"] = delta.X, ["dy"] = delta.Y, ["trace_revision"] = trailRevision,
-            ["within_follow_range"] = FollowTarget() is { } target && Reach.CanInteract(bot, target.X, target.Y),
+            ["within_follow_range"] = FollowTarget() is { } target && AtTeammate(bot, target),
             ["recent_hit"] = hits.Count > 0 ? hits[0].DeepClone() : null,
             ["recent_hits"] = hits
         });
@@ -6540,6 +6540,9 @@ public static partial class AgentTools
         return WorldGen.InWorld(x, y) ? (x, y) : null;
     }
 
+    static bool AtTeammate(Player player, (int X, int Y) target) =>
+        Reach.CanInteract(player, target.X, target.Y) && !NativeAgent.DeliveryNeedsApproach(player, trailPlayer);
+
     internal static float? FollowStopX => trailPlayer is { controlLeft: false, controlRight: false } leader
         ? leader.Center.X + (BrakeSample(leader.velocity.X)?.Dx ?? 0) : null;
 
@@ -6549,7 +6552,7 @@ public static partial class AgentTools
         destination = new Microsoft.Xna.Framework.Vector2(player.position.X, player.position.Y);
         if (!FollowingHuman || ExplorationOpportunities.TakingDetour || trailPlayer is not { active: true, dead: false } leader || player == leader
             || FollowTarget() is not { } live) return false;
-        bool nearby = Reach.CanInteract(player, live.X, live.Y);
+        bool nearby = AtTeammate(player, live);
         if (!nearby && !reachedWaypoint) return false;
         if (!nearby) destination.Y = leader.Bottom.Y - player.height;
         float dx = leader.Center.X - player.Center.X;
@@ -6607,7 +6610,7 @@ public static partial class AgentTools
                 if (delta.X * player.velocity.X < 0) leg.Diverging++;
             }
         }
-        if (player.velocity != Microsoft.Xna.Framework.Vector2.Zero || !Reach.CanInteract(player, target.X, target.Y)
+        if (player.velocity != Microsoft.Xna.Framework.Vector2.Zero || !AtTeammate(player, target)
             || leg.Leader.velocity != Microsoft.Xna.Framework.Vector2.Zero || Main.GameUpdateCount == leg.Tick) return;
         leg.Active = false;
         var gap = leg.LeaderStart - leg.Start;
@@ -6676,7 +6679,7 @@ public static partial class AgentTools
             {
                 var target = FollowTarget();
                 var player = Main.LocalPlayer;
-                bool nearby = target is { } point && Reach.CanInteract(player, point.X, point.Y);
+                bool nearby = target is { } point && AtTeammate(player, point);
                 bool passing = !nearby && nearbyRevision == trailRevision && target is { } live
                     && Reach.CanInteract(player, live.X, (int)(player.Center.Y / 16))
                     && CrossingOver(player, trailPlayer);
@@ -6712,7 +6715,7 @@ public static partial class AgentTools
             }
             else if (opportunity)
                 await ReactAtBoundary(token, context: new JsonObject { ["tool"] = "idle" },
-                    stillRelevant: () => FollowTarget() is { } live && Reach.CanInteract(Main.LocalPlayer, live.X, live.Y)
+                    stillRelevant: () => FollowTarget() is { } live && AtTeammate(Main.LocalPlayer, live)
                         && !TryFollowStride(Main.LocalPlayer, out _, out _));
             await NativeAgent.NextUpdate(token, worldFrame: true);
         }
@@ -6813,6 +6816,12 @@ public static partial class AgentTools
                     avoidPlates, boost, dryField: dryField, surveyField: surveyField);
                 RecedingNav.TrackHazards(acceptedTraps);
                 return new JsonObject { ["ok"] = true };
+            }
+            if (followTeammate && Reach.CanInteract(Main.LocalPlayer, gx, gy)
+                && NativeAgent.DeliveryNeedsApproach(Main.LocalPlayer, trailPlayer))
+            {
+                request["reach"] = false;
+                DiagLog.Write($"[follow-delivery] approach obstructed recipient at ({gx},{gy})");
             }
             var started = CallOnMain("/nav_recede", request, ct);
             if (!Rejected(started))

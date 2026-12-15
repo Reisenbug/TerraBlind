@@ -3906,6 +3906,21 @@ public sealed class ControlTrial : ModSystem
                         Check(human.Center.X - a.Center.X >= 42 * 16, $"leader stalled human={human.Center} bot={a.Center}");
                         return true;
                     });
+                    if (Environment.GetEnvironmentVariable("TB_GIFT_LEDGE") == "1")
+                    {
+                        await DelayFrames(60);
+                        await OnMain(() =>
+                        {
+                            a.Center = human.Center + new Vector2(-52.648438f, 24);
+                            a.velocity = Vector2.Zero;
+                            a.fallStart = a.fallStart2 = (int)(a.position.Y / 16);
+                            Check(Reach.CanInteract(a, (int)(human.Center.X / 16), (int)(human.Bottom.Y / 16) - 1)
+                                && !InReach() && !Collision.SolidCollision(a.position, a.width, a.height),
+                                $"missing obstructed handoff bot={a.Center} human={human.Center}");
+                            Console.WriteLine($"GIFT ledge bot={a.Center} human={human.Center}");
+                            return true;
+                        });
+                    }
                     await SendNatural("跟我一起探洞，走路跟着我，别传送。");
                     var timer = System.Diagnostics.Stopwatch.StartNew();
                     while (!await OnMain(Tracking))

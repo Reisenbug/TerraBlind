@@ -991,6 +991,9 @@ public class NativeAgent : ModSystem
         Reach.CanInteract(bot, (int)(human.Center.X / 16), (int)(human.Bottom.Y / 16) - 1)
         && Collision.CanHitLine(bot.Center, 1, 1, human.Center, 1, 1);
 
+    internal static bool DeliveryNeedsApproach(Player bot, Player human) =>
+        _instance?.Session(bot)?.delivery is { } pending && pending.Recipient == human && !WithinReach(bot, human);
+
     internal static int DeliverySlot(Player bot, Offer gift, int count)
     {
         var item = gift.Source;
