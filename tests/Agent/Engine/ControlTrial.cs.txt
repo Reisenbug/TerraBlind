@@ -3274,6 +3274,7 @@ public sealed class ControlTrial : ModSystem
                 return true;
             });
             for (int i = 0; i < 900 && !await OnMain(Tracking); i++) await DelayFrames(1);
+            bool incoming = Environment.GetEnvironmentVariable("TB_CONTACT_INCOMING") == "1";
             var encounter = await OnMain(() =>
             {
                 Check(Tracking(), "natural follow request failed");
@@ -3285,7 +3286,12 @@ public sealed class ControlTrial : ModSystem
                     soulMobs.Add(index);
                     return Main.npc[index];
                 }
-                var assailant = Slime(human, 12);
+                var assailant = Slime(human, incoming ? 43 : 12);
+                if (incoming)
+                {
+                    assailant.position.Y -= 12;
+                    assailant.velocity.X = -2.5f;
+                }
                 var other = Slime(bot, -43);
                 Console.WriteLine($"COOP_CONTACT start enemy={assailant.whoAmI} other={other.whoAmI} hp={human.statLife} gap={human.Center.X-bot.Center.X} shine={bot.HasBuff(BuffID.Shine)} prediction={PathVisSystem.ShowPlanner}");
                 return (assailant, other, hp: human.statLife, ammo: bot.inventory[54].stack);
@@ -3294,15 +3300,15 @@ public sealed class ControlTrial : ModSystem
             {
                 if (await OnMain(() =>
                 {
-                    if (i % 15 == 0 || !encounter.assailant.active && !encounter.other.active)
-                        Console.WriteLine($"COOP_CONTACT t={i} hp={human.statLife} bot={bot.statLife} enemy={encounter.assailant.life} other={encounter.other.life} ammo={bot.inventory[54].stack} tracking={Tracking()}");
+                    if (i < 5 || i % 15 == 0 || !encounter.assailant.active && !encounter.other.active)
+                        Console.WriteLine($"COOP_CONTACT t={Main.GameUpdateCount} hp={human.statLife} bot={bot.statLife} enemy={encounter.assailant.life} other={encounter.other.life} ammo={bot.inventory[54].stack} tracking={Tracking()} delta={encounter.assailant.Center-human.Center} velocity={encounter.assailant.velocity}");
                     return !encounter.assailant.active && !encounter.other.active;
                 })) break;
                 await DelayFrames(1);
             }
             await OnMain(() =>
             {
-                Check(human.statLife < encounter.hp && !human.dead && !bot.dead && encounter.assailant.life <= 0
+                Check((incoming ? human.statLife == encounter.hp : human.statLife < encounter.hp) && !human.dead && !bot.dead && encounter.assailant.life <= 0
                     && encounter.other.life <= 0 && bot.inventory[54].stack < encounter.ammo && Tracking(), "contact defense failed");
                 return true;
             });
