@@ -117,11 +117,12 @@ public sealed class ScriptLibrary
                 :{frames:m.frames,now:coasting,if_stops:t.vx?stopped:undefined};
             };
             const launchOptions=(motion,launch)=>{
+              if(!launch?.same_profile)return {demonstration:motion};
               const trip=launch?.trip;
               const full=Number.isFinite(trip?.travel_px?.dx)&&trip.total_ticks>0
                 ?{...trip.travel_px,frames:trip.total_ticks}:null;
-              return {full_trip:full,closest_launch:launch?.motion?.frames>0?launch.motion:null,
-                demonstration:full&&launch.same_profile?null:motion};
+              return {full_trip:full,closest_launch:launch.motion?.frames>0?launch.motion:null,
+                demonstration:full?null:motion};
             };
             const measure=(start,end,dx,dy,frames)=>({
               frames,travel_px:{dx:Math.round(dx),dy:Math.round(dy)},
@@ -219,8 +220,6 @@ public sealed class ScriptLibrary
                       ||y<terrain.origin.y*16||y+player.size_pixels.height>(terrain.origin.y+terrain.rows.length)*16};
                 };
                 const launch=launchOptions(motion,experience[id]?.closest_launch_terrain);
-                const recent=outcomes[id]?.trip??experience[id]?.last_recorded_trip;
-                if(recent?.frames>0)launch.last_trip={...recent.travel_px,frames:recent.frames};
                 const after_landing=experience[id]?.after_landing?.map(r=>{
                   const measured=r.travel_px?{...r.travel_px,frames:r.total_ticks}:{dx:r.dx,dy:r.dy,frames:r.move_ticks};
                   return measured.frames>0&&Number.isFinite(measured.dx)
@@ -236,7 +235,7 @@ public sealed class ScriptLibrary
                   last_use:Object.fromEntries(Object.keys(options).filter(k=>outcomes[k]).map(k=>[k,outcomes[k]])),
                   threats:scene.targets.map(t=>({x:t.x,y:t.y,damage:t.contact_damage})),projectiles:scene.projectiles},
                 questions:{movement:{type:'choice',criteria,
-                  instructions:'Catch up quickly and safely. Compare projected gaps over equal time. Use teammate.horizontal_run and recent holds to weigh continued travel against stopping during the move. if_repeat_hold projects stopping after the median remaining ticks of past holds lasting at least this long. Weigh repeated patterns, not a fixed schedule. Closing measures actual gap reduction. Negative approach can still be good if the leader moved. In finish, negative gap_forward_px means the bot ended ahead along the original chase axis. Compare leader_forward_px and final input to distinguish a turn from overshooting a stationary leader. Prefer comparable full trips over demonstrations. last_trip projects the most recent attempt including handoff. If it lost ground, check what changed before repeating it. same_profile matches terrain transitions, not obstacle distances. Check the live route and landing. Try an untested move when the projected advantage is clear. Keep steering for hazards, marginal or conflicting evidence, or overshoot.'}}});
+                  instructions:'Catch up quickly and safely. Compare projected gaps over equal time. Use teammate.horizontal_run and recent holds to weigh continued travel against stopping during the move. if_repeat_hold projects stopping after the median remaining ticks of past holds lasting at least this long. Weigh repeated patterns, not a fixed schedule. Closing measures actual gap reduction. Negative approach can still be good if the leader moved. In finish, negative gap_forward_px means the bot ended ahead along the original chase axis. Compare leader_forward_px and final input to distinguish a turn from overshooting a stationary leader. Prefer comparable full trips over demonstrations. same_profile matches terrain transitions, not obstacle distances. Check whether past obstacles exist here before transferring results. A climb can help despite little horizontal gain. Check the live route and landing. Try an untested move when the projected advantage is clear. Keep steering for hazards, marginal or conflicting evidence, or overshoot.'}}});
               if(decision.in_flight)reviewed=null;
               if(decision.status!=='ready'||(!retry&&decision.request_id===lastMove))return;
               lastMove=decision.request_id;
