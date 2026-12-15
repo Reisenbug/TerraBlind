@@ -17,6 +17,8 @@ namespace TerraBlind
 		{
 		    public Ph _ph = Ph.Idle;
 		    public string _item = "";
+		    public int _targetType;
+		    public bool _awaitingFurniture;
 		    public int _tx;
 		    public int _ty;
 		    public List<(int x, int y)> _chain = new();
@@ -86,14 +88,19 @@ namespace TerraBlind
 			_failureRevision = Unstick.FailureRevision;
 			_lastPx = int.MinValue; _blockedFrames = 0; _asideNav = false; _where = ""; _heartbeat = 0;
 			Outcome = "running"; Reason = "";
-			if (Occupied(tx, ty) && (!IsMultiCell(out _) || PlaceSpot.Blocks(tx, ty)))
-			{ Outcome = "done"; _ph = Ph.Done; DiagLog.Write($"[placeany] ({tx},{ty})已经有东西"); return true; }
+			BotState._awaitingFurniture = false;
+			_ph = Ph.Idle;
 			// 【先问有没有货,再谈放哪儿】。Build() 只做几何搜索,它不知道背包里有没有这件东西,
 			// 所以手上没料时报出来的是"接不到任何有锚的地方" -- 一句几何措辞,把调用方指向
 			// 找更宽敞的地方,而真相是根本没得放。现场:背包里没工作台,报锚点问题,人白跑一趟。
-			if (PlaceAction.ResolveSlot(itemName) < 0)
+			int slot = PlaceAction.ResolveSlot(itemName);
+			if (slot < 0)
 			{ why = $"背包里没有{itemName}"; Outcome = "no_item"; Reason = why;
 			  DiagLog.Write($"[placeany] NO_ITEM {itemName}"); return false; }
+			BotState._targetType = p.inventory[slot].createTile;
+			if (TargetPlaced()) { Outcome = "done"; _ph = Ph.Done; return true; }
+			if (PlaceSpot.Blocks(tx, ty) && !IsMultiCell(out _))
+			{ why = $"occupied ({tx},{ty})"; Fail(why); return false; }
 			if (Predicates.IsLava(tx, ty))
 			{ why = $"({tx},{ty})是岩浆,不能放置"; Outcome = "stuck"; Reason = why;
 			  DiagLog.Write($"[placeany] STUCK {why}"); return false; }
@@ -156,13 +163,12 @@ namespace TerraBlind
 			return Main.tileSolidTop[it.createTile];
 		}
 
-		// 判空要跟游戏一致:它 occupied 看 HasTile,不看 tileSolid。草/藤/火把不 solid 但占位,
-		// 用 IsSolid 判空会反复选中同一格然后报 occupied(日志里连着 9 次)
-		static bool Occupied(int x, int y)
-			=> Predicates.InBounds(x, y) && Main.tile[x, y].HasTile;
+		static bool TargetPlaced()
+			=> Predicates.InBounds(_tx, _ty) && Main.tile[_tx, _ty].HasTile
+			   && Main.tile[_tx, _ty].TileType == BotState._targetType;
 
 		static bool Free(int x, int y)
-			=> Predicates.InBounds(x, y) && !Occupied(x, y)
+			=> !PlaceSpot.Blocks(x, y)
 			   && !Predicates.IsLava(x, y)
 			   && !_bad.Contains((x, y));
 
@@ -374,11 +380,18 @@ namespace TerraBlind
 				return;
 			}
 
-			if (Occupied(_tx, _ty) && (!IsMultiCell(out _) || PlaceSpot.Blocks(_tx, _ty)))
+			if (TargetPlaced())
 			{
 				Outcome = "done"; _ph = Ph.Done;
 				DiagLog.Write($"[placeany] DONE ({_tx},{_ty}) 接了{_idx}格");
 				return;
+			}
+			if (BotState._awaitingFurniture)
+			{
+				if (ItemUseCoordinator.IsActive) return;
+				BotState._awaitingFurniture = false;
+				if (ItemUseCoordinator.Outcome == "not_placed" && ItemUseCoordinator.Reason != "out_of_reach")
+				{ Fail($"({_tx},{_ty}){ItemUseCoordinator.Reason}"); return; }
 			}
 			// 边放边可能用光(铺链最费料)。用光了立刻说"没货了",别接着耗到超时再报几何原因
 			int slot = PlaceAction.ResolveSlot(_item);
@@ -403,7 +416,11 @@ namespace TerraBlind
 				}
 				// 合格了:人别压着,够得着就挥
 				if (Main.tileSolid[material.createTile] && InBody(p, _tx, _ty))
-				{ if (StepAside(p, material, _tx, _ty, out _)) { _ph = Ph.Move; } return; }
+				{
+					if (StepAside(p, material, _tx, _ty, out string why)) _ph = Ph.Move;
+					else if (why.Length > 0) Fail(why);
+					return;
+				}
 				if (!Reach.CanPlace(p, _tx, _ty, material))
 				{
 					if (Unstick.Handle("placeany-furn", new Blocker(BlockKind.OutOfReach, _tx, _ty, "放家具够不着")))
@@ -412,8 +429,11 @@ namespace TerraBlind
 					return;
 				}
 				if (!ItemUseCoordinator.IsActive)
+				{
 					ItemUseCoordinator.Start(new ItemUseRequest
 					{ TargetWx = _tx, TargetWy = _ty, Slot = slot, DurationTicks = 0, Strict = false });
+					BotState._awaitingFurniture = true;
+				}
 				Mark("放家具");
 				return;
 			}
@@ -434,7 +454,11 @@ namespace TerraBlind
 					return;
 				}
 			}
-			if (Occupied(x, y)) { _idx++; _cellFrames = 0; return; }
+			if (PlaceSpot.Blocks(x, y))
+			{
+				if (x == _tx && y == _ty) { Fail($"occupied ({x},{y})"); return; }
+				_idx++; _cellFrames = 0; return;
+			}
 			if (++_cellFrames > MaxCellFrames) { Retry($"({x},{y})卡了{_cellFrames}帧"); return; }
 
 			// 挡路的挖掉,不管够不够得着(手隔墙够得到时"够不着"分支不进,永远不挖)。

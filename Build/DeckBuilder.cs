@@ -121,7 +121,7 @@ namespace TerraBlind
 		// 【要先挖才能铺的格子必须断开连续段】。BridgeBuilder 只会放不会挖:段里混着
 		// 地狱石砖(76)/平台/罐子,它就对着那格空挥到超时,那两格永远换不掉
 		static bool NeedsDig(int x, int y)
-			=> Predicates.IsPlatform(x, y) || IsHotTile(x, y) || Predicates.IsClutter(x, y);
+			=> Predicates.IsPlatform(x, y) || IsHotTile(x, y) || Predicates.IsClutter(x, y) && PlaceSpot.Blocks(x, y);
 
 		// 桥面用任何方块都行:挑存量最多的那种,一种铺光自动换下一种(平台不算,要站得住)
 		public static int PickBlock()
@@ -258,10 +258,7 @@ namespace TerraBlind
 				}
 				return;
 			}
-			// 平台/地狱石砖/占位物(罐子、草、藤)都挖掉换方块。罐子原来直接跳过,桥面就留了洞;
-			// 占位物敲不动就别死磕,落到下面那条跳过
-			bool clutterGaveUp = Predicates.IsClutter(x, y) && _cellFrames > MaxCellFrames;
-			if (NeedsDig(x, y) && !clutterGaveUp)
+			if (NeedsDig(x, y))
 			{
 				if (ItemUseCoordinator.IsActive) { Mark("挖平台中"); return; }
 				int ppk = ClearWay.PickSlot(p);
@@ -281,20 +278,12 @@ namespace TerraBlind
 					if (_blockedFrames >= BlockedAt && ClearAhead(p)) { _blockedFrames = 0; Mark("清身前的墙"); }
 					return;
 				}
-				// 平台/石砖换不掉是真失败(那是路);占位物由上面 clutterGaveUp 接走
+				if (ItemUseCoordinator.Outcome == "no_progress" && ItemUseCoordinator.Reason == "blocked"
+					&& ItemUseCoordinator.SnappedWx == x && ItemUseCoordinator.SnappedWy == y && !WorldGen.CanKillTile(x, y))
+				{ Detour(_idx); return; }
 				if (++_cellFrames > MaxCellFrames) { Fail($"({x},{y})换不掉,卡了{_cellFrames}帧"); return; }
 				ItemUseCoordinator.Start(new ItemUseRequest { TargetWx = x, TargetWy = y, Slot = ppk, Strict = true });
 				DiagLog.Write($"[deck] ({x},{y})挖掉换方块");
-				return;
-			}
-			// 【兜底】:上面那条挖不掉才走到这儿(挖不动的占位物)。放置那边判"已经有东西"
-			// 直接 done,这边判"还没好",不跳过就每帧对撞死循环
-			if (Predicates.IsClutter(x, y))
-			{
-				DiagLog.Write($"[deck] ({x},{y})有占位物但站不住,跳过");
-				if (++_skipped > MaxSkips) { Fail($"连着{_skipped}格站不住,最后({x},{y})"); return; }
-				_idx++; _cellFrames = 0; _tried = false; _frozen = 0;
-				_lastDx = int.MaxValue; _blockedFrames = 0;
 				return;
 			}
 
