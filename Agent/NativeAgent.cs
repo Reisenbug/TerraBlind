@@ -35,7 +35,8 @@ public class NativeAgent : ModSystem
     sealed record Delivery(Player Recipient, Offer Gift, int Quantity, string Follow);
     const string HandoffTiming = "An order to deliver as soon as the bot catches up counts as a current request. Delivery requires proximity and line of sight. Exclude other conditions, postponements, hypothetical or cancelled transfers.";
     Delivery delivery;
-    string lastLootReport;
+    sealed record LootMention(int Type, string Name, int Count);
+    LootMention[] lastLootReport;
     sealed class InstructionRace
     {
         public readonly CancellationTokenSource Request = new();
@@ -56,7 +57,7 @@ public class NativeAgent : ModSystem
         public Delivery PriorDelivery;
         public string DeliveryMessages;
         public string SupplyMessage;
-        public string LootReport;
+        public LootMention[] LootReport;
         public JsonArray EarlierMessages;
         public bool SupersedesSupplyRequest;
         public bool PreserveDelivery;
@@ -539,8 +540,7 @@ public class NativeAgent : ModSystem
                     if (decision.Offers.Length > 0)
                     {
                         decision.SupplyMessage = text;
-                        if (session.lastLootReport != null)
-                            facts["last_bot_loot_report"] = decision.LootReport = session.lastLootReport;
+                        decision.LootReport = session.lastLootReport;
                         if (priorDelivery == null && self.instructionDecisions.TryGetValue(player, out var pending)
                             && pending.Count > 0 && pending[^1].PriorDelivery is { } previous)
                         {
@@ -829,20 +829,20 @@ public class NativeAgent : ModSystem
     internal static void ReportSharedLoot(AgentTaskEvidence.ChestObservation before, AgentTaskEvidence.ChestObservation after)
     {
         if (Current is not { } session) return;
-        var found = new List<string>();
+        var found = new List<LootMention>();
         foreach (var (type, stock) in before.Contents)
         {
             int gained = Math.Min(stock - after.Contents.GetValueOrDefault(type),
                 after.Inventory.GetValueOrDefault(type) - before.Inventory.GetValueOrDefault(type));
             if (gained <= 0) continue;
             var item = Main.LocalPlayer.inventory.First(i => i != null && !i.IsAir && i.type == type);
-            found.Add($"{item.Name} ×{gained}");
+            found.Add(new(type, item.Name, gained));
             if (found.Count == 3) break;
         }
         if (found.Count == 0) return;
-        string items = string.Join(", ", found);
-        session.lastLootReport = InstructionText($"Chest finds include {items}.", $"刚从箱子里拿到了这些：{items}。");
-        AgentChat.Say(session.lastLootReport, attention: true);
+        session.lastLootReport = found.ToArray();
+        string items = string.Join(", ", found.Select(i => $"{i.Name} ×{i.Count}"));
+        AgentChat.Say(InstructionText($"Chest finds include {items}.", $"刚从箱子里拿到了这些：{items}。"), attention: true);
         DiagLog.Write($"[loot-report] actor={Main.LocalPlayer.whoAmI} items={items}");
     }
 
@@ -860,11 +860,14 @@ public class NativeAgent : ModSystem
     static void AddHandoffQuestions(InstructionRace race, JsonObject questions, string message)
     {
         var slots = new JsonObject { ["none"] = "No matching item or ambiguous item identity." };
+        if (race.LootReport != null)
+            for (int i = 0; i < race.LootReport.Length; i++)
+                slots["reported_" + (i + 1)] = $"Item #{i + 1} in the bot's last chest report: {race.LootReport[i].Name} ×{race.LootReport[i].Count}.";
         foreach (var offer in race.Offers) slots["slot_" + offer.Slot] = $"{offer.Label} (available: {offer.Stack})";
         questions["item"] = new JsonObject
         {
             ["type"] = "choice", ["criteria"] = slots,
-            ["instructions"] = "Identify the carried item requested from the bot, translating between languages. Resolve corrections using pending_delivery, delivery_updates_oldest_first or earlier_unresolved_messages. For references to the bot's chest report use last_bot_loot_report in spoken order, never slot order. Prefer a matching stack with sufficient stock. Otherwise choose none."
+            ["instructions"] = "For an ordinal reference to the bot's chest report choose the corresponding reported_N even if no longer carried. Otherwise identify the carried item requested from the bot, translating between languages. Resolve corrections using pending_delivery, delivery_updates_oldest_first or earlier_unresolved_messages. Prefer a matching stack with sufficient stock. Otherwise choose none."
         };
         int maximum = race.Offers.Max(o => o.Stack);
         var amounts = new JsonObject { ["unknown"] = "No exact matching quantity offered" };
@@ -890,9 +893,19 @@ public class NativeAgent : ModSystem
     async Task VerifyHandoff(InstructionRace race, string message, JsonObject result, DecisionBackend backend, CancellationToken token)
     {
         string Answer(string key) => result["answers"]?[key]?["choice"]?.ToString();
-        var selected = race.Offers.FirstOrDefault(o => Answer("item") == "slot_" + o.Slot);
+        if (!int.TryParse(Answer("quantity"), out int count) || count < 1) return;
+        string item = Answer("item");
+        var selected = race.Offers.FirstOrDefault(o => item == "slot_" + o.Slot && count <= o.Stack);
+        var report = new JsonObject();
+        if (race.LootReport != null)
+            for (int i = 0; i < race.LootReport.Length; i++)
+            {
+                var mention = race.LootReport[i];
+                report["item_" + (i + 1)] = mention.Name;
+                if (item == "reported_" + (i + 1))
+                    selected = race.Offers.FirstOrDefault(o => o.Type == mention.Type && count <= o.Stack);
+            }
         if (selected == null) return;
-        if (!int.TryParse(Answer("quantity"), out int count) || count < 1 || count > selected.Stack) return;
         var prior = race.PriorDelivery;
         bool quantityEdit = prior != null && prior.Gift == selected && prior.Quantity != count;
         var verification = await ScriptDecision.Judge(_http, backend, new JsonObject
@@ -902,7 +915,7 @@ public class NativeAgent : ModSystem
                 ["previous_order_before_edit"] = DeliveryFacts(race.PriorDelivery),
                 ["earlier_unresolved_messages"] = race.EarlierMessages?.DeepClone(),
                 ["latest_human_message"] = message,
-                ["last_bot_loot_report"] = race.LootReport,
+                ["last_bot_loot_report"] = report,
                 ["proposed_delivery"] = new JsonObject { ["item"] = selected.Label, ["quantity"] = count }
             },
             ["questions"] = new JsonObject { ["confirm"] = new JsonObject
