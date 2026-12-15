@@ -3265,6 +3265,8 @@ public sealed class ControlTrial : ModSystem
             bool Tracking() => (bool)following.Invoke(null, new object[] { bot });
             await OnMain(() =>
             {
+                Config.I.AgentUseCodex = true;
+                Config.I.AgentCodexModel = Environment.GetEnvironmentVariable("TB_LEARN_ROUTE_MODEL") ?? "gpt-6.3-astra";
                 PathVisSystem.Enabled = PathVisSystem.ShowPlanner = true;
                 string id = $"#{bot.whoAmI}";
                 const string message = "跟着我一起探洞，别传送。";
@@ -3292,7 +3294,7 @@ public sealed class ControlTrial : ModSystem
             {
                 if (await OnMain(() =>
                 {
-                    if (i % 15 == 0 || !encounter.assailant.active)
+                    if (i % 15 == 0 || !encounter.assailant.active && !encounter.other.active)
                         Console.WriteLine($"COOP_CONTACT t={i} hp={human.statLife} bot={bot.statLife} enemy={encounter.assailant.life} other={encounter.other.life} ammo={bot.inventory[54].stack} tracking={Tracking()}");
                     return !encounter.assailant.active && !encounter.other.active;
                 })) break;
