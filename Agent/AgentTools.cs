@@ -2715,7 +2715,8 @@ public static partial class AgentTools
         };
     }
 
-    static bool HeadUnderWater(Player p) => Collision.DrownCollision(p.position, p.width, p.height, p.gravDir);
+    static bool HeadUnderWater(Player p) => Collision.DrownCollision(
+        new Microsoft.Xna.Framework.Vector2(p.position.X, p.position.Y), p.width, p.height, p.gravDir);
 
     internal static JsonObject LeaderVitals(Player p, JsonObject state = null)
     {
