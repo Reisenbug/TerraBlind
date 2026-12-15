@@ -3197,6 +3197,7 @@ public static partial class AgentTools
         Func<JsonObject, Task> onCompleted = null, Func<CancellationToken, Task> restart = null)
     {
         bool fighting = stop == "/fight";
+        var pursuit = path == "/act_status" ? AgentScript.CurrentReactions.Value?.MotionLeader : null;
         var stopArgs = fighting ? new JsonObject { ["active"] = false } : null;
         async Task StopAction()
         {
@@ -3210,8 +3211,22 @@ public static partial class AgentTools
             double Elapsed() => (timer.Elapsed - (NativeAgent.FrozenTime() - frozenAtStart)).TotalSeconds;
             while (seconds <= 0 || Elapsed() < seconds)
             {
-                var (dead, status) = await NativeAgent.OnNextUpdate(() => Main.LocalPlayer.dead
-                    ? (true, (JsonObject)null) : (false, CallOnMain(path, null, token)), token);
+                var (dead, status) = await NativeAgent.OnNextUpdate(() =>
+                {
+                    var player = Main.LocalPlayer;
+                    if (player.dead) return (true, (JsonObject)null);
+                    var state = CallOnMain(path, null, token);
+                    if (pursuit != null && FollowingHuman && Bool(state, active)
+                        && PursuitPassedStop(pursuit, player, trailPlayer, trailRevision))
+                    {
+                        var stopped = CallOnMain(stop, stopArgs, token);
+                        if (Rejected(stopped)) return (false, stopped);
+                        state[active] = false;
+                        state["outcome"] = "follow_interrupted";
+                        DiagLog.Write($"[follow-motion-release] gap={trailPlayer.Center.X - player.Center.X:F1} vx={player.velocity.X:F2} leader_vx={trailPlayer.velocity.X:F2}");
+                    }
+                    return (false, state);
+                }, token);
                 if (dead)
                 {
                     await StopAction();
@@ -6604,6 +6619,18 @@ public static partial class AgentTools
         int input = (leader.controlRight ? 1 : 0) - (leader.controlLeft ? 1 : 0);
         return input != Int(expected, "input_x")
             || (leader.Center.X - player.Center.X) * expected["dx"].Deserialize<double>() <= 0;
+    }
+
+    internal static bool PursuitPassedStop(JsonObject expected, Player player, Player leader, int revision)
+    {
+        if (leader is not { active: true, dead: false } || leader.whoAmI != Int(expected, "id")
+            || revision != Int(expected, "trace_revision") || leader.velocity.Y != 0 || player.runSlowdown <= 0) return false;
+        int direction = Math.Sign(expected["dx"].Deserialize<double>());
+        int input = (leader.controlRight ? 1 : 0) - (leader.controlLeft ? 1 : 0);
+        float speed = direction * player.velocity.X;
+        if (speed <= 0 || input == direction) return false;
+        float remaining = direction * (leader.Center.X - player.Center.X + (BrakeSample(leader.velocity.X)?.Dx ?? 0));
+        return remaining <= speed * speed / (2 * player.runSlowdown);
     }
 
     internal static bool CrossingOver(Player player, Player leader)

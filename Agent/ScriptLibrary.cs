@@ -254,7 +254,7 @@ public sealed class ScriptLibrary
               const dx=act?.motion_delta?.dx??0;
               const timedOut=act?.outcome==='timeout'&&act.frames>0&&!!act.motion_delta;
               const applied=act?.outcome==='done'&&Math.sign(dx)===direction&&value?.ok!==false&&value?.done!==false&&!value?.error;
-              if(!act||notStarted)
+              if(!act||notStarted||act.outcome==='follow_interrupted')
                 reviewed=pending?null:settled;
               else if(!applied&&!timedOut)moves[moves.indexOf(m)]=null;
               else {
@@ -2956,7 +2956,8 @@ public sealed class ScriptLibrary
                     if (skipped) sample["motion_skipped"] = true;
                     if (version["motions"] == null && recent.LastOrDefault()?["motion"] != null)
                         version["motions"] = RecentMotions(recent);
-                    if (call["motion_timeout"] != null) sample["motion_timeout"] = true;
+                    if (call["motion_interrupted"] != null) sample["motion_interrupted"] = true;
+                    else if (call["motion_timeout"] != null) sample["motion_timeout"] = true;
                     else if (!skipped && (call["motion"] != null || replay || !success))
                     {
                         var moves = version["motions"]?.AsArray() ?? new JsonArray();

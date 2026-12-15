@@ -836,6 +836,8 @@ public static class AgentScript
                         {
                             foreach (var call in measuring.Where(movementCandidates.Contains))
                             {
+                                if (toolResult["outcome"]?.ToString() == "follow_interrupted")
+                                    call["motion_interrupted"] = true;
                                 if (toolResult["outcome"]?.ToString() is "detour_yielded" or "input_yielded_to_primary"
                                     || toolResult["outcome"]?.ToString() == "invariant_broken"
                                     && toolResult["observation"]?["inputs"] is JsonArray { Count: 0 })

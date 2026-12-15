@@ -311,6 +311,13 @@ static class ControlTests
         Check(AgentTools.FollowLaunchChanged(expected, bot, leader, 3), "launched across a teleport");
         leader.position.X = 1;
         Check(AgentTools.FollowLaunchChanged(expected, bot, leader, 2), "launched at a leader now behind us");
+        bot.velocity.X = -3;
+        leader.velocity = Microsoft.Xna.Framework.Vector2.Zero;
+        Check(!AgentTools.PursuitPassedStop(expected, bot, leader, 2), "interrupted a leader still holding direction");
+        leader.controlLeft = false;
+        Check(AgentTools.PursuitPassedStop(expected, bot, leader, 2), "kept moving beyond a stopped leader");
+        leader.position.X = -247;
+        Check(!AgentTools.PursuitPassedStop(expected, bot, leader, 2), "abandoned an approach while still far away");
     }
 
     static async Task FollowSkillEvidence()
@@ -564,6 +571,7 @@ static class ControlTests
             await Follow("""{"outcome":"timeout","unmet_condition":"on_ground","frames":12,"motion_delta":{"dx":34,"dy":0}}""", true);
             await Follow("""{"outcome":"detour_yielded"}""", true);
             await Follow("""{"outcome":"input_yielded_to_primary"}""", true);
+            await Follow("""{"outcome":"follow_interrupted","frames":20}""", true);
             await Follow("""{"outcome":"invariant_broken","observation":{"inputs":[]}}""", true);
             await Follow("""{"outcome":"invariant_broken","observation":{"inputs":[{"right":true}]}}""", false);
             Learn(34);
