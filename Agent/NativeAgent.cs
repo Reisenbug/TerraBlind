@@ -559,8 +559,7 @@ public class NativeAgent : ModSystem
                                 .Select(r => (JsonNode)r.SupplyMessage).ToArray());
                             facts["earlier_unresolved_messages"] = decision.EarlierMessages;
                         }
-                        facts["bot_bag"] = string.Join(", ", decision.Offers.Select(o => $"{o.Stack} × {o.Label}"));
-                        choices["give_to_sender"] = "Give the human a requested quantity from bot_bag while continuing to follow. The human may tell the bot to keep the remainder. Exclude gathering new items or offers to the bot. " + HandoffTiming;
+                        choices["give_to_sender"] = "Give the human a requested quantity from the carried items listed in the item question while continuing to follow. The human may tell the bot to keep the remainder. Exclude gathering new items or offers to the bot. " + HandoffTiming;
                     }
                 }
                 if (decision.Parallel)
@@ -834,28 +833,24 @@ public class NativeAgent : ModSystem
         ["item"] = pending.Gift.Label, ["quantity"] = pending.Quantity
     };
 
-    async Task SelectHandoff(InstructionRace race, string message, DecisionBackend backend, CancellationToken token)
+    static void AddHandoffQuestions(InstructionRace race, JsonObject questions)
     {
         var slots = new JsonObject { ["none"] = "No matching item or ambiguous item identity." };
         foreach (var offer in race.Offers) slots["slot_" + offer.Slot] = $"{offer.Label} (available: {offer.Stack})";
-        var questions = new JsonObject
+        questions["item"] = new JsonObject
         {
-            ["item"] = new JsonObject { ["type"] = "choice", ["criteria"] = slots,
-                ["instructions"] = "Identify the requested Terraria item by name, translating between the speaker's language and inventory labels. Resolve references in a correction using earlier_unresolved_messages. Prefer a matching stack with sufficient stock. Quantity and transfer permission are checked separately." }
+            ["type"] = "choice", ["criteria"] = slots,
+            ["instructions"] = "Identify the carried item requested from the bot, translating between languages. Resolve corrections using pending_delivery, delivery_updates_oldest_first or earlier_unresolved_messages. Prefer a matching stack with sufficient stock. Otherwise choose none."
         };
         var amounts = new JsonObject { ["unknown"] = "No exact matching quantity offered" };
         int maximum = Math.Min(63, race.Offers.Max(o => o.Stack));
         for (int i = 1; i <= maximum; i++) amounts[i.ToString()] = $"Give exactly {i}";
         questions["quantity"] = new JsonObject { ["type"] = "choice", ["criteria"] = amounts,
             ["instructions"] = "How many units does the sender ask to receive? Select the exact number, never round or substitute another. Ignore current holdings and how many should remain. " + HandoffTiming };
-        var result = await ScriptDecision.Judge(_http, backend, new JsonObject
-        {
-            ["state"] = new JsonObject
-            {
-                ["earlier_unresolved_messages"] = race.EarlierMessages?.DeepClone(),
-                ["message"] = message, ["pending_delivery"] = DeliveryFacts(race.PriorDelivery)
-            }, ["questions"] = questions
-        }, token);
+    }
+
+    async Task VerifyHandoff(InstructionRace race, string message, JsonObject result, DecisionBackend backend, CancellationToken token)
+    {
         string Answer(string key) => result["answers"]?[key]?["choice"]?.ToString();
         var selected = race.Offers.FirstOrDefault(o => Answer("item") == "slot_" + o.Slot);
         if (selected == null) return;
@@ -1018,6 +1013,7 @@ public class NativeAgent : ModSystem
                     ["criteria"] = compatible
                 };
             }
+            if (race.Offers is { Length: > 0 }) AddHandoffQuestions(race, questions);
             if (race.PriorDelivery != null)
                 questions["delivery"] = new JsonObject
                 {
@@ -1093,7 +1089,7 @@ public class NativeAgent : ModSystem
                 choice = edit == "revise" ? "give_to_sender" : "keep_supplies";
                 DiagLog.Write($"[teammate-handoff] unresolved={race.EarlierMessages.Count} edit={edit}");
             }
-            if (choice == "give_to_sender") await SelectHandoff(race, race.DeliveryMessages ?? text, backend, deadline.Token);
+            if (choice == "give_to_sender") await VerifyHandoff(race, race.DeliveryMessages ?? text, result, backend, deadline.Token);
             if (choice == "explore_local_descent_then_agent")
                 race.NextApproach = result["answers"]?["after_descent"]?["choice"]?.ToString();
             if (choice != null && race.Moves.TryGetValue(choice, out var selected))
