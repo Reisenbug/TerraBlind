@@ -861,13 +861,21 @@ public class NativeAgent : ModSystem
     {
         var slots = new JsonObject { ["none"] = "No matching item or ambiguous item identity." };
         if (race.LootReport != null)
+        {
+            var positions = new JsonObject { ["other"] = "No explicit position in the reported list." };
             for (int i = 0; i < race.LootReport.Length; i++)
-                slots["reported_" + (i + 1)] = $"Item #{i + 1} in the bot's last chest report: {race.LootReport[i].Name} ×{race.LootReport[i].Count}.";
+                positions[(i + 1).ToString()] = $"Position {i + 1} in the report";
+            questions["report_position"] = new JsonObject
+            {
+                ["type"] = "choice", ["criteria"] = positions,
+                ["instructions"] = "Which ordinal position in the bot's last report does the human explicitly refer to? Ignore quantities and inventory slots. If asking for an item by name alone, choose other."
+            };
+        }
         foreach (var offer in race.Offers) slots["slot_" + offer.Slot] = $"{offer.Label} (available: {offer.Stack})";
         questions["item"] = new JsonObject
         {
             ["type"] = "choice", ["criteria"] = slots,
-            ["instructions"] = "For an ordinal reference to the bot's chest report choose the corresponding reported_N even if no longer carried. Otherwise identify the carried item requested from the bot, translating between languages. Resolve corrections using pending_delivery, delivery_updates_oldest_first or earlier_unresolved_messages. Prefer a matching stack with sufficient stock. Otherwise choose none."
+            ["instructions"] = "Identify the carried item requested by name from the bot, translating between languages. Resolve corrections using pending_delivery, delivery_updates_oldest_first or earlier_unresolved_messages. Prefer a matching stack with sufficient stock. Otherwise choose none."
         };
         int maximum = race.Offers.Max(o => o.Stack);
         var amounts = new JsonObject { ["unknown"] = "No exact matching quantity offered" };
@@ -894,17 +902,9 @@ public class NativeAgent : ModSystem
     {
         string Answer(string key) => result["answers"]?[key]?["choice"]?.ToString();
         if (!int.TryParse(Answer("quantity"), out int count) || count < 1) return;
-        string item = Answer("item");
-        var selected = race.Offers.FirstOrDefault(o => item == "slot_" + o.Slot && count <= o.Stack);
-        var report = new JsonObject();
-        if (race.LootReport != null)
-            for (int i = 0; i < race.LootReport.Length; i++)
-            {
-                var mention = race.LootReport[i];
-                report["item_" + (i + 1)] = mention.Name;
-                if (item == "reported_" + (i + 1))
-                    selected = race.Offers.FirstOrDefault(o => o.Type == mention.Type && count <= o.Stack);
-            }
+        var selected = int.TryParse(Answer("report_position"), out int position)
+            ? race.Offers.FirstOrDefault(o => o.Type == race.LootReport[position - 1].Type && count <= o.Stack)
+            : race.Offers.FirstOrDefault(o => Answer("item") == "slot_" + o.Slot && count <= o.Stack);
         if (selected == null) return;
         var prior = race.PriorDelivery;
         bool quantityEdit = prior != null && prior.Gift == selected && prior.Quantity != count;
@@ -915,7 +915,7 @@ public class NativeAgent : ModSystem
                 ["previous_order_before_edit"] = DeliveryFacts(race.PriorDelivery),
                 ["earlier_unresolved_messages"] = race.EarlierMessages?.DeepClone(),
                 ["latest_human_message"] = message,
-                ["last_bot_loot_report"] = report,
+                ["last_bot_loot_report"] = ReportFacts(race),
                 ["proposed_delivery"] = new JsonObject { ["item"] = selected.Label, ["quantity"] = count }
             },
             ["questions"] = new JsonObject { ["confirm"] = new JsonObject
@@ -930,7 +930,8 @@ public class NativeAgent : ModSystem
                     ["other"] = "No edit, cancellation, delay, condition, unclear amount, different item or any other change."
                 } : new JsonObject
                 {
-                    ["confirm"] = $"The latest request authorizes giving exactly {count} × {selected.Label} to the human as soon as in reach.",
+                    ["confirm"] = $"The latest request authorizes giving exactly {count} × {selected.Label} to the human as soon as in reach." +
+                        (position > 0 ? $" The human explicitly refers to position {position} in the report." : ""),
                     ["different"] = $"The requested item is not {selected.Label} or the requested amount is not {count}.",
                     ["other"] = "No authorized handoff from bot to human, negation, additional condition beyond proximity, unspecified amount or unclear."
                 }
@@ -939,6 +940,15 @@ public class NativeAgent : ModSystem
         if (verification["answers"]?["confirm"]?["choice"]?.ToString() != "confirm") return;
         race.Selected = selected;
         race.Quantity = count;
+    }
+
+    static JsonObject ReportFacts(InstructionRace race)
+    {
+        if (race.LootReport == null) return null;
+        var report = new JsonObject();
+        for (int i = 0; i < race.LootReport.Length; i++)
+            report["position_" + (i + 1)] = race.LootReport[i].Name;
+        return report;
     }
 
     static bool WithinReach(Player bot, Player human) =>
@@ -1065,6 +1075,7 @@ public class NativeAgent : ModSystem
                     ["criteria"] = compatible
                 };
             }
+            if (race.LootReport != null) facts["last_bot_loot_report"] = ReportFacts(race);
             if (race.Offers is { Length: > 0 }) AddHandoffQuestions(race, questions, race.DeliveryMessages ?? text);
             if (race.PriorDelivery != null)
                 questions["delivery"] = new JsonObject
