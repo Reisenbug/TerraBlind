@@ -2671,11 +2671,15 @@ public static partial class AgentTools
         int hookIndex = player.grappling[0];
         var hook = hookIndex >= 0 && hookIndex < Main.projectile.Length ? Main.projectile[hookIndex] : null;
         int hookType = hook is { active: true } && hook.owner == player.whoAmI ? hook.type : 0;
-        int input = (player.controlJump ? 1 : 0) | (player.controlUseTile ? 2 : 0) | (player.controlUseItem ? 4 : 0);
+        int input = (player.controlJump ? 1 : 0) | (player.controlUseTile ? 2 : 0) | (player.controlUseItem ? 4 : 0)
+            | (player.controlLeft ? 8 : 0) | (player.controlRight ? 16 : 0)
+            | (player.controlUp ? 32 : 0) | (player.controlDown ? 64 : 0)
+            | (player.controlHook ? 128 : 0) | (player.controlMount ? 256 : 0);
         var demo = new DemonstrationFrame(next.Tick, next.X, next.Y, player.velocity.X, next.Vy,
             Player.tileTargetX, Player.tileTargetY, player.HeldItem.type, input, hookType, player.mount.Active && player.mount.Cart);
-        if (teammateDemonstration.Count == 0 || demo.Input != lastDemonstrationFrame.Input
-            || demo.Hook != lastDemonstrationFrame.Hook || demo.Cart != lastDemonstrationFrame.Cart)
+        if (teammateDemonstration.Count == 0 || demo.Tick != prev.Tick + 1 || demo.Input != prev.Input
+            || demo.Hook != prev.Hook || demo.Cart != prev.Cart || demo.Item != prev.Item
+            || Math.Sign(demo.Vx) != Math.Sign(prev.Vx) || Math.Sign(demo.Vy) != Math.Sign(prev.Vy))
         {
             teammateDemonstration.Enqueue(demo);
             if (teammateDemonstration.Count > 48) teammateDemonstration.Dequeue();
@@ -2698,17 +2702,23 @@ public static partial class AgentTools
         ["points"] = new JsonArray(teammateTrail.Select(point => (JsonNode)SerializePoint(point)).ToArray())
     };
 
-    static JsonObject TeammateDemonstrationState()
+    internal static JsonObject TeammateDemonstrationState()
     {
+        var samples = new JsonArray();
+        void Add(DemonstrationFrame frame) => samples.Add(new JsonArray(
+            frame.Tick, frame.X, frame.Y, frame.Vx, frame.Vy, frame.AimX, frame.AimY,
+            frame.Item, frame.Input, frame.Hook, frame.Cart));
+        foreach (var frame in teammateDemonstration) Add(frame);
+        if (samples.Count > 0 && teammateDemonstration.Last().Tick != lastDemonstrationFrame.Tick)
+            Add(lastDemonstrationFrame);
         return new JsonObject
         {
             ["player_id"] = trailPlayer?.whoAmI,
             ["columns"] = "tick,x_px,y_px,vx_px_per_tick,vy_px_per_tick,aim_tile_x,aim_tile_y,held_item_type,input_mask,latched_projectile_type,minecart",
-            ["input_mask"] = "1=jump, 2=right click, 4=left click",
+            ["input_mask"] = "bitwise OR: 1=jump, 2=right click, 4=left click, 8=left, 16=right, 32=up, 64=down, 128=grapple, 256=mount",
+            ["sampling"] = "Post-update changes in controls, held item, velocity sign, latched hook or cart, plus latest tick. Keys may be held across rows.",
             ["track_hook_type"] = ProjectileID.TrackHook,
-            ["samples"] = new JsonArray(teammateDemonstration.Select(frame => (JsonNode)new JsonArray(
-                frame.Tick, frame.X, frame.Y, frame.Vx, frame.Vy, frame.AimX, frame.AimY,
-                frame.Item, frame.Input, frame.Hook, frame.Cart)).ToArray())
+            ["samples"] = samples
         };
     }
 

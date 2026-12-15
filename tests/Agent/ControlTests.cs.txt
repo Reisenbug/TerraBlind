@@ -290,6 +290,19 @@ static class ControlTests
                 AgentTools.ObservedBraking(2)["dx"].GetValue<double>() == 1, "incorrect mirrored or remaining braking displacement");
             Sample(300);
             Check(AgentTools.ObservedBraking(3) == null, "retained a stop across teleport");
+            leader.controlLeft = leader.controlUp = leader.controlJump = leader.controlHook = true;
+            Sample(-1);
+            Sample(-2);
+            var samples = AgentTools.TeammateDemonstrationState()["samples"].AsArray();
+            Check(samples.Count == 3 && samples[1][8].GetValue<int>() == (8 | 32 | 1 | 128)
+                && samples[2][0].GetValue<ulong>() == Terraria.Main.GameUpdateCount,
+                "lost simultaneous movement or latest sample during a hold");
+            leader.controlLeft = leader.controlUp = leader.controlJump = leader.controlHook = false;
+            leader.controlRight = leader.controlDown = leader.controlMount = true;
+            Sample(1);
+            samples = AgentTools.TeammateDemonstrationState()["samples"].AsArray();
+            Check(samples.Count == 3 && samples[2][8].GetValue<int>() == (16 | 64 | 256),
+                "reading a demonstration changed its history or dropped a reversal");
         }
         finally
         {
