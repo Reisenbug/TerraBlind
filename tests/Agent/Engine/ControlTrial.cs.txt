@@ -3889,6 +3889,7 @@ public sealed class ControlTrial : ModSystem
                         return true;
                     });
                     await SendNatural(Environment.GetEnvironmentVariable("TB_FOLLOW_MESSAGE") ?? "给我六根火把，剩下的你留着。继续跟我走。");
+                    bool rearrange = Environment.GetEnvironmentVariable("TB_GIFT_MOVE_STACK") == "1";
                     if (Environment.GetEnvironmentVariable("TB_GIFT_FOLLOWUP") is { Length: > 0 } giftFollowup)
                     {
                         const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
@@ -3906,6 +3907,20 @@ public sealed class ControlTrial : ModSystem
                             await SendNatural(line);
                             Console.WriteLine($"GIFT followup sent ms={timer.ElapsedMilliseconds}");
                         }
+                        if (rearrange)
+                        {
+                            while (!await OnMain(() =>
+                            {
+                                Check(!InReach() && timer.Elapsed.TotalSeconds < 15, "no updated order before meeting");
+                                var order = pending.GetValue(giftSession.Invoke(host, new object[] { a }));
+                                if (order == null || (int)order.GetType().GetProperty("Quantity").GetValue(order) != expected) return false;
+                                int from = Array.FindIndex(a.inventory, 0, 50, item => item.type == giftType);
+                                int to = Array.FindIndex(a.inventory, 10, 40, item => item.IsAir);
+                                (a.inventory[from], a.inventory[to]) = (a.inventory[to], a.inventory[from]);
+                                Console.WriteLine($"GIFT moved slot={from}->{to} gap={Vector2.Distance(a.Center,human.Center)} ms={timer.ElapsedMilliseconds}");
+                                return true;
+                            })) await DelayFrames(1);
+                        }
                     }
                     while (true)
                     {
@@ -3914,6 +3929,8 @@ public sealed class ControlTrial : ModSystem
                             int sent = initial.sender - Stock(a), received = Stock(human) - initial.receiver;
                             Check(received == 0 || InReach(), "handoff outside reach");
                             Check(sent <= expected && received <= expected && Stock(b) == initial.other, $"wrong transfer sent={sent} received={received}");
+                            if (rearrange && InReach() && received == 0 && timer.Elapsed.TotalSeconds > 12)
+                                throw new Exception("moved stack not delivered after meeting");
                             Check(timer.Elapsed.TotalSeconds < 35, $"handoff timed out sent={sent} received={received} follow={Tracking()} gap={Vector2.Distance(a.Center,human.Center)}");
                             return sent == expected && received == expected && Tracking() && (expected > 0 || timer.Elapsed.TotalSeconds >= 10);
                         })) break;
