@@ -113,8 +113,6 @@ public sealed class ScriptLibrary
               progress_px:Math.round(gap(start)-Math.hypot(start.dx-dx,(start.dy??0)-dy))
             });
             const considerMove=(teammate,direction)=>{
-              const context=[teammate.id,teammate.trace_revision,direction,lastApplied].join(':');
-              if(pending&&pending.context!==context)dismiss('leader_changed');
               const criteria={follow:'Stay on the current route.'}, options={};
               for(const [i,m] of moves.entries()){
                 if(!m||Math.sign(m.motion.dx)!==direction)continue;
@@ -133,6 +131,8 @@ public sealed class ScriptLibrary
                 }
                 teammate=scene.teammate;
               }
+              const context=[teammate.id,teammate.trace_revision,direction,lastApplied,teammate.input_x].join(':');
+              if(pending&&pending.context!==context)dismiss('leader_changed');
               const {near_body_tiles,...terrain}=scene.terrain;
               const hazards=[scene.targets.length,scene.projectiles.length,scene.player.hp,
                 terrain.trap_tiles.length,terrain.contact_damage_tiles.length,terrain.unstable_tiles.length].join(':');
@@ -221,7 +221,7 @@ public sealed class ScriptLibrary
               const before=retry&&scene.teammate?{snapshot_tick:terrain.tick,teammate:scene.teammate,
                 player:{...player,vel:player.velocity}}:tool('get_state',{fields:['teammate','player']});
               if(before.teammate?.id!==teammate.id||before.teammate.trace_revision!==teammate.trace_revision||before.teammate.within_follow_range
-                  ||Math.sign(before.teammate.dx)!==direction||before.player.dead)return;
+                  ||before.teammate.input_x!==teammate.input_x||Math.sign(before.teammate.dx)!==direction||before.player.dead)return;
               if(Number.isFinite(before.teammate.vx)&&Number.isFinite(before.player.vel?.x)&&m.motion.frames>0){
                 const checks=Object.values(launchOptions(m.motion,experience[choice]?.closest_launch_terrain))
                   .filter(a=>a?.frames>0).map(a=>estimate(before.teammate,followVx(before.player),a));
@@ -288,7 +288,7 @@ public sealed class ScriptLibrary
               }
               const direction=Math.sign(teammate.dx);
               if(!trackSkill&&pending&&event.motion_unchanged_tick<=pending.until
-                  &&pending.context===[teammate.id,teammate.trace_revision,direction,lastApplied].join(':'))
+                  &&pending.context===[teammate.id,teammate.trace_revision,direction,lastApplied,teammate.input_x].join(':'))
                 return {handled:true,await_motion_change:pending.guard,motion_until:pending.until};
               if(!trackSkill){considerMove(teammate,direction);return {handled:true,await_motion_change:pending?.guard,motion_until:pending?.until};}
               const rails=movement.rail_boost_targets?.filter(r=>r.direction===direction)??[];
