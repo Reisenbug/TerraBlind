@@ -152,6 +152,11 @@ public sealed class ScriptLibrary
               const ahead=aheadOf(terrain);
               const describe=(p,t,v)=>({ahead,direction,ground:p.on_ground,vx:v?.x*direction,vy:v?.y,
                 leader_vx:t.vx*direction,leader_input:t.input_x*direction,leader_dy:t.dy,gap_px:Math.round(gap(t))});
+              const finish=(start,end,dx)=>({
+                gap_forward_px:Math.round(end.dx*direction),gap_down_px:Math.round(end.dy??0),
+                leader_forward_px:Math.round((dx+end.dx-start.dx)*direction),
+                leader_input:end.input_x*direction
+              });
               const entry=describe(player,teammate,player.velocity);
               const samples=[];
               let currentRoute=null;
@@ -204,7 +209,7 @@ public sealed class ScriptLibrary
                   last_use:Object.fromEntries(Object.keys(options).filter(k=>outcomes[k]).map(k=>[k,outcomes[k]])),
                   threats:scene.targets.map(t=>({x:t.x,y:t.y,damage:t.contact_damage})),projectiles:scene.projectiles},
                 questions:{movement:{type:'choice',criteria,
-                  instructions:'Catch up quickly and safely. Compare projected gaps over equal time. Use teammate.horizontal_run and recent holds to weigh continued travel against stopping during the move. Past holds are evidence, never a schedule. Historical closing includes leader movement; approach measures progress toward the initial target. Prefer comparable full trips over demonstrations. last_trip projects the most recent attempt including handoff. If it lost ground, check what changed before repeating it. same_profile matches terrain transitions, not obstacle distances. Check the live route and landing. Try an untested move when the projected advantage is clear. Keep steering for hazards, marginal or conflicting evidence, or overshoot.'}}});
+                  instructions:'Catch up quickly and safely. Compare projected gaps over equal time. Use teammate.horizontal_run and recent holds to weigh continued travel against stopping during the move. Past holds are evidence, never a schedule. Closing measures actual gap reduction. Negative approach can still be good if the leader moved. In finish, negative gap_forward_px means the bot ended ahead along the original chase axis. Compare leader_forward_px and final input to distinguish a turn from overshooting a stationary leader. Prefer comparable full trips over demonstrations. last_trip projects the most recent attempt including handoff. If it lost ground, check what changed before repeating it. same_profile matches terrain transitions, not obstacle distances. Check the live route and landing. Try an untested move when the projected advantage is clear. Keep steering for hazards, marginal or conflicting evidence, or overshoot.'}}});
               if(decision.in_flight)reviewed=null;
               if(decision.status!=='ready'||(!retry&&decision.request_id===lastMove))return;
               lastMove=decision.request_id;
@@ -247,7 +252,9 @@ public sealed class ScriptLibrary
                 if(after.teammate?.id===start.id&&after.teammate.trace_revision===start.trace_revision&&!after.player.dead
                     &&after.snapshot_tick>before.snapshot_tick){
                   const elapsed=after.snapshot_tick-before.snapshot_tick;
-                  const result=measure(start,after.teammate,after.player.pos.x-before.player.pos.x,after.player.pos.y-before.player.pos.y,elapsed);
+                  const travelX=after.player.pos.x-before.player.pos.x;
+                  const result=measure(start,after.teammate,travelX,after.player.pos.y-before.player.pos.y,elapsed);
+                  result.finish=finish(start,after.teammate,travelX);
                   memory({samples:[{variant:variant(m),entry:describe(before.player,start,before.player.vel),
                     launch_ahead:act.entry_terrain?aheadOf(act.entry_terrain):ahead,
                     actual_move:{dx:Math.round(dx),dy:Math.round(dy),frames:act.frames,entry_velocity:act.motion_delta.entry_velocity,
@@ -2723,7 +2730,7 @@ public sealed class ScriptLibrary
             {
                 var key = Key(sample["variant"]);
                 var row = new JsonObject { ["key"] = key };
-                foreach (string field in new[] { "entry", "frames", "travel_px", "progress_px", "gap_before_px", "gap_after_px", "hp_change", "actual_move", "launch_ahead" })
+                foreach (string field in new[] { "entry", "frames", "travel_px", "progress_px", "gap_before_px", "gap_after_px", "hp_change", "actual_move", "launch_ahead", "finish" })
                     row[field] = sample[field]?.DeepClone();
                 history.Add(row);
                 var oldest = history.Reverse().Where(r => r["key"].ToString() == key).Skip(32).FirstOrDefault();
@@ -2760,6 +2767,7 @@ public sealed class ScriptLibrary
                                 ["ahead"] = (r["launch_ahead"] ?? r["entry"]["ahead"]).DeepClone(),
                                 ["dx"] = r["actual_move"]["dx"]?.DeepClone(), ["move_ticks"] = r["actual_move"]["frames"]?.DeepClone(),
                                 ["travel_px"] = r["travel_px"]?.DeepClone(), ["total_ticks"] = r["frames"].DeepClone(),
+                                ["finish"] = r["finish"]?.DeepClone(),
                                 ["timeout"] = r["actual_move"]["timeout"]?.DeepClone(), ["unmet"] = r["actual_move"]["unmet"]?.DeepClone(),
                                 ["gap_before_px"] = r["gap_before_px"].DeepClone(), ["gap_after_px"] = r["gap_after_px"].DeepClone(),
                                 ["hp_change"] = r["hp_change"]?.DeepClone()
@@ -2779,6 +2787,7 @@ public sealed class ScriptLibrary
                     {
                         ["total_ticks"] = closest["frames"].DeepClone(),
                         ["travel_px"] = closest["travel_px"]?.DeepClone(),
+                        ["finish"] = closest["finish"]?.DeepClone(),
                         ["approach"] = Math.Round(Number(closest["progress_px"]) / Number(closest["frames"]), 2),
                         ["gap_before_px"] = closest["gap_before_px"]?.DeepClone(),
                         ["gap_after_px"] = closest["gap_after_px"]?.DeepClone()
@@ -2801,6 +2810,7 @@ public sealed class ScriptLibrary
                     ["samples"] = near.Length, ["ticks"] = ticks, ["nearest"] = near[0]["entry"].DeepClone(),
                     ["timeouts"] = near.Count(r => r["actual_move"]?["timeout"]?.GetValue<bool>() == true),
                     ["nearest_move"] = near[0]["actual_move"]?.DeepClone(),
+                    ["nearest_finish"] = near[0]["finish"]?.DeepClone(),
                     ["closest_launch_terrain"] = terrainExample,
                     ["approach"] = Math.Round(near.Sum(r => Number(r["progress_px"])) / ticks, 2),
                     ["closing"] = Math.Round(closing, 2),

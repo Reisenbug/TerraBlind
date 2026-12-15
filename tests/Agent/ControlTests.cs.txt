@@ -344,7 +344,8 @@ static class ControlTests
                 {"entry":{"ahead":["..######","~~######","########","########","########","########"]},"variants":{"left":["ledge",{}]},
                  "samples":[{"variant":["ledge",{}],"entry":{"gap_px":164,"ahead":["..######","~~######"]},"frames":40,
                     "launch_ahead":[".######","~######","#######","#######","#######","#######"],"actual_move":{"dx":-63,"frames":24},
-                    "progress_px":80,"travel_px":{"dx":-72,"dy":-75},"gap_before_px":164,"gap_after_px":188},
+                    "progress_px":80,"travel_px":{"dx":-72,"dy":-75},"gap_before_px":164,"gap_after_px":188,
+                    "finish":{"gap_forward_px":-35,"leader_forward_px":-127,"leader_input":-1}},
                    {"variant":["ledge",{}],"entry":{"gap_px":222,"ahead":["*#######","########"]},"frames":64,
                     "launch_ahead":["..*####",".######","#######","#######","#######","#######"],"actual_move":{"dx":-290}}]}
                 """).AsObject())["left"];
@@ -352,6 +353,8 @@ static class ControlTests
                 && ledge["closest_launch_terrain"]["same_profile"].GetValue<bool>()
                 && ledge["closest_launch_terrain"]["trip"]["travel_px"]["dx"].GetValue<int>() == -72
                 && ledge["closest_launch_terrain"]["trip"]["total_ticks"].GetValue<int>() == 40
+                && ledge["closest_launch_terrain"]["trip"]["finish"]["gap_forward_px"].GetValue<int>() == -35
+                && ledge["nearest_finish"]["leader_forward_px"].GetValue<int>() == -127
                 && ledge["closest_launch_terrain"]["trip"]["approach"].GetValue<double>() == 2
                 && ledge["closest_launch_terrain"]["trip"]["gap_after_px"].GetValue<int>() == 188,
                 "terrain rows shifted when matching seven visible columns against eight");
