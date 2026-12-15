@@ -347,7 +347,7 @@ public sealed class ControlTrial : ModSystem
         if (explorationObjective == null)
         {
             Main.musicVolume = 0;
-            if (!StaleNavPlacementCheck) Main.soundVolume = Main.ambientVolume = 0;
+            if (!StaleNavPlacementCheck && !ShowBridge) Main.soundVolume = Main.ambientVolume = 0;
         }
         Main.autoPause = false;
         if (explorationPauseTrial)
@@ -464,6 +464,7 @@ public sealed class ControlTrial : ModSystem
             File.WriteAllText(Path.Combine(Main.SavePath, "agent-engine-result.json"),
                 new JsonObject { ["ok"] = !trial.IsFaulted, ["detail"] = trial.Exception?.GetBaseException().ToString() ?? "control takeover verified" }.ToJsonString());
             finished = true;
+            if (ShowBridge) return;
             if (HostedProjectileProbe.Enabled || Environment.GetEnvironmentVariable("TB_HOSTED_FOLLOW_DEFENSE") == "1"
                 || Environment.GetEnvironmentVariable("TB_HOSTED_FAST_RECOVERY") == "1"
                 || Environment.GetEnvironmentVariable("TB_BRIDGE_REPLAY") == "1"
@@ -474,6 +475,8 @@ public sealed class ControlTrial : ModSystem
                 Main.instance.Exit();
         }
     }
+
+    static bool ShowBridge => Environment.GetEnvironmentVariable("TB_BRIDGE_REPLAY") == "show";
 
     async Task Run()
     {
@@ -681,9 +684,20 @@ public sealed class ControlTrial : ModSystem
             });
             return;
         }
-        if (Environment.GetEnvironmentVariable("TB_BRIDGE_REPLAY") == "1")
+        if (ShowBridge || Environment.GetEnvironmentVariable("TB_BRIDGE_REPLAY") == "1")
         {
             const int row = 283, obstacle = 2828;
+            if (ShowBridge)
+            {
+                await OnMain(() =>
+                {
+                    var p = Main.LocalPlayer;
+                    p.AddBuff(BuffID.Shine, 36000);
+                    p.Teleport(new Vector2(2815 * 16 + 8 - p.width / 2, row * 16 - p.height));
+                    return true;
+                });
+                await DelayFrames(300);
+            }
             var tick = await OnMain(() =>
             {
                 Halt.All();
@@ -717,6 +731,7 @@ public sealed class ControlTrial : ModSystem
             var bridge = await Call("build_bridge", new JsonObject { ["from_x"] = 2819, ["to_x"] = 2830,
                 ["y"] = row, ["item_type"] = (int)ItemID.WoodPlatform, ["clear_tile_types"] = new JsonArray((int)TileID.Trees) });
             Console.WriteLine("BRIDGE_RESUMED " + bridge.ToJsonString());
+            if (ShowBridge) await DelayFrames(180);
             Check(bridge["outcome"]?.ToString() == "done" && bridge["cleared"]?[0]?["x"]?.GetValue<int>() == obstacle &&
                 await OnMain(() => Enumerable.Range(2819, 12).All(x => Main.tile[x,row].HasTile &&
                     Main.tile[x,row].TileType == TileID.Platforms)), "incomplete bridge after authorized clearing");
@@ -755,6 +770,7 @@ public sealed class ControlTrial : ModSystem
                 Console.WriteLine($"BRIDGE_DOWN {PlatformDown.Outcome} feet={feet} reason={PlatformDown.Reason}");
                 Check(PlatformDown.Outcome == "done" && feet == descent.y && Predicates.IsPlatform(descent.x, descent.y + 1),
                     "downward platform replacement failed");
+                if (ShowBridge) Manual.On = true;
                 return true;
             });
             return;
