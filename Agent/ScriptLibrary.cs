@@ -192,7 +192,7 @@ public sealed class ScriptLibrary
                     beyond_map:x<terrain.origin.x*16||x+player.size_pixels.width>(terrain.origin.x+terrain.rows[0].length)*16};
                 };
                 const launch=launchOptions(motion,experience[id]?.closest_launch_terrain);
-                const recent=outcomes[id]?.trip;
+                const recent=outcomes[id]?.trip??experience[id]?.last_recorded_trip;
                 if(recent?.frames>0)launch.last_trip={...recent.travel_px,frames:recent.frames};
                 const after_landing=experience[id]?.after_landing?.map(r=>{
                   const measured=r.travel_px?{dx:r.travel_px.dx,frames:r.total_ticks}:{dx:r.dx,frames:r.move_ticks};
@@ -2752,6 +2752,15 @@ public sealed class ScriptLibrary
                 var trips = history.Reverse().Where(r => r["key"].ToString() == key && Number(r["frames"]) > 0
                     && r["entry"]?["gap_px"] != null).ToArray();
                 var matches = trips.Where(r => JsonNode.DeepEquals(entry["ground"], r["entry"]["ground"])).ToArray();
+                var last = variant == null ? null : trips.FirstOrDefault(r => r["finish"] != null && r["travel_px"]?["dx"] != null);
+                var lastTrip = last == null ? null : new JsonObject
+                {
+                    ["frames"] = last["frames"].DeepClone(), ["travel_px"] = last["travel_px"].DeepClone(),
+                    ["gap_before_px"] = last["gap_before_px"]?.DeepClone(), ["gap_after_px"] = last["gap_after_px"]?.DeepClone(),
+                    ["finish"] = last["finish"].DeepClone(), ["started_grounded"] = last["entry"]["ground"]?.DeepClone(),
+                    ["same_profile"] = Profile(Tiles(last["entry"])) == profile,
+                    ["hp_change"] = last["hp_change"]?.DeepClone(), ["timeout"] = last["actual_move"]?["timeout"]?.DeepClone()
+                };
                 JsonArray afterLanding = null;
                 if (variant != null && entry["ground"]?.GetValue<bool>() == false)
                 {
@@ -2795,8 +2804,9 @@ public sealed class ScriptLibrary
                 };
                 if (group == null)
                 {
-                    if (terrainExample != null || afterLanding != null)
-                        experience[id] = new JsonObject { ["closest_launch_terrain"] = terrainExample, ["after_landing"] = afterLanding };
+                    if (terrainExample != null || afterLanding != null || lastTrip != null)
+                        experience[id] = new JsonObject { ["closest_launch_terrain"] = terrainExample, ["after_landing"] = afterLanding,
+                            ["last_recorded_trip"] = lastTrip };
                     continue;
                 }
                 var near = group.OrderBy(Distance).Take(3).ToArray();
@@ -2811,6 +2821,7 @@ public sealed class ScriptLibrary
                     ["timeouts"] = near.Count(r => r["actual_move"]?["timeout"]?.GetValue<bool>() == true),
                     ["nearest_move"] = near[0]["actual_move"]?.DeepClone(),
                     ["nearest_finish"] = near[0]["finish"]?.DeepClone(),
+                    ["last_recorded_trip"] = lastTrip,
                     ["closest_launch_terrain"] = terrainExample,
                     ["approach"] = Math.Round(near.Sum(r => Number(r["progress_px"])) / ticks, 2),
                     ["closing"] = Math.Round(closing, 2),

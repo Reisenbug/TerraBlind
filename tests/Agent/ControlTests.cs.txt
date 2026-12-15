@@ -359,6 +359,12 @@ static class ControlTests
                 && ledge["closest_launch_terrain"]["trip"]["approach"].GetValue<double>() == 2
                 && ledge["closest_launch_terrain"]["trip"]["gap_after_px"].GetValue<int>() == 188,
                 "terrain rows shifted when matching seven visible columns against eight");
+            var recalled = library.FollowExperience(JsonNode.Parse("""
+                {"entry":{"ahead":["..."],"ground":false,"leader_vx":2},"variants":{"left":["ledge",{}]},"samples":[]}
+                """).AsObject())["left"];
+            Check(recalled["last_recorded_trip"]["finish"]["gap_forward_px"].GetValue<int>() == -35
+                && !recalled["last_recorded_trip"]["same_profile"].GetValue<bool>() && recalled["nearest_move"] == null,
+                "lost the last observed crossing when no matching terrain was available");
             var airborne = library.FollowExperience(JsonNode.Parse("""
                 {"entry":{"ahead":["..."],"ground":false,"leader_vx":3},"variants":{"forward":["jump",{}],"reverse":["jump",{"back":true}]},
                  "samples":[{"variant":["jump",{}],"entry":{"gap_px":120,"ground":true,"ahead":["..."],"leader_vx":2},
