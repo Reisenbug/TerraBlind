@@ -97,6 +97,13 @@ public sealed class ScriptLibrary
               };
               const braking=t.vy===0&&t.input_x===0&&t.vx!==0;
               const coasting=project(t.dx+t.vx*m.frames),stopped=project(t.dx);
+              const run=t.horizontal_run;
+              const remaining=run?.past?.map(r=>r[1]-run.held_ticks).filter(n=>n>=0).sort((a,b)=>a-b);
+              if(remaining?.length&&t.vx*t.input_x>0){
+                const ticks=remaining[Math.floor(remaining.length/2)];
+                if(ticks<m.frames)return {frames:m.frames,now:coasting,if_stops:stopped,
+                  if_repeat_hold:{ticks,samples:remaining.length,...project(t.dx+t.vx*ticks)}};
+              }
               return braking?{frames:m.frames,now:stopped,if_coasts:coasting}
                 :{frames:m.frames,now:coasting,if_stops:t.vx?stopped:undefined};
             };
@@ -211,7 +218,7 @@ public sealed class ScriptLibrary
                   last_use:Object.fromEntries(Object.keys(options).filter(k=>outcomes[k]).map(k=>[k,outcomes[k]])),
                   threats:scene.targets.map(t=>({x:t.x,y:t.y,damage:t.contact_damage})),projectiles:scene.projectiles},
                 questions:{movement:{type:'choice',criteria,
-                  instructions:'Catch up quickly and safely. Compare projected gaps over equal time. Use teammate.horizontal_run and recent holds to weigh continued travel against stopping during the move. Past holds are evidence, never a schedule. Closing measures actual gap reduction. Negative approach can still be good if the leader moved. In finish, negative gap_forward_px means the bot ended ahead along the original chase axis. Compare leader_forward_px and final input to distinguish a turn from overshooting a stationary leader. Prefer comparable full trips over demonstrations. last_trip projects the most recent attempt including handoff. If it lost ground, check what changed before repeating it. same_profile matches terrain transitions, not obstacle distances. Check the live route and landing. Try an untested move when the projected advantage is clear. Keep steering for hazards, marginal or conflicting evidence, or overshoot.'}}});
+                  instructions:'Catch up quickly and safely. Compare projected gaps over equal time. Use teammate.horizontal_run and recent holds to weigh continued travel against stopping during the move. if_repeat_hold projects stopping after the median remaining ticks of past holds lasting at least this long. Weigh repeated patterns, not a fixed schedule. Closing measures actual gap reduction. Negative approach can still be good if the leader moved. In finish, negative gap_forward_px means the bot ended ahead along the original chase axis. Compare leader_forward_px and final input to distinguish a turn from overshooting a stationary leader. Prefer comparable full trips over demonstrations. last_trip projects the most recent attempt including handoff. If it lost ground, check what changed before repeating it. same_profile matches terrain transitions, not obstacle distances. Check the live route and landing. Try an untested move when the projected advantage is clear. Keep steering for hazards, marginal or conflicting evidence, or overshoot.'}}});
               if(decision.in_flight)reviewed=null;
               if(decision.status!=='ready'||(!retry&&decision.request_id===lastMove))return;
               lastMove=decision.request_id;
