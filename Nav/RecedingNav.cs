@@ -544,6 +544,8 @@ namespace TerraBlind
             {
                 if (Reach.CanInteract(Main.LocalPlayer, x, y)) return false;
                 SettleAt.Stop();
+                StateSpacePlanner.StopExec();
+                StateSpacePlanner.StopSteps();
                 _braking = false;
                 DiagLog.Write($"[follow-brake-released] old=({_goalWx},{_goalWy}) live=({x},{y})");
             }
