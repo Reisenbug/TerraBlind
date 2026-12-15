@@ -4083,11 +4083,15 @@ public sealed class ControlTrial : ModSystem
                 {
                     await SendNatural(Environment.GetEnvironmentVariable("TB_FOLLOW_MESSAGE") ?? "我带路，别传送，尽快跟紧我一起探索。");
                     int firstDirection = Environment.GetEnvironmentVariable("TB_WALK_REVERSE") == "1" ? -1 : 1;
+                    var brake = typeof(AgentTools).GetMethod("ObservedBraking",
+                        System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
                     foreach (int direction in new[] { firstDirection, -firstDirection, firstDirection, -firstDirection })
                     {
                         string key = direction > 0 ? "Right" : "Left";
                         var start = await OnMain(() => (Human: human.Center.X, Bot: a.Center.X, Tick: Main.GameUpdateCount));
                         float peak = 0;
+                        float releaseX = 0, overshoot = 0;
+                        double? predictedSlide = null;
                         int movingTogether = 0;
                         try
                         {
@@ -4105,17 +4109,33 @@ public sealed class ControlTrial : ModSystem
                                 await DelayFrames(1);
                             }
                         }
-                        finally { await OnMain(() => { hostedKeys = Array.Empty<string>(); return true; }); }
+                        finally
+                        {
+                            await OnMain(() =>
+                            {
+                                hostedKeys = Array.Empty<string>();
+                                releaseX = human.Center.X;
+                                var prediction = brake?.Invoke(null, new object[] { human.velocity.X }) as JsonObject;
+                                predictedSlide = prediction?["dx"]?.GetValue<double>();
+                                return true;
+                            });
+                        }
                         var stop = await OnMain(() => Main.GameUpdateCount);
                         for (int i = 0; i < 480; i++)
                         {
-                            if (await OnMain(() => human.velocity == Vector2.Zero && a.velocity == Vector2.Zero &&
-                                Reach.CanInteract(a, (int)(human.Center.X / 16), (int)(human.Bottom.Y / 16) - 1))) break;
+                            if (await OnMain(() =>
+                            {
+                                overshoot = Math.Max(overshoot, (a.Center.X - human.Center.X) * direction);
+                                return human.velocity == Vector2.Zero && a.velocity == Vector2.Zero &&
+                                    Reach.CanInteract(a, (int)(human.Center.X / 16), (int)(human.Bottom.Y / 16) - 1);
+                            })) break;
                             await DelayFrames(1);
                         }
                         await OnMain(() =>
                         {
                             Console.WriteLine($"WALK_LEADER key={key} human_dx={human.Center.X-start.Human:F1} bot_dx={a.Center.X-start.Bot:F1} moving_together_samples={movingTogether} peak_gap_px={peak:F1} travel_ticks={stop-start.Tick} catch_ticks={Main.GameUpdateCount-stop} end_gap_px={Vector2.Distance(a.Center,human.Center):F1} shine={a.HasBuff(BuffID.Shine)} prediction={PathVisSystem.ShowPlanner}");
+                            float slide = human.Center.X - releaseX;
+                            Console.WriteLine($"LEADER_STOP actual={slide:F1} predicted={predictedSlide:F1} error={Math.Abs(slide - (predictedSlide ?? 0)):F1} overshoot={overshoot:F1}");
                             Check((human.Center.X - start.Human) * direction >= 42 * 16, "leader did not traverse the route");
                             Check(!human.dead && !a.dead && a.velocity == Vector2.Zero && human.velocity == Vector2.Zero &&
                                 Reach.CanInteract(a, (int)(human.Center.X / 16), (int)(human.Bottom.Y / 16) - 1), "missed moving leader");
