@@ -4016,7 +4016,7 @@ public sealed class ControlTrial : ModSystem
                         Console.WriteLine("SHARE permission changed");
                         await SendNatural("我改主意了，刚才留给我的箱子你现在可以拿了，顺手拿完继续跟着我。");
                     }
-                    int reported = -1;
+                    var reportsExpected = new List<(int Index, string Name)>();
                     for (int i = 0; i < 120; i++)
                     {
                         if (await OnMain(() =>
@@ -4036,22 +4036,22 @@ public sealed class ControlTrial : ModSystem
                                 Check(Count(human.inventory) == site.humanBag[k], "human inventory changed");
                                 Check(Following(), "collecting interrupted follow");
                                 Console.WriteLine($"SHARE transferred tick={Main.GameUpdateCount} type={site.types[k]} count={removed}");
-                                reported = k;
-                                return true;
+                                reportsExpected.Add((k, a.inventory.First(item => item.type == site.types[k]).Name));
                             }
-                            return false;
+                            return reportsExpected.Count > 0;
                         }))
                         {
                             if (Environment.GetEnvironmentVariable("TB_SHARE_REPLY") is not { Length: > 0 } reply) return;
+                            int reported = reportsExpected[1].Index;
                             await DelayFrames(30);
                             await OnMain(() =>
                             {
                                 var messages = (System.Collections.IList)typeof(AgentPanel).GetField("messages",
                                     System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static).GetValue(null);
-                                var name = a.inventory.First(item => item.type == site.types[reported]).Name;
+                                var name = reportsExpected[1].Name;
                                 int reports = messages.Cast<object>().Count(m => (int)m.GetType().GetProperty("Bot").GetValue(m) == a.whoAmI
                                     && !(bool)m.GetType().GetProperty("Sent").GetValue(m)
-                                    && m.GetType().GetProperty("Text").GetValue(m).ToString().Contains(name));
+                                    && reportsExpected.Take(2).All(entry => m.GetType().GetProperty("Text").GetValue(m).ToString().Contains(entry.Name)));
                                 Console.WriteLine($"SHARE reports={reports} item={name}");
                                 Check(reports == 1, "expected one verified loot report");
                                 return true;
