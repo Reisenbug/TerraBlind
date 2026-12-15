@@ -54,6 +54,8 @@ public class NativeAgent : ModSystem
         public Player Recipient;
         public Delivery PriorDelivery;
         public string DeliveryMessages;
+        public string SupplyMessage;
+        public JsonArray EarlierMessages;
         public bool PreserveDelivery;
         public bool ReportWhileRevising;
         public Offer[] Offers;
@@ -530,6 +532,7 @@ public class NativeAgent : ModSystem
                         .Select(i => OfferAt(player, i)).ToArray();
                     if (decision.Offers.Length > 0)
                     {
+                        decision.SupplyMessage = text;
                         if (priorDelivery == null && self.instructionDecisions.TryGetValue(player, out var pending)
                             && pending.Count > 0 && pending[^1].PriorDelivery is { } previous)
                         {
@@ -545,6 +548,12 @@ public class NativeAgent : ModSystem
                             decision.DeliveryMessages += text;
                             facts["pending_delivery"] = DeliveryFacts(priorDelivery);
                             facts["delivery_updates_oldest_first"] = decision.DeliveryMessages;
+                        }
+                        else if (self.instructionDecisions.TryGetValue(player, out var earlier))
+                        {
+                            decision.EarlierMessages = new JsonArray(earlier.Where(r => r.Recipient == decision.Recipient && r.SupplyMessage != null)
+                                .Select(r => (JsonNode)r.SupplyMessage).ToArray());
+                            facts["earlier_unresolved_messages"] = decision.EarlierMessages;
                         }
                         facts["bot_bag"] = string.Join(", ", decision.Offers.Select(o => $"{o.Stack} × {o.Label}"));
                         choices["give_to_sender"] = "Give the human a requested quantity from bot_bag while continuing to follow. The human may tell the bot to keep the remainder. Exclude gathering new items or offers to the bot. " + HandoffTiming;
@@ -828,7 +837,7 @@ public class NativeAgent : ModSystem
         var questions = new JsonObject
         {
             ["item"] = new JsonObject { ["type"] = "choice", ["criteria"] = slots,
-                ["instructions"] = "Identify the requested Terraria item by name, translating between the speaker's language and inventory labels. Prefer a matching stack with sufficient stock. Quantity and transfer permission are checked separately." }
+                ["instructions"] = "Identify the requested Terraria item by name, translating between the speaker's language and inventory labels. Resolve references in a correction using earlier_unresolved_messages. Prefer a matching stack with sufficient stock. Quantity and transfer permission are checked separately." }
         };
         var amounts = new JsonObject { ["unknown"] = "No exact matching quantity offered" };
         int maximum = Math.Min(63, race.Offers.Max(o => o.Stack));
@@ -837,7 +846,11 @@ public class NativeAgent : ModSystem
             ["instructions"] = "How many units does the sender ask to receive? Select the exact number, never round or substitute another. Ignore current holdings and how many should remain. " + HandoffTiming };
         var result = await ScriptDecision.Judge(_http, backend, new JsonObject
         {
-            ["state"] = new JsonObject { ["message"] = message, ["pending_delivery"] = DeliveryFacts(race.PriorDelivery) }, ["questions"] = questions
+            ["state"] = new JsonObject
+            {
+                ["earlier_unresolved_messages"] = race.EarlierMessages?.DeepClone(),
+                ["message"] = message, ["pending_delivery"] = DeliveryFacts(race.PriorDelivery)
+            }, ["questions"] = questions
         }, token);
         string Answer(string key) => result["answers"]?[key]?["choice"]?.ToString();
         var selected = race.Offers.FirstOrDefault(o => Answer("item") == "slot_" + o.Slot);
@@ -850,6 +863,7 @@ public class NativeAgent : ModSystem
             ["state"] = new JsonObject
             {
                 ["previous_order_before_edit"] = DeliveryFacts(race.PriorDelivery),
+                ["earlier_unresolved_messages"] = race.EarlierMessages?.DeepClone(),
                 ["latest_human_message"] = message,
                 ["proposed_delivery"] = new JsonObject { ["item"] = selected.Label, ["quantity"] = count }
             },
@@ -858,7 +872,7 @@ public class NativeAgent : ModSystem
                 ["type"] = "choice",
                 ["instructions"] = quantityEdit
                     ? "What edit does the human request to the already authorized order? A replacement quantity alone refers to the same item."
-                    : "Check proposed_delivery against the latest human message. A polite question can request an action. " + HandoffTiming,
+                    : "Check proposed_delivery against the latest human message. Resolve omissions in an explicit correction using earlier_unresolved_messages in order. An earlier message alone cannot authorize a transfer. A polite question can request an action. " + HandoffTiming,
                 ["criteria"] = quantityEdit ? new JsonObject
                 {
                     ["confirm"] = $"Change the quantity from {prior.Quantity} to {count}. Keep the same item and delivery terms.",
