@@ -3948,6 +3948,38 @@ public sealed class ControlTrial : ModSystem
                             return true;
                         });
                     }
+                    if (rearrange)
+                    {
+                        var start = await OnMain(() => (Human: human.Center.X, Bot: a.Center.X));
+                        try
+                        {
+                            for (int frame = 0; frame < 480; frame++)
+                            {
+                                if (await OnMain(() =>
+                                {
+                                    Check(Tracking(), "follow stopped after delivery");
+                                    hostedKeys = frame % 50 < 14 ? new[] { "Left", "Jump" } : new[] { "Left" };
+                                    return start.Human - human.Center.X >= 42 * 16;
+                                })) break;
+                                await DelayFrames(1);
+                            }
+                        }
+                        finally { await OnMain(() => { hostedKeys = Array.Empty<string>(); return true; }); }
+                        for (int frame = 0; frame < 300; frame++)
+                        {
+                            if (await OnMain(() => InReach() && human.velocity == Vector2.Zero && a.velocity == Vector2.Zero)) break;
+                            await DelayFrames(1);
+                        }
+                        await OnMain(() =>
+                        {
+                            Console.WriteLine($"GIFT return human_dx={human.Center.X-start.Human} bot_dx={a.Center.X-start.Bot} gap={Vector2.Distance(a.Center,human.Center)}");
+                            Check(start.Human - human.Center.X >= 42 * 16 && start.Bot - a.Center.X > 0
+                                && !human.dead && !a.dead && Tracking() && InReach(), "missed leader after delivery");
+                            Check(initial.sender - Stock(a) == expected && Stock(human) - initial.receiver == expected
+                                && Stock(b) == initial.other, "inventory changed after returning");
+                            return true;
+                        });
+                    }
                     Console.WriteLine("GIFT exact_transfer_and_follow");
                     return;
                 }
