@@ -907,7 +907,36 @@ public class NativeAgent : ModSystem
             ["instructions"] = "Use equal_share for an explicit equal division of the carried stock. Otherwise extract the latest requested unit count, including numbers in words. Ignore ordinal positions and amounts to retain. Choose unknown when unclear." };
     }
 
-    async Task VerifyHandoff(InstructionRace race, string message, JsonObject result, DecisionBackend backend, CancellationToken token)
+    async Task<string> CheckDeliveryEdit(InstructionRace race, DecisionBackend backend, CancellationToken token)
+    {
+        var prior = race.PriorDelivery;
+        if (prior == null) return null;
+        var current = race.Offers.FirstOrDefault(o => ReferenceEquals(o.Source, prior.Gift.Source)
+            && o.Type == prior.Gift.Type && o.Prefix == prior.Gift.Prefix);
+        if (current == null) return null;
+        var question = QuantityQuestion(race, race.DeliveryMessages, current.Stack);
+        question["instructions"] = "Independently check if the updates authorize a revised delivery of the SAME item to the human. "
+            + "Read updates in order. A replacement count alone refers to the pending item. Select the new total to GIVE, ignoring amounts retained. "
+            + "Use equal_share only for an explicit even division of the carried stock. Choose unknown for a different item, no edit, unclear or unauthorized. " + HandoffTiming;
+        try
+        {
+            var check = await ScriptDecision.Judge(_http, backend, new JsonObject
+            {
+                ["state"] = new JsonObject { ["pending_delivery"] = DeliveryFacts(prior), ["available_now"] = current.Stack,
+                    ["updates_oldest_first"] = race.DeliveryMessages },
+                ["questions"] = new JsonObject { ["authorized_edit"] = question }
+            }, token);
+            return check["answers"]?["authorized_edit"]?["choice"]?.ToString();
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { return null; }
+        catch (Exception error) when (error is HttpRequestException or ArgumentException or InvalidOperationException or System.Text.Json.JsonException or IOException)
+        {
+            DiagLog.Write($"[teammate-handoff] edit_check={error.GetType().Name}");
+            return null;
+        }
+    }
+
+    async Task VerifyHandoff(InstructionRace race, string message, JsonObject result, string authorizedEdit, DecisionBackend backend, CancellationToken token)
     {
         string Answer(string key) => result["answers"]?[key]?["choice"]?.ToString();
         var matches = int.TryParse(Answer("report_position"), out int position)
@@ -936,8 +965,15 @@ public class NativeAgent : ModSystem
         var selected = matches.FirstOrDefault(o => count > 0 && count <= o.Stack);
         if (selected == null) return;
         var prior = race.PriorDelivery;
-        bool quantityEdit = prior != null && selected != null && ReferenceEquals(prior.Gift.Source, selected.Source)
+        bool quantityEdit = prior != null && ReferenceEquals(prior.Gift.Source, selected.Source)
             && prior.Gift.Type == selected.Type && prior.Gift.Prefix == selected.Prefix && prior.Quantity != count;
+        if (quantityEdit && authorizedEdit == quantity && Answer("delivery") == "revise" && position == 0)
+        {
+            race.Selected = selected with { EqualShare = split };
+            race.Quantity = count;
+            DiagLog.Write($"[teammate-handoff] parallel_edit={quantity} count={count}");
+            return;
+        }
         var verification = await ScriptDecision.Judge(_http, backend, new JsonObject
         {
             ["state"] = new JsonObject
@@ -1168,10 +1204,14 @@ public class NativeAgent : ModSystem
                     ["instructions"] = "Which horizontal direction does the player explicitly request now? Use only the new message. Ignore the directions of available skills.",
                     ["criteria"] = new JsonObject { ["left"] = "Towards the left", ["right"] = "Towards the right", ["other"] = "Neither, ambiguous or unspecified" }
                 };
-            var result = await ScriptDecision.Judge(_http, backend, new JsonObject
+            var reaction = ScriptDecision.Judge(_http, backend, new JsonObject
             {
                 ["state"] = facts, ["questions"] = questions
             }, deadline.Token);
+            var editCheck = CheckDeliveryEdit(race, backend, deadline.Token);
+            var result = await reaction;
+            if (race.PriorDelivery != null && result["answers"]?["delivery"]?["choice"]?.ToString() != "revise")
+                deadline.Cancel();
             choice = result["answers"]?["reaction"]?["choice"]?.ToString();
             static bool Supplies(string action) => action is "give_to_sender" or "update_collection" or "keep_supplies";
             if (result["answers"]?["continuity"]?["choice"]?.ToString() is { } compatibleChoice
@@ -1201,7 +1241,7 @@ public class NativeAgent : ModSystem
                 choice = edit == "revise" ? "give_to_sender" : "keep_supplies";
                 DiagLog.Write($"[teammate-handoff] unresolved={race.EarlierMessages.Count} edit={edit}");
             }
-            if (choice == "give_to_sender") await VerifyHandoff(race, race.DeliveryMessages ?? text, result, backend, deadline.Token);
+            if (choice == "give_to_sender") await VerifyHandoff(race, race.DeliveryMessages ?? text, result, await editCheck, backend, deadline.Token);
             if (choice == "explore_local_descent_then_agent")
                 race.NextApproach = result["answers"]?["after_descent"]?["choice"]?.ToString();
             if (choice != null && race.Moves.TryGetValue(choice, out var selected))
