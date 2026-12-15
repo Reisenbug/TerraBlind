@@ -333,6 +333,15 @@ static class ControlTests
                 && history.Count == 2, "follow experience mixed terrain, variant or skill version");
             next["_travel"]["entry"]["ahead"] = new JsonArray("~~~");
             var wet = library.FollowExperience(next["_travel"].AsObject());
+            var similar = library.FollowExperience(JsonNode.Parse("""
+                {"entry":{"ahead":["..#"],"ground":true,"leader_input":1,"leader_vx":2},"variants":{},
+                "samples":[{"entry":{"ahead":["..."],"ground":true,"leader_input":1,"leader_vx":2,"direction":-1,"gap_px":160},
+                    "travel_px":{"dx":-90},"frames":30},
+                  {"entry":{"ahead":["..."],"ground":true,"leader_input":0,"leader_vx":2,"direction":1,"gap_px":160},
+                    "travel_px":{"dx":0},"frames":30}]}
+                """).AsObject())["follow"];
+            Check(similar["estimated_forward_px_per_tick"].GetValue<double>() == 3 && similar["forward_px_per_tick"] == null,
+                "approximate pace mixed in a stopped leader or claimed a terrain match");
             var launch = library.FollowExperience(JsonNode.Parse("""
                 {"entry":{"ahead":["~~~"],"leader_vx":3},"variants":{"move_0":["test",{}]},
                  "samples":[{"variant":["test",{}],"entry":{"gap_px":120,"ahead":["..."],"leader_vx":0},"frames":12,"launch_ahead":["~~~"],"actual_move":{"dx":22}},

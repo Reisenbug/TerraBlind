@@ -182,7 +182,9 @@ public sealed class ScriptLibrary
               }
               const variant=m=>[m.hash,m.motion.args];
               const experience=memory({entry,samples,variants:Object.fromEntries(Object.entries(options).map(([id,m])=>[id,variant(m)]))});
-              const pace=experience.follow?.forward_px_per_tick;
+              const pace=experience.follow?.forward_px_per_tick??experience.follow?.estimated_forward_px_per_tick;
+              const baseline=Number.isFinite(experience.follow?.forward_px_per_tick)?'measured follow':
+                Number.isFinite(pace)?'similar trips, different terrain; check obstacles':'instantaneous velocity';
               const followVx=p=>Number.isFinite(pace)&&p.on_ground===entry.ground?direction*pace:(p.vel??p.velocity).x;
               const comparison=pending?{}:Object.fromEntries(Object.entries(options).filter(([,m])=>
                 Number.isFinite(teammate.vx)&&Number.isFinite(player.velocity?.x)&&m.motion.frames>0).map(([id,{motion}])=>{
@@ -205,7 +207,7 @@ public sealed class ScriptLibrary
               pending=null;
               const decision=retry?.decision??tool('jev_judge',{channel:'follow_motion',context,
                 state:{instruction,teammate,player:scene.player,terrain,fall:scene.fall_forecast,experience,current_route:currentRoute,
-                  horizontal_estimate:{baseline:Number.isFinite(pace)?'measured follow':'instantaneous velocity',assumes:'Signed horizontal gaps in px. Follow brakes on reaching the leader. Now assumes leader stops if grounded without input, otherwise keeps velocity. Positive gain ends closer than following over equal time. Prefer full_trip on matching terrain; closest_launch and demonstration exclude overhead. Airborne? Choose for the next landing. after_landing assumes the gap persists. Navigation continues and launch is rechecked.',comparison},
+                  horizontal_estimate:{baseline,assumes:'Signed horizontal gaps in px. Follow brakes on reaching the leader. Now assumes leader stops if grounded without input, otherwise keeps velocity. Positive gain ends closer than following over equal time. Prefer full_trip on matching terrain; closest_launch and demonstration exclude overhead. Airborne? Choose for the next landing. after_landing assumes the gap persists. Navigation continues and launch is rechecked.',comparison},
                   last_use:Object.fromEntries(Object.keys(options).filter(k=>outcomes[k]).map(k=>[k,outcomes[k]])),
                   threats:scene.targets.map(t=>({x:t.x,y:t.y,damage:t.contact_damage})),projectiles:scene.projectiles},
                 questions:{movement:{type:'choice',criteria,
@@ -2827,12 +2829,15 @@ public sealed class ScriptLibrary
                     ["closing"] = Math.Round(closing, 2),
                     ["hp_lost"] = near.Sum(r => Math.Max(0, -Number(r["hp_change"])))
                 };
-                if (variant == null && group.Key == profile)
+                if (variant == null)
                 {
-                    var measured = group.Where(r => r["travel_px"]?["dx"] != null && Math.Abs(Number(r["entry"]["direction"])) == 1)
+                    bool same = group.Key == profile;
+                    var pool = same ? group.AsEnumerable() : matches.Where(r => entry["leader_input"] != null
+                        && JsonNode.DeepEquals(entry["leader_input"], r["entry"]["leader_input"]));
+                    var measured = pool.Where(r => r["travel_px"]?["dx"] != null && Math.Abs(Number(r["entry"]["direction"])) == 1)
                         .OrderBy(Distance).Take(3).ToArray();
                     if (measured.Length > 0)
-                        experience[id]["forward_px_per_tick"] = measured.Sum(r => Number(r["travel_px"]["dx"]) * Number(r["entry"]["direction"]))
+                        experience[id][same ? "forward_px_per_tick" : "estimated_forward_px_per_tick"] = measured.Sum(r => Number(r["travel_px"]["dx"]) * Number(r["entry"]["direction"]))
                             / measured.Sum(r => Number(r["frames"]));
                 }
             }
