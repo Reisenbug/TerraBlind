@@ -3748,6 +3748,7 @@ public static partial class AgentTools
         if (player.velocity.Y != 0f || taskPolicy?.Reactions is not { Active: true } policy
             || policy.PendingMotionState is not { } guard || !guard.StartsWith("0:", StringComparison.Ordinal)
             || (long)Main.GameUpdateCount > policy.MotionUntil || !Actions.PersistentlyFollowing) return false;
+        if (DecisionChannels.ChoiceRevised("follow_motion", "movement")) return false;
         DiagLog.Write($"[follow-landing] actor={player.whoAmI} until={policy.MotionUntil}");
         return true;
     }
@@ -3811,7 +3812,8 @@ public static partial class AgentTools
                         if (motionLeader != null)
                         {
                             notice["motion_leader"] = motionLeader;
-                            if (!motionChanged) notice["motion_unchanged_tick"] = motionTick;
+                            if (DecisionChannels.ChoiceRevised("follow_motion", "movement")) notice["motion_revised"] = true;
+                            else if (!motionChanged) notice["motion_unchanged_tick"] = motionTick;
                         }
                         notice["execution"] = context?.DeepClone();
                         notice["task_node"] = ActionTasks.NodeContext.Value;

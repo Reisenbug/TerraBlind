@@ -307,6 +307,10 @@ public sealed class ScriptLibrary
                 lastRun=tried=reviewed=walking=null;return keepFollowing;
               }
               const direction=Math.sign(teammate.dx);
+              if(pending&&event.motion_revised){
+                dismiss('movement_choice_revised');
+                return keepFollowing;
+              }
               if(!trackSkill&&pending&&event.motion_unchanged_tick<=pending.until
                   &&pending.context===[teammate.id,teammate.trace_revision,direction,lastApplied,teammate.input_x].join(':'))
                 return {handled:true,await_motion_change:pending.guard,motion_until:pending.until};

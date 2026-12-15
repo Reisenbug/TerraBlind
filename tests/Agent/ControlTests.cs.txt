@@ -530,7 +530,7 @@ static class ControlTests
             Check(trained["ok"].GetValue<bool>() && learned["args"]["key"].ToString() == "right"
                 && learned["avg_px_per_frame"][0].GetValue<double>() == 2.2 && learned["exit_velocity"][0].ToString() == "3",
                 "ordinary skill call did not teach the follow policy: " + trained);
-            foreach (var change in new[] { "land", "turn", "expired", "arrived", "stop", "moving", "released", "stopped_far", "late_guard", "sprint" })
+            foreach (var change in new[] { "land", "turn", "expired", "arrived", "stop", "moving", "released", "stopped_far", "late_guard", "sprint", "revised" })
             {
                 int tick = 0, moves = 0, polls = 0, guards = 0;
                 var source = "skill('learned_follow_travel',0,{skills:" + library.LearnedFollowSkills()
@@ -549,6 +549,7 @@ static class ControlTests
                                 {
                                     update["motion_leader"] = new JsonObject { ["id"] = 1, ["dx"] = 400, ["input_x"] = 1 };
                                     update["motion_unchanged_tick"] = change == "late_guard" ? 9 : tick;
+                                    if (change == "revised") update["motion_revised"] = true;
                                 }
                                 await AgentScript.CurrentReactions.Value.Dispatch(update, token);
                             }
