@@ -55,6 +55,7 @@ public class NativeAgent : ModSystem
         public Delivery PriorDelivery;
         public string DeliveryMessages;
         public bool PreserveDelivery;
+        public bool ReportWhileRevising;
         public Offer[] Offers;
         public Offer Selected;
         public int Quantity;
@@ -1046,7 +1047,11 @@ public class NativeAgent : ModSystem
             {
                 var disposition = result["answers"]?["delivery"]?["choice"]?.ToString();
                 race.PreserveDelivery = disposition == "retain" && choice is not ("keep_supplies" or "give_to_sender");
-                if (disposition == "revise") choice = "give_to_sender";
+                if (disposition == "revise")
+                {
+                    race.ReportWhileRevising = choice == "report_status";
+                    choice = "give_to_sender";
+                }
                 else if (choice == "give_to_sender") choice = "keep_supplies";
                 DiagLog.Write($"[teammate-handoff] disposition={disposition} preserve={race.PreserveDelivery}");
             }
@@ -1116,6 +1121,12 @@ public class NativeAgent : ModSystem
             if (race.PreserveDelivery && delivery == null) delivery = race.PriorDelivery;
             if (choice == "give_to_sender")
             {
+                if (race.ReportWhileRevising)
+                {
+                    var statusText = AgentPanel.DescribeStatus(player, HostedStatus(player));
+                    AgentPanel.Record(player.whoAmI, false, statusText);
+                    DiagLog.Write($"[teammate-handoff] reported_status actor={player.whoAmI}");
+                }
                 var gift = race.Selected;
                 if (gift == null)
                 {
