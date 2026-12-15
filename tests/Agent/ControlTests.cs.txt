@@ -508,7 +508,7 @@ static class ControlTests
                             return System.Text.Json.JsonSerializer.Serialize(new { snapshot_tick = tick, player = new { tick = change == "late_guard" ? landed ? 16 : 8 : tick, on_ground = landed, vel = new { x = 1 } },
                                 teammate = new { id = 1, dx = change == "sprint" ? 30 : landed ? change switch { "turn" => -400, "moving" or "stop" or "released" => 12, _ => 400 } : 400,
                                     vy = 0, input_x = landed && change is ("released" or "stopped_far") ? 0 : 1,
-                                    horizontal_run = new { held_ticks = 196, past = new[] { new[] { 1, 80 }, new[] { -1, 200 }, new[] { 1, 200 } } },
+                                    horizontal_run = new { held_ticks = 196, past = new[] { new[] { 1, 80 }, new[] { -1, 198 }, new[] { 1, 202 } } },
                                     vx = landed && change == "stop" ? 0 : 1,
                                     within_follow_range = landed && change == "arrived" } });
                         case "combat_assess":

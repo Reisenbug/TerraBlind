@@ -100,7 +100,8 @@ public sealed class ScriptLibrary
               const run=t.horizontal_run;
               const remaining=run?.past?.map(r=>r[1]-run.held_ticks).filter(n=>n>=0).sort((a,b)=>a-b);
               if(remaining?.length&&t.vx*t.input_x>0){
-                const ticks=remaining[Math.floor(remaining.length/2)];
+                const mid=Math.floor(remaining.length/2);
+                const ticks=remaining.length%2?remaining[mid]:Math.round((remaining[mid-1]+remaining[mid])/2);
                 if(ticks<m.frames)return {frames:m.frames,now:coasting,if_stops:stopped,
                   if_repeat_hold:{ticks,samples:remaining.length,...project(t.dx+t.vx*ticks)}};
               }
