@@ -4086,10 +4086,14 @@ public sealed class ControlTrial : ModSystem
                     bool stopDuringMove = Environment.GetEnvironmentVariable("TB_STOP_DURING_MOVE") == "1";
                     var brake = typeof(AgentTools).GetMethod("ObservedBraking",
                         System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
-                    foreach (int direction in new[] { firstDirection, -firstDirection, firstDirection, -firstDirection })
+                    var trips = new Queue<int>(new[] { firstDirection, -firstDirection, firstDirection, -firstDirection });
+                    float? interruptedStart = null;
+                    while (trips.Count > 0)
                     {
+                        int direction = trips.Peek();
                         string key = direction > 0 ? "Right" : "Left";
                         var start = await OnMain(() => (Human: human.Center.X, Bot: a.Center.X, Tick: Main.GameUpdateCount));
+                        float tripStart = interruptedStart ?? start.Human;
                         float peak = 0;
                         float releaseX = 0, overshoot = 0;
                         bool earlyRelease = false;
@@ -4104,7 +4108,7 @@ public sealed class ControlTrial : ModSystem
                                     Check(!human.dead && !a.dead, "death during moving follow");
                                     peak = Math.Max(peak, Vector2.Distance(a.Center, human.Center));
                                     if (human.velocity.X * direction > 0 && a.velocity.X * direction > 0) movingTogether++;
-                                    if ((human.Center.X - start.Human) * direction >= 42 * 16) return true;
+                                    if ((human.Center.X - tripStart) * direction >= 42 * 16) return true;
                                     if (stopDuringMove && ActExecutor.IsActive && human.velocity.Y == 0 &&
                                         (a.velocity.X - human.velocity.X) * direction > 0 && (human.Center.X - a.Center.X) * direction is > 0 and < 106)
                                     {
@@ -4146,11 +4150,13 @@ public sealed class ControlTrial : ModSystem
                             Console.WriteLine($"WALK_LEADER key={key} human_dx={human.Center.X-start.Human:F1} bot_dx={a.Center.X-start.Bot:F1} moving_together_samples={movingTogether} peak_gap_px={peak:F1} travel_ticks={stop-start.Tick} catch_ticks={Main.GameUpdateCount-stop} end_gap_px={Vector2.Distance(a.Center,human.Center):F1} shine={a.HasBuff(BuffID.Shine)} prediction={PathVisSystem.ShowPlanner}");
                             float slide = human.Center.X - releaseX;
                             Console.WriteLine($"LEADER_STOP actual={slide:F1} predicted={predictedSlide:F1} error={Math.Abs(slide - (predictedSlide ?? 0)):F1} overshoot={overshoot:F1}");
-                            Check(earlyRelease || (human.Center.X - start.Human) * direction >= 42 * 16, "leader did not traverse the route");
+                            Check(earlyRelease || (human.Center.X - tripStart) * direction >= 42 * 16, "leader did not traverse the route");
                             Check(!human.dead && !a.dead && a.velocity == Vector2.Zero && human.velocity == Vector2.Zero &&
                                 Reach.CanInteract(a, (int)(human.Center.X / 16), (int)(human.Bottom.Y / 16) - 1), "missed moving leader");
                             return true;
                         });
+                        interruptedStart = earlyRelease ? tripStart : null;
+                        if (!earlyRelease) trips.Dequeue();
                     }
                     Check(!stopDuringMove, "no active pursuit move at leader release");
                     return;
