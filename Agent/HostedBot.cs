@@ -252,6 +252,7 @@ public sealed class HostedBot : ModSystem
             Main.player[slot] = bot.Player;
             bots.Add(bot);
             actorsBySlot[slot] = bot;
+            BotSettings.Attach(bot.Player, NativeAgent.DirectoryFor(bot.SessionId));
             return true;
         }
         return false;
@@ -370,6 +371,7 @@ public sealed class HostedBot : ModSystem
 
     static void Pilot(Actor bot)
     {
+        NativeAgent.Companion.TakeControl(bot.Player);
         viewer = bot;
         piloting = true;
         bot.InventoryOpen = true;

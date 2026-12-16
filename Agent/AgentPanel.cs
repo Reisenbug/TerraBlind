@@ -353,7 +353,7 @@ public sealed class AgentPanel : ModSystem
                 if (!HostedBotMapLayer.TryTeleport(CurrentHosted))
                     notice = T("Teleport unavailable.", "当前无法传送。");
             });
-            settingsButton = Button(body, L("Settings"), 0, 0, 85, OpenSettings);
+            settingsButton = Button(body, "", 0, 0, 85, OpenSettings);
             detailsButton = Button(body, Language.GetTextValue("Mods.TerraBlind.AgentPanel.More"), 192, 86, 53, ToggleDetails);
             add = Button(body, T("Add Bot", "创建 Bot"), 252, 86, 101, () =>
             {
@@ -531,6 +531,7 @@ public sealed class AgentPanel : ModSystem
             }
             var desired = dragOffset is Vector2 offset ? mouse - offset : windowPosition ?? window.GetDimensions().Position();
             var position = Vector2.Clamp(desired, Vector2.Zero, Vector2.Max(Vector2.Zero, size - new Vector2(PanelWidth, PanelHeight)));
+            if (windowPosition == null && dragOffset == null && position == desired) return;
             if (windowPosition == position && window.GetDimensions().Position() == position) return;
             windowPosition = position;
             window.HAlign = window.VAlign = 0;
@@ -613,8 +614,24 @@ public sealed class AgentPanel : ModSystem
 
             if (settingsPlayer != null)
             {
-                Row(36, L("Mode"), L(options.Mode switch { 0 => "Standby", 2 => "Explore", _ => "Companion" }),
-                    L("ModeHelp"), () => options.Mode = (options.Mode + 1) % 3);
+                var modeLabel = new PanelText(.78f) { TextColor = Accent };
+                Place(modeLabel, 2, 39, 92, 21);
+                modeLabel.SetText(L("Mode"));
+                settingsPage.Append(modeLabel);
+                int cell = (w - 98) / 3;
+                for (int index = 0; index < 3; index++)
+                {
+                    int mode = index;
+                    var labelText = L(mode switch { 0 => "Standby", 2 => "Explore", _ => "Companion" });
+                    var choice = Button(settingsPage, labelText, 98 + mode * cell, 36, cell - 3, () =>
+                    {
+                        if (CurrentHosted != settingsPlayer || options.Mode == mode) return;
+                        options.Mode = mode;
+                        options.Save();
+                        BuildSettings();
+                    }, options.Mode == mode ? new Color(40, 100, 91) : null);
+                    choice.OnUpdate += item => { if (item.IsMouseHovering) Hint(L("ModeHelp")); };
+                }
                 Row(69, L("Chat"), L(options.Talk switch { 0 => "Quiet", 2 => "Talkative", _ => "Normal" }),
                     L("ChatHelp"), () => options.Talk = (options.Talk + 1) % 3);
                 string source = options.Backend switch
@@ -692,8 +709,11 @@ public sealed class AgentPanel : ModSystem
         {
             var options = BotSettings.For(settingsPlayer);
             string memory = options.Memory;
+            string personality = persona?.Text;
+            if (string.IsNullOrWhiteSpace(personality))
+                personality = options.EffectivePersona == Config.DefaultAgentPersona ? L("PersonaDescription") : options.EffectivePersona;
             string content = settingsPlayer == null ? L(Multiplayer ? "Remote" : "NeedBot")
-                : (persona.Text.Length == 0 ? options.EffectivePersona : persona.Text) + "\n\n" + L("Memory") + "\n" +
+                : personality + "\n\n" + L("Memory") + "\n" +
                     (string.IsNullOrWhiteSpace(memory) ? L("Empty") : memory);
             if (settingsContent != content)
             {
@@ -706,7 +726,8 @@ public sealed class AgentPanel : ModSystem
                 settingsText.Add(text);
                 settingsText.ViewPosition = 0;
             }
-            settingsNotice.SetText(notice.Length == 0 ? L("Diagnostics") : notice);
+            bool missing = options.Decision is 2 or 3 && string.IsNullOrWhiteSpace(DecisionBackend.For(settingsPlayer).Key);
+            settingsNotice.SetText(notice.Length != 0 ? notice : L(missing ? "MissingDecision" : "Diagnostics"));
             settingsNotice.ShowOverflow(new Vector2(Main.mouseX, Main.mouseY));
         }
 
@@ -787,7 +808,7 @@ public sealed class AgentPanel : ModSystem
             public void ShowOverflow(Vector2 mouse)
             {
                 if (Parent != null && Text != FullText && ContainsPoint(mouse))
-                    Main.instance.MouseText(string.Join("\n", Wrap(FullText, 336, 1f)));
+                    Hint(FullText);
             }
         }
 
@@ -898,6 +919,7 @@ public sealed class AgentPanel : ModSystem
         void Toggle()
         {
             if (Open) { Close(); return; }
+            settingsButton.SetText(L("Settings"));
             Open = true; Append(window); Recalculate();
             shownVersion = -1; refreshActivityAt = 0;
             if (Multiplayer) Refresh();
@@ -1070,14 +1092,14 @@ public sealed class AgentPanel : ModSystem
             headline.ShowOverflow(mouse);
             taskText.ShowOverflow(mouse);
             if (decisionText.Parent != null && fullReason.Length > 0 && decisionText.ContainsPoint(mouse))
-                Main.instance.MouseText(string.Join("\n", Wrap(decisionText.FullText + "\n" + fullReason, 336, 1f)));
+                Hint(decisionText.FullText + "\n" + fullReason);
             else decisionText.ShowOverflow(mouse);
             if (removalConfirm.Parent != null) removalTitle.ShowOverflow(mouse);
             if (inventoryText.Parent != null && inventoryText.IsMouseHovering && inventoryDetail.Length > 0)
-                Main.instance.MouseText(string.Join("\n", Wrap(inventoryDetail, 336, 1f)));
+                Hint(inventoryDetail);
             status.ShowOverflow(mouse);
             if (decisionBasis.Parent != null && decisionBasis.IsMouseHovering && fullReason.Length > 0)
-                Main.instance.MouseText(string.Join("\n", Wrap(fullReason, 336, 1f)));
+                Hint(fullReason);
             UpdateChat(conversation);
         }
 

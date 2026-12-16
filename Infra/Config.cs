@@ -36,7 +36,7 @@ namespace TerraBlind
 	// 全是本机行为(画覆盖层、给自己加 buff、改自己脚下的地形),所以 ClientSide
 	public class Config : ModConfig
 	{
-		const string DefaultAgentPersona = "Reply in the player's language, briefly and naturally, like a teammate.";
+		internal const string DefaultAgentPersona = "You're a curious, resourceful teammate. Match the player's language and tone. Speak in short, casual lines. Notice what they're doing, share useful finds, and offer a hand. A little humor is welcome. Skip routine progress reports and avoid repeating yourself. Only claim what you've actually seen or done.";
 
 		public override ConfigScope Mode => ConfigScope.ClientSide;
 

@@ -19,14 +19,23 @@ internal readonly struct DecisionBackend
         Version = System.Net.HttpVersion.Version20,
         VersionPolicy = HttpVersionPolicy.RequestVersionOrLower
     };
-    static readonly Lazy<DecisionBackend?> configured = new(LoadOpenAi);
+    static readonly Lazy<DecisionBackend?> configured = new(() => LoadOpenAi(false));
+    static readonly Lazy<DecisionBackend?> openAi = new(() => LoadOpenAi(true));
     internal bool UsesOpenAi { get; }
     internal string Key { get; }
     internal string Provider => UsesOpenAi ? "openai" : "typesafe";
     internal DecisionBackend(string key, bool openAi = false)
     { Key = key; UsesOpenAi = openAi; }
 
-    internal static DecisionBackend Select() => configured.Value ?? new DecisionBackend(JevCombat.Key());
+    internal static DecisionBackend Select() => For(NativeAgent.TaskActor);
+
+    internal static DecisionBackend For(Terraria.Player player) => BotSettings.For(player).Decision switch
+    {
+        1 => default,
+        2 => new DecisionBackend(JevCombat.Key()),
+        3 => openAi.Value.GetValueOrDefault(),
+        _ => configured.Value ?? new DecisionBackend(JevCombat.Key())
+    };
 
     internal static async Task WarmConnection(HttpClient client, CancellationToken token)
     {
@@ -44,9 +53,9 @@ internal readonly struct DecisionBackend
         }
     }
 
-    static DecisionBackend? LoadOpenAi()
+    static DecisionBackend? LoadOpenAi(bool explicitOpenAi)
     {
-        string provider = Environment.GetEnvironmentVariable("TERRABLIND_DECISION_PROVIDER")?.Trim();
+        string provider = explicitOpenAi ? "openai" : Environment.GetEnvironmentVariable("TERRABLIND_DECISION_PROVIDER")?.Trim();
         if (string.Equals(provider, "typesafe", StringComparison.OrdinalIgnoreCase)) return null;
         string key = Environment.GetEnvironmentVariable("TERRABLIND_OPENAI_DECISIONS_KEY")?.Trim();
         if (string.IsNullOrEmpty(key))

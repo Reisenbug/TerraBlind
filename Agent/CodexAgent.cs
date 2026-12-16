@@ -128,6 +128,7 @@ public sealed class CodexAgent : IDisposable
     CodexConnection _rpc;
     string _thread, _signature;
     internal string SessionDirectory { get; set; }
+    internal int Generation { get; set; }
     volatile string _activeTurn;
     internal bool HasActiveTurn => _activeTurn != null;
     JsonObject _usage;
@@ -456,7 +457,7 @@ public sealed class CodexAgent : IDisposable
 
     async Task Ensure(string executable, string cwd, string model, string system, JsonArray tools, CancellationToken token, bool managedGoal = false)
     {
-        string signature = executable + "\n" + cwd + "\n" + model + "\n" + system + "\n" + tools.ToJsonString() + "\n" + managedGoal;
+        string signature = executable + "\n" + cwd + "\n" + model + "\n" + system + "\n" + tools.ToJsonString() + "\n" + managedGoal + "\n" + Generation;
         if (_rpc?.Closed == false && _thread != null && _signature == signature) return;
         string reconnectThread = _signature == signature ? _thread : null;
         CloseConnection();
@@ -498,6 +499,7 @@ public sealed class CodexAgent : IDisposable
                     ["inputSchema"] = function["parameters"].DeepClone() });
             }
             string checkpoint = SessionDirectory == null ? null : Path.Combine(SessionDirectory, managedGoal ? "goal-thread" : "chat-thread");
+            if (checkpoint != null && Generation != 0) checkpoint += "-" + Generation;
             string saved = reconnectThread ?? (checkpoint != null && File.Exists(checkpoint) ? File.ReadAllText(checkpoint).Trim() : null);
             var args = new JsonObject
             {

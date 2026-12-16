@@ -114,11 +114,10 @@ public partial class NativeAgent
         if (onDetour == ExplorationOpportunities.TakingDetour) return;
         onDetour = !onDetour;
         if (!onDetour || talk == 0 || Main.GameUpdateCount < nextAside) return;
-        var target = ExplorationOpportunities.Snapshot(player)
-            .FirstOrDefault(o => o?["status"]?.ToString() == "executing");
-        if (target?["id"]?.ToString() is not { } id || id == reportedOpportunity
-            || target["name"]?.ToString() is not { Length: > 0 } name) return;
-        reportedOpportunity = id;
+        var target = ExplorationOpportunities.Visible(player).FirstOrDefault(o => o.Status == "executing")?.Candidate;
+        if (target == null || target.Id == reportedOpportunity || string.IsNullOrWhiteSpace(target.Name)) return;
+        reportedOpportunity = target.Id;
+        string name = target.Name;
         nextAside = Main.GameUpdateCount + (talk == 2 ? 8UL : 30UL) * 60;
         AgentChat.Say(InstructionText($"I spotted {name}. I'll go take a look.",
             $"我看到{name}了，过去看看。"), attention: true);

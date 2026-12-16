@@ -614,8 +614,19 @@ namespace TerraBlind
         internal static bool Active => false;
     }
 
+    public partial class NativeAgent
+    {
+        internal static class Companion
+        {
+            internal static bool AutomaticFollow(NativeAgent s) => false;
+            internal static void Tick(Terraria.Player p) { }
+            internal static void Stop(Terraria.Player p) { }
+            internal static void ChangeMode(Terraria.Player p, int previous) { }
+        }
+    }
     public static class HostedBot
     {
+        internal static IEnumerable<Terraria.Player> Players => Array.Empty<Terraria.Player>();
         internal static bool CanJoinHuman(Terraria.Player bot, Terraria.Player human) => false;
         internal static bool CanAssistHuman(Terraria.Player bot, Terraria.Player human) => false;
         internal static bool JoinHuman(Terraria.Player human) => false;
@@ -663,7 +674,7 @@ namespace TerraBlind
     {
         public class AgentApiProfile
         {
-            public string BaseUrl = "", ApiKey = "", Model = "";
+            public string Name = "", BaseUrl = "", ApiKey = "", Model = "";
         }
 
         public static readonly Config I = new();
@@ -682,6 +693,7 @@ namespace TerraBlind
     }
     public static class AgentPanel
     {
+        public static void RestoreChat(int slot, IEnumerable<(bool, string)> entries) { }
         public static int RosterRefreshes;
         public static string DescribeStatus(Terraria.Player player, string status) => status;
         public static void ScheduleRosterRefresh() => RosterRefreshes++;

@@ -467,6 +467,7 @@ public sealed class ControlTrial : ModSystem
             if (ShowBridge) return;
             if (HostedProjectileProbe.Enabled || Environment.GetEnvironmentVariable("TB_HOSTED_FOLLOW_DEFENSE") == "1"
                 || Environment.GetEnvironmentVariable("TB_HOSTED_FAST_RECOVERY") == "1"
+                || Environment.GetEnvironmentVariable("TB_HOSTED_PANEL_ONLY") == "1"
                 || Environment.GetEnvironmentVariable("TB_BRIDGE_REPLAY") == "1"
                 || Environment.GetEnvironmentVariable("TB_HOUSE_REENTRY") == "1"
                 || Environment.GetEnvironmentVariable("TB_BRIDGE_CLEARANCE_CHECK") == "1"
@@ -508,6 +509,7 @@ public sealed class ControlTrial : ModSystem
                 {
                     Config.I.AgentEnabled = true;
                     Main.LocalPlayer.AddBuff(BuffID.Shine, 36000, quiet: true);
+                    PathVisSystem.Enabled = PathVisSystem.ShowPlanner = true;
                     Lighting.Mode = Terraria.Graphics.Light.LightMode.Retro;
                     Main.FrameSkipMode = Terraria.Enums.FrameSkipMode.On;
                     Main.musicVolume = 0;
@@ -5251,6 +5253,21 @@ public sealed class ControlTrial : ModSystem
         }
     }
 
+    string capturePanel;
+    public override void PostDrawInterface(Microsoft.Xna.Framework.Graphics.SpriteBatch batch)
+    {
+        if (capturePanel == null) return;
+        var device = Main.instance.GraphicsDevice;
+        var size = device.PresentationParameters;
+        var pixels = new Color[size.BackBufferWidth * size.BackBufferHeight];
+        device.GetBackBufferData(pixels);
+        using var image = new Microsoft.Xna.Framework.Graphics.Texture2D(device, size.BackBufferWidth, size.BackBufferHeight);
+        image.SetData(pixels);
+        using var file = File.Create(Path.Combine(Main.SavePath, capturePanel + ".png"));
+        image.SaveAsPng(file, image.Width, image.Height);
+        capturePanel = null;
+    }
+
     async Task CheckHostedPanel()
     {
         const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
@@ -5282,6 +5299,76 @@ public sealed class ControlTrial : ModSystem
         Check(await OnMain(() => HostedBot.Player != null), "Add Bot did not create a player");
         Check(await OnMain(() => Main.LocalPlayer == human && !HostedBot.Following
             && Main.playerInventory == inventoryWasOpen), "creating a bot changed the player's camera or inventory");
+        if (Environment.GetEnvironmentVariable("TB_COMPANION_PANEL") == "1")
+        {
+            await DelayFrames(40);
+            capturePanel = "panel";
+            await DelayFrames(12);
+            Check(capturePanel == null, "no UI frames");
+            await Click("settingsButton");
+            await DelayFrames(12);
+            capturePanel = "settings";
+            await DelayFrames(12);
+            await OnMain(() =>
+            {
+                var state = typeof(AgentPanel).GetField("state", fields).GetValue(ModContent.GetInstance<AgentPanel>());
+                Check(state.GetType().GetField("settingsPlayer", fields).GetValue(state) == HostedBot.Player,
+                    "settings did not open for the selected companion");
+                var type = typeof(AgentPanel).Assembly.GetType("TerraBlind.BotSettings");
+                var settings = type.GetMethod("For", fields | System.Reflection.BindingFlags.Static).Invoke(null, new object[] { HostedBot.Player });
+                Check((int)type.GetProperty("Mode").GetValue(settings) == 1, "companion mode missing");
+                var editor = state.GetType().GetField("persona", fields).GetValue(state);
+                editor.GetType().GetMethod("SetText", new[] { typeof(string) }).Invoke(editor, new object[] { "测试 Teammate" });
+                Console.WriteLine($"COMPANION_PANEL_OK shine={human.HasBuff(BuffID.Shine)} prediction={PathVisSystem.ShowPlanner} light={Lighting.Mode} skip={Main.FrameSkipMode}");
+                return true;
+            });
+            await Click("settingsPage", 14);
+            await Click("settingsPage", 11);
+            await Click("settingsPage", 9);
+            await Click("settingsPage", 9);
+            await Click("settingsPage", 1);
+            await DelayFrames(6);
+            await OnMain(() =>
+            {
+                Terraria.Localization.LanguageManager.Instance.SetLanguage("zh-Hans");
+                return true;
+            });
+            await Click("settingsButton");
+            await DelayFrames(12);
+            capturePanel = "settings-zh";
+            await DelayFrames(12);
+            await Click("settingsPage", 3);
+            await DelayFrames(6);
+            await OnMain(() =>
+            {
+                var type = typeof(AgentPanel).Assembly.GetType("TerraBlind.BotSettings");
+                var settings = type.GetMethod("For", fields | System.Reflection.BindingFlags.Static).Invoke(null, new object[] { HostedBot.Player });
+                Check((int)type.GetProperty("Mode").GetValue(settings) == 0, "standby did not cancel companion mode");
+                Check((int)type.GetProperty("Decision").GetValue(settings) == 1
+                    && (int)type.GetProperty("Backend").GetValue(settings) == 0
+                    && (string)type.GetProperty("Persona").GetValue(settings) == "测试 Teammate", "per-bot options not applied");
+                return true;
+            });
+            await Click("settingsPage", 1);
+            await Click("add");
+            await DelayFrames(12);
+            await Click("settingsButton");
+            await DelayFrames(12);
+            capturePanel = "second-zh";
+            await DelayFrames(12);
+            await OnMain(() =>
+            {
+                var state = typeof(AgentPanel).GetField("state", fields).GetValue(ModContent.GetInstance<AgentPanel>());
+                var other = (Player)state.GetType().GetField("settingsPlayer", fields).GetValue(state);
+                var type = typeof(AgentPanel).Assembly.GetType("TerraBlind.BotSettings");
+                var settings = type.GetMethod("For", fields | System.Reflection.BindingFlags.Static).Invoke(null, new object[] { other });
+                Check(other != null && other != HostedBot.Player && (int)type.GetProperty("Backend").GetValue(settings) == -2
+                    && (int)type.GetProperty("Mode").GetValue(settings) == 1 && (string)type.GetProperty("Persona").GetValue(settings) == "",
+                    "second bot inherited first bot's overrides");
+                return true;
+            });
+            return;
+        }
         await CheckHostedCraftingView(human);
         await CheckHostedHurtSound(human);
         await Click("add");

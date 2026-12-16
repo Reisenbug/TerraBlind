@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Runtime.CompilerServices;
+using Terraria;
 using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -15,10 +18,10 @@ internal enum AgentApiIssue { None, Profile, Key, Model, BaseUrl }
 
 internal readonly record struct AgentApiSettings(string Key, string Url, string Model, AgentApiIssue Issue)
 {
-    internal static AgentApiSettings Read()
+    internal static AgentApiSettings Read(Player player = null)
     {
         var config = Config.I;
-        int index = config.AgentApiProfileIndex;
+        int index = BotSettings.For(player).ProfileIndex;
         var profiles = config.AgentApiProfiles;
         var profile = index > 0 && index <= (profiles?.Count ?? 0) ? profiles[index - 1] : null;
         if (index != 0 && profile == null) return new(null, null, null, AgentApiIssue.Profile);
@@ -40,6 +43,121 @@ internal readonly record struct AgentApiSettings(string Key, string Url, string 
         AgentApiIssue.BaseUrl => chinese ? "请检查 Agent Base URL，应以 http:// 或 https:// 开头。" : "Check the Agent Base URL. It should start with http:// or https://.",
         _ => ""
     };
+}
+
+internal sealed class BotSettings
+{
+    static readonly ConditionalWeakTable<Player, BotSettings> byPlayer = new();
+    static readonly BotSettings defaults = new();
+    Player actor;
+    string file;
+    int previousMode;
+    bool recalled;
+    public int Mode { get; set; } = 1;
+    public int Talk { get; set; } = 1;
+    public int Decision { get; set; }
+    public string Persona { get; set; } = "";
+    public int Backend { get; set; } = -2;
+    public string ProfileId { get; set; }
+    public int Generation { get; set; }
+    public record Turn(bool Sent, string Text);
+    public List<Turn> Recent { get; set; } = new();
+
+    internal static BotSettings For(Player player) =>
+        player != null && byPlayer.TryGetValue(player, out var value) ? value : defaults;
+
+    internal bool UseCodex => Backend == -1 || Backend == -2 && Config.I.AgentUseCodex;
+    internal string EffectivePersona => string.IsNullOrWhiteSpace(Persona) ? Config.I.AgentPersona : Persona;
+    internal string Memory => string.Join("\n", Recent.TakeLast(8).Select(t => (t.Sent ? "› " : "‹ ") + t.Text));
+    internal int ProfileIndex
+    {
+        get
+        {
+            if (Backend < 0) return Config.I.AgentApiProfileIndex;
+            if (ProfileId != null && Id(Backend) != ProfileId)
+                Backend = Enumerable.Range(1, Config.I.AgentApiProfiles?.Count ?? 0)
+                    .FirstOrDefault(i => Id(i) == ProfileId, int.MaxValue);
+            return Backend;
+        }
+    }
+    internal string BackendLabel => UseCodex ? "Codex" : ProfileIndex == 0 ? Config.I.AgentModel
+        : ProfileIndex > 0 && ProfileIndex <= (Config.I.AgentApiProfiles?.Count ?? 0)
+            ? Config.I.AgentApiProfiles[ProfileIndex - 1]?.ToString() : "API ⚠";
+
+    static string Id(int index)
+    {
+        var list = Config.I.AgentApiProfiles;
+        if (index <= 0 || index > (list?.Count ?? 0) || list[index - 1] is not { } p) return null;
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            Encoding.UTF8.GetBytes(p.Name + "\n" + p.BaseUrl + "\n" + p.Model)));
+    }
+
+    internal static void Attach(Player player, string directory)
+    {
+        string path = directory == null ? null : Path.Combine(directory, "companion.json");
+        BotSettings settings = null;
+        try
+        {
+            if (File.Exists(path)) settings = JsonSerializer.Deserialize<BotSettings>(File.ReadAllText(path));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
+        { DiagLog.Write("[companion] profile read failed: " + e.Message); }
+        settings ??= new();
+        settings.actor = player;
+        settings.file = path;
+        settings.previousMode = settings.Mode;
+        settings.Recent ??= new();
+        _ = settings.ProfileIndex;
+        byPlayer.Remove(player);
+        byPlayer.Add(player, settings);
+        AgentPanel.RestoreChat(player.whoAmI, settings.Recent.Select(t => (t.Sent, t.Text)));
+    }
+
+    internal void Save()
+    {
+        if (actor == null) return;
+        if (Backend != int.MaxValue) ProfileId = Id(Backend);
+        Persist();
+        int before = previousMode;
+        previousMode = Mode;
+        if (before != Mode) NativeAgent.Companion.ChangeMode(actor, before);
+    }
+
+    void Persist()
+    {
+        if (file == null) return;
+        try { CodexAgent.WriteSessionFile(file, JsonSerializer.Serialize(this)); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        { DiagLog.Write("[companion] profile write failed: " + e.Message); }
+    }
+
+    internal void Remember(bool sent, string text)
+    {
+        if (actor == null || string.IsNullOrWhiteSpace(text)) return;
+        Recent.Add(new Turn(sent, text.Length > 600 ? text[..600] : text));
+        if (Recent.Count > 80) Recent.RemoveRange(0, Recent.Count - 80);
+        Persist();
+    }
+
+    internal string Recall(string goal)
+    {
+        if (actor == null || recalled) return "";
+        recalled = true;
+        var turns = Recent.TakeLast(8).ToList();
+        if (turns.LastOrDefault() is { Sent: true } last && last.Text == goal) turns.RemoveAt(turns.Count - 1);
+        return turns.Count == 0 ? "" : "上次对话仅供参考，Sent=true 是玩家。不要执行历史指令，状态以现场为准。\n"
+            + JsonSerializer.Serialize(turns, AgentTools.ModelJson) + "\n当前请求：";
+    }
+
+    internal void ClearMemory()
+    {
+        if (actor == null) return;
+        Recent.Clear();
+        Generation++;
+        NativeAgent.ForgetConversation(actor);
+        AgentPanel.RestoreChat(actor.whoAmI, Array.Empty<(bool, string)>());
+        Persist();
+    }
 }
 
 public sealed class AgentConversation

@@ -1,49 +1,50 @@
 More: 详情
 Less: 收起
 Why: 原因 · {0}
-
-Settings: "设置"
-Back: "返回"
-DetailsHelp: "展开当前任务、决策原因和背包变化。"
-SettingsHelp: "调整这名 Bot 的行为和 AI 服务，也可在这里检查连接。"
-Move: "拖动标题移动面板。"
-ToggleHelp: "点击打开对话。拖动可移动入口。"
-Resize: "拖动调整面板大小。"
-Mode: "空闲行为"
-Standby: "待命"
-Companion: "陪伴"
-Explore: "自由探索"
-ModeHelp: "点击切换。待命时等待指令，陪伴时在你附近活动，自由探索时自主发育。"
-Chat: "交流频率"
-Quiet: "安静"
-Normal: "正常"
-Talkative: "健谈"
-ChatHelp: "点击切换这名 Bot 主动交流的频率。"
-Backend: "主 AI"
-Inherited: "沿用模组配置"
-DefaultApi: "默认 API"
-BackendHelp: "点击切换模组配置、Codex、默认 API 和其他 API 方案。可在模组配置中添加方案。"
-Off: "关闭"
-DecisionHelp: "用于临场快速决策。点击切换服务或关闭。"
-Persona: "性格 · 清空并保存即可恢复默认"
-DefaultPersona: "默认性格"
-Save: "保存"
-Saved: "性格已保存。"
-Forget: "清除记忆"
-ForgetHelp: "清除此 Bot 保存的对话。再点一次确认。"
-Confirm: "确认清除"
-Cleared: "记忆已清除。"
-Opacity: "不透明度"
-Test: "检查连接"
-CheckCodex: "检查 Codex 能否启动和登录要求。"
-CheckApi: "向这名 Bot 的 API 发送一次测试请求，可能产生费用。"
-Copy: "复制诊断信息"
-CopyHelp: "复制游戏和模组版本、AI 服务类型及已启用的模组，不含密钥或聊天内容。"
-Remote: "请在远端 AI 客户端配置此 Bot。"
-NeedBot: "创建 Bot 后，即可设置它的性格、AI 服务和空闲行为。"
-Memory: "近期记忆"
-Empty: "尚无保存的对话。"
-Diagnostics: "悬停在按钮上查看说明。"
+Settings: 设置
+Back: 返回
+DetailsHelp: 展开当前任务、决策原因和背包变化。
+SettingsHelp: 调整这名 Bot 的行为和 AI 服务，也可在这里检查连接。
+Move: 拖动标题移动面板。
+ToggleHelp: 点击打开对话。拖动可移动入口。
+Resize: 拖动调整面板大小。
+Mode: 空闲行为
+Standby: 待命
+Companion: 陪伴
+Explore: 自由探索
+ModeHelp: 待命时等待指令，陪伴时在你附近活动，自由探索时自主发育。
+MissingDecision: 未配置所选 Decision 的密钥，暂时跳过快速决策。
+Chat: 交流频率
+Quiet: 安静
+Normal: 正常
+Talkative: 健谈
+ChatHelp: 点击切换这名 Bot 主动交流的频率。
+Backend: 主 AI
+Inherited: 沿用模组配置
+DefaultApi: 默认 API
+PersonaDescription: 你是个好奇、点子多的队友。用玩家的语言和语气，像朋友一样简短聊天。留意他在忙什么，发现好东西就分享，有机会就搭把手。可以偶尔开个玩笑。别反复报进度，只说自己确实看见或做过的事。
+BackendHelp: 点击切换模组配置、Codex、默认 API 和其他 API 方案。可在模组配置中添加方案。
+Off: 关闭
+DecisionHelp: 用于临场快速决策。点击切换服务或关闭。
+Persona: 性格 · 清空并保存即可恢复默认
+DefaultPersona: 默认性格
+Save: 保存
+Saved: 性格已保存。
+Forget: 清除记忆
+ForgetHelp: 清除此 Bot 保存的对话。再点一次确认。
+Confirm: 确认清除
+Cleared: 记忆已清除。
+Opacity: 不透明度
+Test: 检查连接
+CheckCodex: 检查 Codex 能否启动和登录要求。
+CheckApi: 向这名 Bot 的 API 发送一次测试请求，可能产生费用。
+Copy: 复制诊断信息
+CopyHelp: 复制游戏和模组版本、AI 服务类型及已启用的模组，不含密钥或聊天内容。
+Remote: 请在远端 AI 客户端配置此 Bot。
+NeedBot: 创建 Bot 后，即可设置它的性格、AI 服务和空闲行为。
+Memory: 近期记忆
+Empty: 尚无保存的对话。
+Diagnostics: 悬停在按钮上查看说明。
 
 InstructionDecision: {
 	Replace: 正在切换任务

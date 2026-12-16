@@ -18,8 +18,59 @@ static class CodexTests
         """).AsArray();
     static void Check(bool value, string message) { if (!value) throw new Exception(message); }
 
+    static void CompanionProfiles()
+    {
+        var folder = Directory.CreateTempSubdirectory("tb-profile-");
+        var config = Config.I;
+        var original = (config.AgentUseCodex, config.AgentApiProfiles, config.AgentApiProfileIndex);
+        try
+        {
+            config.AgentUseCodex = true;
+            config.AgentApiProfileIndex = 0;
+            config.AgentApiProfiles = new()
+            {
+                new() { Name = "one", BaseUrl = "https://one.example", Model = "one", ApiKey = "not-for-storage" },
+                new() { Name = "two", BaseUrl = "https://two.example", Model = "two", ApiKey = "another-key" }
+            };
+            var first = new Terraria.Player();
+            var second = new Terraria.Player();
+            BotSettings.Attach(first, folder.FullName);
+            BotSettings.Attach(second, null);
+            var a = BotSettings.For(first);
+            var b = BotSettings.For(second);
+            Check(a.Mode == 1 && a.UseCodex && b.UseCodex, "expected default companion and inherited Codex");
+            a.Persona = "Scout";
+            a.Backend = 1;
+            a.Decision = 1;
+            a.Save();
+            a.Remember(true, "先找矿");
+            Check(AgentApiSettings.Read(first).Model == "one" && !a.UseCodex && b.UseCodex
+                && b.EffectivePersona == config.AgentPersona && b.Memory == "" && b.Decision == 0
+                && string.IsNullOrEmpty(DecisionBackend.For(first).Key), "companion settings leaked");
+            Check(!File.ReadAllText(Path.Combine(folder.FullName, "companion.json")).Contains("not-for-storage"), "stored API secret");
+            config.AgentApiProfiles.Reverse();
+            Check(AgentApiSettings.Read(first).Model == "one", "live profile reorder misrouted requests");
+            BotSettings.Attach(second, folder.FullName);
+            b = BotSettings.For(second);
+            Check(AgentApiSettings.Read(second).Model == "one" && b.EffectivePersona == "Scout"
+                && b.Recall("new").Contains("先找矿") && b.Recall("again") == "", "failed to restore selected API or history");
+            b.ClearMemory();
+            config.AgentApiProfiles.Clear();
+            BotSettings.Attach(second, folder.FullName);
+            Check(BotSettings.For(second).Memory == "" && BotSettings.For(second).Generation == 1
+                && AgentApiSettings.Read(second).Issue == AgentApiIssue.Profile, "forgotten data or missing profile misrouted");
+            Console.WriteLine("PASS: independent companion profiles, API identity, recent chat and reset");
+        }
+        finally
+        {
+            (config.AgentUseCodex, config.AgentApiProfiles, config.AgentApiProfileIndex) = original;
+            folder.Delete(true);
+        }
+    }
+
     public static async Task Run()
     {
+        CompanionProfiles();
         var child = CodexAgent.StartInfo("/usr/bin/true", "/tmp");
         Check(child.ArgumentList.Contains("features.hooks=false") && child.ArgumentList.Contains("features.goals=true")
             && child.ArgumentList.Contains("features.plugins=false") && child.ArgumentList.Contains("project_doc_max_bytes=0"),

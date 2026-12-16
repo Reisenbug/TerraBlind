@@ -16,7 +16,7 @@ using Terraria.ModLoader;
 
 namespace TerraBlind;
 
-public class NativeAgent : ModSystem
+public partial class NativeAgent : ModSystem
 {
     const int CleanupFreeSlots = 3;
     const int LavaProtectionNoticeTicks = 45 * 60;
@@ -272,9 +272,9 @@ public class NativeAgent : ModSystem
         return result;
     }
 
-    internal static Task<string> CheckBackend(bool chinese, CancellationToken token) => Config.I.AgentUseCodex
+    internal static Task<string> CheckBackend(bool chinese, CancellationToken token, Player player = null) => BotSettings.For(player).UseCodex
         ? new CodexAgent().CheckLogin(Config.I.AgentCodexPath, Path.Combine(Main.SavePath, "TerraBlindAgent"), chinese, token)
-        : _instance._conversation.CheckApi(AgentApiSettings.Read(), chinese, token);
+        : _instance._conversation.CheckApi(AgentApiSettings.Read(player), chinese, token);
 
     public override void Load()
     {
@@ -495,7 +495,7 @@ public class NativeAgent : ModSystem
             && !text.StartsWith("goal ", StringComparison.Ordinal) && text.Trim() != "status"
             && session._answer == null)
         {
-            var backend = DecisionBackend.Select();
+            var backend = DecisionBackend.For(player);
             if (!string.IsNullOrWhiteSpace(backend.Key))
             {
                 var choices = new JsonObject { ["agent"] = "No offered action safely addresses an immediate request. Let the normal agent handle the message." };
@@ -596,7 +596,7 @@ public class NativeAgent : ModSystem
     InstructionRace StartGoalOpening(Player player, string objective)
     {
         if (!CanStartInstructionMovement(player)) return null;
-        var backend = DecisionBackend.Select();
+        var backend = DecisionBackend.For(player);
         if (string.IsNullOrWhiteSpace(backend.Key)) return null;
         var choices = new JsonObject { ["agent"] = "Leave the first action to the planner if none safely advances the goal now." };
         foreach (var action in AvailableGameInstructionActions(player, objective, null, false))
@@ -690,6 +690,7 @@ public class NativeAgent : ModSystem
     {
         var host = _instance;
         if (host == null || player == null) return;
+        Companion.Stop(player);
         host.CancelInstructionRace(player);
         if (HostedBot.Identity(player) is { } id) host.pausedHostedTasks.Remove(id);
         if (host.Session(player) is { } session)
@@ -1569,7 +1570,7 @@ public class NativeAgent : ModSystem
             if (HostedBot.GetPlayer(id) is { } player && self.Session(player) is { } session)
             {
                 using var context = new HostedAgentContext(player);
-                if (session.ResumableHostedInstruction() is { } current) tasks.Add(current.Save());
+                if (!Companion.AutomaticFollow(session) && session.ResumableHostedInstruction() is { } current) tasks.Add(current.Save());
             }
             if (self.pausedHostedTasks.TryGetValue(id, out var paused))
                 foreach (var task in paused) tasks.Add(task.Save());
@@ -1612,7 +1613,7 @@ public class NativeAgent : ModSystem
             string objective = text[(text.IndexOf(' ') + 1)..].Trim();
             if (objective == "status") { AgentChat.Say(GoalState?.ToJsonString() ?? "No Codex goal."); return; }
             if (objective is "pause" or "stop") { CancelCurrent(); AgentChat.Say("Goal paused. Progress saved."); return; }
-            if (!Config.I.AgentUseCodex) { AgentChat.Say("/goal requires the Codex backend."); return; }
+            if (!BotSettings.For(TaskActor).UseCodex) { AgentChat.Say("/goal requires the Codex backend."); return; }
             if (objective == "resume")
             {
                 self._goalOptions ??= ReadSavedGoal();
@@ -1666,9 +1667,10 @@ public class NativeAgent : ModSystem
         Progress(replace ? InstructionText("Switching to the new task.", "正在切换到新任务。") : "Instruction accepted.", "queued");
     }
 
-    static string SessionDirectory()
+    static string SessionDirectory() => DirectoryFor(HostedBot.SessionId ?? Main.ActivePlayerFileData?.Path);
+
+    internal static string DirectoryFor(string identity)
     {
-        string identity = HostedBot.SessionId ?? Main.ActivePlayerFileData?.Path;
         if (Main.netMode != Terraria.ID.NetmodeID.SinglePlayer || string.IsNullOrEmpty(identity)) return null;
         string world = Main.ActiveWorldFileData is { UniqueId: var id } && id != Guid.Empty ? id.ToString("N") : Main.worldID.ToString();
         string player = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
@@ -1765,6 +1767,12 @@ public class NativeAgent : ModSystem
                 HostedBot.RunAsActor(player, action);
     }
 
+    internal static void ForgetConversation(Player player)
+    {
+        if (_instance?.Session(player) is { } session)
+            session._conversation = new AgentConversation(session._http);
+    }
+
     void CloseCodex()
     {
         var codex = _codex; _codex = null;
@@ -1785,6 +1793,8 @@ public class NativeAgent : ModSystem
                 _ = Task.Run(() => DecisionBackend.WarmConnection(_http, token), token);
             }
             AgentTools.ObserveTeammateTrail(Main.LocalPlayer);
+            if (Config.I.AgentEnabled)
+                foreach (var player in HostedBot.Players) Companion.Tick(player);
         }
         UpdateSessions(worldAdvanced: true);
     }
@@ -2672,8 +2682,9 @@ public class NativeAgent : ModSystem
         _instructionHandoff = null;
         bool exploring = goal == ExploreCommand || goal == ExploreCommand + HostedResumeNote;
         if (exploring) goal = ExploreInstruction + (goal == ExploreCommand ? "" : HostedResumeNote);
-        bool useCodex = Config.I.AgentUseCodex;
-        var (key, url, model, apiIssue) = useCodex ? default : AgentApiSettings.Read();
+        var settings = BotSettings.For(TaskActor);
+        bool useCodex = settings.UseCodex;
+        var (key, url, model, apiIssue) = useCodex ? default : AgentApiSettings.Read(TaskActor);
         if (apiIssue != AgentApiIssue.None)
         {
             string reason = AgentApiSettings.Message(apiIssue);
@@ -2690,6 +2701,7 @@ public class NativeAgent : ModSystem
         if (codex != null)
         {
             codex.SessionDirectory = SessionDirectory();
+            codex.Generation = settings.Generation;
             if (goalOptions != null && codex.SessionDirectory != null)
             {
                 try { CodexAgent.WriteSessionFile(Path.Combine(codex.SessionDirectory, "goal.json"), goalOptions.ToJsonString()); }
@@ -2729,7 +2741,15 @@ public class NativeAgent : ModSystem
             ["defer_follow_ride"] = movementSkills.Any(s => s["effect"]?.ToString() == "rail_boost")
         }.ToJsonString() + ");";
         if (goalOptions != null) safetyPolicy += GoalFailureReviewPolicy;
-        string system = AgentScript.Instructions(_system + "\n回复语言风格：" + Config.I.AgentPersona, _schemas);
+        string system = AgentScript.Instructions(_system + "\n回复语言风格：" + settings.EffectivePersona, _schemas);
+        if (TaskActor != null)
+            system += settings.Talk switch
+            {
+                0 => "\n只在玩家问你、需要玩家配合、遇到紧急风险或交付结果时简短说话。",
+                2 => "\n像一起玩的朋友，遇到意外、好东西或合作机会时主动聊一句。可用实情开玩笑，别播报流水账。",
+                _ => "\n留意队友的行动。发现能帮上忙或值得分享的具体事情时，主动说一句。"
+            };
+        string recall = settings.Recall(goal);
         system += "\n只有脚本显式调用decision_point或返回agent_review才会再次请求主模型。"
             + "工具回执含script_review时，在这轮用它的证据更新计划。有running_action则让该动作继续，否则优先发出可执行的恢复动作。"
             + "长动作使用event_delivery:'script'让脚本接收事件，自行处理或明确请求审阅。"
@@ -2849,7 +2869,7 @@ public class NativeAgent : ModSystem
                         await Task.Delay(100, ct);
                 }
                 var savedSkills = new ScriptLibrary(Path.Combine(cwd, "programs")).SavedIndex();
-                string input = goal + (race != null
+                string input = recall + goal + (race != null
                     ? "\nDecision 可能并行启动第一步。工具返回的 decision_first_action 是已执行的首步，teleported_to_player 为 true 表示已传送，勿重复。执行前检查后台动作；若已有符合目标的动作，保留其句柄。持续行为可用 task_policy 补充；有明确后续步骤时登记 DAG 并用 action_queue 续接。"
                     : "") + (goalOptions?["resume_previous"]?.GetValue<bool>() == true
                     ? "\n已重新进入存档。先用当前游戏状态核对以前的进度，按实际缺口继续原目标。" : "")
