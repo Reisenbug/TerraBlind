@@ -115,10 +115,19 @@ public sealed class AgentPanel : ModSystem
     internal static void Record(int bot, bool sent, string text)
     {
         if (string.IsNullOrWhiteSpace(text)) return;
+        if (!Multiplayer && HostedBot.GetPlayer(bot) is { } player)
+            BotSettings.For(player).Remember(sent, text);
         messages.Add(new Message(bot, sent, text));
         if (messages.Count(message => message.Bot == bot) > 80)
             messages.RemoveAt(messages.FindIndex(message => message.Bot == bot));
         if (!sent) unread = true;
+        messageVersion++;
+    }
+
+    internal static void RestoreChat(int slot, IEnumerable<(bool sent, string text)> entries)
+    {
+        messages.RemoveAll(entry => entry.Bot == slot);
+        messages.AddRange(entries.TakeLast(80).Select(entry => new Message(slot, entry.sent, entry.text)));
         messageVersion++;
     }
 
@@ -216,13 +225,20 @@ public sealed class AgentPanel : ModSystem
         else ScheduleRosterRefresh();
     }
 
-    sealed class PanelState : UIState
+    sealed partial class PanelState : UIState
     {
         static readonly Color Ink = new(17, 25, 43, 250);
         static readonly Color Frame = new(84, 111, 156);
         static readonly Color Accent = new(79, 168, 155);
-        const int PanelWidth = 378, PanelHeight = 446, ChatBottom = 381;
-        const int ChatWidth = 318;
+        int PanelWidth = 378, PanelHeight = 466;
+        int ChatBottom => PanelHeight - 65;
+        int ChatWidth => PanelWidth - 60;
+        UIElement body, handle, grip;
+        BotPortrait portrait;
+        UITextPanel<string> sendButton, settingsButton, closeButton;
+        Vector2? resizeOffset, toggleOffset, toggleStart;
+        bool toggleMoved;
+        static string L(string key) => Language.GetTextValue("Mods.TerraBlind.AgentPanel." + key);
         const float ChatScale = .83f;
         static readonly TimeSpan InventoryReceiptDisplay = TimeSpan.FromSeconds(10);
         UIPanel window, chatSurface, removalConfirm;
@@ -260,10 +276,19 @@ public sealed class AgentPanel : ModSystem
             element.Left.Set(x, 0); element.Top.Set(y, 0); element.Width.Set(width, 0); element.Height.Set(height, 0);
         }
 
+        public class CenteredButton(string label, float scale) : UITextPanel<string>(label, scale)
+        {
+            public override void Recalculate()
+            {
+                PaddingTop = Math.Max(0, (Height.Pixels - 16 * TextScale) / 2);
+                base.Recalculate();
+            }
+        }
+
         static UITextPanel<string> Button(UIElement parent, string label, float x, float y, float width, Action press,
             Color? fill = null)
         {
-            var button = new UITextPanel<string>(label, .8f);
+            var button = new CenteredButton(label, .8f);
             Place(button, x, y, width, 27);
             button.SetPadding(0);
             var normal = fill ?? new Color(39, 55, 83);
@@ -278,61 +303,57 @@ public sealed class AgentPanel : ModSystem
 
         public override void OnInitialize()
         {
-            toggle = Button(this, "AI", -12, -12, 46, Toggle, new Color(40, 100, 91));
+            toggle = Button(this, "AI", -12, -78, 46, () => { if (!toggleMoved) Toggle(); }, new Color(40, 100, 91));
             toggle.HAlign = toggle.VAlign = 1;
-            window = new UIPanel { BackgroundColor = Ink, BorderColor = Frame };
-            Place(window, -12, -46, PanelWidth, PanelHeight);
-            window.HAlign = window.VAlign = 1;
-            var handle = new UIElement();
-            Place(handle, 0, 0, 264, 25);
-            handle.OnLeftMouseDown += (evt, _) =>
+            toggle.OnLeftMouseDown += (evt, _) =>
             {
-                var bounds = window.GetDimensions();
-                dragOffset = evt.MousePosition - new Vector2(bounds.X, bounds.Y);
+                toggleStart = evt.MousePosition;
+                toggleMoved = false;
+                toggleOffset = evt.MousePosition - toggle.GetDimensions().Position();
             };
-            window.Append(handle);
-            headline = new PanelText(.94f) { IgnoresMouseInteraction = true };
-            Place(headline, 2, 2, 259, 20); handle.Append(headline);
-            previous = Button(window, "‹", 264, 0, 27, () => Cycle(-1));
-            next = Button(window, "›", 295, 0, 27, () => Cycle(1));
-            Button(window, "×", 326, 0, 27, Close);
+            window = new UIPanel { BackgroundColor = Ink, BorderColor = Frame };
+            Place(window, -12, -110, PanelWidth, PanelHeight);
+            window.HAlign = window.VAlign = 1;
+            body = new UIElement();
+            body.Width.Set(0, 1);
+            body.Height.Set(0, 1);
+            window.Append(body);
+            portrait = new BotPortrait { IgnoresMouseInteraction = true };
+            Place(portrait, 0, 0, 74, 70);
+            body.Append(portrait);
+            handle = new UIElement();
+            handle.OnLeftMouseDown += StartMove;
+            body.Append(handle);
+            headline = new PanelText(.9f) { IgnoresMouseInteraction = true };
+            handle.Append(headline);
+            previous = Button(body, "‹", 264, 0, 27, () => Cycle(-1));
+            next = Button(body, "›", 295, 0, 27, () => Cycle(1));
+            closeButton = Button(body, "×", 326, 0, 27, Close);
             healthBar = new HealthBar { IgnoresMouseInteraction = true };
-            Place(healthBar, 2, 33, 146, 8);
             healthText = new PanelText(.72f) { TextColor = new Color(180, 210, 222), IgnoresMouseInteraction = true };
-            Place(healthText, 156, 28, 106, 18);
-            apiCheckButton = Button(window, T("Test API", "测试 API"), 180, 26, 79, StartBackendCheck);
-            apiCheckButton.Height.Set(21, 0);
-            apiCheckButton.SetPadding(0);
-            apiCheckButton.OnMouseOver += (_, _) => Main.instance.MouseText(Config.I.AgentUseCodex
-                ? T("Checks Codex startup and the provider's login requirements.", "检查 Codex 能否启动，以及当前服务是否需要登录。")
-                : T("Sends one test request to the selected API.", "向当前 API 发送一次测试请求。"));
-            var copyInfo = Button(window, T("Copy info", "复制信息"), 264, 26, 89, CopySupportInfo);
-            copyInfo.Height.Set(21, 0);
-            copyInfo.SetPadding(0);
-            pilot = Button(window, T("Control", "切到 Bot"), 0, 53, 83, () => HostedBot.TogglePilot(CurrentHosted), new Color(40, 100, 91));
-            binding = Button(window, T("Bind", "绑定"), 90, 53, 83, Bind);
-            view = Button(window, T("Refresh", "刷新"), 180, 53, 83, () =>
+            pilot = Button(body, T("Control", "切到 Bot"), 0, 53, 83, () => HostedBot.TogglePilot(CurrentHosted), new Color(40, 100, 91));
+            binding = Button(body, T("Bind", "绑定"), 90, 53, 83, Bind);
+            view = Button(body, T("Refresh", "刷新"), 180, 53, 83, () =>
             {
                 if (Multiplayer) Refresh();
                 else HostedBot.ToggleView(CurrentHosted);
             });
-            remove = Button(window, T("Remove", "移除"), 270, 53, 83, () =>
+            remove = Button(body, T("Remove", "移除"), 270, 53, 83, () =>
             {
                 if (CurrentHosted is not { } player) return;
                 removalTarget = player;
                 removalTitle.SetText(T($"Remove {player.name}?", $"移除 {player.name}？"));
-                if (removalConfirm.Parent == null) window.Append(removalConfirm);
+                if (removalConfirm.Parent == null) body.Append(removalConfirm);
                 removalConfirm.Recalculate();
             }, new Color(91, 52, 67));
-            teleport = Button(window, T("Teleport to Bot", "传送到 Bot"), 0, 86, 129, () =>
+            teleport = Button(body, T("Teleport", "传送"), 0, 86, 129, () =>
             {
                 if (!HostedBotMapLayer.TryTeleport(CurrentHosted))
                     notice = T("Teleport unavailable.", "当前无法传送。");
             });
-            opacityButton = Button(window, "100%", 136, 86, 49, CycleOpacity);
-            opacityButton.OnMouseOver += (_, _) => Main.instance.MouseText(T("Panel opacity", "面板不透明度"));
-            detailsButton = Button(window, Language.GetTextValue("Mods.TerraBlind.AgentPanel.More"), 192, 86, 53, ToggleDetails);
-            add = Button(window, T("Add Bot", "创建 Bot"), 252, 86, 101, () =>
+            settingsButton = Button(body, L("Settings"), 0, 0, 85, OpenSettings);
+            detailsButton = Button(body, Language.GetTextValue("Mods.TerraBlind.AgentPanel.More"), 192, 86, 53, ToggleDetails);
+            add = Button(body, T("Add Bot", "创建 Bot"), 252, 86, 101, () =>
             {
                 if (NativeAgent.CreateHostedBot() is { } player)
                 {
@@ -345,21 +366,21 @@ public sealed class AgentPanel : ModSystem
             taskText = SummaryLine(117);
             status = SummaryLine(138);
             status.IgnoresMouseInteraction = false;
-            pauseResume = Button(window, T("Pause", "暂停"), 264, 137, 89, ToggleTaskPause);
+            pauseResume = Button(body, T("Pause", "暂停"), 264, 137, 89, ToggleTaskPause);
             pauseResume.Height.Set(21, 0);
             pauseResume.SetPadding(0);
             decisionText = SummaryLine(159);
             decisionBasis = new UIText("", .73f) { TextOriginX = 0, TextOriginY = 0,
                 TextColor = new Color(202, 211, 224) };
             Place(decisionBasis, 2, 180, 348, 38);
-            window.Append(decisionBasis);
+            body.Append(decisionBasis);
             inventoryText = SummaryLine(214);
             inventoryText.IgnoresMouseInteraction = false;
             inventoryText.TextColor = new Color(180, 210, 222);
             chatSurface = new UIPanel { BackgroundColor = new Color(10, 16, 31, 164), BorderColor = new Color(48, 64, 92) };
             chatSurface.SetPadding(8);
             Place(chatSurface, 0, 222, 353, 159);
-            window.Append(chatSurface);
+            body.Append(chatSurface);
             chat = new UIList { ListPadding = 5, ManualSortMethod = _ => { } };
             Place(chat, 0, 0, ChatWidth, 143);
             chatScrollbar = new UIScrollbar();
@@ -367,8 +388,8 @@ public sealed class AgentPanel : ModSystem
             chat.SetScrollbar(chatScrollbar);
             chatSurface.Append(chat); chatSurface.Append(chatScrollbar);
             draft = new DraftField(Send);
-            Place(draft, 0, 390, 264, 31); window.Append(draft);
-            Button(window, T("Send", "发送"), 272, 392, 81, Send, new Color(40, 100, 91));
+            Place(draft, 0, 390, 264, 31); body.Append(draft);
+            sendButton = Button(body, T("Send", "发送"), 272, 392, 81, Send, new Color(40, 100, 91));
             removalConfirm = new UIPanel();
             Place(removalConfirm, 0, 93, 338, 105);
             removalTitle = new PanelText(.84f);
@@ -377,6 +398,281 @@ public sealed class AgentPanel : ModSystem
             Button(removalConfirm, T("Drop items", "掉落物品"), 0, 34, 95, () => ConfirmRemoval(dropItems: true));
             Button(removalConfirm, T("Destroy items", "销毁物品"), 102, 34, 112, () => ConfirmRemoval(dropItems: false));
             Button(removalConfirm, T("Cancel", "取消"), 221, 34, 89, CloseRemoval);
+            grip = new ResizeGrip();
+            Place(grip, 10, 10, 16, 16);
+            grip.HAlign = grip.VAlign = 1;
+            grip.OnLeftMouseDown += (evt, _) =>
+            {
+                windowPosition = window.GetDimensions().Position();
+                resizeOffset = evt.MousePosition - new Vector2(PanelWidth, PanelHeight);
+            };
+            window.Append(grip);
+            Reflow();
+        }
+
+        sealed class ResizeGrip : UIElement
+        {
+            protected override void DrawSelf(SpriteBatch batch)
+            {
+                var box = GetDimensions().ToRectangle();
+                for (int i = 0; i < 3; i++)
+                    batch.Draw(TextureAssets.MagicPixel.Value, new Rectangle(box.Right - 4 - i * 4, box.Bottom - 4, 2, 2), IsMouseHovering ? Color.White : Frame);
+            }
+        }
+
+        void StartMove(UIMouseEvent evt, UIElement _) => dragOffset = evt.MousePosition - window.GetDimensions().Position();
+
+        void Reflow()
+        {
+            int w = PanelWidth - 25;
+            Place(handle, 78, 0, w - 171, 27);
+            Place(headline, 0, 3, w - 171, 21);
+            Place(previous, w - 89, 0, 27, 27);
+            Place(next, w - 58, 0, 27, 27);
+            Place(closeButton, w - 27, 0, 27, 27);
+            Place(healthBar, 78, 39, w - 201, 9);
+            Place(healthText, w - 116, 33, 116, 20);
+            int cell = (w - 18) / 4;
+            Place(pilot, 0, 72, cell, 27);
+            Place(view, cell + 6, 72, cell, 27);
+            Place(teleport, 2 * (cell + 6), 72, cell, 27);
+            Place(binding, 3 * (cell + 6), 72, cell, 27);
+            Place(settingsButton, 0, 105, cell, 27);
+            Place(detailsButton, cell + 6, 105, cell, 27);
+            Place(add, 2 * (cell + 6), 105, cell, 27);
+            Place(remove, 3 * (cell + 6), 105, cell, 27);
+            Place(taskText, 2, 141, w - 4, 18);
+            pauseResume.Left.Set(w - 89, 0);
+            decisionText.Width.Set(w - 4, 0);
+            decisionBasis.Width.Set(w - 5, 0);
+            inventoryText.Width.Set(w - 4, 0);
+            chatSurface.Width.Set(w, 0);
+            chat.Width.Set(ChatWidth, 0);
+            chatScrollbar.Left.Set(ChatWidth + 3, 0);
+            Place(draft, 0, ChatBottom + 9, w - 99, 31);
+            Place(sendButton, w - 91, ChatBottom + 11, 81, 27);
+            removalConfirm.HAlign = .5f;
+            window.Width.Set(PanelWidth, 0);
+            window.Height.Set(PanelHeight, 0);
+            summaryLayout = null;
+            fullReason = "";
+            shownChatCulture = null;
+            refreshActivityAt = 0;
+            window.Recalculate();
+        }
+
+        static void Hint(string text) => Main.instance.MouseText(string.Join("\n", Wrap(text, 340, 1f)));
+
+        void UpdateGeometry(Vector2 mouse)
+        {
+            if (!Main.mouseLeft || !Main.hasFocus) dragOffset = toggleOffset = resizeOffset = null;
+            var bounds = GetInnerDimensions();
+            var size = new Vector2(bounds.Width, bounds.Height);
+            if (dragOffset != null || resizeOffset != null || toggleOffset != null
+                || Open && window.ContainsPoint(mouse) || toggle.ContainsPoint(mouse))
+                Main.LocalPlayer.mouseInterface = true;
+            if (toggleOffset != null && Vector2.DistanceSquared(mouse, toggleStart.Value) > 9)
+                toggleMoved = true;
+            if (toggleMoved && toggleOffset != null || toggle.HAlign == 0)
+            {
+                var p = Vector2.Clamp(toggleOffset.HasValue ? mouse - toggleOffset.Value : toggle.GetDimensions().Position(),
+                    Vector2.Zero, Vector2.Max(Vector2.Zero, size - new Vector2(toggle.Width.Pixels, 27)));
+                if (Main.playerInventory && p.X + toggle.Width.Pixels > size.X - 160) p.Y = Math.Min(p.Y, size.Y - 78);
+                if (toggle.HAlign != 0 || p != toggle.GetDimensions().Position())
+                {
+                    toggle.HAlign = toggle.VAlign = 0;
+                    toggle.Left.Set(p.X, 0);
+                    toggle.Top.Set(p.Y, 0);
+                    toggle.Recalculate();
+                }
+            }
+            if (!Open)
+            {
+                if (toggle.IsMouseHovering) Hint(L("ToggleHelp"));
+                return;
+            }
+            if (grip.IsMouseHovering) Hint(L("Resize"));
+            if (resizeOffset is Vector2 anchor)
+            {
+                int width = Math.Clamp((int)(mouse.X - anchor.X), 378, Math.Max(378, (int)size.X));
+                int height = Math.Clamp((int)(mouse.Y - anchor.Y), 446, Math.Max(446, (int)size.Y));
+                if (width != PanelWidth || height != PanelHeight)
+                {
+                    PanelWidth = width;
+                    PanelHeight = height;
+                    Reflow();
+                }
+            }
+            var desired = dragOffset is Vector2 offset ? mouse - offset : windowPosition ?? window.GetDimensions().Position();
+            var position = Vector2.Clamp(desired, Vector2.Zero, Vector2.Max(Vector2.Zero, size - new Vector2(PanelWidth, PanelHeight)));
+            if (windowPosition == position) return;
+            windowPosition = position;
+            window.HAlign = window.VAlign = 0;
+            window.Left.Set(position.X, 0);
+            window.Top.Set(position.Y, 0);
+            window.Recalculate();
+        }
+
+        UIElement settingsPage;
+        DraftField persona;
+        Player settingsPlayer;
+        PanelText settingsNotice;
+        UIList settingsText;
+        bool confirmingForget;
+        string settingsContent;
+
+        void CloseSettings()
+        {
+            if (settingsPage == null) return;
+            CancelApiCheck();
+            persona?.Unfocus();
+            persona = null;
+            settingsPage.Remove();
+            settingsPage = null;
+            settingsPlayer = null;
+            notice = "";
+            window.Append(body);
+            window.Append(grip);
+            refreshActivityAt = 0;
+        }
+
+        void OpenSettings()
+        {
+            CloseRemoval();
+            draft.Unfocus();
+            body.Remove();
+            grip.Remove();
+            settingsPlayer = Multiplayer ? null : CurrentHosted;
+            notice = "";
+            settingsPage = new UIElement();
+            settingsPage.Width.Set(0, 1);
+            settingsPage.Height.Set(0, 1);
+            window.Append(settingsPage);
+            BuildSettings();
+        }
+
+        void BuildSettings()
+        {
+            persona?.Unfocus();
+            settingsPage.RemoveAllChildren();
+            settingsContent = null;
+            confirmingForget = false;
+            var options = BotSettings.For(settingsPlayer);
+            int w = PanelWidth - 25;
+            var title = new PanelText(.85f);
+            Place(title, 2, 4, w - 86, 22);
+            title.SetText(settingsPlayer?.name ?? "TerraBlind");
+            title.OnLeftMouseDown += StartMove;
+            settingsPage.Append(title);
+            Button(settingsPage, L("Back"), w - 78, 0, 78, CloseSettings);
+            void Row(int y, string label, string value, string help, Action change)
+            {
+                var name = new PanelText(.78f) { TextColor = Accent };
+                Place(name, 2, y + 3, 102, 21);
+                name.SetText(label);
+                settingsPage.Append(name);
+                var button = Button(settingsPage, FitLine(value, w - 122, .8f), 108, y, w - 108, () =>
+                {
+                    if (CurrentHosted != settingsPlayer) return;
+                    CancelApiCheck();
+                    notice = "";
+                    change();
+                    options.Save();
+                    BuildSettings();
+                });
+                button.OnUpdate += item => { if (item.IsMouseHovering) Hint(value + "\n" + help); };
+            }
+
+            if (settingsPlayer != null)
+            {
+                Row(36, L("Mode"), L(options.Mode switch { 0 => "Standby", 2 => "Explore", _ => "Companion" }),
+                    L("ModeHelp"), () => options.Mode = (options.Mode + 1) % 3);
+                Row(69, L("Chat"), L(options.Talk switch { 0 => "Quiet", 2 => "Talkative", _ => "Normal" }),
+                    L("ChatHelp"), () => options.Talk = (options.Talk + 1) % 3);
+                Row(102, L("Backend"), (options.Backend == -2 ? L("Inherited") + " · " : "") + options.BackendLabel,
+                    L("BackendHelp"), () => options.Backend = options.Backend >= (Config.I.AgentApiProfiles?.Count ?? 0) ? -2 : options.Backend + 1);
+                Row(135, "Decision", options.Decision switch { 1 => L("Off"), 2 => "TypeSafe", 3 => "OpenAI", _ => L("Inherited") },
+                    L("DecisionHelp"), () => options.Decision = (options.Decision + 1) % 4);
+                var label = new PanelText(.78f) { TextColor = Accent };
+                Place(label, 2, 174, w - 4, 20);
+                label.SetText(L("Persona"));
+                settingsPage.Append(label);
+                void SavePersona()
+                {
+                    if (CurrentHosted != settingsPlayer) return;
+                    options.Persona = persona.Text.Trim();
+                    options.Save();
+                    persona.Unfocus();
+                    notice = L("Saved");
+                }
+                string previousDraft = persona?.Text ?? options.Persona ?? "";
+                persona = new DraftField(SavePersona, L("DefaultPersona"));
+                Place(persona, 0, 200, w - 78, 29);
+                persona.SetText(previousDraft);
+                settingsPage.Append(persona);
+                Button(settingsPage, L("Save"), w - 72, 201, 72, SavePersona, new Color(40, 100, 91));
+                var clear = Button(settingsPage, L("Forget"), 0, 237, 127, () =>
+                {
+                    if (CurrentHosted != settingsPlayer) return;
+                    if (!confirmingForget) { confirmingForget = true; return; }
+                    options.ClearMemory();
+                    RestoreChat(settingsPlayer.whoAmI, Array.Empty<(bool, string)>());
+                    confirmingForget = false;
+                    notice = L("Cleared");
+                }, new Color(91, 52, 67));
+                clear.OnUpdate += item =>
+                {
+                    clear.SetText(L(confirmingForget ? "Confirm" : "Forget"));
+                    if (item.IsMouseHovering) Hint(L("ForgetHelp"));
+                    else confirmingForget = false;
+                };
+            }
+            opacityButton = Button(settingsPage, L("Opacity") + " " + opacity + "%", w - 153, 237, 153, CycleOpacity);
+            settingsText = new UIList { ManualSortMethod = _ => { } };
+            int top = settingsPlayer == null ? 40 : 272;
+            int bottom = PanelHeight - 99;
+            if (settingsPlayer == null) opacityButton.Top.Set(202, 0);
+            Place(settingsText, 2, top, w - 28, settingsPlayer == null ? 150 : bottom - top);
+            var scroll = new UIScrollbar();
+            Place(scroll, w - 18, top, 15, settingsText.Height.Pixels);
+            settingsText.SetScrollbar(scroll);
+            settingsPage.Append(settingsText);
+            settingsPage.Append(scroll);
+            if (!Multiplayer)
+            {
+                apiCheckButton = Button(settingsPage, L("Test"), 0, bottom + 6, (w - 6) / 2, StartBackendCheck);
+                apiCheckButton.OnUpdate += item =>
+                {
+                    if (item.IsMouseHovering) Hint(L(options.UseCodex ? "CheckCodex" : "CheckApi"));
+                };
+            }
+            var copy = Button(settingsPage, L("Copy"), (w + 6) / 2, bottom + 6, (w - 6) / 2, CopySupportInfo);
+            copy.OnUpdate += item => { if (item.IsMouseHovering) Hint(L("CopyHelp")); };
+            settingsNotice = new PanelText(.75f) { TextColor = Accent };
+            Place(settingsNotice, 2, bottom + 43, w - 4, 22);
+            settingsPage.Append(settingsNotice);
+            settingsPage.Recalculate();
+        }
+
+        void UpdateSettings()
+        {
+            var options = BotSettings.For(settingsPlayer);
+            string content = settingsPlayer == null ? L(Multiplayer ? "Remote" : "NeedBot")
+                : (persona.Text.Length == 0 ? options.EffectivePersona : persona.Text) + "\n\n" + L("Memory") + "\n" +
+                    (string.IsNullOrWhiteSpace(options.Memory) ? L("Empty") : options.Memory);
+            if (settingsContent != content)
+            {
+                settingsContent = content;
+                settingsText.Clear();
+                var wrapped = string.Join("\n", Wrap(content, settingsText.Width.Pixels - 8, .77f));
+                var text = new UIText(wrapped, .77f) { TextOriginX = 0, TextOriginY = 0 };
+                text.Width.Set(0, 1);
+                text.Height.Set(FontAssets.MouseText.Value.MeasureString(wrapped).Y * .77f + 6, 0);
+                settingsText.Add(text);
+                settingsText.ViewPosition = 0;
+            }
+            settingsNotice.SetText(notice.Length == 0 ? L("Diagnostics") : notice);
+            settingsNotice.ShowOverflow(new Vector2(Main.mouseX, Main.mouseY));
         }
 
         void ToggleDetails()
@@ -466,12 +762,12 @@ public sealed class AgentPanel : ModSystem
             readonly Color color;
             public Message Entry { get; }
 
-            public ChatLine(Message entry)
+            public ChatLine(Message entry, int width)
             {
                 Entry = entry;
                 color = entry.Sent ? new Color(147, 220, 207) : new Color(225, 234, 246);
                 string text = (entry.Sent ? T("You  ", "你  ") : "AI  ") + entry.Text;
-                wrapped = string.Join("\n", Wrap(text, ChatWidth - 6, ChatScale));
+                wrapped = string.Join("\n", Wrap(text, width - 6, ChatScale));
                 var font = FontAssets.MouseText.Value;
                 Height.Set(Math.Max(font.LineSpacing, font.MeasureString(wrapped).Y) * ChatScale + 6, 0);
                 Width.Set(0, 1);
@@ -487,7 +783,7 @@ public sealed class AgentPanel : ModSystem
             opacity = opacity == 55 ? 100 : opacity - 15;
             window.BackgroundColor = Ink * (opacity / 100f);
             chatSurface.BackgroundColor = new Color(10, 16, 31, 164) * (opacity / 100f);
-            opacityButton.SetText($"{opacity}%");
+            opacityButton.SetText(L("Opacity") + $" {opacity}%");
         }
 
         void CopySupportInfo()
@@ -501,8 +797,8 @@ public sealed class AgentPanel : ModSystem
         {
             if (Multiplayer || apiCheck != null) return;
             apiCheckCancellation = new CancellationTokenSource();
-            notice = Config.I.AgentUseCodex ? T("Checking Codex…", "正在检查 Codex…") : T("Testing API…", "正在测试 API…");
-            apiCheck = NativeAgent.CheckBackend(Language.ActiveCulture.Name == "zh-Hans", apiCheckCancellation.Token);
+            notice = BotSettings.For(settingsPlayer).UseCodex ? T("Checking Codex…", "正在检查 Codex…") : T("Testing API…", "正在测试 API…");
+            apiCheck = NativeAgent.CheckBackend(Language.ActiveCulture.Name == "zh-Hans", apiCheckCancellation.Token, settingsPlayer);
             refreshActivityAt = 0;
         }
 
@@ -514,11 +810,11 @@ public sealed class AgentPanel : ModSystem
             apiCheck = null;
         }
 
-        static string SupportInfo()
+        string SupportInfo()
         {
-            var config = Config.I;
-            string backend = Multiplayer ? "configured on AI client" : config.AgentUseCodex ? "Codex"
-                : $"Chat Completions (profile {config.AgentApiProfileIndex})";
+            var config = BotSettings.For(settingsPlayer);
+            string backend = Multiplayer ? "configured on AI client" : config.UseCodex ? "Codex"
+                : $"Chat Completions (profile {(config.Backend < 0 ? Config.I.AgentApiProfileIndex : config.Backend)})";
             string mods = string.Join(", ", ModLoader.Mods.Where(mod => mod.Name != "ModLoader")
                 .Select(mod => $"{mod.Name} {mod.Version}"));
             return $"TerraBlind {ModContent.GetInstance<TerraBlind>().Version}\n"
@@ -530,7 +826,7 @@ public sealed class AgentPanel : ModSystem
         {
             var line = new PanelText(.76f) { TextColor = Accent, IgnoresMouseInteraction = true };
             Place(line, 2, y, 349, 18);
-            window.Append(line);
+            body.Append(line);
             return line;
         }
 
@@ -574,14 +870,15 @@ public sealed class AgentPanel : ModSystem
 
         public void Unfocus()
         {
-            dragOffset = null;
+            dragOffset = resizeOffset = toggleOffset = null;
             draft?.Unfocus();
+            persona?.Unfocus();
         }
 
         public void Close()
         {
             if (!Open) return;
-            Unfocus(); CloseRemoval(); window.Remove(); Open = false;
+            Unfocus(); CloseRemoval(); CloseSettings(); window.Remove(); Open = false;
         }
 
         public void ResetDrafts()
@@ -676,24 +973,7 @@ public sealed class AgentPanel : ModSystem
         public override void Update(GameTime time)
         {
             var mouse = new Vector2(Main.mouseX, Main.mouseY);
-            if (!Main.mouseLeft || !Main.hasFocus) dragOffset = null;
-            if (Open && (dragOffset != null || window.ContainsPoint(mouse)) || toggle.ContainsPoint(mouse))
-                Main.LocalPlayer.mouseInterface = true;
-            if (Open && (dragOffset != null || windowPosition != null))
-            {
-                Vector2 desired = dragOffset is Vector2 offset ? mouse - offset : windowPosition.Value;
-                var bounds = GetInnerDimensions();
-                var position = Vector2.Clamp(desired, Vector2.Zero, new Vector2(
-                    Math.Max(0, bounds.Width - PanelWidth), Math.Max(0, bounds.Height - PanelHeight)));
-                if (windowPosition != position)
-                {
-                    windowPosition = position;
-                    window.HAlign = window.VAlign = 0;
-                    window.Left.Set(position.X, 0);
-                    window.Top.Set(position.Y, 0);
-                    window.Recalculate();
-                }
-            }
+            UpdateGeometry(mouse);
             base.Update(time);
             if (apiCheck is { IsCompleted: true } checkedApi)
             {
@@ -713,6 +993,11 @@ public sealed class AgentPanel : ModSystem
                 return;
             }
             unread = false; SetToggle("AI");
+            if (settingsPage != null)
+            {
+                if (!Multiplayer && settingsPlayer != CurrentHosted) CloseSettings();
+                else { UpdateSettings(); return; }
+            }
             if (Multiplayer && Current == null) selected = bots.FirstOrDefault()?.Id ?? -1;
             var bot = Multiplayer ? Current : null;
             var hosted = Multiplayer ? null : CurrentHosted;
@@ -721,20 +1006,9 @@ public sealed class AgentPanel : ModSystem
             int conversation = recipient.Slot;
             ShowDraft(recipient);
             headline.SetText(hosted?.name ?? bot?.Name ?? (Multiplayer ? T("Online AI", "在线 AI") : "TerraBlind"));
-            var player = Multiplayer ? null : hosted ?? Main.LocalPlayer;
+            var player = hosted;
             healthBar.Ratio = player == null ? 0f : Math.Clamp(player.statLife / (float)Math.Max(1, player.statLifeMax2), 0f, 1f);
-            bool showApiCheck = !Multiplayer && Config.I.AgentEnabled;
-            apiCheckButton.SetText(Config.I.AgentUseCodex ? T("Test Codex", "检查 Codex") : T("Test API", "测试 API"));
-            SetVisible(apiCheckButton, showApiCheck);
-            int healthLeft = player == null ? 2 : showApiCheck ? 98 : 156;
-            if (healthText.Left.Pixels != healthLeft)
-            {
-                healthBar.Width.Set(showApiCheck ? 88 : 146, 0);
-                healthText.Left.Set(healthLeft, 0);
-                healthText.Width.Set(showApiCheck ? 78 : 106, 0);
-                healthBar.Recalculate();
-                healthText.Recalculate();
-            }
+            portrait.Target = Multiplayer ? bot == null ? null : Main.player[bot.Id] : hosted;
             healthText.SetText(player != null ? $"{player.statLife} / {player.statLifeMax2} HP" : bot == null ? ""
                 : bot.Owner < 0 ? T("Unbound", "未绑定")
                 : bot.Owner == Main.myPlayer ? T("Bound to you", "已绑定给你") : T("Bound", "已绑定"));
@@ -754,6 +1028,9 @@ public sealed class AgentPanel : ModSystem
             SetVisible(pilot, hosted != null);
             SetVisible(remove, hosted != null);
             UpdateActivity(hosted, bot, time.TotalGameTime.TotalMilliseconds);
+            if (detailsButton.IsMouseHovering) Hint(L("DetailsHelp"));
+            if (settingsButton.IsMouseHovering) Hint(L("SettingsHelp"));
+            if (handle.IsMouseHovering) Hint(L("Move"));
             headline.ShowOverflow(mouse);
             taskText.ShowOverflow(mouse);
             if (decisionText.Parent != null && fullReason.Length > 0 && decisionText.ContainsPoint(mouse))
@@ -790,7 +1067,7 @@ public sealed class AgentPanel : ModSystem
                     chat.Remove(row);
                 }
             }
-            chat.AddRange(entries.Skip(chat.Count).Select(entry => new ChatLine(entry)).ToArray());
+            chat.AddRange(entries.Skip(chat.Count).Select(entry => new ChatLine(entry, ChatWidth)).ToArray());
             chat.Recalculate();
             chat.ViewPosition = atBottom ? chat.GetTotalHeight() : scroll;
         }
@@ -815,7 +1092,7 @@ public sealed class AgentPanel : ModSystem
             string activity = PlayerStatus(current);
             if (!Multiplayer && (current is "idle" or "failed"))
             {
-                var issue = Config.I.AgentUseCodex ? AgentApiIssue.None : AgentApiSettings.Read().Issue;
+                var issue = BotSettings.For(hosted).UseCodex ? AgentApiIssue.None : AgentApiSettings.Read(hosted).Issue;
                 if (issue != AgentApiIssue.None)
                     activity = AgentApiSettings.Message(issue, Language.ActiveCulture.Name == "zh-Hans");
                 else if (current == "idle" && hosted == null)
@@ -913,8 +1190,8 @@ public sealed class AgentPanel : ModSystem
             if (reason != fullReason)
             {
                 fullReason = reason;
-                var preview = Wrap(fullReason, 342, .73f).Take(3).ToArray();
-                if (preview.Length == 3) preview[1] = FitLine(preview[1] + "…", 342, .73f);
+                var preview = Wrap(fullReason, PanelWidth - 36, .73f).Take(3).ToArray();
+                if (preview.Length == 3) preview[1] = FitLine(preview[1] + "…", PanelWidth - 36, .73f);
                 decisionBasis.SetText(string.Join("\n", preview.Take(2)));
             }
             detailsButton.SetText(Language.GetTextValue(detailsOpen ? "Mods.TerraBlind.AgentPanel.Less" : "Mods.TerraBlind.AgentPanel.More"));
@@ -968,9 +1245,9 @@ public sealed class AgentPanel : ModSystem
             SetVisible(decisionText, hasDecision);
             SetVisible(decisionBasis, hasBasis);
             SetVisible(inventoryText, hasInventory);
-            int y = 117 + (hasTask ? 21 : 0);
+            int y = 141 + (hasTask ? 21 : 0);
             status.Top.Set(y, 0);
-            status.Width.Set(hasPauseControl ? 255 : 349, 0);
+            status.Width.Set(PanelWidth - (hasPauseControl ? 123 : 29), 0);
             pauseResume.Top.Set(y - 1, 0);
             y += 21;
             decisionText.Top.Set(y, 0);
@@ -1082,8 +1359,8 @@ public sealed class AgentPanel : ModSystem
         {
             if (visible && item.Parent == null)
             {
-                window.Append(item);
-                if (removalConfirm?.Parent == window) window.Append(removalConfirm);
+                body.Append(item);
+                if (removalConfirm?.Parent == body) body.Append(removalConfirm);
             }
             else if (!visible && item.Parent != null) item.Remove();
         }
@@ -1105,7 +1382,7 @@ public sealed class AgentPanel : ModSystem
         }
     }
 
-    sealed class DraftField(Action send) : UITextPanel<string>("", .83f)
+    sealed class DraftField(Action send, string placeholder = null) : PanelState.CenteredButton("", .83f)
     {
         static readonly Color Field = new(11, 19, 33);
         static readonly Color FieldBorder = new(62, 82, 118);
@@ -1147,7 +1424,7 @@ public sealed class AgentPanel : ModSystem
 
         string VisibleText()
         {
-            if (draft.Length == 0) return T("Message…", "发消息……");
+            if (draft.Length == 0) return placeholder ?? T("Message…", "发消息……");
             var font = FontAssets.MouseText.Value;
             float width = Math.Max(0, GetInnerDimensions().Width - 6);
             if (measuredDraft == draft && measuredWidth == width && measuredFont == font) return visibleDraft;
