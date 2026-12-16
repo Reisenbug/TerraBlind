@@ -233,7 +233,9 @@ public sealed class AgentPanel : ModSystem
         int PanelWidth = 378, PanelHeight = 466;
         int ChatBottom => PanelHeight - 65;
         int ChatWidth => PanelWidth - 60;
-        UIElement body, handle, grip;
+        UIElement body, handle, grip, upperGrip;
+        Vector2? resizeCorner;
+        static string hoverText;
         BotPortrait portrait;
         UITextPanel<string> sendButton, settingsButton, closeButton;
         Vector2? resizeOffset, toggleOffset, toggleStart;
@@ -404,9 +406,18 @@ public sealed class AgentPanel : ModSystem
             grip.OnLeftMouseDown += (evt, _) =>
             {
                 windowPosition = window.GetDimensions().Position();
+                resizeCorner = null;
                 resizeOffset = evt.MousePosition - new Vector2(PanelWidth, PanelHeight);
             };
             window.Append(grip);
+            upperGrip = new ResizeGrip();
+            Place(upperGrip, -10, -10, 16, 16);
+            upperGrip.OnLeftMouseDown += (evt, _) =>
+            {
+                resizeCorner = window.GetDimensions().Position() + new Vector2(PanelWidth, PanelHeight);
+                resizeOffset = evt.MousePosition + new Vector2(PanelWidth, PanelHeight);
+            };
+            window.Append(upperGrip);
             Reflow();
         }
 
@@ -416,7 +427,13 @@ public sealed class AgentPanel : ModSystem
             {
                 var box = GetDimensions().ToRectangle();
                 for (int i = 0; i < 3; i++)
-                    batch.Draw(TextureAssets.MagicPixel.Value, new Rectangle(box.Right - 4 - i * 4, box.Bottom - 4, 2, 2), IsMouseHovering ? Color.White : Frame);
+                {
+                    int x = HAlign == 0 ? box.Left + 3 + i * 4 : box.Right - 5 - i * 4;
+                    int y = VAlign == 0 ? box.Top + 3 : box.Bottom - 5;
+                    var color = IsMouseHovering ? Color.White : Frame;
+                    batch.Draw(TextureAssets.MagicPixel.Value, new Rectangle(x, y, 2, 2), color);
+                    if (i > 0) batch.Draw(TextureAssets.MagicPixel.Value, new Rectangle(HAlign == 0 ? box.Left + 3 : box.Right - 5, y + (VAlign == 0 ? 4 : -4) * i, 2, 2), color);
+                }
             }
         }
 
@@ -461,7 +478,13 @@ public sealed class AgentPanel : ModSystem
             window.Recalculate();
         }
 
-        static void Hint(string text) => Main.instance.MouseText(string.Join("\n", Wrap(text, 340, 1f)));
+        static void Hint(string text) => hoverText = string.Join("\n", Wrap(text, 340, 1f));
+
+        public override void Draw(SpriteBatch batch)
+        {
+            base.Draw(batch);
+            if (hoverText != null) Main.instance.MouseText(hoverText);
+        }
 
         void UpdateGeometry(Vector2 mouse)
         {
@@ -491,11 +514,14 @@ public sealed class AgentPanel : ModSystem
                 if (toggle.IsMouseHovering) Hint(L("ToggleHelp"));
                 return;
             }
-            if (grip.IsMouseHovering) Hint(L("Resize"));
+            if (grip.IsMouseHovering || upperGrip.IsMouseHovering) Hint(L("Resize"));
             if (resizeOffset is Vector2 anchor)
             {
-                int width = Math.Clamp((int)(mouse.X - anchor.X), 378, Math.Max(378, (int)size.X));
-                int height = Math.Clamp((int)(mouse.Y - anchor.Y), 446, Math.Max(446, (int)size.Y));
+                var requested = resizeCorner.HasValue ? anchor - mouse : mouse - anchor;
+                var available = resizeCorner ?? size - windowPosition.Value;
+                int width = Math.Clamp((int)requested.X, 378, Math.Max(378, (int)available.X));
+                int height = Math.Clamp((int)requested.Y, 446, Math.Max(446, (int)available.Y));
+                if (resizeCorner is Vector2 corner) windowPosition = corner - new Vector2(width, height);
                 if (width != PanelWidth || height != PanelHeight)
                 {
                     PanelWidth = width;
@@ -505,7 +531,7 @@ public sealed class AgentPanel : ModSystem
             }
             var desired = dragOffset is Vector2 offset ? mouse - offset : windowPosition ?? window.GetDimensions().Position();
             var position = Vector2.Clamp(desired, Vector2.Zero, Vector2.Max(Vector2.Zero, size - new Vector2(PanelWidth, PanelHeight)));
-            if (windowPosition == position) return;
+            if (windowPosition == position && window.GetDimensions().Position() == position) return;
             windowPosition = position;
             window.HAlign = window.VAlign = 0;
             window.Left.Set(position.X, 0);
@@ -533,6 +559,7 @@ public sealed class AgentPanel : ModSystem
             notice = "";
             window.Append(body);
             window.Append(grip);
+            window.Append(upperGrip);
             refreshActivityAt = 0;
         }
 
@@ -542,6 +569,7 @@ public sealed class AgentPanel : ModSystem
             draft.Unfocus();
             body.Remove();
             grip.Remove();
+            upperGrip.Remove();
             settingsPlayer = Multiplayer ? null : CurrentHosted;
             notice = "";
             settingsPage = new UIElement();
@@ -973,6 +1001,7 @@ public sealed class AgentPanel : ModSystem
         public override void Update(GameTime time)
         {
             var mouse = new Vector2(Main.mouseX, Main.mouseY);
+            hoverText = null;
             UpdateGeometry(mouse);
             base.Update(time);
             if (apiCheck is { IsCompleted: true } checkedApi)
@@ -1030,7 +1059,7 @@ public sealed class AgentPanel : ModSystem
             UpdateActivity(hosted, bot, time.TotalGameTime.TotalMilliseconds);
             if (detailsButton.IsMouseHovering) Hint(L("DetailsHelp"));
             if (settingsButton.IsMouseHovering) Hint(L("SettingsHelp"));
-            if (handle.IsMouseHovering) Hint(L("Move"));
+            if (handle.IsMouseHovering && headline.Text == headline.FullText) Hint(L("Move"));
             headline.ShowOverflow(mouse);
             taskText.ShowOverflow(mouse);
             if (decisionText.Parent != null && fullReason.Length > 0 && decisionText.ContainsPoint(mouse))
