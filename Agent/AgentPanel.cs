@@ -617,7 +617,14 @@ public sealed class AgentPanel : ModSystem
                     L("ModeHelp"), () => options.Mode = (options.Mode + 1) % 3);
                 Row(69, L("Chat"), L(options.Talk switch { 0 => "Quiet", 2 => "Talkative", _ => "Normal" }),
                     L("ChatHelp"), () => options.Talk = (options.Talk + 1) % 3);
-                Row(102, L("Backend"), (options.Backend == -2 ? L("Inherited") + " · " : "") + options.BackendLabel,
+                string source = options.Backend switch
+                {
+                    -2 => L("Inherited") + " · ",
+                    -1 => "",
+                    0 => L("DefaultApi") + " · ",
+                    _ => options.Backend == int.MaxValue ? "" : $"API {options.Backend} · "
+                };
+                Row(102, L("Backend"), source + options.BackendLabel,
                     L("BackendHelp"), () => options.Backend = options.Backend >= (Config.I.AgentApiProfiles?.Count ?? 0) ? -2 : options.Backend + 1);
                 Row(135, "Decision", options.Decision switch { 1 => L("Off"), 2 => "TypeSafe", 3 => "OpenAI", _ => L("Inherited") },
                     L("DecisionHelp"), () => options.Decision = (options.Decision + 1) % 4);
@@ -644,7 +651,6 @@ public sealed class AgentPanel : ModSystem
                     if (CurrentHosted != settingsPlayer) return;
                     if (!confirmingForget) { confirmingForget = true; return; }
                     options.ClearMemory();
-                    RestoreChat(settingsPlayer.whoAmI, Array.Empty<(bool, string)>());
                     confirmingForget = false;
                     notice = L("Cleared");
                 }, new Color(91, 52, 67));
@@ -685,9 +691,10 @@ public sealed class AgentPanel : ModSystem
         void UpdateSettings()
         {
             var options = BotSettings.For(settingsPlayer);
+            string memory = options.Memory;
             string content = settingsPlayer == null ? L(Multiplayer ? "Remote" : "NeedBot")
                 : (persona.Text.Length == 0 ? options.EffectivePersona : persona.Text) + "\n\n" + L("Memory") + "\n" +
-                    (string.IsNullOrWhiteSpace(options.Memory) ? L("Empty") : options.Memory);
+                    (string.IsNullOrWhiteSpace(memory) ? L("Empty") : memory);
             if (settingsContent != content)
             {
                 settingsContent = content;
@@ -842,7 +849,7 @@ public sealed class AgentPanel : ModSystem
         {
             var config = BotSettings.For(settingsPlayer);
             string backend = Multiplayer ? "configured on AI client" : config.UseCodex ? "Codex"
-                : $"Chat Completions (profile {(config.Backend < 0 ? Config.I.AgentApiProfileIndex : config.Backend)})";
+                : $"Chat Completions (profile {config.ProfileIndex})";
             string mods = string.Join(", ", ModLoader.Mods.Where(mod => mod.Name != "ModLoader")
                 .Select(mod => $"{mod.Name} {mod.Version}"));
             return $"TerraBlind {ModContent.GetInstance<TerraBlind>().Version}\n"
