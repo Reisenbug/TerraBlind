@@ -1785,7 +1785,7 @@ public static partial class AgentTools
                         var step = plan["steps"].AsArray().FirstOrDefault(n => n["id"]?.ToString() == next);
                         bool continuing = step != null && Workflows.TryGetValue(step["workflow"].ToString(), out var workflow)
                             && workflow.IntentContinuationReady(step["script"].ToString());
-                        if (plan["ready_steps"].AsArray().Any(n => n?.ToString() == next)) plan = Plan.Advance(next, AgentTaskEvidence.Measure);
+                        if (plan["ready_steps"].AsArray().Any(n => n?.ToString() == next)) plan = Plan.Advance(next, AgentTaskEvidence.Measure, preparingHandoff: true);
                         if (plan["steps"].AsArray().Any(n => n["id"]?.ToString() == next && n["status"]?.ToString() == "completed"))
                             pendingNode = NextPreparedNode(plan);
                         else if (Bool(returned, "resume_saved_node") && step?["workflow"] is JsonValue verifiedWorkflow)
@@ -4523,7 +4523,7 @@ public static partial class AgentTools
                             bool ready = plan["ready_steps"].AsArray().Any(id => id?.ToString() == scriptOwner);
                             bool verified = plan["steps"].AsArray().Any(step => Text(step.AsObject(), "id") == scriptOwner
                                 && Text(step.AsObject(), "status") == "completed")
-                                || ready && Bool(Plan.Advance(scriptOwner, AgentTaskEvidence.Measure), "verified");
+                                || ready && Bool(Plan.Advance(scriptOwner, AgentTaskEvidence.Measure, preparingHandoff: chooseSuccessor && !review), "verified");
                             if (verifyQueuedYield) result["verified_yield"] = verified;
                             if (chooseSuccessor && !Manual.On && !Main.LocalPlayer.dead && !Main.LocalPlayer.suffocating)
                             {

@@ -510,14 +510,14 @@ public sealed class AgentTaskPlan
         }
     }
 
-    public JsonObject Advance(string id, Func<JsonObject, int> measure)
+    public JsonObject Advance(string id, Func<JsonObject, int> measure, bool preparingHandoff = false)
     {
         var step = _steps.FirstOrDefault(s => s["id"]?.ToString() == id);
         if (step == null || !Ready(step))
             throw new InvalidOperationException("只能验证前置已完成的未完成节点。");
         Observe(measure);
         bool passed = VerifyStep(step, measure);
-        if (_dag && passed)
+        if (preparingHandoff && _dag && passed)
         {
             while (Incomplete && _steps[_cursor] is { } next
                 && next["depends_on"].AsArray().Any(parent => parent.ToString() == step["id"].ToString())

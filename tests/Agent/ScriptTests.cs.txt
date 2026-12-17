@@ -2542,7 +2542,7 @@ static class ScriptTests
                    "conditions":[{"kind":"position","x":100,"y":120,"radius":2,"count":1}]}]}
                 """).AsObject(), Measure);
             chests += gained;
-            var receipt = plan.Advance("explore", Measure);
+            var receipt = plan.Advance("explore", Measure, preparingHandoff: true);
             Check(receipt["verified"].GetValue<bool>() && receipt["current_step"].ToString() == (gained > 0 ? "home" : "loot")
                 && receipt["steps"][1]["evidence"][0]["actual"].GetValue<int>() == gained,
                 "count only new progress when unlocking cumulative nodes and preserve delivery scripts");
