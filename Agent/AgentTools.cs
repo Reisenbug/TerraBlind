@@ -3009,6 +3009,22 @@ public static partial class AgentTools
         if (selected?.Contains("teammate_demonstration") == true) state["teammate_demonstration"] = TeammateDemonstrationState();
         if (Includes("combat")) state["combat"] = PvpDuel.Report();
         if (Includes("inventory_slots")) state["inventory_slots"] = PvpInventory.Snapshot();
+        if (selected?.Contains("return_travel") == true)
+        {
+            bool bed = healthPlayer.SpawnX >= 0 && healthPlayer.SpawnY >= 0;
+            state["return_travel"] = new JsonObject
+            {
+                ["allow_recall"] = AllowTaskRecall,
+                ["world_spawn_tile"] = new JsonArray(Main.spawnTileX, Main.spawnTileY),
+                ["bed_spawn_tile"] = bed ? new JsonArray(healthPlayer.SpawnX, healthPlayer.SpawnY) : null,
+                ["recall_items"] = new JsonArray(healthPlayer.inventory.Take(50).Select((item, slot) => (item, slot))
+                    .Where(e => !e.item.IsAir && IsRecallItem(e.item.type)).Select(e => (JsonNode)new JsonObject
+                    {
+                        ["slot"] = e.slot, ["type"] = e.item.type, ["name"] = e.item.Name,
+                        ["stack"] = e.item.stack, ["consumable"] = e.item.consumable
+                    }).ToArray())
+            };
+        }
         JsonObject StorageSlots(int start)
         {
             var slots = new JsonObject();
