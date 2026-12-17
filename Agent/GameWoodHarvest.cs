@@ -55,17 +55,23 @@ public sealed class GameWoodHarvest : IWoodHarvestWorld
 
     public async Task<JsonObject> Approach(JsonObject tree, CancellationToken token)
     {
-        bool ready = await NativeAgent.OnMain(() =>
+        (int slot, bool ready) Measure()
         {
-            bool reached = Reach.CanMine(Main.LocalPlayer, X(tree), Y(tree));
-            DiagLog.Write($"[harvest] approach {tree["id"]} in_reach={reached} from=({ActExecutor.OriginCx(Main.LocalPlayer)},{ActExecutor.OriginCy(Main.LocalPlayer)})");
-            return reached;
-        }, token);
+            int slot = AxeSlot();
+            var player = Main.LocalPlayer;
+            bool reached = slot >= 0 && Reach.CanMine(player, X(tree), Y(tree), player.inventory[slot]);
+            DiagLog.Write($"[harvest] approach {tree["id"]} axe_slot={slot} in_reach={reached} from=({ActExecutor.OriginCx(player)},{ActExecutor.OriginCy(player)})");
+            return (slot, reached);
+        }
+        var (slot, ready) = await NativeAgent.OnMain(Measure, token);
+        if (slot < 0) return new JsonObject { ["error"] = "no_axe" };
         if (!ready)
         {
-            var result = await AgentTools.Navigate(new JsonObject { ["x"] = X(tree), ["y"] = Y(tree), ["reach"] = true }, token, 20);
-            ready = await NativeAgent.OnMain(() => Reach.CanMine(Main.LocalPlayer, X(tree), Y(tree)), token);
-            if (!ready) return new JsonObject { ["error"] = "cannot_reach_tree", ["navigation"] = result };
+            var result = await AgentTools.Navigate(new JsonObject { ["x"] = X(tree), ["y"] = Y(tree),
+                ["mode"] = "use", ["tool_slot"] = slot }, token, 20);
+            var after = await NativeAgent.OnMain(Measure, token);
+            if (after.slot < 0) return new JsonObject { ["error"] = "no_axe" };
+            if (!after.ready) return new JsonObject { ["error"] = "cannot_reach_tree", ["navigation"] = result };
         }
         return new JsonObject { ["ok"] = true };
     }
