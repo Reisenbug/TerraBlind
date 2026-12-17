@@ -296,9 +296,17 @@ namespace TerraBlind
 			if ((_watchType >= 0 || _placeType >= 0) && SnappedWx >= 0)
 			{
 				if (InReachNow(p, slot))
-					_outOfReachFrames = 0;
-				else if (++_outOfReachFrames >= ReachLostGrace)
 				{
+					if (_outOfReachFrames > 0)
+						DiagLog.Write($"[item_use] resumed ({SnappedWx},{SnappedWy}) after transient displacement");
+					_outOfReachFrames = 0;
+				}
+				else
+				{
+					// 躲避后正在回落，别把返回工具范围的时间算作失去进展，也不要隔空挥动。
+					if (_watchType >= 0 && p.velocity.Y * (SnappedWy * 16 + 8 - p.Center.Y) > 0
+						&& Reach.CanMine(p, SnappedWx, (int)(p.Center.Y / 16), p.inventory[slot])) return;
+					if (++_outOfReachFrames < ReachLostGrace) return;
 					Outcome = _placeType >= 0 ? "no_swing" : "no_progress";
 					Reason = "out_of_reach";
 					DiagLog.Write($"[item_use] out_of_reach at ({SnappedWx},{SnappedWy}) after {_elapsed}f — 被挪开了");
