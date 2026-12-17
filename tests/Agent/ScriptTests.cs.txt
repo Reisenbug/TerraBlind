@@ -4267,6 +4267,7 @@ static class ScriptTests
         await PassingChestDetour();
         await CancelledNavigationContinuation();
         await RecoveryContinuationContract();
+        IncidentalProgress();
         WaypointCorrections();
         await GatherObservationPolicy();
         await QuietObservation();
