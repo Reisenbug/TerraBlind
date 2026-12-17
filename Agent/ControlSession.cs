@@ -55,6 +55,7 @@ public sealed class AgentControlSession
         control["parameters"]["properties"]["operation"]["enum"].AsArray().Add("confine");
         control["description"] = control["description"].ToString()
             + "confine将behaviors限定在region矩形内，默认navigation/dodge；边界为世界格坐标，人物整个碰撞箱应在区域内。"
+            + "claim/deny/confine必须传reason并核验status=ready。confine是硬边界，连紧急闪避都不能越界。保护队友时可用deny排除其所在区域，其余方向保留退路。一般走位偏好用set_combat的boss_tactics。"
             + "deny/confine更新行为规则，不暂停调用脚本。deny配合region可保护具体区域的mining/placement/navigation。"
             + "临时脚本接管用scope:action并省略action，自动绑定当前脚本，正常结束、失败或取消时自动撤销。task规则跨脚本保留，release按id撤销。"
             + "equip_item、inventory_swap、craft_recipe等常规工具已完成原子输入交接，可直接调用；claim用于自行持续接管输入。";
