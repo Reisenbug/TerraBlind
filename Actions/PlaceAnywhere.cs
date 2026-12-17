@@ -62,7 +62,6 @@ namespace TerraBlind
 		private const int MaxFrames = 60 * 90;
 		private const int MaxCellFrames = 150;
 		private const int MaxRebuilds = 8;
-		private const int RowGap = 4;   // 行差超过这个,横向走位就不可能够到
 		private const int JumpSettleFrames = 25;   // 一次跳约20帧落地,过了就别再等
 		private static ref bool _asideNav => ref BotState._asideNav;   // 这次让位是不是起了寻路(决定要不要看 LastStop)
 		// 每条无声 return 留个名字,60 帧汇报一次。人不动时唯一能查的就是"卡在哪一条"
@@ -70,7 +69,6 @@ namespace TerraBlind
 		private static ref int _heartbeat => ref BotState._heartbeat;
 		const int HeartbeatEvery = 60;
 		private const int MaxAsideCols = 5;   // 让位最多往外找几列。再远就够不着了(tileRangeX=5)
-		private const int AsideRows = 3;
 		// 人头顶留几行不许砌。跳一下约 3 行,留够跳出去的空间
 		private const int HeadRoom = 3;      // 上下找几行。半砖/坡地上落脚点未必和目标同高
 		private const int BlockedAt = 20;   // 朝目标推了这么多帧还没换列 = 被顶住了
@@ -279,6 +277,7 @@ namespace TerraBlind
 		{
 			int cx = ActExecutor.OriginCx(p);
 			int span = Predicates.BodyCols(p).right - Predicates.BodyCols(p).left;
+			int rows = Player.tileRangeY + material.tileBoost + p.blockRange + p.height / 16;
 			int best = -1, bestRow = -1, bestD = int.MaxValue;
 			// 只找【站得住】的:脚下那格实心。悬空的列不算落脚点。走过去就掉下去
 			for (int off = span + 1; off <= MaxAsideCols; off++)
@@ -286,7 +285,7 @@ namespace TerraBlind
 				{
 					if (col < 1 || col >= Main.maxTilesX - 1) continue;
 					// 站在目标同一行、或者高一点低一点都行,逐行找踩得住的
-					for (int row = y - AsideRows; row <= y + AsideRows; row++)
+					for (int row = y - rows; row <= y + rows; row++)
 					{
 						if (!Predicates.IsSolid(col, row + 1)) continue;   // 脚下要有地
 						var position = new Microsoft.Xna.Framework.Vector2(col * 16f + 8f - p.width / 2f,
@@ -294,7 +293,7 @@ namespace TerraBlind
 						if (Collision.SolidCollision(position, p.width, p.height)) continue;
 						if (WouldOverlap(p, col, row, x, y)) continue;     // 站上去还压着目标就白搭
 						if (!ReachesFrom(p, material, position, x, y)) continue;
-						int d = System.Math.Abs(col - cx) + System.Math.Abs(row - y);
+						int d = System.Math.Abs(col - cx) + System.Math.Abs(row - ActExecutor.OriginCy(p));
 						if (d < bestD) { bestD = d; best = col; bestRow = row; }
 					}
 				}
@@ -535,7 +534,7 @@ namespace TerraBlind
 				int cx = ActExecutor.OriginCx(p), cy = ActExecutor.OriginCy(p);
 				// 行差太大得先【改行】(pillar/平台梯),交栈。上方目标站位选 y+4:
 				// 再高目标进身体,再低放置尺子够不到(现场:桥起点悬空在头顶6行,这儿直接认输整趟 STUCK)
-				if (System.Math.Abs(cy - y) > RowGap)
+				if (!Reach.CanPlace(p, cx, y, material))
 				{
 					int foot = y < cy ? y + 4 : y - 1;
 					if (!Unstick.Handle("placeany", new Blocker(BlockKind.NoFooting, x, foot, $"差{System.Math.Abs(cy - y)}行,先造能放的站位")))
