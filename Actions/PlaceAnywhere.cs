@@ -478,6 +478,7 @@ namespace TerraBlind
 				_awaitingCell = false;
 				if (PlaceAction.Outcome == "blocked" && PlaceAction.Reason != "out_of_reach")
 				{
+					if (x == _tx && y == _ty) { Fail(PlaceAction.Reason); return; }
 					_bad.Add((x, y));
 					Retry($"({x},{y}){PlaceAction.Reason}");
 					return;

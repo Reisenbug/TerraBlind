@@ -7961,6 +7961,8 @@ public static partial class AgentTools
             if (string.IsNullOrEmpty(reason)) reason = Text(failed, "error");
             if (!string.IsNullOrEmpty(reason)) response["reason"] = reason;
             if ((failed["stopped_at"] ?? failed["world"]) is JsonNode target) response["stopped_at"] = target.DeepClone();
+            else if (args["x"] != null && args["y"] != null)
+                response["stopped_at"] = new JsonArray(Int(args, "x") + placed * Int(args, "step_x"), Int(args, "y") + placed * Int(args, "step_y"));
             if (cover && failed["error"] is JsonNode error) response["error"] = error.DeepClone();
         }
         return response;
