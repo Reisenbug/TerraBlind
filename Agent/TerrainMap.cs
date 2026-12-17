@@ -26,12 +26,14 @@ public static class TerrainMap
         int Number(string key, int fallback) => args[key]?.GetValue<int>() ?? fallback;
         var player = Main.LocalPlayer;
         int width = Number("width", 120), height = Number("height", 80), scale = 6;
-        if (width is < 20 or > 200 || height is < 20 or > 160) throw new ArgumentException("地图宽度20..200格，高度20..160格。");
+        string format = args["format"]?.GetValue<string>() ?? "image";
+        int min = format == "grid" ? 1 : 20;
+        if (width < min || width > 200 || height < min || height > 160)
+            throw new ArgumentException($"地图宽度{min}..200格，高度{min}..160格。");
         int cx = Number("x", (int)(player.Center.X / 16)), cy = Number("y", (int)(player.Center.Y / 16));
         if (!WorldGen.InWorld(cx, cy, 1)) throw new ArgumentException("地图中心须在世界内。");
         int left = Math.Clamp(cx - width / 2, 1, Main.maxTilesX - width - 1);
         int top = Math.Clamp(cy - height / 2, 1, Main.maxTilesY - height - 1);
-        string format = args["format"]?.GetValue<string>() ?? "image";
         if (format == "grid") return Task.FromResult(ReadGrid(player, left, top, width, height));
         if (format != "image") throw new ArgumentException("format须为image或grid。");
         const int margin = 54, header = 48, footer = 46;

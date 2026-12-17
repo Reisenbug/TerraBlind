@@ -116,7 +116,25 @@ namespace TerraBlind
 				}
 			}
 
-			why = new Blocker(BlockKind.Hopeless, wx, wy, "vanilla 说放不了");
+			var options = new System.Collections.Generic.List<string>();
+			for (int i = 0; i <= data.AlternatesCount; i++)
+			{
+				var variant = TileObjectData.GetTileData(type, probe.placeStyle, i);
+				var anchors = new System.Collections.Generic.List<string>();
+				void Add(string side, Terraria.DataStructures.AnchorData anchor)
+				{
+					if (anchor.tileCount > 0) anchors.Add($"{side}={anchor.type} x{anchor.tileCount}");
+				}
+				Add("below", variant.AnchorBottom);
+				Add("above", variant.AnchorTop);
+				Add("left", variant.AnchorLeft);
+				Add("right", variant.AnchorRight);
+				if (variant.AnchorWall) anchors.Add("background wall");
+				string option = string.Join(" + ", anchors);
+				if (option.Length > 0 && !options.Contains(option)) options.Add(option);
+			}
+			why = new Blocker(BlockKind.Hopeless, wx, wy, "placement rejected" +
+				(options.Count == 0 ? "" : "; anchor options: " + string.Join(" OR ", options)));
 			return false;
 		}
 
