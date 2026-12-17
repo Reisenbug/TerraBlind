@@ -6070,7 +6070,8 @@ public static partial class AgentTools
         string[] candidates = biome == "" ? new[] { "forest", "snow", "jungle" } : new[] { biome };
         if (candidates.Any(name => name is not ("forest" or "snow" or "jungle")))
             return new JsonObject { ["error"] = "invalid_early_descent_biome" };
-        var (origin, miningTool) = await NativeAgent.OnMain(() => (DescentOrigin(), MazeWand.ReadMiningTool()), token);
+        var (origin, miningTool, bodyWidth) = await NativeAgent.OnMain(() =>
+            (DescentOrigin(), MazeWand.ReadMiningTool(), Main.LocalPlayer.width), token);
         int originX = Int(origin, "x"), originY = Int(origin, "y");
         bool underground = Bool(origin, "below_surface");
         var searches = candidates.Select(name => (name, nearby: false));
@@ -6168,6 +6169,23 @@ public static partial class AgentTools
                 int approach = underground ? Math.Abs(Int(join, "x") - originX) + Math.Abs(Int(join, "y") - originY)
                     : Math.Abs(ex - originX) + Math.Abs(ey - originY);
                 int approachCost = underground ? Int(join, "open_path_cost") : approach * 3;
+                if (bodyWidth > 16 && reason == null)
+                {
+                    foreach (var (x, y) in digOrder)
+                    {
+                        if (!BlocksBody(x - 1, y) || !BlocksBody(x + 1, y)
+                            || dig.Contains((x - 1, y)) || dig.Contains((x + 1, y))) continue;
+                        int left = DigTable.NominalMineFrames(x - 1, y, miningTool.power, miningTool.swingFrames);
+                        int right = DigTable.NominalMineFrames(x + 1, y, miningTool.power, miningTool.swingFrames);
+                        if (Math.Min(left, right) >= DigTable.Unmineable)
+                        {
+                            reason = "unmineable_excavation";
+                            obstruction = new JsonObject { ["x"] = x, ["y"] = y, ["reason"] = "no_body_clearance" };
+                            break;
+                        }
+                        dig.Add((left <= right ? x - 1 : x + 1, y));
+                    }
+                }
                 int digFrames = dig.Sum(tile => DigTable.NominalMineFrames(tile.Item1, tile.Item2, miningTool.power, miningTool.swingFrames));
                 var findingsForRoute = new JsonObject { ["biome"] = name, ["reason"] = reason, ["estimated_dig_tiles"] = dig.Count,
                     ["approach_tiles"] = approach, ["depth_target"] = targetDepth,

@@ -525,11 +525,12 @@ static class RuntimeTests
 
             var slopes = Enumerable.Range(50, 31).Select(y => (x: y, y)).ToArray();
             var shaft = Enumerable.Range(50, 31).Select(y => (x: 90, y)).ToArray();
-            var savedTiles = slopes.Concat(shaft).ToDictionary(p => p, p => Game.tile[p.x, p.y]);
+            var sides = shaft.Take(12).SelectMany(p => new[] { (x: p.x - 1, p.y), (x: p.x + 1, p.y) }).ToArray();
+            var savedTiles = slopes.Concat(shaft).Concat(sides).ToDictionary(p => p, p => Game.tile[p.x, p.y]);
             var solid = new Terraria.Tile { HasUnactuatedTile = true, TileType = 1 };
             try
             {
-                foreach (var (x, y) in savedTiles.Keys) Game.tile[x, y] = solid;
+                foreach (var (x, y) in slopes.Concat(shaft)) Game.tile[x, y] = solid;
                 HttpServerSystem.Handler = (_, body) =>
                 {
                     var points = JsonNode.Parse(body)["name"].ToString() == "snow" ? slopes : shaft;
@@ -549,6 +550,10 @@ static class RuntimeTests
                 Check(cavity["route"]?["estimated_dig_tiles"]?.GetValue<int>() == 12
                     && cavity["route"]["nominal_dig_frames"].GetValue<int>() > 0,
                     "a priced passage to an open cavern was silently dropped after the ninth dig");
+                foreach (var (x, y) in sides) Game.tile[x, y] = solid;
+                var wide = await Call("early_descent", new JsonObject { ["biome"] = "jungle" });
+                Check(wide["route"]?["estimated_dig_tiles"]?.GetValue<int>() == 24,
+                    "a two-column descent through solid terrain was costed as a one-column shaft");
                 foreach (var (x, y) in shaft) Game.tile[x, y] = solid;
                 DigTable.TestFrames = (x, y) => x == 90 && y == 50 ? DigTable.Unmineable : 1;
                 var impenetrable = await Call("early_descent", new JsonObject { ["biome"] = "jungle" });
