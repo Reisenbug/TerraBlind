@@ -6120,6 +6120,7 @@ public static partial class AgentTools
                 var waypoints = new JsonArray();
                 var spine = new List<(int x, int y)>();
                 bool reached = false;
+                bool reachesCavity = false;
                 int index = 0;
                 for (; index < line.Count; index++)
                 {
@@ -6143,10 +6144,9 @@ public static partial class AgentTools
                         dig.Add((x, bodyY));
                         digOrder.Add((x, bodyY));
                     }
-                    if (reason != null || dig.Count > 8)
+                    if (reason != null)
                     {
-                        if (!reached) reason ??= "surface_excavation";
-                        else
+                        if (reached)
                         {
                             reason = null;
                             for (int i = beforeDig; i < digOrder.Count; i++) dig.Remove(digOrder[i]);
@@ -6154,11 +6154,14 @@ public static partial class AgentTools
                         break;
                     }
                     spine.Add((x, arrivalY));
+                    if (dig.Count > 0 && !BlocksBody(x, arrivalY) && !BlocksBody(x, arrivalY - 1) && !BlocksBody(x, arrivalY - 2))
+                        reachesCavity = true;
                     reached |= y >= targetDepth;
                     if (index % 20 == 0 || y >= surveyDepth)
                         waypoints.Add(new JsonObject { ["x"] = x, ["y"] = arrivalY, ["junction"] = index });
                     if (y >= surveyDepth) break;
                 }
+                if (dig.Count > 0 && !reachesCavity) reason ??= "surface_excavation";
                 if (!reached) reason ??= "short_descent";
                 if (spine.Count > 0 && Int(waypoints[^1].AsObject(), "junction") < spine.Count - 1)
                     waypoints.Add(new JsonObject { ["x"] = spine[^1].x, ["y"] = spine[^1].y, ["junction"] = spine.Count - 1 });
