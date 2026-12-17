@@ -5259,6 +5259,8 @@ public sealed class ControlTrial : ModSystem
     }
 
     readonly string rehearsal = Environment.GetEnvironmentVariable("TB_REHEARSAL");
+    readonly string secondOrder = Environment.GetEnvironmentVariable("TB_SECOND_ORDER");
+    Player secondCompanion;
     Player rehearsalHuman;
     long lastTick;
     readonly List<double> intervals = new();
@@ -5295,6 +5297,17 @@ public sealed class ControlTrial : ModSystem
             Position(rehearsalHuman, "TB_HUMAN_FEET");
             Position(HostedBot.Player, "TB_BOT_FEET");
             HostedBot.ToggleView();
+            if (!string.IsNullOrWhiteSpace(secondOrder))
+            {
+                var first = HostedBot.Player;
+                Check(HostedBot.Create(), "failed to add second companion");
+                secondCompanion = Main.player.Single(p => p.active && p != first && p != rehearsalHuman && p.whoAmI < Main.maxPlayers);
+                var settingsType = typeof(AgentPanel).Assembly.GetType("TerraBlind.BotSettings");
+                var get = settingsType.GetMethod("For", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+                foreach (var (actor, variable) in new[] { (first, "TB_FIRST_PERSONA"), (secondCompanion, "TB_SECOND_PERSONA") })
+                    if (Environment.GetEnvironmentVariable(variable) is string persona)
+                        settingsType.GetProperty("Persona").SetValue(get.Invoke(null, new object[] { actor }), persona);
+            }
             int slot = 3;
             foreach (var entry in (Environment.GetEnvironmentVariable("TB_SUPPLIES") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries))
             {
@@ -5303,6 +5316,8 @@ public sealed class ControlTrial : ModSystem
             }
         }
         if (HostedBot.Player is not { } bot) return;
+        if (secondCompanion != null && !secondCompanion.dead && !secondCompanion.HasBuff(BuffID.Shine))
+            secondCompanion.AddBuff(BuffID.Shine, 36000, quiet: true);
         if (!bot.dead && !bot.HasBuff(BuffID.Shine)) bot.AddBuff(BuffID.Shine, 36000, quiet: true);
         var now = System.Diagnostics.Stopwatch.GetTimestamp();
         if (lastTick != 0) intervals.Add(System.Diagnostics.Stopwatch.GetElapsedTime(lastTick, now).TotalMilliseconds);
@@ -5310,6 +5325,8 @@ public sealed class ControlTrial : ModSystem
         if (frames % 30 != 0) return;
         string file = Path.Combine(Main.SavePath, "request.txt");
         string order = frames == 90 ? rehearsal : File.Exists(file) ? File.ReadAllText(file).Trim() : null;
+        if (frames == 90 && secondCompanion != null)
+            new AgentChatCommand().Action(null, "/tb " + secondOrder, new[] { "#" + secondCompanion.whoAmI, secondOrder });
         if (order != null)
         {
             if (frames != 90) File.Delete(file);
@@ -5322,6 +5339,9 @@ public sealed class ControlTrial : ModSystem
         {
             var inventory = string.Join(",", bot.inventory.Where(i => !i.IsAir).Select(i => i.Name + "=" + i.stack));
             var human = rehearsalHuman;
+            if (secondCompanion is { } other)
+                Console.WriteLine($"REHEARSAL_SECOND frame={frames} slot={other.whoAmI} pos={other.Center / 16} hp={other.statLife} shine={other.HasBuff(BuffID.Shine)} items=" +
+                    string.Join(",", other.inventory.Where(i => !i.IsAir).Select(i => i.Name + "=" + i.stack)));
             if (human != null)
                 Console.WriteLine($"REHEARSAL_HUMAN frame={frames} pos={human.Center / 16} items=" +
                     string.Join(",", human.inventory.Where(i => !i.IsAir).Select(i => i.Name + "=" + i.stack)));
