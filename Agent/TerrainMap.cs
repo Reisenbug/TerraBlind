@@ -181,6 +181,19 @@ public static class TerrainMap
         var rows = new JsonArray();
         var row = new StringBuilder(width);
         var objects = new Dictionary<int, char>();
+        var actors = new JsonArray();
+        var area = new Rectangle(left * 16, top * 16, width * 16, height * 16);
+        void AddActor(string kind, Entity actor)
+        {
+            var box = actor.Hitbox;
+            if (!area.Intersects(box)) return;
+            actors.Add(new JsonObject { ["kind"] = kind, ["id"] = actor.whoAmI,
+                ["left"] = box.Left / 16, ["top"] = box.Top / 16,
+                ["right"] = (box.Right - 1) / 16, ["bottom"] = (box.Bottom - 1) / 16 });
+        }
+        foreach (var p in Main.ActivePlayers)
+            if (!p.dead && !p.ghost) AddActor(p == player ? "self" : "player", p);
+        foreach (var npc in Main.ActiveNPCs) AddActor("npc", npc);
         var legend = new JsonObject { ["."] = "open", ["#"] = "solid", ["_"] = "half block",
             ["1–4"] = "Terraria slope values", ["="] = "platform", ["F"] = "falling block", ["!"] = "trap or contact hazard",
             ["~"] = "water", ["H"] = "honey", ["L"] = "lava", ["S"] = "shimmer" };
@@ -218,7 +231,7 @@ public static class TerrainMap
             ["bounds"] = new JsonObject { ["x"] = left, ["y"] = top, ["width"] = width, ["height"] = height },
             ["player"] = new JsonObject { ["x"] = player.Center.X / 16, ["y"] = player.Center.Y / 16,
                 ["width_tiles"] = player.width / 16f, ["height_tiles"] = player.height / 16f },
-            ["rows"] = rows, ["legend"] = legend,
+            ["rows"] = rows, ["legend"] = legend, ["solid_placement_blockers_inclusive_tiles"] = actors,
             ["detail"] = "rows[dy][dx] at (bounds.x+dx,bounds.y+dy). Lowercase and ? are passable but occupied for placement. Read this grid's legend. Inspect exact cells before editing." };
     }
 }

@@ -390,9 +390,11 @@ namespace TerraBlind
 				return Main.LocalPlayer.TileReplacementEnabled && Main.LocalPlayer.GetBestPickaxe() != null
 					&& WorldGen.WouldTileReplacementWork((ushort)type, x, y) && WorldGen.IsTileReplacable(x, y)
 					? null : "occupied";
-			if (!platform) return null;
-			if (!target.HasTile && Main.tileSolid[type] && !Collision.EmptyTile(x, y, ignoreTiles: true))
+			if (!target.HasTile && Main.tileSolid[type]
+				&& (platform || !Main.LocalPlayer.Hitbox.Intersects(new Rectangle(x * 16, y * 16, 16, 16)))
+				&& !Collision.EmptyTile(x, y, ignoreTiles: true))
 				return "actor_overlap";
+			if (!platform) return null;
 			if (target.HasTile || MazeWand.PlatformAnchor(x, y)) return null;
 			return "no_anchor";
 		}
