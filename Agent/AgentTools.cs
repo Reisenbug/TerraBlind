@@ -5527,6 +5527,7 @@ public static partial class AgentTools
                     int crafted = CraftCoordinator.Craft(type, amount);
                     if (crafted > 0) WorldFramesRequired = Math.Max(WorldFramesRequired, 2);
                     return new JsonObject { ["ok"] = crafted >= amount, ["crafted"] = crafted, ["wanted"] = amount,
+                        ["item_type"] = type, ["name"] = Terraria.Lang.GetItemNameValue(type),
                         ["cursor_remainder"] = CraftCoordinator.LastOverflow, ["stop"] = CraftCoordinator.LastStop,
                         ["error"] = crafted >= amount ? null : crafted > 0 ? "partial" : CraftCoordinator.LastStop };
                 }, token);
