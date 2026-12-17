@@ -343,6 +343,11 @@ public sealed class ControlTrial : ModSystem
     public override void PostUpdateEverything()
     {
         if (!enabled || finished) return;
+        if (rehearsal != null)
+        {
+            if (!Main.gameMenu && Main.LocalPlayer.active) Rehearse();
+            return;
+        }
         sampleLearnedMotion?.Invoke();
         if (explorationObjective == null)
         {
@@ -5250,6 +5255,60 @@ public sealed class ControlTrial : ModSystem
                 Terraria.Localization.LanguageManager.Instance.SetLanguage(previousCulture);
                 return true;
             });
+        }
+    }
+
+    readonly string rehearsal = Environment.GetEnvironmentVariable("TB_REHEARSAL");
+    long lastTick;
+    readonly List<double> intervals = new();
+
+    void Rehearse()
+    {
+        Main.autoPause = false;
+        frames++;
+        if (frames == 1)
+        {
+            Config.I.AgentEnabled = Config.I.AgentUseCodex = true;
+            Config.I.AiClient = Config.I.AgentFreezeWhileThinking = false;
+            Lighting.Mode = Terraria.Graphics.Light.LightMode.Retro;
+            Main.FrameSkipMode = Terraria.Enums.FrameSkipMode.On;
+            Main.musicVolume = 0;
+            PathVisSystem.Enabled = PathVisSystem.ShowPlanner = true;
+            Main.LocalPlayer.AddBuff(BuffID.Shine, 36000, quiet: true);
+        }
+        if (frames == 60)
+        {
+            Check(HostedBot.Create(), "failed to create companion");
+            HostedBot.ToggleView();
+            int slot = 3;
+            foreach (var entry in (Environment.GetEnvironmentVariable("TB_SUPPLIES") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var parts = entry.Split('=');
+                HostedBot.Player.inventory[slot++] = new Item(ItemID.Search.GetId(parts[0]), int.Parse(parts[1]));
+            }
+        }
+        if (HostedBot.Player is not { } bot) return;
+        if (!bot.dead && !bot.HasBuff(BuffID.Shine)) bot.AddBuff(BuffID.Shine, 36000, quiet: true);
+        var now = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (lastTick != 0) intervals.Add(System.Diagnostics.Stopwatch.GetElapsedTime(lastTick, now).TotalMilliseconds);
+        lastTick = now;
+        if (frames % 30 != 0) return;
+        string file = Path.Combine(Main.SavePath, "request.txt");
+        string order = frames == 90 ? rehearsal : File.Exists(file) ? File.ReadAllText(file).Trim() : null;
+        if (order != null)
+        {
+            if (frames != 90) File.Delete(file);
+            Console.WriteLine($"REHEARSAL_ORDER frame={frames} text={order}");
+            if (order == "exit") { finished = true; Main.instance.Exit(); return; }
+            if (order == "snapshot") capturePanel = "game-" + frames;
+            else new AgentChatCommand().Action(null, "/tb " + order, new[] { "#" + bot.whoAmI, order });
+        }
+        if (frames % 300 == 0 || frames == 90 || bot.dead)
+        {
+            var inventory = string.Join(",", bot.inventory.Where(i => !i.IsAir).Select(i => i.Name + "=" + i.stack));
+            Console.WriteLine($"REHEARSAL frame={frames} pos={bot.Center / 16} hp={bot.statLife}/{bot.statLifeMax2} status={NativeAgent.Status} shine={bot.HasBuff(BuffID.Shine)} prediction={PathVisSystem.ShowPlanner} light={Lighting.Mode} skip={Main.FrameSkipMode} max_ms={intervals.DefaultIfEmpty().Max():F1} over33={intervals.Count(t => t > 33)} items={inventory}");
+            intervals.Clear();
+            if (bot.dead || frames > 60 * 900) { finished = true; Main.instance.Exit(); }
         }
     }
 

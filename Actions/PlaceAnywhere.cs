@@ -18,6 +18,7 @@ namespace TerraBlind
 		    public Ph _ph = Ph.Idle;
 		    public string _item = "";
 		    public int _targetType;
+		    public int TargetWall;
 		    public bool _awaitingFurniture;
 		    public int _tx;
 		    public int _ty;
@@ -98,8 +99,9 @@ namespace TerraBlind
 			{ why = $"背包里没有{itemName}"; Outcome = "no_item"; Reason = why;
 			  DiagLog.Write($"[placeany] NO_ITEM {itemName}"); return false; }
 			BotState._targetType = p.inventory[slot].createTile;
+			BotState.TargetWall = p.inventory[slot].createWall;
 			if (TargetPlaced()) { Outcome = "done"; _ph = Ph.Done; return true; }
-			if (PlaceSpot.Blocks(tx, ty) && !IsMultiCell(out _))
+			if (!PlacingWall && PlaceSpot.Blocks(tx, ty) && !IsMultiCell(out _))
 			{ why = $"occupied ({tx},{ty})"; Fail(why); return false; }
 			if (Predicates.IsLava(tx, ty))
 			{ why = $"({tx},{ty})是岩浆,不能放置"; Outcome = "stuck"; Reason = why;
@@ -139,8 +141,16 @@ namespace TerraBlind
 
 		// 锚点【跟着料走】:平台是 3x3 含斜角认墙,方块是四邻认墙。
 		// 绝不另写第三份(写过一次 3x3 的,7 格全判反)
+		static bool PlacingWall => BotState._targetType < 0 && BotState.TargetWall > 0;
+
 		static bool HasAnchor(int x, int y)
-			=> PlacingPlatform() ? MazeWand.PlatformAnchor(x, y) : MazeWand.BlockAnchor(x, y);
+		{
+			if (!PlacingWall) return PlacingPlatform() ? MazeWand.PlatformAnchor(x, y) : MazeWand.BlockAnchor(x, y);
+			if (!WorldGen.InWorld(x, y, 1)) return false;
+			return Main.tile[x, y].HasTile || MazeWand.BlockAnchor(x, y)
+				|| Main.tile[x - 1, y].WallType > 0 || Main.tile[x + 1, y].WallType > 0
+				|| Main.tile[x, y - 1].WallType > 0 || Main.tile[x, y + 1].WallType > 0;
+		}
 
 		// 平台虽有 1x1 TileObjectData,仍走接锚点链的流程。
 		static bool IsMultiCell(out int itemId)
@@ -164,11 +174,11 @@ namespace TerraBlind
 		}
 
 		static bool TargetPlaced()
-			=> Predicates.InBounds(_tx, _ty) && Main.tile[_tx, _ty].HasTile
-			   && Main.tile[_tx, _ty].TileType == BotState._targetType;
+			=> Predicates.InBounds(_tx, _ty) && (PlacingWall ? Main.tile[_tx, _ty].WallType == BotState.TargetWall
+			   : Main.tile[_tx, _ty].HasTile && Main.tile[_tx, _ty].TileType == BotState._targetType);
 
 		static bool Free(int x, int y)
-			=> !PlaceSpot.Blocks(x, y)
+			=> Predicates.InBounds(x, y) && (PlacingWall ? Main.tile[x, y].WallType == 0 : !PlaceSpot.Blocks(x, y))
 			   && !Predicates.IsLava(x, y)
 			   && !_bad.Contains((x, y));
 
@@ -222,8 +232,7 @@ namespace TerraBlind
 				{
 					var n = (cx + dx, cy + dy);
 					if (seen.Contains(n) || !Free(n.Item1, n.Item2)) continue;
-					if (InBodyCell(n.Item1, n.Item2)) continue;
-					if (SealsPlayer(n.Item1, n.Item2)) continue;
+					if (!PlacingWall && (InBodyCell(n.Item1, n.Item2) || SealsPlayer(n.Item1, n.Item2))) continue;
 					seen.Add(n); prev[n] = (cx, cy); q.Enqueue(n);
 				}
 			}
@@ -235,7 +244,7 @@ namespace TerraBlind
 
 		// 判据只有这一份:StepAside 和 Tick 用同一个,不然一边以为让开了一边还在等。
 		// 【走 vanilla 的矩形相交】,不拿 OriginCy±2 近似。半砖上身子跨 4 行,近似会判错
-		static bool InBody(Player p, int x, int y) => Predicates.BodyOverlaps(p, x, y);
+		static bool InBody(Player p, int x, int y) => !PlacingWall && Predicates.BodyOverlaps(p, x, y);
 
 		// 够得着又不压住目标的最近落脚列。伸手 tileRangeX=5,身子占 1~2 列,
 		// 所以离目标 2~4 列的地方两个条件都能满足。朝它走,而不是朝目标走。
@@ -454,7 +463,7 @@ namespace TerraBlind
 					return;
 				}
 			}
-			if (PlaceSpot.Blocks(x, y))
+			if (PlacingWall ? Main.tile[x, y].WallType == BotState.TargetWall : PlaceSpot.Blocks(x, y))
 			{
 				if (x == _tx && y == _ty) { Fail($"occupied ({x},{y})"); return; }
 				_idx++; _cellFrames = 0; return;

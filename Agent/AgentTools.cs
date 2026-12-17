@@ -7916,6 +7916,7 @@ public static partial class AgentTools
             {
                 placement["world"] = payload["world"]?.DeepClone();
                 placement["expected_tile"] = result["cells"]?.AsArray().FirstOrDefault()?["type"]?.DeepClone();
+                placement["expected_wall"] = result["cells"]?.AsArray().FirstOrDefault()?["wall_type"]?.DeepClone();
             }
             if (Text(result, "error") == "placement_no_progress")
                 await NativeAgent.OnMain(() => { StopInputs(preserveAttack: Actions.HasAttack); return true; }, token);

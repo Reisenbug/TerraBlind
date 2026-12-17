@@ -24,6 +24,7 @@ namespace TerraBlind
 		    public bool _snapped;
 		    public int _watchType = -1;
 		    public int _placeType = -1;
+		    public bool PlacingWall;
 		    public int _swings;
 		    public int _prevAnim;
 		    public bool _preHadTile;
@@ -174,7 +175,7 @@ namespace TerraBlind
 			if (_placeType >= 0)
 			{
 				var pt = Main.tile[req.TargetWx, req.TargetWy];
-				if (pt.HasTile && pt.TileType == _placeType)
+				if (BotState.PlacingWall ? pt.WallType == _placeType : pt.HasTile && pt.TileType == _placeType)
 				{ Outcome = "placed"; _active = null; return; }
 			}
 
@@ -255,17 +256,18 @@ namespace TerraBlind
 						if (st.HasTile) _watchType = st.TileType;   // watch this tile for removal (chop/mine done)
 					}
 					// 放置不吸附:给的坐标就是要填的那格。登记期望出现的 tile,放置才有可观测结果
-					if (_watchType < 0 && it.createTile >= 0)
+					if (_watchType < 0 && (it.createTile >= 0 || it.createWall > 0))
 					{
 						if (!WorldGen.InWorld(req.TargetWx, req.TargetWy, 1))
 						{ Outcome = "no_swing"; Reason = "out_of_bounds"; _active = null; return; }
-						_placeType = it.createTile;
+						BotState.PlacingWall = it.createTile < 0;
+						_placeType = BotState.PlacingWall ? it.createWall : it.createTile;
 						SnappedWx = req.TargetWx; SnappedWy = req.TargetWy;
 						// 只有【同类型】才算已经放过了:草和藤蔓那格照样放得进去,不挥等于白白少放一次
 						var pre = Main.tile[req.TargetWx, req.TargetWy];
-						if (pre.HasTile && pre.TileType == _placeType)
+						if (BotState.PlacingWall ? pre.WallType == _placeType : pre.HasTile && pre.TileType == _placeType)
 						{
-							Outcome = "already_there"; Reason = pre.TileType.ToString();
+							Outcome = "already_there"; Reason = _placeType.ToString();
 							_active = null; return;
 						}
 						_preHadTile = pre.HasTile;
@@ -358,11 +360,11 @@ namespace TerraBlind
 			if (!InBounds(x, y)) return "out_of_bounds";
 			var it = p.inventory[req.Slot];
 			if (it == null || it.IsAir) return "empty_hand";
-			if (it.createTile != _placeType) return "wrong_item";
+			if ((BotState.PlacingWall ? it.createWall : it.createTile) != _placeType) return "wrong_item";
 			if (it.stack <= 0) return "out_of_stock";
 			if (!Reach.CanPlace(p, x, y, it)) return "out_of_reach";
 			var t = Main.tile[x, y];
-			if (t.HasTile) return "occupied";
+			if (BotState.PlacingWall ? t.WallType > 0 : t.HasTile) return "occupied";
 			// 挥了、格子空、够得着、东西对、有货,却没出现。原版自己拒的。如实报,附个不具约束力的提示
 			return HasAnchor(x, y) ? "rejected" : "rejected_no_anchor_hint";
 		}

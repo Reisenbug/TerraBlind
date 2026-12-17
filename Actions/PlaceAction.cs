@@ -32,6 +32,7 @@ namespace TerraBlind
 		    public int _slot = -1;
 		    public int ItemType;
 		    public int TileType;
+		    public int WallType;
 		    public string _itemName = "";
 		    public bool _running;
 		    public readonly List<Res> _cells = new();
@@ -191,6 +192,7 @@ namespace TerraBlind
 
 			BotState.ItemType = p.inventory[_slot].type;
 			BotState.TileType = p.inventory[_slot].createTile;
+			BotState.WallType = p.inventory[_slot].createWall;
 			int ox = absolute ? 0 : ActExecutor.OriginCx(p);
 			int oy = absolute ? 0 : ActExecutor.OriginCy(p);
 			_queue.Clear();
@@ -216,17 +218,25 @@ namespace TerraBlind
 			ItemUseCoordinator.Stop();
 		}
 
+		private static bool IsWall => BotState.TileType < 0 && BotState.WallType > 0;
+
+		private static int ActualType(int x, int y)
+		{
+			if (!InBounds(x, y)) return -1;
+			var t = Main.tile[x, y];
+			return IsWall ? t.WallType : t.HasTile ? t.TileType : -1;
+		}
+
 		private static void BeginCell()
 		{
 			var c = _queue[_qi];
 			// Only skip when the cell ALREADY holds the very tile this item makes, that is genuinely nothing to do.
 			// Anything else in the cell (grass, vines, decorations) does not stop a placement, and refusing to swing
 			// at it would skip a placement the game allows. Swing, then let the map say what happened.
-			int wantTile = BotState.TileType;
-			if (InBounds(c.Wx, c.Wy) && Main.tile[c.Wx, c.Wy].HasTile
-				&& wantTile >= 0 && Main.tile[c.Wx, c.Wy].TileType == wantTile)
+			int wanted = IsWall ? BotState.WallType : BotState.TileType;
+			if (wanted >= 0 && ActualType(c.Wx, c.Wy) == wanted)
 			{
-				Record(c.Wx, c.Wy, "already_there", Main.tile[c.Wx, c.Wy].TileType);
+				Record(c.Wx, c.Wy, "already_there", wanted);
 				_alreadyCount++;
 				NextCell();
 				return;
@@ -263,7 +273,7 @@ namespace TerraBlind
 		// mistaken for success at a glance.
 		private static void Finish()
 		{
-			Outcome = _placedCount == _queue.Count ? "done" : "partial";
+			Outcome = _placedCount + _alreadyCount == _queue.Count ? "done" : "partial";
 			_running = false;
 		}
 
@@ -279,12 +289,12 @@ namespace TerraBlind
 			string o = ItemUseCoordinator.Outcome;
 			if (o == "placed")
 			{
-				Record(c.Wx, c.Wy, "placed", InBounds(c.Wx, c.Wy) ? Main.tile[c.Wx, c.Wy].TileType : -1);
+				Record(c.Wx, c.Wy, "placed", ActualType(c.Wx, c.Wy));
 				_placedCount++; NextCell(); return;
 			}
 			if (o == "already_there")
 			{
-				Record(c.Wx, c.Wy, "already_there", InBounds(c.Wx, c.Wy) ? Main.tile[c.Wx, c.Wy].TileType : -1);
+				Record(c.Wx, c.Wy, "already_there", ActualType(c.Wx, c.Wy));
 				_alreadyCount++; NextCell(); return;
 			}
 
@@ -320,7 +330,7 @@ namespace TerraBlind
 				if (i > 0) sb.Append(',');
 				sb.Append("{\"at\":[").Append(_cells[i].Wx).Append(',').Append(_cells[i].Wy)
 				  .Append("],\"result\":\"").Append(JsonEsc(_cells[i].What)).Append('"');
-				if (_cells[i].Type >= 0) sb.Append(",\"type\":").Append(_cells[i].Type);
+				if (_cells[i].Type >= 0) sb.Append(IsWall ? ",\"wall_type\":" : ",\"type\":").Append(_cells[i].Type);
 				sb.Append('}');
 			}
 			sb.Append(']');
