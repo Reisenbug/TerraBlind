@@ -395,6 +395,7 @@ public sealed class GameGather : IGatherWorld
 
     static bool CanMineFrom(Player p, Item pick, (int x, int y) stand, int x, int y, bool current)
     {
+        if (!current && AgentTools.NeedsDesertPermission(stand.x, stand.y)) return false;
         float px = current ? p.position.X : stand.x * 16 + 8 - p.width / 2f;
         float py = current ? p.position.Y : (stand.y + 1) * 16 - p.height;
         float tolerance = current ? 0 : 8;

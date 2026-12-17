@@ -6767,8 +6767,11 @@ public static partial class AgentTools
         }
     }
 
+    internal static bool NeedsDesertPermission(int x, int y) =>
+        !Main.hardMode && y >= Main.worldSurface && TerrainInspection.UndergroundDesertWall(x, y);
+
     internal static async Task<JsonObject> Navigate(JsonObject args, CancellationToken token, int seconds = 0,
-        Func<JsonObject> interruption = null, bool openTreasureRoute = false, bool dryField = false,
+        Func<JsonObject> interruption = null, bool openTreasureRoute = false, bool useTaskArrival = false, bool dryField = false,
         Dictionary<(int, int), int> surveyField = null)
     {
         string owner = ActionTasks.NodeContext.Value;
@@ -6783,8 +6786,7 @@ public static partial class AgentTools
             if (followTeammate && FollowTarget() == null) return new JsonObject { ["error"] = "teammate_trail_unavailable" };
             var denied = Control.CheckAt(ControlBehavior.Navigation, x, y);
             if (denied != null) return denied;
-            if (!Bool(args, "allow_underground_desert") && !Main.hardMode && y >= Main.worldSurface
-                && TerrainInspection.UndergroundDesertWall(x, y))
+            if (!Bool(args, "allow_underground_desert") && NeedsDesertPermission(x, y))
                 return new JsonObject { ["error"] = "early_underground_desert_destination", ["x"] = x, ["y"] = y,
                     ["recovery"] = "Choose a target through an observed forest, snow, or jungle descent, or allow the underground desert if required by the task." };
             var player = Main.LocalPlayer;
@@ -6887,7 +6889,7 @@ public static partial class AgentTools
             if (!starting && Math.Max(Math.Abs(x - gx), Math.Abs(y - gy)) < 4
                 && (!CanReach(player) || Reach.CanInteract(player, x, y))) return true;
             if (Control.CheckAt(ControlBehavior.Navigation, x, y) != null
-                || !Bool(args, "allow_underground_desert") && !Main.hardMode && y >= Main.worldSurface && TerrainInspection.UndergroundDesertWall(x, y)
+                || !Bool(args, "allow_underground_desert") && NeedsDesertPermission(x, y)
                 || !Bool(args, "allow_dense_falling_terrain") && Math.Max(Math.Abs(x - ActExecutor.OriginCx(player)), Math.Abs(y - ActExecutor.OriginCy(player))) > 8
                     && TerrainInspection.DestinationSandRisk(x, y) is { } risk && Bool(risk, "dense_falling_terrain"))
                 return true;
