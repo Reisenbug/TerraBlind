@@ -431,7 +431,11 @@
           },
           "slot": {
             "type": "integer",
-            "description": "物品栏槽位号(0-based)"
+            "description": "使用会把背包物品移入快捷栏。重复使用同类消耗品取上次回执的next_slot或重新查库存，勿沿用旧槽号。"
+          },
+          "expected_type": {
+            "type": "integer",
+            "description": "使用前核对当前槽中的物品类型，防止背包整理后误用。"
           },
           "target_shape": {
             "type": "string",

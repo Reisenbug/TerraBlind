@@ -5287,6 +5287,9 @@ public static partial class AgentTools
                     int slot = Int(args, "slot", -1);
                     if (slot < 0 || slot >= player.inventory.Length) return null;
                     var item = player.inventory[slot];
+                    if (item.IsAir || args["expected_type"] != null && Int(args, "expected_type") != item.type)
+                        return new JsonObject { ["error"] = item.IsAir ? "empty_slot" : "stale_inventory",
+                            ["slot"] = slot, ["actual_type"] = item.type, ["verified"] = false };
                     return new JsonObject { ["type"] = item.type, ["consumable"] = item.consumable, ["heal_life"] = item.healLife,
                         ["started_tick"] = (ulong)Main.GameUpdateCount,
                         ["hammer"] = item.hammer > 0 && item.pick == 0,
@@ -5296,6 +5299,7 @@ public static partial class AgentTools
                         ["collect_tool"] = item.pick > 0 || item.axe > 0 || item.hammer > 0,
                         ["count"] = player.inventory.Where(i => i.type == item.type).Sum(i => i.stack) };
                 }, token);
+                if (usedItem?["error"] != null) { result = usedItem; break; }
                 if (!AllowTaskRecall && usedItem?["type"]?.GetValue<int>() is int usedType && IsRecallItem(usedType))
                     return "{\"error\":\"recall_forbidden_by_task\"}";
                 if (shapeHalf && (usedItem?["hammer"]?.GetValue<bool>() != true
@@ -5346,7 +5350,12 @@ public static partial class AgentTools
                         await NativeAgent.OnMain(() =>
                         {
                             var player = Main.LocalPlayer;
-                            int remaining = player.inventory.Where(i => i.type == usedItem["type"].GetValue<int>()).Sum(i => i.stack);
+                            int itemType = usedItem["type"].GetValue<int>();
+                            int remaining = player.inventory.Where(i => i.type == itemType).Sum(i => i.stack);
+                            int nextSlot = Array.FindIndex(player.inventory, 0, Math.Min(50, player.inventory.Length),
+                                i => !i.IsAir && i.type == itemType);
+                            receipt["item_type"] = itemType;
+                            if (nextSlot >= 0) receipt["next_slot"] = nextSlot;
                             int consumed = usedItem["count"].GetValue<int>() - remaining;
                             receipt["consumed"] = Math.Max(0, consumed); receipt["verified"] = consumed > 0;
                             if (consumed > 0) receipt["outcome"] = "consumed";
