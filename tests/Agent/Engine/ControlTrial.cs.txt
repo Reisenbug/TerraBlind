@@ -5259,6 +5259,7 @@ public sealed class ControlTrial : ModSystem
     }
 
     readonly string rehearsal = Environment.GetEnvironmentVariable("TB_REHEARSAL");
+    Player rehearsalHuman;
     long lastTick;
     readonly List<double> intervals = new();
 
@@ -5280,6 +5281,7 @@ public sealed class ControlTrial : ModSystem
         }
         if (frames == 60)
         {
+            rehearsalHuman = Main.LocalPlayer;
             Check(HostedBot.Create(), "failed to create companion");
             HostedBot.ToggleView();
             int slot = 3;
@@ -5308,7 +5310,7 @@ public sealed class ControlTrial : ModSystem
         if (frames % 300 == 0 || frames == 90 || bot.dead)
         {
             var inventory = string.Join(",", bot.inventory.Where(i => !i.IsAir).Select(i => i.Name + "=" + i.stack));
-            var human = Main.player.FirstOrDefault(p => p.active && !HostedBot.IsHosted(p));
+            var human = rehearsalHuman;
             if (human != null)
                 Console.WriteLine($"REHEARSAL_HUMAN frame={frames} pos={human.Center / 16} items=" +
                     string.Join(",", human.inventory.Where(i => !i.IsAir).Select(i => i.Name + "=" + i.stack)));
