@@ -6082,6 +6082,7 @@ public static partial class AgentTools
                 }
                 var entrance = line[0];
                 int ex = entrance[0].GetValue<int>(), ey = entrance[1].GetValue<int>();
+                if (!entrances.Add((ex, ey))) continue;
                 var join = route["resume"]?["local_join"] as JsonObject;
                 if (underground)
                 {
