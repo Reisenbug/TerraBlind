@@ -5312,10 +5312,14 @@ public sealed class ControlTrial : ModSystem
             foreach (var entry in (Environment.GetEnvironmentVariable("TB_SUPPLIES") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries))
             {
                 var parts = entry.Split('=');
-                HostedBot.Player.inventory[slot++] = new Item(ItemID.Search.GetId(parts[0]), int.Parse(parts[1]));
+                int type = parts[0].Contains('/') ? ModContent.Find<ModItem>(parts[0]).Type : ItemID.Search.GetId(parts[0]);
+                HostedBot.Player.inventory[slot++] = new Item(type, int.Parse(parts[1]));
             }
         }
         if (HostedBot.Player is not { } bot) return;
+        if (frames % 60 == 0)
+            foreach (var npc in Main.ActiveNPCs)
+                if (npc.boss) Console.WriteLine($"REHEARSAL_BOSS frame={frames} id={npc.type} hp={npc.life}/{npc.lifeMax} pos={npc.Center / 16} bot={bot.Center / 16} item={bot.HeldItem.Name} animation={bot.itemAnimation}");
         if (secondCompanion != null && !secondCompanion.dead && !secondCompanion.HasBuff(BuffID.Shine))
             secondCompanion.AddBuff(BuffID.Shine, 36000, quiet: true);
         if (!bot.dead && !bot.HasBuff(BuffID.Shine)) bot.AddBuff(BuffID.Shine, 36000, quiet: true);
@@ -6475,8 +6479,18 @@ public sealed class ExplorationProgressProbe : ModSystem
 
 public sealed class ExplorationDamageProbe : GlobalNPC
 {
+    static readonly bool rehearsal = Environment.GetEnvironmentVariable("TB_REHEARSAL") != null;
+
+    public override void OnHitByItem(NPC npc, Player player, Item item, NPC.HitInfo hit, int damageDone)
+    {
+        if (rehearsal && player == HostedBot.Player)
+            Console.WriteLine($"REHEARSAL_HIT tick={Main.GameUpdateCount} npc={npc.type} item={item.type} damage={damageDone} hp={npc.life}");
+    }
+
     public override void OnHitByProjectile(NPC npc, Projectile projectile, NPC.HitInfo hit, int damageDone)
     {
+        if (rehearsal && projectile.owner == HostedBot.Player?.whoAmI)
+            Console.WriteLine($"REHEARSAL_HIT tick={Main.GameUpdateCount} npc={npc.type} projectile={projectile.type} damage={damageDone} hp={npc.life}");
         if (ExplorationProgressProbe.Enabled && npc.type is NPCID.WallofFlesh or NPCID.WallofFleshEye
             && projectile.type == ProjectileID.Dynamite && projectile.owner == Main.myPlayer)
             Console.WriteLine($"EXPLORATION_DYNAMITE tick={Main.GameUpdateCount} npc={npc.type} damage={damageDone} hp={npc.life}");
