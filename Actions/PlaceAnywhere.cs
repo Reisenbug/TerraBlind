@@ -19,6 +19,7 @@ namespace TerraBlind
 		    public string _item = "";
 		    public int _targetType;
 		    public int TargetWall;
+		    public int JumpedAt;
 		    public bool _awaitingFurniture;
 		    public int _tx;
 		    public int _ty;
@@ -90,6 +91,7 @@ namespace TerraBlind
 			_lastPx = int.MinValue; _blockedFrames = 0; _asideNav = false; _where = ""; _heartbeat = 0;
 			Outcome = "running"; Reason = "";
 			BotState._awaitingFurniture = false;
+			BotState.JumpedAt = -1;
 			_ph = Ph.Idle;
 			// 【先问有没有货,再谈放哪儿】。Build() 只做几何搜索,它不知道背包里有没有这件东西,
 			// 所以手上没料时报出来的是"接不到任何有锚的地方" -- 一句几何措辞,把调用方指向
@@ -250,8 +252,25 @@ namespace TerraBlind
 		// 所以离目标 2~4 列的地方两个条件都能满足。朝它走,而不是朝目标走。
 		static int ApproachCol(Player p, Item material, int x, int y)
 		{
-			var (c, _) = ApproachSpot(p, material, x, y);
-			return c < 0 ? ActExecutor.OriginCx(p) : c;
+			return ApproachSpot(p, material, x, y).col;
+		}
+
+		static bool ReachByJump(Player p, Item material, int x, int y)
+		{
+			if (p.gravDir != 1 || y >= p.position.Y / 16f ||
+				!Reach.CanPlace(p, x, (int)(p.Center.Y / 16f), material)) return false;
+			if (p.velocity.Y < 0)
+			{
+				p.controlJump = p.jump > 0;
+				return true;
+			}
+			if (BotState.JumpedAt == _idx) return false;
+			if (p.velocity.Y > 0) return true;
+			if (!p.releaseJump) { p.controlJump = false; return true; }
+			BotState.JumpedAt = _idx;
+			p.controlJump = true;
+			DiagLog.Write($"[placeany] 跳起放置({x},{y})");
+			return true;
 		}
 
 		// 【站哪儿才能放 (x,y)】:一格都不压住它而且够得着,找不到返回 (-1,-1) 让调用方交栈。
@@ -432,6 +451,7 @@ namespace TerraBlind
 				}
 				if (!Reach.CanPlace(p, _tx, _ty, material))
 				{
+					if (ReachByJump(p, material, _tx, _ty)) return;
 					if (Unstick.Handle("placeany-furn", new Blocker(BlockKind.OutOfReach, _tx, _ty, "放家具够不着")))
 					{ Mark("靠近家具位"); return; }
 					Fail($"够不着({_tx},{_ty})");
@@ -510,6 +530,7 @@ namespace TerraBlind
 			// 那时横向走一辈子也够不着。行差得多就当链失效,从人现在的位置重接一条。
 			if (!Reach.CanPlace(p, x, y, material))
 			{
+				if (ReachByJump(p, material, x, y)) return;
 				int cx = ActExecutor.OriginCx(p), cy = ActExecutor.OriginCy(p);
 				// 行差太大得先【改行】(pillar/平台梯),交栈。上方目标站位选 y+4:
 				// 再高目标进身体,再低放置尺子够不到(现场:桥起点悬空在头顶6行,这儿直接认输整趟 STUCK)
@@ -526,14 +547,14 @@ namespace TerraBlind
 				int dst = ApproachCol(p, material, x, y);
 				// 【没有落脚列 = 要造一个,不是再算一遍链】。悬空处这是死结:要放砖得先走近,
 				// 要走近得有地站,要有地得先放砖 -- 重算 9 次只会转回同一个结论。交栈让它造
-				if (dst == cx)
+				if (dst < 0)
 				{
 					DiagLog.Write($"[placeany] 够不着({x},{y}) 人({cx},{cy}) 周围{MaxAsideCols}列内没有落脚列,交栈造一个");
 					if (!Unstick.Handle("placeany", new Blocker(BlockKind.NoFooting, x, y + 1, "够不着又没有落脚列")))
 						Retry($"够不着({x},{y})但没有能站的落脚列,交栈也没辙");
 					return;
 				}
-				int dir = dst > cx ? 1 : -1;
+				int dir = dst * 16f + 8f > p.Center.X ? 1 : -1;
 				// 地形挡着就挖开,不然横向走一辈子也过不去(卡满 MaxCellFrames 才报错)
 				if (ClearWay.Forward(p, dir)) { Mark("挖挡路"); return; }
 				if (dir > 0) p.controlRight = true; else p.controlLeft = true;
