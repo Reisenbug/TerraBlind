@@ -3424,23 +3424,30 @@ namespace TerraBlind
 			bool dry = request["dry"]?.GetValue<bool>() == true;
 			bool prefetch = request["prefetch"]?.GetValue<bool>() == true;
 			string key = DescentKey(sig, miningTool) + ":" + cavernRequested + ":" + dry;
+			int? nearX = cavernRequested && request["nearby"]?.GetValue<bool>() == true
+				? request["origin"]?["x"]?.GetValue<int>() : null;
+			if (nearX != null && (nearX < 1 || nearX >= Main.maxTilesX - 1 || prefetch))
+				return new() { ["error"] = "invalid_nearby_descent" };
 			Task<DescentLine> job;
 			int worldVersion;
 			lock (_ddLock)
 			{
 				worldVersion = _ddWorldVersion;
-				if (!_mainDescentCache.TryGetValue(key, out job))
-					_mainDescentCache[key] = job = Task.Run(() =>
+				if (nearX != null || !_mainDescentCache.TryGetValue(key, out job))
+				{
+					job = Task.Run(() =>
 					{
 						string why = null;
 						var data = cavernRequested ? null : dry ? ComputeDescentRaw(sig, miningTool, out why, dry: true)
 							: ComputeDescent(sig, out why, miningTool);
 						bool shallow = cavernRequested || data == null && why is ("no_route" or "no_hell_sources");
-						if (shallow) data = ComputeDescentRaw(sig, miningTool, out why, shallow: true, dry: dry);
+						if (shallow) data = ComputeDescentRaw(sig, miningTool, out why, shallow: true, dry: dry, nearX: nearX);
 						if (data == null) return new DescentLine(0, null, shallow, why);
 						var points = MainDescentLine(data);
 						return points.Count > 0 ? new DescentLine(data.Cost, points, shallow) : new DescentLine(0, null, shallow, "no_route");
 					});
+					if (nearX == null) _mainDescentCache[key] = job;
+				}
 			}
 			if (prefetch && !job.IsCompleted) return new() { ["prefetch_status"] = "running" };
 			DescentLine cached;
@@ -3853,7 +3860,7 @@ namespace TerraBlind
 		}
 
 		static DescentData ComputeDescentRaw(ushort[] sigTypes, (int power, float swingFrames) miningTool,
-			out string failReason, bool shallow = false, bool dry = false)
+			out string failReason, bool shallow = false, bool dry = false, int? nearX = null)
 		{
 			failReason = "";
 			var want = new System.Collections.Generic.HashSet<ushort>(sigTypes);
@@ -3861,7 +3868,10 @@ namespace TerraBlind
 			// 窗口不能取 min/max 跨度:丛林和雪地中间只要有一格零星丛林草,跨度就把雪地整个吞进去,
 			// 然后按 H 挑就挑到雪地了。改成按列数签名格,取【最密的那一段连续列】=生物群系本体。
 			var colHit = new bool[Main.maxTilesX];
-			for (int x = 0; x < Main.maxTilesX; x += 2)
+			int radius = Math.Max(1, (int)Main.rockLayer - surfaceCap);
+			int startX = nearX is int center ? Math.Max(0, center - radius) & ~1 : 0;
+			int endX = nearX is int end ? Math.Min(Main.maxTilesX, end + radius + 1) : Main.maxTilesX;
+			for (int x = startX; x < endX; x += 2)
 				for (int y = 0; y < surfaceCap; y += 2)
 				{
 					var t = Main.tile[x, y];
@@ -3872,7 +3882,7 @@ namespace TerraBlind
 			const int gapMax = 60;
 			int sMinX = int.MaxValue, sMaxX = int.MinValue;
 			int curS = -1, curE = -1, curN = 0, bestN = 0;
-			for (int x = 0; x < Main.maxTilesX; x += 2)
+			for (int x = startX; x < endX; x += 2)
 			{
 				if (!colHit[x]) { if (curS >= 0 && x - curE > gapMax) { if (curN > bestN) { bestN = curN; sMinX = curS; sMaxX = curE; } curS = -1; curN = 0; } continue; }
 				if (curS < 0) { curS = x; curN = 0; }

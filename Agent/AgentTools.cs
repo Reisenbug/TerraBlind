@@ -6057,8 +6057,11 @@ public static partial class AgentTools
         var (origin, miningTool) = await NativeAgent.OnMain(() => (DescentOrigin(), MazeWand.ReadMiningTool()), token);
         int originX = Int(origin, "x"), originY = Int(origin, "y");
         bool underground = Bool(origin, "below_surface");
-        var routes = await Task.WhenAll(candidates.Select(async name => (name, route: await QueryDescent("/descent_main_route",
-            new JsonObject { ["name"] = name, ["limit"] = 512, ["cavern"] = true, ["origin"] = origin.DeepClone() }, token))));
+        var searches = candidates.Select(name => (name, nearby: false));
+        if (!underground) searches = searches.Concat(candidates.Select(name => (name, nearby: true)));
+        var routes = await Task.WhenAll(searches.Select(async search => (search.name, search.nearby,
+            route: await QueryDescent("/descent_main_route", new JsonObject { ["name"] = search.name,
+                ["nearby"] = search.nearby, ["limit"] = 512, ["cavern"] = true, ["origin"] = origin.DeepClone() }, token))));
         return await Task.Run(() =>
         {
             static bool BlocksBody(int x, int y)
@@ -6067,11 +6070,13 @@ public static partial class AgentTools
                 return tile.HasUnactuatedTile && Main.tileSolid[tile.TileType] && !Main.tileSolidTop[tile.TileType];
             }
             var findings = new List<JsonObject>();
-            foreach (var (name, route) in routes)
+            var entrances = new HashSet<(int, int)>();
+            foreach (var (name, nearby, route) in routes)
             {
                 token.ThrowIfCancellationRequested();
                 if (route["line"] is not JsonArray { Count: > 0 } line)
                 {
+                    if (nearby) continue;
                     findings.Add(new JsonObject { ["biome"] = name, ["reason"] = route["reason"]?.DeepClone() ?? route["error"]?.DeepClone() });
                     continue;
                 }
