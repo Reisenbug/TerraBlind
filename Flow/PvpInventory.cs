@@ -416,9 +416,11 @@ public static class PvpInventory
         };
     }
 
-    public static JsonObject Drop(JsonObject args) => Discard(args, false);
+    public static JsonObject Drop(JsonObject args) => Transfer(args, "drop");
 
-    public static JsonObject Trash(JsonObject args) => Discard(args, true);
+    public static JsonObject Trash(JsonObject args) => Transfer(args, "trash");
+
+    internal static JsonObject Give(JsonObject args) => Transfer(args, "give");
 
     public static JsonObject Open(JsonObject args)
     {
@@ -447,7 +449,7 @@ public static class PvpInventory
             ["consumed"] = consumed, ["item_before"] = before, ["item_after"] = ItemState(after) };
     }
 
-    static JsonObject Discard(JsonObject args, bool trash)
+    static JsonObject Transfer(JsonObject args, string operation)
     {
         var player = Main.LocalPlayer;
         int slot = args["slot"]?.GetValue<int>() ?? -1;
@@ -461,7 +463,26 @@ public static class PvpInventory
             || expected["prefix"]?.GetValue<int>() != item.prefix || expected["stack"]?.GetValue<int>() != item.stack)
             return new JsonObject { ["error"] = "stale_inventory", ["actual"] = ItemState(item) };
         if (item.IsAir || item.favorited) return new JsonObject { ["error"] = item.IsAir ? "empty_slot" : "favorited_item" };
-        if (trash)
+        if (operation == "give")
+        {
+            int count = args["count"]?.GetValue<int>() ?? 0;
+            if (count < 1 || count > item.stack) return new JsonObject { ["error"] = "invalid_quantity" };
+            var human = Main.player.FirstOrDefault(p => p != null && p.active && HostedBot.CanAssistHuman(player, p));
+            if (human == null) return new JsonObject { ["error"] = "no_friendly_human" };
+            if (!NativeAgent.WithinReach(player, human))
+                return new JsonObject { ["error"] = "recipient_out_of_reach", ["x"] = (int)(human.Center.X / 16), ["y"] = (int)(human.Bottom.Y / 16) - 1 };
+            int type = item.type, prefix = item.prefix;
+            int Received() => human.inventory.Take(50).Where(i => i.type == type && i.prefix == prefix).Sum(i => i.stack);
+            int previous = Received();
+            bool sent = NativeAgent.HandOver(player, human, slot, count);
+            int delivered = Received() - previous;
+            if (delivered > 0) PvpDuel.InventoryChanged();
+            bool ok = sent && delivered == count;
+            return new JsonObject { ["ok"] = ok, ["recipient"] = human.whoAmI, ["item_type"] = type,
+                ["delivered"] = delivered, ["after"] = ItemState(player.inventory[slot]),
+                ["error"] = ok ? null : "transfer_incomplete" };
+        }
+        if (operation == "trash")
         {
             var expectedTrash = args["expected_trash"];
             if (expectedTrash is not JsonObject || expectedTrash["type"]?.GetValue<int>() != player.trashItem.type

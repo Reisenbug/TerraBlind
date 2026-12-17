@@ -3388,7 +3388,7 @@ public static partial class AgentTools
         }
         bool external = name is "nav_to" or "mine" or "mine_vein" or "chop_wood" or "use_item"
             or "place_at" or "build_bridge" or "act" or "interact" or "loot_all" or "craft_into_inventory" or "inventory_swap" or "combat_reposition"
-            or "gather" or "collect_treasure" or "build_house" or "hell_run" or "equip_item" or "open_item" or "inventory_drop" or "inventory_trash" or "npc_chat"
+            or "gather" or "collect_treasure" or "build_house" or "hell_run" or "equip_item" or "open_item" or "inventory_give" or "inventory_drop" or "inventory_trash" or "npc_chat"
             or "slot_click" or "container_action" or "game_input" or "craft_recipe" or "mod_input" or "ui_click"
             or "pylon_use" or "reforge" or "fish" or "container_transfer" or "craft_to_slot" or "shop_buy" or "shop_sell" || name == "housing" && !readsHousing;
         bool action = external || name is "fight" or "fight_player";
@@ -4906,6 +4906,7 @@ public static partial class AgentTools
                 break;
             case "inventory_swap":
             case "open_item":
+            case "inventory_give":
             case "inventory_drop":
             case "inventory_trash":
                 var idleClock = Stopwatch.StartNew();
@@ -4915,6 +4916,7 @@ public static partial class AgentTools
                 result = await NativeAgent.OnMain(() => name switch
                 {
                     "open_item" => PvpInventory.Open(args),
+                    "inventory_give" => PvpInventory.Give(args),
                     "inventory_drop" => PvpInventory.Drop(args),
                     "inventory_trash" => PvpInventory.Trash(args),
                     _ => PvpInventory.Swap(args)
