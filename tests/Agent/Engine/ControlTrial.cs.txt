@@ -5283,6 +5283,17 @@ public sealed class ControlTrial : ModSystem
         {
             rehearsalHuman = Main.LocalPlayer;
             Check(HostedBot.Create(), "failed to create companion");
+            void Position(Player actor, string variable)
+            {
+                if (Environment.GetEnvironmentVariable(variable) is not string setting) return;
+                var xy = setting.Split(',');
+                var feet = new Vector2(float.Parse(xy[0], System.Globalization.CultureInfo.InvariantCulture), int.Parse(xy[1])) * 16;
+                actor.Teleport(feet - new Vector2(actor.width / 2f, actor.height));
+                actor.velocity = Vector2.Zero;
+                actor.fallStart = (int)(actor.position.Y / 16f);
+            }
+            Position(rehearsalHuman, "TB_HUMAN_FEET");
+            Position(HostedBot.Player, "TB_BOT_FEET");
             HostedBot.ToggleView();
             int slot = 3;
             foreach (var entry in (Environment.GetEnvironmentVariable("TB_SUPPLIES") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries))
