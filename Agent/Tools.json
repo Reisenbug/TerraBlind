@@ -768,7 +768,7 @@
     "type": "function",
     "function": {
       "name": "set_combat",
-      "description": "设置战斗许可及既有Boss控制器。auto_dodge/auto_attack修改持续生效的许可。按单个动作临时屏蔽行为可用control deny scope=action绑定真实动作句柄，动作结束后自动撤销。boss_control=true关闭背包及箱子界面，启用Jev Boss走位和自动攻击，false关闭；仍受许可、人工控制、PvP模式和Key是否可用约束。战前先暂停采集/移动，再启用。movement_reserve_scale设置靠墙余量比例：默认1对应水平至少35格、上方至少18格、下方至少4格；紧凑场地可降低比例，实际碰撞遵循原版，control活动区域约束继续生效。返回的boss_control及boss_status会按当前位置和新比例立即预览空间与合法移动选项，source=live_preview，可据此调整；get_state保留Jev最近请求的采样。未指定字段保持不变；停止Agent恢复修改前的开关和余量比例。",
+      "description": "设置战斗许可及既有Boss控制器。auto_dodge/auto_attack修改持续生效的许可。按单个动作临时屏蔽行为可用control deny scope=action绑定真实动作句柄，动作结束后自动撤销。boss_control=true关闭背包及箱子界面，启用Jev Boss走位和自动攻击，false关闭；仍受许可、人工控制、PvP模式和Key是否可用约束。战前先暂停采集/移动，再启用。Boss战默认保持boss_control、auto_dodge和auto_attack开启，优先用boss_tactics调整策略。逐帧脚本有移动输入就自动接管该帧走位，空帧、结束或异常时需要已开启的内置控制器兜底。movement_reserve_scale设置靠墙余量比例：默认1对应水平至少35格、上方至少18格、下方至少4格；紧凑场地可降低比例，实际碰撞遵循原版，control活动区域约束继续生效。返回的boss_control及boss_status会按当前位置和新比例立即预览空间与合法移动选项，source=live_preview，可据此调整；get_state保留Jev最近请求的采样。未指定字段保持不变；停止Agent恢复修改前的开关和余量比例。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -779,7 +779,7 @@
           },
           "frame_program": {
             "type": "object",
-            "description": "实验性逐帧JS策略。code定义function tick(state)，接收player像素坐标/速度/血量/动画、inventory非空背包槽、附近tiles格坐标及reachable/mineable、drops像素坐标、enemies和navigation状态，以及data和上次返回的memory。观察过的掉落物按id/generation持续跟踪，提供vx/vy。返回{keys:['left'|'right'|'jump'|'down'|'up'],slot:0..49,use:boolean,aim:{x,y},memory:{},done:boolean}。返回navigate:{x,y,mode}并设置follow_navigation:true委托后台寻路；interact到交互距离，pickup走向落脚位置，重复目标沿用原路线，结果见navigation.active/result/mode。拾取以实际背包为准。切换物品等待当前动画结束。策略持续运行，后台模型可只更新data或替换code；active:false停止。现有独立动作、人工操作与权限优先。",
+            "description": "实验性逐帧JS策略。code定义function tick(state)，与get_state结构不同，state.player直接含x,y(左上像素),width,height,vx,vy,hp,max_hp,item_animation,item_time，没有pos、inventory非空背包槽、附近tiles格坐标及reachable/mineable、drops像素坐标、enemies数组(20格内最多8个，每个直接含type,x,y中心像素,vx,vy,hp,damage，没有pos，空数组不代表战斗结束)和navigation状态，以及data和上次返回的memory。观察过的掉落物按id/generation持续跟踪，提供vx/vy。返回{keys:['left'|'right'|'jump'|'down'|'up'],slot:0..49,use:boolean,aim:{x,y},memory:{},done:boolean}。返回navigate:{x,y,mode}并设置follow_navigation:true委托后台寻路；interact到交互距离，pickup走向落脚位置，重复目标沿用原路线，结果见navigation.active/result/mode。拾取以实际背包为准。切换物品等待当前动画结束。策略持续运行，后台模型可只更新data或替换code；active:false停止。现有独立动作、人工操作与权限优先。",
             "properties": { "active": { "type": "boolean" }, "code": { "type": "string" }, "data": { "type": "object" } }
           },
           "movement_intent": {
