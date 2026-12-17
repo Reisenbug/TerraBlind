@@ -131,6 +131,7 @@ static class ScriptTests
         await PreparedGapHandoff(danger: true);
         await CancelledNavigationContinuation();
         await RecoveryContinuationContract();
+        IncidentalProgress();
         WaypointCorrections();
         await GatherObservationPolicy();
         BuiltinDiscovery();
@@ -2522,6 +2523,30 @@ static class ScriptTests
             Terraria.Main.LocalPlayer.dead = dead; HttpServerSystem.Handler = http; agent.Unload();
         }
         Console.WriteLine("PASS: active gather scans allow tactical reactions while readonly snapshots keep their query contract");
+    }
+
+    static void IncidentalProgress()
+    {
+        foreach (int gained in new[] { 0, 3 })
+        {
+            var plan = new AgentTaskPlan();
+            int chests = 2;
+            int Measure(JsonObject c) => c["kind"].ToString() == "chests_looted" ? chests : 1;
+            plan.Create(JsonNode.Parse("""
+                {"goal":"explore and return","mode":"dag","steps":[
+                  {"id":"explore","description":"explore","depends_on":[],"script":"return {};",
+                   "conditions":[{"kind":"position","x":150,"y":120,"radius":2,"count":1}]},
+                  {"id":"loot","description":"loot","depends_on":["explore"],"script":"return {};",
+                   "conditions":[{"kind":"chests_looted","count":1}]},
+                  {"id":"home","description":"deliver","depends_on":["loot"],"script":"return {};",
+                   "conditions":[{"kind":"position","x":100,"y":120,"radius":2,"count":1}]}]}
+                """).AsObject(), Measure);
+            chests += gained;
+            var receipt = plan.Advance("explore", Measure);
+            Check(receipt["verified"].GetValue<bool>() && receipt["current_step"].ToString() == (gained > 0 ? "home" : "loot")
+                && receipt["steps"][1]["evidence"][0]["actual"].GetValue<int>() == gained,
+                "count only new progress when unlocking cumulative nodes and preserve delivery scripts");
+        }
     }
 
     static void WaypointCorrections()

@@ -516,6 +516,25 @@ public sealed class AgentTaskPlan
         if (step == null || !Ready(step))
             throw new InvalidOperationException("只能验证前置已完成的未完成节点。");
         Observe(measure);
+        bool passed = VerifyStep(step, measure);
+        if (_dag && passed)
+        {
+            while (Incomplete && _steps[_cursor] is { } next
+                && next["depends_on"].AsArray().Any(parent => parent.ToString() == step["id"].ToString())
+                && next["conditions"].AsArray().All(c => c["kind"].ToString() is "npc_kills" or "chests_looted"))
+            {
+                Observe(measure);
+                if (!VerifyStep(next, measure)) break;
+                step = next;
+            }
+        }
+        var result = Snapshot();
+        result["verified"] = passed;
+        return result;
+    }
+
+    bool VerifyStep(JsonObject step, Func<JsonObject, int> measure)
+    {
         var evidence = new JsonArray();
         bool passed = step["conditions"].AsArray().Count > 0;
         foreach (var node in step["conditions"].AsArray())
@@ -535,9 +554,7 @@ public sealed class AgentTaskPlan
             if (_steps[_cursor] == step) SelectReady();
             _revision++;
         }
-        var result = Snapshot();
-        result["verified"] = passed;
-        return result;
+        return passed;
     }
 
     public void Record(string tool, string output, bool action = false, string nodeId = null)
