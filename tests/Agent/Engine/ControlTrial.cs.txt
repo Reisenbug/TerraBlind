@@ -5308,6 +5308,10 @@ public sealed class ControlTrial : ModSystem
         if (frames % 300 == 0 || frames == 90 || bot.dead)
         {
             var inventory = string.Join(",", bot.inventory.Where(i => !i.IsAir).Select(i => i.Name + "=" + i.stack));
+            var human = Main.player.FirstOrDefault(p => p.active && !HostedBot.IsHosted(p));
+            if (human != null)
+                Console.WriteLine($"REHEARSAL_HUMAN frame={frames} pos={human.Center / 16} items=" +
+                    string.Join(",", human.inventory.Where(i => !i.IsAir).Select(i => i.Name + "=" + i.stack)));
             Console.WriteLine($"REHEARSAL frame={frames} pos={bot.Center / 16} hp={bot.statLife}/{bot.statLifeMax2} status={NativeAgent.Status} shine={bot.HasBuff(BuffID.Shine)} prediction={PathVisSystem.ShowPlanner} light={Lighting.Mode} skip={Main.FrameSkipMode} max_ms={intervals.DefaultIfEmpty().Max():F1} over33={intervals.Count(t => t > 33)} items={inventory}");
             intervals.Clear();
             if (bot.dead || frames > 60 * 900) { finished = true; Main.instance.Exit(); }
