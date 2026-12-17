@@ -180,6 +180,10 @@ public static class TerrainMap
     {
         var rows = new JsonArray();
         var row = new StringBuilder(width);
+        var objects = new Dictionary<int, char>();
+        var legend = new JsonObject { ["."] = "open", ["#"] = "solid", ["_"] = "half block",
+            ["1–4"] = "Terraria slope values", ["="] = "platform", ["F"] = "falling block", ["!"] = "trap or contact hazard",
+            ["~"] = "water", ["H"] = "honey", ["L"] = "lava", ["S"] = "shimmer" };
         for (int y = top; y < top + height; y++)
         {
             row.Clear();
@@ -196,6 +200,15 @@ public static class TerrainMap
                 else if (tile.LiquidAmount > 0)
                     cell = tile.LiquidType switch { LiquidID.Lava => 'L', LiquidID.Honey => 'H', LiquidID.Shimmer => 'S', _ => '~' };
                 else if (active && Main.tileSolidTop[type]) cell = '=';
+                else if (active && PlaceSpot.Blocks(x, y))
+                {
+                    if (!objects.TryGetValue(type, out cell))
+                    {
+                        cell = objects.Count < 26 ? (char)('a' + objects.Count) : '?';
+                        objects[type] = cell;
+                        legend[cell.ToString()] = cell == '?' ? "other occupied" : $"{TileID.Search.GetName(type)} ({type})";
+                    }
+                }
                 else cell = '.';
                 row.Append(cell);
             }
@@ -205,9 +218,7 @@ public static class TerrainMap
             ["bounds"] = new JsonObject { ["x"] = left, ["y"] = top, ["width"] = width, ["height"] = height },
             ["player"] = new JsonObject { ["x"] = player.Center.X / 16, ["y"] = player.Center.Y / 16,
                 ["width_tiles"] = player.width / 16f, ["height_tiles"] = player.height / 16f },
-            ["rows"] = rows, ["legend"] = new JsonObject { ["."] = "open", ["#"] = "solid", ["_"] = "half block",
-                ["1–4"] = "Terraria slope values", ["="] = "platform", ["F"] = "falling block", ["!"] = "trap or contact hazard",
-                ["~"] = "water", ["H"] = "honey", ["L"] = "lava", ["S"] = "shimmer" },
-            ["detail"] = "rows[dy][dx] at (bounds.x+dx,bounds.y+dy). Inspect exact cells before editing or testing a route." };
+            ["rows"] = rows, ["legend"] = legend,
+            ["detail"] = "rows[dy][dx] at (bounds.x+dx,bounds.y+dy). Lowercase and ? are passable but occupied for placement. Read this grid's legend. Inspect exact cells before editing." };
     }
 }
