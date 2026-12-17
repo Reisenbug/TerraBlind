@@ -1160,7 +1160,7 @@ public static partial class AgentTools
         if (workflow?.Running == true) return;
         if (previous["status"]?.ToString() != "completed" && !plan["ready_steps"].AsArray().Any(n => n?.ToString() == owner)) return;
         bool verified = previous["status"]?.ToString() == "completed"
-            || Plan.Advance(owner, AgentTaskEvidence.Measure)["verified"]?.GetValue<bool>() == true;
+            || Plan.Advance(owner, AgentTaskEvidence.Measure, preparingHandoff: true)["verified"]?.GetValue<bool>() == true;
         if (!verified && workflow?.HasRevisedDeferredContinuation(previous["script"].ToString()) == true)
         {
             StartUntriedReadyNode(token);

@@ -265,7 +265,7 @@ public static class AgentScript
 
     internal static bool PreparationOnly(string source) => PreparationOnly(source, out _);
 
-    internal static bool PreparationOnly(string source, out bool referencesPrograms)
+    internal static bool PreparationOnly(string source, out bool referencesPrograms, string allowedAction = null)
     {
         referencesPrograms = true;
         try
@@ -291,7 +291,7 @@ public static class AgentScript
                             or "equipment_list" or "inventory_review" or "npc_find" or "npc_drop_sources" or "npc_combat_observe" or "pylon_list" or "fishing_status"
                             or "script_progress" or "script_report" or "house_site" or "action_query" or "early_descent" or "invasion_status"
                             or "boss_status" or "npc_dialogue_status" or "shop_list"
-                            || name.Value == "task_policy" && ReadsTaskPolicy(call))) queries++;
+                            || name.Value == allowedAction || name.Value == "task_policy" && ReadsTaskPolicy(call))) queries++;
                     else dynamicOrAction = true;
                 }
                 foreach (var child in node.ChildNodes) Visit(child);

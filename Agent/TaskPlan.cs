@@ -521,7 +521,8 @@ public sealed class AgentTaskPlan
         {
             while (Incomplete && _steps[_cursor] is { } next
                 && next["depends_on"].AsArray().Any(parent => parent.ToString() == step["id"].ToString())
-                && next["conditions"].AsArray().All(c => c["kind"].ToString() is "npc_kills" or "chests_looted"))
+                && next["conditions"].AsArray().All(c => c["kind"].ToString() == "chests_looted")
+                && AgentScript.PreparationOnly(next["script"].ToString(), out bool usesPrograms, "collect_treasure") && !usesPrograms)
             {
                 Observe(measure);
                 if (!VerifyStep(next, measure)) break;

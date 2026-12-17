@@ -2536,10 +2536,10 @@ static class ScriptTests
                 {"goal":"explore and return","mode":"dag","steps":[
                   {"id":"explore","description":"explore","depends_on":[],"script":"return {};",
                    "conditions":[{"kind":"position","x":150,"y":120,"radius":2,"count":1}]},
-                  {"id":"loot","description":"loot","depends_on":["explore"],"script":"return {};",
+                  {"id":"loot","description":"loot","depends_on":["explore"],"script":"return tool('collect_treasure',{});",
                    "conditions":[{"kind":"chests_looted","count":1}]},
-                  {"id":"home","description":"deliver","depends_on":["loot"],"script":"return {};",
-                   "conditions":[{"kind":"position","x":100,"y":120,"radius":2,"count":1}]}]}
+                  {"id":"home","description":"deliver","depends_on":["loot"],"script":"return tool('inventory_give',{});",
+                   "conditions":[{"kind":"chests_looted","count":1}]}]}
                 """).AsObject(), Measure);
             chests += gained;
             var receipt = plan.Advance("explore", Measure, preparingHandoff: true);
