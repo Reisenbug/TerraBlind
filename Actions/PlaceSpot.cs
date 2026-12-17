@@ -97,7 +97,8 @@ namespace TerraBlind
 					{ why = new Blocker(BlockKind.Terrain, x, y, "占位里有东西"); return false; }
 				}
 
-			// 2) 底下要有整齐的支撑。半砖/斜砖撑不住家具,挖掉重放比垫更省事
+			// 原版会尝试所有合法锚点，默认朝向的底部支撑只用于失败诊断。
+			if (TileObject.CanPlace(wx, wy, type, probe.placeStyle, 1, out _, onlyCheck: true)) return true;
 			if (data.AnchorBottom.tileCount > 0)
 			{
 				int ay = y0 + data.Height;
@@ -115,10 +116,8 @@ namespace TerraBlind
 				}
 			}
 
-			// 3) 前两条都过了还是放不下,交给 vanilla 说最终的话
-			if (!TileObject.CanPlace(wx, wy, type, probe.placeStyle, 1, out _, onlyCheck: true))
-			{ why = new Blocker(BlockKind.Hopeless, wx, wy, "vanilla 说放不了"); return false; }
-			return true;
+			why = new Blocker(BlockKind.Hopeless, wx, wy, "vanilla 说放不了");
+			return false;
 		}
 
 		// 这一格挡不挡得住放置。照抄 vanilla TileObject.CanPlace 里那一行:
