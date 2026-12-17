@@ -7230,13 +7230,18 @@ public static partial class AgentTools
 
     static bool FishingBite(Projectile bobber) => bobber.ai[0] == 0 && bobber.ai[1] < 0 && bobber.localAI[1] != 0;
 
+    static bool AboveWetAngler(Player player, Projectile bobber) =>
+        player.wet && bobber.Center.Y < player.RotatedRelativePoint(player.MountedCenter).Y;
+
     static JsonObject FishingStatus()
     {
         var p = Main.LocalPlayer;
-        return new JsonObject { ["blood_moon"] = Main.bloodMoon,
+        return new JsonObject { ["blood_moon"] = Main.bloodMoon, ["angler_wet"] = p.wet,
+            ["angler_center_y_px"] = p.RotatedRelativePoint(p.MountedCenter).Y,
             ["bobbers"] = new JsonArray(FishingBobbers(p).Select(b => (JsonNode)new JsonObject
             {
                 ["id"] = b.identity, ["x"] = (int)(b.Center.X / 16), ["y"] = (int)(b.Center.Y / 16),
+                ["center_y_px"] = b.Center.Y, ["above_wet_angler"] = AboveWetAngler(p, b),
                 ["wet"] = b.wet || b.lavaWet || b.honeyWet, ["bite"] = FishingBite(b), ["reeling"] = b.ai[0] != 0
             }).ToArray()) };
     }
@@ -7268,7 +7273,15 @@ public static partial class AgentTools
                 if (!cast && (bobbers.Length == 0 || bobbers.All(b => b.ai[0] != 0)))
                     return new JsonObject { ["error"] = "no_waiting_fishing_line" };
                 if (cast && !WorldGen.InWorld(x, y)) return new JsonObject { ["error"] = "invalid_fishing_target" };
-                if (p.itemAnimation > 0 || p.itemTime > 0 || action == "wait_reel" && !bobbers.Any(FishingBite)) return null;
+                if (p.itemAnimation > 0 || p.itemTime > 0) return null;
+                if (action == "wait_reel" && !bobbers.Any(FishingBite))
+                {
+                    if (p.velocity.Y == 0 && bobbers.All(b => b.ai[0] != 0 ||
+                        b.wet && b.velocity.Y == 0 && AboveWetAngler(p, b)))
+                        return new JsonObject { ["error"] = "bobber_above_wet_angler", ["state"] = FishingStatus(),
+                            ["detail"] = "Vanilla skips bites in this position. Reel in, move to dry footing and recast. 浮漂高于浸水角色，原版不判咬钩。收竿后换到干燥落脚点再抛。" };
+                    return null;
+                }
                 var step = new JsonObject { ["slot"] = slot, ["use"] = true, ["until"] = new JsonObject { ["times"] = 1 } };
                 if (cast) step["at"] = new JsonArray(x - ActExecutor.OriginCx(p), y - ActExecutor.OriginCy(p));
                 return new JsonObject { ["steps"] = new JsonArray(step), ["timeout_frames"] = 120 };
