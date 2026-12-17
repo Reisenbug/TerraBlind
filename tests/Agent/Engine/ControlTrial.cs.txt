@@ -5270,6 +5270,8 @@ public sealed class ControlTrial : ModSystem
         {
             Config.I.AgentEnabled = Config.I.AgentUseCodex = true;
             Config.I.AiClient = Config.I.AgentFreezeWhileThinking = false;
+            Concessions.Enabled = false;
+            Main.mapStyle = 0;
             Lighting.Mode = Terraria.Graphics.Light.LightMode.Retro;
             Main.FrameSkipMode = Terraria.Enums.FrameSkipMode.On;
             Main.musicVolume = 0;
