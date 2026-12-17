@@ -7278,7 +7278,7 @@ public static partial class AgentTools
                 {
                     if (p.velocity.Y == 0 && bobbers.All(b => b.ai[0] != 0 ||
                         b.wet && b.velocity.Y == 0 && AboveWetAngler(p, b)))
-                        return new JsonObject { ["error"] = "bobber_above_wet_angler", ["state"] = FishingStatus(),
+                        return new JsonObject { ["error"] = "bobber_above_wet_angler", ["fishing"] = FishingStatus(),
                             ["detail"] = "Vanilla skips bites in this position. Reel in, move to dry footing and recast. 浮漂高于浸水角色，原版不判咬钩。收竿后换到干燥落脚点再抛。" };
                     return null;
                 }
