@@ -280,6 +280,7 @@ namespace TerraBlind
             internal NavigationHazards.Trap[] Hazards;
             internal Player GrapplePlayer;
             internal Item GrappleItem;
+            internal NavigationGrapple.ShotSearch ShotSearch;
             internal int? EscapeCostLimit;
             internal int EscapeStartCost;
             internal Dictionary<(int, int, int, int), float> LandingPenalties;
@@ -988,7 +989,7 @@ namespace TerraBlind
                              ctx.Hazards, allowHanging: ctx.EscapeCostLimit.HasValue,
                              escapeExit: escapeExit,
                              escapeField: escapeExit != null ? ctx.DistField : null,
-                             yieldBetweenFrames: yieldBetweenFrames, preferredOpening: preferredOpening))
+                             yieldBetweenFrames: yieldBetweenFrames, preferredOpening: preferredOpening, search: ctx.ShotSearch))
                     if (!ctx.BreathableRoute || BreathableLanding(ctx.GrapplePlayer, landing))
                         yield return (landing, frames, frames?.Count ?? 0, false, null);
         }
@@ -3816,6 +3817,10 @@ namespace TerraBlind
                     && !_miss.ContainsKey((curCx, curCy, cell.cx, cell.cy))
                     && routeCells.Contains(cell);
             }
+            if (ctx.GrappleItem != null && !preferGrappleProgress)
+                ctx.ShotSearch = new NavigationGrapple.ShotSearch(p, ctx.GrappleItem, goalWx, goalWy, field,
+                    () => best.HasValue && bestTotal < curH && field.GetValueOrDefault(bestCell, int.MaxValue) < curH,
+                    () => bestCell == (goalWx, goalWy));
             foreach (var (next, frames, cost, pillar, digTiles) in Expand(ctx, cur, ph, gx, gy, BuildHoldOptions(),
                          platformTile, hasPick, preferGrappleProgress ? OnwardGrappleLanding : null,
                          preferredOpening: preferredOpening))

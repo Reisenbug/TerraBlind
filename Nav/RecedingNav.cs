@@ -528,6 +528,7 @@ namespace TerraBlind
                 return;
             }
             QueueField(goalWx, goalWy, latencyRequest);
+            NavigationGrapple.Prepare(player, player.Center, goalWx, goalWy);
             if (!dryField && !VanillaNavBridge.Enabled && mode != Mode.Mine)
                 LegacyMovementLookahead.PrepareDirectClimb(player, goalWx, goalWy);
             EventLog.W(Ev.Goal, $"new goal ({goalWx},{goalWy}) — building field");
@@ -1424,7 +1425,10 @@ namespace TerraBlind
             StateSpacePlanner.DispatchRecedingEdge(segment);
             _startupSegment = StateSpacePlanner.ExecRunning;
             if (_startupSegment)
+            {
+                NavigationGrapple.Prepare(player, new Vector2(segment.GoalWx * 16 + 8, (segment.GoalWy + 1) * 16 - player.height / 2f), _goalWx, _goalWy);
                 DiagLog.Write($"[recede-local-segment] target=({segment.GoalWx},{segment.GoalWy}) frames={segment.CostFrames} field_pending=true");
+            }
             return _startupSegment;
         }
 
@@ -1492,7 +1496,11 @@ namespace TerraBlind
             TrackLanding(player, cell, res);
             StateSpacePlanner.DispatchRecedingEdge(res);
             if (StateSpacePlanner.ExecRunning && !res.ControlledDive)
+            {
+                if (res.Steps.Count > 0 && res.Steps[^1].LandPx > 0)
+                    NavigationGrapple.Prepare(player, new Vector2(res.Steps[^1].LandPx, res.Steps[^1].LandPy) + player.Size / 2, _goalWx, _goalWy);
                 LegacyMovementLookahead.Start(Main.LocalPlayer, res, _goalWx, _goalWy);
+            }
         }
 
         static void TrackLanding(Player player, (int, int) cell, StateSpacePlanner.SSResult res)
