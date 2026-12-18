@@ -541,7 +541,7 @@ public sealed class AgentPanel : ModSystem
         }
 
         UIElement settingsPage;
-        DraftField persona;
+        DraftField persona, botName;
         Player settingsPlayer;
         PanelText settingsNotice;
         UIList settingsText;
@@ -554,6 +554,8 @@ public sealed class AgentPanel : ModSystem
             CancelApiCheck();
             persona?.Unfocus();
             persona = null;
+            botName?.Unfocus();
+            botName = null;
             settingsPage.Remove();
             settingsPage = null;
             settingsPlayer = null;
@@ -583,14 +585,15 @@ public sealed class AgentPanel : ModSystem
         void BuildSettings()
         {
             persona?.Unfocus();
+            botName?.Unfocus();
             settingsPage.RemoveAllChildren();
             settingsContent = null;
             confirmingForget = false;
             var options = BotSettings.For(settingsPlayer);
             int w = PanelWidth - 25;
             var title = new PanelText(.85f);
-            Place(title, 2, 4, w - 86, 22);
-            title.SetText(settingsPlayer?.name ?? "TerraBlind");
+            Place(title, 2, 4, settingsPlayer == null ? w - 86 : 61, 22);
+            title.SetText(settingsPlayer == null ? "TerraBlind" : T("Name", "名字"));
             title.OnLeftMouseDown += StartMove;
             settingsPage.Append(title);
             Button(settingsPage, L("Back"), w - 78, 0, 78, CloseSettings);
@@ -614,6 +617,31 @@ public sealed class AgentPanel : ModSystem
 
             if (settingsPlayer != null)
             {
+                void Rename()
+                {
+                    if (settingsPlayer == null || CurrentHosted != settingsPlayer || !HostedBot.IsHosted(settingsPlayer)) return;
+                    string name = botName.Text.Trim();
+                    if (name.Length is < 1 or > 20 || name.Any(char.IsControl) || name.IndexOfAny("\\/:*?\"<>|[]".ToCharArray()) >= 0)
+                    {
+                        notice = T("Use 1–20 characters without special symbols.", "请输入 1–20 个字符，避免特殊符号。");
+                        return;
+                    }
+                    if (Main.player.Any(p => p is { active: true } && p != settingsPlayer && string.Equals(p.name, name, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        notice = T("Name already in use.", "已经有人叫这个名字了。");
+                        return;
+                    }
+                    settingsPlayer.name = name;
+                    botName.SetText(name);
+                    botName.Unfocus();
+                    notice = L("Saved");
+                }
+                string previousName = botName?.Text ?? settingsPlayer.name;
+                botName = new DraftField(Rename, T("Name", "名字"));
+                Place(botName, 64, 0, w - 226, 29);
+                botName.SetText(previousName);
+                settingsPage.Append(botName);
+                Button(settingsPage, T("Rename", "改名"), w - 156, 0, 72, Rename);
                 var modeLabel = new PanelText(.78f) { TextColor = Accent };
                 Place(modeLabel, 2, 39, 92, 21);
                 modeLabel.SetText(L("Mode"));
@@ -930,6 +958,7 @@ public sealed class AgentPanel : ModSystem
             dragOffset = resizeOffset = toggleOffset = null;
             draft?.Unfocus();
             persona?.Unfocus();
+            botName?.Unfocus();
         }
 
         public void Close()

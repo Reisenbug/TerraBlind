@@ -57,6 +57,7 @@ internal static partial class NavigationGrapple
     sealed class ActorState
     {
         public Pull active;
+        public Pull interrupted;
         public readonly HashSet<Point> attemptedAnchors = new();
         public ulong nextSearch;
         public bool PlannedReleased;
@@ -745,6 +746,21 @@ internal static partial class NavigationGrapple
 
     internal static bool Tick(Player player, NavigationHazards.Trap[] traps, bool planned = false)
     {
+        if (!planned && active == null && BotState.interrupted is { } previous)
+        {
+            var attached = OwnedProjectile(previous);
+            if (previous.Player != player || player.dead || attached == null || attached.ai[0] == 1)
+                BotState.interrupted = null;
+            else if (attached.ai[0] == 2 && player.grapCount > 0)
+            {
+                bool stalled = previous.LastAttachedPosition is { } prior && Vector2.DistanceSquared(prior, player.position) < .01f;
+                previous.LastAttachedPosition = player.position;
+                if (!stalled) return true;
+                player.releaseJump = player.controlJump = true;
+                DiagLog.Write($"[nav-grapple] state=resume_jump actor={player.whoAmI} hook={previous.ProjectileIdentity} pos={player.position} anchor={attached.Center.ToTileCoordinates()}");
+                return true;
+            }
+        }
         if (active is not { } pull || pull.Planned != planned) return false;
         if (pull.Player != player || player.dead || player.mount.Active)
         { Stop(); return false; }
@@ -1071,7 +1087,16 @@ internal static partial class NavigationGrapple
             && hook.identity == pull.ProjectileIdentity ? hook : null;
     }
 
-    internal static void Stop() => active = null;
+    internal static void Stop()
+    {
+        if (active is { ReleasedAt: 0, FallCatch: false } pull && OwnedProjectile(pull) is { } hook && hook.ai[0] != 1)
+        {
+            pull.LastAttachedPosition = null;
+            BotState.interrupted = pull;
+            DiagLog.Write($"[nav-grapple] state=interrupted actor={pull.Player.whoAmI} hook={pull.ProjectileIdentity} phase={hook.ai[0]} pos={pull.Player.position}");
+        }
+        active = null;
+    }
 
     internal static void Reset()
     {
