@@ -237,7 +237,7 @@ namespace TerraBlind
 				if (s.When != null) _conditionTick = Main.GameUpdateCount;
 				_stepStarted = true;
 			}
-			if (s.InvKind.Length > 0 && CheckInv(p, s.InvKind) != s.InvWant)
+			if (s.InvKind.Length > 0 && CheckInv(p, s) != s.InvWant)
 			{
 				_why.Add("invariant_" + s.InvKind);
 				Finish("invariant_broken");
@@ -281,7 +281,21 @@ namespace TerraBlind
 			// frame (the aim follows the player, e.g. always 4 above the feet while climbing); "at" uses the origin
 			// frozen at step start (the aim stays on one world cell while the player moves).
 			bool mining = s.HasCursor && s.UseItem && ItemUseCoordinator.IsCollectTool(p.HeldItem);
-			if (mining) ItemUseCoordinator.HoldTool(p, p.selectedItem, _curWx, _curWy);
+			if (mining)
+			{
+				if (Reach.CanMine(p, _curWx, _curWy, p.HeldItem))
+					ItemUseCoordinator.HoldTool(p, p.selectedItem, _curWx, _curWy);
+				else
+				{
+					p.controlUseItem = false;
+					if (p.velocity == Microsoft.Xna.Framework.Vector2.Zero && (channels & ControlChannels.Movement) == 0)
+					{
+						_why.Add("cursor_out_of_reach");
+						Finish("no_progress");
+						return;
+					}
+				}
+			}
 			else if (s.HasCursor) Cursor.AimTile(_curWx, _curWy);
 
 			// KEYS, written raw into the vanilla control fields. controlDown here is the real platform fall-through
@@ -298,7 +312,7 @@ namespace TerraBlind
 			if (s.AutoSelect) p.controlTorch = true;
 
 			if (s.UseItem && !mining && (p.itemAnimation == 0 || p.HeldItem.channel)) p.controlUseItem = true;
-			if (s.UseItem && p.itemAnimation == 0) _times++;
+			if (s.UseItem && p.controlUseItem && p.itemAnimation == 0) _times++;
 			ActionObservation.RecordInput(p);
 
 			int prog = Progress(p, s);
@@ -398,14 +412,15 @@ namespace TerraBlind
 			return Main.tile[x, y].HasTile;
 		}
 
-		private static bool CheckInv(Player p, string kind)
+		private static bool CheckInv(Player p, ActStep step)
 		{
-			switch (kind)
+			switch (step.InvKind)
 			{
 				case "on_rope": return OnRope(p);
 				case "on_ground": return p.velocity.Y == 0f;
 				case "cursor_in_reach":
-					return _curWx >= 0 && Reach.CanUse(p, _curWx, _curWy);
+					var tool = step.Slot >= 0 && step.Slot < p.inventory.Length ? p.inventory[step.Slot] : p.HeldItem;
+					return step.HasCursor && Reach.CanUse(p, _curWx, _curWy, tool);
 				default: return true;
 			}
 		}

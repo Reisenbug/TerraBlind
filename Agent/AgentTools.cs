@@ -5951,6 +5951,32 @@ public static partial class AgentTools
         }, token);
     }
 
+    internal static int BestMiningSlot(int x, int y)
+    {
+        var player = Main.LocalPlayer;
+        int type = Main.tile[x, y].TileType;
+        bool axe = Main.tileAxe[type], hammer = Main.tileHammer[type];
+        int best = -1;
+        (bool Workable, bool Reached, int Range, int Speed, int Power) rank = default;
+        for (int i = 0; i < 50; i++)
+        {
+            var item = player.inventory[i];
+            if (item == null || item.IsAir) continue;
+            int power = axe ? item.axe : hammer ? item.hammer : item.pick;
+            if (power <= 0) continue;
+            int interval = Terraria.ModLoader.CombinedHooks.TotalUseTime(item.useTime, player, item);
+            int frames = axe || hammer
+                ? ((100 + power - 1) / power) * interval
+                : DigTable.NominalMineFrames(x, y, power, interval);
+            bool reached = Reach.CanMine(player, x, y, item);
+            var candidate = (frames < DigTable.Unmineable, reached, reached ? 0 : item.tileBoost, -frames, power);
+            if (best >= 0 && candidate.CompareTo(rank) <= 0) continue;
+            rank = candidate;
+            best = i;
+        }
+        return best;
+    }
+
     internal static Task<JsonObject> CollectTarget(int x, int y, CancellationToken token, bool nonSolidOnly = true, int requestedSlot = -1,
         Func<JsonObject> completion = null) => CollectTargetAttempt(x, y, token, nonSolidOnly, requestedSlot, completion, expected: null);
 
@@ -5965,27 +5991,9 @@ public static partial class AgentTools
         bool InMiningRange(int slot)
         {
             var player = Main.LocalPlayer;
-            int previous = player.selectedItem;
-            try { player.selectedItem = slot; return Reach.CanMine(player, x, y); }
-            finally { player.selectedItem = previous; }
+            return Reach.CanMine(player, x, y, player.inventory[slot]);
         }
-        int CollectSlot(int tileType)
-        {
-            if (requestedSlot >= 0) return requestedSlot;
-            var items = Main.LocalPlayer.inventory;
-            bool axe = Main.tileAxe[tileType], hammer = Main.tileHammer[tileType];
-            int bestSlot = -1, bestPower = 0;
-            for (int i = 0; i < 50; i++)
-            {
-                var item = items[i];
-                if (item.IsAir) continue;
-                int power = axe ? item.axe : hammer ? item.hammer : item.pick;
-                if (power <= bestPower) continue;
-                bestSlot = i;
-                bestPower = power;
-            }
-            return bestSlot;
-        }
+        int CollectSlot() => requestedSlot >= 0 ? requestedSlot : BestMiningSlot(x, y);
         var target = await NativeAgent.OnMain(() =>
         {
             if (!WorldGen.InWorld(x, y)) return null;
@@ -5994,8 +6002,9 @@ public static partial class AgentTools
             if (!tile.HasUnactuatedTile || nonSolidOnly && Main.tileSolid[tile.TileType] && !Main.tileSolidTop[tile.TileType]) return null;
             original = Identity();
             int Power(Item item) => Main.tileAxe[tile.TileType] ? item.axe : Main.tileHammer[tile.TileType] ? item.hammer : item.pick;
-            int slot = CollectSlot(tile.TileType);
+            int slot = CollectSlot();
             return new JsonObject { ["slot"] = slot, ["in_reach"] = slot >= 0 && InMiningRange(slot),
+                ["tool_boost"] = slot >= 0 ? Main.LocalPlayer.inventory[slot].tileBoost : 0,
                 ["solid"] = Main.tileSolid[tile.TileType] && !Main.tileSolidTop[tile.TileType],
                 ["accepted_traps"] = tile.TileType == Terraria.ID.TileID.PressurePlates && slot >= 0
                     && Power(Main.LocalPlayer.inventory[slot]) > 0 ? new JsonArray(new JsonObject {
@@ -6011,7 +6020,7 @@ public static partial class AgentTools
         {
             bool CanReachCurrentTool()
             {
-                int slot = CollectSlot(Main.tile[x, y].TileType);
+                int slot = CollectSlot();
                 return slot >= 0 && InMiningRange(slot);
             }
             JsonObject ReadyToCollect() => completion?.Invoke()
@@ -6024,7 +6033,8 @@ public static partial class AgentTools
             Task<JsonObject> ReachTarget(string mode) => Bool(target, "solid") && expected == null
                 ? Navigate(Approach(mode), token, interruption: ReadyToCollect)
                 : NavigateTreasure(Approach(mode), token, ReadyToCollect);
-            var approach = await ReachTarget(expected != null ? "use" : Bool(target, "solid") ? "mine" : "interact");
+            var approach = await ReachTarget(expected != null || Int(target, "tool_boost") != 0
+                ? "use" : Bool(target, "solid") ? "mine" : "interact");
             var completed = completion == null ? null : await NativeAgent.OnMain(completion, token);
             if (completed != null) return completed;
             if (!Arrived(approach))
@@ -6047,7 +6057,7 @@ public static partial class AgentTools
         var result = await NativeAgent.OnMain(() =>
         {
             if (expected is { } prior && !CanReacquire(prior)) return new JsonObject { ["error"] = "collection_target_changed" };
-            collectSlot = CollectSlot(Main.tile[x, y].TileType);
+            collectSlot = CollectSlot();
             if (collectSlot < 0) return new JsonObject { ["error"] = "no_collect_tool" };
             return CallOnMain("/item_use", new JsonObject { ["target_wx"] = x, ["target_wy"] = y,
                 ["slot"] = collectSlot, ["strict"] = true }, token);

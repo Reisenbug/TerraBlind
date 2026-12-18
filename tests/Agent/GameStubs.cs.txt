@@ -1032,10 +1032,12 @@ namespace TerraBlind
     {
         public static bool CanPlace(Terraria.Player player, int x, int y) => true;
         public static Func<Terraria.Player, int, int, bool> MineTest;
+        public static Func<Terraria.Player, int, int, Terraria.Item, bool> MineItemTest;
         public static Func<Terraria.Player, int, int, bool> InteractTest;
         public static bool CanInteract(Terraria.Player player, int x, int y) => InteractTest?.Invoke(player, x, y) ?? true;
         public static bool CanMine(Terraria.Player player, int x, int y) => MineTest?.Invoke(player, x, y) ?? true;
-        public static bool CanMine(Terraria.Player player, int x, int y, Terraria.Item item) => CanMine(player, x, y);
+        public static bool CanMine(Terraria.Player player, int x, int y, Terraria.Item item)
+            => MineItemTest?.Invoke(player, x, y, item) ?? CanMine(player, x, y);
         public static bool CanMine(Terraria.Player player, int x, int y, int boost) => CanMine(player, x, y);
     }
     internal static class ExplorationOpportunities

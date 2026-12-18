@@ -13,8 +13,6 @@ public sealed class GameWoodHarvest : IWoodHarvestWorld
 {
     static int X(JsonObject tree) => tree["x"].GetValue<int>();
     static int Y(JsonObject tree) => tree["y"].GetValue<int>();
-    static int AxeSlot() => Enumerable.Range(0, 50).OrderByDescending(i => Main.LocalPlayer.inventory[i].axe)
-        .FirstOrDefault(i => !Main.LocalPlayer.inventory[i].IsAir && Main.LocalPlayer.inventory[i].axe > 0, -1);
 
     public Task<JsonObject> Observe(CancellationToken token) => NativeAgent.OnMain(() =>
     {
@@ -49,7 +47,7 @@ public sealed class GameWoodHarvest : IWoodHarvestWorld
             ["player_cell"] = new JsonArray(cx, cy), ["hp"] = player.statLife
         };
         if (player.dead || !player.active) scene["error"] = "player_dead";
-        else if (AxeSlot() < 0) scene["error"] = "no_axe";
+        else if (!player.inventory.Take(50).Any(item => !item.IsAir && item.axe > 0)) scene["error"] = "no_axe";
         return scene;
     }, token);
 
@@ -57,7 +55,7 @@ public sealed class GameWoodHarvest : IWoodHarvestWorld
     {
         (int slot, bool ready) Measure()
         {
-            int slot = AxeSlot();
+            int slot = AgentTools.BestMiningSlot(X(tree), Y(tree));
             var player = Main.LocalPlayer;
             bool reached = slot >= 0 && Reach.CanMine(player, X(tree), Y(tree), player.inventory[slot]);
             DiagLog.Write($"[harvest] approach {tree["id"]} axe_slot={slot} in_reach={reached} from=({ActExecutor.OriginCx(player)},{ActExecutor.OriginCy(player)})");
@@ -82,7 +80,7 @@ public sealed class GameWoodHarvest : IWoodHarvestWorld
         {
             var tile = Main.tile[X(tree), Y(tree)];
             if (!tile.HasTile || tile.TileType != TileID.Trees) return new JsonObject { ["error"] = "target_changed" };
-            int found = AxeSlot();
+            int found = AgentTools.BestMiningSlot(X(tree), Y(tree));
             DiagLog.Write($"[harvest] chop {tree["id"]} axe_slot={found}");
             if (found < 0) return new JsonObject { ["error"] = "no_axe" };
             ItemUseCoordinator.Start(new ItemUseRequest { TargetWx = X(tree), TargetWy = Y(tree), Slot = found,

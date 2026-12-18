@@ -512,6 +512,46 @@ public sealed class ControlTrial : ModSystem
         });
         var (x,y) = await AtTree();
         await DelayFrames(10);
+        var edge = await OnMain(() =>
+        {
+            var p = Main.LocalPlayer;
+            p.inventory[3].SetDefaults(ItemID.IronAxe);
+            p.selectedItem = 3;
+            int? boundary = null;
+            var previous = (Player.tileTargetX, Player.tileTargetY);
+            try
+            {
+                p.inventory[4].SetDefaults(ItemID.GoldPickaxe);
+                p.inventory[4].tileBoost = 2;
+                foreach (var slot in new[] { 1, 2, 3, 4 })
+                for (int dx = -Player.tileRangeX-2; dx <= Player.tileRangeX+2; dx++)
+                for (int dy = -Player.tileRangeY-3; dy <= Player.tileRangeY+2; dy++)
+                {
+                    int tx = ActExecutor.OriginCx(p)+dx, ty = ActExecutor.OriginCy(p)+dy;
+                    (Player.tileTargetX, Player.tileTargetY) = (tx, ty);
+                    var tool = p.inventory[slot];
+                    Check(p.IsTargetTileInItemRange(tool) == Reach.CanMine(p,tx,ty,tool), $"range mismatch slot={slot} dx={dx} dy={dy}");
+                    if (slot == 2 && dy == 0 && dx > 0 && !p.IsTargetTileInItemRange(tool)
+                        && p.IsTargetTileInItemRange(p.inventory[3])) boundary = dx;
+                }
+            }
+            finally
+            {
+                (Player.tileTargetX, Player.tileTargetY) = previous;
+                p.inventory[4].TurnToAir();
+            }
+            Console.WriteLine($"REACH_PROBE edge={boundary} copperBoost={p.inventory[2].tileBoost} ironBoost={p.inventory[3].tileBoost}");
+            return boundary ?? throw new Exception("missing reach boundary");
+        });
+        Task<JsonObject> Switch(int slot) => Call("act", new JsonObject { ["steps"] = new JsonArray(new JsonObject {
+            ["at"] = new JsonArray(edge,0), ["slot"] = slot, ["use"] = true,
+            ["invariant"] = new JsonObject { ["cursor_in_reach"] = true }, ["until"] = new JsonObject { ["frames"] = 1 } }) });
+        var shorter = await Switch(2);
+        await OnMain(() => Main.LocalPlayer.selectedItem = 2);
+        var longer = await Switch(3);
+        Check(shorter["reason"]?.ToString() == "cursor_out_of_reach" && longer["outcome"]?.ToString() == "done", "range checked previous tool");
+        await DelayFrames(40);
+        await OnMain(() => { Main.LocalPlayer.inventory[3].TurnToAir(); return true; });
         var first = await Call("act", JsonNode.Parse("""{"steps":[{"at":[2,0],"slot":2,"use":true,"until":{"frames":60}}]}""").AsObject());
         var damage = await OnMain(() =>
         {
@@ -527,9 +567,42 @@ public sealed class ControlTrial : ModSystem
         Check(pick["outcome"]?.ToString() == "removed" && await OnMain(() => !Main.tile[x,y+1].HasTile), "ground remained");
         (x,y) = await AtTree();
         await DelayFrames(10);
+        await OnMain(() =>
+        {
+            var p = Main.LocalPlayer;
+            p.inventory[3].SetDefaults(ItemID.IronAxe);
+            p.inventory[3].useTime = p.inventory[3].useAnimation = 60;
+            Check(Reach.CanMine(p,x,y,p.inventory[3]), "slow axe out of reach");
+            return true;
+        });
         var tree = await Call("mine", new JsonObject { ["target_x"] = x, ["target_y"] = y });
         Check(tree["outcome"]?.ToString() == "removed" && await OnMain(() =>
-            !Main.tile[x,y].HasTile && Main.tile[x,y+1].HasTile && Main.LocalPlayer.HeldItem.axe > 0), "direct tree removal failed");
+            !Main.tile[x,y].HasTile && Main.tile[x,y+1].HasTile && Main.LocalPlayer.selectedItem == 2), "faster axe not used");
+        Console.WriteLine("REACH_SPEED_PASS");
+        (x,y) = await AtTree();
+        await DelayFrames(10);
+        await OnMain(() =>
+        {
+            var p = Main.LocalPlayer;
+            p.inventory[3].SetDefaults(ItemID.IronAxe);
+            p.inventory[3].tileBoost = -Player.tileRangeX;
+            Check(!Reach.CanMine(p,x,y,p.inventory[3]) && p.inventory[3].axe > p.inventory[2].axe, "expected stronger short axe");
+            return true;
+        });
+        var interrupted = Call("mine", new JsonObject { ["target_x"] = x, ["target_y"] = y });
+        await DelayFrames(25);
+        await OnMain(() =>
+        {
+            var p = Main.LocalPlayer;
+            Check(p.selectedItem == 2 && p.hitTile.TryFinding(x,y,1) >= 0, "reachable axe not selected");
+            p.inventory[3].TurnToAir();
+            p.velocity.X = -9f;
+            return true;
+        });
+        var resumed = await interrupted;
+        Check(resumed["range_recovery"]?["reason"]?.ToString() == "out_of_reach" && resumed["outcome"]?.ToString() == "removed"
+            && await OnMain(() => !Main.tile[x,y].HasTile), "failed to resume after knockback");
+        Console.WriteLine("REACH_RECOVERY_PASS");
         Console.WriteLine("MINE_PROBE_PASS");
     }
 

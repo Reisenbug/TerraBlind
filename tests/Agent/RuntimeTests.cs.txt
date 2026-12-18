@@ -4706,9 +4706,9 @@ static class RuntimeTests
                 Check(stoppedForTool && early["condition_met"]?.GetValue<bool>() == true
                     && early["arrival"]?["at_requested_stand"]?.GetValue<bool>() == false,
                     "collection must end the approach without claiming exact standing: " + early);
-                Reach.MineTest = (player, x, y) =>
+                Reach.MineItemTest = (player, x, y, item) =>
                 {
-                    Check(player.selectedItem == 6, "mining distance used a different held tool");
+                    Check(item == player.inventory[6], "mining distance used a different candidate tool");
                     return approachedForMining;
                 };
                 HttpServerSystem.Handler = (path, payload) =>
@@ -4724,6 +4724,7 @@ static class RuntimeTests
                         ? "{\"active\":false,\"outcome\":\"removed\"}" : "{\"ok\":true}");
                 };
                 var reached = await Execute(AgentTools.CollectTarget(12, 34, default));
+                Reach.MineItemTest = null;
                 Check(approachedForMining && reached?["outcome"]?.ToString() == "removed", "collection failed to approach with actual tool distance: " + reached);
                 int approaches = 0;
                 Reach.MineTest = (player, _, _) => approaches == 2;
@@ -4774,6 +4775,7 @@ static class RuntimeTests
             }
             finally
             {
+                Reach.MineItemTest = null;
                 Reach.MineTest = null; Game.LocalPlayer.position = beforeRangePosition;
                 Game.LocalPlayer.inventory[6] = new Terraria.Item(); Game.tile[12, 34] = default;
             }

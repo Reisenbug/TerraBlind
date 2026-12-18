@@ -31,10 +31,12 @@ namespace TerraBlind
 		// 【手上拿什么就按什么量】。通用光标动作(ActExecutor)挖和放都可能,写死一把尺子必错一半:
 		// 用 CanPlace 会在挖不到的地方放行(宽出 blockRange),用 CanMine 又会把够得着的放置判成够不着。
 		public static bool CanUse(Player p, int tx, int ty)
+			=> CanUse(p, tx, ty, p.HeldItem);
+
+		internal static bool CanUse(Player p, int tx, int ty, Item it)
 		{
-			var it = p.HeldItem;
-			bool placing = it != null && !it.IsAir && it.createTile >= 0;
-			return placing ? CanPlace(p, tx, ty) : CanMine(p, tx, ty);
+			if (it == null || it.IsAir) return CanMine(p, tx, ty, 0);
+			return it.createTile >= 0 || it.createWall > 0 ? CanPlace(p, tx, ty, it) : CanMine(p, tx, ty, it);
 		}
 
 		// 挖:vanilla Player.cs:46562 IsTargetTileInItemRange

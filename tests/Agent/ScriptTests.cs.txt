@@ -4017,7 +4017,7 @@ static class ScriptTests
     {
         var agent = new NativeAgent(); agent.Load();
         var handler = HttpServerSystem.Handler;
-        var miningRange = Reach.MineTest;
+        var miningRange = Reach.MineItemTest;
         var player = Terraria.Main.LocalPlayer;
         var oldTile = Terraria.Main.tile[20, 20];
         var oldTool = player.inventory[49];
@@ -4028,7 +4028,7 @@ static class ScriptTests
             AgentTools.NewTask(); AgentTools.Plan.Reset();
             Terraria.Main.tile[20, 20] = new Terraria.Tile { HasUnactuatedTile = true, TileType = 12 };
             player.inventory[49] = new Terraria.Item { type = 3509, pick = 35, stack = 1 };
-            Reach.MineTest = (p, _, _) => p.selectedItem == 49 && polls >= 2;
+            Reach.MineItemTest = (p, _, _, item) => item == p.inventory[49] && polls >= 2;
             HttpServerSystem.Handler = (path, _) =>
             {
                 if (path == "/nav_recede_done") { polls++; return (200, "{\"done\":false,\"status\":\"running\"}"); }
@@ -4054,7 +4054,7 @@ static class ScriptTests
         finally
         {
             Terraria.Main.tile[20, 20] = oldTile; player.inventory[49] = oldTool;
-            Reach.MineTest = miningRange; HttpServerSystem.Handler = handler;
+            Reach.MineItemTest = miningRange; HttpServerSystem.Handler = handler;
             AgentTools.Stop(); AgentTools.Plan.Reset(); agent.Unload();
         }
     }

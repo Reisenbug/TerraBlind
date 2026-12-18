@@ -177,7 +177,10 @@ namespace TerraBlind
 					_watchType = wt.TileType;
 				}
 
-				BotState.Mining.Update(p, SnappedWx, SnappedWy);
+				if (req.Slot >= 0 && InReachNow(p, req.Slot))
+					BotState.Mining.Update(p, SnappedWx, SnappedWy);
+				else
+					BotState.Mining = default;
 				if (BotState.Mining.IdleFrames >= ProgressGrace)
 				{
 					// 零伤害要分清原因:上面压着树/箱子是结构问题(换镐没用),否则才是镐不够硬
@@ -240,6 +243,7 @@ namespace TerraBlind
 					_active = null;
 					return;
 				}
+				req.Slot = slot;
 			}
 			// selectedItem only holds items in the hotbar (0-9). A backpack slot (10-49) can't be held, swap it
 			// into a hotbar slot first (prefer an empty one, else slot 0), then use from there.
