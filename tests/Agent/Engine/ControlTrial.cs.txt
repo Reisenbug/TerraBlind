@@ -2586,12 +2586,22 @@ public sealed class ControlTrial : ModSystem
             | System.Reflection.BindingFlags.Static, null, new[] { typeof(int) }, null).CreateDelegate<Func<int, Player>>();
         var group = new List<Player>();
         var results = new JsonArray();
-        bool extended = HostedNavScaleCheck && Environment.GetEnvironmentVariable("TB_HOSTED_NAV_EXTENDED") == "1";
+        bool matrix = Environment.GetEnvironmentVariable("TB_HOSTED_MATRIX") == "1";
+        bool extended = matrix || HostedNavScaleCheck && Environment.GetEnvironmentVariable("TB_HOSTED_NAV_EXTENDED") == "1";
+        var draws = new List<long>(700);
+        var navTotals = new List<double>(700);
+        var attacks = new int[Main.maxPlayers];
+        double frameNav = 0;
+        bool sampling = false;
+        void Draw(On_Main.orig_Draw orig, Main main, GameTime time)
+        {
+            orig(main, time);
+            if (sampling) draws.Add(System.Diagnostics.Stopwatch.GetTimestamp());
+        }
         bool single = LiveBotProfile || extended && Environment.GetEnvironmentVariable("TB_HOSTED_NAV_SINGLE") == "1";
         int duration = LiveBotProfile ? 5400 : single ? 1800 : extended ? 600 : 180;
         int idle = 0, longest = 0, firstAction = -1;
         var samples = new List<(double Milliseconds, long Bytes, double PlayerMilliseconds, long PlayerBytes)>(duration + 60);
-        bool sampling = false;
         double playerMilliseconds = 0;
         long playerBytes = 0;
         bool verifyLookahead = HostedNavScaleCheck && Environment.GetEnvironmentVariable("TB_HOSTED_NAV_LOOKAHEAD_ISOLATION") == "1";
@@ -2623,7 +2633,9 @@ public sealed class ControlTrial : ModSystem
         {
             long start = System.Diagnostics.Stopwatch.GetTimestamp();
             original();
-            navMs += System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            double elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            navMs += elapsed;
+            frameNav += elapsed;
         }
         using var navHook = extended ? new MonoMod.RuntimeDetour.Hook(typeof(RecedingNav).GetMethod("TickInner", hidden),
             (Action<Action>)MeasureNav) : null;
@@ -2683,6 +2695,7 @@ public sealed class ControlTrial : ModSystem
             long start = System.Diagnostics.Stopwatch.GetTimestamp();
             orig(player, slot);
             if (!sampling) return;
+            if (matrix && slot < attacks.Length && player.itemAnimation > 0) attacks[slot]++;
             double elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             if (extended && elapsed > slowestMs)
             {
@@ -2702,11 +2715,13 @@ public sealed class ControlTrial : ModSystem
             long bytes = GC.GetAllocatedBytesForCurrentThread();
             long start = System.Diagnostics.Stopwatch.GetTimestamp();
             playerMilliseconds = 0;
+            frameNav = 0;
             slowestMs = 0;
             playerBytes = 0;
             orig(main, gameTime);
             if (sampling && tick != Main.GameUpdateCount && samples.Count < duration + 60)
             {
+                if (matrix) navTotals.Add(frameNav);
                 samples.Add((System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds,
                     GC.GetAllocatedBytesForCurrentThread() - bytes, playerMilliseconds, playerBytes));
                 if (extended && samples[^1].Milliseconds > 1000d / 60)
@@ -2732,12 +2747,14 @@ public sealed class ControlTrial : ModSystem
             Main.LocalPlayer.AddBuff(BuffID.Shine, 36000, quiet: true);
             PathVisSystem.Enabled = PathVisSystem.ShowPlanner = true;
             On_Main.Update += Measure;
+            if (matrix) On_Main.Draw += Draw;
             On_Player.Update += MeasurePlayer;
             return true;
         });
         try
         {
-            foreach (int count in single ? new[] { 1 } : extended ? new[] { 1, 6, 12 } : HostedNavScaleCheck ? new[] { 1, 6 } : new[] { 0, 1, 12, 1, 0 })
+            foreach (int count in matrix ? new[] { 0, 1, 2, 4, 8 } : single ? new[] { 1 } : extended ? new[] { 1, 6, 12 } : HostedNavScaleCheck ? new[] { 1, 6 } : new[] { 0, 1, 12, 1, 0 })
+            foreach (var mode in matrix && count > 0 ? new[] { "idle", "nav", "combat" } : new[] { "baseline" })
             {
                 await OnMain(() =>
                 {
@@ -2755,12 +2772,22 @@ public sealed class ControlTrial : ModSystem
                         Check(getPlayer(bot.whoAmI) == null, "host retained a removed bot");
                         group.RemoveAt(group.Count - 1);
                     }
+                    if (matrix) foreach (var bot in group)
+                    {
+                        bot.Bottom = Main.LocalPlayer.Bottom;
+                        bot.velocity = Vector2.Zero;
+                        bot.inventory[0] = new Item(ItemID.Musket);
+                        bot.inventory[54] = new Item(ItemID.MusketBall, 999);
+                        bot.selectedItem = 0;
+                    }
                     return true;
                 });
                 await DelayFrames(75);
                 var route = await OnMain(() =>
                 {
                     samples.Clear(); sampling = true;
+                    draws.Clear(); navTotals.Clear(); Array.Clear(attacks);
+                    if (matrix) Console.WriteLine($"MATRIX_START bots={count} mode={mode} size={Main.screenWidth}x{Main.screenHeight} light={Lighting.Mode} skip={Main.FrameSkipMode}");
                     allocations?.Reset();
                     processStart = GC.GetTotalAllocatedBytes(true);
                     threadStart = GC.GetAllocatedBytesForCurrentThread();
@@ -2778,7 +2805,17 @@ public sealed class ControlTrial : ModSystem
                         new AgentChatCommand().Action(null, $"/tb {id} {order}", new[] { id, order });
                         return ((int X, int Y, float Start)?)null;
                     }
-                    if (!HostedNavScaleCheck) return ((int X, int Y, float Start)?)null;
+                    if (matrix && mode == "combat")
+                    {
+                        int id = NPC.NewNPC(new EntitySource_Misc("Scale"), (int)Main.LocalPlayer.Center.X + 128,
+                            (int)Main.LocalPlayer.Center.Y - 100, NPCID.DemonEye);
+                        soulMobs.Add(id);
+                        var enemy = Main.npc[id];
+                        enemy.life = enemy.lifeMax = 100000;
+                        enemy.knockBackResist = 0;
+                        foreach (var bot in group) runAs(bot, () => { AgentPermissions.Attack = true; FightCoordinator.Start(60); });
+                    }
+                    if (matrix ? mode != "nav" : !HostedNavScaleCheck) return ((int X, int Y, float Start)?)null;
                     int sx = Main.spawnTileX, gx = sx + (extended ? 210 : 70);
                     int Floor(int x) => Enumerable.Range(Main.spawnTileY - 30, 80).First(y => WorldGen.SolidTile(x, y));
                     int sy = Floor(sx), gy = Floor(gx);
@@ -2854,6 +2891,28 @@ public sealed class ControlTrial : ModSystem
                         ["player_update_bytes_per_frame"] = samples.Average(sample => sample.PlayerBytes),
                         ["lookup_ns"] = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalNanoseconds / iterations,
                         ["lookup_bytes_per_call"] = (double)lookupBytes / iterations };
+                    if (matrix)
+                    {
+                        var gaps = draws.Zip(draws.Skip(1), (a,b) => System.Diagnostics.Stopwatch.GetElapsedTime(a,b).TotalMilliseconds).Order().ToArray();
+                        report["mode"] = mode;
+                        report["draws"] = draws.Count;
+                        if (gaps.Length > 0)
+                        {
+                            report["fps"] = 1000 / gaps.Average();
+                            report["draw_p99"] = gaps[gaps.Length * 99 / 100];
+                            report["draw_over_33"] = gaps.Count(ms => ms > 33.33);
+                        }
+                        report["nav_mean"] = navTotals.Average();
+                        report["nav_max"] = navTotals.Max();
+                        report["nav_over_16"] = navTotals.Count(ms => ms > 1000d / 60);
+                        if (mode == "combat")
+                        {
+                            report["weapon_ticks"] = new JsonArray(group.Select(bot => (JsonNode)JsonValue.Create(attacks[bot.whoAmI])).ToArray());
+                            foreach (var bot in group) runAs(bot, FightCoordinator.Stop);
+                            foreach (var id in soulMobs) Main.npc[id].active = false;
+                            soulMobs.Clear();
+                        }
+                    }
                     if (LiveBotProfile)
                     {
                         report["first_activity_frame"] = firstAction;
@@ -2866,6 +2925,7 @@ public sealed class ControlTrial : ModSystem
                 Console.WriteLine("HOSTED_SCALE " + row.ToJsonString());
                 if (single) return;
             }
+            if (matrix) return;
             if (verifyLookahead) Check(lookaheadIsolated == true, "another bot canceled a running navigation lookahead");
             if (HostedNavScaleCheck)
             {
@@ -2961,7 +3021,7 @@ public sealed class ControlTrial : ModSystem
         }
         finally
         {
-            await OnMain(() => { On_Player.Update -= MeasurePlayer; On_Main.Update -= Measure; return true; });
+            await OnMain(() => { if (matrix) On_Main.Draw -= Draw; On_Player.Update -= MeasurePlayer; On_Main.Update -= Measure; return true; });
             File.WriteAllText(Path.Combine(Main.SavePath, "hosted-scale-report.json"), results.ToJsonString());
         }
         var runAs = typeof(HostedBot).GetMethod("RunAsActor", System.Reflection.BindingFlags.NonPublic
