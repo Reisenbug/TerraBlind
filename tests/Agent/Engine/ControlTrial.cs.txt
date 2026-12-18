@@ -2574,6 +2574,8 @@ public sealed class ControlTrial : ModSystem
             .Select(pair => $"{pair.Key}={pair.Value}"));
     }
 
+    delegate bool BeginSurvey(ulong tick, ref ulong due);
+
     async Task CheckHostedScale()
     {
         using var allocations = Environment.GetEnvironmentVariable("TB_ALLOC_TYPES") == "1" ? new AllocationSamples() : null;
@@ -2586,12 +2588,17 @@ public sealed class ControlTrial : ModSystem
             | System.Reflection.BindingFlags.Static, null, new[] { typeof(int) }, null).CreateDelegate<Func<int, Player>>();
         var group = new List<Player>();
         var results = new JsonArray();
-        bool matrix = Environment.GetEnvironmentVariable("TB_HOSTED_MATRIX") == "1";
+        bool compare = Environment.GetEnvironmentVariable("TB_HOSTED_MATRIX") == "compare";
+        bool matrix = compare || Environment.GetEnvironmentVariable("TB_HOSTED_MATRIX") == "1";
         var settings = typeof(HostedBot).Assembly.GetType("TerraBlind.BotSettings");
         var survey = typeof(HostedBot).Assembly.GetType("TerraBlind.OpportunitySurvey")?.GetMethod("Read",
             System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
         var scans = new List<double>();
-        bool scanning = false;
+        var beginSurvey = compare ? survey.DeclaringType.GetMethod("TryBegin",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static).CreateDelegate<BeginSurvey>() : null;
+        var due = new ulong[Main.maxPlayers];
+        var visits = new int[Main.maxPlayers];
+        bool scanning = false, stagger = false;
         bool extended = matrix || HostedNavScaleCheck && Environment.GetEnvironmentVariable("TB_HOSTED_NAV_EXTENDED") == "1";
         var draws = new List<long>(700);
         var navTotals = new List<double>(700);
@@ -2726,11 +2733,18 @@ public sealed class ControlTrial : ModSystem
             orig(main, gameTime);
             if (sampling && tick != Main.GameUpdateCount && samples.Count < duration + 60)
             {
-                if (scanning && samples.Count % 24 == 0)
+                if (scanning)
                 {
                     long before = System.Diagnostics.Stopwatch.GetTimestamp();
-                    foreach (var bot in group) runAs(bot, () => survey.Invoke(null, new object[] { bot }));
-                    scans.Add(System.Diagnostics.Stopwatch.GetElapsedTime(before).TotalMilliseconds);
+                    bool scanned = false;
+                    foreach (var bot in group)
+                    {
+                        if (stagger ? !beginSurvey(Main.GameUpdateCount, ref due[bot.whoAmI]) : samples.Count % 24 != 0) continue;
+                        runAs(bot, () => survey.Invoke(null, new object[] { bot }));
+                        visits[bot.whoAmI]++;
+                        scanned = true;
+                    }
+                    if (scanned) scans.Add(System.Diagnostics.Stopwatch.GetElapsedTime(before).TotalMilliseconds);
                 }
                 if (matrix) navTotals.Add(frameNav);
                 samples.Add((System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds,
@@ -2765,7 +2779,8 @@ public sealed class ControlTrial : ModSystem
         try
         {
             foreach (int count in matrix ? new[] { 0, 1, 2, 4, 8 } : single ? new[] { 1 } : extended ? new[] { 1, 6, 12 } : HostedNavScaleCheck ? new[] { 1, 6 } : new[] { 0, 1, 12, 1, 0 })
-            foreach (var mode in matrix && count > 0 ? new[] { "idle", "survey", "nav", "combat" } : new[] { "baseline" })
+            foreach (var mode in compare && count > 0 ? new[] { "survey", "stagger" }
+                : matrix && count > 0 ? new[] { "idle", "survey", "nav", "combat" } : new[] { "baseline" })
             {
                 await OnMain(() =>
                 {
@@ -2803,7 +2818,9 @@ public sealed class ControlTrial : ModSystem
                 {
                     samples.Clear(); sampling = true;
                     draws.Clear(); navTotals.Clear(); Array.Clear(attacks);
-                    scans.Clear(); scanning = mode == "survey";
+                    scans.Clear(); Array.Clear(due); Array.Clear(visits);
+                    scanning = mode is "survey" or "stagger";
+                    stagger = mode == "stagger";
                     if (matrix) Console.WriteLine($"MATRIX_START bots={count} mode={mode} size={Main.screenWidth}x{Main.screenHeight} light={Lighting.Mode} skip={Main.FrameSkipMode}");
                     allocations?.Reset();
                     processStart = GC.GetTotalAllocatedBytes(true);
@@ -2913,6 +2930,11 @@ public sealed class ControlTrial : ModSystem
                         var gaps = draws.Zip(draws.Skip(1), (a,b) => System.Diagnostics.Stopwatch.GetElapsedTime(a,b).TotalMilliseconds).Order().ToArray();
                         report["mode"] = mode;
                         if (scans.Count > 0) report["scan_median_ms"] = scans.Order().ElementAt(scans.Count / 2);
+                        if (scanning)
+                        {
+                            report["scans"] = new JsonArray(group.Select(bot => (JsonNode)JsonValue.Create(visits[bot.whoAmI])).ToArray());
+                            Check(group.All(bot => visits[bot.whoAmI] >= duration / 24), "survey refresh missed an actor");
+                        }
                         report["draws"] = draws.Count;
                         if (gaps.Length > 0)
                         {
