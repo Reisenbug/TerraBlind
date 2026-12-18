@@ -81,10 +81,7 @@ public sealed class HostedWorldStore : ModSystem
     {
         var roster = HostedBot.SaveRoster();
         if (pending != null)
-        {
             roster["bots"] = roster.GetList<TagCompound>("bots").Concat(pending.GetList<TagCompound>("bots")).ToList();
-            roster["next_name"] = Math.Max(roster.GetInt("next_name"), pending.GetInt("next_name"));
-        }
         var live = Main.item.Take(Main.maxItems).Where(item => item.active && !item.IsAir && drops.Contains(item)).ToArray();
         drops.IntersectWith(live);
         roster["drops"] = live.Select(item => new TagCompound

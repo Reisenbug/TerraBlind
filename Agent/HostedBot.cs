@@ -63,7 +63,6 @@ public sealed class HostedBot : ModSystem
     static bool piloting;
     static bool resolvingPvpHit;
     static Projectile updatingHostedProjectile;
-    static int nextName;
 
     public static Player Player => bots.Count == 0 ? null : bots[0].Player;
     internal static IEnumerable<Player> Players => bots.Select(bot => bot.Player);
@@ -221,9 +220,12 @@ public sealed class HostedBot : ModSystem
         if (Main.netMode != NetmodeID.SinglePlayer || Main.gameMenu) return null;
         var human = Main.LocalPlayer;
         var appearance = Main.ActivePlayerFileData?.Player ?? human;
+        var names = Main.player.Where(p => p is { active: true }).Select(p => p.name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        int number = 1;
+        while (names.Contains($"bot_{number}")) number++;
         var bot = new Player
         {
-            name = $"TerraBlind Bot {nextName + 1}",
+            name = $"bot_{number}",
             position = human.position, direction = human.direction,
             skinVariant = appearance.skinVariant,
             hair = appearance.hair, hairDye = appearance.hairDye,
@@ -238,7 +240,6 @@ public sealed class HostedBot : ModSystem
         bot.inventory[2].SetDefaults(ItemID.CopperAxe);
         bot.fallStart = bot.fallStart2 = (int)(bot.position.Y / 16);
         if (!Register(new Actor(bot, Guid.NewGuid().ToString("N")))) return null;
-        nextName++;
         return bot;
     }
 
@@ -269,12 +270,11 @@ public sealed class HostedBot : ModSystem
             data["id"] = bot.SessionId;
             saved.Add(data);
         }
-        return new TagCompound { ["bots"] = saved, ["next_name"] = nextName };
+        return new TagCompound { ["bots"] = saved };
     }
 
     internal static void RestoreRoster(TagCompound tag)
     {
-        nextName = Math.Max(nextName, tag.GetInt("next_name"));
         var deferred = new List<TagCompound>();
         foreach (var entry in tag.GetList<TagCompound>("bots"))
         {
@@ -340,7 +340,6 @@ public sealed class HostedBot : ModSystem
         Array.Clear(actorsBySlot);
         viewer = drawnPilot = null;
         piloting = false;
-        nextName = 0;
     }
 
     public static void ToggleView() => ToggleView(Player);
