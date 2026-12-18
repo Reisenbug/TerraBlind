@@ -208,6 +208,7 @@ public partial class NativeAgent : ModSystem
             AgentTools.ContinueActionFrame(token, allowIdleAction: true);
         var reviews = AgentTools.Watches.TakeScriptReviews();
         if (reviews.Count == 0) return null;
+        AgentContext.BriefReviews(reviews);
         var request = new JsonObject { ["reviews"] = reviews };
         if (!hasPlan) return request;
         string owner = AgentTools.Actions.ActiveNode ?? AgentTools.Plan.CurrentNodeId;
@@ -2809,16 +2810,10 @@ public partial class NativeAgent : ModSystem
                         AgentTools.ContinueActionFrame(token, allowIdleAction: true);
                         return true;
                     }, token);
-                var modelContext = new AgentContext();
-                int contextRevision = 0;
                 async Task<string> Context()
                 {
-                    if (useCodex && contextRevision != codex.ContextRevision)
-                    {
-                        modelContext.Reset();
-                        contextRevision = codex.ContextRevision;
-                    }
-                    return modelContext.Capture(JsonNode.Parse(await AgentTools.State(token)).AsObject())
+                    var snapshot = await AgentTools.State(token, false, false, AgentContext.NoteFields());
+                    return AgentContext.WorkNote(JsonNode.Parse(snapshot).AsObject())
                         .ToJsonString(AgentTools.ModelJson);
                 }
                 string state = await Context();
@@ -2886,11 +2881,7 @@ public partial class NativeAgent : ModSystem
                     {
                         if (useCodex)
                             await codex.RunAsync(input, codexPath, cwd, codexModel, system, entrySchemas, ExecuteFromModel, Say, token, goalOptions,
-                                recoverContext: () =>
-                                {
-                                    modelContext.Reset();
-                                    return Context();
-                                }, waitForVerifiedGoal: goalOptions == null ? null : WaitForVerifiedGoal);
+                                recoverContext: Context, waitForVerifiedGoal: goalOptions == null ? null : WaitForVerifiedGoal);
                         else
                             await _conversation.RunAsync(input, url, key, model, system, entrySchemas, ExecuteFromModel, Say, token);
                     }

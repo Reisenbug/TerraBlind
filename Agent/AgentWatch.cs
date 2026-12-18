@@ -455,6 +455,7 @@ public sealed class AgentWatch
     internal JsonArray TakeModelInterrupts(int maxEvents) => TakeMatching(maxEvents, ModelInterrupting);
     readonly ConcurrentQueue<JsonObject> scriptReviews = new();
     internal bool HasScriptReviews => !scriptReviews.IsEmpty;
+    internal JsonNode EventById(int id) => history.LastOrDefault(e => e["id"]?.GetValue<int>() == id)?.DeepClone();
     internal JsonArray TakeScriptReviews()
     {
         var result = new JsonArray();

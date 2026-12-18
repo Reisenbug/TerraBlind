@@ -6715,6 +6715,19 @@ static class RuntimeTests
         AgentTools.Watches.Reset();
         try
         {
+            var observed = JsonNode.Parse("""{"tick":42,"terrain":{"rows":["###"]},"choice":"reassess"}""").AsObject();
+            AgentTools.Watches.RequestTacticalReview("test", "changed", observed, scriptReview: true);
+            var review = NativeAgent.TakeScriptReviewRequest(false, default)["reviews"][0];
+            var field = "watch_event/" + review["id"];
+            var eventDetail = JsonNode.Parse(await Execute(AgentTools.Execute("get_state",
+                new JsonObject { ["fields"] = new JsonArray(field) }, default)));
+            var note = AgentContext.WorkNote(JsonNode.Parse(await Execute(AgentTools.State(default, false, false, AgentContext.NoteFields()))).AsObject());
+            Check(review["evidence"]["observed"]["terrain"] == null && review["evidence"]["observed"]["tick"].GetValue<int>() == 42
+                && JsonNode.DeepEquals(eventDetail[field]["evidence"]["observed"], observed) && eventDetail["watch"] == null
+                && note["player"]["hp"] != null && note["snapshot_tick"] != null && note["terrain"] == null
+                && note["bag_slot_type_stack_name"].AsArray().All(s => s[1].GetValue<int>() > 0),
+                "work note hid live state or original review evidence");
+            AgentTools.Watches.Reset();
             AgentTools.Watches.Configure(JsonNode.Parse("{\"events\":[\"nearby_chest\"],\"passive_events\":[\"nearby_chest\"]}").AsObject());
             for (int i = 0; i < 240; i++)
                 AgentTools.Watches.Observe(new JsonObject { ["hp"] = 100, ["chests"] = new JsonArray(new JsonObject { ["x"] = i, ["y"] = 2 }) });

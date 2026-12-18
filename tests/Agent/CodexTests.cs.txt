@@ -1333,8 +1333,7 @@ static class CodexTests
         times["compaction_ms"] = clock.ElapsedMilliseconds;
         Check(agent.Compactions == 1 && agent.GoalState["native"]["status"]?.ToString() == "active", "compaction lost active host goal");
         hp = 77;
-        var context = new AgentContext();
-        string snapshot = context.Capture(State()).ToJsonString();
+        string snapshot = AgentContext.WorkNote(State()).ToJsonString();
         clock.Restart();
         int replyStart = events.Count;
         await agent.RunAsync("并行观察：原动作继续。调用get_state一次核对新hp。然后只回复之前记住的fixture_note、原handle、新hp；这是核对，无需恢复任何动作。\n现状：" + snapshot,

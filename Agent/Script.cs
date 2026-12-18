@@ -529,7 +529,7 @@ public static class AgentScript
         + "顶层可直接提交task_plan。留出可立即执行的首节点，宿主会启动就绪脚本，后续调查与准备可以同时进行。action_query读取动作证据，script_program读取或修改技能源码。terrain_map默认返回现场图片；分析较大片地形时用format:'grid'一次获取坐标网格，精确施工再查所需方块。\n"
         + system
         + "\n同步JS函数体内tool直接返回对象。return只报告结果，不能启动动作。跨段用稳定workflow和step保存已核验的独立效果，uncertain先查实再重试。只返回决策字段，完整证据按report_id查script_report。重复观察用get_state({fields:[...]})。game_api({names:['run_script']})可查完整运行手册。"
-        + "\n优先使用随附现场和增量，ammo_slots、coin_slots按各栏0..3索引非空槽。仅缺失或需刷新时查get_state，fields填状态字段如['player','inventory_slots','permanent_max_health']，工具名不能作字段。纯咨询直接依据观察回复，不为汇报伪造任务验收条件。"
+        + "\n现状是独立便签，省略不表示不存在。按需用get_state({fields:['player','inventory_slots']})刷新或查详情。可查装备equipment_slots、环境terrain/enemies、机会opportunities、队友teammate、计划task_plan、失败recovery、验收goal_verification。动作详情用action_query。ammo_slots、coin_slots按各栏0..3索引非空槽。纯咨询直接依据观察回复，不为汇报伪造任务验收条件。"
         + "\n长途返程脚本执行时再查get_state({fields:['return_travel','player','other_players']})，比较现有回城道具、出生点与实际目的地，按权限和耗时选路。使用后核对位置，交付按inventory_give的delivered实收确认，走到不等于交付。"
         + "\n活跃/goal的task_plan使用mode:'dag'，每段写可执行script和真实验收条件，depends_on只列真正前置。行动中安排后继和on_failure，并列目标可独立推进。遇阻按现场换方案，保留已完成进度；task_plan_patch带expected_revision和reason。采集在step外按实际库存补差，核验真实结果。"
         + "\naction_start取得handle，已知后继用action_queue，需后台审阅用decision_point带continue_action和证据，期间继续行动。可恢复失败返回{status:'yield',continue_after:原失败句柄}，on_failure修复后恢复该句柄，续跑先查现场。"

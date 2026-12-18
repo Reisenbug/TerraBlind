@@ -2946,12 +2946,14 @@ public static partial class AgentTools
             ["regen_direction"] = healthPlayer.lifeRegen < 0 ? "damage" : healthPlayer.lifeRegen > 0 ? "healing" : "neutral"
         };
         if (selected?.Contains("player") == true)
-            state["player"] = JsonNode.Parse(StateSnapshotPlayer.ReadPlayerJsonOnMain());
+            state["player"] = JsonNode.Parse(StateSnapshotPlayer.ReadPlayerJsonOnMain()) ?? new JsonObject();
         if (state["player"] is JsonObject observedPlayer)
         {
             observedPlayer["tick"] = Main.GameUpdateCount;
             observedPlayer["hp"] = healthPlayer.statLife;
             observedPlayer["max_hp"] = healthPlayer.statLifeMax2;
+            observedPlayer["breath"] = healthPlayer.breath;
+            observedPlayer["max_breath"] = healthPlayer.breathMax;
             observedPlayer["coins"] = Math.Min(int.MaxValue, Terraria.Utils.CoinsCount(out _, healthPlayer.inventory));
             observedPlayer["pos"] = new JsonObject { ["x"] = healthPlayer.position.X, ["y"] = healthPlayer.position.Y };
             observedPlayer["vel"] = new JsonObject { ["x"] = healthPlayer.velocity.X, ["y"] = healthPlayer.velocity.Y };
@@ -3087,6 +3089,11 @@ public static partial class AgentTools
             var unknown = new List<string>();
             foreach (string field in selected)
             {
+                if (field.StartsWith("watch_event/", StringComparison.Ordinal) && int.TryParse(field["watch_event/".Length..], out int id))
+                {
+                    projected[field] = Watches.EventById(id);
+                    continue;
+                }
                 if (!state.TryGetPropertyValue(field, out var value) && !ReadSnapshot().TryGetPropertyValue(field, out value))
                     unknown.Add(field);
                 else projected[field] = value?.DeepClone();
@@ -8261,6 +8268,72 @@ public static partial class AgentTools
 
 internal sealed class AgentContext
 {
+    internal static JsonArray NoteFields() => new("player", "permanent_max_health", "agent", "other_players",
+        "task_plan", "action_tasks", "inventory_slots", "ammo_slots", "equipment_slots", "last_damage", "opportunities");
+
+    internal static JsonObject WorkNote(JsonObject state)
+    {
+        var note = new JsonObject
+        {
+            ["snapshot_tick"] = (state["snapshot_tick"] ?? state["tick"])?.DeepClone(),
+            ["player"] = Pick(state["player"], "hp", "max_hp", "dead", "mana", "defense", "pos", "biome",
+                "in_liquid", "breath", "max_breath", "suffocating", "potion_delay_ticks"),
+            ["permanent_max_health"] = state["permanent_max_health"]?.DeepClone(),
+            ["agent"] = Pick(state["agent"], "player_id", "instruction_player_id", "auto_attack", "auto_dodge",
+                "pvp_target", "bot_inbox_unread", "status")
+        };
+        if (state["task_plan"] is JsonObject plan)
+        {
+            var progress = Pick(plan, "mode", "revision", "status", "current_step", "ready_steps");
+            if (plan["steps"] is JsonArray steps)
+                progress["steps"] = new JsonArray(steps.Select(s => (JsonNode)Pick(s, "id", "description", "status")).ToArray());
+            note["task_plan"] = progress;
+        }
+        if (state["action_tasks"] is JsonArray actions)
+        {
+            var live = actions.Where(a => a["status"]?.ToString() is "running" or "queued" or "paused").ToArray();
+            var current = live.Length > 0 ? live : actions.TakeLast(1);
+            note["action_tasks"] = new JsonArray(current.Select(a =>
+            {
+                var action = Pick(a, "handle", "tool", "status", "task_node", "after_handle");
+                if (a["args"] is JsonObject args) action["args"] = Pick(args, "x", "y", "target", "type", "count", "slot");
+                if (a["result"] is JsonObject result) action["result"] = Pick(result, "done", "status", "reason", "error");
+                return (JsonNode)action;
+            }).ToArray());
+        }
+        if (state["inventory_slots"] is JsonArray bag)
+            note["bag_slot_type_stack_name"] = new JsonArray(bag.Where(s => s["type"]?.GetValue<int>() > 0)
+                .Select(s => (JsonNode)new JsonArray(s["slot"]?.DeepClone(), s["type"].DeepClone(),
+                    s["stack"]?.DeepClone(), s["name"]?.DeepClone())).ToArray());
+        if (state["equipment_slots"] is JsonArray equipment)
+            note["equipment_slots"] = new JsonArray(equipment.Where(s => s["type"]?.GetValue<int>() > 0)
+                .Select(s => (JsonNode)Pick(s, "slot", "kind", "type", "name")).ToArray());
+        if (state["ammo_slots"] is JsonObject { Count: > 0 } ammo) note["ammo_slots"] = ammo.DeepClone();
+        if (state["other_players"] is JsonArray { Count: > 0 } players)
+            note["other_players"] = new JsonArray(players.Select(p => (JsonNode)Pick(p, "id", "name", "hp", "dead", "pos", "team", "pvp", "hosted_bot")).ToArray());
+        if (state["last_damage"] is JsonObject damage)
+            note["last_damage"] = Pick(damage, "tick", "damage", "npc_type", "projectile_type");
+        if (state["opportunities"] is JsonArray { Count: > 0 } opportunities)
+        {
+            note["opportunity_count"] = opportunities.Count;
+            note["selected"] = new JsonArray(opportunities.Where(o => o["status"]?.ToString() is "take" or "executing")
+                .Select(o => (JsonNode)Pick(o, "name", "x", "y", "status", "reason")).ToArray());
+        }
+        return note;
+    }
+
+    internal static void BriefReviews(JsonArray reviews)
+    {
+        foreach (var review in reviews.OfType<JsonObject>())
+        {
+            if (review["kind"]?.ToString() != "tactical_review" || review["evidence"] is not JsonObject evidence
+                || evidence["observed"] is not JsonObject observed || observed["tick"] == null) continue;
+            if (observed["choice"] != null)
+                evidence["observed"] = Pick(observed, "tick", "choice", "request_id", "outcome", "reason");
+            evidence["historical_detail"] = $"触发时记录，非当前现场。原始证据用get_state({{fields:['watch_event/{review["id"]}']}})。";
+        }
+    }
+
     JsonObject previous;
     internal void Reset() => previous = null;
 
