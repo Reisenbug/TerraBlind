@@ -176,9 +176,8 @@ internal static class ExplorationOpportunities
         }
         if (player.dead || Manual.On || player != Main.LocalPlayer) return;
         ulong now = Main.GameUpdateCount;
-        if (now >= nextSurvey)
+        if (OpportunitySurvey.TryBegin(now, ref nextSurvey))
         {
-            nextSurvey = now + 24;
             var current = (AgentTools.Plan.CurrentNodeId, player.miscEquips[4].type, (int)player.statDefense,
                 !player.inventory.Take(50).Any(item => item.IsAir));
             bool contextChanged = current != relevance;

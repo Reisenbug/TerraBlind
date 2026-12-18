@@ -25,6 +25,19 @@ internal static class OpportunitySurvey
 {
     const int TravelBudget = 32;
     const int RefreshTicks = 24;
+    static ulong? lastScan;
+
+    internal static bool TryBegin(ulong now, ref ulong due)
+    {
+        if (due == 0) due = now;
+        if (now < due) return false;
+        // Share the main thread across actors. Bound deferral even if more actors than ticks are due.
+        if (lastScan == now && now - due < RefreshTicks) return false;
+        lastScan = now;
+        due = now + RefreshTicks;
+        return true;
+    }
+
     static readonly ConditionalWeakTable<Player, Cache> surveys = new();
     static readonly Point[] Neighbors = { new(1, 0), new(0, 1), new(-1, 0), new(0, -1) };
     static readonly int[] ExposedGemTypes = { ItemID.Amethyst, ItemID.Topaz, ItemID.Sapphire,
