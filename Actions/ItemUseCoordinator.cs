@@ -24,6 +24,7 @@ namespace TerraBlind
 		    public int _ticksLeft;
 		    public bool _snapped;
 		    public int _watchType = -1;
+		    public MiningProgress Mining;
 		    public int _placeType = -1;
 		    public bool PlacingWall;
 		    public int _swings;
@@ -74,7 +75,32 @@ namespace TerraBlind
 		private const int ReachLostGrace = 30;
 
 		// 镐/斧/锤挥出去是为了让某一格消失,那格找不到就没有终点可等。药水炸弹不算
-		private static bool IsCollectTool(Item it) => it.pick > 0 || it.axe > 0 || it.hammer > 0;
+		internal static bool IsCollectTool(Item it) => it != null && !it.IsAir && (it.pick > 0 || it.axe > 0 || it.hammer > 0);
+
+		internal struct MiningProgress
+		{
+			private (int X, int Y, int Type) target;
+			private int damage;
+			public int IdleFrames { get; private set; }
+
+			public bool Update(Player player, int x, int y)
+			{
+				var current = (x, y, (int)Main.tile[x, y].TileType);
+				int hit = TileMineDamage(player, x, y);
+				bool advanced = current == target && hit > damage;
+				IdleFrames = advanced || current != target ? 0 : IdleFrames + 1;
+				target = current;
+				damage = hit;
+				return advanced;
+			}
+		}
+
+		internal static void HoldTool(Player player, int slot, int x, int y)
+		{
+			player.selectedItem = slot;
+			Cursor.AimTile(x, y);
+			player.controlUseItem = true;
+		}
 
 		// the tile the target snapped to (for HTTP reporting); -1,-1 if no snap happened.
 		public static ref int SnappedWx => ref BotState.SnappedWx;
@@ -93,6 +119,7 @@ namespace TerraBlind
 			_ticksLeft = r.DurationTicks > 0 ? r.DurationTicks : int.MaxValue;
 			_snapped = false;
 			_watchType = -1;
+			BotState.Mining = default;
 			_placeType = -1;
 			_swings = 0;
 			_prevAnim = 0;
@@ -150,7 +177,8 @@ namespace TerraBlind
 					_watchType = wt.TileType;
 				}
 
-				if (_elapsed >= ProgressGrace && TileMineDamage(p, SnappedWx, SnappedWy) <= 0)
+				BotState.Mining.Update(p, SnappedWx, SnappedWy);
+				if (BotState.Mining.IdleFrames >= ProgressGrace)
 				{
 					// 零伤害要分清原因:上面压着树/箱子是结构问题(换镐没用),否则才是镐不够硬
 					Reason = WorldGen.CanKillTile(SnappedWx, SnappedWy) ? "tool_weak" : "blocked";
@@ -344,6 +372,11 @@ namespace TerraBlind
 				p.controlUseItem = false; return;
 			}
 			if (!AxisLock.Take(InputOwner, Ax.Use)) return;
+			if (_watchType >= 0 && IsCollectTool(p.inventory[slot]))
+			{
+				HoldTool(p, slot, SnappedWx, SnappedWy);
+				return;
+			}
 			Cursor.AimPx(worldX, worldY);
 			p.selectedItem = slot;
 
@@ -497,9 +530,7 @@ namespace TerraBlind
 				{
 					var it = p.inventory[p.selectedItem];
 					if (it != null && !it.IsAir)
-						toolOk = it.axe > 0 ? Main.tileAxe[type]
-							: it.hammer > 0 ? Main.tileHammer[type]
-							: it.pick > 0 && Main.tileSolid[type] && !Main.tileAxe[type] && !Main.tileHammer[type];
+						toolOk = Main.tileAxe[type] ? it.axe > 0 : Main.tileHammer[type] ? it.hammer > 0 : it.pick > 0;
 					dmg = TileMineDamage(p, SnappedWx, SnappedWy);
 				}
 			}
@@ -509,7 +540,7 @@ namespace TerraBlind
 
 		// Accumulated mining damage on a tile from this player's swings (hitTile buffers it, decaying after 60 ticks
 		// of no hits). >0 means the tool is actually chipping the tile; 0 after the grace window means it isn't.
-		private static int TileMineDamage(Player p, int x, int y)
+		internal static int TileMineDamage(Player p, int x, int y)
 		{
 			int id = p.hitTile.TryFinding(x, y, 1);   // hitType 1 = TILE
 			if (id < 0) return 0;

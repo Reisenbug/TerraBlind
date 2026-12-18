@@ -5262,8 +5262,14 @@ public static partial class AgentTools
                 }
                 break;
             case "mine":
-                result = await CollectTarget(Int(args, "target_x"), Int(args, "target_y"), token);
+                bool tunnel = args["dir"] != null;
+                result = await CollectTarget(Int(args, "target_x"), Int(args, "target_y"), token, nonSolidOnly: tunnel);
                 if (result != null) break;
+                if (!tunnel)
+                {
+                    result = new JsonObject { ["outcome"] = "target_gone", ["mined"] = 0 };
+                    break;
+                }
                 result = await Call("/mine", new JsonObject { ["dir"] = Text(args, "dir"),
                     ["target_wx"] = Int(args, "target_x"), ["target_wy"] = Int(args, "target_y") }, token);
                 if (!Rejected(result)) result = await Wait("/mine_status", "running", "/mine_stop", 120, token,

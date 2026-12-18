@@ -484,8 +484,62 @@ public sealed class ControlTrial : ModSystem
 
     static bool ShowBridge => Environment.GetEnvironmentVariable("TB_BRIDGE_REPLAY") == "show";
 
+    async Task CheckMiningInput()
+    {
+        Task<(int,int)> AtTree() => OnMain(() =>
+        {
+            var p = Main.LocalPlayer;
+            p.AddBuff(BuffID.Shine, 36000, quiet: true);
+            Lighting.Mode = Terraria.Graphics.Light.LightMode.Retro;
+            Main.FrameSkipMode = Terraria.Enums.FrameSkipMode.On;
+            PathVisSystem.Enabled = PathVisSystem.ShowPlanner = true;
+            p.inventory[1].SetDefaults(ItemID.CopperPickaxe);
+            p.inventory[2].SetDefaults(ItemID.CopperAxe);
+            for (int tx = Main.spawnTileX; tx < Main.maxTilesX - 50; tx++)
+            for (int ty = 50; ty < Main.worldSurface; ty++)
+            {
+                bool Tree(int row) => Main.tile[tx,row].HasTile && Main.tile[tx,row].TileType == TileID.Trees;
+                if (!Tree(ty) || !Tree(ty-1) || !Tree(ty-2) || !WorldGen.SolidTile(tx,ty+1)
+                    || !WorldGen.SolidTile(tx-2,ty+1)) continue;
+                var pos = new Vector2((tx-2)*16+8-p.width/2, (ty+1)*16-p.height);
+                if (Collision.SolidCollision(pos,p.width,p.height) || Collision.WetCollision(pos,p.width,p.height)) continue;
+                p.position = pos;
+                p.velocity = Vector2.Zero;
+                p.fallStart = ty;
+                return (tx,ty);
+            }
+            throw new Exception("no natural tree with accessible trunk");
+        });
+        var (x,y) = await AtTree();
+        await DelayFrames(10);
+        var first = await Call("act", JsonNode.Parse("""{"steps":[{"at":[2,0],"slot":2,"use":true,"until":{"frames":60}}]}""").AsObject());
+        var damage = await OnMain(() =>
+        {
+            var hits = Main.LocalPlayer.hitTile;
+            int id = hits.TryFinding(x,y,1);
+            return id < 0 ? 0 : hits.data[id].damage;
+        });
+        Console.WriteLine($"MINE_PROBE tree=({x},{y}) damage60={damage}");
+        var axe = await Call("act", JsonNode.Parse("""{"steps":[{"at":[2,0],"slot":2,"use":true,"until":{"tile":{"rel":[2,0],"has":false}}}]}""").AsObject());
+        Check(axe["outcome"]?.ToString() == "done" && await OnMain(() => !Main.tile[x,y].HasTile), "trunk remained");
+        Check(damage > 0 && first["target_tile"]?["damage"]?.GetValue<int>() == damage, "incorrect mining feedback");
+        var pick = await Call("mine", new JsonObject { ["target_x"] = x, ["target_y"] = y+1 });
+        Check(pick["outcome"]?.ToString() == "removed" && await OnMain(() => !Main.tile[x,y+1].HasTile), "ground remained");
+        (x,y) = await AtTree();
+        await DelayFrames(10);
+        var tree = await Call("mine", new JsonObject { ["target_x"] = x, ["target_y"] = y });
+        Check(tree["outcome"]?.ToString() == "removed" && await OnMain(() =>
+            !Main.tile[x,y].HasTile && Main.tile[x,y+1].HasTile && Main.LocalPlayer.HeldItem.axe > 0), "direct tree removal failed");
+        Console.WriteLine("MINE_PROBE_PASS");
+    }
+
     async Task Run()
     {
+        if (Environment.GetEnvironmentVariable("TB_MINING_INPUT") == "1")
+        {
+            await CheckMiningInput();
+            return;
+        }
         if (ActionHistoryCheck)
         {
             await CheckActionHistoryProjection();

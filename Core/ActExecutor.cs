@@ -45,6 +45,7 @@ namespace TerraBlind
 		    public int _timeout;
 		    public int _lastProgress;
 		    public int _stallFor;
+		    public ItemUseCoordinator.MiningProgress Mining;
 		    public bool _stepStarted;
 		    public string _waitingCondition;
 		    public ulong? _conditionTick;
@@ -166,6 +167,7 @@ namespace TerraBlind
 		private static void BeginStep()
 		{
 			_stepFrames = 0; _stallFor = 0; _times = 0; _lastProgress = int.MinValue;
+			BotState.Mining = default;
 			_stepStarted = false;
 			_waitingCondition = null;
 			var p = Main.LocalPlayer;
@@ -251,6 +253,11 @@ namespace TerraBlind
 					return;
 				}
 			}
+			if (s.UntilKind == "tile" && !s.UntilTileHas && !HasTileAt(s))
+			{
+				Advance();
+				return;
+			}
 			_stepFrames++;
 
 			// SLOT, selectedItem only holds 0-9, so a backpack slot must be swapped into the hotbar first (same trick
@@ -273,7 +280,9 @@ namespace TerraBlind
 			// CURSOR, resolve the target cell and point the mouse at its centre. "rel" recomputes the origin every
 			// frame (the aim follows the player, e.g. always 4 above the feet while climbing); "at" uses the origin
 			// frozen at step start (the aim stays on one world cell while the player moves).
-			if (s.HasCursor) Cursor.AimTile(_curWx, _curWy);
+			bool mining = s.HasCursor && s.UseItem && ItemUseCoordinator.IsCollectTool(p.HeldItem);
+			if (mining) ItemUseCoordinator.HoldTool(p, p.selectedItem, _curWx, _curWy);
+			else if (s.HasCursor) Cursor.AimTile(_curWx, _curWy);
 
 			// KEYS, written raw into the vanilla control fields. controlDown here is the real platform fall-through
 			// (Player.cs `bool fallThrough = controlDown`), instant, no hold timer involved.
@@ -288,11 +297,8 @@ namespace TerraBlind
 			if (s.Mount) p.controlMount = true;
 			if (s.AutoSelect) p.controlTorch = true;
 
-			if (s.UseItem && (p.itemAnimation == 0 || p.HeldItem.channel))
-			{
-				p.controlUseItem = true;
-				if (p.itemAnimation == 0) _times++;
-			}
+			if (s.UseItem && !mining && (p.itemAnimation == 0 || p.HeldItem.channel)) p.controlUseItem = true;
+			if (s.UseItem && p.itemAnimation == 0) _times++;
 			ActionObservation.RecordInput(p);
 
 			int prog = Progress(p, s);
@@ -302,6 +308,9 @@ namespace TerraBlind
 			// monotone counter (consumed / moved / times / frames) precisely so stalling is measurable rather than
 			// guessed at. frames-based steps can't stall by definition and are skipped.
 			if (s.UntilKind == "frames" || s.UntilState != null) return;
+			if (mining && s.UntilKind == "tile" && !s.UntilTileHas
+				&& BotState.Mining.Update(p, OriginCx(p) + s.UntilDx, OriginCy(p) + s.UntilDy))
+				_stallFor = 0;
 			if (prog == _lastProgress) { if (++_stallFor >= StallFrames) { Diagnose(p, s); Finish("no_progress"); } }
 			else { _lastProgress = prog; _stallFor = 0; }
 		}
@@ -415,6 +424,11 @@ namespace TerraBlind
 			{
 				if (!Reach.CanUse(p, _curWx, _curWy))
 					_why.Add("cursor_out_of_reach");
+				if (ItemUseCoordinator.IsCollectTool(held))
+				{
+					_why.Add("no_mining_progress");
+					return;
+				}
 				if (InBounds(_curWx, _curWy) && Main.tile[_curWx, _curWy].HasTile)
 					_why.Add("target_occupied");
 				// a placed tile needs something to attach to: any solid/rope/platform neighbour. Rope in particular
@@ -493,6 +507,7 @@ namespace TerraBlind
 					var t = Main.tile[_curWx, _curWy];
 					sb.Append(",\"target_tile\":{\"has_tile\":").Append(t.HasTile ? "true" : "false")
 					  .Append(",\"type\":").Append(t.HasTile ? t.TileType : -1)
+					  .Append(",\"damage\":").Append(t.HasTile ? ItemUseCoordinator.TileMineDamage(p, _curWx, _curWy) : 0)
 					  .Append(",\"anchored\":").Append(ItemUseCoordinator.HasAnchor(_curWx, _curWy) ? "true" : "false").Append('}');
 				}
 

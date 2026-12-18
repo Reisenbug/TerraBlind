@@ -24,6 +24,7 @@ namespace TerraBlind
 		    public int _alignFrames;
 		    public (int, int) _boostLogAt = (int.MinValue, int.MinValue);
 		    public int _stallFrames;
+		    public ItemUseCoordinator.MiningProgress Mining;
 		    public int _lastRemaining;
 		    public (int X, int Y) _useTarget;
 		    public int _noSwingFrames;
@@ -65,6 +66,7 @@ namespace TerraBlind
 		{
 			_active = r;
 			_stallFrames = 0;
+			BotState.Mining = default;
 			_idleFrames = 0;
 			_idleDistance = int.MaxValue;
 			_alignFrames = 0;
@@ -227,7 +229,8 @@ namespace TerraBlind
 
 			// only count stalls while there's rock to remove and it isn't shrinking; remaining==0 means we're
 			// walking the opened tunnel toward the target, not stuck.
-			_stallFrames = (remaining == 0 || remaining < _lastRemaining) ? 0 : _stallFrames + 1;
+			bool chipped = tx != int.MinValue && BotState.Mining.Update(p, tx, ty);
+			_stallFrames = (remaining == 0 || remaining < _lastRemaining || chipped) ? 0 : _stallFrames + 1;
 			_lastRemaining = remaining;
 			if (_stallFrames > StallMax)
 			{
@@ -334,9 +337,7 @@ namespace TerraBlind
 			}
 			try
 			{
-				Cursor.AimTile(tx, ty);
-				p.selectedItem = slot;
-				p.controlUseItem = true;
+				ItemUseCoordinator.HoldTool(p, slot, tx, ty);
 				if (p.itemTime == 0)
 				{
 					ReadyTick = Main.GameUpdateCount;

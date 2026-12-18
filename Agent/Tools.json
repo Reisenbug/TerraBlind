@@ -385,7 +385,7 @@
     "type": "function",
     "function": {
       "name": "mine",
-      "description": "【挖穿过去】。从人当前位置朝一个方向一路挖到目标格,自己开竖井/横井。目标为实心矿块时用于开通道。若目标是生命水晶、罐子、树等非实心物体，自动改成接近并选择背包中对应的镐/斧/锤，实际挥动直到目标消失或报告失败；removed只代表方块消失，是否入包必须看got或背包。dir选朝向，target_x/y必须是真实坐标。返回outcome:done=通道完成、removed=目标消失、stalled/no_progress=没有采集进展、unbreakable=结构阻挡、out_of_reach=够不着；no_collect_tool=没有相应工具。不能把done或removed当作已经收集到目标物品。",
+      "description": "挖指定格、砍指定树优先用 mine({target_x,target_y})，传世界格坐标，树选主干底部。自动接近、选择镐/斧/锤并持续使用直到目标消失或失败，无需用 act 猜帧数。仅开通道时加 dir，向该方向挖到实心目标。removed=目标消失，target_gone=原本就不在，done=通道完成；物品是否入包看 got 或背包。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -406,7 +406,6 @@
           }
         },
         "required": [
-          "dir",
           "target_x",
           "target_y"
         ]
