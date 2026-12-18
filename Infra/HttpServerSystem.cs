@@ -356,12 +356,20 @@ namespace TerraBlind
 
 		private void Loop()
 		{
-			while (_running && _listener != null)
+			var listener = _listener;
+			while (_running && listener != null && listener == _listener)
 			{
 				HttpListenerContext ctx;
 				try
 				{
-					ctx = _listener.GetContext();
+					var pending = listener.BeginGetContext(null, null);
+					if (!pending.IsCompleted)
+					{
+						using var ready = pending.AsyncWaitHandle;
+						ready.WaitOne();
+					}
+					if (!_running || listener != _listener) break;
+					ctx = listener.EndGetContext(pending);
 				}
 				catch
 				{

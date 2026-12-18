@@ -11,6 +11,13 @@ namespace TerraBlind;
 
 public static class AgentScript
 {
+    sealed class ScriptCancellation(CancellationToken token) : Constraint
+    {
+        public override bool IsAmortizable => true;
+        public override void Check() => token.ThrowIfCancellationRequested();
+        public override void Reset() { }
+    }
+
     internal static readonly AsyncLocal<string> CurrentIntent = new();
     sealed class IntentDisplay
     {
@@ -705,7 +712,7 @@ public static class AgentScript
                 using var engine = new Engine(options =>
                 {
                     options.Strict().LimitMemory(32_000_000).MaxStatements(50000)
-                        .CancellationToken(budget.Token);
+                        .Constraint(new ScriptCancellation(budget.Token));
                     options.Host.StringCompilationAllowed = false;
                     options.Constraints.MaxRecursionDepth = 64;
                     options.Constraints.MaxArraySize = 100000;

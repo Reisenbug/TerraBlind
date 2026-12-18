@@ -114,6 +114,7 @@ static class ScriptTests
 
     public static async Task Decisions()
     {
+        await ScriptCancellationSignal();
         await OpenAiDecisions();
         await ObservationAfterDeath();
         await IntentContracts();
@@ -2592,6 +2593,26 @@ static class ScriptTests
             && !plan.VerifyFinal(Measure)["verified"].GetValue<bool>(),
             "corrected waypoint bypassed host verification or completed the final goal");
         Console.WriteLine("PASS: intermediate waypoint corrections preserve workflows, completed work and terminal requirements");
+    }
+
+    static async Task ScriptCancellationSignal()
+    {
+        using var cancellation = new CancellationTokenSource();
+        bool warned = false, cancelled = false;
+        void Observe(object sender, System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs e)
+        {
+            if (e.Exception is Jint.Runtime.ExecutionCanceledException) warned = true;
+        }
+        AppDomain.CurrentDomain.FirstChanceException += Observe;
+        try
+        {
+            await AgentScript.Run("on('tick',()=>({handled:true})); while(true) {}", 5,
+                (_, _) => { }, (_, _, _) => throw new Exception("unexpected tool"),
+                _ => Task.CompletedTask, cancellation.Token, registerReaction: _ => cancellation.Cancel());
+        }
+        catch (OperationCanceledException e) when (e.CancellationToken == cancellation.Token) { cancelled = true; }
+        finally { AppDomain.CurrentDomain.FirstChanceException -= Observe; }
+        Check(cancelled && !warned, "script cancellation must stop JS without a Jint first-chance warning");
     }
 
     static async Task CancelledNavigationContinuation()
