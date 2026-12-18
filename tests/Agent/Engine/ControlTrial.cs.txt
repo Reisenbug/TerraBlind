@@ -281,7 +281,7 @@ public sealed class ControlTrial : ModSystem
         WorldGen.clearWorld();
         WorldFile.GetAllMetadata(Path.Combine(Main.SavePath, "Worlds", "Checks.wld"), false).SetAsActive();
         var player = new Player { name = "Control trial" };
-        if (explorationObjective != null)
+        if (explorationObjective != null || rehearsal == "")
         {
             player.inventory[0] = new Item(ItemID.CopperShortsword);
             player.inventory[1] = new Item(ItemID.CopperPickaxe);
@@ -5396,7 +5396,7 @@ public sealed class ControlTrial : ModSystem
             }
             Position(rehearsalHuman, "TB_HUMAN_FEET");
             Position(HostedBot.Player, "TB_BOT_FEET");
-            HostedBot.ToggleView();
+            if (rehearsal.Length > 0) HostedBot.ToggleView();
             if (!string.IsNullOrWhiteSpace(secondOrder))
             {
                 var first = HostedBot.Player;
@@ -5416,6 +5416,8 @@ public sealed class ControlTrial : ModSystem
                 HostedBot.Player.inventory[slot++] = new Item(type, int.Parse(parts[1]));
             }
         }
+        if (rehearsalHuman is { dead: false } humanPlayer && !humanPlayer.HasBuff(BuffID.Shine))
+            humanPlayer.AddBuff(BuffID.Shine, 36000, quiet: true);
         if (HostedBot.Player is not { } bot) return;
         if (frames % 60 == 0)
             foreach (var npc in Main.ActiveNPCs)
@@ -5431,7 +5433,7 @@ public sealed class ControlTrial : ModSystem
         string order = frames == 90 ? rehearsal : File.Exists(file) ? File.ReadAllText(file).Trim() : null;
         if (frames == 90 && secondCompanion != null)
             new AgentChatCommand().Action(null, "/tb " + secondOrder, new[] { "#" + secondCompanion.whoAmI, secondOrder });
-        if (order != null)
+        if (!string.IsNullOrWhiteSpace(order))
         {
             if (frames != 90) File.Delete(file);
             Console.WriteLine($"REHEARSAL_ORDER frame={frames} text={order}");
