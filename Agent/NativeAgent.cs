@@ -2811,11 +2811,13 @@ public partial class NativeAgent : ModSystem
             {
                 ["instruction"] = instruction, ["skills"] = skills, ["remember"] = true
             }.ToJsonString() + ");";
-        string safetyPolicy = "skill('safety_reactions',0," + new JsonObject
+        bool allowRecall = AgentTools.AllowTaskRecall;
+        string SafetyPolicy(JsonArray skills) => "skill('safety_reactions',0," + new JsonObject
         {
-            ["allow_recall"] = AgentTools.AllowTaskRecall,
-            ["defer_follow_ride"] = movementSkills.Any(s => s["effect"]?.ToString() == "rail_boost")
+            ["allow_recall"] = allowRecall,
+            ["defer_follow_ride"] = skills.Any(s => s["effect"]?.ToString() == "rail_boost")
         }.ToJsonString() + ");";
+        string safetyPolicy = SafetyPolicy(movementSkills);
         if (goalOptions != null) safetyPolicy += GoalFailureReviewPolicy;
         string system = AgentScript.Instructions(_system + "\n回复语言风格：" + settings.EffectivePersona
             + "\n这是你扮演的队友。玩家征求意见时，让性格影响你先注意什么、愿意冒多大风险、建议怎么做和说话的口吻。依据现场事实，尊重玩家的决定。", _schemas);
@@ -3007,19 +3009,22 @@ public partial class NativeAgent : ModSystem
                         if (request["ended"] != null) input = null;
                         else if (request["policy_instructions"] is JsonArray instructions)
                         {
-                            if (TaskActor != null && goalOptions == null && movementSkills.Count == 0)
+                            if (TaskActor != null && goalOptions == null)
                             {
                                 var learned = new ScriptLibrary(Path.Combine(cwd, "programs")).LearnedFollowSkills();
-                                if (learned.Count > 0)
+                                if (!JsonNode.DeepEquals(movementSkills, learned))
                                 {
                                     var current = await OnMain(() => AgentTools.TaskPolicyStatus(includeCode: true), token);
                                     if (current["code"]?.ToString() == safetyPolicy)
                                     {
+                                        string updated = SafetyPolicy(learned);
+                                        if (learned.Count > 0) updated += TravelPolicy(learned, instructions.ToJsonString(AgentTools.ModelJson));
                                         await AgentTools.Execute("task_policy", new JsonObject
                                         {
                                             ["operation"] = "set", ["expected_revision"] = current["revision"].DeepClone(),
-                                            ["code"] = safetyPolicy + TravelPolicy(learned, instructions.ToJsonString(AgentTools.ModelJson))
+                                            ["code"] = updated
                                         }, token);
+                                        safetyPolicy = updated;
                                         movementSkills = learned;
                                     }
                                 }
