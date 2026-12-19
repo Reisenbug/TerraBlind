@@ -6377,7 +6377,9 @@ public sealed class ControlTrial : ModSystem
                     if (frames-changed<300 || prev==0) return false;
                     var rows=layout.Split('\n');
                     return key switch {
-                        "19"=>rows.Count(r=>r.Contains("========"))>=2 && layout.Contains('f') && layout.Count(c=>c=='t')>=2,
+                        "19"=>rows.Where(r=>r.Contains("========")).GroupBy(r=>(r.IndexOf('='),r.LastIndexOf('=')))
+                            .Any(group=>group.Count(r=>r.Trim('.').All(c=>c=='='))>=2)
+                            && layout.Contains('f') && layout.Count(c=>c=='t')>=2,
                         "34"=>rows.Count(r=>r.Contains('t'))>=5 && layout.Count(c=>c=='t')>=14,
                         _=>rows.Length>=8 && rows[0].Split('.',StringSplitOptions.RemoveEmptyEntries).Length>=2 && prev>=60
                     };
