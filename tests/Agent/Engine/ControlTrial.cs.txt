@@ -6179,6 +6179,17 @@ public sealed class ControlTrial : ModSystem
                     {
                         p.controlJump=frames%25!=0;
                         p.controlRight=true;
+                        int ceiling=(int)p.Top.Y/16-1;
+                        for(int column=(int)p.Left.X/16;column<=(int)(p.Right.X-1)/16;column++)
+                        {
+                            if (!WorldGen.SolidOrSlopedTile(column,ceiling) || !WorldGen.CanKillTile(column,ceiling)) continue;
+                            p.selectedItem=1;
+                            Player.tileTargetX=column; Player.tileTargetY=ceiling;
+                            Main.mouseX=column*16+8-(int)Main.screenPosition.X;
+                            Main.mouseY=ceiling*16+8-(int)Main.screenPosition.Y;
+                            p.controlUseItem=frames%20!=0;
+                            break;
+                        }
                         return;
                     }
                     bool descend = elapsed>=540 && elapsed<3600 && p.Center.Y<origin.Y+16*16;
@@ -6223,7 +6234,7 @@ public sealed class ControlTrial : ModSystem
                         }
                         return frames-start>=18000;
                     },310);
-                    Check(bot.Distance(origin)>16*20 && together>samples/2,"lost player");
+                    Check(bot.Distance(origin)>16*20 && together>samples/2 && assists>0,"lost player or no joint mining");
                 }
                 finally { BoundaryInputPlayer.Drive=null; On_Player.PickTile-=ObserveMining; }
             }
