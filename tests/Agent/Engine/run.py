@@ -131,6 +131,8 @@ def main():
             full_craft = args.behavior and os.environ.get("TB_FULL_CRAFT_TRIAL") == "1"
             health_trial = full_craft and os.environ.get("TB_JUNGLE_HEALTH_TRIAL") == "1"
             deadline = None if health_trial else time.monotonic() + (1900 if full_craft else 300 if material_review or args.live or args.health_live or args.workflow_live or args.watch_live or args.decision_live or args.automatic_live or args.planning_readonly else 180)
+            if args.control and "TB_VIDEO_SHOTS" in os.environ:
+                deadline = time.monotonic() + 660
             while process.poll() is None:
                 if (root / "agent-engine-result.json").exists():
                     break

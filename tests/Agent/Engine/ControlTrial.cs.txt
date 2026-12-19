@@ -861,6 +861,19 @@ public sealed class ControlTrial : ModSystem
                 Main.LocalPlayer.name = "youmu";
                 Main.LocalPlayer.AddBuff(BuffID.Shine, 100000, quiet:true);
                 var orders = JsonNode.Parse(shots).AsObject();
+                if (orders.ContainsKey("15"))
+                {
+                    int waterY = Enumerable.Range(30,(int)Main.worldSurface).First(y => Main.tile[60,y].LiquidAmount>0);
+                    var bank = (from x in Enumerable.Range(60,460)
+                                from y in Enumerable.Range(waterY-24,26)
+                                where WorldGen.SolidTile(x,y) && !Collision.SolidCollision(new Vector2(x*16-2,y*16-42),20,42)
+                                    && !Collision.WetCollision(new Vector2(x*16-2,y*16-42),20,42)
+                                    && Main.tile[x-12,waterY+1].LiquidAmount>0
+                                select new Point(x,y)).First();
+                    Main.LocalPlayer.Bottom = new Vector2(bank.X*16+8,bank.Y*16);
+                    Main.LocalPlayer.fallStart = bank.Y;
+                    Console.WriteLine($"SHOT_BANK {bank}");
+                }
                 if (orders.ContainsKey("06"))
                 {
                     var tree = (from x in Enumerable.Range(Main.spawnTileX,500)
@@ -6094,13 +6107,72 @@ public sealed class ControlTrial : ModSystem
                 await Press("add");
                 await WaitFor("05",()=>!HostedBot.Following && Main.player.Count(p=>p.active)==3,3);
             }
+            async Task Receive(string key, int type, int quantity)
+            {
+                int before = await OnMain(()=>human.CountItem(type));
+                int picked = 0;
+                var flight = typeof(NativeAgent).GetNestedType("GiftFlight", System.Reflection.BindingFlags.NonPublic)
+                    .GetMethod("Find", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+                Item Observe(On_Player.orig_PickupItem orig, Player p, int index, int slot, Item item)
+                {
+                    int stack = p == human && (type == 0 || item.type == type) && flight.Invoke(null,new object[]{item})!=null ? item.stack : 0;
+                    string name=item.Name;
+                    var left = orig(p,index,slot,item);
+                    if (stack>0)
+                    {
+                        picked+=stack-(left.IsAir?0:left.stack);
+                        Console.WriteLine($"SHOT_RECEIVED {key} {name} count={picked}");
+                    }
+                    return left;
+                }
+                On_Player.PickupItem += Observe;
+                try
+                {
+                    await Send(key);
+                    await WaitFor(key,()=>picked>=quantity && (type==0 || human.CountItem(type)>=before+quantity),120);
+                }
+                finally { On_Player.PickupItem -= Observe; }
+            }
             if (orders.ContainsKey("06"))
             {
                 await Send("06");
                 await WaitFor("06",()=>bot.CountItem(ItemID.Wood)>0,65);
-                int wood=human.CountItem(ItemID.Wood);
-                await Send("07");
-                await WaitFor("07",()=>human.CountItem(ItemID.Wood)>wood,55);
+                await DelayFrames(150);
+                await Receive("07",ItemID.Wood,1);
+            }
+            if (orders.ContainsKey("14"))
+            {
+                var invalid = await Call("run_script",new JsonObject { ["tool"]="gather",["args"]=new JsonObject(),["background"]=true });
+                Check(invalid["error"]?.ToString()=="invalid_background_request" && invalid["input_effects"]?.GetValue<bool>()==false,
+                    "unowned background request should return an actionable validation error");
+                await Send("14");
+                await Press("view");
+                int Ore() => bot.inventory.Where(i=>!i.IsAir && i.createTile >= 0 && TileID.Sets.Ore[i.createTile]).Sum(i=>i.stack);
+                var overlay = typeof(HostedBotChestOverlay).GetField("nearby",fields);
+                int count=0;
+                await WaitFor("14",()=>
+                {
+                    var markers = (System.Collections.IDictionary)overlay.GetValue(ModContent.GetInstance<HostedBotChestOverlay>());
+                    if (markers.Count>0 && count++ % 60 == 0)
+                    {
+                        Console.WriteLine($"SHOT_DISCOVERY {bot.Center/16} {markers.Values.Cast<object>().First()}");
+                        capturePanel = "shot-24-" + frames;
+                    }
+                    return Ore()>=10;
+                },135);
+                Console.WriteLine($"SHOT_MINED {Ore()} marker_samples={count}");
+                await Press("view");
+                Check(count>0,"no discovery overlay");
+            }
+            if (orders.ContainsKey("15"))
+            {
+                await OnMain(() =>
+                {
+                    bot.inventory[3]=new Item(ItemID.GoldenFishingRod);
+                    bot.inventory[4]=new Item(ItemID.MasterBait,30);
+                    return true;
+                });
+                await Receive("15",0,1);
             }
             if (orders.ContainsKey("16"))
             {
@@ -6120,8 +6192,7 @@ public sealed class ControlTrial : ModSystem
                     bot.inventory[5]=new Item(ItemID.IronOre,2);
                     return true;
                 });
-                await Send("16");
-                await WaitFor("16",()=>human.CountItem(ItemID.IronskinPotion)>=2,85);
+                await Receive("16",ItemID.IronskinPotion,2);
             }
             if (orders.ContainsKey("45"))
             {

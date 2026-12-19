@@ -4239,8 +4239,11 @@ public static partial class AgentTools
                 {
                     string node = Text(args, "task_node");
                     if (node == "" || args["program"] != null || args["code"] != null && Text(args, "workflow") == "")
-                        throw new ArgumentException("后台脚本需要task_node；临时代码需要独立workflow。");
-                    if (Actions.RunningScript) throw new InvalidOperationException("后台脚本不能嵌套启动后台脚本。");
+                        return new JsonObject { ["ok"] = false, ["error"] = "invalid_background_request",
+                            ["input_effects"] = false, ["detail"] = "Omit background for a standalone tool, program or script. Only a DAG node can run in the background. Supply its task_node and omit program." }.ToJsonString();
+                    if (Actions.RunningScript)
+                        return new JsonObject { ["ok"] = false, ["error"] = "nested_background_request",
+                            ["input_effects"] = false, ["detail"] = "A running script cannot start a second background script." }.ToJsonString();
                     return (await NativeAgent.OnMain(() =>
                     {
                         Plan.Script(node);

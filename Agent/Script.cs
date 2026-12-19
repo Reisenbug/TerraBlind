@@ -402,7 +402,7 @@ public static class AgentScript
             + "默认travel进入请求路点附近的交接范围；mine接近待挖实心目标，interact按交互距离接近目标，stand搜索精确落脚位置。";
         var run = tools.First(t => t["function"]?["name"]?.ToString() == "run_script")["function"];
         run["parameters"]["properties"]["background"] = new JsonObject { ["type"] = "boolean",
-            ["description"] = "配合task_node启动后台原脚本或临时代码，立即返回句柄。活动goal中的节点动作脚本默认后台；background:false可显式等待。只读准备脚本直接返回。" };
+            ["description"] = "只有已有DAG节点且传入task_node时才能设true，不可与program组合。独立工具或临时脚本省略此项。活动goal中的节点动作默认后台，false可显式等待。" };
         run["description"] = run["description"].ToString()
             + "多动作连续执行可用background:true，脚本拥有主动作句柄，内部直接tool('nav_to',...)、tool('gather',...)及条件循环；action_control暂停/取消，原workflow保留。运行中可准备下一段源码；节点正在执行本地恢复时，后台提交已保存脚本返回queued_after_recovery，恢复后交接。立即改变正在执行的动作时先暂停。"
             + "临时恢复可传task_node与code，workflow省略时宿主分配独立名称并返回，动作仍归属该节点，step检查点单独保存，原节点script和workflow保留；无检查点的临时代码执行后释放workflow槽位，返回workflow_retained=false，结果保留在本次返回中。临时脚本支持后台执行，Agent可同时观察、暂停或修订后继。task_node也可与tool/args组合执行所属节点下的单工具，原script和workflow保留。";
