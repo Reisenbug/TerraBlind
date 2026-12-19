@@ -6096,7 +6096,12 @@ public sealed class ControlTrial : ModSystem
                 } while (frames-start < seconds*60);
                 throw new Exception($"SHOT_TIMEOUT {key} last={history.Cast<object>().LastOrDefault()}");
             }
-            await OnMain(() => { bot.AddBuff(BuffID.Shine,100000,quiet:true); return true; });
+            await OnMain(() =>
+            {
+                bot.AddBuff(BuffID.Shine,100000,quiet:true);
+                Console.WriteLine($"SHOT_SETTINGS light={Lighting.Mode} skip={Main.FrameSkipMode} shine={human.HasBuff(BuffID.Shine)}/{bot.HasBuff(BuffID.Shine)} prediction={PathVisSystem.Enabled}/{PathVisSystem.ShowPlanner}");
+                return true;
+            });
             await Press("settingsButton");
             await Fill("botName","Myon");
             await Press("settingsPage",3);
@@ -6160,6 +6165,8 @@ public sealed class ControlTrial : ModSystem
                 await Press("toggle");
                 int start = frames, last = start, together = 0, samples = 0, assists=0;
                 var origin = human.Center;
+                var checkpoint = origin;
+                int checkpointFrame=start, nextDirection=1, changedAt=start, movingWindows=0;
                 var work = new HashSet<Point>();
                 void ObserveMining(On_Player.orig_PickTile orig,Player p,int x,int y,int power)
                 {
@@ -6175,7 +6182,18 @@ public sealed class ControlTrial : ModSystem
                     int elapsed = frames-start;
                     p.AddBuff(BuffID.Shine,36000,quiet:true);
                     int x=(int)p.Center.X/16, y=(int)p.Bottom.Y/16;
-                    int dir = elapsed<3600 ? 1 : -1;
+                    if (Vector2.DistanceSquared(checkpoint,p.Center)>=16*16)
+                    {
+                        checkpoint=p.Center;
+                        checkpointFrame=frames;
+                    }
+                    if ((frames-checkpointFrame>180 && frames-changedAt>180) || frames-changedAt>=3600)
+                    {
+                        Console.WriteLine($"SHOT_TURN elapsed={elapsed} idle={frames-checkpointFrame} at={p.Center/16} wet={p.wet}");
+                        nextDirection=-nextDirection;
+                        changedAt=frames;
+                    }
+                    int dir = nextDirection;
                     var enemy = Main.npc.FirstOrDefault(n=>n.active && !n.friendly && n.damage>0 && n.Distance(p.Center)<55);
                     if (enemy!=null)
                     {
@@ -6209,7 +6227,7 @@ public sealed class ControlTrial : ModSystem
                                          select new Point(column,y+dy)).FirstOrDefault()
                                       : (from dx in Enumerable.Range(1,2)
                                          from dy in Enumerable.Range(1,3)
-                                         where WorldGen.SolidTile(x+dx*dir,y-dy)
+                                         where WorldGen.SolidOrSlopedTile(x+dx*dir,y-dy)
                                          select new Point(x+dx*dir,y-dy)).FirstOrDefault();
                     if (hit!=default)
                     {
@@ -6240,11 +6258,13 @@ public sealed class ControlTrial : ModSystem
                         {
                             Console.WriteLine($"SHOT_TRIP t={frames-start} human={human.Center/16} bot={bot.Center/16} near={together}/{samples} pick={assists} hp={human.statLife}/{bot.statLife} last={history.Cast<object>().LastOrDefault()}");
                             last=frames;
+                            if (frames-checkpointFrame<180) movingWindows++;
                             if (frames-start<2400 || assists>0 && frames-start<4800) capturePanel="trip-"+frames;
                         }
                         return frames-start>=18000;
                     },310);
-                    Check(bot.Distance(origin)>16*20 && together>samples/2 && assists>0,"lost player or no joint mining");
+                    Check(bot.Distance(human.Center)<16*15 && together>samples/2 && assists>0 && movingWindows>=20,
+                        "lost player, stalled leader or no joint mining");
                 }
                 finally { BoundaryInputPlayer.Drive=null; On_Player.PickTile-=ObserveMining; }
             }
