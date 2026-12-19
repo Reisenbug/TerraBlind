@@ -346,15 +346,21 @@ public sealed class ScriptLibrary
               const {x,y}=rail;
               const ride=movement.rail_routes?.find(r=>r.direction===direction&&r.y===y
                 &&r.x>=rail.run_start_x&&r.x<=rail.run_end_x&&r.ride_tiles*16<Math.abs(teammate.dx));
-              const decision=tool('jev_judge',{channel:'learned_follow',context,interval_ms:2500,max_age_ms:3000,
+              const single=r=>r&&r.run_start_x===r.x&&r.run_end_x===r.x;
+              const intent=single(rail)?[teammate.id,direction,trackSkill.name,trackSkill.revision,
+                !!movement.targets?.length,!!movement.projectiles?.length,!!movement.fall_forecast?.lethal].join(':'):context;
+              const decision=tool('jev_judge',{channel:'learned_follow',context:intent,interval_ms:500,max_age_ms:1500,
                 state:{instruction,teammate,destination,player:movement.player,running:movement.running,rail,ride:ride??null,measured_boost:trackSkill.measured_boost,
                   recent_arrivals:movement.recent_arrivals,
                   fall_forecast:movement.fall_forecast,targets:movement.targets,projectiles:movement.projectiles},
                 questions:{movement:{type:'choice',
                   instructions:'Minimize time to stop within interaction range (x,y tiles, 16 pixels per tile). The bot keeps running during this decision. Compare closing time using teammate velocity, run acceleration and speed limits versus measured launch speed in pixels per tick (boost magnitude applies in either direction). Compare recent stop_ticks only for similar gaps and leader movement in pixels. Allow for braking, overshooting and hazards. A ride requires mounting, accelerating and dismounting. Respect explicit practice requests when safe.',
-                  criteria:{follow:'Continue walking.',ride:'Only if ride is present, ride its short stretch then dismount.',skill:'Use the saved rail boost at a still reachable anchor ahead and continue following.'}}}});
+                  criteria:{follow:'Walk if the requested maneuver is unsafe, or if walking is preferable and no maneuver was requested.',ride:'Only if ride is present, ride its short stretch then dismount.',skill:'Preferred when the teammate asks for boosts. Accelerate in the current direction using the live reachable anchor ahead, then continue following.'}}}});
+              const previous=decision.input_state?.rail;
+              const equivalent=single(rail)&&single(previous)&&previous.direction===direction
+                &&decision.input_state.teammate?.id===teammate.id;
               if(decision.status!=='ready'||decision.request_id===lastRequest
-                  ||!sameRun(decision.input_state?.rail,rail))return keepFollowing;
+                  ||!(sameRun(previous,rail)||equivalent))return keepFollowing;
               lastRequest=decision.request_id;
               const choice=decision.result?.answers?.movement?.choice;
               print({decision:'learned_follow',skill:trackSkill.name,choice,anchor:{x,y},gap_tiles:teammate.dx/16});
