@@ -169,6 +169,14 @@ public sealed class CombatForecast : ModSystem
             if (coastFallback) Array.Resize(ref prefix, 24);
             if (!VanillaNavigationDemo.Instance.WorkerReady)
                 unavailable = new JsonObject { ["status"] = "unavailable", ["reason"] = "worker_warming" };
+            else if (player.mount.Active || player.grapCount > 0 || player.grappling[0] >= 0)
+                unavailable = new JsonObject { ["status"] = "unavailable", ["reason"] = "active_mount_or_grapple" };
+            else if ((player.itemAnimation > 0 || player.itemTime > 0) && player.HeldItem.pick <= 0 && player.HeldItem.createTile < 0)
+            {
+                deferredArgs = args.DeepClone().AsObject();
+                deferredTick = (long)Main.GameUpdateCount;
+                unavailable = new JsonObject { ["status"] = "pending", ["reason"] = "active_item_use", ["deferred"] = true };
+            }
             else
             {
                 try
@@ -198,11 +206,6 @@ public sealed class CombatForecast : ModSystem
                 catch (NotSupportedException error)
                 {
                     unavailable = new JsonObject { ["status"] = "unavailable", ["reason"] = error.Message };
-                    if (error.Message == "active_item_use")
-                    {
-                        deferredArgs = args.DeepClone().AsObject(); deferredTick = (long)Main.GameUpdateCount;
-                        unavailable["status"] = "pending"; unavailable["deferred"] = true;
-                    }
                 }
             }
             if (unavailable != null) DiagLog.Write("[combat_forecast_unavailable] " + new JsonObject {
