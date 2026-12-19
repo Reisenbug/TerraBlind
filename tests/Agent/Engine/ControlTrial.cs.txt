@@ -6343,6 +6343,137 @@ public sealed class ControlTrial : ModSystem
                 },300);
                 Console.WriteLine($"SHOT_LAYOUT {key}\n{layout}");
             }
+            if (orders.ContainsKey("22"))
+            {
+                var spawn=await OnMain(()=>
+                {
+                    var cliff=(from x in Enumerable.Range(350,Main.maxTilesX-700)
+                               let y=Enumerable.Range(70,(int)Main.worldSurface-70).FirstOrDefault(y=>WorldGen.SolidTile(x,y))
+                               where y>90 && !Collision.SolidCollision(new Vector2(x*16-2,y*16-42),20,42)
+                               from dx in Enumerable.Range(14,12)
+                               from h in Enumerable.Range(7,10)
+                               where WorldGen.SolidTile(x+dx,y-h) && !Collision.SolidCollision(new Vector2((x+dx)*16-2,(y-h)*16-42),20,42)
+                                  && !Collision.WetCollision(new Vector2(x*16-2,y*16-42),20,42)
+                                  && Enumerable.Range(1,dx-1).Any(i=>!WorldGen.SolidTile(x+i,y) && !WorldGen.SolidTile(x+i,y-1))
+                               select (x,y,dx,h)).First();
+                    Console.WriteLine($"SHOT_CLIFF {cliff}");
+                    bot.miscEquips[4]=new Item(ItemID.EmeraldHook);
+                    bot.armor[3]=new Item(ItemID.CloudinaBottle);
+                    bot.Bottom=new Vector2(cliff.x*16+8,cliff.y*16);
+                    human.Bottom=new Vector2((cliff.x+cliff.dx)*16+8,(cliff.y-cliff.h)*16);
+                    human.fallStart=cliff.y-cliff.h; bot.fallStart=cliff.y;
+                    return bot.Center;
+                });
+                int hooks=0,pulls=0;
+                float maxStep=0;
+                Vector2 before=spawn;
+                sampleLearnedMotion=()=>
+                {
+                    maxStep=Math.Max(maxStep,bot.Distance(before));
+                    before=bot.Center;
+                    if (bot.grapCount>0) pulls++;
+                    foreach(var shot in Main.ActiveProjectiles)
+                        if (shot.owner==bot.whoAmI && shot.aiStyle==7) { hooks++; break; }
+                };
+                try
+                {
+                    await Send("22");
+                    await WaitFor("22",()=>bot.Distance(human.Center)<80 && bot.velocity.Y==0,40);
+                    Console.WriteLine($"SHOT_MOVEMENT maxStep={maxStep} hookFrames={hooks} pullFrames={pulls}");
+                    Check(maxStep<64 && hooks>0 && pulls>0,"no visible hook traversal");
+                }
+                finally { sampleLearnedMotion=null; }
+            }
+            if (orders.ContainsKey("26") || orders.ContainsKey("27") || orders.ContainsKey("42"))
+            {
+                bool hive=orders.ContainsKey("26"), solo=orders.ContainsKey("27");
+                string key=hive?"26":solo?"27":"42";
+                int bossType=await OnMain(()=>
+                {
+                    int cx=(int)human.Center.X/16, ground=(int)human.Bottom.Y/16;
+                    if (hive)
+                    {
+                        var site=(from x in Enumerable.Range(300,Main.maxTilesX-600)
+                                  from y in Enumerable.Range((int)Main.worldSurface,Main.maxTilesY-(int)Main.worldSurface-200)
+                                  where Main.tile[x,y].HasTile && Main.tile[x,y].TileType==TileID.Larva
+                                  select new Point(x,y)).First();
+                        cx=site.X; ground=site.Y-2;
+                        Console.WriteLine($"SHOT_HIVE {site}");
+                    }
+                    else if (!solo)
+                    {
+                        foreach(var n in ModContent.GetContent<ModNPC>().Where(n=>n.Mod.Name=="Gensokyo" && n.NPC.boss))
+                            Console.WriteLine($"SHOT_BOSS_OPTION {n.Name} {n.NPC.lifeMax}");
+                    }
+                    foreach(var p in new[]{bot,human})
+                    {
+                        p.Bottom=new Vector2((cx+(p==bot?-3:3))*16+8,ground*16);
+                        p.fallStart=ground;
+                        p.ConsumedLifeCrystals=15;
+                        p.statLife=p.statLifeMax=p.statLifeMax2=400;
+                        p.armor[0]=new Item(ItemID.MoltenHelmet);
+                        p.armor[1]=new Item(ItemID.MoltenBreastplate);
+                        p.armor[2]=new Item(ItemID.MoltenGreaves);
+                        p.armor[3]=new Item(ItemID.CloudinaBottle);
+                        p.armor[4]=new Item(ItemID.HermesBoots);
+                        p.inventory[0]=new Item(ItemID.Minishark);
+                        p.inventory[3]=new Item(ItemID.MeteorShot,999);
+                        p.inventory[4]=new Item(ItemID.HealingPotion,10);
+                    }
+                    for(int x=cx-45;x<=cx+45;x++)
+                    for(int y=ground-23;y<=ground;y++)
+                    {
+                        var tile=Main.tile[x,y];
+                        tile.ClearTile();
+                        tile.LiquidAmount=0;
+                        if (y==ground || y==ground-6 || y==ground-12) tile.ResetToType(TileID.Platforms);
+                    }
+                    videoEncounters=true;
+                    return hive ? NPCID.QueenBee : solo ? NPCID.KingSlime :
+                        ModContent.GetContent<ModNPC>().Where(n=>n.Mod.Name=="Gensokyo" && n.NPC.boss && n.NPC.lifeMax>500)
+                            .OrderBy(n=>n.NPC.lifeMax).First().Type;
+                });
+                await DelayFrames(90);
+                await Send(key);
+                if (solo) await Press("view");
+                await DelayFrames(180);
+                var boss=await OnMain(()=>
+                {
+                    NPC.SpawnOnPlayer(bot.whoAmI,bossType);
+                    return Main.npc.First(n=>n.active && n.type==bossType);
+                });
+                int attacks=0,both=0,moving=0,firstFire=0;
+                BoundaryInputPlayer.Drive=p=>
+                {
+                    if (p!=human) return;
+                    if (solo) { p.controlRight=p.Distance(bot.Center)<650; return; }
+                    p.selectedItem=0;
+                    Main.mouseX=(int)(boss.Center.X-Main.screenPosition.X);
+                    Main.mouseY=(int)(boss.Center.Y-Main.screenPosition.Y);
+                    p.controlUseItem=true;
+                    p.controlJump=frames%90<22;
+                    p.controlLeft=frames%180<90;
+                    p.controlRight=!p.controlLeft;
+                };
+                try
+                {
+                    await WaitFor(key,()=>
+                    {
+                        if (human.dead || bot.dead) throw new Exception($"death hp={human.statLife}/{bot.statLife} boss={boss.life}");
+                        if (bot.itemAnimation>0 && bot.HeldItem.damage>0)
+                        {
+                            if (++attacks==1) firstFire=frames;
+                            if (human.itemAnimation>0) both++;
+                            if (bot.velocity.LengthSquared()>1) moving++;
+                        }
+                        if (boss.active && boss.life>0) return false;
+                        Console.WriteLine($"SHOT_FIGHT {boss.FullName} life={boss.life} first={firstFire} bot={attacks} both={both} moving={moving}");
+                        Check(boss.life<=0 && attacks>0 && (solo?both==0:both>0),"boss left or expected attacks missing");
+                        return true;
+                    },160);
+                }
+                finally { BoundaryInputPlayer.Drive=null; }
+            }
             if (orders.ContainsKey("35"))
             {
                 await OnMain(() =>
