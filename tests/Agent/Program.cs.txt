@@ -294,8 +294,10 @@ static class Tests
             Check(skills.Count == 1 && skills[0]["name"]?.ToString() == "demonstrated_slide",
                 "the observed effect must select a saved skill independently of its name");
 
-            foreach (string scenario in new[] { "follow", "skill", "stale", "arrived" })
+            foreach (string scenario in new[] { "follow", "skill", "stale", "arrived", "spaced" })
             {
+                JsonNode initial = null;
+                string context = null;
                 int requests = 0, uses = 0, ticks = 0;
                 var code = "skill('learned_follow_travel',0,{instruction:'keep up',skills:"
                     + skills.ToJsonString() + "});return tool('nav_to',{});";
@@ -317,15 +319,27 @@ static class Tests
                             var snapshot = JsonNode.Parse(ticks == 0 ? """{"rail_boost_targets":[{"x":30,"y":60,"direction":1,"run_start_x":28,"run_end_x":34}]}"""
                                     : scenario == "stale" ? """{"rail_boost_targets":[{"x":37,"y":60,"direction":1,"run_start_x":36,"run_end_x":39}]}"""
                                     : """{"rail_boost_targets":[{"x":31,"y":60,"direction":1,"run_start_x":28,"run_end_x":34}]}""");
+                            if (scenario == "spaced")
+                            {
+                                var point = snapshot["rail_boost_targets"][0];
+                                point["run_start_x"] = point["x"].GetValue<int>();
+                                point["run_end_x"] = point["x"].GetValue<int>();
+                            }
                             snapshot["teammate"] = JsonNode.Parse(scenario == "arrived" && ticks > 0
                                 ? """{"id":1,"dx":10,"dy":0,"within_follow_range":true}""" : """{"id":1,"dx":224,"dy":0}""");
                             snapshot["running"] = new JsonObject { ["max_run_speed"] = 3 };
                             return new JsonObject { ["follow_travel"] = snapshot }.ToJsonString();
                         case "jev_judge":
                             Check(invocation["state"]?["running"]?["max_run_speed"]?.ToString() == "3", "missing running speed");
-                            if (++requests == 1) return """{"status":"pending"}""";
+                            if (++requests == 1)
+                            {
+                                initial = invocation["state"].DeepClone();
+                                context = invocation["context"].ToString();
+                                return """{"status":"pending"}""";
+                            }
+                            if (scenario == "spaced") Check(context == invocation["context"].ToString(), "lost pending boost at next anchor");
                             return new JsonObject { ["status"] = "ready", ["request_id"] = 1,
-                                ["input_state"] = JsonNode.Parse("""{"rail":{"x":30,"y":60,"direction":1,"run_start_x":28,"run_end_x":34}}"""),
+                                ["input_state"] = initial.DeepClone(),
                                 ["result"] = new JsonObject { ["answers"] = new JsonObject
                                 { ["movement"] = new JsonObject { ["choice"] = scenario == "follow" ? "follow" : "skill" } } } }.ToJsonString();
                         case "interact":
@@ -337,7 +351,7 @@ static class Tests
                             throw new InvalidOperationException("Unexpected learned-follow tool: " + name);
                     }
                 }, _ => Task.CompletedTask, default, programs: library.Callable());
-                Check(result["ok"].GetValue<bool>() && uses == (scenario == "skill" ? 1 : 0),
+                Check(result["ok"].GetValue<bool>() && uses == (scenario is "skill" or "spaced" ? 1 : 0),
                     "learned movement must execute only after selection, once per opportunity: " + result);
                 if (scenario == "arrived") Check(requests == 1, "do not request a boost after catching up");
             }
