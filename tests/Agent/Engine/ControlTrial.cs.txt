@@ -6365,7 +6365,9 @@ public sealed class ControlTrial : ModSystem
                                from h in Enumerable.Range(7,10)
                                where WorldGen.SolidTile(x+dx,y-h) && !Collision.SolidCollision(new Vector2((x+dx)*16-2,(y-h)*16-42),20,42)
                                   && !Collision.WetCollision(new Vector2(x*16-2,y*16-42),20,42)
-                                  && Enumerable.Range(1,dx-1).Any(i=>!WorldGen.SolidTile(x+i,y) && !WorldGen.SolidTile(x+i,y-1))
+                                  && Enumerable.Range(1,dx-3).All(i=>!WorldGen.SolidOrSlopedTile(x+i,y-1))
+                                  && Enumerable.Range(1,dx-3).Any(i=>!WorldGen.SolidOrSlopedTile(x+i,y))
+                                  && !Collision.SolidCollision(new Vector2(x*16-2,(y-h-4)*16),dx*16+20,60)
                                select (x,y,dx,h)).First();
                     Console.WriteLine($"SHOT_CLIFF {cliff}");
                     bot.miscEquips[4]=new Item(ItemID.EmeraldHook);
@@ -6714,8 +6716,8 @@ public sealed class ControlTrial : ModSystem
                 {
                     await WaitFor(bots?"30":"29",()=>
                     {
-                        fired |= bot.itemAnimation>0 && bot.HeldItem.damage>0;
-                        returned |= opponent.itemAnimation>0 && opponent.HeldItem.damage>0;
+                        fired |= bot.itemAnimation>0 && bot.HeldItem.type==ItemID.Minishark;
+                        returned |= opponent.itemAnimation>0 && opponent.HeldItem.type==ItemID.Minishark;
                         if (firstHit<0 && (bot.statLife<400 || opponent.statLife<400))
                         {
                             firstHit=frames-start;
