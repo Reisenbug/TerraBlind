@@ -6512,12 +6512,12 @@ public sealed class ControlTrial : ModSystem
                 int x=(int)bot.Center.X/16, y=(int)bot.Bottom.Y/16;
                 var gear=await OnMain(()=>
                 {
-                    string expected=key switch { "38"=>"Gungnir","39"=>"DeepAnchor",_=>"GravistarSabaton" };
+                    string expected=key switch { "38"=>"Gungnir","39"=>"DeepAnchor",_=>"InterstellarStompers" };
                     string mod=key=="40"?"CalamityMod":"Gensokyo";
                     var choices=ModContent.GetContent<ModItem>().Where(i=>i.Mod.Name==mod).ToList();
-                    foreach(var item in choices.Where(i=>i.Name.Contains("Gravi") || i.Name.Contains("Anchor") || i.Name.Contains("Gung")))
-                        Console.WriteLine($"SHOT_GEAR {item.FullName} {item.DisplayName.Value}");
-                    int type=choices.Single(i=>i.Name==expected || i.DisplayName.Value.Replace(" ","")==expected).Type;
+                    var item=choices.Single(i=>i.Name==expected || i.DisplayName.Value.Replace(" ","")==expected);
+                    Console.WriteLine($"SHOT_GEAR {item.FullName} {item.DisplayName.Value} {item.Tooltip.Value}");
+                    int type=item.Type;
                     if (key=="40") bot.armor[3]=new Item(type);
                     else bot.inventory[3]=new Item(type);
                     for (int tx=x-32;tx<=x+38;tx++)
