@@ -82,7 +82,13 @@ def main():
         port = probe.getsockname()[1]
     print("AGENT_ENGINE_ROOT", root, flush=True)
     print("AGENT_ENGINE_ARTIFACT", artifact, flush=True)
-    command = [str(tml / "dotnet_arm64/dotnet"), "tModLoader.dll", "-nosteam",
+    runtime = str(tml / "dotnet_arm64/dotnet")
+    if sys.platform == "darwin" and os.uname().machine == "arm64":
+        installed = subprocess.check_output(["dotnet", "--list-runtimes"], text=True)
+        if any(line.startswith("Microsoft.NETCore.App 8.0.") for line in installed.splitlines()):
+            runtime = shutil.which("dotnet")
+    print("AGENT_ENGINE_RUNTIME", runtime, flush=True)
+    command = [runtime, "tModLoader.dll", "-nosteam",
         "-tmlsavedirectory", str(root), "-agentenginecheck", "-tbhttpport", str(port)]
     if args.control:
         command.remove("-agentenginecheck")
