@@ -6398,7 +6398,7 @@ public sealed class ControlTrial : ModSystem
                     await Press("previous");
                 }
                 await Send(bots?"30":"29");
-                int start=frames, first=-1;
+                int start=frames, firstHit=-1;
                 bool fired=false, returned=false;
                 if (!bots) BoundaryInputPlayer.Drive=p=>
                 {
@@ -6415,16 +6415,16 @@ public sealed class ControlTrial : ModSystem
                     {
                         fired |= bot.itemAnimation>0 && bot.HeldItem.damage>0;
                         returned |= opponent.itemAnimation>0 && opponent.HeldItem.damage>0;
-                        if (first<0 && (bot.statLife<400 || opponent.statLife<400))
+                        if (firstHit<0 && (bot.statLife<400 || opponent.statLife<400))
                         {
-                            first=frames-start;
-                            Console.WriteLine($"SHOT_FIRST_HIT t={first} hp={bot.statLife}/{opponent.statLife}");
+                            firstHit=frames-start;
+                            Console.WriteLine($"SHOT_FIRST_HIT t={firstHit} hp={bot.statLife}/{opponent.statLife}");
                             capturePanel="duel-first";
                         }
                         return bot.dead || opponent.dead;
                     },100);
-                    Console.WriteLine($"SHOT_DUEL first={first} attacks={fired}/{returned} hp={bot.statLife}/{opponent.statLife}");
-                    Check(first>=0 && fired && returned,"both duelists must attack");
+                    Console.WriteLine($"SHOT_DUEL firstHit={firstHit} attacks={fired}/{returned} hp={bot.statLife}/{opponent.statLife}");
+                    Check(firstHit>=0 && fired && returned,"both duelists must attack");
                 }
                 finally { BoundaryInputPlayer.Drive=null; }
             }
