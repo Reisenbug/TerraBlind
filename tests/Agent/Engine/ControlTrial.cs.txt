@@ -6474,6 +6474,82 @@ public sealed class ControlTrial : ModSystem
                 }
                 finally { BoundaryInputPlayer.Drive=null; }
             }
+            foreach (string key in new[]{"38","39","40"}.Where(orders.ContainsKey))
+            {
+                int x=(int)bot.Center.X/16, y=(int)bot.Bottom.Y/16;
+                var gear=await OnMain(()=>
+                {
+                    string expected=key switch { "38"=>"Gungnir","39"=>"DeepAnchor",_=>"GravistarSabaton" };
+                    string mod=key=="40"?"CalamityMod":"Gensokyo";
+                    var choices=ModContent.GetContent<ModItem>().Where(i=>i.Mod.Name==mod).ToList();
+                    foreach(var item in choices.Where(i=>i.Name.Contains("Gravi") || i.Name.Contains("Anchor") || i.Name.Contains("Gung")))
+                        Console.WriteLine($"SHOT_GEAR {item.FullName} {item.DisplayName.Value}");
+                    int type=choices.Single(i=>i.Name==expected || i.DisplayName.Value.Replace(" ","")==expected).Type;
+                    if (key=="40") bot.armor[3]=new Item(type);
+                    else bot.inventory[3]=new Item(type);
+                    for (int tx=x-32;tx<=x+38;tx++)
+                    for (int ty=y-48;ty<=y;ty++)
+                    {
+                        var tile=Main.tile[tx,ty];
+                        tile.ClearEverything();
+                        if (ty==y) tile.ResetToType(TileID.Dirt);
+                        if (key=="39" && ty==y-12 && tx>=x+6 && tx<=x+15) tile.ResetToType(TileID.Platforms);
+                    }
+                    if (key=="39")
+                    {
+                        human.Bottom=new Vector2((x+10)*16,(y-12)*16);
+                        human.fallStart=y-12;
+                    }
+                    if (key=="38")
+                    {
+                        interactionNpc=NPC.NewNPC(new EntitySource_Misc("equipment-trial"),(x+21)*16,y*16,NPCID.Zombie);
+                        var enemy=Main.npc[interactionNpc];
+                        enemy.damage=0;
+                        enemy.life=enemy.lifeMax=4000;
+                        enemy.AddBuff(BuffID.Frozen,3600);
+                    }
+                    return type;
+                });
+                await DelayFrames(30);
+                var seen=new HashSet<int>();
+                int hold=0;
+                bool thrown=false, slam=false, bounced=false;
+                float high=0,down=0;
+                sampleLearnedMotion=()=>
+                {
+                    if (bot.HeldItem.type==gear && bot.controlUseItem) hold++;
+                    down=Math.Max(down,bot.velocity.Y);
+                    if (bot.velocity.Y>10) slam=true;
+                    if (slam && bot.velocity.Y<0) bounced=true;
+                    high=Math.Max(high,y-bot.Bottom.Y/16);
+                    foreach(var projectile in Main.ActiveProjectiles)
+                    {
+                        if (projectile.owner!=bot.whoAmI || projectile.ModProjectile==null) continue;
+                        if (seen.Add(projectile.type)) Console.WriteLine($"SHOT_PROJECTILE {projectile.ModProjectile.FullName} t={frames} vel={projectile.velocity} holding={hold}");
+                        if (projectile.velocity.Length()>3 && projectile.Distance(bot.Center)>80) thrown=true;
+                    }
+                };
+                try
+                {
+                    await Send(key);
+                    int sent=frames;
+                    if (key=="38" && orders.ContainsKey("385"))
+                    {
+                        while (!thrown && frames-sent<1800) await DelayFrames(15);
+                        if (!thrown) await Send("385");
+                    }
+                    await WaitFor(key,()=>key switch {
+                        "38"=>thrown && hold>0,
+                        "39"=>seen.Count>0 && bot.Distance(human.Center)<90 && high>=10,
+                        _=>bounced && high>10 && bot.velocity.Y==0 && Math.Abs(bot.Bottom.Y-y*16)<2
+                    },135);
+                }
+                finally
+                {
+                    sampleLearnedMotion=null;
+                    Console.WriteLine($"SHOT_GEAR_RESULT {key} hold={hold} thrown={thrown} down={down} high={high} end={bot.Bottom/16} seen={seen.Count}");
+                }
+            }
             if (orders.ContainsKey("35"))
             {
                 await OnMain(() =>
