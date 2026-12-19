@@ -6455,13 +6455,23 @@ public sealed class ControlTrial : ModSystem
                 await DelayFrames(90);
                 await Send(key);
                 if (solo) await Press("view");
+                await Press("toggle");
                 await DelayFrames(180);
                 var boss=await OnMain(()=>
                 {
                     NPC.SpawnOnPlayer(bot.whoAmI,bossType);
                     return Main.npc.First(n=>n.active && n.type==bossType);
                 });
-                int attacks=0,both=0,moving=0,firstFire=0;
+                int attacks=0,both=0,moving=0,firstFire=0,humanAttacks=0;
+                sampleLearnedMotion=()=>
+                {
+                    bool shooting=human.itemAnimation>0 && human.HeldItem.damage>0;
+                    if (shooting) humanAttacks++;
+                    if (bot.itemAnimation<=0 || bot.HeldItem.damage<=0) return;
+                    if (++attacks==1) firstFire=frames;
+                    if (shooting) both++;
+                    if (bot.velocity.LengthSquared()>1) moving++;
+                };
                 BoundaryInputPlayer.Drive=p=>
                 {
                     if (p!=human) return;
@@ -6485,19 +6495,13 @@ public sealed class ControlTrial : ModSystem
                     await WaitFor(key,()=>
                     {
                         if (human.dead || bot.dead) throw new Exception($"death hp={human.statLife}/{bot.statLife} boss={boss.life}");
-                        if (bot.itemAnimation>0 && bot.HeldItem.damage>0)
-                        {
-                            if (++attacks==1) firstFire=frames;
-                            if (human.itemAnimation>0) both++;
-                            if (bot.velocity.LengthSquared()>1) moving++;
-                        }
                         if (boss.active && boss.life>0) return false;
-                        Console.WriteLine($"SHOT_FIGHT {boss.FullName} life={boss.life} first={firstFire} bot={attacks} both={both} moving={moving}");
-                        Check(boss.life<=0 && attacks>0 && (solo?both==0:both>0),"boss left or expected attacks missing");
+                        Console.WriteLine($"SHOT_FIGHT {boss.FullName} life={boss.life} first={firstFire} bot={attacks} human={humanAttacks} both={both} moving={moving}");
+                        Check(boss.life<=0 && moving>0 && (solo?humanAttacks==0:both>0),"boss left or expected attacks missing");
                         return true;
                     },160);
                 }
-                finally { BoundaryInputPlayer.Drive=null; }
+                finally { BoundaryInputPlayer.Drive=null; sampleLearnedMotion=null; }
             }
             foreach (string key in new[]{"38","39","40"}.Where(orders.ContainsKey))
             {
