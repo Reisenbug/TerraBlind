@@ -2672,16 +2672,17 @@ public partial class NativeAgent : ModSystem
                 }
                 if (following && !ExplorationOpportunities.Active && followStartChest == null)
                     followStartChest = AgentTools.TeammateState()?["open_chest_tile"]?.DeepClone();
-                if (!PvpDuel.Active && (following || _goalOptions != null || AgentTools.Plan.Incomplete))
+                bool acting = AgentTools.Actions.HasActive || AgentTools.ControlSession.Active;
+                if (!PvpDuel.Active && (following || _goalOptions != null || AgentTools.Plan.Incomplete || acting))
                     ExplorationOpportunities.Tick(Main.LocalPlayer,
-                        _goalOptions?["objective"]?.ToString() ?? (following ? hostedIntent : AgentTools.Plan.Objective), _http,
+                        _goalOptions?["objective"]?.ToString() ?? (following || !AgentTools.Plan.Incomplete ? hostedIntent : AgentTools.Plan.Objective), _http,
                         _cancel.Token, following ? AgentTools.FollowTarget() != null : goalRunning && !openingModelCall && AgentTools.Plan.Incomplete,
                         followStartChest);
                 else if (ExplorationOpportunities.Active)
                     ExplorationOpportunities.Reset();
                 if (!following && AgentTools.Watches.LootChestsInReach)
                     AgentTools.LootPassingChest(allowIdle: goalRunning && !openingModelCall);
-                if (goalRunning && _goalOptions != null || AgentTools.Actions.HasActive || AgentTools.ControlSession.Active
+                if (goalRunning && _goalOptions != null || acting
                     || AgentTools.TaskPolicyKeepsAlive)
                     ObserveInventory(Main.LocalPlayer, _cancel.Token);
                 RecordActionFrame(goalRunning);
