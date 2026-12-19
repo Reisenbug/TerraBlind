@@ -3116,7 +3116,12 @@ public static partial class AgentTools
                     unknown.Add(field);
                 else projected[field] = value?.DeepClone();
             }
-            if (unknown.Count > 0) throw new ArgumentException("未知状态字段：" + string.Join(",", unknown));
+            if (unknown.Count > 0)
+            {
+                projected["error"] = "unknown_state_fields";
+                projected["unknown_fields"] = JsonSerializer.SerializeToNode(unknown);
+                projected["hint"] = "Request only state fields. Call separate tools by name instead of passing tool names as fields.";
+            }
             state = projected;
             state["snapshot_tick"] = Main.GameUpdateCount;
         }
