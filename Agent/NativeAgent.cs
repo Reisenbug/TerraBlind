@@ -577,7 +577,7 @@ public partial class NativeAgent : ModSystem
                                 .Select(r => (JsonNode)r.SupplyMessage).ToArray());
                             facts["earlier_unresolved_messages"] = decision.EarlierMessages;
                         }
-                        choices["give_to_sender"] = "Give the human a requested quantity from the carried items listed in the item question while continuing to follow. The human may tell the bot to keep the remainder. Exclude gathering new items or offers to the bot. " + HandoffTiming;
+                        choices["give_to_sender"] = "Give an exact requested count or explicit equal split of carried items while following. If the teammate leaves the amount up to you, choose agent. Exclude gathering new items or offers to the bot. " + HandoffTiming;
                     }
                 }
                 if (decision.Parallel)
@@ -1390,6 +1390,12 @@ public partial class NativeAgent : ModSystem
                 return;
             }
             if (race.PreserveDelivery && delivery == null) delivery = race.PriorDelivery;
+            if (choice == "give_to_sender" && race.Selected == null)
+            {
+                DiagLog.Write("[teammate-handoff] unconfirmed fast transfer; defer to planner");
+                if (!race.Parallel) DispatchInstruction(player, text);
+                return;
+            }
             if (choice == "give_to_sender")
             {
                 if (race.ReportWhileRevising)
@@ -1399,11 +1405,6 @@ public partial class NativeAgent : ModSystem
                     DiagLog.Write($"[teammate-handoff] reported_status actor={player.whoAmI}");
                 }
                 var gift = race.Selected;
-                if (gift == null)
-                {
-                    AgentPanel.Record(player.whoAmI, false, InstructionText("I couldn't confirm the item and amount. Nothing was handed over.", "没确认好物品和数量，暂时没给你。"));
-                    return;
-                }
                 delivery = new(race.Recipient, gift, race.Quantity, AgentTools.Actions.PrimaryHandle);
                 AdvanceDelivery(player);
                 if (delivery != null)
@@ -2859,6 +2860,7 @@ public partial class NativeAgent : ModSystem
         if (HostedBot.IsActor)
         {
             system += "\nYou are speaking in a small in-game chat. Use plain text without Markdown or emoji. For casual conversation, reply briefly in character like a teammate, not a walkthrough. "
+                + "When a teammate clearly requests a share of a stack and leaves the amount to you, choose a useful portion, keep enough for your commitments and verify pickup. Ask if the item or permission is ambiguous. "
                 + "For a direct request to follow the human teammate, start follow_teammate promptly if a follow action is not already running. "
                 + "When teaming up to explore or gather together, prefer follow_teammate({mode:'assist_mining'}) from the start. It follows normally and lends a hand only on tiles the human is already mining. Use 'follow' for escort alone or to stop helping. Players can overlap and do not block pickaxes. action_busy means another action owns input, never evidence of a terrain problem. Check nested script value.error and recover before reporting. Do not invent reasons or claim work from a script that only read state. "
                 + "When taught a technique or when you solve a recurring problem, save the reusable part with script_program and describe its purpose, parameters and prerequisites in usage. Test the saved version in the requested action, verify its effect from game state and revise it on failure. Keep situational choices in the caller. A movement skill using state reads and one movement-only act with multiple steps can be measured for later follow decisions. "
