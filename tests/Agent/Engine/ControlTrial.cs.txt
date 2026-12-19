@@ -137,6 +137,12 @@ public sealed class ControlTrial : ModSystem
     public override void Load()
     {
         enabled = !Main.dedServ && Terraria.Program.LaunchParameters.ContainsKey("-agentcontrolcheck");
+        if (enabled && Environment.GetEnvironmentVariable("TB_UNATTENDED_TRIAL") == "1")
+        {
+            var dialog = typeof(Main).Assembly.GetType("Terraria.ModLoader.Engine.ErrorReporting")
+                ?.GetMethod("MessageBoxShow", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            if (dialog != null) MonoModHooks.Add(dialog, (Action<Action<string,bool>,string,bool>)ReportDialog);
+        }
         hostedBotCheck = enabled && (Environment.GetEnvironmentVariable("TB_HOSTED_BOT_CHECK") == "1"
             || Environment.GetEnvironmentVariable("TB_HOSTED_MULTI_CHECK") == "1");
         if (hostedBotCheck)
@@ -163,6 +169,9 @@ public sealed class ControlTrial : ModSystem
             On_Player.PickTile += ObservePick;
         }
     }
+    static void ReportDialog(Action<string,bool> original, string message, bool fatal) =>
+        Console.Error.WriteLine($"TRIAL_DIALOG fatal={fatal} {message}");
+
     public override void Unload()
     {
         if (hostedBotCheck) On_PlayerInput.UpdateInput -= ApplyPilotInput;
@@ -460,7 +469,7 @@ public sealed class ControlTrial : ModSystem
             if (trial.IsFaulted) Console.WriteLine("CONTROL_TAKEOVER_FAILED " + trial.Exception.GetBaseException());
             else Console.WriteLine(LiveBotProfile ? "HOSTED_PROFILE_END planner=live"
                 : HostedRailCheck ? "HOSTED_FOLLOW_RAIL_COMPLETE native_engine=true decision=live"
-                : Environment.GetEnvironmentVariable("TB_COMPANION_TRIP") == "1"
+                : shots != null || Environment.GetEnvironmentVariable("TB_COMPANION_TRIP") == "1"
                     ? "CONTROL_TAKEOVER_COMPLETE native_engine=true companion=live"
                 : Environment.GetEnvironmentVariable("TB_HOSTED_LIVE_SKILL") == "1"
                     ? "HOSTED_SKILL_COMPLETE native_engine=true planner=live"
@@ -472,7 +481,7 @@ public sealed class ControlTrial : ModSystem
             File.WriteAllText(Path.Combine(Main.SavePath, "agent-engine-result.json"),
                 new JsonObject { ["ok"] = !trial.IsFaulted, ["detail"] = trial.Exception?.GetBaseException().ToString() ?? "control takeover verified" }.ToJsonString());
             finished = true;
-            if (ShowBridge || Environment.GetEnvironmentVariable("TB_COMPANION_TRIP") == "1") return;
+            if (ShowBridge || Environment.GetEnvironmentVariable("TB_COMPANION_TRIP") == "1" || shots != null) return;
             if (HostedProjectileProbe.Enabled || Environment.GetEnvironmentVariable("TB_HOSTED_FOLLOW_DEFENSE") == "1"
                 || Environment.GetEnvironmentVariable("TB_HOSTED_FAST_RECOVERY") == "1"
                 || Environment.GetEnvironmentVariable("TB_HOSTED_PANEL_ONLY") == "1"
@@ -836,8 +845,39 @@ public sealed class ControlTrial : ModSystem
         finally { BoundaryInputPlayer.Drive = null; On_Player.PickTile -= Measure; pilotLeft = false; }
     }
 
+    readonly string shots = Environment.GetEnvironmentVariable("TB_VIDEO_SHOTS");
     async Task Run()
     {
+        if (shots != null)
+        {
+            await OnMain(() =>
+            {
+                Config.I.AgentEnabled = Config.I.AgentUseCodex = true;
+                Config.I.AgentFreezeWhileThinking = Config.I.AiClient = Main.autoPause = false;
+                Lighting.Mode = Terraria.Graphics.Light.LightMode.Retro;
+                Main.FrameSkipMode = Terraria.Enums.FrameSkipMode.On;
+                PathVisSystem.Enabled = PathVisSystem.ShowPlanner = true;
+                Main.musicVolume = 0;
+                Main.LocalPlayer.name = "youmu";
+                Main.LocalPlayer.AddBuff(BuffID.Shine, 100000, quiet:true);
+                var orders = JsonNode.Parse(shots).AsObject();
+                if (orders.ContainsKey("06"))
+                {
+                    var tree = (from x in Enumerable.Range(Main.spawnTileX,500)
+                                from y in Enumerable.Range(60,(int)Main.worldSurface-60)
+                                where Main.tile[x,y].HasTile && Main.tile[x,y].TileType == TileID.Trees
+                                    && WorldGen.SolidTile(x,y+1) && WorldGen.SolidTile(x-5,y+1)
+                                    && !Collision.SolidCollision(new Vector2((x-5)*16-2,(y+1)*16-42),20,42)
+                                select new Point(x,y)).First();
+                    Main.LocalPlayer.Bottom = new Vector2((tree.X-5)*16+8,(tree.Y+1)*16);
+                    Main.LocalPlayer.fallStart = tree.Y;
+                    Console.WriteLine($"SHOT_TREE {tree}");
+                }
+                return true;
+            });
+            await CheckHostedPanel();
+            return;
+        }
         if (Environment.GetEnvironmentVariable("TB_MOD_CELL") is string cell)
         {
             var coords = cell.Split(',').Select(int.Parse).ToArray();
@@ -5967,7 +6007,7 @@ public sealed class ControlTrial : ModSystem
             });
         await OnMain(() =>
         {
-            Main.SetDisplayMode(800, 600, false);
+            if (shots == null) Main.SetDisplayMode(800, 600, false);
             return true;
         });
         await DelayFrames(3);
@@ -5980,6 +6020,118 @@ public sealed class ControlTrial : ModSystem
         Check(await OnMain(() => HostedBot.Player != null), "Add Bot did not create a player");
         Check(await OnMain(() => Main.LocalPlayer == human && !HostedBot.Following
             && Main.playerInventory == inventoryWasOpen), "creating a bot changed the player's camera or inventory");
+        if (shots != null)
+        {
+            var orders = JsonNode.Parse(shots).AsObject();
+            var bot = HostedBot.Player;
+            var options = typeof(AgentPanel).Assembly.GetType("TerraBlind.BotSettings");
+            var profile = options.GetMethod("For", fields | System.Reflection.BindingFlags.Static).Invoke(null,new object[]{bot});
+            var history = (System.Collections.IList)options.GetProperty("Recent").GetValue(profile);
+            async Task Press(string button,int index=-1)
+            {
+                await DelayFrames(8);
+                await Click(button,index);
+                await DelayFrames(8);
+            }
+            Task<bool> Fill(string name,string text) => OnMain(() =>
+            {
+                var ui = typeof(AgentPanel).GetField("state",fields).GetValue(ModContent.GetInstance<AgentPanel>());
+                var field = ui.GetType().GetField(name,fields).GetValue(ui);
+                field.GetType().GetMethod("SetText",new[]{typeof(string)}).Invoke(field,new object[]{text});
+                return true;
+            });
+            async Task Send(string key)
+            {
+                string text = orders[key].ToString();
+                await Fill("draft",text);
+                await Press("sendButton");
+                Console.WriteLine($"SHOT_SEND {key} t={frames} {text}");
+            }
+            bool Answered()
+            {
+                var last = history.Cast<object>().LastOrDefault();
+                return last != null && !(bool)last.GetType().GetProperty("Sent").GetValue(last)
+                    && (string)last.GetType().GetProperty("Text").GetValue(last) is not ("Instruction accepted." or "Message received. Continuing current work.");
+            }
+            async Task WaitFor(string key, Func<bool> done, int seconds)
+            {
+                int start = frames;
+                do
+                {
+                    await DelayFrames(15);
+                    if (await OnMain(done))
+                    {
+                        Console.WriteLine($"SHOT_OK {key} elapsed={frames-start} chat={history.Cast<object>().LastOrDefault()}");
+                        capturePanel = "shot-" + key;
+                        await DelayFrames(15);
+                        return;
+                    }
+                } while (frames-start < seconds*60);
+                throw new Exception($"SHOT_TIMEOUT {key} last={history.Cast<object>().LastOrDefault()}");
+            }
+            await OnMain(() => { bot.AddBuff(BuffID.Shine,100000,quiet:true); return true; });
+            await Press("settingsButton");
+            await Fill("botName","Myon");
+            await Press("settingsPage",3);
+            await Fill("persona",orders["02"].ToString());
+            await Press("settingsPage",16);
+            await WaitFor("02",()=>bot.name=="Myon" && (string)options.GetProperty("Persona").GetValue(profile)==orders["02"].ToString(),3);
+            await Press("settingsPage",1);
+            if (orders.ContainsKey("03"))
+            {
+                await Send("03");
+                await WaitFor("03",Answered,40);
+                var start = bot.Center.X;
+                await Send("04");
+                await Press("view");
+                await WaitFor("04",()=>HostedBot.Following && bot.Center.X > start+48,40);
+                await Press("pilot");
+                var actor = typeof(HostedBot).GetMethod("Find",fields | System.Reflection.BindingFlags.Static).Invoke(null,new object[]{bot});
+                await WaitFor("04-inventory",()=>HostedBot.Piloting && !Main.playerInventory &&
+                    (bool)actor.GetType().GetField("InventoryOpen").GetValue(actor),3);
+                await Press("pilot");
+                if (HostedBot.Following) await Press("view");
+                await Press("add");
+                await WaitFor("05",()=>!HostedBot.Following && Main.player.Count(p=>p.active)==3,3);
+            }
+            if (orders.ContainsKey("06"))
+            {
+                await Send("06");
+                await WaitFor("06",()=>bot.CountItem(ItemID.Wood)>0,65);
+                int wood=human.CountItem(ItemID.Wood);
+                await Send("07");
+                await WaitFor("07",()=>human.CountItem(ItemID.Wood)>wood,55);
+            }
+            if (orders.ContainsKey("16"))
+            {
+                await OnMain(() =>
+                {
+                    int x = (int)bot.Center.X/16+2, y = (int)bot.Bottom.Y/16;
+                    for(int i=x;i<x+2;i++)
+                    {
+                        for(int j=y-2;j<y;j++) Main.tile[i,j].ClearTile();
+                        Main.tile[i,y].ResetToType(TileID.Dirt);
+                    }
+                    WorldGen.PlaceTile(x,y-1,TileID.WorkBenches,mute:true);
+                    WorldGen.PlaceTile(x,y-2,TileID.Bottles,mute:true);
+                    Check(Main.tile[x,y-2].HasTile && Main.tile[x,y-2].TileType==TileID.Bottles,"bottle not placed");
+                    bot.inventory[3]=new Item(ItemID.BottledWater,2);
+                    bot.inventory[4]=new Item(ItemID.Daybloom,2);
+                    bot.inventory[5]=new Item(ItemID.IronOre,2);
+                    return true;
+                });
+                await Send("16");
+                await WaitFor("16",()=>human.CountItem(ItemID.IronskinPotion)>=2,85);
+            }
+            if (orders.ContainsKey("45"))
+            {
+                await DelayFrames(240);
+                await Send("45");
+                await WaitFor("45",Answered,45);
+                await DelayFrames(180);
+            }
+            return;
+        }
         if (Environment.GetEnvironmentVariable("TB_COMPANION_PANEL") == "1")
         {
             await DelayFrames(40);

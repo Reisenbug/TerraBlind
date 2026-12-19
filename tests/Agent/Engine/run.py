@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -121,7 +122,8 @@ def main():
         command.append("-agentteleportcheck")
     with (root / "client.log").open("w") as log:
         process = subprocess.Popen(command, cwd=tml,
-            env=dict(os.environ, DYLD_LIBRARY_PATH=str(tml / "Libraries/Native/OSX")),
+            env=dict(os.environ, DYLD_LIBRARY_PATH=str(tml / "Libraries/Native/OSX"), TB_UNATTENDED_TRIAL="1"),
+            start_new_session=sys.platform == "darwin",
             stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
         print("AGENT_ENGINE_PID", process.pid, flush=True)
         try:
@@ -134,11 +136,19 @@ def main():
                     break
                 if deadline is not None and time.monotonic() > deadline:
                     raise TimeoutError(f"Engine check timed out; inspect {root}/client.log")
-                if "An error occurred while loading" in (root / "client.log").read_text():
+                output = (root / "client.log").read_text(errors="replace")
+                if "An error occurred while loading" in output or "TRIAL_DIALOG " in output:
                     raise RuntimeError(f"Mod load failed; inspect {root}/client.log")
                 time.sleep(.25)
         finally:
-            if process.poll() is None:
+            if sys.platform == "darwin":
+                # SIGTERM tears down SDL while Vulkan can still be presenting frames.
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait(timeout=5)
+            elif process.poll() is None:
                 process.terminate()
                 try:
                     process.wait(timeout=15)
@@ -147,7 +157,8 @@ def main():
                     process.wait(timeout=5)
     report = root / "agent-engine-result.json"
     if args.control:
-        check = "companion=live" if os.environ.get("TB_COMPANION_TRIP") == "1" else "model_calls=0"
+        live = os.environ.get("TB_COMPANION_TRIP") == "1" or "TB_VIDEO_SHOTS" in os.environ
+        check = "companion=live" if live else "model_calls=0"
         if not report.exists() or not json.loads(report.read_text())["ok"] or f"CONTROL_TAKEOVER_COMPLETE native_engine=true {check}" not in (root / "client.log").read_text():
             raise RuntimeError(f"Control trial failed: exit={process.returncode}; inspect {root}/client.log")
         print("CONTROL_TRIAL_PASS", root, flush=True)
