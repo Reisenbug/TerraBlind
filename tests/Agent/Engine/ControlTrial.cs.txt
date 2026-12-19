@@ -6463,6 +6463,9 @@ public sealed class ControlTrial : ModSystem
                 await DelayFrames(180);
                 var boss=await OnMain(()=>
                 {
+                    if (!solo && !hive)
+                        return Main.npc[NPC.NewNPC(new EntitySource_Misc("mod-encounter"),
+                            (int)human.Center.X+320,(int)human.Center.Y-192,bossType)];
                     NPC.SpawnOnPlayer(bot.whoAmI,bossType);
                     return Main.npc.First(n=>n.active && n.type==bossType);
                 });
