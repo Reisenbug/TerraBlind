@@ -7932,13 +7932,23 @@ public static partial class AgentTools
                 }
             }
             if (Bool(result, "accepted")) result = await Wait("/bridge_status", "running", "/bridge_stop", 0, token);
-            if (allowed == null || allowed.Count == 0) return result;
+            bool canClear = allowed is { Count: > 0 };
+            int covered = Int(result, "placed") + Int(result, "already_there");
+            int start = Int(segment, "from_x");
+            bool reposition = Text(result, "reason") == "bridge_footing_changed"
+                && covered > 0 && covered <= Math.Abs((long)to - start);
+            if (!canClear && !reposition && start == from) return result;
             placed += Int(result, "placed");
             already += Int(result, "already_there");
             result["placed"] = placed; result["already_there"] = already;
             result["wanted"] = Math.Abs((long)from - to) + 1;
             result["cleared"] = cleared.DeepClone();
-            if (Text(result, "outcome") != "blocked" || Text(result, "reason") is not ("occupied" or "bridge_cell_unavailable")
+            if (reposition)
+            {
+                segment["from_x"] = start + Math.Sign(to - start) * covered;
+                continue;
+            }
+            if (!canClear || Text(result, "outcome") != "blocked" || Text(result, "reason") is not ("occupied" or "bridge_cell_unavailable")
                 || result["target_cell"] is not JsonArray { Count: 2 } cell || cell[1].GetValue<int>() != row)
                 return result;
             int x = cell[0].GetValue<int>();
