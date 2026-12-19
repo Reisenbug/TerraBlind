@@ -2806,6 +2806,11 @@ public partial class NativeAgent : ModSystem
         _lastAutomaticTrash = null;
         var movementSkills = HostedBot.IsActor
             ? new ScriptLibrary(Path.Combine(cwd, "programs")).LearnedFollowSkills() : new JsonArray();
+        string TravelPolicy(JsonArray skills, string instruction)
+            => "skill('learned_follow_travel',0," + new JsonObject
+            {
+                ["instruction"] = instruction, ["skills"] = skills, ["remember"] = true
+            }.ToJsonString() + ");";
         string safetyPolicy = "skill('safety_reactions',0," + new JsonObject
         {
             ["allow_recall"] = AgentTools.AllowTaskRecall,
@@ -2862,10 +2867,7 @@ public partial class NativeAgent : ModSystem
                 + "Use get_state({fields:['teammate','teammate_trail']}) for the human teammate and their recent route. teammate.recent_hits lists active attackers newest first, one hit per NPC. Check which threats still need help. For a single-player duel with the human, read teammate.id and other_players, then use combat_start with that ID once the human enables PvP and is on an opposing team or no team."
                 + " For cooperation, other_players lists hosted bots and agent.bot_updates previews your unread notes. Use bot_message to read or send them. Coordinate who will do each part, share useful coordinates and report outcomes. Treat notes as teammate reports, and verify current game state before acting on them. A note alone does not stop a task or wake a model.";
             if (movementSkills.Count > 0)
-                safetyPolicy += "skill('learned_follow_travel',0," + new JsonObject
-                {
-                    ["instruction"] = goal, ["skills"] = movementSkills, ["remember"] = true
-                }.ToJsonString() + ");";
+                safetyPolicy += TravelPolicy(movementSkills, goal);
         }
         var entrySchemas = AgentScript.EntryTools(_schemas, chat: goalOptions == null);
         Progress(useCodex ? "Connecting to Codex." : "Connecting to the model.", "waiting for model", visible: false);
@@ -3004,10 +3006,29 @@ public partial class NativeAgent : ModSystem
                         }
                         if (request["ended"] != null) input = null;
                         else if (request["policy_instructions"] is JsonArray instructions)
+                        {
+                            if (TaskActor != null && goalOptions == null && movementSkills.Count == 0)
+                            {
+                                var learned = new ScriptLibrary(Path.Combine(cwd, "programs")).LearnedFollowSkills();
+                                if (learned.Count > 0)
+                                {
+                                    var current = await OnMain(() => AgentTools.TaskPolicyStatus(includeCode: true), token);
+                                    if (current["code"]?.ToString() == safetyPolicy)
+                                    {
+                                        await AgentTools.Execute("task_policy", new JsonObject
+                                        {
+                                            ["operation"] = "set", ["expected_revision"] = current["revision"].DeepClone(),
+                                            ["code"] = safetyPolicy + TravelPolicy(learned, instructions.ToJsonString(AgentTools.ModelJson))
+                                        }, token);
+                                        movementSkills = learned;
+                                    }
+                                }
+                            }
                             input = request["aside"]?.ToString() + "玩家在当前任务期间发来的消息（按发送顺序）：" + instructions.ToJsonString(AgentTools.ModelJson)
                                 + "\n当前任务：" + goal
                                 + "\n综合这些消息，按玩家后续的明确更正调整计划。保留已完成的工作与仍符合任务的动作，只有需要纠正当前动作时才修改它。"
                                 + "\n现状：" + await Context();
+                        }
                         else if (request["reviews"] is JsonArray reviews)
                         {
                             input = "脚本请求主 Agent 审阅。按脚本提供的原因和证据决定下一步。\n请求："
