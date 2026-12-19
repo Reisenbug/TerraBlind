@@ -725,9 +725,9 @@ public partial class NativeAgent : ModSystem
                 "Paused.", () => PauseHostedWork(player) ? new JsonObject { ["status"] = "paused" } : null);
         if (IsFollowing(player) && hostedIntent != null && _goalOptions == null)
         {
-            yield return new("continue_follow", "The human wants the bot to catch up or stay with them by moving normally. Continue the existing approach without teleporting or interrupting the current maneuver. Exclude new tasks, requests for a specific technique, and requests to stop on arrival.",
+            yield return new("continue_follow", "Only ordinary movement or escort: keep pace or catch up without teleporting. Exclude joint exploration or gathering, new tasks, requests for a specific technique, and requests to stop on arrival.",
                 null, () => new JsonObject { ["handle"] = AgentTools.Actions.PrimaryHandle, ["status"] = "following" });
-            yield return new("assist_mining", "Help the human dig together while following, including an acceptance of the bot's recent offer to help mine. The human picks the tiles. Exclude mining a separate resource or a specific other location.",
+            yield return new("assist_mining", "Stay together and actively help with exploration, gathering or gearing up. Follow now and lend a hand whenever the human mines, even if they have not started yet. Also covers accepting an offer to dig. Only share the human's chosen tiles. Exclude escort alone, restrictions on mining, separate errands and tasks requiring a specific technique.",
                 null,
                 () => AgentTools.Actions.SetMiningHelp(true));
             if (AgentTools.Actions.HelpMining)
