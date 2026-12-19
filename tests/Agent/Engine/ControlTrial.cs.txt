@@ -6175,7 +6175,13 @@ public sealed class ControlTrial : ModSystem
                         p.controlUseItem=frames%20!=0;
                         return;
                     }
-                    bool descend = elapsed>=540 && elapsed<3600;
+                    if (p.wet && p.breath<p.breathMax)
+                    {
+                        p.controlJump=frames%25!=0;
+                        p.controlRight=true;
+                        return;
+                    }
+                    bool descend = elapsed>=540 && elapsed<3600 && p.Center.Y<origin.Y+16*16;
                     var hit = descend ? (from dy in Enumerable.Range(0,3)
                                          from dx in new[]{0, p.Center.X%16<8 ? -1 : 1}
                                          where WorldGen.SolidTile(x+dx,y+dy)
