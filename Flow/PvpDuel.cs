@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
+using Terraria.Localization;
 using Port = TerraBlind.JevariaCombat;
 using V = System.Numerics.Vector2;
 
@@ -426,7 +427,8 @@ public static partial class PvpDuel
                 pending = null; appliedSnapshot = null; intent = Port.DodgeIntent.Idle;
                 waitingForRespawn = true; Outcome = self.dead ? "waiting_for_respawn" : "waiting_for_target_respawn";
                 Event("death", Outcome);
-                NativeAgent.Progress("有人倒下了，双方复活后继续对战。", "等待复活");
+                NativeAgent.Progress(Language.GetTextValue("Mods.TerraBlind.AgentPanel.DuelPaused"),
+                    Language.GetTextValue("Mods.TerraBlind.AgentPanel.DuelWaiting"));
                 DiagLog.Write($"[pvp] paused target={Target} remaining_frames={frames}");
             }
             return;
@@ -438,7 +440,8 @@ public static partial class PvpDuel
             Movement = NewMovement(); choiceAge = 999;
             attackReason = "";
             lastHp = self.statLife; lastTargetHp = Main.player[Target].statLife; lastPosition = self.Center;
-            NativeAgent.Progress("复活了，继续对战。", "执行 duel_player");
+            NativeAgent.Progress(Language.GetTextValue("Mods.TerraBlind.AgentPanel.DuelResumed"),
+                Language.GetTextValue("Mods.TerraBlind.AgentPanel.Dueling"));
             DiagLog.Write($"[pvp] resumed target={Target} remaining_frames={frames}");
         }
         if (ExternalAction) return;

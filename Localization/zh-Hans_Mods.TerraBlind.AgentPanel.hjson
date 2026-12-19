@@ -1,4 +1,8 @@
 More: 详情
+DuelPaused: 有人倒下了，双方复活后继续对战。
+DuelWaiting: 等待复活
+DuelResumed: 双方都复活了，继续对战。
+Dueling: 对战中
 Less: 收起
 Why: 原因 · {0}
 Settings: 设置
