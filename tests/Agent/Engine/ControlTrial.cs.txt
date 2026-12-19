@@ -17,6 +17,7 @@ using Terraria;
 using Terraria.Audio;
 using Terraria.DataStructures;
 using Terraria.GameInput;
+using Terraria.Graphics.Renderers;
 using Terraria.GameContent.Tile_Entities;
 using Terraria.ID;
 using Terraria.ModLoader;
@@ -2717,7 +2718,9 @@ public sealed class ControlTrial : ModSystem
         var results = new JsonArray();
         bool compare = Environment.GetEnvironmentVariable("TB_HOSTED_MATRIX") == "compare";
         bool smallGroup = Environment.GetEnvironmentVariable("TB_HOSTED_MATRIX") == "small";
-        bool matrix = smallGroup || compare || Environment.GetEnvironmentVariable("TB_HOSTED_MATRIX") == "1";
+        bool heads = Environment.GetEnvironmentVariable("TB_HOSTED_MATRIX") == "heads";
+        bool render = heads || Environment.GetEnvironmentVariable("TB_HOSTED_MATRIX") == "render";
+        bool matrix = render || smallGroup || compare || Environment.GetEnvironmentVariable("TB_HOSTED_MATRIX") == "1";
         var settings = typeof(HostedBot).Assembly.GetType("TerraBlind.BotSettings");
         var survey = typeof(HostedBot).Assembly.GetType("TerraBlind.OpportunitySurvey")?.GetMethod("Read",
             System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
@@ -2734,6 +2737,60 @@ public sealed class ControlTrial : ModSystem
         var attacks = new int[Main.maxPlayers];
         double frameNav = 0;
         bool sampling = false;
+        string omit = "";
+        int headCalls = 0;
+        double prepareMs = 0;
+        void Head(On_MapHeadRenderer.orig_DrawPlayerHead orig, MapHeadRenderer renderer, Terraria.Graphics.Camera camera,
+            Player player, Vector2 position, float alpha, float scale, Color border)
+        {
+            if (omit == "bot_heads" && player != Main.LocalPlayer) return;
+            headCalls++;
+            orig(renderer, camera, player, position, alpha, scale, border);
+        }
+        void Prepare(On_MapHeadRenderer.orig_PrepareRenderTarget orig, MapHeadRenderer renderer,
+            Microsoft.Xna.Framework.Graphics.GraphicsDevice device, Microsoft.Xna.Framework.Graphics.SpriteBatch batch)
+        {
+            if (omit == "reuse_heads") return;
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            orig(renderer, device, batch);
+            prepareMs += System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        }
+        double playersMs = 0, mapMs = 0, uiMs = 0, lightMs = 0;
+        void Behind(On_Main.orig_DrawPlayers_BehindNPCs orig, Main main)
+        {
+            if (omit == "players") return;
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            orig(main);
+            playersMs += System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        }
+        void Front(On_Main.orig_DrawPlayers_AfterProjectiles orig, Main main)
+        {
+            if (omit == "players") return;
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            orig(main);
+            playersMs += System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        }
+        void Map(On_Main.orig_DrawMap orig, Main main, GameTime time)
+        {
+            if (omit == "map") return;
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            orig(main, time);
+            mapMs += System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        }
+        void UI(On_Main.orig_DrawInterface orig, Main main, GameTime time)
+        {
+            if (omit == "ui") return;
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            orig(main, time);
+            uiMs += System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        }
+        void Light(On_Lighting.orig_LightTiles orig, int left, int right, int top, int bottom)
+        {
+            if (omit == "light") return;
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            orig(left, right, top, bottom);
+            lightMs += System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        }
         void Draw(On_Main.orig_Draw orig, Main main, GameTime time)
         {
             long start = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -2744,7 +2801,7 @@ public sealed class ControlTrial : ModSystem
             drawTimes.Add(System.Diagnostics.Stopwatch.GetElapsedTime(start, end).TotalMilliseconds);
         }
         bool single = LiveBotProfile || extended && Environment.GetEnvironmentVariable("TB_HOSTED_NAV_SINGLE") == "1";
-        int duration = LiveBotProfile ? 5400 : single ? 1800 : smallGroup ? 480 : extended ? 600 : 180;
+        int duration = render ? 300 : LiveBotProfile ? 5400 : single ? 1800 : smallGroup ? 480 : extended ? 600 : 180;
         int idle = 0, longest = 0, firstAction = -1;
         var samples = new List<(double Milliseconds, long Bytes, double PlayerMilliseconds, long PlayerBytes)>(duration + 60);
         double playerMilliseconds = 0;
@@ -2906,17 +2963,30 @@ public sealed class ControlTrial : ModSystem
             PathVisSystem.Enabled = PathVisSystem.ShowPlanner = true;
             On_Main.Update += Measure;
             if (matrix) On_Main.Draw += Draw;
+            if (render)
+            {
+                On_Main.DrawPlayers_BehindNPCs += Behind;
+                On_Main.DrawPlayers_AfterProjectiles += Front;
+                On_Main.DrawMap += Map;
+                On_Main.DrawInterface += UI;
+                On_Lighting.LightTiles += Light;
+                On_MapHeadRenderer.DrawPlayerHead += Head;
+                On_MapHeadRenderer.PrepareRenderTarget += Prepare;
+            }
             On_Player.Update += MeasurePlayer;
             return true;
         });
         try
         {
-            foreach (int count in smallGroup ? new[] { 0, 1, 2, 3, 0 } : matrix ? new[] { 0, 1, 2, 4, 8 } : single ? new[] { 1 } : extended ? new[] { 1, 6, 12 } : HostedNavScaleCheck ? new[] { 1, 6 } : new[] { 0, 1, 12, 1, 0 })
-            foreach (var mode in compare && count > 0 ? new[] { "survey", "stagger" }
+            foreach (int count in render ? new[] { 0, 3, 0 } : smallGroup ? new[] { 0, 1, 2, 3, 0 } : matrix ? new[] { 0, 1, 2, 4, 8 } : single ? new[] { 1 } : extended ? new[] { 1, 6, 12 } : HostedNavScaleCheck ? new[] { 1, 6 } : new[] { 0, 1, 12, 1, 0 })
+            foreach (var mode in heads && count > 0 ? new[] { "full", "reuse_heads", "bot_heads", "full", "bot_heads", "full", "reuse_heads", "full" }
+                : render && count > 0 ? new[] { "full", "players", "map", "ui", "light", "full", "light", "ui", "map", "players", "full" }
+                : compare && count > 0 ? new[] { "survey", "stagger" }
                 : matrix && count > 0 ? new[] { "idle", smallGroup ? "stagger" : "survey", "nav", "combat" } : new[] { "baseline" })
             {
                 await OnMain(() =>
                 {
+                    if (render) omit = mode;
                     while (group.Count < count)
                     {
                         var bot = create();
@@ -2951,6 +3021,9 @@ public sealed class ControlTrial : ModSystem
                 {
                     samples.Clear(); sampling = true;
                     draws.Clear(); drawTimes.Clear(); navTotals.Clear(); Array.Clear(attacks);
+                    playersMs = mapMs = uiMs = lightMs = 0;
+                    headCalls = 0;
+                    prepareMs = 0;
                     scans.Clear(); Array.Clear(due); Array.Clear(visits);
                     scanning = mode is "survey" or "stagger";
                     stagger = mode == "stagger";
@@ -3073,6 +3146,15 @@ public sealed class ControlTrial : ModSystem
                         {
                             report["fps"] = 1000 / gaps.Average();
                             report["draw_call_mean_ms"] = drawTimes.Average();
+                            if (render)
+                            {
+                                report["players_ms"] = playersMs / draws.Count;
+                                report["map_ms"] = mapMs / draws.Count;
+                                report["ui_inclusive_ms"] = uiMs / draws.Count;
+                                report["light_ms"] = lightMs / draws.Count;
+                                report["heads"] = (double)headCalls / draws.Count;
+                                report["prepare_ms"] = prepareMs / draws.Count;
+                            }
                             report["draw_p99"] = gaps[gaps.Length * 99 / 100];
                             report["draw_over_33"] = gaps.Count(ms => ms > 33.33);
                         }
@@ -3195,7 +3277,23 @@ public sealed class ControlTrial : ModSystem
         }
         finally
         {
-            await OnMain(() => { if (matrix) On_Main.Draw -= Draw; On_Player.Update -= MeasurePlayer; On_Main.Update -= Measure; return true; });
+            await OnMain(() =>
+            {
+                if (render)
+                {
+                    On_Main.DrawPlayers_BehindNPCs -= Behind;
+                    On_Main.DrawPlayers_AfterProjectiles -= Front;
+                    On_Main.DrawMap -= Map;
+                    On_Main.DrawInterface -= UI;
+                    On_Lighting.LightTiles -= Light;
+                    On_MapHeadRenderer.DrawPlayerHead -= Head;
+                    On_MapHeadRenderer.PrepareRenderTarget -= Prepare;
+                }
+                if (matrix) On_Main.Draw -= Draw;
+                On_Player.Update -= MeasurePlayer;
+                On_Main.Update -= Measure;
+                return true;
+            });
             File.WriteAllText(Path.Combine(Main.SavePath, "hosted-scale-report.json"), results.ToJsonString());
         }
         var runAs = typeof(HostedBot).GetMethod("RunAsActor", System.Reflection.BindingFlags.NonPublic
