@@ -484,6 +484,13 @@ public sealed class AgentPanel : ModSystem
         {
             base.Draw(batch);
             if (hoverText != null) Main.instance.MouseText(hoverText);
+            if (Open && Main.hasFocus && !Main.drawingPlayerChat && Main.CurrentInputTextTakerOverride is DraftField field)
+            {
+                var box = field.GetDimensions();
+                float x = box.X + box.Width / 2;
+                float y = box.Y >= 36 ? box.Y - 4 : box.Y + box.Height + 36;
+                Main.instance.DrawWindowsIMEPanel(new Vector2(x, y), x / GetDimensions().Width);
+            }
         }
 
         void UpdateGeometry(Vector2 mouse)
