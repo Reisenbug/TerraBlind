@@ -113,6 +113,7 @@ public sealed class HostedBot : ModSystem
     {
         if (Main.dedServ) return;
         On_Player.Update += UpdateBot;
+        On_Player.PickupItem += ConfirmGift;
         On_Player.Hurt_HurtInfo_bool += ResolveHostedPvpHit;
         On_WorldGen.saveToonWhilePlaying += SaveHumanPlayer;
         On_WorldGen.CanCutTile += CheckHostedAttackTileCut;
@@ -134,6 +135,7 @@ public sealed class HostedBot : ModSystem
         if (!Main.dedServ)
         {
             On_Player.Update -= UpdateBot;
+            On_Player.PickupItem -= ConfirmGift;
             On_Player.Hurt_HurtInfo_bool -= ResolveHostedPvpHit;
             On_WorldGen.saveToonWhilePlaying -= SaveHumanPlayer;
             On_WorldGen.CanCutTile -= CheckHostedAttackTileCut;
@@ -154,6 +156,15 @@ public sealed class HostedBot : ModSystem
 
     public override void OnWorldUnload() => Clear();
 
+    static Item ConfirmGift(On_Player.orig_PickupItem orig, Player player, int playerIndex, int index, Item item)
+    {
+        var flight = NativeAgent.GiftFlight.Find(item);
+        int before = item.stack;
+        var left = orig(player, playerIndex, index, item);
+        flight?.PickedUp(player, before - (left.IsAir ? 0 : left.stack));
+        return left;
+    }
+
     public override void PostUpdateItems()
     {
         if (bots.Count == 0) return;
@@ -162,6 +173,11 @@ public sealed class HostedBot : ModSystem
             var item = Main.item[i];
             if (!item.active || item.noGrabDelay != 0 || item.instanced || item.keepTime > 0 || item.shimmerTime != 0) continue;
             var human = Main.LocalPlayer;
+            if (NativeAgent.GiftFlight.Find(item) is { } flight && !flight.Finished())
+            {
+                item.playerIndexTheItemIsReservedFor = flight.Recipient.whoAmI;
+                continue;
+            }
             bool humanTouches = !human.dead && human.Hitbox.Intersects(item.Hitbox) && CanPickUp(human, item);
             if (!humanTouches)
             {

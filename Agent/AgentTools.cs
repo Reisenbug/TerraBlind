@@ -4936,14 +4936,23 @@ public static partial class AgentTools
                 while (idleClock.Elapsed.TotalSeconds < 2 && !await NativeAgent.OnMain(() => Main.LocalPlayer.dead
                     || Main.LocalPlayer.itemAnimation == 0 && Main.LocalPlayer.itemTime == 0, token))
                     await NativeAgent.NextUpdate(token);
+                NativeAgent.GiftFlight flight = null;
                 result = await NativeAgent.OnMain(() => name switch
                 {
                     "open_item" => PvpInventory.Open(args),
-                    "inventory_give" => PvpInventory.Give(args),
+                    "inventory_give" => PvpInventory.Give(args, out flight),
                     "inventory_drop" => PvpInventory.Drop(args),
                     "inventory_trash" => PvpInventory.Trash(args),
                     _ => PvpInventory.Swap(args)
                 }, token);
+                if (flight != null)
+                {
+                    while (!await NativeAgent.OnNextUpdate(flight.Finished, token))
+                        await NativeAgent.NextUpdate(token, worldFrame: true);
+                    result["delivered"] = flight.Received;
+                    result["ok"] = flight.Received == flight.Count;
+                    if (flight.Received != flight.Count) result["error"] = "pickup_unconfirmed";
+                }
                 break;
             case "equipment_list":
                 return (await NativeAgent.OnMain(Equipment.Snapshot, token)).ToJsonString();

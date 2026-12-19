@@ -607,8 +607,111 @@ public sealed class ControlTrial : ModSystem
         Console.WriteLine("MINE_PROBE_PASS");
     }
 
+    async Task CheckWorldGift()
+    {
+        var (human, bot, start, settingsProfile) = await OnMain(() =>
+        {
+            Config.I.AgentEnabled = true;
+            Lighting.Mode = Terraria.Graphics.Light.LightMode.Retro;
+            Main.FrameSkipMode = Terraria.Enums.FrameSkipMode.On;
+            PathVisSystem.Enabled = PathVisSystem.ShowPlanner = true;
+            Check(HostedBot.Create(), "create gift bot");
+            var p = Main.LocalPlayer;
+            var b = HostedBot.Player;
+            var settings = typeof(HostedBot).Assembly.GetType("TerraBlind.BotSettings");
+            var profile = settings.GetMethod("For", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static).Invoke(null, new object[] { b });
+            settings.GetProperty("Mode").SetValue(profile, 0);
+            p.AddBuff(BuffID.Shine, 36000, quiet: true);
+            b.AddBuff(BuffID.Shine, 36000, quiet: true);
+            return (p, b, p.position, profile);
+        });
+        foreach (var (gap, count, leave) in new[] { (48,47,false), (-32,6,false), (0,5,false), (48,4,true) })
+        {
+            int total = count == 47 ? 47 : 30;
+            int before = await OnMain(() =>
+            {
+                human.position = start;
+                bot.position = start - new Vector2(gap,0);
+                human.velocity = bot.velocity = Vector2.Zero;
+                bot.inventory[15] = new Item(ItemID.Wood, total);
+                return human.CountItem(ItemID.Wood);
+            });
+            var task = Call("inventory_give", new JsonObject { ["slot"]=15, ["count"]=count,
+                ["expected"]=new JsonObject { ["type"]=(int)ItemID.Wood, ["stack"]=total, ["prefix"]=0 } });
+            bool observed = false;
+            for (int i = 0; i < 340 && !task.IsCompleted; i++)
+            {
+                await OnMain(() =>
+                {
+                    var drop = Main.item.FirstOrDefault(it => it.active && it.type == ItemID.Wood && it.stack == count);
+                    if (drop == null) return true;
+                    if (!observed || i % 20 == 0)
+                        Console.WriteLine($"GIFT_PATH gap={gap} tick={i} delta={drop.Center-human.Center} v={drop.velocity} delay={drop.noGrabDelay} owner={drop.playerIndexTheItemIsReservedFor} bag={human.CountItem(ItemID.Wood)}");
+                    if (!observed && leave) human.position.X += 240;
+                    observed = true;
+                    return true;
+                });
+                await DelayFrames(1);
+            }
+            var result = await task;
+            int remaining = await OnMain(() => bot.inventory[15].stack +
+                (Main.item[result["world_item"].GetValue<int>()] is { active: true, type: ItemID.Wood } wood ? wood.stack : 0));
+            Check(observed && result["ok"]?.GetValue<bool>() == !leave && result["delivered"]?.GetValue<int>() == (leave ? 0 : count)
+                && human.CountItem(ItemID.Wood) == before + (leave ? 0 : count)
+                && result["after"]?["stack"]?.GetValue<int>() == total-count
+                && remaining == total - (leave ? 0 : count), $"gift gap={gap} leave={leave} remaining={remaining} human={human.CountItem(ItemID.Wood)-before} error={result["error"]}");
+            Console.WriteLine($"WORLD_GIFT_PASS gap={gap} count={count} leave={leave}");
+        }
+        const System.Reflection.BindingFlags stat = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+        const System.Reflection.BindingFlags instance = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+        bool Following() => (bool)typeof(NativeAgent).GetMethod("IsFollowing", stat).Invoke(null, new object[] { bot });
+        await OnMain(() =>
+        {
+            human.position = start;
+            bot.position = start - new Vector2(48, 0);
+            settingsProfile.GetType().GetProperty("Mode").SetValue(settingsProfile, 1);
+            return true;
+        });
+        for (int i = 0; i < 60 && !await OnMain(Following); i++) await DelayFrames(5);
+        int torches = await OnMain(() =>
+        {
+            Check(Following(), "follow did not start");
+            bot.inventory[15] = new Item(ItemID.Torch, 10);
+            var agent = typeof(NativeAgent);
+            var host = agent.GetField("_instance", stat).GetValue(null);
+            var session = agent.GetMethod("Session", instance).Invoke(host, new object[] { bot });
+            var offer = agent.GetMethod("OfferAt", stat).Invoke(null, new object[] { bot, 15 });
+            using var scope = (IDisposable)Activator.CreateInstance(agent.Assembly.GetType("TerraBlind.HostedAgentContext"), instance, null, new object[] { bot }, null);
+            var actions = typeof(AgentTools).GetProperty("Actions", stat).GetValue(null);
+            var handle = actions.GetType().GetProperty("PrimaryHandle", instance).GetValue(actions);
+            var pending = agent.GetField("delivery", instance);
+            pending.SetValue(session, Activator.CreateInstance(pending.FieldType, human, offer, 6, handle));
+            return human.CountItem(ItemID.Torch);
+        });
+        bool flying = false;
+        for (int i = 0; i < 340; i++)
+        {
+            if (await OnMain(() =>
+            {
+                flying |= Main.item.Any(it => it.active && it.type == ItemID.Torch && it.stack == 6);
+                return flying && human.CountItem(ItemID.Torch) == torches + 6 && Following();
+            }))
+            {
+                Console.WriteLine("WORLD_GIFT_PASS following count=6");
+                return;
+            }
+            await DelayFrames(1);
+        }
+        throw new Exception($"follow gift flying={flying} received={human.CountItem(ItemID.Torch)-torches}");
+    }
+
     async Task Run()
     {
+        if (Environment.GetEnvironmentVariable("TB_WORLD_GIFT") == "1")
+        {
+            await CheckWorldGift();
+            return;
+        }
         if (Environment.GetEnvironmentVariable("TB_MINING_INPUT") == "1")
         {
             await CheckMiningInput();
@@ -4458,13 +4561,13 @@ public sealed class ControlTrial : ModSystem
                         return true;
                     });
                     int witnessed = 0;
-                    bool MeasureTransfer(Func<Player, Player, int, int, bool> original, Player sender, Player recipient, int slot, int amount)
+                    Item MeasureTransfer(Func<Player, Player, int, int, Item> original, Player sender, Player recipient, int slot, int amount)
                     {
                         if (sender != a || recipient != human || sender.inventory[slot].type != giftType)
                             return original(sender, recipient, slot, amount);
                         bool reachable = InReach();
-                        bool sent = original(sender, recipient, slot, amount);
-                        if (sent)
+                        var sent = original(sender, recipient, slot, amount);
+                        if (sent != null)
                         {
                             Console.WriteLine($"GIFT transfer tick={Main.GameUpdateCount} gap={Vector2.Distance(a.Center,human.Center)} reachable={reachable} count={amount}");
                             if (reachable) witnessed += amount;
@@ -4473,7 +4576,7 @@ public sealed class ControlTrial : ModSystem
                     }
                     using var transferHook = new MonoMod.RuntimeDetour.Hook(typeof(NativeAgent).GetMethod("HandOver",
                         System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic),
-                        (Func<Func<Player, Player, int, int, bool>, Player, Player, int, int, bool>)MeasureTransfer);
+                        (Func<Func<Player, Player, int, int, Item>, Player, Player, int, int, Item>)MeasureTransfer);
                     await SendNatural(Environment.GetEnvironmentVariable("TB_FOLLOW_MESSAGE") ?? "给我六根火把，剩下的你留着。继续跟我走。");
                     bool rearrange = Environment.GetEnvironmentVariable("TB_GIFT_MOVE_STACK") == "1";
                     if (Environment.GetEnvironmentVariable("TB_GIFT_FOLLOWUP") is { Length: > 0 } giftFollowup)
@@ -4513,7 +4616,7 @@ public sealed class ControlTrial : ModSystem
                         if (await OnMain(() =>
                         {
                             int sent = initial.sender - Stock(a), received = Stock(human) - initial.receiver;
-                            Check(received == witnessed, $"handoff outside reach or unobserved received={received} witnessed={witnessed}");
+                            Check(sent == witnessed && received <= sent, $"handoff outside reach or unobserved sent={sent} received={received} witnessed={witnessed}");
                             Check(sent <= expected && received <= expected && Stock(b) == initial.other, $"wrong transfer sent={sent} received={received}");
                             if (rearrange && InReach() && received == 0 && timer.Elapsed.TotalSeconds > 12)
                                 throw new Exception("moved stack not delivered after meeting");

@@ -35,6 +35,7 @@ public partial class NativeAgent : ModSystem
     sealed record Delivery(Player Recipient, Offer Gift, int Quantity, string Follow);
     const string HandoffTiming = "An order to deliver as soon as the bot catches up counts as a current request. Delivery requires proximity and line of sight. Exclude other conditions, postponements, hypothetical or cancelled transfers.";
     Delivery delivery;
+    GiftFlight tossed;
     sealed record LootMention(int Type, string Name, int Count);
     LootMention[] lastLootReport;
     sealed class InstructionRace
@@ -1065,6 +1066,7 @@ public partial class NativeAgent : ModSystem
 
     void AdvanceDelivery(Player bot)
     {
+        if (tossed != null) return;
         var (human, gift, count, follow) = delivery;
         int slot = DeliverySlot(bot, gift, count);
         bool valid = slot >= 0 && HostedBot.CanAssistHuman(bot, human) && AgentTools.Actions.PrimaryHandle == follow
@@ -1072,33 +1074,71 @@ public partial class NativeAgent : ModSystem
         if (valid && !WithinReach(bot, human)) return;
         delivery = null;
         int before = gift.Source.stack;
-        bool sent = valid && HandOver(bot, human, slot, count);
+        var drop = valid ? HandOver(bot, human, slot, count) : null;
+        bool sent = drop != null;
         DiagLog.Write($"[teammate-handoff] actor={bot.whoAmI} recipient={human.whoAmI} type={gift.Type} count={count} before={before} after={gift.Source.stack} sent={sent} slot={gift.Slot}->{slot}");
-        AgentPanel.Record(bot.whoAmI, false, sent
-            ? InstructionText($"Gave you {gift.Label} × {count}.", $"已给你 {gift.Label} × {count}。")
-            : InstructionText("I couldn't hand it over. Check our follow and inventory.", "没能交给你，请检查跟随状态和背包。"));
+        if (sent) tossed = new GiftFlight(drop, human);
+        else AgentPanel.Record(bot.whoAmI, false, InstructionText("I couldn't toss it. Check our distance and bags.", "没能扔给你，请检查距离和背包。"));
     }
 
-    internal static bool HandOver(Player bot, Player human, int slot, int count)
+    internal sealed class GiftFlight
+    {
+        static readonly ConditionalWeakTable<Item, GiftFlight> flights = new();
+        readonly ulong start = Main.GameUpdateCount;
+        readonly Item drop;
+        internal readonly Player Recipient;
+        internal readonly string Label;
+        internal readonly int Count, Index;
+        internal int Received { get; private set; }
+
+        internal GiftFlight(Item item, Player human)
+        {
+            drop = item;
+            Recipient = human;
+            Count = item.stack;
+            Label = item.Name;
+            Index = Array.IndexOf(Main.item, item);
+            flights.AddOrUpdate(item, this);
+        }
+
+        internal static GiftFlight Find(Item item) => flights.TryGetValue(item, out var flight) ? flight : null;
+
+        internal void PickedUp(Player player, int amount)
+        {
+            if (player == Recipient) Received += amount;
+            DiagLog.Write($"[gift-pickup] world={Index} actor={player.whoAmI} amount={amount} received={Received}/{Count}");
+        }
+
+        internal bool Finished()
+        {
+            if (Received < Count && Recipient.active && !Recipient.dead && Main.GameUpdateCount - start < 300
+                && Index >= 0 && Main.item[Index] == drop && drop.active && !drop.IsAir) return false;
+            flights.Remove(drop);
+            return true;
+        }
+    }
+
+    internal static Item HandOver(Player bot, Player human, int slot, int count)
     {
         var item = bot.inventory[slot];
         if (item.IsAir || item.favorited || count < 1 || count > item.stack
             || slot == bot.selectedItem && (bot.itemAnimation > 0 || bot.itemTime > 0)
-            || !WithinReach(bot, human)) return false;
-        int empty = -1;
-        for (int i = 0; i < 50; i++)
-        {
-            var target = human.inventory[i];
-            if (target.IsAir) { if (empty < 0) empty = i; continue; }
-            if (target.type != item.type || target.prefix != item.prefix || target.maxStack - target.stack < count
-                || !ItemLoader.CanStack(target, item)) continue;
-            ItemLoader.StackItems(target, item, out int moved, numToTransfer: count);
-            if (item.stack <= 0) item.TurnToAir();
-            return moved == count;
-        }
-        if (empty < 0) return false;
-        human.inventory[empty] = ItemLoader.TransferWithLimit(item, count);
-        return human.inventory[empty].stack == count;
+            || !Main.mouseItem.IsAir || !WithinReach(bot, human)
+            || !Main.item.Take(Main.maxItems).Any(i => !i.active)) return null;
+        var preview = item.Clone();
+        preview.stack = count;
+        if (!human.ItemSpace(preview).CanTakeItem) return null;
+        var drop = ItemLoader.TransferWithLimit(item, count);
+        var held = drop;
+        int direction = bot.direction;
+        bot.direction = human.Center.X < bot.Center.X ? -1 : 1;
+        try { bot.DropSelectedItem(slot, ref held); }
+        finally { bot.direction = direction; }
+        const float groundThrowTicks = 74f / 4f;
+        drop.velocity.X = Math.Clamp((human.Center.X - bot.Center.X) / groundThrowTicks, -4f, 4f);
+        PvpDuel.InventoryChanged();
+        DiagLog.Write($"[gift-throw] actor={bot.whoAmI} world={Array.IndexOf(Main.item, drop)} type={drop.type} count={count} dx={human.Center.X-bot.Center.X} vx={drop.velocity.X} delay={drop.noGrabDelay}");
+        return drop;
     }
 
     async Task DecideHostedInstruction(Player player, string text, DecisionBackend backend, JsonObject facts,
@@ -2574,7 +2614,14 @@ public partial class NativeAgent : ModSystem
         if (worldAdvanced && !Main.gameMenu)
         {
             var player = Main.LocalPlayer;
-            if (delivery != null) AdvanceDelivery(player);
+            if (tossed is { } flight && flight.Finished())
+            {
+                tossed = null;
+                AgentPanel.Record(player.whoAmI, false, flight.Received == flight.Count
+                    ? InstructionText($"You picked up {flight.Label} × {flight.Count}.", $"你捡到了 {flight.Label} × {flight.Count}。")
+                    : InstructionText($"I tossed {flight.Label}. Confirmed {flight.Received}/{flight.Count} picked up.", $"我扔出了 {flight.Label}，确认你捡到 {flight.Received}/{flight.Count}。"));
+            }
+            if (delivery != null && tossed == null) AdvanceDelivery(player);
             if (!Manual.On && !PvpDuel.Active && !player.dead) _parallel.Poll(CancellationToken.None);
             if (_finishPotion != null && !ItemUseCoordinator.IsActive && player.itemAnimation == 0 && player.itemTime == 0)
             {

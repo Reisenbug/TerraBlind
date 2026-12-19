@@ -337,6 +337,7 @@ namespace Terraria
     {
         public Microsoft.Xna.Framework.Rectangle Hitbox => new((int)position.X, (int)position.Y, width, height);
         public bool active, consumable;
+        public int noGrabDelay;
         public bool buyOnce;
         public int shopSpecialCurrency = -1;
         public bool favorited, accessory, material;

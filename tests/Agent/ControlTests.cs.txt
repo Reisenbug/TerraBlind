@@ -221,7 +221,7 @@ static class ControlTests
         var from = new Terraria.Player();
         var to = new Terraria.Player();
         var stack = from.inventory[15] = new Terraria.Item { type = 42, stack = 37, favorited = true };
-        Check(!NativeAgent.HandOver(from, to, 15, 6), "gave a favorited stack");
+        Check(NativeAgent.HandOver(from, to, 15, 6) == null, "gave a favorited stack");
         stack.favorited = false;
         var gift = NativeAgent.OfferAt(from, 15);
         from.inventory[15] = stack.Clone();
@@ -243,18 +243,24 @@ static class ControlTests
         stack.stack = 37;
         from.inventory[15] = stack;
         from.inventory[17] = new Terraria.Item();
-        Check(!NativeAgent.HandOver(from, to, 15, 38), "gave more than available");
+        Check(NativeAgent.HandOver(from, to, 15, 38) == null, "gave more than available");
         var clear = Terraria.Collision.Clear;
         try
         {
             Terraria.Collision.Clear = false;
-            Check(!NativeAgent.HandOver(from, to, 15, 6), "passed items through a wall");
+            Check(NativeAgent.HandOver(from, to, 15, 6) == null, "passed items through a wall");
         }
         finally { Terraria.Collision.Clear = clear; }
-        Check(NativeAgent.HandOver(from, to, 15, 6) && stack.stack == 31 && to.inventory[0].stack == 6, "wrong split");
-        Check(NativeAgent.HandOver(from, to, 15, 3) && stack.stack == 28 && to.inventory[0].stack == 9, "wrong merge");
-        foreach (var item in to.inventory) item.stack = item.maxStack;
-        Check(!NativeAgent.HandOver(from, to, 15, 1) && stack.stack == 28, "lost items in full bag");
+        var drop = NativeAgent.HandOver(from, to, 15, 6);
+        Check(drop is { active:true, stack:6 } && stack.stack == 31 && to.inventory[0].IsAir, "gift bypassed world pickup");
+        var flight = new NativeAgent.GiftFlight(drop, to);
+        Check(!flight.Finished(), "throw counted as pickup");
+        flight.PickedUp(from, 6);
+        Check(flight.Received == 0, "wrong recipient credited");
+        Terraria.Main.item[flight.Index] = new Terraria.Item();
+        Check(flight.Finished() && flight.Received == 0, "lost item credited");
+        to.ItemSpaceHandler = _ => false;
+        Check(NativeAgent.HandOver(from, to, 15, 1) == null && stack.stack == 31, "lost items in full bag");
     }
 
     static void LeaderRuns()
