@@ -3119,6 +3119,7 @@ public static partial class AgentTools
             if (unknown.Count > 0)
             {
                 projected["error"] = "unknown_state_fields";
+                projected["detail"] = "未知状态字段：" + string.Join(",", unknown);
                 projected["unknown_fields"] = JsonSerializer.SerializeToNode(unknown);
                 projected["hint"] = "Request only state fields. Call separate tools by name instead of passing tool names as fields.";
             }
