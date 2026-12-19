@@ -460,6 +460,8 @@ public sealed class ControlTrial : ModSystem
             if (trial.IsFaulted) Console.WriteLine("CONTROL_TAKEOVER_FAILED " + trial.Exception.GetBaseException());
             else Console.WriteLine(LiveBotProfile ? "HOSTED_PROFILE_END planner=live"
                 : HostedRailCheck ? "HOSTED_FOLLOW_RAIL_COMPLETE native_engine=true decision=live"
+                : Environment.GetEnvironmentVariable("TB_COMPANION_TRIP") == "1"
+                    ? "CONTROL_TAKEOVER_COMPLETE native_engine=true companion=live"
                 : Environment.GetEnvironmentVariable("TB_HOSTED_LIVE_SKILL") == "1"
                     ? "HOSTED_SKILL_COMPLETE native_engine=true planner=live"
                 : Environment.GetEnvironmentVariable("TB_HOSTED_LIVE_QUERY") == "1"
@@ -470,7 +472,7 @@ public sealed class ControlTrial : ModSystem
             File.WriteAllText(Path.Combine(Main.SavePath, "agent-engine-result.json"),
                 new JsonObject { ["ok"] = !trial.IsFaulted, ["detail"] = trial.Exception?.GetBaseException().ToString() ?? "control takeover verified" }.ToJsonString());
             finished = true;
-            if (ShowBridge) return;
+            if (ShowBridge || Environment.GetEnvironmentVariable("TB_COMPANION_TRIP") == "1") return;
             if (HostedProjectileProbe.Enabled || Environment.GetEnvironmentVariable("TB_HOSTED_FOLLOW_DEFENSE") == "1"
                 || Environment.GetEnvironmentVariable("TB_HOSTED_FAST_RECOVERY") == "1"
                 || Environment.GetEnvironmentVariable("TB_HOSTED_PANEL_ONLY") == "1"
@@ -705,8 +707,116 @@ public sealed class ControlTrial : ModSystem
         throw new Exception($"follow gift flying={flying} received={human.CountItem(ItemID.Torch)-torches}");
     }
 
+    async Task CheckCompanionTrip()
+    {
+        const System.Reflection.BindingFlags stat = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+        var (human, bot, profile) = await OnMain(() =>
+        {
+            Config.I.AgentEnabled = Config.I.AgentUseCodex = true;
+            Lighting.Mode = Terraria.Graphics.Light.LightMode.Retro;
+            Main.FrameSkipMode = Terraria.Enums.FrameSkipMode.On;
+            PathVisSystem.Enabled = PathVisSystem.ShowPlanner = true;
+            var p = Main.LocalPlayer;
+            p.name = "Youmu";
+            p.inventory[1] = new Item(ItemID.CopperPickaxe);
+            p.selectedItem = 1;
+            Check(HostedBot.Create(), "no companion");
+            var b = HostedBot.Player;
+            b.name = "Myon";
+            var settings = typeof(HostedBot).Assembly.GetType("TerraBlind.BotSettings");
+            var config = settings.GetMethod("For", stat).Invoke(null, new object[] { b });
+            settings.GetProperty("Persona").SetValue(config, "You are youmu's myon in touhou project. Speak English.");
+            p.AddBuff(BuffID.Shine, 36000, quiet:true);
+            b.AddBuff(BuffID.Shine, 36000, quiet:true);
+            return (p,b,config);
+        });
+        bool Following() => (bool)typeof(NativeAgent).GetMethod("IsFollowing", stat).Invoke(null, new object[] {bot});
+        string LastLine() => ((System.Collections.IEnumerable)profile.GetType().GetProperty("Recent").GetValue(profile))
+            .Cast<object>().LastOrDefault()?.ToString();
+        Point target = default;
+        bool dig = false;
+        BoundaryInputPlayer.Drive = p =>
+        {
+            if (p != human || !dig) return;
+            if (target == default || !Main.tile[target.X,target.Y].HasTile)
+            {
+                target = (from y in Enumerable.Range((int)p.Bottom.Y/16, 2)
+                    from dx in new[] {-2, -3, -4, 2, 3, 4}
+                    let x = (int)p.Center.X/16+dx
+                    where Main.tile[x,y].HasTile && Main.tileSolid[Main.tile[x,y].TileType] && WorldGen.CanKillTile(x,y)
+                    select new Point(x,y)).FirstOrDefault();
+                if (target == default) return;
+            }
+            Player.tileTargetX = target.X;
+            Player.tileTargetY = target.Y;
+            Main.mouseX = target.X*16+8-(int)Main.screenPosition.X;
+            Main.mouseY = target.Y*16+8-(int)Main.screenPosition.Y;
+            p.controlUseItem = frames % 20 != 0;
+            if (frames % 60 == 0)
+                Console.WriteLine($"TRIP_AIM {target} selected={p.HeldItem.Name} anim={p.itemAnimation} human={p.Center/16} bot={bot.Center/16}");
+        };
+        var hits = new HashSet<Point>();
+        var assisted = new HashSet<Point>();
+        int helped = 0;
+        void Measure(On_Player.orig_PickTile orig, Player actor, int x, int y, int power)
+        {
+            var tile = new Point(x,y);
+            if (actor == human) hits.Add(tile);
+            if (actor == bot && hits.Contains(tile)) assisted.Add(tile);
+            orig(actor,x,y,power);
+            if (!Main.tile[x,y].HasTile && assisted.Remove(tile)) helped++;
+            Console.WriteLine($"TRIP_PICK tick={frames} actor={actor.whoAmI} x={x} y={y} removed={!Main.tile[x,y].HasTile}");
+        }
+        On_Player.PickTile += Measure;
+        try
+        {
+            for (int i=0; i<90 && !await OnMain(() => LastLine() != null); i++) await DelayFrames(15);
+            await OnMain(() =>
+            {
+                Console.WriteLine($"TRIP_CHAT {LastLine()} following={Following()} hits={hits.Count} light={Lighting.Mode} skip={Main.FrameSkipMode} shine={bot.HasBuff(BuffID.Shine)}");
+                Check(Following(), "not following");
+                Check(LastLine() != null, "no proactive message observed during follow");
+                string id = $"#{bot.whoAmI}";
+                string text = "come and help me mine";
+                new AgentChatCommand().Action(null, $"/tb {id} {text}", new[] { id, text });
+                dig = true;
+                return true;
+            });
+            for (int i=0; i<80 && !await OnMain(() => helped >= 3); i++) await DelayFrames(5);
+            dig = false;
+            await DelayFrames(30);
+            var direct = await OnMain(() =>
+                (from y in Enumerable.Range((int)bot.Bottom.Y/16, 3)
+                 from dx in new[] { 2, 3, -2, -3, 1, -1 }
+                 let x = (int)bot.Center.X/16 + dx
+                 where Main.tile[x,y].HasTile && Main.tileSolid[Main.tile[x,y].TileType] && WorldGen.CanKillTile(x,y)
+                 select new Point(x,y)).First());
+            var receipt = await Call("run_script", new JsonObject {
+                ["code"] = $"return tool('mine',{{target_x:{direct.X},target_y:{direct.Y}}});" });
+            Check(await OnMain(() => !Main.tile[direct.X,direct.Y].HasTile && Following()),
+                $"direct mining did not release and resume follow: {receipt["value"]}");
+            float origin = await OnMain(() => bot.Center.X);
+            pilotLeft = true;
+            await DelayFrames(100);
+            pilotLeft = false;
+            await DelayFrames(65);
+            await OnMain(() =>
+            {
+                Console.WriteLine($"TRIP_END hits={hits.Count} helped={helped} follow={Following()} travel={bot.Center.X-origin} chat={LastLine()}");
+                Check(helped >= 3 && Following() && bot.Center.X < origin-16, "joint mining or follow failed");
+                return true;
+            });
+        }
+        finally { BoundaryInputPlayer.Drive = null; On_Player.PickTile -= Measure; pilotLeft = false; }
+    }
+
     async Task Run()
     {
+        if (Environment.GetEnvironmentVariable("TB_COMPANION_TRIP") == "1")
+        {
+            await CheckCompanionTrip();
+            return;
+        }
         if (Environment.GetEnvironmentVariable("TB_WORLD_GIFT") == "1")
         {
             await CheckWorldGift();

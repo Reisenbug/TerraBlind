@@ -194,6 +194,22 @@ static class ActionTests
         }
         Console.WriteLine("PASS: navigation and fight handles honor root cancellation and release owned input");
 
+        using (var root = new CancellationTokenSource())
+        {
+            var follow = new ActionTasks(async (_, _, ct) => { await Task.Delay(Timeout.Infinite, ct); return "{}"; },
+                Observe, _ => Task.CompletedTask);
+            var followId = follow.Start("nav_to", new JsonObject { ["persistent_follow"] = true }, root.Token)["handle"].ToString();
+            follow.SetMiningHelp(true);
+            var result = await follow.DuringFollow(() =>
+            {
+                Check(follow.FollowYielding && !follow.ConflictsWith("mine"), "follow retained input during local tool");
+                return Task.FromResult("removed");
+            }, root.Token);
+            Check(result == "removed" && follow.PrimaryHandle == followId && follow.HelpMining, "lost follow state");
+            await follow.DuringFollow(() => { root.Cancel(); return Task.FromResult("cancelled"); }, default);
+            Check(!follow.HasPrimaryControl && !follow.FollowYielding, "cancelled follow restarted");
+        }
+
         var laneStarts = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>();
         var laneStops = new System.Collections.Concurrent.ConcurrentQueue<string>();
         var lanes = new ActionTasks(async (name, _, token) =>

@@ -403,19 +403,26 @@ public sealed class CodexAgent : IDisposable
         Directory.CreateDirectory(cwd);
         var start = StartInfo(executable, cwd);
         var process = Process.Start(start) ?? throw new IOException("无法启动 Codex。");
+        bool disposed = false;
         _ = process.StandardError.ReadToEndAsync().ContinueWith(errors =>
         {
             if (!errors.IsCompletedSuccessfully) return;
             string message = errors.Result.Trim(), code = "unavailable";
-            try { if (process.HasExited) code = process.ExitCode.ToString(); } catch (InvalidOperationException) { }
+            lock (process)
+                if (!disposed && process.HasExited) code = process.ExitCode.ToString();
             string key = Config.I.AgentApiKey;
             if (!string.IsNullOrEmpty(key)) message = message.Replace(key, "[redacted]");
             DiagLog.Write($"[agent_codex_exit] code={code} stderr={message[..Math.Min(4000, message.Length)]}");
         }, TaskContinuationOptions.ExecuteSynchronously);
         return new CodexConnection(process.StandardOutput, process.StandardInput, () =>
         {
-            try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
-            process.Dispose();
+            lock (process)
+            {
+                if (disposed) return;
+                disposed = true;
+                try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+                process.Dispose();
+            }
         });
     }
 
@@ -510,6 +517,8 @@ public sealed class CodexAgent : IDisposable
                     + "game_api列出的其余函数仅能在run_script代码里用tool(name,args)调用；不能写tools.inspect_terrain等未注册函数。游戏脚本内的tool已经返回解析后的对象，无需JSON.parse。",
                 ["dynamicTools"] = dynamicTools, ["config"] = overrides
             };
+            if (dynamicTools.Count == 0)
+                args["developerInstructions"] = "Use only the supplied game observations. Do not invoke tools, access files, or issue commands.";
             if (_auth == Auth.SignedIn) args["serviceTier"] = "fast";
             if (!string.IsNullOrWhiteSpace(model)) args["model"] = model;
             if (MeasureGoal)

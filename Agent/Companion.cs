@@ -1,5 +1,10 @@
+using System;
+using System.IO;
+using System.Text.Json;
 using System.Linq;
+using System.Text.Json.Nodes;
 using System.Threading;
+using System.Threading.Tasks;
 using Terraria;
 
 namespace TerraBlind;
@@ -8,9 +13,11 @@ public partial class NativeAgent
 {
     CancellationTokenSource companionFollow;
     (int X, int Y)? stalledLeader;
-    bool announcedFollow, onDetour;
-    string reportedOpportunity;
-    ulong nextAside;
+    Task<string> aside;
+    string tripHandle, lastScene;
+    ulong nextAside, nextSample, sampledAt;
+    BotSettings.Turn lastTurn;
+    static readonly SemaphoreSlim speechLane = new(1, 1);
 
     internal static class Companion
     {
@@ -42,7 +49,6 @@ public partial class NativeAgent
                 (session.hostedIntent == ExploreCommand || session.hostedIntent == ExploreCommand + HostedResumeNote))
                 Release(player, session);
             session.stalledLeader = null;
-            session.announcedFollow = false;
             if (mode == 2 && !host.instructionDecisions.ContainsKey(player)
                 && session.CanStartInstructionMovement(player, replacing: leavingFollow))
                 StartHostedExploration(player);
@@ -62,7 +68,6 @@ public partial class NativeAgent
         {
             if (_instance is not { } host || Main.gamePaused || !Config.I.AgentEnabled) return;
             var settings = BotSettings.For(player);
-            if (settings.Mode != 1) return;
             var session = host.GetOrCreateSession(player);
             using var context = new HostedAgentContext(player);
             bool following = AutomaticFollow(session);
@@ -72,11 +77,12 @@ public partial class NativeAgent
                 session.stalledLeader = null;
                 return;
             }
-            if (following && AgentTools.Actions.PersistentlyFollowing)
+            if (AgentTools.Actions.PersistentlyFollowing)
             {
-                session.ObserveCompanionTrip(player, settings.Talk);
+                session.ChatOnTrip(player, Main.LocalPlayer, settings);
                 return;
             }
+            if (settings.Mode != 1 || AgentTools.Actions.FollowYielding) return;
             if (host.instructionDecisions.ContainsKey(player) || HasPausedHostedWork(player)
                 || session.HasLiveInstruction || session._answer != null) return;
             var leader = Main.LocalPlayer;
@@ -101,25 +107,110 @@ public partial class NativeAgent
             }
             session.companionFollow = session._cancel;
             session.stalledLeader = null;
-            session.onDetour = false;
-            if (!session.announcedFollow && settings.Talk > 0)
-                AgentChat.Say(InstructionText("Lead the way. I'll keep an eye out for supplies.",
-                    "你带路，我帮你留意路上的东西。"), attention: true);
-            session.announcedFollow = true;
         }
     }
 
-    void ObserveCompanionTrip(Player player, int talk)
+    void ChatOnTrip(Player bot, Player human, BotSettings settings)
     {
-        if (onDetour == ExplorationOpportunities.TakingDetour) return;
-        onDetour = !onDetour;
-        if (!onDetour || talk == 0 || Main.GameUpdateCount < nextAside) return;
-        var target = ExplorationOpportunities.Visible(player).FirstOrDefault(o => o.Status == "executing")?.Candidate;
-        if (target == null || target.Id == reportedOpportunity || string.IsNullOrWhiteSpace(target.Name)) return;
-        reportedOpportunity = target.Id;
-        string name = target.Name;
-        nextAside = Main.GameUpdateCount + (talk == 2 ? 8UL : 30UL) * 60;
-        AgentChat.Say(InstructionText($"I spotted {name}. I'll go take a look.",
-            $"我看到{name}了，过去看看。"), attention: true);
+        ulong now = Main.GameUpdateCount;
+        string handle = AgentTools.Actions.PrimaryHandle;
+        if (tripHandle != handle)
+        {
+            tripHandle = handle;
+            lastScene = null;
+            nextAside = nextSample = now + 180;
+            aside = null;
+        }
+        if (settings.Talk == 0 || _cancel == null || _cancel.IsCancellationRequested)
+        {
+            aside = null;
+            return;
+        }
+        var recent = settings.Recent.LastOrDefault();
+        bool busy = _instance.instructionDecisions.ContainsKey(bot) || modelPhase != null || _answer != null
+            || _pending != null || Combat.AimTarget != null || FightCoordinator.OwnsUseInput;
+        if (aside != null)
+        {
+            if (!aside.IsCompleted) return;
+            var reply = aside;
+            aside = null;
+            if (busy || recent != lastTurn || now - sampledAt > 15 * 60 || !reply.IsCompletedSuccessfully
+                || string.IsNullOrWhiteSpace(reply.Result)) return;
+            lastAside = reply.Result;
+            AgentChat.Say(reply.Result, attention: true);
+            DiagLog.Write($"[companion-chat] actor={bot.whoAmI} elapsed_ticks={now-sampledAt}");
+            nextAside = now + (settings.Talk == 2 ? 12UL : 25UL) * 60;
+            return;
+        }
+        if (busy || now < nextSample || now < nextAside) return;
+        nextSample = now + 60;
+        var scene = new
+        {
+            bot = State(bot), human = State(human), helpingMine = AgentTools.Actions.HelpMining,
+            discoveries = ExplorationOpportunities.Visible(bot).Take(6).Select(o => new { o.Candidate.Name, o.Status }).ToArray()
+        };
+        var snapshot = JsonSerializer.Serialize(scene, AgentTools.ModelJson);
+        if (lastScene == snapshot) return;
+        lastScene = snapshot;
+        lastTurn = recent;
+        sampledAt = now;
+        nextAside = now + (settings.Talk == 2 ? 12UL : 25UL) * 60;
+        string input = JsonSerializer.Serialize(new
+        {
+            objective = hostedIntent, chat = settings.Recent.TakeLast(10).Select(t => new { speaker = t.Sent ? "human" : "bot", t.Text }),
+            scene, locale = Terraria.Localization.Language.ActiveCulture.Name
+        }, AgentTools.ModelJson);
+        string system = "You are a Terraria teammate playing alongside the human. Persona: " + settings.EffectivePersona
+            + "\nThis is a background opportunity to initiate conversation, not a new instruction. Use your own words and judgment. "
+            + "Make it personal, brief and grounded in the scene and recent conversation. Leave room for a reply. "
+            + "Match the human's language, otherwise the game locale. Avoid narrated status, repeating yourself or asking for information already given. "
+            + "You cannot act in this turn. Do not invent obstacles, commitments or outcomes. Return only JSON with a single string field say. "
+            + "Use an empty string when silence fits better.";
+        bool codex = settings.UseCodex;
+        var api = codex ? default : AgentApiSettings.Read(bot);
+        var path = Config.I.AgentCodexPath;
+        var model = Config.I.AgentCodexModel?.Trim();
+        var cwd = Path.Combine(Main.SavePath, "TerraBlindAgent");
+        var token = _cancel.Token;
+        if (!speechLane.Wait(0)) { lastScene = null; nextAside = now + 60; return; }
+        aside = Task.Run(async () =>
+        {
+            try
+            {
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+                deadline.CancelAfter(TimeSpan.FromSeconds(15));
+                string line = null;
+                void Receive(string text)
+                {
+                    try { line = JsonNode.Parse(text)?["say"]?.GetValue<string>()?.Trim(); }
+                    catch (JsonException) { }
+                }
+                static Task<string> NoTools(string name, JsonObject args, CancellationToken ct) =>
+                    Task.FromResult("{\"error\":\"read_only\"}");
+                if (codex)
+                {
+                    using var worker = new CodexAgent();
+                    await worker.RunAsync(input, path, cwd, model, system, new JsonArray(), NoTools, Receive, deadline.Token);
+                }
+                else if (api.Issue == AgentApiIssue.None)
+                    await new AgentConversation(_http).RunAsync(input, api.Url, api.Key, api.Model, system,
+                        new JsonArray(), NoTools, Receive, deadline.Token);
+                return line;
+            }
+            catch (OperationCanceledException) { return null; }
+            catch (Exception e)
+            {
+                DiagLog.Write($"[companion-chat] unavailable={e.GetType().Name}");
+                return null;
+            }
+            finally { speechLane.Release(); }
+        });
+
+        object State(Player p) => new
+        {
+            p.name, x = (int)(p.Center.X / 16), y = (int)(p.Center.Y / 16), hp = p.statLife, maxHp = p.statLifeMax2,
+            held = p.HeldItem.Name, usingItem = p.controlUseItem || p.itemAnimation > 0, moving = p.velocity.LengthSquared() > 0,
+            inventory = p == bot ? p.inventory.Take(50).Where(it => !it.IsAir).Select(it => new { it.Name, it.stack, it.damage }).ToArray() : null
+        };
     }
 }

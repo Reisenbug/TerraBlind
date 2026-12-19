@@ -239,8 +239,9 @@ public sealed class AgentConversation
                 var messages = Compact(system);
                 var payload = new JsonObject
                 {
-                    ["model"] = model, ["messages"] = messages, ["tools"] = tools.DeepClone()
+                    ["model"] = model, ["messages"] = messages
                 };
+                if (tools.Count > 0) payload["tools"] = tools.DeepClone();
                 using var request = CreateRequest(url, apiKey, payload);
                 using var response = await Send(request, token).ConfigureAwait(false);
                 if (!response.IsSuccessStatusCode)

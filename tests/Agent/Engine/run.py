@@ -140,7 +140,8 @@ def main():
                     process.wait(timeout=5)
     report = root / "agent-engine-result.json"
     if args.control:
-        if not report.exists() or not json.loads(report.read_text())["ok"] or "CONTROL_TAKEOVER_COMPLETE native_engine=true model_calls=0" not in (root / "client.log").read_text():
+        check = "companion=live" if os.environ.get("TB_COMPANION_TRIP") == "1" else "model_calls=0"
+        if not report.exists() or not json.loads(report.read_text())["ok"] or f"CONTROL_TAKEOVER_COMPLETE native_engine=true {check}" not in (root / "client.log").read_text():
             raise RuntimeError(f"Control trial failed: exit={process.returncode}; inspect {root}/client.log")
         print("CONTROL_TRIAL_PASS", root, flush=True)
         return

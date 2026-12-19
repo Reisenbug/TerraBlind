@@ -2594,6 +2594,21 @@ public static partial class AgentTools
     readonly record struct TrailPoint(ulong Tick, float X, float Y, float Vy);
     static readonly Queue<TrailPoint> teammateTrail = new();
     static Player trailPlayer;
+    static (Player Leader, int X, int Y, int Type, ulong Tick) leaderPick;
+    internal static void RecordLeaderPick(Player leader, int x, int y, bool damaged)
+    {
+        leaderPick = damaged && Main.tile[x, y].HasTile
+            ? (leader, x, y, Main.tile[x, y].TileType, Main.GameUpdateCount) : default;
+    }
+
+    internal static bool LeaderMining(Player leader) => leader != null && leaderPick.Leader == leader
+        && leader.HeldItem.pick > 0 && (leader.controlUseItem || leader.itemAnimation > 0)
+        && Main.GameUpdateCount - leaderPick.Tick <= (ulong)Math.Max(leader.HeldItem.useTime, leader.HeldItem.useAnimation);
+
+    internal static Player MiningPartner(Player bot, int x, int y) =>
+        Actions.HelpMining && leaderPick.X == x && leaderPick.Y == y && LeaderMining(trailPlayer)
+        && HostedBot.CanAssistHuman(bot, trailPlayer) && Main.tile[x, y].HasUnactuatedTile
+        && Main.tile[x, y].TileType == leaderPick.Type ? trailPlayer : null;
     static TrailPoint lastTrailObservation, lastTrailPoint;
     static TrailPoint horizontalStart;
     static int horizontalInput;
@@ -2622,6 +2637,7 @@ public static partial class AgentTools
         teammateHits.Clear();
         lastDemonstrationFrame = default;
         trailPlayer = null;
+        leaderPick = default;
         trailRevision++;
     }
 
@@ -2806,6 +2822,8 @@ public static partial class AgentTools
         {
             ["id"] = leader.whoAmI, ["name"] = leader.name,
             ["held"] = leader.HeldItem?.Name, ["using_item"] = leader.controlUseItem || leader.itemAnimation > 0,
+            ["pick_target"] = LeaderMining(leader) ? new JsonArray(leaderPick.X, leaderPick.Y) : null,
+            ["assisting_mining"] = Actions.HelpMining,
             ["open_chest_tile"] = HumanOpenChest() is { } chest ? new JsonArray(chest.x, chest.y) : null,
             ["x"] = leader.position.X, ["y"] = leader.position.Y,
             ["vx"] = leader.velocity.X, ["vy"] = leader.velocity.Y,
@@ -3431,6 +3449,14 @@ public static partial class AgentTools
         string requestedTool = name == "action_start" ? Text(args, "tool")
             : name == "action_control" && Text(args, "command") == "resume"
                 ? Actions.Summary().FirstOrDefault(a => a["handle"]?.ToString() == Text(args, "handle"))?["tool"]?.ToString() : name;
+        if (name == "follow_teammate" && Text(args, "mode") is "assist_mining" or "follow" && Actions.PersistentlyFollowing)
+            return Actions.SetMiningHelp(Text(args, "mode") == "assist_mining").ToJsonString();
+        if (external && name is not ("nav_to" or "combat_reposition" or "hell_run") && Actions.PersistentlyFollowing
+            && Actions.ConflictsWith(name) && AgentScript.CurrentReactions.Value?.Handling != true && string.IsNullOrEmpty(taskNode))
+        {
+            var result = await Actions.DuringFollow(() => ExecuteObserved(name, args, token), token);
+            if (result != null) return result;
+        }
         if ((action || name is "action_start" or "follow_teammate" or "combat_start" or "combat_reposition"
             || name == "action_control" && Text(args, "command") == "resume"
             || name == "set_combat" && Bool(args, "boss_control")) && Actions.ConflictsWith(requestedTool))
@@ -4669,9 +4695,10 @@ public static partial class AgentTools
                         return "{\"error\":\"teammate_teleport_unavailable\"}";
                     if (meeting == "teleport") return "{\"arrived\":true}";
                 }
-                else if (!string.IsNullOrEmpty(meeting) && meeting != "follow")
+                else if (!string.IsNullOrEmpty(meeting) && meeting is not ("follow" or "assist_mining"))
                     return "{\"error\":\"invalid_follow_mode\"}";
-                return Actions.Start("nav_to", new JsonObject { ["persistent_follow"] = true }, token).ToJsonString();
+                return Actions.Start("nav_to", new JsonObject { ["persistent_follow"] = true,
+                    ["assist_mining"] = meeting == "assist_mining" }, token).ToJsonString();
             case "action_start":
                 if (Actions.RunningScript)
                     throw new InvalidOperationException("排队节点脚本已持有后台动作句柄；脚本内直接tool('nav_to',args)等顺序执行，不再嵌套action_start。");
@@ -5987,10 +6014,10 @@ public static partial class AgentTools
     }
 
     internal static Task<JsonObject> CollectTarget(int x, int y, CancellationToken token, bool nonSolidOnly = true, int requestedSlot = -1,
-        Func<JsonObject> completion = null) => CollectTargetAttempt(x, y, token, nonSolidOnly, requestedSlot, completion, expected: null);
+        Func<JsonObject> completion = null, bool localOnly = false) => CollectTargetAttempt(x, y, token, nonSolidOnly, requestedSlot, completion, expected: null, localOnly);
 
     static async Task<JsonObject> CollectTargetAttempt(int x, int y, CancellationToken token, bool nonSolidOnly, int requestedSlot,
-        Func<JsonObject> completion, (int Type, int FrameX, int FrameY)? expected)
+        Func<JsonObject> completion, (int Type, int FrameX, int FrameY)? expected, bool localOnly = false)
     {
         (int Type, int FrameX, int FrameY) Identity() =>
             (Main.tile[x, y].TileType, Main.tile[x, y].TileFrameX, Main.tile[x, y].TileFrameY);
@@ -6027,6 +6054,7 @@ public static partial class AgentTools
         if (collectSlot < 0) return new JsonObject { ["error"] = "no_collect_tool" };
         if (!Bool(target, "in_reach"))
         {
+            if (localOnly) return new JsonObject { ["outcome"] = "out_of_reach" };
             bool CanReachCurrentTool()
             {
                 int slot = CollectSlot();
@@ -6065,18 +6093,20 @@ public static partial class AgentTools
         }
         var result = await NativeAgent.OnMain(() =>
         {
+            if (localOnly && completion?.Invoke() is { } changed) return changed;
             if (expected is { } prior && !CanReacquire(prior)) return new JsonObject { ["error"] = "collection_target_changed" };
             collectSlot = CollectSlot();
             if (collectSlot < 0) return new JsonObject { ["error"] = "no_collect_tool" };
             return CallOnMain("/item_use", new JsonObject { ["target_wx"] = x, ["target_wy"] = y,
                 ["slot"] = collectSlot, ["strict"] = true }, token);
         }, token);
+        if (localOnly && result["outcome"] != null) return result;
         if (!Rejected(result)) result = await Wait("/item_use_status", "active", "/item_use_stop", 15, token,
             navigationProgress: completion == null ? null : _ => NativeAgent.OnMain(completion, token),
             reactionContext: new JsonObject { ["tool"] = "use_item", ["args"] = new JsonObject {
                 ["slot"] = collectSlot, ["x"] = x, ["y"] = y, ["strict"] = true } });
         result["mode_adjustment"] = "target_use_collect_tool";
-        if (expected == null && Text(result, "reason") == "out_of_reach")
+        if (!localOnly && expected == null && Text(result, "reason") == "out_of_reach")
         {
             var retried = await CollectTargetAttempt(x, y, token, nonSolidOnly, requestedSlot, completion, expected: original);
             if (retried != null)
@@ -6628,7 +6658,14 @@ public static partial class AgentTools
         return WorldGen.InWorld(x, y) ? (x, y) : null;
     }
 
-    static bool AtTeammate(Player player) => FollowTarget() != null && NativeAgent.WithinReach(player, trailPlayer);
+    static bool AtTeammate(Player player)
+    {
+        if (FollowTarget() == null || !NativeAgent.WithinReach(player, trailPlayer)) return false;
+        var (_, x, y, _, _) = leaderPick;
+        if (MiningPartner(player, x, y) == null || player.Hitbox.Intersects(trailPlayer.Hitbox)) return true;
+        int slot = BestMiningSlot(x, y);
+        return slot < 0 || Reach.CanMine(player, x, y, player.inventory[slot]);
+    }
 
     internal static float? FollowStopX => trailPlayer is { controlLeft: false, controlRight: false } leader
         ? leader.Center.X + (BrakeSample(leader.velocity.X)?.Dx ?? 0) : null;
@@ -6762,7 +6799,7 @@ public static partial class AgentTools
         bool crossing = false;
         while (true)
         {
-            var (dead, waypoint, opportunity) = await NativeAgent.OnMain(() =>
+            var (dead, waypoint, opportunity, pick) = await NativeAgent.OnMain(() =>
             {
                 var target = FollowTarget();
                 var player = Main.LocalPlayer;
@@ -6789,11 +6826,24 @@ public static partial class AgentTools
                     leg.PeakGap = 0;
                     leg.Cart = false;
                 }
+                var (_, x, y, _, _) = leaderPick;
+                int slot = nearby && MiningPartner(player, x, y) != null && !player.dead
+                    && !FightCoordinator.OwnsUseInput && Control.CheckAt(ControlBehavior.Mining, x, y) == null
+                    ? BestMiningSlot(x, y) : -1;
+                bool assist = slot >= 0 && player.inventory[slot].pick > 0 && Reach.CanMine(player, x, y, player.inventory[slot]);
                 return (player.dead, waypoint, waypoint == null && nearby
-                    && player.velocity == Microsoft.Xna.Framework.Vector2.Zero && ExplorationOpportunities.HasPendingAction);
+                    && player.velocity == Microsoft.Xna.Framework.Vector2.Zero && ExplorationOpportunities.HasPendingAction,
+                    assist ? (x, y, slot) : ((int x, int y, int slot)?)null);
             }, token);
             if (dead) return new JsonObject { ["done"] = false, ["outcome"] = "interrupted_by_death" };
-            if (waypoint is { } goal)
+            if (pick is { } hit)
+            {
+                JsonObject Changed() => MiningPartner(Main.LocalPlayer, hit.x, hit.y) == null || FightCoordinator.OwnsUseInput
+                    ? new JsonObject { ["outcome"] = "teammate_target_changed" } : null;
+                await CollectTarget(hit.x, hit.y, token, nonSolidOnly: false, requestedSlot: hit.slot, completion: Changed,
+                    localOnly: true);
+            }
+            else if (waypoint is { } goal)
             {
                 var result = await Navigate(new JsonObject { ["x"] = goal.X, ["y"] = goal.Y,
                     ["follow_teammate"] = true }, token);

@@ -92,6 +92,13 @@ public partial class NativeAgent : ModSystem
     CancellationTokenSource _cancel;
     volatile bool openingModelCall;
     volatile string modelPhase;
+    string lastAside;
+
+    string TakeAside()
+    {
+        var line = Interlocked.Exchange(ref lastAside, null);
+        return line == null ? "" : "你在同行时主动对玩家说过这句话，仅作对话上下文：" + JsonValue.Create(line).ToJsonString(AgentTools.ModelJson) + "\n";
+    }
     (float X, float Y) auditedPosition;
     bool auditedPositionKnown;
     bool auditedPlayerWasDead;
@@ -519,6 +526,9 @@ public partial class NativeAgent : ModSystem
                     ["paused_instruction"] = suspended?.Text,
                     ["current_instruction"] = session.HasLiveInstruction || following ? session.hostedIntent : null,
                     ["following_sender"] = following,
+                    ["human_mining"] = AgentTools.LeaderMining(Main.LocalPlayer),
+                    ["recent_chat"] = following ? new JsonArray(BotSettings.For(player).Recent.TakeLast(5)
+                        .Select(t => (JsonNode)new JsonObject { ["speaker"] = t.Sent ? "human" : "bot", ["text"] = t.Text }).ToArray()) : null,
                     ["paused_following_sender"] = suspended?.Following == true,
                     ["current_motion"] = new JsonObject
                     {
@@ -714,6 +724,13 @@ public partial class NativeAgent : ModSystem
                 "Paused.", () => PauseHostedWork(player) ? new JsonObject { ["status"] = "paused" } : null);
         if (IsFollowing(player) && hostedIntent != null && _goalOptions == null)
         {
+            yield return new("assist_mining", "Help the human dig together while following, including an acceptance of the bot's recent offer to help mine. The human picks the tiles. Exclude mining a separate resource or a specific other location.",
+                null,
+                () => AgentTools.Actions.SetMiningHelp(true));
+            if (AgentTools.Actions.HelpMining)
+                yield return new("follow_only", "Stop assisting with digging but continue following the human.",
+                    null,
+                    () => AgentTools.Actions.SetMiningHelp(false));
             yield return new("keep_supplies", "The human explicitly declines, cancels or postpones a handoff of carried items. Keep following without changing collection instructions. Exclude giving a portion now and keeping the rest.",
                 InstructionText("I'll keep the supplies and follow you.", "物品我先留着，继续跟你走。"),
                 () => new JsonObject { ["status"] = "retained" });
@@ -1215,7 +1232,7 @@ public partial class NativeAgent : ModSystem
             if (!race.GoalOpening)
             {
                 var compatible = new JsonObject { ["other"] = "No matching immediate request, unclear roles, or additional requirements that prevent this action." };
-                foreach (string key in new[] { "resume", "teleport_while_following", "follow_player", "approach_player", "update_collection", "give_to_sender", "keep_supplies" })
+                foreach (string key in new[] { "resume", "teleport_while_following", "follow_player", "approach_player", "update_collection", "give_to_sender", "keep_supplies", "assist_mining", "follow_only" })
                     if (choices[key] is { } option) compatible[key] = option.DeepClone();
                 if (compatible.Count > 1) questions["continuity"] = new JsonObject
                 {
@@ -1443,7 +1460,7 @@ public partial class NativeAgent : ModSystem
         }
         if ((name == "replace_work" || name.StartsWith("replace_with_", StringComparison.Ordinal)) && receipt["error"] == null)
             lastInstructionDecision = new InstructionDecision(name, text, System.Diagnostics.Stopwatch.GetTimestamp());
-        if (name != "replace_work")
+        if (name is not ("replace_work" or "assist_mining" or "follow_only"))
             AgentPanel.Record(player.whoAmI, false, action.Receipt ?? receipt["status"]?.ToString());
         if (needsPlan)
         {
@@ -2797,7 +2814,7 @@ public partial class NativeAgent : ModSystem
                 2 => "\n像一起玩的朋友，遇到意外、好东西或合作机会时主动聊一句。可用实情开玩笑，别播报流水账。",
                 _ => "\n留意队友的行动。发现能帮上忙或值得分享的具体事情时，主动说一句。"
             };
-        string recall = settings.Recall(goal);
+        string recall = TakeAside() + settings.Recall(goal);
         system += "\n只有脚本显式调用decision_point或返回agent_review才会再次请求主模型。"
             + "工具回执含script_review时，在这轮用它的证据更新计划。有running_action则让该动作继续，否则优先发出可执行的恢复动作。"
             + "长动作使用event_delivery:'script'让脚本接收事件，自行处理或明确请求审阅。"
@@ -2828,6 +2845,7 @@ public partial class NativeAgent : ModSystem
         if (HostedBot.IsActor)
         {
             system += "\nFor a direct request to follow the human teammate, start follow_teammate promptly if a follow action is not already running. "
+                + "For joint digging use follow_teammate({mode:'assist_mining'}), which tracks the human's actual pick hits as they move. Use mode 'follow' to end the assistance. Players can overlap and do not block pickaxes. action_busy means another action owns input, never evidence of a terrain problem. Check nested script value.error and recover before reporting. Do not invent reasons or claim work from a script that only read state. "
                 + "When taught a technique or when you solve a recurring problem, save the reusable part with script_program and describe its purpose, parameters and prerequisites in usage. Test the saved version in the requested action, verify its effect from game state and revise it on failure. Keep situational choices in the caller. A movement skill using state reads and one movement-only act with multiple steps can be measured for later follow decisions. "
                 + "Distinguish the requested starting pose from actual requirements. For travel, support entering from motion when possible. Report untested conditions separately from necessary guards. Check live equipment and cooldowns. "
                 + "Only for explicit requests to teleport the bot to the human, use follow_teammate mode teleport or teleport_and_follow once. Never repeat a completed teleport. "
@@ -2942,7 +2960,7 @@ public partial class NativeAgent : ModSystem
                             if (TakePlayerFollowupsForPlanner() is { } messages)
                             {
                                 race = null;
-                                return new JsonObject { ["policy_instructions"] = messages };
+                                return new JsonObject { ["policy_instructions"] = messages, ["aside"] = TakeAside() };
                             }
                             if (goalOptions != null && GoalReadyToFinish())
                                 return new JsonObject { ["ended"] = true };
@@ -2978,7 +2996,7 @@ public partial class NativeAgent : ModSystem
                         }
                         if (request["ended"] != null) input = null;
                         else if (request["policy_instructions"] is JsonArray instructions)
-                            input = "玩家在当前任务期间发来的消息（按发送顺序）：" + instructions.ToJsonString(AgentTools.ModelJson)
+                            input = request["aside"]?.ToString() + "玩家在当前任务期间发来的消息（按发送顺序）：" + instructions.ToJsonString(AgentTools.ModelJson)
                                 + "\n当前任务：" + goal
                                 + "\n综合这些消息，按玩家后续的明确更正调整计划。保留已完成的工作与仍符合任务的动作，只有需要纠正当前动作时才修改它。"
                                 + "\n现状：" + await Context();

@@ -114,6 +114,7 @@ public sealed class HostedBot : ModSystem
         if (Main.dedServ) return;
         On_Player.Update += UpdateBot;
         On_Player.PickupItem += ConfirmGift;
+        On_Player.PickTile += ObserveJointMining;
         On_Player.Hurt_HurtInfo_bool += ResolveHostedPvpHit;
         On_WorldGen.saveToonWhilePlaying += SaveHumanPlayer;
         On_WorldGen.CanCutTile += CheckHostedAttackTileCut;
@@ -136,6 +137,7 @@ public sealed class HostedBot : ModSystem
         {
             On_Player.Update -= UpdateBot;
             On_Player.PickupItem -= ConfirmGift;
+            On_Player.PickTile -= ObserveJointMining;
             On_Player.Hurt_HurtInfo_bool -= ResolveHostedPvpHit;
             On_WorldGen.saveToonWhilePlaying -= SaveHumanPlayer;
             On_WorldGen.CanCutTile -= CheckHostedAttackTileCut;
@@ -155,6 +157,36 @@ public sealed class HostedBot : ModSystem
     }
 
     public override void OnWorldUnload() => Clear();
+
+    static void ObserveJointMining(On_Player.orig_PickTile orig, Player player, int x, int y, int power)
+    {
+        if (bots.Count == 0 || Main.netMode != NetmodeID.SinglePlayer || player != Main.LocalPlayer)
+        {
+            orig(player, x, y, power);
+            return;
+        }
+        if (!IsActor)
+        {
+            orig(player, x, y, power);
+            int hit = player.hitTile.TryFinding(x, y, 1);
+            AgentTools.RecordLeaderPick(player, x, y, hit >= 0 && player.hitTile.data[hit].damage > 0);
+            return;
+        }
+        var partner = AgentTools.MiningPartner(player, x, y);
+        if (partner == null)
+        {
+            orig(player, x, y, power);
+            return;
+        }
+        var ownHits = player.hitTile;
+        try
+        {
+            player.hitTile = partner.hitTile;
+            orig(player, x, y, power);
+            DiagLog.Write($"[joint-pick] actor={player.whoAmI} tile={x},{y} power={power} removed={!Main.tile[x,y].HasTile}");
+        }
+        finally { player.hitTile = ownHits; }
+    }
 
     static Item ConfirmGift(On_Player.orig_PickupItem orig, Player player, int playerIndex, int index, Item item)
     {

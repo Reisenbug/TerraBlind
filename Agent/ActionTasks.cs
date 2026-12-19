@@ -81,6 +81,52 @@ public sealed class ActionTasks
                 && entry.Args["persistent_follow"]?.GetValue<bool>() == true;
         }
     }
+    internal bool HelpMining
+    {
+        get { lock (gate) return PersistentlyFollowing && active.Args["assist_mining"]?.GetValue<bool>() == true; }
+    }
+
+    internal JsonObject SetMiningHelp(bool enabled)
+    {
+        lock (gate)
+        {
+            if (!PersistentlyFollowing) return new JsonObject { ["error"] = "follow_not_running" };
+            active.Args["assist_mining"] = enabled;
+            return new JsonObject { ["handle"] = active.Id, ["assist_mining"] = enabled, ["status"] = "following" };
+        }
+    }
+
+    Entry yieldingFollow;
+    internal bool FollowYielding { get { lock (gate) return yieldingFollow != null; } }
+
+    internal async Task<string> DuringFollow(Func<Task<string>> work, CancellationToken token)
+    {
+        Entry follow;
+        lock (gate)
+        {
+            if (yieldingFollow != null || !PersistentlyFollowing || caller.Value == active.Id) return null;
+            yieldingFollow = follow = active;
+        }
+        try
+        {
+            await Control(follow.Id, "pause", null, CancellationToken.None);
+            token.ThrowIfCancellationRequested();
+            lock (gate)
+                if (follow.TaskSerial != taskSerial || follow.Status != "paused" || follow.Root.IsCancellationRequested)
+                    return null;
+            return await work();
+        }
+        finally
+        {
+            lock (gate)
+            {
+                yieldingFollow = null;
+                if (follow.TaskSerial == taskSerial && follow.Status == "paused" && !follow.Root.IsCancellationRequested
+                    && !handingOff && active == null)
+                    Launch(follow, follow.Root);
+            }
+        }
+    }
     internal bool FollowingTeammate
     {
         get
