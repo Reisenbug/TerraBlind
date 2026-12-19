@@ -6186,7 +6186,11 @@ public sealed class ControlTrial : ModSystem
                                          select new Point(x+dx*dir,y-dy)).FirstOrDefault();
                     if (hit!=default)
                     {
-                        p.selectedItem=1;
+                        var above=Main.tile[hit.X,hit.Y-1];
+                        bool chop=above.HasTile && TileID.Sets.IsATreeTrunk[above.TileType];
+                        if (chop) hit.Y--;
+                        p.selectedItem=chop ? 2 : 1;
+                        if (frames%120==0) Console.WriteLine($"SHOT_AIM {hit} {p.HeldItem.Name} canKill={WorldGen.CanKillTile(hit.X,hit.Y)}");
                         Player.tileTargetX=hit.X; Player.tileTargetY=hit.Y;
                         Main.mouseX=hit.X*16+8-(int)Main.screenPosition.X;
                         Main.mouseY=hit.Y*16+8-(int)Main.screenPosition.Y;
@@ -6270,6 +6274,68 @@ public sealed class ControlTrial : ModSystem
                     return true;
                 });
                 await Receive("16",ItemID.IronskinPotion,2);
+            }
+            foreach (string key in new[]{"19","32","34"}.Where(orders.ContainsKey))
+            {
+                int cx=(int)bot.Center.X/16, floor=(int)bot.Bottom.Y/16;
+                await OnMain(() =>
+                {
+                    for(int x=cx-65;x<=cx+65;x++)
+                    for(int y=floor-40;y<=floor;y++)
+                    {
+                        var tile=Main.tile[x,y];
+                        tile.ClearEverything();
+                        if (y==floor) tile.ResetToType(TileID.Dirt);
+                        else if (key=="34" && Math.Abs(x-cx)<=18 && y>=floor-14) tile.WallType=WallID.Wood;
+                    }
+                    bot.inventory[3]=new Item(ItemID.Torch,300);
+                    bot.inventory[4]=new Item(ItemID.Wood,999);
+                    bot.inventory[5]=new Item(ItemID.WoodPlatform,300);
+                    if (key=="32")
+                    {
+                        bot.inventory[6]=new Item(ItemID.GrayBrick,999);
+                        bot.inventory[7]=new Item(ItemID.GrayBrickWall,999);
+                        bot.inventory[8]=new Item(ItemID.WoodWall,999);
+                        bot.inventory[9]=new Item(ItemID.WoodenDoor,8);
+                    }
+                    return true;
+                });
+                await DelayFrames(60);
+                await Send(key);
+                await Press("view");
+                int prev=-1, changed=frames;
+                string layout="";
+                await WaitFor(key,()=>
+                {
+                    var map=new Dictionary<Point,char>();
+                    for(int y=floor-40;y<floor;y++)
+                    for(int x=cx-65;x<=cx+65;x++)
+                    {
+                        var tile=Main.tile[x,y];
+                        if (!tile.HasTile) continue;
+                        map[new Point(x,y)]=tile.TileType switch {
+                            TileID.Torches=>'t',TileID.Campfire=>'f',TileID.Platforms=>'=',_=>'#'
+                        };
+                    }
+                    if (map.Count!=prev)
+                    {
+                        prev=map.Count;
+                        changed=frames;
+                        if (prev==0) return false;
+                        int left=map.Keys.Min(p=>p.X), width=map.Keys.Max(p=>p.X)-left+1, top=map.Keys.Min(p=>p.Y);
+                        layout=string.Join("\n",Enumerable.Range(top,floor-top).Select(y=>
+                            new string(Enumerable.Range(left,width).Select(x=>map.GetValueOrDefault(new Point(x,y),'.')).ToArray())));
+                        Console.WriteLine($"SHOT_BUILD {key} tick={frames} cells={prev} bot={bot.Center/16}\n{layout}");
+                    }
+                    if (frames-changed<300 || prev==0) return false;
+                    var rows=layout.Split('\n');
+                    return key switch {
+                        "19"=>rows.Count(r=>r.Contains("========"))>=2 && layout.Contains('f') && layout.Count(c=>c=='t')>=2,
+                        "34"=>rows.Count(r=>r.Contains('t'))>=5 && layout.Count(c=>c=='t')>=14,
+                        _=>rows.Length>=8 && rows[0].Split('.',StringSplitOptions.RemoveEmptyEntries).Length>=2 && prev>=60
+                    };
+                },300);
+                Console.WriteLine($"SHOT_LAYOUT {key}\n{layout}");
             }
             if (orders.ContainsKey("45"))
             {
