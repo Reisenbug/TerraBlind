@@ -6343,6 +6343,91 @@ public sealed class ControlTrial : ModSystem
                 },300);
                 Console.WriteLine($"SHOT_LAYOUT {key}\n{layout}");
             }
+            if (orders.ContainsKey("35"))
+            {
+                await OnMain(() =>
+                {
+                    int edge=(int)human.Center.X/16+4, floor=(int)human.Bottom.Y/16;
+                    for(int x=edge;x<edge+10;x++)
+                    for(int y=floor-4;y<floor+38;y++) Main.tile[x,y].ClearEverything();
+                    return true;
+                });
+                foreach (var trait in new[]{"cautious","adventurous"})
+                {
+                    if (trait=="adventurous") await Press("add");
+                    await Press("settingsButton");
+                    await Press("settingsPage",3);
+                    await Fill("persona",$"You are a {trait} Terraria teammate.");
+                    await Press("settingsPage",16);
+                    await Press("settingsPage",1);
+                    var actor=await OnMain(()=>Main.player.Single(p=>p.active && p!=human && (trait=="cautious"?p==bot:p!=bot)));
+                    var settings=options.GetMethod("For",fields | System.Reflection.BindingFlags.Static).Invoke(null,new object[]{actor});
+                    history=(System.Collections.IList)options.GetProperty("Recent").GetValue(settings);
+                    await Send("35");
+                    await WaitFor("35-"+trait,Answered,50);
+                }
+            }
+            if (orders.ContainsKey("29") || orders.ContainsKey("30"))
+            {
+                bool bots=orders.ContainsKey("30");
+                if (bots) await Press("add");
+                var opponent=await OnMain(()=>
+                {
+                    var other=bots ? Main.player.Single(p=>p.active && p!=human && p!=bot) : human;
+                    int x=(int)human.Center.X/16, ground=(int)human.Bottom.Y/16;
+                    for(int i=x-72;i<=x+72;i++)
+                    {
+                        for(int j=ground-24;j<ground;j++) Main.tile[i,j].ClearEverything();
+                        Main.tile[i,ground].ResetToType(TileID.Dirt);
+                    }
+                    foreach(var p in new[]{bot,other})
+                    {
+                        p.team=p==bot ? 1 : 2;
+                        p.hostile=true;
+                        p.Bottom=new Vector2((x+(p==bot ? -30 : 30))*16,ground*16);
+                        p.inventory[0]=new Item(ItemID.Minishark);
+                        p.inventory[3]=new Item(ItemID.MusketBall,999);
+                        p.ConsumedLifeCrystals=15;
+                        p.statLife=p.statLifeMax=p.statLifeMax2=400;
+                    }
+                    return other;
+                });
+                if (bots)
+                {
+                    await Send("30");
+                    await Press("previous");
+                }
+                await Send(bots?"30":"29");
+                int start=frames, first=-1;
+                bool fired=false, returned=false;
+                if (!bots) BoundaryInputPlayer.Drive=p=>
+                {
+                    if (p!=human || !fired) return;
+                    p.selectedItem=0;
+                    Main.mouseX=(int)(bot.Center.X-Main.screenPosition.X);
+                    Main.mouseY=(int)(bot.Center.Y-Main.screenPosition.Y);
+                    p.controlUseItem=true;
+                    p.controlJump=frames%75<20;
+                };
+                try
+                {
+                    await WaitFor(bots?"30":"29",()=>
+                    {
+                        fired |= bot.itemAnimation>0 && bot.HeldItem.damage>0;
+                        returned |= opponent.itemAnimation>0 && opponent.HeldItem.damage>0;
+                        if (first<0 && (bot.statLife<400 || opponent.statLife<400))
+                        {
+                            first=frames-start;
+                            Console.WriteLine($"SHOT_FIRST_HIT t={first} hp={bot.statLife}/{opponent.statLife}");
+                            capturePanel="duel-first";
+                        }
+                        return bot.dead || opponent.dead;
+                    },100);
+                    Console.WriteLine($"SHOT_DUEL first={first} attacks={fired}/{returned} hp={bot.statLife}/{opponent.statLife}");
+                    Check(first>=0 && fired && returned,"both duelists must attack");
+                }
+                finally { BoundaryInputPlayer.Drive=null; }
+            }
             if (orders.ContainsKey("45"))
             {
                 await DelayFrames(240);
