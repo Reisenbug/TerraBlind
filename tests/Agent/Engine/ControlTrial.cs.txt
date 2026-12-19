@@ -202,6 +202,12 @@ public sealed class ControlTrial : ModSystem
     void ApplyPilotInput(On_PlayerInput.orig_UpdateInput original)
     {
         original();
+        if (shots != null && !Main.gameMenu)
+        {
+            var keys=PlayerInput.Triggers.Current.KeyStatus;
+            foreach (var key in keys.Keys) keys[key]=false;
+            Main.mouseLeft=Main.mouseRight=false;
+        }
         if (pilotLeft) PlayerInput.Triggers.Current.KeyStatus["Left"] = true;
         if (pilotInventory) PlayerInput.Triggers.Current.KeyStatus["Inventory"] = true;
         foreach (string key in hostedKeys) PlayerInput.Triggers.Current.KeyStatus[key] = true;
@@ -6429,7 +6435,7 @@ public sealed class ControlTrial : ModSystem
                         p.armor[2]=new Item(ItemID.MoltenGreaves);
                         p.armor[3]=new Item(ItemID.CloudinaBottle);
                         p.armor[4]=new Item(ItemID.HermesBoots);
-                        p.inventory[0]=new Item(ItemID.Minishark);
+                        p.inventory[0]=solo && p==human ? new Item() : new Item(ItemID.Minishark);
                         p.inventory[3]=new Item(ItemID.MeteorShot,999);
                         p.inventory[4]=new Item(ItemID.HealingPotion,10);
                     }
@@ -6459,7 +6465,13 @@ public sealed class ControlTrial : ModSystem
                 BoundaryInputPlayer.Drive=p=>
                 {
                     if (p!=human) return;
-                    if (solo) { p.controlRight=p.Distance(bot.Center)<650; return; }
+                    if (solo)
+                    {
+                        p.controlUseItem=false;
+                        p.controlRight=p.Distance(bot.Center)<650 && boss.Center.X<p.Center.X;
+                        p.controlLeft=p.Distance(bot.Center)<650 && boss.Center.X>=p.Center.X;
+                        return;
+                    }
                     p.selectedItem=0;
                     Main.mouseX=(int)(boss.Center.X-Main.screenPosition.X);
                     Main.mouseY=(int)(boss.Center.Y-Main.screenPosition.Y);
