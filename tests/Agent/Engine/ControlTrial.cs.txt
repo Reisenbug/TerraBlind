@@ -2716,29 +2716,35 @@ public sealed class ControlTrial : ModSystem
         var group = new List<Player>();
         var results = new JsonArray();
         bool compare = Environment.GetEnvironmentVariable("TB_HOSTED_MATRIX") == "compare";
-        bool matrix = compare || Environment.GetEnvironmentVariable("TB_HOSTED_MATRIX") == "1";
+        bool smallGroup = Environment.GetEnvironmentVariable("TB_HOSTED_MATRIX") == "small";
+        bool matrix = smallGroup || compare || Environment.GetEnvironmentVariable("TB_HOSTED_MATRIX") == "1";
         var settings = typeof(HostedBot).Assembly.GetType("TerraBlind.BotSettings");
         var survey = typeof(HostedBot).Assembly.GetType("TerraBlind.OpportunitySurvey")?.GetMethod("Read",
             System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
         var scans = new List<double>();
-        var beginSurvey = compare ? survey.DeclaringType.GetMethod("TryBegin",
+        var beginSurvey = compare || smallGroup ? survey.DeclaringType.GetMethod("TryBegin",
             System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static).CreateDelegate<BeginSurvey>() : null;
         var due = new ulong[Main.maxPlayers];
         var visits = new int[Main.maxPlayers];
         bool scanning = false, stagger = false;
         bool extended = matrix || HostedNavScaleCheck && Environment.GetEnvironmentVariable("TB_HOSTED_NAV_EXTENDED") == "1";
         var draws = new List<long>(700);
+        var drawTimes = new List<double>(700);
         var navTotals = new List<double>(700);
         var attacks = new int[Main.maxPlayers];
         double frameNav = 0;
         bool sampling = false;
         void Draw(On_Main.orig_Draw orig, Main main, GameTime time)
         {
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
             orig(main, time);
-            if (sampling) draws.Add(System.Diagnostics.Stopwatch.GetTimestamp());
+            if (!sampling) return;
+            long end = System.Diagnostics.Stopwatch.GetTimestamp();
+            draws.Add(end);
+            drawTimes.Add(System.Diagnostics.Stopwatch.GetElapsedTime(start, end).TotalMilliseconds);
         }
         bool single = LiveBotProfile || extended && Environment.GetEnvironmentVariable("TB_HOSTED_NAV_SINGLE") == "1";
-        int duration = LiveBotProfile ? 5400 : single ? 1800 : extended ? 600 : 180;
+        int duration = LiveBotProfile ? 5400 : single ? 1800 : smallGroup ? 480 : extended ? 600 : 180;
         int idle = 0, longest = 0, firstAction = -1;
         var samples = new List<(double Milliseconds, long Bytes, double PlayerMilliseconds, long PlayerBytes)>(duration + 60);
         double playerMilliseconds = 0;
@@ -2905,9 +2911,9 @@ public sealed class ControlTrial : ModSystem
         });
         try
         {
-            foreach (int count in matrix ? new[] { 0, 1, 2, 4, 8 } : single ? new[] { 1 } : extended ? new[] { 1, 6, 12 } : HostedNavScaleCheck ? new[] { 1, 6 } : new[] { 0, 1, 12, 1, 0 })
+            foreach (int count in smallGroup ? new[] { 0, 1, 2, 3, 0 } : matrix ? new[] { 0, 1, 2, 4, 8 } : single ? new[] { 1 } : extended ? new[] { 1, 6, 12 } : HostedNavScaleCheck ? new[] { 1, 6 } : new[] { 0, 1, 12, 1, 0 })
             foreach (var mode in compare && count > 0 ? new[] { "survey", "stagger" }
-                : matrix && count > 0 ? new[] { "idle", "survey", "nav", "combat" } : new[] { "baseline" })
+                : matrix && count > 0 ? new[] { "idle", smallGroup ? "stagger" : "survey", "nav", "combat" } : new[] { "baseline" })
             {
                 await OnMain(() =>
                 {
@@ -2944,7 +2950,7 @@ public sealed class ControlTrial : ModSystem
                 var route = await OnMain(() =>
                 {
                     samples.Clear(); sampling = true;
-                    draws.Clear(); navTotals.Clear(); Array.Clear(attacks);
+                    draws.Clear(); drawTimes.Clear(); navTotals.Clear(); Array.Clear(attacks);
                     scans.Clear(); Array.Clear(due); Array.Clear(visits);
                     scanning = mode is "survey" or "stagger";
                     stagger = mode == "stagger";
@@ -3066,6 +3072,7 @@ public sealed class ControlTrial : ModSystem
                         if (gaps.Length > 0)
                         {
                             report["fps"] = 1000 / gaps.Average();
+                            report["draw_call_mean_ms"] = drawTimes.Average();
                             report["draw_p99"] = gaps[gaps.Length * 99 / 100];
                             report["draw_over_33"] = gaps.Count(ms => ms > 33.33);
                         }
