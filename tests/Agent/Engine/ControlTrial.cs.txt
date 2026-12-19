@@ -6046,7 +6046,11 @@ public sealed class ControlTrial : ModSystem
         if (shots != null)
         {
             var orders = JsonNode.Parse(shots).AsObject();
-            var bot = HostedBot.Player;
+            var bot = await OnMain(() =>
+            {
+                var ui = typeof(AgentPanel).GetField("state",fields).GetValue(ModContent.GetInstance<AgentPanel>());
+                return (Player)ui.GetType().GetProperty("CurrentHosted",fields).GetValue(ui);
+            });
             var options = typeof(AgentPanel).Assembly.GetType("TerraBlind.BotSettings");
             var profile = options.GetMethod("For", fields | System.Reflection.BindingFlags.Static).Invoke(null,new object[]{bot});
             var history = (System.Collections.IList)options.GetProperty("Recent").GetValue(profile);
