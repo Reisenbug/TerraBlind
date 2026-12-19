@@ -137,7 +137,7 @@ public sealed class ControlTrial : ModSystem
     public override void Load()
     {
         enabled = !Main.dedServ && Terraria.Program.LaunchParameters.ContainsKey("-agentcontrolcheck");
-        if (enabled && Environment.GetEnvironmentVariable("TB_UNATTENDED_TRIAL") == "1")
+        if (Environment.GetEnvironmentVariable("TB_UNATTENDED_TRIAL") == "1")
         {
             var dialog = typeof(Main).Assembly.GetType("Terraria.ModLoader.Engine.ErrorReporting")
                 ?.GetMethod("MessageBoxShow", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
@@ -446,7 +446,7 @@ public sealed class ControlTrial : ModSystem
                 ["mushrooms"] = p.CountItem(ItemID.GlowingMushroom) });
         }
         foreach (var npc in Main.npc)
-            if (!LiveBotProfile && npc.whoAmI != interactionNpc && npc.whoAmI != additionalResident && !soulMobs.Contains(npc.whoAmI)) npc.active = false;
+            if (!LiveBotProfile && !videoEncounters && npc.whoAmI != interactionNpc && npc.whoAmI != additionalResident && !soulMobs.Contains(npc.whoAmI)) npc.active = false;
             else if (residentPositions != null && npc.active)
             {
                 if (residentPositions.TryGetValue(npc.whoAmI, out var previous) && Vector2.Distance(previous, npc.Center) > 128)
@@ -846,6 +846,7 @@ public sealed class ControlTrial : ModSystem
     }
 
     readonly string shots = Environment.GetEnvironmentVariable("TB_VIDEO_SHOTS");
+    bool videoEncounters;
     async Task Run()
     {
         if (shots != null)
@@ -859,6 +860,9 @@ public sealed class ControlTrial : ModSystem
                 PathVisSystem.Enabled = PathVisSystem.ShowPlanner = true;
                 Main.musicVolume = 0;
                 Main.LocalPlayer.name = "youmu";
+                Main.LocalPlayer.inventory[0]=new Item(ItemID.CopperShortsword);
+                Main.LocalPlayer.inventory[1]=new Item(ItemID.CopperPickaxe);
+                Main.LocalPlayer.inventory[2]=new Item(ItemID.CopperAxe);
                 Main.LocalPlayer.AddBuff(BuffID.Shine, 100000, quiet:true);
                 var orders = JsonNode.Parse(shots).AsObject();
                 if (orders.ContainsKey("15"))
@@ -6139,6 +6143,79 @@ public sealed class ControlTrial : ModSystem
                 await WaitFor("06",()=>bot.CountItem(ItemID.Wood)>0,65);
                 await DelayFrames(150);
                 await Receive("07",ItemID.Wood,1);
+            }
+            if (orders.ContainsKey("08"))
+            {
+                await Send("08");
+                await Press("toggle");
+                int start = frames, last = start, together = 0, samples = 0, assists=0;
+                var origin = human.Center;
+                var work = new HashSet<Point>();
+                void ObserveMining(On_Player.orig_PickTile orig,Player p,int x,int y,int power)
+                {
+                    if (p==human) work.Add(new Point(x,y));
+                    if (p==bot && work.Remove(new Point(x,y))) assists++;
+                    orig(p,x,y,power);
+                }
+                On_Player.PickTile += ObserveMining;
+                videoEncounters = true;
+                BoundaryInputPlayer.Drive = p =>
+                {
+                    if (p!=human || p.dead) return;
+                    int elapsed = frames-start;
+                    p.AddBuff(BuffID.Shine,36000,quiet:true);
+                    int x=(int)p.Center.X/16, y=(int)p.Bottom.Y/16;
+                    int dir = elapsed<3600 ? 1 : -1;
+                    var enemy = Main.npc.FirstOrDefault(n=>n.active && !n.friendly && n.damage>0 && n.Distance(p.Center)<55);
+                    if (enemy!=null)
+                    {
+                        p.selectedItem=0;
+                        Main.mouseX=(int)(enemy.Center.X-Main.screenPosition.X);
+                        Main.mouseY=(int)(enemy.Center.Y-Main.screenPosition.Y);
+                        p.controlUseItem=frames%20!=0;
+                        return;
+                    }
+                    bool descend = elapsed>=540 && elapsed<3600;
+                    var hit = descend ? (from dy in Enumerable.Range(0,3)
+                                         from dx in new[]{0, p.Center.X%16<8 ? -1 : 1}
+                                         where WorldGen.SolidTile(x+dx,y+dy)
+                                         select new Point(x+dx,y+dy)).FirstOrDefault()
+                                      : (from dx in Enumerable.Range(1,2)
+                                         from dy in Enumerable.Range(1,3)
+                                         where WorldGen.SolidTile(x+dx*dir,y-dy)
+                                         select new Point(x+dx*dir,y-dy)).FirstOrDefault();
+                    if (hit!=default)
+                    {
+                        p.selectedItem=1;
+                        Player.tileTargetX=hit.X; Player.tileTargetY=hit.Y;
+                        Main.mouseX=hit.X*16+8-(int)Main.screenPosition.X;
+                        Main.mouseY=hit.Y*16+8-(int)Main.screenPosition.Y;
+                        p.controlUseItem=frames%20!=0;
+                    }
+                    else if (!descend)
+                    {
+                        p.controlLeft=dir<0; p.controlRight=dir>0;
+                        p.controlJump=frames%60<15;
+                    }
+                };
+                try
+                {
+                    await WaitFor("08",()=>
+                    {
+                        if (bot.dead || human.dead) throw new Exception($"trip death human={human.dead} bot={bot.dead}");
+                        samples++;
+                        if (bot.Distance(human.Center)<16*15) together++;
+                        if (frames-last>=600)
+                        {
+                            Console.WriteLine($"SHOT_TRIP t={frames-start} human={human.Center/16} bot={bot.Center/16} near={together}/{samples} pick={assists} hp={human.statLife}/{bot.statLife} last={history.Cast<object>().LastOrDefault()}");
+                            last=frames;
+                            if (frames-start<2400 || assists>0 && frames-start<4800) capturePanel="trip-"+frames;
+                        }
+                        return frames-start>=18000;
+                    },310);
+                    Check(bot.Distance(origin)>16*20 && together>samples/2,"lost player");
+                }
+                finally { BoundaryInputPlayer.Drive=null; On_Player.PickTile-=ObserveMining; }
             }
             if (orders.ContainsKey("14"))
             {
