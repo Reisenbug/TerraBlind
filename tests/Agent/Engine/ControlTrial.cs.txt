@@ -6470,6 +6470,8 @@ public sealed class ControlTrial : ModSystem
                 sampleLearnedMotion=()=>
                 {
                     bool shooting=human.itemAnimation>0 && human.HeldItem.damage>0;
+                    if (frames%180==0)
+                        Console.WriteLine($"SHOT_ENCOUNTER {boss.FullName} life={boss.life} invulnerable={boss.dontTakeDamage} at={boss.Center/16} actor={bot.Center/16} shots={attacks}/{humanAttacks} both={both}");
                     if (shooting) humanAttacks++;
                     if (bot.itemAnimation<=0 || bot.HeldItem.damage<=0) return;
                     if (++attacks==1) firstFire=frames;
