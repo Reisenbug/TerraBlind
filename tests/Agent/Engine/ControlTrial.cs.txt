@@ -6433,6 +6433,7 @@ public sealed class ControlTrial : ModSystem
             {
                 bool hive=orders.ContainsKey("26"), solo=orders.ContainsKey("27");
                 string key=hive?"26":solo?"27":"42";
+                Point larva=default;
                 int bossType=await OnMain(()=>
                 {
                     int cx=(int)human.Center.X/16, ground=(int)human.Bottom.Y/16;
@@ -6442,6 +6443,7 @@ public sealed class ControlTrial : ModSystem
                                   from y in Enumerable.Range((int)Main.worldSurface,Main.maxTilesY-(int)Main.worldSurface-200)
                                   where Main.tile[x,y].HasTile && Main.tile[x,y].TileType==TileID.Larva
                                   select new Point(x,y)).First();
+                        larva=site;
                         cx=site.X; ground=site.Y-2;
                         Console.WriteLine($"SHOT_HIVE {site}");
                     }
@@ -6486,7 +6488,8 @@ public sealed class ControlTrial : ModSystem
                     if (!solo && !hive)
                         return Main.npc[NPC.NewNPC(new EntitySource_Misc("mod-encounter"),
                             (int)human.Center.X+320,(int)human.Center.Y-192,bossType)];
-                    NPC.SpawnOnPlayer(bot.whoAmI,bossType);
+                    if (hive) WorldGen.KillTile(larva.X,larva.Y);
+                    else NPC.SpawnOnPlayer(bot.whoAmI,bossType);
                     return Main.npc.First(n=>n.active && n.type==bossType);
                 });
                 int attacks=0,both=0,moving=0,firstFire=0,humanAttacks=0;
@@ -6534,7 +6537,8 @@ public sealed class ControlTrial : ModSystem
                         if (human.dead || bot.dead) throw new Exception($"death hp={human.statLife}/{bot.statLife} boss={boss.life}");
                         if (boss.active && boss.life>0) return false;
                         Console.WriteLine($"SHOT_FIGHT {boss.FullName} life={boss.life} first={firstFire} bot={attacks} human={humanAttacks} both={both} moving={moving}");
-                        Check(boss.life<=0 && moving>0 && (solo?humanAttacks==0:both>0),"boss left or expected attacks missing");
+                        Check(boss.life<=0 && !NPC.AnyNPCs(bossType) && moving>0 && (solo?humanAttacks==0:both>0),
+                            "boss left, another boss remains or expected attacks missing");
                         Check(solo || hive || patterns.Count>0,"no modded attack pattern");
                         return true;
                     },160);
