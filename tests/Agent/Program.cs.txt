@@ -39,7 +39,21 @@ static class Tests
         })
     }.ToJsonString();
 
-    static async Task Main(string[] args)
+    static async Task<int> Main(string[] args)
+    {
+        try
+        {
+            await RunChecks(args);
+            return 0;
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine(error);
+            return 1;
+        }
+    }
+
+    static async Task RunChecks(string[] args)
     {
         if (args.Contains("--learned-follow")) { await LearnedFollow(); return; }
         if (args.Length == 2 && args[0] == "--task-casebook")
