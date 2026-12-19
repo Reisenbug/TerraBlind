@@ -6447,8 +6447,8 @@ public sealed class ControlTrial : ModSystem
                     }
                     else if (!solo)
                     {
-                        foreach(var n in ModContent.GetContent<ModNPC>().Where(n=>n.Mod.Name=="Gensokyo" && n.NPC.boss))
-                            Console.WriteLine($"SHOT_BOSS_OPTION {n.Name} {n.NPC.lifeMax}");
+                        Main.dayTime=false;
+                        Main.time=3600;
                     }
                     foreach(var p in new[]{bot,human})
                     {
@@ -6474,9 +6474,7 @@ public sealed class ControlTrial : ModSystem
                         if (y==ground || y==ground-6 || y==ground-12) tile.ResetToType(TileID.Platforms);
                     }
                     videoEncounters=true;
-                    return hive ? NPCID.QueenBee : solo ? NPCID.KingSlime :
-                        ModContent.GetContent<ModNPC>().Where(n=>n.Mod.Name=="Gensokyo" && n.NPC.boss && n.NPC.lifeMax>500)
-                            .OrderBy(n=>n.NPC.lifeMax).First().Type;
+                    return hive ? NPCID.QueenBee : solo ? NPCID.KingSlime : ModContent.Find<ModNPC>("Gensokyo/Rumia").Type;
                 });
                 await DelayFrames(90);
                 await Send(key);
@@ -6492,9 +6490,17 @@ public sealed class ControlTrial : ModSystem
                     return Main.npc.First(n=>n.active && n.type==bossType);
                 });
                 int attacks=0,both=0,moving=0,firstFire=0,humanAttacks=0;
+                var patterns=new HashSet<int>();
                 sampleLearnedMotion=()=>
                 {
                     bool shooting=human.itemAnimation>0 && human.HeldItem.damage>0;
+                    if (!solo && !hive)
+                        foreach (var projectile in Main.ActiveProjectiles)
+                            if (projectile.hostile && projectile.ModProjectile!=null && patterns.Add(projectile.type))
+                            {
+                                Console.WriteLine($"SHOT_PATTERN {projectile.ModProjectile.FullName}");
+                                capturePanel="shot-42-pattern-"+frames;
+                            }
                     if (frames%180==0)
                         Console.WriteLine($"SHOT_ENCOUNTER {boss.FullName} life={boss.life} invulnerable={boss.dontTakeDamage} at={boss.Center/16} actor={bot.Center/16} shots={attacks}/{humanAttacks} both={both}");
                     if (shooting) humanAttacks++;
@@ -6529,6 +6535,7 @@ public sealed class ControlTrial : ModSystem
                         if (boss.active && boss.life>0) return false;
                         Console.WriteLine($"SHOT_FIGHT {boss.FullName} life={boss.life} first={firstFire} bot={attacks} human={humanAttacks} both={both} moving={moving}");
                         Check(boss.life<=0 && moving>0 && (solo?humanAttacks==0:both>0),"boss left or expected attacks missing");
+                        Check(solo || hive || patterns.Count>0,"no modded attack pattern");
                         return true;
                     },160);
                 }
