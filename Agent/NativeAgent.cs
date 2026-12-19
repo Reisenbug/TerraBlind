@@ -724,6 +724,8 @@ public partial class NativeAgent : ModSystem
                 "Paused.", () => PauseHostedWork(player) ? new JsonObject { ["status"] = "paused" } : null);
         if (IsFollowing(player) && hostedIntent != null && _goalOptions == null)
         {
+            yield return new("continue_follow", "The human wants the bot to catch up or stay with them by moving normally. Continue the existing approach without teleporting or interrupting the current maneuver. Exclude new tasks, requests for a specific technique, and requests to stop on arrival.",
+                null, () => new JsonObject { ["handle"] = AgentTools.Actions.PrimaryHandle, ["status"] = "following" });
             yield return new("assist_mining", "Help the human dig together while following, including an acceptance of the bot's recent offer to help mine. The human picks the tiles. Exclude mining a separate resource or a specific other location.",
                 null,
                 () => AgentTools.Actions.SetMiningHelp(true));
@@ -1232,7 +1234,7 @@ public partial class NativeAgent : ModSystem
             if (!race.GoalOpening)
             {
                 var compatible = new JsonObject { ["other"] = "No matching immediate request, unclear roles, or additional requirements that prevent this action." };
-                foreach (string key in new[] { "resume", "teleport_while_following", "follow_player", "approach_player", "update_collection", "give_to_sender", "keep_supplies", "assist_mining", "follow_only" })
+                foreach (string key in new[] { "resume", "teleport_while_following", "continue_follow", "follow_player", "approach_player", "update_collection", "give_to_sender", "keep_supplies", "assist_mining", "follow_only" })
                     if (choices[key] is { } option) compatible[key] = option.DeepClone();
                 if (compatible.Count > 1) questions["continuity"] = new JsonObject
                 {
@@ -1460,7 +1462,7 @@ public partial class NativeAgent : ModSystem
         }
         if ((name == "replace_work" || name.StartsWith("replace_with_", StringComparison.Ordinal)) && receipt["error"] == null)
             lastInstructionDecision = new InstructionDecision(name, text, System.Diagnostics.Stopwatch.GetTimestamp());
-        if (name is not ("replace_work" or "assist_mining" or "follow_only"))
+        if (name is not ("replace_work" or "continue_follow" or "assist_mining" or "follow_only"))
             AgentPanel.Record(player.whoAmI, false, action.Receipt ?? receipt["status"]?.ToString());
         if (needsPlan)
         {
