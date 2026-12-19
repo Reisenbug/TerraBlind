@@ -2812,7 +2812,8 @@ public partial class NativeAgent : ModSystem
             ["defer_follow_ride"] = movementSkills.Any(s => s["effect"]?.ToString() == "rail_boost")
         }.ToJsonString() + ");";
         if (goalOptions != null) safetyPolicy += GoalFailureReviewPolicy;
-        string system = AgentScript.Instructions(_system + "\n回复语言风格：" + settings.EffectivePersona, _schemas);
+        string system = AgentScript.Instructions(_system + "\n回复语言风格：" + settings.EffectivePersona
+            + "\n这是你扮演的队友。玩家征求意见时，让性格影响你先注意什么、愿意冒多大风险、建议怎么做和说话的口吻。依据现场事实，尊重玩家的决定。", _schemas);
         if (TaskActor != null)
             system += settings.Talk switch
             {
