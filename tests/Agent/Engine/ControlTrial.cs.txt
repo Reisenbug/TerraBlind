@@ -6180,7 +6180,7 @@ public sealed class ControlTrial : ModSystem
                         p.controlJump=frames%25!=0;
                         p.controlRight=true;
                         int ceiling=(int)p.Top.Y/16-1;
-                        for(int column=(int)p.Left.X/16;column<=(int)(p.Right.X-1)/16;column++)
+                        for(int column=(int)p.Left.X/16;column*16<p.Right.X;column++)
                         {
                             if (!WorldGen.SolidOrSlopedTile(column,ceiling) || !WorldGen.CanKillTile(column,ceiling)) continue;
                             p.selectedItem=1;
@@ -6194,9 +6194,9 @@ public sealed class ControlTrial : ModSystem
                     }
                     bool descend = elapsed>=540 && elapsed<3600 && p.Center.Y<origin.Y+16*16;
                     var hit = descend ? (from dy in Enumerable.Range(0,3)
-                                         from dx in new[]{0, p.Center.X%16<8 ? -1 : 1}
-                                         where WorldGen.SolidTile(x+dx,y+dy)
-                                         select new Point(x+dx,y+dy)).FirstOrDefault()
+                                         from column in Enumerable.Range((int)p.Left.X/16,(int)Math.Ceiling(p.Right.X/16)-(int)p.Left.X/16)
+                                         where WorldGen.SolidOrSlopedTile(column,y+dy)
+                                         select new Point(column,y+dy)).FirstOrDefault()
                                       : (from dx in Enumerable.Range(1,2)
                                          from dy in Enumerable.Range(1,3)
                                          where WorldGen.SolidTile(x+dx*dir,y-dy)
