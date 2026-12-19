@@ -271,22 +271,21 @@ public static class NavigationAirPocket
         dryFrames = submerged ? 0 : dryFrames + 1;
         if (dryFrames == 1)
             DiagLog.Write($"[survival-air] first_air frames={elapsed} breath={player.breath} dig={dig.Count} seal={seal.Count} pos={player.position}");
-        if (!submerged && player.breath >= player.breathMax && player.velocity.Y == 0 && VanillaTerrainPlan.HasSupport(player))
+        bool finished = dig.Count == 0 && clearShell.Count == 0 && seal.Count == 0;
+        if (!submerged && player.breath >= player.breathMax && (finished || player.velocity.Y == 0 && VanillaTerrainPlan.HasSupport(player)))
         {
             Recoveries++;
             DiagLog.Write($"[survival-air] recovered frames={elapsed} hp={player.statLife}");
             Cancel(player);
             return true;
         }
-        if (!sealedPocket && elapsed > plannedFrames && player.breath >= player.breathMax
-            && dig.Count == 0 && clearShell.Count == 0 && seal.Count == 0)
+        if (finished && elapsed > plannedFrames && player.breath >= player.breathMax)
         {
             DiagLog.Write($"[survival-air] refilled frames={elapsed} breath={player.breath} submerged={submerged}");
             Reset(player);
             return false;
         }
-        if (sealedPocket && dig.Count == 0 && seal.Count == 0 && clearShell.Count == 0
-            && player.velocity.Y > 0 && TryPlaceShelf(player)) return true;
+        if (sealedPocket && finished && player.velocity.Y > 0 && TryPlaceShelf(player)) return true;
         if (!submerged)
         {
             idle = 0;
@@ -296,7 +295,7 @@ public static class NavigationAirPocket
         if (elapsed > plannedFrames || ++idle > 180)
         {
             DiagLog.Write($"[survival-air] stalled remaining={dig.Count} breath={player.breath}");
-            if (sealedPocket && dig.Count == 0 && clearShell.Count == 0 && seal.Count == 0)
+            if (sealedPocket && finished)
             {
                 int rescueBudget = DrowningSurvivalBudget(player);
                 if (FindSealedPocketWithin(player, rescueBudget, requireExcavation: true) || FindPocket(player, rescueBudget))
