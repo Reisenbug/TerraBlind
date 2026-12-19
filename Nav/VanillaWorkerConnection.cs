@@ -8,6 +8,8 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using Terraria;
+using Terraria.ID;
 
 namespace TerraBlind;
 
@@ -88,13 +90,42 @@ public sealed class VanillaWorkerConnection : IDisposable
         catch { worker.client?.Dispose(); worker.Dispose(); throw; }
     }
 
+    static JsonObject WorkerRequest(JsonObject request)
+    {
+        if (request["snapshot"] is not JsonObject state || state["tiles"] == null) return request;
+        var data = VanillaFrame.ReadTiles(state);
+        bool changed = false;
+        for (int i = 0; i < data.Length; i += 10)
+        {
+            if (data[i + 2] >= WallID.Count)
+            {
+                data[i + 2] = 0;
+                changed = true;
+            }
+            int type = data[i + 1];
+            if (type < TileID.Count) continue;
+            changed = true;
+            if (type >= Main.tileSolid.Length) throw new InvalidDataException($"Unknown terrain type {type}");
+            // The worker has its own content registry. Preserve collision, never send a foreign ID.
+            if (Main.tileSolidTop[type]) data[i + 1] = TileID.Platforms;
+            else if (Main.tileSolid[type]) data[i + 1] = TileID.Stone;
+            else if (Main.tileRope[type]) data[i + 1] = TileID.Rope;
+            else data[i] = data[i + 1] = 0;
+            data[i + 3] = data[i + 4] = 0;
+        }
+        if (!changed) return request;
+        var wire = request.DeepClone().AsObject();
+        wire["snapshot"]["tiles"] = VanillaFrame.PackInts(data);
+        return wire;
+    }
+
     async Task Write(JsonObject request)
     {
         await writes.WaitAsync();
         try
         {
             outgoing.ResetWrittenCount();
-            using (var json = new Utf8JsonWriter(outgoing)) request.WriteTo(json);
+            using (var json = new Utf8JsonWriter(outgoing)) WorkerRequest(request).WriteTo(json);
             outgoing.GetSpan(1)[0] = (byte)'\n';
             outgoing.Advance(1);
             await stream.WriteAsync(outgoing.WrittenMemory);

@@ -707,6 +707,32 @@ public sealed class ControlTrial : ModSystem
         throw new Exception($"follow gift flying={flying} received={human.CountItem(ItemID.Torch)-torches}");
     }
 
+    async Task CheckModTerrain(int x, int y)
+    {
+        var (state, package, world) = await OnMain(() =>
+        {
+            Lighting.Mode = Terraria.Graphics.Light.LightMode.Retro;
+            Main.FrameSkipMode = Terraria.Enums.FrameSkipMode.On;
+            PathVisSystem.Enabled = PathVisSystem.ShowPlanner = true;
+            var p = Main.LocalPlayer;
+            p.AddBuff(BuffID.Shine, 36000, quiet:true);
+            var cell = Main.tile[x,y];
+            Console.WriteLine($"MOD_CELL {x},{y} type={cell.TileType} name={TileLoader.GetTile(cell.TileType)?.FullName} torch_length={TileID.Sets.Torch.Length}");
+            Check(cell.HasTile && cell.TileType >= TileID.Count, "expected mod terrain");
+            p.Center = new Vector2((x+25)*16, (y-40)*16);
+            p.fallStart = p.fallStart2 = (int)p.position.Y/16;
+            p.velocity = Vector2.Zero;
+            var snapshot = VanillaFrame.Capture(p, new Rectangle(x-24,y-92,106,110), true);
+            snapshot["player"]["Terraria.Player:_nextTorchLuckCheckCenter"] = VanillaFrame.CaptureFields(p.Center);
+            snapshot["player"]["Terraria.Player:luckyTorchCounter"] = 80;
+            return (snapshot, ModLoader.GetMod("TerraBlind").GetFileBytes("Assets/VanillaWorker.bin"), Main.ActiveWorldFileData.Path);
+        });
+        using var worker = await VanillaWorkerConnection.Start(package,world,CancellationToken.None);
+        var result = await worker.Send(new JsonObject { ["command"]="replay", ["snapshot"]=state, ["controls"]=new JsonArray(0,0) });
+        Console.WriteLine($"MOD_TERRAIN {result.ToJsonString()}");
+        Check(result["frames"]?.AsArray().Count == 2, "incomplete movement prediction");
+    }
+
     async Task CheckCompanionTrip()
     {
         const System.Reflection.BindingFlags stat = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
@@ -812,6 +838,12 @@ public sealed class ControlTrial : ModSystem
 
     async Task Run()
     {
+        if (Environment.GetEnvironmentVariable("TB_MOD_CELL") is string cell)
+        {
+            var coords = cell.Split(',').Select(int.Parse).ToArray();
+            await CheckModTerrain(coords[0],coords[1]);
+            return;
+        }
         if (Environment.GetEnvironmentVariable("TB_COMPANION_TRIP") == "1")
         {
             await CheckCompanionTrip();

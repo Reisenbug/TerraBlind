@@ -65,7 +65,14 @@ def main():
         config.chmod(0o600)
     for name in ("config.json", "input profiles.json"):
         shutil.copy2(user / name, root / name)
-    (root / "Mods/enabled.json").write_text('["TerraBlind","Engine"]')
+    enabled = ["TerraBlind", "Engine"]
+    for path in filter(None, os.environ.get("TB_TRIAL_MODS", "").split(os.pathsep)):
+        mod = Path(path)
+        shutil.copy2(mod, root / "Mods" / mod.name)
+        enabled.append(mod.stem)
+    if len(enabled) > 2 and source.with_suffix(".twld").exists():
+        shutil.copy2(source.with_suffix(".twld"), root / "Worlds/Checks.twld")
+    (root / "Mods/enabled.json").write_text(json.dumps(enabled))
     project = engine_dir / "AgentChecks.csproj"
     subprocess.run(["dotnet", "build", str(project), f'-p:ExtraBuildModFlags=-tmlsavedirectory "{root}"', "-v", "q"], check=True)
     tml = Path.home() / "Library/Application Support/Steam/steamapps/common/tModLoader"
