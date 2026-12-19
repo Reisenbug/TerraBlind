@@ -133,15 +133,19 @@ def main():
             deadline = None if health_trial else time.monotonic() + (1900 if full_craft else 300 if material_review or args.live or args.health_live or args.workflow_live or args.watch_live or args.decision_live or args.automatic_live or args.planning_readonly else 180)
             if args.control and "TB_VIDEO_SHOTS" in os.environ:
                 deadline = time.monotonic() + 660
-            while process.poll() is None:
-                if (root / "agent-engine-result.json").exists():
-                    break
-                if deadline is not None and time.monotonic() > deadline:
-                    raise TimeoutError(f"Engine check timed out; inspect {root}/client.log")
-                output = (root / "client.log").read_text(errors="replace")
-                if "An error occurred while loading" in output or "TRIAL_DIALOG " in output:
-                    raise RuntimeError(f"Mod load failed; inspect {root}/client.log")
-                time.sleep(.25)
+            with (root / "client.log").open(errors="replace") as reader:
+                tail = ""
+                while True:
+                    finished = process.poll() is not None or (root / "agent-engine-result.json").exists()
+                    output = tail + reader.read()
+                    if "An error occurred while loading" in output or "TRIAL_DIALOG " in output:
+                        raise RuntimeError(f"tModLoader reported an error; inspect {root}/client.log")
+                    if finished:
+                        break
+                    tail = output[-32:]
+                    if deadline is not None and time.monotonic() > deadline:
+                        raise TimeoutError(f"Engine check timed out; inspect {root}/client.log")
+                    time.sleep(.25)
         finally:
             if sys.platform == "darwin":
                 # SIGTERM tears down SDL while Vulkan can still be presenting frames.
