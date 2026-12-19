@@ -6550,6 +6550,89 @@ public sealed class ControlTrial : ModSystem
                     Console.WriteLine($"SHOT_GEAR_RESULT {key} hold={hold} thrown={thrown} down={down} high={high} end={bot.Bottom/16} seen={seen.Count}");
                 }
             }
+            if (orders.ContainsKey("41"))
+            {
+                int ground=(int)human.Bottom.Y/16, x=(int)human.Center.X/16;
+                await OnMain(()=>
+                {
+                    for(int tx=x-25;tx<x+110;tx++)
+                    {
+                        int line=ground+Math.Clamp((tx-x-28)/7,0,6);
+                        for(int ty=ground-20;ty<=ground+6;ty++)
+                        {
+                            var tile=Main.tile[tx,ty];
+                            tile.ClearEverything();
+                            if (ty>=line) tile.ResetToType(TileID.Dirt);
+                        }
+                    }
+                    foreach(var p in new[]{bot,human}) p.inventory[3]=new Item(ItemID.MinecartTrack,999);
+                    return true;
+                });
+                await Send("41");
+                await WaitFor("41-watch",Answered,50);
+                int humanBoosts=0,botBoosts=0;
+                var prior=new Dictionary<Player,(bool hooked,float vx)>();
+                sampleLearnedMotion=()=>
+                {
+                    foreach(var p in new[]{human,bot})
+                    {
+                        bool hook=p.grappling[0]>=0 && Main.projectile[p.grappling[0]].type==ProjectileID.TrackHook;
+                        var last=prior.GetValueOrDefault(p);
+                        if (last.hooked && !hook && !p.mount.Active && Math.Abs(p.velocity.X)>Math.Abs(last.vx)+.25f)
+                        {
+                            if (p==human) humanBoosts++; else botBoosts++;
+                            Console.WriteLine($"SHOT_BOOST t={frames} actor={p.name} from={last.vx} to={p.velocity.X} at={p.Bottom/16}");
+                        }
+                        prior[p]=(hook,p.velocity.X);
+                    }
+                };
+                int aim=x+5,lineY=ground-1;
+                bool interacted=false;
+                void Demonstrate(Player p)
+                {
+                    if (p!=human) return;
+                    p.selectedItem=3;
+                    Player.tileTargetX=aim;
+                    Player.tileTargetY=lineY;
+                    Main.mouseX=aim*16+8-(int)Main.screenPosition.X;
+                    Main.mouseY=lineY*16+8-(int)Main.screenPosition.Y;
+                    if (!Main.tile[aim,lineY].HasTile) p.controlUseItem=true;
+                    else if (!interacted)
+                    {
+                        p.controlUseTile=true;
+                        p.tileInteractAttempted=p.releaseUseTile=Main.mouseRightRelease=true;
+                        p.TileInteractionsCheck(aim,lineY);
+                        interacted=true;
+                    }
+                    else if (p.grappling[0]>=0) p.controlJump=true;
+                }
+                try
+                {
+                    BoundaryInputPlayer.Drive=Demonstrate;
+                    await WaitFor("41-demo",()=>humanBoosts>0,4);
+                    BoundaryInputPlayer.Drive=null;
+                    await Send("415");
+                    await WaitFor("41-repeat",()=>botBoosts>0,130);
+                    await Send("417");
+                    int begin=frames,prev=botBoosts;
+                    BoundaryInputPlayer.Drive=p=>
+                    {
+                        if (p!=human || frames-begin>1800) return;
+                        var tx=(int)p.Center.X/16;
+                        if (tx>=x+79) return;
+                        if (interacted && p.grappling[0]<0 && p.velocity.Y==0 && tx>=aim)
+                        {
+                            aim=tx+5;
+                            lineY=ground-1+Math.Clamp((aim-x-28)/7,0,6);
+                            interacted=false;
+                        }
+                        if (!interacted || p.grappling[0]>=0) Demonstrate(p);
+                        p.controlRight=true;
+                    };
+                    await WaitFor("41-follow",()=>botBoosts>prev && bot.Center.X/16>x+35 && bot.Distance(human.Center)<180,65);
+                }
+                finally { sampleLearnedMotion=null; BoundaryInputPlayer.Drive=null; }
+            }
             if (orders.ContainsKey("35"))
             {
                 await OnMain(() =>
