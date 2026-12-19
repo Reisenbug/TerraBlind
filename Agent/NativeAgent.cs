@@ -523,6 +523,7 @@ public partial class NativeAgent : ModSystem
                 var facts = new JsonObject
                 {
                     ["message"] = text, ["bot_status"] = HostedStatus(player),
+                    ["sender_is_pvp_opponent"] = player.hostile && PlayerCombat.TargetReason(player, Main.myPlayer) == "",
                     ["paused_instruction"] = suspended?.Text,
                     ["current_instruction"] = session.HasLiveInstruction || following ? session.hostedIntent : null,
                     ["following_sender"] = following,
@@ -825,7 +826,7 @@ public partial class NativeAgent : ModSystem
                 InstructionText("Teleported to you. Following.", "已传送到你身边，正在跟随。"),
                 () => StartRendezvous(player, text, true, planner, replace), CanPlanNext: true, KeepPlanning: true);
         }
-        yield return new("approach_player", "Walk to the sender's current location, without teleporting or continuing to follow after arrival.",
+        yield return new("approach_player", "Walk to meet the sender and stop on arrival. Only for a rendezvous, not a challenge, pursuit or attack.",
             "I'm coming to you.", () => StartInstructionMovement(player, text, follow: false, planner, replace), CanPlanNext: true);
         yield return new("follow_player", "玩家带路，让 Bot 跟着走或同行。The human leads and wants this bot to follow, without teleporting.",
             "I'm following you.", () => StartInstructionMovement(player, text, follow: true, planner, replace),
@@ -1233,13 +1234,15 @@ public partial class NativeAgent : ModSystem
             };
             if (!race.GoalOpening)
             {
+                if (facts["sender_is_pvp_opponent"]?.GetValue<bool>() == true)
+                    questions["reaction"]["instructions"] += " The sender is an opposing PvP player. A challenge to fight requires the agent to initiate combat. Walking toward the speaker does not fulfill it.";
                 var compatible = new JsonObject { ["other"] = "No matching immediate request, unclear roles, or additional requirements that prevent this action." };
                 foreach (string key in new[] { "resume", "teleport_while_following", "continue_follow", "follow_player", "approach_player", "update_collection", "give_to_sender", "keep_supplies", "assist_mining", "follow_only" })
                     if (choices[key] is { } option) compatible[key] = option.DeepClone();
                 if (compatible.Count > 1) questions["continuity"] = new JsonObject
                 {
                     ["type"] = "choice",
-                    ["instructions"] = "What coordination does the sender request now? Resolve references to previous work using paused_instruction. When paused, a request to continue the same activity means resume even if the player does not repeat the task. Resolve who leads and who follows. If the human leads and asks the bot to stay with them, following applies even if already nearby. Exclude negations, hypotheticals and future plans. Do not infer a request from an invitation alone.",
+                    ["instructions"] = "What cooperative action does the sender request now? Choose other for competitive challenges or combat. Resolve references to previous work using paused_instruction. When paused, a request to continue the same activity means resume even if the player does not repeat the task. Resolve who leads and who follows. If the human leads and asks the bot to stay with them, following applies even if already nearby. Exclude negations, hypotheticals and future plans. Do not infer a request from an invitation alone.",
                     ["criteria"] = compatible
                 };
             }
