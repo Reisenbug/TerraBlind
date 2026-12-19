@@ -162,16 +162,20 @@ def main():
                     process.kill()
                     process.wait(timeout=5)
     report = root / "agent-engine-result.json"
+    if not report.exists():
+        raise RuntimeError(f"Engine stopped before reporting: exit={process.returncode}; inspect {root}/client.log")
+    result = json.loads(report.read_text())
+    if not result["ok"]:
+        reason = str(result.get("detail", "check failed")).partition("\n")[0]
+        raise RuntimeError(f"{reason}; inspect {root}/client.log")
     if args.control:
         live = os.environ.get("TB_COMPANION_TRIP") == "1" or "TB_VIDEO_SHOTS" in os.environ
         check = "companion=live" if live else "model_calls=0"
-        if not report.exists() or not json.loads(report.read_text())["ok"] or f"CONTROL_TAKEOVER_COMPLETE native_engine=true {check}" not in (root / "client.log").read_text():
-            raise RuntimeError(f"Control trial failed: exit={process.returncode}; inspect {root}/client.log")
+        if f"CONTROL_TAKEOVER_COMPLETE native_engine=true {check}" not in (root / "client.log").read_text():
+            raise RuntimeError(f"Missing control completion marker; inspect {root}/client.log")
         print("CONTROL_TRIAL_PASS", root, flush=True)
         return
-    if not report.exists() or not json.loads(report.read_text())["ok"]:
-        raise RuntimeError(f"Engine checks failed: exit={process.returncode}; inspect {root}/client.log and result JSON")
-    print(json.loads(report.read_text())["detail"], flush=True)
+    print(result["detail"], flush=True)
 
 
 if __name__ == "__main__":
