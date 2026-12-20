@@ -32,6 +32,7 @@ sealed class HostedInstructionDecisionFixture : HttpMessageHandler
     public TaskCompletionSource<string> Choice { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource Planner { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public bool HoldPlanner { get; init; }
+    public string TaskEffect { get; init; } = "keep";
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellation)
     {
@@ -52,10 +53,17 @@ sealed class HostedInstructionDecisionFixture : HttpMessageHandler
         string choice = await Choice.Task.WaitAsync(cancellation);
         var answer = new JsonObject { ["type"] = "choice", ["choice"] = choice };
         if (openAi) answer["name"] = "reaction";
+        JsonNode answers = openAi ? new JsonArray(answer) : new JsonObject { ["reaction"] = answer };
+        if (openAi ? questions.AsArray().Any(q => q?["name"]?.ToString() == "task_effect") : questions?["task_effect"] != null)
+        {
+            var effect = new JsonObject { ["type"] = "choice", ["choice"] = TaskEffect };
+            if (openAi) { effect["name"] = "task_effect"; answers.AsArray().Add(effect); }
+            else answers["task_effect"] = effect;
+        }
         return new HttpResponseMessage(HttpStatusCode.OK)
         {
             Content = new StringContent(new JsonObject
-            { ["answers"] = openAi ? new JsonArray(answer) : new JsonObject { ["reaction"] = answer } }.ToJsonString())
+            { ["answers"] = answers }.ToJsonString())
         };
     }
 }
@@ -5576,7 +5584,7 @@ public sealed class ControlTrial : ModSystem
             return;
         }
 
-        var decision = new HostedInstructionDecisionFixture();
+        var decision = new HostedInstructionDecisionFixture { TaskEffect = "replace" };
         using var fakeDecisionClient = new HttpClient(decision);
         const System.Reflection.BindingFlags hidden = System.Reflection.BindingFlags.NonPublic;
         const string replacementText = "现在立刻停下手上的事，给自己补血，再往丛林去。目的地标记是 UndergroundJungleNorthEntranceNearAbandonedMinecartTrack。";

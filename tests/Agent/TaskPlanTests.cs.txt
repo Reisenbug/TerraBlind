@@ -110,6 +110,14 @@ static class TaskPlanTests
 
     static void VerifyChatContinuation()
     {
+        Check(NativeAgent.TaskEffectAllows("teleport_to_player", "keep")
+            && NativeAgent.TaskEffectAllows("heal_while_working", "keep")
+            && !NativeAgent.TaskEffectAllows("replace_with_approach_player", "keep")
+            && !NativeAgent.TaskEffectAllows("replace_work", null)
+            && !NativeAgent.TaskEffectAllows("stop_then_agent", "keep")
+            && NativeAgent.TaskEffectAllows("replace_with_quick_heal_then_agent", "replace")
+            && NativeAgent.TaskEffectAllows("stop", "stop"), "temporary requests must not replace ongoing work");
+        Check(NativeAgent.DecisionReceipt("Arrived", 475) == "Decision · 475 ms · Arrived", "decision attribution lost");
         Check(NativeAgent.UnresolvedAction("run_script", """{"ok":true,"value":{"ok":false,"outcome":"no_stand_in_survey"}}""")
             ?["outcome"]?.ToString() == "no_stand_in_survey", "outer success hid an unresolved action");
         Check(NativeAgent.UnresolvedAction("run_script", """{"ok":true,"value":{"status":"yield"}}""") != null,

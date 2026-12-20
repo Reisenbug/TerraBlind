@@ -30,7 +30,7 @@ public partial class NativeAgent : ModSystem
     internal sealed record InstructionDecision(string Choice, string Message, long At);
     InstructionDecision lastInstructionDecision;
     sealed record InstructionAction(string Name, string Description, string Receipt, Func<JsonObject> Apply,
-        bool CanPlanNext = false, bool KeepPlanning = false);
+        bool CanPlanNext = false, bool KeepPlanning = false, bool CanOverlay = false);
     readonly ConcurrentDictionary<Player, NativeAgent> hostedSessions = new();
     internal sealed record Offer(int Slot, int Type, int Prefix, int Stack, string Label, Item Source, bool EqualShare = false);
     sealed record Delivery(Player Recipient, Offer Gift, int Quantity, string Follow);
@@ -67,7 +67,8 @@ public partial class NativeAgent : ModSystem
         public Offer[] Offers;
         public Offer Selected;
         public int Quantity;
-        public string Permission, MessageKind;
+        public string Permission, MessageKind, TaskEffect;
+        public long? DecisionMs;
         public Action Ready;
 
         public InstructionRace(bool parallel, string bufferedFollowup)
@@ -688,6 +689,17 @@ public partial class NativeAgent : ModSystem
 
     static string InstructionText(string en, string zh) => Language.ActiveCulture.Name == "zh-Hans" ? zh : en;
 
+    internal static string DecisionReceipt(string message, long? elapsed = null)
+        => elapsed.HasValue ? $"Decision · {elapsed} ms · {message}" : $"Decision · {message}";
+
+    internal static bool TaskEffectAllows(string choice, string effect)
+    {
+        if (choice == "stop") return effect == "stop";
+        if (choice is "replace_work" or "stop_then_agent" || choice?.StartsWith("replace_with_", StringComparison.Ordinal) == true)
+            return effect == "replace";
+        return true;
+    }
+
     void QueuePlayerFollowup(string text)
     {
         lock (_policyMessages)
@@ -824,13 +836,12 @@ public partial class NativeAgent : ModSystem
         }
         foreach (var action in AvailableGameInstructionActions(player, text, planner, replace))
         {
-            if (!replace) { yield return action; continue; }
-            if (action.Name is "teleport_to_player" or "teleport_and_follow" && IsFollowing(player))
+            if (!replace || action.CanOverlay) { yield return action; continue; }
+            if (action.Name == "teleport_and_follow" && IsFollowing(player))
             {
-                if (action.Name == "teleport_and_follow")
-                    yield return new("teleport_while_following",
-                        "Teleport to the sender now and keep the existing follow. Use for an explicit teleport request unless told to stop following.",
-                        action.Receipt, () => AgentTools.JoinTeammate() ? new JsonObject { ["arrived"] = true } : null);
+                yield return new("teleport_while_following",
+                    "Teleport to the sender and explicitly continue following them.",
+                    action.Receipt, () => StartRendezvous(player, text, false, planner, false));
                 continue;
             }
             if (action.Name is "quick_heal" or "quick_mana" && CanRecoverWhileWorking(player))
@@ -902,9 +913,10 @@ public partial class NativeAgent : ModSystem
                 CanPlanNext: true);
         if (AgentTools.CanJoinTeammate(player))
         {
-            yield return new("teleport_to_player", "Only if the player explicitly asks the bot to teleport to the human now, once. Not walking, following, or teleporting the human.",
-                InstructionText("Teleported to you.", "已传送到你身边。"),
-                () => StartRendezvous(player, text, false, planner, replace), CanPlanNext: true);
+            yield return new("teleport_to_player", "Teleport this bot to the human once on explicit request. Keep current work including follow. This never abandons a task.",
+                replace ? InstructionText("Teleported to you. Current task retained.", "已传送到你身边，原任务保留。")
+                    : InstructionText("Teleported to you.", "已传送到你身边。"),
+                () => StartRendezvous(player, text, false, planner, false), CanPlanNext: true, CanOverlay: true);
             yield return new("teleport_and_follow", "The player explicitly requests both teleporting the bot to the human now and continuing to follow them.",
                 InstructionText("Teleported to you. Following.", "已传送到你身边，正在跟随。"),
                 () => StartRendezvous(player, text, true, planner, replace), CanPlanNext: true, KeepPlanning: true);
@@ -923,9 +935,10 @@ public partial class NativeAgent : ModSystem
         })
         {
             if (inside) continue;
+            var destination = Language.GetTextValue("Mods.TerraBlind.AgentPanel.InstructionDecision.Biomes." + biome);
             yield return new("travel_to_" + biome, $"Start travelling towards a surface entrance of the {biome}. "
                 + "Choose it if this destination is explicitly named and travelling there advances the request immediately.",
-                null, () => StartInstructionAction(player, text, "run_script", () => new JsonObject
+                InstructionText($"Heading to the {destination}.", $"正在前往{destination}。"), () => StartInstructionAction(player, text, "run_script", () => new JsonObject
                 {
                     ["code"] = $"const p = tool('find_biome', {{name:'{biome}'}}); "
                         + "if (!p.found) return p; return tool('nav_to', {x:p.x,y:p.y,mode:'travel'});"
@@ -1181,7 +1194,7 @@ public partial class NativeAgent : ModSystem
         bool sent = drop != null;
         DiagLog.Write($"[teammate-handoff] actor={bot.whoAmI} recipient={human.whoAmI} type={gift.Type} count={count} before={before} after={gift.Source.stack} sent={sent} slot={gift.Slot}->{slot}");
         if (sent) tossed = new GiftFlight(drop, human);
-        else AgentPanel.Record(bot.whoAmI, false, InstructionText("I couldn't toss it. Check our distance and bags.", "没能扔给你，请检查距离和背包。"));
+        else AgentPanel.Record(bot.whoAmI, false, DecisionReceipt(InstructionText("I couldn't toss it. Check our distance and bags.", "没能扔给你，请检查距离和背包。")));
     }
 
     internal sealed class GiftFlight
@@ -1317,6 +1330,18 @@ public partial class NativeAgent : ModSystem
             };
             if (!race.GoalOpening)
             {
+                if (choices.ContainsKey("replace_work") || choices.ContainsKey("stop"))
+                    questions["task_effect"] = new JsonObject
+                    {
+                        ["type"] = "choice",
+                        ["instructions"] = "Judge the fate of existing work independently from the immediate action. A request to do something now does not by itself cancel the earlier goal.",
+                        ["criteria"] = new JsonObject
+                        {
+                            ["keep"] = "Default. Temporary errand, rendezvous, supplies, recovery, adjustment, compatible request or ambiguity. Keep the original goal.",
+                            ["replace"] = "The human clearly wants to abandon the old objective in favor of a new one.",
+                            ["stop"] = "Explicitly stop the work without starting another objective."
+                        }
+                    };
                 questions["message_kind"] = new JsonObject
                 {
                     ["type"] = "choice",
@@ -1404,6 +1429,7 @@ public partial class NativeAgent : ModSystem
             var result = await reaction;
             race.Permission = result["answers"]?["travel_permission"]?["choice"]?.ToString();
             race.MessageKind = result["answers"]?["message_kind"]?["choice"]?.ToString();
+            race.TaskEffect = result["answers"]?["task_effect"]?["choice"]?.ToString();
             choice = result["answers"]?["reaction"]?["choice"]?.ToString();
             static bool Supplies(string action) => action is "give_to_sender" or "update_collection" or "keep_supplies";
             if (result["answers"]?["continuity"]?["choice"]?.ToString() is { } compatibleChoice
@@ -1475,6 +1501,7 @@ public partial class NativeAgent : ModSystem
                 if (race.MessageKind == "project" && choice != null && !choice.EndsWith("_then_agent", StringComparison.Ordinal)
                     && choice != "replace_work")
                     choice = choices.ContainsKey(choice + "_then_agent") ? choice + "_then_agent" : "agent";
+                if (!TaskEffectAllows(choice, race.TaskEffect)) choice = "agent";
                 if (!race.Parallel && (race.MessageKind is "chat" or "advice"))
                 {
                     delivery ??= race.PriorDelivery;
@@ -1482,8 +1509,7 @@ public partial class NativeAgent : ModSystem
                     if (races.Count == 0) host.instructionDecisions.Remove(player);
                     return;
                 }
-                if (walkOnly && choice is "teleport_to_player" or "teleport_and_follow" or "teleport_while_following"
-                    or "teleport_to_player_then_agent" or "teleport_and_follow_then_agent") choice = "agent";
+                if (walkOnly && choice?.Contains("teleport", StringComparison.Ordinal) == true) choice = "agent";
                 if (races.Count == 0) host.instructionDecisions.Remove(player);
                 else if (choice != "report_status") host.CancelInstructionRace(player, preserveFollowup: true, replacement: race);
                 HostedBot.RunAsActor(player, () => ApplyInstructionChoice(player, text, choices, race, choice, elapsed));
@@ -1497,7 +1523,10 @@ public partial class NativeAgent : ModSystem
     void ApplyInstructionChoice(Player player, string text, JsonObject choices, InstructionRace race, string choice, long elapsed, bool released = false)
     {
         if (elapsed >= 0)
+        {
+            race.DecisionMs = elapsed;
             DiagLog.Write($"[agent-instruction-decision] actor={player.whoAmI} choice={choice ?? "agent"} elapsed_ms={elapsed} offered={string.Join(",", choices.Select(pair => pair.Key))}");
+        }
         const string thenAgent = "_then_agent";
         bool needsPlan = choice?.EndsWith(thenAgent, StringComparison.Ordinal) == true;
         string name = needsPlan ? choice[..^thenAgent.Length] : choice;
@@ -1525,7 +1554,7 @@ public partial class NativeAgent : ModSystem
                 if (race.ReportWhileRevising)
                 {
                     var statusText = AgentPanel.DescribeStatus(player, HostedStatus(player));
-                    AgentPanel.Record(player.whoAmI, false, statusText);
+                    AgentPanel.Record(player.whoAmI, false, DecisionReceipt(statusText, race.DecisionMs));
                     DiagLog.Write($"[teammate-handoff] reported_status actor={player.whoAmI}");
                 }
                 var gift = race.Selected;
@@ -1534,7 +1563,7 @@ public partial class NativeAgent : ModSystem
                 if (delivery != null)
                 {
                     DiagLog.Write($"[teammate-handoff] pending actor={player.whoAmI} count={race.Quantity} gap={Microsoft.Xna.Framework.Vector2.Distance(player.Center, race.Recipient.Center)}");
-                    AgentPanel.Record(player.whoAmI, false, InstructionText($"I'll give you {gift.Label} × {race.Quantity} when I catch up.", $"等我跟上就给你 {gift.Label} × {race.Quantity}。"));
+                    AgentPanel.Record(player.whoAmI, false, DecisionReceipt(InstructionText($"I'll give you {gift.Label} × {race.Quantity} when I catch up.", $"等我跟上就给你 {gift.Label} × {race.Quantity}。"), race.DecisionMs));
                 }
                 return;
             }
@@ -1551,14 +1580,14 @@ public partial class NativeAgent : ModSystem
             else if (choice != null && race.Approaches.TryGetValue(choice, out var approach)
                 && CanStartInstructionMovement(player, planning: true)
                 && Main.chest.Contains(approach.chest) && AgentTools.PassingChestEligible(approach.chest))
-                action = new(name, "", null, () => StartInstructionAction(player, text, "nav_to", () => new JsonObject
+                action = new(name, "", InstructionText("Approaching a nearby chest.", "正在靠近附近的宝箱。"), () => StartInstructionAction(player, text, "nav_to", () => new JsonObject
                 {
                     ["x"] = approach.x, ["y"] = approach.y,
                     ["mode"] = "stand", ["open_only"] = true, ["avoid_pressure_plates"] = true
                 }, race.Planner, replace: false));
             else if (choice == "explore_local_descent_then_agent" && race.Descent is { } target
                 && CanStartInstructionMovement(player, planning: true))
-                action = new(name, "", null, () => StartInstructionAction(player, text, "nav_to", () => new JsonObject
+                action = new(name, "", InstructionText("Heading for a way underground.", "正在前往地下入口。"), () => StartInstructionAction(player, text, "nav_to", () => new JsonObject
                 {
                     ["x"] = target["x"].DeepClone(), ["y"] = target["y"].DeepClone(),
                     ["mode"] = "stand", ["open_only"] = true, ["avoid_pressure_plates"] = true
@@ -1604,8 +1633,16 @@ public partial class NativeAgent : ModSystem
         }
         if ((name == "replace_work" || name.StartsWith("replace_with_", StringComparison.Ordinal)) && receipt["error"] == null)
             lastInstructionDecision = new InstructionDecision(name, text, System.Diagnostics.Stopwatch.GetTimestamp());
-        if (name is not ("replace_work" or "continue_follow" or "assist_mining" or "follow_only"))
-            AgentPanel.Record(player.whoAmI, false, action.Receipt ?? receipt["status"]?.ToString());
+        string feedback = receipt["error"] != null ? InstructionText("Action could not start.", "动作未能启动。") : name switch
+        {
+            "replace_work" => InstructionText("Switched tasks.", "已切换任务。"),
+            "continue_follow" => InstructionText("Continuing to follow.", "继续跟随。"),
+            "assist_mining" => InstructionText("Mining assistance on.", "已开启协助挖掘。"),
+            "follow_only" => InstructionText("Following without mining.", "只跟随，不帮挖。"),
+            _ => action.Receipt ?? receipt["status"]?.ToString()
+        };
+        if (!string.IsNullOrWhiteSpace(feedback))
+            AgentChat.Say(DecisionReceipt(feedback, race.DecisionMs), attention: receipt["arrived"]?.GetValue<bool>() == true);
         if (needsPlan && (!race.Parallel || race.Planner.HasValue))
         {
             if (race.Planner.HasValue)
@@ -1616,7 +1653,9 @@ public partial class NativeAgent : ModSystem
                     openingContinuation = (race, handle.ToString(), text);
                 return;
             }
-            PlanAfterFirstAction(text, name, receipt);
+            if (action.CanOverlay && (HasLiveInstruction || AgentTools.Actions.HasPrimaryControl))
+                DispatchInstruction(player, text + "\nDecision first action: " + receipt.ToJsonString() + ". Continue the existing objective without repeating that action.");
+            else PlanAfterFirstAction(text, name, receipt);
         }
     }
 
@@ -1668,8 +1707,8 @@ public partial class NativeAgent : ModSystem
     JsonObject StartRendezvous(Player player, string text, bool follow, CancellationToken? planner, bool replace)
     {
         if (!AgentTools.JoinTeammate()) return null;
+        AgentTools.InvalidateScene();
         if (follow) return StartInstructionMovement(player, text, true, planner, replace);
-        if (replace) Cancel();
         return new JsonObject { ["arrived"] = true };
     }
 
@@ -1860,6 +1899,14 @@ public partial class NativeAgent : ModSystem
             && (AgentTools.TaskPolicyKeepsAlive || HostedBot.IsActor && !text.TrimStart().StartsWith("/", StringComparison.Ordinal)))
         {
             self.QueuePlayerFollowup(text);
+            return;
+        }
+        if (!replace && HostedBot.IsActor && self._cancel is { IsCancellationRequested: false }
+            && AgentTools.Actions.PrimaryHandle is string handle && self.hostedIntent != null)
+        {
+            self._pending = self._instructionHandoff = self.hostedIntent + "\nCurrent action handle: " + handle
+                + "\nPlayer follow-up: " + text + "\nPreserve the objective. If inputs conflict, pause the action, handle the request and resume it.";
+            Status = "queued";
             return;
         }
         CancelCurrent();
@@ -2787,9 +2834,9 @@ public partial class NativeAgent : ModSystem
             if (tossed is { } flight && flight.Finished())
             {
                 tossed = null;
-                AgentPanel.Record(player.whoAmI, false, flight.Received == flight.Count
+                AgentPanel.Record(player.whoAmI, false, DecisionReceipt(flight.Received == flight.Count
                     ? InstructionText($"You picked up {flight.Label} × {flight.Count}.", $"你捡到了 {flight.Label} × {flight.Count}。")
-                    : InstructionText($"I tossed {flight.Label}. Confirmed {flight.Received}/{flight.Count} picked up.", $"我扔出了 {flight.Label}，确认你捡到 {flight.Received}/{flight.Count}。"));
+                    : InstructionText($"I tossed {flight.Label}. Confirmed {flight.Received}/{flight.Count} picked up.", $"我扔出了 {flight.Label}，确认你捡到 {flight.Received}/{flight.Count}。")));
             }
             if (delivery != null && tossed == null) AdvanceDelivery(player);
             if (!Manual.On && !PvpDuel.Active && !player.dead) _parallel.Poll(CancellationToken.None);

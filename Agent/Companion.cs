@@ -176,7 +176,15 @@ public partial class NativeAgent
             string choice = answer["answers"]?["travel"]?["choice"]?.ToString();
             if (choice == null) AgentPanel.Record(bot.whoAmI, false, InstructionText("Decision unavailable. I'll catch up on foot.", "即时决策不可用，我会走过来。"));
             bool joined = choice == "join" && HostedBot.JoinHuman(human);
-            if (joined) AgentPanel.Record(bot.whoAmI, false, InstructionText("Teleported to you.", "已传送到你身边。"));
+            if (joined)
+            {
+                AgentTools.InvalidateScene();
+                AgentChat.Say(DecisionReceipt(gift != null
+                    ? InstructionText("Teleported to you for delivery.", "为交付物品，已传送到你身边。")
+                    : InstructionText("Teleported back to you after respawning.", "复活后已传送回你身边。")), attention: true);
+            }
+            else if (choice != null)
+                AgentPanel.Record(bot.whoAmI, false, DecisionReceipt(InstructionText("Catching up on foot.", "正在步行追上你。")));
             return new JsonObject { ["travel"] = joined ? "teleported" : "walking" };
         }, _cancel.Token);
     }
