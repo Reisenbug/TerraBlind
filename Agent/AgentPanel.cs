@@ -230,14 +230,17 @@ public sealed class AgentPanel : ModSystem
         static readonly Color Ink = new(17, 25, 43, 250);
         static readonly Color Frame = new(84, 111, 156);
         static readonly Color Accent = new(79, 168, 155);
-        int PanelWidth = 378, PanelHeight = 466;
+        int fullWidth = 378, fullHeight = 466;
+        bool compact;
+        int PanelWidth => compact ? 320 : fullWidth;
+        int PanelHeight => compact ? 214 : fullHeight;
         int ChatBottom => PanelHeight - 65;
         int ChatWidth => PanelWidth - 60;
         UIElement body, handle, grip, upperGrip;
         Vector2? resizeCorner;
         static string hoverText;
         BotPortrait portrait;
-        UITextPanel<string> sendButton, settingsButton, closeButton;
+        UITextPanel<string> sendButton, settingsButton, compactButton, closeButton;
         Vector2? resizeOffset, toggleOffset, toggleStart;
         bool toggleMoved;
         static string L(string key) => Language.GetTextValue("Mods.TerraBlind.AgentPanel." + key);
@@ -330,6 +333,7 @@ public sealed class AgentPanel : ModSystem
             handle.Append(headline);
             previous = Button(body, "‹", 264, 0, 27, () => Cycle(-1));
             next = Button(body, "›", 295, 0, 27, () => Cycle(1));
+            compactButton = Button(body, "-", 0, 0, 27, ToggleCompact);
             closeButton = Button(body, "×", 326, 0, 27, Close);
             healthBar = new HealthBar { IgnoresMouseInteraction = true };
             healthText = new PanelText(.72f) { TextColor = new Color(180, 210, 222), IgnoresMouseInteraction = true };
@@ -439,13 +443,31 @@ public sealed class AgentPanel : ModSystem
 
         void StartMove(UIMouseEvent evt, UIElement _) => dragOffset = evt.MousePosition - window.GetDimensions().Position();
 
+        void ToggleCompact()
+        {
+            CloseRemoval();
+            var box = window.GetDimensions();
+            var bounds = GetInnerDimensions();
+            compact = !compact;
+            compactButton.SetText(compact ? "+" : "-");
+            var position = box.Position();
+            if (box.Center().X > bounds.Center().X) position.X += box.Width - PanelWidth;
+            if (box.Center().Y > bounds.Center().Y) position.Y += box.Height - PanelHeight;
+            windowPosition = position;
+            if (compact) { grip.Remove(); upperGrip.Remove(); }
+            else { window.Append(grip); window.Append(upperGrip); }
+            Reflow();
+        }
+
         void Reflow()
         {
             int w = PanelWidth - 25;
-            Place(handle, 78, 0, w - 171, 27);
-            Place(headline, 0, 3, w - 171, 21);
-            Place(previous, w - 89, 0, 27, 27);
-            Place(next, w - 58, 0, 27, 27);
+            int start = compact ? 0 : 78;
+            Place(handle, start, 0, w - start - 124, 27);
+            Place(headline, 0, 3, w - start - 124, 21);
+            Place(previous, w - 120, 0, 27, 27);
+            Place(next, w - 89, 0, 27, 27);
+            Place(compactButton, w - 58, 0, 27, 27);
             Place(closeButton, w - 27, 0, 27, 27);
             Place(healthBar, 78, 39, w - 201, 9);
             Place(healthText, w - 116, 33, 116, 20);
@@ -531,8 +553,8 @@ public sealed class AgentPanel : ModSystem
                 if (resizeCorner is Vector2 corner) windowPosition = corner - new Vector2(width, height);
                 if (width != PanelWidth || height != PanelHeight)
                 {
-                    PanelWidth = width;
-                    PanelHeight = height;
+                    fullWidth = width;
+                    fullHeight = height;
                     Reflow();
                 }
             }
@@ -1106,8 +1128,11 @@ public sealed class AgentPanel : ModSystem
             healthText.SetText(player != null ? $"{player.statLife} / {player.statLifeMax2} HP" : bot == null ? ""
                 : bot.Owner < 0 ? T("Unbound", "未绑定")
                 : bot.Owner == Main.myPlayer ? T("Bound to you", "已绑定给你") : T("Bound", "已绑定"));
-            SetVisible(healthBar, player != null);
-            SetVisible(healthText, player != null || bot != null);
+            SetVisible(portrait, !compact);
+            SetVisible(settingsButton, !compact);
+            SetVisible(detailsButton, !compact);
+            SetVisible(healthBar, !compact && player != null);
+            SetVisible(healthText, !compact && (player != null || bot != null));
             binding.SetText(Multiplayer ? bot?.Owner == Main.myPlayer ? T("Unbind", "解绑") : T("Bind", "绑定")
                 : T("Stop", "停止"));
             view.SetText(Multiplayer ? T("Refresh", "刷新") : HostedBot.ViewedPlayer == hosted ? T("My View", "我的视角") : T("Camera", "看 Bot"));
@@ -1115,13 +1140,14 @@ public sealed class AgentPanel : ModSystem
             bool multiple = Multiplayer || HostedBot.Players.Skip(1).Any();
             SetVisible(previous, multiple);
             SetVisible(next, multiple);
-            SetVisible(binding, Multiplayer || hosted != null);
-            SetVisible(view, Multiplayer || hosted != null);
-            SetVisible(add, !Multiplayer);
-            SetVisible(teleport, hosted != null && !HostedBot.Piloting);
-            SetVisible(pilot, hosted != null);
-            SetVisible(remove, hosted != null);
+            SetVisible(binding, !compact && (Multiplayer || hosted != null));
+            SetVisible(view, !compact && (Multiplayer || hosted != null));
+            SetVisible(add, !compact && !Multiplayer);
+            SetVisible(teleport, !compact && hosted != null && !HostedBot.Piloting);
+            SetVisible(pilot, !compact && hosted != null);
+            SetVisible(remove, !compact && hosted != null);
             UpdateActivity(hosted, bot, time.TotalGameTime.TotalMilliseconds);
+            if (compactButton.IsMouseHovering) Hint(L(compact ? "ExpandPanel" : "CompactPanel"));
             if (detailsButton.IsMouseHovering) Hint(L("DetailsHelp"));
             if (settingsButton.IsMouseHovering) Hint(L("SettingsHelp"));
             if (handle.IsMouseHovering && headline.Text == headline.FullText) Hint(L("Move"));
@@ -1332,6 +1358,7 @@ public sealed class AgentPanel : ModSystem
 
         void LayoutSummary(bool hasTask, bool hasDecision, bool hasBasis, bool hasInventory, bool hasPauseControl)
         {
+            if (compact) hasTask = hasDecision = hasBasis = hasInventory = false;
             var layout = (hasTask, hasDecision, hasBasis, hasInventory, hasPauseControl);
             if (summaryLayout == layout) return;
             summaryLayout = layout;
@@ -1339,7 +1366,7 @@ public sealed class AgentPanel : ModSystem
             SetVisible(decisionText, hasDecision);
             SetVisible(decisionBasis, hasBasis);
             SetVisible(inventoryText, hasInventory);
-            int y = 141 + (hasTask ? 21 : 0);
+            int y = compact ? 34 : 141 + (hasTask ? 21 : 0);
             status.Top.Set(y, 0);
             status.Width.Set(PanelWidth - (hasPauseControl ? 123 : 29), 0);
             pauseResume.Top.Set(y - 1, 0);

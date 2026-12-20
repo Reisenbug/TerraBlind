@@ -1,4 +1,6 @@
 More: Details
+CompactPanel: Switch to compact chat.
+ExpandPanel: Show all bot controls.
 DuelPaused: The duel will resume when both players are back.
 DuelWaiting: Waiting for respawn
 DuelResumed: Both players are back. The duel is on!
