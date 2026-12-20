@@ -866,6 +866,8 @@ public sealed class ControlTrial : ModSystem
                 PathVisSystem.Enabled = PathVisSystem.ShowPlanner = true;
                 Main.musicVolume = 0;
                 Main.LocalPlayer.name = "youmu";
+                if (Environment.GetEnvironmentVariable("TB_VIDEO_LANGUAGE") is string culture)
+                    Terraria.Localization.LanguageManager.Instance.SetLanguage(culture);
                 Main.LocalPlayer.inventory[0]=new Item(ItemID.CopperShortsword);
                 Main.LocalPlayer.inventory[1]=new Item(ItemID.CopperPickaxe);
                 Main.LocalPlayer.inventory[2]=new Item(ItemID.CopperAxe);
@@ -6111,8 +6113,29 @@ public sealed class ControlTrial : ModSystem
             await Press("settingsPage",1);
             if (orders.ContainsKey("03"))
             {
+                await Press("compactButton");
+                await OnMain(() =>
+                {
+                    var ui = typeof(AgentPanel).GetField("state",fields).GetValue(ModContent.GetInstance<AgentPanel>());
+                    var window = (Terraria.UI.UIElement)ui.GetType().GetField("window",fields).GetValue(ui);
+                    var box=window.GetDimensions();
+                    Console.WriteLine($"SHOT_COMPACT {box.X},{box.Y} {box.Width}x{box.Height}");
+                    Check(box.Width==320 && box.Height==214 && !window.ContainsPoint(new Vector2(box.X+10,box.Y-5)),
+                        "compact panel still covers the play area");
+                    return true;
+                });
                 await Send("03");
                 await WaitFor("03",Answered,40);
+                await Fill("draft","Myon 一起走");
+                await Press("compactButton");
+                await OnMain(() =>
+                {
+                    var ui = typeof(AgentPanel).GetField("state",fields).GetValue(ModContent.GetInstance<AgentPanel>());
+                    var field = ui.GetType().GetField("draft",fields).GetValue(ui);
+                    Check(field.GetType().GetProperty("Text",fields | System.Reflection.BindingFlags.Public).GetValue(field)?.ToString()=="Myon 一起走",
+                        "draft lost after expanding chat");
+                    return true;
+                });
                 var start = bot.Center.X;
                 await Send("04");
                 await Press("view");
