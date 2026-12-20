@@ -231,7 +231,7 @@ public sealed class AgentPanel : ModSystem
         static readonly Color Frame = new(84, 111, 156);
         static readonly Color Accent = new(79, 168, 155);
         int fullWidth = 378, fullHeight = 466;
-        bool compact;
+        bool compact, choseSize;
         int PanelWidth => compact ? 320 : fullWidth;
         int PanelHeight => compact ? 214 : fullHeight;
         int ChatBottom => PanelHeight - 65;
@@ -268,7 +268,7 @@ public sealed class AgentPanel : ModSystem
         double refreshActivityAt, highlightUntil;
         string lastActivity, lastDecision, compactLabel, inventoryDetail = "", fullActivity = "", fullReason = "";
         bool detailsOpen;
-        int opacity = 100;
+        int opacity = 55;
         Bot Current => bots.FirstOrDefault(bot => bot.Id == selected && Main.player[bot.Id].active && Main.player[bot.Id].name == bot.Name);
         Player CurrentHosted => HostedBot.GetPlayer(selected) ?? HostedBot.Player;
         static DraftTarget Recipient(Bot bot, Player hosted) => Multiplayer
@@ -316,7 +316,7 @@ public sealed class AgentPanel : ModSystem
                 toggleMoved = false;
                 toggleOffset = evt.MousePosition - toggle.GetDimensions().Position();
             };
-            window = new UIPanel { BackgroundColor = Ink, BorderColor = Frame };
+            window = new UIPanel { BackgroundColor = Ink * (opacity / 100f), BorderColor = Frame };
             Place(window, -12, -110, PanelWidth, PanelHeight);
             window.HAlign = window.VAlign = 1;
             body = new UIElement();
@@ -366,6 +366,7 @@ public sealed class AgentPanel : ModSystem
                     CloseRemoval();
                     selected = player.whoAmI;
                     notice = "";
+                    if (!choseSize) ToggleCompact();
                 }
                 else notice = T("Could not create a bot.", "无法创建 Bot。");
             });
@@ -383,7 +384,7 @@ public sealed class AgentPanel : ModSystem
             inventoryText = SummaryLine(214);
             inventoryText.IgnoresMouseInteraction = false;
             inventoryText.TextColor = new Color(180, 210, 222);
-            chatSurface = new UIPanel { BackgroundColor = new Color(10, 16, 31, 164), BorderColor = new Color(48, 64, 92) };
+            chatSurface = new UIPanel { BackgroundColor = new Color(10, 16, 31, 164) * (opacity / 100f), BorderColor = new Color(48, 64, 92) };
             chatSurface.SetPadding(8);
             Place(chatSurface, 0, 222, 353, 159);
             body.Append(chatSurface);
@@ -449,11 +450,13 @@ public sealed class AgentPanel : ModSystem
             var box = window.GetDimensions();
             var bounds = GetInnerDimensions();
             compact = !compact;
+            choseSize = true;
+            chatSurface.BackgroundColor = compact ? Color.Transparent : new Color(10, 16, 31, 164) * (opacity / 100f);
             compactButton.SetText(compact ? "+" : "-");
-            var position = box.Position();
+            var position = windowPosition ?? box.Position();
             if (box.Center().X > bounds.Center().X) position.X += box.Width - PanelWidth;
             if (box.Center().Y > bounds.Center().Y) position.Y += box.Height - PanelHeight;
-            windowPosition = position;
+            if (windowPosition.HasValue) windowPosition = position;
             if (compact) { grip.Remove(); upperGrip.Remove(); }
             else { window.Append(grip); window.Append(upperGrip); }
             Reflow();
@@ -520,8 +523,19 @@ public sealed class AgentPanel : ModSystem
             if (!Main.mouseLeft || !Main.hasFocus) dragOffset = toggleOffset = resizeOffset = null;
             var bounds = GetInnerDimensions();
             var size = new Vector2(bounds.Width, bounds.Height);
+            const int equipmentMargin = 290;
+            if (toggle.HAlign == 1)
+            {
+                float left = Main.playerInventory ? -equipmentMargin : -12;
+                if (toggle.Left.Pixels != left)
+                {
+                    toggle.Left.Set(left, 0);
+                    toggle.Recalculate();
+                }
+            }
             if (dragOffset != null || resizeOffset != null || toggleOffset != null
-                || Open && window.ContainsPoint(mouse) || toggle.ContainsPoint(mouse))
+                || Open && window.ContainsPoint(mouse) && (!compact || CompactControlAt(mouse))
+                || toggle.ContainsPoint(mouse))
                 Main.LocalPlayer.mouseInterface = true;
             if (toggleOffset != null && Vector2.DistanceSquared(mouse, toggleStart.Value) > 9)
                 toggleMoved = true;
@@ -558,15 +572,24 @@ public sealed class AgentPanel : ModSystem
                     Reflow();
                 }
             }
-            var desired = dragOffset is Vector2 offset ? mouse - offset : windowPosition ?? window.GetDimensions().Position();
+            var desired = dragOffset is Vector2 offset ? mouse - offset : windowPosition ?? size - new Vector2(PanelWidth + 12, PanelHeight + 110);
+            if (Main.playerInventory && dragOffset == null && resizeOffset == null)
+                desired.X = Math.Min(desired.X, size.X - equipmentMargin - PanelWidth);
             var position = Vector2.Clamp(desired, Vector2.Zero, Vector2.Max(Vector2.Zero, size - new Vector2(PanelWidth, PanelHeight)));
-            if (windowPosition == null && dragOffset == null && position == desired) return;
-            if (windowPosition == position && window.GetDimensions().Position() == position) return;
-            windowPosition = position;
+            if (dragOffset != null || resizeOffset != null) windowPosition = position;
+            if (window.GetDimensions().Position() == position) return;
             window.HAlign = window.VAlign = 0;
             window.Left.Set(position.X, 0);
             window.Top.Set(position.Y, 0);
             window.Recalculate();
+        }
+
+        bool CompactControlAt(Vector2 mouse)
+        {
+            foreach (var control in body.Children)
+                if (control != status && control != chatSurface && !control.IgnoresMouseInteraction && control.ContainsPoint(mouse))
+                    return true;
+            return chatScrollbar.ContainsPoint(mouse);
         }
 
         UIElement settingsPage;
@@ -978,6 +1001,7 @@ public sealed class AgentPanel : ModSystem
             if (Open) { Close(); return; }
             settingsButton.SetText(L("Settings"));
             Open = true; Append(window); Recalculate();
+            if (!choseSize && (Multiplayer || CurrentHosted != null)) ToggleCompact();
             shownVersion = -1; refreshActivityAt = 0;
             if (Multiplayer) Refresh();
         }
