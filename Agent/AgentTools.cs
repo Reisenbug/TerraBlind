@@ -4511,7 +4511,7 @@ public static partial class AgentTools
                 if (program != null)
                     result["program"] = new JsonObject { ["name"] = program["name"].DeepClone(), ["revision"] = program["revision"].DeepClone() };
                 if (Text(args, "task_node") != "") result["task_node"] = args["task_node"].DeepClone();
-                bool ordinaryPlan = !RequiresContinuousGoal && HostedAgentContext.Actor != null && Plan.Incomplete;
+                bool ordinaryPlan = HostedAgentContext.Actor != null && Plan.Incomplete && !NativeAgent.ExplicitGoal;
                 if (ordinaryPlan && string.IsNullOrEmpty(scriptOwner)) scriptOwner = Plan.CurrentNodeId;
                 if (ordinaryPlan && localRecovery == null && !Watches.HasScriptReviews
                     && result["value"] is JsonObject returned && ScriptProgress.Failed(returned)

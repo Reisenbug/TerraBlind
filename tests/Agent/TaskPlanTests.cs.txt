@@ -108,8 +108,35 @@ static class TaskPlanTests
         Console.WriteLine("PASS: a draft can publish its primary and verification before adding recovery");
     }
 
+    static void VerifyChatContinuation()
+    {
+        int materials = 1, product = 0;
+        int Measure(JsonObject condition) => condition["type"].GetValue<int>() == 1 ? materials : product;
+        var plan = new AgentTaskPlan();
+        plan.Create(Parse("""
+            {"goal":"make an item together","mode":"dag","steps":[
+              {"id":"gather","description":"collect ingredients","script":"return tool('gather',{});","conditions":[{"kind":"item","type":1,"count":2}]},
+              {"id":"craft","description":"craft item","depends_on":["gather"],"script":"return tool('craft_into_inventory',{});","conditions":[{"kind":"item","type":2,"count":1}]}
+            ]}
+            """), Measure);
+        NativeAgent.VerifyChatSteps(plan, Measure);
+        Check(plan.CurrentNodeId == "gather", "partial collection ended a chat task");
+        materials++;
+        NativeAgent.VerifyChatSteps(plan, Measure);
+        Check(plan.CurrentNodeId == "craft", "chat task did not advance after collecting materials");
+        var resumed = new AgentTaskPlan();
+        resumed.RestoreDag(plan.Snapshot(), Measure);
+        materials = 0;
+        product = 1;
+        NativeAgent.VerifyChatSteps(resumed, Measure);
+        Check(resumed.VerifyFinal(Measure)["verified"].GetValue<bool>(), "resumed chat task lost verified collection");
+        product = 0;
+        Check(!resumed.VerifyFinal(Measure)["verified"].GetValue<bool>(), "chat task trusted a stale item result");
+    }
+
     public static void Run()
     {
+        VerifyChatContinuation();
         VerifyDag();
         VerifyPreparation();
         VerifyDraftConditions();

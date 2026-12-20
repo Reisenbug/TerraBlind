@@ -78,12 +78,14 @@ public partial class NativeAgent : ModSystem
     Action afterInputRelease;
     (InstructionRace race, string handle, string objective)? openingContinuation;
     readonly Dictionary<string, Queue<HostedNote>> hostedInboxes = new();
-    sealed record SavedInstruction(string Text, bool Following = false, JsonNode InitialChest = null)
+    JsonObject pendingChatDag;
+    sealed record SavedInstruction(string Text, bool Following = false, JsonNode InitialChest = null, JsonObject Dag = null)
     {
-        public JsonNode Save() => Following ? new JsonObject { ["text"] = Text, ["following"] = true,
-            ["initial_chest"] = InitialChest?.DeepClone() } : JsonValue.Create(Text);
+        public JsonNode Save() => Following || Dag != null ? new JsonObject { ["text"] = Text, ["following"] = Following,
+            ["initial_chest"] = InitialChest?.DeepClone(), ["dag"] = Dag?.DeepClone() } : JsonValue.Create(Text);
         public static SavedInstruction Load(JsonNode task) => task is JsonObject
-            ? new(task["text"].ToString(), task["following"]?.GetValue<bool>() == true, task["initial_chest"]?.DeepClone()) : new(task.ToString());
+            ? new(task["text"].ToString(), task["following"]?.GetValue<bool>() == true, task["initial_chest"]?.DeepClone(),
+                task["dag"]?.DeepClone() as JsonObject) : new(task.ToString());
     }
     readonly Dictionary<string, Queue<SavedInstruction>> pausedHostedTasks = new();
     string hostedIntent;
@@ -138,7 +140,10 @@ public partial class NativeAgent : ModSystem
     internal static string InventoryDecisionIssue => Current?._inventoryDecisionIssue;
     internal static Task IdleReaction => Current?._idleReaction ?? Task.CompletedTask;
     internal static JsonObject GoalState => Current?._codex?.GoalState;
-    internal static bool ContinuousGoalActive => GoalState?["native"]?["status"]?.ToString() is string status
+    internal static bool ExplicitGoal => Current?._goalOptions != null;
+    internal static bool ContinuousGoalActive => Current is { _goalOptions: null, IsProcessing: true } && TaskActor != null
+        ? AgentTools.Plan.RequiresNodeExecution
+        : GoalState?["native"]?["status"]?.ToString() is string status
         ? status == "active"
         : Processing && Current?._goalOptions?["resume_previous"]?.GetValue<bool>() == true;
     DateTime _lastFeedback;
@@ -213,6 +218,12 @@ public partial class NativeAgent : ModSystem
               : 'Repair the failed action in the current goal using the observed game state.',evidence}};
         },{append:true});
         """;
+
+    internal static void VerifyChatSteps(AgentTaskPlan plan, Func<JsonObject, int> measure)
+    {
+        while (plan.Incomplete && plan.CurrentNodeId is string id)
+            if (plan.Advance(id, measure)["verified"]?.GetValue<bool>() != true) break;
+    }
 
     internal static JsonObject TakeScriptReviewRequest(bool managedGoal, CancellationToken token)
     {
@@ -379,6 +390,9 @@ public partial class NativeAgent : ModSystem
             || AgentTools.Actions.HasActive || PvpDuel.Active || status is "paused" or "needs_repair"))
             return null;
         if (_goalOptions != null && _pending == null && _codex != null) return new("/goal resume");
+        if (pendingChatDag != null) return new(hostedIntent, Dag: pendingChatDag);
+        if (_pending == null && AgentTools.Plan.RequiresNodeExecution)
+            return new(hostedIntent, Dag: AgentTools.Plan.Snapshot());
         return new(hostedIntent, _goalOptions == null && AgentTools.Actions.PersistentlyFollowing, followStartChest);
     }
 
@@ -450,11 +464,11 @@ public partial class NativeAgent : ModSystem
 
     bool SavePausedExploration() => SavePausedInstruction(ExploreCommand);
 
-    bool SavePausedInstruction(string instruction)
+    bool SavePausedInstruction(string instruction, JsonObject dag = null)
     {
         if (HostedBot.Identity(HostedAgentContext.Actor) is not { } id || _instance is not { } host) return false;
         var paused = new Queue<SavedInstruction>();
-        paused.Enqueue(new(instruction));
+        paused.Enqueue(new(instruction, Dag: dag));
         if (host.pausedHostedTasks.TryGetValue(id, out var previous))
             foreach (var task in previous) paused.Enqueue(task);
         host.pausedHostedTasks[id] = paused;
@@ -488,6 +502,13 @@ public partial class NativeAgent : ModSystem
             if (paused.Count == 0) self.pausedHostedTasks.Remove(id);
             if (!text.StartsWith("/goal ", StringComparison.Ordinal) && !text.StartsWith("goal ", StringComparison.Ordinal)
                 && !text.EndsWith(HostedResumeNote, StringComparison.Ordinal)) text += HostedResumeNote;
+            if (saved.Dag != null)
+            {
+                var bot = self.GetOrCreateSession(player);
+                self.DispatchInstruction(player, text, replace: true);
+                if (bot._pending == text) bot.pendingChatDag = saved.Dag;
+                return;
+            }
             if (saved.Following)
             {
                 var bot = self.GetOrCreateSession(player);
@@ -1290,6 +1311,7 @@ public partial class NativeAgent : ModSystem
                     {
                         ["advice"] = "Situational advice or warning only. Remember it and continue play.",
                         ["chat"] = "Social conversation only. No tools, action, change of plans or factual lookup needed.",
+                        ["project"] = "A finite multi-step job with a verifiable result that needs continued play. Exclude open-ended following, advice, questions and single actions.",
                         ["request"] = "An instruction, correction, answer, game question, or unclear intent."
                     }
                 };
@@ -1436,6 +1458,9 @@ public partial class NativeAgent : ModSystem
                 if (race.Permission is "walk" or "allow") walkOnly = race.Permission == "walk";
                 if (race.MessageKind == "advice") teammateAdvice = text;
                 if (race.MessageKind is "chat" or "advice") choice = "agent";
+                if (race.MessageKind == "project" && choice != null && !choice.EndsWith("_then_agent", StringComparison.Ordinal)
+                    && choice != "replace_work")
+                    choice = choices.ContainsKey(choice + "_then_agent") ? choice + "_then_agent" : "agent";
                 if (!race.Parallel && (race.MessageKind is "chat" or "advice"))
                 {
                     delivery ??= race.PriorDelivery;
@@ -1448,6 +1473,7 @@ public partial class NativeAgent : ModSystem
                 if (races.Count == 0) host.instructionDecisions.Remove(player);
                 else if (choice != "report_status") host.CancelInstructionRace(player, preserveFollowup: true, replacement: race);
                 HostedBot.RunAsActor(player, () => ApplyInstructionChoice(player, text, choices, race, choice, elapsed));
+                if (race.MessageKind == "project" && _pending != null) _pendingRace ??= race;
             };
             while (host.instructionDecisions.TryGetValue(player, out var active) && active[^1].Ready is { } apply)
                 apply();
@@ -1659,6 +1685,7 @@ public partial class NativeAgent : ModSystem
                 _cancel?.Dispose();
                 _cancel = new CancellationTokenSource();
                 AgentTools.NewTask(instruction);
+                AgentTools.Plan.Reset();
                 AgentTools.Plan.SetObjective(null, AgentCatalog.BossNames);
             }
             receipt = AgentTools.Actions.Start(tool, args, _cancel.Token);
@@ -1881,6 +1908,7 @@ public partial class NativeAgent : ModSystem
         lastLootReport = null;
         lastInstructionDecision = null;
         _pending = null;
+        pendingChatDag = null;
         _pendingRace = null;
         afterInputRelease = null;
         openingContinuation = null;
@@ -2768,7 +2796,7 @@ public partial class NativeAgent : ModSystem
                 DiagLog.Write($"[agent_scene_invalidated] actor={Main.LocalPlayer.whoAmI} reason=death");
             }
             SaveGoalDag();
-            bool goalRunning = GoalState?["native"]?["status"]?.ToString() is string goalStatus ? goalStatus == "active" : Processing;
+            bool goalRunning = _goalOptions != null && GoalState?["native"]?["status"]?.ToString() is string goalStatus ? goalStatus == "active" : Processing;
             if (worldAdvanced && goalRunning && openingContinuation != null) ContinueOpening(Main.LocalPlayer);
             AgentTools.ContinueActionFrame(_cancel.Token, allowIdleAction: worldAdvanced && goalRunning);
             if (worldAdvanced)
@@ -2792,7 +2820,7 @@ public partial class NativeAgent : ModSystem
                     ExplorationOpportunities.Reset();
                 if (!following && AgentTools.Watches.LootChestsInReach)
                     AgentTools.LootPassingChest(allowIdle: goalRunning && !openingModelCall);
-                if (goalRunning && _goalOptions != null || acting
+                if (goalRunning && (_goalOptions != null || AgentTools.Plan.RequiresNodeExecution) || acting
                     || AgentTools.TaskPolicyKeepsAlive)
                     ObserveInventory(Main.LocalPlayer, _cancel.Token);
                 RecordActionFrame(goalRunning);
@@ -2853,6 +2881,8 @@ public partial class NativeAgent : ModSystem
         if (_pending == null || _running != null && !_running.IsCompleted) return;
         if (Main.gameMenu || !Main.LocalPlayer.active) return;
         string goal = _pending; _pending = null;
+        var chatDag = pendingChatDag;
+        pendingChatDag = null;
         var race = _pendingRace; _pendingRace = null;
         bool keepFirstAction = ReferenceEquals(goal, _instructionHandoff);
         _instructionHandoff = null;
@@ -2865,6 +2895,7 @@ public partial class NativeAgent : ModSystem
         {
             string reason = AgentApiSettings.Message(apiIssue);
             if (exploring && SavePausedExploration()) Progress(reason + " Resume exploration after fixing the settings.", "paused");
+            else if (chatDag != null && SavePausedInstruction(goal, chatDag)) Progress(reason, "paused");
             else Progress(reason, "failed");
             return;
         }
@@ -2872,6 +2903,7 @@ public partial class NativeAgent : ModSystem
         string codexModel = Config.I.AgentCodexModel?.Trim();
         string cwd = System.IO.Path.Combine(Main.SavePath, "TerraBlindAgent");
         var goalOptions = _goalOptions?.DeepClone() as JsonObject;
+        bool hostedChat = goalOptions == null && HostedBot.IsActor && !exploring;
         if (!useCodex) CloseCodex();
         var codex = useCodex ? _codex ??= new CodexAgent() : null;
         if (codex != null)
@@ -2889,6 +2921,7 @@ public partial class NativeAgent : ModSystem
             _cancel?.Dispose();
             _cancel = new CancellationTokenSource();
             AgentTools.NewTask(goal);
+            if (HostedBot.IsActor && goalOptions?["resume_previous"]?.GetValue<bool>() != true) AgentTools.Plan.Reset();
         }
         var token = _cancel.Token;
         openingModelCall = goalOptions?["resume_previous"]?.GetValue<bool>() != true;
@@ -2899,8 +2932,8 @@ public partial class NativeAgent : ModSystem
         announcedGoalStages.Clear();
         feedbackActorWasDead = feedbackAwaitingAction = false;
         AgentTools.Plan.SetObjective(goalOptions?["objective"]?.ToString(), AgentCatalog.BossNames);
-        if (goalOptions?["resume_previous"]?.GetValue<bool>() == true && !AgentTools.Plan.Incomplete
-            && goalOptions["dag"] is JsonObject savedDag)
+        if ((chatDag ?? (goalOptions?["resume_previous"]?.GetValue<bool>() == true ? goalOptions["dag"] as JsonObject : null))
+            is JsonObject savedDag && !AgentTools.Plan.Incomplete)
         {
             try { AgentTools.Plan.RestoreDag(savedDag, AgentTaskEvidence.Measure); }
             catch (Exception error) when (error is InvalidOperationException or ArgumentException)
@@ -2935,10 +2968,10 @@ public partial class NativeAgent : ModSystem
                 _ => "\n留意队友的行动。发现能帮上忙或值得分享的具体事情时，主动说一句。"
             };
         if (TaskActor != null)
-            system += "\n普通对话中的多步合作请求也用 task_plan 和 task_step 持续推进，按实际结果验收。闲聊和提醒不替换任务。"
+            system += "\n普通对话中的有限多步任务直接用 task_plan(mode:'dag')，以玩家要求的最终成果为终点，填写真实验收条件和可执行的首步脚本。已有计划就续接，task_step 按实况验收。遇阻先换方案，确需玩家协助时用 ask 说明缺什么并等待。闲聊、提醒和单次操作不用建计划。"
                 + (walkOnly ? "玩家要求步行，禁止传送。" : "");
         string recall = TakeAside() + settings.Recall(goal);
-        system += "\n只有脚本显式调用decision_point或返回agent_review才会再次请求主模型。"
+        system += "\n脚本可用decision_point或agent_review请求主模型复查。普通合作计划在动作耗尽但缺少验收时也会请求修复。"
             + "工具回执含script_review时，在这轮用它的证据更新计划。有running_action则让该动作继续，否则优先发出可执行的恢复动作。"
             + "长动作使用event_delivery:'script'让脚本接收事件，自行处理或明确请求审阅。"
             + "开荒或继续发育时，即使玩家只给了最终目标，也默认顺手拿能明显节省总时间的升级。"
@@ -3055,6 +3088,9 @@ public partial class NativeAgent : ModSystem
                         await Task.Delay(100, ct);
                 }
                 var savedSkills = new ScriptLibrary(Path.Combine(cwd, "programs")).SavedIndex();
+                var reviewed = new HashSet<(string Node, int Progress)>();
+                bool projectRequested = chatDag != null;
+                JsonObject chatResult = null;
                 string input = recall + goal + (race != null
                     ? "\nDecision 可能并行启动第一步。工具返回的 decision_first_action 是已执行的首步，teleported_to_player 为 true 表示已传送，勿重复。执行前检查后台动作；若已有符合目标的动作，保留其句柄。持续行为可用 task_policy 补充；有明确后续步骤时登记 DAG 并用 action_queue 续接。"
                     : "") + (goalOptions?["resume_previous"]?.GetValue<bool>() == true
@@ -3083,14 +3119,19 @@ public partial class NativeAgent : ModSystem
                     {
                         var request = await OnMain(() =>
                         {
+                            var plan = AgentTools.Plan;
+                            if (hostedChat && race?.MessageKind == "project") projectRequested = true;
                             if (TakePlayerFollowupsForPlanner() is { } messages)
                             {
                                 race = null;
+                                reviewed.Clear();
+                                chatResult = null;
                                 return new JsonObject { ["policy_instructions"] = messages, ["aside"] = TakeAside() };
                             }
                             if (goalOptions != null && GoalReadyToFinish())
                                 return new JsonObject { ["ended"] = true };
-                            if (TakeScriptReviewRequest(goalOptions != null, token) is { } review)
+                            bool chatPlan = hostedChat && (plan.Objective != null || projectRequested);
+                            if (TakeScriptReviewRequest(goalOptions != null || chatPlan, token) is { } review)
                                 return review;
                             if (PvpDuel.Active)
                             {
@@ -3107,11 +3148,34 @@ public partial class NativeAgent : ModSystem
                             if (AgentTools.HasRunningScriptOrAction || !_idleReaction.IsCompleted || PvpDuel.Active
                                 || AgentTools.TaskPolicyKeepsAlive)
                                 return null;
-                            if (goalOptions != null && codex.GoalState?["native"]?["status"]?.ToString() == "active")
+                            if (chatPlan || goalOptions != null && codex.GoalState?["native"]?["status"]?.ToString() == "active")
                             {
-                                if (Main.LocalPlayer.dead && AgentTools.Plan.Incomplete) return null;
-                                AgentTools.ContinueActionFrame(token, allowIdleAction: true);
-                                if (AgentTools.HasRunningScriptOrAction) return null;
+                                if (chatPlan && (Main.gamePaused || Manual.On || Main.LocalPlayer.dead)) return null;
+                                if (Main.LocalPlayer.dead && plan.Incomplete) return null;
+                                if (chatPlan) VerifyChatSteps(plan, AgentTaskEvidence.Measure);
+                                if (!chatPlan || plan.RequiresNodeExecution)
+                                {
+                                    AgentTools.ContinueActionFrame(token, allowIdleAction: true);
+                                    if (AgentTools.HasRunningScriptOrAction || AgentTools.Watches.HasScriptReviews) return null;
+                                }
+                                if (chatPlan)
+                                {
+                                    chatResult = plan.VerifyFinal(AgentTaskEvidence.Measure);
+                                    if (chatResult["verified"]?.GetValue<bool>() != true)
+                                    {
+                                        if (!reviewed.Add((plan.CurrentNodeId, plan.Progress)))
+                                        {
+                                            var step = plan.CurrentDescription ?? plan.Objective ?? hostedIntent ?? goal;
+                                            return new JsonObject { ["ask"] = InstructionText(
+                                                $"Waiting for input · No verified progress on “{step}”. How should we proceed?",
+                                                $"等待回复 · 「{step}」重新规划后仍无进展，接下来怎么做？") };
+                                        }
+                                        chatResult.Remove("plan");
+                                        chatResult["plan"] = plan.Summary();
+                                        DiagLog.Write($"[chat-plan] review node={plan.CurrentNodeId} progress={plan.Progress} reason={chatResult["reason"]}");
+                                        return new JsonObject { ["repair"] = chatResult };
+                                    }
+                                }
                             }
                             return new JsonObject { ["ended"] = true };
                         }, token);
@@ -3121,6 +3185,17 @@ public partial class NativeAgent : ModSystem
                             continue;
                         }
                         if (request["ended"] != null) input = null;
+                        else if (request["ask"] is JsonValue question)
+                        {
+                            var answer = await Ask(question.ToString(), token);
+                            reviewed.Clear();
+                            chatResult = null;
+                            input = "玩家对当前受阻步骤的回复：" + answer + "\n先核对游戏状态，再继续。\n现状：" + await Context();
+                        }
+                        else if (request["repair"] is JsonObject repair)
+                            input = "合作任务尚未验收。原始请求：" + goal
+                                + "\n核对最新位置、库存和失败证据。缺计划时建可执行 DAG，已有计划就修补并执行，避免重复已完成的动作。若确需配合，用 ask 说明具体障碍并等待。"
+                                + "\n验收：" + repair.ToJsonString(AgentTools.ModelJson) + "\n现状：" + await Context();
                         else if (request["policy_instructions"] is JsonArray instructions)
                         {
                             if (TaskActor != null && goalOptions == null)
@@ -3164,7 +3239,7 @@ public partial class NativeAgent : ModSystem
                     }
                     if (input == null) break;
                 }
-                JsonObject final = null;
+                JsonObject final = chatResult;
                 if (goalOptions != null)
                 {
                     while (await OnMain(AgentTools.ContinueDelegatedBossFight, token))
@@ -3179,19 +3254,22 @@ public partial class NativeAgent : ModSystem
                 await OnMain(() =>
                 {
                     if (goalOptions != null) DiagLog.Write("[agent] goal result " + final?.ToJsonString());
-                    if (final?["verified"]?.GetValue<bool>() == true) Progress("Goal complete. Verified in game.", "complete");
+                    if (final?["verified"]?.GetValue<bool>() == true) Progress(InstructionText("Task complete. Verified in game.", "任务已完成，已核对游戏结果。"), "complete");
                     else if (exploring)
                     {
                         SavePausedExploration();
                         Progress("Exploration paused. Resume to pick up from the current world state.", "paused");
                     }
-                    else if (AgentTools.Plan.Incomplete || AgentTools.Workflows.Values.Any(w => w.Yielded)
+                    else if (chatResult != null || AgentTools.Plan.Incomplete || AgentTools.Workflows.Values.Any(w => w.Yielded)
                         || goalOptions != null && codex.GoalState?["native"]?["status"]?.ToString() != "complete")
                     {
                         if (goalOptions != null)
                             Progress("Goal needs recovery. Progress saved. Use /tb /goal resume to continue.", "needs_repair");
-                        else if (SavePausedInstruction(AgentTools.Plan.Objective ?? goal))
-                            Progress(InstructionText("Unfinished. Resume to check progress and continue.", "还有步骤没完成，点继续可核对进度并接着做。"), "paused");
+                        else if (SavePausedInstruction(hostedIntent ?? goal, AgentTools.Plan.HasDag ? AgentTools.Plan.Snapshot() : null))
+                        {
+                            var step = AgentTools.Plan.CurrentDescription ?? AgentTools.Plan.Objective ?? goal;
+                            Progress(InstructionText($"Still blocked on {step}. Resume to recheck and continue.", $"仍卡在「{step}」，点继续可重新核对并接着做。"), "paused");
+                        }
                         else Progress(InstructionText("Task incomplete.", "任务未完成。"), "paused");
                     }
                     else Status = AgentTools.Actions.HasActive ? "background action running" : "idle";
@@ -3200,7 +3278,7 @@ public partial class NativeAgent : ModSystem
                     return true;
                 }, token);
             }
-            catch (OperationCanceledException) { }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { }
             catch (GoalBudgetExceededException error)
             {
                 await OnMain(() => { AgentTools.Stop(); Progress(error.Message, "budgetLimited"); return true; }, default);
@@ -3216,6 +3294,8 @@ public partial class NativeAgent : ModSystem
                     DiagLog.Write("[agent] " + error);
                     if (exploring && SavePausedExploration())
                         Progress("Exploration paused. " + error + " Use Resume to continue.", "paused");
+                    else if (hostedChat && SavePausedInstruction(hostedIntent ?? goal, AgentTools.Plan.HasDag ? AgentTools.Plan.Snapshot() : null))
+                        Progress(InstructionText("Task paused. Use Resume after recovery. ", "任务已暂停，恢复后可点继续。") + error, "paused");
                     else
                     {
                         Status = "failed";

@@ -617,6 +617,8 @@ namespace TerraBlind
 
     public partial class NativeAgent
     {
+        string respawnIntent;
+        System.Threading.Tasks.Task ReplyDuringPlay(Terraria.Player bot, string text) => System.Threading.Tasks.Task.CompletedTask;
         internal static class Companion
         {
             internal static bool AutomaticFollow(NativeAgent s) => false;
