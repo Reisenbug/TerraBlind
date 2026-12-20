@@ -231,9 +231,10 @@ public sealed class AgentPanel : ModSystem
         static readonly Color Frame = new(84, 111, 156);
         static readonly Color Accent = new(79, 168, 155);
         int fullWidth = 378, fullHeight = 466;
+        int chatWidth = 320, chatHeight = 214;
         bool compact, choseSize;
-        int PanelWidth => compact ? 320 : fullWidth;
-        int PanelHeight => compact ? 214 : fullHeight;
+        int PanelWidth => compact ? chatWidth : fullWidth;
+        int PanelHeight => compact ? chatHeight : fullHeight;
         int ChatBottom => PanelHeight - 65;
         int ChatWidth => PanelWidth - 60;
         UIElement body, handle, grip, upperGrip;
@@ -457,8 +458,6 @@ public sealed class AgentPanel : ModSystem
             if (box.Center().X > bounds.Center().X) position.X += box.Width - PanelWidth;
             if (box.Center().Y > bounds.Center().Y) position.Y += box.Height - PanelHeight;
             if (windowPosition.HasValue) windowPosition = position;
-            if (compact) { grip.Remove(); upperGrip.Remove(); }
-            else { window.Append(grip); window.Append(upperGrip); }
             Reflow();
         }
 
@@ -489,6 +488,7 @@ public sealed class AgentPanel : ModSystem
             decisionBasis.Width.Set(w - 5, 0);
             inventoryText.Width.Set(w - 4, 0);
             chatSurface.Width.Set(w, 0);
+            if (chat.Width.Pixels != ChatWidth) shownChatCulture = null;
             chat.Width.Set(ChatWidth, 0);
             chatScrollbar.Left.Set(ChatWidth + 3, 0);
             Place(draft, 0, ChatBottom + 9, w - 99, 31);
@@ -498,7 +498,6 @@ public sealed class AgentPanel : ModSystem
             window.Height.Set(PanelHeight, 0);
             summaryLayout = null;
             fullReason = "";
-            shownChatCulture = null;
             refreshActivityAt = 0;
             window.Recalculate();
         }
@@ -562,13 +561,14 @@ public sealed class AgentPanel : ModSystem
             {
                 var requested = resizeCorner.HasValue ? anchor - mouse : mouse - anchor;
                 var available = resizeCorner ?? size - windowPosition.Value;
-                int width = Math.Clamp((int)requested.X, 378, Math.Max(378, (int)available.X));
-                int height = Math.Clamp((int)requested.Y, 446, Math.Max(446, (int)available.Y));
+                int minWidth = compact ? 260 : 378, minHeight = compact ? 198 : 446;
+                int width = Math.Clamp((int)requested.X, minWidth, Math.Max(minWidth, (int)available.X));
+                int height = Math.Clamp((int)requested.Y, minHeight, Math.Max(minHeight, (int)available.Y));
                 if (resizeCorner is Vector2 corner) windowPosition = corner - new Vector2(width, height);
                 if (width != PanelWidth || height != PanelHeight)
                 {
-                    fullWidth = width;
-                    fullHeight = height;
+                    if (compact) (chatWidth, chatHeight) = (width, height);
+                    else (fullWidth, fullHeight) = (width, height);
                     Reflow();
                 }
             }
@@ -586,6 +586,7 @@ public sealed class AgentPanel : ModSystem
 
         bool CompactControlAt(Vector2 mouse)
         {
+            if (grip.ContainsPoint(mouse) || upperGrip.ContainsPoint(mouse)) return true;
             foreach (var control in body.Children)
                 if (control != status && control != chatSurface && !control.IgnoresMouseInteraction && control.ContainsPoint(mouse))
                     return true;

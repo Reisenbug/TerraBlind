@@ -6071,6 +6071,40 @@ public sealed class ControlTrial : ModSystem
         await DelayFrames(6);
         await OnMain(() => { Main.playerInventory = inventoryWasOpen; return true; });
         await DelayFrames(3);
+        if (Environment.GetEnvironmentVariable("TB_HOSTED_PANEL_VIEWPORT") == "1")
+        {
+            await OnMain(() =>
+            {
+                var panel = ModContent.GetInstance<AgentPanel>();
+                var ui = typeof(AgentPanel).GetField("state",fields).GetValue(panel);
+                Terraria.UI.UIElement Get(string name) => (Terraria.UI.UIElement)ui.GetType().GetField(name,fields).GetValue(ui);
+                typeof(AgentPanel).GetMethod("Record",fields | System.Reflection.BindingFlags.Static).Invoke(null,
+                    new object[]{HostedBot.Player.whoAmI, false, "Goal step · Prepare three torches without interrupting follow. 我会跟着你走，准备好火把就告诉你。"});
+                ClickPanelPointer(panel, Get("upperGrip").GetDimensions().Center(), new Vector2(-140,-120));
+                var large = Get("window").GetDimensions();
+                Check(Math.Abs(large.Width-460) <= 1 && Math.Abs(large.Height-334) <= 1, "compact upper grip did not enlarge chat");
+                Console.WriteLine($"COMPACT_RESIZED {large.ToRectangle()}");
+                capturePanel = "chat-resized";
+                return true;
+            });
+            await DelayFrames(6);
+            await Click("compactButton");
+            await DelayFrames(3);
+            await Click("compactButton");
+            await DelayFrames(3);
+            await OnMain(() =>
+            {
+                var panel = ModContent.GetInstance<AgentPanel>();
+                var ui = typeof(AgentPanel).GetField("state",fields).GetValue(panel);
+                Terraria.UI.UIElement Get(string name) => (Terraria.UI.UIElement)ui.GetType().GetField(name,fields).GetValue(ui);
+                Check(Math.Abs(Get("window").GetDimensions().Height-334) <= 1, "compact size lost");
+                ClickPanelPointer(panel, Get("grip").GetDimensions().Center(), new Vector2(-140,-120));
+                var small = Get("window").GetDimensions();
+                Check(Math.Abs(small.Width-320) <= 2 && Math.Abs(small.Height-214) <= 2, "compact lower grip did not shrink chat");
+                Console.WriteLine("COMPACT_RESIZE_PASS");
+                return true;
+            });
+        }
         await Click("compactButton");
         await DelayFrames(3);
         Check(await OnMain(() => Main.LocalPlayer == human && !HostedBot.Following
@@ -6943,7 +6977,7 @@ public sealed class ControlTrial : ModSystem
         Console.WriteLine("HOSTED_GROUP_PANEL_PASS add=true cycle=true cancel=true drop=true destroy=true");
     }
 
-    static void ClickPanelPointer(AgentPanel panel, Vector2 center)
+    static void ClickPanelPointer(AgentPanel panel, Vector2 center, Vector2? drag = null)
     {
         var click = center * Main.UIScale;
         var savedPointer = (PlayerInput.MouseX, PlayerInput.MouseY, PlayerInput.MouseInfo);
@@ -6960,6 +6994,13 @@ public sealed class ControlTrial : ModSystem
             PlayerInput.MouseY = (int)click.Y;
             ClickFrame(released);
             ClickFrame(Microsoft.Xna.Framework.Input.ButtonState.Pressed);
+            if (drag is Vector2 delta)
+            {
+                click += delta * Main.UIScale;
+                PlayerInput.MouseX = (int)click.X;
+                PlayerInput.MouseY = (int)click.Y;
+                ClickFrame(Microsoft.Xna.Framework.Input.ButtonState.Pressed);
+            }
             ClickFrame(released);
         }
         finally
