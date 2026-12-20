@@ -6043,6 +6043,36 @@ public sealed class ControlTrial : ModSystem
             await CheckHostedPanelViewport();
         else await Click("add");
         Check(await OnMain(() => HostedBot.Player != null), "Add Bot did not create a player");
+        await DelayFrames(3);
+        await OnMain(() =>
+        {
+            var ui = typeof(AgentPanel).GetField("state",fields).GetValue(ModContent.GetInstance<AgentPanel>());
+            var type = ui.GetType();
+            var chat = (Terraria.UI.UIElement)type.GetField("chatSurface",fields).GetValue(ui);
+            var draft = (Terraria.UI.UIElement)type.GetField("draft",fields).GetValue(ui);
+            bool Blocks(Vector2 point) => (bool)type.GetMethod("CompactControlAt",fields).Invoke(ui,new object[]{point});
+            Check((bool)type.GetField("compact",fields).GetValue(ui) && (int)type.GetField("opacity",fields).GetValue(ui)==55
+                && !Blocks(chat.GetDimensions().Center()) && Blocks(draft.GetDimensions().Center()), "default chat obstructs play");
+            return true;
+        });
+        await OnMain(() => { Main.playerInventory = true; return true; });
+        await DelayFrames(4);
+        await OnMain(() =>
+        {
+            var ui = (Terraria.UI.UIState)typeof(AgentPanel).GetField("state",fields).GetValue(ModContent.GetInstance<AgentPanel>());
+            foreach (string name in new[]{"toggle","window"})
+            {
+                var box = ((Terraria.UI.UIElement)ui.GetType().GetField(name,fields).GetValue(ui)).GetDimensions();
+                Check(box.X + box.Width <= ui.GetDimensions().Width - 289, name + " covers equipment");
+            }
+            capturePanel = "inventory-compact";
+            return true;
+        });
+        await DelayFrames(6);
+        await OnMain(() => { Main.playerInventory = inventoryWasOpen; return true; });
+        await DelayFrames(3);
+        await Click("compactButton");
+        await DelayFrames(3);
         Check(await OnMain(() => Main.LocalPlayer == human && !HostedBot.Following
             && Main.playerInventory == inventoryWasOpen), "creating a bot changed the player's camera or inventory");
         if (shots != null)
