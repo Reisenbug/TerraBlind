@@ -18,6 +18,7 @@ using Terraria.ID;
 using Terraria.Localization;
 using Terraria.ModLoader;
 using Terraria.UI;
+using Terraria.UI.Chat;
 
 namespace TerraBlind;
 
@@ -48,7 +49,18 @@ public sealed class AgentPanel : ModSystem
         ui = new UserInterface();
         state = new PanelState();
         ui.SetState(state);
+        On_ItemSlot.OverrideLeftClick += LinkInventoryItem;
     }
+
+    bool LinkInventoryItem(On_ItemSlot.orig_OverrideLeftClick orig, Item[] inv, int context, int slot)
+    {
+        if (Visible && Main.playerInventory && !Main.drawingPlayerChat && Main.mouseItem.IsAir
+            && inv == Main.LocalPlayer.inventory && (uint)slot < inv.Length && !inv[slot].IsAir
+            && Linking && state.InsertItem(inv[slot])) return true;
+        return orig(inv, context, slot);
+    }
+
+    static bool Linking => Main.keyState.IsKeyDown(Keys.LeftAlt) || Main.keyState.IsKeyDown(Keys.RightAlt);
 
     public override void OnWorldUnload()
     {
@@ -818,7 +830,7 @@ public sealed class AgentPanel : ModSystem
             refreshActivityAt = 0;
         }
 
-        static IEnumerable<string> Wrap(string text, float width, float scale)
+        static IEnumerable<string> Wrap(string text, float width, float scale, bool linked = false)
         {
             var font = FontAssets.MouseText.Value;
             foreach (string paragraph in text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))
@@ -832,11 +844,13 @@ public sealed class AgentPanel : ModSystem
                     while (end < stops.Length)
                     {
                         if (char.IsWhiteSpace(paragraph[Offset(end)])) space = end;
-                        if (font.MeasureString(paragraph[Offset(start)..Offset(end + 1)]).X * scale > width) break;
+                        string candidate = paragraph[Offset(start)..Offset(end + 1)];
+                        if ((linked ? ItemText.Measure(candidate) : font.MeasureString(candidate).X) * scale > width) break;
                         end++;
                     }
                     if (end < stops.Length && space > start) end = space;
-                    yield return FitLine(paragraph[Offset(start)..Offset(end)].TrimEnd(), width, scale);
+                    string line = paragraph[Offset(start)..Offset(end)].TrimEnd();
+                    yield return linked ? line : FitLine(line, width, scale);
                     start = end;
                     while (start < stops.Length && char.IsWhiteSpace(paragraph[Offset(start)])) start++;
                 }
@@ -896,6 +910,7 @@ public sealed class AgentPanel : ModSystem
         sealed class ChatLine : UIElement
         {
             readonly string wrapped;
+            readonly ItemText links;
             readonly Color color;
             public Message Entry { get; }
 
@@ -904,15 +919,20 @@ public sealed class AgentPanel : ModSystem
                 Entry = entry;
                 color = entry.Sent ? new Color(147, 220, 207) : new Color(225, 234, 246);
                 string text = (entry.Sent ? T("You  ", "你  ") : "AI  ") + entry.Text;
-                wrapped = string.Join("\n", Wrap(text, width - 6, ChatScale));
+                links = ItemText.Parse(text);
+                wrapped = string.Join("\n", Wrap(links?.Text ?? text, width - 6, ChatScale, links != null));
                 var font = FontAssets.MouseText.Value;
-                Height.Set(Math.Max(font.LineSpacing, font.MeasureString(wrapped).Y) * ChatScale + 6, 0);
+                Height.Set(Math.Max(font.LineSpacing, font.MeasureString(links == null ? wrapped : wrapped.Replace(ItemText.Icon, 'M')).Y) * ChatScale + 6, 0);
                 Width.Set(0, 1);
                 IgnoresMouseInteraction = true;
             }
 
             protected override void DrawSelf(SpriteBatch batch)
-                => Utils.DrawBorderString(batch, wrapped, GetDimensions().Position() + new Vector2(2, 2), color, ChatScale);
+            {
+                var at = GetDimensions().Position() + new Vector2(2, 2);
+                if (links == null) Utils.DrawBorderString(batch, wrapped, at, color, ChatScale);
+                else links.Draw(batch, wrapped, at, color, ChatScale);
+            }
         }
 
         void CycleOpacity()
@@ -1073,6 +1093,18 @@ public sealed class AgentPanel : ModSystem
                 NativeAgent.StartHostedExploration(player);
             notice = "";
             refreshActivityAt = 0;
+        }
+
+        public bool InsertItem(Item item)
+        {
+            if (!Open || settingsPage != null || Main.CurrentInputTextTakerOverride != draft) return false;
+            var options = new List<string>();
+            if (item.prefix > 0) options.Add("p" + item.prefix);
+            if (item.stack > 1) options.Add("s" + item.stack);
+            string suffix = options.Count == 0 ? "" : "/" + string.Join(",", options);
+            string line = draft.Text + $"[i{suffix}:{item.type}]";
+            if (line.Length <= DraftField.Limit) draft.SetText(line);
+            return true;
         }
 
         void Send()
@@ -1528,8 +1560,70 @@ public sealed class AgentPanel : ModSystem
         }
     }
 
+    sealed class ItemText
+    {
+        public const char Icon = '\uFFFC';
+        const int IconWidth = 24;
+        readonly List<TextSnippet> items = new();
+        public string Text { get; private set; }
+
+        public static ItemText Parse(string text)
+        {
+            if (!text.Contains("[i", StringComparison.OrdinalIgnoreCase)) return null;
+            var result = new ItemText();
+            ITagHandler handler = new Terraria.GameContent.UI.Chat.ItemTagHandler();
+            result.Text = ChatManager.Regexes.Format.Replace(text.Replace(Icon, ' '), match =>
+            {
+                string tag = match.Groups["tag"].Value, id = match.Groups["text"].Value;
+                string options = match.Groups["options"].Value;
+                if (tag is not ("i" or "item") || !int.TryParse(id, out int type) || type <= 0 || type >= ItemLoader.ItemCount)
+                    return match.Value;
+                // Model text must never pass serialized mod data to ItemIO.
+                foreach (string option in options.Split(',', StringSplitOptions.RemoveEmptyEntries))
+                    if (option[0] is not ('s' or 'x' or 'p') || !int.TryParse(option.AsSpan(1), out int n) || n < 0
+                        || option[0] == 'p' && n >= PrefixLoader.PrefixCount) return match.Value;
+                result.items.Add(handler.Parse(id, Color.White, options));
+                return Icon.ToString();
+            });
+            return result.items.Count == 0 ? null : result;
+        }
+
+        public static float Measure(string line) => line.Split(Icon).Sum(part =>
+            FontAssets.MouseText.Value.MeasureString(part).X + IconWidth) - IconWidth;
+
+        public void Draw(SpriteBatch batch, string text, Vector2 at, Color color, float scale)
+        {
+            int i = items.Count - text.Count(c => c == Icon);
+            var font = FontAssets.MouseText.Value;
+            var mouse = new Point(Main.mouseX, Main.mouseY);
+            foreach (string line in text.Split('\n'))
+            {
+                Vector2 pos = at;
+                var parts = line.Split(Icon);
+                for (int j = 0; j < parts.Length; j++)
+                {
+                    if (j > 0)
+                    {
+                        var item = items[i++];
+                        item.UniqueDraw(false, out var size, batch, pos, Color.White, scale);
+                        if (batch.GraphicsDevice.ScissorRectangle.Contains((new Vector2(mouse.X,mouse.Y) * Main.UIScale).ToPoint())
+                            && new Rectangle((int)pos.X, (int)pos.Y, (int)size.X, (int)size.Y).Contains(mouse))
+                            item.OnHover();
+                        pos.X += size.X;
+                    }
+                    if (parts[j].Length == 0) continue;
+                    Utils.DrawBorderString(batch, parts[j], pos, color, scale);
+                    pos.X += font.MeasureString(parts[j]).X * scale;
+                }
+                at.Y += font.LineSpacing * scale;
+            }
+        }
+    }
+
     sealed class DraftField(Action send, string placeholder = null) : PanelState.CenteredButton("", .83f)
     {
+        public const int Limit = 3900;
+        ItemText links;
         static readonly Color Field = new(11, 19, 33);
         static readonly Color FieldBorder = new(62, 82, 118);
         static readonly Color FocusBorder = new(112, 191, 170);
@@ -1558,11 +1652,10 @@ public sealed class AgentPanel : ModSystem
         }
         public new void SetText(string value)
         {
-            const int limit = 3900;
-            if (value.Length > limit)
+            if (value.Length > Limit)
             {
                 int[] starts = StringInfo.ParseCombiningCharacters(value);
-                int index = Array.BinarySearch(starts, limit);
+                int index = Array.BinarySearch(starts, Limit);
                 value = value[..starts[index >= 0 ? index : ~index - 1]];
             }
             draft = value;
@@ -1578,13 +1671,16 @@ public sealed class AgentPanel : ModSystem
             measuredWidth = width;
             measuredFont = font;
             string line = draft.Replace('\r', ' ').Replace('\n', ' ');
-            if (font.MeasureString(line).X * .83f <= width) return visibleDraft = line;
+            links = placeholder == null ? ItemText.Parse(line) : null;
+            line = links?.Text ?? line;
+            float Measure(string value) => (links == null ? font.MeasureString(value).X : ItemText.Measure(value)) * .83f;
+            if (Measure(line) <= width) return visibleDraft = line;
             int[] starts = StringInfo.ParseCombiningCharacters(line);
             int low = 1, high = starts.Length;
             while (low < high)
             {
                 int mid = (low + high) / 2;
-                if (font.MeasureString("…" + line[starts[mid]..]).X * .83f <= width) high = mid;
+                if (Measure("…" + line[starts[mid]..]) <= width) high = mid;
                 else low = mid + 1;
             }
             return visibleDraft = low < starts.Length ? "…" + line[starts[low]..] : "";
@@ -1592,7 +1688,8 @@ public sealed class AgentPanel : ModSystem
 
         public override void Update(GameTime time)
         {
-            if (Main.mouseLeft && !ContainsPoint(new Vector2(Main.mouseX, Main.mouseY))) Unfocus();
+            if (Main.mouseLeft && !ContainsPoint(new Vector2(Main.mouseX, Main.mouseY))
+                && !(placeholder == null && Main.playerInventory && Linking)) Unfocus();
             if (focused)
             {
                 PlayerInput.WritingText = true;
@@ -1616,8 +1713,11 @@ public sealed class AgentPanel : ModSystem
             BorderColor = focused ? FocusBorder : FieldBorder;
             TextColor = draft.Length == 0 ? new Color(155, 177, 203) : Color.White;
             string display = VisibleText();
-            if (base.Text != display) base.SetText(display);
+            bool rich = draft.Length > 0 && links != null;
+            string label = rich ? "" : display;
+            if (base.Text != label) base.SetText(label);
             base.DrawSelf(batch);
+            if (rich) links.Draw(batch, display, GetDimensions().Center() - new Vector2(ItemText.Measure(display) * .415f, 10), TextColor, .83f);
         }
     }
 }
