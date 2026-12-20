@@ -12,6 +12,9 @@ namespace TerraBlind;
 public partial class NativeAgent
 {
     CancellationTokenSource companionFollow;
+    string respawnIntent;
+    CancellationTokenSource respawnOwner;
+    Delivery assessedDelivery;
     (int X, int Y)? stalledLeader;
     Task<string> aside;
     string tripHandle, lastScene;
@@ -43,6 +46,7 @@ public partial class NativeAgent
             if (_instance is not { } host || HostedBot.Identity(player) == null) return;
             var session = host.GetOrCreateSession(player);
             int mode = BotSettings.For(player).Mode;
+            session.respawnIntent = null;
             if (previousMode == mode) return;
             bool leavingFollow = AutomaticFollow(session);
             if (leavingFollow || previousMode == 2 &&
@@ -71,6 +75,14 @@ public partial class NativeAgent
             var session = host.GetOrCreateSession(player);
             using var context = new HostedAgentContext(player);
             bool following = AutomaticFollow(session);
+            if (session.respawnOwner != session._cancel || Manual.On || PvpDuel.Active || HasPausedHostedWork(player))
+                session.respawnIntent = null;
+            if (player.dead && !Manual.On && !PvpDuel.Active && !HasPausedHostedWork(player)
+                && (following || AgentTools.Actions.PersistentlyFollowing))
+            {
+                session.respawnIntent = session.hostedIntent;
+                session.respawnOwner = session._cancel;
+            }
             if (Manual.On || PvpDuel.Active || !HostedBot.CanAssistHuman(player, Main.LocalPlayer))
             {
                 if (following) Release(player, session);
@@ -79,6 +91,7 @@ public partial class NativeAgent
             }
             if (AgentTools.Actions.PersistentlyFollowing)
             {
+                session.ConsiderReunion(player, Main.LocalPlayer, settings);
                 session.ChatOnTrip(player, Main.LocalPlayer, settings);
                 return;
             }
@@ -96,7 +109,7 @@ public partial class NativeAgent
             if (session.status is not ("idle" or "complete") || AgentTools.TaskPolicyKeepsAlive
                 || AgentTools.Plan.Incomplete || AgentTools.Actions.HasPrimaryControl || session.stalledLeader == target
                 || !session.CanStartInstructionMovement(player)) return;
-            string intent = InstructionText("Stay with me. Help along the way and let me lead.",
+            string intent = session.respawnIntent ?? InstructionText("Stay with me. Help along the way and let me lead.",
                 "和我同行，沿途搭把手，我来带路。");
             var receipt = session.StartInstructionMovement(player, intent, true, null, false);
             if (receipt == null || receipt["error"] != null)
@@ -107,7 +120,65 @@ public partial class NativeAgent
             }
             session.companionFollow = session._cancel;
             session.stalledLeader = null;
+            session.ConsiderReunion(player, leader, settings);
         }
+    }
+
+    void ConsiderReunion(Player bot, Player human, BotSettings settings)
+    {
+        var gift = delivery;
+        if (gift == null) assessedDelivery = null;
+        if (respawnIntent == null && ReferenceEquals(gift, assessedDelivery)) return;
+        if (_instance.instructionDecisions.ContainsKey(bot) || _cancel is not { IsCancellationRequested: false }) return;
+        if (walkOnly || WithinReach(bot, human))
+        {
+            respawnIntent = null;
+            assessedDelivery = gift;
+            return;
+        }
+        if (!HostedBot.CanJoinHuman(bot, human)) return;
+        string handle = AgentTools.Actions.PrimaryHandle;
+        string revision = $"{handle}:{Main.GameUpdateCount}";
+        if (!_parallel.CanOffer("reunion", revision)) return;
+        string previous = respawnIntent;
+        respawnIntent = null;
+        assessedDelivery = gift;
+        var backend = DecisionBackend.For(bot);
+        var lastRequest = settings.Recent.LastOrDefault(t => t.Sent);
+        var request = new JsonObject
+        {
+            ["state"] = new JsonObject
+            {
+                ["intent"] = hostedIntent, ["follow_before_death"] = previous,
+                ["delivery"] = gift == null ? null : DeliveryFacts(gift),
+                ["recent_player_messages"] = new JsonArray(settings.Recent.Where(t => t.Sent).TakeLast(6)
+                    .Select(t => (JsonNode)t.Text).ToArray()),
+                ["distance_tiles"] = Microsoft.Xna.Framework.Vector2.Distance(bot.Center, human.Center) / 16,
+                ["bot"] = AgentTools.LeaderVitals(bot), ["human"] = AgentTools.LeaderVitals(human),
+                ["human_moving"] = human.velocity.LengthSquared() > 0
+            },
+            ["questions"] = new JsonObject
+            {
+                ["travel"] = new JsonObject
+                {
+                    ["type"] = "choice",
+                    ["instructions"] = "Rejoin your human teammate after respawn or to deliver a requested item. Prefer a free teleport when it saves travel or the human is moving away. Walk for a short gap, dangerous arrival, unclear permission, a requested route, walking only or any no-teleport instruction.",
+                    ["criteria"] = new JsonObject { ["walk"] = "Keep walking.", ["join"] = "Teleport the bot to the human once and continue following." }
+                }
+            }
+        };
+        _parallel.Offer("reunion", revision, ct => ScriptDecision.Judge(_http, backend, request, ct), answer =>
+        {
+            if (Main.LocalPlayer != bot || walkOnly || !AgentTools.Actions.PersistentlyFollowing
+                || AgentTools.Actions.PrimaryHandle != handle || !ReferenceEquals(gift, delivery)
+                || _instance.instructionDecisions.ContainsKey(bot) || !ReferenceEquals(lastRequest, settings.Recent.LastOrDefault(t => t.Sent))
+                || !HostedBot.CanAssistHuman(bot, human) || WithinReach(bot, human)) return new JsonObject();
+            string choice = answer["answers"]?["travel"]?["choice"]?.ToString();
+            if (choice == null) AgentPanel.Record(bot.whoAmI, false, InstructionText("Decision unavailable. I'll catch up on foot.", "即时决策不可用，我会走过来。"));
+            bool joined = choice == "join" && HostedBot.JoinHuman(human);
+            if (joined) AgentPanel.Record(bot.whoAmI, false, InstructionText("Teleported to you.", "已传送到你身边。"));
+            return new JsonObject { ["travel"] = joined ? "teleported" : "walking" };
+        }, _cancel.Token);
     }
 
     void ChatOnTrip(Player bot, Player human, BotSettings settings)
