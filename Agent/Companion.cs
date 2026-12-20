@@ -237,14 +237,44 @@ public partial class NativeAgent
             + "Match the human's language, otherwise the game locale. Avoid narrated status, repeating yourself or asking for information already given. "
             + "You cannot act in this turn. Do not invent obstacles, commitments or outcomes. Return only JSON with a single string field say. "
             + "Use an empty string when silence fits better.";
+        if (!speechLane.Wait(0)) { lastScene = null; nextAside = now + 60; return; }
+        aside = Speak(bot, settings, input, system, _cancel.Token, true);
+
+        object State(Player p) => new
+        {
+            p.name, x = (int)(p.Center.X / 16), y = (int)(p.Center.Y / 16), hp = p.statLife, maxHp = p.statLifeMax2,
+            held = p.HeldItem.Name, usingItem = p.controlUseItem || p.itemAnimation > 0, moving = p.velocity.LengthSquared() > 0,
+            inventory = p == bot ? p.inventory.Take(50).Where(it => !it.IsAir).Select(it => new { it.Name, it.stack, it.damage }).ToArray() : null
+        };
+    }
+
+    async Task ReplyDuringPlay(Player bot, string text)
+    {
+        var settings = BotSettings.For(bot);
+        var input = JsonSerializer.Serialize(new
+        {
+            message = text, activity = hostedIntent, hp = bot.statLife,
+            recent = settings.Recent.TakeLast(6).Select(t => new { t.Sent, t.Text })
+        }, AgentTools.ModelJson);
+        var token = _cancel?.Token ?? CancellationToken.None;
+        var answer = await Speak(bot, settings, input, "You are a Terraria teammate. Persona: " + settings.EffectivePersona
+            + "\nReply briefly in the speaker's language while continuing play. Acknowledge advice naturally. No tools, no invented results. Return JSON with one string field say.", token, false);
+        MainQueue.Enqueue(() =>
+        {
+            if (token.IsCancellationRequested || HostedBot.GetPlayer(bot.whoAmI) != bot || _instance?.Session(bot) != this) return;
+            HostedBot.RunAsActor(bot, () => AgentChat.Say(string.IsNullOrWhiteSpace(answer)
+                ? InstructionText("Message received. Reply unavailable.", "收到消息了，暂时无法回复。") : answer));
+        });
+    }
+
+    Task<string> Speak(Player bot, BotSettings settings, string input, string system, CancellationToken token, bool proactive)
+    {
         bool codex = settings.UseCodex;
         var api = codex ? default : AgentApiSettings.Read(bot);
         var path = Config.I.AgentCodexPath;
         var model = Config.I.AgentCodexModel?.Trim();
         var cwd = Path.Combine(Main.SavePath, "TerraBlindAgent");
-        var token = _cancel.Token;
-        if (!speechLane.Wait(0)) { lastScene = null; nextAside = now + 60; return; }
-        aside = Task.Run(async () =>
+        return Task.Run(async () =>
         {
             try
             {
@@ -274,14 +304,7 @@ public partial class NativeAgent
                 DiagLog.Write($"[companion-chat] unavailable={e.GetType().Name}");
                 return null;
             }
-            finally { speechLane.Release(); }
+            finally { if (proactive) speechLane.Release(); }
         });
-
-        object State(Player p) => new
-        {
-            p.name, x = (int)(p.Center.X / 16), y = (int)(p.Center.Y / 16), hp = p.statLife, maxHp = p.statLifeMax2,
-            held = p.HeldItem.Name, usingItem = p.controlUseItem || p.itemAnimation > 0, moving = p.velocity.LengthSquared() > 0,
-            inventory = p == bot ? p.inventory.Take(50).Where(it => !it.IsAir).Select(it => new { it.Name, it.stack, it.damage }).ToArray() : null
-        };
     }
 }

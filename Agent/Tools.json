@@ -1,5 +1,5 @@
 [
-  {"type":"function","function":{"name":"follow_teammate","description":"本地 Bot 跟随真人。一起挖时用 assist_mining，跟着真人实际落镐的格子帮挖，移动时继续跟。follow 恢复普通跟随。两者可原地切换。仅玩家明确要求传送时用 teleport（只传送一次）或 teleport_and_follow（传送后持续跟随）。持续跟随返回后台 handle，可用 action_query 查询。","parameters":{"type":"object","properties":{"mode":{"type":"string","enum":["follow","assist_mining","teleport","teleport_and_follow"]}}}}},
+  {"type":"function","function":{"name":"follow_teammate","description":"本地 Bot 跟随真人。一起挖时用 assist_mining，跟着真人实际落镐的格子帮挖，移动时继续跟。follow 恢复普通跟随。两者可原地切换。交付、复活会合或玩家要求时可安全传送，尊重步行和禁止传送要求。用 teleport（只传送一次）或 teleport_and_follow（传送后持续跟随）。持续跟随返回后台 handle，可用 action_query 查询。","parameters":{"type":"object","properties":{"mode":{"type":"string","enum":["follow","assist_mining","teleport","teleport_and_follow"]}}}}},
   {"type":"function","function":{"name":"bot_message","description":"本地 Bot 间传递消息。send 使用 other_players 里 hosted_bot 的编号和 text，read 取出并清空自己的未读消息。消息保存在收件人的收件箱，下次执行任务时可读取。Send a note to another hosted bot or read your inbox. Notes do not cancel or start tasks.","parameters":{"type":"object","properties":{"operation":{"type":"string","enum":["send","read"]},"player_id":{"type":"integer","minimum":0},"text":{"type":"string","minLength":1,"maxLength":1000}},"required":["operation"]}}},
   {"type":"function","function":{"name":"ui_snapshot","description":"Observe the AI client's current game screen and active UI panels. Returns an image, a snapshot ID and known controls in image pixels. Use this to read custom mod interfaces.","parameters":{"type":"object","properties":{}}}},
   {"type":"function","function":{"name":"ui_click","description":"Click once on a control in an observed UI panel. Use image pixel coordinates and the latest ui_snapshot ID. Reobserve after a change and verify the gameplay result.","parameters":{"type":"object","properties":{"snapshot_id":{"type":"string"},"panel_id":{"type":"integer","minimum":0},"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0}},"required":["snapshot_id","panel_id","x","y"]}}},
@@ -78,7 +78,7 @@
     "type": "function",
     "function": {
       "name": "get_state",
-      "description": "获取当前游戏状态快照:自己血量/位置(像素,除以16得到格坐标)/背包装备，以及 other_players 的编号/名字/位置/血量/PvP/队伍。inventory_slots为随身背包0..49槽数组，每项含slot/type/prefix/stack/name；按物品type筛选并累加stack得到该物品随身总数，空槽type=0，不包含虚空袋。permanent_max_health是永久血上限。agent.instruction_player_id 是发指令的绑定玩家编号，agent.player_id 是自己。显式选择fields中的teammate_trail可读取单人世界真人队友的轨迹：player_id、revision、latest以及从旧到新的points；x/y为角色左上角像素坐标，vy为垂直速度，tick为采样帧。rev变更表示轨迹断开（例如换世界、死亡或传送）。轨迹是玩家经过的位置，当前Bot的可达性仍由移动结果确认。",
+      "description": "合作制作、交换、盘点时显式查 fields=['self_inventory','teammate_inventory']，分别为自己和单人世界真人队友的非空背包(0..57含钱币弹药)、防具饰品含时装、杂项装备。队友只读，null表示不可见；两人分开按type合计stack，勿把对方材料计作自己已有。用say展示实际tag和数量。获取当前游戏状态快照:自己血量/位置(像素,除以16得到格坐标)/背包装备，以及 other_players 的编号/名字/位置/血量/PvP/队伍。inventory_slots为随身背包0..49槽数组，每项含slot/type/prefix/stack/name；按物品type筛选并累加stack得到该物品随身总数，空槽type=0，不包含虚空袋。permanent_max_health是永久血上限。agent.instruction_player_id 是发指令的绑定玩家编号，agent.player_id 是自己。显式选择fields中的teammate_trail可读取单人世界真人队友的轨迹：player_id、revision、latest以及从旧到新的points；x/y为角色左上角像素坐标，vy为垂直速度，tick为采样帧。rev变更表示轨迹断开（例如换世界、死亡或传送）。轨迹是玩家经过的位置，当前Bot的可达性仍由移动结果确认。",
       "parameters": {
         "type": "object",
         "properties": { "fields": { "type":"array", "minItems":1, "items":{"type":"string"}, "description":"按需读取顶层字段，例如['player','permanent_max_health','inventory_slots']；返回所选字段及snapshot_tick。inventory_counts按物品type字符串合计主背包0..49和弹药栏54..57。缺失type计0。背包槽位细节使用inventory_slots，弹药栏使用slot_state。首次了解现场可省略，循环检查数量、血量和句柄时选择相关字段。" }, "include_tiles": { "type":"boolean", "description":"默认false：terrain提供近身6格地形、危险与精确方块信息；tiles仅保留大图边界并标记deferred，不代表区域为空。true额外返回原始大范围tiles.rows编码；只有需要分析大图时请求。箱子/物品/观察事件始终保留。" }, "include_watch_history": { "type":"boolean", "description":"默认false：watch.history仅最近12条历史索引，附总数与截断标记；watch.pending始终完整。true读取完整历史及原事件证据，不消费事件、不改变观察配置。" } }
@@ -749,7 +749,7 @@
     "type": "function",
     "function": {
       "name": "say",
-      "description": "简短地和队友说话，使用玩家的语言。普通进度留在对话面板。需要玩家及时注意或配合时设 attention:true，例如请求一把武器、约玩家过来交换物品，或询问他眼下需要什么。say 后仍可继续行动，只有必须等答复才能推进时用 ask。Speak briefly in the player's language. Set attention:true for actionable teammate messages. Use ask only when work must wait for an answer.",
+      "description": "展示物品时用get_state的self_inventory或teammate_inventory返回的tag（[i:物品数字ID]），数量单独写 ×N，勿猜ID。简短地和队友说话，使用玩家的语言。普通进度留在对话面板。需要玩家及时注意或配合时设 attention:true，例如请求一把武器、约玩家过来交换物品，或询问他眼下需要什么。say 后仍可继续行动，只有必须等答复才能推进时用 ask。Speak briefly in the player's language. Set attention:true for actionable teammate messages. Use ask only when work must wait for an answer.",
       "parameters": {
         "type": "object",
         "properties": {

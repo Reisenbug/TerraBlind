@@ -2803,6 +2803,26 @@ public static partial class AgentTools
         return true;
     }
 
+    static JsonObject CarriedItems(Player player)
+    {
+        if (player == null) return null;
+        static JsonArray Slots(IEnumerable<Item> items) => new(items
+            .Select((item, slot) => (item, slot))
+            .Where(entry => !entry.item.IsAir)
+            .Select(entry => (JsonNode)new JsonObject
+            {
+                ["slot"] = entry.slot, ["type"] = entry.item.type, ["prefix"] = entry.item.prefix,
+                ["name"] = entry.item.AffixName(), ["stack"] = entry.item.stack,
+                ["favorited"] = entry.item.favorited, ["tag"] = $"[i:{entry.item.type}]"
+            }).ToArray());
+        return new JsonObject
+        {
+            ["player_id"] = player.whoAmI, ["name"] = player.name,
+            ["inventory"] = Slots(player.inventory.Take(58)),
+            ["armor"] = Slots(player.armor), ["misc_equips"] = Slots(player.miscEquips)
+        };
+    }
+
     internal static JsonObject TeammateState()
     {
         var bot = Main.LocalPlayer;
@@ -3025,6 +3045,9 @@ public static partial class AgentTools
         }
         if (Includes("other_players")) state["other_players"] = OtherPlayers();
         if (selected?.Contains("teammate") == true) state["teammate"] = TeammateState();
+        if (selected?.Contains("teammate_inventory") == true)
+            state["teammate_inventory"] = CarriedItems(DefenseLeader(healthPlayer));
+        if (selected?.Contains("self_inventory") == true) state["self_inventory"] = CarriedItems(healthPlayer);
         if (selected?.Contains("decision_first_action") == true) state["decision_first_action"] = openingAction?.DeepClone();
         if (selected?.Contains("teammate_trail") == true) state["teammate_trail"] = TeammateTrailState();
         if (selected?.Contains("teammate_demonstration") == true) state["teammate_demonstration"] = TeammateDemonstrationState();
@@ -4488,7 +4511,14 @@ public static partial class AgentTools
                 if (program != null)
                     result["program"] = new JsonObject { ["name"] = program["name"].DeepClone(), ["revision"] = program["revision"].DeepClone() };
                 if (Text(args, "task_node") != "") result["task_node"] = args["task_node"].DeepClone();
-                if (managedNode && localRecovery == null
+                bool ordinaryPlan = !RequiresContinuousGoal && HostedAgentContext.Actor != null && Plan.Incomplete;
+                if (ordinaryPlan && string.IsNullOrEmpty(scriptOwner)) scriptOwner = Plan.CurrentNodeId;
+                if (ordinaryPlan && localRecovery == null && !Watches.HasScriptReviews
+                    && result["value"] is JsonObject returned && ScriptProgress.Failed(returned)
+                    && taskPolicy?.Reactions is { } reviewPolicy && reviewPolicy.Has("action_failed"))
+                    await DispatchActionFailure(reviewPolicy, scriptOwner, "run_script",
+                        new JsonObject { ["phase"] = "node_script" }, returned, token, waitForHandler: true);
+                if ((managedNode || ordinaryPlan) && localRecovery == null
                     && Text(result, "error") is "script_failed" or "script_timeout"
                     && taskPolicy?.Reactions is { } failurePolicy && failurePolicy.Has("action_failed"))
                 {
@@ -6658,7 +6688,7 @@ public static partial class AgentTools
     }
 
     internal static bool CanJoinTeammate(Player bot) => HostedBot.CanJoinHuman(bot, trailPlayer);
-    internal static bool JoinTeammate() => HostedBot.JoinHuman(trailPlayer);
+    internal static bool JoinTeammate() => !NativeAgent.WalkingOnly && HostedBot.JoinHuman(trailPlayer);
 
     internal static (int X, int Y)? FollowTarget()
     {

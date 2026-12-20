@@ -44,7 +44,7 @@ namespace TerraBlind
 			if (Config.I.AgentEnabled)
 			{
 				AgentPanel.Record(target?.whoAmI ?? -1, true, text);
-				NativeAgent.Submit(target, text);
+				NativeAgent.Submit(target, AgentPanel.DescribeItemLinks(text));
 				return;
 			}
 			Display($"<you → TB> {text}", 120, 200, 255);

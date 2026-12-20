@@ -308,6 +308,7 @@ internal static class ExplorationOpportunities
             ["x"] = player.Center.X / 16, ["y"] = player.Center.Y / 16,
             ["hp"] = player.statLife, ["max_hp"] = player.statLifeMax2, ["defense"] = (int)player.statDefense,
             ["safe_to_interrupt"] = SafeToAct(player),
+            ["teammate_advice"] = NativeAgent.TeammateAdvice,
             ["free_slots"] = player.inventory.Take(50).Count(i => i.IsAir),
             ["equipment_columns"] = new JsonArray(equipmentColumns.Select(c => (JsonNode)c).ToArray()),
             ["equipment"] = new JsonArray(Equipment.Snapshot().Select(item => (JsonNode)new JsonArray(

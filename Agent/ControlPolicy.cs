@@ -234,6 +234,7 @@ public sealed class AgentControlPolicy
     public JsonObject Snapshot() => new()
     {
         ["revision"] = Revision,
+        ["teammate_advice"] = NativeAgent.TeammateAdvice,
         ["rules"] = new JsonArray(rules.Values.Select(rule => (JsonNode)new JsonObject
         {
             ["id"] = rule.Id, ["kind"] = rule.Behaviors == null ? "claim" : rule.Outside ? "confine" : "deny",

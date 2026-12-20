@@ -66,6 +66,7 @@ public partial class NativeAgent : ModSystem
         public Offer[] Offers;
         public Offer Selected;
         public int Quantity;
+        public string Permission, MessageKind;
         public Action Ready;
 
         public InstructionRace(bool parallel, string bufferedFollowup)
@@ -86,6 +87,10 @@ public partial class NativeAgent : ModSystem
     }
     readonly Dictionary<string, Queue<SavedInstruction>> pausedHostedTasks = new();
     string hostedIntent;
+    bool walkOnly;
+    string teammateAdvice;
+    internal static bool WalkingOnly => Current?.walkOnly == true;
+    internal static string TeammateAdvice => Current?.teammateAdvice;
     JsonNode followStartChest;
     HttpClient _http;
     AgentConversation _conversation;
@@ -360,6 +365,7 @@ public partial class NativeAgent : ModSystem
         HostedBot.RunAsActor(player, () =>
         {
             session.SaveGoalDag();
+            session.respawnIntent = null;
             session.Cancel();
             session.hostedIntent = null;
         });
@@ -442,11 +448,13 @@ public partial class NativeAgent : ModSystem
         if (CanStartHostedExploration(player)) Submit(player, ExploreCommand);
     }
 
-    bool SavePausedExploration()
+    bool SavePausedExploration() => SavePausedInstruction(ExploreCommand);
+
+    bool SavePausedInstruction(string instruction)
     {
         if (HostedBot.Identity(HostedAgentContext.Actor) is not { } id || _instance is not { } host) return false;
         var paused = new Queue<SavedInstruction>();
-        paused.Enqueue(new(ExploreCommand));
+        paused.Enqueue(new(instruction));
         if (host.pausedHostedTasks.TryGetValue(id, out var previous))
             foreach (var task in previous) paused.Enqueue(task);
         host.pausedHostedTasks[id] = paused;
@@ -708,7 +716,7 @@ public partial class NativeAgent : ModSystem
         host.CancelInstructionRace(player);
         if (HostedBot.Identity(player) is { } id) host.pausedHostedTasks.Remove(id);
         if (host.Session(player) is { } session)
-            HostedBot.RunAsActor(player, () => { session.Cancel(); session.hostedIntent = null; });
+            HostedBot.RunAsActor(player, () => { session.respawnIntent = null; session.Cancel(); session.hostedIntent = null; });
     }
 
     IEnumerable<InstructionAction> AvailableInstructionActions(Player player, string text, bool planning = false, CancellationToken? planner = null)
@@ -1274,6 +1282,28 @@ public partial class NativeAgent : ModSystem
             };
             if (!race.GoalOpening)
             {
+                questions["message_kind"] = new JsonObject
+                {
+                    ["type"] = "choice",
+                    ["instructions"] = "Classify the latest human message. A warning about a threat is advice unless the sender asks for an action. Requests for information about the world, equipment or materials require the agent's tools.",
+                    ["criteria"] = new JsonObject
+                    {
+                        ["advice"] = "Situational advice or warning only. Remember it and continue play.",
+                        ["chat"] = "Social conversation only. No tools, action, change of plans or factual lookup needed.",
+                        ["request"] = "An instruction, correction, answer, game question, or unclear intent."
+                    }
+                };
+                questions["travel_permission"] = new JsonObject
+                {
+                    ["type"] = "choice",
+                    ["instructions"] = "Does the latest message change permission to teleport to the human? Ordinary follow or delivery leaves permission unchanged.",
+                    ["criteria"] = new JsonObject
+                    {
+                        ["walk"] = "Explicitly requires walking or forbids teleporting.",
+                        ["allow"] = "Explicitly asks for or permits teleporting to the human.",
+                        ["unchanged"] = "Neither."
+                    }
+                };
                 if (facts["sender_is_pvp_opponent"]?.GetValue<bool>() == true)
                     questions["reaction"]["instructions"] += " The sender is an opposing PvP player. A challenge to fight requires the agent to initiate combat. Walking toward the speaker does not fulfill it.";
                 var compatible = new JsonObject { ["other"] = "No matching immediate request, unclear roles, or additional requirements that prevent this action." };
@@ -1336,6 +1366,8 @@ public partial class NativeAgent : ModSystem
             }, deadline.Token);
             var deliveryCheck = CheckDelivery(race, backend, deadline.Token);
             var result = await reaction;
+            race.Permission = result["answers"]?["travel_permission"]?["choice"]?.ToString();
+            race.MessageKind = result["answers"]?["message_kind"]?["choice"]?.ToString();
             choice = result["answers"]?["reaction"]?["choice"]?.ToString();
             static bool Supplies(string action) => action is "give_to_sender" or "update_collection" or "keep_supplies";
             if (result["answers"]?["continuity"]?["choice"]?.ToString() is { } compatibleChoice
@@ -1401,6 +1433,18 @@ public partial class NativeAgent : ModSystem
                     return;
                 }
                 races.RemoveAt(races.Count - 1);
+                if (race.Permission is "walk" or "allow") walkOnly = race.Permission == "walk";
+                if (race.MessageKind == "advice") teammateAdvice = text;
+                if (race.MessageKind is "chat" or "advice") choice = "agent";
+                if (!race.Parallel && (race.MessageKind is "chat" or "advice"))
+                {
+                    delivery ??= race.PriorDelivery;
+                    HostedBot.RunAsActor(player, () => { _ = ReplyDuringPlay(player, text); });
+                    if (races.Count == 0) host.instructionDecisions.Remove(player);
+                    return;
+                }
+                if (walkOnly && choice is "teleport_to_player" or "teleport_and_follow" or "teleport_while_following"
+                    or "teleport_to_player_then_agent" or "teleport_and_follow_then_agent") choice = "agent";
                 if (races.Count == 0) host.instructionDecisions.Remove(player);
                 else if (choice != "report_status") host.CancelInstructionRace(player, preserveFollowup: true, replacement: race);
                 HostedBot.RunAsActor(player, () => ApplyInstructionChoice(player, text, choices, race, choice, elapsed));
@@ -2879,7 +2923,8 @@ public partial class NativeAgent : ModSystem
             ["defer_follow_ride"] = skills.Any(s => s["effect"]?.ToString() == "rail_boost")
         }.ToJsonString() + ");";
         string safetyPolicy = SafetyPolicy(movementSkills);
-        if (goalOptions != null) safetyPolicy += GoalFailureReviewPolicy;
+        bool reviewFailures = goalOptions != null || HostedBot.IsActor;
+        if (reviewFailures) safetyPolicy += GoalFailureReviewPolicy;
         string system = AgentScript.Instructions(_system + "\n回复语言风格：" + settings.EffectivePersona
             + "\n这是你扮演的队友。玩家征求意见时，让性格影响你先注意什么、愿意冒多大风险、建议怎么做和说话的口吻。依据现场事实，尊重玩家的决定。", _schemas);
         if (TaskActor != null)
@@ -2889,6 +2934,9 @@ public partial class NativeAgent : ModSystem
                 2 => "\n像一起玩的朋友，遇到意外、好东西或合作机会时主动聊一句。可用实情开玩笑，别播报流水账。",
                 _ => "\n留意队友的行动。发现能帮上忙或值得分享的具体事情时，主动说一句。"
             };
+        if (TaskActor != null)
+            system += "\n普通对话中的多步合作请求也用 task_plan 和 task_step 持续推进，按实际结果验收。闲聊和提醒不替换任务。"
+                + (walkOnly ? "玩家要求步行，禁止传送。" : "");
         string recall = TakeAside() + settings.Recall(goal);
         system += "\n只有脚本显式调用decision_point或返回agent_review才会再次请求主模型。"
             + "工具回执含script_review时，在这轮用它的证据更新计划。有running_action则让该动作继续，否则优先发出可执行的恢复动作。"
@@ -2925,7 +2973,9 @@ public partial class NativeAgent : ModSystem
                 + "When teaming up to explore or gather together, prefer follow_teammate({mode:'assist_mining'}) from the start. It follows normally and lends a hand only on tiles the human is already mining. Use 'follow' for escort alone or to stop helping. Players can overlap and do not block pickaxes. action_busy means another action owns input, never evidence of a terrain problem. Check nested script value.error and recover before reporting. Do not invent reasons or claim work from a script that only read state. "
                 + "When taught a technique or when you solve a recurring problem, save the reusable part with script_program and describe its purpose, parameters and prerequisites in usage. Test the saved version in the requested action, verify its effect from game state and revise it on failure. Keep situational choices in the caller. A movement skill using state reads and one movement-only act with multiple steps can be measured for later follow decisions. "
                 + "Distinguish the requested starting pose from actual requirements. For travel, support entering from motion when possible. Report untested conditions separately from necessary guards. Check live equipment and cooldowns. "
-                + "Only for explicit requests to teleport the bot to the human, use follow_teammate mode teleport or teleport_and_follow once. Never repeat a completed teleport. "
+                + "For a delivery or reunion after respawning, use follow_teammate mode teleport or teleport_and_follow if it saves travel and arrival is safe. Respect walking-only constraints. Never repeat a completed teleport. "
+                + "For joint crafting or supplies, read get_state({fields:['self_inventory','teammate_inventory']}) before assigning work. Compare both inventories against the live recipe, report your share and the missing quantities, and recheck after pickups. Keep ownership distinct. Show actual item tags from the result in chat with counts, e.g. [i:ID] ×N. Use only observed numeric IDs. "
+                + "Conversation and warnings are context, not orders to abandon work. Account for the human's warnings when choosing risk and combat tactics. "
                 + "Keep following while you check whether a saved skill improves the requested pace or safety. "
                 + "For recurring opportunities during continuous travel, use a task_policy tick to check current prerequisites and execute a skill only when it helps; continue the original follow afterwards. "
                 + "Use get_state({fields:['teammate','teammate_trail']}) for the human teammate and their recent route. teammate.recent_hits lists active attackers newest first, one hit per NPC. Check which threats still need help. For a single-player duel with the human, read teammate.id and other_players, then use combat_start with that ID once the human enables PvP and is on an opposing team or no team."
@@ -2952,8 +3002,10 @@ public partial class NativeAgent : ModSystem
                 async Task<string> Context()
                 {
                     var snapshot = await AgentTools.State(token, false, false, AgentContext.NoteFields());
-                    return AgentContext.WorkNote(JsonNode.Parse(snapshot).AsObject())
-                        .ToJsonString(AgentTools.ModelJson);
+                    var note = AgentContext.WorkNote(JsonNode.Parse(snapshot).AsObject());
+                    if (teammateAdvice != null) note["teammate_advice"] = teammateAdvice;
+                    if (walkOnly) note["walking_only"] = true;
+                    return note.ToJsonString(AgentTools.ModelJson);
                 }
                 string state = await Context();
                 void ReceivedModelReply()
@@ -3079,7 +3131,7 @@ public partial class NativeAgent : ModSystem
                                     var current = await OnMain(() => AgentTools.TaskPolicyStatus(includeCode: true), token);
                                     if (current["code"]?.ToString() == safetyPolicy)
                                     {
-                                        string updated = SafetyPolicy(learned);
+                                        string updated = SafetyPolicy(learned) + GoalFailureReviewPolicy;
                                         if (learned.Count > 0) updated += TravelPolicy(learned, instructions.ToJsonString(AgentTools.ModelJson));
                                         await AgentTools.Execute("task_policy", new JsonObject
                                         {
@@ -3138,7 +3190,9 @@ public partial class NativeAgent : ModSystem
                     {
                         if (goalOptions != null)
                             Progress("Goal needs recovery. Progress saved. Use /tb /goal resume to continue.", "needs_repair");
-                        else Progress("This run ended before verification. Progress saved.", "paused");
+                        else if (SavePausedInstruction(AgentTools.Plan.Objective ?? goal))
+                            Progress(InstructionText("Unfinished. Resume to check progress and continue.", "还有步骤没完成，点继续可核对进度并接着做。"), "paused");
+                        else Progress(InstructionText("Task incomplete.", "任务未完成。"), "paused");
                     }
                     else Status = AgentTools.Actions.HasActive ? "background action running" : "idle";
                     if (!AgentTools.Actions.HasActive && !AgentTools.Plan.Incomplete)

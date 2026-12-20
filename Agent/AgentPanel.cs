@@ -1560,6 +1560,14 @@ public sealed class AgentPanel : ModSystem
         }
     }
 
+    internal static string DescribeItemLinks(string text)
+    {
+        if (!text.Contains("[i", StringComparison.Ordinal)) return text;
+        return ChatManager.Regexes.Format.Replace(text, match =>
+            match.Groups["tag"].Value is "i" or "item" && int.TryParse(match.Groups["text"].Value, out int type)
+                && type > 0 && type < ItemLoader.ItemCount ? $"{match.Value} ({Lang.GetItemNameValue(type)})" : match.Value);
+    }
+
     sealed class ItemText
     {
         public const char Icon = '\uFFFC';
