@@ -233,7 +233,7 @@ public sealed class AgentConversation
         _history.Add(new JsonObject { ["role"] = "user", ["content"] = input });
         try
         {
-            for (int turn = 0; turn < 40; turn++)
+            while (true)
             {
                 token.ThrowIfCancellationRequested();
                 var messages = Compact(system);
@@ -242,14 +242,7 @@ public sealed class AgentConversation
                     ["model"] = model, ["messages"] = messages
                 };
                 if (tools.Count > 0) payload["tools"] = tools.DeepClone();
-                using var request = CreateRequest(url, apiKey, payload);
-                using var response = await Send(request, token).ConfigureAwait(false);
-                if (!response.IsSuccessStatusCode)
-                    throw ApiError((int)response.StatusCode);
-                string text = await response.Content.ReadAsStringAsync(token).ConfigureAwait(false);
-                var root = JsonNode.Parse(text);
-                var message = root?["choices"]?[0]?["message"] as JsonObject
-                    ?? throw new InvalidOperationException("模型响应缺少 choices[0].message。");
+                var message = await ReadTurn(url, apiKey, payload, token).ConfigureAwait(false);
                 var entry = new JsonObject { ["role"] = "assistant", ["content"] = message["content"]?.DeepClone() };
                 if (deepSeek && message["reasoning_content"] is JsonValue reasoning && reasoning.TryGetValue<string>(out _))
                     entry["reasoning_content"] = reasoning.DeepClone();
@@ -302,11 +295,44 @@ public sealed class AgentConversation
                     _history.Add(new JsonObject { ["role"] = "user", ["content"] = mapImages });
                 }
             }
-            throw new AgentBudgetExceededException();
         }
         finally
         {
             CompleteInterruptedCalls();
+        }
+    }
+
+    async Task<JsonObject> ReadTurn(string url, string key, JsonObject payload, CancellationToken token)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            var delay = TimeSpan.FromSeconds(1 << attempt);
+            try
+            {
+                using var request = CreateRequest(url, key, payload);
+                using var response = await Send(request, token).ConfigureAwait(false);
+                if (response.IsSuccessStatusCode)
+                {
+                    var root = JsonNode.Parse(await response.Content.ReadAsStringAsync(token).ConfigureAwait(false));
+                    if (root is JsonObject obj && obj["choices"] is JsonArray { Count: > 0 } choices
+                        && choices[0] is JsonObject choice && choice["message"] is JsonObject message
+                        && (message["content"] is JsonValue || message["tool_calls"] is JsonArray { Count: > 0 })
+                        && (message["tool_calls"] is not JsonArray calls || calls.All(c =>
+                            c is JsonObject call && call["id"] is JsonValue id && id.TryGetValue<string>(out var value)
+                            && !string.IsNullOrWhiteSpace(value) && call["function"] is JsonObject)))
+                        return message;
+                    throw new JsonException("Invalid assistant message or tool call.");
+                }
+                int status = (int)response.StatusCode;
+                if (attempt >= 2 || status is not (408 or 429 or 500 or 502 or 503 or 504)) throw ApiError(status);
+                var retry = response.Headers.RetryAfter;
+                if ((retry?.Delta ?? (retry?.Date - DateTimeOffset.UtcNow)) is TimeSpan wait && wait > delay)
+                    delay = wait;
+            }
+            catch (Exception ex) when (attempt < 2 && !token.IsCancellationRequested &&
+                (ex is TimeoutException or JsonException or HttpRequestException || ex.InnerException is HttpRequestException)) { }
+            token.ThrowIfCancellationRequested();
+            await Task.Delay(delay, token).ConfigureAwait(false);
         }
     }
 
@@ -398,11 +424,6 @@ public sealed class AgentConversation
         }
         return messages;
     }
-}
-
-public sealed class AgentBudgetExceededException : InvalidOperationException
-{
-    public AgentBudgetExceededException() : base("本轮已达到 40 次判断上限，目标尚未验证完成。请检查当前进度后继续。") { }
 }
 
 internal static class AgentModelOutput

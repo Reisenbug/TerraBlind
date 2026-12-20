@@ -26,7 +26,6 @@ public sealed class ThinkingPause : ModSystem
     static string stationaryReason;
     static bool positionKnown;
     bool manualSwitch;
-    bool dragonLensWasPaused;
     const string ExplorationPauseEvent = "exploration_paused";
     const string DragonLensPauseKey = "DragonLens/Pause";
     public static bool Frozen => frozenAt != 0;
@@ -52,7 +51,7 @@ public sealed class ThinkingPause : ModSystem
     {
         frozenAt = frozenTicks = 0;
         worldFrames = transitions = 0;
-        reason = null; manualSwitch = false; dragonLensWasPaused = false;
+        reason = null; manualSwitch = false; NativeAgent.WorldFrozen = false;
         history.Clear(); started = Stopwatch.GetTimestamp();
         uncoveredFrames = uncoveredRun = longestUncoveredRun = 0;
         decisionFrames = decisionIdleFrames = decisionIdleRun = longestDecisionIdleRun = 0;
@@ -67,7 +66,7 @@ public sealed class ThinkingPause : ModSystem
 
     public override void OnWorldUnload()
     {
-        dragonLensWasPaused = false;
+        NativeAgent.WorldFrozen = false;
         SetFrozen(null);
         DiagLog.Write("[agent_freeze_summary] " + Snapshot());
     }
@@ -84,8 +83,8 @@ public sealed class ThinkingPause : ModSystem
             pressed[DragonLensPauseKey] = false;
             paused = false;
         }
-        if (paused == dragonLensWasPaused) return;
-        dragonLensWasPaused = paused;
+        if (paused == NativeAgent.WorldFrozen) return;
+        NativeAgent.WorldFrozen = paused;
         if (!paused)
         {
             Main.NewText(Language.GetTextValue("Mods.TerraBlind.Exploration.Unpaused"), 120, 220, 180);
@@ -111,8 +110,6 @@ public sealed class ThinkingPause : ModSystem
         Mod.Logger.Info(signal);
         DiagLog.WriteEvent(signal);
         HttpServerSystem.PushEvent(ExplorationPauseEvent, signal);
-        NativeAgent.Stop();
-        if (RecedingNav.Active || ActExecutor.IsActive || FightCoordinator.IsActive) AgentTools.StopInputs();
         Main.NewText(Language.GetTextValue("Mods.TerraBlind.Exploration.Paused"), 255, 220, 120);
     }
 

@@ -18,6 +18,7 @@ namespace TerraBlind;
 
 public partial class NativeAgent : ModSystem
 {
+    internal static bool WorldFrozen;
     const int CleanupFreeSlots = 3;
     const int LavaProtectionNoticeTicks = 45 * 60;
     const string HostedResumeNote = "\nResuming the saved instruction. Verify current inventory and world state before repeating any action.";
@@ -223,6 +224,19 @@ public partial class NativeAgent : ModSystem
     {
         while (plan.Incomplete && plan.CurrentNodeId is string id)
             if (plan.Advance(id, measure)["verified"]?.GetValue<bool>() != true) break;
+    }
+
+    internal static JsonObject UnresolvedAction(string tool, string output)
+    {
+        JsonObject result;
+        try { result = JsonNode.Parse(output) as JsonObject; }
+        catch (System.Text.Json.JsonException) { return null; }
+        if (result == null) return null;
+        if (result["value"] is JsonObject value && !ScriptProgress.Failed(result)) result = value;
+        if (!ScriptProgress.Failed(result) && result["status"]?.ToString() is not ("failed" or "yield" or "needs_review")) return null;
+        return new JsonObject { ["tool"] = tool, ["error"] = result["error"]?.DeepClone(),
+            ["reason"] = result["reason"]?.DeepClone(), ["outcome"] = result["outcome"]?.DeepClone(),
+            ["status"] = result["status"]?.DeepClone() };
     }
 
     internal static JsonObject TakeScriptReviewRequest(bool managedGoal, CancellationToken token)
@@ -1571,8 +1585,9 @@ public partial class NativeAgent : ModSystem
                 }
                 if (race.GoalOpening && !race.Planner.HasValue) return;
                 needsPlan |= action.KeepPlanning || race.GoalOpening;
-                if (race.Parallel && !needsPlan) Cancel();
                 receipt = action.Apply();
+                if (race.Parallel && !race.Planner.HasValue && receipt?["handle"] != null)
+                    _instructionHandoff = _pending;
                 if (race.Parallel && receipt != null && receipt["error"] == null)
                     race.FirstAction = new JsonObject
                     {
@@ -1591,7 +1606,7 @@ public partial class NativeAgent : ModSystem
             lastInstructionDecision = new InstructionDecision(name, text, System.Diagnostics.Stopwatch.GetTimestamp());
         if (name is not ("replace_work" or "continue_follow" or "assist_mining" or "follow_only"))
             AgentPanel.Record(player.whoAmI, false, action.Receipt ?? receipt["status"]?.ToString());
-        if (needsPlan)
+        if (needsPlan && (!race.Parallel || race.Planner.HasValue))
         {
             if (race.Planner.HasValue)
             {
@@ -1973,7 +1988,7 @@ public partial class NativeAgent : ModSystem
 
     public override void PostUpdateEverything()
     {
-        if (InputLabWorld.Active) return;
+        if (InputLabWorld.Active || WorldFrozen) return;
         if (!Main.gameMenu && Main.netMode == NetmodeID.SinglePlayer && HostedBot.Player != null)
         {
             if (Config.I.AgentEnabled && _decisionWarmup == null)
@@ -2748,7 +2763,7 @@ public partial class NativeAgent : ModSystem
 
     public override void UpdateUI(Microsoft.Xna.Framework.GameTime gameTime)
     {
-        if (Main.gamePaused) UpdateSessions(worldAdvanced: false);
+        if (Main.gamePaused && !WorldFrozen) UpdateSessions(worldAdvanced: false);
     }
 
     void UpdateAgent(bool worldAdvanced)
@@ -3050,16 +3065,31 @@ public partial class NativeAgent : ModSystem
                     ReceivedModelReply();
                     EnqueueActorUpdate(MainQueue, () => { if (!token.IsCancellationRequested) AgentChat.Say(text); });
                 }
+                JsonObject unresolved = null;
                 async Task<string> ExecuteFromModel(string tool, JsonObject args, CancellationToken ct)
                 {
                     ReceivedModelReply();
                     if (race != null && CommitsFirstAction(tool, args))
-                        lock (race) race.AgentCommitted = true;
+                    {
+                        lock (race)
+                        {
+                            race.AgentCommitted = true;
+                            if (!race.Reported && race.FirstAction?["handle"] != null && tool is "run_script" or "action_start")
+                            {
+                                race.Reported = true;
+                                return new JsonObject { ["executed"] = false, ["reason"] = "first_action_already_started",
+                                    ["decision_first_action"] = race.FirstAction.DeepClone(),
+                                    ["next"] = "Check the first action and its result. Only issue the part that remains necessary." }.ToJsonString();
+                            }
+                        }
+                    }
                     modelPhase = "tool:" + tool;
                     try
                     {
                         AgentTools.OpeningAction.Value = race?.FirstAction;
                         string output = await AttachScriptReview(await AgentTools.Execute(tool, args, ct), goalOptions != null, ct);
+                        if (hostedChat && tool != "ask" && CommitsFirstAction(tool, args))
+                            unresolved = UnresolvedAction(tool, output);
                         if (race?.FirstAction == null || race.Reported) return output;
                         JsonObject reply;
                         try { reply = JsonNode.Parse(output) as JsonObject; }
@@ -3088,7 +3118,8 @@ public partial class NativeAgent : ModSystem
                         await Task.Delay(100, ct);
                 }
                 var savedSkills = new ScriptLibrary(Path.Combine(cwd, "programs")).SavedIndex();
-                var reviewed = new HashSet<(string Node, int Progress)>();
+                var reviewed = new HashSet<(string Node, int Progress, string Failure)>();
+                var replanned = new HashSet<(string Node, int Progress)>();
                 bool projectRequested = chatDag != null;
                 JsonObject chatResult = null;
                 string input = recall + goal + (race != null
@@ -3120,17 +3151,22 @@ public partial class NativeAgent : ModSystem
                         var request = await OnMain(() =>
                         {
                             var plan = AgentTools.Plan;
+                            if (hostedChat && race != null && TaskActor is { } actor &&
+                                _instance.instructionDecisions.TryGetValue(actor, out var pending) && pending.Contains(race))
+                                return null;
                             if (hostedChat && race?.MessageKind == "project") projectRequested = true;
                             if (TakePlayerFollowupsForPlanner() is { } messages)
                             {
                                 race = null;
                                 reviewed.Clear();
+                                replanned.Clear();
+                                unresolved = null;
                                 chatResult = null;
                                 return new JsonObject { ["policy_instructions"] = messages, ["aside"] = TakeAside() };
                             }
                             if (goalOptions != null && GoalReadyToFinish())
                                 return new JsonObject { ["ended"] = true };
-                            bool chatPlan = hostedChat && (plan.Objective != null || projectRequested);
+                            bool chatPlan = hostedChat && (plan.Objective != null || projectRequested || unresolved != null);
                             if (TakeScriptReviewRequest(goalOptions != null || chatPlan, token) is { } review)
                                 return review;
                             if (PvpDuel.Active)
@@ -3163,7 +3199,12 @@ public partial class NativeAgent : ModSystem
                                     chatResult = plan.VerifyFinal(AgentTaskEvidence.Measure);
                                     if (chatResult["verified"]?.GetValue<bool>() != true)
                                     {
-                                        if (!reviewed.Add((plan.CurrentNodeId, plan.Progress)))
+                                        var summary = plan.Summary();
+                                        var current = summary["steps"].AsArray().FirstOrDefault(s => s["id"]?.ToString() == plan.CurrentNodeId);
+                                        string failure = unresolved?.ToJsonString() ?? current?["failure"]?.ToString()
+                                            ?? current?["blocking_evidence"]?["tool"]?.ToString() ?? chatResult["reason"]?.ToString();
+                                        bool repeated = !reviewed.Add((plan.CurrentNodeId, plan.Progress, failure));
+                                        if (repeated && !replanned.Add((plan.CurrentNodeId, plan.Progress)))
                                         {
                                             var step = plan.CurrentDescription ?? plan.Objective ?? hostedIntent ?? goal;
                                             return new JsonObject { ["ask"] = InstructionText(
@@ -3171,7 +3212,9 @@ public partial class NativeAgent : ModSystem
                                                 $"等待回复 · 「{step}」重新规划后仍无进展，接下来怎么做？") };
                                         }
                                         chatResult.Remove("plan");
-                                        chatResult["plan"] = plan.Summary();
+                                        chatResult["plan"] = summary;
+                                        chatResult["last_failed_action"] = unresolved?.DeepClone();
+                                        chatResult["change_approach"] = repeated;
                                         DiagLog.Write($"[chat-plan] review node={plan.CurrentNodeId} progress={plan.Progress} reason={chatResult["reason"]}");
                                         return new JsonObject { ["repair"] = chatResult };
                                     }
@@ -3189,12 +3232,16 @@ public partial class NativeAgent : ModSystem
                         {
                             var answer = await Ask(question.ToString(), token);
                             reviewed.Clear();
+                            replanned.Clear();
+                            unresolved = null;
                             chatResult = null;
                             input = "玩家对当前受阻步骤的回复：" + answer + "\n先核对游戏状态，再继续。\n现状：" + await Context();
                         }
                         else if (request["repair"] is JsonObject repair)
                             input = "合作任务尚未验收。原始请求：" + goal
-                                + "\n核对最新位置、库存和失败证据。缺计划时建可执行 DAG，已有计划就修补并执行，避免重复已完成的动作。若确需配合，用 ask 说明具体障碍并等待。"
+                                + "\n核对最新位置、库存和失败证据。多步目标缺计划时建可执行 DAG，已有计划就修补并执行，避免重复已完成的动作。"
+                                + (repair["change_approach"]?.GetValue<bool>() == true
+                                    ? "同一阻碍再次出现，重新检查前提，改换资源来源、路线或任务分工，用不同方案执行。没有可行替代时用 ask 说明具体障碍和需要的帮助。" : "")
                                 + "\n验收：" + repair.ToJsonString(AgentTools.ModelJson) + "\n现状：" + await Context();
                         else if (request["policy_instructions"] is JsonArray instructions)
                         {

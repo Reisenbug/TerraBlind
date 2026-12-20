@@ -110,6 +110,12 @@ static class TaskPlanTests
 
     static void VerifyChatContinuation()
     {
+        Check(NativeAgent.UnresolvedAction("run_script", """{"ok":true,"value":{"ok":false,"outcome":"no_stand_in_survey"}}""")
+            ?["outcome"]?.ToString() == "no_stand_in_survey", "outer success hid an unresolved action");
+        Check(NativeAgent.UnresolvedAction("run_script", """{"ok":true,"value":{"status":"yield"}}""") != null,
+            "yielded workflow silently ended");
+        Check(NativeAgent.UnresolvedAction("run_script", """{"ok":true,"value":{"ok":true}}""") == null,
+            "a successful simple action triggered a repair");
         int materials = 1, product = 0;
         int Measure(JsonObject condition) => condition["type"].GetValue<int>() == 1 ? materials : product;
         var plan = new AgentTaskPlan();
