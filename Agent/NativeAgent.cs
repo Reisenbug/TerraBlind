@@ -74,6 +74,7 @@ public partial class NativeAgent : ModSystem
 
     readonly Dictionary<Player, List<InstructionRace>> instructionDecisions = new();
     InstructionRace _pendingRace;
+    Action afterInputRelease;
     (InstructionRace race, string handle, string objective)? openingContinuation;
     readonly Dictionary<string, Queue<HostedNote>> hostedInboxes = new();
     sealed record SavedInstruction(string Text, bool Following = false, JsonNode InitialChest = null)
@@ -717,7 +718,7 @@ public partial class NativeAgent : ModSystem
         yield return new("report_status", "The player only asks what this bot is doing or whether its work is active. Report the runtime's current status.",
             null, () => new JsonObject { ["status"] = AgentPanel.DescribeStatus(player, HostedStatus(player)) });
         if (active || paused)
-            yield return new("stop", "The player explicitly asks to abandon this bot's current or suspended work now. Discard that work and release control.",
+            yield return new("stop", "Only an explicit cancellation of work. Stopping alone must fulfill the request. Never interpret a request to move, return home or use an item as cancellation.",
                 "Stopped.", () => { StopHostedInstruction(player); return new JsonObject { ["status"] = "stopped" }; },
                 CanPlanNext: true);
         if (active)
@@ -759,6 +760,25 @@ public partial class NativeAgent : ModSystem
         bool canStart = CanStartInstructionMovement(player, planning);
         bool replace = active && !canStart;
         if (!canStart && (!replace || !CanStartInstructionMovement(player, planning, replacing: true))) yield break;
+        if (replace)
+        {
+            foreach (var potion in PotionCandidates(player))
+            {
+                int slot = ReadNumber(potion["slot"]);
+                var carried = OfferAt(player, slot);
+                yield return new($"use_self_{carried.Type}",
+                    $"Use {carried.Label} once on this bot now while continuing work. Only if specifically requested, never for gifts or conditional instructions.",
+                    InstructionText($"Using {carried.Label}.", $"正在使用{carried.Label}。"),
+                    () =>
+                    {
+                        if (InventoryBusy() || _finishPotion != null) return null;
+                        var drink = DrinkPotion(new JsonArray(potion.DeepClone()), AgentTools.Actions.ActiveNode,
+                            AgentTools.ControlSession.Tool, finish => _finishPotion = finish);
+                        drink(new JsonObject { ["potion_slot"] = slot });
+                        return _finishPotion == null ? null : new JsonObject { ["status"] = "using" };
+                    });
+            }
+        }
         foreach (var action in AvailableGameInstructionActions(player, text, planner, replace))
         {
             if (!replace) { yield return action; continue; }
@@ -807,6 +827,26 @@ public partial class NativeAgent : ModSystem
 
     IEnumerable<InstructionAction> AvailableGameInstructionActions(Player player, string text, CancellationToken? planner, bool replace)
     {
+        foreach (int slot in Enumerable.Range(0, 50)
+            .Where(i => !player.inventory[i].IsAir && (CanDrink(player, player.inventory[i]) || AgentTools.IsRecallItem(player.inventory[i].type)))
+            .DistinctBy(i => player.inventory[i].type))
+        {
+            var item = OfferAt(player, slot);
+            bool returnsHome = AgentTools.IsRecallItem(item.Type);
+            if (replace && !returnsHome) continue;
+            string effect = returnsHome ? "Recall this bot to its own spawn, ending travel." : "Use on this bot.";
+            yield return new($"use_self_{item.Type}",
+                $"{effect} Use {item.Label} once now. Only for an explicit request for this item or its unambiguous effect. Exclude transfers, conditions and multi-step orders.",
+                InstructionText($"Using {item.Label}.", $"正在使用{item.Label}。"),
+                () => StartInstructionAction(player, text, "run_script", () => new JsonObject
+                {
+                    ["tool"] = "use_item", ["args"] = new JsonObject
+                    {
+                        ["slot"] = slot, ["expected_type"] = item.Type,
+                        ["x"] = ActExecutor.OriginCx(player), ["y"] = ActExecutor.OriginCy(player)
+                    }
+                }, planner, replace));
+        }
         if (player.inventory.Take(50).Any(item => item.healLife > 0 && CanDrink(player, item)))
             yield return new("quick_heal", "Heal self now using any suitable healing potion. A generic request for a healing potion qualifies. Exclude requests for a specific item, tier or recipient other than self.",
                 InstructionText("Using quick heal.", "正在快捷治疗。"),
@@ -1370,7 +1410,7 @@ public partial class NativeAgent : ModSystem
         });
     }
 
-    void ApplyInstructionChoice(Player player, string text, JsonObject choices, InstructionRace race, string choice, long elapsed)
+    void ApplyInstructionChoice(Player player, string text, JsonObject choices, InstructionRace race, string choice, long elapsed, bool released = false)
     {
         if (elapsed >= 0)
             DiagLog.Write($"[agent-instruction-decision] actor={player.whoAmI} choice={choice ?? "agent"} elapsed_ms={elapsed} offered={string.Join(",", choices.Select(pair => pair.Key))}");
@@ -1439,6 +1479,11 @@ public partial class NativeAgent : ModSystem
                     ["x"] = target["x"].DeepClone(), ["y"] = target["y"].DeepClone(),
                     ["mode"] = "stand", ["open_only"] = true, ["avoid_pressure_plates"] = true
                 }, race.Planner, replace: false));
+            else if (released)
+                action = CanStartInstructionMovement(player, planning: true)
+                    ? AvailableGameInstructionActions(player, text, null, false).FirstOrDefault(candidate =>
+                        "replace_with_" + candidate.Name == name && (!needsPlan || candidate.CanPlanNext))
+                    : null;
             else if (choice != null && choices.ContainsKey(choice))
                 action = AvailableInstructionActions(player, text, race.Parallel, race.Planner).FirstOrDefault(candidate => candidate.Name == name
                     && (!needsPlan || candidate.CanPlanNext));
@@ -1446,6 +1491,14 @@ public partial class NativeAgent : ModSystem
                 DiagLog.Write($"[agent-instruction-recovery] unavailable={choice} hp={player.statLife}/{player.statLifeMax2} mana={player.statMana}/{player.statManaMax2} potion_delay={player.potionDelay} action={AgentTools.Actions.PrimaryTool} control={AgentTools.ControlSession.Tool} nav={RecedingNav.Active} parallel={race.Parallel}");
             if (action != null)
             {
+                if (!released && !race.Parallel && name.StartsWith("replace_with_", StringComparison.Ordinal)
+                    && AgentTools.Actions.HasPrimaryControl)
+                {
+                    Cancel();
+                    afterInputRelease = () => ApplyInstructionChoice(player, text, choices, race, choice, -1, released: true);
+                    DiagLog.Write($"[agent-instruction-handoff] waiting actor={player.whoAmI} action={name}");
+                    return;
+                }
                 if (race.GoalOpening && !race.Planner.HasValue) return;
                 needsPlan |= action.KeepPlanning || race.GoalOpening;
                 if (race.Parallel && !needsPlan) Cancel();
@@ -1785,6 +1838,7 @@ public partial class NativeAgent : ModSystem
         lastInstructionDecision = null;
         _pending = null;
         _pendingRace = null;
+        afterInputRelease = null;
         openingContinuation = null;
         _instructionHandoff = null;
         bool stopActions = _running != null && !_running.IsCompleted && _cancel?.IsCancellationRequested == false;
@@ -2637,6 +2691,12 @@ public partial class NativeAgent : ModSystem
         if (worldAdvanced && !Main.gameMenu)
         {
             var player = Main.LocalPlayer;
+            if (afterInputRelease is { } start && !AgentTools.Actions.HasPrimaryControl)
+            {
+                afterInputRelease = null;
+                DiagLog.Write($"[agent-instruction-handoff] released actor={player.whoAmI}");
+                start();
+            }
             if (tossed is { } flight && flight.Finished())
             {
                 tossed = null;

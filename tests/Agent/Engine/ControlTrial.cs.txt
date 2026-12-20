@@ -6168,6 +6168,29 @@ public sealed class ControlTrial : ModSystem
                 Console.WriteLine($"SHOT_SETTINGS light={Lighting.Mode} skip={Main.FrameSkipMode} shine={human.HasBuff(BuffID.Shine)}/{bot.HasBuff(BuffID.Shine)} prediction={PathVisSystem.Enabled}/{PathVisSystem.ShowPlanner}");
                 return true;
             });
+            if (orders.ContainsKey("recall"))
+            {
+                var spawn = new Vector2(Main.spawnTileX*16, Main.spawnTileY*16);
+                await OnMain(() =>
+                {
+                    var ground = (from x in Enumerable.Range(Main.spawnTileX+95,150)
+                                  from y in Enumerable.Range(60,(int)Main.worldSurface)
+                                  where WorldGen.SolidTile(x,y) && !Collision.SolidCollision(new Vector2(x*16-2,y*16-42),20,42)
+                                      && !Collision.WetCollision(new Vector2(x*16-2,y*16-42),20,42)
+                                  select new Point(x,y)).First();
+                    human.Bottom = new Vector2(ground.X*16+8,ground.Y*16);
+                    human.fallStart = ground.Y;
+                    bot.inventory[7] = new Item(ItemID.RecallPotion,4);
+                    return true;
+                });
+                await Send("travel");
+                await WaitFor("travel",()=>Vector2.Distance(bot.Center, spawn)>160,30);
+                await Send("follow");
+                await WaitFor("follow",()=>Vector2.Distance(bot.Center,human.Center)<640,45);
+                await Send("recall");
+                await WaitFor("recall",()=>bot.CountItem(ItemID.RecallPotion)==3 && Vector2.Distance(bot.Center,spawn)<160 && !bot.dead,20);
+                return;
+            }
             await Press("settingsButton");
             await Fill("botName","Myon");
             await Press("settingsPage",3);
