@@ -6187,6 +6187,7 @@ public sealed class ControlTrial : ModSystem
                     var other = Main.player.Single(p => p.active && p != first && p != Main.LocalPlayer);
                     other.name = "Companion " + i;
                     other.hair = 10 * i;
+                    other.hairColor = Color.White;
                     other.ConsumedLifeCrystals = i * 4;
                     Check(RemoveHosted(other,false) == "removed", "save preview");
                 }
@@ -6256,9 +6257,14 @@ public sealed class ControlTrial : ModSystem
                 Terraria.UI.UIElement Get(string name) => (Terraria.UI.UIElement)ui.GetType().GetField(name,fields).GetValue(ui);
                 typeof(AgentPanel).GetMethod("Record",fields | System.Reflection.BindingFlags.Static).Invoke(null,
                     new object[]{HostedBot.Player.whoAmI, false, "Goal step · Prepare three torches without interrupting follow. 我会跟着你走，准备好火把就告诉你。"});
-                ClickPanelPointer(panel, Get("upperGrip").GetDimensions().Center(), new Vector2(-140,-120));
+                var before = Get("window").GetDimensions();
+                ClickPanelPointer(panel, Get("upperGrip").GetDimensions().Center(), new Vector2(-160,-140));
+                var moved = Get("window").GetDimensions();
+                Check(moved.Width == before.Width && moved.Height == before.Height && moved.X < before.X && moved.Y < before.Y,
+                    "upper corner must only move the window");
+                ClickPanelPointer(panel, Get("grip").GetDimensions().Center(), new Vector2(140,120));
                 var large = Get("window").GetDimensions();
-                Check(Math.Abs(large.Width-460) <= 1 && Math.Abs(large.Height-334) <= 1, "compact upper grip did not enlarge chat");
+                Check(Math.Abs(large.Width-460) <= 1 && Math.Abs(large.Height-334) <= 1, "compact lower grip did not enlarge chat");
                 Console.WriteLine($"COMPACT_RESIZED {large.ToRectangle()}");
                 capturePanel = "chat-resized";
                 return true;
@@ -6283,6 +6289,73 @@ public sealed class ControlTrial : ModSystem
         }
         await Click("compactButton");
         await DelayFrames(3);
+        if (Environment.GetEnvironmentVariable("TB_JOURNAL_CHECK") is { Length: > 0 } skillFile)
+        {
+            var programs = Directory.CreateDirectory(Path.Combine(Main.SavePath, "TerraBlindAgent", "programs"));
+            File.Copy(skillFile, Path.Combine(programs.FullName, Path.GetFileName(skillFile)), true);
+            var panel = ModContent.GetInstance<AgentPanel>();
+            var ui = typeof(AgentPanel).GetField("state", fields).GetValue(panel);
+            string Text() => (string)ui.GetType().GetField("settingsContent",fields).GetValue(ui);
+            var followed = typeof(NativeAgent).GetMethod("IsFollowing", fields | System.Reflection.BindingFlags.Static);
+            bool Following() => (bool)followed.Invoke(null, new object[] { HostedBot.Player });
+            await OnMain(() =>
+            {
+                var settings = typeof(AgentPanel).Assembly.GetType("TerraBlind.BotSettings");
+                var options = settings.GetMethod("For", fields | System.Reflection.BindingFlags.Static).Invoke(null, new object[] {HostedBot.Player});
+                settings.GetMethod("Remember",fields).Invoke(options,new object[]{true,"remember this trip"});
+                return true;
+            });
+            capturePanel = "journal-home";
+            await DelayFrames(5);
+            await Click("journalButton");
+            await DelayFrames(24);
+            capturePanel = "skills";
+            await DelayFrames(6);
+            Check(await OnMain(() => Text()?.Contains(Path.GetFileNameWithoutExtension(skillFile)) == true), "skill not displayed");
+            await Click("settingsPage", 1);
+            await DelayFrames(5);
+            Check(await OnMain(() => Text().Contains("remember this trip")), "memory not displayed");
+            await Click("settingsPage", 6);
+            capturePanel = "confirm";
+            await DelayFrames(6);
+            await Click("removalConfirm", 2);
+            await DelayFrames(4);
+            Check(await OnMain(() => Text().Contains("remember this trip")), "cancel lost memory");
+            await Click("settingsPage", 6);
+            await DelayFrames(4);
+            await Click("removalConfirm", 1);
+            await DelayFrames(4);
+            Check(await OnMain(() => !Text().Contains("remember this trip")), "confirmed clear retained memory");
+            await Click("settingsPage", 2);
+            await DelayFrames(4);
+            await Click("settingsButton");
+            await DelayFrames(6);
+            await Click("settingsPage", 5);
+            await DelayFrames(10);
+            Check(await OnMain(() => !Following()), "standby still following");
+            await Click("settingsPage", 6);
+            await DelayFrames(30);
+            capturePanel = "follow";
+            await DelayFrames(8);
+            Check(await OnMain(Following), "follow did not start");
+            var start = await OnMain(() => (Human: human.Center.X, Bot: HostedBot.Player.Center.X));
+            BoundaryInputPlayer.Drive = player =>
+            {
+                if (player == human) player.controlRight = true;
+            };
+            try { await DelayFrames(100); }
+            finally { BoundaryInputPlayer.Drive = null; }
+            await DelayFrames(100);
+            await OnMain(() =>
+            {
+                float moved = (human.Center.X - start.Human) / 16, followedTiles = (HostedBot.Player.Center.X - start.Bot) / 16;
+                Console.WriteLine($"FOLLOW_MOVED player={moved:F1} bot={followedTiles:F1}");
+                Check(moved > 8 && followedTiles > 4 && Following(), "follow enabled without actual movement");
+                return true;
+            });
+            Console.WriteLine("JOURNAL_PASS skills memory cancel clear standby follow");
+            return;
+        }
         Check(await OnMain(() => Main.LocalPlayer == human && !HostedBot.Following
             && Main.playerInventory == inventoryWasOpen), "creating a bot changed the player's camera or inventory");
         if (shots != null)
@@ -7107,10 +7180,10 @@ public sealed class ControlTrial : ModSystem
                 Console.WriteLine($"COMPANION_PANEL_OK shine={human.HasBuff(BuffID.Shine)} prediction={PathVisSystem.ShowPlanner} light={Lighting.Mode} skip={Main.FrameSkipMode}");
                 return true;
             });
-            await Click("settingsPage", 14);
-            await Click("settingsPage", 11);
-            await Click("settingsPage", 9);
-            await Click("settingsPage", 9);
+            await Click("settingsPage", 15);
+            await Click("settingsPage", 12);
+            await Click("settingsPage", 10);
+            await Click("settingsPage", 10);
             await Click("settingsPage", 1);
             await DelayFrames(6);
             await OnMain(() =>
@@ -7122,7 +7195,7 @@ public sealed class ControlTrial : ModSystem
             await DelayFrames(12);
             capturePanel = "settings-zh";
             await DelayFrames(12);
-            await Click("settingsPage", 3);
+            await Click("settingsPage", 5);
             await DelayFrames(6);
             await OnMain(() =>
             {

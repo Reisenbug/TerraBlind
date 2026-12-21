@@ -286,7 +286,6 @@ public sealed class AgentPanel : ModSystem
         int ChatBottom => PanelHeight - 65;
         int ChatWidth => PanelWidth - 60;
         UIElement body, handle, grip, upperGrip;
-        Vector2? resizeCorner;
         static string hoverText;
         BotPortrait portrait;
         UITextPanel<string> sendButton, settingsButton, compactButton, closeButton;
@@ -300,7 +299,7 @@ public sealed class AgentPanel : ModSystem
         UIText decisionBasis;
         HealthBar healthBar;
         UITextPanel<string> binding, toggle, view, remove, previous, next, pilot, add, teleport, opacityButton, pauseResume;
-        UITextPanel<string> apiCheckButton, detailsButton;
+        UITextPanel<string> apiCheckButton, journalButton, copyButton;
         Task<string> apiCheck;
         CancellationTokenSource apiCheckCancellation;
         UIList chat;
@@ -316,7 +315,6 @@ public sealed class AgentPanel : ModSystem
         Vector2? windowPosition, dragOffset;
         double refreshActivityAt, highlightUntil;
         string lastActivity, lastDecision, compactLabel, inventoryDetail = "", fullActivity = "", fullReason = "";
-        bool detailsOpen;
         int opacity = 55;
         Bot Current => bots.FirstOrDefault(bot => bot.Id == selected && Main.player[bot.Id].active && Main.player[bot.Id].name == bot.Name);
         Player CurrentHosted => HostedBot.GetPlayer(selected) ?? HostedBot.Player;
@@ -408,7 +406,12 @@ public sealed class AgentPanel : ModSystem
                     notice = T("Teleport unavailable.", "当前无法传送。");
             });
             settingsButton = Button(body, "", 0, 0, 85, OpenSettings);
-            detailsButton = Button(body, Language.GetTextValue("Mods.TerraBlind.AgentPanel.More"), 192, 86, 53, ToggleDetails);
+            journalButton = Button(body, "", 192, 86, 53, () =>
+            {
+                if (CurrentHosted == null) return;
+                OpenSettings();
+                ShowJournal(false);
+            });
             add = Button(body, T("Add Bot", "添加 Bot"), 252, 86, 101, ShowCharacters);
             taskText = SummaryLine(117);
             status = SummaryLine(138);
@@ -448,17 +451,12 @@ public sealed class AgentPanel : ModSystem
             grip.OnLeftMouseDown += (evt, _) =>
             {
                 windowPosition = window.GetDimensions().Position();
-                resizeCorner = null;
                 resizeOffset = evt.MousePosition - new Vector2(PanelWidth, PanelHeight);
             };
             window.Append(grip);
-            upperGrip = new ResizeGrip();
-            Place(upperGrip, -10, -10, 16, 16);
-            upperGrip.OnLeftMouseDown += (evt, _) =>
-            {
-                resizeCorner = window.GetDimensions().Position() + new Vector2(PanelWidth, PanelHeight);
-                resizeOffset = evt.MousePosition + new Vector2(PanelWidth, PanelHeight);
-            };
+            upperGrip = new UIElement();
+            Place(upperGrip, -10, -10, 26, 26);
+            upperGrip.OnLeftMouseDown += StartMove;
             window.Append(upperGrip);
             Reflow();
         }
@@ -515,7 +513,7 @@ public sealed class AgentPanel : ModSystem
             Place(teleport, 2 * (cell + 6), 72, cell, 27);
             Place(binding, 3 * (cell + 6), 72, cell, 27);
             Place(settingsButton, 0, 105, cell, 27);
-            Place(detailsButton, cell + 6, 105, cell, 27);
+            Place(journalButton, cell + 6, 105, cell, 27);
             Place(add, 2 * (cell + 6), 105, cell, 27);
             Place(remove, 3 * (cell + 6), 105, cell, 27);
             Place(taskText, 2, 141, w - 4, 18);
@@ -592,15 +590,15 @@ public sealed class AgentPanel : ModSystem
                 if (toggle.IsMouseHovering) Hint(L("ToggleHelp"));
                 return;
             }
-            if (grip.IsMouseHovering || upperGrip.IsMouseHovering) Hint(L("Resize"));
+            if (grip.IsMouseHovering) Hint(L("Resize"));
+            if (upperGrip.IsMouseHovering) Hint(L("Move"));
             if (resizeOffset is Vector2 anchor)
             {
-                var requested = resizeCorner.HasValue ? anchor - mouse : mouse - anchor;
-                var available = resizeCorner ?? size - windowPosition.Value;
+                var requested = mouse - anchor;
+                var available = size - windowPosition.Value;
                 int minWidth = compact ? 260 : 378, minHeight = compact ? 198 : 446;
                 int width = Math.Clamp((int)requested.X, minWidth, Math.Max(minWidth, (int)available.X));
                 int height = Math.Clamp((int)requested.Y, minHeight, Math.Max(minHeight, (int)available.Y));
-                if (resizeCorner is Vector2 corner) windowPosition = corner - new Vector2(width, height);
                 if (width != PanelWidth || height != PanelHeight)
                 {
                     if (compact) (chatWidth, chatHeight) = (width, height);
@@ -634,12 +632,17 @@ public sealed class AgentPanel : ModSystem
         Player settingsPlayer;
         PanelText settingsNotice;
         UIList settingsText;
-        bool confirmingForget;
+        bool journalOpen;
+        Task<JsonArray> skillIndex;
+        PanelText followStatus;
         string settingsContent;
 
         void CloseSettings()
         {
             if (settingsPage == null) return;
+            journalOpen = false;
+            skillIndex = null;
+            CloseRemoval();
             CancelApiCheck();
             persona?.Unfocus();
             persona = null;
@@ -677,7 +680,7 @@ public sealed class AgentPanel : ModSystem
             botName?.Unfocus();
             settingsPage.RemoveAllChildren();
             settingsContent = null;
-            confirmingForget = false;
+            followStatus = null;
             var options = BotSettings.For(settingsPlayer);
             int w = PanelWidth - 25;
             var title = new PanelText(.85f);
@@ -741,16 +744,20 @@ public sealed class AgentPanel : ModSystem
                 Place(modeLabel, 2, 39, 92, 21);
                 modeLabel.SetText(L("Mode"));
                 settingsPage.Append(modeLabel);
-                int cell = (w - 98) / 3;
-                for (int index = 0; index < 3; index++)
+                int cell = (w - 98) / 2;
+                for (int index = 0; index < 2; index++)
                 {
                     int mode = index;
-                    var labelText = L(mode switch { 0 => "Standby", 2 => "Explore", _ => "Companion" });
+                    var labelText = L(mode == 0 ? "Standby" : "Companion");
                     var choice = Button(settingsPage, labelText, 98 + mode * cell, 36, cell - 3, () =>
                     {
-                        if (CurrentHosted != settingsPlayer || options.Mode == mode) return;
-                        options.Mode = mode;
-                        options.Save();
+                        if (CurrentHosted != settingsPlayer) return;
+                        if (options.Mode != mode)
+                        {
+                            options.Mode = mode;
+                            options.Save();
+                        }
+                        if (mode == 1) NativeAgent.Companion.RetryFollow(settingsPlayer);
                         BuildSettings();
                     }, options.Mode == mode ? new Color(40, 100, 91) : null);
                     choice.OnUpdate += item => { if (item.IsMouseHovering) Hint(L("ModeHelp")); };
@@ -779,20 +786,9 @@ public sealed class AgentPanel : ModSystem
                 persona.SetText(previousDraft);
                 settingsPage.Append(persona);
                 Button(settingsPage, L("Save"), w - 72, 201, 72, SavePersona, new Color(40, 100, 91));
-                var clear = Button(settingsPage, L("Forget"), 0, 237, 127, () =>
-                {
-                    if (CurrentHosted != settingsPlayer) return;
-                    if (!confirmingForget) { confirmingForget = true; return; }
-                    options.ClearMemory();
-                    confirmingForget = false;
-                    notice = L("Cleared");
-                }, new Color(91, 52, 67));
-                clear.OnUpdate += item =>
-                {
-                    clear.SetText(L(confirmingForget ? "Confirm" : "Forget"));
-                    if (item.IsMouseHovering) Hint(L("ForgetHelp"));
-                    else confirmingForget = false;
-                };
+                followStatus = new PanelText(.75f) { TextColor = Accent };
+                Place(followStatus, 0, 242, w - 158, 22);
+                settingsPage.Append(followStatus);
                 void BuffToggle(bool fromPlayer, bool enabled, int x)
                 {
                     string label = fromPlayer ? T("Give buffs", "分享给 Bot") : T("Receive buffs", "接收 Bot 增益");
@@ -834,8 +830,13 @@ public sealed class AgentPanel : ModSystem
                     if (item.IsMouseHovering) Hint(L(options.UseCodex ? "CheckCodex" : "CheckApi"));
                 };
             }
-            var copy = Button(settingsPage, L("Copy"), (w + 6) / 2, bottom + 6, (w - 6) / 2, CopySupportInfo);
-            copy.OnUpdate += item => { if (item.IsMouseHovering) Hint(L("CopyHelp")); };
+            copyButton = Button(settingsPage, L("Copy"), (w + 6) / 2, bottom + 6, (w - 6) / 2, CopySupportInfo);
+            copyButton.OnUpdate += item => { if (item.IsMouseHovering) Hint(L("CopyHelp")); };
+            if (!Multiplayer)
+            {
+                copyButton.Remove();
+                apiCheckButton.Width.Set(w, 0);
+            }
             settingsNotice = new PanelText(.75f) { TextColor = Accent };
             Place(settingsNotice, 2, bottom + 43, w - 4, 22);
             settingsPage.Append(settingsNotice);
@@ -845,13 +846,34 @@ public sealed class AgentPanel : ModSystem
         void UpdateSettings()
         {
             var options = BotSettings.For(settingsPlayer);
-            string memory = options.Memory;
+            if (journalOpen)
+            {
+                if (skillIndex is { IsCompleted: true } result)
+                {
+                    skillIndex = null;
+                    _ = result.Exception;
+                    SetPageText(result.IsCompletedSuccessfully ? DescribeSkills(result.Result) : L("SkillError"));
+                }
+                return;
+            }
+            if (followStatus != null)
+            {
+                followStatus.SetText(L(options.Mode == 1 ? NativeAgent.Companion.FollowStatus(settingsPlayer) : "Standby"));
+                followStatus.ShowOverflow(new Vector2(Main.mouseX, Main.mouseY));
+            }
             string personality = persona?.Text;
             if (string.IsNullOrWhiteSpace(personality))
                 personality = options.EffectivePersona == Config.DefaultAgentPersona ? L("PersonaDescription") : options.EffectivePersona;
             string content = settingsPlayer == null ? L(Multiplayer ? "Remote" : "NeedBot")
-                : personality + "\n\n" + L("Memory") + "\n" +
-                    (string.IsNullOrWhiteSpace(memory) ? L("Empty") : memory);
+                : personality;
+            SetPageText(content);
+            bool missing = options.Decision is 2 or 3 && string.IsNullOrWhiteSpace(DecisionBackend.For(settingsPlayer).Key);
+            settingsNotice.SetText(notice.Length != 0 ? notice : L(missing ? "MissingDecision" : "Diagnostics"));
+            settingsNotice.ShowOverflow(new Vector2(Main.mouseX, Main.mouseY));
+        }
+
+        void SetPageText(string content)
+        {
             if (settingsContent != content)
             {
                 settingsContent = content;
@@ -863,16 +885,75 @@ public sealed class AgentPanel : ModSystem
                 settingsText.Add(text);
                 settingsText.ViewPosition = 0;
             }
-            bool missing = options.Decision is 2 or 3 && string.IsNullOrWhiteSpace(DecisionBackend.For(settingsPlayer).Key);
-            settingsNotice.SetText(notice.Length != 0 ? notice : L(missing ? "MissingDecision" : "Diagnostics"));
-            settingsNotice.ShowOverflow(new Vector2(Main.mouseX, Main.mouseY));
         }
 
-        void ToggleDetails()
+        void ShowJournal(bool memory)
         {
-            detailsOpen = !detailsOpen;
-            refreshActivityAt = 0;
+            journalOpen = true;
+            skillIndex = null;
+            settingsPage.RemoveAllChildren();
+            settingsContent = null;
+            int w = PanelWidth - 25, cell = (w - 90) / 2;
+            var active = new Color(40, 100, 91);
+            Button(settingsPage, L("Skills"), 0, 0, cell, () => ShowJournal(false), memory ? null : active);
+            Button(settingsPage, L("Memory"), cell + 6, 0, cell, () => ShowJournal(true), memory ? active : null);
+            Button(settingsPage, L("Back"), w - 78, 0, 78, CloseSettings);
+            var hint = new PanelText(.76f) { TextColor = Accent };
+            Place(hint, 2, 39, w - 4, 22);
+            hint.SetText(L(memory ? "MemoryHelp" : "SkillHelp"));
+            hint.OnLeftMouseDown += StartMove;
+            settingsPage.Append(hint);
+            int height = PanelHeight - (memory ? 133 : 96);
+            Place(settingsText, 2, 68, w - 28, height);
+            var scroll = new UIScrollbar();
+            Place(scroll, w - 18, 68, 15, height);
+            settingsText.SetScrollbar(scroll);
+            settingsPage.Append(settingsText);
+            settingsPage.Append(scroll);
+            if (memory)
+            {
+                var options = BotSettings.For(settingsPlayer);
+                string world = NativeAgent.WorldKey;
+                var entries = options.Recent.AsEnumerable().Reverse().Select(t =>
+                    (t.Sent ? T("You", "你") : settingsPlayer.name) +
+                    (t.World == world ? "" : " · " + L(t.World == null ? "UnknownWorld" : "OtherWorld")) + "\n" + t.Text);
+                SetPageText(options.Recent.Count == 0 ? L("Empty") : string.Join("\n\n", entries));
+                if (options.Recent.Count > 0)
+                    Button(settingsPage, L("Forget"), 0, height + 76, w, () =>
+                    {
+                        settingsPage.RemoveAllChildren();
+                        Dialog(L("ForgetQuestion"), 104);
+                        settingsPage.Append(removalConfirm);
+                        Button(removalConfirm, L("Confirm"), 0, 36, 150, () =>
+                        {
+                            if (CurrentHosted == settingsPlayer) options.ClearMemory();
+                            CloseRemoval();
+                            ShowJournal(true);
+                        }, new Color(91, 52, 67));
+                        Button(removalConfirm, T("Cancel", "取消"), 158, 36, 150, () => { CloseRemoval(); ShowJournal(true); });
+                        settingsPage.Recalculate();
+                    }, new Color(91, 52, 67));
+            }
+            else
+            {
+                SetPageText(L("LoadingSkills"));
+                var library = new ScriptLibrary(System.IO.Path.Combine(Main.SavePath, "TerraBlindAgent", "programs"));
+                skillIndex = Task.Run(() => library.SavedIndex());
+            }
+            settingsPage.Recalculate();
         }
+
+        static string DescribeSkills(JsonArray skills) => skills.Count == 0 ? L("NoSkills") :
+            string.Join("\n\n", skills.Select(skill =>
+            {
+                string title = skill["name"] + " · v" + skill["revision"];
+                if (skill["combat"] is JsonObject moves)
+                    title += " · " + string.Join(" / ", moves.Select(m => m.Key switch
+                    {
+                        "primary" => T("Primary", "主攻击"), "secondary" => T("Secondary", "副攻击"), _ => m.Key
+                    }));
+                return title + "\n" + (skill["usage"]?.ToString() ?? L("NoDescription"));
+            }));
 
         static IEnumerable<string> Wrap(string text, float width, float scale, bool linked = false)
         {
@@ -1069,13 +1150,26 @@ public sealed class AgentPanel : ModSystem
             removalConfirm.Recalculate();
         }
 
+        sealed class CharacterPreview : UICharacter
+        {
+            readonly Player preview;
+            public CharacterPreview(Player player) : base(player) => preview = player;
+
+            protected override void DrawSelf(SpriteBatch batch)
+            {
+                bool previous = preview.socialIgnoreLight;
+                try { preview.socialIgnoreLight = true; base.DrawSelf(batch); }
+                finally { preview.socialIgnoreLight = previous; }
+            }
+        }
+
         UIElement CharacterRow(string id, Player player)
         {
             var row = new UIPanel { BackgroundColor = new Color(35, 48, 82), BorderColor = Frame };
             row.SetPadding(5);
             row.Width.Set(0, 1);
             row.Height.Set(73, 0);
-            var avatar = new UICharacter(player) { IgnoresMouseInteraction = true, VAlign = .5f };
+            var avatar = new CharacterPreview(player) { IgnoresMouseInteraction = true, VAlign = .5f };
             row.Append(avatar);
             row.OnMouseOver += (_, _) => { avatar.SetAnimated(true); row.BorderColor = Color.Gold; };
             row.OnMouseOut += (_, _) => { avatar.SetAnimated(false); row.BorderColor = Frame; };
@@ -1174,6 +1268,7 @@ public sealed class AgentPanel : ModSystem
         {
             if (Open) { Close(); return; }
             settingsButton.SetText(L("Settings"));
+            journalButton.SetText(L("Journal"));
             Open = true; Append(window); Recalculate();
             if (!choseSize && (Multiplayer || CurrentHosted != null)) ToggleCompact();
             shownVersion = -1; refreshActivityAt = 0;
@@ -1238,7 +1333,7 @@ public sealed class AgentPanel : ModSystem
         void ToggleTaskPause()
         {
             if (Multiplayer || removalTarget != null || CurrentHosted is not { } player) return;
-            if (NativeAgent.CanPauseHostedWork(player))
+            if (!NativeAgent.IdleFollowing(player) && NativeAgent.CanPauseHostedWork(player))
                 NativeAgent.PauseHostedWork(player);
             else if (NativeAgent.HasPausedHostedWork(player))
                 NativeAgent.Submit(player, "resume");
@@ -1307,6 +1402,12 @@ public sealed class AgentPanel : ModSystem
                     : T("Backend check failed. Check the mod settings.", "后端检查失败，请检查模组设置。");
                 _ = checkedApi.Exception;
                 if (!string.IsNullOrEmpty(result)) notice = result;
+                if (settingsPage != null && !journalOpen && copyButton.Parent == null)
+                {
+                    apiCheckButton.Width.Set((PanelWidth - 31) / 2, 0);
+                    settingsPage.Append(copyButton);
+                    settingsPage.Recalculate();
+                }
                 apiCheckCancellation.Dispose();
                 apiCheckCancellation = null;
                 apiCheck = null;
@@ -1340,7 +1441,7 @@ public sealed class AgentPanel : ModSystem
                 : bot.Owner == Main.myPlayer ? T("Bound to you", "已绑定给你") : T("Bound", "已绑定"));
             SetVisible(portrait, !compact);
             SetVisible(settingsButton, !compact);
-            SetVisible(detailsButton, !compact);
+            SetVisible(journalButton, !compact && hosted != null);
             SetVisible(healthBar, !compact && player != null);
             SetVisible(healthText, !compact && (player != null || bot != null));
             binding.SetText(Multiplayer ? bot?.Owner == Main.myPlayer ? T("Unbind", "解绑") : T("Bind", "绑定")
@@ -1358,7 +1459,7 @@ public sealed class AgentPanel : ModSystem
             SetVisible(remove, !compact && hosted != null);
             UpdateActivity(hosted, bot, time.TotalGameTime.TotalMilliseconds);
             if (compactButton.IsMouseHovering) Hint(L(compact ? "ExpandPanel" : "CompactPanel"));
-            if (detailsButton.IsMouseHovering) Hint(L("DetailsHelp"));
+            if (journalButton.IsMouseHovering) Hint(L("JournalHelp"));
             if (settingsButton.IsMouseHovering) Hint(L("SettingsHelp"));
             if (handle.IsMouseHovering && headline.Text == headline.FullText) Hint(L("Move"));
             headline.ShowOverflow(mouse);
@@ -1452,6 +1553,8 @@ public sealed class AgentPanel : ModSystem
                 activity = T($"Attacking with {fighter.HeldItem.Name}", $"正在用{fighter.HeldItem.Name}攻击");
             else if (activeActor && Dodge.Enabled && Combat.BossOnField())
                 activity = T("Fighting a boss", "正在与 Boss 交战");
+            else if (hosted != null && AgentTools.Actions.PersistentlyFollowing)
+                activity = L("Following");
             else if (activeActor && AgentTools.ControlSession.Tool is string tool)
                 activity = PlayerStatus("running " + tool);
             if (activeActor && ThinkingPause.IsStationary && ThinkingPause.StationarySeconds >= 2)
@@ -1524,7 +1627,6 @@ public sealed class AgentPanel : ModSystem
                 if (preview.Length == 3) preview[1] = FitLine(preview[1] + "…", PanelWidth - 36, .73f);
                 decisionBasis.SetText(string.Join("\n", preview.Take(2)));
             }
-            detailsButton.SetText(Language.GetTextValue(detailsOpen ? "Mods.TerraBlind.AgentPanel.Less" : "Mods.TerraBlind.AgentPanel.More"));
             string inventorySummary = "";
             inventoryDetail = "";
             if (localActor && NativeAgent.LatestParallelReceipt is { Receipt: { } inventory, At: var at }
@@ -1539,14 +1641,13 @@ public sealed class AgentPanel : ModSystem
                     _ => ""
                 };
             inventoryText.SetText(inventorySummary.Length == 0 ? "" : T("Inventory · ", "背包 · ") + inventorySummary);
-            bool canPause = hosted != null && NativeAgent.CanPauseHostedWork(hosted);
+            bool canPause = hosted != null && !NativeAgent.IdleFollowing(hosted) && NativeAgent.CanPauseHostedWork(hosted);
             bool canResume = hosted != null && NativeAgent.HasPausedHostedWork(hosted);
             bool showTaskControl = canPause || canResume || (hosted != null && NativeAgent.CanStartHostedExploration(hosted));
             SetVisible(pauseResume, showTaskControl);
             if (showTaskControl)
                 pauseResume.SetText(canPause ? T("Pause", "暂停") : canResume ? T("Resume", "继续") : T("Explore", "自由发育"));
-            LayoutSummary(detailsOpen && task != null, decision.Length != 0,
-                detailsOpen && fullReason.Length > 0, detailsOpen && inventorySummary.Length > 0, showTaskControl);
+            LayoutSummary(task != null, decision.Length != 0, fullReason.Length > 0, inventorySummary.Length > 0, showTaskControl);
         }
 
         static string InstructionDecisionText(string choice)

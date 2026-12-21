@@ -1,15 +1,34 @@
-More: Details
+Journal: Journal
+JournalHelp: View shared skills and this bot’s saved conversations.
+Skills: Skills
+SkillHelp: Shared skills · Availability depends on gear
+MemoryHelp: Saved chat · Newest first
+OtherWorld: Other world
+UnknownWorld: Unknown world
+ForgetQuestion: Clear this bot’s chat? Skills stay.
+NoSkills: No saved skills yet.
+NoDescription: No description saved.
+LoadingSkills: Loading skills…
+SkillError: Could not read saved skills.
+FollowDisabled: Enable Agent first
+FollowManual: Manual control
+FollowDead: Waiting for respawn
+FollowUnavailable: Cannot follow in PvP
+Following: Following you
+FollowPaused: Task paused · Resume or stop
+FollowStalled: Path stopped · Retry Follow
+FollowGamePaused: Game paused
+FollowPending: Preparing to follow
+FollowBusy: Will follow when idle
 CompactPanel: Switch to compact chat.
 ExpandPanel: Show all bot controls.
 DuelPaused: The duel will resume when both players are back.
 DuelWaiting: Waiting for respawn
 DuelResumed: Both players are back. The duel is on!
 Dueling: Dueling
-Less: Less
 Why: Why · {0}
 Settings: Settings
 Back: Back
-DetailsHelp: Expand the current task, reasons for decisions and inventory changes.
 SettingsHelp: Adjust this bot’s behavior and AI connections. Check for connection issues here.
 Move: Drag the title to move this window.
 ToggleHelp: Click to chat. Drag to move this button.
@@ -18,13 +37,13 @@ Mode: Idle behavior
 Standby: Stand by
 Companion: Follow
 Explore: Explore
-ModeHelp: Wait for instructions, stay close to you, or explore independently.
+ModeHelp: When idle, wait or follow. Start exploration from the main panel.
 MissingDecision: No Decision key. Continuing without quick decisions.
-Chat: Conversation
+Chat: Chatter
 Quiet: Quiet
 Normal: Normal
 Talkative: Talkative
-ChatHelp: Click to adjust how often this bot speaks up.
+ChatHelp: Quiet turns off travel chatter. Normal and Talkative check for a chance to speak every 25 or 12 seconds at most.
 Backend: AI service
 Inherited: Use mod settings
 DefaultApi: Default API
@@ -37,7 +56,6 @@ DefaultPersona: Default personality
 Save: Save
 Saved: Personality saved.
 Forget: Clear memory
-ForgetHelp: Clear this bot’s saved conversation. Click twice to confirm.
 Confirm: Confirm clear
 Cleared: Memory cleared.
 Opacity: Opacity
@@ -48,7 +66,7 @@ Copy: Copy diagnostics
 CopyHelp: Copy game and mod versions, AI service type and enabled mods. No keys or chat messages.
 Remote: Configure this bot on the remote AI client.
 NeedBot: Add a bot to customize its personality, AI service and idle behavior.
-Memory: Recent memory
+Memory: Memory
 Empty: No saved conversations yet.
 Diagnostics: Hover over a button for details.
 

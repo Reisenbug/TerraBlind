@@ -625,6 +625,7 @@ namespace TerraBlind
         internal static class Companion
         {
             internal static bool AutomaticFollow(NativeAgent s) => false;
+            internal static void TakeControl(Terraria.Player p) { }
             internal static void Tick(Terraria.Player p) { }
             internal static void Stop(Terraria.Player p) { }
             internal static void ChangeMode(Terraria.Player p, int previous) { }

@@ -470,13 +470,18 @@ public partial class NativeAgent : ModSystem
         每段脚本完成眼前一步后，直接接上已准备的行动。需要模型选择下一步时，由脚本调用 decision_point，附上刚完成的事和当前进度。如果仍有可执行的动作，保留动作并通过 continue_action 交接。玩家可以暂停或停止自由发育。
         """;
 
+    internal static bool IdleFollowing(Player player) => _instance?.Session(player) is { } session
+        && Companion.AutomaticFollow(session) && !session.HasLiveInstruction;
+
     internal static bool CanStartHostedExploration(Player player)
         => Config.I.AgentEnabled && HostedBot.Identity(player) != null
-            && !CanPauseHostedWork(player) && !HasPausedHostedWork(player);
+            && (IdleFollowing(player) || !CanPauseHostedWork(player)) && !HasPausedHostedWork(player);
 
     internal static void StartHostedExploration(Player player)
     {
-        if (CanStartHostedExploration(player)) Submit(player, ExploreCommand);
+        if (!CanStartHostedExploration(player)) return;
+        if (IdleFollowing(player)) Companion.TakeControl(player);
+        Submit(player, ExploreCommand);
     }
 
     bool SavePausedExploration() => SavePausedInstruction(ExploreCommand);

@@ -1,15 +1,34 @@
-More: 详情
+Journal: 档案
+JournalHelp: 查看共享技能和这名 Bot 的对话记忆。
+Skills: 技能
+SkillHelp: 共享技能 · 实际可用性取决于装备
+MemoryHelp: 已保存对话 · 最新消息在前
+OtherWorld: 其他世界
+UnknownWorld: 来源未知
+ForgetQuestion: 清除这名 Bot 的对话？技能保留。
+NoSkills: 尚无已保存技能。
+NoDescription: 没有保存说明。
+LoadingSkills: 正在加载技能…
+SkillError: 无法读取已保存技能。
+FollowDisabled: 请先启用 Agent
+FollowManual: 手动控制中
+FollowDead: 等待复活
+FollowUnavailable: 敌对中，无法跟随
+Following: 正在跟随你
+FollowPaused: 任务暂停中，请继续或停止
+FollowStalled: 路线中断，点跟随重试
+FollowGamePaused: 游戏已暂停
+FollowPending: 准备跟随
+FollowBusy: 任务结束后跟随
 CompactPanel: 切换到小窗聊天。
 ExpandPanel: 展开完整面板。
 DuelPaused: 有人倒下了，双方复活后继续对战。
 DuelWaiting: 等待复活
 DuelResumed: 双方都复活了，继续对战。
 Dueling: 对战中
-Less: 收起
 Why: 原因 · {0}
 Settings: 设置
 Back: 返回
-DetailsHelp: 展开当前任务、决策原因和背包变化。
 SettingsHelp: 调整这名 Bot 的行为和 AI 服务，也可在这里检查连接。
 Move: 拖动标题移动面板。
 ToggleHelp: 点击打开对话。拖动可移动入口。
@@ -18,13 +37,13 @@ Mode: 空闲行为
 Standby: 待命
 Companion: 陪伴
 Explore: 自由探索
-ModeHelp: 待命时等待指令，陪伴时在你附近活动，自由探索时自主发育。
+ModeHelp: 空闲时待命或跟随。自由探索请在主页启动。
 MissingDecision: 未配置所选 Decision 的密钥，暂时跳过快速决策。
-Chat: 交流频率
+Chat: 主动搭话
 Quiet: 安静
 Normal: 正常
 Talkative: 健谈
-ChatHelp: 点击切换这名 Bot 主动交流的频率。
+ChatHelp: 安静关闭同行搭话。正常和健谈分别至少间隔 25 秒和 12 秒才考虑主动说话。
 Backend: 主 AI
 Inherited: 沿用模组配置
 DefaultApi: 默认 API
@@ -37,7 +56,6 @@ DefaultPersona: 默认性格
 Save: 保存
 Saved: 性格已保存。
 Forget: 清除记忆
-ForgetHelp: 清除此 Bot 保存的对话。再点一次确认。
 Confirm: 确认清除
 Cleared: 记忆已清除。
 Opacity: 不透明度
@@ -48,7 +66,7 @@ Copy: 复制诊断信息
 CopyHelp: 复制游戏和模组版本、AI 服务类型及已启用的模组，不含密钥或聊天内容。
 Remote: 请在远端 AI 客户端配置此 Bot。
 NeedBot: 创建 Bot 后，即可设置它的性格、AI 服务和空闲行为。
-Memory: 近期记忆
+Memory: 记忆
 Empty: 尚无保存的对话。
 Diagnostics: 悬停在按钮上查看说明。
 

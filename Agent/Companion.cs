@@ -48,15 +48,43 @@ public partial class NativeAgent
             int mode = BotSettings.For(player).Mode;
             session.respawnIntent = null;
             if (previousMode == mode) return;
-            bool leavingFollow = AutomaticFollow(session);
-            if (leavingFollow || previousMode == 2 &&
-                (session.hostedIntent == ExploreCommand || session.hostedIntent == ExploreCommand + HostedResumeNote))
-                Release(player, session);
+            if (AutomaticFollow(session)) Release(player, session);
             session.stalledLeader = null;
-            if (mode == 2 && !host.instructionDecisions.ContainsKey(player)
-                && session.CanStartInstructionMovement(player, replacing: leavingFollow))
-                StartHostedExploration(player);
         }
+
+        internal static void RetryFollow(Player player)
+        {
+            if (_instance is not { } host || HostedBot.Identity(player) == null) return;
+            var session = host.GetOrCreateSession(player);
+            session.stalledLeader = null;
+            using var context = new HostedAgentContext(player);
+            if (session.status == "failed" && !session.HasLiveInstruction && !AgentTools.Plan.Incomplete)
+                session.status = "idle";
+        }
+
+        internal static string FollowStatus(Player player)
+        {
+            if (!Config.I.AgentEnabled || _instance is not { } host) return "FollowDisabled";
+            if (HostedBot.Piloting && HostedBot.ViewedPlayer == player || Manual.On) return "FollowManual";
+            if (player.dead || Main.LocalPlayer.dead) return "FollowDead";
+            if (PvpDuel.Active || !HostedBot.CanAssistHuman(player, Main.LocalPlayer)) return "FollowUnavailable";
+            using var context = new HostedAgentContext(player);
+            if (AgentTools.Actions.PersistentlyFollowing) return "Following";
+            if (HasPausedHostedWork(player)) return "FollowPaused";
+            if (host.Session(player) is not { } session) return "FollowPending";
+            if (session.stalledLeader != null) return "FollowStalled";
+            if (Main.gamePaused) return "FollowGamePaused";
+            return !Occupied(host, player, session) && Ready(player, session) ? "FollowPending" : "FollowBusy";
+        }
+
+        static bool Occupied(NativeAgent host, Player player, NativeAgent session) =>
+            AgentTools.Actions.FollowYielding || host.instructionDecisions.ContainsKey(player)
+            || HasPausedHostedWork(player) || session.HasLiveInstruction || session._answer != null;
+
+        static bool Ready(Player player, NativeAgent session) =>
+            session.status is "idle" or "complete" && !AgentTools.TaskPolicyKeepsAlive
+            && !AgentTools.Plan.Incomplete && !AgentTools.Actions.HasPrimaryControl
+            && session.CanStartInstructionMovement(player);
 
         static void Release(Player player, NativeAgent session)
         {
@@ -95,9 +123,7 @@ public partial class NativeAgent
                 session.ChatOnTrip(player, Main.LocalPlayer, settings);
                 return;
             }
-            if (settings.Mode != 1 || AgentTools.Actions.FollowYielding) return;
-            if (host.instructionDecisions.ContainsKey(player) || HasPausedHostedWork(player)
-                || session.HasLiveInstruction || session._answer != null) return;
+            if (settings.Mode != 1 || Occupied(host, player, session)) return;
             var leader = Main.LocalPlayer;
             var target = ((int)(leader.Center.X / 16), (int)(leader.Bottom.Y / 16) - 1);
             if (following)
@@ -106,9 +132,7 @@ public partial class NativeAgent
                 Release(player, session);
                 return;
             }
-            if (session.status is not ("idle" or "complete") || AgentTools.TaskPolicyKeepsAlive
-                || AgentTools.Plan.Incomplete || AgentTools.Actions.HasPrimaryControl || session.stalledLeader == target
-                || !session.CanStartInstructionMovement(player)) return;
+            if (session.stalledLeader == target || !Ready(player, session)) return;
             string intent = session.respawnIntent ?? InstructionText("Stay with me. Help along the way and let me lead.",
                 "和我同行，沿途搭把手，我来带路。");
             var receipt = session.StartInstructionMovement(player, intent, true, null, false);

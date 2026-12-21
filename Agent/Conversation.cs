@@ -116,6 +116,7 @@ internal sealed class BotSettings
         settings.file = path;
         if (ValidName(settings.CustomName) && !NameTaken(player, settings.CustomName))
             player.name = settings.CustomName;
+        if (settings.Mode == 2) settings.Mode = 0;
         settings.previousMode = settings.Mode;
         settings.Recent ??= new();
         _ = settings.ProfileIndex;
