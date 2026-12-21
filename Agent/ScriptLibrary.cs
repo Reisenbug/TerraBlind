@@ -2569,7 +2569,25 @@ public sealed class ScriptLibrary
     internal sealed record WeaponMove(string Program, int Revision, string Weapon, bool Secondary, int Hold,
         int Cooldown, float AimX, float AimY, float Dx, float Dy, int Damage, string Effect, string Observation,
         string Source = "weapon", string Key = null, int[] Hits = null, bool Travel = false,
-        int[] UnattributedTargetStrikes = null);
+        int[] UnattributedTargetStrikes = null)
+    {
+        internal string DamageEvidence()
+        {
+            var evidence = new JsonObject
+            {
+                ["attributed_only"] = Damage,
+                ["hit_tick_damage_pairs"] = JsonSerializer.SerializeToNode(Hits ?? Array.Empty<int>()),
+                ["reported_effect"] = Effect
+            };
+            if (UnattributedTargetStrikes is { Length: > 0 } other)
+            {
+                evidence["unattributed_tick_npc_damage"] = JsonSerializer.SerializeToNode(other);
+                evidence["possible_extra_if_related"] = other.Where((_, i) => i % 3 == 2).Sum(v => (long)v);
+            }
+            return "Trial evidence: " + evidence.ToJsonString() +
+                ". Estimate the full effect including reported delayed hits. Attributed damage alone is not a cap. Unattributed strikes may be unrelated or overlap the report.";
+        }
+    }
 
     internal static volatile int CombatVersion;
 

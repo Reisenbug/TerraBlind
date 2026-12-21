@@ -39,6 +39,9 @@ static class ControlTests
                 && moves.Single(m => m.Secondary).Hits.SequenceEqual(new[] {4,1,44,312})
                 && moves.Single(m => m.Secondary).UnattributedTargetStrikes.SequenceEqual(new[] {43,9,181}),
                 "unattributed strikes must stay separate from owned damage");
+            var evidence = moves.Single(m => m.Secondary).DamageEvidence();
+            Check(evidence.Contains("\"attributed_only\":313") && evidence.Contains("\"possible_extra_if_related\":181")
+                && evidence.Contains("cross then strike"), "decision receives separate damage sources and learned effect");
             library.Save("move", "return true;", 1);
             Check(library.CombatMoves().Length == 0, "stale combat binding");
         }

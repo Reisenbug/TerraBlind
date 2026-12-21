@@ -1079,9 +1079,13 @@ namespace TerraBlind
 			_completedAction = _appliedAction;
 			_completedDurationMs = _actAt < 0 ? 0 : System.Math.Max(0, _clock.ElapsedMilliseconds - _actAt);
 			Action = action;
-			if (request.Skills.Count > 0 && Field(Seg(txt, "technique"), "choice") is { } selected
-				&& request.Skills.TryGetValue(selected, out var skill))
-				BotState.Skills.Select(skill, DecisionTicks((int)(IntentTtlMs - (_clock.ElapsedMilliseconds - request.SentAtMs))));
+			if (request.Skills.Count > 0)
+			{
+				var selected = Field(Seg(txt, "technique"), "choice") ?? "unanswered";
+				DiagLog.Write($"[boss_skill] #{request.Sequence} selected={selected}");
+				if (request.Skills.TryGetValue(selected, out var skill))
+					BotState.Skills.Select(skill, DecisionTicks((int)(IntentTtlMs - (_clock.ElapsedMilliseconds - request.SentAtMs))));
+			}
 			_appliedSequence = request.Sequence;
 			DiagLog.Write($"[dodge] jev #{request.Sequence} {ms}ms -> {choice} 选择{Rank(Seg(aq, "probabilities"))}"
 				+ (request.Blocked.Length > 0 ? $" 挡住的方向 {request.Blocked}" : ""));
