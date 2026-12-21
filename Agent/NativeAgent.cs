@@ -1921,13 +1921,15 @@ public partial class NativeAgent : ModSystem
 
     static string SessionDirectory() => DirectoryFor(HostedBot.SessionId ?? Main.ActivePlayerFileData?.Path);
 
+    internal static string WorldKey => Main.ActiveWorldFileData is { UniqueId: var id } && id != Guid.Empty
+        ? id.ToString("N") : Main.worldID.ToString();
+
     internal static string DirectoryFor(string identity)
     {
         if (Main.netMode != Terraria.ID.NetmodeID.SinglePlayer || string.IsNullOrEmpty(identity)) return null;
-        string world = Main.ActiveWorldFileData is { UniqueId: var id } && id != Guid.Empty ? id.ToString("N") : Main.worldID.ToString();
         string player = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
             Encoding.UTF8.GetBytes(identity)));
-        return Path.Combine(Main.SavePath, "TerraBlindAgent", "conversations", world, player);
+        return Path.Combine(Main.SavePath, "TerraBlindAgent", "conversations", WorldKey, player);
     }
 
     static JsonObject ReadSavedGoal()

@@ -4371,7 +4371,9 @@ public sealed class ControlTrial : ModSystem
         var first = await OnMain(() =>
         {
             Configure();
+            Check(Manual.On, "empty first world must start in manual mode");
             Check(HostedBot.Create(), "cannot create portable bot");
+            Check(!Manual.On, "first bot remained in manual mode");
             var bot = HostedBot.Player;
             bot.AddBuff(BuffID.Shine, 36000);
             bot.inventory[12] = new Item(ItemID.Diamond, 17);
@@ -4404,16 +4406,28 @@ public sealed class ControlTrial : ModSystem
             await OnMain(() => { Configure(); return true; });
         }
         await Switch(second);
+        var context = typeof(HostedBot).Assembly.GetType("TerraBlind.AgentContext");
+        var fields = (JsonArray)context.GetMethod("NoteFields", methods).Invoke(null, null);
+        var snapshot = JsonNode.Parse(await AgentTools.State(default, false, false, fields)).AsObject();
+        var note = (JsonObject)context.GetMethod("WorkNote", methods).Invoke(null, new object[] { snapshot });
         await OnMain(() =>
         {
             Check(Main.ActiveWorldFileData.UniqueId != first.UniqueId && HostedBot.Player == null, "second world not independent");
+            Check(Manual.On, "empty second world must start in manual mode");
+            Check(note["world"]?["id"]?.ToString() == Main.ActiveWorldFileData.UniqueId.ToString("N")
+                && note["world"]["name"].ToString() == Main.worldName && note["world"]["hardmode"].GetValue<bool>() == Main.hardMode
+                && note["world"]["downed"]["golem"].GetValue<bool>() == NPC.downedGolemBoss, "wrong world in agent note");
+            Console.WriteLine("WORLD_NOTE_PASS " + note["world"].ToJsonString());
             var bot = load(first.Id);
+            Check(!Manual.On && ((string)settings.GetMethod("Recall", instance).Invoke(Options(bot), new object[]{"hello"})).Contains("other_world"),
+                "portable bot manual or previous world memory unmarked");
             Check(bot != null && bot.name == "Myon" && bot.inventory[12].stack == 17 && bot.bank.item[5].stack == 7
                 && bot.position == Main.LocalPlayer.position && !bot.hostile && load(first.Id) == null, "bad portable character or duplicate");
             Check((string)settings.GetProperty("Persona").GetValue(Options(bot)) == "test persona" &&
                 settings.GetProperty("Memory",instance).GetValue(Options(bot)).ToString().Contains("remember the bridge"), "companion settings lost");
             bot.inventory[12].stack -= 5;
             Check(RemoveHosted(bot,false) == "removed" && HostedBot.Player == null, "leave failed");
+            Check(Manual.On, "last bot left without restoring manual control");
             Check(load(first.Id)?.inventory[12].stack == 12, "leave did not save");
             Console.WriteLine("PORTABLE_B_PASS name=Myon memory=true bank=7 stack=12 duplicate=false");
             return true;
@@ -4424,6 +4438,7 @@ public sealed class ControlTrial : ModSystem
             var bot = HostedBot.Player;
             Check(bot != null && identity(bot) == first.Id && bot.inventory[12].stack == 12 && bot.bank.item[5].stack == 7,
                 "stale character restored in first world");
+            Check(!Manual.On, "auto-restored bot remained in manual mode");
             Console.WriteLine($"PORTABLE_RETURN_PASS id={first.Id} diamonds={bot.inventory[12].stack}");
             return true;
         });

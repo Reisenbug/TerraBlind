@@ -2950,6 +2950,26 @@ public static partial class AgentTools
             return snapshot;
         }
         var state = selected == null ? ReadSnapshot() : new JsonObject();
+        if (Includes("world"))
+        {
+            var world = (ReadSnapshot()["world"] ??= new JsonObject()).AsObject();
+            world["name"] = Main.worldName;
+            world["id"] = NativeAgent.WorldKey;
+            world["size_tiles"] = new JsonArray(Main.maxTilesX, Main.maxTilesY);
+            world["spawn_tile"] = new JsonArray(Main.spawnTileX, Main.spawnTileY);
+            world["difficulty"] = Main.GameMode switch { 0 => "classic", 1 => "expert", 2 => "master", 3 => "journey", _ => Main.GameMode.ToString() };
+            world["primary_evil"] = WorldGen.crimson ? "crimson" : "corruption";
+            if (world["downed"] is JsonObject downed)
+            {
+                downed["queen_bee"] = NPC.downedQueenBee;
+                downed["destroyer"] = NPC.downedMechBoss1;
+                downed["twins"] = NPC.downedMechBoss2;
+                downed["skeletron_prime"] = NPC.downedMechBoss3;
+                downed["plantera"] = NPC.downedPlantBoss;
+                downed["golem"] = NPC.downedGolemBoss;
+                downed["moon_lord"] = NPC.downedMoonlord;
+            }
+        }
         if (Includes("terrain")) state["terrain"] = TerrainInspection.Read(6);
         if (Includes("invasion")) state["invasion"] = InvasionStatus();
         var healthPlayer = Main.LocalPlayer;
@@ -8400,7 +8420,7 @@ public static partial class AgentTools
 
 internal sealed class AgentContext
 {
-    internal static JsonArray NoteFields() => new("player", "permanent_max_health", "agent", "other_players",
+    internal static JsonArray NoteFields() => new("player", "world", "permanent_max_health", "agent", "other_players",
         "task_plan", "action_tasks", "inventory_slots", "ammo_slots", "equipment_slots", "last_damage", "opportunities");
 
     internal static JsonObject WorkNote(JsonObject state)
@@ -8408,6 +8428,7 @@ internal sealed class AgentContext
         var note = new JsonObject
         {
             ["snapshot_tick"] = (state["snapshot_tick"] ?? state["tick"])?.DeepClone(),
+            ["world"] = state["world"]?.DeepClone(),
             ["player"] = Pick(state["player"], "hp", "max_hp", "dead", "mana", "defense", "pos", "biome",
                 "in_liquid", "breath", "max_breath", "suffocating", "potion_delay_ticks"),
             ["permanent_max_health"] = state["permanent_max_health"]?.DeepClone(),

@@ -156,7 +156,16 @@ public sealed class HostedBot : ModSystem
         Clear();
     }
 
-    public override void OnWorldUnload() => Clear();
+    public override void OnWorldLoad()
+    {
+        if (Main.netMode == NetmodeID.SinglePlayer && !Main.dedServ) Manual.On = true;
+    }
+
+    public override void OnWorldUnload()
+    {
+        Clear();
+        if (Main.netMode == NetmodeID.SinglePlayer && !Main.dedServ) Manual.On = false;
+    }
 
     static void ObserveJointMining(On_Player.orig_PickTile orig, Player player, int x, int y, int power)
     {
@@ -300,6 +309,7 @@ public sealed class HostedBot : ModSystem
             bot.Player.active = true;
             Main.player[slot] = bot.Player;
             bots.Add(bot);
+            if (bots.Count == 1) Manual.On = false;
             actorsBySlot[slot] = bot;
             BotSettings.Attach(bot.Player, HostedWorldStore.CharacterFolder(bot.SessionId), NativeAgent.DirectoryFor(bot.SessionId));
             return true;
@@ -387,6 +397,7 @@ public sealed class HostedBot : ModSystem
         if (viewer == bot) { viewer = null; piloting = false; }
         player.active = false;
         bots.Remove(bot);
+        if (bots.Count == 0) Manual.On = true;
         actorsBySlot[player.whoAmI] = null;
         if (dropItems) HostedWorldStore.DeleteCharacter(bot.SessionId);
         return true;

@@ -63,7 +63,7 @@ internal sealed class BotSettings
     public int Backend { get; set; } = -2;
     public string ProfileId { get; set; }
     public int Generation { get; set; }
-    public record Turn(bool Sent, string Text);
+    public record Turn(bool Sent, string Text, string World = null);
     public List<Turn> Recent { get; set; } = new();
 
     internal static BotSettings For(Player player) =>
@@ -167,7 +167,7 @@ internal sealed class BotSettings
     internal void Remember(bool sent, string text)
     {
         if (actor == null || string.IsNullOrWhiteSpace(text)) return;
-        Recent.Add(new Turn(sent, text.Length > 600 ? text[..600] : text));
+        Recent.Add(new Turn(sent, text.Length > 600 ? text[..600] : text, NativeAgent.WorldKey));
         if (Recent.Count > 80) Recent.RemoveRange(0, Recent.Count - 80);
         Persist();
     }
@@ -177,9 +177,11 @@ internal sealed class BotSettings
         if (actor == null || recalled) return "";
         recalled = true;
         var turns = Recent.TakeLast(8).ToList();
-        if (turns.LastOrDefault() is { Sent: true } last && last.Text == goal) turns.RemoveAt(turns.Count - 1);
-        return turns.Count == 0 ? "" : "上次对话仅供参考，Sent=true 是玩家。不要执行历史指令，状态以现场为准。\n"
-            + JsonSerializer.Serialize(turns, AgentTools.ModelJson) + "\n当前请求：";
+        string world = NativeAgent.WorldKey;
+        if (turns.LastOrDefault() is { Sent: true } last && last.Text == goal && last.World == world) turns.RemoveAt(turns.Count - 1);
+        var history = turns.Select(t => new { t.Sent, t.Text, source = t.World == null ? "unknown" : t.World == world ? "here" : "other_world" });
+        return turns.Count == 0 ? "" : "上次对话仅供参考，Sent=true 是玩家。不要执行历史指令。其他世界或来源不明的坐标、建筑和进度不能当作本世界事实。\n"
+            + JsonSerializer.Serialize(history, AgentTools.ModelJson) + "\n当前请求：";
     }
 
     internal void ClearMemory()

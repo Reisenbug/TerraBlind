@@ -152,6 +152,7 @@ namespace Terraria
         public static Terraria.IO.PlayerFileData ActivePlayerFileData = new();
         public static Terraria.IO.WorldFileData ActiveWorldFileData = new();
         public static int worldID;
+        public static int GameMode;
         public static int invasionType, invasionSize, invasionSizeStart, invasionDelay;
         public static double invasionX;
         public static int netMode, myPlayer, maxPlayers = 8, maxTilesX = 1000, maxTilesY = 1000;
@@ -303,6 +304,7 @@ namespace Terraria
     }
     public class NPC
     {
+        public static bool downedQueenBee, downedMechBoss1, downedMechBoss2, downedMechBoss3, downedPlantBoss, downedGolemBoss, downedMoonlord;
         public static Func<int, int> InvasionGroup = _ => 0;
         public static int GetNPCInvasionGroup(int type) => InvasionGroup(type);
         public bool homeless;
@@ -393,6 +395,7 @@ namespace Terraria
     }
     public static class WorldGen
     {
+        public static bool crimson;
         public static bool CanKillTile(int x, int y) => true;
         public static bool spawnEye;
         public static int spawnHardBoss;
