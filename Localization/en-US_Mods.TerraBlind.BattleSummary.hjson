@@ -1,0 +1,3 @@
+Death: Died
+BossGone: Boss defeated or gone
+Summary: Battle summary · {0} · {1:0.0}s | Hits taken: {2} ({3} HP) | DoT taken: {4} HP | Damage dealt: {5} | Avg. DPS: {6:0}

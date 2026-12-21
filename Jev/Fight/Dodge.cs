@@ -7,6 +7,7 @@ using System.Text.Json.Nodes;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
+using Terraria.Localization;
 using Port = TerraBlind.JevariaCombat;
 
 namespace TerraBlind
@@ -263,7 +264,7 @@ namespace TerraBlind
 			AppliedDecisionDirection = null;
 			if (!Enabled || !AgentPermissions.Dodge) { BossArena.StopReturn(); Release(); return; }
 			var p = Main.LocalPlayer;
-			if (p != null && p.active && p.dead) FightEnd("死亡");
+			if (p != null && p.active && p.dead) FightEnd("Death");
 			if (p == null || !p.active || p.dead) { BossArena.StopReturn(); Release(); return; }
 			BotState.Dash.Observe(p);
 			if (FightCoordinator.HoldingFallProtection(p)) { Gate("fall protection"); return; }
@@ -283,7 +284,7 @@ namespace TerraBlind
 				Gate("returning to arena");
 				return;
 			}
-			if (boss == null) { FightEnd("boss 没了(击败或离场)"); Gate("no boss"); Release(); return; }
+			if (boss == null) { FightEnd("BossGone"); Gate("no boss"); Release(); return; }
 			if (!_inFight) FightStart();
 			if (!ObserveBoss(p, boss)) { Release(); return; }
 
@@ -614,13 +615,14 @@ namespace TerraBlind
 			_prevHp = -1;
 			DiagLog.Write("[dodge] 战斗开始");
 		}
-		static void FightEnd(string result)
+		static void FightEnd(string resultKey)
 		{
 			if (!_inFight) return;
 			_inFight = false;
 			float secs = (Main.GameUpdateCount - _fightStart) / 60f;
-			string line = $"战斗小结 {result} 用时{secs:0.0}秒 被打中{_fightHits}次{_fightHitHp}血 持续掉血{_fightDotHp}血"
-				+ $" 打出{_fightBossDmg} 平均秒伤{(secs > 0 ? _fightBossDmg / secs : 0):0}";
+			const string key = "Mods.TerraBlind.BattleSummary.";
+			string line = Language.GetTextValue(key + "Summary", Language.GetTextValue(key + resultKey),
+				secs, _fightHits, _fightHitHp, _fightDotHp, _fightBossDmg, secs > 0 ? _fightBossDmg / secs : 0);
 			DiagLog.Write("[dodge] " + line);
 			Main.NewText("[TerraBlind] " + line, 255, 220, 120);
 		}
