@@ -40,13 +40,13 @@ public static class DecisionFacts
                 vertical_mount = snapshot.HasMount ? mountName : "none"
             },
             threats = snapshot.Bosses.Concat(snapshot.Parts)
-                .GroupBy(entity => entity.Name)
-                .Select(group => group.OrderBy(entity => Vector2.DistanceSquared(entity.Center, snapshot.Player.Center)).First())
+                .DistinctBy(entity => entity.Id)
                 .Where(entity => (Math.Abs(entity.Center.X - snapshot.Player.Center.X) +
                     Math.Abs(entity.Center.Y - snapshot.Player.Center.Y)) / 16f <= 200f)
                 .Select(entity => BossThreat(entity, snapshot)).ToArray(),
             nearby_contact_enemies = contactThreats?.Select(threat => new
             {
+                id = threat.Entity.Id,
                 contact = ProjectileThreat(threat.Entity, snapshot),
                 hp = threat.Health
             }).ToArray(),
@@ -234,7 +234,7 @@ public static class DecisionFacts
     private static object BossThreat(CombatEntity entity, CombatSnapshot snapshot)
         => new
         {
-            id = entity.Name, name = entity.Name,
+            id = entity.Id, name = entity.Name,
             health_percent = snapshot.BossMotion.FirstOrDefault(motion => motion.Id == entity.Id) is { MaxHealth: > 0 } motion
                 ? motion.Health * 100 / motion.MaxHealth : 100,
             contact_damage_percent_of_my_hp = entity.Damage * 100 / Math.Max(1, snapshot.Health),

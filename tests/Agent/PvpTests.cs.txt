@@ -305,6 +305,10 @@ static class PvpTests
             default, default, 0, false, false, false, false, false, 0, 0, "", Array.Empty<DodgeOption>(), DodgeIntent.Idle, 0);
         JsonArray Projectiles(CombatSnapshot scene)
             => JsonNode.Parse(DecisionFacts.State(scene, ""))["incoming_projectiles"].AsArray();
+        var parts = snapshot with { Parts = new[] { hit, hit with { Id = 42 } } };
+        var threats = JsonNode.Parse(DecisionFacts.State(parts, ""))["threats"].AsArray();
+        Check(threats.Count == 2 && threats[0]["id"].GetValue<int>() == hit.Id && threats[1]["id"].GetValue<int>() == 42,
+            "same-name boss parts must match the NPC IDs in learned attack paths");
         var incoming = Projectiles(snapshot);
         Check(incoming[0]["name"].ToString() == "already touching"
             && incoming[0]["frames_until_it_hits_me"].GetValue<int>() == 0, "existing contact did not rank first");

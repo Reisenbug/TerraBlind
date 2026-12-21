@@ -21,6 +21,8 @@ internal sealed class BossSkills
         (Equipment(Main.LocalPlayer), ModInputSystem.LastTrial(Main.LocalPlayer), Main.SavePath);
 
     internal record Choice(Move Move, int Mirror, int Target, int Version, bool Daily);
+    internal bool WeaponPending => queued?.Move.Source == "weapon" || active != null;
+    internal bool MovingAttack => (active ?? queued) is { Move.Source: "weapon" } c && Shift(c) != Vector2.Zero;
     static Task<Move[]> loading;
     static int version = -1;
     static readonly ConditionalWeakTable<Player, Dictionary<(string, string), ulong>> cooldowns = new();
@@ -169,6 +171,9 @@ internal sealed class BossSkills
         }
         if (!loading.IsCompletedSuccessfully || loading.Result.Length == 0) return null;
         var ready = cooldowns.GetOrCreateValue(p);
+        var primary = loading.Result.FirstOrDefault(m => m.Source == "weapon" && !m.Secondary && Equipped(p, m));
+        if (primary != null)
+            facts += $"\nNormal attack: {primary.Program}, use animation {p.HeldItem.useAnimation} ticks, current remaining animation {p.itemAnimation}, use timer {p.itemTime}. {primary.DamageEvidence()}";
         JsonObject criteria = null;
         foreach (var m in loading.Result)
         {
@@ -198,16 +203,23 @@ internal sealed class BossSkills
                 if (m.Source == "weapon")
                 {
                     var end = p.Center + delta;
-                    var crossed = new List<int>();
+                    var crossed = new List<string>();
                     foreach (var npc in Main.ActiveNPCs)
                     {
                         if (npc.friendly || npc.dontTakeDamage) continue;
                         float distance = 0;
                         if (Collision.CheckAABBvLineCollision(npc.position, npc.Size, p.Center, end, p.width, ref distance))
-                            crossed.Add(npc.whoAmI);
+                            crossed.Add($"{npc.whoAmI} {npc.FullName} (HP {npc.life})");
                     }
                     var offset = end - (destination ?? boss.Center);
-                    info += $" Aim px ({m.AimX*mirror:F0},{m.AimY:F0}), mirrored={mirror < 0}. Projected displacement px ({delta.X:F0},{delta.Y:F0}), end relative to target px ({offset.X:F0},{offset.Y:F0}); straight path crosses NPC IDs [{string.Join(",", crossed)}], target={boss?.whoAmI}.";
+                    info += $" Aim px ({m.AimX*mirror:F0},{m.AimY:F0}). Projected displacement tiles ({delta.X/16:F1},{delta.Y/16:F1}), end relative to target tiles ({offset.X/16:F1},{offset.Y/16:F1}), positive right/down. Damageable enemies on path now: [{string.Join(", ", crossed)}], target={boss?.whoAmI} {boss?.FullName}.";
+                    if (Shift(c) != Vector2.Zero)
+                    {
+                        var box = p.Hitbox;
+                        box.Location = (p.position + delta).ToPoint();
+                        var room = JevariaCombat.GameSensor.ScanSolids(box);
+                        info += $" Exit clearance left/right/above/below tiles {room.Left/16:F1}/{room.Right/16:F1}/{room.Up/16:F1}/{room.Down/16:F1}.";
+                    }
                     if (stop != null) info += $" Projected {stop} after {delta.Length()/16:F1} of {Shift(c).Length()/16:F1} tiles. Targets before it may still be hit.";
                     if (lavaAt.HasValue) info += $" Lava after {lavaAt:F1} tiles, ends in lava={endsInLava}, immune={p.lavaImmune}, protection remaining={p.lavaTime} ticks.";
                     info += " " + m.DamageEvidence();
@@ -222,7 +234,7 @@ internal sealed class BossSkills
         return criteria == null ? null : new JsonObject { ["type"] = "choice", ["criteria"] = criteria,
             ["instructions"] = destination.HasValue
                 ? "Use learned mobility if it advances the route safely. Check landing, overshoot, enemies and costs. Normal continues walking."
-                : "Select one learned technique or normal. Consider crossing targets, delayed damage, landing and incoming attacks. Trials are estimates, not guaranteed hits or invulnerability. Keep evading." };
+                : "Choose the most effective attack or equipment input alongside movement. Compare likely hits including delayed effects, cooldown cost and exposure with ordinary attacks. Use favorable openings." };
     }
 
     internal void Select(Choice choice, int ttl)

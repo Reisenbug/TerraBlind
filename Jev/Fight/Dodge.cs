@@ -238,6 +238,19 @@ namespace TerraBlind
 				};
 				_lastBlocked = "";
 				var skill = movementOwner == null ? BotState.Skills.Options(p, boss, request.Skills, ref facts) : null;
+				if (skill?["criteria"] is JsonObject techniques)
+				{
+					foreach (var (id, candidate) in request.Skills)
+					{
+						var move = candidate.Move;
+						if (move.Source != "weapon" || move.Dx == 0 && move.Dy == 0) continue;
+						if (criteria.Length > 0) criteria += ",";
+						criteria += Quote(id) + ":" + Quote("Attack and reposition together. " + techniques[id]);
+						request.Actions[id] = DodgeAction.Idle;
+						techniques.Remove(id);
+					}
+					if (techniques.Count == 1) skill = null;
+				}
 				request.Facts = facts;
 				Fire(backend, Body(facts, criteria, skill), request);
 			}
@@ -295,7 +308,7 @@ namespace TerraBlind
 			}
 			else if (!localEscape) _localEscapeRefreshTick = 0;
 			var action = localEscape ? _localEscapeAction : fresh ? Action : DodgeAction.Idle;
-			bool reposition = !manualInput && !localEscape && action.Direction == Dir.Stay
+			bool reposition = !manualInput && !localEscape && !BotState.Skills.MovingAttack && action.Direction == Dir.Stay
 				&& Combat.Enabled && AgentPermissions.CanAttack(delegated: true)
 				&& AttackState == "no firing solution"
 				&& TryDryFiringStep(p, boss, out action);
@@ -332,7 +345,7 @@ namespace TerraBlind
 
 			Gate(localEscape ? "local honey escape" : reposition ? "local firing step" : bridging ? "local dodge while decision is pending"
 				: $"driving {boss.TypeName} {dist}格 act={action.Direction}/{action.Horizontal}/{action.Vertical}");
-			Drive(p, boss, dist, action, bridging);
+			Drive(p, boss, dist, action, bridging || BotState.Skills.MovingAttack);
 			BotState.Skills.Gear(p, boss.whoAmI);
 			if (fresh && !RandomBrain && !localEscape && !reposition
 				&& _appliedAction.Direction != Dir.Stay && _appliedAction.Direction == action.Direction)
@@ -505,6 +518,8 @@ namespace TerraBlind
 
 		internal static string AttackState { get => BotState.AttackState; private set => BotState.AttackState = value; }
 
+		internal static bool WeaponPending => BotState.Skills.WeaponPending;
+
 		public static bool TryAttackBoss(Player p, out Vector2 target)
 		{
 			target = p.Center;
@@ -514,7 +529,7 @@ namespace TerraBlind
 			_sensor.Observe(p);
 			var live = _sensor.Capture(p, (ulong)_appliedSequence, ToIntent(_appliedAction), 0);
 			if (live == null) return false;
-			if (BotState.Skills.Attack(p, live.Boss.Id, out target))
+			if (WeaponPending && Boss(p, out _) is { } focus && BotState.Skills.Attack(p, focus.whoAmI, out target))
 			{
 				AttackState = "Decision · learned weapon input";
 				return true;
@@ -967,7 +982,9 @@ namespace TerraBlind
 		static string Body(string state, string actions, JsonObject skill)
 			=> "{\"model\":\"" + Model + "\",\"state\":" + Quote(state) + ",\"questions\":{"
 			 + "\"action\":{\"type\":\"choice\",\"instructions\":"
-			 + "\"Terraria boss fight. Choose one complete dodge action for the next reaction interval. "
+			 + "\"Terraria boss fight. Choose the action that deals the most useful damage while surviving the next reaction interval. "
+			 + "Ordinary movement continues attacking. Attack-and-reposition options use the weapon instead of a separate movement input. "
+			 + "Compare vulnerable enemies crossed, delayed damage, ordinary hits forgone, landing and cooldown. Take a profitable opening when ready. "
 			 + "Check nearby contact enemies along with boss parts and shots. Avoid moving into a cluster of contact enemies, even when the boss is far away. "
 			 + "Frames until contact assumes our current velocities stay constant; use enemy health to identify its phase. "
 			 + "The projected contact assumes the move starts immediately and threats keep their current velocities. Compare the simulated displacement, including platform changes, before a sideways rush cuts off the escape. "
@@ -979,7 +996,6 @@ namespace TerraBlind
 			 + "Follow the boss notes. Each axis has its own magnitude. Small is ordinary movement, "
 			 + "horizontal or upward Medium uses a grapple, and vertical Large uses a mount. "
 			 + "Dash spends an accessory cooldown. Compare projected exits and avoid getting trapped against walls or ceilings. "
-			 + "Pick a tool only when its extra movement helps. "
 			 + "Actions continue until the next answer.\",\"criteria\":{"
 			 + actions + "}"
 			 + "}" + (skill == null ? "" : ",\"technique\":" + skill.ToJsonString()) + "}}";
@@ -1081,7 +1097,7 @@ namespace TerraBlind
 			Action = action;
 			if (request.Skills.Count > 0)
 			{
-				var selected = Field(Seg(txt, "technique"), "choice") ?? "unanswered";
+				var selected = request.Skills.ContainsKey(choice) ? choice : Field(Seg(txt, "technique"), "choice") ?? "unanswered";
 				DiagLog.Write($"[boss_skill] #{request.Sequence} selected={selected}");
 				if (request.Skills.TryGetValue(selected, out var skill))
 					BotState.Skills.Select(skill, DecisionTicks((int)(IntentTtlMs - (_clock.ElapsedMilliseconds - request.SentAtMs))));

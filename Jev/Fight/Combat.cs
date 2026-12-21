@@ -289,7 +289,7 @@ namespace TerraBlind
 		{
 			bossOwnsUse = bossFight;
 			var contactThreat = bossFight ? RecentContactThreat(p) ?? ImminentContactThreat(p) ?? ApproachingContactThreat(p) : null;
-			if (bossFight && contactThreat == null)
+			if (bossFight && (contactThreat == null || Dodge.WeaponPending))
 			{
 				if (Dodge.TryAttackBoss(p, out var bossAim))
 				{
