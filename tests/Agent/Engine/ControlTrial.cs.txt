@@ -952,12 +952,14 @@ public sealed class ControlTrial : ModSystem
             await CheckHostedSave();
             return;
         }
-        if (Environment.GetEnvironmentVariable("TB_HOSTED_MULTI_CHECK") == "1")
+        if (Environment.GetEnvironmentVariable("TB_HOSTED_MULTI_CHECK") == "1" || Environment.GetEnvironmentVariable("TB_HOSTED_PANEL_ONLY") == "1")
         {
             if (Environment.GetEnvironmentVariable("TB_HOSTED_PANEL_ONLY") == "1")
             {
                 await OnMain(() =>
                 {
+                    if (Environment.GetEnvironmentVariable("TB_PANEL_LANGUAGE") is { Length: > 0 } language)
+                        Terraria.Localization.LanguageManager.Instance.SetLanguage(language);
                     Config.I.AgentEnabled = true;
                     Main.LocalPlayer.AddBuff(BuffID.Shine, 36000, quiet: true);
                     PathVisSystem.Enabled = PathVisSystem.ShowPlanner = true;
@@ -4349,8 +4351,91 @@ public sealed class ControlTrial : ModSystem
         Console.WriteLine("HOSTED_PROJECTILE_PASS throwing_knife=true thorn_chakram=true wand_spark=true");
     }
 
+    async Task CheckPortableBot(string source)
+    {
+        const System.Reflection.BindingFlags methods = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+        var identity = typeof(HostedBot).GetMethod("Identity", methods).CreateDelegate<Func<Player,string>>();
+        var load = typeof(HostedBot).GetMethod("LoadCharacter", methods).CreateDelegate<Func<string,Player>>();
+        var settings = typeof(HostedBot).Assembly.GetType("TerraBlind.BotSettings");
+        object Options(Player p) => settings.GetMethod("For", methods).Invoke(null, new object[] { p });
+        const System.Reflection.BindingFlags instance = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        void Configure()
+        {
+            Lighting.Mode = Terraria.Graphics.Light.LightMode.Retro;
+            Main.FrameSkipMode = Terraria.Enums.FrameSkipMode.On;
+            PathVisSystem.Enabled = PathVisSystem.ShowPlanner = true;
+            Main.LocalPlayer.AddBuff(BuffID.Shine, 36000);
+        }
+        string second = Path.Combine(Main.SavePath, "Worlds", "Second.wld");
+        File.Copy(source, second);
+        var first = await OnMain(() =>
+        {
+            Configure();
+            Check(HostedBot.Create(), "cannot create portable bot");
+            var bot = HostedBot.Player;
+            bot.AddBuff(BuffID.Shine, 36000);
+            bot.inventory[12] = new Item(ItemID.Diamond, 17);
+            bot.bank.item[5] = new Item(ItemID.IronBar, 7);
+            Check((bool)settings.GetMethod("SaveIdentity", instance).Invoke(Options(bot), new object[]{"Myon","test persona"}), "rename");
+            settings.GetMethod("Remember", instance).Invoke(Options(bot), new object[]{true,"remember the bridge"});
+            return (Id: identity(bot), World: Main.ActiveWorldFileData.Path, Player: Main.ActivePlayerFileData.Path, Main.ActiveWorldFileData.UniqueId);
+        });
+        async Task Switch(string path)
+        {
+            var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            await OnMain(() =>
+            {
+                WorldGen.SaveAndQuit(() => Main.QueueMainThreadAction(() =>
+                {
+                    try
+                    {
+                        WorldGen.clearWorld();
+                        WorldFile.GetAllMetadata(path,false).SetAsActive();
+                        Player.LoadPlayer(first.Player,false).SetAsActive();
+                        WorldGen.playWorld();
+                        ready.SetResult();
+                    }
+                    catch (Exception error) { ready.SetException(error); }
+                }));
+                return true;
+            });
+            await ready.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            await DelayFrames(10);
+            await OnMain(() => { Configure(); return true; });
+        }
+        await Switch(second);
+        await OnMain(() =>
+        {
+            Check(Main.ActiveWorldFileData.UniqueId != first.UniqueId && HostedBot.Player == null, "second world not independent");
+            var bot = load(first.Id);
+            Check(bot != null && bot.name == "Myon" && bot.inventory[12].stack == 17 && bot.bank.item[5].stack == 7
+                && bot.position == Main.LocalPlayer.position && !bot.hostile && load(first.Id) == null, "bad portable character or duplicate");
+            Check((string)settings.GetProperty("Persona").GetValue(Options(bot)) == "test persona" &&
+                settings.GetProperty("Memory",instance).GetValue(Options(bot)).ToString().Contains("remember the bridge"), "companion settings lost");
+            bot.inventory[12].stack -= 5;
+            Check(RemoveHosted(bot,false) == "removed" && HostedBot.Player == null, "leave failed");
+            Check(load(first.Id)?.inventory[12].stack == 12, "leave did not save");
+            Console.WriteLine("PORTABLE_B_PASS name=Myon memory=true bank=7 stack=12 duplicate=false");
+            return true;
+        });
+        await Switch(first.World);
+        await OnMain(() =>
+        {
+            var bot = HostedBot.Player;
+            Check(bot != null && identity(bot) == first.Id && bot.inventory[12].stack == 12 && bot.bank.item[5].stack == 7,
+                "stale character restored in first world");
+            Console.WriteLine($"PORTABLE_RETURN_PASS id={first.Id} diamonds={bot.inventory[12].stack}");
+            return true;
+        });
+    }
+
     async Task CheckHostedSave()
     {
+        if (Environment.GetEnvironmentVariable("TB_SECOND_WORLD") is { Length: > 0 } source)
+        {
+            await CheckPortableBot(source);
+            return;
+        }
         const System.Reflection.BindingFlags methods = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
         var asBot = typeof(HostedBot).GetMethod("RunAsActor", methods, null, new[] { typeof(Player), typeof(Action) }, null);
         var identity = typeof(HostedBot).GetMethod("Identity", methods);
@@ -4390,6 +4475,15 @@ public sealed class ControlTrial : ModSystem
             var removed = HostedBot.Player;
             string removedId = Id(removed);
             var survivor = Main.player.Single(p => p.active && p != human && p != removed);
+            var settings = typeof(HostedBot).Assembly.GetType("TerraBlind.BotSettings");
+            var options = settings.GetMethod("For", methods).Invoke(null, new object[] { survivor });
+            settings.GetProperty("Mode").SetValue(options, 0);
+            settings.GetMethod("Save", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).Invoke(options, null);
+            survivor.AddBuff(BuffID.Shine, 36000);
+            human.AddBuff(BuffID.Shine, 36000);
+            Lighting.Mode = Terraria.Graphics.Light.LightMode.Retro;
+            Main.FrameSkipMode = Terraria.Enums.FrameSkipMode.On;
+            PathVisSystem.Enabled = PathVisSystem.ShowPlanner = true;
             removed.position = new Vector2((x + 60) * 16, floor * 16 - removed.height);
             survivor.position = new Vector2((x + 30) * 16, floor * 16 - survivor.height);
             survivor.fallStart = survivor.fallStart2 = floor - 3;
@@ -6049,9 +6143,33 @@ public sealed class ControlTrial : ModSystem
         var inventoryWasOpen = await OnMain(() => Main.playerInventory);
         if (Environment.GetEnvironmentVariable("TB_HOSTED_PANEL_VIEWPORT") == "1")
             await CheckHostedPanelViewport();
-        else await Click("add");
-        Check(await OnMain(() => HostedBot.Player != null), "Add Bot did not create a player");
+        else
+        {
+            await Click("add");
+            await Click("removalConfirm", 1);
+        }
+        Check(await OnMain(() => HostedBot.Player != null), "Create Bot did not create a player");
         await DelayFrames(3);
+        if (Environment.GetEnvironmentVariable("TB_CHARACTER_PANEL") == "1")
+        {
+            var original = await OnMain(() =>
+            {
+                HostedBot.Player.inventory[12] = new Item(ItemID.Diamond, 11);
+                return HostedBot.Player;
+            });
+            await Click("compactButton");
+            await DelayFrames(4);
+            await Click("remove");
+            await Click("removalConfirm", 1);
+            await DelayFrames(4);
+            Check(await OnMain(() => HostedBot.Player == null), "leave did not dismiss");
+            await Click("add");
+            await Click("removalConfirm", 2);
+            await DelayFrames(4);
+            Check(await OnMain(() => HostedBot.Player != original && HostedBot.Player?.inventory[12].stack == 11), "load lost gear");
+            Console.WriteLine("CHARACTER_PANEL_PASS create=true leave=true load=true");
+            return;
+        }
         await OnMain(() =>
         {
             var ui = typeof(AgentPanel).GetField("state",fields).GetValue(ModContent.GetInstance<AgentPanel>());
@@ -6968,6 +7086,7 @@ public sealed class ControlTrial : ModSystem
             });
             await Click("settingsPage", 1);
             await Click("add");
+            await Click("removalConfirm", 1);
             await DelayFrames(12);
             await Click("settingsButton");
             await DelayFrames(12);
@@ -6989,6 +7108,7 @@ public sealed class ControlTrial : ModSystem
         await CheckHostedCraftingView(human);
         await CheckHostedHurtSound(human);
         await Click("add");
+        await Click("removalConfirm", 1);
         var first = await OnMain(() => HostedBot.Player);
         await CheckHostedChatLayout(first);
         if (Environment.GetEnvironmentVariable("TB_HOSTED_PANEL_STREAMING") == "1")
@@ -6997,15 +7117,18 @@ public sealed class ControlTrial : ModSystem
         await Click("previous");
         await Click("remove");
         Check(await OnMain(() => Main.player.Count(p => p.active)) == 3, "expected two bots before confirming removal");
-        await Click("removalConfirm", 3);
+        await Click("removalConfirm", 2);
         Check(await OnMain(() => Main.player.Count(p => p.active) == 3), "cancel removed a bot");
         await Click("remove");
         await Click("removalConfirm", 1);
-        Check(await OnMain(() => !first.active && Main.player.Count(p => p.active) == 2), "drop button removed the wrong bot");
+        Check(await OnMain(() => !first.active && Main.player.Count(p => p.active) == 2), "leave removed the wrong bot");
         await Click("remove");
+        await Click("removalConfirm", 1);
+        Check(await OnMain(() => HostedBot.Player == null && Main.player.Count(p => p.active) == 1), "leave failed");
+        await Click("add");
         await Click("removalConfirm", 2);
-        Check(await OnMain(() => HostedBot.Player == null && Main.player.Count(p => p.active) == 1), "destroy button failed");
-        Console.WriteLine("HOSTED_GROUP_PANEL_PASS add=true cycle=true cancel=true drop=true destroy=true");
+        Check(await OnMain(() => HostedBot.Player != null && Main.player.Count(p => p.active) == 2), "load failed");
+        Console.WriteLine("HOSTED_GROUP_PANEL_PASS add=true cycle=true cancel=true leave=true load=true");
     }
 
     static void ClickPanelPointer(AgentPanel panel, Vector2 center, Vector2? drag = null)
@@ -7068,6 +7191,8 @@ public sealed class ControlTrial : ModSystem
                     && before != after && state.GetElementAt(after.Center.ToVector2()) == add,
                     "UI hit testing used stale bounds after changing scale");
                 ClickPanelPointer(panel, add.GetDimensions().Center());
+                var picker = (Terraria.UI.UIElement)state.GetType().GetField("removalConfirm", fields).GetValue(state);
+                ClickPanelPointer(panel, picker.Children.ElementAt(1).GetDimensions().Center());
                 Check(HostedBot.Player != null, "physical pointer missed Add Bot after changing scale");
                 Console.WriteLine("HOSTED_PANEL_VIEWPORT_PASS hit_before_draw=true scaled_pointer_created_bot=true");
             }

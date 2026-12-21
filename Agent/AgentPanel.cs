@@ -393,12 +393,13 @@ public sealed class AgentPanel : ModSystem
                 if (Multiplayer) Refresh();
                 else HostedBot.ToggleView(CurrentHosted);
             });
-            remove = Button(body, T("Remove", "移除"), 270, 53, 83, () =>
+            remove = Button(body, T("Leave", "离队"), 270, 53, 83, () =>
             {
                 if (CurrentHosted is not { } player) return;
+                Dialog(T($"Save and dismiss {player.name}?", $"保存 {player.name} 并离队？"));
                 removalTarget = player;
-                removalTitle.SetText(T($"Remove {player.name}?", $"移除 {player.name}？"));
-                if (removalConfirm.Parent == null) body.Append(removalConfirm);
+                Button(removalConfirm, T("Save & leave", "保存并离队"), 0, 34, 150, ConfirmRemoval);
+                Button(removalConfirm, T("Cancel", "取消"), 158, 34, 150, CloseRemoval);
                 removalConfirm.Recalculate();
             }, new Color(91, 52, 67));
             teleport = Button(body, T("Teleport", "传送"), 0, 86, 129, () =>
@@ -408,17 +409,7 @@ public sealed class AgentPanel : ModSystem
             });
             settingsButton = Button(body, "", 0, 0, 85, OpenSettings);
             detailsButton = Button(body, Language.GetTextValue("Mods.TerraBlind.AgentPanel.More"), 192, 86, 53, ToggleDetails);
-            add = Button(body, T("Add Bot", "创建 Bot"), 252, 86, 101, () =>
-            {
-                if (NativeAgent.CreateHostedBot() is { } player)
-                {
-                    CloseRemoval();
-                    selected = player.whoAmI;
-                    notice = "";
-                    if (!choseSize) ToggleCompact();
-                }
-                else notice = T("Could not create a bot.", "无法创建 Bot。");
-            });
+            add = Button(body, T("Add Bot", "添加 Bot"), 252, 86, 101, ShowCharacters);
             taskText = SummaryLine(117);
             status = SummaryLine(138);
             status.IgnoresMouseInteraction = false;
@@ -451,9 +442,6 @@ public sealed class AgentPanel : ModSystem
             removalTitle = new PanelText(.84f);
             Place(removalTitle, 0, 0, 312, 22);
             removalConfirm.Append(removalTitle);
-            Button(removalConfirm, T("Drop items", "掉落物品"), 0, 34, 95, () => ConfirmRemoval(dropItems: true));
-            Button(removalConfirm, T("Destroy items", "销毁物品"), 102, 34, 112, () => ConfirmRemoval(dropItems: false));
-            Button(removalConfirm, T("Cancel", "取消"), 221, 34, 89, CloseRemoval);
             grip = new ResizeGrip();
             Place(grip, 10, 10, 16, 16);
             grip.HAlign = grip.VAlign = 1;
@@ -1043,23 +1031,92 @@ public sealed class AgentPanel : ModSystem
             return line;
         }
 
+        void Dialog(string title, int height = 105)
+        {
+            removalTarget = null;
+            removalConfirm.RemoveAllChildren();
+            removalConfirm.Height.Set(height, 0);
+            removalTitle.SetText(title);
+            removalConfirm.Append(removalTitle);
+            if (removalConfirm.Parent == null) body.Append(removalConfirm);
+        }
+
+        void ShowCharacters()
+        {
+            List<(string Id, string Name)> saved;
+            try { saved = HostedWorldStore.Available(); }
+            catch (Exception e) { CharacterError(e); return; }
+            int index = 0;
+            void Show()
+            {
+                bool any = saved.Count > 0;
+                var entry = any ? saved[index] : default;
+                Dialog(any ? $"{index + 1}/{saved.Count}   {entry.Name}  ·  {entry.Id[..6]}"
+                    : T("No offline bots yet", "暂无离队或其他世界的 Bot"), any ? 132 : 105);
+                if (any)
+                {
+                    Button(removalConfirm, "<", 0, 28, 32, () => { index = (index + saved.Count - 1) % saved.Count; Show(); });
+                    Button(removalConfirm, T("Load Bot", "载入 Bot"), 38, 28, 141, () => Join(entry.Id));
+                    Button(removalConfirm, ">", 185, 28, 32, () => { index = (index + 1) % saved.Count; Show(); });
+                    Button(removalConfirm, T("Delete", "删除"), 223, 28, 85, () =>
+                    {
+                        Dialog(T($"Delete {entry.Name} and all gear?", $"删除 {entry.Name} 和全部装备？"));
+                        Button(removalConfirm, T("Delete forever", "永久删除"), 0, 34, 150, () =>
+                        {
+                            try { HostedWorldStore.DeleteCharacter(entry.Id); ShowCharacters(); }
+                            catch (Exception e) { CharacterError(e); }
+                        }, new Color(110, 44, 52));
+                        Button(removalConfirm, T("Cancel", "取消"), 158, 34, 150, Show);
+                        removalConfirm.Recalculate();
+                    }, new Color(91, 52, 67));
+                }
+                int y = any ? 64 : 34;
+                Button(removalConfirm, T("Create Bot", "新建 Bot"), 0, y, 150, () => Join(null));
+                Button(removalConfirm, T("Cancel", "取消"), 158, y, 150, CloseRemoval);
+                removalConfirm.Recalculate();
+            }
+            Show();
+        }
+
+        void Join(string id)
+        {
+            CloseRemoval();
+            try
+            {
+                var player = id == null ? NativeAgent.CreateHostedBot() : NativeAgent.JoinHostedBot(() => HostedBot.LoadCharacter(id));
+                if (player == null) { notice = T("Bot unavailable.", "Bot 暂不可用。"); return; }
+                selected = player.whoAmI;
+                notice = "";
+                if (!choseSize) ToggleCompact();
+            }
+            catch (Exception e) { CharacterError(e); }
+        }
+
+        void CharacterError(Exception error)
+        {
+            CloseRemoval();
+            DiagLog.Write("[bot] character operation failed: " + error);
+            notice = T("Bot save or load failed. Check the log.", "Bot 存取失败，请查看日志。");
+        }
+
         void CloseRemoval()
         {
             if (removalConfirm.Parent != null) removalConfirm.Remove();
             removalTarget = null;
         }
 
-        void ConfirmRemoval(bool dropItems)
+        void ConfirmRemoval()
         {
             var player = removalTarget;
             CloseRemoval();
             if (player == null) return;
             var target = Recipient(null, player);
-            string result = NativeAgent.RemoveHostedBot(player, dropItems);
+            string result;
+            try { result = NativeAgent.RemoveHostedBot(player, false); }
+            catch (Exception e) { CharacterError(e); return; }
             notice = result switch
             {
                 "busy" => T("Stop the bot's task before removing it.", "请先停止 Bot 的任务。"),
-                "drops_full" => T("Clear some world drops and try again.", "地面掉落槽不足，清理后再试。"),
                 "removed" => "",
                 _ => T("Bot unavailable.", "Bot 已离线。")
             };

@@ -301,10 +301,18 @@ public sealed class HostedBot : ModSystem
             Main.player[slot] = bot.Player;
             bots.Add(bot);
             actorsBySlot[slot] = bot;
-            BotSettings.Attach(bot.Player, NativeAgent.DirectoryFor(bot.SessionId));
+            BotSettings.Attach(bot.Player, HostedWorldStore.CharacterFolder(bot.SessionId), NativeAgent.DirectoryFor(bot.SessionId));
             return true;
         }
         return false;
+    }
+
+    static TagCompound SaveCharacter(Actor bot)
+    {
+        var data = new TagCompound { ["id"] = bot.SessionId, ["name"] = bot.Player.name };
+        RunAsActor(bot, () => HostedWorldStore.SavePlayer(bot.Player, data));
+        HostedWorldStore.Store(bot.SessionId, data);
+        return data;
     }
 
     internal static TagCompound SaveRoster()
@@ -313,10 +321,9 @@ public sealed class HostedBot : ModSystem
         foreach (var bot in bots)
         {
             if (bot.Player == InputLabWorld.Bot) continue;
-            var data = new TagCompound();
-            RunAsActor(bot, () => HostedWorldStore.SavePlayer(bot.Player, data));
-            data["id"] = bot.SessionId;
-            saved.Add(data);
+            var data = SaveCharacter(bot);
+            saved.Add(new TagCompound { ["id"] = bot.SessionId, ["x"] = data["x"], ["y"] = data["y"],
+                ["team"] = data["team"], ["hostile"] = data["hostile"] });
         }
         return new TagCompound { ["bots"] = saved };
     }
@@ -328,16 +335,47 @@ public sealed class HostedBot : ModSystem
         {
             string id = entry.GetString("id");
             if (GetPlayer(id) != null) continue;
-            var player = HostedWorldStore.LoadPlayer(entry);
-            if (player == null || !Register(new Actor(player, id)
+            try
             {
-                Cursor = ItemIO.Load(entry.GetCompound("cursor")),
-                GuideItem = ItemIO.Load(entry.GetCompound("guide")),
-                ReforgeItem = ItemIO.Load(entry.GetCompound("reforge")),
-                InventoryOpen = entry.GetCompound("cursor").Count != 0
-            })) deferred.Add(entry);
+                if (!Guid.TryParseExact(id, "N", out _)) { deferred.Add(entry); continue; }
+                var data = HostedWorldStore.ReadCharacter(id) ?? entry;
+                if (data.GetBool("deleted")) continue;
+                if (!data.ContainsKey("player")) { deferred.Add(entry); continue; }
+                foreach (string key in new[] { "x", "y", "team", "hostile" }) data[key] = entry[key];
+                if (RestoreCharacter(data) == null) deferred.Add(entry);
+            }
+            catch (Exception error)
+            {
+                DiagLog.Write($"[bot] cannot restore {id}: {error}");
+                deferred.Add(entry);
+            }
         }
         tag["bots"] = deferred;
+    }
+
+    internal static Player LoadCharacter(string id)
+    {
+        if (Main.netMode != NetmodeID.SinglePlayer || Main.gameMenu || GetPlayer(id) != null) return null;
+        var data = HostedWorldStore.ReadCharacter(id);
+        if (data == null || data.GetBool("deleted")) return null;
+        data["x"] = Main.LocalPlayer.position.X;
+        data["y"] = Main.LocalPlayer.position.Y;
+        data["team"] = Main.LocalPlayer.team;
+        data["hostile"] = false;
+        return RestoreCharacter(data);
+    }
+
+    static Player RestoreCharacter(TagCompound data)
+    {
+        var player = HostedWorldStore.LoadPlayer(data);
+        if (player == null) return null;
+        return Register(new Actor(player, data.GetString("id"))
+        {
+            Cursor = ItemIO.Load(data.GetCompound("cursor")),
+            GuideItem = ItemIO.Load(data.GetCompound("guide")),
+            ReforgeItem = ItemIO.Load(data.GetCompound("reforge")),
+            InventoryOpen = data.GetCompound("cursor").Count != 0
+        }) ? player : null;
     }
 
     public static bool Remove(Player player, bool dropItems)
@@ -345,10 +383,12 @@ public sealed class HostedBot : ModSystem
         var bot = Find(player);
         if (bot == null) return false;
         if (dropItems && !DropItems(bot)) return false;
+        if (!dropItems) SaveCharacter(bot);
         if (viewer == bot) { viewer = null; piloting = false; }
         player.active = false;
         bots.Remove(bot);
         actorsBySlot[player.whoAmI] = null;
+        if (dropItems) HostedWorldStore.DeleteCharacter(bot.SessionId);
         return true;
     }
 

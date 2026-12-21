@@ -95,13 +95,19 @@ internal sealed class BotSettings
             Encoding.UTF8.GetBytes(p.Name + "\n" + p.BaseUrl + "\n" + p.Model)));
     }
 
-    internal static void Attach(Player player, string directory)
+    internal static void Attach(Player player, string directory, string legacyDirectory = null)
     {
         string path = directory == null ? null : Path.Combine(directory, "companion.json");
         BotSettings settings = null;
         try
         {
+            var legacy = legacyDirectory == null ? null : Path.Combine(legacyDirectory, "companion.json");
             if (File.Exists(path)) settings = JsonSerializer.Deserialize<BotSettings>(File.ReadAllText(path));
+            else if (File.Exists(legacy))
+            {
+                settings = JsonSerializer.Deserialize<BotSettings>(File.ReadAllText(legacy));
+                CodexAgent.WriteSessionFile(path, JsonSerializer.Serialize(settings));
+            }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
         { DiagLog.Write("[companion] profile read failed: " + e.Message); }

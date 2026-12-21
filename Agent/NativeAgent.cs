@@ -411,11 +411,13 @@ public partial class NativeAgent : ModSystem
         return new(hostedIntent, _goalOptions == null && AgentTools.Actions.PersistentlyFollowing, followStartChest);
     }
 
-    internal static Player CreateHostedBot()
+    internal static Player CreateHostedBot() => JoinHostedBot(HostedBot.Spawn);
+
+    internal static Player JoinHostedBot(Func<Player> spawn)
     {
         var self = _instance;
         if (self == null || HostedBot.Player == null && self.HostedLaneBusy) return null;
-        var player = HostedBot.Spawn();
+        var player = spawn();
         if (player != null)
         {
             self.GetOrCreateSession(player);

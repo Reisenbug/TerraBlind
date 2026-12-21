@@ -17,6 +17,52 @@ namespace TerraBlind;
 public sealed class HostedWorldStore : ModSystem
 {
     internal const string RemovedDrop = "TerraBlindBotRemoved";
+    static string Characters => Path.Combine(Main.SavePath, "TerraBlindAgent", "characters");
+    internal static string CharacterFolder(string id) => Path.Combine(Characters, Guid.ParseExact(id, "N").ToString("N"));
+    static string CharacterFile(string id) => Path.Combine(CharacterFolder(id), "character.dat");
+
+    internal static void Store(string id, TagCompound data)
+    {
+        string path = CharacterFile(id);
+        Directory.CreateDirectory(CharacterFolder(id));
+        using (var stream = File.Create(path + ".tmp")) TagIO.ToStream(data, stream);
+        File.Move(path + ".tmp", path, true);
+    }
+
+    internal static TagCompound ReadCharacter(string id)
+    {
+        string path = CharacterFile(id);
+        if (!File.Exists(path)) return null;
+        using var stream = File.OpenRead(path);
+        var data = TagIO.FromStream(stream);
+        if (data.GetString("id") != id) throw new InvalidDataException("Bot identity mismatch");
+        return data;
+    }
+
+    internal static List<(string Id, string Name)> Available()
+    {
+        var result = new List<(string Id, string Name)>();
+        if (!Directory.Exists(Characters)) return result;
+        foreach (var folder in Directory.EnumerateDirectories(Characters).OrderByDescending(Directory.GetLastWriteTimeUtc))
+        {
+            string id = Path.GetFileName(folder);
+            if (!Guid.TryParseExact(id, "N", out _) || HostedBot.GetPlayer(id) != null) continue;
+            try
+            {
+                var data = ReadCharacter(id);
+                if (data != null && !data.GetBool("deleted")) result.Add((id, data.GetString("name")));
+            }
+            catch (Exception error) { DiagLog.Write($"[bot] cannot list {id}: {error.Message}"); }
+        }
+        return result;
+    }
+
+    internal static void DeleteCharacter(string id)
+    {
+        if (HostedBot.GetPlayer(id) != null) throw new InvalidOperationException("Bot is active");
+        Store(id, new TagCompound { ["id"] = id, ["deleted"] = true });
+        File.Delete(Path.Combine(CharacterFolder(id), "companion.json"));
+    }
     static readonly HashSet<Item> drops = new(ReferenceEqualityComparer.Instance);
     static readonly Func<Player, TagCompound> SaveModPlayer = typeof(Player).Assembly.GetType("Terraria.ModLoader.IO.PlayerIO", throwOnError: true)
         .GetMethod("SaveData", BindingFlags.Static | BindingFlags.NonPublic, null, new[] { typeof(Player) }, null)
