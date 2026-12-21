@@ -115,9 +115,6 @@ internal sealed class BossSkills
             });
         }
         if (state.queued == null && state.active == null && state.tapping == null) return;
-        if (destination.HasValue && state.queued is { } travel && Shift(travel) != Vector2.Zero &&
-            Vector2.DistanceSquared(destination.Value, p.Center + Project(p, travel).Delta) >= Vector2.DistanceSquared(destination.Value, p.Center))
-            state.queued = null;
         var keys = state.tapping != null || state.queued?.Move.Key is "up" or "down" ? Ax.Vertical : Ax.Use;
         if (!AxisLock.Take("learned_skill", keys)) return;
         try
@@ -128,24 +125,30 @@ internal sealed class BossSkills
         finally { AxisLock.Release("learned_skill"); }
     }
 
-    static (Vector2 Delta, string Stop, bool Allowed) Project(Player p, Choice c)
+    static (Vector2 Delta, string Stop, float? LavaAt, bool EndsInLava, bool Restricted) Project(Player p, Choice c)
     {
         Vector2 delta = Shift(c);
         int count = (int)Math.Ceiling(delta.Length() / 8f);
         Vector2 previous = Vector2.Zero;
+        float? lavaAt = null;
+        bool endsInLava = false, restricted = false;
         for (int i = 1; i <= count; i++)
         {
             var step = delta * (i / (float)count);
             Vector2 pos = p.position + step;
-            if (!WorldGen.InWorld((int)pos.X / 16, (int)pos.Y / 16, 3)) return (previous, "world edge", false);
-            if (Collision.SolidCollision(pos, p.width, p.height)) return (previous, "wall", true);
+            if (!WorldGen.InWorld((int)pos.X / 16, (int)pos.Y / 16, 3)) return (previous, "world edge", lavaAt, endsInLava, restricted);
+            if (Collision.SolidCollision(pos, p.width, p.height)) return (previous, "wall", lavaAt, endsInLava, restricted);
             if (!AgentTools.Control.BoundsAllowed(ControlBehavior.Dodge, pos.X / 16, pos.Y / 16, p.width / 16f, p.height / 16f))
-                return (previous, "restricted area", false);
-            if (Collision.LavaCollision(pos, p.width, p.height)) return (previous, "lava", false);
+                restricted = true;
+            endsInLava = Collision.LavaCollision(pos, p.width, p.height);
+            if (endsInLava) lavaAt ??= step.Length() / 16;
             previous = step;
         }
-        return (delta, null, true);
+        return (delta, null, lavaAt, endsInLava, restricted);
     }
+
+    static bool ViolatesConfinement(Player p, Choice c) =>
+        AgentTools.Control.HasSpatial(ControlBehavior.Dodge) && Project(p, c).Restricted;
 
     internal JsonObject Options(Player p, NPC boss, Dictionary<string, Choice> choices, ref string facts,
         bool daily = false, Vector2? destination = null)
@@ -183,10 +186,11 @@ internal sealed class BossSkills
             for (int mirror = 1; mirror >= (m.AimX == 0 ? 1 : -1) && choices.Count < 63; mirror -= 2)
             {
                 var c = new Choice(m, mirror, boss?.whoAmI ?? -1, version, daily);
-                var (delta, stop, allowed) = Project(p, c);
-                if (!allowed)
+                var (delta, stop, lavaAt, endsInLava, restricted) = Project(p, c);
+                if (restricted)
                 {
-                    if (!daily) DiagLog.Write($"[boss_skill] excluded {m.Program}/{Group(m).Item2} mirror={mirror} reason={stop}");
+                    facts += $"\n{m.Program}/{Group(m).Item2} mirror={mirror} would violate explicit dodge confinement.";
+                    if (!daily) DiagLog.Write($"[boss_skill] excluded {m.Program}/{Group(m).Item2} mirror={mirror} reason=confine");
                     continue;
                 }
                 string id = "move" + choices.Count;
@@ -204,11 +208,12 @@ internal sealed class BossSkills
                     }
                     var offset = end - (destination ?? boss.Center);
                     info += $" Aim px ({m.AimX*mirror:F0},{m.AimY:F0}), mirrored={mirror < 0}. Projected displacement px ({delta.X:F0},{delta.Y:F0}), end relative to target px ({offset.X:F0},{offset.Y:F0}); straight path crosses NPC IDs [{string.Join(",", crossed)}], target={boss?.whoAmI}.";
-                    if (stop != null) info += $" Wall after {delta.Length()/16:F1} of {Shift(c).Length()/16:F1} tiles. Targets before the wall may still be hit.";
+                    if (stop != null) info += $" Projected {stop} after {delta.Length()/16:F1} of {Shift(c).Length()/16:F1} tiles. Targets before it may still be hit.";
+                    if (lavaAt.HasValue) info += $" Lava after {lavaAt:F1} tiles, ends in lava={endsInLava}, immune={p.lavaImmune}, protection remaining={p.lavaTime} ticks.";
                     info += " " + m.DamageEvidence();
                 }
                 else info += " " + m.Effect;
-                if (!daily) DiagLog.Write($"[boss_skill] offer {id} {m.Program}/{Group(m).Item2} mirror={mirror} distance={delta.Length()/16:F1} stop={stop ?? "none"}");
+                if (!daily) DiagLog.Write($"[boss_skill] offer {id} {m.Program}/{Group(m).Item2} mirror={mirror} distance={delta.Length()/16:F1} stop={stop ?? "none"} lava={lavaAt:F1}");
                 choices[id] = c;
                 criteria ??= new JsonObject { ["normal"] = destination.HasValue ? "Continue the current route." : "Continue ordinary aiming and attacks." };
                 criteria[id] = info;
@@ -248,7 +253,7 @@ internal sealed class BossSkills
         if (queued != null)
         {
             string reason = now > expires ? "expired" : !Valid(p, queued, boss) ? "target, gear or skill changed" :
-                Project(p, queued) is { Allowed: false } path ? path.Stop : null;
+                ViolatesConfinement(p, queued) ? "confine" : null;
             if (reason != null)
             {
                 if (!queued.Daily) DiagLog.Write($"[boss_skill] cancelled {queued.Move.Program}/{Group(queued.Move).Item2} reason={reason}");
@@ -281,7 +286,7 @@ internal sealed class BossSkills
         if (active != null && (lastFrame + 1 != now || !Valid(p, active, boss))) active = null;
         if (active == null)
         {
-            if (queued?.Move.Source != "weapon" || !Available(p, boss) || !Project(p, queued).Allowed) return false;
+            if (queued?.Move.Source != "weapon" || !Available(p, boss) || ViolatesConfinement(p, queued)) return false;
             if (p.itemAnimation > 0 || p.itemTime > 0 || !(queued.Move.Secondary ? p.releaseUseTile : p.releaseUseItem))
             {
                 target = boss >= 0 ? Main.npc[boss].Center : p.Center + new Vector2(queued.Move.AimX * queued.Mirror, queued.Move.AimY);
