@@ -57,6 +57,7 @@ internal sealed class BotSettings
     public int Talk { get; set; } = 1;
     public int Decision { get; set; }
     public string Persona { get; set; } = "";
+    public string CustomName { get; set; }
     public int Backend { get; set; } = -2;
     public string ProfileId { get; set; }
     public int Generation { get; set; }
@@ -105,6 +106,8 @@ internal sealed class BotSettings
         settings ??= new();
         settings.actor = player;
         settings.file = path;
+        if (ValidName(settings.CustomName) && !NameTaken(player, settings.CustomName))
+            player.name = settings.CustomName;
         settings.previousMode = settings.Mode;
         settings.Recent ??= new();
         _ = settings.ProfileIndex;
@@ -123,12 +126,34 @@ internal sealed class BotSettings
         if (before != Mode) NativeAgent.Companion.ChangeMode(actor, before);
     }
 
-    void Persist()
+    internal static bool ValidName(string name) => !string.IsNullOrWhiteSpace(name) && name.Length <= 20
+        && !name.Any(char.IsControl) && name.IndexOfAny("\\/:*?\"<>|[]".ToCharArray()) < 0;
+
+    internal static bool NameTaken(Player player, string name) => Main.player.Any(p =>
+        p is { active: true } && p != player && string.Equals(p.name, name, StringComparison.OrdinalIgnoreCase));
+
+    internal bool SaveIdentity(string name, string persona)
     {
-        if (file == null) return;
+        if (actor == null || !ValidName(name) || NameTaken(actor, name)) return false;
+        var previous = (CustomName, Persona);
+        CustomName = name;
+        Persona = persona ?? Persona;
+        if (!Persist())
+        {
+            (CustomName, Persona) = previous;
+            return false;
+        }
+        actor.name = name;
+        return true;
+    }
+
+    bool Persist()
+    {
+        if (file == null) return false;
         try { CodexAgent.WriteSessionFile(file, JsonSerializer.Serialize(this)); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        { DiagLog.Write("[companion] profile write failed: " + e.Message); }
+        { DiagLog.Write("[companion] profile write failed: " + e.Message); return false; }
+        return true;
     }
 
     internal void Remember(bool sent, string text)

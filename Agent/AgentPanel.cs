@@ -682,25 +682,31 @@ public sealed class AgentPanel : ModSystem
 
             if (settingsPlayer != null)
             {
-                void Rename()
+                void SaveIdentity(bool includePersona)
                 {
                     if (settingsPlayer == null || CurrentHosted != settingsPlayer || !HostedBot.IsHosted(settingsPlayer)) return;
                     string name = botName.Text.Trim();
-                    if (name.Length is < 1 or > 20 || name.Any(char.IsControl) || name.IndexOfAny("\\/:*?\"<>|[]".ToCharArray()) >= 0)
+                    if (!BotSettings.ValidName(name))
                     {
                         notice = T("Use 1–20 characters without special symbols.", "请输入 1–20 个字符，避免特殊符号。");
                         return;
                     }
-                    if (Main.player.Any(p => p is { active: true } && p != settingsPlayer && string.Equals(p.name, name, StringComparison.OrdinalIgnoreCase)))
+                    if (BotSettings.NameTaken(settingsPlayer, name))
                     {
                         notice = T("Name already in use.", "已经有人叫这个名字了。");
                         return;
                     }
-                    settingsPlayer.name = name;
+                    if (!options.SaveIdentity(name, includePersona ? persona.Text.Trim() : null))
+                    {
+                        notice = T("Couldn't save bot settings.", "无法保存 Bot 设置。");
+                        return;
+                    }
+                    if (includePersona) persona.Unfocus();
                     botName.SetText(name);
                     botName.Unfocus();
                     notice = L("Saved");
                 }
+                void Rename() => SaveIdentity(false);
                 string previousName = botName?.Text ?? settingsPlayer.name;
                 botName = new DraftField(Rename, T("Name", "名字"));
                 Place(botName, 64, 0, w - 226, 29);
@@ -742,14 +748,7 @@ public sealed class AgentPanel : ModSystem
                 Place(label, 2, 174, w - 4, 20);
                 label.SetText(L("Persona"));
                 settingsPage.Append(label);
-                void SavePersona()
-                {
-                    if (CurrentHosted != settingsPlayer) return;
-                    options.Persona = persona.Text.Trim();
-                    options.Save();
-                    persona.Unfocus();
-                    notice = L("Saved");
-                }
+                void SavePersona() => SaveIdentity(true);
                 string previousDraft = persona?.Text ?? options.Persona ?? "";
                 persona = new DraftField(SavePersona, L("DefaultPersona"));
                 Place(persona, 0, 200, w - 78, 29);

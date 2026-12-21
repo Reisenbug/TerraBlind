@@ -39,7 +39,10 @@ static class CodexTests
             var a = BotSettings.For(first);
             var b = BotSettings.For(second);
             Check(a.Mode == 1 && a.UseCodex && b.UseCodex, "expected default companion and inherited Codex");
-            a.Persona = "Scout";
+            Check(a.SaveIdentity("Myon", "Scout") && first.name == "Myon", "profile save skipped name");
+            Check(a.SaveIdentity("半灵", null) && a.Persona == "Scout", "rename changed persona");
+            Check(!a.SaveIdentity("bad/name", "changed") && first.name == "半灵" && a.Persona == "Scout", "invalid name changed profile");
+            Check(second.name != "半灵", "name leaked to another bot");
             a.Backend = 1;
             a.Decision = 1;
             a.Save();
@@ -52,6 +55,7 @@ static class CodexTests
             Check(AgentApiSettings.Read(first).Model == "one", "live profile reorder misrouted requests");
             BotSettings.Attach(second, folder.FullName);
             b = BotSettings.For(second);
+            Check(second.name == "半灵", "custom name lost on profile reload");
             Check(AgentApiSettings.Read(second).Model == "one" && b.EffectivePersona == "Scout"
                 && b.Recall("new").Contains("先找矿") && b.Recall("again") == "", "failed to restore selected API or history");
             b.ClearMemory();
