@@ -15,7 +15,7 @@ namespace TerraBlind
 	public enum Dir { Up, UpRight, Right, DownRight, Down, DownLeft, Left, UpLeft, Stay }
 	// 水平 Medium 是钩爪；垂直 Medium 是向上钩爪，Large 是坐骑
 	public enum Size { Small, Medium, Large, None }
-	public readonly record struct DodgeAction(Dir Direction, Size Horizontal, Size Vertical, Vector2? HookTarget = null)
+	public readonly record struct DodgeAction(Dir Direction, Size Horizontal, Size Vertical, Vector2? HookTarget = null, bool Dash = false)
 	{
 		public static DodgeAction Idle => new(Dir.Stay, Size.None, Size.None);
 	}
@@ -28,6 +28,7 @@ namespace TerraBlind
 		    public bool Enabled = false;
 		    public readonly Port.GameSensor _sensor = new();
 		    public readonly Port.GameMovement _movement = new();
+		    public readonly BossDash Dash = new();
 		    public readonly Port.ProjectileAim _attack = new();
 		    public readonly BossSkills Skills = new();
 		    public Port.CombatSnapshot _snapshot;
@@ -251,6 +252,7 @@ namespace TerraBlind
 			var p = Main.LocalPlayer;
 			if (p != null && p.active && p.dead) FightEnd("死亡");
 			if (p == null || !p.active || p.dead) { BossArena.StopReturn(); Release(); return; }
+			BotState.Dash.Observe(p);
 			if (FightCoordinator.HoldingFallProtection(p)) { Gate("fall protection"); return; }
 			if (Manual.On) { BossArena.StopReturn(); Gate("人工"); Release(); return; }
 			if (Main.gameMenu || Main.playerInventory && !NativeAgent.Processing) { Gate("paused"); _movement.Release(p); return; }
@@ -389,6 +391,7 @@ namespace TerraBlind
 		};
 		static string ActionName(DodgeAction action)
 		{
+			if (action.Dash) return action.Direction + "Dash";
 			if (action.Direction == Dir.Stay) return "Stay";
 			var (x, y) = Vec(action.Direction);
 			return (x == 0 ? "" : (x < 0 ? "Left" : "Right") + action.Horizontal)
@@ -397,11 +400,11 @@ namespace TerraBlind
 		static Port.DodgeIntent ToIntent(DodgeAction action) => new(
 			(Port.DodgeDirection)action.Direction,
 			System.Enum.Parse<Port.Magnitude>(action.Horizontal.ToString()),
-			System.Enum.Parse<Port.Magnitude>(action.Vertical.ToString()), false);
+			System.Enum.Parse<Port.Magnitude>(action.Vertical.ToString()), action.Dash);
 
 		static DodgeAction FromIntent(Port.DodgeIntent intent, Vector2? hook = null) => new(
 			(Dir)intent.Direction, System.Enum.Parse<Size>(intent.HorizontalSize.ToString()),
-			System.Enum.Parse<Size>(intent.VerticalSize.ToString()), hook);
+			System.Enum.Parse<Size>(intent.VerticalSize.ToString()), hook, intent.Dash);
 
 		static void Drive(Player p, NPC boss, int dist, DodgeAction action, bool locallyValidated)
 		{
@@ -472,6 +475,7 @@ namespace TerraBlind
 					}
 				}
 			}
+			result = state.Dash.Apply(p, result, execution.Sequence);
 			_appliedAction = FromIntent(result.Applied);
 			if (_movementReason != result.Reason || _lastApplied != ActionName(_appliedAction))
 			{
@@ -738,6 +742,17 @@ namespace TerraBlind
 				contactThreats);
 		}
 
+		static IEnumerable<Port.DodgeOption> BossMoves(Player p, Port.CombatSnapshot snapshot)
+		{
+			foreach (var option in snapshot.AvailableActions)
+			{
+				yield return option;
+				if (snapshot.CanDash && BossDash.Ready(p) && option.Intent.HorizontalSize == Port.Magnitude.Small
+					&& option.Intent.VerticalSize == Port.Magnitude.None)
+					yield return option with { Intent = option.Intent with { Dash = true } };
+			}
+		}
+
 		static string ActionCriteria(Player p, (Port.CombatEntity Entity, int Health)[] contactThreats = null)
 		{
 			if (_snapshot == null)
@@ -746,14 +761,24 @@ namespace TerraBlind
 			var sb = new StringBuilder();
 			var trajectory = new Vector2[Port.DecisionFacts.DodgeForecastTicks];
 			if (_snapshot != null)
-				foreach (var option in _snapshot.AvailableActions)
+				foreach (var option in BossMoves(p, _snapshot))
 				{
 					var action = FromIntent(option.Intent, option.HookTarget);
 					string name = ActionName(action);
-					options[name] = action;
 					var forecast = ForecastDodge(p, action, trajectory.Length, null, trajectory, followLanding: true);
+					if (action.Dash && !forecast.Known) continue;
+					options[name] = action;
 					string description = Port.DecisionFacts.Describe(option, _snapshot, contactThreats,
 						trajectory: forecast.Known ? trajectory : null);
+					if (forecast.Known)
+					{
+						var end = p.Hitbox;
+						end.Location = (trajectory[^1] - p.Size * .5f).ToPoint();
+						var room = Port.GameSensor.ScanSolids(end);
+						description += $" At projected end, clear tiles left/right/above: {room.Left/16:0.#}/{room.Right/16:0.#}/{room.Up/16:0.#}.";
+						int dx = Vec(action.Direction).X;
+						if (dx != 0 && (dx < 0 ? room.Left : room.Right) < 1) description += " Ends against a wall.";
+					}
 					if (forecast.Known && Vec(action.Direction).Y < 0 && p.velocity.Y > 0f)
 						description += " No jump impulse is available while falling; the simulation shows motion before another jump can start.";
 					if ((forecast.Known ? forecast.Entry : ForecastLiquidEntry(p, action)) is { } entry)
@@ -824,7 +849,7 @@ namespace TerraBlind
 			bool bestEntersLiquid = selected.Entry != null;
 			int bestChange = 0;
 			DodgeAction? fallback = null;
-			foreach (var option in snapshot.AvailableActions)
+			foreach (var option in BossMoves(player, snapshot))
 			{
 				var alternative = FromIntent(option.Intent, option.HookTarget);
 				var (ax, ay) = Vec(alternative.Direction);
@@ -887,13 +912,17 @@ namespace TerraBlind
 				input.Down = vertical > 0;
 				(string Liquid, int Ticks)? entry = null;
 				int? contactTick = null;
+				int dashStart = action.Dash ? BotState.Dash.StartTick(player) : 0;
 				int limit = followLanding ? Math.Max(horizon, DecisionTicks((int)IntentTtlMs)) : horizon;
 				for (int tick = 1; tick <= limit; tick++)
 				{
 					if (tick > horizon && (initiallyWet || state.Grounded || state.Vy <= 0f)) break;
 					var previous = state;
+					if (tick == dashStart) state.Vx = direction * BotState.Dash.Speed(player);
 					state = PhysicsSimulator.Step(state, input, physics);
 					var position = new Vector2(state.Px, state.Py);
+					if (action.Dash && !policy.BoundsAllowed(ControlBehavior.Dodge, position.X / 16f, position.Y / 16f,
+						player.width / 16f, player.height / 16f)) return default;
 					if (confinedDrop)
 					{
 						if (!policy.BoundsAllowed(ControlBehavior.Dodge, position.X / 16f, position.Y / 16f,
@@ -949,6 +978,7 @@ namespace TerraBlind
 			 + "If the weapon has no firing solution and a move has dry footing to an open firing angle, take it when the movement avoids imminent attacks. "
 			 + "Follow the boss notes. Each axis has its own magnitude. Small is ordinary movement, "
 			 + "horizontal or upward Medium uses a grapple, and vertical Large uses a mount. "
+			 + "Dash spends an accessory cooldown. Compare projected exits and avoid getting trapped against walls or ceilings. "
 			 + "Pick a tool only when its extra movement helps. "
 			 + "Actions continue until the next answer.\",\"criteria\":{"
 			 + actions + "}"

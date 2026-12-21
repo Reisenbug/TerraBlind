@@ -94,7 +94,7 @@ public static class DecisionFacts
                 : DirectionDescription(DodgeDirection.Stay)) + " " + DescribeContact(snapshot, Vector2.Zero, contactThreats, trajectory);
         bool pillion = snapshot.MountType == MountID.QueenSlime;
         return RouteDescription(option.Intent.Direction, snapshot, option.Intent.HorizontalSize,
-            option.Intent.VerticalSize == Magnitude.Large, pvp, contactThreats, trajectory) + " " + ActionDescription(option,
+            option.Intent.VerticalSize == Magnitude.Large, pvp, contactThreats, trajectory, option.Intent.Dash) + " " + ActionDescription(option,
             pillion ? "Gelatinous Pillion" : "Slimy Saddle",
             pillion ? "It has faster horizontal steering and a short flight time" : "It has poor horizontal steering");
     }
@@ -105,7 +105,7 @@ public static class DecisionFacts
         (int x, int y) = Components(intent.Direction);
         string horizontal = x == 0 ? "" : $"{(x < 0 ? "Left" : "Right")}{intent.HorizontalSize}";
         string vertical = y == 0 ? "" : $"{(y < 0 ? "Up" : "Down")}{intent.VerticalSize}";
-        return horizontal + vertical;
+        return intent.Dash ? intent.Direction + "Dash" : horizontal + vertical;
     }
 
     private static string DirectionDescription(DodgeDirection direction)
@@ -120,7 +120,7 @@ public static class DecisionFacts
     }
 
     private static string RouteDescription(DodgeDirection direction, CombatSnapshot snapshot,
-        Magnitude horizontalSize, bool burst, bool pvp, (CombatEntity Entity, int Health)[] contactThreats, Vector2[] trajectory)
+        Magnitude horizontalSize, bool burst, bool pvp, (CombatEntity Entity, int Health)[] contactThreats, Vector2[] trajectory, bool dash)
     {
         (int x, int y) = Components(direction);
         float horizontalRoom = x < 0
@@ -153,7 +153,7 @@ public static class DecisionFacts
             }));
         return $"{DirectionDescription(direction)} {(trajectory == null ? "Approximate" : "Simulated")} displacement over {DodgeForecastTicks} ticks: " +
             $"{horizontal:0.#} cells right, {vertical:0.#} cells down. " +
-            (burst ? "Mount for faster vertical travel while holding W or S. " :
+            (dash ? "Accessory dash, estimated speed and timing. " : burst ? "Mount for faster vertical travel while holding W or S. " :
                 y == 0 ? "Ordinary horizontal travel. " : "Ordinary vertical travel. ") +
             $"{(pvp ? "Opponent distance" : "Boss clearance trend if current motion continues")}: {(bossClearance.Length == 0 ? "no nearby boss" : bossClearance)}. " +
             DescribeContact(snapshot, displacement, contactThreats, trajectory) + " " +

@@ -441,8 +441,13 @@ public sealed class HostedBot : ModSystem
             RunAsActor(bot, () =>
             {
                 bot.PilotItemInput = false;
-                original(player, slot);
-                if (!Main.hasFocus && !player.dead) ModInputSystem.CompleteHostedInputFrame(player);
+                var humanInput = Terraria.GameInput.PlayerInput.Triggers;
+                try
+                {
+                    original(player, slot);
+                    if (!Main.hasFocus && !player.dead) ModInputSystem.CompleteHostedInputFrame(player);
+                }
+                finally { Terraria.GameInput.PlayerInput.Triggers = humanInput; }
             }, !InputLabWorld.Active && IsPiloted(player));
         else if (Piloting && player == Main.LocalPlayer)
         {

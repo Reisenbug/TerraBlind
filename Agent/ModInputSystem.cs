@@ -42,6 +42,7 @@ public sealed class ModInputSystem : ModSystem
         public ulong LastDispatch = ulong.MaxValue;
         public readonly TriggersPack Triggers = new();
         public TriggersPack NeutralTriggers;
+        public TriggersPack DashTriggers;
 
         public PlayerInputState() => Triggers.Initialize();
     }
@@ -137,10 +138,37 @@ public sealed class ModInputSystem : ModSystem
         return true;
     }
 
+    internal static bool PressDash(Player player, string key, int direction)
+    {
+        if (!HostedBot.IsHosted(player) || HostedBot.IsPiloted(player) || player != Main.LocalPlayer) return false;
+        var input = inputs.GetOrCreateValue(player);
+        if (input.Pending != null) return false;
+        if (input.DashTriggers == null)
+        {
+            input.DashTriggers = new TriggersPack();
+            input.DashTriggers.Initialize();
+        }
+        var dash = input.DashTriggers;
+        dash.Old.Reset();
+        dash.Current.Reset();
+        if (!dash.Current.KeyStatus.ContainsKey(key)) return false;
+        dash.Current.KeyStatus[key] = true;
+        dash.Current.Left = direction < 0;
+        dash.Current.Right = direction > 0;
+        dash.Update();
+        PlayerInput.Triggers = dash;
+        return true;
+    }
+
     internal static void CompleteHostedInputFrame(Player player)
     {
         var input = inputs.GetOrCreateValue(player);
         if (input.LastDispatch == Main.GameUpdateCount) return;
+        if (ReferenceEquals(PlayerInput.Triggers, input.DashTriggers))
+        {
+            Dispatch(player, input.DashTriggers);
+            return;
+        }
         if (input.NeutralTriggers == null)
         {
             input.NeutralTriggers = new TriggersPack();

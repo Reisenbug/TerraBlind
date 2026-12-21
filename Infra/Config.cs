@@ -49,6 +49,9 @@ namespace TerraBlind
 		[DefaultValue(true)]
 		public bool AgentEnabled = true;
 
+		[DefaultValue("")]
+		public string BossDashKey = "";
+
 		[DefaultValue(false)]
 		public bool AgentFreezeWhileThinking;
 
