@@ -2568,11 +2568,11 @@ public sealed class ScriptLibrary
 
     internal sealed record WeaponMove(string Program, int Revision, string Weapon, bool Secondary, int Hold,
         int Cooldown, float AimX, float AimY, float Dx, float Dy, int Damage, string Effect, string Observation,
-        string Source = "weapon", string Key = null, int[] Hits = null);
+        string Source = "weapon", string Key = null, int[] Hits = null, bool Travel = false);
 
     internal static volatile int CombatVersion;
 
-    internal JsonObject BindCombat(string name, int revision, string observation, int cooldown, string effect)
+    internal JsonObject BindCombat(string name, int revision, string observation, int cooldown, string effect, bool travel = false)
     {
         if (!Guid.TryParseExact(observation, "N", out _) || cooldown < 0 || string.IsNullOrWhiteSpace(effect) || effect.Length > 160)
             return new JsonObject { ["error"] = "provide observation_id, cooldown_ticks and usage (1-160 characters)" };
@@ -2605,7 +2605,7 @@ public sealed class ScriptLibrary
             press["rel_x"].GetValue<float>(), press["rel_y"].GetValue<float>(), Delta("x"), Delta("y"), damage, effect, observation,
             Hits: trace["hits"].AsArray().Where(h => h["frame"].GetValue<int>() >= start)
                 .SelectMany(h => new[] { h["frame"].GetValue<int>() - start, h["damage"].GetValue<int>() }).ToArray());
-        return RegisterMove(move);
+        return RegisterMove(move with { Travel = travel });
     }
 
     internal static string Set(JsonArray gear) => string.Join("|", gear.Take(3).Select(n => n?.ToString()));
@@ -2649,7 +2649,8 @@ public sealed class ScriptLibrary
                 return new JsonObject { ["error"] = "equipment_changed" };
         }
         return RegisterMove(new WeaponMove(args["name"]?.ToString(), args["expected_revision"]?.GetValue<int>() ?? -1,
-            item, false, hold, Math.Max(0, cooldown), 0, 0, 0, 0, 0, effect, id, source, key));
+            item, false, hold, Math.Max(0, cooldown), 0, 0, 0, 0, 0, effect, id, source, key,
+            Travel: args["travel"]?.GetValue<bool>() == true));
     }
 
     internal JsonObject RegisterMove(WeaponMove move)

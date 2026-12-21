@@ -24,7 +24,7 @@ static class ControlTests
                  "frames":[{"frame":1,"x":100,"y":50},{"frame":45,"x":600,"y":50}],
                  "hits":[{"frame":5,"damage":1},{"frame":45,"damage":312}]}
                 """);
-            Check(library.BindCombat("move", 1, id, 240, "cross then strike")["registered"] != null, "weapon binding");
+            Check(library.BindCombat("move", 1, id, 240, "cross then strike", travel: true)["registered"] != null, "weapon binding");
             var gear = new JsonArray("Example/Hat","Example/Coat","Example/Boots","Example/Ring");
             var trial = new JsonObject { ["observation_id"] = id, ["equipment"] = gear, ["key"] = "Example/Burst", ["frames"] = 3 };
             var args = new JsonObject { ["name"] = "move", ["source"] = "accessory", ["equipment_slot"] = 3,
@@ -34,7 +34,7 @@ static class ControlTests
             Check(library.BindEquipment(args, (new JsonArray("other","coat","boots"),trial,folder.FullName))["error"] != null, "changed armor");
             Check(library.BindEquipment(args, (gear,trial,folder.FullName))["registered"] != null, "set binding");
             var moves = library.CombatMoves();
-            Check(moves.Length == 3 && moves.Single(m => m.Secondary) is { Damage: 313, Hold: 2, Dx: 500 }
+            Check(moves.Length == 3 && moves.Single(m => m.Travel) is { Secondary: true, Damage: 313, Hold: 2, Dx: 500 }
                 && moves.Single(m => m.Secondary).Hits.SequenceEqual(new[] {4,1,44,312}), "delayed hit binding");
             library.Save("move", "return true;", 1);
             Check(library.CombatMoves().Length == 0, "stale combat binding");

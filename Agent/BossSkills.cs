@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
+using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Microsoft.Xna.Framework;
@@ -18,17 +20,17 @@ internal sealed class BossSkills
     internal static (JsonArray Gear, JsonObject Trial, string SavePath) Loadout() =>
         (Equipment(Main.LocalPlayer), ModInputSystem.LastTrial(Main.LocalPlayer), Main.SavePath);
 
-    internal record Choice(Move Move, int Mirror, int Boss, int Version);
+    internal record Choice(Move Move, int Mirror, int Target, int Version, bool Daily);
     static Task<Move[]> loading;
     static int version = -1;
-    readonly Dictionary<(string, string), ulong> ready = new();
+    static readonly ConditionalWeakTable<Player, Dictionary<(string, string), ulong>> cooldowns = new();
     Choice queued, active, tapping;
     ulong expires, lastFrame, tapStart;
     int remaining;
 
     static bool Equipped(Player p, Move move) => move.Source switch
     {
-        "weapon" => ActionObservation.WeaponKey(p.HeldItem) == move.Weapon && Combat.Enabled && AgentPermissions.Attack,
+        "weapon" => ActionObservation.WeaponKey(p.HeldItem) == move.Weapon,
         "armor_set" => ScriptLibrary.Set(Equipment(p)) == move.Weapon,
         "accessory" => Equipment(p).Skip(3).Any(n => n?.ToString() == move.Weapon),
         _ => false
@@ -36,6 +38,95 @@ internal sealed class BossSkills
 
     static (string, string) Group(Move m) => (m.Weapon, m.Key ?? (m.Secondary ? "secondary" : "primary"));
     static Vector2 Shift(Choice c) => new(c.Move.Dx * c.Mirror, c.Move.Dy);
+
+    static readonly ConditionalWeakTable<Player, BossSkills> daily = new();
+    static readonly HttpClient http = new() { Timeout = TimeSpan.FromSeconds(5) };
+    Task<Choice> pending;
+    ulong requested, nextCheck;
+    bool discard;
+    (int Id, int Type, int X, int Y) context;
+
+    internal static void Daily(Player p, bool reserved)
+    {
+        if (!HostedBot.IsHosted(p)) return;
+        var state = daily.GetOrCreateValue(p);
+        var enemy = FightCoordinator.AttackTarget ?? Combat.AttackTarget;
+        var goal = RecedingNav.DisplayActor == p ? RecedingNav.DisplayGoal : null;
+        if (reserved || p.dead || Main.gameMenu || NativeAgent.WalkingOnly || Dodge.Fighting || PvpDuel.Active
+            || PlayerCombat.Active || p.controlHook || p.controlUseTile || FightCoordinator.HoldingFallProtection(p)
+            || AgentTools.ContactEscapeActive || ActExecutor.IsActive || MineCoordinator.IsActive || PlaceCoordinator.IsActive
+            || PlaceAction.IsRunning || PlaceAnywhere.IsRunning || BridgeStart.ReservesMovement || FeedbackControl.IsApplying
+            || ItemUseCoordinator.IsActive || StateSpacePlanner.ReservesItemUse || CombatForecast.ReservesRoutePrefix
+            || !AgentPermissions.CanDodge(delegated: true) || !AgentPermissions.CanAttack(delegated: true)
+            || enemy == null && (goal == null || p.controlUseItem)
+            || enemy != null && (!enemy.active || enemy.friendly || enemy.boss))
+        {
+            state.Reset();
+            state.discard = true;
+            return;
+        }
+        var leader = enemy == null && (AgentTools.Actions.PersistentlyFollowing || AgentTools.FollowingHuman)
+            ? AgentTools.FollowTarget() : null;
+        Vector2? destination = enemy == null ? new Vector2((leader?.X ?? goal.Value.X) * 16 + 8,
+            (leader?.Y ?? goal.Value.Y) * 16 + 8) : null;
+        int id = enemy?.whoAmI ?? -1;
+        var current = (id, enemy?.type ?? (leader.HasValue ? -1 : 0),
+            destination.HasValue && !leader.HasValue ? goal.Value.X : 0, destination.HasValue && !leader.HasValue ? goal.Value.Y : 0);
+        ulong now = Main.GameUpdateCount;
+        if (state.context != current)
+        {
+            state.Reset();
+            state.context = current;
+            state.discard = true;
+        }
+        if (state.pending is { IsCompleted: true } answer)
+        {
+            state.pending = null;
+            if (!state.discard && answer.IsCompletedSuccessfully && answer.Result is { } choice && now - state.requested < 90)
+                state.Select(choice, (int)(90 - (now - state.requested)));
+        }
+        if (state.pending == null && now >= state.nextCheck && state.queued == null && state.active == null && state.tapping == null)
+        {
+            state.nextCheck = now + 15;
+            var choices = new Dictionary<string, Choice>();
+            string facts = "";
+            var question = state.Options(p, enemy, choices, ref facts, daily: true, destination);
+            if (question == null) return;
+            var backend = DecisionBackend.For(p);
+            if (string.IsNullOrWhiteSpace(backend.Key)) return;
+            var delta = (destination ?? enemy.Center) - p.Center;
+            var scene = new JsonObject { ["goal"] = enemy != null ? "fight nearby enemy" :
+                leader.HasValue ? "keep up with teammate" : "advance along route",
+                ["target_px"] = new JsonArray(delta.X, delta.Y), ["velocity"] = new JsonArray(p.velocity.X, p.velocity.Y),
+                ["hp"] = p.statLife, ["max_hp"] = p.statLifeMax2, ["enemy_hp"] = enemy?.life,
+                ["target_velocity"] = enemy == null ? null : new JsonArray(enemy.velocity.X, enemy.velocity.Y),
+                ["contact_damage"] = enemy?.damage, ["equipment"] = facts };
+            state.requested = now;
+            state.discard = false;
+            state.pending = Task.Run(async () =>
+            {
+                try
+                {
+                    var result = await ScriptDecision.Judge(http, backend, new JsonObject
+                        { ["state"] = scene, ["questions"] = new JsonObject { ["technique"] = question } }, default);
+                    return choices.GetValueOrDefault(result["answers"]?["technique"]?["choice"]?.ToString() ?? "");
+                }
+                catch (Exception e) { DiagLog.Write("[learned_skill] " + e.Message); return null; }
+            });
+        }
+        if (state.queued == null && state.active == null && state.tapping == null) return;
+        if (destination.HasValue && state.queued is { } travel && Shift(travel) is var shift && shift != Vector2.Zero &&
+            Vector2.DistanceSquared(destination.Value, p.Center + shift) >= Vector2.DistanceSquared(destination.Value, p.Center))
+            state.queued = null;
+        var keys = state.tapping != null || state.queued?.Move.Key is "up" or "down" ? Ax.Vertical : Ax.Use;
+        if (!AxisLock.Take("learned_skill", keys)) return;
+        try
+        {
+            state.Gear(p, id);
+            if (state.Attack(p, id, out _) && state.active == null) p.controlUseItem = false;
+        }
+        finally { AxisLock.Release("learned_skill"); }
+    }
 
     static bool Clear(Player p, Choice c)
     {
@@ -51,7 +142,8 @@ internal sealed class BossSkills
         return true;
     }
 
-    internal JsonObject Options(Player p, NPC boss, Dictionary<string, Choice> choices, ref string facts)
+    internal JsonObject Options(Player p, NPC boss, Dictionary<string, Choice> choices, ref string facts,
+        bool daily = false, Vector2? destination = null)
     {
         if (version != ScriptLibrary.CombatVersion)
         {
@@ -67,11 +159,14 @@ internal sealed class BossSkills
                 }
             });
         }
-        if (!loading.IsCompletedSuccessfully) return null;
+        if (!loading.IsCompletedSuccessfully || loading.Result.Length == 0) return null;
+        var ready = cooldowns.GetOrCreateValue(p);
         JsonObject criteria = null;
         foreach (var m in loading.Result)
         {
-            if (!Equipped(p, m)) continue;
+            if (destination.HasValue && !m.Travel || !Equipped(p, m)) continue;
+            if (m.Source == "weapon" && (daily ? !AgentPermissions.CanAttack(delegated: true) :
+                !Combat.Enabled || !AgentPermissions.Attack)) continue;
             if (m.Key == "passive") { facts += $"\nEquipped passive ({m.Program}): {m.Effect}"; continue; }
             ulong now = Main.GameUpdateCount;
             if (ready.TryGetValue(Group(m), out ulong next) && next > now)
@@ -82,7 +177,7 @@ internal sealed class BossSkills
             if (active != null || tapping != null || queued != null) continue;
             for (int mirror = 1; mirror >= (m.AimX == 0 ? 1 : -1) && choices.Count < 63; mirror -= 2)
             {
-                var c = new Choice(m, mirror, boss.whoAmI, version);
+                var c = new Choice(m, mirror, boss?.whoAmI ?? -1, version, daily);
                 if (!Clear(p, c)) continue;
                 string id = "move" + choices.Count;
                 var delta = Shift(c);
@@ -98,15 +193,18 @@ internal sealed class BossSkills
                         if (Collision.CheckAABBvLineCollision(npc.position, npc.Size, p.Center, end, p.width, ref distance))
                             crossed.Add(npc.whoAmI);
                     }
-                    info += $" Aim px ({m.AimX*mirror:F0},{m.AimY:F0}), mirrored={mirror < 0}. Trial-based displacement px ({delta.X:F0},{delta.Y:F0}), estimated end relative to boss px ({end.X-boss.Center.X:F0},{end.Y-boss.Center.Y:F0}); straight path crosses NPC IDs [{string.Join(",", crossed)}], boss={boss.whoAmI}. Trial damage {m.Damage}, tick/damage pairs [{string.Join(",", m.Hits)}].";
+                    var offset = end - (destination ?? boss.Center);
+                    info += $" Aim px ({m.AimX*mirror:F0},{m.AimY:F0}), mirrored={mirror < 0}. Trial displacement px ({delta.X:F0},{delta.Y:F0}), end relative to target px ({offset.X:F0},{offset.Y:F0}); straight path crosses NPC IDs [{string.Join(",", crossed)}], target={boss?.whoAmI}. Trial damage {m.Damage}, tick/damage pairs [{string.Join(",", m.Hits)}].";
                 }
                 choices[id] = c;
-                criteria ??= new JsonObject { ["normal"] = "Continue ordinary aiming and attacks." };
+                criteria ??= new JsonObject { ["normal"] = destination.HasValue ? "Continue the current route." : "Continue ordinary aiming and attacks." };
                 criteria[id] = info;
             }
         }
         return criteria == null ? null : new JsonObject { ["type"] = "choice", ["criteria"] = criteria,
-            ["instructions"] = "Select one learned technique or normal. Consider crossing targets, delayed damage, landing and incoming attacks. Trials are estimates, not guaranteed hits or invulnerability. Keep evading." };
+            ["instructions"] = destination.HasValue
+                ? "Use learned mobility if it advances the route safely. Check landing, overshoot, enemies and costs. Normal continues walking."
+                : "Select one learned technique or normal. Consider crossing targets, delayed damage, landing and incoming attacks. Trials are estimates, not guaranteed hits or invulnerability. Keep evading." };
     }
 
     internal void Select(Choice choice, int ttl)
@@ -118,16 +216,16 @@ internal sealed class BossSkills
     internal void Reset() => queued = active = tapping = null;
 
     internal static bool Valid(Player p, Choice c, int boss) => c.Version == ScriptLibrary.CombatVersion &&
-        c.Boss == boss && Equipped(p, c.Move);
+        c.Target == boss && Equipped(p, c.Move);
 
     bool Available(Player p, int boss) => queued != null && Main.GameUpdateCount <= expires && Valid(p, queued, boss)
-        && ready.GetValueOrDefault(Group(queued.Move)) <= Main.GameUpdateCount && Clear(p, queued);
+        && cooldowns.GetOrCreateValue(p).GetValueOrDefault(Group(queued.Move)) <= Main.GameUpdateCount && Clear(p, queued);
 
     void Started(Player p)
     {
         var move = queued.Move;
-        ready[Group(move)] = Main.GameUpdateCount + (ulong)move.Cooldown;
-        DiagLog.Write($"[boss_skill] actor={p.whoAmI} decision={move.Program}@{move.Revision} input={Group(move).Item2} mirror={queued.Mirror} tick={Main.GameUpdateCount}");
+        cooldowns.GetOrCreateValue(p)[Group(move)] = Main.GameUpdateCount + (ulong)move.Cooldown;
+        DiagLog.Write($"[learned_skill] actor={p.whoAmI} context={(queued.Target < 0 ? "travel" : queued.Daily ? "combat" : "boss")} decision={move.Program}@{move.Revision} input={Group(move).Item2} mirror={queued.Mirror} tick={Main.GameUpdateCount}");
         queued = null;
     }
 
@@ -164,7 +262,7 @@ internal sealed class BossSkills
             if (queued?.Move.Source != "weapon" || !Available(p, boss)) return false;
             if (p.itemAnimation > 0 || p.itemTime > 0 || !(queued.Move.Secondary ? p.releaseUseTile : p.releaseUseItem))
             {
-                target = Main.npc[boss].Center;
+                target = boss >= 0 ? Main.npc[boss].Center : p.Center + new Vector2(queued.Move.AimX * queued.Mirror, queued.Move.AimY);
                 Cursor.AimPx(target.X, target.Y);
                 return true;
             }

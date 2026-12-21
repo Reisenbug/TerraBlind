@@ -60,6 +60,7 @@ namespace TerraBlind
         private static readonly Dictionary<int, Vector2> _selfBlastSizes = new();
         public static Vector2? AimTarget { get => BotState.AimTarget; private set => BotState.AimTarget = value; }
         internal static bool OwnsUseInput => _usingItem;
+        internal static NPC AttackTarget => AimTarget.HasValue ? _animationTarget : null;
         internal static bool OwnsEvadeInput => _evading;
         public static bool AttackAnimationActive => _animationSlot >= 0 && _animationAttack && Main.LocalPlayer.itemAnimation > 0;
         static bool ApproachingHellSite => AgentTools.ControlSession.Tool == "hell_run" && RecedingNav.Active;

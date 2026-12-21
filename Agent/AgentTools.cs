@@ -4161,7 +4161,7 @@ public static partial class AgentTools
                     "combat" when Text(args, "source") is "accessory" or "armor_set" =>
                         library.BindEquipment(args, await NativeAgent.OnMain(BossSkills.Loadout, token)),
                     "combat" => library.BindCombat(Text(args, "name"), Int(args, "expected_revision", -1),
-                        Text(args, "observation_id"), Int(args, "cooldown_ticks", -1), Text(args, "usage")),
+                        Text(args, "observation_id"), Int(args, "cooldown_ticks", -1), Text(args, "usage"), args["travel"]?.GetValue<bool>() == true),
                     "example" => ScriptLibrary.Example(Text(args, "name")),
                     "get" => args["revision"] == null ? library.Get(Text(args, "name"))
                         : library.GetRevision(Text(args, "name"), Int(args, "revision", -1)),

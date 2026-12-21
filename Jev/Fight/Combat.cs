@@ -56,6 +56,7 @@ namespace TerraBlind
 			=> type == Terraria.ID.NPCID.TheDestroyerBody || type == Terraria.ID.NPCID.TheDestroyerTail;
 
 		static ref int _target => ref BotState._target;
+		internal static NPC AttackTarget => Enabled && AimTarget.HasValue && _target >= 0 ? Main.npc[_target] : null;
 		static ref int _loggedTarget => ref BotState._loggedTarget;
 		static ref bool _swinging => ref BotState._swinging;
 		static ref string _lastSig => ref BotState._lastSig;

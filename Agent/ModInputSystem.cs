@@ -234,8 +234,9 @@ public sealed class ModInputSystem : ModSystem
         }
         bool aborted = request.Token.IsCancellationRequested || Manual.On || player.dead
             || request.World != Main.worldID || !AgentNetwork.CanAutomate
-            || request.CombatChoice is { } choice && (!Dodge.Fighting || !AgentPermissions.Dodge ||
-                !Main.npc[choice.Boss].active || !BossSkills.Valid(player, choice, choice.Boss));
+            || request.CombatChoice is { } choice && (!AgentPermissions.CanDodge(delegated: choice.Daily)
+                || !choice.Daily && !Dodge.Fighting || choice.Target >= 0 && !Main.npc[choice.Target].active
+                || !BossSkills.Valid(player, choice, choice.Target));
         bool heldBefore = request.Held > 0;
         if (!aborted && !heldBefore && request.When?.FirstUnmet(player) is { } unmet)
         {

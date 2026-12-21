@@ -477,8 +477,10 @@ public static class AgentScript
         programs["parameters"]["properties"]["operation"]["enum"].AsArray().Add("example");
         programs["parameters"]["properties"]["operation"]["enum"].AsArray().Add("restore");
         programs["parameters"]["properties"]["operation"]["enum"].AsArray().Add("combat");
+        programs["parameters"]["properties"]["travel"] = new JsonObject { ["type"] = "boolean",
+            ["description"] = "学习时自行判断。已验证能帮助赶路、跟随且适合非战斗使用的招式填 true。战斗默认包含普通敌人和 Boss。" };
         programs["parameters"]["properties"]["observation_id"] = new JsonObject { ["type"] = "string",
-            ["description"] = "combat 注册已保存技能的单次武器输入供 Boss Decision 使用。每个技能左右键各一份。用 act observe:true 单独试招，保持同一武器，松手后留足观察延迟伤害的空帧。填 observation.id、name、expected_revision、cooldown_ticks、usage（效果、条件与风险）。" };
+            ["description"] = "combat 将已学招式交给实时 Decision。每个技能左右键各一份。用 act observe:true 单独试招，保持同一武器，松手后留足观察延迟伤害的空帧。填 observation.id、name、expected_revision、cooldown_ticks、usage（效果、条件与风险）。" };
         programs["parameters"]["properties"]["cooldown_ticks"] = new JsonObject { ["type"] = "integer", ["minimum"] = 0 };
         programs["parameters"]["properties"]["source"] = new JsonObject { ["type"] = "string",
             ["enum"] = new JsonArray("weapon", "accessory", "armor_set"),
@@ -660,6 +662,7 @@ public static class AgentScript
         var skillCalls = new JsonArray();
         var movementCandidates = new HashSet<JsonObject>();
         JsonObject observedRailBoost = null;
+        var equipmentTrials = new JsonArray();
         var skills = (programs ?? new JsonArray()).ToDictionary(p => p["name"].ToString(), p => p.AsObject());
         int calls = 0;
         int mainCalls = 0, handlerCalls = 0, reactionCount = 0;
@@ -706,6 +709,11 @@ public static class AgentScript
             if (omittedOutputChars.HasValue) result["output_limit"] = new JsonObject
                 { ["characters"] = omittedOutputChars.Value, ["limit"] = 16000, ["body_completed"] = true, ["value_omitted"] = true };
             if (observedRailBoost != null) result["rail_boost_evidence"] = observedRailBoost;
+            if (equipmentTrials.Count > 0)
+            {
+                result["equipment_trials"] = equipmentTrials;
+                result["learning_review"] = "When learning equipment, verify each observed effect and bind missing techniques via script_program combat, including travel suitability. An input receipt alone is not success.";
+            }
             progress?.End(result);
             if (progress != null) result["workflow"] = progress.Summary();
             onResult?.Invoke(result);
@@ -845,6 +853,16 @@ public static class AgentScript
                         inputEffects = true;
                     if (toolResult != null)
                     {
+                        if (name == "act" && toolResult["observation"] is JsonObject observation &&
+                            observation["inputs"] is JsonArray inputs && observation["id"] != null &&
+                            inputs.FirstOrDefault(i => i["weapon"] != null &&
+                                (i["use"]?.GetValue<bool>() == true || i["use_tile"]?.GetValue<bool>() == true)) is { } press)
+                            equipmentTrials.Add(new JsonObject { ["observation_id"] = observation["id"].DeepClone(),
+                                ["weapon"] = press["weapon"].DeepClone(), ["secondary"] = press["use_tile"]?.DeepClone(),
+                                ["hits"] = observation["hits"]?.DeepClone(), ["ticks"] = observation["ticks"]?.DeepClone() });
+                        if (name == "mod_input" && toolResult["observation_id"] != null)
+                            equipmentTrials.Add(new JsonObject { ["observation_id"] = toolResult["observation_id"].DeepClone(),
+                                ["key"] = toolResult["key"]?.DeepClone() });
                         if (handling && !movementOnly && name is "combat_assess" or "get_state"
                             && toolResult["teammate"] is JsonObject leader)
                             reactions.FollowObservation = leader;
