@@ -26,6 +26,18 @@ static class ControlTests
                  "unattributed_target_strikes":[{"frame":44,"npc":9,"damage":181}]}
                 """);
             Check(library.BindCombat("move", 1, id, 240, "cross then strike", travel: true)["registered"] != null, "weapon binding");
+            var correction = new JsonObject { ["mode"] = "secondary", ["provenance"] = "player", ["trait"] = "mark",
+                ["usage"] = "applies mark", ["expected_revision"] = 0 };
+            Check(library.WeaponProfile("Example/Sword", correction)["revision"].GetValue<int>() == 1, "store player teaching");
+            Check(library.WeaponProfile("Example/Sword", correction)["error"] != null, "reject stale correction");
+            correction["expected_revision"] = 1;
+            correction["usage"] = "consumes mark";
+            library.WeaponProfile("Example/Sword", correction);
+            var fresh = new ScriptLibrary(System.IO.Path.Combine(folder.FullName, "programs"));
+            var profile = fresh.WeaponProfile("Example/Sword", new());
+            Check(profile["claims"]["secondary/player/mark"].ToString() == "consumes mark"
+                && profile["trials"][0]["hits_tick_damage"][3].GetValue<int>() == 312
+                && fresh.WeaponProfile("Other/Sword", new())["claims"].AsObject().Count == 0, "correction persists independently of evidence and mod");
             var gear = new JsonArray("Example/Hat","Example/Coat","Example/Boots","Example/Ring");
             var trial = new JsonObject { ["observation_id"] = id, ["equipment"] = gear, ["key"] = "Example/Burst", ["frames"] = 3 };
             var args = new JsonObject { ["name"] = "move", ["source"] = "accessory", ["equipment_slot"] = 3,

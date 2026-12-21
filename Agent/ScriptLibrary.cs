@@ -2569,7 +2569,7 @@ public sealed class ScriptLibrary
     internal sealed record WeaponMove(string Program, int Revision, string Weapon, bool Secondary, int Hold,
         int Cooldown, float AimX, float AimY, float Dx, float Dy, int Damage, string Effect, string Observation,
         string Source = "weapon", string Key = null, int[] Hits = null, bool Travel = false,
-        int[] UnattributedTargetStrikes = null)
+        int[] UnattributedTargetStrikes = null, JsonObject Ballistics = null)
     {
         internal string DamageEvidence()
         {
@@ -2590,6 +2590,81 @@ public sealed class ScriptLibrary
     }
 
     internal static volatile int CombatVersion;
+
+    string ProfilePath => Path.Combine(directory, "..", "weapon_profiles.json");
+
+    internal JsonObject WeaponNotes()
+    {
+        lock (gate)
+            return File.Exists(ProfilePath) ? JsonNode.Parse(File.ReadAllText(ProfilePath)).AsObject() : new();
+    }
+
+    internal JsonObject WeaponProfile(string weapon, JsonObject args)
+    {
+        if (string.IsNullOrWhiteSpace(weapon) || weapon.Length > 160 || !weapon.Contains('/') || weapon == "Terraria/0")
+            return new JsonObject { ["error"] = "identify_weapon_by_internal_key" };
+        JsonObject profile;
+        lock (gate)
+        {
+            var all = WeaponNotes();
+            profile = (all[weapon] ??= new JsonObject { ["weapon"] = weapon, ["revision"] = 0, ["claims"] = new JsonObject() }).AsObject();
+            if (args["trait"] != null || args["usage"] != null)
+            {
+                string mode = args["mode"]?.ToString(), source = args["provenance"]?.ToString();
+                string trait = args["trait"]?.ToString().Trim(), value = args["usage"]?.ToString().Trim();
+                if (mode is not ("primary" or "secondary" or "both") || source is not ("player" or "wiki" or "inference")
+                    || string.IsNullOrEmpty(trait) || trait.Length > 96 || value == null || value.Length > 160)
+                    return new JsonObject { ["error"] = "provide mode, provenance, trait and usage" };
+                int revision = profile["revision"].GetValue<int>();
+                if (args["expected_revision"]?.GetValue<int>() != revision)
+                    return new JsonObject { ["error"] = "reread_weapon_profile", ["revision"] = revision };
+                var claims = profile["claims"].AsObject();
+                string key = mode + "/" + source + "/" + trait;
+                if (value.Length == 0) claims.Remove(key);
+                else claims[key] = value;
+                profile["revision"] = revision + 1;
+                Directory.CreateDirectory(directory);
+                WriteProgram(ProfilePath, all);
+            }
+            profile = profile.DeepClone().AsObject();
+        }
+        profile["trials"] = new JsonArray(CombatMoves(weapon).Where(m => m.Source == "weapon")
+            .Select(m => (JsonNode)new JsonObject { ["mode"] = m.Secondary ? "secondary" : "primary",
+                ["id"] = m.Observation, ["hold_ticks"] = m.Hold, ["reported_cooldown_ticks"] = m.Cooldown,
+                ["effect"] = m.Effect, ["observed"] = m.Ballistics?.DeepClone(), ["hits_tick_damage"] = JsonSerializer.SerializeToNode(m.Hits),
+                ["unattributed_tick_npc_damage"] = JsonSerializer.SerializeToNode(m.UnattributedTargetStrikes) }).ToArray());
+        return profile;
+    }
+
+    static JsonObject Ballistics(JsonNode trace, int start)
+    {
+        var shots = new JsonArray();
+        var contacts = new JsonArray();
+        foreach (var hit in trace["hits"].AsArray().Where(h => h["target_edge_tiles"] != null && h["frame"].GetValue<int>() >= start))
+        {
+            var contact = hit.DeepClone().AsObject();
+            contact.Remove("hp_after");
+            contacts.Add(contact);
+        }
+        if (trace["projectiles"] is JsonArray list)
+        foreach (var shot in list)
+        {
+            if (shot["preexisting"]?.GetValue<bool>() == true || shot["first_frame"].GetValue<int>() < start
+                || shot["path"] is not JsonArray { Count: > 0 } path) continue;
+            double Distance(JsonNode point) => Math.Sqrt(Math.Pow(point["x"].GetValue<double>() - path[0]["x"].GetValue<double>(), 2)
+                + Math.Pow(point["y"].GetValue<double>() - path[0]["y"].GetValue<double>(), 2));
+            var row = new JsonObject { ["projectile"] = shot["projectile"]?.ToString() ?? "trial_type/" + shot["type"],
+                ["observed_displacement_tiles"] = Math.Round((shot["max_displacement_px"]?.GetValue<double>() ?? path.Max(Distance)) / 16, 2),
+                ["observed_owner_distance_tiles"] = Math.Round((shot["max_distance_pixels"]?.GetValue<double>() ?? 0) / 16, 2),
+                ["observed_ticks"] = shot["last_frame"].GetValue<int>() - shot["first_frame"].GetValue<int>() + 1,
+                ["hit_damage"] = new JsonArray(trace["hits"].AsArray().Where(h => h["projectile_identity"] != null &&
+                    h["projectile_identity"].ToString() == shot["identity"].ToString()).Select(h => h["damage"].DeepClone()).ToArray()) };
+            foreach (string field in new[] { "initial_velocity", "last_velocity", "initial_tile_collision", "tile_collision_changed", "initial_penetrate", "extra_updates", "initial_time_left" })
+                if (shot[field] != null) row[field] = shot[field].DeepClone();
+            shots.Add(row);
+        }
+        return new JsonObject { ["stats"] = trace["weapon_stats"]?.DeepClone(), ["observed_projectiles"] = shots, ["contacts"] = contacts };
+    }
 
     internal JsonObject BindCombat(string name, int revision, string observation, int cooldown, string effect, bool travel = false)
     {
@@ -2628,7 +2703,7 @@ public sealed class ScriptLibrary
             .Where(h => h["frame"].GetValue<int>() >= start)
             .SelectMany(h => new[] { h["frame"].GetValue<int>() - start, h["npc"].GetValue<int>(), h["damage"].GetValue<int>() })
             .ToArray();
-        return RegisterMove(move with { Travel = travel, UnattributedTargetStrikes = other });
+        return RegisterMove(move with { Travel = travel, UnattributedTargetStrikes = other, Ballistics = Ballistics(trace, start) });
     }
 
     internal static string Set(JsonArray gear) => string.Join("|", gear.Take(3).Select(n => n?.ToString()));
@@ -2693,7 +2768,7 @@ public sealed class ScriptLibrary
         }
     }
 
-    internal WeaponMove[] CombatMoves()
+    internal WeaponMove[] CombatMoves(string weapon = null)
     {
         lock (gate)
         {
@@ -2704,8 +2779,22 @@ public sealed class ScriptLibrary
                 var entry = Get(Path.GetFileNameWithoutExtension(file), false);
                 if (entry["combat"] is not JsonObject moves) continue;
                 foreach (var pair in moves)
-                    if (pair.Value.Deserialize<WeaponMove>() is { } move && move.Revision == entry["revision"].GetValue<int>())
+                    if (pair.Value.Deserialize<WeaponMove>() is { } move && move.Revision == entry["revision"].GetValue<int>()
+                        && (weapon == null || move.Weapon == weapon))
+                    {
+                        if (move.Source == "weapon" && move.Ballistics == null && Guid.TryParseExact(move.Observation, "N", out _))
+                        {
+                            string path = Path.Combine(directory, "..", "experiments", move.Observation + ".json");
+                            if (File.Exists(path))
+                            {
+                                var trace = JsonNode.Parse(File.ReadAllText(path));
+                                var press = trace["inputs"].AsArray().FirstOrDefault(i => i["weapon"]?.ToString() == move.Weapon &&
+                                    i[move.Secondary ? "use_tile" : "use"]?.GetValue<bool>() == true);
+                                if (press != null) move = move with { Ballistics = Ballistics(trace, press["frame"].GetValue<int>()) };
+                            }
+                        }
                         result.Add(move);
+                    }
             }
             return result.ToArray();
         }
@@ -2845,7 +2934,12 @@ public sealed class ScriptLibrary
             {
                 var entry = Get(Path.GetFileNameWithoutExtension(file));
                 var row = new JsonObject { ["name"] = entry["name"].DeepClone(), ["revision"] = entry["revision"].DeepClone() };
-                if (entry["combat"] != null) row["combat"] = entry["combat"].DeepClone();
+                if (entry["combat"] is JsonObject combat)
+                {
+                    var summary = combat.DeepClone().AsObject();
+                    foreach (var move in summary) move.Value.AsObject().Remove("Ballistics");
+                    row["combat"] = summary;
+                }
                 if (entry["usage"] != null) row["usage"] = entry["usage"].DeepClone();
                 if (entry["runtime"] is JsonArray history)
                 {

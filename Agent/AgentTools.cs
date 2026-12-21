@@ -112,6 +112,7 @@ public static partial class AgentTools
     { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     internal const int ApiRevision = 2;
     internal static Func<JsonObject> BeginActObservation, EndActObservation;
+    internal static Func<string> HeldWeaponKey;
     sealed class RailBoost(int world, int direction, float beforeSpeed, ulong started)
     {
         internal readonly TaskCompletionSource<JsonObject> Result = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -4158,6 +4159,8 @@ public static partial class AgentTools
                 return (Text(args, "operation") switch
                 {
                     "list" => (JsonNode)library.List(),
+                    "weapon_profile" => library.WeaponProfile(args["weapon"]?.ToString() ??
+                        await NativeAgent.OnMain(HeldWeaponKey, token), args),
                     "combat" when Text(args, "source") is "accessory" or "armor_set" =>
                         library.BindEquipment(args, await NativeAgent.OnMain(BossSkills.Loadout, token)),
                     "combat" => library.BindCombat(Text(args, "name"), Int(args, "expected_revision", -1),

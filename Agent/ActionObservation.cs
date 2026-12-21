@@ -24,6 +24,8 @@ public sealed class ActionObservation : ModSystem
         public readonly HashSet<NPC> Targets = new();
         public readonly JsonArray OtherStrikes = new();
         public readonly Dictionary<int, JsonObject> Shots = new();
+        public readonly HashSet<Projectile> Existing = Main.projectile.Where(p => p != null && p.active && p.owner == Main.myPlayer).ToHashSet();
+        public JsonObject WeaponStats;
         public JsonObject LastInput;
         public int Samples;
     }
@@ -36,6 +38,7 @@ public sealed class ActionObservation : ModSystem
     {
         On_NPC.StrikeNPC_HitInfo_bool_bool += ObserveStrike;
         AgentTools.BeginActObservation = Begin;
+        AgentTools.HeldWeaponKey = () => WeaponKey(Main.LocalPlayer.HeldItem);
         AgentTools.EndActObservation = End;
     }
 
@@ -44,6 +47,7 @@ public sealed class ActionObservation : ModSystem
         On_NPC.StrikeNPC_HitInfo_bool_bool -= ObserveStrike;
         trials.Clear();
         AgentTools.BeginActObservation = AgentTools.EndActObservation = null;
+        AgentTools.HeldWeaponKey = null;
     }
 
     static JsonObject Begin()
@@ -69,6 +73,16 @@ public sealed class ActionObservation : ModSystem
             ["aim_y"] = Main.mouseY + Main.screenPosition.Y };
         if (active.LastInput != null && JsonNode.DeepEquals(active.LastInput, input)) return;
         active.LastInput = input.DeepClone().AsObject();
+        if (active.WeaponStats == null && (player.controlUseItem || player.controlUseTile))
+        {
+            var item = player.HeldItem;
+            active.WeaponStats = new JsonObject {
+                ["weapon"] = WeaponKey(item), ["class"] = item.DamageType.FullName,
+                ["base_damage"] = item.damage, ["crit"] = item.crit, ["knockback"] = item.knockBack,
+                ["use_time"] = item.useTime, ["animation"] = item.useAnimation, ["reuse_delay"] = item.reuseDelay,
+                ["mana"] = item.mana, ["ammo"] = item.useAmmo, ["channel"] = item.channel,
+                ["auto_reuse"] = item.autoReuse, ["shoot_speed"] = item.shootSpeed };
+        }
         input["rel_x"] = Main.mouseX + Main.screenPosition.X - player.Center.X;
         input["rel_y"] = Main.mouseY + Main.screenPosition.Y - player.Center.Y;
         input["frame"] = (long)Main.GameUpdateCount - active.Tick;
@@ -106,8 +120,14 @@ public sealed class ActionObservation : ModSystem
         }
         if (!trials.TryGetValue(owner, out var active) || Main.player[owner] != active.Actor) return;
         active.Targets.Add(npc);
+        var origin = active.Actor.MountedCenter;
+        var nearest = Vector2.Clamp(origin, npc.position, npc.position + npc.Size);
         active.Hits.Add(new JsonObject { ["frame"] = (long)Main.GameUpdateCount - active.Tick,
             ["npc"] = npc.whoAmI, ["npc_type"] = npc.type, ["projectile_identity"] = projectile,
+            ["target_edge_tiles"] = Math.Round(Vector2.Distance(origin, nearest) / 16, 2),
+            ["clear_line_at_hit"] = Collision.CanHitLine(origin, 1, 1, nearest, 1, 1),
+            ["target_buffs_at_hit"] = new JsonArray(npc.buffType.Where(t => t > 0)
+                .Select(t => JsonValue.Create(BuffLoader.GetBuff(t)?.FullName ?? "Terraria/" + t)).ToArray()),
             ["damage"] = damage, ["hp_after"] = npc.life });
     }
 
@@ -139,17 +159,32 @@ public sealed class ActionObservation : ModSystem
             if (!active.Shots.TryGetValue(shot.identity, out var history))
             {
                 history = new JsonObject { ["identity"] = shot.identity, ["type"] = shot.type,
+                    ["projectile"] = shot.ModProjectile?.FullName ?? "Terraria/" + shot.type,
+                    ["preexisting"] = active.Existing.Contains(shot),
+                    ["initial_tile_collision"] = shot.tileCollide, ["initial_penetrate"] = shot.penetrate,
+                    ["extra_updates"] = shot.extraUpdates, ["initial_time_left"] = shot.timeLeft,
+                    ["initial_velocity"] = new JsonArray(shot.velocity.X, shot.velocity.Y),
+                    ["max_displacement_px"] = 0f,
                     ["first_frame"] = frame, ["transitions"] = new JsonArray(), ["path"] = new JsonArray(),
                     ["max_distance_pixels"] = 0f };
                 active.Shots.Add(shot.identity, history);
             }
             history["last_frame"] = frame;
+            history["last_velocity"] = new JsonArray(shot.velocity.X, shot.velocity.Y);
             history["max_distance_pixels"] = Math.Max(history["max_distance_pixels"].GetValue<float>(),
                 Vector2.Distance(shot.Center, player.MountedCenter));
             var changes = history["transitions"].AsArray();
             if (changes.Count == 0 || !JsonNode.DeepEquals(changes[^1]["ai"]?[0], point["ai"]?[0]))
                 if (changes.Count < 48) changes.Add(point.DeepClone());
             var path = history["path"].AsArray();
+            if (path.Count > 0)
+            {
+                var origin = new Vector2(path[0]["x"].GetValue<float>(), path[0]["y"].GetValue<float>());
+                history["max_displacement_px"] = Math.Max(history["max_displacement_px"].GetValue<float>(),
+                    Vector2.Distance(shot.Center, origin));
+            }
+            if (history["initial_tile_collision"].GetValue<bool>() != shot.tileCollide)
+                history["tile_collision_changed"] = true;
             if (path.Count < 8 || frame % 11 == 0 && path.Count < 24) path.Add(point.DeepClone());
         }
         active.Frames.Add(new JsonObject { ["frame"] = frame, ["x"] = player.position.X, ["y"] = player.position.Y,
@@ -168,6 +203,7 @@ public sealed class ActionObservation : ModSystem
             DiagLog.Write($"[agent_target_strikes] id={trial.Id} unattributed={trial.OtherStrikes}");
         var report = new JsonObject { ["id"] = trial.Id, ["ticks"] = (long)Main.GameUpdateCount - trial.Tick,
             ["actor"] = player.whoAmI,
+            ["weapon_stats"] = trial.WeaponStats,
             ["equipment"] = BossSkills.Equipment(player),
             ["unattributed_target_strikes"] = trial.OtherStrikes,
             ["apex"] = new JsonObject { ["frame"] = trial.ApexFrame, ["dx"] = trial.Apex.X, ["dy"] = trial.Apex.Y },

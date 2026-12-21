@@ -477,6 +477,12 @@ public static class AgentScript
         programs["parameters"]["properties"]["operation"]["enum"].AsArray().Add("example");
         programs["parameters"]["properties"]["operation"]["enum"].AsArray().Add("restore");
         programs["parameters"]["properties"]["operation"]["enum"].AsArray().Add("combat");
+        programs["parameters"]["properties"]["operation"]["enum"].AsArray().Add("weapon_profile");
+        var fields = programs["parameters"]["properties"];
+        fields["weapon"] = new JsonObject { ["type"] = "string", ["description"] = "weapon_profile: exact Mod/Item or Terraria/id. Defaults to held weapon." };
+        fields["mode"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("primary","secondary","both") };
+        fields["provenance"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("player","wiki","inference") };
+        fields["trait"] = new JsonObject { ["type"] = "string", ["description"] = "Omit to read. To correct one trait supply mode, provenance, trait (optionally projectile/trait), usage (empty retracts), expected_revision from read." };
         programs["parameters"]["properties"]["travel"] = new JsonObject { ["type"] = "boolean",
             ["description"] = "学习时自行判断。已验证能帮助赶路、跟随且适合非战斗使用的招式填 true。战斗默认包含普通敌人和 Boss。" };
         programs["parameters"]["properties"]["observation_id"] = new JsonObject { ["type"] = "string",
