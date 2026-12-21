@@ -6119,6 +6119,16 @@ public sealed class ControlTrial : ModSystem
     async Task CheckHostedPanel()
     {
         const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        Task<bool> LoadFirst() => OnMain(() =>
+        {
+            var panel = ModContent.GetInstance<AgentPanel>();
+            var state = typeof(AgentPanel).GetField("state",fields).GetValue(panel);
+            var dialog = (Terraria.UI.UIElement)state.GetType().GetField("removalConfirm",fields).GetValue(state);
+            var row = dialog.Children.OfType<Terraria.GameContent.UI.Elements.UIList>().Single().First();
+            var load = row.Children.OfType<Terraria.GameContent.UI.Elements.UITextPanel<string>>().Single();
+            ClickPanelPointer(panel, load.GetDimensions().Center());
+            return true;
+        });
         Task<bool> Click(string button, int choice = -1) =>
             OnMain(() =>
             {
@@ -6154,8 +6164,18 @@ public sealed class ControlTrial : ModSystem
         {
             var original = await OnMain(() =>
             {
-                HostedBot.Player.inventory[12] = new Item(ItemID.Diamond, 11);
-                return HostedBot.Player;
+                var first = HostedBot.Player;
+                first.inventory[12] = new Item(ItemID.Diamond, 11);
+                for (int i = 1; i <= 3; i++)
+                {
+                    Check(HostedBot.Create(), "create preview");
+                    var other = Main.player.Single(p => p.active && p != first && p != Main.LocalPlayer);
+                    other.name = "Companion " + i;
+                    other.hair = 10 * i;
+                    other.ConsumedLifeCrystals = i * 4;
+                    Check(RemoveHosted(other,false) == "removed", "save preview");
+                }
+                return first;
             });
             await Click("compactButton");
             await DelayFrames(4);
@@ -6164,7 +6184,22 @@ public sealed class ControlTrial : ModSystem
             await DelayFrames(4);
             Check(await OnMain(() => HostedBot.Player == null), "leave did not dismiss");
             await Click("add");
-            await Click("removalConfirm", 2);
+            capturePanel = "characters";
+            await DelayFrames(12);
+            await OnMain(() =>
+            {
+                var panel = ModContent.GetInstance<AgentPanel>();
+                var state = typeof(AgentPanel).GetField("state",fields).GetValue(panel);
+                var picker = (Terraria.UI.UIElement)state.GetType().GetField("removalConfirm",fields).GetValue(state);
+                var list = picker.Children.OfType<Terraria.GameContent.UI.Elements.UIList>().Single();
+                Check(list.Count == 4, "saved characters missing");
+                list.ViewPosition = list.GetTotalHeight();
+                Check(list.ViewPosition > 0, "list did not scroll");
+                list.ViewPosition = 0;
+                return true;
+            });
+            await DelayFrames(3);
+            await LoadFirst();
             await DelayFrames(4);
             Check(await OnMain(() => HostedBot.Player != original && HostedBot.Player?.inventory[12].stack == 11), "load lost gear");
             Console.WriteLine("CHARACTER_PANEL_PASS create=true leave=true load=true");
@@ -7126,7 +7161,7 @@ public sealed class ControlTrial : ModSystem
         await Click("removalConfirm", 1);
         Check(await OnMain(() => HostedBot.Player == null && Main.player.Count(p => p.active) == 1), "leave failed");
         await Click("add");
-        await Click("removalConfirm", 2);
+        await LoadFirst();
         Check(await OnMain(() => HostedBot.Player != null && Main.player.Count(p => p.active) == 2), "load failed");
         Console.WriteLine("HOSTED_GROUP_PANEL_PASS add=true cycle=true cancel=true leave=true load=true");
     }

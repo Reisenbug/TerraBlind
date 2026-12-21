@@ -39,9 +39,9 @@ public sealed class HostedWorldStore : ModSystem
         return data;
     }
 
-    internal static List<(string Id, string Name)> Available()
+    internal static List<(string Id, Player Preview)> Available()
     {
-        var result = new List<(string Id, string Name)>();
+        var result = new List<(string Id, Player Preview)>();
         if (!Directory.Exists(Characters)) return result;
         foreach (var folder in Directory.EnumerateDirectories(Characters).OrderByDescending(Directory.GetLastWriteTimeUtc))
         {
@@ -50,7 +50,11 @@ public sealed class HostedWorldStore : ModSystem
             try
             {
                 var data = ReadCharacter(id);
-                if (data != null && !data.GetBool("deleted")) result.Add((id, data.GetString("name")));
+                if (data != null && !data.GetBool("deleted") && LoadPlayer(data) is { } preview)
+                {
+                    preview.dead = false;
+                    result.Add((id, preview));
+                }
             }
             catch (Exception error) { DiagLog.Write($"[bot] cannot list {id}: {error.Message}"); }
         }

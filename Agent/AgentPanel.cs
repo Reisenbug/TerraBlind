@@ -437,7 +437,7 @@ public sealed class AgentPanel : ModSystem
             draft = new DraftField(Send);
             Place(draft, 0, 390, 264, 31); body.Append(draft);
             sendButton = Button(body, T("Send", "发送"), 272, 392, 81, Send, new Color(40, 100, 91));
-            removalConfirm = new UIPanel();
+            removalConfirm = new UIPanel { BackgroundColor = new Color(21, 32, 56), BorderColor = Frame };
             Place(removalConfirm, 0, 93, 338, 105);
             removalTitle = new PanelText(.84f);
             Place(removalTitle, 0, 0, 312, 22);
@@ -1043,39 +1043,78 @@ public sealed class AgentPanel : ModSystem
 
         void ShowCharacters()
         {
-            List<(string Id, string Name)> saved;
+            List<(string Id, Player Preview)> saved;
             try { saved = HostedWorldStore.Available(); }
             catch (Exception e) { CharacterError(e); return; }
-            int index = 0;
-            void Show()
+            bool any = saved.Count > 0;
+            int height = Math.Min(saved.Count, 3) * 78 - 4;
+            int bottom = any ? height + 35 : 34;
+            Dialog(any ? T("Select a Bot", "选择 Bot") : T("No saved bots available", "暂无可载入的 Bot"), bottom + 61);
+            Button(removalConfirm, T("Create Bot", "新建 Bot"), 0, bottom, 150, () => Join(null));
+            Button(removalConfirm, T("Back", "返回"), 158, bottom, 150, CloseRemoval);
+            if (any)
             {
-                bool any = saved.Count > 0;
-                var entry = any ? saved[index] : default;
-                Dialog(any ? $"{index + 1}/{saved.Count}   {entry.Name}  ·  {entry.Id[..6]}"
-                    : T("No offline bots yet", "暂无离队或其他世界的 Bot"), any ? 132 : 105);
-                if (any)
+                var list = new UIList { ListPadding = 5, ManualSortMethod = _ => { } };
+                Place(list, 0, 26, 286, height);
+                removalConfirm.Append(list);
+                if (saved.Count > 3)
                 {
-                    Button(removalConfirm, "<", 0, 28, 32, () => { index = (index + saved.Count - 1) % saved.Count; Show(); });
-                    Button(removalConfirm, T("Load Bot", "载入 Bot"), 38, 28, 141, () => Join(entry.Id));
-                    Button(removalConfirm, ">", 185, 28, 32, () => { index = (index + 1) % saved.Count; Show(); });
-                    Button(removalConfirm, T("Delete", "删除"), 223, 28, 85, () =>
-                    {
-                        Dialog(T($"Delete {entry.Name} and all gear?", $"删除 {entry.Name} 和全部装备？"));
-                        Button(removalConfirm, T("Delete forever", "永久删除"), 0, 34, 150, () =>
-                        {
-                            try { HostedWorldStore.DeleteCharacter(entry.Id); ShowCharacters(); }
-                            catch (Exception e) { CharacterError(e); }
-                        }, new Color(110, 44, 52));
-                        Button(removalConfirm, T("Cancel", "取消"), 158, 34, 150, Show);
-                        removalConfirm.Recalculate();
-                    }, new Color(91, 52, 67));
+                    var scroll = new UIScrollbar();
+                    Place(scroll, 293, 26, 15, height);
+                    list.SetScrollbar(scroll);
+                    removalConfirm.Append(scroll);
                 }
-                int y = any ? 64 : 34;
-                Button(removalConfirm, T("Create Bot", "新建 Bot"), 0, y, 150, () => Join(null));
-                Button(removalConfirm, T("Cancel", "取消"), 158, y, 150, CloseRemoval);
-                removalConfirm.Recalculate();
+                foreach (var (id, player) in saved) list.Add(CharacterRow(id, player));
             }
-            Show();
+            removalConfirm.Recalculate();
+        }
+
+        UIElement CharacterRow(string id, Player player)
+        {
+            var row = new UIPanel { BackgroundColor = new Color(35, 48, 82), BorderColor = Frame };
+            row.SetPadding(5);
+            row.Width.Set(0, 1);
+            row.Height.Set(73, 0);
+            var avatar = new UICharacter(player) { IgnoresMouseInteraction = true, VAlign = .5f };
+            row.Append(avatar);
+            row.OnMouseOver += (_, _) => { avatar.SetAnimated(true); row.BorderColor = Color.Gold; };
+            row.OnMouseOut += (_, _) => { avatar.SetAnimated(false); row.BorderColor = Frame; };
+            var name = new PanelText(.87f) { IgnoresMouseInteraction = true };
+            Place(name, 66, 2, 147, 21);
+            name.SetText(player.name);
+            row.Append(name);
+            var number = new UIText("#" + id[..6], .65f) { TextColor = Color.LightSteelBlue, IgnoresMouseInteraction = true };
+            Place(number, 217, 5, 58, 17);
+            row.Append(number);
+            void Stat(int x, ReLogic.Content.Asset<Texture2D> texture, int value)
+            {
+                var icon = new UIImage(texture) { IgnoresMouseInteraction = true };
+                Place(icon, x, 31, 22, 22);
+                row.Append(icon);
+                var label = new UIText(value.ToString(), .82f) { IgnoresMouseInteraction = true };
+                Place(label, x + 24, 34, 36, 20);
+                row.Append(label);
+            }
+            Stat(66, TextureAssets.Heart, player.statLifeMax);
+            Stat(126, TextureAssets.Mana, player.statManaMax);
+            Button(row, T("Load", "载入"), 187, 29, 58, () => Join(id), new Color(40, 100, 91));
+            var delete = new UIImageButton(Main.Assets.Request<Texture2D>("Images/UI/ButtonDelete", ReLogic.Content.AssetRequestMode.ImmediateLoad));
+            delete.SetVisibility(1f, .8f);
+            Place(delete, 251, 32, 22, 22);
+            delete.OnUpdate += item => { if (item.IsMouseHovering) Hint(T("Delete Bot", "删除 Bot")); };
+            delete.OnLeftClick += (_, _) =>
+            {
+                Dialog(T($"Delete {player.name} and all gear?", $"删除 {player.name} 和全部装备？"));
+                Button(removalConfirm, T("Delete forever", "永久删除"), 0, 34, 150, () =>
+                {
+                    try { HostedWorldStore.DeleteCharacter(id); ShowCharacters(); }
+                    catch (Exception e) { CharacterError(e); }
+                }, new Color(110, 44, 52));
+                Button(removalConfirm, T("Cancel", "取消"), 158, 34, 150, ShowCharacters);
+                removalConfirm.Recalculate();
+            };
+            row.Append(delete);
+            return row;
         }
 
         void Join(string id)
@@ -1102,6 +1141,7 @@ public sealed class AgentPanel : ModSystem
         void CloseRemoval()
         {
             if (removalConfirm.Parent != null) removalConfirm.Remove();
+            removalConfirm.RemoveAllChildren();
             removalTarget = null;
         }
 
