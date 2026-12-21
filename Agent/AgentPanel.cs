@@ -37,6 +37,40 @@ public sealed class AgentPanel : ModSystem
     UserInterface ui;
     PanelState state;
     Vector2 viewport;
+    int blockedFrames;
+    bool reportedMovement;
+
+    public override void PostUpdateEverything()
+    {
+        if (Main.dedServ || Main.gameMenu || !Main.hasFocus || HostedBot.Piloting) return;
+        var player = Main.LocalPlayer;
+        var triggers = PlayerInput.Triggers.Current;
+        bool mapped = triggers.Left || triggers.Right || triggers.Jump;
+        bool applied = player.controlLeft || player.controlRight || player.controlJump;
+        if (mapped && applied)
+        {
+            if (!reportedMovement || blockedFrames >= 15) DiagLog.Write("[player-input] movement reached player");
+            reportedMovement = true;
+            blockedFrames = 0;
+            return;
+        }
+        if (Main.drawingPlayerChat || Main.editSign || Main.editChest ||
+            !mapped && !Held("Left") && !Held("Right") && !Held("Jump"))
+        {
+            blockedFrames = 0;
+            return;
+        }
+        if (++blockedFrames == 15)
+            DiagLog.Write($"[player-input] mapped={mapped} applied={applied} blocked={Main.blockInput} writing={PlayerInput.WritingText} owner={Main.CurrentInputTextTakerOverride?.GetType().FullName ?? "none"} panel={state?.Open} inventory={Main.playerInventory}");
+
+        static bool Held(string action)
+        {
+            if (!PlayerInput.CurrentProfile.InputModes[InputMode.Keyboard].KeyStatus.TryGetValue(action, out var bindings)) return false;
+            foreach (var binding in bindings)
+                if (Enum.TryParse<Keys>(binding, out var key) && Main.keyState.IsKeyDown(key)) return true;
+            return false;
+        }
+    }
 
     static bool Multiplayer => Main.netMode == NetmodeID.MultiplayerClient;
     static string T(string en, string zh) => Language.ActiveCulture.Name == "zh-Hans" ? zh : en;
@@ -64,6 +98,8 @@ public sealed class AgentPanel : ModSystem
 
     public override void OnWorldUnload()
     {
+        blockedFrames = 0;
+        reportedMovement = false;
         state?.CancelApiCheck();
         state?.Close();
         state?.ResetDrafts();
