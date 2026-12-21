@@ -56,6 +56,8 @@ internal sealed class BotSettings
     public int Mode { get; set; } = 1;
     public int Talk { get; set; } = 1;
     public int Decision { get; set; }
+    public bool SharePlayerBuffs { get; set; }
+    public bool ShareBotBuffs { get; set; }
     public string Persona { get; set; } = "";
     public string CustomName { get; set; }
     public int Backend { get; set; } = -2;

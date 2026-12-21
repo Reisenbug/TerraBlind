@@ -769,10 +769,31 @@ public sealed class AgentPanel : ModSystem
                     if (item.IsMouseHovering) Hint(L("ForgetHelp"));
                     else confirmingForget = false;
                 };
+                void BuffToggle(bool fromPlayer, bool enabled, int x)
+                {
+                    string label = fromPlayer ? T("Give buffs", "分享给 Bot") : T("Receive buffs", "接收 Bot 增益");
+                    var toggle = Button(settingsPage, label + " · " + (enabled ? T("On", "开") : T("Off", "关")),
+                        x, 271, (w - 6) / 2, () =>
+                        {
+                            if (CurrentHosted != settingsPlayer) return;
+                            if (fromPlayer) options.SharePlayerBuffs = !enabled;
+                            else options.ShareBotBuffs = !enabled;
+                            options.Save();
+                            BuildSettings();
+                        }, enabled ? new Color(40, 100, 91) : null);
+                    toggle.OnUpdate += item =>
+                    {
+                        if (item.IsMouseHovering) Hint(fromPlayer
+                            ? T("Share your buffs with this bot.", "将你的增益分享给这个 Bot。")
+                            : T("Receive buffs from this bot.", "接收这个 Bot 的增益。"));
+                    };
+                }
+                BuffToggle(true, options.SharePlayerBuffs, 0);
+                BuffToggle(false, options.ShareBotBuffs, (w + 6) / 2);
             }
             opacityButton = Button(settingsPage, L("Opacity") + " " + opacity + "%", w - 153, 237, 153, CycleOpacity);
             settingsText = new UIList { ManualSortMethod = _ => { } };
-            int top = settingsPlayer == null ? 40 : 272;
+            int top = settingsPlayer == null ? 40 : 305;
             int bottom = PanelHeight - 99;
             if (settingsPlayer == null) opacityButton.Top.Set(202, 0);
             Place(settingsText, 2, top, w - 28, settingsPlayer == null ? 150 : bottom - top);

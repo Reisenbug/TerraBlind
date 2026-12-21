@@ -38,6 +38,8 @@ static class CodexTests
             BotSettings.Attach(second, null);
             var a = BotSettings.For(first);
             var b = BotSettings.For(second);
+            Check(!a.SharePlayerBuffs && !a.ShareBotBuffs, "buff sharing must be opt-in");
+            a.SharePlayerBuffs = true;
             Check(a.Mode == 1 && a.UseCodex && b.UseCodex, "expected default companion and inherited Codex");
             Check(a.SaveIdentity("Myon", "Scout") && first.name == "Myon", "profile save skipped name");
             Check(a.SaveIdentity("半灵", null) && a.Persona == "Scout", "rename changed persona");
@@ -56,6 +58,7 @@ static class CodexTests
             BotSettings.Attach(second, folder.FullName);
             b = BotSettings.For(second);
             Check(second.name == "半灵", "custom name lost on profile reload");
+            Check(b.SharePlayerBuffs && !b.ShareBotBuffs, "buff sharing directions did not persist independently");
             Check(AgentApiSettings.Read(second).Model == "one" && b.EffectivePersona == "Scout"
                 && b.Recall("new").Contains("先找矿") && b.Recall("again") == "", "failed to restore selected API or history");
             b.ClearMemory();
