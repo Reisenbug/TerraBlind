@@ -149,10 +149,8 @@ public sealed class GameMovement : IMovementDriver
     private ulong? _arenaDropSequence;
     private float _arenaDropY;
     private bool _arenaDropReleased;
-    internal bool CommitGrapple { get; init; }
     internal bool GrappleActive => _autoHookActive;
     private bool _autoHookActive;
-    private bool _hookHeld;
     private bool _jumpHeld;
     private int _jumpTicks;
     private ulong _hookIssuedTick;
@@ -226,7 +224,10 @@ public sealed class GameMovement : IMovementDriver
         finally { Collision.up = up; Collision.down = down; }
     }
 
-    public ActionResult Apply(Player player, DodgeIntent intent, CombatSnapshot snapshot)
+    public ActionResult Apply(Player player, DodgeIntent intent, CombatSnapshot snapshot) =>
+        Apply(player, intent, snapshot, recoverAttachment: false);
+
+    internal ActionResult Apply(Player player, DodgeIntent intent, CombatSnapshot snapshot, bool recoverAttachment)
     {
         if (!intent.Valid) return new ActionResult(intent, DodgeIntent.Idle, "invalid intent");
 
@@ -329,7 +330,7 @@ public sealed class GameMovement : IMovementDriver
         bool verticalHook = vertical < 0 && verticalSize >= Magnitude.Medium &&
             !_autoMountActive && (_autoHookActive || player.velocity.Y > -MountEntrySpeed);
         bool wantHook = !downMount && (horizontalHook || verticalHook);
-        bool grappleEnded = CommitGrapple && TrackGrapple(player);
+        bool grappleEnded = TrackGrapple(player);
         bool hookJump = _autoHookActive && _hookLatchedTick > 0 &&
             player.grapCount > 0 && Main.GameUpdateCount > _hookLatchedTick;
         bool hookFinished = _autoHookActive && _hookLatchedTick > 0 && player.grapCount == 0;
@@ -338,17 +339,17 @@ public sealed class GameMovement : IMovementDriver
             _hookLatchedTick = Main.GameUpdateCount;
             _jumpHeld = false;
             reason = "grapple latched";
-            if (CommitGrapple) LogGrapple("latched");
+            LogGrapple("latched");
         }
         if (hookFinished) FinishAutoHook();
-        else if (!CommitGrapple && _autoHookActive && _hookLatchedTick == 0 &&
-            (!wantHook || Main.GameUpdateCount - _hookIssuedTick >= 45))
-        {
-            Release(player);
-            reason = "grapple missed";
-        }
         if (player.grapCount > 0 && !_autoHookActive)
-            return new ActionResult(intent, DodgeIntent.Idle, "manual grapple");
+        {
+            if (!recoverAttachment || intent.Direction == DodgeDirection.Stay)
+                return new ActionResult(intent, DodgeIntent.Idle, "manual grapple");
+            player.controlHook = false;
+            player.releaseJump = player.controlJump = true;
+            return new ActionResult(intent, DodgeIntent.Idle, "jump off existing grapple");
+        }
 
         if (wantHook && !_autoHookActive && !hookFinished && !grappleEnded && player.grapCount == 0 &&
             Main.GameUpdateCount >= _hookCooldownUntil && _hookSequence != snapshot.Sequence)
@@ -357,7 +358,7 @@ public sealed class GameMovement : IMovementDriver
             if (snapshot.HasHook && TrySelectedHookPoint(player, plannedHook,
                 horizontalHook ? horizontal : 0, verticalHook ? vertical : 0,
                 horizontalHook && !verticalHook, out Vector2 hook)
-                && (!CommitGrapple || CanCommitGrapple(player, hook)))
+                && CanCommitGrapple(player, hook))
             {
                 _autoHookActive = true;
                 _hookIssuedTick = Main.GameUpdateCount;
@@ -367,9 +368,8 @@ public sealed class GameMovement : IMovementDriver
                 Main.mouseY = (int)(hook.Y - Main.screenPosition.Y);
                 player.releaseHook = true;
                 player.controlHook = true;
-                _hookHeld = true;
                 reason = "grapple";
-                if (CommitGrapple) LogGrapple("issued");
+                LogGrapple("issued");
             }
             else
             {
@@ -380,14 +380,8 @@ public sealed class GameMovement : IMovementDriver
         }
         else if (_autoHookActive && player.grapCount == 0)
         {
-            reason = CommitGrapple ? "grapple in flight" : "grapple";
-            _hookHeld = !CommitGrapple && !_hookHeld;
-            player.controlHook = _hookHeld;
-            if (_hookHeld)
-            {
-                Main.mouseX = (int)(_hookTarget.X - Main.screenPosition.X);
-                Main.mouseY = (int)(_hookTarget.Y - Main.screenPosition.Y);
-            }
+            reason = "grapple in flight";
+            player.controlHook = false;
         }
         else player.controlHook = false;
         if (hookJump)
@@ -395,7 +389,7 @@ public sealed class GameMovement : IMovementDriver
             player.controlHook = false;
             player.releaseJump = true;
             reason = "grapple jump cancel";
-            if (CommitGrapple) LogGrapple("jump_cancel");
+            LogGrapple("jump_cancel");
         }
         if (wantHook && !_autoHookActive && !hookFinished &&
             (horizontalSize == Magnitude.Medium || verticalSize >= Magnitude.Medium))
@@ -584,7 +578,7 @@ public sealed class GameMovement : IMovementDriver
         _jumpTicks = 0;
         DismountAuto(player);
         if (!_autoHookActive) return;
-        if (CommitGrapple) LogGrapple("controller_released");
+        LogGrapple("controller_released");
         FinishAutoHook();
     }
 
@@ -654,12 +648,11 @@ public sealed class GameMovement : IMovementDriver
     }
 
     private void LogGrapple(string state) => global::TerraBlind.DiagLog.Write(
-        $"[pvp-grapple] attempt={_hookIssuedTick} state={state} anchor={_hookTarget} projectile={_hookProjectile}:{_hookIdentity}");
+        $"[combat-grapple] attempt={_hookIssuedTick} state={state} anchor={_hookTarget} projectile={_hookProjectile}:{_hookIdentity}");
 
     private void FinishAutoHook()
     {
         _autoHookActive = false;
-        _hookHeld = false;
         _hookLatchedTick = 0;
         _hookProjectile = -1;
         _hookIdentity = 0;

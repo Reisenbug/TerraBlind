@@ -187,7 +187,7 @@ class Program
         var snapshot = sensor.CapturePlayer(self, target, 5, DodgeIntent.Idle, 0);
         var swing = snapshot.AvailableActions.Single(option => option.Intent.Direction == DodgeDirection.Right
             && option.Intent.HorizontalSize == Magnitude.Medium);
-        var driver = new GameMovement { CommitGrapple = true };
+        var driver = new GameMovement();
         var tick = typeof(Game).GetField("_gameUpdateCount", BindingFlags.NonPublic | BindingFlags.Static);
         tick.SetValue(null, 100u);
         driver.Apply(self, swing.Intent, snapshot);
@@ -207,10 +207,18 @@ class Program
         tick.SetValue(null, 104u);
         driver.Apply(self, DodgeIntent.Idle, snapshot);
         Check(self.controlJump, "a latched grapple could not be released for movement");
+        driver.Release(self);
+        self.controlJump = self.releaseJump = false;
+        driver.Apply(self, swing.Intent, snapshot);
+        Check(!self.controlJump, "manual grapple was taken over");
+        driver.Apply(self, DodgeIntent.Idle, snapshot, recoverAttachment: true);
+        Check(!self.controlJump, "an idle bot detached without a movement request");
+        driver.Apply(self, swing.Intent, snapshot, recoverAttachment: true);
+        Check(self.controlJump && self.releaseJump && !self.controlHook, "bot remained pinned after controller handoff");
         self.grapCount = 0; hook.active = false;
 
         tick.SetValue(null, 110u);
-        var vanished = new GameMovement { CommitGrapple = true };
+        var vanished = new GameMovement();
         for (int y = 124; y <= 130; y++) { var tile = Game.tile[132, y]; tile.HasTile = false; }
         vanished.Apply(self, swing.Intent, snapshot);
         Check(!self.controlHook && !vanished.GrappleActive, "grapple fired at an anchor that was removed");

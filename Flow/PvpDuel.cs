@@ -73,7 +73,7 @@ public static partial class PvpDuel
 
     static Port.GameSensor Sensor => BotState.Sensor;
     static ref Port.GameMovement Movement => ref BotState.Movement;
-    static Port.GameMovement NewMovement() => new() { CommitGrapple = true };
+    static Port.GameMovement NewMovement() => new();
     static ref CancellationTokenSource lifetime => ref BotState.lifetime;
     static ref Task<PvpTactics.Decision> pending => ref BotState.pending;
     static ref Func<JsonObject, CancellationToken, Task<PvpTactics.Decision>> choose => ref BotState.choose;

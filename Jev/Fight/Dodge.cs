@@ -444,7 +444,8 @@ namespace TerraBlind
 			}
 			if (modelMove && state._dodgeFallback is { } replacement) action = replacement;
 			var execution = _snapshot with { Sequence = (ulong)_appliedSequence };
-			var result = _movement.Apply(p, ToIntent(action), execution);
+			bool recoverAttachment = HostedBot.IsHosted(p) && !HostedBot.IsPiloted(p);
+			var result = _movement.Apply(p, ToIntent(action), execution, recoverAttachment);
 			if (modelMove && action.Vertical == Size.Small && Vec(action.Direction).Y < 0
 				&& result.Reason is "jump unavailable in air" or "upper boundary")
 			{
@@ -462,7 +463,7 @@ namespace TerraBlind
 				_lastBlocked = $"{ActionName(action)} was stopped: {result.Reason}.";
 				if (SaferDodgeUntilReply(p, DodgeAction.Idle, LatencyMs) is { } escape)
 				{
-					var applied = _movement.Apply(p, ToIntent(escape), execution);
+					var applied = _movement.Apply(p, ToIntent(escape), execution, recoverAttachment);
 					if (applied.Applied.Direction != Port.DodgeDirection.Stay)
 					{
 						state._dodgeFallback = escape;
