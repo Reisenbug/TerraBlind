@@ -6134,6 +6134,60 @@ public sealed class ControlTrial : ModSystem
     async Task CheckHostedPanel()
     {
         const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        if (Environment.GetEnvironmentVariable("TB_CONFIG_PANEL") == "1")
+        {
+            var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            int frame = 0;
+            void Draw(On_Main.orig_Draw orig, Main main, GameTime time)
+            {
+                orig(main, time);
+                if (++frame < 12) return;
+                try
+                {
+                    IEnumerable<Terraria.UI.UIElement> Descendants(Terraria.UI.UIElement parent) =>
+                        parent.Children.SelectMany(child => Descendants(child).Prepend(child));
+                    var inputs = Descendants(Main.InGameUI.CurrentState).OfType<ConfigText>().ToArray();
+                    if (frame is 12 or 24 or 36)
+                    {
+                        capturePanel = frame switch { 12 => "config", 24 => "config-expanded", _ => "config-api" };
+                        PostDrawInterface(Main.spriteBatch);
+                        Console.WriteLine($"CONFIG_PANEL frame={frame} controls={inputs.Length} heights={string.Join(',', inputs.Select(i => i.GetDimensions().Height))}");
+                        Check(inputs.Length >= 6, "config fields missing");
+                        if (frame == 12) inputs[0].LeftClick(new Terraria.UI.UIMouseEvent(inputs[0], inputs[0].GetDimensions().Center()));
+                        else if (frame == 24)
+                        {
+                            Check(inputs[0].GetDimensions().Height > 80, "persona did not expand");
+                            Check(inputs[1].GetDimensions().Y >= inputs[0].GetDimensions().Y + inputs[0].GetDimensions().Height, "overlapping config fields");
+                            var list = Descendants(Main.InGameUI.CurrentState).OfType<Terraria.GameContent.UI.Elements.UIList>().First();
+                            list.Goto(row => row == inputs[4].Parent, true);
+                        }
+                        else
+                        {
+                            Check(inputs[4].GetDimensions().Height > 65, "long URL failed to wrap");
+                            done.TrySetResult();
+                        }
+                    }
+                }
+                catch (Exception ex) { done.TrySetException(ex); }
+                if (done.Task.IsCompleted)
+                {
+                    On_Main.Draw -= Draw;
+                    Main.InGameUI.SetState(null);
+                    Main.inFancyUI = false;
+                }
+            }
+            await OnMain(() =>
+            {
+                Main.SetDisplayMode(1100, 820, false);
+                Config.I.AgentBaseUrl = "https://example.invalid/" + new string('x', 95) + "/v1";
+                Config.I.AgentApiKey = "test-key-not-for-display";
+                Config.I.Open(playSound: false);
+                On_Main.Draw += Draw;
+                return true;
+            });
+            await done.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            return;
+        }
         Task<bool> LoadFirst() => OnMain(() =>
         {
             var panel = ModContent.GetInstance<AgentPanel>();

@@ -1,0 +1,52 @@
+ConfigText: {
+	Auto: 自动识别
+	DefaultStyle: 默认风格 · 点击编辑
+	DefaultModel: 沿用 Codex 设置
+	SavedKey: 已填写 · 点击编辑
+	Masked: 按住 Alt 查看密钥
+	Empty: 未填写 · 点击编辑
+}
+
+Configs: {
+	Config: {
+		DisplayName: 模组设置
+
+		AiClient: {
+			Label: 让本客户端作为联机 Bot 运行
+		}
+
+		Headers: {
+			Agent: AI 队友
+			Codex: Codex · 默认无需填写
+			Api: API 配置 · 使用 Codex 时可跳过
+			Multiplayer: 联机 · 独立客户端
+			Assist: 辅助功能
+			Debug: 开发者工具
+			Nav: 战斗与寻路
+		}
+
+		AgentUseCodex: {
+			Label: 默认使用本机 Codex
+			Tooltip: 沿用本机 Codex 的登录和设置，通常无需填表。关闭后默认使用 API。可在 Bot 设置中单独切换。
+		}
+
+		AgentCodexModel: {
+			Tooltip: 留空使用本机 Codex 设置的模型。
+		}
+		AgentApiKey: {
+			Label: 默认 API 密钥
+		}
+		AgentBaseUrl: {
+			Label: 默认 API 地址
+		}
+		AgentModel: {
+			Label: 默认 API 模型
+		}
+		AgentApiProfiles: {
+			Label: 其他 API 配置
+		}
+		AgentApiProfileIndex: {
+			Label: API 配置编号（0 为默认）
+		}
+	}
+}

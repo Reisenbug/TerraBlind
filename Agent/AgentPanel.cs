@@ -273,7 +273,7 @@ public sealed class AgentPanel : ModSystem
         else ScheduleRosterRefresh();
     }
 
-    sealed partial class PanelState : UIState
+    internal sealed partial class PanelState : UIState
     {
         static readonly Color Ink = new(17, 25, 43, 250);
         static readonly Color Frame = new(84, 111, 156);
@@ -955,7 +955,7 @@ public sealed class AgentPanel : ModSystem
                 return title + "\n" + (skill["usage"]?.ToString() ?? L("NoDescription"));
             }));
 
-        static IEnumerable<string> Wrap(string text, float width, float scale, bool linked = false)
+        internal static IEnumerable<string> Wrap(string text, float width, float scale, bool linked = false)
         {
             var font = FontAssets.MouseText.Value;
             foreach (string paragraph in text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))

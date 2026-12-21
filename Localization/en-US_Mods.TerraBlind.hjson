@@ -34,20 +34,32 @@ Keybinds: {
 	ToggleManual.DisplayName: Toggle Manual Control
 }
 
+ConfigText: {
+	Auto: Automatic
+	DefaultStyle: Default · Click to edit
+	DefaultModel: Use Codex settings
+	SavedKey: Key set · Click to edit
+	Masked: Hold Alt to show key
+	Empty: Not set · Click to edit
+}
+
 Configs: {
 	Config: {
-		DisplayName: TerraBlind
+		DisplayName: Settings
 
 		AiClient: {
-			Label: AI Client
+			Label: Run this client as a multiplayer bot
 			Tooltip: Enable only on the separate AI client. Takes effect immediately. Disabling stops tasks and removes multiplayer binding.
 		}
 
 		Headers: {
-			Agent: Built-in Agent
+			Agent: AI teammates
+			Codex: Codex · Optional overrides
+			Api: API profiles · Optional with Codex
+			Multiplayer: Multiplayer · Separate client
 			Assist: Assists
-			Debug: Debug
-			Nav: Navigation
+			Debug: Developer tools
+			Nav: Combat and navigation
 		}
 
 		AgentEnabled: {
@@ -56,8 +68,8 @@ Configs: {
 		}
 
 		AgentUseCodex: {
-			Label: Use Codex backend
-			Tooltip: Uses your local Codex CLI and its sign-in. Turn this off to use an API profile instead.
+			Label: Use local Codex by default
+			Tooltip: Uses your local Codex login and settings. Leave the fields below blank for automatic setup. Turn off for API mode. Individual bots can override this in Settings.
 		}
 
 		AgentCodexPath: {
@@ -67,31 +79,31 @@ Configs: {
 
 		AgentCodexModel: {
 			Label: Codex model
-			Tooltip: Model used when the Codex backend is selected.
+			Tooltip: Leave blank to use the model configured in Codex.
 		}
 
 		AgentApiKey: {
-			Label: Agent API Key
+			Label: Default API key
 			Tooltip: Key for the default API profile. It is stored in this client's mod configuration.
 		}
 
 		AgentBaseUrl: {
-			Label: Agent Base URL
 			Tooltip: "API root for the default profile, for example https://api.openai.com/v1. A full /chat/completions URL also works."
+			Tooltip: API root for the default profile, for example https://api.openai.com/v1. A full /chat/completions URL also works.
 		}
 
 		AgentModel: {
-			Label: Agent model
+			Label: Default API model
 			Tooltip: Model ID for the default API profile. Choose one with Chat Completions tool support.
 		}
 
 		AgentApiProfiles: {
-			Label: API Profiles
+			Label: Additional API profiles
 			Tooltip: Save OpenAI-compatible endpoints, credentials, and models for the built-in agent.
 		}
 
 		AgentApiProfileIndex: {
-			Label: Active API Profile
+			Label: API profile (0 = default)
 			Tooltip: Use 0 for the default API fields or 1 for the first saved profile. Applies to the next check or instruction.
 		}
 

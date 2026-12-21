@@ -7,9 +7,13 @@ namespace TerraBlind
 {
 	public class AgentApiProfile
 	{
+		[CustomModConfigItem(typeof(ConfigText))]
 		public string Name = "";
+		[CustomModConfigItem(typeof(ConfigText))]
 		public string BaseUrl = "https://api.openai.com/v1";
+		[CustomModConfigItem(typeof(ConfigText))]
 		public string ApiKey = "";
+		[CustomModConfigItem(typeof(ConfigText))]
 		public string Model = "";
 
 		public override string ToString() => string.IsNullOrWhiteSpace(Name) ? Model : Name;
@@ -20,6 +24,7 @@ namespace TerraBlind
 	{
 		// 哪个 boss。【自动铺进来的,不用自己填】,改坏了就对不上,那一条静默失效
 		[DefaultValue("")]
+		[CustomModConfigItem(typeof(ConfigText))]
 		public string Boss = "";
 
 		[DefaultValue(true)]
@@ -27,6 +32,7 @@ namespace TerraBlind
 
 		[System.ComponentModel.DataAnnotations.StringLength(4000)]
 		[DefaultValue("")]
+		[CustomModConfigItem(typeof(ConfigText))]
 		public string HowItFights = "";
 
 		public override string ToString()
@@ -42,50 +48,61 @@ namespace TerraBlind
 
 		public static Config I => ModContent.GetInstance<Config>();
 
-		[DefaultValue(false)]
-		public bool AiClient;
-
 		[Header("Agent")]
 		[DefaultValue(true)]
 		public bool AgentEnabled = true;
 
-		[DefaultValue("")]
-		public string BossDashKey = "";
+		[DefaultValue(true)]
+		public bool AgentUseCodex = true;
 
 		[DefaultValue(false)]
 		public bool AgentFreezeWhileThinking;
 
-		[DefaultValue(true)]
-		public bool AgentUseCodex = true;
+		[DefaultValue(DefaultAgentPersona)]
+		[CustomModConfigItem(typeof(ConfigText))]
+		public string AgentPersona = DefaultAgentPersona;
 
+		[Header("Codex")]
 		[DefaultValue("")]
+		[CustomModConfigItem(typeof(ConfigText))]
 		public string AgentCodexPath = "";
 
 		[DefaultValue("")]
+		[CustomModConfigItem(typeof(ConfigText))]
 		public string AgentCodexModel = "";
 
-		[DefaultValue("")]
-		public string AgentApiKey = "";
-
-		[DefaultValue("https://api.openai.com/v1")]
-		public string AgentBaseUrl = "https://api.openai.com/v1";
-
-		[DefaultValue("")]
-		public string AgentModel = "";
-
-		public List<AgentApiProfile> AgentApiProfiles = new();
-
+		[Header("Api")]
 		[DefaultValue(0)]
 		public int AgentApiProfileIndex;
 
-		[DefaultValue(DefaultAgentPersona)]
-		public string AgentPersona = DefaultAgentPersona;
+		[SeparatePage]
+		public List<AgentApiProfile> AgentApiProfiles = new();
+
+		[DefaultValue("")]
+		[CustomModConfigItem(typeof(ConfigText))]
+		public string AgentApiKey = "";
+
+		[DefaultValue("https://api.openai.com/v1")]
+		[CustomModConfigItem(typeof(ConfigText))]
+		public string AgentBaseUrl = "https://api.openai.com/v1";
+
+		[DefaultValue("")]
+		[CustomModConfigItem(typeof(ConfigText))]
+		public string AgentModel = "";
+
+		[Header("Multiplayer")]
+		[DefaultValue(false)]
+		public bool AiClient;
 
 		[Header("Assist")]
 		[DefaultValue(false)]
 		public bool AlwaysGillsAndShine;
 
 		[Header("Nav")]
+		[CustomModConfigItem(typeof(ConfigText))]
+		[DefaultValue("")]
+		public string BossDashKey = "";
+
 		// 默认关:它改的是调了几个月的选边热路径
 		[DefaultValue(false)]
 		public bool AvoidDanger;
@@ -115,6 +132,7 @@ namespace TerraBlind
 
 		// 留空就去环境变量和 ~/.typesafe_key 找。【填了就会存进 ModConfigs/TerraBlind.json】
 		[DefaultValue("")]
+		[CustomModConfigItem(typeof(ConfigText))]
 		public string TypeSafeKey;
 
 		[Header("Debug")]
