@@ -22,7 +22,8 @@ static class ControlTests
                 {"inputs":[{"frame":1,"weapon":"Example/Sword","rel_x":42,"rel_y":0,"use_tile":true,"use":false},
                  {"frame":3,"weapon":"Example/Sword","use_tile":false,"use":false}],"sample_limit":1800,
                  "frames":[{"frame":1,"x":100,"y":50},{"frame":45,"x":600,"y":50}],
-                 "hits":[{"frame":5,"damage":1},{"frame":45,"damage":312}]}
+                 "hits":[{"frame":5,"damage":1},{"frame":45,"damage":312}],
+                 "unattributed_target_strikes":[{"frame":44,"npc":9,"damage":181}]}
                 """);
             Check(library.BindCombat("move", 1, id, 240, "cross then strike", travel: true)["registered"] != null, "weapon binding");
             var gear = new JsonArray("Example/Hat","Example/Coat","Example/Boots","Example/Ring");
@@ -35,7 +36,9 @@ static class ControlTests
             Check(library.BindEquipment(args, (gear,trial,folder.FullName))["registered"] != null, "set binding");
             var moves = library.CombatMoves();
             Check(moves.Length == 3 && moves.Single(m => m.Travel) is { Secondary: true, Damage: 313, Hold: 2, Dx: 500 }
-                && moves.Single(m => m.Secondary).Hits.SequenceEqual(new[] {4,1,44,312}), "delayed hit binding");
+                && moves.Single(m => m.Secondary).Hits.SequenceEqual(new[] {4,1,44,312})
+                && moves.Single(m => m.Secondary).UnattributedTargetStrikes.SequenceEqual(new[] {43,9,181}),
+                "unattributed strikes must stay separate from owned damage");
             library.Save("move", "return true;", 1);
             Check(library.CombatMoves().Length == 0, "stale combat binding");
         }

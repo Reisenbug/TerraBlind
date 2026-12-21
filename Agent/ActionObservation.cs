@@ -21,6 +21,8 @@ public sealed class ActionObservation : ModSystem
         public readonly long Tick = Main.GameUpdateCount;
         public readonly int Hp = Main.LocalPlayer.statLife;
         public readonly JsonArray Inputs = new(), Frames = new(), Hits = new();
+        public readonly HashSet<NPC> Targets = new();
+        public readonly JsonArray OtherStrikes = new();
         public readonly Dictionary<int, JsonObject> Shots = new();
         public JsonObject LastInput;
         public int Samples;
@@ -32,12 +34,14 @@ public sealed class ActionObservation : ModSystem
 
     public override void Load()
     {
+        On_NPC.StrikeNPC_HitInfo_bool_bool += ObserveStrike;
         AgentTools.BeginActObservation = Begin;
         AgentTools.EndActObservation = End;
     }
 
     public override void Unload()
     {
+        On_NPC.StrikeNPC_HitInfo_bool_bool -= ObserveStrike;
         trials.Clear();
         AgentTools.BeginActObservation = AgentTools.EndActObservation = null;
     }
@@ -71,9 +75,37 @@ public sealed class ActionObservation : ModSystem
         active.Inputs.Add(input);
     }
 
+    static int ObserveStrike(On_NPC.orig_StrikeNPC_HitInfo_bool_bool original, NPC npc, NPC.HitInfo hit,
+        bool fromNet, bool noPlayerInteraction)
+    {
+        int damage = original(npc, hit, fromNet, noPlayerInteraction);
+        if (damage <= 0 || fromNet || trials.Count == 0) return damage;
+        foreach (var trial in trials.Values)
+            if (trial.Targets.Contains(npc))
+                trial.OtherStrikes.Add(new JsonObject { ["frame"] = (long)Main.GameUpdateCount - trial.Tick,
+                    ["npc"] = npc.whoAmI, ["npc_type"] = npc.type, ["damage"] = damage, ["crit"] = hit.Crit });
+        return damage;
+    }
+
+    internal static void ForgetTarget(NPC npc)
+    {
+        foreach (var trial in trials.Values) trial.Targets.Remove(npc);
+    }
+
     internal static void Hit(NPC npc, int owner, int projectile, int damage)
     {
+        foreach (var trial in trials.Values)
+        {
+            var other = trial.OtherStrikes;
+            for (int i = other.Count - 1; i >= 0 && other[i]["frame"].GetValue<long>() == (long)Main.GameUpdateCount - trial.Tick; i--)
+                if (other[i]["npc"].GetValue<int>() == npc.whoAmI && other[i]["damage"].GetValue<int>() == damage)
+                {
+                    other.RemoveAt(i);
+                    break;
+                }
+        }
         if (!trials.TryGetValue(owner, out var active) || Main.player[owner] != active.Actor) return;
+        active.Targets.Add(npc);
         active.Hits.Add(new JsonObject { ["frame"] = (long)Main.GameUpdateCount - active.Tick,
             ["npc"] = npc.whoAmI, ["npc_type"] = npc.type, ["projectile_identity"] = projectile,
             ["damage"] = damage, ["hp_after"] = npc.life });
@@ -132,9 +164,12 @@ public sealed class ActionObservation : ModSystem
         if (!trials.TryGetValue(player.whoAmI, out var trial) || trial.Actor != player)
             return new JsonObject { ["error"] = "observation_not_running" };
         trials.Remove(player.whoAmI);
+        if (trial.OtherStrikes.Count > 0)
+            DiagLog.Write($"[agent_target_strikes] id={trial.Id} unattributed={trial.OtherStrikes}");
         var report = new JsonObject { ["id"] = trial.Id, ["ticks"] = (long)Main.GameUpdateCount - trial.Tick,
             ["actor"] = player.whoAmI,
             ["equipment"] = BossSkills.Equipment(player),
+            ["unattributed_target_strikes"] = trial.OtherStrikes,
             ["apex"] = new JsonObject { ["frame"] = trial.ApexFrame, ["dx"] = trial.Apex.X, ["dy"] = trial.Apex.Y },
             ["sampled_frames"] = trial.Samples, ["sample_limit"] = 1800,
             ["hp_before"] = trial.Hp, ["hp_after"] = player.statLife,
@@ -152,6 +187,8 @@ public sealed class ActionObservation : ModSystem
 
 public sealed class ActionObservationHits : GlobalNPC
 {
+    public override void OnSpawn(NPC npc, Terraria.DataStructures.IEntitySource source)
+        => ActionObservation.ForgetTarget(npc);
     public override void OnHitByProjectile(NPC npc, Projectile projectile, NPC.HitInfo hit, int damageDone)
         => ActionObservation.Hit(npc, projectile.owner, projectile.identity, damageDone);
     public override void OnHitByItem(NPC npc, Player player, Item item, NPC.HitInfo hit, int damageDone)

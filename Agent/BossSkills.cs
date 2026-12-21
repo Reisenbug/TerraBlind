@@ -195,6 +195,8 @@ internal sealed class BossSkills
                     }
                     var offset = end - (destination ?? boss.Center);
                     info += $" Aim px ({m.AimX*mirror:F0},{m.AimY:F0}), mirrored={mirror < 0}. Trial displacement px ({delta.X:F0},{delta.Y:F0}), end relative to target px ({offset.X:F0},{offset.Y:F0}); straight path crosses NPC IDs [{string.Join(",", crossed)}], target={boss?.whoAmI}. Trial damage {m.Damage}, tick/damage pairs [{string.Join(",", m.Hits)}].";
+                    if (m.UnattributedTargetStrikes is { Length: > 0 } other)
+                        info += $" Other strikes on trial targets (tick, trial NPC, damage): [{string.Join(",", other)}]. Possibly delayed, ownership unknown.";
                 }
                 choices[id] = c;
                 criteria ??= new JsonObject { ["normal"] = destination.HasValue ? "Continue the current route." : "Continue ordinary aiming and attacks." };

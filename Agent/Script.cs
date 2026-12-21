@@ -859,7 +859,8 @@ public static class AgentScript
                                 (i["use"]?.GetValue<bool>() == true || i["use_tile"]?.GetValue<bool>() == true)) is { } press)
                             equipmentTrials.Add(new JsonObject { ["observation_id"] = observation["id"].DeepClone(),
                                 ["weapon"] = press["weapon"].DeepClone(), ["secondary"] = press["use_tile"]?.DeepClone(),
-                                ["hits"] = observation["hits"]?.DeepClone(), ["ticks"] = observation["ticks"]?.DeepClone() });
+                                ["hits"] = observation["hits"]?.DeepClone(), ["ticks"] = observation["ticks"]?.DeepClone(),
+                                ["unattributed_target_strikes"] = observation["unattributed_target_strikes"]?.DeepClone() });
                         if (name == "mod_input" && toolResult["observation_id"] != null)
                             equipmentTrials.Add(new JsonObject { ["observation_id"] = toolResult["observation_id"].DeepClone(),
                                 ["key"] = toolResult["key"]?.DeepClone() });

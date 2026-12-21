@@ -2568,7 +2568,8 @@ public sealed class ScriptLibrary
 
     internal sealed record WeaponMove(string Program, int Revision, string Weapon, bool Secondary, int Hold,
         int Cooldown, float AimX, float AimY, float Dx, float Dy, int Damage, string Effect, string Observation,
-        string Source = "weapon", string Key = null, int[] Hits = null, bool Travel = false);
+        string Source = "weapon", string Key = null, int[] Hits = null, bool Travel = false,
+        int[] UnattributedTargetStrikes = null);
 
     internal static volatile int CombatVersion;
 
@@ -2605,7 +2606,11 @@ public sealed class ScriptLibrary
             press["rel_x"].GetValue<float>(), press["rel_y"].GetValue<float>(), Delta("x"), Delta("y"), damage, effect, observation,
             Hits: trace["hits"].AsArray().Where(h => h["frame"].GetValue<int>() >= start)
                 .SelectMany(h => new[] { h["frame"].GetValue<int>() - start, h["damage"].GetValue<int>() }).ToArray());
-        return RegisterMove(move with { Travel = travel });
+        var other = trace["unattributed_target_strikes"]?.AsArray()
+            .Where(h => h["frame"].GetValue<int>() >= start)
+            .SelectMany(h => new[] { h["frame"].GetValue<int>() - start, h["npc"].GetValue<int>(), h["damage"].GetValue<int>() })
+            .ToArray();
+        return RegisterMove(move with { Travel = travel, UnattributedTargetStrikes = other });
     }
 
     internal static string Set(JsonArray gear) => string.Join("|", gear.Take(3).Select(n => n?.ToString()));
