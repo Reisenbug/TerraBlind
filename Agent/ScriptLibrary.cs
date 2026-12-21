@@ -2566,6 +2566,127 @@ public sealed class ScriptLibrary
         return Path.Combine(directory, name + ".json");
     }
 
+    internal sealed record WeaponMove(string Program, int Revision, string Weapon, bool Secondary, int Hold,
+        int Cooldown, float AimX, float AimY, float Dx, float Dy, int Damage, string Effect, string Observation,
+        string Source = "weapon", string Key = null, int[] Hits = null);
+
+    internal static volatile int CombatVersion;
+
+    internal JsonObject BindCombat(string name, int revision, string observation, int cooldown, string effect)
+    {
+        if (!Guid.TryParseExact(observation, "N", out _) || cooldown < 0 || string.IsNullOrWhiteSpace(effect) || effect.Length > 160)
+            return new JsonObject { ["error"] = "provide observation_id, cooldown_ticks and usage (1-160 characters)" };
+        string path = Path.Combine(directory, "..", "experiments", observation + ".json");
+        if (!File.Exists(path)) return new JsonObject { ["error"] = "observation_not_found" };
+        var trace = JsonNode.Parse(File.ReadAllText(path));
+        var inputs = trace["inputs"].AsArray();
+        static bool Held(JsonNode input) => input["use"].GetValue<bool>() || input["use_tile"].GetValue<bool>();
+        var press = inputs.FirstOrDefault(Held);
+        if (press?["weapon"] == null || press["rel_x"] == null)
+            return new JsonObject { ["error"] = "repeat one weapon attack with act observe:true to capture weapon identity" };
+        int start = press["frame"].GetValue<int>();
+        bool secondary = press["use_tile"].GetValue<bool>();
+        var release = inputs.SkipWhile(i => i != press).FirstOrDefault(i => !Held(i));
+        int end = release?["frame"].GetValue<int>() ?? trace["ticks"].GetValue<int>() + 1;
+        if (inputs.Any(i => i["weapon"]?.ToString() != press["weapon"].ToString() ||
+                Held(i) && (i["use_tile"].GetValue<bool>() != secondary || i["use"].GetValue<bool>() == secondary ||
+                i["frame"].GetValue<int>() >= end)) || end <= start || end - start > trace["sample_limit"].GetValue<int>())
+            return new JsonObject { ["error"] = "observe a single continuous primary or secondary press" };
+        var frames = trace["frames"].AsArray();
+        var first = frames.FirstOrDefault(f => f["frame"].GetValue<int>() >= start);
+        if (first == null || frames[^1]["frame"].GetValue<int>() < end - 1)
+            return new JsonObject { ["error"] = "incomplete_observation" };
+        float Delta(string axis) => frames[^1][axis].GetValue<float>() - first[axis].GetValue<float>();
+        int damage = trace["hits"].AsArray().Where(h => h["frame"].GetValue<int>() >= start).Sum(h => h["damage"].GetValue<int>());
+        if (damage == 0 && !trace["projectiles"].AsArray().Any(p => p["first_frame"].GetValue<int>() >= start)
+            && Math.Abs(Delta("x")) + Math.Abs(Delta("y")) < 1)
+            return new JsonObject { ["error"] = "no_observed_effect" };
+        var move = new WeaponMove(name, revision, press["weapon"].ToString(), secondary, end - start, cooldown,
+            press["rel_x"].GetValue<float>(), press["rel_y"].GetValue<float>(), Delta("x"), Delta("y"), damage, effect, observation,
+            Hits: trace["hits"].AsArray().Where(h => h["frame"].GetValue<int>() >= start)
+                .SelectMany(h => new[] { h["frame"].GetValue<int>() - start, h["damage"].GetValue<int>() }).ToArray());
+        return RegisterMove(move);
+    }
+
+    internal static string Set(JsonArray gear) => string.Join("|", gear.Take(3).Select(n => n?.ToString()));
+
+    internal JsonObject BindEquipment(JsonObject args, (JsonArray Gear, JsonObject Trial, string SavePath) live)
+    {
+        string id = args["observation_id"]?.ToString(), source = args["source"].ToString(), effect = args["usage"]?.ToString();
+        int slot = args["equipment_slot"]?.GetValue<int>() ?? -1;
+        int cooldown = args["cooldown_ticks"]?.GetValue<int>() ?? -1;
+        if (string.IsNullOrWhiteSpace(effect) || effect.Length > 160 || id != "passive" && cooldown < 0)
+            return new JsonObject { ["error"] = "need usage and active cooldown_ticks" };
+        string Required(JsonArray gear) => source == "armor_set" ? Set(gear) : slot is >= 3 and <= 9 ? gear[slot]?.ToString() : null;
+        string item = Required(live.Gear);
+        if (string.IsNullOrEmpty(item) || item == "||") return new JsonObject { ["error"] = "equipment_missing" };
+        string key = "passive";
+        int hold = 0;
+        if (id != "passive")
+        {
+            if (!Guid.TryParseExact(id, "N", out _)) return new JsonObject { ["error"] = "need_observation_id" };
+            JsonObject trial = live.Trial;
+            if (trial?["observation_id"]?.ToString() == id)
+            {
+                key = trial["key"].ToString();
+                hold = trial["frames"].GetValue<int>();
+            }
+            else
+            {
+                string path = Path.Combine(live.SavePath, "TerraBlindAgent", "experiments", id + ".json");
+                if (!File.Exists(path)) return new JsonObject { ["error"] = "repeat_equipment_trial" };
+                trial = JsonNode.Parse(File.ReadAllText(path)).AsObject();
+                var inputs = trial["inputs"].AsArray();
+                var taps = inputs.Select(i => i["up"]?.GetValue<bool>() == true ? "up" :
+                    i["down"]?.GetValue<bool>() == true ? "down" : "").ToArray();
+                var edges = Enumerable.Range(0, taps.Length).Where(i => taps[i] != "" && (i == 0 || taps[i-1] == "")).ToArray();
+                if (edges.Length != 2 || taps[edges[0]] != taps[edges[1]]) return new JsonObject { ["error"] = "need_double_tap" };
+                key = taps[edges[0]];
+                hold = inputs[edges[1]]["frame"].GetValue<int>() - inputs[edges[0]]["frame"].GetValue<int>();
+                if (hold is < 2 or > 15) return new JsonObject { ["error"] = "invalid_double_tap_interval" };
+            }
+            if (trial["equipment"] is not JsonArray gear || Required(gear) != item)
+                return new JsonObject { ["error"] = "equipment_changed" };
+        }
+        return RegisterMove(new WeaponMove(args["name"]?.ToString(), args["expected_revision"]?.GetValue<int>() ?? -1,
+            item, false, hold, Math.Max(0, cooldown), 0, 0, 0, 0, 0, effect, id, source, key));
+    }
+
+    internal JsonObject RegisterMove(WeaponMove move)
+    {
+        lock (gate)
+        {
+            string name = move.Program;
+            int revision = move.Revision;
+            var entry = Get(name, false);
+            if (revision <= 0 || entry["revision"].GetValue<int>() != revision)
+                return new JsonObject { ["error"] = "program_revision_conflict" };
+            var moves = (entry["combat"] ??= new JsonObject()).AsObject();
+            string key = move.Source == "weapon" ? move.Secondary ? "secondary" : "primary" : move.Source + "/" + move.Key;
+            moves[key] = JsonSerializer.SerializeToNode(move);
+            WriteProgram(FilePath(name), entry);
+            return new JsonObject { ["registered"] = moves[key].DeepClone() };
+        }
+    }
+
+    internal WeaponMove[] CombatMoves()
+    {
+        lock (gate)
+        {
+            if (!Directory.Exists(directory)) return Array.Empty<WeaponMove>();
+            var result = new System.Collections.Generic.List<WeaponMove>();
+            foreach (string file in Directory.EnumerateFiles(directory, "*.json"))
+            {
+                var entry = Get(Path.GetFileNameWithoutExtension(file), false);
+                if (entry["combat"] is not JsonObject moves) continue;
+                foreach (var pair in moves)
+                    if (pair.Value.Deserialize<WeaponMove>() is { } move && move.Revision == entry["revision"].GetValue<int>())
+                        result.Add(move);
+            }
+            return result.ToArray();
+        }
+    }
+
     public JsonObject Get(string name, bool includeRuntime = true)
     {
         lock (gate)
@@ -2700,6 +2821,7 @@ public sealed class ScriptLibrary
             {
                 var entry = Get(Path.GetFileNameWithoutExtension(file));
                 var row = new JsonObject { ["name"] = entry["name"].DeepClone(), ["revision"] = entry["revision"].DeepClone() };
+                if (entry["combat"] != null) row["combat"] = entry["combat"].DeepClone();
                 if (entry["usage"] != null) row["usage"] = entry["usage"].DeepClone();
                 if (entry["runtime"] is JsonArray history)
                 {
@@ -3120,6 +3242,7 @@ public sealed class ScriptLibrary
     {
         File.WriteAllText(path + ".tmp", program.ToJsonString());
         File.Move(path + ".tmp", path, true);
+        CombatVersion++;
     }
 
     public JsonObject Patch(string name, string oldText, string newText, int expectedRevision, string usage = null)

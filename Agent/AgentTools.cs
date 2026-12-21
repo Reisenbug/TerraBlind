@@ -4158,6 +4158,10 @@ public static partial class AgentTools
                 return (Text(args, "operation") switch
                 {
                     "list" => (JsonNode)library.List(),
+                    "combat" when Text(args, "source") is "accessory" or "armor_set" =>
+                        library.BindEquipment(args, await NativeAgent.OnMain(BossSkills.Loadout, token)),
+                    "combat" => library.BindCombat(Text(args, "name"), Int(args, "expected_revision", -1),
+                        Text(args, "observation_id"), Int(args, "cooldown_ticks", -1), Text(args, "usage")),
                     "example" => ScriptLibrary.Example(Text(args, "name")),
                     "get" => args["revision"] == null ? library.Get(Text(args, "name"))
                         : library.GetRevision(Text(args, "name"), Int(args, "revision", -1)),

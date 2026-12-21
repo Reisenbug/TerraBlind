@@ -52,15 +52,21 @@ public sealed class ActionObservation : ModSystem
         return new JsonObject { ["id"] = active.Id };
     }
 
+    internal static string WeaponKey(Item item) => item.ModItem?.FullName ?? "Terraria/" + item.type;
+
     public static void RecordInput(Player player)
     {
         if (!trials.TryGetValue(player.whoAmI, out var active) || player != active.Actor) return;
         var input = new JsonObject { ["left"] = player.controlLeft, ["right"] = player.controlRight,
-            ["jump"] = player.controlJump, ["use"] = player.controlUseItem, ["use_tile"] = player.controlUseTile,
-            ["slot"] = player.selectedItem, ["aim_x"] = Main.mouseX + Main.screenPosition.X,
+            ["jump"] = player.controlJump, ["up"] = player.controlUp, ["down"] = player.controlDown,
+            ["use"] = player.controlUseItem, ["use_tile"] = player.controlUseTile,
+            ["slot"] = player.selectedItem, ["weapon"] = WeaponKey(player.HeldItem),
+            ["aim_x"] = Main.mouseX + Main.screenPosition.X,
             ["aim_y"] = Main.mouseY + Main.screenPosition.Y };
         if (active.LastInput != null && JsonNode.DeepEquals(active.LastInput, input)) return;
         active.LastInput = input.DeepClone().AsObject();
+        input["rel_x"] = Main.mouseX + Main.screenPosition.X - player.Center.X;
+        input["rel_y"] = Main.mouseY + Main.screenPosition.Y - player.Center.Y;
         input["frame"] = (long)Main.GameUpdateCount - active.Tick;
         active.Inputs.Add(input);
     }
@@ -128,6 +134,7 @@ public sealed class ActionObservation : ModSystem
         trials.Remove(player.whoAmI);
         var report = new JsonObject { ["id"] = trial.Id, ["ticks"] = (long)Main.GameUpdateCount - trial.Tick,
             ["actor"] = player.whoAmI,
+            ["equipment"] = BossSkills.Equipment(player),
             ["apex"] = new JsonObject { ["frame"] = trial.ApexFrame, ["dx"] = trial.Apex.X, ["dy"] = trial.Apex.Y },
             ["sampled_frames"] = trial.Samples, ["sample_limit"] = 1800,
             ["hp_before"] = trial.Hp, ["hp_after"] = player.statLife,

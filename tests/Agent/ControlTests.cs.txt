@@ -9,8 +9,42 @@ static class ControlTests
     static void Check(bool condition, string message)
     { if (!condition) throw new Exception(message); }
 
+    static void CombatBindings()
+    {
+        var folder = System.IO.Directory.CreateTempSubdirectory("tb-bind-");
+        try
+        {
+            var library = new ScriptLibrary(System.IO.Path.Combine(folder.FullName, "programs"));
+            library.Save("move", "return input;", 0);
+            string id = Guid.NewGuid().ToString("N");
+            string path = System.IO.Path.Combine(folder.CreateSubdirectory("experiments").FullName, id + ".json");
+            System.IO.File.WriteAllText(path, """
+                {"inputs":[{"frame":1,"weapon":"Example/Sword","rel_x":42,"rel_y":0,"use_tile":true,"use":false},
+                 {"frame":3,"weapon":"Example/Sword","use_tile":false,"use":false}],"sample_limit":1800,
+                 "frames":[{"frame":1,"x":100,"y":50},{"frame":45,"x":600,"y":50}],
+                 "hits":[{"frame":5,"damage":1},{"frame":45,"damage":312}]}
+                """);
+            Check(library.BindCombat("move", 1, id, 240, "cross then strike")["registered"] != null, "weapon binding");
+            var gear = new JsonArray("Example/Hat","Example/Coat","Example/Boots","Example/Ring");
+            var trial = new JsonObject { ["observation_id"] = id, ["equipment"] = gear, ["key"] = "Example/Burst", ["frames"] = 3 };
+            var args = new JsonObject { ["name"] = "move", ["source"] = "accessory", ["equipment_slot"] = 3,
+                ["expected_revision"] = 1, ["usage"] = "burst", ["observation_id"] = id, ["cooldown_ticks"] = 60 };
+            Check(library.BindEquipment(args, (gear,trial,folder.FullName))["registered"] != null, "accessory binding");
+            args["source"] = "armor_set";
+            Check(library.BindEquipment(args, (new JsonArray("other","coat","boots"),trial,folder.FullName))["error"] != null, "changed armor");
+            Check(library.BindEquipment(args, (gear,trial,folder.FullName))["registered"] != null, "set binding");
+            var moves = library.CombatMoves();
+            Check(moves.Length == 3 && moves.Single(m => m.Secondary) is { Damage: 313, Hold: 2, Dx: 500 }
+                && moves.Single(m => m.Secondary).Hits.SequenceEqual(new[] {4,1,44,312}), "delayed hit binding");
+            library.Save("move", "return true;", 1);
+            Check(library.CombatMoves().Length == 0, "stale combat binding");
+        }
+        finally { folder.Delete(true); }
+    }
+
     public static void Run()
     {
+        CombatBindings();
         ActorStateSurvivesParallelContinuations().GetAwaiter().GetResult();
         FollowSkillEvidence().GetAwaiter().GetResult();
         CheckPendingChoice().GetAwaiter().GetResult();

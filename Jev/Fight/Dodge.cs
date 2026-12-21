@@ -29,6 +29,7 @@ namespace TerraBlind
 		    public readonly Port.GameSensor _sensor = new();
 		    public readonly Port.GameMovement _movement = new();
 		    public readonly Port.ProjectileAim _attack = new();
+		    public readonly BossSkills Skills = new();
 		    public Port.CombatSnapshot _snapshot;
 		    public string _movementReason = "";
 		    public string Last = "idle";
@@ -124,6 +125,7 @@ namespace TerraBlind
 
 		internal static void ObserveWhileMovementOwned(Player player, string movementOwner)
 		{
+			BotState.Skills.Reset();
 			YieldMovement();
 			if (!Enabled || !AgentPermissions.Dodge || PvpDuel.Active || PlayerCombat.Active
 				|| Boss(player, out _) is not { } boss) return;
@@ -160,6 +162,7 @@ namespace TerraBlind
 			public string Facts;
 			public string Blocked;
 			public Dictionary<string, DodgeAction> Actions;
+			public readonly Dictionary<string, BossSkills.Choice> Skills = new();
 		}
 		sealed class Reply
 		{
@@ -233,7 +236,9 @@ namespace TerraBlind
 					Actions = _availableActions
 				};
 				_lastBlocked = "";
-				Fire(backend, Body(facts, criteria), request);
+				var skill = movementOwner == null ? BotState.Skills.Options(p, boss, request.Skills, ref facts) : null;
+				request.Facts = facts;
+				Fire(backend, Body(facts, criteria, skill), request);
 			}
 			return true;
 		}
@@ -257,6 +262,7 @@ namespace TerraBlind
 			if (boss == null || !allowMovement || manualInput) BossArena.StopReturn();
 			if (BossArena.Tick(p, boss != null && allowMovement && !manualInput))
 			{
+				BotState.Skills.Reset();
 				AxisLock.Release(Owner);
 				_movement.Release(p);
 				Gate("returning to arena");
@@ -325,6 +331,7 @@ namespace TerraBlind
 			Gate(localEscape ? "local honey escape" : reposition ? "local firing step" : bridging ? "local dodge while decision is pending"
 				: $"driving {boss.TypeName} {dist}格 act={action.Direction}/{action.Horizontal}/{action.Vertical}");
 			Drive(p, boss, dist, action, bridging);
+			BotState.Skills.Gear(p, boss.whoAmI);
 			if (fresh && !RandomBrain && !localEscape && !reposition
 				&& _appliedAction.Direction != Dir.Stay && _appliedAction.Direction == action.Direction)
 				AppliedDecisionDirection = _appliedAction.Direction;
@@ -502,6 +509,11 @@ namespace TerraBlind
 			_sensor.Observe(p);
 			var live = _sensor.Capture(p, (ulong)_appliedSequence, ToIntent(_appliedAction), 0);
 			if (live == null) return false;
+			if (BotState.Skills.Attack(p, live.Boss.Id, out target))
+			{
+				AttackState = "Decision · learned weapon input";
+				return true;
+			}
 			bool attacking = _attack.TryAttack(p, live, out target);
 			AttackState = _attack.Status;
 			return attacking;
@@ -684,6 +696,7 @@ namespace TerraBlind
 
 		static void Release()
 		{
+			BotState.Skills.Reset();
 			OwnsMovement = false;
 			_releasedAtMs = _clock.ElapsedMilliseconds;
 			_movement.Release(Main.LocalPlayer);
@@ -921,7 +934,7 @@ namespace TerraBlind
 			}
 		}
 
-		static string Body(string state, string actions)
+		static string Body(string state, string actions, JsonObject skill)
 			=> "{\"model\":\"" + Model + "\",\"state\":" + Quote(state) + ",\"questions\":{"
 			 + "\"action\":{\"type\":\"choice\",\"instructions\":"
 			 + "\"Terraria boss fight. Choose one complete dodge action for the next reaction interval. "
@@ -938,11 +951,11 @@ namespace TerraBlind
 			 + "Pick a tool only when its extra movement helps. "
 			 + "Actions continue until the next answer.\",\"criteria\":{"
 			 + actions + "}"
-			 + "}}}";
+			 + "}" + (skill == null ? "" : ",\"technique\":" + skill.ToJsonString()) + "}}";
 
 		static void Fire(DecisionBackend backend, string body, RequestContext request)
 		{
-			if (backend.UsesOpenAi && request.Actions.Count == 1)
+			if (backend.UsesOpenAi && request.Actions.Count == 1 && request.Skills.Count == 0)
 			{
 				foreach (string move in request.Actions.Keys)
 					_pending = new Reply { Request = request, Packed = "0\u001f" + new JsonObject
@@ -958,7 +971,7 @@ namespace TerraBlind
 					using var req = backend.Request(body);
 					using var res = await _http.SendAsync(req);
 					string txt = await res.Content.ReadAsStringAsync();
-					if (res.IsSuccessStatusCode) _pending = new Reply { Request = request, Packed = sw.ElapsedMilliseconds + "\u001f" + backend.NormalizeResponse(txt) };
+					if (res.IsSuccessStatusCode) _pending = new Reply { Request = request, Packed = sw.ElapsedMilliseconds + "\u001f" + backend.NormalizeResponse(txt, optionalQuestion: "technique") };
 					else
 					{
 						if (res.StatusCode == System.Net.HttpStatusCode.PaymentRequired)
@@ -1035,6 +1048,9 @@ namespace TerraBlind
 			_completedAction = _appliedAction;
 			_completedDurationMs = _actAt < 0 ? 0 : System.Math.Max(0, _clock.ElapsedMilliseconds - _actAt);
 			Action = action;
+			if (request.Skills.Count > 0 && Field(Seg(txt, "technique"), "choice") is { } selected
+				&& request.Skills.TryGetValue(selected, out var skill))
+				BotState.Skills.Select(skill, DecisionTicks((int)(IntentTtlMs - (_clock.ElapsedMilliseconds - request.SentAtMs))));
 			_appliedSequence = request.Sequence;
 			DiagLog.Write($"[dodge] jev #{request.Sequence} {ms}ms -> {choice} 选择{Rank(Seg(aq, "probabilities"))}"
 				+ (request.Blocked.Length > 0 ? $" 挡住的方向 {request.Blocked}" : ""));

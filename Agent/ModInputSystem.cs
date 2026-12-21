@@ -29,6 +29,7 @@ public sealed class ModInputSystem : ModSystem
         public ulong PressedTick;
         public ulong LastDispatch = ulong.MaxValue;
         public JsonObject PressedState;
+        public BossSkills.Choice CombatChoice;
     }
 
     static readonly ConditionalWeakTable<Player, PlayerInputState> inputs = new();
@@ -36,6 +37,7 @@ public sealed class ModInputSystem : ModSystem
     sealed class PlayerInputState
     {
         public PressRequest Pending;
+        public JsonObject LastTrial;
         public bool Held;
         public ulong LastDispatch = ulong.MaxValue;
         public readonly TriggersPack Triggers = new();
@@ -120,6 +122,19 @@ public sealed class ModInputSystem : ModSystem
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         { return new JsonObject { ["error"] = "mod_input_timeout" }; }
+    }
+
+    internal static JsonObject LastTrial(Player player) => inputs.GetOrCreateValue(player).LastTrial;
+
+    internal static bool TryCombatKey(Player player, BossSkills.Choice choice)
+    {
+        string key = choice.Move.Key;
+        int frames = choice.Move.Hold;
+        var input = inputs.GetOrCreateValue(player);
+        if (input.Pending != null || !AgentNetwork.CanAutomate || frames is < 1 or > 120 ||
+            !key.Contains('/') || !PlayerInput.Triggers.Current.KeyStatus.ContainsKey(key)) return false;
+        input.Pending = new PressRequest(key, frames, Main.worldID, default, null, null, 0) { CombatChoice = choice };
+        return true;
     }
 
     internal static void CompleteHostedInputFrame(Player player)
@@ -218,7 +233,9 @@ public sealed class ModInputSystem : ModSystem
             return;
         }
         bool aborted = request.Token.IsCancellationRequested || Manual.On || player.dead
-            || request.World != Main.worldID || !AgentNetwork.CanAutomate;
+            || request.World != Main.worldID || !AgentNetwork.CanAutomate
+            || request.CombatChoice is { } choice && (!Dodge.Fighting || !AgentPermissions.Dodge ||
+                !Main.npc[choice.Boss].active || !BossSkills.Valid(player, choice, choice.Boss));
         bool heldBefore = request.Held > 0;
         if (!aborted && !heldBefore && request.When?.FirstUnmet(player) is { } unmet)
         {
@@ -265,6 +282,12 @@ public sealed class ModInputSystem : ModSystem
         {
             receipt["release_condition_met"] = releaseMatched;
             receipt["release_state"] = InputState(player);
+        }
+        if (!aborted && request.CombatChoice == null && request.Held > 0)
+        {
+            receipt["observation_id"] = Guid.NewGuid().ToString("N");
+            receipt["equipment"] = BossSkills.Equipment(player);
+            input.LastTrial = receipt.DeepClone().AsObject();
         }
         request.Done.TrySetResult(receipt);
     }

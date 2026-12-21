@@ -476,6 +476,14 @@ public static class AgentScript
         var programs = tools.First(t => t["function"]?["name"]?.ToString() == "script_program")["function"];
         programs["parameters"]["properties"]["operation"]["enum"].AsArray().Add("example");
         programs["parameters"]["properties"]["operation"]["enum"].AsArray().Add("restore");
+        programs["parameters"]["properties"]["operation"]["enum"].AsArray().Add("combat");
+        programs["parameters"]["properties"]["observation_id"] = new JsonObject { ["type"] = "string",
+            ["description"] = "combat 注册已保存技能的单次武器输入供 Boss Decision 使用。每个技能左右键各一份。用 act observe:true 单独试招，保持同一武器，松手后留足观察延迟伤害的空帧。填 observation.id、name、expected_revision、cooldown_ticks、usage（效果、条件与风险）。" };
+        programs["parameters"]["properties"]["cooldown_ticks"] = new JsonObject { ["type"] = "integer", ["minimum"] = 0 };
+        programs["parameters"]["properties"]["source"] = new JsonObject { ["type"] = "string",
+            ["enum"] = new JsonArray("weapon", "accessory", "armor_set"),
+            ["description"] = "combat 默认 weapon。饰品 accessory 填装备栏 equipment_slot 3..9；套装 armor_set 读取当前头身腿。主动热键填刚实测 mod_input 返回的 observation_id，双击上下填 act 实测 observation_id。被动效果填 observation_id=passive，只提供情报。usage 说明实测效果、限制与风险。" };
+        programs["parameters"]["properties"]["equipment_slot"] = new JsonObject { ["type"] = "integer" };
         programs["parameters"]["properties"]["usage"] = new JsonObject { ["type"] = "string", ["maxLength"] = 160,
             ["description"] = "save/patch时写一句适用场景、input参数和效果核验方式，供后续任务发现。改源码时重新填写，省略会清除旧说明。" };
         programs["parameters"]["properties"]["revision"] = new JsonObject { ["type"] = "integer", ["minimum"] = 0,

@@ -659,6 +659,10 @@ namespace TerraBlind
         public static int LastOverflow;
         public static int Craft(int item, int amount) => Handler?.Invoke(item, amount) ?? 0;
     }
+    public static class BossSkills
+    {
+        public static (JsonArray Gear, JsonObject Trial, string SavePath) Loadout() => throw new NotSupportedException();
+    }
     public static class ModInputSystem
     {
         public static JsonObject List(string mod, int offset) => new() { ["keys"] = new JsonArray() };
