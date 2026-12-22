@@ -84,6 +84,12 @@ public sealed class AgentProjectileEvidence : GlobalProjectile
 
 public class AgentDamageEvidence : ModPlayer
 {
+    public override void OnExtraJumpStarted(ExtraJump jump, ref bool playSound)
+    {
+        if (Dodge.Fighting && Player == Main.LocalPlayer)
+            DiagLog.Write($"[dodge] extra jump actor={Player.whoAmI} jump={jump.FullName}");
+    }
+
     public override void OnHurt(Player.HurtInfo info) => Record("hurt", info.Damage, info.DamageSource);
 
     public override void Kill(double damage, int hitDirection, bool pvp, PlayerDeathReason damageSource)

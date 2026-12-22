@@ -70,6 +70,7 @@ namespace TerraBlind
 		    public string _gate = "";
 		    public string AttackState = "idle";
 		    public int _bossPrevHp = -1;
+		    public readonly Dictionary<int, (NPC Target, int Life)> ChildHealth = new();
 		    public readonly int[] _dpsRing = new int[60];
 		    public int _dpsAt;
 		    public readonly int[] _dpsHist = new int[30];
@@ -225,6 +226,7 @@ namespace TerraBlind
 			{
 				_snapshot = _sensor.Capture(p, (ulong)(_requestSequence + 1), ToIntent(_completedAction), _completedDurationMs);
 				if (_snapshot == null) return false;
+				_snapshot = FocusTarget(p, _snapshot);
 				var contactThreats = Port.GameSensor.NearbyContactThreats(p, _snapshot);
 				Port.CombatEntity BodyHit(Port.CombatEntity e) => e with { Damage = FightCoordinator.EstimateIncomingDamage(p, e.Damage) };
 				_snapshot = _snapshot with
@@ -253,7 +255,7 @@ namespace TerraBlind
 					Actions = _availableActions
 				};
 				_lastBlocked = "";
-				var skill = movementOwner == null ? BotState.Skills.Options(p, boss, request.Skills, ref facts) : null;
+				var skill = movementOwner == null ? BotState.Skills.Options(p, Main.npc[_snapshot.Boss.Id], request.Skills, ref facts) : null;
 				if (skill?["criteria"] is JsonObject techniques)
 				{
 					foreach (var (id, candidate) in request.Skills)
@@ -363,7 +365,7 @@ namespace TerraBlind
 			Gate(localEscape ? "local honey escape" : reposition ? "local firing step" : bridging ? "local dodge while decision is pending"
 				: $"driving {boss.TypeName} {dist}格 act={action.Direction}/{action.Horizontal}/{action.Vertical}");
 			Drive(p, boss, dist, action, bridging || BotState.Skills.MovingAttack);
-			BotState.Skills.Gear(p, boss.whoAmI);
+			BotState.Skills.Gear(p, _snapshot.Boss.Id);
 			if (fresh && !RandomBrain && !localEscape && !reposition
 				&& _appliedAction.Direction != Dir.Stay && _appliedAction.Direction == action.Direction)
 				AppliedDecisionDirection = _appliedAction.Direction;
@@ -451,12 +453,18 @@ namespace TerraBlind
 				}
 				int responseTicks = DecisionTicks(LatencyMs);
 				int lookahead = Math.Max(responseTicks, Port.DecisionFacts.DodgeForecastTicks);
-				int contact = !p.immune && boss.damage > 0 && responseTicks > 0
-					? Port.DecisionFacts.FramesUntilContact(boss.Center - p.Center, boss.velocity - p.velocity,
-						(boss.Size + p.Size) * .5f, lookahead)
-					: -1;
+				int contact = -1;
 				if (!p.immune)
 				{
+					foreach (var npc in Main.ActiveNPCs)
+					{
+						if (npc.friendly || npc.damage <= 0) continue;
+						if (!IsBossLike(npc) && !Port.GameSensor.ExposedChild(npc)
+							&& Vector2.DistanceSquared(npc.Center, p.Center) > 12 * 16 * 12 * 16) continue;
+						int eta = Port.DecisionFacts.FramesUntilContact(npc.Center - p.Center,
+							npc.velocity - p.velocity, (npc.Size + p.Size) * .5f, lookahead);
+						if (eta >= 0 && (contact < 0 || eta < contact)) contact = eta;
+					}
 					foreach (var shot in Main.ActiveProjectiles)
 					{
 						if (!shot.hostile || shot.damage <= 0) continue;
@@ -548,6 +556,15 @@ namespace TerraBlind
 
 		internal static bool WeaponPending => BotState.Skills.WeaponPending;
 
+		static Port.CombatSnapshot FocusTarget(Player p, Port.CombatSnapshot live)
+		{
+			if (Main.npc[live.Boss.Id].CanBeChasedBy()) return live;
+			var alternative = live.Bosses.Concat(live.Parts).Where(e => Main.npc[e.Id].CanBeChasedBy())
+				.OrderByDescending(e => Collision.CanHitLine(p.Center, 1, 1, e.Center, 1, 1))
+				.ThenByDescending(e => Main.npc[e.Id].lifeMax).FirstOrDefault();
+			return alternative == default ? live : live with { Boss = alternative };
+		}
+
 		public static bool TryAttackBoss(Player p, out Vector2 target)
 		{
 			target = p.Center;
@@ -557,12 +574,22 @@ namespace TerraBlind
 			_sensor.Observe(p);
 			var live = _sensor.Capture(p, (ulong)_appliedSequence, ToIntent(_appliedAction), 0);
 			if (live == null) return false;
-			if (WeaponPending && Boss(p, out _) is { } focus && BotState.Skills.Attack(p, focus.whoAmI, out target))
+			live = FocusTarget(p, live);
+			if (WeaponPending && BotState.Skills.Attack(p, live.Boss.Id, out target))
 			{
 				AttackState = "Decision · learned weapon input";
 				return true;
 			}
 			bool attacking = _attack.TryAttack(p, live, out target);
+			if (!attacking && _attack.Status == "no firing solution")
+			{
+				foreach (var other in live.Bosses.Concat(live.Parts))
+				{
+					if (other.Id == live.Boss.Id || !Main.npc[other.Id].CanBeChasedBy()) continue;
+					attacking = _attack.TryAttack(p, live with { Boss = other }, out target);
+					if (attacking || _attack.Status != "no firing solution") break;
+				}
+			}
 			AttackState = _attack.Status;
 			return attacking;
 		}
@@ -600,9 +627,18 @@ namespace TerraBlind
 		static void TrackDps()
 		{
 			int hp = TotalBossHp();
-			if (_bossPrevHp < 0) { _bossPrevHp = hp; return; }
-			int d = _bossPrevHp - hp;
+			int d = Math.Max(0, _bossPrevHp - hp);
 			_bossPrevHp = hp;
+			var children = BotState.ChildHealth;
+			foreach (var npc in Main.ActiveNPCs)
+			{
+				if (npc.realLife >= 0 || IsBossLike(npc)) continue;
+				int id = npc.whoAmI;
+				if (!Port.GameSensor.ExposedChild(npc)) { children.Remove(id); continue; }
+				if (children.TryGetValue(id, out var previous) && previous.Target == npc)
+					d += Math.Max(0, previous.Life - npc.life);
+				children[id] = (npc, npc.life);
+			}
 			// 回血或 boss 离场算出负数,当 0
 			_dpsRing[_dpsAt] = d > 0 ? d : 0;
 			if (d > 0) _fightBossDmg += d;
@@ -636,6 +672,8 @@ namespace TerraBlind
 		static void FightStart()
 		{
 			_inFight = true;
+			_bossPrevHp = -1;
+			BotState.ChildHealth.Clear();
 			BotState._bossContactInWindow = false;
 			_fightStart = Main.GameUpdateCount;
 			_fightHits = _fightHitHp = _fightDotHp = _fightBossDmg = 0;
@@ -646,6 +684,7 @@ namespace TerraBlind
 		{
 			if (!_inFight) return;
 			_inFight = false;
+			BotState.ChildHealth.Clear();
 			float secs = (Main.GameUpdateCount - _fightStart) / 60f;
 			const string key = "Mods.TerraBlind.BattleSummary.";
 			string line = Language.GetTextValue(key + "Summary", Language.GetTextValue(key + resultKey),
@@ -1025,7 +1064,7 @@ namespace TerraBlind
 				input.Down = vertical > 0;
 				(string Liquid, int Ticks)? entry = null;
 				int? contactTick = null;
-				int dashStart = action.Dash ? BotState.Dash.StartTick(player) : 0;
+				int dashStart = action.Dash ? BotState.Dash.StartTick(player, direction) : 0;
 				int limit = followLanding ? Math.Max(horizon, DecisionTicks((int)IntentTtlMs)) : horizon;
 				for (int tick = 1; tick <= limit; tick++)
 				{
@@ -1049,7 +1088,7 @@ namespace TerraBlind
 					if (tick == dashStart) state.Vx = direction * BotState.Dash.Speed(player);
 					if (tick <= dashStart)
 					{
-						bool press = tick == dashStart || tick == 2;
+						bool press = tick == dashStart || tick == dashStart - 2;
 						input.Left = press && direction < 0;
 						input.Right = press && direction > 0;
 					}

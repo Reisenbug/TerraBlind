@@ -15,7 +15,13 @@ internal sealed class BossDash
     internal float Speed(Player player) => measuredType == player.dashType && measuredSpeed > 0
         ? measuredSpeed : 16.9f;
 
-    internal int StartTick(Player p) => HostedBot.IsHosted(p) && !HostedBot.IsPiloted(p) && Binding() != null ? 1 : 4;
+    internal int StartTick(Player p, int sign)
+    {
+        if (!Ready(p)) return 0;
+        if (HostedBot.IsHosted(p) && !HostedBot.IsPiloted(p) && Binding() != null) return 1;
+        int nextPress = phase > 0 && direction == sign && phase % 2 == 1 ? 1 : 2;
+        return p.dashTime * sign > nextPress ? nextPress : nextPress + 2;
+    }
 
     internal static string Binding()
     {

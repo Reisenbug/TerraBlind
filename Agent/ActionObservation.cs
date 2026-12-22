@@ -224,7 +224,10 @@ public sealed class ActionObservation : ModSystem
 public sealed class ActionObservationHits : GlobalNPC
 {
     public override void OnSpawn(NPC npc, Terraria.DataStructures.IEntitySource source)
-        => ActionObservation.ForgetTarget(npc);
+    {
+        ActionObservation.ForgetTarget(npc);
+        JevariaCombat.GameSensor.TrackParent(npc, source);
+    }
     public override void OnHitByProjectile(NPC npc, Projectile projectile, NPC.HitInfo hit, int damageDone)
         => ActionObservation.Hit(npc, projectile.owner, projectile.identity, damageDone);
     public override void OnHitByItem(NPC npc, Player player, Item item, NPC.HitInfo hit, int damageDone)

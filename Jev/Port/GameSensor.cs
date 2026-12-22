@@ -12,6 +12,18 @@ public sealed class GameSensor : ICombatSensor
     public const int WorldEdgeCells = 40;
     public float MovementReserveScale { get; set; } = 1f;
     private readonly Dictionary<int, Queue<(ulong Tick, float Speed)>> _speedHistory = new();
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<NPC, NPC> Parents = new();
+
+    internal static void TrackParent(NPC npc, Terraria.DataStructures.IEntitySource source)
+    {
+        Parents.Remove(npc);
+        if (source is Terraria.DataStructures.EntitySource_Parent { Entity: NPC { boss: true } parent } && parent != npc)
+            Parents.Add(npc, parent);
+    }
+
+    internal static bool ExposedChild(NPC npc) =>
+        Parents.TryGetValue(npc, out var parent) && parent.active && parent.boss &&
+        Main.npc[parent.whoAmI] == parent && !parent.CanBeChasedBy() && npc.CanBeChasedBy();
 
     public bool Observe(Player player)
     {
@@ -66,7 +78,7 @@ public sealed class GameSensor : ICombatSensor
         foreach (NPC npc in Main.npc)
         {
             if (!npc.active || npc.friendly || bossIds.Contains(npc.whoAmI)) continue;
-            if (bossIds.Contains(npc.realLife) || BossPart(npc.type))
+            if (bossIds.Contains(npc.realLife) || BossPart(npc.type) || ExposedChild(npc))
             {
                 parts.Add(Entity(npc.whoAmI, BossName(npc), npc.Center, npc.velocity,
                     npc.width, npc.height, npc.damage));
