@@ -6133,6 +6133,54 @@ public sealed class ControlTrial : ModSystem
 
     async Task CheckHostedPanel()
     {
+        if (Environment.GetEnvironmentVariable("TB_GRAPPLE_RETARGET") == "1")
+        {
+            const System.Reflection.BindingFlags hidden = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+            var actor = typeof(HostedBot).GetMethod("RunAsActor", hidden, null, new[] { typeof(Player), typeof(Action) }, null)
+                .CreateDelegate<Action<Player, Action>>();
+            var retarget = typeof(RecedingNav).GetMethod("RetargetFollow", hidden).CreateDelegate<Func<int, int, bool>>();
+            var active = typeof(RecedingNav).Assembly.GetType("TerraBlind.NavigationGrapple").GetProperty("Active", hidden);
+            var runner = await OnMain(() =>
+            {
+                Check(HostedBot.Create(), "create grapple runner");
+                var player = HostedBot.Player;
+                var settings = typeof(HostedBot).Assembly.GetType("TerraBlind.BotSettings");
+                var profile = settings.GetMethod("For", hidden).Invoke(null, new object[] { player });
+                settings.GetProperty("Mode").SetValue(profile, 0);
+                return player;
+            });
+            int changes = 0, lost = 0;
+            int start = await OnMain(() =>
+            {
+                runner.miscEquips[4] = new Item(ItemID.EmeraldHook);
+                runner.armor[3] = new Item(ItemID.CloudinaBottle);
+                runner.AddBuff(BuffID.Shine, 36000, quiet: true);
+                int x = Main.spawnTileX;
+                actor(runner, () => RecedingNav.Start(x + 90, Main.spawnTileY, RecedingNav.Mode.Reach));
+                return x;
+            });
+            int endFrame = frames + 720;
+            while (frames < endFrame)
+            {
+                if (await OnMain(() =>
+                {
+                    actor(runner, () =>
+                    {
+                        if (changes >= 10 || !(bool)active.GetValue(null) || !Main.projectile.Any(h =>
+                            h.active && h.owner == runner.whoAmI && Main.projHook[h.type] && h.ai[0] == 0)) return;
+                        if (!retarget(start + 94 + 4 * changes, Main.spawnTileY)) return;
+                        changes++;
+                        if (!(bool)active.GetValue(null)) lost++;
+                    });
+                    return runner.Center.X > (start + 60) * 16;
+                })) break;
+                await DelayFrames(1);
+            }
+            float tiles = await OnMain(() => runner.Center.X / 16 - start);
+            Console.WriteLine($"GRAPPLE_RETARGET changes={changes} lost={lost} tiles={tiles:F1}");
+            Check(changes > 0 && lost == 0 && tiles >= 60, "grapple lost or no progress after follow update");
+            return;
+        }
         const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
         if (Environment.GetEnvironmentVariable("TB_CONFIG_PANEL") == "1")
         {

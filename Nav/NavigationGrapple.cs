@@ -589,6 +589,7 @@ internal static partial class NavigationGrapple
         if (range <= 0) return false;
         var physics = PhysicsSimulator.Params.FromPlayer(player);
         var origin = Motion(player);
+        bool knownStart = Cost(origin, out int startCost);
         var input = new PhysicsSimulator.ControlInput { Left = direction < 0, Right = direction > 0, Jump = player.jump > 0 };
         float pullSpeed = PullSpeed(item.shoot);
         int flightFrames = (int)Math.Ceiling(range / item.shootSpeed);
@@ -638,8 +639,8 @@ internal static partial class NavigationGrapple
             float advance = (anchored.Px - walking.Px) * direction;
             if (!safe || !Cost(anchored, out int after) || !Cost(walking, out int ordinary)) continue;
             int gain = ordinary - after;
-            if (gain < 0 || (advance > 0 ? advance <= bestAdvance
-                : bestAdvance > 0 || gain <= bestGain)) continue;
+            if (knownStart && after >= startCost) continue;
+            if (gain < bestGain || gain == bestGain && advance <= bestAdvance) continue;
             bestAdvance = advance; bestGain = gain; best = anchor; aim = candidateAim; bestFlight = time; bestHold = hold;
         }
         if (bestFlight == 0) return false;

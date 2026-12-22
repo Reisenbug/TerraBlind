@@ -550,7 +550,6 @@ namespace TerraBlind
                 _braking = false;
                 DiagLog.Write($"[follow-brake-released] old=({_goalWx},{_goalWy}) live=({x},{y})");
             }
-            NavigationGrapple.Stop();
             _goalWx = x;
             _goalWy = y;
             StateSpacePlanner.ResetFloor();
