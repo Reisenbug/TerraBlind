@@ -111,7 +111,13 @@ public partial class NativeAgent
                 session.respawnIntent = session.hostedIntent;
                 session.respawnOwner = session._cancel;
             }
-            if (Manual.On || PvpDuel.Active || !HostedBot.CanAssistHuman(player, Main.LocalPlayer))
+            if (PvpDuel.Active)
+            {
+                session.companionFollow = null;
+                session.stalledLeader = null;
+                return;
+            }
+            if (Manual.On || !HostedBot.CanAssistHuman(player, Main.LocalPlayer))
             {
                 if (following) Release(player, session);
                 session.stalledLeader = null;
