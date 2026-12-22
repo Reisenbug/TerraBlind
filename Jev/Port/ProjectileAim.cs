@@ -63,7 +63,6 @@ public sealed class ProjectileAim : IAttackDriver
             ApplyAim(player, weapon, target);
             return true;
         }
-        if (snapshot.ShotSpeed <= 0f) return false;
         ContentSamples.ProjectilesByType.TryGetValue(type, out var shot);
         if (shot?.aiStyle == ProjAIStyleID.Flail) return TryFlail(player, snapshot.Boss, shot, out target);
         if (weapon.type == ItemID.DartPistol)
@@ -83,7 +82,20 @@ public sealed class ProjectileAim : IAttackDriver
             bool CanReach(Vector2 hitPoint, out Vector2 aim)
                 => Intercept.TrySolve(origin, hitPoint, snapshot.Boss.Velocity, snapshot.ShotSpeed, out aim, lifetime)
                     && FightCoordinator.CanHitTargetFrom(player, weapon, origin, aim);
-            if (!CanReach(snapshot.Boss.Center, out target) && !CanReach(ClosestBossPoint(), out target)) return false;
+            if (!CanReach(snapshot.Boss.Center, out target) && !CanReach(ClosestBossPoint(), out target))
+            {
+                // A failed constant-velocity intercept need not stop a cost-free shot.
+                if (weapon.consumable || weapon.useAmmo != AmmoID.None || weapon.mana > 0) return false;
+                target = snapshot.Boss.Center;
+                if (!FightCoordinator.CanHitTargetFrom(player, weapon, origin, target))
+                {
+                    target = ClosestBossPoint();
+                    if (!FightCoordinator.CanHitTargetFrom(player, weapon, origin, target)) return false;
+                }
+                ApplyAim(player, weapon, target);
+                if (player.controlUseItem) Status = "firing at current position";
+                return true;
+            }
         }
         ApplyAim(player, weapon, target);
         return true;

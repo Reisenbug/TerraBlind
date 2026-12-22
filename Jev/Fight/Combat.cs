@@ -29,6 +29,7 @@ namespace TerraBlind
 		    public string _lastSig = "";
 		    public CombatCall _call;
 		    public string Last = "idle";
+		    public string BossInput;
 		    public Microsoft.Xna.Framework.Vector2? AimTarget;
 		}
 
@@ -263,6 +264,24 @@ namespace TerraBlind
 
 		internal static bool Tick(bool bossFight)
 		{
+			bool ownsUse = TickAttack(bossFight);
+			var p = Main.LocalPlayer;
+			if (bossFight && p != null && p.active && !p.dead)
+			{
+				string state = !Enabled || !AgentPermissions.Attack ? "attack disabled" : Manual.On ? "manual"
+					: ownsUse && _target >= 0 ? (p.controlUseItem ? "nearby attack" : "nearby release") : Last;
+				if (BotState.BossInput != state)
+				{
+					BotState.BossInput = state;
+					DiagLog.Write($"[boss_input] actor={p.whoAmI} state={state} weapon={p.HeldItem.type} animation={p.itemAnimation} time={p.itemTime} release={p.releaseUseItem} ownsUse={ownsUse} hook={p.controlHook} use={p.controlUseItem} tile={p.controlUseTile} lock={AxisLock.Held(Ax.Use)}");
+				}
+			}
+			else BotState.BossInput = null;
+			return ownsUse;
+		}
+
+		static bool TickAttack(bool bossFight)
+		{
 			AimTarget = null;
 			if (!Enabled || !AgentPermissions.Attack) { Release(); return false; }
 			var p = Main.LocalPlayer;
@@ -291,6 +310,7 @@ namespace TerraBlind
 			var contactThreat = bossFight ? RecentContactThreat(p) ?? ImminentContactThreat(p) ?? ApproachingContactThreat(p) : null;
 			if (bossFight && (contactThreat == null || Dodge.WeaponPending))
 			{
+				_target = -1;
 				if (Dodge.TryAttackBoss(p, out var bossAim))
 				{
 					AimTarget = bossAim;
