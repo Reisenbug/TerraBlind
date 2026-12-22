@@ -194,6 +194,20 @@ static class ActionTests
         }
         Console.WriteLine("PASS: navigation and fight handles honor root cancellation and release owned input");
 
+        var leader = (1800, 310);
+        var landing = AgentTools.FollowLanding((1800, 326, RecedingNav.Mode.Snap)) ?? leader;
+        Check(landing == (1800, 326) && AgentTools.FollowLanding((1800, 310, RecedingNav.Mode.Reach)) == null,
+            "validate snapped follow at the actual landing and keep reach targets live");
+        bool retried = false;
+        var shortLeg = new JsonObject { ["error"] = "navigation_incomplete", ["status"] = "stopped_short" };
+        Check(AgentTools.ContinueFollow(shortLeg, ref retried) && !AgentTools.ContinueFollow(shortLeg, ref retried),
+            "retry a short follow leg once without spinning");
+        Check(AgentTools.ContinueFollow(new JsonObject { ["done"] = true }, ref retried) && !retried
+            && !AgentTools.ContinueFollow(new JsonObject { ["error"] = "navigation_interrupted_by_death" }, ref retried)
+            && !AgentTools.ContinueFollow(new JsonObject { ["error"] = "navigation_incomplete", ["outcome"] = "unsafe" }, ref retried),
+            "follow must preserve death and hazard outcomes");
+        Console.WriteLine("PASS: snapped follow landing and bounded follow recovery");
+
         using (var root = new CancellationTokenSource())
         {
             var follow = new ActionTasks(async (_, _, ct) => { await Task.Delay(Timeout.Infinite, ct); return "{}"; },

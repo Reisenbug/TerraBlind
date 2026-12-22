@@ -6860,10 +6860,28 @@ public static partial class AgentTools
             && (leader.Center.Y - player.Center.Y) * leader.gravDir < 0;
     }
 
+    internal static (int X, int Y)? FollowLanding((int X, int Y, RecedingNav.Mode Mode)? route) =>
+        route is { Mode: RecedingNav.Mode.Snap } snap ? (snap.X, snap.Y) : null;
+
+    internal static bool ContinueFollow(JsonObject result, ref bool retried)
+    {
+        if (Bool(result, "done") || Text(result, "error") is "teammate_trail_unavailable" or "teammate_moved")
+        {
+            retried = false;
+            return true;
+        }
+        if (retried || Text(result, "error") != "navigation_incomplete" || Text(result, "outcome") == "unsafe"
+            || (Text(result, "status") != "stopped_short" && Text(result, "outcome") != "no_progress"))
+            return false;
+        retried = true;
+        return true;
+    }
+
     static async Task<JsonObject> FollowTeammate(FollowMeasurements leg, CancellationToken token)
     {
         int? nearbyRevision = null;
         bool crossing = false;
+        bool retried = false;
         while (true)
         {
             var (dead, waypoint, opportunity, pick) = await NativeAgent.OnMain(() =>
@@ -6914,8 +6932,11 @@ public static partial class AgentTools
             {
                 var result = await Navigate(new JsonObject { ["x"] = goal.X, ["y"] = goal.Y,
                     ["follow_teammate"] = true }, token);
-                if (!Bool(result, "done") && Text(result, "error") is not ("teammate_trail_unavailable" or "teammate_moved"))
-                    return result;
+                token.ThrowIfCancellationRequested();
+                bool resume = ContinueFollow(result, ref retried);
+                if (!Bool(result, "done"))
+                    DiagLog.Write($"[follow-leg] goal={goal} resume={resume} error={Text(result, "error")} reason={Text(result, "reason")} arrival={result["arrival"]}");
+                if (!resume) return result;
             }
             else if (opportunity)
                 await ReactAtBoundary(token, context: new JsonObject { ["tool"] = "idle" },
@@ -7009,6 +7030,7 @@ public static partial class AgentTools
         int? boost = request["tool_reach_boost"]?.GetValue<int>();
         bool CanReach(Player player) => boost is int range
             ? Reach.CanMine(player, gx, gy, range) : Reach.CanInteract(player, gx, gy);
+        (int X, int Y)? followLanding = null;
         Task<JsonObject> StartRoute(CancellationToken ct) => NativeAgent.OnMain(() =>
         {
             if (DiedSinceRouteStart()) return InterruptedByDeath();
@@ -7029,12 +7051,18 @@ public static partial class AgentTools
                 request["reach"] = !obstructed;
                 if (obstructed) DiagLog.Write($"[follow-approach] obstructed teammate at ({gx},{gy})");
             }
+            followLanding = null;
             var started = CallOnMain("/nav_recede", request, ct);
             if (!Rejected(started))
             {
                 RecedingNav.TrackHazards(acceptedTraps);
                 if (followTeammate && RecedingNav.Active)
+                {
+                    followLanding = FollowLanding(RecedingNav.DisplayGoal);
+                    if (followLanding.HasValue)
+                        DiagLog.Write($"[follow-landing] leader=({gx},{gy}) landing={followLanding}");
                     RecedingNav.TrackLeader(() => { if (!ct.IsCancellationRequested) RefreshFollowTarget(starting: false); });
+                }
             }
             return started;
         }, ct);
@@ -7308,7 +7336,8 @@ public static partial class AgentTools
                 "local_escape_search_budget" or "repeated_action_failure" or "local_cycle_no_stable_start" or "walled_in")
                 result["outcome"] = "no_progress";
             int footX = ActExecutor.OriginCx(p), footY = ActExecutor.OriginCy(p);
-            int distance = Math.Max(Math.Abs(footX - gx), Math.Abs(footY - gy));
+            var (arrivalX, arrivalY) = followLanding ?? (gx, gy);
+            int distance = Math.Max(Math.Abs(footX - arrivalX), Math.Abs(footY - arrivalY));
             bool reachMode = Bool(request, "reach");
             bool standMode = Bool(request, "stand");
             bool standingAtTarget = standMode && RecedingNav.IsStandingAt(p, gx, gy);
@@ -7325,7 +7354,7 @@ public static partial class AgentTools
                 ["mode"] = mode,
                 ["check"] = standMode ? "stand_position"
                     : reachMode ? boost.HasValue ? "tool_reach" : "interaction_reach" : "endpoint_distance",
-                ["target"] = new JsonObject { ["x"] = gx, ["y"] = gy },
+                ["target"] = new JsonObject { ["x"] = arrivalX, ["y"] = arrivalY },
                 ["feet"] = new JsonObject { ["x"] = footX, ["y"] = footY },
                 ["distance_tiles"] = distance,
                 ["at_target_tile"] = distance == 0
