@@ -15,6 +15,7 @@ namespace TerraBlind
     {
         sealed class ActorState
         {
+            public readonly WingTravel Flight = new();
             public bool Active;
             public string LastStop;
             public bool AvoidPressurePlates;
@@ -477,6 +478,7 @@ namespace TerraBlind
             ResetHazards();
             _startedAt = System.Diagnostics.Stopwatch.GetTimestamp();
             int latencyRequest = NavigationLatency.Begin(requestedAt, goalWx, goalWy);
+            BotState.Flight.Reset();
             NavigationGrapple.Reset();
             _startupWalkReported = _startupSegment = false;
             _openSurfaceFailed = false;
@@ -616,6 +618,7 @@ namespace TerraBlind
 
         public static void Stop()
         {
+            BotState.Flight.Reset();
             BotState.RefreshLeader = null;
             if (Active && LastStop is ("repeated_action_failure" or "local_escape_search_budget" or "local_cycle_no_stable_start"
                 or "stuck" or "walled_in" or "hazard_route_blocked" or "pressure_plate_guard" or "route_field_error")
@@ -650,6 +653,7 @@ namespace TerraBlind
 
         internal static void InterruptForRecovery()
         {
+            BotState.Flight.Reset();
             NavigationGrapple.ResetClimb();
             NavigationGrapple.ResetCorridor();
             NavigationGrapple.Stop();
@@ -1039,6 +1043,16 @@ namespace TerraBlind
                         return;
                     }
                 }
+            }
+
+            if (!VanillaNavBridge.Enabled && _mode != Mode.Mine && !_braking && !_failureRecoveryPending
+                && !_cycleEscapePending && !TrapEscape.Busy && !LegacyNativePrediction.HoldingAnchor
+                && !StateSpacePlanner.ExecRunning && !NavigationGrapple.Active && !StuckSentinel.Nudging
+                && BotState.Flight.Tick(p, _goalWx, _goalWy, HazardSnapshot, routeField))
+            {
+                LegacyMovementLookahead.Reset();
+                _haveLast = false;
+                return;
             }
 
             if (LegacyMovementLookahead.DirectClimbPending)

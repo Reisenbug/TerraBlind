@@ -6133,7 +6133,8 @@ public sealed class ControlTrial : ModSystem
 
     async Task CheckHostedPanel()
     {
-        if (Environment.GetEnvironmentVariable("TB_GRAPPLE_RETARGET") == "1")
+        var flight = Environment.GetEnvironmentVariable("TB_WING_ROUTE");
+        if (flight != null || Environment.GetEnvironmentVariable("TB_GRAPPLE_RETARGET") == "1")
         {
             const System.Reflection.BindingFlags hidden = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
             var actor = typeof(HostedBot).GetMethod("RunAsActor", hidden, null, new[] { typeof(Player), typeof(Action) }, null)
@@ -6149,6 +6150,57 @@ public sealed class ControlTrial : ModSystem
                 settings.GetProperty("Mode").SetValue(profile, 0);
                 return player;
             });
+            if (flight != null)
+            {
+                var site = await OnMain(() =>
+                {
+                    int Floor(int x) => Enumerable.Range(70, (int)Main.worldSurface - 70).FirstOrDefault(y => WorldGen.SolidTile(x, y));
+                    bool Clear(int x, int y) => y > 100 && WorldGen.SolidTile(x + 1, y)
+                        && !Collision.SolidCollision(new Vector2(x * 16, (y - 4) * 16), 32, 64)
+                        && !Collision.WetCollision(new Vector2(x * 16, (y - 4) * 16), 32, 64);
+                    var cliff = (from x in Enumerable.Range(350, Main.maxTilesX - 760)
+                                 let y = Floor(x) where Clear(x, y)
+                                 from gx in Enumerable.Range(x + 15, 20)
+                                 let gy = Floor(gx) where y - gy >= 12 && y - gy <= 22 && Clear(gx, gy)
+                                 select (x,y,gx,gy)).First();
+                    if (flight == "long")
+                    {
+                        cliff.gx = Enumerable.Range(cliff.gx + 35, 25).First(x => Clear(x, Floor(x)));
+                        cliff.gy = Floor(cliff.gx);
+                    }
+                    runner.Bottom = new Vector2(cliff.x * 16 + 16, cliff.y * 16);
+                    runner.velocity = Vector2.Zero;
+                    runner.fallStart = cliff.y;
+                    runner.AddBuff(BuffID.Shine, 36000, quiet: true);
+                    if (flight != "none") runner.armor[3] = new Item(ItemID.FairyWings);
+                    if (flight is "both" or "long") runner.miscEquips[4] = new Item(ItemID.EmeraldHook);
+                    return cliff;
+                });
+                await DelayFrames(6);
+                await OnMain(() =>
+                {
+                    Console.WriteLine($"FLIGHT_START {site} wings={runner.wingsLogic} time={runner.wingTime} pos={runner.Bottom}");
+                    actor(runner, () => RecedingNav.Start(site.gx, site.gy - 1, RecedingNav.Mode.Reach));
+                    return true;
+                });
+                int begin = frames;
+                float min = runner.wingTime;
+                string stop = null;
+                while (frames - begin < 600 && stop == null)
+                {
+                    await OnMain(() =>
+                    {
+                        actor(runner, () => { if (!RecedingNav.Active) stop = RecedingNav.LastStop; });
+                        min = Math.Min(min, runner.wingTime);
+                        Console.WriteLine($"FLIGHT tick={frames-begin} pos={runner.Bottom} v={runner.velocity} time={runner.wingTime} jump={runner.jump} keys={runner.controlJump}");
+                        return true;
+                    });
+                    await DelayFrames(1);
+                }
+                Console.WriteLine($"FLIGHT_RESULT mode={flight} ticks={frames-begin} used={runner.wingTimeMax-min} stop={stop} pos={runner.Bottom}");
+                Check(stop == "done" && (flight == "none" || min < runner.wingTimeMax), "flight route incomplete");
+                return;
+            }
             int changes = 0, lost = 0;
             int start = await OnMain(() =>
             {
