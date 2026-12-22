@@ -629,7 +629,7 @@ namespace TerraBlind
 			{
 				if (!feedbackNavigation && !frameProgram) FeedbackControl.Apply(Player);
 				bool bossOwnsUse = false;
-				if (bossAttack || frameProgram && Dodge.Enabled && Combat.Enabled
+				if (bossAttack || (frameProgram || feedbackNavigation) && Dodge.Enabled && Combat.Enabled
 					&& !PvpDuel.Active && !PlayerCombat.Active && AgentPermissions.CanAttack(delegated: true)
 					&& Combat.BossOnField())
 					bossOwnsUse = Combat.Tick(bossFight: true);

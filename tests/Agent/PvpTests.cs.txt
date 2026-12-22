@@ -327,6 +327,7 @@ static class PvpTests
         var right = new DodgeOption(new DodgeIntent(DodgeDirection.Right, Magnitude.Small, Magnitude.None, false), null);
         var up = new DodgeOption(new DodgeIntent(DodgeDirection.Up, Magnitude.None, Magnitude.Small, false), null);
         Check(DecisionFacts.Describe(new DodgeOption(DodgeIntent.Idle, null), actions).Contains("projectile in 18 ticks")
+            && DecisionFacts.Describe(right, actions).Contains($"~{crossing.Damage} damage before immunity")
             && DecisionFacts.Describe(right, actions).Contains("projectile in 9 ticks")
             && DecisionFacts.Describe(up, actions).Contains("no predicted contact in 36 ticks"),
             "move criteria did not distinguish holding, moving into the shot, and jumping clear");

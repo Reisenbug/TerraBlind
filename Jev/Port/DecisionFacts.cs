@@ -171,16 +171,16 @@ public static class DecisionFacts
         {
             int ticks = trajectory == null ? FramesUntilContact(entity, projectedPlayer, DodgeForecastTicks)
                 : TraceContact(entity, snapshot.Player, trajectory, earliest);
-            if (ticks < 0 || ticks >= earliest) return;
+            if (ticks < 0 || ticks >= earliest || entity.Damage <= 0) return;
             earliest = ticks;
-            first = kind;
+            first = $"{kind} in {ticks} ticks (~{entity.Damage} damage before immunity)";
         }
         foreach (var entity in snapshot.Projectiles) Check(entity, "projectile");
         foreach (var entity in snapshot.Bosses) Check(entity, "enemy body");
         foreach (var entity in snapshot.Parts) Check(entity, "enemy body");
         if (contactThreats != null)
             foreach (var (entity, _) in contactThreats) Check(entity, entity.Name + " contact");
-        return earliest <= DodgeForecastTicks ? $"Projected contact: {first} in {earliest} ticks."
+        return earliest <= DodgeForecastTicks ? $"Projected contact: {first}."
             : $"{(trajectory == null ? "Linear estimate" : "Simulated movement")}: no predicted contact in {DodgeForecastTicks} ticks.";
     }
 

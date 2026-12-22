@@ -226,6 +226,21 @@ namespace TerraBlind
 				_snapshot = _sensor.Capture(p, (ulong)(_requestSequence + 1), ToIntent(_completedAction), _completedDurationMs);
 				if (_snapshot == null) return false;
 				var contactThreats = Port.GameSensor.NearbyContactThreats(p, _snapshot);
+				Port.CombatEntity BodyHit(Port.CombatEntity e) => e with { Damage = FightCoordinator.EstimateIncomingDamage(p, e.Damage) };
+				_snapshot = _snapshot with
+				{
+					Bosses = _snapshot.Bosses.Select(BodyHit).ToArray(),
+					Parts = _snapshot.Parts.Select(BodyHit).ToArray(),
+					Projectiles = _snapshot.Projectiles.Select(e =>
+					{
+						var shot = Main.projectile[e.Id];
+						float scale = shot.reflected || ProjectileID.Sets.PlayerHurtDamageIgnoresDifficultyScaling[shot.type]
+							? 1f : Main.GameModeInfo.EnemyDamageMultiplier;
+						return e with { Damage = FightCoordinator.EstimateIncomingDamage(p, e.Damage * 2f * scale, shot.ArmorPenetration) };
+					}).ToArray()
+				};
+				for (int i = 0; i < contactThreats.Length; i++)
+					contactThreats[i].Entity = BodyHit(contactThreats[i].Entity);
 				string facts = Facts(p, boss, contactThreats, movementOwner);
 				string criteria = ActionCriteria(p, contactThreats);
 				var request = new RequestContext
@@ -315,7 +330,7 @@ namespace TerraBlind
 				&& TryDryFiringStep(p, boss, out action);
 			var state = BotState;
 			bool canBridge = !fresh && !manualInput && !localEscape && !reposition && !RandomBrain
-				&& _snapshot != null && LatencyMs > 0 && !RecedingNav.Active && !AgentTools.ControlSession.PrimaryActive;
+				&& _snapshot != null && !RecedingNav.Active && !AgentTools.ControlSession.PrimaryActive;
 			if (!canBridge)
 			{
 				state._nextWaitingCheck = 0;
@@ -323,8 +338,9 @@ namespace TerraBlind
 			}
 			else if (Main.GameUpdateCount >= state._nextWaitingCheck)
 			{
-				state._nextWaitingCheck = Main.GameUpdateCount + (ulong)Math.Max(1, DecisionTicks(LatencyMs) / 2);
-				state._waitingAction = SelectDodgeUntilReply(p, Action, LatencyMs, waiting: true);
+				int horizon = LatencyMs > 0 ? DecisionTicks(LatencyMs) : Port.DecisionFacts.DodgeForecastTicks;
+				state._nextWaitingCheck = Main.GameUpdateCount + (ulong)Math.Max(1, horizon / 2);
+				state._waitingAction = ChooseDodge(p, LatencyMs > 0 ? Action : DodgeAction.Idle, horizon, waiting: true);
 			}
 			bool bridging = state._waitingAction is { };
 			if (bridging) action = state._waitingAction.Value;
@@ -439,7 +455,18 @@ namespace TerraBlind
 					? Port.DecisionFacts.FramesUntilContact(boss.Center - p.Center, boss.velocity - p.velocity,
 						(boss.Size + p.Size) * .5f, lookahead)
 					: -1;
-				bool newContact = contact >= 0 && !state._bossContactInWindow;
+				if (!p.immune)
+				{
+					foreach (var shot in Main.ActiveProjectiles)
+					{
+						if (!shot.hostile || shot.damage <= 0) continue;
+						int eta = Port.DecisionFacts.FramesUntilContact(shot.Center - p.Center,
+							shot.velocity * (shot.extraUpdates + 1) - p.velocity, (shot.Size + p.Size) * .5f, lookahead);
+						if (eta >= 0 && (contact < 0 || eta < contact)) contact = eta;
+					}
+				}
+				bool newContact = contact >= 0 && (!state._bossContactInWindow
+					|| Main.GameUpdateCount + (ulong)contact < state._nextDodgeCheck);
 				state._bossContactInWindow = contact >= 0;
 				bool newReply = state._checkedDodgeSequence != _appliedSequence;
 				bool landed = state._recheckOnLanding && p.velocity.Y == 0f && p.releaseJump;
@@ -777,6 +804,10 @@ namespace TerraBlind
 			var options = new Dictionary<string, DodgeAction>();
 			var sb = new StringBuilder();
 			var trajectory = new Vector2[Port.DecisionFacts.DodgeForecastTicks];
+			var weapon = p.HeldItem;
+			var target = _snapshot == null ? null : Main.npc[_snapshot.Boss.Id];
+			int hit = target == null || target.dontTakeDamage || weapon.damage <= 0 ? 0 :
+				CombatLoadout.EstimateDamage(p, weapon, target).PerHit;
 			if (_snapshot != null)
 				foreach (var option in BossMoves(p, _snapshot))
 				{
@@ -790,6 +821,8 @@ namespace TerraBlind
 					if (forecast.Known)
 					{
 						var end = p.Hitbox;
+						if (hit > 0)
+							description += FiringWindow(p, weapon, _snapshot, trajectory, hit);
 						end.Location = (trajectory[^1] - p.Size * .5f).ToPoint();
 						var room = Port.GameSensor.ScanSolids(end);
 						description += $" At projected end, clear tiles left/right/above: {room.Left/16:0.#}/{room.Right/16:0.#}/{room.Up/16:0.#}.";
@@ -797,13 +830,13 @@ namespace TerraBlind
 						if (dx != 0 && (dx < 0 ? room.Left : room.Right) < 1) description += " Ends against a wall.";
 					}
 					if (forecast.Known && Vec(action.Direction).Y < 0 && p.velocity.Y > 0f)
-						description += " No jump impulse is available while falling; the simulation shows motion before another jump can start.";
+						description += trajectory.Any(point => point.Y < p.Center.Y)
+							? " This input is projected to reverse the fall and regain altitude."
+							: " No projected recovery above the current height within this interval.";
 					if ((forecast.Known ? forecast.Entry : ForecastLiquidEntry(p, action)) is { } entry)
 						description += action.Direction == Dir.Stay
 							? $" With no movement input, current momentum enters {entry.Liquid} after about {entry.Ticks} ticks."
-							: Vec(action.Direction).Y < 0 && p.velocity.Y != 0f
-								? $" Without another jump impulse, this input enters {entry.Liquid} after about {entry.Ticks} ticks."
-								: $" Continuing this input enters {entry.Liquid} after about {entry.Ticks} ticks.";
+							: $" Continuing this input enters {entry.Liquid} after about {entry.Ticks} ticks.";
 					if (AttackState == "no firing solution" && action.Horizontal == Size.Small && action.Vertical == Size.None
 						&& Port.GameSensor.DryFiringStep(p, _snapshot.Boss.Center, Vec(action.Direction).X) is int tiles)
 						description += $" Dry continuous footing reaches a clear line to the boss's current position after {tiles} tiles.";
@@ -812,6 +845,23 @@ namespace TerraBlind
 				}
 			_availableActions = options;
 			return sb.ToString();
+		}
+
+		static string FiringWindow(Player player, Item weapon, Port.CombatSnapshot snapshot, Vector2[] path, int hit)
+		{
+			var boss = snapshot.Boss;
+			int opportunities = 0, samples = 0;
+			for (int tick = path.Length / 3; tick <= path.Length; tick += path.Length / 3)
+			{
+				if (tick < player.itemTime) continue;
+				samples++;
+				Vector2 origin = path[tick - 1] + (player.MountedCenter - player.Center);
+				Vector2 center = boss.Center + boss.Velocity * tick;
+				Vector2 aim = Vector2.Clamp(origin, center - boss.Size * .5f, center + boss.Size * .5f);
+				if (snapshot.ShotSpeed > 0 && !Port.Intercept.TrySolve(origin, center, boss.Velocity, snapshot.ShotSpeed, out aim)) continue;
+				if (FightCoordinator.CanHitTargetFrom(player, weapon, origin, aim)) opportunities++;
+			}
+			return samples == 0 ? "" : $" Attack line at {opportunities}/{samples} sampled times (~{hit} per ordinary hit, linear aim).";
 		}
 
 		internal static (string Liquid, int Ticks)? ForecastLiquidEntry(Player player, DodgeAction action)
@@ -856,8 +906,11 @@ namespace TerraBlind
 			{
 				if (Vec(action.Direction).X != 0 && selected.Known && selected.Entry == null && !selected.ContactTick.HasValue
 					&& snapshot.AvailableActions.Any(option => FromIntent(option.Intent, option.HookTarget) == action)) return action;
-				action = DodgeAction.Idle;
-				selected = ForecastDodge(player, action, horizon, threats, followLanding: true);
+				if (action != DodgeAction.Idle)
+				{
+					action = DodgeAction.Idle;
+					selected = ForecastDodge(player, action, horizon, threats, followLanding: true);
+				}
 			}
 			if (!selected.Known || selected.Entry == null && !selected.ContactTick.HasValue) return null;
 			if (selected.ContactTick.HasValue) horizon = Math.Max(horizon, Port.DecisionFacts.DodgeForecastTicks);
@@ -888,6 +941,44 @@ namespace TerraBlind
 
 		static int DecisionTicks(int latencyMs) => Math.Clamp((int)Math.Ceiling(latencyMs * .06), 0, (int)(IntentTtlMs * 60 / 1000));
 
+		[System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Method, Name = "MemberwiseClone")]
+		static extern object CopyForFlight(object source);
+
+		static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Player, FlightPreview> flightPreviews = new();
+
+		sealed class FlightPreview
+		{
+			ulong frame;
+			Player copy;
+
+			public Player Reset(Player player)
+			{
+				if (copy == null || frame != Main.GameUpdateCount)
+				{
+					copy = (Player)CopyForFlight(player);
+					frame = Main.GameUpdateCount;
+				}
+				copy.wingTime = player.wingTime;
+				copy.controlJump = copy.controlUp = true;
+				copy.controlDown = false;
+				return copy;
+			}
+		}
+
+		static int ExtraJumpHold(Player player)
+		{
+			if (player.blockExtraJumps) return 0;
+			foreach (var jump in Terraria.ModLoader.ExtraJumpLoader.OrderedJumps)
+			{
+				if (!player.GetJumpState(jump).Available || !jump.CanStart(player)
+					|| !Terraria.ModLoader.PlayerLoader.CanStartExtraJump(jump, player)) continue;
+				float duration = jump.GetDurationMultiplier(player);
+				Terraria.ModLoader.PlayerLoader.ModifyExtraJumpDurationMultiplier(jump, player, ref duration);
+				return (int)(Player.jumpHeight * duration) + 1;
+			}
+			return 0;
+		}
+
 		static (bool Known, (string Liquid, int Ticks)? Entry, int? ContactTick) ForecastDodge(
 			Player player, DodgeAction action, int horizon, List<Port.CombatEntity> threats, Vector2[] trajectory = null,
 			bool followLanding = false)
@@ -899,8 +990,8 @@ namespace TerraBlind
 				|| player.ignoreWater || player.gravDir != 1f
 				|| player.mount.Active || player.grapCount != 0
 				|| player.width != PhysicsSimulator.PlayerW || player.height != PhysicsSimulator.PlayerH) return default;
-			if ((trajectory != null || threats != null) && (vertical < 0 && (player.wingTime > 0f || player.AnyExtraJumpUsable())
-				|| player.wet && (player.accFlipper || player.merman) || player.honeyWet && vertical >= 0)) return default;
+			if ((trajectory != null || threats != null) && (player.wet && (player.accFlipper || player.merman)
+				|| player.honeyWet && vertical >= 0)) return default;
 			bool up = Collision.up, down = Collision.down, stair = Collision.stair, stairFall = Collision.stairFall;
 			bool honey = Collision.honey, shimmer = Collision.shimmer;
 			try
@@ -924,6 +1015,11 @@ namespace TerraBlind
 					state.JumpHStart = PhysicsSimulator.JumpHeightAt(state, physics);
 				}
 				var input = new PhysicsSimulator.ControlInput { Left = direction < 0, Right = direction > 0, Jump = startJump || continueJump };
+				int extraHold = vertical < 0 && player.velocity.Y != 0f ? ExtraJumpHold(player) : 0;
+				int extraStart = extraHold > 0 ? (player.releaseJump ? 1 : 2) : 0;
+				if (extraStart == 2) input.Jump = false;
+				var wings = vertical < 0 && player.wingsLogic > 0 && player.wingTime > 0f
+					? flightPreviews.GetOrCreateValue(player).Reset(player) : null;
 				var policy = AgentTools.Control;
 				bool confinedDrop = vertical > 0 && policy.HasSpatial(ControlBehavior.Dodge);
 				input.Down = vertical > 0;
@@ -935,7 +1031,28 @@ namespace TerraBlind
 				{
 					if (tick > horizon && (initiallyWet || state.Grounded || state.Vy <= 0f)) break;
 					var previous = state;
+					if (tick == extraStart && !state.Grounded)
+					{
+						input.Jump = true;
+						state.JumpFramesLeft = state.JumpHStart = extraHold;
+					}
+					if (wings != null && wings.wingTime > 0f && state.JumpFramesLeft == 0 && state.Vy != 0f && tick >= extraStart)
+					{
+						wings.position = new Vector2(state.Px, state.Py);
+						wings.velocity = new Vector2(state.Vx, state.Vy);
+						wings.controlLeft = input.Left;
+						wings.controlRight = input.Right;
+						wings.jump = 0;
+						wings.WingMovement();
+						state.Vy = wings.velocity.Y;
+					}
 					if (tick == dashStart) state.Vx = direction * BotState.Dash.Speed(player);
+					if (tick <= dashStart)
+					{
+						bool press = tick == dashStart || tick == 2;
+						input.Left = press && direction < 0;
+						input.Right = press && direction > 0;
+					}
 					state = PhysicsSimulator.Step(state, input, physics);
 					var position = new Vector2(state.Px, state.Py);
 					if (action.Dash && !policy.BoundsAllowed(ControlBehavior.Dodge, position.X / 16f, position.Y / 16f,
