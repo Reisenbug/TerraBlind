@@ -110,6 +110,15 @@ static class TaskPlanTests
 
     static void VerifyChatContinuation()
     {
+        Check(NativeAgent.ResolveReaction("request", "agent", "continue_follow") == "agent"
+            && NativeAgent.ResolveReaction("question", "continue_follow", "continue_follow") == "agent"
+            && NativeAgent.ResolveReaction("advice", "stop", "other") == "agent"
+            && NativeAgent.ResolveReaction("request", "continue_follow", "continue_follow") == "continue_follow"
+            && NativeAgent.ResolveReaction("request", "stop", "continue_follow") == "stop",
+            "ongoing follow must not consume a question or override explicit requests");
+        Check(NativeAgent.ChatLookup("find_biome") && NativeAgent.ChatLookup("recipe")
+            && !NativeAgent.ChatLookup("follow_teammate") && !NativeAgent.ChatLookup("script_program")
+            && !NativeAgent.ChatLookup("give_to_sender"), "chat may look up facts without taking control");
         Check(NativeAgent.TaskEffectAllows("teleport_to_player", "keep")
             && NativeAgent.TaskEffectAllows("heal_while_working", "keep")
             && !NativeAgent.TaskEffectAllows("replace_with_approach_player", "keep")

@@ -236,7 +236,7 @@ public partial class NativeAgent
             return;
         }
         var recent = settings.Recent.LastOrDefault();
-        bool busy = _instance.instructionDecisions.ContainsKey(bot) || modelPhase != null || _answer != null
+        bool busy = replying || _instance.instructionDecisions.ContainsKey(bot) || modelPhase != null || _answer != null
             || _pending != null || Combat.AimTarget != null || FightCoordinator.OwnsUseInput;
         if (aside != null)
         {
@@ -286,22 +286,49 @@ public partial class NativeAgent
         };
     }
 
-    async Task ReplyDuringPlay(Player bot, string text)
+    readonly JsonArray pendingChat = new();
+    bool replying;
+
+    Task ReplyDuringPlay(Player bot, string text)
     {
+        pendingChat.Add(text);
+        return replying ? Task.CompletedTask : AnswerChat(bot);
+    }
+
+    async Task AnswerChat(Player bot)
+    {
+        replying = true;
         var settings = BotSettings.For(bot);
+        var human = AgentTools.FollowTarget();
         var input = JsonSerializer.Serialize(new
         {
-            message = text, activity = hostedIntent, hp = bot.statLife,
+            messages = pendingChat, activity = hostedIntent, hp = bot.statLife,
+            humanTile = new { x = human?.X, y = human?.Y },
+            botTile = new { x = (int)(bot.Center.X / 16), y = (int)(bot.Center.Y / 16) },
             recent = settings.Recent.TakeLast(6).Select(t => new { t.Sent, t.Text })
         }, AgentTools.ModelJson);
-        var token = _cancel?.Token ?? CancellationToken.None;
+        pendingChat.Clear();
+        var token = chatLifetime.Token;
         var answer = await Speak(bot, settings, input, "You are a Terraria teammate. Persona: " + settings.EffectivePersona
-            + "\nReply briefly in the speaker's language while continuing play. Acknowledge advice naturally. No tools, no invented results. Return JSON with one string field say.", token, false);
+            + "\nAnswer all messages in order, briefly in the speaker's language, while continuing play. Acknowledge advice naturally. "
+            + "Skip tools for small talk. Verify questions about this world, gear, supplies or recipes with the corresponding read-only tools. "
+            + "For directions use find_biome and report relative to the human when known. Never guess from world generation rules. "
+            + "Say what you could not verify. Do not claim to perform actions. Return JSON with one string field say.", token, false);
         MainQueue.Enqueue(() =>
         {
-            if (token.IsCancellationRequested || HostedBot.GetPlayer(bot.whoAmI) != bot || _instance?.Session(bot) != this) return;
-            HostedBot.RunAsActor(bot, () => AgentChat.Say(string.IsNullOrWhiteSpace(answer)
-                ? InstructionText("Message received. Reply unavailable.", "收到消息了，暂时无法回复。") : answer));
+            replying = false;
+            if (HostedBot.GetPlayer(bot.whoAmI) != bot || _instance?.Session(bot) != this)
+            {
+                pendingChat.Clear();
+                return;
+            }
+            HostedBot.RunAsActor(bot, () =>
+            {
+                if (!token.IsCancellationRequested)
+                    AgentChat.Say(string.IsNullOrWhiteSpace(answer)
+                        ? InstructionText("Message received. Reply unavailable.", "收到消息了，暂时无法回复。") : answer);
+                if (pendingChat.Count > 0) _ = AnswerChat(bot);
+            });
         });
     }
 
@@ -324,16 +351,25 @@ public partial class NativeAgent
                     try { line = JsonNode.Parse(text)?["say"]?.GetValue<string>()?.Trim(); }
                     catch (JsonException) { }
                 }
-                static Task<string> NoTools(string name, JsonObject args, CancellationToken ct) =>
-                    Task.FromResult("{\"error\":\"read_only\"}");
+                using var actor = new HostedAgentContext(bot);
+                var tools = new JsonArray();
+                if (!proactive)
+                    foreach (var schema in _schemas)
+                        if (ChatLookup(schema["function"]?["name"]?.ToString())) tools.Add(schema.DeepClone());
+                Task<string> Lookup(string name, JsonObject args, CancellationToken ct)
+                {
+                    if (proactive || !ChatLookup(name)) return Task.FromResult("{\"error\":\"read_only\"}");
+                    ValidateTool(name, args);
+                    return AgentTools.Execute(name, args, ct);
+                }
                 if (codex)
                 {
                     using var worker = new CodexAgent();
-                    await worker.RunAsync(input, path, cwd, model, system, new JsonArray(), NoTools, Receive, deadline.Token);
+                    await worker.RunAsync(input, path, cwd, model, system, tools, Lookup, Receive, deadline.Token);
                 }
                 else if (api.Issue == AgentApiIssue.None)
                     await new AgentConversation(_http).RunAsync(input, api.Url, api.Key, api.Model, system,
-                        new JsonArray(), NoTools, Receive, deadline.Token);
+                        tools, Lookup, Receive, deadline.Token);
                 return line;
             }
             catch (OperationCanceledException) { return null; }

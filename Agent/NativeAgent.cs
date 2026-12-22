@@ -32,6 +32,7 @@ public partial class NativeAgent : ModSystem
     sealed record InstructionAction(string Name, string Description, string Receipt, Func<JsonObject> Apply,
         bool CanPlanNext = false, bool KeepPlanning = false, bool CanOverlay = false);
     readonly ConcurrentDictionary<Player, NativeAgent> hostedSessions = new();
+    readonly CancellationTokenSource chatLifetime = new();
     internal sealed record Offer(int Slot, int Type, int Prefix, int Stack, string Label, Item Source, bool EqualShare = false);
     sealed record Delivery(Player Recipient, Offer Gift, int Quantity, string Follow);
     const string HandoffTiming = "An order to deliver as soon as the bot catches up counts as a current request. Delivery requires proximity and line of sight. Exclude other conditions, postponements, hypothetical or cancelled transfers.";
@@ -69,6 +70,7 @@ public partial class NativeAgent : ModSystem
         public int Quantity;
         public string Permission, MessageKind, TaskEffect;
         public long? DecisionMs;
+        public bool Urgent;
         public Action Ready;
 
         public InstructionRace(bool parallel, string bufferedFollowup)
@@ -437,6 +439,7 @@ public partial class NativeAgent : ModSystem
         HostedBot.RunAsActor(player, () =>
         {
             if (!HostedBot.Remove(player, dropItems)) return;
+            session?.chatLifetime.Cancel();
             session?.Cancel(releaseInputs: false);
             session?.CloseCodex();
             self.hostedSessions.TryRemove(player, out _);
@@ -698,6 +701,21 @@ public partial class NativeAgent : ModSystem
 
     internal static string DecisionReceipt(string message, long? elapsed = null)
         => elapsed.HasValue ? $"Decision · {elapsed} ms · {message}" : $"Decision · {message}";
+
+    internal static bool ConversationOnly(string kind) => kind is "chat" or "advice" or "question";
+
+    internal static string ResolveReaction(string kind, string reaction, string continuity)
+    {
+        if (ConversationOnly(kind)) return "agent";
+        static bool Supplies(string action) => action is "give_to_sender" or "update_collection" or "keep_supplies";
+        if (continuity is null or "other") return reaction;
+        if (reaction == "agent" && continuity != "continue_follow" || Supplies(reaction) && Supplies(continuity))
+            return continuity;
+        return reaction;
+    }
+
+    internal static bool ChatLookup(string name) => name is "find_biome" or "get_state" or "equipment_list"
+        or "item_info" or "recipe";
 
     internal static bool TaskEffectAllows(string choice, string effect)
     {
@@ -1358,7 +1376,8 @@ public partial class NativeAgent : ModSystem
                         ["advice"] = "Situational advice or warning only. Remember it and continue play.",
                         ["chat"] = "Social conversation only. No tools, action, change of plans or factual lookup needed.",
                         ["project"] = "A finite multi-step job with a verifiable result that needs continued play. Exclude open-ended following, advice, questions and single actions.",
-                        ["request"] = "An instruction, correction, answer, game question, or unclear intent."
+                        ["question"] = "Information only, including world directions, equipment, supplies and recipes. No request to act or change plans.",
+                        ["request"] = "An instruction (including one phrased as a question), correction, answer, or unclear intent."
                     }
                 };
                 questions["travel_permission"] = new JsonObject
@@ -1380,7 +1399,7 @@ public partial class NativeAgent : ModSystem
                 if (compatible.Count > 1) questions["continuity"] = new JsonObject
                 {
                     ["type"] = "choice",
-                    ["instructions"] = "What cooperative action does the sender request now? Choose other for competitive challenges or combat. Resolve references to previous work using paused_instruction. When paused, a request to continue the same activity means resume even if the player does not repeat the task. Resolve who leads and who follows. If the human leads and asks the bot to stay with them, following applies even if already nearby. Exclude negations, hypotheticals and future plans. Do not infer a request from an invitation alone.",
+                    ["instructions"] = "What cooperative action does the sender request now? Choose other for information, chat, advice, competitive challenges or combat. An ongoing action is not itself a request. Resolve references to previous work using paused_instruction. When paused, a request to continue the same activity means resume even if the player does not repeat the task. Resolve who leads and who follows. If the human leads and asks the bot to stay with them, following applies even if already nearby. Exclude negations, hypotheticals and future plans. Do not infer a request from an invitation alone.",
                     ["criteria"] = compatible
                 };
             }
@@ -1438,15 +1457,11 @@ public partial class NativeAgent : ModSystem
             race.MessageKind = result["answers"]?["message_kind"]?["choice"]?.ToString();
             race.TaskEffect = result["answers"]?["task_effect"]?["choice"]?.ToString();
             choice = result["answers"]?["reaction"]?["choice"]?.ToString();
-            static bool Supplies(string action) => action is "give_to_sender" or "update_collection" or "keep_supplies";
-            if (result["answers"]?["continuity"]?["choice"]?.ToString() is { } compatibleChoice
-                && choice != compatibleChoice && (choice == "agent" || Supplies(choice) && Supplies(compatibleChoice))
-                && questions["continuity"]?["criteria"]?[compatibleChoice] != null && compatibleChoice != "other")
-            {
-                DiagLog.Write($"[agent-instruction-continuity] reaction={choice} choice={compatibleChoice}");
-                choice = compatibleChoice;
-            }
-            if (race.PriorDelivery != null)
+            var continuity = result["answers"]?["continuity"]?["choice"]?.ToString();
+            if (continuity != null && questions["continuity"]?["criteria"]?[continuity] == null) continuity = null;
+            choice = ResolveReaction(race.MessageKind, choice, continuity);
+            DiagLog.Write($"[agent-instruction-continuity] kind={race.MessageKind} continuity={continuity} choice={choice}");
+            if (!ConversationOnly(race.MessageKind) && race.PriorDelivery != null)
             {
                 var disposition = result["answers"]?["delivery"]?["choice"]?.ToString();
                 race.PreserveDelivery = disposition == "retain" && choice is not ("keep_supplies" or "give_to_sender");
@@ -1458,7 +1473,7 @@ public partial class NativeAgent : ModSystem
                 else if (choice == "give_to_sender") choice = "keep_supplies";
                 DiagLog.Write($"[teammate-handoff] disposition={disposition} preserve={race.PreserveDelivery}");
             }
-            else if (race.EarlierMessages is { Count: > 0 }
+            else if (!ConversationOnly(race.MessageKind) && race.EarlierMessages is { Count: > 0 }
                 && result["answers"]?["delivery"]?["choice"]?.ToString() is string edit
                 && edit is "revise" or "withdraw")
             {
@@ -1494,6 +1509,8 @@ public partial class NativeAgent : ModSystem
             if (canceled || host == null || !host.instructionDecisions.TryGetValue(player, out var races)
                 || !races.Contains(race)) return;
             long elapsed = clock.ElapsedMilliseconds;
+            race.Urgent = !ConversationOnly(race.MessageKind) && (race.SupersedesSupplyRequest
+                || choice == "pause" || race.TaskEffect is "stop" or "replace" && TaskEffectAllows(choice, race.TaskEffect));
             race.Ready = () =>
             {
                 if (Main.gameMenu || !Config.I.AgentEnabled || HostedBot.GetPlayer(player.whoAmI) != player)
@@ -1501,15 +1518,14 @@ public partial class NativeAgent : ModSystem
                     host.CancelInstructionRace(player);
                     return;
                 }
-                races.RemoveAt(races.Count - 1);
-                if (race.Permission is "walk" or "allow") walkOnly = race.Permission == "walk";
+                races.Remove(race);
+                if (race.MessageKind != "question" && (race.Permission is "walk" or "allow")) walkOnly = race.Permission == "walk";
                 if (race.MessageKind == "advice") teammateAdvice = text;
-                if (race.MessageKind is "chat" or "advice") choice = "agent";
                 if (race.MessageKind == "project" && choice != null && !choice.EndsWith("_then_agent", StringComparison.Ordinal)
                     && choice != "replace_work")
                     choice = choices.ContainsKey(choice + "_then_agent") ? choice + "_then_agent" : "agent";
                 if (!TaskEffectAllows(choice, race.TaskEffect)) choice = "agent";
-                if (!race.Parallel && (race.MessageKind is "chat" or "advice"))
+                if (!race.Parallel && ConversationOnly(race.MessageKind))
                 {
                     delivery ??= race.PriorDelivery;
                     HostedBot.RunAsActor(player, () => { _ = ReplyDuringPlay(player, text); });
@@ -1522,8 +1538,14 @@ public partial class NativeAgent : ModSystem
                 HostedBot.RunAsActor(player, () => ApplyInstructionChoice(player, text, choices, race, choice, elapsed));
                 if (race.MessageKind == "project" && _pending != null) _pendingRace ??= race;
             };
-            while (host.instructionDecisions.TryGetValue(player, out var active) && active[^1].Ready is { } apply)
-                apply();
+            while (host.instructionDecisions.TryGetValue(player, out var active) && active.Count > 0)
+            {
+                var latest = active[^1];
+                var next = latest.Urgent ? latest : active.FirstOrDefault(r =>
+                    r.Ready == null || !r.Parallel && ConversationOnly(r.MessageKind)) ?? latest;
+                if (next.Ready == null) break;
+                next.Ready();
+            }
         });
     }
 
@@ -3552,6 +3574,7 @@ public partial class NativeAgent : ModSystem
     {
         foreach (var entry in hostedSessions.ToArray())
         {
+            entry.Value.chatLifetime.Cancel();
             using var context = new HostedAgentContext(entry.Key);
             if (HostedBot.GetPlayer(entry.Key.whoAmI) == entry.Key)
                 HostedBot.RunAsActor(entry.Key, () =>
