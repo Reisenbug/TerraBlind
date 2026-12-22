@@ -6133,6 +6133,54 @@ public sealed class ControlTrial : ModSystem
 
     async Task CheckHostedPanel()
     {
+        if (Environment.GetEnvironmentVariable("TB_PVP_DAMAGE") == "1")
+        {
+            await OnMain(() =>
+            {
+                Check(HostedBot.Create(), "create PvP target");
+                var bot = HostedBot.Player;
+                var human = Main.LocalPlayer;
+                bot.hostile = human.hostile = true;
+                bot.team = human.team = 0;
+                int mode = Main.GameMode;
+                Console.WriteLine($"PVP_WORLD mode={mode} mods={string.Join(",", ModLoader.Mods.Select(m => m.Name))}");
+                foreach (var difficulty in new[] { 0, 1, 2 })
+                foreach (var victim in new[] { bot, human })
+                {
+                    Main.GameMode = difficulty;
+                    Player attacker = victim == bot ? human : bot;
+                    int id = Projectile.NewProjectile(new EntitySource_Misc("PvP test"), victim.Center, Vector2.UnitX,
+                        ProjectileID.FireArrow, 35, 0, attacker.whoAmI);
+                    var shot = Main.projectile[id];
+                    Main.myPlayer = attacker.whoAmI;
+                    try
+                    {
+                        foreach (var kind in new[] { "melee", "arrow", "pve", "collision" })
+                        {
+                            victim.statLife = victim.statLifeMax2 = 600;
+                            victim.immune = false;
+                            victim.immuneTime = 0;
+                            var source = kind == "melee" ? PlayerDeathReason.ByPlayerItem(attacker.whoAmI, new Item(ItemID.IronBroadsword))
+                                : PlayerDeathReason.ByProjectile(attacker.whoAmI, id);
+                            Player.HurtInfo hit = default;
+                            if (kind == "collision") shot.Damage();
+                            else victim.Hurt(source, 35, 1, out hit, pvp: kind != "pve", dodgeable: false);
+                            Console.WriteLine($"PVP_DAMAGE mode={difficulty} target={victim.whoAmI} kind={kind} shot={shot.damage} defense={victim.statDefense} source={hit.SourceDamage} final={hit.Damage} lost={600-victim.statLife}");
+                            Check(kind == "collision" ? 600 - victim.statLife is > 0 and < 50 :
+                                hit.SourceDamage == (kind == "pve" ? 35 * (difficulty + 1) : 35), $"damage {difficulty} {kind}");
+                        }
+                    }
+                    finally
+                    {
+                        Main.myPlayer = human.whoAmI;
+                        Main.GameMode = mode;
+                        shot.Kill();
+                    }
+                }
+                return true;
+            });
+            return;
+        }
         var flight = Environment.GetEnvironmentVariable("TB_WING_ROUTE");
         if (flight != null || Environment.GetEnvironmentVariable("TB_GRAPPLE_RETARGET") == "1")
         {

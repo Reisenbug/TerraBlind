@@ -121,6 +121,7 @@ public sealed class HostedBot : ModSystem
         On_Projectile.Update += UpdateProjectile;
         On_Projectile.Damage += RestoreProjectileActor;
         IL_Projectile.Damage += IncludeHostedProjectileTargets;
+        MonoModHooks.Modify(typeof(CombinedHooks).GetMethod(nameof(CombinedHooks.ModifyHitByProjectile)), SkipHostedPvpScaling);
         On_Dust.UpdateDust += UpdateViewedDust;
         On_SoundPlayer.Play += PlayActorSound;
         On_Main.Draw += DrawView;
@@ -508,6 +509,20 @@ public sealed class HostedBot : ModSystem
             finally { Main.hasFocus = focus; }
         }
         else original(player, slot);
+    }
+
+    delegate bool SkipScaling(bool reflected, Player victim, ref Player.HurtModifiers modifiers);
+
+    static void SkipHostedPvpScaling(ILContext il)
+    {
+        // Locally owned PvP shots reach tML's enemy difficulty scaling. Keep all preceding hit hooks.
+        var cursor = new ILCursor(il);
+        cursor.GotoNext(MoveType.After, i => i.MatchLdfld<Projectile>(nameof(Projectile.reflected)));
+        cursor.Emit(OpCodes.Ldarg_0);
+        cursor.Emit(OpCodes.Ldarg_2);
+        cursor.EmitDelegate<SkipScaling>((bool reflected, Player victim, ref Player.HurtModifiers modifiers) =>
+            reflected || modifiers.PvP && Main.netMode == NetmodeID.SinglePlayer &&
+            (Find(victim) != null || GetPlayer(modifiers.DamageSource.SourcePlayerIndex) != null));
     }
 
     static void ResolveHostedPvpHit(On_Player.orig_Hurt_HurtInfo_bool original, Player victim, Player.HurtInfo info, bool quiet)
