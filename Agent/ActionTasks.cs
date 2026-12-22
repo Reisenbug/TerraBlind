@@ -19,6 +19,7 @@ public sealed class ActionTasks
         public Entry ReplacedAction;
         public bool YieldWhenReplaced;
         public bool ParkedByReplacement;
+        public bool InputsReleased;
         public JsonObject ResumeArgs;
         public JsonNode Result;
         public int Attempt;
@@ -420,8 +421,9 @@ public sealed class ActionTasks
                         && script["input_effects"] is JsonValue flag && flag.TryGetValue<bool>(out bool effects) && !effects;
                     if (!observation)
                     {
-                        if (stopTool != null) await stopTool(entry.Tool, () => Owns(entry, attempt));
-                        else await stop(() => Owns(entry, attempt));
+                        bool OwnsInputs() => Owns(entry, attempt) && !entry.InputsReleased;
+                        if (stopTool != null) await stopTool(entry.Tool, OwnsInputs);
+                        else await stop(OwnsInputs);
                     }
                     if (!entry.Cancel.IsCancellationRequested) observed = await observe(entry.Cancel.Token);
                     string ending;
@@ -617,6 +619,9 @@ public sealed class ActionTasks
         lock (gate)
         {
             CancelQueued();
+            // AgentTools.Stop releases inputs synchronously. Late cleanup must not stop the next owner.
+            if (active != null) active.InputsReleased = true;
+            if (attack != null) attack.InputsReleased = true;
             if (active != null) { active.Requested = "cancelled"; active.Cancel.Cancel(); }
             if (attack != null) { attack.Requested = "cancelled"; attack.Cancel.Cancel(); }
             foreach (var entry in entries.Values.Where(entry => entry.Status == "paused").ToArray())

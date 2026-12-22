@@ -49,6 +49,16 @@ static class PvpTests
         Check(selected.Move == "retreat" && selected.WeaponMode == "ranged" && handler.Request["state"]["strategy"].ToString() == "保持距离", "strategy or weapon judgment missing");
         Check(handler.Request["state"]["plans"].AsObject().All(pair => pair.Value["move"].ToString() is "hold" or "retreat"),
             "blocked choices were offered to Jev");
+        scene["technique_question"] = new JsonObject { ["type"] = "choice", ["criteria"] = new JsonObject
+            { ["move0"] = "learned input", ["hold"] = "no input" } };
+        handler.Technique = "move0";
+        var learned = await PvpTactics.Choose(http, "fake-key", scene, default);
+        Check(learned.Technique == "move0" && handler.Request["questions"]["technique"] != null,
+            "learned technique was not passed through the joint decision");
+        handler.Technique = "missing";
+        Check((await PvpTactics.Choose(http, "fake-key", scene, default)).Technique == "hold", "invalid input became normal fire");
+        scene.Remove("technique_question");
+        handler.Technique = null;
         handler.Choice = "approach";
         try { await PvpTactics.Choose(http, "fake-key", scene, default); throw new Exception("unlisted move accepted"); }
         catch (InvalidOperationException) { }
@@ -355,6 +365,7 @@ static class PvpTests
 
     sealed class DecisionHandler : HttpMessageHandler
     {
+        public string Technique;
         public JsonObject Request;
         public string Choice = "retreat";
         public string Mode = "ranged";
@@ -371,7 +382,9 @@ static class PvpTests
             string selected = Request["state"]["plans"].AsObject().FirstOrDefault(pair => pair.Value["move"].ToString() == Choice
                 && pair.Value["weapon"].ToString() == mode).Key ?? "invalid";
             return new HttpResponseMessage(HttpStatusCode.OK)
-            { Content = new StringContent(new JsonObject { ["answers"] = new JsonObject { ["plan"] = new JsonObject { ["choice"] = selected } } }.ToJsonString()) };
+            { Content = new StringContent(new JsonObject { ["answers"] = new JsonObject {
+                ["plan"] = new JsonObject { ["choice"] = selected }, ["technique"] = new JsonObject { ["choice"] = Technique }
+            } }.ToJsonString()) };
         }
     }
 

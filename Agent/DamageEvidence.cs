@@ -22,6 +22,9 @@ public sealed class AgentProjectileEvidence : GlobalProjectile
     {
         consecutiveSamples = 0;
         flight = null;
+        if (source is EntitySource_ItemUse itemUse && itemUse.Player == Main.LocalPlayer &&
+            projectile.owner == itemUse.Player.whoAmI && PvpDuel.Active)
+            PvpDuel.ObserveItemShot(projectile.ModProjectile?.FullName ?? "Terraria/" + projectile.type);
         if (source is EntitySource_ItemUse use && projectile.friendly && projectile.damage > 0
             && projectile.owner == use.Player.whoAmI && projectile.velocity.LengthSquared() > 0)
         {

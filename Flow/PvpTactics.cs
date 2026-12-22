@@ -11,7 +11,7 @@ namespace TerraBlind;
 
 public static class PvpTactics
 {
-    public sealed record Decision(string Move, string WeaponMode, string Aim = "velocity", bool Fire = true, bool Cover = false);
+    public sealed record Decision(string Move, string WeaponMode, string Aim = "velocity", bool Fire = true, bool Cover = false, string Technique = null);
     public readonly record struct ShotSolution(Vector2 Point, float FlightFrames)
     {
         public Vector2 Impact { get; init; }
@@ -160,15 +160,20 @@ public static class PvpTactics
                 ["instructions"] = "Select a short-term Terraria PvP plan. Follow strategy and directive.instructions; player constraints take precedence. Use directive.instructions.loadout as the Agent's equipment-specific tactics when current weapon, terrain and movement facts support them. Pursue while shooting when possible. Check the verified short walk probes for positions where the direct line opens or closes. When hard cover blocks the opponent's straight shots, consider staying behind it and using an aim with through_tiles=true. Place the offered cover tile only when protecting against a plausible straight shot is useful. Compare flight time, incoming projectiles and health. Reposition when blocked. Opponents have no contact damage. A future reversal or dash remains uncertain. Aim is recalculated at execution."
             } }
         };
+        if (state.Remove("technique_question", out var technique))
+            body["questions"]["technique"] = technique;
         using var request = backend.Request(body.ToJsonString());
         using var response = await http.SendAsync(request, token);
         if (!response.IsSuccessStatusCode) throw new InvalidOperationException($"{backend.Provider} HTTP {(int)response.StatusCode}");
-        var normalized = backend.NormalizeResponse(await response.Content.ReadAsStringAsync(token), skipRefusalFor: "plan");
+        var normalized = backend.NormalizeResponse(await response.Content.ReadAsStringAsync(token), skipRefusalFor: "plan", optionalQuestion: "technique");
         if (normalized == null) return null;
         var result = JsonNode.Parse(normalized);
         string selected = result?["answers"]?["plan"]?["choice"]?.GetValue<string>();
         if (selected == null || !plans.ContainsKey(selected)) throw new InvalidOperationException("Jev 未返回有效联合方案。");
         DiagLog.Write($"[pvp-plan] selected={selected} candidates={chosen.Count}/{candidates.Count} confidence={result?["answers"]?["plan"]?["confidence"]}");
-        return chosen[int.Parse(selected.AsSpan(1))];
+        var decision = chosen[int.Parse(selected.AsSpan(1))];
+        if (technique == null) return decision;
+        var input = result?["answers"]?["technique"]?["choice"]?.GetValue<string>();
+        return decision with { Technique = input != null && technique["criteria"]?[input] != null ? input : "hold" };
     }
 }

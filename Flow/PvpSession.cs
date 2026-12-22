@@ -64,6 +64,7 @@ public static partial class PvpDuel
         if (!Active) return 0;
         if (ExternalAction) throw new InvalidOperationException("combat_action_busy");
         actionLease = ++actionCounter; actionSession = Session;
+        BotState.Skills.Reset();
         Movement.Release(Main.LocalPlayer); ClearControls(Main.LocalPlayer);
         lifetime.Cancel(); lifetime.Dispose(); lifetime = new CancellationTokenSource();
         if (pending != null) _ = pending.ContinueWith(task => { _ = task.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
@@ -86,7 +87,8 @@ public static partial class PvpDuel
         if (!Active) return;
         lifetime.Cancel(); lifetime.Dispose(); lifetime = new CancellationTokenSource();
         if (pending != null) _ = pending.ContinueWith(task => { _ = task.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
-        pending = null; fireIntent = false; Main.LocalPlayer.controlUseItem = false;
+        BotState.Skills.Reset();
+        pending = null; fireIntent = false; Main.LocalPlayer.controlUseItem = Main.LocalPlayer.controlUseTile = false;
         Event("inventory_changed", "Weapon references invalidated; resampling before the next attack.");
     }
 
@@ -262,7 +264,9 @@ public static partial class PvpDuel
         lifetime.Cancel(); lifetime.Dispose(); lifetime = new CancellationTokenSource();
         if (pending != null) _ = pending.ContinueWith(task => { _ = task.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
         pending = null;
-        if (!Directive.AllowsWeapon(Main.LocalPlayer.HeldItem.type)) Main.LocalPlayer.controlUseItem = false;
+        BotState.Skills.Reset();
+        if (!Directive.AllowsWeapon(Main.LocalPlayer.HeldItem.type))
+            Main.LocalPlayer.controlUseItem = Main.LocalPlayer.controlUseTile = false;
         Event("directive_updated", "revision=" + Directive.Revision);
         if (patch["instructions"] is JsonObject changes && changes.ContainsKey("loadout") && Directive.HasLoadoutAdvice)
             DiagLog.Write($"[pvp-loadout] session={Session} loadout_revision={loadoutRevision} directive_revision={Directive.Revision} " +

@@ -663,8 +663,16 @@ namespace TerraBlind
         public static int LastOverflow;
         public static int Craft(int item, int amount) => Handler?.Invoke(item, amount) ?? 0;
     }
-    public static class BossSkills
+    public sealed class BossSkills
     {
+        public record Choice;
+        public bool WeaponPending => false;
+        public string LastInput => null;
+        public void Reset() { }
+        public void Gear(Terraria.Player player, int target) { }
+        public void Select(Choice choice, int ticks) { }
+        public JsonObject Options(Terraria.Player player, Terraria.NPC boss, Dictionary<string, Choice> choices, ref string facts, Terraria.Player opponent) => null;
+        public bool Attack(Terraria.Player player, int id, out Microsoft.Xna.Framework.Vector2 target, Terraria.Player opponent) { target = default; return false; }
         public static (JsonArray Gear, JsonObject Trial, string SavePath) Loadout() => throw new NotSupportedException();
     }
     public static class ModInputSystem

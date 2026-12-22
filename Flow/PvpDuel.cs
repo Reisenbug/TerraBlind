@@ -21,6 +21,10 @@ public static partial class PvpDuel
     sealed class ActorState
     {
         public readonly Port.GameSensor Sensor = new();
+        public readonly BossSkills Skills = new();
+        public readonly Dictionary<string, BossSkills.Choice> Techniques = new();
+        public string LastInput;
+        public string LastProjectile;
         public Port.GameMovement Movement = NewMovement();
         public CancellationTokenSource lifetime;
         public Task<PvpTactics.Decision> pending;
@@ -169,7 +173,7 @@ public static partial class PvpDuel
             HostedBot.ReturnInputToHuman();
         mode = weapons.ContainsKey("ranged") ? "ranged" : "melee";
         self.selectedItem = weapons[mode];
-        aimKind = "velocity"; fireIntent = true; plannedType = self.HeldItem.type; plannedPrefix = self.HeldItem.prefix;
+        aimKind = "velocity"; fireIntent = string.IsNullOrWhiteSpace(instructions); plannedType = self.HeldItem.type; plannedPrefix = self.HeldItem.prefix;
         UntilStopped = untilStopped;
         frames = Math.Clamp(seconds, 1, 120) * 60; range = maxDistance * 16;
         strategy = instructions;
@@ -189,11 +193,15 @@ public static partial class PvpDuel
     static void ClearControls(Player self)
     {
         self.controlLeft = self.controlRight = self.controlUp = self.controlDown = false;
-        self.controlJump = self.controlHook = self.controlUseItem = false;
+        self.controlJump = self.controlHook = self.controlUseItem = self.controlUseTile = false;
     }
 
     public static void Stop(string outcome = "stopped")
     {
+        BotState.Skills.Reset();
+        BotState.Techniques.Clear();
+        BotState.LastInput = null;
+        BotState.LastProjectile = null;
         if (coverLease != 0) ItemUseCoordinator.Stop();
         coverLease = 0; activeCover = offeredCover = queuedCover = null;
         if (Active)
@@ -421,6 +429,7 @@ public static partial class PvpDuel
             queuedCover = null;
             if (!waitingForRespawn)
             {
+                BotState.Skills.Reset();
                 Movement.Release(self); ClearControls(self);
                 lifetime.Cancel(); lifetime.Dispose(); lifetime = new CancellationTokenSource();
                 if (pending != null) _ = pending.ContinueWith(task => { _ = task.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
@@ -513,7 +522,13 @@ public static partial class PvpDuel
                         fireIntent = result.Fire && requestItems.TryGetValue(result.WeaponMode, out var itemRef)
                             && weapons.TryGetValue(result.WeaponMode, out int currentSlot) && currentSlot == itemRef.Slot
                             && self.inventory[currentSlot].type == itemRef.Type && self.inventory[currentSlot].prefix == itemRef.Prefix;
-                        if (fireIntent)
+                        if (result.Technique == "hold") fireIntent = false;
+                        if (result.Technique != null && BotState.Techniques.TryGetValue(result.Technique, out var technique))
+                        {
+                            BotState.Skills.Select(technique, 60);
+                            if (BotState.Skills.WeaponPending) fireIntent = false;
+                        }
+                        if (fireIntent && !BotState.Skills.WeaponPending)
                         {
                             mode = result.WeaponMode; plannedType = self.inventory[weapons[mode]].type;
                             plannedPrefix = self.inventory[weapons[mode]].prefix;
@@ -607,6 +622,20 @@ public static partial class PvpDuel
                 ["moved_pixels"] = Vector2.Distance(self.Center, lastPosition), ["aim_clear"] = lastAimClear,
                 ["trajectory_observed"] = history.HasObservedShot
             };
+            var state = BotState;
+            state.Techniques.Clear();
+            string facts = "";
+            var question = state.Skills.Options(self, null, state.Techniques, ref facts, opponent: target);
+            if (facts.Length > 0) scene["skill_evidence"] = facts;
+            if (state.LastInput != null) scene["last_skill_input_not_proof_of_effect"] = state.LastInput;
+            if (state.LastProjectile != null) scene["last_observed_item_projectile"] = state.LastProjectile;
+            if (question != null || state.LastInput != null)
+            {
+                question ??= new JsonObject { ["type"] = "choice", ["criteria"] = new JsonObject { ["normal"] = "Follow the plan's attack choice." } };
+                question["criteria"]["hold"] = "Move without attacking.";
+                question["instructions"] = "Follow strategy and player instructions. Learned weapon input replaces ordinary fire. Respect one-shot requests using last_skill_input_not_proof_of_effect. Hold if the requested input is unavailable or already performed. Never infer charge or successful parry from a button press.";
+                scene["technique_question"] = question;
+            }
             offeredCover = FindCover(self, target, weapons);
             if (offeredCover is CoverCell cover)
                 scene["cover_option"] = new JsonObject { ["x"] = cover.X, ["y"] = cover.Y,
@@ -649,7 +678,31 @@ public static partial class PvpDuel
             self.selectedItem = slot;
             DiagLog.Write($"[pvp] weapon mode={mode} slot={slot} name={self.HeldItem.Name}");
         }
+        var state = BotState;
+        self.controlUseTile = false;
+        state.Skills.Gear(self, Target);
+        if (state.Skills.WeaponPending && self.selectedItem == slot)
+        {
+            self.controlUseItem = false;
+            if (state.Skills.Attack(self, Target, out _, Main.player[Target]))
+            {
+                if ((self.controlUseTile || self.controlUseItem) && state.LastInput != state.Skills.LastInput)
+                {
+                    state.LastInput = state.Skills.LastInput;
+                    state.LastProjectile = null;
+                    Event("skill_input", state.LastInput);
+                }
+                return;
+            }
+        }
         lastAimClear = self.selectedItem == slot && Attack(self, Main.player[Target]);
         if (self.selectedItem != slot) self.controlUseItem = false;
+    }
+
+    internal static void ObserveItemShot(string name)
+    {
+        if (!Active || BotState.LastInput == null || BotState.LastProjectile == name) return;
+        BotState.LastProjectile = name;
+        Event("item_projectile", name);
     }
 }

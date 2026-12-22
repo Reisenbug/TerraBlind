@@ -20,7 +20,7 @@ internal sealed class BossSkills
     internal static (JsonArray Gear, JsonObject Trial, string SavePath) Loadout() =>
         (Equipment(Main.LocalPlayer), ModInputSystem.LastTrial(Main.LocalPlayer), Main.SavePath);
 
-    internal record Choice(Move Move, int Mirror, int Target, int Version, bool Daily);
+    internal record Choice(Move Move, int Mirror, int Target, int Version, bool Daily, bool Pvp = false);
     internal bool WeaponPending => queued?.Move.Source == "weapon" || active != null;
     internal bool MovingAttack => (active ?? queued) is { Move.Source: "weapon" } c && Shift(c) != Vector2.Zero;
     static Task<(Move[] Moves, JsonObject Notes)> loading;
@@ -153,7 +153,7 @@ internal sealed class BossSkills
         AgentTools.Control.HasSpatial(ControlBehavior.Dodge) && Project(p, c).Restricted;
 
     internal JsonObject Options(Player p, NPC boss, Dictionary<string, Choice> choices, ref string facts,
-        bool daily = false, Vector2? destination = null)
+        bool daily = false, Vector2? destination = null, Player opponent = null)
     {
         if (version != ScriptLibrary.CombatVersion)
         {
@@ -192,7 +192,7 @@ internal sealed class BossSkills
             }
             if (m.Ballistics?["contacts"] is JsonArray { Count: > 0 } contacts)
                 facts += $"\n{Group(m).Item2} farthest observed hit (buffs and sight at impact only): {contacts.MaxBy(h => h["target_edge_tiles"].GetValue<double>()).ToJsonString()}";
-            if (m.Source == "weapon" && (daily ? !AgentPermissions.CanAttack(delegated: true) :
+            if (m.Source == "weapon" && (daily || opponent != null ? !AgentPermissions.CanAttack(delegated: true) :
                 !Combat.Enabled || !AgentPermissions.Attack)) continue;
             if (m.Key == "passive") { facts += $"\nEquipped passive ({m.Program}): {m.Effect}"; continue; }
             ulong now = Main.GameUpdateCount;
@@ -204,7 +204,7 @@ internal sealed class BossSkills
             if (active != null || tapping != null || queued != null) continue;
             for (int mirror = 1; mirror >= (m.AimX == 0 ? 1 : -1) && choices.Count < 63; mirror -= 2)
             {
-                var c = new Choice(m, mirror, boss?.whoAmI ?? -1, version, daily);
+                var c = new Choice(m, mirror, opponent?.whoAmI ?? boss?.whoAmI ?? -1, version, daily, opponent != null);
                 var (delta, stop, lavaAt, endsInLava, restricted) = Project(p, c);
                 if (restricted)
                 {
@@ -225,7 +225,7 @@ internal sealed class BossSkills
                         if (Collision.CheckAABBvLineCollision(npc.position, npc.Size, p.Center, end, p.width, ref distance))
                             crossed.Add($"{npc.whoAmI} {npc.FullName} (HP {npc.life})");
                     }
-                    var offset = end - (destination ?? boss.Center);
+                    var offset = end - (destination ?? opponent?.Center ?? boss.Center);
                     info += $" Aim px ({m.AimX*mirror:F0},{m.AimY:F0}). Projected displacement tiles ({delta.X/16:F1},{delta.Y/16:F1}), end relative to target tiles ({offset.X/16:F1},{offset.Y/16:F1}), positive right/down. Damageable enemies on path now: [{string.Join(", ", crossed)}], target={boss?.whoAmI} {boss?.FullName}.";
                     if (Shift(c) != Vector2.Zero)
                     {
@@ -237,6 +237,8 @@ internal sealed class BossSkills
                     if (stop != null) info += $" Projected {stop} after {delta.Length()/16:F1} of {Shift(c).Length()/16:F1} tiles. Targets before it may still be hit.";
                     if (lavaAt.HasValue) info += $" Lava after {lavaAt:F1} tiles, ends in lava={endsInLava}, immune={p.lavaImmune}, protection remaining={p.lavaTime} ticks.";
                     info += " " + m.DamageEvidence();
+                    if (opponent != null)
+                        info += $" PvP target={opponent.name}. NPC hits do not prove PvP effects.";
                 }
                 else info += " " + m.Effect;
                 if (!daily) DiagLog.Write($"[boss_skill] offer {id} {m.Program}/{Group(m).Item2} mirror={mirror} distance={delta.Length()/16:F1} stop={stop ?? "none"} lava={lavaAt:F1}");
@@ -257,6 +259,8 @@ internal sealed class BossSkills
         expires = Main.GameUpdateCount + (ulong)ttl;
     }
 
+    internal string LastInput { get; private set; }
+
     internal void Reset() => queued = active = tapping = null;
 
     internal static bool Valid(Player p, Choice c, int boss) => c.Version == ScriptLibrary.CombatVersion &&
@@ -268,8 +272,10 @@ internal sealed class BossSkills
     void Started(Player p)
     {
         var move = queued.Move;
+        LastInput = $"{move.Program}/{Group(move).Item2} tick={Main.GameUpdateCount}";
         cooldowns.GetOrCreateValue(p)[Group(move)] = Main.GameUpdateCount + (ulong)move.Cooldown;
-        DiagLog.Write($"[learned_skill] actor={p.whoAmI} context={(queued.Target < 0 ? "travel" : queued.Daily ? "combat" : "boss")} decision={move.Program}@{move.Revision} input={Group(move).Item2} mirror={queued.Mirror} tick={Main.GameUpdateCount}");
+        string context = queued.Pvp ? "pvp" : queued.Target < 0 ? "travel" : queued.Daily ? "combat" : "boss";
+        DiagLog.Write($"[learned_skill] actor={p.whoAmI} context={context} decision={move.Program}@{move.Revision} input={Group(move).Item2} mirror={queued.Mirror} tick={Main.GameUpdateCount}");
         queued = null;
     }
 
@@ -282,7 +288,7 @@ internal sealed class BossSkills
                 ViolatesConfinement(p, queued) ? "confine" : null;
             if (reason != null)
             {
-                if (!queued.Daily) DiagLog.Write($"[boss_skill] cancelled {queued.Move.Program}/{Group(queued.Move).Item2} reason={reason}");
+                if (!queued.Daily) DiagLog.Write($"[{(queued.Pvp ? "pvp" : "boss")}_skill] cancelled {queued.Move.Program}/{Group(queued.Move).Item2} reason={reason}");
                 queued = null;
             }
         }
@@ -305,7 +311,7 @@ internal sealed class BossSkills
         if (age == (ulong)tapping.Move.Hold) tapping = null;
     }
 
-    internal bool Attack(Player p, int boss, out Vector2 target)
+    internal bool Attack(Player p, int boss, out Vector2 target, Player opponent = null)
     {
         target = p.Center;
         ulong now = Main.GameUpdateCount;
@@ -315,7 +321,7 @@ internal sealed class BossSkills
             if (queued?.Move.Source != "weapon" || !Available(p, boss) || ViolatesConfinement(p, queued)) return false;
             if (p.itemAnimation > 0 || p.itemTime > 0 || !(queued.Move.Secondary ? p.releaseUseTile : p.releaseUseItem))
             {
-                target = boss >= 0 ? Main.npc[boss].Center : p.Center + new Vector2(queued.Move.AimX * queued.Mirror, queued.Move.AimY);
+                target = opponent?.Center ?? (boss >= 0 ? Main.npc[boss].Center : p.Center + new Vector2(queued.Move.AimX * queued.Mirror, queued.Move.AimY));
                 Cursor.AimPx(target.X, target.Y);
                 return true;
             }
@@ -324,7 +330,8 @@ internal sealed class BossSkills
             Started(p);
         }
         var move = active.Move;
-        target += new Vector2(move.AimX * active.Mirror, move.AimY);
+        target = opponent != null && Shift(active) == Vector2.Zero ? opponent.Center :
+            target + new Vector2(move.AimX * active.Mirror, move.AimY);
         Cursor.AimPx(target.X, target.Y);
         lastFrame = now;
         if (remaining-- == 0) { active = null; return true; }

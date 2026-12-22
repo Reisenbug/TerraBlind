@@ -381,11 +381,14 @@ static class ActionTests
         await detached.Control(sideHandle, "cancel", null, default);
         Console.WriteLine("PASS: vetoing a paused intent finalizes its scope without stopping the inserted action or allowing resume races");
         int allEnded = 0;
+        int duplicateStops = 0;
         var all = new ActionTasks(async (_, _, token) =>
         { await Task.Delay(Timeout.Infinite, token); return "{}"; }, Observe,
-            _ => Task.CompletedTask, (_, valid) => { if (valid()) allEnded++; return Task.CompletedTask; });
+            valid => { if (valid()) duplicateStops++; return Task.CompletedTask; },
+            (_, valid) => { if (valid()) allEnded++; return Task.CompletedTask; });
         string parked = all.Start("nav_to", new JsonObject { ["x"] = 200 }, default)["handle"].ToString();
         await all.Control(parked, "pause", null, default);
+        duplicateStops = 0;
         string inserted = all.Start("fight", new JsonObject(), default)["handle"].ToString();
         all.CancelAll();
         foreach (string handle in new[] { parked, inserted })
@@ -394,6 +397,7 @@ static class ActionTests
             Check(ended["status"].ToString() == "cancelled", "global stop left a parked or inserted intent alive");
         }
         Check(allEnded == 2 && !all.HasActive, "global stop failed to release both action scopes");
+        Check(duplicateStops == 0, "cancelled action released inputs again after global stop");
         Console.WriteLine("PASS: global stop cancels paused originals and active insertions with scope cleanup");
     }
 
