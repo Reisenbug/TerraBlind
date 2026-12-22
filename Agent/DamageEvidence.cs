@@ -15,9 +15,24 @@ public sealed class AgentProjectileEvidence : GlobalProjectile
     uint lastMotionTick;
     int consecutiveSamples;
     Vector2 lastVelocity, velocityChange, measuredAcceleration;
+    JevariaCombat.ProjectileAim.Flight flight;
+    Vector2 origin, direction;
+    int age;
     public override void OnSpawn(Projectile projectile, IEntitySource source)
     {
         consecutiveSamples = 0;
+        flight = null;
+        if (source is EntitySource_ItemUse use && projectile.friendly && projectile.damage > 0
+            && projectile.owner == use.Player.whoAmI && projectile.velocity.LengthSquared() > 0)
+        {
+            flight = JevariaCombat.ProjectileAim.MatchFlight(use.Player, use.Item, projectile);
+            if (flight != null)
+            {
+                origin = projectile.Center;
+                direction = Vector2.Normalize(projectile.velocity);
+                age = 0;
+            }
+        }
         PreserveTileObjects = source is EntitySource_Parent { Entity: Projectile previous }
             ? previous.GetGlobalProjectile<AgentProjectileEvidence>().PreserveTileObjects
             : HostedBot.GetPlayer(projectile.owner) is { } owner && HostedBot.PreservesTileObjects(owner);
@@ -28,6 +43,9 @@ public sealed class AgentProjectileEvidence : GlobalProjectile
 
     public override void PostAI(Projectile projectile)
     {
+        if (flight != null && projectile.numUpdates == -1 &&
+            !flight.Record(++age, projectile.Center + projectile.velocity - origin, direction))
+            flight = null;
         if (!projectile.hostile || projectile.damage <= 0 || projectile.extraUpdates != 0) return;
         uint tick = Main.GameUpdateCount;
         var velocity = projectile.velocity;

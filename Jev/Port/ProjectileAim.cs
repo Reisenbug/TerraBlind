@@ -8,6 +8,58 @@ namespace TerraBlind.JevariaCombat;
 
 public sealed class ProjectileAim : IAttackDriver
 {
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Player, Flight> flights = new();
+
+    internal sealed class Flight(int item, int type, float speed)
+    {
+        readonly float[] distance = new float[DecisionFacts.DodgeForecastTicks + 1];
+        int measured;
+        public bool Matches(int weapon, int projectile) => item == weapon && type == projectile;
+        public bool Current(Item weapon, CombatSnapshot snapshot) =>
+            Matches(weapon.type, snapshot.ShotProjectileType) && speed == snapshot.ShotSpeed;
+
+        public bool Record(int tick, Vector2 offset, Vector2 direction)
+        {
+            float forward = Vector2.Dot(offset, direction);
+            if (tick >= distance.Length || forward <= distance[tick - 1] ||
+                !float.IsFinite(forward) || (offset - direction * forward).LengthSquared() > 1f) return false;
+            if (tick > measured && (tick == 1 || tick == 10))
+                DiagLog.Write($"[boss_aim] weapon={item} projectile={type} tick={tick} nominal={speed * tick:F1}px measured={forward:F1}px");
+            distance[tick] = forward;
+            measured = Math.Max(measured, tick);
+            return true;
+        }
+
+        public bool Solve(Vector2 origin, Vector2 point, Vector2 velocity, float lifetime, out Vector2 aim)
+        {
+            float gap = Vector2.Distance(origin, point);
+            for (int i = 1; i <= measured && i <= lifetime; i++)
+            {
+                var future = point + velocity * i;
+                float next = Vector2.Distance(origin, future) - distance[i];
+                if (next > 0) { gap = next; continue; }
+                aim = point + velocity * (i - 1 + (gap > 0 ? gap / (gap - next) : 0));
+                return true;
+            }
+            return Intercept.TrySolve(origin, point, velocity, speed, out aim, lifetime);
+        }
+    }
+
+    internal static Flight MatchFlight(Player owner, Item weapon, Projectile projectile) =>
+        flights.TryGetValue(owner, out var flight) && flight.Matches(weapon.type, projectile.type) ? flight : null;
+
+    internal static bool Lead(Player player, CombatSnapshot snapshot, Vector2 origin, Vector2 point, out Vector2 aim,
+        float lifetime = float.PositiveInfinity)
+    {
+        if (!flights.TryGetValue(player, out var flight) || !flight.Current(player.HeldItem, snapshot))
+        {
+            flights.Remove(player);
+            flight = new Flight(player.HeldItem.type, snapshot.ShotProjectileType, snapshot.ShotSpeed);
+            flights.Add(player, flight);
+        }
+        return flight.Solve(origin, point, snapshot.Boss.Velocity, lifetime, out aim);
+    }
+
     private bool _weaponSelected;
     private int _previousSlot = -1;
     private int _autoSlot = -1;
@@ -80,7 +132,7 @@ public sealed class ProjectileAim : IAttackDriver
             if (type == ProjectileID.ThornChakram)
                 lifetime = Math.Min(lifetime, 30f / ((shot?.extraUpdates ?? 0) + 1));
             bool CanReach(Vector2 hitPoint, out Vector2 aim)
-                => Intercept.TrySolve(origin, hitPoint, snapshot.Boss.Velocity, snapshot.ShotSpeed, out aim, lifetime)
+                => Lead(player, snapshot, origin, hitPoint, out aim, lifetime)
                     && FightCoordinator.CanHitTargetFrom(player, weapon, origin, aim);
             if (!CanReach(snapshot.Boss.Center, out target) && !CanReach(ClosestBossPoint(), out target))
             {

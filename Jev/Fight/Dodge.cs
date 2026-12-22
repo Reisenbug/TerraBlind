@@ -858,7 +858,7 @@ namespace TerraBlind
 				Vector2 origin = path[tick - 1] + (player.MountedCenter - player.Center);
 				Vector2 center = boss.Center + boss.Velocity * tick;
 				Vector2 aim = Vector2.Clamp(origin, center - boss.Size * .5f, center + boss.Size * .5f);
-				if (snapshot.ShotSpeed > 0 && !Port.Intercept.TrySolve(origin, center, boss.Velocity, snapshot.ShotSpeed, out aim)) continue;
+				if (snapshot.ShotSpeed > 0 && !Port.ProjectileAim.Lead(player, snapshot, origin, center, out aim)) continue;
 				if (FightCoordinator.CanHitTargetFrom(player, weapon, origin, aim)) opportunities++;
 			}
 			return samples == 0 ? "" : $" Attack line at {opportunities}/{samples} sampled times (~{hit} per ordinary hit, linear aim).";
