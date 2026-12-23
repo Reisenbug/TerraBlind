@@ -3705,6 +3705,8 @@ public static partial class AgentTools
                     catch (JsonException) { }
                 }
                 ReportIdleAction("returned", receipt);
+                if (observer != null && name == "act" && receipt?["outcome"]?.ToString() == "done")
+                    reactions.IdleActionCompleted();
                 return result;
             }
             catch (OperationCanceledException)

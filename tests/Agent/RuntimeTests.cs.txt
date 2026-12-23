@@ -1205,14 +1205,20 @@ static class RuntimeTests
         bool previousManual = Manual.On;
         using var cancellation = new CancellationTokenSource();
         int starts = 0;
-        long released = 0, resumed = 0;
+        long dispatched = 0, released = 0;
+        var gaps = new List<long>();
         var clock = System.Diagnostics.Stopwatch.StartNew();
         try
         {
             HttpServerSystem.Handler = (path, _) =>
             {
-                if (path == "/act") { starts++; if (starts == 2) resumed = clock.ElapsedMilliseconds; }
-                bool active = starts == 1 && clock.ElapsedMilliseconds < 350;
+                if (path == "/act")
+                {
+                    if (starts++ > 0 && released > 0) gaps.Add(clock.ElapsedMilliseconds - released);
+                    dispatched = clock.ElapsedMilliseconds;
+                    released = 0;
+                }
+                bool active = clock.ElapsedMilliseconds - dispatched < (starts == 1 ? 350 : 50);
                 if (path == "/act_status" && !active && released == 0) released = clock.ElapsedMilliseconds;
                 return (200, new JsonObject { ["active"] = active, ["outcome"] = active ? "running" : "done" }.ToJsonString());
             };
@@ -1223,9 +1229,9 @@ static class RuntimeTests
             Manual.On = false;
             cancelField.SetValue(Agent, cancellation);
             watchField.SetValue(Agent, DateTime.UtcNow.AddMinutes(1));
-            await PumpUntil(() => starts >= 2);
-            Check(released > 0 && resumed - released < 100,
-                "idle action continuation waited for the observation timer: " + (resumed - released) + "ms");
+            await PumpUntil(() => starts >= 3);
+            Check(gaps.Count == 2 && gaps.All(gap => gap < 100),
+                "idle action continuation waited for the observation timer: " + string.Join(", ", gaps) + "ms");
             await PumpUntil(() =>
             {
                 var policy = AgentTools.TaskPolicyStatus();
@@ -1235,7 +1241,7 @@ static class RuntimeTests
             var receipt = AgentTools.TaskPolicyStatus()["last_idle_action"];
             Check(receipt["tool"]?.ToString() == "act" && receipt["outcome"]?.ToString() == "done",
                 "idle policy did not expose the actual action receipt");
-            Console.WriteLine($"IDLE_REACTION_HANDOFF gap_ms={resumed - released} model_calls=0");
+            Console.WriteLine($"IDLE_REACTION_HANDOFF gap_ms={gaps[0]} short_gap_ms={gaps[1]} model_calls=0");
         }
         finally
         {
