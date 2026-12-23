@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Terraria;
+using Terraria.Chat.Commands;
 using Terraria.ModLoader;
 using Terraria.GameContent;
 
@@ -32,19 +33,31 @@ namespace TerraBlind
 		public static readonly ConcurrentQueue<string> Instructions = new();
 		static readonly ConcurrentQueue<(string text, bool bot, Player sender)> _say = new();
 
+		public override void Load() => On_SayChatCommand.ProcessIncomingMessage += OnSay;
+		public override void Unload() => On_SayChatCommand.ProcessIncomingMessage -= OnSay;
+
+		static void OnSay(On_SayChatCommand.orig_ProcessIncomingMessage orig, SayChatCommand self, string text, byte clientId)
+		{
+			orig(self, text, clientId);
+			if (Main.netMode != Terraria.ID.NetmodeID.SinglePlayer || Main.gameMenu || clientId != Main.myPlayer
+				|| !Config.I.AgentEnabled || string.IsNullOrWhiteSpace(text) || text.TrimStart().StartsWith('/')
+				|| AgentPanel.ChatRecipient is not { active: true } target) return;
+			SubmitLocal(text, target, echo: false);
+		}
+
 		// bot=true 是脚本硬编的进度播报,false 是 LLM 自己写的话。颜色分开,不然分不清哪句是"想"出来的
 		public static void Say(string text, bool bot = false, bool attention = false)
 			=> _say.Enqueue((text, bot, HostedAgentContext.Actor));
 
 		internal static void SubmitLocal(string text) => SubmitLocal(text, AgentPanel.ChatRecipient);
 
-		internal static void SubmitLocal(string text, Player target)
+		internal static void SubmitLocal(string text, Player target, bool echo = true)
 		{
 			DiagLog.Write($"[agent] instruction: {text}");
 			if (Config.I.AgentEnabled)
 			{
 				AgentPanel.Record(target?.whoAmI ?? -1, true, text);
-				Display($"<{Main.LocalPlayer.name} → {target?.name ?? "TB"}> {text}", 120, 200, 255);
+				if (echo) Display($"<{Main.LocalPlayer.name} → {target?.name ?? "TB"}> {text}", 120, 200, 255);
 				NativeAgent.Submit(target, AgentPanel.DescribeItemLinks(text));
 				return;
 			}

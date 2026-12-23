@@ -325,7 +325,7 @@ public sealed class AgentPanel : ModSystem
         int opacity = 40;
         Bot Current => bots.FirstOrDefault(bot => bot.Id == selected && Main.player[bot.Id].active && Main.player[bot.Id].name == bot.Name);
         Player CurrentHosted => HostedBot.GetPlayer(selected) ?? HostedBot.Player;
-        internal Player SelectedBot => Open && !Multiplayer ? CurrentHosted : null;
+        internal Player SelectedBot => !Multiplayer ? HostedBot.GetPlayer(selected) : null;
         static DraftTarget Recipient(Bot bot, Player hosted) => Multiplayer
             ? new(bot?.Id ?? -2, bot?.Name)
             : new(hosted?.whoAmI ?? -1, HostedBot.Identity(hosted));
