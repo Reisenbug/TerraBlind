@@ -110,10 +110,28 @@ static class TaskPlanTests
 
     static void VerifyChatContinuation()
     {
+        var harvest = NativeAgent.TeamEvidence("run_script",
+            """{"input_effects":true,"tool_counts":{"chop_wood":1},"value":{"trees_felled":1,"gained":8,"state":{"noise":0}}}""");
+        Check(NativeAgent.HasTeamOutcome(harvest) && harvest["result"]["trees_felled"].GetValue<int>() == 1
+            && harvest["result"]["state"] == null, "preserve concrete action results without whole snapshots");
+        var resumedHarvest = NativeAgent.TeamEvidence("run_script",
+            """{"input_effects":true,"tool_counts":{"action_control.resume":1},"value":{"wood":{"outcome":"enough","trees_felled":1,"gained":6,"state":{"hp":100}},"status":"running"}}""");
+        Check(NativeAgent.HasTeamOutcome(resumedHarvest) && resumedHarvest["result"]["wood"]["gained"].GetValue<int>() == 6
+            && resumedHarvest["result"]["wood"]["state"] == null, "preserve completed work when follow resumes");
+        Check(NativeAgent.TeamEvidence("run_script",
+            """{"input_effects":false,"tool_counts":{"action_control.resume":1},"value":{"status":"running"}}""") == null
+            && !NativeAgent.HasTeamOutcome(NativeAgent.TeamEvidence("run_script",
+                """{"input_effects":true,"value":{"status":"running"}}"""))
+            && !NativeAgent.HasTeamOutcome(NativeAgent.TeamEvidence("run_script",
+                """{"input_effects":true,"value":{"error":"no_target"}}""")),
+            "follow resumption, in-flight work and failure cannot confirm a contribution");
         Check(NativeAgent.ResolveReaction("request", "agent", "continue_follow") == "agent"
+            && NativeAgent.ResolveReaction("contribution", "assist_mining", "assist_mining") == "agent"
+            && NativeAgent.ResolveReaction("contribution", "update_collection", "other") == "agent"
             && NativeAgent.ResolveReaction("request", "agent", "assist_mining") == "agent"
             && NativeAgent.ResolveReaction("request", "agent", "update_collection") == "agent"
-            && NativeAgent.ResolveReaction("request", "assist_mining", "other") == "assist_mining"
+            && NativeAgent.ResolveReaction("request", "assist_mining", "other") == "agent"
+            && NativeAgent.ResolveReaction("joint_dig", "agent", "other") == "assist_mining"
             && NativeAgent.ResolveReaction("question", "continue_follow", "continue_follow") == "agent"
             && NativeAgent.ResolveReaction("advice", "stop", "other") == "agent"
             && NativeAgent.ResolveReaction("request", "continue_follow", "continue_follow") == "continue_follow"

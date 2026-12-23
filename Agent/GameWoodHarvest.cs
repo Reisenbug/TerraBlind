@@ -11,6 +11,8 @@ namespace TerraBlind;
 
 public sealed class GameWoodHarvest : IWoodHarvestWorld
 {
+    int woodBeforeCut;
+    static int CarriedWood() => Main.LocalPlayer.inventory.Where(i => !i.IsAir && i.type == ItemID.Wood).Sum(i => i.stack);
     static int X(JsonObject tree) => tree["x"].GetValue<int>();
     static int Y(JsonObject tree) => tree["y"].GetValue<int>();
 
@@ -42,7 +44,7 @@ public sealed class GameWoodHarvest : IWoodHarvestWorld
             }
         var scene = new JsonObject
         {
-            ["wood"] = player.inventory.Where(i => i != null && !i.IsAir && i.type == ItemID.Wood).Sum(i => i.stack),
+            ["wood"] = CarriedWood(),
             ["trees"] = new JsonArray(trees.Values.OrderBy(t => t["distance"].GetValue<int>()).Take(12).Select(t => (JsonNode)t).ToArray()),
             ["player_cell"] = new JsonArray(cx, cy), ["hp"] = player.statLife
         };
@@ -83,6 +85,7 @@ public sealed class GameWoodHarvest : IWoodHarvestWorld
             int found = AgentTools.BestMiningSlot(X(tree), Y(tree));
             DiagLog.Write($"[harvest] chop {tree["id"]} axe_slot={found}");
             if (found < 0) return new JsonObject { ["error"] = "no_axe" };
+            woodBeforeCut = CarriedWood();
             ItemUseCoordinator.Start(new ItemUseRequest { TargetWx = X(tree), TargetWy = Y(tree), Slot = found,
                 Strict = true, DurationTicks = 0 });
             return new JsonObject { ["ok"] = true };
@@ -95,10 +98,13 @@ public sealed class GameWoodHarvest : IWoodHarvestWorld
 
     public async Task<JsonObject> Pickup(JsonObject tree, CancellationToken token)
     {
-        await Task.Delay(300, token);
-        var result = await AgentTools.Navigate(new JsonObject { ["x"] = X(tree), ["y"] = Y(tree) }, token, 20);
-        if (result["done"]?.ToString() != "true") result["error"] = "cannot_approach_drops";
-        await Task.Delay(300, token);
-        return result;
+        JsonObject Received() => CarriedWood() > woodBeforeCut
+            ? new JsonObject { ["outcome"] = "picked_up", ["inventory_gain"] = CarriedWood() - woodBeforeCut } : null;
+        var received = await NativeAgent.OnMain(Received, token);
+        if (received != null) return received;
+        await AgentTools.Navigate(new JsonObject { ["x"] = X(tree), ["y"] = Y(tree),
+            ["mode"] = "stand" }, token, 20, Received);
+        return await NativeAgent.OnMain(Received, token)
+            ?? await GameGather.PickupNear(ItemID.Wood, X(tree), Y(tree), token);
     }
 }

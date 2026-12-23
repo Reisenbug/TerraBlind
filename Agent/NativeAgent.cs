@@ -95,6 +95,70 @@ public partial class NativeAgent : ModSystem
     string hostedIntent;
     bool walkOnly;
     string teammateAdvice;
+    JsonObject teamScene;
+    volatile JsonArray teamSkills;
+    string teamReview;
+    int teamRevision;
+    internal static JsonObject TeamScene => Current?.teamScene;
+    partial void ObserveTeam(Player bot, bool following);
+    partial void ObserveRequest(string text, string kind);
+    partial void ObserveWork(JsonObject evidence);
+
+    internal static JsonObject TeamEvidence(string tool, string output)
+    {
+        if (tool != "run_script") return null;
+        JsonObject result;
+        try { result = JsonNode.Parse(output) as JsonObject; }
+        catch (System.Text.Json.JsonException) { return null; }
+        if (result == null) return null;
+        if (result["input_effects"]?.ToString() != "true" && result["error"] == null && result["failure"] == null)
+            return null;
+        var evidence = new JsonObject { ["tool"] = tool };
+        foreach (string key in new[] { "tool_counts", "input_effects", "error", "failure", "skill_calls" })
+            if (result[key] is { } field)
+            {
+                if (field.ToJsonString().Length <= 512) evidence[key] = field.DeepClone();
+                else if (key is "error" or "failure") evidence[key] = true;
+            }
+        if (result["value"] is JsonObject value)
+        {
+            var effects = new JsonObject();
+            foreach (var (key, field) in value)
+            {
+                if (field is JsonObject nested && key is not ("state" or "task_plan") &&
+                    (nested["outcome"] != null || nested["success"] != null || nested["error"] != null || nested["ok"] != null))
+                {
+                    var action = Scalars(nested);
+                    if (action.Count > 0) effects[key] = action;
+                }
+            }
+            foreach (var (key, field) in Scalars(value)) effects[key] = field.DeepClone();
+            if (effects.Count > 0) evidence["result"] = effects;
+        }
+        return evidence;
+
+        static JsonObject Scalars(JsonObject source)
+        {
+            var fields = new JsonObject();
+            foreach (var (key, field) in source)
+                if (key is not ("elapsed_ms" or "managed_handle" or "handle" or "tick")
+                    && field is JsonValue && field.ToJsonString().Length <= 160) fields[key] = field.DeepClone();
+            return fields;
+        }
+    }
+
+    internal static bool HasTeamOutcome(JsonObject work) =>
+        work?["input_effects"]?.ToString() == "true" && work["failure"] == null && work["error"] == null
+        && work["result"] is JsonObject effects && effects["error"] == null
+        && effects["ok"]?.ToString() != "false" && effects["success"]?.ToString() != "false"
+        && effects["status"]?.ToString() is not ("failed" or "cancelled")
+        && effects.Select(pair => pair.Value).OfType<JsonObject>().All(CompletedAction)
+        && (CompletedAction(effects) || work["tool_counts"]?["action_control.resume"] != null
+            && effects.Any(pair => pair.Value is JsonObject));
+
+    static bool CompletedAction(JsonObject action) => action["error"] == null && action["ok"]?.ToString() != "false"
+        && action["success"]?.ToString() != "false" && action["outcome"]?.ToString() is not ("failed" or "cancelled")
+        && action["status"]?.ToString() is not ("running" or "queued" or "failed" or "cancelled");
     internal static bool WalkingOnly => Current?.walkOnly == true;
     internal static string TeammateAdvice => Current?.teammateAdvice;
     JsonNode followStartChest;
@@ -566,7 +630,6 @@ public partial class NativeAgent : ModSystem
                 bool humanMining = AgentTools.LeaderMining(Main.LocalPlayer);
                 foreach (var action in session.AvailableInstructionActions(player, text))
                 {
-                    if (action.Name == "assist_mining" && !humanMining) continue;
                     choices[action.Name] = action.Description;
                     if (action.CanPlanNext)
                         choices[action.Name + "_then_agent"] = action.Description
@@ -709,6 +772,11 @@ public partial class NativeAgent : ModSystem
     internal static string ResolveReaction(string kind, string reaction, string continuity)
     {
         if (ConversationOnly(kind)) return "agent";
+        if (kind == "joint_dig") return "assist_mining";
+        if (reaction == "assist_mining") return "agent";
+        if (kind == "contribution" && reaction is "continue_follow" or "update_collection" or "follow_only")
+            return "agent";
+        if (kind == "contribution") return reaction;
         static bool Supplies(string action) => action is "give_to_sender" or "update_collection" or "keep_supplies";
         if (continuity is null or "other") return reaction;
         if (reaction == "agent" && continuity is not ("continue_follow" or "assist_mining" or "update_collection")
@@ -816,7 +884,7 @@ public partial class NativeAgent : ModSystem
                     null,
                     () => AgentTools.Actions.SetMiningHelp(false));
             else
-                yield return new("assist_mining", "Only join the human's ongoing pickaxe strikes on the exact same tile. Cannot select targets, use other tools or gather a requested resource. For those choose agent.",
+                yield return new("assist_mining", "Enable sharing the human's pickaxe targets during joint digging, including when they are about to start. Cannot choose targets or gather resources independently.",
                     null, () => AgentTools.Actions.SetMiningHelp(true));
             yield return new("keep_supplies", "The human explicitly declines, cancels or postpones a handoff of carried items. Keep following without changing collection instructions. Exclude giving a portion now and keeping the rest.",
                 InstructionText("I'll keep the supplies and follow you.", "物品我先留着，继续跟你走。"),
@@ -1380,7 +1448,9 @@ public partial class NativeAgent : ModSystem
                         ["chat"] = "Social conversation only. No tools, action, change of plans or factual lookup needed.",
                         ["project"] = "A finite multi-step job with a verifiable result that needs continued play. Exclude open-ended following, advice, questions and single actions.",
                         ["question"] = "Information only, including world directions, equipment, supplies and recipes. No request to act or change plans.",
-                        ["request"] = "An instruction (including one phrased as a question), correction, answer, or unclear intent."
+                        ["joint_dig"] = "Join the player's pickaxe digging as they mine, including accepting an offer or asking for help before the first swing. Exclude gathering a resource, axes, building, and independent work.",
+                        ["contribution"] = "Perform physical work or gather a resource, including a single action, direct order, or shared suggestion. Exclude joint pickaxe digging and handoffs.",
+                        ["request"] = "Other instruction, handoff, correction, answer, standing preference or unclear intent. Exclude physical work and resource gathering."
                     }
                 };
                 questions["travel_permission"] = new JsonObject
@@ -1522,6 +1592,7 @@ public partial class NativeAgent : ModSystem
                     return;
                 }
                 races.Remove(race);
+                if (!race.GoalOpening) ObserveRequest(text, race.MessageKind);
                 if (race.MessageKind != "question" && (race.Permission is "walk" or "allow")) walkOnly = race.Permission == "walk";
                 if (race.MessageKind == "advice") teammateAdvice = text;
                 if (race.MessageKind == "project" && choice != null && !choice.EndsWith("_then_agent", StringComparison.Ordinal)
@@ -2009,6 +2080,8 @@ public partial class NativeAgent : ModSystem
         afterInputRelease = null;
         openingContinuation = null;
         _instructionHandoff = null;
+        teamScene = null;
+        ObserveRequest(null, null);
         bool stopActions = _running != null && !_running.IsCompleted && _cancel?.IsCancellationRequested == false;
         _cancel?.Cancel();
         if (releaseInputs)
@@ -2225,7 +2298,7 @@ public partial class NativeAgent : ModSystem
                     options.Add((id, $"Equip carried slot {from} ({item["name"]}), replacing slot {to} ({target["name"]})."));
                 }
             }
-            Ask("equip", "Which option clearly improves survivability or mobility for the current goal? Read the carried and equipped item facts; preserve unusual or goal-critical effects.", options);
+            Ask("equip", "Which option clearly improves survivability or mobility for the current goal? Consider the teammate's activity, shared request and division of labor when present. Read the carried and equipped item facts; preserve unusual or goal-critical effects.", options);
         }
         else if (role == "grapple")
         {
@@ -2368,7 +2441,9 @@ public partial class NativeAgent : ModSystem
         string activity, JsonObject grappleSlot, JsonArray grapples)
     {
         void Offer(string role, string revision, JsonObject facts, Func<JsonObject, JsonObject> apply)
-            => _parallel.Offer("inventory:" + role, _inventoryDecisionRevision + ":" + revision, async ct =>
+        {
+            int offeredActivity = teamRevision;
+            _parallel.Offer("inventory:" + role, _inventoryDecisionRevision + ":" + revision, async ct =>
             {
                 try
                 {
@@ -2380,7 +2455,7 @@ public partial class NativeAgent : ModSystem
                 { return new JsonObject { ["decision_unavailable"] = true }; }
             }, answer =>
             {
-                if (Main.LocalPlayer != player || _inventoryLifetime != token) return new JsonObject();
+                if (Main.LocalPlayer != player || _inventoryLifetime != token || offeredActivity != teamRevision) return new JsonObject();
                 if (answer["decision_unavailable"]?.GetValue<bool>() == true)
                 {
                     SetInventoryDecisionIssue("decision_unavailable");
@@ -2390,9 +2465,11 @@ public partial class NativeAgent : ModSystem
                 if (_inventoryRetryTick == 0) SetInventoryDecisionIssue(null);
                 return apply(answer);
             }, token);
+        }
         JsonObject Scene() => new()
         {
-            ["objective"] = _goalOptions?["objective"]?.DeepClone(), ["step"] = AgentTools.Plan.CurrentDescription,
+            ["objective"] = _goalOptions?["objective"]?.DeepClone() ?? hostedIntent, ["step"] = AgentTools.Plan.CurrentDescription,
+            ["team"] = teamScene?.DeepClone(),
             ["activity"] = activity, ["hp"] = player.statLife, ["max_hp"] = player.statLifeMax2,
             ["mana"] = player.statMana, ["max_mana"] = player.statManaMax2, ["wet"] = player.wet,
             ["held_item"] = player.HeldItem.Name
@@ -2432,7 +2509,7 @@ public partial class NativeAgent : ModSystem
                 facts["route_lookahead"] = lookahead.Cells > 0 ? new JsonObject { ["route_cells_traced"] = lookahead.Cells,
                     ["estimated_mining_frames"] = lookahead.MiningFrames } : null;
                 facts["placing"] = PlaceAnywhere.IsRunning;
-                var stamp = $"{AgentTools.Plan.CurrentNodeId}:{activity}:{navigation}:{player.statLife / 10}:{player.statMana / 10}:{player.wet}:{player.HeldItem.type}:{underground}:{mining}:{work.Known}:{work.MiningTiles > 0}:{lookahead.Cells > 0}:{lookahead.MiningFrames > 0}:{potions}";
+                var stamp = $"{teamRevision}:{AgentTools.Plan.CurrentNodeId}:{activity}:{navigation}:{player.statLife / 10}:{player.statMana / 10}:{player.wet}:{player.HeldItem.type}:{underground}:{mining}:{work.Known}:{work.MiningTiles > 0}:{lookahead.Cells > 0}:{lookahead.MiningFrames > 0}:{potions}";
                 Offer("potions", stamp, facts,
                     DrinkPotion(potions, AgentTools.Actions.ActiveNode, activity, finish => _finishPotion = finish,
                         workStillRelevant: () => navigation == RecedingNav.DisplayGoal
@@ -2452,7 +2529,7 @@ public partial class NativeAgent : ModSystem
         if (_parallel.Pending("inventory:equip") || _parallel.Pending("inventory:cleanup"))
             _inventoryReviewTick = now + 60;
         var items = bag["inventory"].AsArray().OfType<JsonObject>().ToArray();
-        string revision = $"{AgentTools.Plan.CurrentNodeId}:{chestRevision}:{player.selectedItem}:{bag}";
+        string revision = $"{teamRevision}:{AgentTools.Plan.CurrentNodeId}:{chestRevision}:{player.selectedItem}:{bag}";
         var scene = Scene();
         scene["bag"] = bag;
         scene["selected_slot"] = player.selectedItem;
@@ -2899,6 +2976,7 @@ public partial class NativeAgent : ModSystem
             {
                 AgentTools.ObserveBossControl(Processing);
                 bool following = AgentTools.FollowingHuman;
+                if (HostedBot.IsActor) ObserveTeam(Main.LocalPlayer, following);
                 if (following && !Main.LocalPlayer.dead && AgentTools.TakeLeaderAirWarning())
                 {
                     DiagLog.Write($"[leader_air_warning] actor={Main.LocalPlayer.whoAmI}");
@@ -3176,6 +3254,8 @@ public partial class NativeAgent : ModSystem
                     {
                         AgentTools.OpeningAction.Value = race?.FirstAction;
                         string output = await AttachScriptReview(await AgentTools.Execute(tool, args, ct), goalOptions != null, ct);
+                        if (hostedChat && TeamEvidence(tool, output) is { } evidence)
+                            EnqueueActorUpdate(MainQueue, () => { if (!token.IsCancellationRequested) ObserveWork(evidence); });
                         if (hostedChat && tool != "ask" && CommitsFirstAction(tool, args))
                             unresolved = UnresolvedAction(tool, output);
                         if (race?.FirstAction == null || race.Reported) return output;
@@ -3206,6 +3286,11 @@ public partial class NativeAgent : ModSystem
                         await Task.Delay(100, ct);
                 }
                 var savedSkills = new ScriptLibrary(Path.Combine(cwd, "programs")).SavedIndex();
+                if (hostedChat) teamSkills = new JsonArray(savedSkills.OfType<JsonObject>()
+                    .Where(s => s["calls"] != null && s["usage"] != null && s["last_error"] == null)
+                    .Select(s => (JsonNode)new JsonObject { ["name"] = s["name"]?.DeepClone(),
+                        ["revision"] = s["revision"]?.DeepClone(), ["usage"] = s["usage"].DeepClone(),
+                        ["last"] = s["last"]?.DeepClone(), ["failures"] = s["tool_failures"]?.DeepClone() }).ToArray());
                 var reviewed = new HashSet<(string Node, int Progress, string Failure)>();
                 var replanned = new HashSet<(string Node, int Progress)>();
                 bool projectRequested = chatDag != null;
@@ -3251,6 +3336,12 @@ public partial class NativeAgent : ModSystem
                                 unresolved = null;
                                 chatResult = null;
                                 return new JsonObject { ["policy_instructions"] = messages, ["aside"] = TakeAside() };
+                            }
+                            if (hostedChat && teamReview != null && AgentTools.Actions.PersistentlyFollowing)
+                            {
+                                var reviewText = teamReview;
+                                teamReview = null;
+                                return new JsonObject { ["team_review"] = reviewText };
                             }
                             if (goalOptions != null && GoalReadyToFinish())
                                 return new JsonObject { ["ended"] = true };
@@ -3316,6 +3407,8 @@ public partial class NativeAgent : ModSystem
                             continue;
                         }
                         if (request["ended"] != null) input = null;
+                        else if (request["team_review"] is JsonValue observation)
+                            input = observation.ToString() + "\nCurrent state: " + await Context();
                         else if (request["ask"] is JsonValue question)
                         {
                             var answer = await Ask(question.ToString(), token);

@@ -256,6 +256,7 @@ public partial class NativeAgent
         var scene = new
         {
             bot = State(bot), human = State(human), helpingMine = AgentTools.Actions.HelpMining,
+            team = teamScene, topic = talkTopic,
             discoveries = ExplorationOpportunities.Visible(bot).Take(6).Select(o => new { o.Candidate.Name, o.Status }).ToArray()
         };
         var snapshot = JsonSerializer.Serialize(scene, AgentTools.ModelJson);
@@ -271,11 +272,12 @@ public partial class NativeAgent
         }, AgentTools.ModelJson);
         string system = "You are a Terraria teammate playing alongside the human. Persona: " + settings.EffectivePersona
             + "\nThis is a background opportunity to initiate conversation, not a new instruction. Use your own words and judgment. "
-            + "Make it personal, brief and grounded in the scene and recent conversation. Leave room for a reply. "
+            + "Make it personal, brief and grounded in the scene and recent conversation. Consider the topic, both inventories, unmet needs and how to divide work. A pickup does not prove you helped. Leave room for a reply. "
             + "Match the human's language, otherwise the game locale. Avoid narrated status, repeating yourself or asking for information already given. "
             + "You cannot act in this turn. Do not invent obstacles, commitments or outcomes. Return only JSON with a single string field say. "
             + "Use an empty string when silence fits better.";
         if (!speechLane.Wait(0)) { lastScene = null; nextAside = now + 60; return; }
+        talkTopic = null;
         aside = Speak(bot, settings, input, system, _cancel.Token, true);
 
         object State(Player p) => new

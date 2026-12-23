@@ -413,6 +413,28 @@ public sealed class GameGather : IGatherWorld
         ["distance"] = Microsoft.Xna.Framework.Vector2.Distance(p.Center, new Microsoft.Xna.Framework.Vector2(x * 16, y * 16)) / 16
     };
 
+    internal static async Task<JsonObject> PickupNear(int type, int x, int y, CancellationToken token)
+    {
+        var gather = new GameGather(Array.Empty<GatherTarget>(), passingPickup: true);
+        var drop = await NativeAgent.OnMain(() =>
+        {
+            var p = Main.LocalPlayer;
+            int closest = -1;
+            float distance = float.MaxValue;
+            for (int i = 0; i < Main.maxItems; i++)
+            {
+                var item = Main.item[i];
+                if (!item.active || item.type != type || !p.ItemSpace(item).CanTakeItem) continue;
+                float d = Microsoft.Xna.Framework.Vector2.DistanceSquared(item.Center, new(x * 16 + 8, y * 16 + 8));
+                if (d >= distance || d > p.GetItemGrabRange(item) * p.GetItemGrabRange(item) && !InGrabRange(p, item)) continue;
+                distance = d;
+                closest = i;
+            }
+            return closest < 0 ? null : gather.TrackDrop(closest, Main.item[closest], p);
+        }, token);
+        return drop == null ? new JsonObject { ["error"] = "no_pickup_in_range" } : await gather.ActCore(drop, token);
+    }
+
     JsonObject TrackDrop(int index, Item item, Player player)
     {
         if (!observedDrops.TryGetValue(index, out var identity) || !ReferenceEquals(identity.Entity, item))

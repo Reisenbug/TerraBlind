@@ -72,6 +72,10 @@ internal static class ExplorationOpportunities
     static ref bool canExecute => ref BotState.canExecute;
     internal static bool Active => actor != null && !goal.IsCancellationRequested;
     internal static bool TakingDetour => BotState.detour != null;
+    internal static void YieldToTeam()
+    {
+        if (BotState.detour is { } trip) trip.YieldReason = "competing_work";
+    }
     internal static bool HasPendingAction => canExecute && entries.Values.Any(NeedsAction);
     internal static long ActionVersion => BotState.actionVersion;
 
@@ -169,6 +173,11 @@ internal static class ExplorationOpportunities
             BotState.order = order;
         }
         canExecute = allowActions && !Manual.On && !player.dead && !player.suffocating;
+        if (following && NativeAgent.TeamScene?["danger"]?.GetValue<bool>() == true)
+        {
+            canExecute = false;
+            YieldToTeam();
+        }
         if (player.dead && BotState.detour is { } interrupted)
         {
             BotState.detour = null;
@@ -322,6 +331,8 @@ internal static class ExplorationOpportunities
         if (following)
         {
             context["leader"] = AgentTools.TeammateState();
+            context["team"] = NativeAgent.TeamScene?.DeepClone();
+            context["shared_value"] = "Compare both inventories, equipment and health against the shared request. Consider gathering for either teammate, not just yourself. Avoid competing for the same object. Respect reservations and regroup when danger rises.";
             context["team_priority"] = "Check leader breath, health and recent_hits before starting or continuing a detour. If they are in danger, prioritize staying with them over optional loot. Being underwater with ample air alone is not an emergency.";
             context["leader_chest_at_follow_start"] = followStartChest?.DeepClone();
             if (leader is { } target)

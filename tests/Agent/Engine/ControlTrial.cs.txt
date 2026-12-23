@@ -6644,9 +6644,14 @@ public sealed class ControlTrial : ModSystem
             }
             await Press("settingsButton");
             await Fill("botName","Myon");
-            await Press("settingsPage",3);
             await Fill("persona",orders["02"].ToString());
-            await Press("settingsPage",16);
+            int saveIndex = await OnMain(() =>
+            {
+                var ui = typeof(AgentPanel).GetField("state",fields).GetValue(ModContent.GetInstance<AgentPanel>());
+                var field = (Terraria.UI.UIElement)ui.GetType().GetField("persona",fields).GetValue(ui);
+                return field.Parent.Children.ToList().IndexOf(field) + 1;
+            });
+            await Press("settingsPage",saveIndex);
             await WaitFor("02",()=>bot.name=="Myon" && (string)options.GetProperty("Persona").GetValue(profile)==orders["02"].ToString(),3);
             await Press("settingsPage",1);
             if (orders.ContainsKey("03"))

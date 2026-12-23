@@ -65,6 +65,15 @@ internal sealed class BotSettings
     public int Generation { get; set; }
     public record Turn(bool Sent, string Text, string World = null);
     public List<Turn> Recent { get; set; } = new();
+    public JsonObject TeamExperience { get; set; }
+
+    internal void RememberTeamResult(string request, string assessment, JsonObject evidence)
+    {
+        if (actor == null || evidence == null) return;
+        TeamExperience = new JsonObject { ["world"] = NativeAgent.WorldKey, ["request"] = request,
+            ["assessment"] = assessment, ["evidence"] = evidence.DeepClone() };
+        Persist();
+    }
 
     internal static BotSettings For(Player player) =>
         player != null && byPlayer.TryGetValue(player, out var value) ? value : defaults;
@@ -189,6 +198,7 @@ internal sealed class BotSettings
     {
         if (actor == null) return;
         Recent.Clear();
+        TeamExperience = null;
         Generation++;
         NativeAgent.ForgetConversation(actor);
         AgentPanel.RestoreChat(actor.whoAmI, Array.Empty<(bool, string)>());
