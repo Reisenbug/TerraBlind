@@ -129,6 +129,12 @@ internal static class LegacyMovementLookahead
             }
         }
         int prefixLength = spliceFrame > 0 ? spliceFrame : frames.Count;
+        if (prefixLength > 240)
+        {
+            DiagLog.Write($"[recede-lookahead-miss] prefix_frames={prefixLength} exceeds worker horizon");
+            Reset();
+            return;
+        }
         var prefix = new JsonArray(frames.Take(prefixLength).Select(frame => JsonValue.Create(
             (frame.Left ? 1 : 0) | (frame.Right ? 2 : 0) | (frame.Jump ? 4 : 0) | (frame.Down ? 16 : 0))).ToArray());
         var request = new JsonObject { ["command"] = "plan", ["snapshot"] = context,

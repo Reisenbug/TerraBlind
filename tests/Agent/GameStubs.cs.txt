@@ -707,7 +707,7 @@ namespace TerraBlind
     public static class AgentChat
     {
         public static readonly List<string> Messages = new();
-        public static void Say(string text, bool attention = false) => Messages.Add(text);
+        public static void Say(string text, bool bot = false, bool attention = false) => Messages.Add(text);
         public static void Display(string text) => Terraria.Main.NewText(text);
     }
     public static class AgentPanel
@@ -716,7 +716,7 @@ namespace TerraBlind
         public static int RosterRefreshes;
         public static string DescribeStatus(Terraria.Player player, string status) => status;
         public static void ScheduleRosterRefresh() => RosterRefreshes++;
-        public static void Record(int bot, bool sent, string text) { }
+        public static void Record(int bot, bool sent, string text, bool conversation = false) { }
         public static bool MatchesReply(string text, string request, int bot) => true;
         public static bool Receive(string text, string request, bool attention = false) => false;
         public static void RequestTimeout() { }
@@ -1089,6 +1089,7 @@ namespace TerraBlind
 
     public static class TreasureGrab
     {
+        public static bool TrapConnected(int x, int y) => false;
         public static bool IsRunning;
         public static Func<int, int, int> OpenHandler;
         public static int OpenAt(int x, int y, out string why) { why = "test"; return OpenHandler?.Invoke(x,y) ?? -1; }

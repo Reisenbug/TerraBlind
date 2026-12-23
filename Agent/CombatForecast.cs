@@ -132,8 +132,10 @@ public sealed class CombatForecast : ModSystem
     {
         if (Main.LocalPlayer.dead) return new JsonObject { ["status"] = "unavailable", ["reason"] = "player_dead" };
         string nextContext = args["context"]?.GetValue<string>();
-        if (string.IsNullOrWhiteSpace(nextContext) || args["destination"] is not JsonObject destination)
-            throw new ArgumentException("候选推演需要context和destination世界格坐标。");
+        if (string.IsNullOrWhiteSpace(nextContext) || args["destination"] is not JsonObject destination
+            || destination["x"]?.GetValueKind() != System.Text.Json.JsonValueKind.Number
+            || destination["y"]?.GetValueKind() != System.Text.Json.JsonValueKind.Number)
+            return new JsonObject { ["status"] = "unavailable", ["reason"] = "missing_context_or_destination_coordinates" };
         if (context != nextContext) { Reset(); context = nextContext; }
         if (pending?.Work.IsCompleted == true)
         {

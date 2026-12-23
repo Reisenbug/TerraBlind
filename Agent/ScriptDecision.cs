@@ -136,6 +136,9 @@ internal readonly struct DecisionBackend
 
 public static class ScriptDecision
 {
+    internal const int InputLimit = 24000;
+    internal static int PayloadSize(JsonObject args) =>
+        args.ToJsonString().Length + "\"model\":\"jev-latest\",".Length;
     public static Task<JsonObject> Judge(HttpClient http, string key, JsonObject args, CancellationToken token) =>
         Judge(http, new DecisionBackend(key), args, token);
 
@@ -156,7 +159,7 @@ public static class ScriptDecision
         }
         if (args["state"] is not JsonObject) throw new ArgumentException("state需要包含本次判断事实的对象。");
         var payload = new JsonObject { ["model"] = "jev-latest", ["state"] = args["state"].DeepClone(), ["questions"] = questions };
-        if (payload.ToJsonString().Length > 24000) throw new ArgumentException("Jev判断输入超过24000字符，请缩小场景。");
+        if (payload.ToJsonString().Length > InputLimit) throw new ArgumentException($"Jev判断输入超过{InputLimit}字符，请缩小场景。");
         DiagLog.Write("[script_decision_request] " + payload.ToJsonString());
         var clock = Stopwatch.StartNew();
         using var request = backend.Request(payload.ToJsonString());

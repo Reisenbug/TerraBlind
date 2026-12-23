@@ -601,7 +601,7 @@ public static partial class AgentTools
         => chest != null && WorldGen.InWorld(chest.x, chest.y) && chest.item.Any(i => !i.IsAir)
             && chest != HumanOpenChest()
             && !ControlSession.TargetsChest(chest.x, chest.y) && !Control.InHousing(chest.x, chest.y)
-            && !Chest.IsLocked(chest.x, chest.y)
+            && !Chest.IsLocked(chest.x, chest.y) && !TreasureGrab.TrapConnected(chest.x, chest.y)
             && Main.tile[chest.x, chest.y].TileType is not (TileID.FakeContainers or TileID.FakeContainers2);
 
     internal static List<(Chest Chest, int Cost)> SurveyChests(Player player, int travelTiles = ChestSurveyTravelTiles)
@@ -1347,7 +1347,7 @@ public static partial class AgentTools
     {
         if (Watches.BlocksPreparedHandoffFor(node)) return null;
         int goal = Plan.PassingHealthTarget(node, AgentTaskEvidence.Measure);
-        if (player.statLifeMax >= 400) return null;
+        if (player.statLifeMax >= 400 || goal <= player.statLifeMax && Plan.ReservesItem(ItemID.LifeCrystal)) return null;
         int targetHealth = Math.Min(400, goal > player.statLifeMax ? goal : player.statLifeMax + 20);
         int inBag = player.inventory.Take(50).Where(i => !i.IsAir && i.type == ItemID.LifeCrystal).Sum(i => i.stack);
         var useKey = (node, player.statLifeMax, inBag);
@@ -1750,7 +1750,7 @@ public static partial class AgentTools
                     {
                         if (recovery == null && returned?["error"]?.ToString() == "action_handoff_required"
                             && (PlainHandoff(value) || FinishedActionNeedsContinuation(returned)
-                                || Text(value, "status") == "review_queued" && Bool(value, "continue_script"))
+                                || value?["status"]?.ToString() == "review_queued" && Bool(value, "continue_script"))
                             && !Actions.HasPrimaryControl && !Main.LocalPlayer.dead && !Main.LocalPlayer.suffocating
                             && !Watches.BlocksPreparedHandoffFor(next))
                         {
@@ -6632,7 +6632,7 @@ public static partial class AgentTools
             {
                 var player = Main.LocalPlayer;
                 int slot = Array.FindIndex(player.inventory, item => item.type == ItemID.LifeCrystal && !item.IsAir);
-                return slot < 0 || player.dead || player.statLifeMax >= 400
+                return slot < 0 || player.dead || player.statLifeMax >= 400 || Plan.ReservesItem(ItemID.LifeCrystal)
                     ? null : new JsonObject { ["target_wx"] = (int)(player.Center.X / 16), ["target_wy"] = (int)(player.Center.Y / 16),
                         ["slot"] = slot, ["duration_ticks"] = 30 };
             }, token);

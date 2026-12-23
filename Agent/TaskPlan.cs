@@ -47,6 +47,9 @@ public sealed class AgentTaskPlan
         bool BiomeMatches(JsonArray checks) => checks.Where(condition => condition["kind"].ToString() == "biome")
             .All(condition => measure(condition.AsObject()) >= condition["count"].GetValue<int>());
     }
+    internal bool ReservesItem(int type) => Incomplete && _steps.Any(step =>
+        step["conditions"].AsArray().Any(c => c["kind"]?.ToString() == "item" && c["type"]?.GetValue<int>() == type));
+
     public bool RequiresNodeExecution => _dag && Incomplete;
     public bool Incomplete => _steps.Any(s => s["status"]?.ToString() != "completed");
     static bool PreparationOnly(JsonObject step, bool requireActionPolicy)

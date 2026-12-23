@@ -168,6 +168,8 @@ static class TaskPlanTests
             """), Measure);
         NativeAgent.VerifyChatSteps(plan, Measure);
         Check(plan.CurrentNodeId == "gather", "partial collection ended a chat task");
+        Check(!NativeAgent.MonitorPolicyOnly(plan, true) && plan.ReservesItem(1) && plan.ReservesItem(2)
+            && !plan.ReservesItem(3), "a live policy masked unfinished work or failed to reserve required items");
         materials++;
         NativeAgent.VerifyChatSteps(plan, Measure);
         Check(plan.CurrentNodeId == "craft", "chat task did not advance after collecting materials");
@@ -177,6 +179,8 @@ static class TaskPlanTests
         product = 1;
         NativeAgent.VerifyChatSteps(resumed, Measure);
         Check(resumed.VerifyFinal(Measure)["verified"].GetValue<bool>(), "resumed chat task lost verified collection");
+        Check(NativeAgent.MonitorPolicyOnly(resumed, true) && !resumed.ReservesItem(1),
+            "a finished task kept reservations or restarted work instead of monitoring");
         product = 0;
         Check(!resumed.VerifyFinal(Measure)["verified"].GetValue<bool>(), "chat task trusted a stale item result");
     }

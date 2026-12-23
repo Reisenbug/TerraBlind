@@ -287,6 +287,9 @@ public partial class NativeAgent : ModSystem
         },{append:true});
         """;
 
+    internal static bool MonitorPolicyOnly(AgentTaskPlan plan, bool chatPlan)
+        => !plan.RequiresNodeExecution && (!chatPlan || plan.HasDag);
+
     internal static void VerifyChatSteps(AgentTaskPlan plan, Func<JsonObject, int> measure)
     {
         while (plan.Incomplete && plan.CurrentNodeId is string id)
@@ -648,7 +651,7 @@ public partial class NativeAgent : ModSystem
                     ["current_instruction"] = session.HasLiveInstruction || following ? session.hostedIntent : null,
                     ["following_sender"] = following,
                     ["human_mining"] = humanMining,
-                    ["recent_chat"] = following ? new JsonArray(BotSettings.For(player).Recent.TakeLast(5)
+                    ["recent_chat"] = following ? new JsonArray(BotSettings.For(player).SharedTurns().TakeLast(12)
                         .Select(t => (JsonNode)new JsonObject { ["speaker"] = t.Sent ? "human" : "bot", ["text"] = t.Text }).ToArray()) : null,
                     ["paused_following_sender"] = suspended?.Following == true,
                     ["current_motion"] = new JsonObject
@@ -802,7 +805,7 @@ public partial class NativeAgent : ModSystem
     {
         lock (_policyMessages)
             _policyMessages.Add(new PlayerFollowup(++_nextPlayerFollowup, text));
-        AgentChat.Say(InstructionText("Message received. Continuing current work.", "收到消息，当前行动继续。"));
+        AgentChat.Say(InstructionText("Message received. Continuing current work.", "收到消息，当前行动继续。"), bot: true);
     }
 
     internal static JsonObject ClaimPlayerFollowup()
@@ -1756,7 +1759,7 @@ public partial class NativeAgent : ModSystem
             _ => action.Receipt ?? receipt["status"]?.ToString()
         };
         if (!string.IsNullOrWhiteSpace(feedback))
-            AgentChat.Say(DecisionReceipt(feedback, race.DecisionMs), attention: receipt["arrived"]?.GetValue<bool>() == true);
+            AgentPanel.Record(player.whoAmI, false, DecisionReceipt(feedback, race.DecisionMs));
         if (needsPlan && (!race.Parallel || race.Planner.HasValue))
         {
             if (race.Planner.HasValue)
@@ -2076,7 +2079,7 @@ public partial class NativeAgent : ModSystem
         Status = status;
         if (Current is { } session) session._lastFeedback = DateTime.UtcNow;
         DiagLog.Write("[agent] " + status + " " + text);
-        if (visible) AgentChat.Say(text);
+        if (visible) AgentChat.Say(text, bot: true);
     }
 
     void Cancel(bool releaseInputs = true)
@@ -2250,7 +2253,7 @@ public partial class NativeAgent : ModSystem
         if (message == null) return;
         _lastFeedback = DateTime.UtcNow;
         DiagLog.Write($"[agent_goal_feedback] node={node} {message}");
-        AgentChat.Say(message);
+        AgentChat.Say(message, bot: true);
     }
 
     ulong lastLargeMotionTrace;
@@ -2338,7 +2341,34 @@ public partial class NativeAgent : ModSystem
             }
         }
         if (questions.Count == 0) return new JsonObject();
-        var result = await judge(new JsonObject { ["state"] = facts.DeepClone(), ["questions"] = questions }, token);
+        var state = facts.DeepClone().AsObject();
+        var request = new JsonObject { ["state"] = state, ["questions"] = questions };
+        if (state["bag"] is JsonObject inventory && ScriptDecision.PayloadSize(request) > ScriptDecision.InputLimit)
+        {
+            if (state["team"] is JsonObject team)
+            {
+                team.Remove("bot_items");
+                team.Remove("bot_gear");
+                team.Remove("nearby");
+            }
+            foreach (string key in new[] { "inventory", "equipment" })
+            {
+                if (inventory[key] is not JsonArray rows || rows.Count == 0) continue;
+                var columns = rows.OfType<JsonObject>().SelectMany(row => row.Select(pair => pair.Key)).Distinct().ToArray();
+                inventory[key] = new JsonObject
+                {
+                    ["columns"] = new JsonArray(columns.Select(name => (JsonNode)name).ToArray()),
+                    ["rows"] = new JsonArray(rows.Select(row => (JsonNode)new JsonArray(
+                        columns.Select(name => row[name]?.DeepClone()).ToArray())).ToArray())
+                };
+            }
+        }
+        if (ScriptDecision.PayloadSize(request) > ScriptDecision.InputLimit)
+        {
+            DiagLog.Write($"[inventory] review deferred role={role} reason=scene_too_large");
+            return new JsonObject { ["decision_unavailable"] = true };
+        }
+        var result = await judge(request, token);
         if (result?["answers"] is not JsonObject answers) return null;
         string Pick(string key, JsonNode answer)
         {
@@ -3198,7 +3228,7 @@ public partial class NativeAgent : ModSystem
                 + "Also register learned equipped accessories and armor set bonuses with source accessory or armor_set. Verify the actual effect, not just dispatch, then bind the mod_input receipt or observed vertical double tap. Describe passive effects with observation_id passive. Never spend resources or activate unrelated keys to test equipment. "
                 + "Distinguish the requested starting pose from actual requirements. For travel, support entering from motion when possible. Report untested conditions separately from necessary guards. Check live equipment and cooldowns. "
                 + "For a delivery or reunion after respawning, use follow_teammate mode teleport or teleport_and_follow if it saves travel and arrival is safe. Respect walking-only constraints. Never repeat a completed teleport. "
-                + "For joint crafting or supplies, read get_state({fields:['self_inventory','teammate_inventory']}) before assigning work. Compare both inventories against the live recipe, report your share and the missing quantities, and recheck after pickups. Keep ownership distinct. Show actual item tags from the result in chat with counts, e.g. [i:ID] ×N. Use only observed numeric IDs. "
+                + "For joint crafting, check both inventories and live recipes together in one script. If the agreed output is available, craft and verify in that same script with skill('craft_batch',0,{items:[{item_type:id,count:desiredTotal}]}) using observed IDs and desired inventory totals. Do not wait for another turn to announce readiness. If short, report only the missing quantities and who has what. Recheck after pickups, respect ownership and use real item tags with counts. "
                 + "Conversation and warnings are context, not orders to abandon work. Account for the human's warnings when choosing risk and combat tactics. "
                 + "Keep following while you check whether a saved skill improves the requested pace or safety. "
                 + "For recurring opportunities during continuous travel, use a task_policy tick to check current prerequisites and execute a skill only when it helps; continue the original follow afterwards. "
@@ -3369,16 +3399,21 @@ public partial class NativeAgent : ModSystem
                                     return report;
                                 }
                             }
-                            if (AgentTools.TaskPolicyKeepsAlive && !AgentTools.HasRunningScriptOrAction)
+                            bool monitoringOnly = AgentTools.TaskPolicyKeepsAlive && MonitorPolicyOnly(plan, chatPlan);
+                            if (monitoringOnly && !AgentTools.HasRunningScriptOrAction)
                                 Status = "policy active";
                             if (AgentTools.HasRunningScriptOrAction || !_idleReaction.IsCompleted || PvpDuel.Active
-                                || AgentTools.TaskPolicyKeepsAlive)
+                                || monitoringOnly)
                                 return null;
                             if (chatPlan || goalOptions != null && codex.GoalState?["native"]?["status"]?.ToString() == "active")
                             {
                                 if (chatPlan && (Main.gamePaused || Manual.On || Main.LocalPlayer.dead)) return null;
                                 if (Main.LocalPlayer.dead && plan.Incomplete) return null;
-                                if (chatPlan) VerifyChatSteps(plan, AgentTaskEvidence.Measure);
+                                if (chatPlan)
+                                {
+                                    VerifyChatSteps(plan, AgentTaskEvidence.Measure);
+                                    if (AgentTools.TaskPolicyKeepsAlive && MonitorPolicyOnly(plan, chatPlan)) return null;
+                                }
                                 if (!chatPlan || plan.RequiresNodeExecution)
                                 {
                                     AgentTools.ContinueActionFrame(token, allowIdleAction: true);
@@ -3538,7 +3573,7 @@ public partial class NativeAgent : ModSystem
                     else
                     {
                         Status = "failed";
-                        AgentChat.Say("Action stopped: " + error);
+                        AgentChat.Say("Action stopped: " + error, bot: true);
                     }
                 });
             }
