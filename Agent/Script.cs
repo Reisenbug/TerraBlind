@@ -183,6 +183,7 @@ public static class AgentScript
             if (!wait) finish();
         }
         long lastTick, lastDecisionVersion;
+        public void IdleActionCompleted() => lastTick = 0;
         internal volatile string PendingMotionState;
         internal long MotionUntil;
         public bool TickDue(long decisionVersion = 0, bool motionChanged = false)
