@@ -338,6 +338,7 @@ public partial class NativeAgent
     object SharedContext(BotSettings settings) => new
     {
         objective = hostedIntent, request = contribution, progress = lastWork, experience = settings.CurrentExperience,
+        recentlyCraftedNotCurrentInventory = settings.CraftHistory,
         chat = settings.SharedTurns().Select(t => new { speaker = t.Sent ? "human" : "bot", t.Text }).ToArray()
     };
 

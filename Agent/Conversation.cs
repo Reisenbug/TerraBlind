@@ -64,6 +64,18 @@ internal sealed class BotSettings
     public string ProfileId { get; set; }
     public int Generation { get; set; }
     public record Turn(bool Sent, string Text, string World = null);
+    public record Craft(string World, string Name, int Count);
+    public List<Craft> Crafts { get; set; } = new();
+    internal string CraftHistory => string.Join(", ", Crafts.Where(c => c.World == NativeAgent.WorldKey)
+        .Select(c => $"{c.Name} ×{c.Count}"));
+
+    internal void RememberCraft(int type, int count)
+    {
+        if (actor == null || count <= 0) return;
+        Crafts.Add(new(NativeAgent.WorldKey, Terraria.Lang.GetItemNameValue(type), count));
+        if (Crafts.Count > 16) Crafts.RemoveRange(0, Crafts.Count - 16);
+        Persist();
+    }
     public List<Turn> Recent { get; set; } = new();
     public JsonObject TeamExperience { get; set; }
     internal JsonObject CurrentExperience => TeamExperience?["world"]?.ToString() == NativeAgent.WorldKey ? TeamExperience : null;
@@ -144,6 +156,7 @@ internal sealed class BotSettings
         if (settings.Mode == 2) settings.Mode = 0;
         settings.previousMode = settings.Mode;
         settings.Recent ??= new();
+        settings.Crafts ??= new();
         _ = settings.ProfileIndex;
         byPlayer.Remove(player);
         byPlayer.Add(player, settings);
@@ -214,6 +227,7 @@ internal sealed class BotSettings
     {
         if (actor == null) return;
         Recent.Clear();
+        Crafts.Clear();
         TeamExperience = null;
         Generation++;
         NativeAgent.ForgetConversation(actor);

@@ -3186,6 +3186,8 @@ public partial class NativeAgent : ModSystem
             system += "\n普通对话中的有限多步任务直接用 task_plan(mode:'dag')，以玩家要求的最终成果为终点，填写真实验收条件和可执行的首步脚本。已有计划就续接，task_step 按实况验收。遇阻先换方案，确需玩家协助时用 ask 说明缺什么并等待。闲聊、提醒和单次操作不用建计划。"
                 + (walkOnly ? "玩家要求步行，禁止传送。" : "");
         string recall = TakeAside() + settings.Recall(goal);
+        if (settings.CraftHistory is { Length: > 0 } crafts)
+            recall += $"\n本世界近期实际合成记录（不代表仍持有或已交付）。结合双方库存及约定，避免重复询问或制作。{crafts}\n当前请求：";
         system += "\n脚本可用decision_point或agent_review请求主模型复查。普通合作计划在动作耗尽但缺少验收时也会请求修复。"
             + "工具回执含script_review时，在这轮用它的证据更新计划。有running_action则让该动作继续，否则优先发出可执行的恢复动作。"
             + "长动作使用event_delivery:'script'让脚本接收事件，自行处理或明确请求审阅。"

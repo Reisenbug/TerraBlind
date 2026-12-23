@@ -146,6 +146,7 @@ public partial class NativeAgent
             ["advice"] = teammateAdvice, ["last_choice"] = lastTeamChoice,
             ["ticks_since_work"] = now - lastWorkTick, ["review_requested"] = check,
             ["conversation"] = settings.Memory, ["mine_together"] = AgentTools.Actions.HelpMining,
+            ["recently_crafted_not_inventory"] = settings.CraftHistory,
             ["experience"] = settings.CurrentExperience?.DeepClone(), ["skill_history"] = teamSkills?.DeepClone()
         };
         var options = new JsonObject

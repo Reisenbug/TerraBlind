@@ -47,6 +47,9 @@ static class CodexTests
             Check(second.name != "半灵", "name leaked to another bot");
             a.Backend = 1;
             a.Decision = 1;
+            a.RememberCraft(1, 0);
+            a.RememberCraft(1, 3);
+            a.Crafts.Add(new("other-world", "foreign", 4));
             a.Save();
             a.Remember(true, "先找矿");
             Check(AgentApiSettings.Read(first).Model == "one" && !a.UseCodex && b.UseCodex
@@ -58,6 +61,8 @@ static class CodexTests
             BotSettings.Attach(second, folder.FullName);
             b = BotSettings.For(second);
             Check(second.name == "半灵", "custom name lost on profile reload");
+            Check(b.Crafts.Count == 2 && b.CraftHistory.EndsWith("×3") && !b.CraftHistory.Contains("foreign"),
+                "craft receipts mixed worlds or recorded a failed craft");
             Check(b.SharePlayerBuffs && !b.ShareBotBuffs, "buff sharing directions did not persist independently");
             Check(AgentApiSettings.Read(second).Model == "one" && b.EffectivePersona == "Scout"
                 && b.Recall("new").Contains("先找矿") && b.Recall("again") == "", "failed to restore selected API or history");
@@ -73,6 +78,7 @@ static class CodexTests
             config.AgentApiProfiles.Clear();
             BotSettings.Attach(second, folder.FullName);
             Check(BotSettings.For(second).Memory == "" && BotSettings.For(second).Generation == 1
+                && BotSettings.For(second).Crafts.Count == 0
                 && AgentApiSettings.Read(second).Issue == AgentApiIssue.Profile, "forgotten data or missing profile misrouted");
             Console.WriteLine("PASS: independent companion profiles, API identity, recent chat and reset");
         }
