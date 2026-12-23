@@ -282,8 +282,11 @@ public partial class NativeAgent
             if (!aside.IsCompleted) return;
             var reply = aside;
             aside = null;
-            if (busy || recent != lastTurn || now - sampledAt > 15 * 60 || !reply.IsCompletedSuccessfully
-                || string.IsNullOrWhiteSpace(reply.Result)) return;
+            if (busy || recent != lastTurn || !reply.IsCompletedSuccessfully || string.IsNullOrWhiteSpace(reply.Result))
+            {
+                DiagLog.Write($"[companion-chat] skipped busy={busy} superseded={recent != lastTurn} elapsed_ticks={now-sampledAt}");
+                return;
+            }
             lastAside = reply.Result;
             AgentChat.Say(reply.Result, attention: true);
             DiagLog.Write($"[companion-chat] actor={bot.whoAmI} elapsed_ticks={now-sampledAt}");
@@ -314,7 +317,8 @@ public partial class NativeAgent
             + "Make it personal, brief and grounded in the scene and recent conversation. Consider the topic, both inventories, unmet needs and how to divide work. A pickup does not prove you helped. Leave room for a reply. "
             + "Match the human's language, otherwise the game locale. Check earlier agreements and current equipment on both sides. Don't offer completed work again or confuse your needs with the human's. Avoid narrated status or repeating yourself. "
             + "You cannot act in this turn. Do not invent obstacles, commitments or outcomes. Return only JSON with a single string field say. "
-            + "Use an empty string when silence fits better.";
+            + (recent == null ? "This is your first exchange. Introduce yourself in character or ask what the two of you should do together."
+                : "Use an empty string when silence fits better.");
         if (!speechLane.Wait(0)) { lastScene = null; nextAside = now + 60; return; }
         talkTopic = null;
         aside = Speak(bot, settings, input, system, _cancel.Token, true, releaseLane: true);
@@ -374,7 +378,8 @@ public partial class NativeAgent
             {
                 if (!token.IsCancellationRequested)
                     AgentChat.Say(string.IsNullOrWhiteSpace(answer)
-                        ? InstructionText("Message received. Reply unavailable.", "收到消息了，暂时无法回复。") : answer);
+                        ? InstructionText("Message received. Reply unavailable.", "收到消息了，暂时无法回复。") : answer,
+                        bot: string.IsNullOrWhiteSpace(answer));
                 if (pendingChat.Count > 0) _ = AnswerChat(bot);
             });
         });
