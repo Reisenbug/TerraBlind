@@ -780,6 +780,26 @@ public sealed class ControlTrial : ModSystem
             return (p,b,config);
         });
         bool Following() => (bool)typeof(NativeAgent).GetMethod("IsFollowing", stat).Invoke(null, new object[] {bot});
+        await OnMain(() =>
+        {
+            const System.Reflection.BindingFlags hidden = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            var panel = ModContent.GetInstance<AgentPanel>();
+            var state = typeof(AgentPanel).GetField("state", hidden).GetValue(panel);
+            Terraria.UI.UIElement Element(string key) => (Terraria.UI.UIElement)state.GetType().GetField(key, hidden).GetValue(state);
+            ClickPanelPointer(panel, Element("toggle").GetDimensions().Center());
+            var before = Element("window").GetDimensions().Position();
+            Main.playerInventory = true;
+            panel.UpdateUI(new GameTime(TimeSpan.FromSeconds(11), TimeSpan.FromMilliseconds(20)));
+            Check(before == Element("window").GetDimensions().Position(), "inventory moved companion window");
+            Main.playerInventory = false;
+            ClickPanelPointer(panel, Element("grip").GetDimensions().Center(), new Vector2(0,-180));
+            Check(Element("window").GetDimensions().Height == 56 && Element("draft").Parent != null
+                && Element("chatSurface").Parent == null, "input-only resize failed");
+            ClickPanelPointer(panel, Element("compactButton").GetDimensions().Center());
+            Check(Element("chatSurface").Parent != null, "could not restore chat");
+            Console.WriteLine("TRIP_UI fixed=true input_only=true restored=true");
+            return true;
+        });
         string LastLine() => ((System.Collections.IEnumerable)profile.GetType().GetProperty("Recent").GetValue(profile))
             .Cast<object>().LastOrDefault()?.ToString();
         Point target = default;
@@ -853,6 +873,26 @@ public sealed class ControlTrial : ModSystem
             {
                 Console.WriteLine($"TRIP_END hits={hits.Count} helped={helped} follow={Following()} travel={bot.Center.X-origin} chat={LastLine()}");
                 Check(helped >= 3 && Following() && bot.Center.X < origin-16, "joint mining or follow failed");
+                var rigged = Main.chest.FirstOrDefault(c => c != null && WorldGen.IsChestRigged(c.x,c.y)
+                    && Main.tile[c.x,c.y].RedWire);
+                if (rigged != null)
+                {
+                    int x = rigged.x, y = rigged.y;
+                    var run = typeof(HostedBot).GetMethod("RunAsActor", stat, null, new[]{typeof(Player),typeof(Action)}, null);
+                    run.Invoke(null, new object[]{bot, (Action)(() =>
+                    {
+                        bot.Center = new Vector2(x*16-16,y*16);
+                        Check(TreasureGrab.OpenAt(x,y,out string why)<0 && why=="trapped_chest", "live wire not blocked");
+                        for(int i=x;i<=x+1;i++) for(int j=y;j<=y+1;j++)
+                        {
+                            var tile=Main.tile[i,j];
+                            tile.RedWire=tile.BlueWire=tile.GreenWire=tile.YellowWire=false;
+                        }
+                        int opened = TreasureGrab.OpenAt(x,y,out why);
+                        Check(opened>=0 && bot.chest==opened && Main.chest[opened]==rigged, "disarmed chest failed: "+why);
+                        Console.WriteLine($"TRIP_CHEST x={x} y={y} blocked=true disarmed_open=true");
+                    })});
+                }
                 return true;
             });
         }
@@ -6423,27 +6463,24 @@ public sealed class ControlTrial : ModSystem
             Console.WriteLine("CHARACTER_PANEL_PASS create=true leave=true load=true");
             return;
         }
-        await OnMain(() =>
+        var initialWindow = await OnMain(() =>
         {
             var ui = typeof(AgentPanel).GetField("state",fields).GetValue(ModContent.GetInstance<AgentPanel>());
             var type = ui.GetType();
             var chat = (Terraria.UI.UIElement)type.GetField("chatSurface",fields).GetValue(ui);
             var draft = (Terraria.UI.UIElement)type.GetField("draft",fields).GetValue(ui);
             bool Blocks(Vector2 point) => (bool)type.GetMethod("CompactControlAt",fields).Invoke(ui,new object[]{point});
-            Check((bool)type.GetField("compact",fields).GetValue(ui) && (int)type.GetField("opacity",fields).GetValue(ui)==55
+            Check((bool)type.GetField("compact",fields).GetValue(ui) && (int)type.GetField("opacity",fields).GetValue(ui)==40
                 && !Blocks(chat.GetDimensions().Center()) && Blocks(draft.GetDimensions().Center()), "default chat obstructs play");
-            return true;
+            return ((Terraria.UI.UIElement)type.GetField("window",fields).GetValue(ui)).GetDimensions().Position();
         });
         await OnMain(() => { Main.playerInventory = true; return true; });
         await DelayFrames(4);
         await OnMain(() =>
         {
             var ui = (Terraria.UI.UIState)typeof(AgentPanel).GetField("state",fields).GetValue(ModContent.GetInstance<AgentPanel>());
-            foreach (string name in new[]{"toggle","window"})
-            {
-                var box = ((Terraria.UI.UIElement)ui.GetType().GetField(name,fields).GetValue(ui)).GetDimensions();
-                Check(box.X + box.Width <= ui.GetDimensions().Width - 289, name + " covers equipment");
-            }
+            var window = (Terraria.UI.UIElement)ui.GetType().GetField("window",fields).GetValue(ui);
+            Check(window.GetDimensions().Position() == initialWindow, "inventory moved the panel");
             capturePanel = "inventory-compact";
             return true;
         });
