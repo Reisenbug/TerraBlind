@@ -845,9 +845,16 @@ public sealed class ControlTrial : ModSystem
                 Console.WriteLine($"TRIP_CHAT {LastLine()} following={Following()} hits={hits.Count} light={Lighting.Mode} skip={Main.FrameSkipMode} shine={bot.HasBuff(BuffID.Shine)}");
                 Check(Following(), "not following");
                 Check(LastLine() != null, "no proactive message observed during follow");
-                string id = $"#{bot.whoAmI}";
                 string text = "come and help me mine";
-                new AgentChatCommand().Action(null, $"/tb {id} {text}", new[] { id, text });
+                var commands = Terraria.UI.Chat.ChatManager.Commands;
+                int SentCount() => ((System.Collections.IEnumerable)profile.GetType().GetProperty("Recent").GetValue(profile))
+                    .Cast<object>().Count(t => (bool)t.GetType().GetProperty("Sent").GetValue(t));
+                int before = SentCount();
+                commands.ProcessIncomingMessage(commands.CreateOutgoingMessage("/unknowncmd"), Main.myPlayer);
+                Check(SentCount() == before, "slash command leaked to the bot");
+                commands.ProcessIncomingMessage(commands.CreateOutgoingMessage(text), Main.myPlayer);
+                Check(SentCount() == before+1 && LastLine().Contains(text), "vanilla chat was lost or duplicated");
+                Console.WriteLine("TRIP_NATIVE_CHAT sent=1 slash_forwarded=0");
                 dig = true;
                 return true;
             });
