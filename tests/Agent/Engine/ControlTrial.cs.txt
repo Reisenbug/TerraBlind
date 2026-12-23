@@ -896,6 +896,18 @@ public sealed class ControlTrial : ModSystem
             }
             await OnMain(() =>
             {
+                int slot = Array.FindIndex(bot.inventory, 0, 50, item => item.IsAir);
+                bot.inventory[slot] = new Item(ItemID.Wood, 5);
+                return true;
+            });
+            var made = await Call("craft_into_inventory", new JsonObject { ["item_type"] = ItemID.WoodPlatform, ["amount"] = 10 });
+            await OnMain(() =>
+            {
+                var memory = profile.GetType().GetProperty("CraftHistory", System.Reflection.BindingFlags.Instance
+                    | System.Reflection.BindingFlags.NonPublic).GetValue(profile).ToString();
+                Console.WriteLine($"TRIP_CRAFT made={made["crafted"]} bag={bot.CountItem(ItemID.WoodPlatform)} memory={memory}");
+                Check(made["crafted"]?.GetValue<int>() == 10 && bot.CountItem(ItemID.WoodPlatform) >= 10
+                    && memory.Contains(Lang.GetItemNameValue(ItemID.WoodPlatform)+" ×10"), "craft receipt missing");
                 var rigged = Main.chest.FirstOrDefault(c => c != null && WorldGen.IsChestRigged(c.x,c.y)
                     && Main.tile[c.x,c.y].RedWire);
                 if (rigged != null)
