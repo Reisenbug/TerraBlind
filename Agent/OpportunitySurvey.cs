@@ -93,7 +93,8 @@ internal static class OpportunitySurvey
             if (!tile.HasTile) continue;
             bool inReach = Reach.CanInteract(player, chest.x, chest.y);
             bool locked = Chest.IsLocked(chest.x, chest.y);
-            string blocked = locked ? "locked" : AgentTools.Control.InHousing(chest.x, chest.y) ? "protected_location" : null;
+            string blocked = TreasureGrab.TrapConnected(chest.x, chest.y) ? "trapped_chest"
+                : locked ? "locked" : AgentTools.Control.InHousing(chest.x, chest.y) ? "protected_location" : null;
             var access = inReach ? (Cost: (int?)0, Stand: ((int X, int Y)?)origin) : ChestApproach(chest, stands);
             bool digging = !access.Cost.HasValue && pick != null && blocked == null;
             if (digging) access = ChestApproach(chest, ExcavationStands());
