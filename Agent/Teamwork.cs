@@ -13,6 +13,9 @@ public partial class NativeAgent
     bool teamUnavailable;
     JsonObject lastWork;
 
+    internal static bool Protecting(Player p) => p != null && _instance?.Session(p) is { lastTeamChoice: "protect" } session
+        && session.teamScene?["danger"]?.GetValue<bool>() == true;
+
     partial void ObserveRequest(string text, string kind)
     {
         if (ConversationOnly(kind)) return;
@@ -66,7 +69,17 @@ public partial class NativeAgent
         string activity = usingRecently ? $"use:{held.type}" : human.chest != -1 ? "chest"
             : human.velocity.LengthSquared() > 0 ? "moving" : "idle";
         bool danger = TeamDanger(human) || TeamDanger(bot);
+        var nearby = ExplorationOpportunities.Visible(bot)
+            .OrderBy(o => o.Candidate.RouteCost ?? int.MaxValue).Take(8).ToArray();
         var hash = new HashCode();
+        var discoveries = new HashCode();
+        foreach (var o in nearby)
+        {
+            discoveries.Add(o.Candidate.Id);
+            discoveries.Add(o.Status);
+        }
+        int opportunities = discoveries.ToHashCode();
+        hash.Add(opportunities);
         hash.Add(activity);
         hash.Add(held.type);
         hash.Add(danger);
@@ -99,7 +112,12 @@ public partial class NativeAgent
                 ["hammer"] = held.hammer, ["damage"] = held.damage, ["places_tile"] = held.createTile,
                 ["danger"] = danger, ["human_items"] = Supplies(human), ["human_gear"] = Gear(human),
                 ["bot_items"] = Supplies(bot), ["bot_gear"] = Gear(bot), ["shared_request"] = contribution,
-                ["last_bot_result"] = lastWork?.DeepClone()
+                ["last_bot_result"] = lastWork?.DeepClone(),
+                ["nearby"] = new JsonArray(nearby.Select(o => (JsonNode)new JsonObject
+                {
+                    ["name"] = o.Candidate.Name, ["x"] = o.Candidate.X, ["y"] = o.Candidate.Y,
+                    ["cost"] = o.Candidate.RouteCost, ["status"] = o.Status, ["reason"] = o.Reason
+                }).ToArray())
             };
         }
         if (danger) ExplorationOpportunities.YieldToTeam();
@@ -107,7 +125,6 @@ public partial class NativeAgent
             || !AgentTools.Actions.PersistentlyFollowing || AgentTools.Actions.FollowYielding
             || _answer != null || delivery != null || _pending != null || HasPausedHostedWork(bot)) return;
         bool check = contribution != null && (lastWork != null || now - lastWorkTick >= 300) && modelPhase == null;
-        if (!check && activity == "idle" && !danger && lastWork == null) return;
         int decisionStamp = HashCode.Combine(fingerprint, check);
         if (lastTeamDecision == decisionStamp) return;
         string revision = $"{fingerprint}:{now}";
@@ -129,7 +146,7 @@ public partial class NativeAgent
             ["advice"] = teammateAdvice, ["last_choice"] = lastTeamChoice,
             ["ticks_since_work"] = now - lastWorkTick, ["review_requested"] = check,
             ["conversation"] = settings.Memory, ["mine_together"] = AgentTools.Actions.HelpMining,
-            ["experience"] = settings.TeamExperience?.DeepClone(), ["skill_history"] = teamSkills?.DeepClone()
+            ["experience"] = settings.CurrentExperience?.DeepClone(), ["skill_history"] = teamSkills?.DeepClone()
         };
         var options = new JsonObject
         {
@@ -152,7 +169,7 @@ public partial class NativeAgent
         var request = new JsonObject { ["state"] = state, ["questions"] = new JsonObject
         {
             ["cooperate"] = new JsonObject { ["type"] = "choice", ["criteria"] = options,
-                ["instructions"] = "Choose one useful action now. Respect player restrictions and prior commitments. Compare both loadouts, real tool outcomes, safety, separation and the cost of a detour. Preserve working behavior. Never treat a follow switch as harvesting." }
+                ["instructions"] = "Choose one useful action now. While the human pauses, look for short useful contributions to agreed goals, including missing supplies or gear. Avoid duplicating pickups underway or work already done. Return to the leader when they move on. Respect restrictions and prior commitments. Conversation › human, ‹ bot. Compare both loadouts, real outcomes, safety, separation and detour cost. Never treat a follow switch as harvesting." }
         }};
         _parallel.Offer("team", revision, async ct =>
         {
@@ -192,7 +209,7 @@ public partial class NativeAgent
             }
             if (choice is "help" or "repair" or "skill")
             {
-                int reviewKey = HashCode.Combine(contribution, activity, held.type, lastWork?.ToJsonString());
+                int reviewKey = HashCode.Combine(contribution, activity, held.type, opportunities, lastWork?.ToJsonString());
                 if (lastReview == reviewKey || teamReview != null || _goalOptions != null) return receipt;
                 if (teamFingerprint != fingerprint || ExplorationOpportunities.TakingDetour || InventoryBusy() || modelPhase != null)
                 {
@@ -210,15 +227,14 @@ public partial class NativeAgent
                 if (HasLiveInstruction) teamReview = review;
                 else _pending = _instructionHandoff = review;
             }
-            if (choice is "help" or "repair" or "dig" or "protect" or "skill" && choice != lastTeamChoice)
+            if (choice is "help" or "repair" or "dig" or "skill" && choice != lastTeamChoice)
             {
                 string message = choice switch
                 {
                     "help" => InstructionText("Checking how to help with your work.", "正在查看可以分担的工作。"),
                     "skill" => InstructionText("Checking a learned technique for this task.", "正在核对已学技能是否适用。"),
                     "repair" => InstructionText("Checking why my last action didn't help.", "正在检查上一步为什么没帮上忙。"),
-                    "dig" => InstructionText("Joining your pickaxe swings.", "一起挖你正在挖的格子。"),
-                    _ => InstructionText("Prioritizing safety over loot.", "先顾安全，暂缓拾取。")
+                    _ => InstructionText("Joining your pickaxe swings.", "一起挖你正在挖的格子。")
                 };
                 AgentPanel.Record(bot.whoAmI, false, DecisionReceipt(message));
             }

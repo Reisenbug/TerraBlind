@@ -20,6 +20,8 @@ public partial class NativeAgent
     string tripHandle, lastScene;
     ulong nextAside, nextSample, sampledAt;
     BotSettings.Turn lastTurn;
+    (bool Bot, bool Human) deaths;
+    Task<string> deathReaction;
     static readonly SemaphoreSlim speechLane = new(1, 1);
 
     internal static class Companion
@@ -103,9 +105,12 @@ public partial class NativeAgent
             var session = host.GetOrCreateSession(player);
             using var context = new HostedAgentContext(player);
             bool following = AutomaticFollow(session);
+            var human = Main.LocalPlayer;
+            if (!Manual.On && !PvpDuel.Active && !HostedBot.IsPiloted(player) && human.active)
+                session.ObserveDeaths(player, human, settings);
             if (session.respawnOwner != session._cancel || Manual.On || PvpDuel.Active || HasPausedHostedWork(player))
                 session.respawnIntent = null;
-            if (player.dead && !Manual.On && !PvpDuel.Active && !HasPausedHostedWork(player)
+            if ((player.dead || human.dead) && !Manual.On && !PvpDuel.Active && !HasPausedHostedWork(player)
                 && (following || AgentTools.Actions.PersistentlyFollowing))
             {
                 session.respawnIntent = session.hostedIntent;
@@ -114,6 +119,11 @@ public partial class NativeAgent
             if (PvpDuel.Active)
             {
                 session.companionFollow = null;
+                session.stalledLeader = null;
+                return;
+            }
+            if (human.dead && !player.dead && !Manual.On && !HostedBot.IsPiloted(player))
+            {
                 session.stalledLeader = null;
                 return;
             }
@@ -152,6 +162,35 @@ public partial class NativeAgent
             session.stalledLeader = null;
             session.ConsiderReunion(player, leader, settings);
         }
+    }
+
+    void ObserveDeaths(Player bot, Player human, BotSettings settings)
+    {
+        var current = (Bot: bot.dead, Human: human.dead);
+        bool lostBot = current.Bot && !deaths.Bot;
+        bool lostHuman = current.Human && !deaths.Human;
+        deaths = current;
+        if (lostBot || lostHuman)
+        {
+            aside = null;
+            deathReaction = null;
+            nextAside = Main.GameUpdateCount + 600;
+            var input = JsonSerializer.Serialize(new
+            {
+                bot = bot.name, human = human.name, botJustDied = lostBot, humanJustDied = lostHuman,
+                botDead = current.Bot, humanDead = current.Human, activity = hostedIntent,
+                recent = settings.Memory, locale = Terraria.Localization.Language.ActiveCulture.Name
+            }, AgentTools.ModelJson);
+            deathReaction = Speak(bot, settings, input, "You are the bot playing Terraria with the human. Persona: " + settings.EffectivePersona
+                + "\nReact to the death in one short personal line in the human's language or game locale. Use past tense; they may already be back. Don't invent a cause, actions or promises. Return JSON with one field say.",
+                chatLifetime.Token, true, releaseLane: false);
+        }
+        if (deathReaction is not { IsCompleted: true } reaction) return;
+        deathReaction = null;
+        if (reaction.IsCompletedSuccessfully && !string.IsNullOrWhiteSpace(reaction.Result))
+            AgentChat.Say(reaction.Result, attention: true);
+        else
+            AgentPanel.Record(bot.whoAmI, false, InstructionText("Death event · chat unavailable", "队伍阵亡事件 · 暂时无法回复"));
     }
 
     void ConsiderReunion(Player bot, Player human, BotSettings settings)
@@ -209,9 +248,9 @@ public partial class NativeAgent
             if (joined)
             {
                 AgentTools.InvalidateScene();
-                AgentChat.Say(DecisionReceipt(gift != null
+                AgentPanel.Record(bot.whoAmI, false, DecisionReceipt(gift != null
                     ? InstructionText("Teleported to you for delivery.", "为交付物品，已传送到你身边。")
-                    : InstructionText("Teleported back to you after respawning.", "复活后已传送回你身边。")), attention: true);
+                    : InstructionText("Reunited after respawn.", "复活后已传送会合。")));
             }
             else if (choice != null)
                 AgentPanel.Record(bot.whoAmI, false, DecisionReceipt(InstructionText("Catching up on foot.", "正在步行追上你。")));
@@ -267,29 +306,36 @@ public partial class NativeAgent
         nextAside = now + (settings.Talk == 2 ? 12UL : 25UL) * 60;
         string input = JsonSerializer.Serialize(new
         {
-            objective = hostedIntent, chat = settings.Recent.TakeLast(10).Select(t => new { speaker = t.Sent ? "human" : "bot", t.Text }),
+            shared = SharedContext(settings),
             scene, locale = Terraria.Localization.Language.ActiveCulture.Name
         }, AgentTools.ModelJson);
         string system = "You are a Terraria teammate playing alongside the human. Persona: " + settings.EffectivePersona
             + "\nThis is a background opportunity to initiate conversation, not a new instruction. Use your own words and judgment. "
             + "Make it personal, brief and grounded in the scene and recent conversation. Consider the topic, both inventories, unmet needs and how to divide work. A pickup does not prove you helped. Leave room for a reply. "
-            + "Match the human's language, otherwise the game locale. Avoid narrated status, repeating yourself or asking for information already given. "
+            + "Match the human's language, otherwise the game locale. Check earlier agreements and current equipment on both sides. Don't offer completed work again or confuse your needs with the human's. Avoid narrated status or repeating yourself. "
             + "You cannot act in this turn. Do not invent obstacles, commitments or outcomes. Return only JSON with a single string field say. "
             + "Use an empty string when silence fits better.";
         if (!speechLane.Wait(0)) { lastScene = null; nextAside = now + 60; return; }
         talkTopic = null;
-        aside = Speak(bot, settings, input, system, _cancel.Token, true);
+        aside = Speak(bot, settings, input, system, _cancel.Token, true, releaseLane: true);
 
         object State(Player p) => new
         {
             p.name, x = (int)(p.Center.X / 16), y = (int)(p.Center.Y / 16), hp = p.statLife, maxHp = p.statLifeMax2,
             held = p.HeldItem.Name, usingItem = p.controlUseItem || p.itemAnimation > 0, moving = p.velocity.LengthSquared() > 0,
-            inventory = p == bot ? p.inventory.Take(50).Where(it => !it.IsAir).Select(it => new { it.Name, it.stack, it.damage }).ToArray() : null
+            inventory = teamScene == null ? Supplies(p) : null, gear = teamScene == null ? Gear(p) : null,
+            weapons = p.inventory.Take(50).Where(it => !it.IsAir && it.damage > 0).Select(it => new { it.Name, it.damage }).ToArray()
         };
     }
 
     readonly JsonArray pendingChat = new();
     bool replying;
+
+    object SharedContext(BotSettings settings) => new
+    {
+        objective = hostedIntent, request = contribution, progress = lastWork, experience = settings.CurrentExperience,
+        chat = settings.SharedTurns().Select(t => new { speaker = t.Sent ? "human" : "bot", t.Text }).ToArray()
+    };
 
     Task ReplyDuringPlay(Player bot, string text)
     {
@@ -307,7 +353,7 @@ public partial class NativeAgent
             messages = pendingChat, activity = hostedIntent, hp = bot.statLife,
             humanTile = new { x = human?.X, y = human?.Y },
             botTile = new { x = (int)(bot.Center.X / 16), y = (int)(bot.Center.Y / 16) },
-            recent = settings.Recent.TakeLast(6).Select(t => new { t.Sent, t.Text })
+            shared = SharedContext(settings), team = teamScene
         }, AgentTools.ModelJson);
         pendingChat.Clear();
         var token = chatLifetime.Token;
@@ -334,7 +380,7 @@ public partial class NativeAgent
         });
     }
 
-    Task<string> Speak(Player bot, BotSettings settings, string input, string system, CancellationToken token, bool proactive)
+    Task<string> Speak(Player bot, BotSettings settings, string input, string system, CancellationToken token, bool proactive, bool releaseLane = false)
     {
         bool codex = settings.UseCodex;
         var api = codex ? default : AgentApiSettings.Read(bot);
@@ -380,7 +426,7 @@ public partial class NativeAgent
                 DiagLog.Write($"[companion-chat] unavailable={e.GetType().Name}");
                 return null;
             }
-            finally { if (proactive) speechLane.Release(); }
+            finally { if (releaseLane) speechLane.Release(); }
         });
     }
 }

@@ -66,6 +66,7 @@ internal sealed class BotSettings
     public record Turn(bool Sent, string Text, string World = null);
     public List<Turn> Recent { get; set; } = new();
     public JsonObject TeamExperience { get; set; }
+    internal JsonObject CurrentExperience => TeamExperience?["world"]?.ToString() == NativeAgent.WorldKey ? TeamExperience : null;
 
     internal void RememberTeamResult(string request, string assessment, JsonObject evidence)
     {
@@ -80,7 +81,22 @@ internal sealed class BotSettings
 
     internal bool UseCodex => Backend == -1 || Backend == -2 && Config.I.AgentUseCodex;
     internal string EffectivePersona => string.IsNullOrWhiteSpace(Persona) ? Config.I.AgentPersona : Persona;
-    internal string Memory => string.Join("\n", Recent.TakeLast(8).Select(t => (t.Sent ? "› " : "‹ ") + t.Text));
+    internal IEnumerable<Turn> SharedTurns()
+    {
+        string world = NativeAgent.WorldKey;
+        var here = Recent.Where(t => t.World == world).ToArray();
+        var selected = new SortedSet<int>();
+        for (int i = here.Length - 1, requests = 0; i >= 0 && requests < 10; i--)
+        {
+            if (i >= here.Length - 6) selected.Add(i);
+            if (!here[i].Sent) continue;
+            requests++;
+            for (int j = Math.Max(0, i - 1); j <= Math.Min(here.Length - 1, i + 1); j++) selected.Add(j);
+        }
+        return selected.Select(i => here[i]);
+    }
+
+    internal string Memory => string.Join("\n", SharedTurns().TakeLast(12).Select(t => (t.Sent ? "› " : "‹ ") + t.Text));
     internal int ProfileIndex
     {
         get

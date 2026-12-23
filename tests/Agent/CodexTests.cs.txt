@@ -61,6 +61,14 @@ static class CodexTests
             Check(b.SharePlayerBuffs && !b.ShareBotBuffs, "buff sharing directions did not persist independently");
             Check(AgentApiSettings.Read(second).Model == "one" && b.EffectivePersona == "Scout"
                 && b.Recall("new").Contains("先找矿") && b.Recall("again") == "", "failed to restore selected API or history");
+            b.Remember(false, "One tool each?");
+            b.Remember(true, "Yes, one each.");
+            b.Remember(false, "Both delivered.");
+            for (int i = 0; i < 15; i++) b.Recent.Add(new(false, "Weather changed.", NativeAgent.WorldKey));
+            b.Recent.Add(new(true, "Another world's task", "another-world"));
+            Check(b.Memory.Contains("One tool each?") && b.Memory.Contains("Yes, one each.")
+                && b.Memory.Contains("Both delivered.") && !b.Memory.Contains("Another world's task"),
+                "teammate chat lost agreement or mixed worlds");
             b.ClearMemory();
             config.AgentApiProfiles.Clear();
             BotSettings.Attach(second, folder.FullName);
