@@ -23,6 +23,10 @@ Save multiple OpenAI-compatible backends under **API Profiles**. Set **Active AP
 
 To use DeepSeek, disable the Codex backend, set **Base URL** to `https://api.deepseek.com`, and enter your DeepSeek key and model. `deepseek-flash` accepts map and UI images. With `deepseek-v4-pro`, the agent uses structured map and UI data. In both modes, the **AI** panel accepts instructions in its message field.
 
+单人世界启用内置 Agent 并载入 Bot 后，按 Enter 直接聊天即可。普通发言会发给 AI 面板选中的 Bot，关掉面板仍然有效。多人公共聊天不会转发给 Bot。
+
+In single-player with the built-in Agent enabled and a bot loaded, press Enter and type normally. The bot selected in the AI panel receives your messages even when the panel is closed. Multiplayer public chat stays separate.
+
 在单人世界，可以通过 Bot 面板的「传送到 Bot」或点击地图上的 Bot 头像免费传送。In single-player, use **Teleport to Bot** in the panel or click its map icon. No Wormhole Potion is required.
 
 Agent 的本机 API 配置保存在客户端。多人模式下，由 AI 客户端启用 `AiClient`，绑定后由所有者发送指令。
