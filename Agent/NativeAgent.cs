@@ -563,8 +563,10 @@ public partial class NativeAgent : ModSystem
             if (!string.IsNullOrWhiteSpace(backend.Key))
             {
                 var choices = new JsonObject { ["agent"] = "No offered action safely addresses an immediate request. Let the normal agent handle the message." };
+                bool humanMining = AgentTools.LeaderMining(Main.LocalPlayer);
                 foreach (var action in session.AvailableInstructionActions(player, text))
                 {
+                    if (action.Name == "assist_mining" && !humanMining) continue;
                     choices[action.Name] = action.Description;
                     if (action.CanPlanNext)
                         choices[action.Name + "_then_agent"] = action.Description
@@ -582,7 +584,7 @@ public partial class NativeAgent : ModSystem
                     ["paused_instruction"] = suspended?.Text,
                     ["current_instruction"] = session.HasLiveInstruction || following ? session.hostedIntent : null,
                     ["following_sender"] = following,
-                    ["human_mining"] = AgentTools.LeaderMining(Main.LocalPlayer),
+                    ["human_mining"] = humanMining,
                     ["recent_chat"] = following ? new JsonArray(BotSettings.For(player).Recent.TakeLast(5)
                         .Select(t => (JsonNode)new JsonObject { ["speaker"] = t.Sent ? "human" : "bot", ["text"] = t.Text }).ToArray()) : null,
                     ["paused_following_sender"] = suspended?.Following == true,
@@ -709,7 +711,8 @@ public partial class NativeAgent : ModSystem
         if (ConversationOnly(kind)) return "agent";
         static bool Supplies(string action) => action is "give_to_sender" or "update_collection" or "keep_supplies";
         if (continuity is null or "other") return reaction;
-        if (reaction == "agent" && continuity != "continue_follow" || Supplies(reaction) && Supplies(continuity))
+        if (reaction == "agent" && continuity is not ("continue_follow" or "assist_mining" or "update_collection")
+            || Supplies(reaction) && Supplies(continuity))
             return continuity;
         return reaction;
     }
@@ -808,17 +811,17 @@ public partial class NativeAgent : ModSystem
         {
             yield return new("continue_follow", "Only ordinary movement or escort: keep pace or catch up without teleporting. Exclude joint exploration or gathering, new tasks, requests for a specific technique, and requests to stop on arrival.",
                 null, () => new JsonObject { ["handle"] = AgentTools.Actions.PrimaryHandle, ["status"] = "following" });
-            yield return new("assist_mining", "Stay together and actively help with exploration, gathering or gearing up. Follow now and lend a hand whenever the human mines, even if they have not started yet. Also covers accepting an offer to dig. Only share the human's chosen tiles. Exclude escort alone, restrictions on mining, separate errands and tasks requiring a specific technique.",
-                null,
-                () => AgentTools.Actions.SetMiningHelp(true));
             if (AgentTools.Actions.HelpMining)
                 yield return new("follow_only", "Stop assisting with digging but continue following the human.",
                     null,
                     () => AgentTools.Actions.SetMiningHelp(false));
+            else
+                yield return new("assist_mining", "Only join the human's ongoing pickaxe strikes on the exact same tile. Cannot select targets, use other tools or gather a requested resource. For those choose agent.",
+                    null, () => AgentTools.Actions.SetMiningHelp(true));
             yield return new("keep_supplies", "The human explicitly declines, cancels or postpones a handoff of carried items. Keep following without changing collection instructions. Exclude giving a portion now and keeping the rest.",
                 InstructionText("I'll keep the supplies and follow you.", "物品我先留着，继续跟你走。"),
                 () => new JsonObject { ["status"] = "retained" });
-            yield return new("update_collection", "Keep following. Change what to collect or leave in the world, including chest reservations. Exclude handing over owned items, trades, crafting or leaving to find distant resources.",
+            yield return new("update_collection", "Only change standing preferences for incidental pickups or chest reservations while following. Does not perform work. For requests to actively gather, harvest or produce something choose agent.",
                 InstructionText("Rechecking what to collect while following.", "继续跟随，按你的新要求重新判断哪些东西能拿。"),
                 () =>
                 {
@@ -3096,7 +3099,8 @@ public partial class NativeAgent : ModSystem
             system += "\nYou are speaking in a small in-game chat. Use plain text without Markdown or emoji. For casual conversation, reply briefly in character like a teammate, not a walkthrough. "
                 + "When a teammate clearly requests a share of a stack and leaves the amount to you, choose a useful portion, keep enough for your commitments and verify pickup. Ask if the item or permission is ambiguous. "
                 + "For a direct request to follow the human teammate, start follow_teammate promptly if a follow action is not already running. "
-                + "When teaming up to explore or gather together, prefer follow_teammate({mode:'assist_mining'}) from the start. It follows normally and lends a hand only on tiles the human is already mining. Use 'follow' for escort alone or to stop helping. Players can overlap and do not block pickaxes. action_busy means another action owns input, never evidence of a terrain problem. Check nested script value.error and recover before reporting. Do not invent reasons or claim work from a script that only read state. "
+                + "For joint gathering, actively contribute. Choose a suitable target and use the matching harvesting tool, respecting the player's restrictions. Keep ongoing follow available for resumption after the errand. Verify your own work from action results, not nearby drops or inventory alone. "
+                + "Use follow_teammate({mode:'assist_mining'}) only to share the human's pickaxe strikes on the same tiles. It cannot harvest independently or use an axe. Use 'follow' for escort alone or to stop helping. Players can overlap and do not block pickaxes. action_busy means another action owns input, never evidence of a terrain problem. Check nested script value.error and recover before reporting. Do not invent reasons or claim work from a script that only read state. "
                 + "When taught a technique or when you solve a recurring problem, save the reusable part with script_program and describe its purpose, parameters and prerequisites in usage. Test the saved version in the requested action, verify its effect from game state and revise it on failure. Keep situational choices in the caller. A movement skill using state reads and one movement-only act with multiple steps can be measured for later follow decisions. "
                 + "Learning equipment includes making verified moves available for everyday play without waiting for separate instructions. Check script_program get for missing bindings, including previously learned skills. For each verified single-press weapon move use script_program operation combat after isolated act(observe:true) trials. Include neutral frames after release for delayed hits, check cooldown from evidence (60 ticks/s), and describe hit phases, direction, risks and uncertainties in usage. Ordinary fights and bosses share these moves. Independently assess travel for each move, set travel:true for verified safe mobility useful in exploration and following. Respect player restrictions. Keep the appropriate weapon selected. Check registered results before claiming readiness. Report any unbound move. "
                 + "Read script_program(operation:'weapon_profile',weapon:'Mod/Item' or 'Terraria/id', omit weapon for held) before learning or correcting a weapon. For player corrections even in casual chat, persist each fact immediately with this operation, exact weapon, mode primary/secondary/both, provenance player, trait (reuse existing key, optionally projectile/trait), usage and expected_revision from last result. Confirm only after readback. Ask if ambiguous. Do not interrupt work or start a goal. "

@@ -111,6 +111,9 @@ static class TaskPlanTests
     static void VerifyChatContinuation()
     {
         Check(NativeAgent.ResolveReaction("request", "agent", "continue_follow") == "agent"
+            && NativeAgent.ResolveReaction("request", "agent", "assist_mining") == "agent"
+            && NativeAgent.ResolveReaction("request", "agent", "update_collection") == "agent"
+            && NativeAgent.ResolveReaction("request", "assist_mining", "other") == "assist_mining"
             && NativeAgent.ResolveReaction("question", "continue_follow", "continue_follow") == "agent"
             && NativeAgent.ResolveReaction("advice", "stop", "other") == "agent"
             && NativeAgent.ResolveReaction("request", "continue_follow", "continue_follow") == "continue_follow"
