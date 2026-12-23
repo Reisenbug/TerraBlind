@@ -3932,7 +3932,8 @@ public static partial class AgentTools
                     if (notices == null) return null;
                     var notice = notices.FirstOrDefault()?.AsObject();
                     if (notice == null && includeTick && kinds.Contains("tick") && reactions.TickDue(DecisionChannels.CompletionVersion
-                        + CombatForecast.CompletionVersion + Interlocked.Read(ref combatPreparationVersion) + opportunityVersion, motionChanged)) notice = new JsonObject { ["kind"] = "tick" };
+                        + CombatForecast.CompletionVersion + Interlocked.Read(ref combatPreparationVersion) + opportunityVersion,
+                        motionChanged, idle: context?["tool"]?.ToString() == "idle")) notice = new JsonObject { ["kind"] = "tick" };
                     if (notice != null)
                     {
                         if (motionLeader != null)
