@@ -2558,10 +2558,12 @@ public sealed class ScriptLibrary
                 """ };
     }
 
+    static bool ValidProgramName(string name) => !string.IsNullOrEmpty(name) && name.Length <= 80
+        && name.All(c => char.IsLetterOrDigit(c) || c == '_' || c == '-');
+
     string FilePath(string name)
     {
-        if (string.IsNullOrEmpty(name) || name.Length > 80
-            || name.Any(c => !char.IsLetterOrDigit(c) && c != '_' && c != '-'))
+        if (!ValidProgramName(name))
             throw new ArgumentException("技能名限1到80个汉字、字母、数字、下划线或短横线。Skill names allow 1–80 letters, digits, underscores or hyphens.");
         return Path.Combine(directory, name + ".json");
     }
@@ -2757,8 +2759,11 @@ public sealed class ScriptLibrary
         {
             string name = move.Program;
             int revision = move.Revision;
+            if (!ValidProgramName(name) || revision <= 0)
+                return new JsonObject { ["error"] = "program_revision_conflict",
+                    ["recovery"] = "Save a named program first. Bind with its exact name and positive expected_revision from save or get." };
             var entry = Get(name, false);
-            if (revision <= 0 || entry["revision"].GetValue<int>() != revision)
+            if (entry["revision"].GetValue<int>() != revision)
                 return new JsonObject { ["error"] = "program_revision_conflict" };
             var moves = (entry["combat"] ??= new JsonObject()).AsObject();
             string key = move.Source == "weapon" ? move.Secondary ? "secondary" : "primary" : move.Source + "/" + move.Key;

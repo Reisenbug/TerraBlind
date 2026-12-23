@@ -83,6 +83,9 @@ internal static class LegacyNativePrediction
     internal static bool Start(Player player, StateSpacePlanner.SSResult candidate, int goalX, int goalY, bool allowItemCooldown = false)
     {
         if (!CanCapture(player, allowItemCooldown) || candidate.Steps.Count != 1) return false;
+        static bool Modded(Item item) => item.ModItem != null || item.prefix >= PrefixID.Count;
+        if (player.inventory.Any(Modded) || player.armor.Any(Modded) || player.dye.Any(Modded) || player.miscEquips.Any(Modded))
+            return false;
         if (!VanillaNavigationDemo.Instance.WorkerReady)
         {
             DiagLog.Write("[legacy-native-skip] worker_starting; execute_existing_candidate");

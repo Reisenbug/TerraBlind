@@ -6725,9 +6725,10 @@ public sealed class ControlTrial : ModSystem
                 await DelayFrames(150);
                 await Receive("07",ItemID.Wood,1);
             }
-            if (orders.ContainsKey("08"))
+            if (orders.ContainsKey("08") || orders.ContainsKey("24"))
             {
-                await Send("08");
+                bool fullTrip=orders.ContainsKey("08");
+                await Send(fullTrip?"08":"24");
                 await Press("toggle");
                 int start = frames, last = start, together = 0, samples = 0, assists=0;
                 var origin = human.Center;
@@ -6813,22 +6814,56 @@ public sealed class ControlTrial : ModSystem
                         p.controlJump=frames%60<15;
                     }
                 };
+                bool SampleTrip()
+                {
+                    if (bot.dead || human.dead) throw new Exception($"trip death human={human.dead} bot={bot.dead}");
+                    samples++;
+                    if (bot.Distance(human.Center)<16*15) together++;
+                    if (frames-last>=600)
+                    {
+                        Console.WriteLine($"SHOT_TRIP t={frames-start} human={human.Center/16} bot={bot.Center/16} near={together}/{samples} pick={assists} hp={human.statLife}/{bot.statLife} last={history.Cast<object>().LastOrDefault()}");
+                        last=frames;
+                        if (frames-checkpointFrame<180) movingWindows++;
+                        if (frames-start<2400 || assists>0 && frames-start<4800) capturePanel="trip-"+frames;
+                    }
+                    return frames-start>=18000;
+                }
                 try
                 {
-                    await WaitFor("08",()=>
+                    if (orders.ContainsKey("24"))
                     {
-                        if (bot.dead || human.dead) throw new Exception($"trip death human={human.dead} bot={bot.dead}");
-                        samples++;
-                        if (bot.Distance(human.Center)<16*15) together++;
-                        if (frames-last>=600)
+                        if (fullTrip) await WaitFor("approach",()=>SampleTrip() || frames-start>=3600,65);
+                        await Press("toggle");
+                        await Press("view");
+                        await Press("toggle");
+                        var overlay=typeof(HostedBotChestOverlay).GetField("nearby",fields);
+                        var trail=typeof(PathVisSystem).GetField("_ssTrail",System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic);
+                        var ttl=typeof(PathVisSystem).GetField("_ssTtl",System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic);
+                        int markers=0, points=0;
+                        bool captured=false;
+                        for (int i=0;i<60;i++)
                         {
-                            Console.WriteLine($"SHOT_TRIP t={frames-start} human={human.Center/16} bot={bot.Center/16} near={together}/{samples} pick={assists} hp={human.statLife}/{bot.statLife} last={history.Cast<object>().LastOrDefault()}");
-                            last=frames;
-                            if (frames-checkpointFrame<180) movingWindows++;
-                            if (frames-start<2400 || assists>0 && frames-start<4800) capturePanel="trip-"+frames;
+                            await DelayFrames(15);
+                            await OnMain(()=>
+                            {
+                                Check(HostedBot.Following && !HostedBot.Piloting,"expected bot camera without taking control");
+                                SampleTrip();
+                                var count=((System.Collections.IDictionary)overlay.GetValue(ModContent.GetInstance<HostedBotChestOverlay>())).Count;
+                                var length=(int)ttl.GetValue(null)>0 ? ((System.Collections.IList)trail.GetValue(null)).Count : 0;
+                                if (count>0 && length>0 && !captured) { capturePanel="shot-24"; captured=true; }
+                                markers=Math.Max(markers,count);
+                                points=Math.Max(points,length);
+                                return true;
+                            });
                         }
-                        return frames-start>=18000;
-                    },310);
+                        Console.WriteLine($"SHOT_CAMERA markers={markers} points={points}");
+                        await Press("toggle");
+                        await Press("view");
+                        await Press("toggle");
+                        Check(captured,"no simultaneous discovery and active prediction trail");
+                        if (!fullTrip) return;
+                    }
+                    await WaitFor("08",SampleTrip,310);
                     Check(bot.Distance(human.Center)<16*15 && together>samples/2 && assists>0 && movingWindows>=20,
                         "lost player, stalled leader or no joint mining");
                 }
@@ -7020,8 +7055,17 @@ public sealed class ControlTrial : ModSystem
                     }
                     foreach(var p in new[]{bot,human})
                     {
-                        p.Bottom=new Vector2((cx+(p==bot?-3:3))*16+8,ground*16);
-                        p.fallStart=ground;
+                        var spawn=new Vector2((cx+(p==bot?-3:3))*16+8,ground*16);
+                        if (hive)
+                            spawn=(from dx in Enumerable.Range(-12,25)
+                                   from dy in Enumerable.Range(-12,18)
+                                   let bottom=spawn+new Vector2(dx*16,dy*16)
+                                   let corner=bottom-new Vector2(p.width/2,p.height)
+                                   where !Collision.SolidCollision(corner,p.width,p.height)
+                                      && !Collision.WetCollision(corner,p.width,p.height)
+                                   orderby dx*dx+dy*dy select bottom).First();
+                        p.Bottom=spawn;
+                        p.fallStart=(int)p.position.Y/16;
                         p.ConsumedLifeCrystals=15;
                         p.statLife=p.statLifeMax=p.statLifeMax2=400;
                         p.armor[0]=new Item(ItemID.MoltenHelmet);
@@ -7033,7 +7077,7 @@ public sealed class ControlTrial : ModSystem
                         p.inventory[3]=new Item(ItemID.MeteorShot,999);
                         p.inventory[4]=new Item(ItemID.HealingPotion,10);
                     }
-                    for(int x=cx-45;x<=cx+45;x++)
+                    for(int x=cx-45;!hive && x<=cx+45;x++)
                     for(int y=ground-23;y<=ground;y++)
                     {
                         var tile=Main.tile[x,y];
@@ -7048,7 +7092,8 @@ public sealed class ControlTrial : ModSystem
                 await Send(key);
                 if (solo) await Press("view");
                 await Press("toggle");
-                await DelayFrames(180);
+                if (hive) await WaitFor("assessment",()=>Answered() && !history.Cast<object>().Last().ToString().Contains("Decision ·"),45);
+                else await DelayFrames(180);
                 var boss=await OnMain(()=>
                 {
                     if (!solo && !hive)
@@ -7111,7 +7156,52 @@ public sealed class ControlTrial : ModSystem
                 }
                 finally { BoundaryInputPlayer.Drive=null; sampleLearnedMotion=null; }
             }
-            foreach (string key in new[]{"38","39","40"}.Where(orders.ContainsKey))
+            int sword=0;
+            if (orders.ContainsKey("38") && orders.ContainsKey("29"))
+            {
+                var target=await OnMain(()=>
+                {
+                    sword=ModContent.Find<ModItem>("Gensokyo/Roukanken").Type;
+                    human.Center=bot.Center-new Vector2(120,0);
+                    Item.NewItem(new EntitySource_Misc("video"),bot.Hitbox,sword);
+                    Main.dayTime=false;
+                    Main.time=3600;
+                    interactionNpc=NPC.NewNPC(new EntitySource_Misc("video"),(int)bot.Center.X+220,(int)bot.Center.Y-30,NPCID.Zombie);
+                    var npc=Main.npc[interactionNpc];
+                    npc.life=npc.lifeMax=5000;
+                    npc.damage=0;
+                    npc.AddBuff(BuffID.Frozen,10800);
+                    return npc;
+                });
+                await WaitFor("pickup",()=>bot.inventory.Any(i=>i.type==sword),10);
+                int hp=target.life, dash=-1, historyAtImpact=-1;
+                bool delayed=false, used=false;
+                sampleLearnedMotion=()=>
+                {
+                    used |= bot.HeldItem.type==sword && bot.itemAnimation>0;
+                    if (hp==target.life) return;
+                    int loss=hp-target.life;
+                    Console.WriteLine($"SHOT_SWORD t={frames} damage={loss} held={bot.HeldItem.Name} target={target.life}");
+                    if (loss==1) dash=frames;
+                    if (!delayed && dash>=0 && frames>dash && loss>100)
+                    {
+                        delayed=true;
+                        historyAtImpact=history.Count;
+                    }
+                    hp=target.life;
+                };
+                try
+                {
+                    await Send("38");
+                    int sent=frames;
+                    while (!delayed && frames-sent<2400) await DelayFrames(15);
+                    if (!delayed && orders.ContainsKey("385")) await Send("385");
+                    await WaitFor("38",()=>used && delayed && history.Count>historyAtImpact && Answered(),90);
+                }
+                finally { sampleLearnedMotion=null; }
+                await OnMain(()=>{target.active=false;return true;});
+            }
+            foreach (string key in new[]{"38","39","40"}.Where(k=>orders.ContainsKey(k) && (k!="38" || sword==0)))
             {
                 int x=(int)bot.Center.X/16, y=(int)bot.Bottom.Y/16;
                 var gear=await OnMain(()=>
@@ -7302,7 +7392,7 @@ public sealed class ControlTrial : ModSystem
                 {
                     var other=bots ? Main.player.Single(p=>p.active && p!=human && p!=bot) : human;
                     int x=(int)human.Center.X/16, ground=(int)human.Bottom.Y/16;
-                    for(int i=x-72;i<=x+72;i++)
+                    for(int i=x-72;sword==0 && i<=x+72;i++)
                     {
                         for(int j=ground-24;j<ground;j++) Main.tile[i,j].ClearEverything();
                         Main.tile[i,ground].ResetToType(TileID.Dirt);
@@ -7311,9 +7401,12 @@ public sealed class ControlTrial : ModSystem
                     {
                         p.team=p==bot ? 1 : 2;
                         p.hostile=true;
-                        p.Bottom=new Vector2((x+(p==bot ? -30 : 30))*16,ground*16);
-                        p.inventory[0]=new Item(ItemID.Minishark);
-                        p.inventory[3]=new Item(ItemID.MusketBall,999);
+                        if (sword==0) p.Bottom=new Vector2((x+(p==bot ? -30 : 30))*16,ground*16);
+                        if (sword==0 || p!=bot)
+                        {
+                            p.inventory[0]=new Item(ItemID.Minishark);
+                            p.inventory[3]=new Item(ItemID.MusketBall,999);
+                        }
                         p.ConsumedLifeCrystals=15;
                         p.statLife=p.statLifeMax=p.statLifeMax2=400;
                     }
@@ -7327,6 +7420,11 @@ public sealed class ControlTrial : ModSystem
                 await Send(bots?"30":"29");
                 int start=frames, firstHit=-1;
                 bool fired=false, returned=false;
+                int secondaryFrames=0;
+                if (sword!=0) sampleLearnedMotion=()=>
+                {
+                    if (bot.HeldItem.type==sword && (bot.controlUseTile || bot.altFunctionUse==2)) secondaryFrames++;
+                };
                 if (!bots) BoundaryInputPlayer.Drive=p=>
                 {
                     if (p!=human || !fired) return;
@@ -7340,7 +7438,7 @@ public sealed class ControlTrial : ModSystem
                 {
                     await WaitFor(bots?"30":"29",()=>
                     {
-                        fired |= bot.itemAnimation>0 && bot.HeldItem.type==ItemID.Minishark;
+                        fired |= bot.itemAnimation>0 && bot.HeldItem.type==(sword==0 ? ItemID.Minishark : sword);
                         returned |= opponent.itemAnimation>0 && opponent.HeldItem.type==ItemID.Minishark;
                         if (firstHit<0 && (bot.statLife<400 || opponent.statLife<400))
                         {
@@ -7350,10 +7448,10 @@ public sealed class ControlTrial : ModSystem
                         }
                         return bot.dead || opponent.dead;
                     },100);
-                    Console.WriteLine($"SHOT_DUEL firstHit={firstHit} attacks={fired}/{returned} hp={bot.statLife}/{opponent.statLife}");
+                    Console.WriteLine($"SHOT_DUEL firstHit={firstHit} attacks={fired}/{returned} hp={bot.statLife}/{opponent.statLife} secondaryFrames={secondaryFrames}");
                     Check(firstHit>=0 && fired && returned,"both duelists must attack");
                 }
-                finally { BoundaryInputPlayer.Drive=null; }
+                finally { BoundaryInputPlayer.Drive=null; sampleLearnedMotion=null; }
             }
             if (orders.ContainsKey("45"))
             {

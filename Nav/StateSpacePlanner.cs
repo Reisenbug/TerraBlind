@@ -2913,6 +2913,11 @@ namespace TerraBlind
             foreach (var seg in res.Segments)
                 foreach (var (px, py) in seg.Trail)
                     trail.Add((px + CX, py + FY, seg.IsJump));
+            if (trail.Count == 0 && res.Steps != null)
+                foreach (var step in res.Steps)
+                    if (step.Frames != null)
+                        foreach (var frame in step.Frames)
+                            trail.Add((frame.Px + CX, frame.Py + FY, frame.Jump));
             var explored = new List<(float, float)>();
             foreach (var (px, py) in res.Explored) explored.Add((px + CX, py + FY));
             var placed = new List<(int, int)>();

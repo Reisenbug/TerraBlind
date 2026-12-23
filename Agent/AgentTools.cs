@@ -2100,10 +2100,10 @@ public static partial class AgentTools
         return Main.npc.Any(npc => npc is { active: true, boss: true, life: > 0 } && pendingKills.Contains(npc.type)
             && Math.Abs(npc.Center.X - player.Center.X) + Math.Abs(npc.Center.Y - player.Center.Y) <= 200 * 16);
     }
-    internal static void ObserveBossControl(bool processing)
+    internal static void ObserveBossControl(bool processing, bool following = false)
     {
         var player = Main.LocalPlayer;
-        if (!processing || Main.gameMenu || Manual.On || player == null || !player.active || player.dead
+        if (!processing && !following || Main.gameMenu || Manual.On || player == null || !player.active || player.dead
             || requestedBossControl == false || PvpDuel.Active || PlayerCombat.Active
             || !AgentPermissions.CanAttack(delegated: true) && !AgentPermissions.CanDodge(delegated: true))
         { bossAttackBlocked = null; return; }
@@ -2123,7 +2123,18 @@ public static partial class AgentTools
                         ["attack_state"] = Combat.Last, ["distance_tiles"] = Microsoft.Xna.Framework.Vector2.Distance(player.Center, boss.Center) / 16f });
             }
         }
-        if (boss == null) return;
+        if (boss == null)
+        {
+            if (following && !processing && requestedBossControl == null && scriptBossOverride == null
+                && bossBefore is { } previous)
+            {
+                Combat.Enabled = previous.Attack;
+                Dodge.Enabled = previous.Dodge;
+                Dodge.MovementReserveScale = previous.Reserve;
+                bossBefore = null;
+            }
+            return;
+        }
         if (Combat.Enabled && Dodge.Enabled) return;
         SetBossControl(true);
         DiagLog.Write("[agent_boss_handoff] controller=enabled source=nearby_boss");

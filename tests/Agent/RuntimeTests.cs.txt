@@ -4559,6 +4559,14 @@ static class RuntimeTests
                 AgentTools.ObserveBossControl(false);
                 Check(!Combat.Enabled && !Dodge.Enabled && Game.playerInventory,
                     "idle host activated Boss controls without an executing task");
+                AgentTools.ObserveBossControl(false, following: true);
+                Check(Combat.Enabled && Dodge.Enabled, "companion ignored boss after planner finished");
+                Game.npc[0].active = false;
+                AgentTools.ObserveBossControl(false, following: true);
+                Check(!Combat.Enabled && !Dodge.Enabled && !AgentTools.HasBossControlOverride,
+                    "companion kept boss controls after encounter");
+                Game.npc[0].active = true;
+                Game.playerInventory = true;
                 Game.LocalPlayer.dead = true;
                 AgentTools.ObserveBossControl(true);
                 Check(!Combat.Enabled && !Dodge.Enabled, "dead player activated automatic Boss controls");

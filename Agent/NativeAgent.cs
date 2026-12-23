@@ -772,7 +772,9 @@ public partial class NativeAgent : ModSystem
     internal static string ResolveReaction(string kind, string reaction, string continuity)
     {
         if (ConversationOnly(kind)) return "agent";
+        if (kind == "hands_on") return "cooperate";
         if (kind == "joint_dig") return "assist_mining";
+        if (reaction == "cooperate") return "agent";
         if (reaction == "assist_mining") return "agent";
         if (kind == "contribution" && reaction is "continue_follow" or "update_collection" or "follow_only")
             return "agent";
@@ -879,6 +881,14 @@ public partial class NativeAgent : ModSystem
         {
             yield return new("continue_follow", "Only ordinary movement or escort: keep pace or catch up without teleporting. Exclude joint exploration or gathering, new tasks, requests for a specific technique, and requests to stop on arrival.",
                 null, () => new JsonObject { ["handle"] = AgentTools.Actions.PrimaryHandle, ["status"] = "following" });
+            yield return new("cooperate", "Join open-ended exploration with the human leading. Help with their actual mining targets, assess nearby opportunities and regroup. Not for separate errands or passive escort.",
+                InstructionText("Exploring together. I'll help dig and keep up.", "一起探索，你挖的时候我帮忙，走的时候我跟上。"),
+                () =>
+                {
+                    var result = AgentTools.Actions.SetMiningHelp(true);
+                    if (result["error"] == null) hostedIntent += "\nLater player instruction: " + text;
+                    return result;
+                });
             if (AgentTools.Actions.HelpMining)
                 yield return new("follow_only", "Stop assisting with digging but continue following the human.",
                     null,
@@ -1441,11 +1451,12 @@ public partial class NativeAgent : ModSystem
                 questions["message_kind"] = new JsonObject
                 {
                     ["type"] = "choice",
-                    ["instructions"] = "Classify the latest human message. A warning about a threat is advice unless the sender asks for an action. Requests for information about the world, equipment or materials require the agent's tools.",
+                    ["instructions"] = "Classify the latest human message by requested behavior. Invitations to play together now are actionable even when phrased casually. A warning about a threat is advice unless the sender asks for an action. Requests for information about the world, equipment or materials require the agent's tools.",
                     ["criteria"] = new JsonObject
                     {
                         ["advice"] = "Situational advice or warning only. Remember it and continue play.",
-                        ["chat"] = "Social conversation only. No tools, action, change of plans or factual lookup needed.",
+                        ["chat"] = "Social conversation only. Exclude invitations to explore and requests for help.",
+                        ["hands_on"] = "Open-ended cooperative exploration with the human leading and requesting active help whenever possible, including helping break the blocks they strike. Exclude mere escort, restrictions on digging, specific errands, destinations and goals.",
                         ["project"] = "A finite multi-step job with a verifiable result that needs continued play. Exclude open-ended following, advice, questions and single actions.",
                         ["question"] = "Information only, including world directions, equipment, supplies and recipes. No request to act or change plans.",
                         ["joint_dig"] = "Join the player's pickaxe digging as they mine, including accepting an offer or asking for help before the first swing. Exclude gathering a resource, axes, building, and independent work.",
@@ -2974,8 +2985,8 @@ public partial class NativeAgent : ModSystem
             AgentTools.ContinueActionFrame(_cancel.Token, allowIdleAction: worldAdvanced && goalRunning);
             if (worldAdvanced)
             {
-                AgentTools.ObserveBossControl(Processing);
                 bool following = AgentTools.FollowingHuman;
+                AgentTools.ObserveBossControl(Processing, following && AgentTools.Actions.PersistentlyFollowing);
                 if (HostedBot.IsActor) ObserveTeam(Main.LocalPlayer, following);
                 if (following && !Main.LocalPlayer.dead && AgentTools.TakeLeaderAirWarning())
                 {

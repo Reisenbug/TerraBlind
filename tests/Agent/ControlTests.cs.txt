@@ -25,6 +25,9 @@ static class ControlTests
                  "hits":[{"frame":5,"damage":1},{"frame":45,"damage":312}],
                  "unattributed_target_strikes":[{"frame":44,"npc":9,"damage":181}]}
                 """);
+            Check(library.BindCombat(null, 0, id, 240, "cross then strike")["recovery"] != null
+                && library.BindCombat("move", 0, id, 240, "cross then strike")["recovery"] != null,
+                "unnamed or unsaved moves should return recovery instructions");
             Check(library.BindCombat("move", 1, id, 240, "cross then strike", travel: true)["registered"] != null, "weapon binding");
             var correction = new JsonObject { ["mode"] = "secondary", ["provenance"] = "player", ["trait"] = "mark",
                 ["usage"] = "applies mark", ["expected_revision"] = 0 };
