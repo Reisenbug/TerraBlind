@@ -815,11 +815,11 @@ static class RuntimeTests
             inventory.Add(new JsonObject { ["slot"] = i, ["name"] = $"Material {i}", ["stack"] = i + 1,
                 ["type"] = 500 + i, ["material"] = true, ["accessory"] = false, ["favorited"] = false,
                 ["defense"] = 0, ["heal_life"] = 0, ["use_ammo"] = 0, ["create_tile"] = -1 });
-        var facts = new JsonObject { ["team"] = new JsonObject { ["bot_items"] = inventory.DeepClone(),
+        var fullBag = new JsonObject { ["team"] = new JsonObject { ["bot_items"] = inventory.DeepClone(),
             ["nearby"] = inventory.DeepClone(), ["shared_request"] = "Keep our supplies" },
             ["bag"] = new JsonObject { ["inventory"] = inventory }, ["candidates"] = new JsonArray(0, 49) };
         bool submitted = false;
-        await NativeAgent.JudgeInventory("cleanup", facts, (request, _) =>
+        await NativeAgent.JudgeInventory("cleanup", fullBag, (request, _) =>
         {
             submitted = true;
             var table = request["state"]["bag"]["inventory"];
@@ -828,7 +828,7 @@ static class RuntimeTests
                 "oversize backpack lost slots or shared request");
             return Task.FromResult(JsonNode.Parse("""{"answers":{"trash_0":{"choice":"keep"}}}""").AsObject());
         }, default);
-        Check(submitted && inventory.Count == 50 && facts["team"]["bot_items"] != null, "inventory review mutated the source");
+        Check(submitted && inventory.Count == 50 && fullBag["team"]["bot_items"] != null, "inventory review mutated the source");
         var jobs = new ParallelAgentWork();
         var roles = new[] { "inventory:equip", "inventory:cleanup", "dag:route", "dag:build" };
         var starts = roles.Select(_ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).ToArray();
