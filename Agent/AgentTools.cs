@@ -2389,6 +2389,7 @@ public static partial class AgentTools
         Main.CraftItem(Main.recipe[index]);
         cursor = Main.mouseItem;
         int produced = cursor.type == expectedType ? Math.Max(0, cursor.stack - before) : 0;
+        BotSettings.For(Main.LocalPlayer).RememberCraft(expectedType, produced);
         return new JsonObject { ["ok"] = produced > 0, ["outcome"] = produced > 0 ? "crafted" : "craft_not_observed",
             ["produced"] = produced, ["cursor"] = new JsonObject { ["type"] = cursor.type, ["prefix"] = cursor.prefix, ["stack"] = cursor.stack } };
     }
@@ -5679,6 +5680,7 @@ public static partial class AgentTools
                     if (type < 1 || type >= Terraria.ModLoader.ItemLoader.ItemCount)
                         return new JsonObject { ["error"] = "invalid_craft_item" };
                     int crafted = CraftCoordinator.Craft(type, amount);
+                    BotSettings.For(Main.LocalPlayer).RememberCraft(type, crafted);
                     if (crafted > 0) WorldFramesRequired = Math.Max(WorldFramesRequired, 2);
                     return new JsonObject { ["ok"] = crafted >= amount, ["crafted"] = crafted, ["wanted"] = amount,
                         ["item_type"] = type, ["name"] = Terraria.Lang.GetItemNameValue(type),
