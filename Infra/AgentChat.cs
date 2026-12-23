@@ -30,13 +30,13 @@ namespace TerraBlind
 	public class AgentChat : ModSystem
 	{
 		public static readonly ConcurrentQueue<string> Instructions = new();
-		static readonly ConcurrentQueue<(string text, bool bot, Player sender, bool attention)> _say = new();
+		static readonly ConcurrentQueue<(string text, bool bot, Player sender)> _say = new();
 
 		// bot=true 是脚本硬编的进度播报,false 是 LLM 自己写的话。颜色分开,不然分不清哪句是"想"出来的
 		public static void Say(string text, bool bot = false, bool attention = false)
-			=> _say.Enqueue((text, bot, HostedAgentContext.Actor, attention));
+			=> _say.Enqueue((text, bot, HostedAgentContext.Actor));
 
-		internal static void SubmitLocal(string text) => SubmitLocal(text, NativeAgent.DefaultHostedTarget);
+		internal static void SubmitLocal(string text) => SubmitLocal(text, AgentPanel.ChatRecipient);
 
 		internal static void SubmitLocal(string text, Player target)
 		{
@@ -44,6 +44,7 @@ namespace TerraBlind
 			if (Config.I.AgentEnabled)
 			{
 				AgentPanel.Record(target?.whoAmI ?? -1, true, text);
+				Display($"<{Main.LocalPlayer.name} → {target?.name ?? "TB"}> {text}", 120, 200, 255);
 				NativeAgent.Submit(target, AgentPanel.DescribeItemLinks(text));
 				return;
 			}
@@ -73,11 +74,11 @@ namespace TerraBlind
 			{
 				int sender = t.sender?.whoAmI ?? -1;
 				if (t.sender != null && HostedBot.GetPlayer(sender) != t.sender) continue;
-				if (AgentNetwork.RelayAgentReply(t.text, t.attention)) continue;
+				if (AgentNetwork.RelayAgentReply(t.text, !t.bot)) continue;
 				if (Config.I.AgentEnabled)
 				{
-					AgentPanel.Record(sender, false, t.text);
-					if (t.attention) DisplayAttention(sender, t.text);
+					AgentPanel.Record(sender, false, t.text, conversation: !t.bot);
+					if (!t.bot) DisplayAttention(sender, t.text);
 				}
 				else if (t.bot) Display($"<TB> {t.text}", 140, 170, 200);
 				else Display($"<TB> {t.text}", 90, 230, 120);

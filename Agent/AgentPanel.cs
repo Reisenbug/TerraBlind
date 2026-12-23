@@ -22,6 +22,11 @@ using Terraria.UI.Chat;
 
 namespace TerraBlind;
 
+public partial class NativeAgent
+{
+    internal static CodexAgent ChatContext(Player player) => _instance?.Session(player)?._codex;
+}
+
 public sealed class AgentPanel : ModSystem
 {
     sealed record Bot(int Id, string Name, int Owner);
@@ -36,6 +41,7 @@ public sealed class AgentPanel : ModSystem
 
     UserInterface ui;
     PanelState state;
+    internal static Player ChatRecipient => ModContent.GetInstance<AgentPanel>()?.state?.SelectedBot ?? NativeAgent.DefaultHostedTarget;
     Vector2 viewport;
     int blockedFrames;
     bool reportedMovement;
@@ -160,10 +166,10 @@ public sealed class AgentPanel : ModSystem
         return T($"Respawning in {seconds}s", $"{seconds} 秒后复活");
     }
 
-    internal static void Record(int bot, bool sent, string text)
+    internal static void Record(int bot, bool sent, string text, bool conversation = false)
     {
         if (string.IsNullOrWhiteSpace(text)) return;
-        if (!Multiplayer && HostedBot.GetPlayer(bot) is { } player)
+        if ((sent || conversation) && !Multiplayer && HostedBot.GetPlayer(bot) is { } player)
             BotSettings.For(player).Remember(sent, text);
         messages.Add(new Message(bot, sent, text));
         if (messages.Count(message => message.Bot == bot) > 80)
@@ -282,7 +288,8 @@ public sealed class AgentPanel : ModSystem
         int chatWidth = 320, chatHeight = 214;
         bool compact, choseSize;
         int PanelWidth => compact ? chatWidth : fullWidth;
-        int PanelHeight => compact ? chatHeight : fullHeight;
+        bool InputOnly => compact && chatHeight < 158;
+        int PanelHeight => InputOnly ? 56 : compact ? chatHeight : fullHeight;
         int ChatBottom => PanelHeight - 65;
         int ChatWidth => PanelWidth - 60;
         UIElement body, handle, grip, upperGrip;
@@ -295,7 +302,7 @@ public sealed class AgentPanel : ModSystem
         const float ChatScale = .83f;
         static readonly TimeSpan InventoryReceiptDisplay = TimeSpan.FromSeconds(10);
         UIPanel window, chatSurface, removalConfirm;
-        PanelText headline, healthText, taskText, status, decisionText, inventoryText, removalTitle;
+        PanelText headline, healthText, contextText, taskText, status, decisionText, inventoryText, removalTitle;
         UIText decisionBasis;
         HealthBar healthBar;
         UITextPanel<string> binding, toggle, view, remove, previous, next, pilot, add, teleport, opacityButton, pauseResume;
@@ -315,9 +322,10 @@ public sealed class AgentPanel : ModSystem
         Vector2? windowPosition, dragOffset;
         double refreshActivityAt, highlightUntil;
         string lastActivity, lastDecision, compactLabel, inventoryDetail = "", fullActivity = "", fullReason = "";
-        int opacity = 55;
+        int opacity = 40;
         Bot Current => bots.FirstOrDefault(bot => bot.Id == selected && Main.player[bot.Id].active && Main.player[bot.Id].name == bot.Name);
         Player CurrentHosted => HostedBot.GetPlayer(selected) ?? HostedBot.Player;
+        internal Player SelectedBot => Open && !Multiplayer ? CurrentHosted : null;
         static DraftTarget Recipient(Bot bot, Player hosted) => Multiplayer
             ? new(bot?.Id ?? -2, bot?.Name)
             : new(hosted?.whoAmI ?? -1, HostedBot.Identity(hosted));
@@ -384,6 +392,7 @@ public sealed class AgentPanel : ModSystem
             closeButton = Button(body, "×", 326, 0, 27, Close);
             healthBar = new HealthBar { IgnoresMouseInteraction = true };
             healthText = new PanelText(.72f) { TextColor = new Color(180, 210, 222), IgnoresMouseInteraction = true };
+            contextText = new PanelText(.72f) { TextColor = new Color(180, 210, 222) };
             pilot = Button(body, T("Control", "切到 Bot"), 0, 53, 83, () => HostedBot.TogglePilot(CurrentHosted), new Color(40, 100, 91));
             binding = Button(body, T("Bind", "绑定"), 90, 53, 83, Bind);
             view = Button(body, T("Refresh", "刷新"), 180, 53, 83, () =>
@@ -484,7 +493,8 @@ public sealed class AgentPanel : ModSystem
             CloseRemoval();
             var box = window.GetDimensions();
             var bounds = GetInnerDimensions();
-            compact = !compact;
+            if (InputOnly) chatHeight = 214;
+            else compact = !compact;
             choseSize = true;
             chatSurface.BackgroundColor = compact ? Color.Transparent : new Color(10, 16, 31, 164) * (opacity / 100f);
             compactButton.SetText(compact ? "+" : "-");
@@ -499,14 +509,17 @@ public sealed class AgentPanel : ModSystem
         {
             int w = PanelWidth - 25;
             int start = compact ? 0 : 78;
-            Place(handle, start, 0, w - start - 124, 27);
-            Place(headline, 0, 3, w - start - 124, 21);
+            int labelWidth = w - start - 124 - (compact && !Multiplayer ? 48 : 0);
+            Place(handle, start, 0, labelWidth, 27);
+            Place(headline, 0, 3, labelWidth, 21);
             Place(previous, w - 120, 0, 27, 27);
             Place(next, w - 89, 0, 27, 27);
-            Place(compactButton, w - 58, 0, 27, 27);
+            Place(compactButton, InputOnly ? w - 30 : w - 58, InputOnly ? 2 : 0, 27, 27);
             Place(closeButton, w - 27, 0, 27, 27);
             Place(healthBar, 78, 39, w - 201, 9);
             Place(healthText, w - 116, 33, 116, 20);
+            if (compact) Place(contextText, w - 169, 5, 48, 18);
+            else Place(contextText, 78, 51, w - 78, 18);
             int cell = (w - 18) / 4;
             Place(pilot, 0, 72, cell, 27);
             Place(view, cell + 6, 72, cell, 27);
@@ -525,7 +538,7 @@ public sealed class AgentPanel : ModSystem
             if (chat.Width.Pixels != ChatWidth) shownChatCulture = null;
             chat.Width.Set(ChatWidth, 0);
             chatScrollbar.Left.Set(ChatWidth + 3, 0);
-            Place(draft, 0, ChatBottom + 9, w - 99, 31);
+            Place(draft, 0, ChatBottom + 9, InputOnly ? w - 37 : w - 99, 31);
             Place(sendButton, w - 91, ChatBottom + 11, 81, 27);
             removalConfirm.HAlign = .5f;
             window.Width.Set(PanelWidth, 0);
@@ -556,16 +569,6 @@ public sealed class AgentPanel : ModSystem
             if (!Main.mouseLeft || !Main.hasFocus) dragOffset = toggleOffset = resizeOffset = null;
             var bounds = GetInnerDimensions();
             var size = new Vector2(bounds.Width, bounds.Height);
-            const int equipmentMargin = 290;
-            if (toggle.HAlign == 1)
-            {
-                float left = Main.playerInventory ? -equipmentMargin : -12;
-                if (toggle.Left.Pixels != left)
-                {
-                    toggle.Left.Set(left, 0);
-                    toggle.Recalculate();
-                }
-            }
             if (dragOffset != null || resizeOffset != null || toggleOffset != null
                 || Open && window.ContainsPoint(mouse) && (!compact || CompactControlAt(mouse))
                 || toggle.ContainsPoint(mouse))
@@ -576,7 +579,6 @@ public sealed class AgentPanel : ModSystem
             {
                 var p = Vector2.Clamp(toggleOffset.HasValue ? mouse - toggleOffset.Value : toggle.GetDimensions().Position(),
                     Vector2.Zero, Vector2.Max(Vector2.Zero, size - new Vector2(toggle.Width.Pixels, 27)));
-                if (Main.playerInventory && p.X + toggle.Width.Pixels > size.X - 160) p.Y = Math.Min(p.Y, size.Y - 78);
                 if (toggle.HAlign != 0 || p != toggle.GetDimensions().Position())
                 {
                     toggle.HAlign = toggle.VAlign = 0;
@@ -590,15 +592,16 @@ public sealed class AgentPanel : ModSystem
                 if (toggle.IsMouseHovering) Hint(L("ToggleHelp"));
                 return;
             }
-            if (grip.IsMouseHovering) Hint(L("Resize"));
+            if (grip.IsMouseHovering) Hint(compact ? T("Resize · drag up for input only", "调整大小 · 向上拖至仅留输入框") : L("Resize"));
             if (upperGrip.IsMouseHovering) Hint(L("Move"));
             if (resizeOffset is Vector2 anchor)
             {
                 var requested = mouse - anchor;
                 var available = size - windowPosition.Value;
-                int minWidth = compact ? 260 : 378, minHeight = compact ? 198 : 446;
+                int minWidth = compact ? 260 : 378, minHeight = compact ? 56 : 446;
                 int width = Math.Clamp((int)requested.X, minWidth, Math.Max(minWidth, (int)available.X));
                 int height = Math.Clamp((int)requested.Y, minHeight, Math.Max(minHeight, (int)available.Y));
+                if (compact && height < 158) height = 56;
                 if (width != PanelWidth || height != PanelHeight)
                 {
                     if (compact) (chatWidth, chatHeight) = (width, height);
@@ -607,8 +610,6 @@ public sealed class AgentPanel : ModSystem
                 }
             }
             var desired = dragOffset is Vector2 offset ? mouse - offset : windowPosition ?? size - new Vector2(PanelWidth + 12, PanelHeight + 110);
-            if (Main.playerInventory && dragOffset == null && resizeOffset == null)
-                desired.X = Math.Min(desired.X, size.X - equipmentMargin - PanelWidth);
             var position = Vector2.Clamp(desired, Vector2.Zero, Vector2.Max(Vector2.Zero, size - new Vector2(PanelWidth, PanelHeight)));
             if (dragOffset != null || resizeOffset != null) windowPosition = position;
             if (window.GetDimensions().Position() == position) return;
@@ -624,7 +625,7 @@ public sealed class AgentPanel : ModSystem
             foreach (var control in body.Children)
                 if (control != status && control != chatSurface && !control.IgnoresMouseInteraction && control.ContainsPoint(mouse))
                     return true;
-            return chatScrollbar.ContainsPoint(mouse);
+            return !InputOnly && chatScrollbar.ContainsPoint(mouse);
         }
 
         UIElement settingsPage;
@@ -1062,8 +1063,10 @@ public sealed class AgentPanel : ModSystem
 
         void CycleOpacity()
         {
-            opacity = opacity == 55 ? 100 : opacity - 15;
+            opacity = opacity == 0 ? 100 : Math.Max(0, opacity - 15);
             window.BackgroundColor = Ink * (opacity / 100f);
+            window.BorderColor = Frame * Math.Min(1f, opacity / 40f);
+            chatSurface.BorderColor = new Color(48, 64, 92) * Math.Min(1f, opacity / 40f);
             chatSurface.BackgroundColor = new Color(10, 16, 31, 164) * (opacity / 100f);
             opacityButton.SetText(L("Opacity") + $" {opacity}%");
         }
@@ -1449,8 +1452,14 @@ public sealed class AgentPanel : ModSystem
             view.SetText(Multiplayer ? T("Refresh", "刷新") : HostedBot.ViewedPlayer == hosted ? T("My View", "我的视角") : T("Camera", "看 Bot"));
             pilot.SetText(HostedBot.IsPiloted(hosted) ? T("Watch", "只跟随") : T("Control", "切到 Bot"));
             bool multiple = Multiplayer || HostedBot.Players.Skip(1).Any();
-            SetVisible(previous, multiple);
-            SetVisible(next, multiple);
+            SetVisible(previous, multiple && !InputOnly);
+            SetVisible(next, multiple && !InputOnly);
+            SetVisible(handle, !InputOnly);
+            SetVisible(closeButton, !InputOnly);
+            SetVisible(sendButton, !InputOnly);
+            SetVisible(status, !InputOnly);
+            SetVisible(chatSurface, !InputOnly);
+            SetVisible(contextText, !InputOnly && !Multiplayer);
             SetVisible(binding, !compact && (Multiplayer || hosted != null));
             SetVisible(view, !compact && (Multiplayer || hosted != null));
             SetVisible(add, !compact && !Multiplayer);
@@ -1473,7 +1482,7 @@ public sealed class AgentPanel : ModSystem
             status.ShowOverflow(mouse);
             if (decisionBasis.Parent != null && decisionBasis.IsMouseHovering && fullReason.Length > 0)
                 Hint(fullReason);
-            UpdateChat(conversation);
+            if (!InputOnly) UpdateChat(conversation);
         }
 
         void UpdateChat(int conversation)
@@ -1512,6 +1521,14 @@ public sealed class AgentPanel : ModSystem
 
         void UpdateActivityForActor(Player hosted, Bot bot, double now)
         {
+            var context = Multiplayer ? null : NativeAgent.ChatContext(hosted);
+            string usage = context?.ContextUsage ?? T("Not reported", "未上报");
+            string compression = context?.Compacting == true ? T(" · Compressing…", " · 压缩中…")
+                : context?.LastCompactionError != null ? T(" · Compression failed", " · 压缩失败")
+                : context?.Compactions > 0 ? T($" · Compressed ×{context.Compactions}", $" · 已压缩 {context.Compactions} 次") : "";
+            string contextDetails = T("Context ", "上下文 ") + usage + compression;
+            contextText.SetText(compact ? context?.Compacting == true ? "…" : context?.ContextPercent ?? "—" : contextDetails);
+            if (contextText.Parent != null && contextText.IsMouseHovering) Hint(contextDetails);
             string current = Multiplayer ? bot == null ? "" : statuses.GetValueOrDefault(bot.Id, "")
                 : hosted == null ? NativeAgent.Status : NativeAgent.HostedStatus(hosted);
             bool localActor = !Multiplayer;
@@ -1614,7 +1631,8 @@ public sealed class AgentPanel : ModSystem
                 lastDecision = decision;
             }
             taskText.SetText(task == null ? "" : T("Task · ", "任务 · ") + task);
-            fullActivity = notice.Length != 0 ? notice : activity + details;
+            fullActivity = notice.Length != 0 ? notice : !dead && NativeAgent.Protecting(hosted)
+                ? T("Covering you · loot paused", "优先保护，暂停拾取") : activity + details;
             status.SetText(fullActivity);
             status.TextColor = now < highlightUntil ? new Color(155, 238, 212) : Accent;
             decisionText.SetText(decision);
@@ -1644,7 +1662,7 @@ public sealed class AgentPanel : ModSystem
             bool canPause = hosted != null && !NativeAgent.IdleFollowing(hosted) && NativeAgent.CanPauseHostedWork(hosted);
             bool canResume = hosted != null && NativeAgent.HasPausedHostedWork(hosted);
             bool showTaskControl = canPause || canResume || (hosted != null && NativeAgent.CanStartHostedExploration(hosted));
-            SetVisible(pauseResume, showTaskControl);
+            SetVisible(pauseResume, showTaskControl && !InputOnly);
             if (showTaskControl)
                 pauseResume.SetText(canPause ? T("Pause", "暂停") : canResume ? T("Resume", "继续") : T("Explore", "自由发育"));
             LayoutSummary(task != null, decision.Length != 0, fullReason.Length > 0, inventorySummary.Length > 0, showTaskControl);
@@ -1677,6 +1695,7 @@ public sealed class AgentPanel : ModSystem
             SetVisible(decisionText, hasDecision);
             SetVisible(decisionBasis, hasBasis);
             SetVisible(inventoryText, hasInventory);
+            if (InputOnly) return;
             int y = compact ? 34 : 141 + (hasTask ? 21 : 0);
             status.Top.Set(y, 0);
             status.Width.Set(PanelWidth - (hasPauseControl ? 123 : 29), 0);

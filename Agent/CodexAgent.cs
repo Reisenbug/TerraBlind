@@ -160,6 +160,9 @@ public sealed class CodexAgent : IDisposable
     int compactAtInput = ContextTokenLimit;
     bool measureAfterCompaction;
     internal int Compactions { get; private set; }
+    internal volatile bool Compacting;
+    internal volatile string ContextUsage;
+    internal volatile string ContextPercent;
     internal string LastCompactionError { get; private set; }
 
     string GoalNotice()
@@ -178,6 +181,12 @@ public sealed class CodexAgent : IDisposable
     {
         if (usage["total"]?["totalTokens"]?.ToString() != _usage?["total"]?["totalTokens"]?.ToString()) UsageUpdates++;
         _usage = (JsonObject)usage.DeepClone();
+        if (int.TryParse(usage["last"]?["totalTokens"]?.ToString() ?? usage["last"]?["inputTokens"]?.ToString(), out int used))
+        {
+            ContextPercent = int.TryParse(usage["modelContextWindow"]?.ToString(), out int limit) && limit > 0
+                ? $"{used * 100d / limit:F0}%" : null;
+            ContextUsage = ContextPercent == null ? $"{used:N0}" : $"{used:N0}/{limit:N0} ({ContextPercent})";
+        }
         if (measureAfterCompaction && _usage["last"]?["inputTokens"] is JsonValue input)
         {
             compactAtInput = Math.Max(ContextTokenLimit, input.GetValue<int>() + ContextTokenLimit / 2);
@@ -202,6 +211,7 @@ public sealed class CodexAgent : IDisposable
         string turn = null;
         bool observed = false;
         LastCompactionError = null;
+        Compacting = true;
         DiagLog.Write($"[agent_context_compaction] status=started input_tokens={input} threshold={compactAtInput}");
         try
         {
@@ -261,6 +271,7 @@ public sealed class CodexAgent : IDisposable
             DiagLog.Write($"[agent_context_compaction] status=failed elapsed_ms={elapsed.ElapsedMilliseconds} error={error.Message}");
             return false;
         }
+        finally { Compacting = false; }
     }
 
     internal async Task<bool> Steer(string observation, CancellationToken token)
@@ -472,6 +483,7 @@ public sealed class CodexAgent : IDisposable
         {
             _signature = signature;
             _usage = null; UsageUpdates = TurnsStarted = ContextRevision = 0;
+            ContextUsage = ContextPercent = null;
             compactAtInput = ContextTokenLimit; measureAfterCompaction = false; Compactions = 0; LastCompactionError = null;
             lock (_goalGate) { _goal = null; _goalRequest = null; _goalHistory.Clear(); }
             _deliveredGoal = null; _deliveredGoalRevision = -1;
