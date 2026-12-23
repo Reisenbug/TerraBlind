@@ -873,6 +873,29 @@ public sealed class ControlTrial : ModSystem
             {
                 Console.WriteLine($"TRIP_END hits={hits.Count} helped={helped} follow={Following()} travel={bot.Center.X-origin} chat={LastLine()}");
                 Check(helped >= 3 && Following() && bot.Center.X < origin-16, "joint mining or follow failed");
+                return true;
+            });
+            foreach (var victim in new[] { human, bot })
+            {
+                var before = await OnMain(() =>
+                {
+                    var previous = LastLine();
+                    victim.KillMe(PlayerDeathReason.ByOther(0), 999, 0);
+                    Check(victim.dead, "death was not applied");
+                    return previous;
+                });
+                for (int i=0; i<240 && !await OnMain(() => !victim.dead && Following() && LastLine()!=before); i++)
+                    await DelayFrames(6);
+                await OnMain(() =>
+                {
+                    Console.WriteLine($"TRIP_RESPAWN actor={victim.name} alive={!victim.dead} following={Following()} reply={LastLine()}");
+                    Check(!victim.dead && Following() && LastLine()!=before, "missing reunion or death reaction");
+                    victim.AddBuff(BuffID.Shine, 36000, quiet:true);
+                    return true;
+                });
+            }
+            await OnMain(() =>
+            {
                 var rigged = Main.chest.FirstOrDefault(c => c != null && WorldGen.IsChestRigged(c.x,c.y)
                     && Main.tile[c.x,c.y].RedWire);
                 if (rigged != null)
