@@ -82,7 +82,7 @@ namespace TerraBlind
 			for (int i = 0; i < text.Length; i++)
 			{
 				char c = text[i];
-				if (font.IsCharacterSupported(c))
+				if (c == '\n' || font.IsCharacterSupported(c))
 				{
 					clean?.Append(c);
 					continue;

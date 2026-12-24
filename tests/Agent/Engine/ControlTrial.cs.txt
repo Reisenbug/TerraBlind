@@ -6429,6 +6429,43 @@ public sealed class ControlTrial : ModSystem
             {
                 await OnMain(() => { On_Main.Update -= Measure; On_Main.Draw -= Draw; return true; });
             }
+            await OnMain(() =>
+            {
+                var player = HostedBot.Player;
+                var runAs = typeof(HostedBot).GetMethod("RunAsActor", flags, null, new[] {typeof(Player), typeof(Action)}, null)
+                    .CreateDelegate<Action<Player, Action>>();
+                runAs(player, () =>
+                {
+                    var scan = typeof(HostedBot).Assembly.GetType("TerraBlind.OpportunitySurvey").GetMethod("Scan", flags);
+                    var type = scan.GetParameters()[1].ParameterType;
+                    var cache = Activator.CreateInstance(type, nonPublic: true);
+                    object Routes()
+                    {
+                        scan.Invoke(null, new[] { player, cache });
+                        return type.GetField("Open", fields).GetValue(cache);
+                    }
+                    var initial = Routes();
+                    Check(initial != null && initial == Routes(), "stationary follow recomputed unchanged routes");
+                    var tile = Main.tile[(int)player.Center.X / 16 + 3, (int)player.Center.Y / 16];
+                    bool original = tile.HasTile;
+                    try
+                    {
+                        tile.HasTile = !original;
+                        Check(initial != Routes(), "nearby edit left stale route estimates");
+                    }
+                    finally { tile.HasTile = original; }
+                    var restored = Routes();
+                    float speed = player.pickSpeed;
+                    try
+                    {
+                        player.pickSpeed *= .75f;
+                        Check(restored != Routes(), "pick speed change left stale route estimates");
+                    }
+                    finally { player.pickSpeed = speed; }
+                    Console.WriteLine("SWARM_ROUTES_PASS reuse=1 terrain=1 pick=1");
+                });
+                return true;
+            });
             return;
         }
         if (Environment.GetEnvironmentVariable("TB_ROSTER_CHECK") == "1")
@@ -6524,7 +6561,7 @@ public sealed class ControlTrial : ModSystem
                     bots.Last().team = 3;
                 }
                 var display = typeof(AgentChat).GetMethod("DisplayText", host).CreateDelegate<Func<string,string>>();
-                Check(display("OK [i:8] 😄") == "OK [i:8]", "chat lost the item tag or kept unsupported surrogate pairs");
+                Check(display("OK\n[i:8] 😄") == "OK\n[i:8]", "chat lost the line break, item tag or kept unsupported surrogate pairs");
                 return true;
             });
             await DelayFrames(65);

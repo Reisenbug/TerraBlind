@@ -48,6 +48,9 @@ internal static class OpportunitySurvey
         internal int World;
         internal ulong Tick;
         internal IReadOnlyList<OpportunityCandidate> Candidates;
+        internal (int world, (int, int) origin, (int, float) tool, int terrain) RouteKey;
+        internal ulong RouteTick;
+        internal Dictionary<(int x, int y), (int junction, int cost)> Open, Excavated;
     }
 
     internal static IReadOnlyList<OpportunityCandidate> Read(Player player)
@@ -59,18 +62,43 @@ internal static class OpportunitySurvey
             return cache.Candidates;
         cache.World = Main.worldID;
         cache.Tick = now;
-        return cache.Candidates = Scan(player);
+        return cache.Candidates = Scan(player, cache);
     }
 
-    static IReadOnlyList<OpportunityCandidate> Scan(Player player)
+    static int TerrainStamp((int x, int y) origin)
+    {
+        var stamp = new HashCode();
+        const int radius = TravelBudget * 2;
+        int right = Math.Min(origin.x + radius, Main.maxTilesX - 1);
+        int bottom = Math.Min(origin.y + radius, Main.maxTilesY - 1);
+        for (int x = Math.Max(0, origin.x - radius); x <= right; x++)
+        for (int y = Math.Max(0, origin.y - radius); y <= bottom; y++)
+        {
+            var tile = Main.tile[x, y];
+            int block = tile.HasUnactuatedTile ? 1 + (tile.TileType << 5) + ((int)tile.Slope << 1) + (tile.IsHalfBlock ? 1 : 0) : 0;
+            stamp.Add(block);
+            stamp.Add((tile.WallType << 16) | (tile.LiquidType << 8) | tile.LiquidAmount);
+        }
+        return stamp.ToHashCode();
+    }
+
+    static IReadOnlyList<OpportunityCandidate> Scan(Player player, Cache cache)
     {
         var origin = StateSpacePlanner.StandCell(player.position.X, player.position.Y);
-        int budget = MazeWand.FlatTripH(TravelBudget);
-        var stands = MazeWand.OpenResourceApproaches(new[] { origin }, budget);
-        Dictionary<(int x, int y), (int junction, int cost)> excavated = null;
+        var tool = MazeWand.ReadMiningTool();
+        bool reusable = AgentTools.FollowingHuman && !AgentTools.Control.HasSpatial(ControlBehavior.Navigation)
+            && !AgentTools.Control.HasSpatial(ControlBehavior.Mining);
+        var key = (cache.World, origin, tool, reusable ? TerrainStamp(origin) : 0);
+        if (!reusable || cache.RouteKey != key || cache.Tick - cache.RouteTick >= RefreshTicks * 6)
+        {
+            cache.RouteKey = key;
+            cache.RouteTick = cache.Tick;
+            cache.Open = cache.Excavated = null;
+        }
+        var stands = cache.Open ??= MazeWand.OpenResourceApproaches(new[] { origin }, MazeWand.FlatTripH(TravelBudget));
         var pick = AgentTools.MiningTool(player);
         Dictionary<(int x, int y), (int junction, int cost)> ExcavationStands()
-            => excavated ??= MazeWand.ExcavatedResourceApproaches(origin, MazeWand.FlatTripH(TravelBudget * 2), MazeWand.ReadMiningTool());
+            => cache.Excavated ??= MazeWand.ExcavatedResourceApproaches(origin, MazeWand.FlatTripH(TravelBudget * 2), tool);
         int rx = Math.Max(TravelBudget, Main.screenWidth / 32);
         int ry = Math.Max(TravelBudget, Main.screenHeight / 32);
         int left = origin.Item1 - rx, right = origin.Item1 + rx;

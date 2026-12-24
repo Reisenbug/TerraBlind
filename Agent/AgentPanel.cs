@@ -1339,6 +1339,7 @@ public sealed partial class AgentPanel : ModSystem
                     {
                         notice = count > 1 ? T($"Created {i}/{count}. Bot unavailable.", $"已创建 {i}/{count}，Bot 暂不可用。")
                             : T("Bot unavailable.", "Bot 暂不可用。");
+                        if (!Open) AgentChat.Display(notice);
                         return;
                     }
                     selected = player.whoAmI;
@@ -1353,6 +1354,7 @@ public sealed partial class AgentPanel : ModSystem
             CloseRemoval();
             DiagLog.Write("[bot] character operation failed: " + error);
             notice = T("Bot save or load failed. Check the log.", "Bot 存取失败，请查看日志。");
+            if (!Open) AgentChat.Display(notice);
         }
 
         void CloseRemoval()
