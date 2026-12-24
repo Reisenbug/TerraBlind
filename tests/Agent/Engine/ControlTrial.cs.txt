@@ -6364,6 +6364,73 @@ public sealed class ControlTrial : ModSystem
             return;
         }
         const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        if (Environment.GetEnvironmentVariable("TB_SWARM_PROFILE") == "1")
+        {
+            const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+            var spawn = typeof(HostedBot).GetMethod("Spawn", flags, null, new[] { typeof(bool), typeof(bool), typeof(bool) }, null)
+                .CreateDelegate<Func<bool, bool, bool, Player>>();
+            var join = typeof(NativeAgent).GetMethod("JoinHostedBot", flags).CreateDelegate<Func<Func<Player>, Player>>();
+            var samples = new List<double>();
+            int draws = 0;
+            long allocations = 0;
+            void Measure(On_Main.orig_Update orig, Main game, GameTime time)
+            {
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                long start = System.Diagnostics.Stopwatch.GetTimestamp();
+                orig(game, time);
+                samples.Add(System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+                allocations += GC.GetAllocatedBytesForCurrentThread() - before;
+            }
+            void Draw(On_Main.orig_Draw orig, Main game, GameTime time)
+            {
+                orig(game, time);
+                draws++;
+            }
+            await OnMain(() =>
+            {
+                On_Main.Update += Measure;
+                On_Main.Draw += Draw;
+                Main.playerInventory = false;
+                return true;
+            });
+            try
+            {
+                foreach (int count in new[] { 0, 5 })
+                {
+                    await OnMain(() =>
+                    {
+                        for (int i = 0; i < count; i++)
+                        {
+                            var bot = join(() => spawn(true, false, false));
+                            Check(bot != null, "swarm spawn failed");
+                            bot.AddBuff(BuffID.Shine, 36000, quiet: true);
+                        }
+                        return true;
+                    });
+                    await DelayFrames(120);
+                    long start = await OnMain(() =>
+                    {
+                        samples.Clear();
+                        draws = 0;
+                        allocations = 0;
+                        return System.Diagnostics.Stopwatch.GetTimestamp();
+                    });
+                    await DelayFrames(count == 0 ? 240 : 720);
+                    await OnMain(() =>
+                    {
+                        double seconds = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalSeconds;
+                        var ms = samples.Order().ToArray();
+                        Console.WriteLine($"SWARM_PROFILE bots={count} frames={ms.Length} fps={draws/seconds:F1} update_p50={ms[ms.Length/2]:F2} p95={ms[ms.Length*95/100]:F2} p99={ms[ms.Length*99/100]:F2} over16={ms.Count(x=>x>1000d/60)} bytes={allocations/ms.Length} focused={Main.hasFocus} light={Lighting.Mode} skip={Main.FrameSkipMode}");
+                        return true;
+                    });
+                }
+            }
+            finally
+            {
+                await OnMain(() => { On_Main.Update -= Measure; On_Main.Draw -= Draw; return true; });
+            }
+            return;
+        }
         if (Environment.GetEnvironmentVariable("TB_ROSTER_CHECK") == "1")
         {
             var panel = ModContent.GetInstance<AgentPanel>();
@@ -6441,12 +6508,23 @@ public sealed class ControlTrial : ModSystem
                 panel.UpdateUI(new GameTime());
                 Check(roster.Children.Count() == 1 && Control("toggle").Parent == null, "expected a single empty roster slot");
                 Press(roster.Children.Single());
-                Check(Control("removalConfirm").Parent != null && !(bool)Get("compact"), "no picker after input-only chat");
-                Press(Control("closeButton"));
+                Check(Control("removalConfirm").Parent != null && Control("window").Parent == null,
+                    "inventory picker must open independently of input-only chat");
+                Press(Control("removalConfirm").Children.ElementAt(2));
+                Check(Control("removalConfirm").Parent == null && Control("window").Parent == null
+                    && (bool)Get("compact") && (int)Get("chatHeight") == 56, "inventory picker changed chat state");
                 state.GetType().GetField("chatHeight", fields).SetValue(state, 214);
                 Check(HostedBot.Create(), "create first roster bot");
                 if (reload) SpawnReloadSwarm();
-                else Check(HostedBot.Create(), "create second roster bot");
+                else
+                {
+                    Check(HostedBot.Create(), "create second roster bot");
+                    var bots = (IEnumerable<Player>)typeof(HostedBot).GetProperty("Players", host).GetValue(null);
+                    bots.First().team = 1;
+                    bots.Last().team = 3;
+                }
+                var display = typeof(AgentChat).GetMethod("DisplayText", host).CreateDelegate<Func<string,string>>();
+                Check(display("OK [i:8] 😄") == "OK [i:8]", "chat lost the item tag or kept unsupported surrogate pairs");
                 return true;
             });
             await DelayFrames(65);
@@ -6460,8 +6538,11 @@ public sealed class ControlTrial : ModSystem
             await WaitForCapture();
             await OnMain(() =>
             {
+                var origin = roster.GetDimensions().Position();
                 Head(0);
-                Check(roster.Children.Count() == 7 && Control("window").Parent == null, "portrait should expand only one action row");
+                Check(roster.Children.Count() == 7 && Control("window").Parent != null && !(bool)Get("compact")
+                    && (int)Get("selected") == HostedBot.Player.whoAmI, "portrait did not open full panel and one action row");
+                Check(roster.GetDimensions().Position() == origin, "opening panel moved the roster");
                 var watchPos = roster.Children.TakeLast(4).First().GetDimensions().Center();
                 Head(0);
                 var hit = state.GetElementAt(watchPos);
@@ -6538,7 +6619,7 @@ public sealed class ControlTrial : ModSystem
                 Check(viewed.GetValue(null) == first, "typing changed camera");
                 draft.GetType().GetMethod("SetText", new[] {typeof(string)}).Invoke(draft, new object[] {"Keep this draft"});
                 Head(1);
-                Check(roster.Children.Count() == 7, "switching portraits duplicated actions");
+                Check(roster.Children.Count() == 7 && (int)Get("selected") != first.whoAmI, "portrait failed to switch recipient");
                 ActionButton(2);
                 Check((int)Get("selected") != first.whoAmI && (string)text.GetValue(draft) == "", "second bot inherited draft");
                 Head(0);
@@ -6554,27 +6635,31 @@ public sealed class ControlTrial : ModSystem
             await OnMain(() =>
             {
                 Press(Control("settingsPage").Children.OfType<Terraria.GameContent.UI.Elements.UITextPanel<string>>().First());
-                Check(Get("settingsPlayer") == null && Control("remove").Parent == null, "back did not return to folded panel");
-                Press(Control("moreButton"));
-                Check(Control("remove").Parent != null, "more did not expose leave");
-                capturePanel = "roster-more";
+                Check(Get("settingsPlayer") == null && Control("remove").Parent != null, "back did not return to full panel with leave");
+                Press(Control("headline"));
+                var name = Control("botName");
+                Check(name.Parent != null && Main.CurrentInputTextTakerOverride == name, "name editor did not open");
+                name.GetType().GetMethod("SetText", new[] {typeof(string)}).Invoke(name, new object[] { "Myon" });
+                Press(Control("renameButton"));
+                Check(Main.player[(int)Get("selected")].name == "Myon" && HostedBot.Player.name != "Myon", "rename targeted wrong bot");
+                capturePanel = "roster-full";
                 return true;
             });
             await WaitForCapture();
             await OnMain(() =>
             {
-                Press(Control("moreButton"));
-                Check(Control("remove").Parent == null, "folded panel still shows leave");
                 Check(roster.Children.Count() == 3, "outside click did not collapse actions");
                 Head(0);
                 ActionButton(2);
                 Head(1);
+                int recipient = (int)Get("selected");
+                Check(recipient != HostedBot.Player.whoAmI, "second portrait did not select the second bot");
                 ActionButton(0);
-                Check(HostedBot.Following && !HostedBot.Piloting && (int)Get("selected") == HostedBot.Player.whoAmI, "watch stole recipient");
+                Check(HostedBot.Following && !HostedBot.Piloting && (int)Get("selected") == recipient, "watch stole recipient");
                 ActionButton(0);
                 Check(!HostedBot.Following, "cannot leave watch");
                 ActionButton(1);
-                Check(HostedBot.Piloting, "pilot failed");
+                Check(HostedBot.Piloting && (int)Get("selected") == recipient, "pilot failed or stole recipient");
                 PressCycle();
                 Check(HostedBot.Piloting, "cycle stole control");
                 ActionButton(1);
@@ -6625,7 +6710,8 @@ public sealed class ControlTrial : ModSystem
             await OnMain(() =>
             {
                 Press(roster.Children.Single(child => child.GetType().Name == "AddButton"));
-                Check(Control("removalConfirm").Parent != null && Control("toggle").Parent == null && Control("add").Parent == null, "inventory picker or duplicate add");
+                Check(Control("removalConfirm").Parent != null && Control("window").Parent == null
+                    && Control("toggle").Parent == null, "inventory picker overlaps panel or duplicate toggle");
                 capturePanel = "roster-add";
                 return true;
             });
@@ -6633,12 +6719,15 @@ public sealed class ControlTrial : ModSystem
             await OnMain(() =>
             {
                 Press(Control("removalConfirm").Children.ElementAt(2));
+                Check(Control("removalConfirm").Parent == null && Control("window").Parent == null, "inventory back opened chat");
                 Main.playerInventory = false;
                 return true;
             });
             await DelayFrames(4);
             await OnMain(() =>
             {
+                Press(Control("toggle"));
+                if ((bool)Get("compact")) Press(Control("compactButton"));
                 Check(roster.IgnoresMouseInteraction && Control("add").Parent != null, "missing panel add outside inventory");
                 capturePanel = "roster-panel";
                 return true;
@@ -6648,6 +6737,9 @@ public sealed class ControlTrial : ModSystem
             {
                 Press(Control("add"));
                 Check(Control("removalConfirm").Parent != null, "panel add did not open picker");
+                Press(Control("removalConfirm").Children.ElementAt(2));
+                Check(Control("removalConfirm").Parent == null && Control("window").Parent != null, "panel back did not restore chat");
+                Press(Control("add"));
                 Press(Control("removalConfirm").Children.ElementAt(4));
                 Press(Control("removalConfirm").Children.OfType<Terraria.GameContent.UI.Elements.UITextPanel<string>>().Single(b => b.Text == "+"));
                 Press(Control("removalConfirm").Children.TakeLast(3).First());
@@ -6663,6 +6755,11 @@ public sealed class ControlTrial : ModSystem
                 var created = Main.player.Where(p => p.active && !before.Contains(p)).ToArray();
                 var isSwarm = typeof(HostedBot).GetMethod("IsSwarm", host).CreateDelegate<Func<Player, bool>>();
                 Check(created.Length == 2 && created.All(isSwarm), "swarm button did not create a pair");
+                var options = typeof(HostedBot).Assembly.GetType("TerraBlind.BotSettings");
+                int Talk(Player p) => (int)options.GetProperty("Talk").GetValue(options.GetMethod("For", host).Invoke(null, new object[]{ p }));
+                Check(created.All(p => Talk(p) == 0) && Talk(HostedBot.Player) == 1, "incorrect default chatter");
+                Check(Control("window").Parent == null && Control("removalConfirm").Parent == null, "swarm creation left a window open");
+                Press(Control("toggle"));
                 if ((bool)Get("compact")) Press(Control("compactButton"));
                 Press(Control("add"));
                 Press(Control("removalConfirm").Children.ElementAt(4));
@@ -6672,7 +6769,7 @@ public sealed class ControlTrial : ModSystem
                 Check(created.All(p => !p.active) && before.All(p => p.active), "swarm dismissal touched ordinary bots");
                 return true;
             });
-            Console.WriteLine("ROSTER_PASS bots=10 fold=1 more=1 watch=1 pilot=1 drafts=1 settings=1 cycle=1 scroll=1 add=1");
+            Console.WriteLine("ROSTER_PASS bots=10 fold=1 full=1 rename=1 watch=1 pilot=1 drafts=1 settings=1 cycle=1 scroll=1 add=1");
             return;
         }
         if (Environment.GetEnvironmentVariable("TB_CONFIG_PANEL") == "1")
@@ -6729,6 +6826,25 @@ public sealed class ControlTrial : ModSystem
             await done.Task.WaitAsync(TimeSpan.FromSeconds(15));
             return;
         }
+        async Task ReopenAfterJoin(bool full = true)
+        {
+            var state = await OnMain(() =>
+            {
+                var ui = typeof(AgentPanel).GetField("state", fields).GetValue(ModContent.GetInstance<AgentPanel>());
+                Terraria.UI.UIElement Element(string name) => (Terraria.UI.UIElement)ui.GetType().GetField(name, fields).GetValue(ui);
+                Check(Element("window").Parent == null && Element("removalConfirm").Parent == null, "join left the picker or the chat open");
+                return ui;
+            });
+            await Click("toggle");
+            if (full && await OnMain(() => (bool)state.GetType().GetField("compact",fields).GetValue(state)))
+                await Click("compactButton");
+        }
+        async Task AddCompanion()
+        {
+            await Click("add");
+            await Click("removalConfirm", 1);
+            await ReopenAfterJoin();
+        }
         Task<bool> LoadFirst() => OnMain(() =>
         {
             var panel = ModContent.GetInstance<AgentPanel>();
@@ -6737,6 +6853,8 @@ public sealed class ControlTrial : ModSystem
             var row = dialog.Children.OfType<Terraria.GameContent.UI.Elements.UIList>().Single().First();
             var load = row.Children.OfType<Terraria.GameContent.UI.Elements.UITextPanel<string>>().Single();
             ClickPanelPointer(panel, load.GetDimensions().Center());
+            Check(dialog.Parent == null && ((Terraria.UI.UIElement)state.GetType().GetField("window",fields).GetValue(state)).Parent == null,
+                "loading a companion left a window open");
             return true;
         });
         Task<bool> Click(string button, int choice = -1) =>
@@ -6769,6 +6887,7 @@ public sealed class ControlTrial : ModSystem
             await Click("removalConfirm", 1);
         }
         Check(await OnMain(() => HostedBot.Player != null), "Create Bot did not create a player");
+        await ReopenAfterJoin(full: false);
         await DelayFrames(3);
         if (Environment.GetEnvironmentVariable("TB_CHARACTER_PANEL") == "1")
         {
@@ -6790,7 +6909,6 @@ public sealed class ControlTrial : ModSystem
             });
             await Click("compactButton");
             await DelayFrames(4);
-            await Click("moreButton");
             await Click("remove");
             await Click("removalConfirm", 1);
             await DelayFrames(4);
@@ -6923,10 +7041,10 @@ public sealed class ControlTrial : ModSystem
             await DelayFrames(4);
             await Click("settingsButton");
             await DelayFrames(6);
-            await Click("settingsPage", 5);
+            await Click("settingsPage", 3);
             await DelayFrames(10);
             Check(await OnMain(() => !Following()), "standby still following");
-            await Click("settingsPage", 6);
+            await Click("settingsPage", 4);
             await DelayFrames(30);
             capturePanel = "follow";
             await DelayFrames(8);
@@ -6965,7 +7083,9 @@ public sealed class ControlTrial : ModSystem
             async Task Press(string button,int index=-1)
             {
                 await DelayFrames(8);
-                await Click(button,index);
+                if (button is "view" or "pilot")
+                    await OnMain(() => SelectHostedPortrait(0, button == "view" ? 0 : 1));
+                else await Click(button,index);
                 await DelayFrames(8);
             }
             Task<bool> Fill(string name,string text) => OnMain(() =>
@@ -7033,8 +7153,10 @@ public sealed class ControlTrial : ModSystem
                 await WaitFor("recall",()=>bot.CountItem(ItemID.RecallPotion)==3 && Vector2.Distance(bot.Center,spawn)<160 && !bot.dead,20);
                 return;
             }
-            await Press("settingsButton");
+            await Press("headline");
             await Fill("botName","Myon");
+            await Press("renameButton");
+            await Press("settingsButton");
             await Fill("persona",orders["02"].ToString());
             int saveIndex = await OnMain(() =>
             {
@@ -7080,7 +7202,7 @@ public sealed class ControlTrial : ModSystem
                     (bool)actor.GetType().GetField("InventoryOpen").GetValue(actor),3);
                 await Press("pilot");
                 if (HostedBot.Following) await Press("view");
-                await Press("add");
+                await AddCompanion();
                 await WaitFor("05",()=>!HostedBot.Following && Main.player.Count(p=>p.active)==3,3);
             }
             async Task Receive(string key, int type, int quantity)
@@ -7762,11 +7884,10 @@ public sealed class ControlTrial : ModSystem
                 });
                 foreach (var trait in new[]{"cautious","adventurous"})
                 {
-                    if (trait=="adventurous") await Press("add");
+                    if (trait=="adventurous") await AddCompanion();
                     await Press("settingsButton");
-                    await Press("settingsPage",3);
                     await Fill("persona",$"You are a {trait} Terraria teammate.");
-                    await Press("settingsPage",16);
+                    await Press("settingsPage",saveIndex);
                     await Press("settingsPage",1);
                     var actor=await OnMain(()=>Main.player.Single(p=>p.active && p!=human && (trait=="cautious"?p==bot:p!=bot)));
                     var settings=options.GetMethod("For",fields | System.Reflection.BindingFlags.Static).Invoke(null,new object[]{actor});
@@ -7778,7 +7899,7 @@ public sealed class ControlTrial : ModSystem
             if (orders.ContainsKey("29") || orders.ContainsKey("30"))
             {
                 bool bots=orders.ContainsKey("30");
-                if (bots) await Press("add");
+                if (bots) await AddCompanion();
                 var opponent=await OnMain(()=>
                 {
                     var other=bots ? Main.player.Single(p=>p.active && p!=human && p!=bot) : human;
@@ -7806,7 +7927,7 @@ public sealed class ControlTrial : ModSystem
                 if (bots)
                 {
                     await Send("30");
-                    await Press("previous");
+                    await OnMain(() => SelectHostedPortrait(0));
                 }
                 await Send(bots?"30":"29");
                 int start=frames, firstHit=-1;
@@ -7876,10 +7997,10 @@ public sealed class ControlTrial : ModSystem
                 Console.WriteLine($"COMPANION_PANEL_OK shine={human.HasBuff(BuffID.Shine)} prediction={PathVisSystem.ShowPlanner} light={Lighting.Mode} skip={Main.FrameSkipMode}");
                 return true;
             });
-            await Click("settingsPage", 15);
-            await Click("settingsPage", 12);
+            await Click("settingsPage", 13);
             await Click("settingsPage", 10);
-            await Click("settingsPage", 10);
+            await Click("settingsPage", 8);
+            await Click("settingsPage", 8);
             await Click("settingsPage", 1);
             await DelayFrames(6);
             await OnMain(() =>
@@ -7891,7 +8012,7 @@ public sealed class ControlTrial : ModSystem
             await DelayFrames(12);
             capturePanel = "settings-zh";
             await DelayFrames(12);
-            await Click("settingsPage", 5);
+            await Click("settingsPage", 3);
             await DelayFrames(6);
             await OnMain(() =>
             {
@@ -7904,8 +8025,7 @@ public sealed class ControlTrial : ModSystem
                 return true;
             });
             await Click("settingsPage", 1);
-            await Click("add");
-            await Click("removalConfirm", 1);
+            await AddCompanion();
             await DelayFrames(12);
             await Click("settingsButton");
             await DelayFrames(12);
@@ -7926,15 +8046,13 @@ public sealed class ControlTrial : ModSystem
         }
         await CheckHostedCraftingView(human);
         await CheckHostedHurtSound(human);
-        await Click("add");
-        await Click("removalConfirm", 1);
+        await AddCompanion();
         var first = await OnMain(() => HostedBot.Player);
         await CheckHostedChatLayout(first);
         if (Environment.GetEnvironmentVariable("TB_HOSTED_PANEL_STREAMING") == "1")
             await CheckHostedChatStreaming();
         if (Environment.GetEnvironmentVariable("TB_HOSTED_PANEL_ONLY") == "1") return;
-        await Click("previous");
-        await Click("moreButton");
+        await OnMain(() => SelectHostedPortrait(0));
         await Click("remove");
         Check(await OnMain(() => Main.player.Count(p => p.active)) == 3, "expected two bots before confirming removal");
         await Click("removalConfirm", 2);
@@ -7949,6 +8067,38 @@ public sealed class ControlTrial : ModSystem
         await LoadFirst();
         Check(await OnMain(() => HostedBot.Player != null && Main.player.Count(p => p.active) == 2), "load failed");
         Console.WriteLine("HOSTED_GROUP_PANEL_PASS add=true cycle=true cancel=true leave=true load=true");
+    }
+
+    static bool SelectHostedPortrait(int row, int shortcut = -1)
+    {
+        const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var panel = ModContent.GetInstance<AgentPanel>();
+        var state = (Terraria.UI.UIState)typeof(AgentPanel).GetField("state", fields).GetValue(panel);
+        var roster = (Terraria.UI.UIElement)state.GetType().GetField("roster", fields).GetValue(state);
+        bool inventory = Main.playerInventory;
+        try
+        {
+            Main.playerInventory = true;
+            panel.UpdateUI(new GameTime());
+            var portrait = roster.Children.ElementAt(row);
+            var at = portrait.GetDimensions().Center();
+            Check(state.GetElementAt(at) == portrait, "portrait covered by chat");
+            ClickPanelPointer(panel, at);
+            if (shortcut >= 0)
+            {
+                if (roster.Children.Last().GetType().Name == "AddButton") ClickPanelPointer(panel, at);
+                var action = roster.Children.TakeLast(4).ElementAt(shortcut);
+                var target = action.GetDimensions().Center();
+                Check(state.GetElementAt(target) == action, "portrait action covered by chat");
+                ClickPanelPointer(panel, target);
+            }
+            return true;
+        }
+        finally
+        {
+            Main.playerInventory = inventory;
+            panel.UpdateUI(new GameTime());
+        }
     }
 
     static void ClickPanelPointer(AgentPanel panel, Vector2 center, Vector2? drag = null)
@@ -8363,22 +8513,16 @@ public sealed class ControlTrial : ModSystem
             Console.WriteLine($"HOSTED_CHAT_LAYOUT_PASS rows={messages.Length} heights={string.Join(",", messages.Select(bounds => bounds.Height))} composer_separate=true");
             return true;
         });
-        Task SelectOther(int direction) => OnMain(() =>
-        {
-            var state = State();
-            state.GetType().GetMethod("Cycle", fields).Invoke(state, new object[] { direction });
-            return true;
-        });
         Task<string> DraftText() => OnMain(() =>
         {
             var field = Read("draft");
             return (string)field.GetType().GetProperty("Text", System.Reflection.BindingFlags.Instance
                 | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.DeclaredOnly).GetValue(field);
         });
-        await SelectOther(-1);
+        await OnMain(() => SelectHostedPortrait(0));
         await DelayFrames(2);
         Check(await DraftText() == "", "switching bots copied the other bot's draft");
-        await SelectOther(1);
+        await OnMain(() => SelectHostedPortrait(1));
         await DelayFrames(2);
         Check(await DraftText() == "A draft for the second bot", "switching back did not restore the draft");
         await OnMain(() =>
@@ -8388,13 +8532,13 @@ public sealed class ControlTrial : ModSystem
             field.GetType().GetMethod("SetText", System.Reflection.BindingFlags.Instance
                 | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.DeclaredOnly)
                 .Invoke(field, new object[] { "status" });
-            state.GetType().GetMethod("Cycle", fields).Invoke(state, new object[] { -1 });
+            SelectHostedPortrait(0);
             state.GetType().GetMethod("Send", fields).Invoke(state, null);
             return true;
         });
         await DelayFrames(2);
         Check(await DraftText() == "", "switch-frame send copied the previous draft");
-        await SelectOther(1);
+        await OnMain(() => SelectHostedPortrait(1));
         await DelayFrames(2);
         Check(await DraftText() == "status", "switch-frame send consumed the previous bot's draft");
         Console.WriteLine("HOSTED_CHAT_DRAFT_PASS target_isolated=true restored=true");

@@ -289,8 +289,8 @@ public sealed partial class AgentPanel : ModSystem
         static readonly Color Accent = new(79, 168, 155);
         int fullWidth = 378, fullHeight = 466;
         int chatWidth = 320, chatHeight = 214;
-        bool compact, choseSize, moreActions;
-        int SummaryTop => Multiplayer || moreActions ? 141 : 108;
+        bool compact, choseSize;
+        const int SummaryTop = 108;
         int PanelWidth => compact ? chatWidth : fullWidth;
         bool InputOnly => compact && chatHeight < 158;
         int PanelHeight => InputOnly ? 56 : compact ? chatHeight : fullHeight;
@@ -310,8 +310,8 @@ public sealed partial class AgentPanel : ModSystem
         UIText decisionBasis;
         HealthBar healthBar;
         AddButton add;
-        UITextPanel<string> binding, toggle, view, remove, previous, next, pilot, teleport, opacityButton, pauseResume;
-        UITextPanel<string> apiCheckButton, journalButton, copyButton, moreButton;
+        UITextPanel<string> binding, toggle, refresh, remove, teleport, opacityButton, pauseResume;
+        UITextPanel<string> apiCheckButton, journalButton, copyButton, renameButton;
         Task<string> apiCheck;
         CancellationTokenSource apiCheckCancellation;
         UIList chat;
@@ -400,24 +400,28 @@ public sealed partial class AgentPanel : ModSystem
             Place(portrait, 0, 0, 74, 70);
             body.Append(portrait);
             handle = new UIElement();
-            handle.OnLeftMouseDown += StartMove;
+            handle.OnLeftMouseDown += (evt, item) =>
+            {
+                if (botName == null) StartMove(evt, item);
+            };
             body.Append(handle);
-            headline = new PanelText(.9f) { IgnoresMouseInteraction = true };
+            headline = new PanelText(.9f);
             handle.Append(headline);
-            previous = Button(body, "‹", 264, 0, 27, () => Cycle(-1));
-            next = Button(body, "›", 295, 0, 27, () => Cycle(1));
+            Vector2 pressedAt = default;
+            headline.OnLeftMouseDown += (evt, _) => pressedAt = evt.MousePosition;
+            headline.OnLeftClick += (evt, _) =>
+            {
+                if (Vector2.DistanceSquared(pressedAt, evt.MousePosition) > 16) return;
+                if (Multiplayer) Cycle(1);
+                else if (CurrentHosted is { } player) EditName(player);
+            };
             compactButton = Button(body, "-", 0, 0, 27, ToggleCompact);
             closeButton = Button(body, "×", 326, 0, 27, Close);
             healthBar = new HealthBar { IgnoresMouseInteraction = true };
             healthText = new PanelText(.72f) { TextColor = new Color(180, 210, 222), IgnoresMouseInteraction = true };
             contextText = new PanelText(.72f) { TextColor = new Color(180, 210, 222) };
-            pilot = Button(body, T("Control", "切到 Bot"), 0, 53, 83, () => HostedBot.TogglePilot(CurrentHosted));
-            binding = Button(body, T("Bind", "绑定"), 90, 53, 83, Bind);
-            view = Button(body, T("Refresh", "刷新"), 180, 53, 83, () =>
-            {
-                if (Multiplayer) Refresh();
-                else HostedBot.ToggleView(CurrentHosted);
-            });
+            binding = Button(body, "", 0, 0, 83, Bind);
+            refresh = Button(body, T("Refresh", "刷新"), 0, 0, 83, Refresh);
             remove = Button(body, "", 270, 53, 83, () =>
             {
                 if (CurrentHosted is not { } player) return;
@@ -443,12 +447,6 @@ public sealed partial class AgentPanel : ModSystem
             add = new AddButton();
             add.OnLeftClick += (_, _) => ShowCharacters();
             body.Append(add);
-            moreButton = Button(body, "", 0, 0, 83, () =>
-            {
-                CloseRemoval();
-                moreActions = !moreActions;
-                Reflow();
-            });
             taskText = SummaryLine(117);
             status = SummaryLine(138);
             status.IgnoresMouseInteraction = false;
@@ -518,7 +516,7 @@ public sealed partial class AgentPanel : ModSystem
         void ToggleCompact()
         {
             CloseRemoval();
-            moreActions = false;
+            EndRename();
             var box = window.GetDimensions();
             var bounds = GetInnerDimensions();
             if (InputOnly) chatHeight = 214;
@@ -537,30 +535,28 @@ public sealed partial class AgentPanel : ModSystem
         {
             int w = PanelWidth - 25;
             int start = compact ? 0 : 78;
-            int labelWidth = w - start - 124 - (compact && !Multiplayer ? 48 : 0);
+            int labelWidth = w - start - (Multiplayer ? 62 : compact ? 110 : 99);
             Place(handle, start, 0, labelWidth, 27);
             Place(headline, 0, 3, labelWidth, 21);
-            Place(previous, w - 120, 0, 27, 27);
-            Place(next, w - 89, 0, 27, 27);
+            if (botName != null)
+            {
+                Place(botName, 0, 0, labelWidth - 54, 27);
+                Place(renameButton, labelWidth - 50, 0, 50, 27);
+            }
             Place(compactButton, InputOnly ? w - 30 : w - 58, InputOnly ? 2 : 0, 27, 27);
             Place(closeButton, w - 27, 0, 27, 27);
             Place(healthBar, 78, 39, w - 201, 9);
             Place(healthText, w - 116, 33, 116, 20);
-            if (compact) Place(contextText, w - 169, 5, 48, 18);
+            if (compact) Place(contextText, w - 108, 5, 48, 18);
             else Place(contextText, 78, 51, w - 78, 18);
-            int cell = Multiplayer ? (w - 18) / 4 : (w - 45) / 3;
-            int primary = Multiplayer ? 105 : 72;
-            Place(settingsButton, 0, primary, cell, 27);
-            Place(journalButton, cell + 6, primary, cell, 27);
-            Place(moreButton, 2 * (cell + 6), primary, cell, 27);
-            Place(add, w - 27, primary, 27, 27);
-            int secondary = Multiplayer ? 72 : 105;
-            if (!Multiplayer) cell = (w - 24) / 5;
-            Place(pilot, 0, secondary, cell, 27);
-            Place(view, cell + 6, secondary, cell, 27);
-            Place(teleport, 2 * (cell + 6), secondary, cell, 27);
-            Place(binding, 3 * (cell + 6), secondary, cell, 27);
-            Place(remove, 4 * (cell + 6), secondary, cell, 27);
+            int cell = Multiplayer ? (w - 12) / 3 : (w - 24) / 5;
+            Place(settingsButton, 0, 72, cell, 27);
+            Place(journalButton, cell + 6, 72, cell, 27);
+            Place(teleport, (cell + 6) * 2, 72, cell, 27);
+            Place(binding, Multiplayer ? cell + 6 : (cell + 6) * 3, 72, cell, 27);
+            Place(refresh, (cell + 6) * 2, 72, cell, 27);
+            Place(remove, (cell + 6) * 4, 72, cell, 27);
+            Place(add, w - 93, 0, 27, 27);
             Place(taskText, 2, SummaryTop, w - 4, 18);
             pauseResume.Left.Set(w - 89, 0);
             decisionText.Width.Set(w - 4, 0);
@@ -610,7 +606,9 @@ public sealed partial class AgentPanel : ModSystem
                 Append(toggle);
                 toggle.Recalculate();
             }
+            if (removalConfirm.Parent == this && !HostedBot.InventoryVisible) CloseRemoval();
             if (dragOffset != null || resizeOffset != null || toggleOffset != null
+                || removalConfirm.Parent == this && removalConfirm.ContainsPoint(mouse)
                 || Open && window.ContainsPoint(mouse) && (!compact || CompactControlAt(mouse))
                 || toggle.Parent != null && toggle.ContainsPoint(mouse))
                 Main.LocalPlayer.mouseInterface = true;
@@ -688,8 +686,6 @@ public sealed partial class AgentPanel : ModSystem
             CancelApiCheck();
             persona?.Unfocus();
             persona = null;
-            botName?.Unfocus();
-            botName = null;
             settingsPage.Remove();
             settingsPage = null;
             settingsPlayer = null;
@@ -700,8 +696,54 @@ public sealed partial class AgentPanel : ModSystem
             refreshActivityAt = 0;
         }
 
+        bool renamePending;
+
+        void EditName(Player player)
+        {
+            if (botName != null) return;
+            draft.Unfocus();
+            CloseRemoval();
+            headline.Remove();
+            botName = new DraftField(() => renamePending = true, L("Name"));
+            botName.SetText(player.name);
+            handle.Append(botName);
+            renameButton = Button(handle, L("Save"), 0, 0, 50, () => renamePending = true, ActiveSlot);
+            Reflow();
+            botName.FocusInput();
+        }
+
+        void EndRename()
+        {
+            if (botName == null) return;
+            botName.Unfocus();
+            botName.Remove();
+            renameButton.Remove();
+            botName = null;
+            renamePending = false;
+            handle.Append(headline);
+        }
+
+        void UpdateRename(Vector2 mouse)
+        {
+            if (botName == null) return;
+            if (SelectedBot is not { } player) { EndRename(); return; }
+            if (!renamePending)
+            {
+                if (Main.CurrentInputTextTakerOverride != botName && !renameButton.ContainsPoint(mouse)) EndRename();
+                return;
+            }
+            renamePending = false;
+            var name = botName.Text.Trim();
+            if (!BotSettings.ValidName(name)) notice = L("InvalidName");
+            else if (BotSettings.NameTaken(player, name)) notice = L("NameTaken");
+            else if (!BotSettings.For(player).SaveIdentity(name, null)) notice = L("SaveFailed");
+            else { notice = ""; EndRename(); return; }
+            botName.FocusInput();
+        }
+
         void OpenSettings()
         {
+            EndRename();
             CloseRemoval();
             draft.Unfocus();
             body.Remove();
@@ -719,15 +761,14 @@ public sealed partial class AgentPanel : ModSystem
         void BuildSettings()
         {
             persona?.Unfocus();
-            botName?.Unfocus();
             settingsPage.RemoveAllChildren();
             settingsContent = null;
             followStatus = null;
             var options = BotSettings.For(settingsPlayer);
             int w = PanelWidth - 25;
             var title = new PanelText(.85f);
-            Place(title, 2, 4, settingsPlayer == null ? w - 86 : 61, 22);
-            title.SetText(settingsPlayer == null ? "TerraBlind" : T("Name", "名字"));
+            Place(title, 2, 4, w - 86, 22);
+            title.SetText(settingsPlayer?.name ?? "TerraBlind");
             title.OnLeftMouseDown += StartMove;
             settingsPage.Append(title);
             Button(settingsPage, L("Back"), w - 78, 0, 78, CloseSettings);
@@ -751,37 +792,6 @@ public sealed partial class AgentPanel : ModSystem
 
             if (settingsPlayer != null)
             {
-                void SaveIdentity(bool includePersona)
-                {
-                    if (settingsPlayer == null || CurrentHosted != settingsPlayer || !HostedBot.IsHosted(settingsPlayer)) return;
-                    string name = botName.Text.Trim();
-                    if (!BotSettings.ValidName(name))
-                    {
-                        notice = T("Use 1–20 characters without special symbols.", "请输入 1–20 个字符，避免特殊符号。");
-                        return;
-                    }
-                    if (BotSettings.NameTaken(settingsPlayer, name))
-                    {
-                        notice = T("Name already in use.", "已经有人叫这个名字了。");
-                        return;
-                    }
-                    if (!options.SaveIdentity(name, includePersona ? persona.Text.Trim() : null))
-                    {
-                        notice = T("Couldn't save bot settings.", "无法保存 Bot 设置。");
-                        return;
-                    }
-                    if (includePersona) persona.Unfocus();
-                    botName.SetText(name);
-                    botName.Unfocus();
-                    notice = L("Saved");
-                }
-                void Rename() => SaveIdentity(false);
-                string previousName = botName?.Text ?? settingsPlayer.name;
-                botName = new DraftField(Rename, T("Name", "名字"));
-                Place(botName, 64, 0, w - 226, 29);
-                botName.SetText(previousName);
-                settingsPage.Append(botName);
-                Button(settingsPage, T("Rename", "改名"), w - 156, 0, 72, Rename);
                 var modeLabel = new PanelText(.78f) { TextColor = Accent };
                 Place(modeLabel, 2, 39, 92, 21);
                 modeLabel.SetText(L("Mode"));
@@ -804,7 +814,7 @@ public sealed partial class AgentPanel : ModSystem
                     }, options.Mode == mode ? ActiveSlot : null);
                     choice.OnUpdate += item => { if (item.IsMouseHovering) Hint(L("ModeHelp")); };
                 }
-                Row(69, L("Chat"), L(options.Talk switch { 0 => "Quiet", 2 => "Talkative", _ => "Normal" }),
+                Row(69, L("Chat"), L(options.Talk switch { 0 => "QuietMode", 2 => "TalkativeMode", _ => "NormalMode" }),
                     L("ChatHelp"), () => options.Talk = (options.Talk + 1) % 3);
                 string source = options.Backend switch
                 {
@@ -821,7 +831,13 @@ public sealed partial class AgentPanel : ModSystem
                 Place(label, 2, 174, w - 4, 20);
                 label.SetText(L("Persona"));
                 settingsPage.Append(label);
-                void SavePersona() => SaveIdentity(true);
+                void SavePersona()
+                {
+                    if (settingsPlayer == null || CurrentHosted != settingsPlayer) return;
+                    if (!options.SaveIdentity(settingsPlayer.name, persona.Text.Trim())) { notice = L("SaveFailed"); return; }
+                    persona.Unfocus();
+                    notice = L("Saved");
+                }
                 string previousDraft = persona?.Text ?? options.Persona ?? "";
                 persona = new DraftField(SavePersona, L("DefaultPersona"));
                 Place(persona, 0, 200, w - 78, 29);
@@ -1084,7 +1100,7 @@ public sealed partial class AgentPanel : ModSystem
             {
                 Entry = entry;
                 color = entry.Sent ? new Color(147, 220, 207) : new Color(225, 234, 246);
-                string text = (entry.Sent ? T("You  ", "你  ") : "AI  ") + entry.Text;
+                string text = entry.Sent ? T("You  ", "你  ") + entry.Text : "AI  " + AgentChat.DisplayText(entry.Text);
                 links = ItemText.Parse(text);
                 wrapped = string.Join("\n", Wrap(links?.Text ?? text, width - 6, ChatScale, links != null));
                 var font = FontAssets.MouseText.Value;
@@ -1162,7 +1178,23 @@ public sealed partial class AgentPanel : ModSystem
             removalConfirm.Height.Set(height, 0);
             removalTitle.SetText(title);
             removalConfirm.Append(removalTitle);
-            if (removalConfirm.Parent == null) body.Append(removalConfirm);
+            if (removalConfirm.Parent == null)
+            {
+                if (Open)
+                {
+                    removalConfirm.HAlign = .5f;
+                    removalConfirm.Left.Set(0, 0);
+                    removalConfirm.Top.Set(105, 0);
+                    body.Append(removalConfirm);
+                }
+                else
+                {
+                    removalConfirm.HAlign = 0;
+                    removalConfirm.Left.Set(Math.Max(0, roster.GetDimensions().X - 346), 0);
+                    removalConfirm.Top.Set(Math.Max(0, GetDimensions().Height - 448), 0);
+                    Append(removalConfirm);
+                }
+            }
         }
 
         void ShowCharacters()
@@ -1181,7 +1213,7 @@ public sealed partial class AgentPanel : ModSystem
                 Button(removalConfirm, swarm ? L("Roster.Create") + $" × {count}" : T("Create Bot", "新建 Bot"),
                     0, options + 54, 150, () => Join(null, swarm, swarm ? count : 1, stats, gear), ActiveSlot);
                 Button(removalConfirm, T("Back", "返回"), 158, options + 54, 150, CloseRemoval);
-                Button(removalConfirm, L("Roster.Companion"), 0, 25, 150, () => Page(false), swarm ? null : ActiveSlot);
+                Button(removalConfirm, L("Roster.Normal"), 0, 25, 150, () => Page(false), swarm ? null : ActiveSlot);
                 Button(removalConfirm, "Swarm", 158, 25, 150, () => Page(true), swarm ? ActiveSlot : null);
                 void Note(string key, int y, Color color)
                 {
@@ -1311,7 +1343,7 @@ public sealed partial class AgentPanel : ModSystem
                     }
                     selected = player.whoAmI;
                 }
-                if (!choseSize) ToggleCompact();
+                Close();
             }
             catch (Exception e) { CharacterError(e); }
         }
@@ -1381,13 +1413,13 @@ public sealed partial class AgentPanel : ModSystem
             if (Open) { Close(); return; }
             if (!Multiplayer && CurrentHosted == null && compact)
                 compact = choseSize = false;
-            moreActions = false;
+            CloseRemoval();
             Reflow();
             settingsButton.SetText(L("Settings"));
             journalButton.SetText(L("Journal"));
             teleport.SetText(L("Roster.Teleport"));
             sendButton.SetText(L("Roster.Send"));
-            Open = true; Append(window); Recalculate();
+            Open = true; Append(window); Append(roster); Recalculate();
             if (!choseSize && (Multiplayer || CurrentHosted != null)) ToggleCompact();
             shownVersion = -1; refreshActivityAt = 0;
             if (Multiplayer) Refresh();
@@ -1398,13 +1430,14 @@ public sealed partial class AgentPanel : ModSystem
             dragOffset = resizeOffset = toggleOffset = null;
             draft?.Unfocus();
             persona?.Unfocus();
-            botName?.Unfocus();
+            EndRename();
         }
 
         public void Close()
         {
+            CloseRemoval();
             if (!Open) return;
-            Unfocus(); CloseRemoval(); CloseSettings(); window.Remove(); Open = false;
+            Unfocus(); CloseSettings(); window.Remove(); Open = false;
         }
 
         public void ResetDrafts()
@@ -1516,6 +1549,7 @@ public sealed partial class AgentPanel : ModSystem
             UpdateGeometry(mouse);
             roster.Layout(this, mouse);
             base.Update(time);
+            UpdateRename(mouse);
             if (apiCheck is { IsCompleted: true } checkedApi)
             {
                 string result = checkedApi.IsCompletedSuccessfully ? checkedApi.Result
@@ -1567,42 +1601,25 @@ public sealed partial class AgentPanel : ModSystem
             SetVisible(healthText, !compact && (player != null || bot != null));
             binding.SetText(Multiplayer ? bot?.Owner == Main.myPlayer ? T("Unbind", "解绑") : T("Bind", "绑定")
                 : T("Stop", "停止"));
-            view.SetText(Multiplayer ? T("Refresh", "刷新") : HostedBot.ViewedPlayer == hosted ? T("My View", "我的视角") : T("Camera", "看 Bot"));
-            pilot.SetText(HostedBot.IsPiloted(hosted) ? T("Watch", "旁观") : T("Control", "接管"));
-            bool multiple = Multiplayer || HostedBot.Players.Skip(1).Any();
-            SetVisible(previous, multiple && !InputOnly);
-            SetVisible(next, multiple && !InputOnly);
+            SetVisible(refresh, !compact && Multiplayer);
             SetVisible(handle, !InputOnly);
             SetVisible(closeButton, !InputOnly);
             SetVisible(sendButton, !InputOnly);
             SetVisible(status, !InputOnly);
             SetVisible(chatSurface, !InputOnly);
             SetVisible(contextText, !InputOnly && !Multiplayer);
-            bool expanded = !compact && hosted != null && moreActions;
-            SetVisible(moreButton, !compact && hosted != null);
-            if (moreButton.Parent != null)
-            {
-                float end = HostedBot.InventoryVisible ? PanelWidth - 25 : add.Left.Pixels - 6;
-                if (moreButton.Left.Pixels + moreButton.Width.Pixels != end)
-                {
-                    moreButton.Width.Set(end - moreButton.Left.Pixels, 0);
-                    moreButton.Recalculate();
-                }
-                string label = L(moreActions ? "Roster.Less" : "Roster.More");
-                if (moreButton.Text != label) moreButton.SetText(label);
-            }
-            SetVisible(binding, !compact && Multiplayer || expanded);
-            SetVisible(view, !compact && Multiplayer || expanded);
+            bool manage = !compact && hosted != null;
+            SetVisible(binding, !compact && (Multiplayer || manage));
             SetVisible(add, !compact && !Multiplayer && !HostedBot.InventoryVisible);
-            SetVisible(teleport, expanded && !HostedBot.Piloting);
-            SetVisible(pilot, expanded);
-            SetVisible(remove, expanded);
-            if (expanded) remove.SetText(L(HostedBot.IsSwarm(hosted) ? "Roster.Dismiss" : "Roster.Leave"));
+            SetVisible(teleport, manage && !HostedBot.Piloting);
+            SetVisible(remove, manage);
+            if (manage) remove.SetText(L(HostedBot.IsSwarm(hosted) ? "Roster.Dismiss" : "Roster.Leave"));
             UpdateActivity(hosted, bot, time.TotalGameTime.TotalMilliseconds);
             if (compactButton.IsMouseHovering) Hint(L(compact ? "ExpandPanel" : "CompactPanel"));
             if (journalButton.IsMouseHovering) Hint(L("JournalHelp"));
             if (settingsButton.IsMouseHovering) Hint(L("SettingsHelp"));
-            if (handle.IsMouseHovering && headline.Text == headline.FullText) Hint(L("Move"));
+            if (headline.IsMouseHovering && headline.Text == headline.FullText && botName == null)
+                Hint(L(Multiplayer ? "NextPlayer" : hosted == null ? "Move" : "EditName"));
             headline.ShowOverflow(mouse);
             taskText.ShowOverflow(mouse);
             if (decisionText.Parent != null && fullReason.Length > 0 && decisionText.ContainsPoint(mouse))

@@ -57,11 +57,12 @@ public sealed partial class AgentPanel
                 return;
             }
 
+            Unfocus();
             CloseRemoval();
             CloseSettings();
             selected = bot.whoAmI;
             if (!Open) Toggle();
-            ExpandForRoster(action == Shortcut.Settings);
+            ExpandForRoster(action != Shortcut.Message);
             ShowDraft(Recipient(null, bot));
             if (action == Shortcut.Message) draft.FocusInput();
             else if (action == Shortcut.Settings) OpenSettings();
@@ -155,12 +156,6 @@ public sealed partial class AgentPanel
                 int height = (rows + 1) * Step;
                 int x = (int)size.Width - 191 - RowWidth;
                 int y = bottom - height;
-                if (owner.Open)
-                {
-                    var panel = owner.window.GetDimensions().ToRectangle();
-                    if (panel.Intersects(new Rectangle(x, y, RowWidth, height)))
-                        x = panel.Left - RowWidth - 8;
-                }
                 x = Math.Max(0, x);
                 offset = Math.Clamp(offset, 0, HostedBot.Count - rows);
                 if (expanded != null && (expandedRow >= rows || HostedBot.At(offset + expandedRow) != expanded))
@@ -181,11 +176,7 @@ public sealed partial class AgentPanel
                     add.OnLeftClick += (_, _) =>
                     {
                         Collapse();
-                        owner.Unfocus();
-                        owner.CloseRemoval();
-                        owner.CloseSettings();
-                        if (!owner.Open) owner.Toggle();
-                        owner.ExpandForRoster();
+                        owner.Close();
                         owner.ShowCharacters();
                     };
                     Append(add);
@@ -235,7 +226,11 @@ public sealed partial class AgentPanel
                 {
                     if (pressed != null && pressed == Target && HostedBot.InventoryVisible)
                     {
-                        if (action == Shortcut.Head) list.ToggleRow(owner, pressed, row);
+                        if (action == Shortcut.Head)
+                        {
+                            list.ToggleRow(owner, pressed, row);
+                            owner.Activate(pressed, action);
+                        }
                         else if (pressed == list.expanded) owner.Activate(pressed, action);
                     }
                     base.LeftClick(evt);
@@ -271,7 +266,7 @@ public sealed partial class AgentPanel
                     var center = rect.Center.ToVector2();
                     if (action == Shortcut.Head)
                     {
-                        Main.MapPlayerRenderer.DrawPlayerHead(Main.Camera, bot, center - new Vector2(3, 1), scale: .85f, borderColor: Color.Black);
+                        Main.MapPlayerRenderer.DrawPlayerHead(Main.Camera, bot, center - new Vector2(3, 1), scale: .85f, borderColor: Main.teamColor[bot.team]);
                         if (HostedBot.Count > 1)
                         {
                             if (number != list.offset + row + 1)

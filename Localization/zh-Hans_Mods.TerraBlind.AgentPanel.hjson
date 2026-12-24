@@ -1,11 +1,9 @@
 Roster: {
-	Head: 展开操作
+	Head: 打开 Bot 面板并展开操作
 	Collapse: 收起操作
-	More: 更多
-	Less: 收起
 	AddHelp: 新建或载入 Bot
-	Companion: 常驻伙伴
-	Portable: 常驻伙伴可以带到其他世界。
+	Normal: 普通
+	Portable: 普通 Bot 可带到其他世界。
 	WorldOnly: 仅保存在本世界，重进后仍在。
 	Create: 创建
 	Stats: 同步血蓝
@@ -72,10 +70,16 @@ Explore: 自由探索
 ModeHelp: 空闲时待命或跟随。自由探索请在主页启动。
 MissingDecision: 未配置所选 Decision 的密钥，暂时跳过快速决策。
 Chat: 主动搭话
-Quiet: 安静
-Normal: 正常
-Talkative: 健谈
-ChatHelp: 安静关闭同行搭话。正常和健谈分别至少间隔 25 秒和 12 秒才考虑主动说话。
+EditName: 点击改名
+NextPlayer: 点击切换至下一名玩家
+Name: 名字
+InvalidName: 请输入 1–20 个字符，避免特殊符号。
+NameTaken: 已经有人叫这个名字了。
+SaveFailed: 无法保存 Bot 设置。
+QuietMode: 安静 · 不主动闲聊
+NormalMode: 正常 · 间隔至少 25 秒
+TalkativeMode: 健谈 · 间隔至少 12 秒
+ChatHelp: 安静模式关闭同行闲聊。正常和健谈会在情况变化时考虑搭话，间隔是最短等待时间，不会定时发言。
 Backend: 主 AI
 Inherited: 沿用模组配置
 DefaultApi: 默认 API

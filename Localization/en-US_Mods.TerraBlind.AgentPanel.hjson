@@ -1,11 +1,9 @@
 Roster: {
-	Head: Show actions
+	Head: Open bot and show actions
 	Collapse: Hide actions
-	More: More
-	Less: Less
 	AddHelp: Create or load a bot
-	Companion: Companion
-	Portable: Companions can join other worlds.
+	Normal: Normal
+	Portable: Normal bots can join other worlds.
 	WorldOnly: Saved with this world only.
 	Create: Create
 	Stats: Match HP/MP
@@ -72,10 +70,16 @@ Explore: Explore
 ModeHelp: When idle, wait or follow. Start exploration from the main panel.
 MissingDecision: No Decision key. Continuing without quick decisions.
 Chat: Chatter
-Quiet: Quiet
-Normal: Normal
-Talkative: Talkative
-ChatHelp: Quiet turns off travel chatter. Normal and Talkative check for a chance to speak every 25 or 12 seconds at most.
+EditName: Click to rename
+NextPlayer: Click to select the next player
+Name: Name
+InvalidName: Use 1–20 characters without special symbols.
+NameTaken: Name already in use.
+SaveFailed: Could not save bot settings.
+QuietMode: Quiet · No small talk
+NormalMode: Normal · 25s cooldown
+TalkativeMode: Talkative · 12s cooldown
+ChatHelp: Quiet skips travel chatter. Normal and Talkative can speak up when something changes. The cooldown is a minimum gap, not a timer for sending messages.
 Backend: AI service
 Inherited: Use mod settings
 DefaultApi: Default API
