@@ -570,7 +570,7 @@ public sealed class CodexAgent : IDisposable
         Func<string, JsonObject, CancellationToken, Task<string>> execute, Action<string> say, CancellationToken token,
         JsonObject goalOptions = null, Func<Task<string>> refreshContext = null, Func<Task<bool>> canCompact = null,
         Func<Task<bool>> canStartCompaction = null, Func<bool> proposalAccepted = null, Func<Task<string>> recoverContext = null,
-        Func<CancellationToken, Task> waitForVerifiedGoal = null)
+        Func<CancellationToken, Task> waitForVerifiedGoal = null, Action<string> preview = null, Action retrying = null)
     {
         try { await RunTurn(input); }
         catch (CodexDisconnectedException) when (recoverContext != null && !token.IsCancellationRequested)
@@ -583,15 +583,25 @@ public sealed class CodexAgent : IDisposable
         }
 
         Task RunTurn(string prompt) => RunTurnAsync(prompt, executable, cwd, model, system, tools, execute, say, token,
-            goalOptions, refreshContext, canCompact, canStartCompaction, proposalAccepted, waitForVerifiedGoal);
+            goalOptions, refreshContext, canCompact, canStartCompaction, proposalAccepted, waitForVerifiedGoal, preview, retrying);
     }
 
     async Task RunTurnAsync(string input, string executable, string cwd, string model, string system, JsonArray tools,
         Func<string, JsonObject, CancellationToken, Task<string>> execute, Action<string> say, CancellationToken token,
         JsonObject goalOptions, Func<Task<string>> refreshContext, Func<Task<bool>> canCompact,
-        Func<Task<bool>> canStartCompaction, Func<bool> proposalAccepted, Func<CancellationToken, Task> waitForVerifiedGoal)
+        Func<Task<bool>> canStartCompaction, Func<bool> proposalAccepted, Func<CancellationToken, Task> waitForVerifiedGoal,
+        Action<string> preview, Action retrying)
     {
         string turn = null;
+        string draftId = null, draft = "", shown = "";
+        void ClearPreview()
+        {
+            draftId = null;
+            draft = "";
+            if (shown.Length == 0) return;
+            shown = "";
+            preview("");
+        }
         var elapsed = Stopwatch.StartNew();
         long lastToolFinished = 0;
         using var receive = waitForVerifiedGoal == null ? null : CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -652,6 +662,7 @@ public sealed class CodexAgent : IDisposable
             DiagLog.Write($"[agent-timing] phase=turn_started turn={turn} elapsed_ms={lastToolFinished}");
             var turnState = new AgentModelOutput.TurnState();
             var delivered = new System.Collections.Generic.HashSet<string>();
+            var streamed = new System.Collections.Generic.HashSet<string>();
             while (true)
             {
                 var message = await _rpc.Next(receive?.Token ?? token);
@@ -685,6 +696,7 @@ public sealed class CodexAgent : IDisposable
                     RecordUsage(usage);
                     if (_goal?["tokenBudget"] is JsonValue limit && GoalTokens >= limit.GetValue<long>())
                     {
+                        ClearPreview();
                         await Interrupt(turn);
                         await SuspendGoal("budgetLimited", token);
                         throw new GoalBudgetExceededException();
@@ -694,6 +706,7 @@ public sealed class CodexAgent : IDisposable
                         && await (canStartCompaction ?? canCompact)())
                     {
                         DiagLog.Write("[agent_context_compaction] status=handoff background_action=true");
+                        ClearPreview();
                         await Interrupt(turn);
                         if (_rpc == null) throw new IOException("Codex历史交接连接已关闭。");
                         _activeTurn = null;
@@ -702,12 +715,34 @@ public sealed class CodexAgent : IDisposable
                     }
                 }
                 if (method == "error" && args["willRetry"]?.GetValue<bool>() == true)
-                    say("Codex 请求暂时失败，后台正在重试。可用 /tb stop 停止。");
+                {
+                    ClearPreview();
+                    streamed.Clear();
+                    DiagLog.Write("[agent_transport] retrying turn=" + turn);
+                    retrying?.Invoke();
+                }
+                if (preview != null && method == "item/agentMessage/delta" && args["turnId"]?.ToString() == turn
+                    && args["itemId"] is JsonValue itemId && itemId.TryGetValue<string>(out var id) && !string.IsNullOrEmpty(id)
+                    && args["delta"] is JsonValue value && value.TryGetValue<string>(out var delta) && !string.IsNullOrEmpty(delta))
+                {
+                    if (delivered.Contains(id)) continue;
+                    if (draftId != id)
+                    {
+                        if (!streamed.Add(id)) continue;
+                        ClearPreview();
+                        draftId = id;
+                    }
+                    draft += delta;
+                    string visible = AgentConversation.VisiblePreview(draft);
+                    if (visible != shown) preview(shown = visible);
+                }
                 if (method == "item/completed" && args["item"]?["type"]?.ToString() == "agentMessage")
                 {
-                    string id = args["item"]?["id"]?.ToString();
-                    string text = args["item"]?["text"]?.GetValue<string>();
-                    if (id != null && delivered.Add(id) && !string.IsNullOrWhiteSpace(text)) say(AgentConversation.VisibleText(text));
+                    string completed = args["item"]?["id"]?.ToString();
+                    if (completed == null || !delivered.Add(completed)) continue;
+                    if (completed == draftId) ClearPreview();
+                    string text = AgentConversation.VisibleText(args["item"]?["text"]?.GetValue<string>());
+                    if (text.Length > 0) say(text);
                 }
                 if (method == "turn/completed" && args["turn"]?["id"]?.ToString() == turn)
                 {
@@ -719,11 +754,13 @@ public sealed class CodexAgent : IDisposable
         }
         catch (OperationCanceledException) when (hostVerified && !token.IsCancellationRequested)
         {
+            ClearPreview();
             DiagLog.Write("[agent_goal_verified] ending active model turn=" + turn);
             await Interrupt(turn);
         }
         catch (OperationCanceledException)
         {
+            ClearPreview();
             await Interrupt(turn);
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
             try { await SuspendGoal("paused", deadline.Token); } catch { }
@@ -739,6 +776,7 @@ public sealed class CodexAgent : IDisposable
         }
         finally
         {
+            ClearPreview();
             if (receive != null)
             {
                 receive.Cancel();

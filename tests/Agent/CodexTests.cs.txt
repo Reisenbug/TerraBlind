@@ -113,9 +113,58 @@ static class CodexTests
         }
     }
 
+    static async Task StreamedReplies()
+    {
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var server = new Server { HoldFinalReply = true };
+        using var agent = new CodexAgent((_, _) => server.Connect());
+        var events = new List<string>();
+        void Notify(string method, JsonObject args, string turn = "turn1")
+        {
+            args["threadId"] = "thread";
+            args["turnId"] = turn;
+            server.Send(new JsonObject { ["method"] = method, ["params"] = args });
+        }
+        void Delta(string id, string delta, string turn = "turn1") => Notify("item/agentMessage/delta",
+            new JsonObject { ["itemId"] = id, ["delta"] = delta }, turn);
+        void Preview(string text)
+        {
+            events.Add("draft:" + text);
+            if (text == "interrupted") stop.Cancel();
+        }
+        Task RunTurn() => agent.RunAsync("work", "mock", "/tmp", "", "game", Tools, (_, _, _) => Task.FromResult("{}"),
+            text => events.Add("say:" + text), stop.Token, preview: Preview, retrying: () => events.Add("retry"));
+        server.AfterTool = _ =>
+        {
+            Delta("first", "wrong turn", "turn0");
+            Notify("item/reasoning/textDelta", new JsonObject { ["itemId"] = "first", ["delta"] = "secret" });
+            Delta("first", "try");
+            Notify("error", new JsonObject { ["willRetry"] = true });
+            Delta("first", "<thi");
+            Delta("first", "nk>hidden");
+            Delta("first", "</think>Go");
+            Delta("first", " left");
+            Delta("reply1", "完");
+            Delta("first", "late");
+            Notify("item/completed", new JsonObject { ["item"] = new JsonObject
+                { ["type"] = "agentMessage", ["id"] = "first", ["text"] = "Go left!" } });
+            Delta("first", "already finished");
+            Delta("reply1", "成");
+            server.FinishReply();
+        };
+        await RunTurn();
+        Check(events.SequenceEqual(new[] { "draft:try", "draft:", "retry", "draft:Go", "draft:Go left", "draft:",
+            "draft:完", "say:Go left!", "draft:完成", "draft:", "say:完成了" }), "Codex mixed drafts, leaked hidden text or repeated replies");
+        events.Clear();
+        server.AfterTool = _ => Delta("reply2", "interrupted", "turn2");
+        try { await RunTurn(); throw new Exception("stream cancellation ignored"); } catch (OperationCanceledException) { }
+        Check(events.SequenceEqual(new[] { "draft:interrupted", "draft:" }), "interrupted Codex draft lingered or became a reply");
+    }
+
     public static async Task Run()
     {
         CompanionProfiles();
+        await StreamedReplies();
         var child = CodexAgent.StartInfo("/usr/bin/true", "/tmp");
         Check(child.ArgumentList.Contains("features.hooks=false") && child.ArgumentList.Contains("features.goals=true")
             && child.ArgumentList.Contains("features.plugins=false") && child.ArgumentList.Contains("project_doc_max_bytes=0"),
@@ -1643,7 +1692,7 @@ static class CodexTests
         public readonly List<JsonObject> Steers = new();
         public void Drop() => _input.End();
         public CodexConnection Connect() => new(_input, new Writer(Receive), () => { Stopped = true; _input.End(); });
-        void Send(JsonObject message) => _input.Add(message.ToJsonString());
+        public void Send(JsonObject message) => _input.Add(message.ToJsonString());
         void Reply(JsonNode id, JsonObject result) => Send(new JsonObject { ["id"] = id.DeepClone(), ["result"] = result });
         void Completed(string status) => Send(new JsonObject { ["method"] = "turn/completed", ["params"] = new JsonObject
         { ["threadId"] = "thread", ["turn"] = new JsonObject { ["id"] = "turn" + _turn, ["status"] = status } } });
