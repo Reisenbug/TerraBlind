@@ -6401,9 +6401,12 @@ public sealed class ControlTrial : ModSystem
                 Press(roster.Children.TakeLast(4).ElementAt(index));
             }
             Terraria.UI.UIElement Control(string name) => (Terraria.UI.UIElement)Get(name);
+            bool reload = Environment.GetEnvironmentVariable("TB_ROSTER_RELOAD") == "1";
+            string reloadMarker = Path.Combine(Main.SavePath, "roster-reload");
             await OnMain(() =>
             {
                 Main.playerInventory = true;
+                if (reload && File.Exists(reloadMarker)) return true;
                 state.GetType().GetField("compact", fields).SetValue(state, true);
                 state.GetType().GetField("choseSize", fields).SetValue(state, true);
                 state.GetType().GetField("chatHeight", fields).SetValue(state, 56);
@@ -6439,6 +6442,35 @@ public sealed class ControlTrial : ModSystem
                 return true;
             });
             await WaitForCapture();
+            if (reload)
+            {
+                await OnMain(() =>
+                {
+                    var icons = typeof(AgentPanel).Assembly.GetType("TerraBlind.BotRosterIcons");
+                    var atlas = icons.GetField("atlas", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+                    var texture = (Microsoft.Xna.Framework.Graphics.Texture2D)atlas.GetValue(null);
+                    Check(texture != null && !texture.IsDisposed, "missing live icon texture");
+                    if (File.Exists(reloadMarker))
+                    {
+                        Check(File.ReadAllText(reloadMarker) == "disposed", "icon texture not released on main thread");
+                        Console.WriteLine("ROSTER_RELOAD_PASS old_disposed=true new_atlas=true");
+                        return true;
+                    }
+                    int mainThread = Environment.CurrentManagedThreadId;
+                    File.WriteAllText(reloadMarker, "pending");
+                    texture.Disposing += (_, _) =>
+                    {
+                        int thread = Environment.CurrentManagedThreadId;
+                        Console.WriteLine($"ROSTER_DISPOSE thread={thread} main={mainThread}");
+                        File.WriteAllText(reloadMarker, thread == mainThread ? "disposed" : "wrong thread");
+                    };
+                    finished = true;
+                    WorldGen.SaveAndQuit(() => typeof(ModLoader).GetMethod("Reload",
+                        System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic).Invoke(null, null));
+                    return true;
+                });
+                return;
+            }
             await OnMain(() =>
             {
                 var first = HostedBot.Player;

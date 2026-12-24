@@ -1,5 +1,7 @@
+using System.Threading;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
+using Terraria;
 
 namespace TerraBlind;
 
@@ -17,8 +19,8 @@ internal static class BotRosterIcons
 
     internal static void Unload()
     {
-        atlas?.Dispose();
-        atlas = null;
+        var texture = Interlocked.Exchange(ref atlas, null);
+        if (texture != null) Main.QueueMainThreadAction(texture.Dispose);
     }
 
     static Texture2D CreateAtlas(GraphicsDevice device)
