@@ -6411,8 +6411,9 @@ public sealed class ControlTrial : ModSystem
                 state.GetType().GetField("choseSize", fields).SetValue(state, true);
                 state.GetType().GetField("chatHeight", fields).SetValue(state, 56);
                 panel.UpdateUI(new GameTime());
-                Press(Control("toggle"));
-                Check(Control("add").Parent != null && !(bool)Get("compact"), "no add entry after input-only chat");
+                Check(roster.Children.Count() == 1 && Control("toggle").Parent == null, "expected a single empty roster slot");
+                Press(roster.Children.Single());
+                Check(Control("removalConfirm").Parent != null && !(bool)Get("compact"), "no picker after input-only chat");
                 Press(Control("closeButton"));
                 state.GetType().GetField("chatHeight", fields).SetValue(state, 214);
                 Check(HostedBot.Create() && HostedBot.Create(), "create roster pair");
@@ -6422,7 +6423,7 @@ public sealed class ControlTrial : ModSystem
             await OnMain(() =>
             {
                 Console.WriteLine($"ROSTER bounds={roster.GetDimensions().ToRectangle()} viewport={state.GetDimensions().ToRectangle()} scale={Main.UIScale} rows={roster.Children.Count()} light={Lighting.Mode} frame={Main.FrameSkipMode} shine={Main.LocalPlayer.HasBuff(BuffID.Shine)} prediction={PathVisSystem.Enabled}");
-                Check(!roster.IgnoresMouseInteraction && roster.Children.Count() == 2, "expected only two portraits");
+                Check(!roster.IgnoresMouseInteraction && roster.Children.Count() == 3, "expected two portraits and one add button");
                 capturePanel = "roster-closed";
                 return true;
             });
@@ -6430,11 +6431,11 @@ public sealed class ControlTrial : ModSystem
             await OnMain(() =>
             {
                 Head(0);
-                Check(roster.Children.Count() == 6 && Control("window").Parent == null, "portrait should expand only one action row");
-                var watchPos = roster.Children.ElementAt(2).GetDimensions().Center();
+                Check(roster.Children.Count() == 7 && Control("window").Parent == null, "portrait should expand only one action row");
+                var watchPos = roster.Children.TakeLast(4).First().GetDimensions().Center();
                 Head(0);
                 var hit = state.GetElementAt(watchPos);
-                Check(roster.Children.Count() == 2 && (hit == null || hit == state), "collapsed actions intercept clicks");
+                Check(roster.Children.Count() == 3 && (hit == null || hit == state), "collapsed actions intercept clicks");
                 Head(0);
                 ActionButton(0);
                 Check(viewed.GetValue(null) == HostedBot.Player && !HostedBot.Piloting, "watch changed input");
@@ -6482,7 +6483,7 @@ public sealed class ControlTrial : ModSystem
                 Check(viewed.GetValue(null) == first, "typing changed camera");
                 draft.GetType().GetMethod("SetText", new[] {typeof(string)}).Invoke(draft, new object[] {"Keep this draft"});
                 Head(1);
-                Check(roster.Children.Count() == 6, "switching portraits duplicated actions");
+                Check(roster.Children.Count() == 7, "switching portraits duplicated actions");
                 ActionButton(2);
                 Check((int)Get("selected") != first.whoAmI && (string)text.GetValue(draft) == "", "second bot inherited draft");
                 Head(0);
@@ -6509,7 +6510,7 @@ public sealed class ControlTrial : ModSystem
             {
                 Press(Control("moreButton"));
                 Check(Control("remove").Parent == null, "folded panel still shows leave");
-                Check(roster.Children.Count() == 2, "outside click did not collapse actions");
+                Check(roster.Children.Count() == 3, "outside click did not collapse actions");
                 Head(0);
                 ActionButton(2);
                 Head(1);
@@ -6546,12 +6547,12 @@ public sealed class ControlTrial : ModSystem
             await DelayFrames(5);
             await OnMain(() =>
             {
-                int rows = roster.Children.Count();
+                int rows = roster.Children.Count() - 1;
                 Check(rows is > 0 and <= 6, "ten-bot roster overflow");
                 Head(0);
                 for (int i = 0; i < 10; i++) roster.ScrollWheel(new Terraria.UI.UIScrollWheelEvent(roster, roster.GetDimensions().Center(), -120));
                 panel.UpdateUI(new GameTime());
-                Check(roster.Children.Count() == rows, "scroll kept stale actions");
+                Check(roster.Children.Count() == rows + 1, "scroll kept stale actions");
                 Head(rows - 1);
                 ActionButton(0);
                 Check(viewed.GetValue(null) == lastBot, "scroll did not reach last bot");
@@ -6568,8 +6569,30 @@ public sealed class ControlTrial : ModSystem
             await WaitForCapture();
             await OnMain(() =>
             {
-                Press(Control("toggle"));
-                Check(Control("removalConfirm").Parent != null && Control("toggle").Parent == null, "inventory add did not open character picker");
+                Press(roster.Children.Single(child => child.GetType().Name == "AddButton"));
+                Check(Control("removalConfirm").Parent != null && Control("toggle").Parent == null && Control("add").Parent == null, "inventory picker or duplicate add");
+                capturePanel = "roster-add";
+                return true;
+            });
+            await WaitForCapture();
+            await OnMain(() =>
+            {
+                Press(Control("removalConfirm").Children.ElementAt(2));
+                Main.playerInventory = false;
+                return true;
+            });
+            await DelayFrames(4);
+            await OnMain(() =>
+            {
+                Check(roster.IgnoresMouseInteraction && Control("add").Parent != null, "missing panel add outside inventory");
+                capturePanel = "roster-panel";
+                return true;
+            });
+            await WaitForCapture();
+            await OnMain(() =>
+            {
+                Press(Control("add"));
+                Check(Control("removalConfirm").Parent != null, "panel add did not open picker");
                 return true;
             });
             Console.WriteLine("ROSTER_PASS bots=10 fold=1 more=1 watch=1 pilot=1 drafts=1 settings=1 cycle=1 scroll=1 add=1");

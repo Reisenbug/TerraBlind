@@ -290,7 +290,6 @@ public sealed partial class AgentPanel : ModSystem
         int fullWidth = 378, fullHeight = 466;
         int chatWidth = 320, chatHeight = 214;
         bool compact, choseSize, moreActions;
-        bool InventoryAdd => !Multiplayer && HostedBot.InventoryVisible && HostedBot.Count > 0 && !Open;
         int SummaryTop => Multiplayer || moreActions ? 141 : 108;
         int PanelWidth => compact ? chatWidth : fullWidth;
         bool InputOnly => compact && chatHeight < 158;
@@ -310,7 +309,8 @@ public sealed partial class AgentPanel : ModSystem
         PanelText headline, healthText, contextText, taskText, status, decisionText, inventoryText, removalTitle;
         UIText decisionBasis;
         HealthBar healthBar;
-        UITextPanel<string> binding, toggle, view, remove, previous, next, pilot, add, teleport, opacityButton, pauseResume;
+        AddButton add;
+        UITextPanel<string> binding, toggle, view, remove, previous, next, pilot, teleport, opacityButton, pauseResume;
         UITextPanel<string> apiCheckButton, journalButton, copyButton, moreButton;
         Task<string> apiCheck;
         CancellationTokenSource apiCheckCancellation;
@@ -341,8 +341,20 @@ public sealed partial class AgentPanel : ModSystem
             element.Left.Set(x, 0); element.Top.Set(y, 0); element.Width.Set(width, 0); element.Height.Set(height, 0);
         }
 
+        static readonly Color Slot = new(41, 62, 114);
+        static readonly Color ActiveSlot = new(39, 131, 113);
+
+        static void DrawSlot(SpriteBatch batch, Rectangle rect, Color color, bool hovered) =>
+            Utils.DrawInvBG(batch, rect, hovered ? Color.Lerp(color, Color.White, .28f) : color * .92f);
+
         public class CenteredButton(string label, float scale) : UITextPanel<string>(label, scale)
         {
+            protected override void DrawSelf(SpriteBatch batch)
+            {
+                if (!DrawPanel) DrawSlot(batch, GetDimensions().ToRectangle(), BackgroundColor, IsMouseHovering);
+                base.DrawSelf(batch);
+            }
+
             public override void Recalculate()
             {
                 PaddingTop = Math.Max(0, (Height.Pixels - 16 * TextScale) / 2);
@@ -356,11 +368,8 @@ public sealed partial class AgentPanel : ModSystem
             var button = new CenteredButton(label, .8f);
             Place(button, x, y, width, 27);
             button.SetPadding(0);
-            var normal = fill ?? new Color(39, 55, 83);
-            button.BackgroundColor = normal;
-            button.BorderColor = Frame;
-            button.OnMouseOver += (_, _) => button.BackgroundColor = Color.Lerp(normal, Color.White, .17f);
-            button.OnMouseOut += (_, _) => button.BackgroundColor = normal;
+            button.DrawPanel = false;
+            button.BackgroundColor = fill ?? Slot;
             button.OnLeftClick += (_, _) => press();
             parent.Append(button);
             return button;
@@ -371,13 +380,8 @@ public sealed partial class AgentPanel : ModSystem
             Append(roster);
             toggle = Button(this, "AI", -12, -78, 46, () =>
             {
-                if (toggleMoved) return;
-                bool addBot = InventoryAdd;
-                Toggle();
-                if (!addBot) return;
-                ExpandForRoster();
-                ShowCharacters();
-            }, new Color(40, 100, 91));
+                if (!toggleMoved) Toggle();
+            }, ActiveSlot);
             toggle.HAlign = toggle.VAlign = 1;
             toggle.OnLeftMouseDown += (evt, _) =>
             {
@@ -407,7 +411,7 @@ public sealed partial class AgentPanel : ModSystem
             healthBar = new HealthBar { IgnoresMouseInteraction = true };
             healthText = new PanelText(.72f) { TextColor = new Color(180, 210, 222), IgnoresMouseInteraction = true };
             contextText = new PanelText(.72f) { TextColor = new Color(180, 210, 222) };
-            pilot = Button(body, T("Control", "切到 Bot"), 0, 53, 83, () => HostedBot.TogglePilot(CurrentHosted), new Color(40, 100, 91));
+            pilot = Button(body, T("Control", "切到 Bot"), 0, 53, 83, () => HostedBot.TogglePilot(CurrentHosted));
             binding = Button(body, T("Bind", "绑定"), 90, 53, 83, Bind);
             view = Button(body, T("Refresh", "刷新"), 180, 53, 83, () =>
             {
@@ -435,7 +439,9 @@ public sealed partial class AgentPanel : ModSystem
                 OpenSettings();
                 ShowJournal(false);
             });
-            add = Button(body, "", 252, 86, 101, ShowCharacters);
+            add = new AddButton();
+            add.OnLeftClick += (_, _) => ShowCharacters();
+            body.Append(add);
             moreButton = Button(body, "", 0, 0, 83, () =>
             {
                 CloseRemoval();
@@ -468,9 +474,9 @@ public sealed partial class AgentPanel : ModSystem
             chatSurface.Append(chat); chatSurface.Append(chatScrollbar);
             draft = new DraftField(Send);
             Place(draft, 0, 390, 264, 31); body.Append(draft);
-            sendButton = Button(body, "", 272, 392, 81, Send, new Color(40, 100, 91));
+            sendButton = Button(body, "", 272, 392, 81, Send, ActiveSlot);
             removalConfirm = new UIPanel { BackgroundColor = new Color(21, 32, 56), BorderColor = Frame };
-            Place(removalConfirm, 0, 93, 338, 105);
+            Place(removalConfirm, 0, 105, 338, 105);
             removalTitle = new PanelText(.84f);
             Place(removalTitle, 0, 0, 312, 22);
             removalConfirm.Append(removalTitle);
@@ -541,12 +547,12 @@ public sealed partial class AgentPanel : ModSystem
             Place(healthText, w - 116, 33, 116, 20);
             if (compact) Place(contextText, w - 169, 5, 48, 18);
             else Place(contextText, 78, 51, w - 78, 18);
-            int cell = (w - 18) / 4;
+            int cell = Multiplayer ? (w - 18) / 4 : (w - 45) / 3;
             int primary = Multiplayer ? 105 : 72;
             Place(settingsButton, 0, primary, cell, 27);
             Place(journalButton, cell + 6, primary, cell, 27);
-            Place(add, 2 * (cell + 6), primary, cell, 27);
-            Place(moreButton, 3 * (cell + 6), primary, cell, 27);
+            Place(moreButton, 2 * (cell + 6), primary, cell, 27);
+            Place(add, w - 27, primary, 27, 27);
             int secondary = Multiplayer ? 72 : 105;
             if (!Multiplayer) cell = (w - 24) / 5;
             Place(pilot, 0, secondary, cell, 27);
@@ -594,19 +600,13 @@ public sealed partial class AgentPanel : ModSystem
             if (!Main.mouseLeft || !Main.hasFocus) dragOffset = toggleOffset = resizeOffset = null;
             var bounds = GetInnerDimensions();
             var size = new Vector2(bounds.Width, bounds.Height);
-            if (Open && !InputOnly && !Multiplayer && HostedBot.InventoryVisible)
+            if (!Multiplayer && HostedBot.InventoryVisible)
             {
                 if (toggle.Parent != null) toggle.Remove();
             }
             else if (toggle.Parent == null)
             {
                 Append(toggle);
-                toggle.Recalculate();
-            }
-            float inset = !Multiplayer && HostedBot.InventoryVisible ? -240 : -12;
-            if (toggle.HAlign == 1 && toggleOffset == null && toggle.Left.Pixels != inset)
-            {
-                toggle.Left.Set(inset, 0);
                 toggle.Recalculate();
             }
             if (dragOffset != null || resizeOffset != null || toggleOffset != null
@@ -629,7 +629,7 @@ public sealed partial class AgentPanel : ModSystem
             }
             if (!Open)
             {
-                if (toggle.IsMouseHovering) Hint(L(InventoryAdd ? "Roster.AddHelp" : "ToggleHelp"));
+                if (toggle.Parent != null && toggle.IsMouseHovering) Hint(L("ToggleHelp"));
                 return;
             }
             if (grip.IsMouseHovering) Hint(compact ? T("Resize · drag up for input only", "调整大小 · 向上拖至仅留输入框") : L("Resize"));
@@ -800,7 +800,7 @@ public sealed partial class AgentPanel : ModSystem
                         }
                         if (mode == 1) NativeAgent.Companion.RetryFollow(settingsPlayer);
                         BuildSettings();
-                    }, options.Mode == mode ? new Color(40, 100, 91) : null);
+                    }, options.Mode == mode ? ActiveSlot : null);
                     choice.OnUpdate += item => { if (item.IsMouseHovering) Hint(L("ModeHelp")); };
                 }
                 Row(69, L("Chat"), L(options.Talk switch { 0 => "Quiet", 2 => "Talkative", _ => "Normal" }),
@@ -826,7 +826,7 @@ public sealed partial class AgentPanel : ModSystem
                 Place(persona, 0, 200, w - 78, 29);
                 persona.SetText(previousDraft);
                 settingsPage.Append(persona);
-                Button(settingsPage, L("Save"), w - 72, 201, 72, SavePersona, new Color(40, 100, 91));
+                Button(settingsPage, L("Save"), w - 72, 201, 72, SavePersona, ActiveSlot);
                 followStatus = new PanelText(.75f) { TextColor = Accent };
                 Place(followStatus, 0, 242, w - 158, 22);
                 settingsPage.Append(followStatus);
@@ -841,7 +841,7 @@ public sealed partial class AgentPanel : ModSystem
                             else options.ShareBotBuffs = !enabled;
                             options.Save();
                             BuildSettings();
-                        }, enabled ? new Color(40, 100, 91) : null);
+                        }, enabled ? ActiveSlot : null);
                     toggle.OnUpdate += item =>
                     {
                         if (item.IsMouseHovering) Hint(fromPlayer
@@ -935,9 +935,8 @@ public sealed partial class AgentPanel : ModSystem
             settingsPage.RemoveAllChildren();
             settingsContent = null;
             int w = PanelWidth - 25, cell = (w - 90) / 2;
-            var active = new Color(40, 100, 91);
-            Button(settingsPage, L("Skills"), 0, 0, cell, () => ShowJournal(false), memory ? null : active);
-            Button(settingsPage, L("Memory"), cell + 6, 0, cell, () => ShowJournal(true), memory ? active : null);
+            Button(settingsPage, L("Skills"), 0, 0, cell, () => ShowJournal(false), memory ? null : ActiveSlot);
+            Button(settingsPage, L("Memory"), cell + 6, 0, cell, () => ShowJournal(true), memory ? ActiveSlot : null);
             Button(settingsPage, L("Back"), w - 78, 0, 78, CloseSettings);
             var hint = new PanelText(.76f) { TextColor = Accent };
             Place(hint, 2, 39, w - 4, 22);
@@ -1234,7 +1233,7 @@ public sealed partial class AgentPanel : ModSystem
             }
             Stat(66, TextureAssets.Heart, player.statLifeMax);
             Stat(126, TextureAssets.Mana, player.statManaMax);
-            Button(row, T("Load", "载入"), 187, 29, 58, () => Join(id), new Color(40, 100, 91));
+            Button(row, T("Load", "载入"), 187, 29, 58, () => Join(id), ActiveSlot);
             var delete = new UIImageButton(Main.Assets.Request<Texture2D>("Images/UI/ButtonDelete", ReLogic.Content.AssetRequestMode.ImmediateLoad));
             delete.SetVisibility(1f, .8f);
             Place(delete, 251, 32, 22, 22);
@@ -1316,7 +1315,6 @@ public sealed partial class AgentPanel : ModSystem
             Reflow();
             settingsButton.SetText(L("Settings"));
             journalButton.SetText(L("Journal"));
-            add.SetText(L("Roster.AddBot"));
             remove.SetText(L("Roster.Leave"));
             teleport.SetText(L("Roster.Teleport"));
             sendButton.SetText(L("Roster.Send"));
@@ -1468,7 +1466,7 @@ public sealed partial class AgentPanel : ModSystem
             }
             if (!Open)
             {
-                if (InventoryAdd) { SetToggle(L("Roster.Add")); return; }
+                if (toggle.Parent == null) return;
                 string activity = Multiplayer ? "" : CompactStatus();
                 SetToggle((unread ? "AI •" : "AI") + activity);
                 return;
@@ -1513,10 +1511,20 @@ public sealed partial class AgentPanel : ModSystem
             SetVisible(contextText, !InputOnly && !Multiplayer);
             bool expanded = !compact && hosted != null && moreActions;
             SetVisible(moreButton, !compact && hosted != null);
-            if (moreButton.Parent != null) moreButton.SetText(L(moreActions ? "Roster.Less" : "Roster.More"));
+            if (moreButton.Parent != null)
+            {
+                float end = HostedBot.InventoryVisible ? PanelWidth - 25 : add.Left.Pixels - 6;
+                if (moreButton.Left.Pixels + moreButton.Width.Pixels != end)
+                {
+                    moreButton.Width.Set(end - moreButton.Left.Pixels, 0);
+                    moreButton.Recalculate();
+                }
+                string label = L(moreActions ? "Roster.Less" : "Roster.More");
+                if (moreButton.Text != label) moreButton.SetText(label);
+            }
             SetVisible(binding, !compact && Multiplayer || expanded);
             SetVisible(view, !compact && Multiplayer || expanded);
-            SetVisible(add, !compact && !Multiplayer);
+            SetVisible(add, !compact && !Multiplayer && !HostedBot.InventoryVisible);
             SetVisible(teleport, expanded && !HostedBot.Piloting);
             SetVisible(pilot, expanded);
             SetVisible(remove, expanded);
@@ -1809,7 +1817,7 @@ public sealed partial class AgentPanel : ModSystem
         {
             if (compactLabel == label) return;
             compactLabel = label;
-            toggle.Width.Set(InventoryAdd ? 73 : label.Length > 4 ? 145 : 46, 0);
+            toggle.Width.Set(label.Length > 4 ? 145 : 46, 0);
             toggle.SetText(label);
             toggle.Recalculate();
         }

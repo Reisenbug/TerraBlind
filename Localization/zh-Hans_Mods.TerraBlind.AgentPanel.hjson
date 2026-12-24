@@ -3,9 +3,7 @@ Roster: {
 	Collapse: 收起操作
 	More: 更多
 	Less: 收起
-	Add: + 添加
 	AddHelp: 新建或载入 Bot
-	AddBot: 添加 Bot
 	Leave: 离队
 	Teleport: 传送
 	Send: 发送

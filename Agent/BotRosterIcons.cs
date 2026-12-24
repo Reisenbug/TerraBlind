@@ -86,9 +86,24 @@ internal static class BotRosterIcons
                 "#HS##HHH##SS#",
                 ".##.#SSS#.##.",
                 "....#####...."
+            ],
+            [
+                ".............",
+                "....#####....",
+                "....#WWW#....",
+                "....#WHS#....",
+                ".####WHS####.",
+                ".#WWWHHHWWW#.",
+                ".#WHHHHHHHS#.",
+                ".#SSSHHHSSS#.",
+                ".####WHS####.",
+                "....#WHS#....",
+                "....#SSS#....",
+                "....#####....",
+                "............."
             ]
         ];
-        const int width = 4 * Size;
+        int width = icons.Length * Size;
         var pixels = new Color[width * Size * 2];
         for (int row = 0; row < 2; row++)
         for (int icon = 0; icon < icons.Length; icon++)

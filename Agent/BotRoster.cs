@@ -75,6 +75,17 @@ public sealed partial class AgentPanel
                 GetDimensions().Height - PanelHeight - 110);
         }
 
+        sealed class AddButton : UIElement
+        {
+            protected override void DrawSelf(SpriteBatch batch)
+            {
+                if (IsMouseHovering) Hint(L("Roster.AddHelp"));
+                var rect = GetDimensions().ToRectangle();
+                DrawSlot(batch, rect, Slot, IsMouseHovering);
+                BotRosterIcons.Draw(batch, 4, rect.Center.ToVector2(), false);
+            }
+        }
+
         sealed class BotRoster : UIElement
         {
             const int Step = 37, RowWidth = Step * 5;
@@ -86,7 +97,7 @@ public sealed partial class AgentPanel
             {
                 if (expanded == null) return;
                 expanded = null;
-                while (Elements.Count > rowCount) Elements[^1].Remove();
+                while (Elements.Count > rowCount + 1) Elements[^1].Remove();
             }
 
             void ToggleRow(PanelState owner, Player bot, int row)
@@ -131,7 +142,7 @@ public sealed partial class AgentPanel
 
             public void Layout(PanelState owner, Vector2 mouse)
             {
-                IgnoresMouseInteraction = Main.netMode != NetmodeID.SinglePlayer || !HostedBot.InventoryVisible || HostedBot.Count == 0;
+                IgnoresMouseInteraction = Main.netMode != NetmodeID.SinglePlayer || !HostedBot.InventoryVisible;
                 if (IgnoresMouseInteraction) { Collapse(); return; }
                 var size = owner.GetDimensions();
                 int mapHeight = Main.mapEnabled && Main.mapStyle == 1
@@ -140,20 +151,21 @@ public sealed partial class AgentPanel
                 int bottom = (int)size.Height - 105;
                 int defense = (int)AccessorySlotLoader.DefenseIconPosition.Y;
                 if (defense >= top + Step) bottom = Math.Min(bottom, defense);
-                int rows = Math.Min(HostedBot.Count, Math.Clamp((bottom - top) / Step, 1, 6));
+                int rows = Math.Min(HostedBot.Count, Math.Clamp((bottom - top) / Step - 1, 1, 6));
+                int height = (rows + 1) * Step;
                 int x = (int)size.Width - 191 - RowWidth;
-                int y = bottom - rows * Step;
+                int y = bottom - height;
                 if (owner.Open)
                 {
                     var panel = owner.window.GetDimensions().ToRectangle();
-                    if (panel.Intersects(new Rectangle(x, y, RowWidth, rows * Step)))
+                    if (panel.Intersects(new Rectangle(x, y, RowWidth, height)))
                         x = panel.Left - RowWidth - 8;
                 }
                 x = Math.Max(0, x);
                 offset = Math.Clamp(offset, 0, HostedBot.Count - rows);
                 if (expanded != null && (expandedRow >= rows || HostedBot.At(offset + expandedRow) != expanded))
                     Collapse();
-                if (rowCount != rows)
+                if (rowCount != rows || Elements.Count == 0)
                 {
                     Collapse();
                     RemoveAllChildren();
@@ -164,10 +176,23 @@ public sealed partial class AgentPanel
                         Place(button, RowWidth - Step, row * Step, 35, 35);
                         Append(button);
                     }
+                    var add = new AddButton();
+                    Place(add, RowWidth - Step, rows * Step, 35, 35);
+                    add.OnLeftClick += (_, _) =>
+                    {
+                        Collapse();
+                        owner.Unfocus();
+                        owner.CloseRemoval();
+                        owner.CloseSettings();
+                        if (!owner.Open) owner.Toggle();
+                        owner.ExpandForRoster();
+                        owner.ShowCharacters();
+                    };
+                    Append(add);
                 }
-                if (Left.Pixels != x || Top.Pixels != y || Height.Pixels != rows * Step)
+                if (Left.Pixels != x || Top.Pixels != y || Height.Pixels != height)
                 {
-                    Place(this, x, y, RowWidth, rows * Step);
+                    Place(this, x, y, RowWidth, height);
                     Recalculate();
                 }
                 if (!ContainsPoint(mouse))
@@ -188,7 +213,7 @@ public sealed partial class AgentPanel
                     Utils.DrawBorderString(batch, FitLine(expanded.name, RowWidth - Step, .8f),
                         new Vector2(box.X + RowWidth - Step - 4, box.Y + expandedRow * Step - 22), Color.White, .8f, 1);
                 if (rowCount >= HostedBot.Count) return;
-                float step = box.Height / HostedBot.Count;
+                float step = rowCount * Step / (float)HostedBot.Count;
                 batch.Draw(TextureAssets.MagicPixel.Value, new Rectangle((int)box.X + RowWidth + 1, (int)(box.Y + offset * step),
                     2, (int)Math.Max(4, rowCount * step)), Accent);
             }
@@ -242,8 +267,7 @@ public sealed partial class AgentPanel
                         Hint(bot.name + " · " + L("Roster." + key) + (HostedBot.Count > list.rowCount ? "\n" + L("Roster.Scroll") : ""));
                     }
                     var rect = GetDimensions().ToRectangle();
-                    var color = active ? new Color(39, 131, 113) : new Color(41, 62, 114);
-                    Utils.DrawInvBG(batch, rect, IsMouseHovering ? Color.Lerp(color, Color.White, .28f) : color * .92f);
+                    DrawSlot(batch, rect, active ? ActiveSlot : Slot, IsMouseHovering);
                     var center = rect.Center.ToVector2();
                     if (action == Shortcut.Head)
                     {
