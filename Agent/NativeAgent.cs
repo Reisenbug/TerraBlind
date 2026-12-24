@@ -23,6 +23,13 @@ public partial class NativeAgent : ModSystem
     const int LavaProtectionNoticeTicks = 45 * 60;
     const string HostedResumeNote = "\nResuming the saved instruction. Verify current inventory and world state before repeating any action.";
     static readonly ConcurrentQueue<Action> MainQueue = new();
+    static partial void PublishPreview(Player actor, CancellationToken owner, string text);
+
+    static Action<string> SpeechStream(Player actor, CancellationToken owner)
+    {
+        if (actor == null) return null;
+        return text => MainQueue.Enqueue(() => PublishPreview(actor, owner, text));
+    }
     static readonly ConcurrentQueue<Action> FrameQueue = new();
     static readonly ConcurrentQueue<Action> WorldFrameQueue = new();
     static NativeAgent _instance;
@@ -1955,31 +1962,31 @@ public partial class NativeAgent : ModSystem
 
     static void SubmitForActor(Player player, string text, bool replace)
     {
-        if (!AgentNetwork.CanAutomate) { AgentChat.Say("Use /ai <player> task <instruction> to contact the AI player."); return; }
-        if (!Config.I.AgentEnabled) { AgentChat.Say("The built-in agent is disabled."); return; }
+        if (!AgentNetwork.CanAutomate) { AgentChat.Say("Use /ai <player> task <instruction> to contact the AI player.", bot: true); return; }
+        if (!Config.I.AgentEnabled) { AgentChat.Say("The built-in agent is disabled.", bot: true); return; }
         var self = Current;
         if (self == null) return;
-        if (string.IsNullOrWhiteSpace(text)) { AgentChat.Say("Enter an instruction."); return; }
+        if (string.IsNullOrWhiteSpace(text)) { AgentChat.Say("Enter an instruction.", bot: true); return; }
         void CancelCurrent()
         {
             if (player != null) _instance.CancelInstructionRace(player);
             self.Cancel();
         }
-        if (text.Trim() is "stop" or "停止") { CancelCurrent(); self.hostedIntent = null; AgentChat.Say("Stopped."); return; }
-        if (text.Trim() == "status") { AgentChat.Say(AgentPanel.DescribeStatus(player, Status)); return; }
+        if (text.Trim() is "stop" or "停止") { CancelCurrent(); self.hostedIntent = null; AgentChat.Say("Stopped.", bot: true); return; }
+        if (text.Trim() == "status") { AgentChat.Say(AgentPanel.DescribeStatus(player, Status), bot: true); return; }
         bool goalCommand = text.StartsWith("/goal ", StringComparison.Ordinal) || text.StartsWith("goal ", StringComparison.Ordinal);
         if (goalCommand)
         {
             string objective = text[(text.IndexOf(' ') + 1)..].Trim();
-            if (objective == "status") { AgentChat.Say(GoalState?.ToJsonString() ?? "No Codex goal."); return; }
-            if (objective is "pause" or "stop") { CancelCurrent(); AgentChat.Say("Goal paused. Progress saved."); return; }
-            if (!BotSettings.For(TaskActor).UseCodex) { AgentChat.Say("/goal requires the Codex backend."); return; }
+            if (objective == "status") { AgentChat.Say(GoalState?.ToJsonString() ?? "No Codex goal.", bot: true); return; }
+            if (objective is "pause" or "stop") { CancelCurrent(); AgentChat.Say("Goal paused. Progress saved.", bot: true); return; }
+            if (!BotSettings.For(TaskActor).UseCodex) { AgentChat.Say("/goal requires the Codex backend.", bot: true); return; }
             if (objective == "resume")
             {
                 self._goalOptions ??= ReadSavedGoal();
-                if (self._goalOptions == null) { AgentChat.Say("There is no goal to resume."); return; }
+                if (self._goalOptions == null) { AgentChat.Say("There is no goal to resume.", bot: true); return; }
                 if (GoalState?["native"]?["status"]?.ToString() is "budgetLimited" or "usageLimited" or "complete")
-                { AgentChat.Say("The goal is complete or has reached its limit. Start a new goal with a new budget."); return; }
+                { AgentChat.Say("The goal is complete or has reached its limit. Start a new goal with a new budget.", bot: true); return; }
                 CancelCurrent();
                 self._goalOptions["request"] = Guid.NewGuid().ToString("N");
                 self._goalOptions["resume_previous"] = true;
@@ -1991,10 +1998,10 @@ public partial class NativeAgent : ModSystem
             {
                 var parts = objective.Split(' ', 3, StringSplitOptions.RemoveEmptyEntries);
                 if (parts.Length != 3 || !long.TryParse(parts[1], out long amount) || amount <= 0)
-                { AgentChat.Say("Usage: /tb /goal --tokens <positive count> <objective>"); return; }
+                { AgentChat.Say("Usage: /tb /goal --tokens <positive count> <objective>", bot: true); return; }
                 budget = amount; objective = parts[2];
             }
-            if (string.IsNullOrWhiteSpace(objective)) { AgentChat.Say("Enter a goal."); return; }
+            if (string.IsNullOrWhiteSpace(objective)) { AgentChat.Say("Enter a goal.", bot: true); return; }
             CancelCurrent();
             self._goalOptions = new JsonObject { ["objective"] = objective, ["request"] = Guid.NewGuid().ToString("N") };
             if (budget.HasValue) self._goalOptions["tokenBudget"] = budget.Value;
@@ -3273,6 +3280,12 @@ public partial class NativeAgent : ModSystem
                     return note.ToJsonString(AgentTools.ModelJson);
                 }
                 string state = await Context();
+                var preview = SpeechStream(HostedAgentContext.Actor, token);
+                void Retrying() => EnqueueActorUpdate(MainQueue, () =>
+                {
+                    if (!token.IsCancellationRequested)
+                        AgentChat.Say(InstructionText("Reconnecting to Codex…", "正在重新连接 Codex…"), bot: true);
+                });
                 void ReceivedModelReply()
                 {
                     if (!token.IsCancellationRequested) openingModelCall = false;
@@ -3285,6 +3298,7 @@ public partial class NativeAgent : ModSystem
                 JsonObject unresolved = null;
                 async Task<string> ExecuteFromModel(string tool, JsonObject args, CancellationToken ct)
                 {
+                    preview?.Invoke("");
                     ReceivedModelReply();
                     if (race != null && CommitsFirstAction(tool, args))
                     {
@@ -3361,13 +3375,19 @@ public partial class NativeAgent : ModSystem
                     modelPhase = "awaiting_model";
                     try
                     {
+                        if (hostedChat && openingModelCall) preview?.Invoke("...");
                         if (useCodex)
                             await codex.RunAsync(input, codexPath, cwd, codexModel, system, entrySchemas, ExecuteFromModel, Say, token, goalOptions,
-                                recoverContext: Context, waitForVerifiedGoal: goalOptions == null ? null : WaitForVerifiedGoal);
+                                recoverContext: Context, waitForVerifiedGoal: goalOptions == null ? null : WaitForVerifiedGoal,
+                                preview: preview, retrying: Retrying);
                         else
-                            await _conversation.RunAsync(input, url, key, model, system, entrySchemas, ExecuteFromModel, Say, token);
+                            await _conversation.RunAsync(input, url, key, model, system, entrySchemas, ExecuteFromModel, Say, token, preview);
                     }
-                    finally { modelPhase = null; }
+                    finally
+                    {
+                        preview?.Invoke("");
+                        modelPhase = null;
+                    }
                     ReceivedModelReply();
 
                     while (true)

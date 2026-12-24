@@ -1,0 +1,26 @@
+Headers.Speech: 对话气泡
+
+BotBubbles: {
+	Label: 显示 Bot 的对话气泡
+	Tooltip: 回复保留在 AI 面板里。看不到 Bot 时，回复也会出现在游戏聊天里。
+}
+
+PlayerBubbles: {
+	Label: 显示我的对话气泡
+	Tooltip: 从 AI 面板或游戏聊天发出的消息会出现在你的角色头顶。
+}
+
+MirrorBotChat: {
+	Label: 始终在游戏聊天里显示回复
+	Tooltip: 即使能看见 Bot 的气泡，也把回复发到游戏聊天里。
+}
+
+BubbleTextSize: {
+	Label: 气泡文字大小（%）
+	Tooltip: 同时调整你和 Bot 的气泡文字大小。
+}
+
+BubbleOpacity: {
+	Label: 气泡背景不透明度（%）
+	Tooltip: 调低后背景更透明，文字亮度不变。
+}

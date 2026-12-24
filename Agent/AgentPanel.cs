@@ -112,11 +112,13 @@ public sealed partial class AgentPanel : ModSystem
         state?.CancelApiCheck();
         state?.Close();
         state?.ResetDrafts();
+        speech.Clear();
         bots.Clear(); messages.Clear(); statuses.Clear(); notice = ""; refreshAt = 0; unread = false; messageVersion++;
     }
 
     public override void UpdateUI(GameTime time)
     {
+        UpdateSpeech();
         if (!Visible) { state?.Unfocus(); return; }
         var currentViewport = PlayerInput.OriginalScreenSize / Main.UIScale;
         if (currentViewport != viewport)
@@ -144,7 +146,11 @@ public sealed partial class AgentPanel : ModSystem
         if (index < 0) return;
         layers.Insert(index, new LegacyGameInterfaceLayer("TerraBlind: AI panel", () =>
         {
-            if (Visible) ui?.Draw(Main.spriteBatch, Main._drawInterfaceGameTime);
+            if (Visible && !Main.hideUI)
+            {
+                DrawSpeech(Main.spriteBatch);
+                ui?.Draw(Main.spriteBatch, Main._drawInterfaceGameTime);
+            }
             return true;
         }, InterfaceScaleType.UI));
     }
@@ -212,8 +218,13 @@ public sealed partial class AgentPanel : ModSystem
         string content = text[(end + 2)..];
         if (attention)
         {
-            Record(id, false, content);
-            AgentChat.DisplayAttention(id, content);
+            if (Multiplayer && (uint)id < Main.maxPlayers && Main.player[id] is { active: true } remote)
+                SpeechComplete(remote, content);
+            else
+            {
+                Record(id, false, content);
+                AgentChat.DisplayAttention(id, content);
+            }
             return true;
         }
         if (content.StartsWith("流程=", StringComparison.Ordinal))
@@ -327,6 +338,7 @@ public sealed partial class AgentPanel : ModSystem
         DraftField draft;
         Player removalTarget;
         int selected = -1, shownBot = int.MinValue, shownVersion = -1;
+        ChatLine draftRow;
         string shownChatCulture;
         DraftTarget? draftBot;
         Vector2? windowPosition, dragOffset;
@@ -340,6 +352,7 @@ public sealed partial class AgentPanel : ModSystem
             ? new(bot?.Id ?? -2, bot?.Name)
             : new(hosted?.whoAmI ?? -1, HostedBot.Identity(hosted));
         public bool Open { get; private set; }
+        public Rectangle WindowBounds => window.GetDimensions().ToRectangle();
 
         static void Place(UIElement element, float x, float y, float width, float height)
         {
@@ -1530,6 +1543,7 @@ public sealed partial class AgentPanel : ModSystem
             {
                 if (bot == null || bot.Owner != Main.myPlayer) { notice = T("Bind a bot first.", "请先绑定 AI。"); return; }
                 if (!AgentNetwork.Request(bot.Id, "task " + instruction, fromPanel: true)) return;
+                PlayerSpeech(instruction);
             }
             else
             {
@@ -1650,12 +1664,15 @@ public sealed partial class AgentPanel : ModSystem
             shownVersion = messageVersion; shownBot = conversation;
             shownChatCulture = culture;
             var entries = messages.Where(message => message.Bot == conversation).ToArray();
+            var draft = SpeechDraft(conversation);
             if (reset) chat.Clear();
             else
             {
+                if (draftRow?.Entry == draft && chat.Count == entries.Length + (draftRow == null ? 0 : 1)
+                    && (entries.Length == 0 || ReferenceEquals(chat.Cast<ChatLine>().First().Entry, entries[0]))) return;
+                if (draftRow != null) chat.Remove(draftRow);
                 var first = entries.FirstOrDefault();
                 var expired = chat.Cast<ChatLine>().TakeWhile(row => !ReferenceEquals(row.Entry, first)).ToArray();
-                if (expired.Length == 0 && chat.Count == entries.Length) return;
                 foreach (var row in expired)
                 {
                     scroll -= row.GetOuterDimensions().Height + chat.ListPadding;
@@ -1663,6 +1680,8 @@ public sealed partial class AgentPanel : ModSystem
                 }
             }
             chat.AddRange(entries.Skip(chat.Count).Select(entry => new ChatLine(entry, ChatWidth)).ToArray());
+            draftRow = draft == null ? null : new ChatLine(draft, ChatWidth);
+            if (draftRow != null) chat.Add(draftRow);
             chat.Recalculate();
             chat.ViewPosition = atBottom ? chat.GetTotalHeight() : scroll;
         }
@@ -2009,9 +2028,9 @@ public sealed partial class AgentPanel : ModSystem
         public static float Measure(string line) => line.Split(Icon).Sum(part =>
             FontAssets.MouseText.Value.MeasureString(part).X + IconWidth) - IconWidth;
 
-        public void Draw(SpriteBatch batch, string text, Vector2 at, Color color, float scale)
+        public void Draw(SpriteBatch batch, string text, Vector2 at, Color color, float scale, int? firstItem = null)
         {
-            int i = items.Count - text.Count(c => c == Icon);
+            int i = firstItem ?? items.Count - text.Count(c => c == Icon);
             var font = FontAssets.MouseText.Value;
             var mouse = new Point(Main.mouseX, Main.mouseY);
             foreach (string line in text.Split('\n'))
@@ -2023,8 +2042,8 @@ public sealed partial class AgentPanel : ModSystem
                     if (j > 0)
                     {
                         var item = items[i++];
-                        item.UniqueDraw(false, out var size, batch, pos, Color.White, scale);
-                        if (batch.GraphicsDevice.ScissorRectangle.Contains((new Vector2(mouse.X,mouse.Y) * Main.UIScale).ToPoint())
+                        item.UniqueDraw(false, out var size, batch, pos, Color.White * (color.A / 255f), scale);
+                        if (firstItem == null && batch.GraphicsDevice.ScissorRectangle.Contains((new Vector2(mouse.X,mouse.Y) * Main.UIScale).ToPoint())
                             && new Rectangle((int)pos.X, (int)pos.Y, (int)size.X, (int)size.Y).Contains(mouse))
                             item.OnHover();
                         pos.X += size.X;

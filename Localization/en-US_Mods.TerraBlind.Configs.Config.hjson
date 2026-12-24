@@ -1,0 +1,26 @@
+Headers.Speech: Speech bubbles
+
+BotBubbles: {
+	Label: Show bot speech bubbles
+	Tooltip: Replies stay in the AI panel. Offscreen replies also appear in game chat.
+}
+
+PlayerBubbles: {
+	Label: Show my speech bubbles
+	Tooltip: Show messages sent from the AI panel or game chat above your character.
+}
+
+MirrorBotChat: {
+	Label: Always show replies in game chat
+	Tooltip: Also print replies when you can see the bot's speech bubble.
+}
+
+BubbleTextSize: {
+	Label: Bubble text size (%)
+	Tooltip: Adjust the text size for both you and your bots.
+}
+
+BubbleOpacity: {
+	Label: Bubble background opacity (%)
+	Tooltip: Lower the background opacity without dimming the text.
+}

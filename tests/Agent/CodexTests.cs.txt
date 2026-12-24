@@ -115,6 +115,13 @@ static class CodexTests
 
     static async Task StreamedReplies()
     {
+        Check(AgentConversation.ChatPreview("{\"say\":\"跟我走") == "跟我走"
+            && AgentConversation.ChatPreview("{\"say\":\"Go \\\"left\\\"!\",\"meta\":42}") == "Go \"left\"!"
+            && AgentConversation.ChatPreview("{\"say\":\"\\u4f60\\u597d") == "你好"
+            && AgentConversation.ChatPreview("{\"say\":\"<think>private") == ""
+            && AgentConversation.ChatPreview("{\"say\":\"\\u4f") == null
+            && AgentConversation.ChatPreview("{\"tool\":\"private") == null,
+            "companion previews must only show decoded speech and wait for incomplete escapes");
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var server = new Server { HoldFinalReply = true };
         using var agent = new CodexAgent((_, _) => server.Connect());

@@ -567,6 +567,22 @@ public sealed class AgentConversation
 
     static readonly string[] ThinkingTags = { "<think>", "<thinking>", "</think>", "</thinking>" };
 
+    internal static string ChatPreview(string text)
+    {
+        if (text.Length == 0) return "";
+        try
+        {
+            var reader = new Utf8JsonReader(Encoding.UTF8.GetBytes(text + "\""), false, default);
+            if (reader.Read() && reader.TokenType == JsonTokenType.StartObject &&
+                reader.Read() && reader.TokenType == JsonTokenType.PropertyName && reader.ValueTextEquals("say") &&
+                reader.Read() && reader.TokenType == JsonTokenType.String)
+                return VisiblePreview(reader.GetString());
+        }
+        catch (JsonException) { }
+        catch (InvalidOperationException) { }
+        return null;
+    }
+
     internal static string VisiblePreview(string text)
     {
         string visible = VisibleText(text);

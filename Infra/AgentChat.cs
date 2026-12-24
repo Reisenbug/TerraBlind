@@ -46,6 +46,7 @@ namespace TerraBlind
 			orig(self, text, clientId);
 			if (Main.netMode != Terraria.ID.NetmodeID.SinglePlayer || Main.gameMenu || clientId != Main.myPlayer
 				|| !Config.I.AgentEnabled || string.IsNullOrWhiteSpace(text) || text.TrimStart().StartsWith('/')) return;
+			if (HostedBot.Count > 0) AgentPanel.PlayerSpeech(text);
 			SubmitGroup(text);
 		}
 
@@ -61,7 +62,11 @@ namespace TerraBlind
 			if (Config.I.AgentEnabled)
 			{
 				AgentPanel.Record(target?.whoAmI ?? -1, true, text);
-				if (echo) Display($"<{Main.LocalPlayer.name} → {target?.name ?? "TB"}> {text}", 120, 200, 255);
+				if (echo)
+				{
+					AgentPanel.PlayerSpeech(text);
+					Display($"<{Main.LocalPlayer.name} → {target?.name ?? "TB"}> {text}", 120, 200, 255);
+				}
 				NativeAgent.Submit(target, AgentPanel.DescribeItemLinks(text));
 				return;
 			}
@@ -123,7 +128,9 @@ namespace TerraBlind
 				int sender = t.sender?.whoAmI ?? -1;
 				if (t.sender != null && HostedBot.GetPlayer(sender) != t.sender) continue;
 				if (AgentNetwork.RelayAgentReply(t.text, !t.bot)) continue;
-				if (Config.I.AgentEnabled)
+				if (Config.I.AgentEnabled && !t.bot && t.sender != null)
+					AgentPanel.SpeechComplete(t.sender, t.text);
+				else if (Config.I.AgentEnabled)
 				{
 					AgentPanel.Record(sender, false, t.text, conversation: !t.bot);
 					if (!t.bot) DisplayAttention(sender, t.text);

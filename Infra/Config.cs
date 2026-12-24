@@ -62,6 +62,24 @@ namespace TerraBlind
 		[CustomModConfigItem(typeof(ConfigText))]
 		public string AgentPersona = DefaultAgentPersona;
 
+		[Header("Speech")]
+		[DefaultValue(true)]
+		public bool BotBubbles = true;
+
+		[DefaultValue(true)]
+		public bool PlayerBubbles = true;
+
+		[DefaultValue(false)]
+		public bool MirrorBotChat;
+
+		[Range(70, 125)]
+		[DefaultValue(90)]
+		public int BubbleTextSize = 90;
+
+		[Range(0, 100)]
+		[DefaultValue(82)]
+		public int BubbleOpacity = 82;
+
 		[Header("Codex")]
 		[DefaultValue("")]
 		[CustomModConfigItem(typeof(ConfigText))]

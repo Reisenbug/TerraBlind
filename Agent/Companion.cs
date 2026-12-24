@@ -400,14 +400,20 @@ public partial class NativeAgent
         var cwd = Path.Combine(Main.SavePath, "TerraBlindAgent");
         return Task.Run(async () =>
         {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var stream = proactive ? null : SpeechStream(bot, deadline.Token);
+            void Preview(string text)
+            {
+                if (AgentConversation.ChatPreview(text) is string line) stream?.Invoke(line);
+            }
             try
             {
-                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
                 deadline.CancelAfter(TimeSpan.FromSeconds(15));
+                stream?.Invoke("...");
                 string line = null;
                 void Receive(string text)
                 {
-                    try { line = JsonNode.Parse(text)?["say"]?.GetValue<string>()?.Trim(); }
+                    try { line = AgentConversation.VisibleText(JsonNode.Parse(text)?["say"]?.GetValue<string>()); }
                     catch (JsonException) { }
                 }
                 using var actor = new HostedAgentContext(bot);
@@ -424,11 +430,12 @@ public partial class NativeAgent
                 if (codex)
                 {
                     using var worker = new CodexAgent();
-                    await worker.RunAsync(input, path, cwd, model, system, tools, Lookup, Receive, deadline.Token);
+                    await worker.RunAsync(input, path, cwd, model, system, tools, Lookup, Receive, deadline.Token,
+                        preview: proactive ? null : Preview);
                 }
                 else if (api.Issue == AgentApiIssue.None)
                     await new AgentConversation(_http).RunAsync(input, api.Url, api.Key, api.Model, system,
-                        tools, Lookup, Receive, deadline.Token);
+                        tools, Lookup, Receive, deadline.Token, proactive ? null : Preview);
                 return line;
             }
             catch (OperationCanceledException) { return null; }
@@ -437,7 +444,11 @@ public partial class NativeAgent
                 DiagLog.Write($"[companion-chat] unavailable={e.GetType().Name}");
                 return null;
             }
-            finally { if (releaseLane) speechLane.Release(); }
+            finally
+            {
+                stream?.Invoke("");
+                if (releaseLane) speechLane.Release();
+            }
         });
     }
 }
