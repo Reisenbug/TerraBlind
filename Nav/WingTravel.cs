@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Microsoft.Xna.Framework;
 using Terraria;
+using TerraBlind.JevariaCombat;
 
 namespace TerraBlind;
 
@@ -12,6 +13,9 @@ internal sealed class WingTravel
     float cruiseY;
     bool flying;
     ulong last, deadline;
+    readonly BossDash dash = new();
+    ulong dashRequest, dashInput;
+    int dashDirection;
     float launchX;
 
     internal void Reset()
@@ -22,6 +26,7 @@ internal sealed class WingTravel
 
     internal bool Follow(Player p, Player leader, int gx, int gy, NavigationHazards.Trap[] traps)
     {
+        dash.Observe(p);
         if (leader == null || p.wingsLogic <= 0 || p.wingTime <= 0 || p.mount.Active || p.gravDir != 1
             || p.wet || p.grapCount > 0 || p.controlHook || p.gravity <= 0 || p.dead) return false;
         var target = new Vector2(gx * 16 + 8, (gy + 1) * 16);
@@ -47,7 +52,33 @@ internal sealed class WingTravel
         p.controlRight = direction > 0;
         p.controlJump = lift;
         p.controlDown = false;
+        if (!grounded && direction != 0 && BossDash.Ready(p)
+            && (leader.Bottom.X - p.Bottom.X) * direction > 0)
+            TryFollowDash(p, direction, Math.Min(Math.Abs(delta.X), Math.Abs(leader.Bottom.X - p.Bottom.X)), traps);
         return true;
+    }
+
+    void TryFollowDash(Player p, int direction, float remaining, NavigationHazards.Trap[] traps)
+    {
+        ulong tick = Main.GameUpdateCount;
+        if (dashInput + 1 != tick || dashDirection != direction)
+        {
+            float speed = dash.Speed(p);
+            float distance = speed * 12;
+            if (remaining <= distance + p.width || p.velocity.X * direction < 0) return;
+            for (float x = 8; x <= distance; x += 8)
+            {
+                var at = p.position + new Vector2(direction * x, p.velocity.Y * x / speed);
+                if (!VanillaContactRegion.SafeBody(at, p.width, p.height) || !Allowed(p, p.position, at, traps)) return;
+            }
+            dashRequest = tick;
+            dashDirection = direction;
+        }
+        else if (tick - dashRequest >= 4) return;
+        var intent = new DodgeIntent(direction > 0 ? DodgeDirection.Right : DodgeDirection.Left,
+            Magnitude.Medium, Magnitude.None, true);
+        dash.Apply(p, new ActionResult(intent, intent, null), dashRequest);
+        dashInput = tick;
     }
 
     internal bool Tick(Player p, int gx, int gy, NavigationHazards.Trap[] traps, Dictionary<(int, int), int> field)
