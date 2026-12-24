@@ -20,6 +20,32 @@ internal sealed class WingTravel
         attempted = null;
     }
 
+    internal bool Follow(Player p, Player leader, NavigationHazards.Trap[] traps)
+    {
+        if (leader == null || p.wingsLogic <= 0 || p.wingTime <= 0 || p.mount.Active || p.gravDir != 1
+            || p.wet || p.grapCount > 0 || p.controlHook || p.gravity <= 0 || p.dead) return false;
+        Vector2 delta = leader.Bottom - p.Bottom;
+        if (delta.LengthSquared() < 64 * 64 || leader.velocity == Vector2.Zero && delta.Y >= -p.height) return false;
+        bool grounded = p.velocity.Y == 0 && VanillaContactRegion.Supported(p.position, p.width, p.height);
+        if (grounded && (delta.Y >= -p.height || !p.releaseJump)) return false;
+        float rise = p.velocity.Y < 0 ? p.velocity.Y * p.velocity.Y / (2 * p.gravity) : 0;
+        bool lift = -delta.Y > rise || delta.Y < p.height && p.velocity.Y > 0;
+        if (!grounded && !lift && delta.Y >= p.height && p.velocity.Y >= 0) return false;
+        int direction = Math.Abs(delta.X) < p.width ? 0 : Math.Sign(delta.X);
+        var step = p.position + p.velocity + new Vector2(direction * p.runAcceleration, lift ? -p.gravity : p.gravity);
+        if (!VanillaContactRegion.SafeBody(step, p.width, p.height) || !Allowed(p, p.position, step, traps)) return false;
+        if (lift && !VanillaContactRegion.SafeBody(p.position - Vector2.UnitY * 8, p.width, p.height)) return false;
+        if (Main.GameUpdateCount > last + 1)
+            DiagLog.Write($"[follow-wing] from={p.Bottom} target={leader.Bottom} time={p.wingTime}");
+        flying = false;
+        last = Main.GameUpdateCount;
+        p.controlLeft = direction < 0;
+        p.controlRight = direction > 0;
+        p.controlJump = lift;
+        p.controlDown = false;
+        return true;
+    }
+
     internal bool Tick(Player p, int gx, int gy, NavigationHazards.Trap[] traps, Dictionary<(int, int), int> field)
     {
         if (p.wingsLogic <= 0 || p.mount.Active || p.gravDir != 1 || p.wet || p.grapCount > 0

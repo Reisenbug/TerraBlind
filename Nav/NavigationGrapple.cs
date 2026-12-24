@@ -819,6 +819,13 @@ internal static partial class NavigationGrapple
         }
         if (pull.ReleasedAt != 0)
         {
+            if (AgentTools.FollowingHuman && !pull.FallCatch && !pull.Climb && !pull.Corridor
+                && !pull.UseRefreshedJump && player.jump <= 0 && player.velocity.Y > 0
+                && tick > pull.Deadline && (player.slowFall || player.wingTime > 0))
+            {
+                Stop();
+                return false;
+            }
             bool holdJump = !pull.RecoveringPull && player.jump > 0;
             bool extraJump = !holdJump && pull.UseRefreshedJump && pull.ResetJumpInput
                 && (!pull.WaitForApex || AtJumpApex(player.velocity.Y, player.gravity)) && player.AnyExtraJumpUsable();

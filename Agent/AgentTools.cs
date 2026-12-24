@@ -6738,7 +6738,7 @@ public static partial class AgentTools
     {
         if (trailPlayer is not { active: true, dead: false } leader || leader == Main.LocalPlayer) return null;
         int x = (int)((leader.position.X + leader.width * .5f) / 16f);
-        int y = (int)((leader.position.Y + leader.height) / 16f) - 1;
+        int y = (int)((leader.Bottom.Y - 1f) / 16f);
         return WorldGen.InWorld(x, y) ? (x, y) : null;
     }
 

@@ -1294,6 +1294,10 @@ static class RuntimeTests
             var airborne = AgentTools.FollowTarget();
             Check(airborne == (onGround.Value.X + 4, onGround.Value.Y - 2),
                 "following waited for a sampled waypoint or the teammate to land");
+            player.position.Y = 100 * 16 - player.height;
+            Check(AgentTools.FollowTarget()?.Y == 99, "standing target pointed into the floor");
+            player.position.Y += 10;
+            Check(AgentTools.FollowTarget()?.Y == 100, "airborne target rounded the player's feet into the ceiling");
         }
         finally
         {

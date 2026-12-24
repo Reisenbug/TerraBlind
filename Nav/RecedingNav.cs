@@ -915,6 +915,16 @@ namespace TerraBlind
             }
             if (NavigationGrapple.TickClimb(p, HazardSnapshot) || NavigationGrapple.TickCorridor(p, HazardSnapshot)
                 || NavigationGrapple.Tick(p, HazardSnapshot)) return;
+            if (BotState.RefreshLeader != null && AgentTools.FollowingHuman && !ExplorationOpportunities.TakingDetour
+                && !VanillaNavBridge.Enabled && !_braking && !_failureRecoveryPending && !_cycleEscapePending
+                && !TrapEscape.Busy && !NavigationGrapple.Active && !StateSpacePlanner.ReservesItemUse
+                && BotState.Flight.Follow(p, AgentTools.DefenseLeader(p), HazardSnapshot))
+            {
+                if (StateSpacePlanner.ExecRunning) StateSpacePlanner.StopNav();
+                LegacyMovementLookahead.Reset();
+                _startupSegment = _haveLast = false;
+                return;
+            }
             if (_startupSegment)
             {
                 if (StateSpacePlanner.ExecRunning && !(StateSpacePlanner.ReplayAtHandoff && p.velocity.Y == 0)) return;
