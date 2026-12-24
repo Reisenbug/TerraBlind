@@ -33,7 +33,8 @@ internal sealed class WingTravel
         if (grounded && (delta.Y >= -p.height || !p.releaseJump)) return false;
         float rise = p.velocity.Y < 0 ? p.velocity.Y * p.velocity.Y / (2 * p.gravity) : 0;
         bool lift = -delta.Y > rise || delta.Y < p.height && p.velocity.Y > 0;
-        if (!grounded && !lift && delta.Y >= p.height && p.velocity.Y >= 0) return false;
+        if (!lift && delta.Y >= p.height && p.velocity.Y >= 0
+            && Math.Abs(delta.X) <= p.width + p.velocity.X * p.velocity.X / (2 * Math.Max(.01f, p.runSlowdown))) return false;
         int direction = Math.Abs(delta.X) < p.width ? 0 : Math.Sign(delta.X);
         var step = p.position + p.velocity + new Vector2(direction * p.runAcceleration, lift ? -p.gravity : p.gravity);
         if (!VanillaContactRegion.SafeBody(step, p.width, p.height) || !Allowed(p, p.position, step, traps)) return false;

@@ -637,6 +637,13 @@ internal static partial class NavigationGrapple
             }
             var walking = travel[time + CoastFrames + hold];
             float advance = (anchored.Px - walking.Px) * direction;
+            if (advance <= 0 && (target.X - latch.X) * direction < 0 && AgentTools.FollowingHuman
+                && !ExplorationOpportunities.TakingDetour && RecedingNav.DisplayGoal is { } goal)
+            {
+                var waypoint = new Vector2(goal.X * 16 + 8 - player.width * .5f, (goal.Y + 1) * 16 - player.height);
+                if (Vector2.DistanceSquared(Position(anchored), waypoint) >= Vector2.DistanceSquared(Position(walking), waypoint))
+                    continue;
+            }
             if (!safe || !Cost(anchored, out int after) || !Cost(walking, out int ordinary)) continue;
             int gain = ordinary - after;
             if (knownStart && after >= startCost) continue;
