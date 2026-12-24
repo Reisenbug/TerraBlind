@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text;
 using Terraria;
 using Terraria.Chat.Commands;
 using Terraria.ModLoader;
@@ -74,11 +75,41 @@ namespace TerraBlind
 				if (line != null) Main.NewText(line, r, g, b);
 		}
 
+		internal static string DisplayText(string text)
+		{
+			var font = FontAssets.MouseText.Value;
+			StringBuilder clean = null;
+			for (int i = 0; i < text.Length; i++)
+			{
+				char c = text[i];
+				if (font.IsCharacterSupported(c))
+				{
+					clean?.Append(c);
+					continue;
+				}
+				clean ??= new StringBuilder(text.Length).Append(text, 0, i);
+				switch (c)
+				{
+					case '‘' or '’': clean.Append('\''); break;
+					case '“' or '”': clean.Append('"'); break;
+					case '–' or '—': clean.Append('-'); break;
+					case '…': clean.Append("..."); break;
+					case '\t': clean.Append(' '); break;
+					default:
+						if (char.IsLetterOrDigit(c)) clean.Append('?');
+						break;
+				}
+			}
+			if (clean == null) return text;
+			string result = clean.ToString().Trim();
+			return result.Length == 0 ? "..." : result;
+		}
+
 		internal static void DisplayAttention(int sender, string text)
 		{
 			if (string.IsNullOrWhiteSpace(text)) return;
 			string name = sender >= 0 && sender < Main.maxPlayers ? Main.player[sender]?.name : null;
-			Display($"<{(string.IsNullOrWhiteSpace(name) ? "TB" : name)}> {text}", 255, 220, 140);
+			Display($"<{(string.IsNullOrWhiteSpace(name) ? "TB" : name)}> {DisplayText(text)}", 255, 220, 140);
 		}
 
 		public override void PostUpdateEverything()
@@ -94,7 +125,7 @@ namespace TerraBlind
 					if (!t.bot) DisplayAttention(sender, t.text);
 				}
 				else if (t.bot) Display($"<TB> {t.text}", 140, 170, 200);
-				else Display($"<TB> {t.text}", 90, 230, 120);
+				else Display($"<TB> {DisplayText(t.text)}", 90, 230, 120);
 			}
 		}
 

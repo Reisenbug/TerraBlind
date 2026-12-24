@@ -322,7 +322,7 @@ public sealed class HostedBot : ModSystem
             if (bots.Count == 1) Manual.On = false;
             actorsBySlot[slot] = bot;
             string directory = NativeAgent.DirectoryFor(bot.SessionId);
-            if (bot.Swarm) BotSettings.Attach(bot.Player, directory);
+            if (bot.Swarm) BotSettings.Attach(bot.Player, directory, swarm: true);
             else BotSettings.Attach(bot.Player, HostedWorldStore.CharacterFolder(bot.SessionId), directory);
             return true;
         }

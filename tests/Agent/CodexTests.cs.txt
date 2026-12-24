@@ -38,6 +38,17 @@ static class CodexTests
             BotSettings.Attach(second, null);
             var a = BotSettings.For(first);
             var b = BotSettings.For(second);
+            var worker = new Terraria.Player();
+            var swarmDirectory = Path.Combine(folder.FullName, "swarm");
+            BotSettings.Attach(worker, swarmDirectory, swarm: true);
+            Check(a.Talk == 1 && BotSettings.For(worker).Talk == 0, "swarm should start quiet independently of normal bots");
+            BotSettings.For(worker).Talk = 1;
+            BotSettings.For(worker).Save();
+            BotSettings.Attach(worker, swarmDirectory, swarm: true);
+            Check(BotSettings.For(worker).Talk == 1, "manual swarm chatter did not persist");
+            File.WriteAllText(Path.Combine(swarmDirectory, "companion.json"), """{"Talk":1}""");
+            BotSettings.Attach(worker, swarmDirectory, swarm: true);
+            Check(BotSettings.For(worker).Talk == 0, "legacy default swarm chatter not migrated");
             Check(!a.SharePlayerBuffs && !a.ShareBotBuffs, "buff sharing must be opt-in");
             a.SharePlayerBuffs = true;
             Check(a.Mode == 1 && a.UseCodex && b.UseCodex, "expected default companion and inherited Codex");

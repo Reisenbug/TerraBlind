@@ -55,6 +55,7 @@ internal sealed class BotSettings
     bool recalled;
     public int Mode { get; set; } = 1;
     public int Talk { get; set; } = 1;
+    public bool SwarmDefaultsApplied { get; set; }
     public int Decision { get; set; }
     public bool SharePlayerBuffs { get; set; }
     public bool ShareBotBuffs { get; set; }
@@ -132,7 +133,7 @@ internal sealed class BotSettings
             Encoding.UTF8.GetBytes(p.Name + "\n" + p.BaseUrl + "\n" + p.Model)));
     }
 
-    internal static void Attach(Player player, string directory, string legacyDirectory = null)
+    internal static void Attach(Player player, string directory, string legacyDirectory = null, bool swarm = false)
     {
         string path = directory == null ? null : Path.Combine(directory, "companion.json");
         BotSettings settings = null;
@@ -149,6 +150,11 @@ internal sealed class BotSettings
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
         { DiagLog.Write("[companion] profile read failed: " + e.Message); }
         settings ??= new();
+        if (swarm && !settings.SwarmDefaultsApplied)
+        {
+            if (settings.Talk == 1) settings.Talk = 0;
+            settings.SwarmDefaultsApplied = true;
+        }
         settings.actor = player;
         settings.file = path;
         if (ValidName(settings.CustomName) && !NameTaken(player, settings.CustomName))

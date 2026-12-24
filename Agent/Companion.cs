@@ -170,6 +170,11 @@ public partial class NativeAgent
         bool lostBot = current.Bot && !deaths.Bot;
         bool lostHuman = current.Human && !deaths.Human;
         deaths = current;
+        if (settings.Talk == 0)
+        {
+            deathReaction = null;
+            return;
+        }
         if (lostBot || lostHuman)
         {
             aside = null;
