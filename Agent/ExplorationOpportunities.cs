@@ -184,6 +184,12 @@ internal static class ExplorationOpportunities
             Note(interrupted.Target, "later", "temporary_risk");
         }
         if (player.dead || Manual.On || player != Main.LocalPlayer) return;
+        if (AgentTools.ControlSession.ProtectFishingSpot(player))
+        {
+            canExecute = false;
+            YieldToTeam();
+            return;
+        }
         ulong now = Main.GameUpdateCount;
         if (OpportunitySurvey.TryBegin(now, ref nextSurvey))
         {

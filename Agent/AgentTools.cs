@@ -691,6 +691,7 @@ public static partial class AgentTools
         return (Actions.HasPrimaryControl || navigating || canLootWhileIdle) && (Plan.Incomplete || FollowingHuman)
             && Main.netMode == Terraria.ID.NetmodeID.SinglePlayer && !p.dead && !Manual.On
             && p.chest < 0 && !TreasureGrab.IsRunning && !ContactEscapeActive
+            && !ControlSession.ProtectFishingSpot(p)
             && ControlAllows(ControlBehavior.Workflow, ControlChannels.ItemUse, delegated: true);
     }
 
@@ -7566,6 +7567,7 @@ public static partial class AgentTools
     static JsonObject CombatPlayer(Player p) => new()
     {
         ["hp"] = p.statLife, ["max_hp"] = p.statLifeMax2,
+        ["fishing"] = ControlSession.ProtectFishingSpot(p),
         ["potion_delay_ticks"] = p.potionDelay,
         ["near_recall_destination"] = NearRecallDestination(p),
         ["life_regen_raw"] = p.lifeRegen, ["suffocating"] = p.suffocating,

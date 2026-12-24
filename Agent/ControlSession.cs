@@ -42,6 +42,18 @@ public sealed class AgentControlSession
     internal bool OwnsDirectMovement => current != 0 && tool == "act" && (primaryChannels & ControlChannels.Movement) != 0;
     public bool Active => current != 0 || attackTicket != 0;
     public string Tool => tool ?? (attackTicket != 0 ? "fight" : null);
+    internal bool ProtectFishingSpot(Terraria.Player player)
+    {
+        if (tool == "fish") return true;
+        if (player.HeldItem.fishingPole <= 0) return false;
+        if (player.itemAnimation > 0 || player.itemTime > 0
+            || tool == null && releasedTool == "fish" && System.Diagnostics.Stopwatch.GetElapsedTime(releasedAt).TotalSeconds < 2)
+            return true;
+        foreach (var shot in Terraria.Main.projectile)
+            if (shot is { active: true, bobber: true } && shot.owner == player.whoAmI) return true;
+        return false;
+    }
+
     public static bool ActionTool(string name) => name is "nav_to" or "mine" or "mine_vein" or "chop_wood"
         or "use_item" or "place_at" or "build_bridge" or "act" or "interact" or "loot_all" or "craft_into_inventory" or "inventory_swap"
         or "combat_reposition" or "gather" or "collect_treasure" or "build_house" or "hell_run" or "equip_item" or "open_item" or "inventory_give" or "inventory_drop" or "inventory_trash" or "npc_chat" or "fight" or "fight_player"

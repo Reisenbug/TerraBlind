@@ -63,8 +63,64 @@ static class ControlTests
         finally { folder.Delete(true); }
     }
 
+    static async Task FishingSpot()
+    {
+        var session = new AgentControlSession(new AgentControlPolicy());
+        var player = new Terraria.Player { whoAmI = 7 };
+        player.HeldItem.fishingPole = 25;
+        Check(!session.ProtectFishingSpot(player), "holding a rod alone must not permanently disable loot");
+        Check(session.Begin("fish", null, out long cast) == null && session.ProtectFishingSpot(player),
+            "the cast should protect the fishing spot before a bobber exists");
+        session.End(cast);
+        Check(session.ProtectFishingSpot(player), "the reel-to-recast gap lost the fishing spot");
+        Check(session.Begin("nav_to", null, out long move) == null && !session.ProtectFishingSpot(player),
+            "a new explicit move should supersede the recast gap");
+        session.End(move);
+        var previous = Terraria.Main.projectile[0];
+        try
+        {
+            var line = Terraria.Main.projectile[0] = new Terraria.Projectile { active = true, bobber = true, owner = 6 };
+            Check(!session.ProtectFishingSpot(player), "another angler blocked this bot's loot");
+            line.owner = player.whoAmI;
+            Check(session.ProtectFishingSpot(player), "a deployed bobber must protect the spot while idle");
+            line.active = false;
+            Check(!session.ProtectFishingSpot(player), "an inactive line blocked loot");
+        }
+        finally { Terraria.Main.projectile[0] = previous; }
+
+        int ticks = 0, loot = 0, survival = 0;
+        string setup = ScriptLibrary.Example("safety_reactions")["code"].ToString();
+        var result = await AgentScript.Run("(function(){" + setup + "})();return tool('nav_to');", 5, (_, _) => { },
+            async (name, args, token) =>
+            {
+                switch (name)
+                {
+                    case "nav_to":
+                        for (ticks = 0; ticks < 3; ticks++)
+                            await AgentScript.CurrentReactions.Value.Dispatch(new JsonObject
+                            {
+                                ["kind"] = "tick", ["execution"] = new JsonObject { ["tool"] = "idle" },
+                                ["opportunity_ready"] = true, ["exploration_opportunities"] = ticks == 1
+                            }, token);
+                        return "{}";
+                    case "combat_assess":
+                        return ticks < 2
+                            ? """{"player":{"hp":10,"max_hp":100,"fishing":true},"tick":21,"recent_damage":{"tick":20}}"""
+                            : """{"player":{"hp":100,"max_hp":100,"fishing":false}}""";
+                    case "get_state": survival++; return """{"inventory_slots":[]}""";
+                    case "__exploration_opportunity":
+                    case "nearby_drops": loot++; return "{}";
+                    default: return "{}";
+                }
+            }, _ => Task.CompletedTask, default);
+        Check(result["ok"].GetValue<bool>() && loot == 1 && survival == 2,
+            $"fishing should suppress both loot paths but preserve survival reactions: loot={loot}, survival={survival}, {result}");
+        Console.WriteLine("PASS: fishing spot, recast gap, manual movement, loot and survival");
+    }
+
     public static void Run()
     {
+        FishingSpot().GetAwaiter().GetResult();
         CombatBindings();
         ActorStateSurvivesParallelContinuations().GetAwaiter().GetResult();
         FollowSkillEvidence().GetAwaiter().GetResult();
