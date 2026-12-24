@@ -2135,7 +2135,7 @@ public partial class NativeAgent : ModSystem
             HostedBot.RunAsActor(TaskActor, action);
             return;
         }
-        foreach (var player in host.hostedSessions.Keys)
+        foreach (var (player, _) in host.hostedSessions)
             if (HostedBot.GetPlayer(player.whoAmI) == player)
                 HostedBot.RunAsActor(player, action);
     }
@@ -2192,7 +2192,7 @@ public partial class NativeAgent : ModSystem
             UpdateAgent(worldAdvanced);
             return;
         }
-        foreach (var entry in hostedSessions.ToArray())
+        foreach (var entry in hostedSessions)
             if (HostedBot.GetPlayer(entry.Key.whoAmI) == entry.Key)
                 HostedBot.RunAsActor(entry.Key, () => entry.Value.UpdateAgent(worldAdvanced));
     }
@@ -2410,6 +2410,9 @@ public partial class NativeAgent : ModSystem
             : answers.Any(pair => Pick(pair.Key, pair.Value) == null) ? null : new JsonObject();
     }
 
+    static ulong ReviewOffset(Player player) => HostedBot.IsActor && player != HostedBot.Player
+        ? (ulong)(Main.maxPlayers - 1 - player.whoAmI) % 20 : 0;
+
     void ObserveInventory(Player player, CancellationToken token)
     {
         if (!player.active || player.dead || Manual.On || PvpDuel.Active || token.IsCancellationRequested) return;
@@ -2418,7 +2421,8 @@ public partial class NativeAgent : ModSystem
         {
             _inventoryActor = player;
             _inventoryLifetime = token;
-            _inventoryObserveTick = _inventoryReviewTick = _potionReviewTick = _inventoryRetryTick = 0;
+            _inventoryObserveTick = now + ReviewOffset(player) * 2;
+            _inventoryReviewTick = _potionReviewTick = _inventoryRetryTick = 0;
             _inventoryDecisionRevision++;
             _inventoryDecisionIssue = null;
             _inventoryActivity = _inventoryNode = null;

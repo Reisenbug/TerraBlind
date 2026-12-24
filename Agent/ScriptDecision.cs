@@ -70,11 +70,11 @@ internal readonly struct DecisionBackend
             ? new DecisionBackend(Environment.GetEnvironmentVariable("OPENAI_API_KEY")?.Trim(), openAi: true) : null;
     }
 
-    internal HttpRequestMessage Request(string body)
+    internal HttpRequestMessage Request(string body, JsonObject payload = null)
     {
         if (UsesOpenAi)
         {
-            var original = JsonNode.Parse(body).AsObject();
+            var original = payload ?? JsonNode.Parse(body).AsObject();
             var questions = new JsonArray();
             foreach (var (name, source) in original["questions"].AsObject())
             {
@@ -159,10 +159,11 @@ public static class ScriptDecision
         }
         if (args["state"] is not JsonObject) throw new ArgumentException("state需要包含本次判断事实的对象。");
         var payload = new JsonObject { ["model"] = "jev-latest", ["state"] = args["state"].DeepClone(), ["questions"] = questions };
-        if (payload.ToJsonString().Length > InputLimit) throw new ArgumentException($"Jev判断输入超过{InputLimit}字符，请缩小场景。");
-        DiagLog.Write("[script_decision_request] " + payload.ToJsonString());
+        string serialized = payload.ToJsonString();
+        if (serialized.Length > InputLimit) throw new ArgumentException($"Jev判断输入超过{InputLimit}字符，请缩小场景。");
+        DiagLog.Write("[script_decision_request] " + serialized);
         var clock = Stopwatch.StartNew();
-        using var request = backend.Request(payload.ToJsonString());
+        using var request = backend.Request(serialized, payload);
         try
         {
             using var response = await http.SendAsync(request, token);

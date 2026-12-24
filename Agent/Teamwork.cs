@@ -60,6 +60,7 @@ public partial class NativeAgent
             talkTopic = null;
             return;
         }
+        if (nextTeamSample == 0) nextTeamSample = now + ReviewOffset(bot);
         if (now < nextTeamSample) return;
         nextTeamSample = now + 20;
         var held = human.HeldItem;
