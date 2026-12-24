@@ -421,9 +421,10 @@ public sealed partial class AgentPanel : ModSystem
             remove = Button(body, "", 270, 53, 83, () =>
             {
                 if (CurrentHosted is not { } player) return;
-                Dialog(T($"Save and dismiss {player.name}?", $"保存 {player.name} 并离队？"));
+                bool swarm = HostedBot.IsSwarm(player);
+                Dialog(swarm ? L("Roster.DropOne") : T($"Save and dismiss {player.name}?", $"保存 {player.name} 并离队？"));
                 removalTarget = player;
-                Button(removalConfirm, T("Save & leave", "保存并离队"), 0, 34, 150, ConfirmRemoval);
+                Button(removalConfirm, swarm ? L("Roster.Dismiss") : T("Save & leave", "保存并离队"), 0, 34, 150, ConfirmRemoval);
                 Button(removalConfirm, T("Cancel", "取消"), 158, 34, 150, CloseRemoval);
                 removalConfirm.Recalculate();
             }, new Color(91, 52, 67));
@@ -1169,27 +1170,67 @@ public sealed partial class AgentPanel : ModSystem
             List<(string Id, Player Preview)> saved;
             try { saved = HostedWorldStore.Available(); }
             catch (Exception e) { CharacterError(e); return; }
-            bool any = saved.Count > 0;
-            int height = Math.Min(saved.Count, 3) * 78 - 4;
-            int bottom = any ? height + 35 : 34;
-            Dialog(any ? T("Select a Bot", "选择 Bot") : T("No saved bots available", "暂无可载入的 Bot"), bottom + 61);
-            Button(removalConfirm, T("Create Bot", "新建 Bot"), 0, bottom, 150, () => Join(null));
-            Button(removalConfirm, T("Back", "返回"), 158, bottom, 150, CloseRemoval);
-            if (any)
+            bool stats = false, gear = false;
+            int count = 1;
+            void Page(bool swarm)
             {
-                var list = new UIList { ListPadding = 5, ManualSortMethod = _ => { } };
-                Place(list, 0, 26, 286, height);
-                removalConfirm.Append(list);
-                if (saved.Count > 3)
+                int active = HostedBot.Players.Count(HostedBot.IsSwarm);
+                int height = swarm ? (active > 0 ? 96 : 60) : saved.Count == 0 ? 25 : Math.Min(saved.Count, 2) * 78 - 4;
+                int options = 64 + height;
+                Dialog(L("Roster.AddHelp"), options + 114);
+                Button(removalConfirm, swarm ? L("Roster.Create") + $" × {count}" : T("Create Bot", "新建 Bot"),
+                    0, options + 54, 150, () => Join(null, swarm, swarm ? count : 1, stats, gear), ActiveSlot);
+                Button(removalConfirm, T("Back", "返回"), 158, options + 54, 150, CloseRemoval);
+                Button(removalConfirm, L("Roster.Companion"), 0, 25, 150, () => Page(false), swarm ? null : ActiveSlot);
+                Button(removalConfirm, "Swarm", 158, 25, 150, () => Page(true), swarm ? ActiveSlot : null);
+                void Note(string key, int y, Color color)
                 {
-                    var scroll = new UIScrollbar();
-                    Place(scroll, 293, 26, 15, height);
-                    list.SetScrollbar(scroll);
-                    removalConfirm.Append(scroll);
+                    var line = new PanelText(.74f) { TextColor = color };
+                    Place(line, 0, y, 310, 20);
+                    line.SetText(L("Roster." + key));
+                    line.OnUpdate += _ => line.ShowOverflow(new Vector2(Main.mouseX, Main.mouseY));
+                    removalConfirm.Append(line);
                 }
-                foreach (var (id, player) in saved) list.Add(CharacterRow(id, player));
+                if (swarm)
+                {
+                    Note("WorldOnly", 60, Color.White);
+                    void Adjust(int delta)
+                    {
+                        count = Math.Clamp(count + delta, 1, Math.Max(1, Main.maxPlayers - 1 - HostedBot.Count));
+                        Page(true);
+                    }
+                    Button(removalConfirm, "-5", 0, 85, 56, () => Adjust(-5));
+                    Button(removalConfirm, "-", 62, 85, 48, () => Adjust(-1));
+                    var amount = new UIText(count.ToString(), .88f);
+                    Place(amount, 116, 89, 76, 22);
+                    removalConfirm.Append(amount);
+                    Button(removalConfirm, "+", 198, 85, 48, () => Adjust(1));
+                    Button(removalConfirm, "+5", 252, 85, 56, () => Adjust(5));
+                    if (active > 0)
+                        Button(removalConfirm, L("Roster.DismissAll") + $" ({active})", 0, 120, 308, ConfirmSwarmDismissal, new Color(91, 52, 67));
+                }
+                else if (saved.Count == 0) Note("Portable", 61, Color.White);
+                else
+                {
+                    var list = new UIList { ListPadding = 5, ManualSortMethod = _ => { } };
+                    Place(list, 0, 58, 286, height);
+                    removalConfirm.Append(list);
+                    if (saved.Count > 2)
+                    {
+                        var scroll = new UIScrollbar();
+                        Place(scroll, 293, 58, 15, height);
+                        list.SetScrollbar(scroll);
+                        removalConfirm.Append(scroll);
+                    }
+                    foreach (var (id, player) in saved) list.Add(CharacterRow(id, player));
+                }
+                string Option(string key, bool on) => L("Roster." + key) + " · " + (on ? L("Roster.On") : L("Off"));
+                Button(removalConfirm, Option("Stats", stats), 0, options, 150, () => { stats = !stats; Page(swarm); }, stats ? ActiveSlot : null);
+                Button(removalConfirm, Option("Gear", gear), 158, options, 150, () => { gear = !gear; Page(swarm); }, gear ? ActiveSlot : null);
+                Note(gear ? "Duplicate" : "NewOnly", options + 31, gear ? Color.Gold : Accent);
+                removalConfirm.Recalculate();
             }
-            removalConfirm.Recalculate();
+            Page(false);
         }
 
         sealed class CharacterPreview : UICharacter
@@ -1253,15 +1294,23 @@ public sealed partial class AgentPanel : ModSystem
             return row;
         }
 
-        void Join(string id)
+        void Join(string id, bool swarm = false, int count = 1, bool stats = false, bool gear = false)
         {
             CloseRemoval();
             try
             {
-                var player = id == null ? NativeAgent.CreateHostedBot() : NativeAgent.JoinHostedBot(() => HostedBot.LoadCharacter(id));
-                if (player == null) { notice = T("Bot unavailable.", "Bot 暂不可用。"); return; }
-                selected = player.whoAmI;
                 notice = "";
+                for (int i = 0; i < count; i++)
+                {
+                    var player = NativeAgent.JoinHostedBot(() => id == null ? HostedBot.Spawn(swarm, stats, gear) : HostedBot.LoadCharacter(id));
+                    if (player == null)
+                    {
+                        notice = count > 1 ? T($"Created {i}/{count}. Bot unavailable.", $"已创建 {i}/{count}，Bot 暂不可用。")
+                            : T("Bot unavailable.", "Bot 暂不可用。");
+                        return;
+                    }
+                    selected = player.whoAmI;
+                }
                 if (!choseSize) ToggleCompact();
             }
             catch (Exception e) { CharacterError(e); }
@@ -1286,12 +1335,32 @@ public sealed partial class AgentPanel : ModSystem
             var player = removalTarget;
             CloseRemoval();
             if (player == null) return;
+            RemoveBot(player);
+        }
+
+        void ConfirmSwarmDismissal()
+        {
+            var members = HostedBot.Players.Where(HostedBot.IsSwarm).ToArray();
+            Dialog(L("Roster.DropAll"));
+            Button(removalConfirm, L("Roster.Dismiss") + $" × {members.Length}", 0, 34, 150, () =>
+            {
+                CloseRemoval();
+                foreach (var member in members)
+                    if (!RemoveBot(member)) break;
+            }, new Color(91, 52, 67));
+            Button(removalConfirm, T("Cancel", "取消"), 158, 34, 150, CloseRemoval);
+            removalConfirm.Recalculate();
+        }
+
+        bool RemoveBot(Player player)
+        {
             var target = Recipient(null, player);
             string result;
-            try { result = NativeAgent.RemoveHostedBot(player, false); }
-            catch (Exception e) { CharacterError(e); return; }
+            try { result = NativeAgent.RemoveHostedBot(player, HostedBot.IsSwarm(player)); }
+            catch (Exception e) { CharacterError(e); return false; }
             notice = result switch
             {
+                "drops_full" => L("Roster.DropsFull"),
                 "busy" => T("Stop the bot's task before removing it.", "请先停止 Bot 的任务。"),
                 "removed" => "",
                 _ => T("Bot unavailable.", "Bot 已离线。")
@@ -1302,8 +1371,9 @@ public sealed partial class AgentPanel : ModSystem
                 drafts.Remove(target);
                 if (draftBot == target) { draftBot = null; draft.SetText(""); }
                 messageVersion++;
-                selected = HostedBot.Player?.whoAmI ?? -1;
+                if (selected == player.whoAmI) selected = HostedBot.Player?.whoAmI ?? -1;
             }
+            return result == "removed";
         }
 
         void Toggle()
@@ -1315,7 +1385,6 @@ public sealed partial class AgentPanel : ModSystem
             Reflow();
             settingsButton.SetText(L("Settings"));
             journalButton.SetText(L("Journal"));
-            remove.SetText(L("Roster.Leave"));
             teleport.SetText(L("Roster.Teleport"));
             sendButton.SetText(L("Roster.Send"));
             Open = true; Append(window); Recalculate();
@@ -1528,6 +1597,7 @@ public sealed partial class AgentPanel : ModSystem
             SetVisible(teleport, expanded && !HostedBot.Piloting);
             SetVisible(pilot, expanded);
             SetVisible(remove, expanded);
+            if (expanded) remove.SetText(L(HostedBot.IsSwarm(hosted) ? "Roster.Dismiss" : "Roster.Leave"));
             UpdateActivity(hosted, bot, time.TotalGameTime.TotalMilliseconds);
             if (compactButton.IsMouseHovering) Hint(L(compact ? "ExpandPanel" : "CompactPanel"));
             if (journalButton.IsMouseHovering) Hint(L("JournalHelp"));

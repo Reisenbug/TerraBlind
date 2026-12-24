@@ -4,6 +4,20 @@ Roster: {
 	More: More
 	Less: Less
 	AddHelp: Create or load a bot
+	Companion: Companion
+	Portable: Companions can join other worlds.
+	WorldOnly: Saved with this world only.
+	Create: Create
+	Stats: Match HP/MP
+	Gear: Copy gear
+	On: On
+	NewOnly: These options apply to new bots only.
+	Duplicate: Duplicates gear and hotbar weapons/tools!
+	Dismiss: Dismiss
+	DismissAll: Dismiss entire swarm
+	DropOne: Dismiss this bot and drop its items?
+	DropAll: Dismiss all swarm bots and drop items?
+	DropsFull: Too many drops. Pick up items and retry.
 	Leave: Leave
 	Teleport: Teleport
 	Send: Send

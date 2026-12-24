@@ -4,6 +4,20 @@ Roster: {
 	More: 更多
 	Less: 收起
 	AddHelp: 新建或载入 Bot
+	Companion: 常驻伙伴
+	Portable: 常驻伙伴可以带到其他世界。
+	WorldOnly: 仅保存在本世界，重进后仍在。
+	Create: 创建
+	Stats: 同步血蓝
+	Gear: 复制装备
+	On: 开启
+	NewOnly: 仅在新建时生效，不改变已保存的 Bot。
+	Duplicate: 会复制穿戴装备和快捷栏武器、工具！
+	Dismiss: 解散
+	DismissAll: 解散全部 Swarm
+	DropOne: 解散此 Bot 并掉落随身物品？
+	DropAll: 解散全部 Swarm 并掉落随身物品？
+	DropsFull: 地上物品过多，请捡起后再试。
 	Leave: 离队
 	Teleport: 传送
 	Send: 发送

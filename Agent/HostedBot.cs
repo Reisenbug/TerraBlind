@@ -24,6 +24,7 @@ public sealed class HostedBot : ModSystem
     {
         public readonly Player Player = player;
         public readonly string SessionId = sessionId;
+        public bool Swarm;
         public Item Cursor = new(), GuideItem = new(), ReforgeItem = new();
         public bool InventoryOpen;
         public bool PreserveSwingTileObjects;
@@ -71,6 +72,7 @@ public sealed class HostedBot : ModSystem
     internal static bool InventoryVisible => Piloting && Main.LocalPlayer != viewer.Player ? viewer.InventoryOpen : Main.playerInventory;
     internal static bool IsActor => Find(Main.LocalPlayer) != null;
     internal static bool IsHosted(Player player) => Find(player) != null;
+    internal static bool IsSwarm(Player player) => Find(player)?.Swarm == true;
     public static bool Following => viewer != null;
     public static bool Piloting => piloting && Following;
     internal static Player ViewedPlayer => viewer?.Player;
@@ -276,17 +278,20 @@ public sealed class HostedBot : ModSystem
 
     public static bool Create() => Spawn() != null;
 
-    internal static Player Spawn()
+    internal static Player Spawn() => Spawn(false, false, false);
+
+    internal static Player Spawn(bool swarm, bool copyStats, bool copyGear)
     {
         if (Main.netMode != NetmodeID.SinglePlayer || Main.gameMenu) return null;
         var human = Main.LocalPlayer;
         var appearance = Main.ActivePlayerFileData?.Player ?? human;
         var names = Main.player.Where(p => p is { active: true }).Select(p => p.name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        string prefix = swarm ? "swarm_" : "bot_";
         int number = 1;
-        while (names.Contains($"bot_{number}")) number++;
+        while (names.Contains(prefix + number)) number++;
         var bot = new Player
         {
-            name = $"bot_{number}",
+            name = prefix + number,
             position = human.position, direction = human.direction,
             skinVariant = appearance.skinVariant,
             hair = appearance.hair, hairDye = appearance.hairDye,
@@ -299,8 +304,9 @@ public sealed class HostedBot : ModSystem
         bot.inventory[0].SetDefaults(ItemID.CopperShortsword);
         bot.inventory[1].SetDefaults(ItemID.CopperPickaxe);
         bot.inventory[2].SetDefaults(ItemID.CopperAxe);
+        BotLoadout.Apply(bot, IsHosted(human) ? appearance : human, copyStats, copyGear);
         bot.fallStart = bot.fallStart2 = (int)(bot.position.Y / 16);
-        if (!Register(new Actor(bot, Guid.NewGuid().ToString("N")))) return null;
+        if (!Register(new Actor(bot, Guid.NewGuid().ToString("N")) { Swarm = swarm })) return null;
         return bot;
     }
 
@@ -315,7 +321,9 @@ public sealed class HostedBot : ModSystem
             bots.Add(bot);
             if (bots.Count == 1) Manual.On = false;
             actorsBySlot[slot] = bot;
-            BotSettings.Attach(bot.Player, HostedWorldStore.CharacterFolder(bot.SessionId), NativeAgent.DirectoryFor(bot.SessionId));
+            string directory = NativeAgent.DirectoryFor(bot.SessionId);
+            if (bot.Swarm) BotSettings.Attach(bot.Player, directory);
+            else BotSettings.Attach(bot.Player, HostedWorldStore.CharacterFolder(bot.SessionId), directory);
             return true;
         }
         return false;
@@ -325,7 +333,8 @@ public sealed class HostedBot : ModSystem
     {
         var data = new TagCompound { ["id"] = bot.SessionId, ["name"] = bot.Player.name };
         RunAsActor(bot, () => HostedWorldStore.SavePlayer(bot.Player, data));
-        HostedWorldStore.Store(bot.SessionId, data);
+        if (bot.Swarm) data["swarm"] = true;
+        else HostedWorldStore.Store(bot.SessionId, data);
         return data;
     }
 
@@ -336,7 +345,7 @@ public sealed class HostedBot : ModSystem
         {
             if (bot.Player == InputLabWorld.Bot) continue;
             var data = SaveCharacter(bot);
-            saved.Add(new TagCompound { ["id"] = bot.SessionId, ["x"] = data["x"], ["y"] = data["y"],
+            saved.Add(bot.Swarm ? data : new TagCompound { ["id"] = bot.SessionId, ["x"] = data["x"], ["y"] = data["y"],
                 ["team"] = data["team"], ["hostile"] = data["hostile"] });
         }
         return new TagCompound { ["bots"] = saved };
@@ -352,7 +361,7 @@ public sealed class HostedBot : ModSystem
             try
             {
                 if (!Guid.TryParseExact(id, "N", out _)) { deferred.Add(entry); continue; }
-                var data = HostedWorldStore.ReadCharacter(id) ?? entry;
+                var data = entry.GetBool("swarm") ? entry : HostedWorldStore.ReadCharacter(id) ?? entry;
                 if (data.GetBool("deleted")) continue;
                 if (!data.ContainsKey("player")) { deferred.Add(entry); continue; }
                 foreach (string key in new[] { "x", "y", "team", "hostile" }) data[key] = entry[key];
@@ -385,6 +394,7 @@ public sealed class HostedBot : ModSystem
         if (player == null) return null;
         return Register(new Actor(player, data.GetString("id"))
         {
+            Swarm = data.GetBool("swarm"),
             Cursor = ItemIO.Load(data.GetCompound("cursor")),
             GuideItem = ItemIO.Load(data.GetCompound("guide")),
             ReforgeItem = ItemIO.Load(data.GetCompound("reforge")),
@@ -396,6 +406,7 @@ public sealed class HostedBot : ModSystem
     {
         var bot = Find(player);
         if (bot == null) return false;
+        dropItems |= bot.Swarm;
         if (dropItems && !DropItems(bot)) return false;
         if (!dropItems) SaveCharacter(bot);
         if (viewer == bot) { viewer = null; piloting = false; }
@@ -403,7 +414,7 @@ public sealed class HostedBot : ModSystem
         bots.Remove(bot);
         if (bots.Count == 0) Manual.On = true;
         actorsBySlot[player.whoAmI] = null;
-        if (dropItems) HostedWorldStore.DeleteCharacter(bot.SessionId);
+        if (dropItems && !bot.Swarm) HostedWorldStore.DeleteCharacter(bot.SessionId);
         return true;
     }
 

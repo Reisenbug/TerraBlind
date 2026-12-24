@@ -6403,8 +6403,36 @@ public sealed class ControlTrial : ModSystem
             Terraria.UI.UIElement Control(string name) => (Terraria.UI.UIElement)Get(name);
             bool reload = Environment.GetEnvironmentVariable("TB_ROSTER_RELOAD") == "1";
             string reloadMarker = Path.Combine(Main.SavePath, "roster-reload");
+            const System.Reflection.BindingFlags host = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+            void SpawnReloadSwarm()
+            {
+                var actor = Main.LocalPlayer;
+                var original = (actor.ConsumedLifeCrystals, actor.ConsumedLifeFruit, actor.ConsumedManaCrystals,
+                    actor.statLifeMax, actor.statLifeMax2, actor.statManaMax, actor.statManaMax2, actor.armor[0], actor.inventory[0]);
+                try
+                {
+                    (actor.ConsumedLifeCrystals, actor.ConsumedLifeFruit, actor.ConsumedManaCrystals) = (15, 9, 7);
+                    PlayerLoader.ModifyMaxStats(actor);
+                    actor.statLifeMax2 = actor.statLifeMax;
+                    actor.statManaMax2 = actor.statManaMax;
+                    actor.armor[0] = new Item(ItemID.IronHelmet);
+                    actor.inventory[0] = new Item(ItemID.IronBroadsword);
+                    var spawn = typeof(HostedBot).GetMethod("Spawn", host, null,
+                        new[] { typeof(bool), typeof(bool), typeof(bool) }, null).CreateDelegate<Func<bool, bool, bool, Player>>();
+                    var swarm = spawn(true, true, true);
+                    Check(swarm != null && swarm.armor[0] != actor.armor[0] && swarm.inventory[0] != actor.inventory[0],
+                        "swarm gear shares the player's item instances");
+                }
+                finally
+                {
+                    (actor.ConsumedLifeCrystals, actor.ConsumedLifeFruit, actor.ConsumedManaCrystals,
+                        actor.statLifeMax, actor.statLifeMax2, actor.statManaMax, actor.statManaMax2, actor.armor[0], actor.inventory[0]) = original;
+                }
+            }
             await OnMain(() =>
             {
+                if (reload) Check(new DirectoryInfo(Main.SavePath).Name.StartsWith("terrablind-agent-engine-", StringComparison.Ordinal),
+                    "roster reload requires an isolated engine save");
                 Main.playerInventory = true;
                 if (reload && File.Exists(reloadMarker)) return true;
                 state.GetType().GetField("compact", fields).SetValue(state, true);
@@ -6416,7 +6444,9 @@ public sealed class ControlTrial : ModSystem
                 Check(Control("removalConfirm").Parent != null && !(bool)Get("compact"), "no picker after input-only chat");
                 Press(Control("closeButton"));
                 state.GetType().GetField("chatHeight", fields).SetValue(state, 214);
-                Check(HostedBot.Create() && HostedBot.Create(), "create roster pair");
+                Check(HostedBot.Create(), "create first roster bot");
+                if (reload) SpawnReloadSwarm();
+                else Check(HostedBot.Create(), "create second roster bot");
                 return true;
             });
             await DelayFrames(65);
@@ -6451,9 +6481,34 @@ public sealed class ControlTrial : ModSystem
                     var atlas = icons.GetField("atlas", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
                     var texture = (Microsoft.Xna.Framework.Graphics.Texture2D)atlas.GetValue(null);
                     Check(texture != null && !texture.IsDisposed, "missing live icon texture");
+                    var isSwarm = typeof(HostedBot).GetMethod("IsSwarm", host).CreateDelegate<Func<Player, bool>>();
+                    var identity = typeof(HostedBot).GetMethod("Identity", host).CreateDelegate<Func<Player, string>>();
+                    var read = typeof(HostedWorldStore).GetMethod("ReadCharacter", host)
+                        .CreateDelegate<Func<string, Terraria.ModLoader.IO.TagCompound>>();
+                    var pair = (IEnumerable<Player>)typeof(HostedBot).GetProperty("Players", host).GetValue(null);
+                    var swarm = pair.Single(isSwarm);
+                    var normal = pair.Single(p => !isSwarm(p));
+                    string id = identity(swarm), regularId = identity(normal);
+                    Console.WriteLine($"ROSTER_SWARM reload={File.Exists(reloadMarker)} life={swarm.statLifeMax} mana={swarm.statManaMax} armor={swarm.armor[0].type} weapon={swarm.inventory[0].type}");
+                    Check(swarm.ConsumedLifeCrystals == 15 && swarm.ConsumedLifeFruit == 9 && swarm.ConsumedManaCrystals == 7
+                        && swarm.statLifeMax == 445 && swarm.statManaMax == 160, "swarm permanent stats changed");
+                    Check(swarm.armor[0].type == ItemID.IronHelmet && swarm.inventory[0].type == ItemID.IronBroadsword,
+                        "swarm equipment missing");
+                    Check(read(id) == null, "swarm saved a portable character");
                     if (File.Exists(reloadMarker))
                     {
-                        Check(File.ReadAllText(reloadMarker) == "disposed", "icon texture not released on main thread");
+                        var saved = File.ReadAllLines(reloadMarker);
+                        Check(saved[0] == "disposed", "icon texture not released on main thread");
+                        Check(saved[1] == id && saved[2] == regularId && read(regularId) != null, "restored the wrong pair");
+                        int CountDrops(int type) => Main.item.Take(Main.maxItems).Where(item => item.active && item.type == type).Sum(item => item.stack);
+                        int helmets = CountDrops(ItemID.IronHelmet), swords = CountDrops(ItemID.IronBroadsword);
+                        Check(RemoveHosted(swarm, dropItems: true) == "removed" && !swarm.active, "swarm dismissal failed");
+                        Check(CountDrops(ItemID.IronHelmet) == helmets + 1 && CountDrops(ItemID.IronBroadsword) == swords + 1,
+                            "dismissal did not drop one helmet and one sword");
+                        Check(read(id) == null && normal.active && HostedBot.Player == normal && identity(normal) == regularId
+                            && normal.inventory[0].type == ItemID.CopperShortsword && read(regularId) != null,
+                            "dismissal persisted the swarm or disturbed the ordinary bot");
+                        Console.WriteLine("ROSTER_SWARM_PASS restored=1 portable=0 stats=1 independent=1 dropped=1 ordinary=1");
                         Console.WriteLine("ROSTER_RELOAD_PASS old_disposed=true new_atlas=true");
                         return true;
                     }
@@ -6463,7 +6518,7 @@ public sealed class ControlTrial : ModSystem
                     {
                         int thread = Environment.CurrentManagedThreadId;
                         Console.WriteLine($"ROSTER_DISPOSE thread={thread} main={mainThread}");
-                        File.WriteAllText(reloadMarker, thread == mainThread ? "disposed" : "wrong thread");
+                        File.WriteAllLines(reloadMarker, new[] { thread == mainThread ? "disposed" : "wrong thread", id, regularId });
                     };
                     finished = true;
                     WorldGen.SaveAndQuit(() => typeof(ModLoader).GetMethod("Reload",
@@ -6593,6 +6648,28 @@ public sealed class ControlTrial : ModSystem
             {
                 Press(Control("add"));
                 Check(Control("removalConfirm").Parent != null, "panel add did not open picker");
+                Press(Control("removalConfirm").Children.ElementAt(4));
+                Press(Control("removalConfirm").Children.OfType<Terraria.GameContent.UI.Elements.UITextPanel<string>>().Single(b => b.Text == "+"));
+                Press(Control("removalConfirm").Children.TakeLast(3).First());
+                Press(Control("removalConfirm").Children.TakeLast(2).First());
+                capturePanel = "roster-swarm";
+                return true;
+            });
+            await WaitForCapture();
+            await OnMain(() =>
+            {
+                var before = Main.player.Where(p => p.active).ToArray();
+                Press(Control("removalConfirm").Children.ElementAt(1));
+                var created = Main.player.Where(p => p.active && !before.Contains(p)).ToArray();
+                var isSwarm = typeof(HostedBot).GetMethod("IsSwarm", host).CreateDelegate<Func<Player, bool>>();
+                Check(created.Length == 2 && created.All(isSwarm), "swarm button did not create a pair");
+                if ((bool)Get("compact")) Press(Control("compactButton"));
+                Press(Control("add"));
+                Press(Control("removalConfirm").Children.ElementAt(4));
+                Press(Control("removalConfirm").Children.TakeLast(4).First());
+                Check(created.All(p => p.active), "dismissed before confirmation");
+                Press(Control("removalConfirm").Children.ElementAt(1));
+                Check(created.All(p => !p.active) && before.All(p => p.active), "swarm dismissal touched ordinary bots");
                 return true;
             });
             Console.WriteLine("ROSTER_PASS bots=10 fold=1 more=1 watch=1 pilot=1 drafts=1 settings=1 cycle=1 scroll=1 add=1");
