@@ -1298,6 +1298,29 @@ static class RuntimeTests
             Check(AgentTools.FollowTarget()?.Y == 99, "standing target pointed into the floor");
             player.position.Y += 10;
             Check(AgentTools.FollowTarget()?.Y == 100, "airborne target rounded the player's feet into the ceiling");
+
+            var follower = new Terraria.Player { position = player.position };
+            void Record(int dx, int dy)
+            {
+                Terraria.Main.GameUpdateCount++;
+                player.position += new System.Numerics.Vector2(dx * 16, dy * 16);
+                AgentTools.ObserveTeammateTrail(player);
+            }
+            Record(0, 0);
+            Record(8, -6);
+            Record(8, -6);
+            var crest = AgentTools.FollowTarget();
+            Check(AgentTools.FollowRouteTarget(follower) == crest, "nearby leader should be tracked directly");
+            Record(9, 6);
+            Record(9, 6);
+            Check(AgentTools.FollowRouteTarget(follower) == crest && AgentTools.FollowTarget() != crest,
+                "distant leader pulled the follower down before it cleared the crest");
+            follower.position.X += 16 * 16;
+            Check(AgentTools.FollowRouteTarget(follower) == AgentTools.FollowTarget(),
+                "follower kept chasing the crest after closing the gap");
+            Record(40, 0);
+            Check(AgentTools.FollowRouteTarget(follower) == AgentTools.FollowTarget(),
+                "routing to a teleported leader reused a point from the previous trail");
         }
         finally
         {

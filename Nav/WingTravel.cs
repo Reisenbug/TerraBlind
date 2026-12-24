@@ -20,12 +20,15 @@ internal sealed class WingTravel
         attempted = null;
     }
 
-    internal bool Follow(Player p, Player leader, NavigationHazards.Trap[] traps)
+    internal bool Follow(Player p, Player leader, int gx, int gy, NavigationHazards.Trap[] traps)
     {
         if (leader == null || p.wingsLogic <= 0 || p.wingTime <= 0 || p.mount.Active || p.gravDir != 1
             || p.wet || p.grapCount > 0 || p.controlHook || p.gravity <= 0 || p.dead) return false;
-        Vector2 delta = leader.Bottom - p.Bottom;
-        if (delta.LengthSquared() < 64 * 64 || leader.velocity == Vector2.Zero && delta.Y >= -p.height) return false;
+        var target = new Vector2(gx * 16 + 8, (gy + 1) * 16);
+        if (Vector2.DistanceSquared(target, leader.Bottom) < 64 * 64) target = leader.Bottom;
+        Vector2 delta = target - p.Bottom;
+        if (delta.LengthSquared() < 64 * 64 || Vector2.DistanceSquared(p.Bottom, leader.Bottom) < 64 * 64
+            || leader.velocity == Vector2.Zero && delta.Y >= -p.height) return false;
         bool grounded = p.velocity.Y == 0 && VanillaContactRegion.Supported(p.position, p.width, p.height);
         if (grounded && (delta.Y >= -p.height || !p.releaseJump)) return false;
         float rise = p.velocity.Y < 0 ? p.velocity.Y * p.velocity.Y / (2 * p.gravity) : 0;
@@ -36,7 +39,7 @@ internal sealed class WingTravel
         if (!VanillaContactRegion.SafeBody(step, p.width, p.height) || !Allowed(p, p.position, step, traps)) return false;
         if (lift && !VanillaContactRegion.SafeBody(p.position - Vector2.UnitY * 8, p.width, p.height)) return false;
         if (Main.GameUpdateCount > last + 1)
-            DiagLog.Write($"[follow-wing] from={p.Bottom} target={leader.Bottom} time={p.wingTime}");
+            DiagLog.Write($"[follow-wing] from={p.Bottom} target={target} leader={leader.Bottom} time={p.wingTime}");
         flying = false;
         last = Main.GameUpdateCount;
         p.controlLeft = direction < 0;

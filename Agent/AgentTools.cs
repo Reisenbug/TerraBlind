@@ -6742,6 +6742,29 @@ public static partial class AgentTools
         return WorldGen.InWorld(x, y) ? (x, y) : null;
     }
 
+    internal static (int X, int Y)? FollowRouteTarget(Player bot)
+    {
+        const int lookahead = 24 * 16;
+        var live = FollowTarget();
+        if (live == null) return null;
+        var feet = bot.Bottom;
+        var leader = trailPlayer.Bottom;
+        float gap = (leader - feet).LengthSquared();
+        if (gap <= lookahead * lookahead) return live;
+
+        Microsoft.Xna.Framework.Vector2? ahead = null;
+        foreach (var point in teammateTrail)
+        {
+            var next = new Microsoft.Xna.Framework.Vector2(point.X + trailPlayer.width * .5f, point.Y + trailPlayer.height);
+            if ((next - feet).LengthSquared() <= lookahead * lookahead) ahead = next;
+        }
+        if (ahead is not { } target || (leader - target).LengthSquared() >= gap
+            || (target - feet).LengthSquared() < 8 * 16 * 8 * 16) return live;
+        var position = target - new Microsoft.Xna.Framework.Vector2(bot.width * .5f, bot.height);
+        if (!VanillaContactRegion.SafeBody(position, bot.width, bot.height)) return live;
+        return ((int)(target.X / 16f), (int)((target.Y - 1f) / 16f));
+    }
+
     static bool AtTeammate(Player player)
     {
         if (FollowTarget() == null || !NativeAgent.WithinReach(player, trailPlayer)) return false;
@@ -7085,7 +7108,7 @@ public static partial class AgentTools
         }, ct);
         bool RefreshFollowTarget(bool starting)
         {
-            if (FollowTarget() is not { } next) return false;
+            if (FollowRouteTarget(Main.LocalPlayer) is not { } next) return false;
             var (x, y) = next;
             var player = Main.LocalPlayer;
             if (x == gx && y == gy) return true;

@@ -918,7 +918,7 @@ namespace TerraBlind
             if (BotState.RefreshLeader != null && AgentTools.FollowingHuman && !ExplorationOpportunities.TakingDetour
                 && !VanillaNavBridge.Enabled && !_braking && !_failureRecoveryPending && !_cycleEscapePending
                 && !TrapEscape.Busy && !NavigationGrapple.Active && !StateSpacePlanner.ReservesItemUse
-                && BotState.Flight.Follow(p, AgentTools.DefenseLeader(p), HazardSnapshot))
+                && BotState.Flight.Follow(p, AgentTools.DefenseLeader(p), _goalWx, _goalWy, HazardSnapshot))
             {
                 if (StateSpacePlanner.ExecRunning) StateSpacePlanner.StopNav();
                 LegacyMovementLookahead.Reset();
