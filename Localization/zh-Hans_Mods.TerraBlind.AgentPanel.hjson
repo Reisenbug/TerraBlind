@@ -1,3 +1,14 @@
+Roster: {
+	Head: 打开面板
+	Watch: 观看这名 Bot
+	ReturnView: 返回我的视角
+	Pilot: 接管操作
+	ReturnControl: 切回我的角色
+	Message: 发消息
+	Settings: Bot 设置
+	Scroll: 滚轮切换更多 Bot
+}
+
 Journal: 档案
 JournalHelp: 查看共享技能和这名 Bot 的对话记忆。
 Skills: 技能

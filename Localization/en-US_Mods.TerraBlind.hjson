@@ -20,6 +20,7 @@ Items: {
 }
 
 Keybinds: {
+	NextBotCamera.DisplayName: Cycle bot cameras and my view
 	ToggleMazeNav.DisplayName: Toggle Maze Nav
 	ToggleRecedingNav.DisplayName: Toggle Receding Nav
 	ShowHellLine.DisplayName: Show Hell Bridge Line

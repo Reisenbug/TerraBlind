@@ -66,6 +66,9 @@ public sealed class HostedBot : ModSystem
 
     public static Player Player => bots.Count == 0 ? null : bots[0].Player;
     internal static IEnumerable<Player> Players => bots.Select(bot => bot.Player);
+    internal static int Count => bots.Count;
+    internal static Player At(int index) => bots[index].Player;
+    internal static bool InventoryVisible => Piloting && Main.LocalPlayer != viewer.Player ? viewer.InventoryOpen : Main.playerInventory;
     internal static bool IsActor => Find(Main.LocalPlayer) != null;
     internal static bool IsHosted(Player player) => Find(player) != null;
     public static bool Following => viewer != null;

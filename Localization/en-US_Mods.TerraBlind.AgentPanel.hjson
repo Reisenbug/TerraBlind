@@ -1,3 +1,14 @@
+Roster: {
+	Head: Open panel
+	Watch: Watch this bot
+	ReturnView: Return to my view
+	Pilot: Take control
+	ReturnControl: Return to my character
+	Message: Send a message
+	Settings: Bot settings
+	Scroll: Scroll for more bots
+}
+
 Journal: Journal
 JournalHelp: View shared skills and this bot’s saved conversations.
 Skills: Skills

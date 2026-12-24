@@ -1,3 +1,7 @@
+Keybinds: {
+	NextBotCamera.DisplayName: 轮切 Bot 和我的视角
+}
+
 ConfigText: {
 	Auto: 自动识别
 	DefaultStyle: 默认风格 · 点击编辑

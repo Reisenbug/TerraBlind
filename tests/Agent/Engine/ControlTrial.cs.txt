@@ -6364,6 +6364,116 @@ public sealed class ControlTrial : ModSystem
             return;
         }
         const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        if (Environment.GetEnvironmentVariable("TB_ROSTER_CHECK") == "1")
+        {
+            var panel = ModContent.GetInstance<AgentPanel>();
+            var state = (Terraria.UI.UIState)typeof(AgentPanel).GetField("state", fields).GetValue(panel);
+            object Get(string name) => state.GetType().GetField(name, fields).GetValue(state);
+            var roster = (Terraria.UI.UIElement)Get("roster");
+            var viewed = typeof(HostedBot).GetProperty("ViewedPlayer", fields | System.Reflection.BindingFlags.Static);
+            var seen = new System.Collections.Generic.HashSet<Player>();
+            void PressCycle()
+            {
+                var keys = PlayerInput.Triggers.JustPressed.KeyStatus;
+                const string key = "TerraBlind/NextBotCamera";
+                bool previous = keys[key];
+                keys[key] = true;
+                try { panel.PostUpdateInput(); }
+                finally { keys[key] = previous; }
+            }
+            async Task WaitForCapture()
+            {
+                for (int i = 0; i < 20 && await OnMain(() => capturePanel != null); i++) await DelayFrames(4);
+                Check(await OnMain(() => capturePanel == null), "roster capture timed out");
+            }
+            void ClickRow(int row, int col)
+            {
+                var button = roster.Children.ElementAt(row * 5 + col);
+                var pos = button.GetDimensions().Center();
+                Check(state.GetElementAt(pos) == button, $"roster covered {row}/{col} at {pos}");
+                ClickPanelPointer(panel, pos);
+            }
+            await OnMain(() =>
+            {
+                Main.playerInventory = true;
+                for (int i = 0; i < 5; i++) Check(HostedBot.Create(), "create roster bot");
+                return true;
+            });
+            await DelayFrames(65);
+            await OnMain(() =>
+            {
+                Console.WriteLine($"ROSTER bounds={roster.GetDimensions().ToRectangle()} viewport={state.GetDimensions().ToRectangle()} scale={Main.UIScale} rows={roster.Children.Count()/5} light={Lighting.Mode} frame={Main.FrameSkipMode} shine={Main.LocalPlayer.HasBuff(BuffID.Shine)} prediction={PathVisSystem.Enabled}");
+                Check(!roster.IgnoresMouseInteraction && roster.Children.Count() >= 10, "roster unavailable");
+                ClickRow(0, 1);
+                Check(HostedBot.Following && !HostedBot.Piloting, "watch changed input");
+                capturePanel = "roster-watch";
+                return true;
+            });
+            await WaitForCapture();
+            await OnMain(() =>
+            {
+                var first = HostedBot.Player;
+                var draft = Get("draft");
+                var text = draft.GetType().GetProperty("Text", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.DeclaredOnly);
+                ClickRow(0, 3);
+                Check((int)Get("selected") == first.whoAmI && Main.CurrentInputTextTakerOverride == draft, "message did not focus first bot");
+                PressCycle();
+                Check(viewed.GetValue(null) == first, "typing changed camera");
+                draft.GetType().GetMethod("SetText", new[] {typeof(string)}).Invoke(draft, new object[] {"Keep this draft"});
+                ClickRow(1, 3);
+                Check((int)Get("selected") != first.whoAmI && (string)text.GetValue(draft) == "", "second bot inherited draft");
+                ClickRow(0, 3);
+                Check((string)text.GetValue(draft) == "Keep this draft", "first bot lost draft");
+                ClickRow(1, 4);
+                Check(Get("settingsPlayer") is Player target && target != first && Main.CurrentInputTextTakerOverride == null, "wrong settings target");
+                capturePanel = "roster-settings";
+                return true;
+            });
+            await WaitForCapture();
+            await OnMain(() =>
+            {
+                ClickRow(0,0);
+                Check(Get("settingsPlayer") == null && (int)Get("selected") == HostedBot.Player.whoAmI, "portrait opens wrong panel");
+                ClickRow(1,1);
+                Check(HostedBot.Following && !HostedBot.Piloting && (int)Get("selected") == HostedBot.Player.whoAmI, "watch stole recipient");
+                ClickRow(1,1);
+                Check(!HostedBot.Following, "cannot leave watch");
+                ClickRow(1,2);
+                Check(HostedBot.Piloting, "pilot failed");
+                PressCycle();
+                Check(HostedBot.Piloting, "cycle stole control");
+                ClickRow(1,2);
+                Check(!HostedBot.Following, "cannot return control");
+                Main.playerInventory = false;
+                for (int i=0; i<6; i++)
+                {
+                    PressCycle();
+                    Check(HostedBot.Following == (i<5) && !HostedBot.Piloting, "camera cycle");
+                    if (i < 5) Check(viewed.GetValue(null) is Player watching && seen.Add(watching), "camera skipped bot");
+                }
+                return true;
+            });
+            await DelayFrames(4);
+            await OnMain(() =>
+            {
+                Check(roster.IgnoresMouseInteraction, "invisible roster blocks pointer");
+                Check(HostedBot.Create() && HostedBot.Create(), "expand roster");
+                Main.playerInventory = true;
+                return true;
+            });
+            await DelayFrames(5);
+            await OnMain(() =>
+            {
+                int last = roster.Children.Count()/5 - 1;
+                for (int i = 0; i < 7; i++) roster.ScrollWheel(new Terraria.UI.UIScrollWheelEvent(roster, roster.GetDimensions().Center(), -120));
+                ClickRow(last, 1);
+                Check(viewed.GetValue(null) is Player extra && !seen.Contains(extra), "scroll did not reach new bot");
+                ClickRow(last, 1);
+                return true;
+            });
+            Console.WriteLine("ROSTER_PASS bots=7 watch=1 pilot=1 drafts=1 settings=1 cycle=1 scroll=1");
+            return;
+        }
         if (Environment.GetEnvironmentVariable("TB_CONFIG_PANEL") == "1")
         {
             var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

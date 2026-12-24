@@ -27,7 +27,7 @@ public partial class NativeAgent
     internal static CodexAgent ChatContext(Player player) => _instance?.Session(player)?._codex;
 }
 
-public sealed class AgentPanel : ModSystem
+public sealed partial class AgentPanel : ModSystem
 {
     sealed record Bot(int Id, string Name, int Owner);
     sealed record Message(int Bot, bool Sent, string Text);
@@ -86,11 +86,14 @@ public sealed class AgentPanel : ModSystem
     public override void Load()
     {
         if (Main.dedServ) return;
+        nextCamera = KeybindLoader.RegisterKeybind(Mod, "NextBotCamera", "None");
         ui = new UserInterface();
         state = new PanelState();
         ui.SetState(state);
         On_ItemSlot.OverrideLeftClick += LinkInventoryItem;
     }
+
+    public override void Unload() => BotRosterIcons.Unload();
 
     bool LinkInventoryItem(On_ItemSlot.orig_OverrideLeftClick orig, Item[] inv, int context, int slot)
     {
@@ -363,6 +366,7 @@ public sealed class AgentPanel : ModSystem
 
         public override void OnInitialize()
         {
+            Append(roster);
             toggle = Button(this, "AI", -12, -78, 46, () => { if (!toggleMoved) Toggle(); }, new Color(40, 100, 91));
             toggle.HAlign = toggle.VAlign = 1;
             toggle.OnLeftMouseDown += (evt, _) =>
@@ -569,6 +573,12 @@ public sealed class AgentPanel : ModSystem
             if (!Main.mouseLeft || !Main.hasFocus) dragOffset = toggleOffset = resizeOffset = null;
             var bounds = GetInnerDimensions();
             var size = new Vector2(bounds.Width, bounds.Height);
+            float inset = !Multiplayer && HostedBot.InventoryVisible ? -240 : -12;
+            if (toggle.HAlign == 1 && toggleOffset == null && toggle.Left.Pixels != inset)
+            {
+                toggle.Left.Set(inset, 0);
+                toggle.Recalculate();
+            }
             if (dragOffset != null || resizeOffset != null || toggleOffset != null
                 || Open && window.ContainsPoint(mouse) && (!compact || CompactControlAt(mouse))
                 || toggle.ContainsPoint(mouse))
@@ -1294,6 +1304,7 @@ public sealed class AgentPanel : ModSystem
 
         public void ResetDrafts()
         {
+            roster.ClearRows();
             drafts.Clear();
             selected = -1;
             draftBot = null;
@@ -1398,6 +1409,7 @@ public sealed class AgentPanel : ModSystem
             var mouse = new Vector2(Main.mouseX, Main.mouseY);
             hoverText = null;
             UpdateGeometry(mouse);
+            roster.Layout(this, mouse);
             base.Update(time);
             if (apiCheck is { IsCompleted: true } checkedApi)
             {
@@ -1917,6 +1929,10 @@ public sealed class AgentPanel : ModSystem
         public override void LeftMouseDown(UIMouseEvent evt)
         {
             base.LeftMouseDown(evt);
+            FocusInput();
+        }
+        public void FocusInput()
+        {
             if (focused) return;
             if (Main.drawingPlayerChat) Main.ClosePlayerChat();
             Main.clrInput();
