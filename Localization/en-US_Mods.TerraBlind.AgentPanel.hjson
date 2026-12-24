@@ -1,5 +1,14 @@
 Roster: {
-	Head: Open panel
+	Head: Show actions
+	Collapse: Hide actions
+	More: More
+	Less: Less
+	Add: + Bot
+	AddHelp: Create or load a bot
+	AddBot: Add Bot
+	Leave: Leave
+	Teleport: Teleport
+	Send: Send
 	Watch: Watch this bot
 	ReturnView: Return to my view
 	Pilot: Take control

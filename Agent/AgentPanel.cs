@@ -289,7 +289,9 @@ public sealed partial class AgentPanel : ModSystem
         static readonly Color Accent = new(79, 168, 155);
         int fullWidth = 378, fullHeight = 466;
         int chatWidth = 320, chatHeight = 214;
-        bool compact, choseSize;
+        bool compact, choseSize, moreActions;
+        bool InventoryAdd => !Multiplayer && HostedBot.InventoryVisible && HostedBot.Count > 0 && !Open;
+        int SummaryTop => Multiplayer || moreActions ? 141 : 108;
         int PanelWidth => compact ? chatWidth : fullWidth;
         bool InputOnly => compact && chatHeight < 158;
         int PanelHeight => InputOnly ? 56 : compact ? chatHeight : fullHeight;
@@ -309,7 +311,7 @@ public sealed partial class AgentPanel : ModSystem
         UIText decisionBasis;
         HealthBar healthBar;
         UITextPanel<string> binding, toggle, view, remove, previous, next, pilot, add, teleport, opacityButton, pauseResume;
-        UITextPanel<string> apiCheckButton, journalButton, copyButton;
+        UITextPanel<string> apiCheckButton, journalButton, copyButton, moreButton;
         Task<string> apiCheck;
         CancellationTokenSource apiCheckCancellation;
         UIList chat;
@@ -367,7 +369,15 @@ public sealed partial class AgentPanel : ModSystem
         public override void OnInitialize()
         {
             Append(roster);
-            toggle = Button(this, "AI", -12, -78, 46, () => { if (!toggleMoved) Toggle(); }, new Color(40, 100, 91));
+            toggle = Button(this, "AI", -12, -78, 46, () =>
+            {
+                if (toggleMoved) return;
+                bool addBot = InventoryAdd;
+                Toggle();
+                if (!addBot) return;
+                ExpandForRoster();
+                ShowCharacters();
+            }, new Color(40, 100, 91));
             toggle.HAlign = toggle.VAlign = 1;
             toggle.OnLeftMouseDown += (evt, _) =>
             {
@@ -404,7 +414,7 @@ public sealed partial class AgentPanel : ModSystem
                 if (Multiplayer) Refresh();
                 else HostedBot.ToggleView(CurrentHosted);
             });
-            remove = Button(body, T("Leave", "离队"), 270, 53, 83, () =>
+            remove = Button(body, "", 270, 53, 83, () =>
             {
                 if (CurrentHosted is not { } player) return;
                 Dialog(T($"Save and dismiss {player.name}?", $"保存 {player.name} 并离队？"));
@@ -413,7 +423,7 @@ public sealed partial class AgentPanel : ModSystem
                 Button(removalConfirm, T("Cancel", "取消"), 158, 34, 150, CloseRemoval);
                 removalConfirm.Recalculate();
             }, new Color(91, 52, 67));
-            teleport = Button(body, T("Teleport", "传送"), 0, 86, 129, () =>
+            teleport = Button(body, "", 0, 86, 129, () =>
             {
                 if (!HostedBotMapLayer.TryTeleport(CurrentHosted))
                     notice = T("Teleport unavailable.", "当前无法传送。");
@@ -425,7 +435,13 @@ public sealed partial class AgentPanel : ModSystem
                 OpenSettings();
                 ShowJournal(false);
             });
-            add = Button(body, T("Add Bot", "添加 Bot"), 252, 86, 101, ShowCharacters);
+            add = Button(body, "", 252, 86, 101, ShowCharacters);
+            moreButton = Button(body, "", 0, 0, 83, () =>
+            {
+                CloseRemoval();
+                moreActions = !moreActions;
+                Reflow();
+            });
             taskText = SummaryLine(117);
             status = SummaryLine(138);
             status.IgnoresMouseInteraction = false;
@@ -452,7 +468,7 @@ public sealed partial class AgentPanel : ModSystem
             chatSurface.Append(chat); chatSurface.Append(chatScrollbar);
             draft = new DraftField(Send);
             Place(draft, 0, 390, 264, 31); body.Append(draft);
-            sendButton = Button(body, T("Send", "发送"), 272, 392, 81, Send, new Color(40, 100, 91));
+            sendButton = Button(body, "", 272, 392, 81, Send, new Color(40, 100, 91));
             removalConfirm = new UIPanel { BackgroundColor = new Color(21, 32, 56), BorderColor = Frame };
             Place(removalConfirm, 0, 93, 338, 105);
             removalTitle = new PanelText(.84f);
@@ -495,6 +511,7 @@ public sealed partial class AgentPanel : ModSystem
         void ToggleCompact()
         {
             CloseRemoval();
+            moreActions = false;
             var box = window.GetDimensions();
             var bounds = GetInnerDimensions();
             if (InputOnly) chatHeight = 214;
@@ -525,15 +542,19 @@ public sealed partial class AgentPanel : ModSystem
             if (compact) Place(contextText, w - 169, 5, 48, 18);
             else Place(contextText, 78, 51, w - 78, 18);
             int cell = (w - 18) / 4;
-            Place(pilot, 0, 72, cell, 27);
-            Place(view, cell + 6, 72, cell, 27);
-            Place(teleport, 2 * (cell + 6), 72, cell, 27);
-            Place(binding, 3 * (cell + 6), 72, cell, 27);
-            Place(settingsButton, 0, 105, cell, 27);
-            Place(journalButton, cell + 6, 105, cell, 27);
-            Place(add, 2 * (cell + 6), 105, cell, 27);
-            Place(remove, 3 * (cell + 6), 105, cell, 27);
-            Place(taskText, 2, 141, w - 4, 18);
+            int primary = Multiplayer ? 105 : 72;
+            Place(settingsButton, 0, primary, cell, 27);
+            Place(journalButton, cell + 6, primary, cell, 27);
+            Place(add, 2 * (cell + 6), primary, cell, 27);
+            Place(moreButton, 3 * (cell + 6), primary, cell, 27);
+            int secondary = Multiplayer ? 72 : 105;
+            if (!Multiplayer) cell = (w - 24) / 5;
+            Place(pilot, 0, secondary, cell, 27);
+            Place(view, cell + 6, secondary, cell, 27);
+            Place(teleport, 2 * (cell + 6), secondary, cell, 27);
+            Place(binding, 3 * (cell + 6), secondary, cell, 27);
+            Place(remove, 4 * (cell + 6), secondary, cell, 27);
+            Place(taskText, 2, SummaryTop, w - 4, 18);
             pauseResume.Left.Set(w - 89, 0);
             decisionText.Width.Set(w - 4, 0);
             decisionBasis.Width.Set(w - 5, 0);
@@ -573,6 +594,15 @@ public sealed partial class AgentPanel : ModSystem
             if (!Main.mouseLeft || !Main.hasFocus) dragOffset = toggleOffset = resizeOffset = null;
             var bounds = GetInnerDimensions();
             var size = new Vector2(bounds.Width, bounds.Height);
+            if (Open && !InputOnly && !Multiplayer && HostedBot.InventoryVisible)
+            {
+                if (toggle.Parent != null) toggle.Remove();
+            }
+            else if (toggle.Parent == null)
+            {
+                Append(toggle);
+                toggle.Recalculate();
+            }
             float inset = !Multiplayer && HostedBot.InventoryVisible ? -240 : -12;
             if (toggle.HAlign == 1 && toggleOffset == null && toggle.Left.Pixels != inset)
             {
@@ -581,7 +611,7 @@ public sealed partial class AgentPanel : ModSystem
             }
             if (dragOffset != null || resizeOffset != null || toggleOffset != null
                 || Open && window.ContainsPoint(mouse) && (!compact || CompactControlAt(mouse))
-                || toggle.ContainsPoint(mouse))
+                || toggle.Parent != null && toggle.ContainsPoint(mouse))
                 Main.LocalPlayer.mouseInterface = true;
             if (toggleOffset != null && Vector2.DistanceSquared(mouse, toggleStart.Value) > 9)
                 toggleMoved = true;
@@ -599,7 +629,7 @@ public sealed partial class AgentPanel : ModSystem
             }
             if (!Open)
             {
-                if (toggle.IsMouseHovering) Hint(L("ToggleHelp"));
+                if (toggle.IsMouseHovering) Hint(L(InventoryAdd ? "Roster.AddHelp" : "ToggleHelp"));
                 return;
             }
             if (grip.IsMouseHovering) Hint(compact ? T("Resize · drag up for input only", "调整大小 · 向上拖至仅留输入框") : L("Resize"));
@@ -1280,8 +1310,16 @@ public sealed partial class AgentPanel : ModSystem
         void Toggle()
         {
             if (Open) { Close(); return; }
+            if (!Multiplayer && CurrentHosted == null && compact)
+                compact = choseSize = false;
+            moreActions = false;
+            Reflow();
             settingsButton.SetText(L("Settings"));
             journalButton.SetText(L("Journal"));
+            add.SetText(L("Roster.AddBot"));
+            remove.SetText(L("Roster.Leave"));
+            teleport.SetText(L("Roster.Teleport"));
+            sendButton.SetText(L("Roster.Send"));
             Open = true; Append(window); Recalculate();
             if (!choseSize && (Multiplayer || CurrentHosted != null)) ToggleCompact();
             shownVersion = -1; refreshActivityAt = 0;
@@ -1430,6 +1468,7 @@ public sealed partial class AgentPanel : ModSystem
             }
             if (!Open)
             {
+                if (InventoryAdd) { SetToggle(L("Roster.Add")); return; }
                 string activity = Multiplayer ? "" : CompactStatus();
                 SetToggle((unread ? "AI •" : "AI") + activity);
                 return;
@@ -1462,7 +1501,7 @@ public sealed partial class AgentPanel : ModSystem
             binding.SetText(Multiplayer ? bot?.Owner == Main.myPlayer ? T("Unbind", "解绑") : T("Bind", "绑定")
                 : T("Stop", "停止"));
             view.SetText(Multiplayer ? T("Refresh", "刷新") : HostedBot.ViewedPlayer == hosted ? T("My View", "我的视角") : T("Camera", "看 Bot"));
-            pilot.SetText(HostedBot.IsPiloted(hosted) ? T("Watch", "只跟随") : T("Control", "切到 Bot"));
+            pilot.SetText(HostedBot.IsPiloted(hosted) ? T("Watch", "旁观") : T("Control", "接管"));
             bool multiple = Multiplayer || HostedBot.Players.Skip(1).Any();
             SetVisible(previous, multiple && !InputOnly);
             SetVisible(next, multiple && !InputOnly);
@@ -1472,12 +1511,15 @@ public sealed partial class AgentPanel : ModSystem
             SetVisible(status, !InputOnly);
             SetVisible(chatSurface, !InputOnly);
             SetVisible(contextText, !InputOnly && !Multiplayer);
-            SetVisible(binding, !compact && (Multiplayer || hosted != null));
-            SetVisible(view, !compact && (Multiplayer || hosted != null));
+            bool expanded = !compact && hosted != null && moreActions;
+            SetVisible(moreButton, !compact && hosted != null);
+            if (moreButton.Parent != null) moreButton.SetText(L(moreActions ? "Roster.Less" : "Roster.More"));
+            SetVisible(binding, !compact && Multiplayer || expanded);
+            SetVisible(view, !compact && Multiplayer || expanded);
             SetVisible(add, !compact && !Multiplayer);
-            SetVisible(teleport, !compact && hosted != null && !HostedBot.Piloting);
-            SetVisible(pilot, !compact && hosted != null);
-            SetVisible(remove, !compact && hosted != null);
+            SetVisible(teleport, expanded && !HostedBot.Piloting);
+            SetVisible(pilot, expanded);
+            SetVisible(remove, expanded);
             UpdateActivity(hosted, bot, time.TotalGameTime.TotalMilliseconds);
             if (compactButton.IsMouseHovering) Hint(L(compact ? "ExpandPanel" : "CompactPanel"));
             if (journalButton.IsMouseHovering) Hint(L("JournalHelp"));
@@ -1708,7 +1750,7 @@ public sealed partial class AgentPanel : ModSystem
             SetVisible(decisionBasis, hasBasis);
             SetVisible(inventoryText, hasInventory);
             if (InputOnly) return;
-            int y = compact ? 34 : 141 + (hasTask ? 21 : 0);
+            int y = compact ? 34 : SummaryTop + (hasTask ? 21 : 0);
             status.Top.Set(y, 0);
             status.Width.Set(PanelWidth - (hasPauseControl ? 123 : 29), 0);
             pauseResume.Top.Set(y - 1, 0);
@@ -1767,7 +1809,7 @@ public sealed partial class AgentPanel : ModSystem
         {
             if (compactLabel == label) return;
             compactLabel = label;
-            toggle.Width.Set(label.Length > 4 ? 145 : 46, 0);
+            toggle.Width.Set(InventoryAdd ? 73 : label.Length > 4 ? 145 : 46, 0);
             toggle.SetText(label);
             toggle.Recalculate();
         }

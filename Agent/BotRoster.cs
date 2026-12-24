@@ -60,26 +60,62 @@ public sealed partial class AgentPanel
             CloseRemoval();
             CloseSettings();
             selected = bot.whoAmI;
-            if (!Open)
-            {
-                Toggle();
-                windowPosition ??= new Vector2(roster.GetDimensions().X - PanelWidth - 8,
-                    GetDimensions().Height - PanelHeight - 110);
-            }
-            if (InputOnly) ToggleCompact();
-            if (action == Shortcut.Settings && compact) ToggleCompact();
+            if (!Open) Toggle();
+            ExpandForRoster(action == Shortcut.Settings);
             ShowDraft(Recipient(null, bot));
             if (action == Shortcut.Message) draft.FocusInput();
             else if (action == Shortcut.Settings) OpenSettings();
         }
 
+        void ExpandForRoster(bool full = true)
+        {
+            if (InputOnly) ToggleCompact();
+            if (full && compact) ToggleCompact();
+            windowPosition ??= new Vector2(roster.GetDimensions().X - PanelWidth - 8,
+                GetDimensions().Height - PanelHeight - 110);
+        }
+
         sealed class BotRoster : UIElement
         {
-            const int Step = 37, RowWidth = 186;
+            const int Step = 37, RowWidth = Step * 5;
             int offset, rowCount;
+            Player expanded;
+            int expandedRow;
+
+            void Collapse()
+            {
+                if (expanded == null) return;
+                expanded = null;
+                while (Elements.Count > rowCount) Elements[^1].Remove();
+            }
+
+            void ToggleRow(PanelState owner, Player bot, int row)
+            {
+                bool close = expanded == bot;
+                Collapse();
+                if (close) return;
+                expanded = bot;
+                expandedRow = row;
+                for (int i = 1; i <= 4; i++)
+                {
+                    var button = new RosterButton(owner, this, row, (Shortcut)i);
+                    Place(button, RowWidth - (i + 1) * Step, row * Step, 35, 35);
+                    Append(button);
+                }
+                Recalculate();
+            }
+
+            public override bool ContainsPoint(Vector2 point)
+            {
+                if (IgnoresMouseInteraction || !base.ContainsPoint(point)) return false;
+                foreach (var child in Elements)
+                    if (child.ContainsPoint(point)) return true;
+                return false;
+            }
 
             public void ClearRows()
             {
+                expanded = null;
                 RemoveAllChildren();
                 offset = rowCount = 0;
                 IgnoresMouseInteraction = true;
@@ -87,14 +123,16 @@ public sealed partial class AgentPanel
 
             public override void ScrollWheel(UIScrollWheelEvent evt)
             {
-                offset = Math.Clamp(offset - Math.Sign(evt.ScrollWheelValue), 0, Math.Max(0, HostedBot.Count - rowCount));
+                int next = Math.Clamp(offset - Math.Sign(evt.ScrollWheelValue), 0, Math.Max(0, HostedBot.Count - rowCount));
+                if (offset != next) Collapse();
+                offset = next;
                 base.ScrollWheel(evt);
             }
 
             public void Layout(PanelState owner, Vector2 mouse)
             {
                 IgnoresMouseInteraction = Main.netMode != NetmodeID.SinglePlayer || !HostedBot.InventoryVisible || HostedBot.Count == 0;
-                if (IgnoresMouseInteraction) return;
+                if (IgnoresMouseInteraction) { Collapse(); return; }
                 var size = owner.GetDimensions();
                 int mapHeight = Main.mapEnabled && Main.mapStyle == 1
                     ? Math.Min(256, (int)size.Height - Main.instance.RecommendedEquipmentAreaPushUp) : 0;
@@ -113,15 +151,17 @@ public sealed partial class AgentPanel
                 }
                 x = Math.Max(0, x);
                 offset = Math.Clamp(offset, 0, HostedBot.Count - rows);
+                if (expanded != null && (expandedRow >= rows || HostedBot.At(offset + expandedRow) != expanded))
+                    Collapse();
                 if (rowCount != rows)
                 {
+                    Collapse();
                     RemoveAllChildren();
                     rowCount = rows;
                     for (int row = 0; row < rows; row++)
-                    for (int column = 0; column < 5; column++)
                     {
-                        var button = new RosterButton(owner, this, row, (Shortcut)column);
-                        Place(button, RowWidth - 36 - column * 37, row * Step, 35, 35);
+                        var button = new RosterButton(owner, this, row, Shortcut.Head);
+                        Place(button, RowWidth - Step, row * Step, 35, 35);
                         Append(button);
                     }
                 }
@@ -130,7 +170,11 @@ public sealed partial class AgentPanel
                     Place(this, x, y, RowWidth, rows * Step);
                     Recalculate();
                 }
-                if (!ContainsPoint(mouse)) return;
+                if (!ContainsPoint(mouse))
+                {
+                    if (Main.mouseLeft && Main.mouseLeftRelease) Collapse();
+                    return;
+                }
                 Main.LocalPlayer.mouseInterface = true;
                 PlayerInput.LockVanillaMouseScroll("TerraBlind/BotRoster");
             }
@@ -139,17 +183,22 @@ public sealed partial class AgentPanel
             {
                 if (IgnoresMouseInteraction || !HostedBot.InventoryVisible) return;
                 base.Draw(batch);
-                if (rowCount >= HostedBot.Count) return;
                 var box = GetDimensions();
+                if (expanded != null)
+                    Utils.DrawBorderString(batch, FitLine(expanded.name, RowWidth - Step, .8f),
+                        new Vector2(box.X + RowWidth - Step - 4, box.Y + expandedRow * Step - 22), Color.White, .8f, 1);
+                if (rowCount >= HostedBot.Count) return;
                 float step = box.Height / HostedBot.Count;
-                batch.Draw(TextureAssets.MagicPixel.Value, new Rectangle((int)box.X - 6, (int)(box.Y + offset * step),
-                    3, (int)Math.Max(4, rowCount * step)), Accent);
+                batch.Draw(TextureAssets.MagicPixel.Value, new Rectangle((int)box.X + RowWidth + 1, (int)(box.Y + offset * step),
+                    2, (int)Math.Max(4, rowCount * step)), Accent);
             }
 
             sealed class RosterButton(PanelState owner, BotRoster list, int row, Shortcut action) : UIElement
             {
                 Player Target => row + list.offset < HostedBot.Count ? HostedBot.At(row + list.offset) : null;
                 Player pressed;
+                int number;
+                string label;
 
                 public override void LeftMouseDown(UIMouseEvent evt)
                 {
@@ -159,7 +208,11 @@ public sealed partial class AgentPanel
 
                 public override void LeftClick(UIMouseEvent evt)
                 {
-                    if (pressed != null && pressed == Target) owner.Activate(pressed, action);
+                    if (pressed != null && pressed == Target && HostedBot.InventoryVisible)
+                    {
+                        if (action == Shortcut.Head) list.ToggleRow(owner, pressed, row);
+                        else if (pressed == list.expanded) owner.Activate(pressed, action);
+                    }
                     base.LeftClick(evt);
                 }
 
@@ -175,12 +228,13 @@ public sealed partial class AgentPanel
                         Shortcut.Pilot => pilot,
                         Shortcut.Settings => owner.settingsPlayer == bot,
                         Shortcut.Message => owner.Open && owner.settingsPage == null && owner.SelectedBot == bot,
-                        _ => owner.SelectedBot == bot
+                        _ => list.expanded == bot
                     };
                     if (IsMouseHovering)
                     {
                         string key = action switch
                         {
+                            Shortcut.Head when active => "Collapse",
                             Shortcut.Watch when watching => "ReturnView",
                             Shortcut.Pilot when pilot => "ReturnControl",
                             _ => action.ToString()
@@ -192,7 +246,21 @@ public sealed partial class AgentPanel
                     Utils.DrawInvBG(batch, rect, IsMouseHovering ? Color.Lerp(color, Color.White, .28f) : color * .92f);
                     var center = rect.Center.ToVector2();
                     if (action == Shortcut.Head)
+                    {
                         Main.MapPlayerRenderer.DrawPlayerHead(Main.Camera, bot, center - new Vector2(3, 1), scale: .85f, borderColor: Color.Black);
+                        if (HostedBot.Count > 1)
+                        {
+                            if (number != list.offset + row + 1)
+                            {
+                                number = list.offset + row + 1;
+                                label = number.ToString();
+                            }
+                            Utils.DrawBorderString(batch, label, new Vector2(rect.Right, rect.Bottom - 14), Color.White, .65f, 1);
+                        }
+                        if (watching || pilot)
+                            batch.Draw(TextureAssets.MagicPixel.Value, new Rectangle(rect.Left + 1, rect.Top + 6, 3, rect.Height - 12),
+                                pilot ? Color.Gold : Color.Cyan);
+                    }
                     else BotRosterIcons.Draw(batch, (int)action - 1, center, active);
                 }
             }
