@@ -174,6 +174,11 @@ public sealed partial class AgentPanel : ModSystem
         if (string.IsNullOrWhiteSpace(text)) return;
         if ((sent || conversation) && !Multiplayer && HostedBot.GetPlayer(bot) is { } player)
             BotSettings.For(player).Remember(sent, text);
+        AppendMessage(bot, sent, text);
+    }
+
+    internal static void AppendMessage(int bot, bool sent, string text)
+    {
         messages.Add(new Message(bot, sent, text));
         if (messages.Count(message => message.Bot == bot) > 80)
             messages.RemoveAt(messages.FindIndex(message => message.Bot == bot));
@@ -974,7 +979,7 @@ public sealed partial class AgentPanel : ModSystem
                 string world = NativeAgent.WorldKey;
                 var entries = options.Recent.AsEnumerable().Reverse().Select(t =>
                     (t.Sent ? T("You", "你") : settingsPlayer.name) +
-                    (t.World == world ? "" : " · " + L(t.World == null ? "UnknownWorld" : "OtherWorld")) + "\n" + t.Text);
+                    (t.World == world ? "" : " · " + L(t.World == null ? "UnknownWorld" : "OtherWorld")) + "\n" + t.DisplayText);
                 SetPageText(options.Recent.Count == 0 ? L("Empty") : string.Join("\n\n", entries));
                 if (options.Recent.Count > 0)
                     Button(settingsPage, L("Forget"), 0, height + 76, w, () =>

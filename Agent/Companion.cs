@@ -218,14 +218,14 @@ public partial class NativeAgent
         respawnIntent = null;
         assessedDelivery = gift;
         var backend = DecisionBackend.For(bot);
-        var lastRequest = settings.Recent.LastOrDefault(t => t.Sent);
+        var lastRequest = settings.Requests.LastOrDefault();
         var request = new JsonObject
         {
             ["state"] = new JsonObject
             {
                 ["intent"] = hostedIntent, ["follow_before_death"] = previous,
                 ["delivery"] = gift == null ? null : DeliveryFacts(gift),
-                ["recent_player_messages"] = new JsonArray(settings.Recent.Where(t => t.Sent).TakeLast(6)
+                ["recent_player_messages"] = new JsonArray(settings.Requests.TakeLast(6)
                     .Select(t => (JsonNode)t.Text).ToArray()),
                 ["distance_tiles"] = Microsoft.Xna.Framework.Vector2.Distance(bot.Center, human.Center) / 16,
                 ["bot"] = AgentTools.LeaderVitals(bot), ["human"] = AgentTools.LeaderVitals(human),
@@ -245,7 +245,7 @@ public partial class NativeAgent
         {
             if (Main.LocalPlayer != bot || walkOnly || !AgentTools.Actions.PersistentlyFollowing
                 || AgentTools.Actions.PrimaryHandle != handle || !ReferenceEquals(gift, delivery)
-                || _instance.instructionDecisions.ContainsKey(bot) || !ReferenceEquals(lastRequest, settings.Recent.LastOrDefault(t => t.Sent))
+                || _instance.instructionDecisions.ContainsKey(bot) || !ReferenceEquals(lastRequest, settings.Requests.LastOrDefault())
                 || !HostedBot.CanAssistHuman(bot, human) || WithinReach(bot, human)) return new JsonObject();
             string choice = answer["answers"]?["travel"]?["choice"]?.ToString();
             if (choice == null) AgentPanel.Record(bot.whoAmI, false, InstructionText("Decision unavailable. I'll catch up on foot.", "即时决策不可用，我会走过来。"));
@@ -363,7 +363,7 @@ public partial class NativeAgent
             messages = pendingChat, activity = hostedIntent, hp = bot.statLife,
             humanTile = new { x = human?.X, y = human?.Y },
             botTile = new { x = (int)(bot.Center.X / 16), y = (int)(bot.Center.Y / 16) },
-            shared = SharedContext(settings), team = teamScene
+            shared = SharedContext(settings), team = teamScene, overheard_not_instructions = settings.Overheard
         }, AgentTools.ModelJson);
         pendingChat.Clear();
         var token = chatLifetime.Token;

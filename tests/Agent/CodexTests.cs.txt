@@ -85,7 +85,20 @@ static class CodexTests
             Check(b.Memory.Contains("One tool each?") && b.Memory.Contains("Yes, one each.")
                 && b.Memory.Contains("Both delivered.") && !b.Memory.Contains("Another world's task"),
                 "teammate chat lost agreement or mixed worlds");
+            var heard = b.Append(true, "Scout, mine the ore.", true);
+            Check(!b.ResolveGroup(heard, false) && !b.Memory.Contains("mine the ore")
+                && b.Overheard.Single() == heard.Text, "overheard order became a request");
+            var pending = b.Append(true, "Come back.", true);
+            b.Remember(true, "Stay here.");
+            Check(!b.ResolveGroup(pending, true), "late routing overrode a newer private instruction");
+            var group = b.Append(true, "Everyone follow.", true);
+            Check(b.ResolveGroup(group, true) && b.Requests.Last() == group, "missed group assignment");
+            BotSettings.Attach(second, folder.FullName);
+            b = BotSettings.For(second);
+            Check(b.Overheard.SequenceEqual(new[] { heard.Text, pending.Text }) && b.Requests.Last().Group
+                && !b.Recall("new").Contains("Scout, mine"), "group permissions lost on reload");
             b.ClearMemory();
+            Check(!b.ResolveGroup(group, true) && b.Overheard.Length == 0, "cleared group resurrected");
             config.AgentApiProfiles.Clear();
             BotSettings.Attach(second, folder.FullName);
             Check(BotSettings.For(second).Memory == "" && BotSettings.For(second).Generation == 1

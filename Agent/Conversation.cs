@@ -64,7 +64,13 @@ internal sealed class BotSettings
     public int Backend { get; set; } = -2;
     public string ProfileId { get; set; }
     public int Generation { get; set; }
-    public record Turn(bool Sent, string Text, string World = null);
+    public record Turn(bool Sent, string Text, string World = null)
+    {
+        public bool Group { get; init; }
+        public bool ObservedOnly { get; set; }
+        internal string DisplayText => !Group ? Text :
+            (Terraria.Localization.Language.ActiveCulture.Name == "zh-Hans" ? "[群聊] " : "[Group] ") + Text;
+    }
     public record Craft(string World, string Name, int Count);
     public List<Craft> Crafts { get; set; } = new();
     internal string CraftHistory => string.Join(", ", Crafts.Where(c => c.World == NativeAgent.WorldKey)
@@ -94,10 +100,13 @@ internal sealed class BotSettings
 
     internal bool UseCodex => Backend == -1 || Backend == -2 && Config.I.AgentUseCodex;
     internal string EffectivePersona => string.IsNullOrWhiteSpace(Persona) ? Config.I.AgentPersona : Persona;
+    internal IEnumerable<Turn> Requests => Recent.Where(t => t.Sent && !t.ObservedOnly);
+    internal string[] Overheard => Recent.Where(t => t.ObservedOnly && t.World == NativeAgent.WorldKey)
+        .TakeLast(4).Select(t => t.Text).ToArray();
     internal IEnumerable<Turn> SharedTurns()
     {
         string world = NativeAgent.WorldKey;
-        var here = Recent.Where(t => t.World == world).ToArray();
+        var here = Recent.Where(t => t.World == world && !t.ObservedOnly).ToArray();
         var selected = new SortedSet<int>();
         for (int i = here.Length - 1, requests = 0; i >= 0 && requests < 10; i--)
         {
@@ -166,7 +175,7 @@ internal sealed class BotSettings
         _ = settings.ProfileIndex;
         byPlayer.Remove(player);
         byPlayer.Add(player, settings);
-        AgentPanel.RestoreChat(player.whoAmI, settings.Recent.Select(t => (t.Sent, t.Text)));
+        AgentPanel.RestoreChat(player.whoAmI, settings.Recent.Select(t => (t.Sent, t.DisplayText)));
     }
 
     internal void Save()
@@ -212,16 +221,33 @@ internal sealed class BotSettings
     internal void Remember(bool sent, string text)
     {
         if (actor == null || string.IsNullOrWhiteSpace(text)) return;
-        Recent.Add(new Turn(sent, text.Length > 600 ? text[..600] : text, NativeAgent.WorldKey));
-        if (Recent.Count > 80) Recent.RemoveRange(0, Recent.Count - 80);
+        Append(sent, text, false);
         Persist();
+    }
+
+    internal Turn Append(bool sent, string text, bool group)
+    {
+        var turn = new Turn(sent, text.Length > 600 ? text[..600] : text, NativeAgent.WorldKey)
+            { Group = group, ObservedOnly = group };
+        Recent.Add(turn);
+        if (Recent.Count > 80) Recent.RemoveRange(0, Recent.Count - 80);
+        return turn;
+    }
+
+    internal bool ResolveGroup(Turn turn, bool addressed)
+    {
+        int index = Recent.FindLastIndex(t => ReferenceEquals(t, turn));
+        if (index < 0) return false;
+        turn.ObservedOnly = !addressed || Recent.Skip(index + 1).Any(t => t.Sent && !t.Group);
+        Persist();
+        return !turn.ObservedOnly;
     }
 
     internal string Recall(string goal)
     {
         if (actor == null || recalled) return "";
         recalled = true;
-        var turns = Recent.TakeLast(8).ToList();
+        var turns = Recent.Where(t => !t.ObservedOnly).TakeLast(8).ToList();
         string world = NativeAgent.WorldKey;
         if (turns.LastOrDefault() is { Sent: true } last && last.Text == goal && last.World == world) turns.RemoveAt(turns.Count - 1);
         var history = turns.Select(t => new { t.Sent, t.Text, source = t.World == null ? "unknown" : t.World == world ? "here" : "other_world" });

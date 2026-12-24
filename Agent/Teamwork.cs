@@ -90,7 +90,7 @@ public partial class NativeAgent
             hash.Add(item.type); hash.Add(item.stack); hash.Add(item.prefix);
         }
         var settings = BotSettings.For(bot);
-        var sender = settings.Recent.LastOrDefault(t => t.Sent);
+        var sender = settings.Requests.LastOrDefault();
         hash.Add(sender);
         hash.Add(lastWork);
         hash.Add(contribution);
@@ -182,7 +182,7 @@ public partial class NativeAgent
             var receipt = new JsonObject();
             if (Main.LocalPlayer != bot || !AgentTools.Actions.PersistentlyFollowing || AgentTools.Actions.PrimaryHandle != handle
                 || AgentTools.DefenseLeader(bot) != human || _instance.instructionDecisions.ContainsKey(bot)
-                || !ReferenceEquals(sender, settings.Recent.LastOrDefault(t => t.Sent)) || teamScene == null
+                || !ReferenceEquals(sender, settings.Requests.LastOrDefault()) || teamScene == null
                 || lastWorkTick > now || delivery != null || _answer != null || _pending != null) return receipt;
             var choice = result["answers"]?["cooperate"]?["choice"]?.ToString();
             if (choice == null)

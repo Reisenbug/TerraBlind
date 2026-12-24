@@ -29,21 +29,24 @@ namespace TerraBlind
 		}
 	}
 
-	public class AgentChat : ModSystem
+	public partial class AgentChat : ModSystem
 	{
 		public static readonly ConcurrentQueue<string> Instructions = new();
 		static readonly ConcurrentQueue<(string text, bool bot, Player sender)> _say = new();
 
 		public override void Load() => On_SayChatCommand.ProcessIncomingMessage += OnSay;
-		public override void Unload() => On_SayChatCommand.ProcessIncomingMessage -= OnSay;
+		public override void Unload()
+		{
+			On_SayChatCommand.ProcessIncomingMessage -= OnSay;
+			ClearGroups();
+		}
 
 		static void OnSay(On_SayChatCommand.orig_ProcessIncomingMessage orig, SayChatCommand self, string text, byte clientId)
 		{
 			orig(self, text, clientId);
 			if (Main.netMode != Terraria.ID.NetmodeID.SinglePlayer || Main.gameMenu || clientId != Main.myPlayer
-				|| !Config.I.AgentEnabled || string.IsNullOrWhiteSpace(text) || text.TrimStart().StartsWith('/')
-				|| AgentPanel.ChatRecipient is not { active: true } target) return;
-			SubmitLocal(text, target, echo: false);
+				|| !Config.I.AgentEnabled || string.IsNullOrWhiteSpace(text) || text.TrimStart().StartsWith('/')) return;
+			SubmitGroup(text);
 		}
 
 		// bot=true 是脚本硬编的进度播报,false 是 LLM 自己写的话。颜色分开,不然分不清哪句是"想"出来的
@@ -114,6 +117,7 @@ namespace TerraBlind
 
 		public override void PostUpdateEverything()
 		{
+			DeliverGroups();
 			while (_say.TryDequeue(out var t))
 			{
 				int sender = t.sender?.whoAmI ?? -1;
@@ -131,6 +135,7 @@ namespace TerraBlind
 
 		public override void OnWorldUnload()
 		{
+			ClearGroups();
 			while (_say.TryDequeue(out _)) { }
 			while (Instructions.TryDequeue(out _)) { }
 		}

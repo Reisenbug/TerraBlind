@@ -33,10 +33,16 @@ sealed class HostedInstructionDecisionFixture : HttpMessageHandler
     public TaskCompletionSource Planner { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public bool HoldPlanner { get; init; }
     public string TaskEffect { get; init; } = "keep";
+    public Func<JsonObject, JsonObject> GroupReply { get; init; }
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellation)
     {
         var payload = JsonNode.Parse(await request.Content.ReadAsStringAsync(cancellation));
+        if (GroupReply != null)
+        {
+            await Task.Delay(50, cancellation).ConfigureAwait(false);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(GroupReply(payload.AsObject()).ToJsonString()) };
+        }
         var questions = payload?["questions"];
         bool openAi = questions is JsonArray;
         if (!(openAi ? questions.AsArray().Any(q => q?["name"]?.ToString() == "reaction")
@@ -6215,6 +6221,104 @@ public sealed class ControlTrial : ModSystem
         capturePanel = null;
     }
 
+    async Task CheckGroupChat()
+    {
+        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+        var host = typeof(NativeAgent).GetField("_instance", flags).GetValue(null);
+        var http = typeof(NativeAgent).GetField("_http", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        var profile = typeof(HostedBot).Assembly.GetType("TerraBlind.BotSettings");
+        object Settings(Player p) => profile.GetMethod("For", flags).Invoke(null, new object[] { p });
+        IEnumerable<object> History(Player p) => ((System.Collections.IEnumerable)profile.GetProperty("Recent").GetValue(Settings(p))).Cast<object>();
+        const string secret = "private test 9082";
+        var requests = new ConcurrentQueue<string>();
+        var replies = new ConcurrentDictionary<string, string>();
+        var sent = new ConcurrentQueue<(Player bot, string text)>();
+        using var client = new HttpClient(new HostedInstructionDecisionFixture
+        {
+            GroupReply = payload =>
+            {
+                requests.Enqueue(payload.ToJsonString());
+                var answers = new JsonObject();
+                foreach (var (name, _) in payload["questions"].AsObject())
+                {
+                    if (!replies.TryRemove(name, out var choice)) throw new Exception("unexpected group question " + name);
+                    answers[name] = new JsonObject { ["type"] = "choice", ["choice"] = choice };
+                }
+                return new JsonObject { ["answers"] = answers };
+            }
+        });
+        var submit = typeof(NativeAgent).GetMethod("Submit", flags, null, new[] {typeof(Player),typeof(string)}, null);
+        using var capture = new MonoMod.RuntimeDetour.Hook(submit, (Action<Player,string>)((p,t) => sent.Enqueue((p,t))));
+        using var key = new MonoMod.RuntimeDetour.Hook(typeof(JevCombat).GetMethod("Key"), (Func<string>)(() => "local-fixture"));
+        var previous = http.GetValue(host);
+        try
+        {
+            var bots = await OnMain(() =>
+            {
+                http.SetValue(host, client);
+                Check(HostedBot.Create() && HostedBot.Create() && HostedBot.Create(), "create group");
+                var players = ((IEnumerable<Player>)typeof(HostedBot).GetProperty("Players", flags).GetValue(null)).ToArray();
+                foreach (var player in players)
+                {
+                    profile.GetProperty("Mode").SetValue(Settings(player), 0);
+                    profile.GetProperty("Decision").SetValue(Settings(player), 2);
+                    player.AddBuff(BuffID.Shine, 36000, quiet: true);
+                }
+                typeof(AgentChat).GetMethod("SubmitLocal", flags, null, new[] {typeof(string),typeof(Player),typeof(bool)}, null)
+                    .Invoke(null, new object[] {secret, players[0], false});
+                Check(sent.TryDequeue(out var direct) && direct == (players[0],secret) && sent.IsEmpty && requests.IsEmpty, "private route");
+                Check(players.All(p => History(p).Count(t => t.ToString().Contains(secret)) == (p == players[0] ? 1 : 0)), "private history leaked");
+                return players;
+            });
+            async Task Say(string message, string choice, params Player[] expected)
+            {
+                int count = requests.Count;
+                replies["recipient"] = choice;
+                if (choice == "subset") foreach (var p in bots) replies["include_" + p.whoAmI] = expected.Contains(p) ? "yes" : "no";
+                await OnMain(() =>
+                {
+                    var commands = Terraria.UI.Chat.ChatManager.Commands;
+                    commands.ProcessIncomingMessage(commands.CreateOutgoingMessage(message), Main.myPlayer);
+                    return true;
+                });
+                for (int i = 0; i < 60 && (!replies.IsEmpty || sent.Count < expected.Length); i++) await DelayFrames(1);
+                await DelayFrames(3);
+                await OnMain(() =>
+                {
+                    Check(requests.Count == count + (choice == "subset" ? 2 : 1) && replies.IsEmpty, "group request count " + choice);
+                    Check(!requests.Any(s => s.Contains(secret)), "private content in shared routing");
+                    Check(sent.Count == expected.Length && expected.All(p => sent.Any(s => s.bot == p)), "wrong recipients " + choice);
+                    sent.Clear();
+                    foreach (var p in bots)
+                    {
+                        var turn = History(p).Single(t => (string)t.GetType().GetProperty("Text").GetValue(t) == message);
+                        bool Flag(string name) => (bool)turn.GetType().GetProperty(name).GetValue(turn);
+                        Check(Flag("Sent") && Flag("Group") && Flag("ObservedOnly") == !expected.Contains(p), "group history " + choice);
+                    }
+                    return true;
+                });
+            }
+            await Say("It is getting dark.", "none");
+            await Say($"{bots[1].name}, come here.", "bot_" + bots[1].whoAmI, bots[1]);
+            await Say($"{bots[0].name} and {bots[2].name}, follow me.", "subset", bots[0], bots[2]);
+            await Say("大家跟我走。", "all", bots);
+            await OnMain(() =>
+            {
+                int count = requests.Count;
+                foreach (var p in bots) profile.GetProperty("Decision").SetValue(Settings(p), 1);
+                var commands = Terraria.UI.Chat.ChatManager.Commands;
+                string message = $"@{bots[2].name}，回来。";
+                commands.ProcessIncomingMessage(commands.CreateOutgoingMessage(message), Main.myPlayer);
+                Check(sent.TryDequeue(out var addressed) && addressed == (bots[2], message) && sent.IsEmpty, "offline named route");
+                commands.ProcessIncomingMessage(commands.CreateOutgoingMessage("@missing, come here"), Main.myPlayer);
+                Check(sent.IsEmpty && requests.Count == count, "missing addressee redirected or Decision ran while disabled");
+                return true;
+            });
+            Console.WriteLine("GROUP_CHAT_PASS private=1 none=1 named=1 subset=1 all=1 observers=1 offline=1");
+        }
+        finally { await OnMain(() => { http.SetValue(host, previous); return true; }); }
+    }
+
     async Task CheckHostedPanel()
     {
         if (Environment.GetEnvironmentVariable("TB_PVP_DAMAGE") == "1")
@@ -6366,6 +6470,11 @@ public sealed class ControlTrial : ModSystem
             return;
         }
         const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        if (Environment.GetEnvironmentVariable("TB_GROUP_CHAT") == "1")
+        {
+            await CheckGroupChat();
+            return;
+        }
         if (Environment.GetEnvironmentVariable("TB_SWARM_PROFILE") == "1")
         {
             const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
