@@ -9,7 +9,7 @@
 1. 在 [GitHub Releases](https://github.com/Reisenbug/TerraBlind/releases) 选择与你的 tModLoader 版本匹配的 `TerraBlind.tmod`。本页介绍新版 Bot 面板。公开的 [2.0 Alpha 1](https://github.com/Reisenbug/TerraBlind/releases/tag/v2.0.0-alpha.1) 使用游戏聊天框的 `/tb`。
 2. 在 tModLoader 主菜单打开 **创意工坊 → 管理模组 → 打开模组文件夹（Open Mods Folders）**。把文件放进保存目录下的 `Mods`，启用 TerraBlind，然后重新加载模组。如果同时打开了创意工坊目录，使用名称为 `Mods` 的那个目录。
 3. 在模组配置中选一种后端。本机 Codex 需要安装并登录 Codex CLI。使用 API 时关闭「使用 Codex 后端」，填写支持工具调用的 Key、Base URL 和模型。比如 DeepSeek 可填写 `https://api.deepseek.com` 和 `deepseek-flash`。战斗快速决策的服务另行配置，见[项目首页](../README.md#jev-如何参与战斗)。
-4. 进入新建的单人世界，点右下角 **AI**。点 **检查 Codex** 确认 CLI 能启动且已登录，或点 **测试 API** 用一次请求检查连接和工具调用。接着点 **创建 Bot（Add Bot）**，在 **Message…** 输入「跟我走，我停下时就在附近等我」，按 Enter 或点 **Send**。走几步再停下来观察。
+4. 进入单人世界，打开背包，点装备栏左侧的 **+** 创建或载入 Bot。点头像打开聊天面板。关掉背包后仍可聊天。需要测试连接时，点 **设置** → **检查连接**。在 **Message…** 输入「跟我走，我停下时就在附近等我」，按 Enter 或点 **Send**。走几步再停下来观察。
 
 ### 安装目录和升级
 
@@ -51,7 +51,7 @@
 1. Get `TerraBlind.tmod` for your tModLoader version from [GitHub Releases](https://github.com/Reisenbug/TerraBlind/releases). This guide covers the newer bot panel. The published [2.0 Alpha 1](https://github.com/Reisenbug/TerraBlind/releases/tag/v2.0.0-alpha.1) uses `/tb` in regular game chat.
 2. From the tModLoader main menu, choose **Workshop → Manage Mods → Open Mods Folders**. Put the file in the `Mods` folder in your save directory, enable TerraBlind, and reload mods. If the Workshop folder also opens, use the folder named `Mods`.
 3. Choose a backend in the mod config. Local Codex requires an installed and signed-in Codex CLI. For an API backend, turn off **Use Codex backend**, then enter the key, base URL and a model that supports tool calls. For example, use `https://api.deepseek.com` and `deepseek-flash` for DeepSeek. Fast combat decisions use a separate service described in the [project README](../README.md#jev-driven-combat).
-4. Enter a new single-player world and click **AI** at the bottom right. Click **Test Codex** to check the CLI and sign-in, or **Test API** to check the connection and tool calling with one request. Then select **Add Bot**. In **Message…**, type “Follow me, and stay nearby when I stop.” Press Enter or click **Send**, walk a short distance, then stop to see how the bot follows.
+4. Enter a single-player world, open your inventory, and click **+** to the left of the equipment slots to create or load a bot. Click its portrait to open chat. You can keep chatting with your inventory closed. To test the connection, choose **Settings** → **Check connection**. In **Message…**, type “Follow me, and stay nearby when I stop.” Press Enter or click **Send**, walk a short distance, then stop to see how the bot follows.
 
 ### Install paths and upgrades
 

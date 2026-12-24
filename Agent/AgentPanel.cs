@@ -371,14 +371,14 @@ public sealed partial class AgentPanel : ModSystem
             button.DrawPanel = false;
             button.BackgroundColor = fill ?? Slot;
             button.OnLeftClick += (_, _) => press();
-            parent.Append(button);
+            parent?.Append(button);
             return button;
         }
 
         public override void OnInitialize()
         {
             Append(roster);
-            toggle = Button(this, "AI", -12, -78, 46, () =>
+            toggle = Button(null, "AI", -12, -78, 46, () =>
             {
                 if (!toggleMoved) Toggle();
             }, ActiveSlot);
@@ -597,8 +597,9 @@ public sealed partial class AgentPanel : ModSystem
             if (!Main.mouseLeft || !Main.hasFocus) dragOffset = toggleOffset = resizeOffset = null;
             var bounds = GetInnerDimensions();
             var size = new Vector2(bounds.Width, bounds.Height);
-            if (!Multiplayer && HostedBot.InventoryVisible)
+            if (!Multiplayer || !Main.playerInventory)
             {
+                toggleOffset = null;
                 if (toggle.Parent != null) toggle.Remove();
             }
             else if (toggle.Parent == null)
@@ -614,7 +615,7 @@ public sealed partial class AgentPanel : ModSystem
                 Main.LocalPlayer.mouseInterface = true;
             if (toggleOffset != null && Vector2.DistanceSquared(mouse, toggleStart.Value) > 9)
                 toggleMoved = true;
-            if (toggleMoved && toggleOffset != null || toggle.HAlign == 0)
+            if (toggle.Parent != null && (toggleMoved && toggleOffset != null || toggle.HAlign == 0))
             {
                 var p = Vector2.Clamp(toggleOffset.HasValue ? mouse - toggleOffset.Value : toggle.GetDimensions().Position(),
                     Vector2.Zero, Vector2.Max(Vector2.Zero, size - new Vector2(toggle.Width.Pixels, 27)));
@@ -1571,9 +1572,7 @@ public sealed partial class AgentPanel : ModSystem
             }
             if (!Open)
             {
-                if (toggle.Parent == null) return;
-                string activity = Multiplayer ? "" : CompactStatus();
-                SetToggle((unread ? "AI •" : "AI") + activity);
+                if (toggle.Parent != null) SetToggle(unread ? "AI •" : "AI");
                 return;
             }
             unread = false; SetToggle("AI");
@@ -1906,26 +1905,8 @@ public sealed partial class AgentPanel : ModSystem
         {
             if (compactLabel == label) return;
             compactLabel = label;
-            toggle.Width.Set(label.Length > 4 ? 145 : 46, 0);
             toggle.SetText(label);
             toggle.Recalculate();
-        }
-
-        string CompactStatus()
-        {
-            var actor = CurrentHosted;
-            if ((actor ?? Main.LocalPlayer)?.dead == true) return T(" · Dead", " · 已死亡");
-            using var context = actor == NativeAgent.TaskActor ? null : new HostedAgentContext(actor);
-            if (Dodge.Enabled && Dodge.OwnsMovement && Dodge.AppliedDecisionDirection != null)
-                return T(" · Dodging", " · 走位");
-            return NativeAgent.Status switch
-            {
-                "running nav_to" => T(" · Traveling", " · 赶路"),
-                "running gather" or "running mine" => T(" · Gathering", " · 采集"),
-                "waiting for decision" or "waiting for model" => T(" · Planning", " · 在规划"),
-                "waiting for answer" => T(" · Your reply", " · 等你回复"),
-                _ => ""
-            };
         }
 
         internal static string PlayerStatus(string status) => status switch

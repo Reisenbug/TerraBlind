@@ -8848,13 +8848,15 @@ public sealed partial class BehaviorTrial : ModSystem
                 const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
                 var panel = ModContent.GetInstance<AgentPanel>();
                 var state = (Terraria.UI.UIState)typeof(AgentPanel).GetField("state", fields).GetValue(panel);
-                var toggle = (Terraria.UI.UIElement)state.GetType().GetField("toggle", fields).GetValue(state);
-                state.Recalculate();
-                var point = toggle.GetDimensions().ToRectangle().Center;
+                var roster = (Terraria.UI.UIElement)state.GetType().GetField("roster", fields).GetValue(state);
+                bool inventory = Main.playerInventory;
                 var input = (Terraria.GameInput.PlayerInput.MouseX, Terraria.GameInput.PlayerInput.MouseY, Terraria.GameInput.PlayerInput.MouseInfo);
                 var mouse = (Main.mouseX, Main.mouseY, Main.mouseLeft, Main.hasFocus);
                 try
                 {
+                    Main.playerInventory = true;
+                    panel.UpdateUI(new GameTime());
+                    var point = roster.Children.First().GetDimensions().ToRectangle().Center;
                     Terraria.GameInput.PlayerInput.MouseX = (int)(point.X * Main.UIScale);
                     Terraria.GameInput.PlayerInput.MouseY = (int)(point.Y * Main.UIScale);
                     Main.mouseX = Main.mouseY = -1000;
@@ -8875,6 +8877,7 @@ public sealed partial class BehaviorTrial : ModSystem
                 }
                 finally
                 {
+                    Main.playerInventory = inventory;
                     (Terraria.GameInput.PlayerInput.MouseX, Terraria.GameInput.PlayerInput.MouseY, Terraria.GameInput.PlayerInput.MouseInfo) = input;
                     (Main.mouseX, Main.mouseY, Main.mouseLeft, Main.hasFocus) = mouse;
                 }

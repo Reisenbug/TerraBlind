@@ -786,7 +786,9 @@ public sealed class ControlTrial : ModSystem
             var panel = ModContent.GetInstance<AgentPanel>();
             var state = typeof(AgentPanel).GetField("state", hidden).GetValue(panel);
             Terraria.UI.UIElement Element(string key) => (Terraria.UI.UIElement)state.GetType().GetField(key, hidden).GetValue(state);
-            ClickPanelPointer(panel, Element("toggle").GetDimensions().Center());
+            SelectHostedPortrait(0);
+            if (!(bool)state.GetType().GetField("compact", hidden).GetValue(state))
+                ClickPanelPointer(panel, Element("compactButton").GetDimensions().Center());
             var before = Element("window").GetDimensions().Position();
             Main.playerInventory = true;
             panel.UpdateUI(new GameTime(TimeSpan.FromSeconds(11), TimeSpan.FromMilliseconds(20)));
@@ -6763,8 +6765,9 @@ public sealed class ControlTrial : ModSystem
             await DelayFrames(4);
             await OnMain(() =>
             {
-                Press(Control("toggle"));
-                if ((bool)Get("compact")) Press(Control("compactButton"));
+                Check(Control("toggle").Parent == null && Control("window").Parent == null, "AI button visible outside inventory");
+                SelectHostedPortrait(0);
+                Check(Control("toggle").Parent == null && Control("window").Parent != null, "inventory close hid chat or restored AI button");
                 Check(roster.IgnoresMouseInteraction && Control("add").Parent != null, "missing panel add outside inventory");
                 capturePanel = "roster-panel";
                 return true;
@@ -6796,9 +6799,10 @@ public sealed class ControlTrial : ModSystem
                 int Talk(Player p) => (int)options.GetProperty("Talk").GetValue(options.GetMethod("For", host).Invoke(null, new object[]{ p }));
                 Check(created.All(p => Talk(p) == 0) && Talk(HostedBot.Player) == 1, "incorrect default chatter");
                 Check(Control("window").Parent == null && Control("removalConfirm").Parent == null, "swarm creation left a window open");
-                Press(Control("toggle"));
-                if ((bool)Get("compact")) Press(Control("compactButton"));
-                Press(Control("add"));
+                Check(Control("toggle").Parent == null, "AI button returned after swarm creation");
+                Main.playerInventory = true;
+                panel.UpdateUI(new GameTime());
+                Press(roster.Children.Single(child => child.GetType().Name == "AddButton"));
                 Press(Control("removalConfirm").Children.ElementAt(4));
                 Press(Control("removalConfirm").Children.TakeLast(4).First());
                 Check(created.All(p => p.active), "dismissed before confirmation");
@@ -6899,6 +6903,12 @@ public sealed class ControlTrial : ModSystem
             {
                 var panel = ModContent.GetInstance<AgentPanel>();
                 var state = (Terraria.UI.UIState)typeof(AgentPanel).GetField("state", fields).GetValue(panel);
+                if (button == "toggle")
+                {
+                    state.GetType().GetMethod("Toggle", fields).Invoke(state, null);
+                    panel.UpdateUI(new GameTime());
+                    return true;
+                }
                 var control = (Terraria.UI.UIElement)state.GetType().GetField(button, fields).GetValue(state);
                 var element = choice < 0 ? control : control.Children.ElementAt(choice);
                 var bounds = element.GetDimensions().ToRectangle();
