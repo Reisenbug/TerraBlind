@@ -273,6 +273,7 @@ public sealed class AgentConversation
     readonly HttpClient _http;
     readonly List<JsonObject> _history = new();
     (string Url, string Key, string Model) _backend;
+    bool _streamUnavailable;
     static readonly HashSet<string> Bulky = new() { "get_state", "terrain_map", "find_tiles", "wiki_page", "item_info", "combat_observe", "combat_start", "duel_player", "combat_update" };
 
     public AgentConversation(HttpClient http) => _http = http;
@@ -330,10 +331,14 @@ public sealed class AgentConversation
 
     public async Task RunAsync(string input, string baseUrl, string apiKey, string model,
         string system, JsonArray tools, Func<string, JsonObject, CancellationToken, Task<string>> execute,
-        Action<string> say, CancellationToken token)
+        Action<string> say, CancellationToken token, Action<string> preview = null)
     {
         var backend = (Url: baseUrl.TrimEnd('/'), Key: apiKey, Model: model);
-        if (_backend != backend) Reset();
+        if (_backend != backend)
+        {
+            Reset();
+            _streamUnavailable = false;
+        }
         _backend = backend;
         string url = ApiUrl(backend.Url);
         bool deepSeek = Uri.TryCreate(url, UriKind.Absolute, out var endpoint) && endpoint.Host == "api.deepseek.com";
@@ -350,7 +355,8 @@ public sealed class AgentConversation
                     ["model"] = model, ["messages"] = messages
                 };
                 if (tools.Count > 0) payload["tools"] = tools.DeepClone();
-                var message = await ReadTurn(url, apiKey, payload, token).ConfigureAwait(false);
+                var message = await ReadTurn(url, apiKey, payload, token, preview).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
                 var entry = new JsonObject { ["role"] = "assistant", ["content"] = message["content"]?.DeepClone() };
                 if (deepSeek && message["reasoning_content"] is JsonValue reasoning && reasoning.TryGetValue<string>(out _))
                     entry["reasoning_content"] = reasoning.DeepClone();
@@ -410,20 +416,32 @@ public sealed class AgentConversation
         }
     }
 
-    async Task<JsonObject> ReadTurn(string url, string key, JsonObject payload, CancellationToken token)
+    async Task<JsonObject> ReadTurn(string url, string key, JsonObject payload, CancellationToken token, Action<string> preview)
     {
+        if (preview != null && !_streamUnavailable) payload["stream"] = true;
         for (int attempt = 0; ; attempt++)
         {
             var delay = TimeSpan.FromSeconds(1 << attempt);
             try
             {
+                bool stream = payload.ContainsKey("stream");
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                timeout.CancelAfter(_http.Timeout);
                 using var request = CreateRequest(url, key, payload);
-                using var response = await Send(request, token).ConfigureAwait(false);
+                using var response = await Send(request, timeout.Token, stream).ConfigureAwait(false);
                 if (response.IsSuccessStatusCode)
                 {
-                    var root = JsonNode.Parse(await response.Content.ReadAsStringAsync(token).ConfigureAwait(false));
-                    if (root is JsonObject obj && obj["choices"] is JsonArray { Count: > 0 } choices
-                        && choices[0] is JsonObject choice && choice["message"] is JsonObject message
+                    JsonObject message;
+                    if (stream && string.Equals(response.Content.Headers.ContentType?.MediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase))
+                        message = await ReadStream(response.Content, preview, timeout.Token).ConfigureAwait(false);
+                    else
+                    {
+                        var root = JsonNode.Parse(await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false));
+                        message = root is JsonObject obj && obj["choices"] is JsonArray { Count: > 0 } choices
+                            && choices[0] is JsonObject choice ? choice["message"] as JsonObject : null;
+                        if (stream && message != null) _streamUnavailable = true;
+                    }
+                    if (message != null
                         && (message["content"] is JsonValue || message["tool_calls"] is JsonArray { Count: > 0 })
                         && (message["tool_calls"] is not JsonArray calls || calls.All(c =>
                             c is JsonObject call && call["id"] is JsonValue id && id.TryGetValue<string>(out var value)
@@ -432,21 +450,94 @@ public sealed class AgentConversation
                     throw new JsonException("Invalid assistant message or tool call.");
                 }
                 int status = (int)response.StatusCode;
+                if (stream && status is 400 or 415 or 422 or 501)
+                {
+                    _streamUnavailable = true;
+                    payload.Remove("stream");
+                    attempt--;
+                    continue;
+                }
                 if (attempt >= 2 || status is not (408 or 429 or 500 or 502 or 503 or 504)) throw ApiError(status);
                 var retry = response.Headers.RetryAfter;
                 if ((retry?.Delta ?? (retry?.Date - DateTimeOffset.UtcNow)) is TimeSpan wait && wait > delay)
                     delay = wait;
             }
+            catch (OperationCanceledException error) when (!token.IsCancellationRequested)
+            {
+                if (attempt >= 2) throw new TimeoutException("The Agent API timed out. Check your connection or provider status.", error);
+            }
             catch (Exception ex) when (attempt < 2 && !token.IsCancellationRequested &&
-                (ex is TimeoutException or JsonException or HttpRequestException || ex.InnerException is HttpRequestException)) { }
+                (ex is TimeoutException or JsonException or HttpRequestException or IOException || ex.InnerException is HttpRequestException)) { }
             token.ThrowIfCancellationRequested();
             await Task.Delay(delay, token).ConfigureAwait(false);
         }
     }
 
-    async Task<HttpResponseMessage> Send(HttpRequestMessage request, CancellationToken token)
+    static async Task<JsonObject> ReadStream(HttpContent body, Action<string> preview, CancellationToken token)
     {
-        try { return await _http.SendAsync(request, token).ConfigureAwait(false); }
+        using var reader = new StreamReader(await body.ReadAsStreamAsync(token).ConfigureAwait(false));
+        var content = new StringBuilder();
+        var reasoning = new StringBuilder();
+        var calls = new SortedDictionary<int, (StringBuilder Id, StringBuilder Name, StringBuilder Arguments)>();
+        string shown = "";
+        bool finished = false;
+        try
+        {
+            while (await reader.ReadLineAsync(token).ConfigureAwait(false) is string line)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
+                var data = line[5..].Trim();
+                if (data.Length == 0) continue;
+                if (data == "[DONE]") { finished = true; break; }
+                var chunk = JsonNode.Parse(data);
+                if (chunk?["error"] != null) throw new JsonException("Agent API stream returned an error.");
+                if (chunk?["choices"] is not JsonArray { Count: > 0 } choices || choices[0] is not JsonObject choice
+                    || (choice["index"]?.GetValue<int>() ?? 0) != 0) continue;
+                if (choice["finish_reason"] != null) finished = true;
+                if (choice["delta"] is not JsonObject delta) continue;
+                reasoning.Append(delta["reasoning_content"]?.GetValue<string>());
+                if (delta["tool_calls"] is JsonArray fragments)
+                    foreach (var fragment in fragments)
+                    {
+                        int index = fragment["index"]?.GetValue<int>() ?? 0;
+                        if (!calls.TryGetValue(index, out var call)) calls[index] = call = (new(), new(), new());
+                        call.Id.Append(fragment["id"]?.GetValue<string>());
+                        call.Name.Append(fragment["function"]?["name"]?.GetValue<string>());
+                        call.Arguments.Append(fragment["function"]?["arguments"]?.GetValue<string>());
+                    }
+                if (delta["content"]?.GetValue<string>() is not { Length: > 0 } text) continue;
+                content.Append(text);
+                if (calls.Count > 0) continue;
+                string visible = VisiblePreview(content.ToString());
+                if (shown != visible) preview(shown = visible);
+            }
+        }
+        finally
+        {
+            if (shown.Length > 0) preview("");
+        }
+        if (!finished) throw new JsonException("Incomplete Agent API stream.");
+        var message = new JsonObject { ["content"] = content.Length > 0 ? content.ToString() : null };
+        if (reasoning.Length > 0) message["reasoning_content"] = reasoning.ToString();
+        if (calls.Count > 0)
+        {
+            var tools = new JsonArray();
+            foreach (var call in calls.Values)
+                tools.Add(new JsonObject
+                {
+                    ["id"] = call.Id.ToString(), ["type"] = "function",
+                    ["function"] = new JsonObject { ["name"] = call.Name.ToString(), ["arguments"] = call.Arguments.ToString() }
+                });
+            message["tool_calls"] = tools;
+        }
+        return message;
+    }
+
+    async Task<HttpResponseMessage> Send(HttpRequestMessage request, CancellationToken token, bool stream = false)
+    {
+        var mode = stream ? HttpCompletionOption.ResponseHeadersRead : HttpCompletionOption.ResponseContentRead;
+        try { return await _http.SendAsync(request, mode, token).ConfigureAwait(false); }
         catch (OperationCanceledException error) when (!token.IsCancellationRequested)
         { throw new TimeoutException("The Agent API timed out. Check your connection or provider status.", error); }
         catch (HttpRequestException error)
@@ -474,15 +565,31 @@ public sealed class AgentConversation
         _ => "Check the selected API profile and provider status."
     }));
 
+    static readonly string[] ThinkingTags = { "<think>", "<thinking>", "</think>", "</thinking>" };
+
+    internal static string VisiblePreview(string text)
+    {
+        string visible = VisibleText(text);
+        int last = visible.LastIndexOf('<');
+        return last >= 0 && ThinkingTags.Any(tag => tag.StartsWith(visible[last..], StringComparison.OrdinalIgnoreCase))
+            ? visible[..last].TrimEnd() : visible;
+    }
+
     public static string VisibleText(string text)
     {
-        foreach (string tag in new[] { "</think>", "</thinking>" })
+        if (string.IsNullOrEmpty(text)) return "";
+        foreach (string tag in ThinkingTags)
         {
-            int end = text.LastIndexOf(tag, StringComparison.OrdinalIgnoreCase);
-            if (end >= 0) text = text[(end + tag.Length)..];
+            if (tag[1] != '/') continue;
+            int close = text.LastIndexOf(tag, StringComparison.OrdinalIgnoreCase);
+            if (close >= 0) text = text[(close + tag.Length)..];
         }
-        return System.Text.RegularExpressions.Regex.Replace(text, "<think(?:ing)?>.*?</think(?:ing)?>", "",
-            System.Text.RegularExpressions.RegexOptions.Singleline).Trim();
+        foreach (string tag in ThinkingTags)
+        {
+            int open = text.IndexOf(tag, StringComparison.OrdinalIgnoreCase);
+            if (open >= 0) text = text[..open];
+        }
+        return text.Trim();
     }
 
     static JsonObject ToolResult(string id, string result) => new()

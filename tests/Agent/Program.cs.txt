@@ -170,6 +170,7 @@ static class Tests
 
         handler.Error = false;
         await CheckApiSetupAndFailures();
+        await StreamingReplies();
         Check(AgentConversation.VisibleText("<think>hidden</think>你好") == "你好", "private thinking leaked into dialogue");
         for (int i = 0; i < 43; i++) handler.Responses.Enqueue(Reply(ToolCall("long" + i, "get_state", "{}")));
         handler.Responses.Enqueue("<html>temporary upstream failure</html>");
@@ -454,6 +455,77 @@ static class Tests
         Console.WriteLine("AGENT_API_SETUP_PASS model_calls=0");
     }
 
+    static async Task StreamingReplies()
+    {
+        var handler = new FakeHandler();
+        using var http = new HttpClient(handler);
+        var agent = new AgentConversation(http);
+        var spoken = new List<string>();
+        var drafts = new List<string>();
+        var actions = new List<string>();
+        Task<string> Execute(string name, JsonObject args, CancellationToken token)
+        {
+            actions.Add(args["question"]?.ToString() ?? name);
+            return Task.FromResult("ok");
+        }
+        handler.Responses.Enqueue("""
+            data: {"choices":[{"delta":{"reasoning_content":"secret","tool_calls":[{"index":1,"id":"b","function":{"name":"get_state","arguments":"{}"}},{"index":0,"id":"a","function":{"name":"as","arguments":"{\"question\":"}}]}}]}
+
+            data: {"choices":[{"delta":{"reasoning_content":" note","tool_calls":[{"index":0,"function":{"name":"k","arguments":"\"ready?\"}"}}]},"finish_reason":"tool_calls"}]}
+
+            data: [DONE]
+            """);
+        handler.Responses.Enqueue("""
+            data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"partial","function":{"name":"get_state","arguments":"{}"}}]}}]}
+            """);
+        handler.Responses.Enqueue("""
+            data: {"choices":[{"delta":{"content":"<Th"}}]}
+            data: {"choices":[{"delta":{"content":"InKing>secret"}}]}
+            data: {"choices":[{"delta":{"content":"</thinking>来"}}]}
+            data: {"choices":[{"delta":{"content":"了！"},"finish_reason":"stop"}]}
+            data: {"choices":[],"usage":{"total_tokens":64}}
+            data: [DONE]
+            """);
+        await agent.RunAsync("出发", "https://api.deepseek.com", "test-key", "model", "system", Tools,
+            Execute, spoken.Add, default, drafts.Add);
+        Check(handler.Requests.Count == 3 && JsonNode.DeepEquals(handler.Requests[1], handler.Requests[2])
+            && handler.Requests.All(r => r["stream"]?.GetValue<bool>() == true)
+            && actions.SequenceEqual(new[] { "ready?", "get_state" })
+            && handler.Requests.Last()["messages"].AsArray().Any(m => m["reasoning_content"]?.ToString() == "secret note")
+            && drafts.SequenceEqual(new[] { "来", "来了！", "" }) && spoken.SequenceEqual(new[] { "来了！" }),
+            "streamed text, private reasoning or interleaved tool deltas were delivered incorrectly");
+
+        using var cancel = new CancellationTokenSource();
+        handler.Responses.Enqueue("""
+            data: {"choices":[{"delta":{"content":"partial"}}]}
+            data: {"choices":[{"delta":{"content":" final"},"finish_reason":"stop"}]}
+            data: [DONE]
+            """);
+        try
+        {
+            await agent.RunAsync("继续", "https://api.deepseek.com", "test-key", "model", "system", Tools,
+                Execute, spoken.Add, cancel.Token, text => { drafts.Add(text); cancel.Cancel(); });
+            throw new Exception("cancelled stream completed");
+        }
+        catch (OperationCanceledException) { }
+        Check(drafts.TakeLast(2).SequenceEqual(new[] { "partial", "" }) && spoken.Count == 1 && handler.Requests.Count == 4,
+            $"cancelled stream drafts=[{string.Join("|", drafts)}] spoken={spoken.Count} requests={handler.Requests.Count}");
+
+        foreach (bool reject in new[] { false, true })
+        {
+            handler.RejectStream = reject;
+            handler.Requests.Clear();
+            handler.Responses.Enqueue(Reply(ToolCall("c", "get_state", "{}")));
+            handler.Responses.Enqueue(Reply());
+            await agent.RunAsync("查看", "http://localhost/v1", "test-key", "model" + reject, "system", Tools,
+                Execute, spoken.Add, default, drafts.Add);
+            Check(handler.Requests.Count == (reject ? 3 : 2) && handler.Requests.First()["stream"]?.GetValue<bool>() == true
+                && handler.Requests.Skip(1).All(r => r["stream"] == null), "stream fallback repeated a request");
+        }
+        Check(actions.Count == 4 && spoken.Count == 3 && drafts.Count == 5, "fallback duplicated a tool or reply");
+        Console.WriteLine("PASS: API streaming, private reasoning, tool fragments, cancellation and JSON fallback");
+    }
+
     static async Task DeepSeekToolRounds()
     {
         var handler = new FakeHandler();
@@ -502,6 +574,7 @@ static class Tests
         public readonly List<JsonObject> Requests = new();
         public readonly List<string> Urls = new();
         public bool Error;
+        public bool RejectStream;
         public HttpStatusCode ErrorStatus = HttpStatusCode.Unauthorized;
         public Exception Failure;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
@@ -510,8 +583,10 @@ static class Tests
             Check(request.Headers.Authorization?.Parameter == "test-key", "authorization missing");
             Requests.Add(JsonNode.Parse(await request.Content.ReadAsStringAsync(token)).AsObject());
             Urls.Add(request.RequestUri.ToString());
+            if (RejectStream && Requests.Last()["stream"] != null) return new HttpResponseMessage(HttpStatusCode.BadRequest);
+            string body = Error ? "test-key invalid" : Responses.Dequeue();
             return new HttpResponseMessage(Error ? ErrorStatus : HttpStatusCode.OK)
-            { Content = new StringContent(Error ? "test-key invalid" : Responses.Dequeue(), Encoding.UTF8, "application/json") };
+            { Content = new StringContent(body, Encoding.UTF8, body.StartsWith("data:") ? "text/event-stream" : "application/json") };
         }
     }
 }
