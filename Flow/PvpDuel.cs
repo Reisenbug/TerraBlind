@@ -192,7 +192,7 @@ public static partial class PvpDuel
         choose = decide ?? ((scene, token) => PvpTactics.Choose(Http, backend, scene, token));
         lifetime = new CancellationTokenSource(); waitingForRespawn = false; Target = target; Outcome = "running";
         BeginSession(target);
-        DiagLog.Write($"[pvp] start target={target} preferred_slot={preferredSlot} seconds={frames / 60} until_stopped={UntilStopped} strategy={strategy}");
+        DiagLog.Write($"[pvp] start target={target} preferred_slot={preferredSlot} seconds={frames / 60} until_stopped={UntilStopped} provider={(decide == null ? backend.Provider : "custom")} strategy={strategy}");
         return true;
     }
 

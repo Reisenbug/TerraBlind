@@ -1077,11 +1077,9 @@ static class PvpTests
 
     public static async Task Smoke()
     {
-        string configPath = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            "Library/Application Support/Terraria/tModLoader/ModConfigs/TerraBlind_Config.json");
-        var config = JsonNode.Parse(await System.IO.File.ReadAllTextAsync(configPath));
-        string key = config["TypeSafeKey"]?.GetValue<string>();
-        Check(!string.IsNullOrWhiteSpace(key), "No configured TypeSafe key for live smoke");
+        BotSettings.For(Game.LocalPlayer).Decision = 3;
+        var backend = DecisionBackend.For(Game.LocalPlayer);
+        Check(backend.UsesOpenAi && !string.IsNullOrWhiteSpace(backend.Key), "OpenAI Decisions is required for PvP smoke");
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
         for (int i = 0; i < 3; i++)
         {
@@ -1103,10 +1101,10 @@ static class PvpTests
                 ["nearby_projectiles"] = new JsonArray()
             };
             var clock = System.Diagnostics.Stopwatch.StartNew();
-            var choice = await PvpTactics.Choose(http, key, scene, default);
+            var choice = await PvpTactics.Choose(http, backend, scene, default);
             Check(scene["movement_options"].AsObject().ContainsKey(choice.Move), "invalid live decision");
             if (i != 1) Check(choice.WeaponMode == "ranged", "Live Jev kept out-of-reach melee despite an attackable ranged weapon");
-            Console.WriteLine($"PVP_SMOKE scene={i} choice={choice.Move} mode={choice.WeaponMode} ms={clock.ElapsedMilliseconds} mock_world=true");
+            Console.WriteLine($"PVP_SMOKE scene={i} provider={backend.Provider} choice={choice.Move} mode={choice.WeaponMode} ms={clock.ElapsedMilliseconds} mock_world=true");
         }
         Console.WriteLine("PVP_SMOKE_COMPLETE checks=3 mock_world=true");
     }

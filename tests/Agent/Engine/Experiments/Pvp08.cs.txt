@@ -162,12 +162,6 @@ public sealed class Trial : ModSystem
     {
         Main.autoSave = Main.autoPause = Config.I.AgentFreezeWhileThinking = Config.I.AiClient = false;
         Config.I.AgentEnabled = !HookProbe;
-        if (!HookProbe)
-        {
-            string cfg = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                "Library/Application Support/Terraria/tModLoader/ModConfigs/TerraBlind_Config.json");
-            Config.I.TypeSafeKey = JsonNode.Parse(File.ReadAllText(cfg))["TypeSafeKey"].ToString();
-        }
         Lighting.Mode = Terraria.Graphics.Light.LightMode.Retro;
         Main.FrameSkipMode = Terraria.Enums.FrameSkipMode.On;
         if (Film != null)
@@ -187,7 +181,7 @@ public sealed class Trial : ModSystem
         var data = settings.GetMethod("For", Flags).Invoke(null, new object[] { Bot });
         settings.GetProperty("Mode").SetValue(data, 0);
         settings.GetProperty("Talk").SetValue(data, ChatStart ? 1 : 0);
-        settings.GetProperty("Decision").SetValue(data, 2);
+        settings.GetProperty("Decision").SetValue(data, 3);
         settings.GetProperty("CustomName").SetValue(data, "Myon");
         Bot.name = "Myon";
         Bot.hairColor = Color.LightSkyBlue;
