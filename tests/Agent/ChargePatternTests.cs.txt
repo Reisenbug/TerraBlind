@@ -1,0 +1,99 @@
+// Console test. Compile with Jev/Fight/ChargePattern.cs and FNA.
+// Optional replay arguments: <lead ticks> <comma-separated launch states> <DUEL log> ...
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using Microsoft.Xna.Framework;
+using TerraBlind;
+
+CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+var pattern = new ChargePattern();
+ulong tick = 0;
+int target = 42;
+var aim = new Vector2(3, 4);
+
+void Check(bool ok, string label)
+{
+    if (!ok) throw new Exception($"tick {tick}: {label}");
+}
+
+void Step(float phase, Vector2 velocity = default) =>
+    pattern.Observe(target, ++tick, phase, aim * 100, velocity);
+
+void Cycle(bool accelerate = false)
+{
+    for (int i = 0; i < 23; i++) Step(17);
+    for (int i = 0; i < 9; i++) Step(53, aim * (accelerate ? 2 + i : 2));
+}
+
+Cycle(true);
+Cycle(true);
+Cycle();
+Step(17);
+Check(pattern.InTicks == 0, "accelerating feints cannot count as steady launches");
+for (int i = 1; i < 23; i++) Step(17);
+for (int i = 0; i < 9; i++) Step(53, aim * 2);
+Step(17);
+Check(pattern.InTicks == 23 && pattern.Speed == 10, "two consistent launches establish timing and speed");
+pattern.Observe(target, tick, 99, aim, Vector2.Zero);
+Step(17);
+Check(pattern.InTicks == 22, "duplicate tick must not change the countdown");
+Check(pattern.VelocityAtLock(Vector2.Zero, -aim) == -aim * 2, "aim uses position at lock");
+
+for (int miss = 1; miss <= 2; miss++)
+{
+    for (int i = 0; i < 32; i++) Step(17);
+    Step(71);
+    Step(17);
+    Check(pattern.InTicks == (miss == 1 ? 23 : 0), $"confidence after {miss} missed launches");
+}
+foreach (bool gap in new[] { false, true })
+{
+    Step(71);
+    Cycle();
+    Cycle();
+    Step(17);
+    Check(pattern.InTicks == 23, "relearn after reset");
+    if (gap) tick++;
+    else target++;
+    Step(17);
+    Check(pattern.InTicks == 0, gap ? "lost observation" : "new target");
+}
+Console.WriteLine("Charge pattern checks passed");
+
+if (args.Length == 0) return;
+if (args.Length < 3 || !int.TryParse(args[0], out int lead) || lead < 1)
+    throw new ArgumentException("Expected positive lead ticks, launch states, and DUEL log paths");
+var states = args[1].Split(',').Select(float.Parse).ToHashSet();
+Vector2 Read(string pair)
+{
+    var xy = pair.Split(',');
+    return new Vector2(float.Parse(xy[0]), float.Parse(xy[1]));
+}
+foreach (string path in args.Skip(2))
+{
+    pattern = new ChargePattern();
+    var predictions = new HashSet<int>();
+    var actual = new HashSet<int>();
+    int last = -1;
+    float previous = float.NaN;
+    foreach (string line in File.ReadLines(path))
+    {
+        if (!line.StartsWith("DUEL ", StringComparison.Ordinal)) continue;
+        var row = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        int frame = int.Parse(row[1]);
+        if (frame <= last) throw new InvalidDataException($"Unordered frame {frame}");
+        float phase = float.Parse(row[9]);
+        if (last >= 0 && previous != phase && states.Contains(phase)) actual.Add(frame);
+        pattern.Observe(target, (ulong)frame, phase, Read(row[12]) - Read(row[2]), Read(row[3]));
+        if (pattern.InTicks == lead) predictions.Add(frame + lead);
+        previous = phase;
+        last = frame;
+    }
+    if (last < 0) throw new InvalidDataException($"No DUEL samples in {path}");
+    predictions.RemoveWhere(frame => frame > last);
+    Console.WriteLine($"{Path.GetFileName(path)} lead={lead} correct={predictions.Count(actual.Contains)} " +
+        $"false=[{string.Join(",", predictions.Except(actual))}] missed=[{string.Join(",", actual.Except(predictions))}]");
+}
