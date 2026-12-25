@@ -183,9 +183,9 @@ public static class PvpTactics
             {
                 ["type"] = "choice", ["criteria"] = planCriteria,
                 ["instructions"] = "Select a short-term Terraria PvP plan. Follow strategy and directive.instructions; player constraints take precedence. Use directive.instructions.loadout as the Agent's equipment-specific tactics when current weapon, terrain and movement facts support them. " +
-                    (placements == null ? "" : "A tile-colliding shot is heading into your hitbox. Compare placement_options with evasion. Solid cover can stop repeated fire while you cannot return fire. ") +
+                    (placements == null ? "" : "An incoming shot crosses your hitbox. If you cannot shoot back and risk repeated hits, favor a placement plan to block the firing lane before advancing. Prefer evasion if it gets you clear sooner. ") +
                     (state["one_way_wall"] == null ? "" : "Check one_way_wall evidence. The opponent may shoot through a wall that stops your shots. Its exposed face is dangerous, not safe cover. ") +
-                    (state["firing_angle"] == null ? "" : $"No shot. Regain a firing angle. Approach offset in tiles: right {state["firing_angle"]["dx_tiles"]}, down {state["firing_angle"]["dy_tiles"]}. Favor sustained positive progress around obstacles while dodging. Avoid repeating blocked moves. Compare bypassing with any offered terrain action. ") +
+                    (state["firing_angle"] == null ? "" : $"No shot. Regain a firing angle when safe. Approach offset in tiles: right {state["firing_angle"]["dx_tiles"]}, down {state["firing_angle"]["dy_tiles"]}. Avoid repeating blocked moves. Compare bypassing with any offered terrain action. ") +
                     (state["range_trades"] == null ? "" : "In range_trades, positive net_hp_s favors you. Compare predicted distances in movement_options. Favor progress toward profitable spacing while firing and dodging. Weigh confidence, weapon changes, incoming damage and escape room. If losing with little evidence, test a safer new distance. ") +
                     "Keep firing while moving. Vary direction and elevation to evade. Look for a grapple burst to close under an opponent committed to a ranged attack if your swing has the advantage. Break away if they can strike up at you. Opponents have no contact damage. Check verified walk probes for openings. A blocked sightline may still allow incoming hits. If taking damage behind cover, change angle or elevation. Consider through_tiles shots and offered cover against direct fire. Compare flight time, incoming projectiles and health. Aim is recalculated at execution."
             } }
@@ -202,7 +202,7 @@ public static class PvpTactics
         if (selected == null || !plans.ContainsKey(selected)) throw new InvalidOperationException("Jev 未返回有效联合方案。");
         var decision = chosen[int.Parse(selected.AsSpan(1))];
         string action = decision.Breach ? "mine" : decision.Cover ? "place" : decision.Placement ?? decision.Move;
-        DiagLog.Write($"[pvp-plan] selected={selected} action={action} tick={scene["captured_tick"]} candidates={chosen.Count}/{candidates.Count} confidence={result?["answers"]?["plan"]?["confidence"]}");
+        DiagLog.Write($"[pvp-plan] selected={selected} action={action} tick={scene["captured_tick"]} candidates={chosen.Count}/{candidates.Count} shields={placements?.Count ?? 0} confidence={result?["answers"]?["plan"]?["confidence"]}");
         if (decision.Cover || decision.Breach || decision.Placement != null || technique == null) return decision;
         var input = result?["answers"]?["technique"]?["choice"]?.GetValue<string>();
         return decision with { Technique = input != null && technique["criteria"]?[input] != null ? input : "hold" };

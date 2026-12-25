@@ -875,13 +875,13 @@ public static partial class PvpDuel
             if (state.offeredBreach is CoverCell breach)
                 scene["breach_option"] = new JsonObject { ["x"] = breach.X, ["y"] = breach.Y, ["tile"] = breach.Tile,
                     ["pick"] = self.inventory[breach.Slot].Name, ["estimated_frames"] = DigTable.CostFrames(breach.X, breach.Y) };
-            offeredCover = state.Skills.WeaponPending ? null : FindCover(self, target, weapons);
+            OfferPlacements(self, target, scene);
+            offeredCover = state.Skills.WeaponPending || state.placements.Count > 0 ? null : FindCover(self, target, weapons);
             if (offeredCover is CoverCell cover)
                 scene["cover_option"] = new JsonObject { ["x"] = cover.X, ["y"] = cover.Y,
                     ["item"] = self.inventory[cover.Slot].Name,
                     ["foundation"] = cover.Foundation, ["under_fire"] = Main.GameUpdateCount < history.PressureUntil,
                     ["fact"] = "Intersects the line between player centers. Actual shots can pass above or through. A three-tile retreat is open." };
-            OfferPlacements(self, target, scene);
             lastHp = self.statLife; lastTargetHp = target.statLife;
             lastPosition = requestSelf = self.Center; requestTarget = target.Center;
             requestRevision = Directive.Revision;
