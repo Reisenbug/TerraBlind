@@ -385,14 +385,22 @@ public sealed class ActorTrace : ModPlayer
             .CreateDelegate<Func<Player, Port.DodgeIntent, Port.CombatSnapshot, bool, Port.ActionResult>>(movement);
     }
 
+    public override bool PreItemCheck()
+    {
+        if (Trial.Recording && Trial.HoldingCover && Player == Trial.Bot && Player == Main.LocalPlayer)
+        {
+            FireFromCover(Trial.Human);
+            if (Player.controlUseItem)
+            {
+                Player.releaseUseItem = true;
+                Console.WriteLine($"GUARD {Main.GameUpdateCount} aim={Main.MouseWorld} delay={Player.delayUseItem}");
+            }
+        }
+        return true;
+    }
+
     public override void SetControls()
     {
-        if (Trial.Recording && Trial.HoldingCover && Player == Trial.Bot)
-        {
-            Player.controlLeft = Player.controlRight = Player.controlUp = Player.controlDown = false;
-            Player.controlJump = Player.controlHook = false;
-            FireFromCover(Trial.Human);
-        }
         if (Trial.Recording && Player == Trial.Human)
         {
             if (Trial.HookProbe)
