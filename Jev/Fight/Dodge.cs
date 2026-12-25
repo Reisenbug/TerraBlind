@@ -1162,18 +1162,56 @@ namespace TerraBlind
 			bool followLanding = false)
 			=> SimulateDodge(player, action, horizon, threats, trajectory, followLanding, out _);
 
+		static void StepSlime(ref PhysicsSimulator.State state, Player player, int type, int height, int direction, int vertical)
+		{
+			var data = Mount.mounts[type];
+			float target = direction * data.runSpeed;
+			float accel = direction == 0 || direction * state.Vx > data.runSpeed ? player.runSlowdown * .5f : data.acceleration;
+			state.Vx += Math.Clamp(target - state.Vx, -accel, accel);
+			float gravity = Port.GameMovement.AirGravity(state.Py);
+			if (vertical < 0 && state.JumpFramesLeft > 0)
+			{
+				state.Vy = -data.jumpSpeed;
+				state.JumpFramesLeft--;
+			}
+			if (vertical < 0 && player.slowFall) gravity *= .1f;
+			state.Vy = Math.Min(player.maxFallSpeed, state.Vy + gravity);
+			var at = new Vector2(state.Px, state.Py);
+			var v = Collision.TileCollision(at, new Vector2(state.Vx, state.Vy), player.width, height);
+			at += v;
+			// Slime mounts run the vertical collision pass twice, but only accelerate once.
+			if (v.Y != 0)
+			{
+				v.Y = Collision.TileCollision(at, new Vector2(0, v.Y), player.width, height).Y;
+				at.Y += v.Y;
+			}
+			state.Px = at.X;
+			state.Py = at.Y;
+			state.Vx = v.X;
+			state.Vy = v.Y;
+			state.Grounded = v.Y == 0;
+		}
+
 		static (bool Known, (string Liquid, int Ticks)? Entry, int? ContactTick) SimulateDodge(
 			Player player, DodgeAction action, int horizon, List<Port.CombatEntity> threats, Vector2[] trajectory,
 			bool followLanding, out float clearance)
 		{
 			clearance = float.MaxValue;
 			var (direction, vertical) = Vec(action.Direction);
+			int mount = Port.GameMovement.EquippedVerticalMount(player);
+			bool ride = action.Vertical == Size.Large && vertical != 0;
+			if (player.mount.Active && (mount == MountID.None || player.mount.Type != mount)) return default;
+			if (ride && (mount == MountID.None || player.wet || BotState.Skills.Travel.Ticks > 0
+				|| vertical < 0 && !player.mount.Active && (player.velocity.Y > -4f || !player.mount.CanMount(mount, player))
+				|| vertical > 0 && AgentTools.Control.HasSpatial(ControlBehavior.Dodge) && !Port.GameMovement.CanMountDive(player))) return default;
+			int height = PhysicsSimulator.PlayerH + (ride ? Mount.GetHeightBoost(mount) : 0);
+			var size = new Vector2(player.width, height);
 			bool startJump = vertical < 0 && player.velocity.Y == 0f && player.releaseJump;
 			bool continueJump = player.velocity.Y < 0f && player.jump > 0 && (vertical < 0 || !player.slowFall);
-			if (action.Horizontal is not (Size.None or Size.Small) || action.Vertical is not (Size.None or Size.Small)
+			if (action.Horizontal is not (Size.None or Size.Small) || action.Vertical == Size.Medium
 				|| player.ignoreWater || player.gravDir != 1f
-				|| player.mount.Active || player.grapCount != 0
-				|| player.width != PhysicsSimulator.PlayerW || player.height != PhysicsSimulator.PlayerH) return default;
+				|| player.grapCount != 0 || player.width != PhysicsSimulator.PlayerW
+				|| player.height != PhysicsSimulator.PlayerH + (player.mount.Active ? Mount.GetHeightBoost(mount) : 0)) return default;
 			if ((trajectory != null || threats != null) && (player.wet && (player.accFlipper || player.merman)
 				|| player.honeyWet && vertical >= 0)) return default;
 			bool up = Collision.up, down = Collision.down, stair = Collision.stair, stairFall = Collision.stairFall;
@@ -1188,7 +1226,7 @@ namespace TerraBlind
 				var physics = PhysicsSimulator.Params.FromPlayer(player);
 				var state = new PhysicsSimulator.State
 				{
-					Px = player.position.X, Py = player.position.Y,
+					Px = player.position.X, Py = player.position.Y + player.height - height,
 					Vx = player.velocity.X, Vy = player.velocity.Y,
 					Grounded = player.velocity.Y == 0f, WasWet = initiallyWet
 				};
@@ -1199,14 +1237,14 @@ namespace TerraBlind
 					state.JumpHStart = PhysicsSimulator.JumpHeightAt(state, physics);
 				}
 				var input = new PhysicsSimulator.ControlInput { Left = direction < 0, Right = direction > 0, Jump = startJump || continueJump };
-				int extraHold = vertical < 0 && player.velocity.Y != 0f ? ExtraJumpHold(player) : 0;
+				int extraHold = !ride && vertical < 0 && player.velocity.Y != 0f ? ExtraJumpHold(player) : 0;
 				int extraStart = extraHold > 0 ? (player.releaseJump ? 1 : 2) : 0;
 				if (extraStart == 2) input.Jump = false;
-				var wings = vertical < 0 && player.wingsLogic > 0 && player.wingTime > 0f
+				var wings = !ride && vertical < 0 && player.wingsLogic > 0 && player.wingTime > 0f
 					? flightPreviews.GetOrCreateValue(player).Reset(player) : null;
 				var policy = AgentTools.Control;
 				bool confinedDrop = vertical > 0 && policy.HasSpatial(ControlBehavior.Dodge);
-				bool feather = player.slowFall && !initiallyWet;
+				bool feather = !ride && player.slowFall && !initiallyWet;
 				bool dropPlatform = confinedDrop && (!feather || state.Grounded);
 				input.Down = vertical > 0;
 				(string Liquid, int Ticks)? entry = null;
@@ -1294,37 +1332,36 @@ namespace TerraBlind
 					// StepUp reads tiles ahead of the body before the game clamps world-edge movement.
 					if (!WorldGen.InWorld((int)((state.Px + state.Vx) / 16f), (int)((state.Py + state.Vy) / 16f), EdgeCells))
 						return default;
-					state = PhysicsSimulator.Step(state, input, stepPhysics);
+					if (ride) StepSlime(ref state, player, mount, height, direction, vertical);
+					else state = PhysicsSimulator.Step(state, input, stepPhysics);
 					if (tick == travel.Ticks) state.Vx = state.Vy = 0;
 					var position = new Vector2(state.Px, state.Py);
-					if (action.Dash && !policy.BoundsAllowed(ControlBehavior.Dodge, position.X / 16f, position.Y / 16f,
-						player.width / 16f, player.height / 16f)) return default;
+					if ((action.Dash || ride || confinedDrop) && !policy.BoundsAllowed(ControlBehavior.Dodge, position.X / 16f, position.Y / 16f,
+						player.width / 16f, height / 16f)) return default;
 					if (confinedDrop)
 					{
-						if (!policy.BoundsAllowed(ControlBehavior.Dodge, position.X / 16f, position.Y / 16f,
-							player.width / 16f, player.height / 16f)) return default;
 						dropPlatform &= !Port.GameMovement.ArenaDropCleared(player.position.Y, position.Y);
 						input.Down &= dropPlatform;
 					}
-					if (trajectory != null && tick <= horizon) trajectory[tick - 1] = position + player.Size * .5f;
+					var center = position + size * .5f;
+					if (trajectory != null && tick <= horizon) trajectory[tick - 1] = center;
 					if (launch > 0 && tick >= launch && tick <= horizon)
 					{
 						if (tick == launch)
-							chargeVelocity = BotState.Charges.VelocityAtLock(from, position + player.Size * .5f);
-						var gap = from + chargeVelocity * (tick - launch + 1) - (position + player.Size * .5f);
-						var extent = (boss.Size + player.Size) * .5f;
+							chargeVelocity = BotState.Charges.VelocityAtLock(from, center);
+						var gap = from + chargeVelocity * (tick - launch + 1) - center;
+						var extent = (boss.Size + size) * .5f;
 						if (tick >= immune)
 							clearance = Math.Min(clearance, Math.Max(Math.Abs(gap.X) - extent.X, Math.Abs(gap.Y) - extent.Y));
 						if (clearance < 0f) contactTick ??= tick;
 					}
 					if (threats != null && tick >= immune && tick <= horizon)
 					{
-						var center = position + player.Size * .5f;
 						foreach (var threat in threats)
 						{
 							if (launch > 0 && tick >= launch && threat.Id == boss.whoAmI && threat.Center == boss.Center) continue;
 							var delta = threat.Center + threat.Velocity * tick - center;
-							var extent = (threat.Size + player.Size) * .5f;
+							var extent = (threat.Size + size) * .5f;
 							clearance = Math.Min(clearance, Math.Max(Math.Abs(delta.X) - extent.X, Math.Abs(delta.Y) - extent.Y));
 						}
 						if (clearance < 0f) contactTick ??= tick;
@@ -1332,12 +1369,12 @@ namespace TerraBlind
 					else if (threats == null && trajectory == null && state.Grounded && state.Vx == 0f && state.JumpFramesLeft == 0
 						&& position == new Vector2(previous.Px, previous.Py)) break;
 					if (entry != null) continue;
-					if (Collision.LavaCollision(position, player.width, player.height)) entry = ("lava", tick);
-					else if (Collision.WetCollision(position, player.width, player.height))
+					if (Collision.LavaCollision(position, player.width, height)) entry = ("lava", tick);
+					else if (Collision.WetCollision(position, player.width, height))
 					{
 						if (Collision.honey) { if (!startsInHoney) entry = ("honey", tick); }
 						else if (Collision.shimmer) entry = ("shimmer", tick);
-						else if (Collision.DrownCollision(position, player.width, player.height, player.gravDir))
+						else if (Collision.DrownCollision(position, player.width, height, player.gravDir))
 							entry = ("water deep enough to submerge your head", tick);
 					}
 					if (entry != null && trajectory == null) break;

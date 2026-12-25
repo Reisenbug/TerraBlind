@@ -111,11 +111,17 @@ public sealed class GameMovement : IMovementDriver
             bool downMount = y > 0 && verticalSize == Magnitude.Large;
             if (y > 0 && confined)
             {
-                if (downMount) continue;
-                if (!arenaDrops.TryGetValue(x, out bool hasLanding))
-                    arenaDrops[x] = hasLanding = CanDive(player, player.position, player.velocity)
-                        || ArenaDropHasLanding(player, x, honeyBelow);
-                if (!hasLanding) continue;
+                if (downMount)
+                {
+                    if (!CanMountDive(player)) continue;
+                }
+                else
+                {
+                    if (!arenaDrops.TryGetValue(x, out bool hasLanding))
+                        arenaDrops[x] = hasLanding = CanDive(player, player.position, player.velocity)
+                            || ArenaDropHasLanding(player, x, honeyBelow);
+                    if (!hasLanding) continue;
+                }
             }
             if ((upMount || downMount) && !hasMount || downMount && horizontalHook) continue;
             Vector2? hookTarget = null;
@@ -420,7 +426,7 @@ public sealed class GameMovement : IMovementDriver
         player.controlUp = player.grapCount == 0 && vertical < 0;
         player.controlDown = player.grapCount == 0 && vertical > 0;
         if (player.controlDown && AgentTools.Control.HasSpatial(ControlBehavior.Dodge)
-            && (downMount || !ApplyArenaDrop(player, horizontal, snapshot.Sequence)))
+            && !(downMount ? CanMountDive(player) : ApplyArenaDrop(player, horizontal, snapshot.Sequence)))
         {
             if (_autoMountForDown) DismountAuto(player);
             player.controlDown = false;
@@ -483,6 +489,27 @@ public sealed class GameMovement : IMovementDriver
         float scale = Main.maxTilesX / 4200f;
         float altitude = (y / 16f - (60f + 10f * scale * scale)) / (float)Main.worldSurface;
         return Player.defaultGravity * (Main.remixWorld ? Math.Clamp(altitude, .1f, 1f) : Math.Clamp(altitude * 6, .25f, 1f));
+    }
+
+    internal static bool CanMountDive(Player player)
+    {
+        int type = EquippedVerticalMount(player);
+        if (type == MountID.None || player.gravDir != 1 || player.wet || player.grapCount > 0
+            || player.velocity.Y == 0 || (player.mount.Active ? player.mount.Type != type : !player.mount.CanMount(type, player))) return false;
+        int boost = player.mount.Active ? 0 : Mount.GetHeightBoost(type);
+        Vector2 position = player.position - new Vector2(0, boost);
+        int height = player.height + boost;
+        float dy = 2 * (player.velocity.Y + AirGravity(position.Y));
+        Vector2 step = new(player.velocity.X, dy + Math.Sign(dy));
+        var policy = AgentTools.Control;
+        if (!policy.BoundsAllowed(ControlBehavior.Dodge, (position.X + step.X) / 16, (position.Y + step.Y) / 16,
+            player.width / 16f, height / 16f)) return false;
+        bool up = Collision.up, down = Collision.down;
+        try
+        {
+            return Collision.TileCollision(position, step, player.width, height).Y == step.Y;
+        }
+        finally { Collision.up = up; Collision.down = down; }
     }
 
     internal static bool CanDive(Player player, Vector2 position, Vector2 velocity)
