@@ -88,13 +88,19 @@ public sealed partial class AgentPanel : ModSystem
     {
         if (Main.dedServ) return;
         nextCamera = KeybindLoader.RegisterKeybind(Mod, "NextBotCamera", "None");
+        talk = KeybindLoader.RegisterKeybind(Mod, "PushToTalk", "V");
         ui = new UserInterface();
         state = new PanelState();
         ui.SetState(state);
         On_ItemSlot.OverrideLeftClick += LinkInventoryItem;
     }
 
-    public override void Unload() => BotRosterIcons.Unload();
+    public override void Unload()
+    {
+        CancelVoice();
+        voiceClient?.Dispose();
+        BotRosterIcons.Unload();
+    }
 
     bool LinkInventoryItem(On_ItemSlot.orig_OverrideLeftClick orig, Item[] inv, int context, int slot)
     {
@@ -108,6 +114,7 @@ public sealed partial class AgentPanel : ModSystem
 
     public override void OnWorldUnload()
     {
+        CancelVoice();
         inventoryWasOpen = false;
         blockedFrames = 0;
         reportedMovement = false;
@@ -154,6 +161,7 @@ public sealed partial class AgentPanel : ModSystem
             {
                 DrawSpeech(Main.spriteBatch);
                 ui?.Draw(Main.spriteBatch, Main._drawInterfaceGameTime);
+                DrawVoice(Main.spriteBatch);
             }
             return true;
         }, InterfaceScaleType.UI));
@@ -366,6 +374,7 @@ public sealed partial class AgentPanel : ModSystem
         Bot Current => bots.FirstOrDefault(bot => bot.Id == selected && Main.player[bot.Id].active && Main.player[bot.Id].name == bot.Name);
         Player CurrentHosted => HostedBot.GetPlayer(selected) ?? HostedBot.Player;
         internal Player SelectedBot => !Multiplayer ? HostedBot.GetPlayer(selected) : null;
+        internal int VoiceSlot => selected;
         static DraftTarget Recipient(Bot bot, Player hosted) => Multiplayer
             ? new(bot?.Id ?? -2, bot?.Name)
             : new(hosted?.whoAmI ?? -1, HostedBot.Identity(hosted));

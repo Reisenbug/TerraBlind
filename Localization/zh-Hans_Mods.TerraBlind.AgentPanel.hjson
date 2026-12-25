@@ -1,3 +1,17 @@
+Voice: {
+	Group: 群聊
+	Recording: 正在听
+	Transcribing: 正在转写…
+	Select: 请先选择已加入或绑定的队友。
+	Key: 语音需要 OpenAI API 密钥。
+	Mic: 请检查麦克风和录音权限。
+	Limit: 录音已取消，请在 30 秒内说完。
+	Silent: 没听到说话声，请检查麦克风权限。
+	Failed: 转写失败，未发送。
+	Changed: 队友已变更，未发送。
+	Busy: 正在等待服务器回复，语音未发送。
+}
+
 Roster: {
 	Head: 打开 Bot 面板并展开操作
 	Collapse: 收起操作

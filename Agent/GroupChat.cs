@@ -15,11 +15,11 @@ public partial class AgentChat
     sealed record GroupMessage(string Text, Listener[] Listeners, Task<int[]> Recipients, CancellationTokenSource Timeout);
     static readonly Queue<GroupMessage> groups = new();
 
-    internal static void SubmitGroup(string text)
+    internal static void SubmitGroup(string text, Player preferred = null)
     {
         var bots = HostedBot.Players.Where(p => p.active).ToArray();
         if (bots.Length == 0) return;
-        var preferred = AgentPanel.ChatRecipient;
+        preferred ??= AgentPanel.ChatRecipient;
         if (!bots.Contains(preferred)) preferred = bots[0];
         var message = AgentPanel.DescribeItemLinks(text);
         var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(4));

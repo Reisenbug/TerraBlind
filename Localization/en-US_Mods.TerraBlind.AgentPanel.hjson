@@ -1,3 +1,17 @@
+Voice: {
+	Group: Group chat
+	Recording: Listening
+	Transcribing: Transcribing…
+	Select: Select a teammate first.
+	Key: Voice requires an OpenAI API key.
+	Mic: Check your microphone and its permissions.
+	Limit: Voice canceled. Keep it under 30 seconds.
+	Silent: No speech detected. Check microphone access.
+	Failed: Transcription failed. Nothing sent.
+	Changed: Teammates changed. Nothing sent.
+	Busy: Waiting for the server. Nothing sent.
+}
+
 Roster: {
 	Head: Open bot and show actions
 	Collapse: Hide actions

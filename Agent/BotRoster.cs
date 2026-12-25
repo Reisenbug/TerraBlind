@@ -16,6 +16,7 @@ public sealed partial class AgentPanel
 
     public override void PostUpdateInput()
     {
+        UpdateVoice();
         if (Main.netMode != NetmodeID.SinglePlayer || !Visible ||
             !Main.hasFocus || HostedBot.Piloting || Main.drawingPlayerChat || Main.editSign || Main.editChest ||
             PlayerInput.WritingText || Main.CurrentInputTextTakerOverride != null || nextCamera?.JustPressed != true) return;
