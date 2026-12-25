@@ -40,6 +40,9 @@ public sealed class Trial : ModSystem
     static readonly bool Defend = !HookProbe && !TerrainProbe && Environment.GetEnvironmentVariable("TB_TERRAIN_DEFEND") == "1";
     internal static bool HoldingCover;
     static readonly bool Probe = TerrainProbe || !HookProbe && Environment.GetEnvironmentVariable("TB_PROBE") == "1";
+    static readonly bool ChatStart = Film != null && !Probe && !HookProbe && !Defend
+        && Environment.GetEnvironmentVariable("PVP08_CHAT") == "1";
+    bool awaitingDuel;
     internal static Player Human, Bot;
     internal static bool Recording;
     internal static bool Enabled => Root == Main.SavePath && Directory.Exists(Path.Combine(Root, "trial-only"));
@@ -88,7 +91,7 @@ public sealed class Trial : ModSystem
             if (!Probe && !waitingForRespawn && !Main.playerInventory && !Main.drawingPlayerChat)
             {
                 Main.spriteBatch.Begin();
-                Utils.DrawBorderString(Main.spriteBatch, $"Round {round}     H   Fight & record",
+                Utils.DrawBorderString(Main.spriteBatch, ChatStart ? $"Round {round}     H   Record before chat" : $"Round {round}     H   Fight & record",
                     new Vector2(Main.screenWidth / 2, 115), Color.White, 1.25f, .5f);
                 Main.spriteBatch.End();
             }
@@ -166,7 +169,7 @@ public sealed class Trial : ModSystem
         var settings = typeof(HostedBot).Assembly.GetType("TerraBlind.BotSettings");
         var data = settings.GetMethod("For", Flags).Invoke(null, new object[] { Bot });
         settings.GetProperty("Mode").SetValue(data, 0);
-        settings.GetProperty("Talk").SetValue(data, 0);
+        settings.GetProperty("Talk").SetValue(data, ChatStart ? 1 : 0);
         settings.GetProperty("Decision").SetValue(data, 2);
         settings.GetProperty("CustomName").SetValue(data, "Myon");
         Bot.name = "Myon";
@@ -318,13 +321,22 @@ public sealed class Trial : ModSystem
                 startHeld = held;
                 if (!Probe && (!Main.hasFocus || Main.drawingPlayerChat || Main.playerInventory || !pressed)) return;
                 Human.hostile = true;
-                if (HoldingCover) Bot.hostile = true;
+                if (ChatStart) awaitingDuel = true;
+                else if (HoldingCover) Bot.hostile = true;
                 else StartDuel();
                 Recording = true;
                 Console.WriteLine($"START {Main.GameUpdateCount} round={round}");
             }
             Frame(Human, Bot);
             Frame(Bot, Human);
+            if (awaitingDuel && Bot.hostile)
+                AsBot(Bot, () =>
+                {
+                    if (!PvpDuel.Active) return;
+                    awaitingDuel = false;
+                    AllowArenaTerrain();
+                    Console.WriteLine($"CHAT_DUEL {Main.GameUpdateCount} round={round} session={PvpDuel.Session}");
+                });
             if (HoldingCover && !Human.dead && !Bot.dead && (Bot.statLife < Bot.statLifeMax2
                 || Collision.CanHitLine(Human.position, Human.width, Human.height,
                     Bot.position, Bot.width, Bot.height)))
