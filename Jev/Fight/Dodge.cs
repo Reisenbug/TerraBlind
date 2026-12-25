@@ -857,6 +857,8 @@ namespace TerraBlind
 					options[name] = action;
 					string description = Port.DecisionFacts.Describe(option, _snapshot, contactThreats,
 						trajectory: forecast.Known ? trajectory : null);
+					if (p.slowFall && Vec(action.Direction).Y > 0 && p.velocity.Y != 0 && action.Vertical == Size.Small)
+						description += " Featherfall: hold Down to restore gravity, brake ascent or descend faster. Release before landing.";
 					if (forecast.Known)
 					{
 						var end = p.Hitbox;
@@ -1024,7 +1026,7 @@ namespace TerraBlind
 		{
 			var (direction, vertical) = Vec(action.Direction);
 			bool startJump = vertical < 0 && player.velocity.Y == 0f && player.releaseJump;
-			bool continueJump = player.velocity.Y < 0f && player.jump > 0;
+			bool continueJump = player.velocity.Y < 0f && player.jump > 0 && (vertical < 0 || !player.slowFall);
 			if (action.Horizontal is not (Size.None or Size.Small) || action.Vertical is not (Size.None or Size.Small)
 				|| player.ignoreWater || player.gravDir != 1f
 				|| player.mount.Active || player.grapCount != 0
@@ -1061,6 +1063,8 @@ namespace TerraBlind
 					? flightPreviews.GetOrCreateValue(player).Reset(player) : null;
 				var policy = AgentTools.Control;
 				bool confinedDrop = vertical > 0 && policy.HasSpatial(ControlBehavior.Dodge);
+				bool feather = player.slowFall && !initiallyWet;
+				bool dropPlatform = confinedDrop && (!feather || state.Grounded);
 				input.Down = vertical > 0;
 				(string Liquid, int Ticks)? entry = null;
 				int? contactTick = null;
@@ -1070,6 +1074,23 @@ namespace TerraBlind
 				{
 					if (tick > horizon && (initiallyWet || state.Grounded || state.Vy <= 0f)) break;
 					var previous = state;
+					if (feather)
+					{
+						var at = new Vector2(state.Px, state.Py);
+						bool brake = Port.GameMovement.ShouldBrakeRise(player, at, state.Vy);
+						if (brake)
+						{
+							input.Jump = false;
+							wings = null;
+							extraStart = 0;
+						}
+						input.Down = brake || vertical > 0 && (!confinedDrop || dropPlatform ||
+							Port.GameMovement.CanDive(player, at, new Vector2(state.Vx, state.Vy)));
+						bool rising = vertical < 0 && !brake;
+						physics.TrackLiquid = false;
+						physics.Gravity = Port.GameMovement.AirGravity(state.Py) / (input.Down ? 1 : rising ? 10 : 3);
+						physics.MaxFall = player.maxFallSpeed / (input.Down ? 1 : rising ? 10 : 3);
+					}
 					if (tick == extraStart && !state.Grounded)
 					{
 						input.Jump = true;
@@ -1103,7 +1124,8 @@ namespace TerraBlind
 					{
 						if (!policy.BoundsAllowed(ControlBehavior.Dodge, position.X / 16f, position.Y / 16f,
 							player.width / 16f, player.height / 16f)) return default;
-						input.Down &= !Port.GameMovement.ArenaDropCleared(player.position.Y, position.Y);
+						dropPlatform &= !Port.GameMovement.ArenaDropCleared(player.position.Y, position.Y);
+						input.Down &= dropPlatform;
 					}
 					if (trajectory != null && tick <= horizon) trajectory[tick - 1] = position + player.Size * .5f;
 					if (threats != null && tick <= horizon && !contactTick.HasValue)

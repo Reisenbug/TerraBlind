@@ -113,7 +113,8 @@ public sealed class GameMovement : IMovementDriver
             {
                 if (downMount) continue;
                 if (!arenaDrops.TryGetValue(x, out bool hasLanding))
-                    arenaDrops[x] = hasLanding = ArenaDropHasLanding(player, x, honeyBelow);
+                    arenaDrops[x] = hasLanding = CanDive(player, player.position, player.velocity)
+                        || ArenaDropHasLanding(player, x, honeyBelow);
                 if (!hasLanding) continue;
             }
             if ((upMount || downMount) && !hasMount || downMount && horizontalHook) continue;
@@ -410,6 +411,12 @@ public sealed class GameMovement : IMovementDriver
             horizontalSize = Magnitude.Small;
             reason = "braking at arena boundary";
         }
+        if (ShouldBrakeRise(player, player.position, player.velocity.Y) && !wantHook)
+        {
+            vertical = 1;
+            verticalSize = Magnitude.Small;
+            reason = "braking ascent at arena boundary";
+        }
         player.controlUp = player.grapCount == 0 && vertical < 0;
         player.controlDown = player.grapCount == 0 && vertical > 0;
         if (player.controlDown && AgentTools.Control.HasSpatial(ControlBehavior.Dodge)
@@ -468,7 +475,37 @@ public sealed class GameMovement : IMovementDriver
             _arenaDropReleased = !ArenaDropHasLanding(player, horizontal, GameSensor.HoneyBelow(player));
         }
         _arenaDropReleased |= ArenaDropCleared(_arenaDropY, player.position.Y);
-        return !_arenaDropReleased;
+        return !_arenaDropReleased || CanDive(player, player.position, player.velocity);
+    }
+
+    internal static float AirGravity(float y)
+    {
+        float scale = Main.maxTilesX / 4200f;
+        float altitude = (y / 16f - (60f + 10f * scale * scale)) / (float)Main.worldSurface;
+        return Player.defaultGravity * (Main.remixWorld ? Math.Clamp(altitude, .1f, 1f) : Math.Clamp(altitude * 6, .25f, 1f));
+    }
+
+    internal static bool CanDive(Player player, Vector2 position, Vector2 velocity)
+    {
+        if (!player.slowFall || player.gravDir != 1 || player.wet || player.mount.Active || player.grapCount > 0
+            || velocity.Y == 0) return false;
+        if (velocity.Y < 0) return true;
+        bool up = Collision.up, down = Collision.down;
+        try
+        {
+            var step = new Vector2(velocity.X, velocity.Y + 1f);
+            return Collision.TileCollision(position, step, player.width, player.height).Y >= step.Y;
+        }
+        finally { Collision.up = up; Collision.down = down; }
+    }
+
+    internal static bool ShouldBrakeRise(Player player, Vector2 position, float vy)
+    {
+        if (vy >= 0 || !player.slowFall || !AgentTools.Control.HasSpatial(ControlBehavior.Dodge)
+            || !CanDive(player, position, new Vector2(0, vy))) return false;
+        float rise = vy * vy / (2 * AirGravity(position.Y) / 3f) - vy;
+        return !AgentTools.Control.BoundsAllowed(ControlBehavior.Dodge, position.X / 16f, (position.Y - rise) / 16f,
+            player.width / 16f, player.height / 16f);
     }
 
     internal static bool ArenaDropCleared(float startY, float currentY) => currentY >= startY + 1f;
@@ -521,8 +558,8 @@ public sealed class GameMovement : IMovementDriver
         var origin = (player.position.X / 16, player.position.Y / 16);
         bool Allowed(float x, float y) => policy.BoundsAllowed(ControlBehavior.Dodge, x / 16, y / 16, player.width / 16f, player.height / 16f,
             returningFrom: origin);
-        return Allowed(player.position.X + horizontal * horizontalReach, player.position.Y + vertical * verticalReach)
-            && (hook is not Vector2 target || Allowed(target.X - player.width / 2f, target.Y - player.height / 2f));
+        if (hook is Vector2 target) return Allowed(target.X - player.width / 2f, target.Y - player.height / 2f);
+        return Allowed(player.position.X + horizontal * horizontalReach, player.position.Y + vertical * verticalReach);
     }
 
     static int ArenaBrakeDirection(Player player)
@@ -539,6 +576,11 @@ public sealed class GameMovement : IMovementDriver
 
     internal static bool BrakeAtArenaEdge(Player player)
     {
+        if (ShouldBrakeRise(player, player.position, player.velocity.Y))
+        {
+            player.controlUp = player.controlJump = false;
+            player.controlDown = true;
+        }
         int direction = ArenaBrakeDirection(player);
         if (direction == 0) return false;
         player.controlLeft = direction < 0;
@@ -701,7 +743,7 @@ public sealed class GameMovement : IMovementDriver
             _jumpTicks++;
             bool landed = player.velocity.Y == 0f && _jumpTicks > 2;
             if (rise && !landed) return true;
-            if (player.velocity.Y < 0f && _jumpTicks < 30 && !landed) return true;
+            if (player.velocity.Y < 0f && _jumpTicks < 30 && !landed && !player.slowFall) return true;
             _jumpHeld = false;
             return false;
         }
