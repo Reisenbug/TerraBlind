@@ -40,6 +40,8 @@ public sealed class Trial : ModSystem
     static readonly bool Defend = !HookProbe && !TerrainProbe && Environment.GetEnvironmentVariable("TB_TERRAIN_DEFEND") == "1";
     internal static bool HoldingCover;
     static readonly bool Probe = TerrainProbe || !HookProbe && Environment.GetEnvironmentVariable("TB_PROBE") == "1";
+    static readonly bool Rifle = Environment.GetEnvironmentVariable("PVP08_RIFLE") == "1";
+    internal static bool RifleProbe => Rifle && Probe && !TerrainProbe && Film == null;
     static readonly bool ChatStart = Film != null && !Probe && !HookProbe && !Defend
         && Environment.GetEnvironmentVariable("PVP08_CHAT") == "1";
     bool awaitingDuel;
@@ -198,7 +200,7 @@ public sealed class Trial : ModSystem
             for (int dy = 0; dy <= 1; dy++) WorldGen.PlaceTile(x + dx, y + dy, TileID.WoodBlock, true, true);
             if (Math.Abs(dx) % 32 < 23) WorldGen.PlaceTile(x + dx, y - 7, TileID.Platforms, true, true);
             if (Math.Abs(dx) % 32 >= 10) WorldGen.PlaceTile(x + dx, y - 14, TileID.Platforms, true, true);
-            if (Probe && !TerrainProbe && !Defend && Math.Abs(dx) <= 2) WorldGen.PlaceTile(x + dx, y - 5, TileID.Platforms, true, true);
+            if (Probe && !Rifle && !TerrainProbe && !Defend && Math.Abs(dx) <= 2) WorldGen.PlaceTile(x + dx, y - 5, TileID.Platforms, true, true);
         }
         foreach (int side in new[] { x - 86, x + 86 })
         {
@@ -235,8 +237,9 @@ public sealed class Trial : ModSystem
             Console.WriteLine($"TERRAIN_PROBE wall={wall} floor={y} human={Human.position} bot={Bot.position} defender={defender.name}");
             return;
         }
-        Equip(Human, HookProbe ? x - 68 * PursuitDirection : Probe ? x : x - 12, Probe ? y - 5 : y);
-        Equip(Bot, HookProbe ? x + 68 * PursuitDirection : Probe ? x + 2 : x + 12, y);
+        bool close = Probe && !Rifle;
+        Equip(Human, HookProbe ? x - 68 * PursuitDirection : close ? x : x - 12, close ? y - 5 : y);
+        Equip(Bot, HookProbe ? x + 68 * PursuitDirection : close ? x + 2 : x + 12, y);
     }
 
     static void AllowArenaTerrain()
@@ -262,7 +265,7 @@ public sealed class Trial : ModSystem
         p.RemoveAllGrapplingHooks();
         foreach (var slots in new[] { p.inventory, p.armor, p.miscEquips })
             for (int i = 0; i < slots.Length; i++) slots[i] = new Item();
-        p.inventory[0] = new Item(ItemID.TheUndertaker);
+        p.inventory[0] = new Item(Rifle ? ModContent.Find<ModItem>("Gensokyo/KappaWaterRifle").Type : ItemID.TheUndertaker);
         p.inventory[1] = new Item(ItemID.BonePickaxe);
         p.inventory[2] = new Item(ItemID.WoodPlatform, 999);
         p.inventory[3] = new Item(ItemID.Wood, 999);
@@ -271,11 +274,23 @@ public sealed class Trial : ModSystem
             throw new InvalidOperationException("Muramasa prefix failed");
         for (int i = 0; i < 6; i++)
             Console.WriteLine($"GEAR {p.whoAmI} {i + 1} {p.inventory[i].type} {p.inventory[i].prefix} {p.inventory[i].AffixName()}");
-        p.inventory[54] = new Item(ItemID.MusketBall, 999);
+        p.inventory[54] = new Item(Rifle ? ModContent.Find<ModItem>("Gensokyo/HydroCharge").Type : ItemID.MusketBall, 999);
         p.miscEquips[4] = new Item(ItemID.RubyHook);
         Console.WriteLine($"EQUIP {p.whoAmI} hook={p.miscEquips[4].type} {p.miscEquips[4].Name}");
         p.armor[3] = new Item(ItemID.CloudinaBottle);
         p.armor[4] = new Item(ItemID.HermesBoots);
+        if (Rifle)
+        {
+            p.armor[0] = new Item(ItemID.PlatinumHelmet);
+            p.armor[1] = new Item(ItemID.PlatinumChainmail);
+            p.armor[2] = new Item(ItemID.PlatinumGreaves);
+            p.armor[5] = new Item(ItemID.Shackle);
+            for (int i = 3; i <= 5; i++)
+                if (!p.armor[i].Prefix(PrefixID.Warding)) throw new InvalidOperationException("Warding prefix failed");
+            p.armor[10] = new Item(ItemID.FamiliarWig);
+            p.armor[11] = new Item(ItemID.FamiliarShirt);
+            p.armor[12] = new Item(ItemID.FamiliarPants);
+        }
         p.ConsumedLifeCrystals = 15;
         p.ConsumedLifeFruit = 0;
         p.statLife = p.statLifeMax = p.statLifeMax2 = 400;
@@ -305,7 +320,7 @@ public sealed class Trial : ModSystem
             if (tick == 90)
             {
                 startHeld = true;
-                Console.WriteLine($"READY {Human.name} {Human.Bottom} {Bot.name} {Bot.Bottom} {Lighting.Mode} {Main.FrameSkipMode} {Main.screenWidth}x{Main.screenHeight} round={round}");
+                Console.WriteLine($"READY {Human.name} {Human.Bottom} {Bot.name} {Bot.Bottom} {Lighting.Mode} {Main.FrameSkipMode} {Main.screenWidth}x{Main.screenHeight} round={round} defense={(int)Human.statDefense}/{(int)Bot.statDefense}");
                 Console.WriteLine($"DUEL start={Keys.H} humanNoKnockback={Human.noKnockback} botNoKnockback={Bot.noKnockback}");
                 if (Film == null && !Probe && !HookProbe) Main.NewText(Terraria.Localization.Language.ActiveCulture.Name == "zh-Hans"
                     ? $"第 {round} 局准备就绪，关闭背包后按 H 开战。" : $"Round {round} ready. Close inventory and press H to start.");
@@ -387,7 +402,8 @@ public sealed class Trial : ModSystem
 
     static void StartDuel() => AsBot(Bot, () =>
     {
-        string instructions = TerrainProbe ? Environment.GetEnvironmentVariable("TB_TERRAIN_INSTRUCTIONS") ?? "" : "";
+        string instructions = RifleProbe ? "Use the learned secondary shot when available with a clear shot, primary between uses."
+            : TerrainProbe ? Environment.GetEnvironmentVariable("TB_TERRAIN_INSTRUCTIONS") ?? "" : "";
         if (!PvpDuel.Start(Human.whoAmI, 120, 0, 300, instructions, out string reason, untilStopped: true))
             throw new InvalidOperationException(reason);
         if (!Probe || TerrainProbe || Defend) AllowArenaTerrain();
@@ -537,6 +553,24 @@ public sealed class ActorTrace : ModPlayer
                 Console.WriteLine($"HOOK_INPUT {Main.GameUpdateCount} seq={snapshot.Sequence} reason={result.Reason}");
             }
             if (Trial.TerrainProbe) FireFromCover(Trial.Bot);
+            if (Trial.RifleProbe)
+            {
+                int t = ++inputFrames;
+                var aim = (t == 450 ? Player.Center + new Vector2(60, 120) : Trial.Bot.Center) - Main.screenPosition;
+                Main.mouseX = (int)aim.X;
+                Main.mouseY = (int)aim.Y;
+                Player.selectedItem = 0;
+                Main.mouseRight = PlayerInput.Triggers.Current.MouseRight = Player.controlUseTile = t is 75 or 180 or 450;
+                foreach (var (key, bindings) in PlayerInput.CurrentProfile.InputModes[InputMode.Keyboard].KeyStatus)
+                    if (key.Contains('/') && bindings.Contains("Mouse2") && PlayerInput.Triggers.Current.KeyStatus.ContainsKey(key))
+                        PlayerInput.Triggers.Current.KeyStatus[key] = Player.controlUseTile;
+                PlayerInput.Triggers.Update();
+                PlayerLoader.ProcessTriggers(Player, PlayerInput.Triggers.Current);
+                Main.mouseRightRelease = Player.controlUseTile;
+                Player.controlUseItem = t is 10 or 120 or 255;
+                if (Player.controlUseTile || Player.controlUseItem)
+                    Console.WriteLine($"RIFLE_INPUT {Main.GameUpdateCount} t={t} right={Player.controlUseTile} ammo={Player.inventory[54].stack}");
+            }
             Console.WriteLine($"INPUT {Main.GameUpdateCount} {Trial.Controls(Player)} {Player.selectedItem} {Main.MouseWorld.X:F2} {Main.MouseWorld.Y:F2} {Player.tileTargetX} {Player.tileTargetY}");
         }
     }
@@ -572,7 +606,7 @@ public sealed class ShotTrace : GlobalProjectile
     public override void OnSpawn(Projectile p, IEntitySource source)
     {
         if (Trial.Recording && (p.owner == Trial.Human.whoAmI || p.owner == Trial.Bot.whoAmI))
-            Console.WriteLine($"SHOT {Main.GameUpdateCount} {p.owner} {p.type} {p.identity} {p.whoAmI} {p.Center} {p.velocity} {p.damage}");
+            Console.WriteLine($"SHOT {Main.GameUpdateCount} {p.owner} {p.type} {p.identity} {p.whoAmI} {p.Center} {p.velocity} {p.damage} source={source.GetType().Name} alt={Main.player[p.owner].altFunctionUse} right={Main.player[p.owner].controlUseTile} left={Main.player[p.owner].controlUseItem}");
     }
 
     public override void PostAI(Projectile p)

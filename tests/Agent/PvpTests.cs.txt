@@ -76,6 +76,7 @@ static class PvpTests
     public static async Task Run()
     {
         await CheckExchangeMemory();
+        CheckAttackModes();
         CheckRangeTrades();
         CheckCombatContactForecast();
         var origin = new Vector2(0, 0);
@@ -533,6 +534,75 @@ static class PvpTests
     }
 
     static bool JevariaCombatExtraJump() => TerraBlind.JevariaCombat.GameMovement.ExtraJumpObserved;
+
+    static void CheckAttackModes()
+    {
+        var history = new PvpHistory();
+        var me = new Terraria.Player { whoAmI = 5 };
+        var rival = new Terraria.Player { whoAmI = 6 };
+        var tick = Game.GameUpdateCount;
+        var bullet = new Terraria.Projectile { owner = 5, whoAmI = 7, identity = 1, type = 14, damage = 25 };
+        var special = new Terraria.Projectile { owner = 5, whoAmI = 8, identity = 2, type = 14, damage = 150 };
+        JsonObject Scene(ulong remaining) => new() { ["alt_fire"] = new JsonObject
+        {
+            ["estimated_cooldown_ticks"] = 131, ["estimated_remaining_ticks"] = remaining,
+            ["techniques"] = new JsonArray("move0")
+        } };
+        try
+        {
+            me.HeldItem.type = rival.HeldItem.type = 800;
+            rival.position.X = 400;
+            history.BeginRound(me, rival, 3, false);
+            history.ObserveOptions(new(), new(), Scene(0));
+            history.AcceptDecision();
+            PvpHistory.ObserveShot("spawn", bullet);
+            Game.GameUpdateCount += 3;
+            PvpHistory.ObserveShot("spawn", special, true, 12);
+            PvpHistory.ObserveShot("tile_contact", special);
+            PvpHistory.ObserveShot("tile_contact", special);
+            PvpHistory.ObserveShot("end", special);
+            PvpHistory.ObserveHit(rival, 5, 7, 14, 1, 18);
+            Game.GameUpdateCount += 60;
+            history.Record(me, rival, false);
+            var review = history.EndReview("test");
+            Check(review.Samples is [{ Attack: "fire", Hits: 1, Dealt: 18 },
+                { Attack: "alt_fire", HeldTicks: 12, Projectiles: 1, Hits: 0, TileContacts: 1, TileStops: 1, StopsShort: 1, Dealt: 0 }],
+                "late primary hit or repeated tile contact crossed attack modes");
+            var advice = review.Parse("""{"basis":1,"hypothesis":"Terrain contact","try":"Use secondary at a new angle","action":"alt_fire"}""");
+            Check(advice?.Basis.AltCooldownTicks == 131, "lost learned secondary and cooldown evidence");
+            BotSettings.For(me).DuelAdvice = advice;
+            var cooling = Scene(23);
+            history.ObserveOptions(new(), new(), cooling);
+            Check(cooling["agent_trial"] == null, "secondary offered during cooldown");
+            var ready = Scene(0);
+            history.ObserveOptions(new(), new(), ready);
+            Check(ready["agent_trial"] != null, "secondary trial missing after cooldown");
+            history.AcceptDecision();
+            PvpHistory.ObserveShot("spawn", special, true);
+            PvpHistory.ObserveShot("tile_contact", special);
+            Game.GameUpdateCount++;
+            PvpHistory.ObserveHit(rival, 5, 8, 14, 2, 115);
+            PvpHistory.ObserveShot("end", special);
+            Game.GameUpdateCount += 60;
+            history.Record(me, rival, false);
+            var feedback = history.EndReview("test");
+            Check(feedback is { Matches: 1, Dealt: 115 } && feedback.Samples.Last() is { Hits: 1, TileStops: 0 },
+                "ricochet treated as a failed secondary");
+            Check(history.Lessons(new()).Any(e => e["attack"]?.ToString() == "alt_fire"
+                && e["projectiles"].GetValue<int>() == 2 && e["ended_on_tile_without_hit"].GetValue<int>() == 1),
+                "secondary results did not reach Decision");
+            PvpHistory.ObserveShot("spawn", bullet);
+            bullet.Center = new(600, 0);
+            PvpHistory.ObserveShot("tile_contact", bullet);
+            PvpHistory.ObserveShot("end", bullet);
+            Game.GameUpdateCount += 60;
+            history.Record(me, rival, false);
+            Check(history.EndReview("test").Samples.Last() is { TileStops: 1, StopsShort: 0 },
+                "a miss beyond the target was counted as a short shot");
+        }
+        finally { history.EndRound(); Game.GameUpdateCount = tick; }
+        Console.WriteLine("PASS: PvP primary and secondary trades, cooldown gating, delayed damage, terrain stops and ricochets");
+    }
 
     static async Task CheckExchangeMemory()
     {

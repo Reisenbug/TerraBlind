@@ -12,7 +12,16 @@ public sealed class PvpEvidenceSystem : ModSystem
 
 public sealed class PvpShotEvidence : GlobalProjectile
 {
-    public override void OnSpawn(Projectile projectile, IEntitySource source) => PvpDuel.TraceShot("spawn", projectile);
+    public override void OnSpawn(Projectile projectile, IEntitySource source)
+    {
+        if (source is EntitySource_ItemUse use && use.Player.whoAmI == projectile.owner)
+        {
+            bool alt = use.Player.altFunctionUse == 2;
+            int held = use.Player.GetModPlayer<PvpHurtEvidence>().HeldTicks(use.Item.type, alt);
+            PvpHistory.ObserveShot("spawn", projectile, alt, held);
+        }
+        else PvpHistory.ObserveShot("spawn", projectile, null, parent: (source as EntitySource_Parent)?.Entity as Projectile);
+    }
 
     public override bool OnTileCollide(Projectile projectile, Vector2 oldVelocity)
     {
@@ -25,6 +34,26 @@ public sealed class PvpShotEvidence : GlobalProjectile
 
 public sealed class PvpHurtEvidence : ModPlayer
 {
+    int weapon, held;
+    bool secondary;
+    ulong lastPress;
+
+    public override bool PreItemCheck()
+    {
+        if (Player.hostile && (Player.controlUseItem || Player.controlUseTile))
+        {
+            bool alt = Player.controlUseTile || Player.altFunctionUse == 2;
+            held = HeldTicks(Player.HeldItem.type, alt) + 1;
+            lastPress = Main.GameUpdateCount;
+            weapon = Player.HeldItem.type;
+            secondary = alt;
+        }
+        return true;
+    }
+
+    internal int HeldTicks(int item, bool alt) =>
+        item == weapon && alt == secondary && Main.GameUpdateCount - lastPress <= 1 ? held : 0;
+
     public override void OnHurt(Player.HurtInfo info)
     {
         if (!info.PvP) return;

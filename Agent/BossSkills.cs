@@ -266,7 +266,7 @@ internal sealed class BossSkills
     }
 
     internal JsonObject Options(Player p, NPC boss, Dictionary<string, Choice> choices, ref string facts,
-        bool daily = false, Vector2? destination = null, Player opponent = null)
+        bool daily = false, Vector2? destination = null, Player opponent = null, JsonObject pvpSecondary = null)
     {
         if (version != ScriptLibrary.CombatVersion)
         {
@@ -309,7 +309,15 @@ internal sealed class BossSkills
                 !Combat.Enabled || !AgentPermissions.Attack)) continue;
             if (m.Key == "passive") { facts += $"\nEquipped passive ({m.Program}): {m.Effect}"; continue; }
             ulong now = Main.GameUpdateCount;
-            if (ready.TryGetValue(Group(m), out ulong next) && next > now)
+            ulong next = ready.GetValueOrDefault(Group(m));
+            bool secondary = pvpSecondary != null && m.Source == "weapon" && m.Secondary;
+            if (secondary)
+            {
+                pvpSecondary["estimated_remaining_ticks"] = next > now ? next - now : 0;
+                pvpSecondary["estimated_cooldown_ticks"] = m.Cooldown;
+                pvpSecondary["techniques"] ??= new JsonArray();
+            }
+            if (next > now)
             {
                 facts += $"\n{m.Program} {Group(m).Item2} estimated cooldown {next-now} ticks.";
                 continue;
@@ -362,6 +370,7 @@ internal sealed class BossSkills
                 if (m.Travel) info += ExitRisk(p, m, delta).Report;
                 if (!daily) DiagLog.Write($"[boss_skill] offer {id} {m.Program}/{Group(m).Item2} mirror={c.Mirror} track={c.Through.HasValue} distance={delta.Length()/16:F1} stop={stop ?? "none"} lava={lavaAt:F1}");
                 choices[id] = c;
+                if (secondary) pvpSecondary["techniques"].AsArray().Add(id);
                 criteria ??= new JsonObject { ["normal"] = destination.HasValue ? "Continue the current route." : "Continue ordinary aiming and attacks." };
                 criteria[id] = info;
             }

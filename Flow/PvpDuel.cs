@@ -868,7 +868,9 @@ public static partial class PvpDuel
                 DiagLog.Write($"[pvp-angle] tick={Main.GameUpdateCount} one_way={scene["one_way_wall"]?["evidence"]} approach={offset / 16f} angle={angle}");
             }
             string facts = "";
-            var question = state.Skills.Options(self, null, state.Techniques, ref facts, opponent: target);
+            var secondary = new JsonObject();
+            var question = state.Skills.Options(self, null, state.Techniques, ref facts, opponent: target, pvpSecondary: secondary);
+            if (secondary.Count > 0) scene["alt_fire"] = secondary;
             if (facts.Length > 0) scene["skill_evidence"] = facts;
             if (state.LastInput != null) scene["last_skill_input_not_proof_of_effect"] = state.LastInput;
             if (state.LastProjectile != null) scene["last_observed_item_projectile"] = state.LastProjectile;
@@ -876,7 +878,7 @@ public static partial class PvpDuel
             {
                 question ??= new JsonObject { ["type"] = "choice", ["criteria"] = new JsonObject { ["normal"] = "Follow the plan's attack choice." } };
                 question["criteria"]["hold"] = "Move without attacking.";
-                question["instructions"] = "Follow strategy and player instructions. Learned weapon input replaces ordinary fire. Respect one-shot requests using last_skill_input_not_proof_of_effect. Hold if the requested input is unavailable or already performed. Never infer charge or successful parry from a button press.";
+                question["instructions"] = "Follow strategy and player instructions. Learned weapon input replaces ordinary fire. For an alt_fire trial choose an available alt_fire.techniques ID with a compatible movement plan. Compare projectile hits, terrain contacts and cooldown cost. Respect one-shot requests using last_skill_input_not_proof_of_effect. Hold if the requested input is unavailable or already performed. Never infer charge or successful parry from a button press.";
                 scene["technique_question"] = question;
             }
             if (screen is { } shield)

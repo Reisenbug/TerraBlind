@@ -672,7 +672,7 @@ namespace TerraBlind
         public void Reset() { }
         public void Gear(Terraria.Player player, int target) { }
         public void Select(Choice choice, int ticks) { }
-        public JsonObject Options(Terraria.Player player, Terraria.NPC boss, Dictionary<string, Choice> choices, ref string facts, Terraria.Player opponent) => null;
+        public JsonObject Options(Terraria.Player player, Terraria.NPC boss, Dictionary<string, Choice> choices, ref string facts, Terraria.Player opponent, JsonObject pvpSecondary = null) => null;
         public bool Attack(Terraria.Player player, int id, out Microsoft.Xna.Framework.Vector2 target, Terraria.Player opponent) { target = default; return false; }
         public static (JsonArray Gear, JsonObject Trial, string SavePath) Loadout() => throw new NotSupportedException();
     }
