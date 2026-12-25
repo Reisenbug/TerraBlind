@@ -22,8 +22,50 @@ static class PvpTests
 
     static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }
 
+    static void CheckRangeTrades()
+    {
+        var history = new PvpHistory();
+        var me = new Terraria.Player { whoAmI = 5 };
+        var rival = new Terraria.Player { whoAmI = 6 };
+        var tick = Game.GameUpdateCount;
+        void Stay(int tiles)
+        {
+            rival.position.X = tiles * 16;
+            for (int i = 0; i < 90; i++) { Game.GameUpdateCount++; history.Record(me, rival, true); }
+        }
+        try
+        {
+            history.BeginRound(me, rival, 1, false);
+            Stay(75);
+            var bullet = new Terraria.Projectile { owner = 6, whoAmI = 3, identity = 41, type = 14, damage = 20 };
+            PvpHistory.ObserveShot("spawn", bullet);
+            Stay(12);
+            PvpHistory.ObserveHit(me, 6, 3, 14, 41, 25);
+            PvpHistory.ObserveHit(me, 6, 3, 14, 40, 999);
+            for (int i = 0; i < 3; i++) PvpHistory.ObserveHit(rival, 5, -1, 0, -1, 20);
+            history.EndRound();
+            history.BeginRound(me, rival, 2, true);
+            Stay(75);
+            var report = history.RangeReport();
+            Check(report?["trend"]?.ToString() == "close" && report["net_hp_s"].GetValue<float>() is < 0 and > -6,
+                "delayed hits must follow the firing range and reject stale identities across rematches");
+            rival.HeldItem.type = 99;
+            Check(history.RangeReport() == null, "weapon change inherited old spacing");
+            rival.HeldItem.type = 0;
+            for (int i = 0; i < 10; i++) PvpHistory.ObserveHit(rival, 5, -1, 0, -1, 30);
+            Stay(12);
+            Check(history.RangeReport()?["trend"]?.ToString() == "open", "spacing did not reverse with trade results");
+            history.EndRound();
+            history.BeginRound(me, new Terraria.Player { whoAmI = 6 }, 3, true);
+            Check(history.RangeReport() == null, "replacement opponent inherited old observations");
+        }
+        finally { history.EndRound(); Game.GameUpdateCount = tick; }
+        Console.WriteLine("PASS: PvP launch distance, rematches, changed weapons, reversed trades and replacement opponents");
+    }
+
     public static async Task Run()
     {
+        CheckRangeTrades();
         CheckCombatContactForecast();
         var origin = new Vector2(0, 0);
         var target = new Vector2(300, 0);

@@ -55,8 +55,7 @@ public static partial class PvpDuel
 
     internal static void TraceShot(string phase, Projectile shot)
     {
-        if (Active && shot.owner == Main.myPlayer && shot.damage > 0)
-            history.TraceShot(Session, phase, shot);
+        PvpHistory.ObserveShot(phase, shot);
     }
 
     public static long BeginAction(string kind)
@@ -95,8 +94,10 @@ public static partial class PvpDuel
     static void BeginSession(int target)
     {
         Session++; sessionTarget = target;
-        events.Clear(); recentEvents.Clear(); eventSequence = 0; latestScene = null; history.Reset(); obstructedFrames = 0;
-        loadout = ReadLoadout(Main.LocalPlayer); loadoutRevision = 1; supervisedLoadoutRevision = 0;
+        events.Clear(); recentEvents.Clear(); eventSequence = 0; latestScene = null; obstructedFrames = 0;
+        var current = ReadLoadout(Main.LocalPlayer);
+        history.BeginRound(Main.LocalPlayer, Main.player[target], Session, JsonNode.DeepEquals(current, loadout));
+        loadout = current; loadoutRevision = 1; supervisedLoadoutRevision = 0;
         Event("started", "running");
     }
 

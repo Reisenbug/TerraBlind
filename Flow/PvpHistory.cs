@@ -13,6 +13,141 @@ public sealed class PvpHistory
         int SelfHp, int TargetHp, bool Firing, bool Clear, int Projectiles);
     readonly Queue<Sample> samples = new();
     readonly HashSet<(int Slot, int Identity, int Owner)> knownShots = new();
+    // Projectile and hurt callbacks can run outside the hosted player's input context.
+    static readonly HashSet<PvpHistory> rounds = new();
+    readonly Dictionary<int, (int Owner, int Identity, int Type, Trade Trade, bool Hit)> launches = new();
+    readonly Dictionary<(int Weapon, int Opponent, int Band), Trade> trades = new();
+    const int Band = 8;
+    Player actor, opponent;
+    string opponentName;
+    long round;
+    int elapsed;
+    sealed class Trade
+    {
+        public float Frames, Net, Hits, Fired, Landed, Incoming, Received;
+        public void Decay()
+        {
+            Frames *= .98f; Net *= .98f; Hits *= .98f;
+            Fired *= .98f; Landed *= .98f; Incoming *= .98f; Received *= .98f;
+        }
+    }
+
+    internal void BeginRound(Player self, Player target, long session, bool sameEquipment)
+    {
+        Reset();
+        if (actor != self || opponent != target || opponentName != target.name || !sameEquipment) trades.Clear();
+        actor = self; opponent = target; opponentName = target.name; round = session;
+        rounds.Add(this);
+    }
+
+    internal void EndRound()
+    {
+        rounds.Remove(this);
+        launches.Clear();
+    }
+
+    internal static void ClearRounds() => rounds.Clear();
+
+    float Distance => Vector2.Distance(actor.Center, opponent.Center) / 16f;
+    Trade CurrentTrade()
+    {
+        var key = (actor.HeldItem.type, opponent.HeldItem.type, (int)(Distance / Band));
+        if (!trades.TryGetValue(key, out var trade)) trades[key] = trade = new();
+        return trade;
+    }
+
+    internal static void ObserveShot(string phase, Projectile shot)
+    {
+        if (shot.damage <= 0) return;
+        foreach (var h in rounds)
+        {
+            bool own = shot.owner == h.actor.whoAmI;
+            if (!own && shot.owner != h.opponent.whoAmI) continue;
+            if (phase == "spawn")
+            {
+                var trade = h.CurrentTrade();
+                h.launches[shot.whoAmI] = (shot.owner, shot.identity, shot.type, trade, false);
+                if (own) trade.Fired++; else trade.Incoming++;
+            }
+            if (own) h.TraceShot(h.round, phase, shot);
+        }
+    }
+
+    internal static void ObserveHit(Player victim, int attacker, int slot, int type, int identity, int damage)
+    {
+        foreach (var h in rounds)
+        {
+            bool own = victim == h.opponent && attacker == h.actor.whoAmI;
+            if (!own && !(victim == h.actor && attacker == h.opponent.whoAmI)) continue;
+            Trade trade;
+            if (type > 0)
+            {
+                if (!h.launches.TryGetValue(slot, out var shot) || shot.Owner != attacker
+                    || shot.Identity != identity || shot.Type != type) continue;
+                trade = shot.Trade;
+                if (!shot.Hit)
+                {
+                    if (own) trade.Landed++; else trade.Received++;
+                    h.launches[slot] = shot with { Hit = true };
+                }
+            }
+            else trade = h.CurrentTrade();
+            trade.Net += own ? damage : -damage;
+            trade.Hits++;
+            DiagLog.Write($"[pvp-hit] session={h.round} actor={h.actor.whoAmI} attacker={attacker} victim={victim.whoAmI} projectile={type}:{identity} damage={damage}");
+        }
+    }
+
+    internal JsonObject RangeReport()
+    {
+        if (actor == null || trades.Count == 0) return null;
+        int weapon = actor.HeldItem.type, other = opponent.HeldItem.type;
+        int here = (int)(Distance / Band);
+        // Pool adjacent observations and shrink short, lucky exchanges toward zero.
+        (float Rate, float Hits, float Frames) Estimate(int band)
+        {
+            float net = 0, hits = 0, frames = 0;
+            for (int i = band - 1; i <= band + 1; i++)
+                if (trades.TryGetValue((weapon, other, i), out var t))
+                {
+                    float weight = i == band ? 1 : .5f;
+                    net += t.Net * weight; hits += t.Hits * weight; frames += t.Frames * weight;
+                }
+            return (60 * net / (frames + 180), hits, frames);
+        }
+        var current = Estimate(here);
+        var best = current;
+        int goal = here;
+        foreach (var (key, t) in trades)
+        {
+            if (key.Weapon != weapon || key.Opponent != other || t.Frames < 12) continue;
+            var candidate = Estimate(key.Band);
+            if (candidate.Hits >= 1.5f && candidate.Rate > best.Rate)
+            {
+                best = candidate;
+                goal = key.Band;
+            }
+        }
+        if (best.Hits < 1 && current.Hits < 1) return null;
+        bool change = best.Rate > current.Rate + 1 && best.Frames >= 30;
+        string trend = change ? (goal < here ? "close" : "open")
+            : current.Rate > 0 && current.Hits >= 1.5f ? "hold" : "uncertain";
+        var local = CurrentTrade();
+        var report = new JsonObject
+        {
+            ["current_tiles"] = MathF.Round(Distance, 1), ["band_tiles"] = (float)Band,
+            ["best_tiles"] = (goal + .5f) * Band, ["trend"] = trend,
+            ["net_hp_s"] = MathF.Round(current.Rate, 1), ["best_net_hp_s"] = MathF.Round(best.Rate, 1),
+            ["confidence"] = best.Hits >= 6 && best.Frames >= 120 ? "high" : best.Hits >= 3 ? "medium" : "low",
+            ["weapon"] = weapon, ["opponent_weapon"] = other,
+            ["shots_per_s"] = MathF.Round(60 * local.Fired / Math.Max(1, local.Frames), 1),
+            ["incoming_per_s"] = MathF.Round(60 * local.Incoming / Math.Max(1, local.Frames), 1),
+            ["hit_fraction"] = local.Fired > 0 ? MathF.Round(Math.Min(1, local.Landed / local.Fired), 2) : (float?)null,
+            ["their_hit_fraction"] = local.Incoming > 0 ? MathF.Round(Math.Min(1, local.Received / local.Incoming), 2) : (float?)null
+        };
+        DiagLog.Write($"[pvp-range] session={round} actor={actor.whoAmI} {report.ToJsonString()}");
+        return report;
+    }
     int aimedWeapon;
     string aimKind;
     Vector2 aimPoint;
@@ -22,6 +157,7 @@ public sealed class PvpHistory
     public int StationaryFrames { get; private set; }
     public void Reset()
     {
+        launches.Clear();
         samples.Clear(); knownShots.Clear(); StationaryFrames = 0;
         HasObservedShot = false;
         aimedWeapon = 0; aimKind = null; predicted = null; aimTick = 0;
@@ -57,6 +193,12 @@ public sealed class PvpHistory
     {
         ulong tick = Main.GameUpdateCount;
         if (samples.Count > 0 && samples.Last().Tick == tick) return;
+        if (actor == self && opponent == target)
+        {
+            CurrentTrade().Frames++;
+            if (++elapsed % 60 == 0)
+                foreach (var trade in trades.Values) trade.Decay();
+        }
         StationaryFrames = samples.Count > 0 && Vector2.Distance(samples.Last().Self, self.Center) < .5f ? StationaryFrames + 1 : 0;
         int created = 0;
         var active = new HashSet<(int Slot, int Identity, int Owner)>();
