@@ -36,7 +36,7 @@ public sealed class BattleOverlay : ModSystem
         public Vector2[] Path;
     }
 
-    static bool On(int layer) => (mask & (1 << layer)) != 0;
+    internal static bool On(int layer) => (mask & (1 << layer)) != 0;
     static string Text(string key) => Language.GetTextValue("Mods.TerraBlind.BattleOverlay." + key);
     internal static string Label(int layer) => Text(Layers[layer]) + " · " + Text(On(layer) ? "On" : "Off");
 
