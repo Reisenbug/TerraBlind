@@ -16,5 +16,7 @@ Use `ARENA` for player IDs and `START` / `FINISH` for round boundaries. Match re
 
 - `FRAME` records tick, player, top-left X/Y, width, height, velocity X/Y, facing, controls, zero-based slot, item type, animation, item time, HP, grapple count, jump timer, immunity timer, CanHitLine, slot 3 and slot 4 stack sizes. Positions are in pixels.
 - `INPUT` records tick, human controls, slot, world cursor X/Y and targeted tile X/Y. L/R/U/D are directions, J jump, G grapple, A use item, T interact.
-- `BASE` records the first observed occupied tiles near either actor. `TILE` records tick, tile X/Y, old and new type. Empty is -1. These observations include pre-fight building and do not identify the builder or slopes.
+- `GEAR` records player, one-based slot, type, prefix and display name at setup. Slot 1 holds The Undertaker, 2 a Bone Pickaxe, 3 wood platforms, 4 wood, 5 is empty and 6 holds a Legendary Muramasa. `EQUIP` records the equipped Ruby Hook.
+- `BASE` records the first observed occupied tiles near either actor. `TILE` records tick, tile X/Y, old and new type. Empty is -1. Both append the current slope and half-block flag. These observations include pre-fight building and do not identify the builder.
+- `PATH` records damaging projectile positions at each AI update, including multiple updates per tick. Pair the owner and identity with the latest corresponding `SHOT`.
 - `SHOT`, `HOOK` and `MELEE` record spawns, grapple states and melee rectangles. Use `HURT` for damage events. CanHitLine alone does not establish whether a projectile hit.

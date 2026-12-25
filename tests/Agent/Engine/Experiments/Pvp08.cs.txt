@@ -28,7 +28,7 @@ public sealed class Trial : ModSystem
     internal static bool Enabled => Root == Main.SavePath && Directory.Exists(Path.Combine(Root, "trial-only"));
     int settled, tick, elapsed;
     bool opened, done;
-    readonly Dictionary<(int, int), int> terrain = new();
+    readonly Dictionary<(int, int), (int Type, int Slope, bool Half)> terrain = new();
 
     public override void Load()
     {
@@ -96,13 +96,18 @@ public sealed class Trial : ModSystem
     {
         foreach (var slots in new[] { p.inventory, p.armor, p.miscEquips })
             for (int i = 0; i < slots.Length; i++) slots[i] = new Item();
-        p.inventory[0] = new Item(ItemID.Musket);
-        p.inventory[1] = new Item(ItemID.MoltenPickaxe);
+        p.inventory[0] = new Item(ItemID.TheUndertaker);
+        p.inventory[1] = new Item(ItemID.BonePickaxe);
         p.inventory[2] = new Item(ItemID.WoodPlatform, 999);
         p.inventory[3] = new Item(ItemID.Wood, 999);
-        p.inventory[4] = new Item(ItemID.PlatinumBroadsword);
+        p.inventory[5] = new Item(ItemID.Muramasa);
+        if (!p.inventory[5].Prefix(PrefixID.Legendary) || p.inventory[5].prefix != PrefixID.Legendary)
+            throw new InvalidOperationException("Muramasa prefix failed");
+        for (int i = 0; i < 6; i++)
+            Console.WriteLine($"GEAR {p.whoAmI} {i + 1} {p.inventory[i].type} {p.inventory[i].prefix} {p.inventory[i].AffixName()}");
         p.inventory[54] = new Item(ItemID.MusketBall, 999);
-        p.miscEquips[4] = new Item(ItemID.GrapplingHook);
+        p.miscEquips[4] = new Item(ItemID.RubyHook);
+        Console.WriteLine($"EQUIP {p.whoAmI} hook={p.miscEquips[4].type} {p.miscEquips[4].Name}");
         p.armor[3] = new Item(ItemID.CloudinaBottle);
         p.armor[4] = new Item(ItemID.HermesBoots);
         p.armor[5] = new Item(ItemID.CobaltShield);
@@ -170,14 +175,14 @@ public sealed class Trial : ModSystem
         {
             if (!WorldGen.InWorld(x, y)) continue;
             var tile = Main.tile[x, y];
-            int type = tile.HasTile ? tile.TileType : -1;
+            var current = tile.HasTile ? ((int)tile.TileType, (int)tile.Slope, tile.IsHalfBlock) : (-1, 0, false);
             if (terrain.TryGetValue((x, y), out var previous))
             {
-                if (previous == type) continue;
-                Console.WriteLine($"TILE {Main.GameUpdateCount} {x} {y} {previous} {type}");
+                if (previous == current) continue;
+                Console.WriteLine($"TILE {Main.GameUpdateCount} {x} {y} {previous.Type} {current.Item1} {current.Item2} {current.Item3}");
             }
-            else if (type >= 0) Console.WriteLine($"BASE {Main.GameUpdateCount} {x} {y} {type}");
-            terrain[(x, y)] = type;
+            else if (tile.HasTile) Console.WriteLine($"BASE {Main.GameUpdateCount} {x} {y} {current.Item1} {current.Item2} {current.Item3}");
+            terrain[(x, y)] = current;
         }
     }
 
@@ -247,8 +252,11 @@ public sealed class ShotTrace : GlobalProjectile
 
     public override void PostAI(Projectile p)
     {
-        if (Trial.Recording && p.aiStyle == 7 && (p.owner == Trial.Human.whoAmI || p.owner == Trial.Bot.whoAmI))
+        if (!Trial.Recording || (p.owner != Trial.Human.whoAmI && p.owner != Trial.Bot.whoAmI)) return;
+        if (p.aiStyle == 7)
             Console.WriteLine($"HOOK {Main.GameUpdateCount} {p.owner} {p.identity} {p.ai[0]} {p.Center}");
+        else if (p.damage > 0)
+            Console.WriteLine($"PATH {Main.GameUpdateCount} {p.owner} {p.identity} {p.type} {p.Center.X:F2} {p.Center.Y:F2} {p.tileCollide}");
     }
 }
 
