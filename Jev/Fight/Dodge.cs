@@ -1092,6 +1092,9 @@ namespace TerraBlind
 						input.Left = press && direction < 0;
 						input.Right = press && direction > 0;
 					}
+					// StepUp reads tiles ahead of the body before the game clamps world-edge movement.
+					if (!WorldGen.InWorld((int)((state.Px + state.Vx) / 16f), (int)((state.Py + state.Vy) / 16f), EdgeCells))
+						return default;
 					state = PhysicsSimulator.Step(state, input, physics);
 					var position = new Vector2(state.Px, state.Py);
 					if (action.Dash && !policy.BoundsAllowed(ControlBehavior.Dodge, position.X / 16f, position.Y / 16f,
