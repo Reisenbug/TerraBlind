@@ -38,7 +38,7 @@ public static partial class PvpDuel
         public Vector2 requestSelf;
         public Vector2 requestTarget;
         public Vector2 lastPosition;
-        public int frames;
+        public int? frames;
         public int preferredSlot;
         public int choiceAge;
         public int lastHp;
@@ -93,7 +93,7 @@ public static partial class PvpDuel
     static ref Vector2 requestSelf => ref BotState.requestSelf;
     static ref Vector2 requestTarget => ref BotState.requestTarget;
     static ref Vector2 lastPosition => ref BotState.lastPosition;
-    static ref int frames => ref BotState.frames;
+    static ref int? frames => ref BotState.frames;
     static ref int preferredSlot => ref BotState.preferredSlot;
     static ref int choiceAge => ref BotState.choiceAge;
     static ref int lastHp => ref BotState.lastHp;
@@ -151,7 +151,7 @@ public static partial class PvpDuel
         return result;
     }
 
-    public static bool Start(int target, int seconds, int weaponSlot, float maxDistance, string instructions, out string reason,
+    public static bool Start(int target, int? seconds, int weaponSlot, float maxDistance, string instructions, out string reason,
         Func<JsonObject, CancellationToken, Task<PvpTactics.Decision>> decide = null, bool untilStopped = false)
     {
         Stop();
@@ -178,7 +178,8 @@ public static partial class PvpDuel
         self.selectedItem = weapons[mode];
         aimKind = "velocity"; fireIntent = string.IsNullOrWhiteSpace(instructions); plannedType = self.HeldItem.type; plannedPrefix = self.HeldItem.prefix;
         UntilStopped = untilStopped;
-        frames = Math.Clamp(seconds, 1, 120) * 60; range = maxDistance * 16;
+        frames = !untilStopped && seconds.HasValue ? Math.Clamp(seconds.Value, 1, 120) * 60 : null;
+        range = maxDistance * 16;
         strategy = instructions;
         lastHp = self.statLife; lastTargetHp = Main.player[target].statLife; lastPosition = self.Center;
         observedHp = self.statLife;
@@ -191,7 +192,7 @@ public static partial class PvpDuel
         choose = decide ?? ((scene, token) => PvpTactics.Choose(Http, backend, scene, token));
         lifetime = new CancellationTokenSource(); waitingForRespawn = false; Target = target; Outcome = "running";
         BeginSession(target);
-        DiagLog.Write($"[pvp] start target={target} preferred_slot={preferredSlot} seconds={seconds} strategy={strategy}");
+        DiagLog.Write($"[pvp] start target={target} preferred_slot={preferredSlot} seconds={frames / 60} until_stopped={UntilStopped} strategy={strategy}");
         return true;
     }
 
@@ -618,7 +619,9 @@ public static partial class PvpDuel
             queuedCover = null;
             if (!waitingForRespawn)
             {
-                history.FinishLife(self.dead && Main.player[Target].dead ? "draw" : self.dead ? "loss" : "win");
+                string result = self.dead && Main.player[Target].dead ? "draw" : self.dead ? "loss" : "win";
+                history.FinishLife(result);
+                if (!UntilStopped && frames == null) { Event("death", result); Stop(result); return; }
                 BotState.Skills.Reset();
                 Movement.Release(self); ClearControls(self);
                 lifetime.Cancel(); lifetime.Dispose(); lifetime = new CancellationTokenSource();
@@ -645,7 +648,7 @@ public static partial class PvpDuel
             DiagLog.Write($"[pvp] resumed target={Target} remaining_frames={frames}");
         }
         if (ExternalAction) return;
-        if (!UntilStopped && frames-- <= 0) { Stop("duration_complete"); return; }
+        if (frames.HasValue && frames-- <= 0) { Stop("duration_complete"); return; }
         var target = Main.player[Target];
         if (queuedCover is CoverCell queued)
         {

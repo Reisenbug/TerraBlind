@@ -5871,7 +5871,7 @@ public static partial class AgentTools
             case "combat_start":
             case "duel_player":
                 int duelTarget = Int(args, "player_id", -1);
-                int duelSeconds = Math.Clamp((int)Math.Ceiling(args["seconds"]?.GetValue<double>() ?? 30), 1, 120);
+                int? duelSeconds = args["seconds"] is JsonNode duration ? (int)Math.Ceiling(duration.GetValue<double>()) : null;
                 result = await NativeAgent.OnMain(() =>
                 {
                     int weaponSlot = Int(args, "slot", Main.LocalPlayer.selectedItem);

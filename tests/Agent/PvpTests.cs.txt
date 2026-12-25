@@ -363,6 +363,17 @@ static class PvpTests
             Check(Start((_, _) => Task.FromResult(new PvpTactics.Decision("m1", "ranged"))), "stop while dead duel failed");
             self.dead = true; PvpDuel.Tick(self); AgentTools.Stop(); self.dead = false;
             Check(!PvpDuel.Active, "manual stop failed while waiting for respawn");
+            Check(PvpDuel.Start(1, null, 0, 120, "", out _,
+                (_, _) => Task.FromResult(new PvpTactics.Decision("m1", "ranged"))), "single round failed");
+            for (int tick = 0; tick < 1802; tick++) PvpDuel.Tick(self);
+            Check(PvpDuel.Active && PvpDuel.Report()["single_round"].GetValue<bool>()
+                && PvpDuel.Report()["remaining_active_frames"] == null, "single round timed out");
+            other.dead = true; PvpDuel.Tick(self); other.dead = false;
+            Check(!PvpDuel.Active && PvpDuel.Outcome == "win" && !self.controlUseItem, "single round did not end on death");
+            Check(PvpDuel.Start(1, 1, 0, 120, "", out _,
+                (_, _) => Task.FromResult(new PvpTactics.Decision("m1", "ranged"))), "timed round failed");
+            for (int tick = 0; tick < 61; tick++) PvpDuel.Tick(self);
+            Check(!PvpDuel.Active && PvpDuel.Outcome == "duration_complete", "timed round ignored duration");
             Check(PvpDuel.Start(1, 1, 0, 120, "直到喊停", out _,
                 (_, _) => Task.FromResult(new PvpTactics.Decision("m1", "ranged")), untilStopped: true), "unlimited duel failed");
             for (int tick = 0; tick < 120; tick++) PvpDuel.Tick(self);
