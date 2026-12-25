@@ -12,6 +12,10 @@ Use a disposable local save. The floor extends 85 tiles to either side of center
 
 ## Terrain probe
 
+`TB_TERRAIN_PROBE=contact` 让双方从同一高度、相距三格开局。决策固定选择远程，验证临场换剑、伤害及拉开后切回远程。加 `PVP08_RIFLE=1` 可复测连发水枪。这个测试不调用在线对战决策，不能当作实战录像。
+
+`TB_TERRAIN_PROBE=contact` starts the players three tiles apart on level ground. The test supplies a fixed ranged decision to isolate the combat driver's sword switch, hit and return to ranged fire. Add `PVP08_RIFLE=1` for the burst rifle. Keep this probe separate from live decision footage.
+
 用 `TB_TERRAIN_PROBE=box` 让 Youmu 留在封闭木屋内，Myon 从墙外约 20 格处开始。加 `TB_TERRAIN_MIRROR=1` 可左右对调。检查 `FRAME` 里的切镐、`TILE` 里的开口和随后 `HURT` 里的命中。此自动测试可以在后台运行，录像时禁用。
 
 With `TB_TERRAIN_PROBE=box`, Youmu stays inside a sealed wooden enclosure and Myon starts about 20 tiles away. Use `TB_TERRAIN_MIRROR=1` to swap sides. Check `FRAME` for the pickaxe, `TILE` for the opening and `HURT` for a subsequent hit. This automated probe can run in the background and is disabled during filming.

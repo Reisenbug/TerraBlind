@@ -247,6 +247,19 @@ public static partial class PvpDuel
     static bool CanSwing(Player self, Player target, Item item) =>
         (InSwing(self, target, item) || InSwing(self, target, item, 2)) && Clear(self.Center, target.Center);
 
+    static int AttackCommitment(Item item) => Math.Max(1, Math.Max(item.useTime, item.useAnimation) + item.reuseDelay);
+
+    static bool PrepareSwing(Player self, Player target, Item blade, Item ranged)
+    {
+        if (CanSwing(self, target, blade)) return true;
+        if (blade.useStyle != 1) return false;
+        int horizon = Math.Min(8, AttackCommitment(ranged) - 1);
+        for (int tick = 3; tick <= horizon; tick++)
+            if (InSwing(self, target, blade, tick))
+                return Clear(self.Center, target.Center) && Clear(self.Center + self.velocity * tick, target.Center + target.velocity * tick);
+        return false;
+    }
+
     static bool FreeDuel => string.IsNullOrWhiteSpace(strategy) && !Directive.HasInstructions;
 
     static void ReactToContact(Player self, Player target, Dictionary<string, int> weapons)
@@ -259,18 +272,20 @@ public static partial class PvpDuel
         string next = mode;
         if (ContactMode(mode))
         {
-            if (CanSwing(self, target, self.inventory[slot]) || !weapons.ContainsKey("ranged")) return;
+            if (!weapons.TryGetValue("ranged", out int ranged)
+                || PrepareSwing(self, target, self.inventory[slot], self.inventory[ranged])) return;
             next = "ranged";
         }
         else
         {
-            float best = Pressure(self.inventory[slot]);
+            var current = self.inventory[slot];
+            float best = FirstHitPerCommitment(current);
             foreach (var pair in weapons)
             {
                 var blade = self.inventory[pair.Value];
-                if (!ContactMode(pair.Key) || blade.useStyle != 1 || !CanSwing(self, target, blade)) continue;
-                float pressure = Pressure(blade);
-                if (pressure <= best) continue;
+                if (!ContactMode(pair.Key) || blade.useStyle != 1) continue;
+                float pressure = FirstHitPerCommitment(blade);
+                if (pressure <= best || !PrepareSwing(self, target, blade, current)) continue;
                 next = pair.Key;
                 best = pressure;
             }
@@ -283,8 +298,7 @@ public static partial class PvpDuel
         aimKind = ContactMode(mode) ? "body" : "coverage";
         DiagLog.Write($"[pvp] contact_swap={mode} delta={target.Center - self.Center} item={item.type}");
 
-        float Pressure(Item weapon) => self.GetWeaponDamage(weapon) /
-            (float)Math.Max(1, weapon.useTime + weapon.reuseDelay);
+        float FirstHitPerCommitment(Item weapon) => self.GetWeaponDamage(weapon) / (float)AttackCommitment(weapon);
     }
 
     readonly record struct ShotWeapon(int Projectile, PvpTactics.ShotFlight Flight, int Width, int Height, bool ThroughTiles, int Ammo);
@@ -816,6 +830,7 @@ public static partial class PvpDuel
                     }
                 }
                 modes[pair.Key] = new JsonObject { ["slot"] = pair.Value, ["name"] = item.Name, ["damage"] = self.GetWeaponDamage(item),
+                    ["base_commitment_frames"] = AttackCommitment(item),
                     ["type"] = item.type, ["prefix"] = item.prefix, ["aims"] = aimChoices,
                     ["shoot_speed"] = item.shootSpeed, ["projectile_type"] = item.shoot,
                     ["can_attack_now"] = aimChoices.Any(aim => aim.Value["clear"]?.GetValue<bool>() == true),
@@ -828,6 +843,7 @@ public static partial class PvpDuel
             var scene = new JsonObject
             {
                 ["strategy"] = strategy, ["movement_options"] = criteria, ["weapon_modes"] = modes, ["current_mode"] = mode,
+                ["swap_wait_frames"] = Math.Max(self.itemAnimation, self.itemTime),
                 ["range_trades"] = trades,
                 ["directive"] = Directive.ToJson(), ["session"] = Session,
                 ["candidate_rotation"] = sequence,

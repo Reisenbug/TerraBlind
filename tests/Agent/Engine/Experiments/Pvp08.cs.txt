@@ -36,14 +36,15 @@ public sealed class Trial : ModSystem
     };
     internal static bool HookProbe => PursuitDirection != 0;
     internal static readonly bool BoxProbe = !HookProbe && Film == null && Environment.GetEnvironmentVariable("TB_TERRAIN_PROBE") == "box";
+    static readonly bool ContactProbe = !HookProbe && Film == null && Environment.GetEnvironmentVariable("TB_TERRAIN_PROBE") == "contact";
     internal static readonly bool TerrainProbe = BoxProbe || !HookProbe && Environment.GetEnvironmentVariable("TB_TERRAIN_PROBE") == "1";
     static readonly bool MirrorRematch = TerrainProbe && Environment.GetEnvironmentVariable("TB_TERRAIN_REMATCH") == "1";
     static readonly bool HumanGuard = Film == null && !HookProbe && Environment.GetEnvironmentVariable("TB_TERRAIN_PROBE") == "manual";
     static readonly bool Defend = !HookProbe && !TerrainProbe && Environment.GetEnvironmentVariable("TB_TERRAIN_DEFEND") == "1";
     internal static bool HoldingCover;
-    static readonly bool Probe = TerrainProbe || !HookProbe && Environment.GetEnvironmentVariable("TB_PROBE") == "1";
+    static readonly bool Probe = TerrainProbe || ContactProbe || !HookProbe && Environment.GetEnvironmentVariable("TB_PROBE") == "1";
     static readonly bool Rifle = Environment.GetEnvironmentVariable("PVP08_RIFLE") == "1";
-    internal static bool RifleProbe => Rifle && Probe && !TerrainProbe && Film == null;
+    internal static bool RifleProbe => Rifle && Probe && !TerrainProbe && !ContactProbe && Film == null;
     static readonly bool ChatStart = Film != null && !Probe && !HookProbe && !Defend
         && Environment.GetEnvironmentVariable("PVP08_CHAT") == "1";
     bool awaitingDuel;
@@ -62,13 +63,13 @@ public sealed class Trial : ModSystem
     public override void Load()
     {
         if (!Enabled) return;
-        if (BoxProbe) IL_Main.DoUpdate += RunBoxProbeInBackground;
+        if (BoxProbe || ContactProbe) IL_Main.DoUpdate += RunProbeInBackground;
         On_Main.Update += Update;
         if (Film != null) On_Main.Draw += Draw;
         On_Player.ItemCheck_MeleeHitPVP += Sword;
     }
 
-    static void RunBoxProbeInBackground(ILContext il)
+    static void RunProbeInBackground(ILContext il)
     {
         var cursor = new ILCursor(il);
         if (!cursor.TryGotoNext(MoveType.After, instruction => instruction.MatchStsfld<Main>("hasFocus")))
@@ -262,6 +263,12 @@ public sealed class Trial : ModSystem
             Console.WriteLine($"TERRAIN_PROBE wall={wall} floor={y} human={Human.position} bot={Bot.position} defender={defender.name}");
             return;
         }
+        if (ContactProbe)
+        {
+            Equip(Human, x, y);
+            Equip(Bot, x + 3, y);
+            return;
+        }
         bool close = Probe && !Rifle;
         Equip(Human, HookProbe ? x - 68 * PursuitDirection : close ? x : x - 12, close ? y - 5 : y);
         Equip(Bot, HookProbe ? x + 68 * PursuitDirection : close ? x + 2 : x + 12, y);
@@ -345,6 +352,9 @@ public sealed class Trial : ModSystem
             if (tick == 90)
             {
                 startHeld = true;
+                if (ContactProbe)
+                    foreach (var weapon in new[] { Bot.inventory[0], Bot.inventory[5] })
+                        Console.WriteLine($"CONTACT {weapon.Name} damage={Bot.GetWeaponDamage(weapon)} use={weapon.useTime} animation={weapon.useAnimation} reuse={weapon.reuseDelay} scale={Bot.GetAdjustedItemScale(weapon)} frame={Bot.GetItemDrawFrame(weapon.type)}");
                 Console.WriteLine($"READY {Human.name} {Human.Bottom} {Bot.name} {Bot.Bottom} {Lighting.Mode} {Main.FrameSkipMode} {Main.screenWidth}x{Main.screenHeight} round={round} defense={(int)Human.statDefense}/{(int)Bot.statDefense}");
                 Console.WriteLine($"DUEL start={Keys.H} humanNoKnockback={Human.noKnockback} botNoKnockback={Bot.noKnockback}");
                 if (Film == null && !Probe && !HookProbe) Main.NewText(Terraria.Localization.Language.ActiveCulture.Name == "zh-Hans"
@@ -429,7 +439,10 @@ public sealed class Trial : ModSystem
     {
         string instructions = RifleProbe ? "Use the learned secondary shot when available with a clear shot, primary between uses."
             : TerrainProbe ? Environment.GetEnvironmentVariable("TB_TERRAIN_INSTRUCTIONS") ?? "" : "";
-        if (!PvpDuel.Start(Human.whoAmI, 120, 0, 300, instructions, out string reason, untilStopped: true))
+        if (ContactProbe) Console.WriteLine("CONTACT fixed ranged intent, no model");
+        if (!PvpDuel.Start(Human.whoAmI, 120, 0, 300, instructions, out string reason,
+            decide: ContactProbe ? (_, _) => System.Threading.Tasks.Task.FromResult(new PvpTactics.Decision("m0", "ranged")) : null,
+            untilStopped: true))
             throw new InvalidOperationException(reason);
         if (!Probe || TerrainProbe || Defend) AllowArenaTerrain();
     });
