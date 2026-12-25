@@ -30,6 +30,7 @@ public sealed class Trial : ModSystem
     };
     internal static bool HookProbe => PursuitDirection != 0;
     internal static readonly bool TerrainProbe = !HookProbe && Environment.GetEnvironmentVariable("TB_TERRAIN_PROBE") == "1";
+    static readonly bool HumanGuard = !HookProbe && Environment.GetEnvironmentVariable("TB_TERRAIN_PROBE") == "manual";
     static readonly bool Defend = !HookProbe && !TerrainProbe && Environment.GetEnvironmentVariable("TB_TERRAIN_DEFEND") == "1";
     internal static bool HoldingCover;
     static readonly bool Probe = TerrainProbe || !HookProbe && Environment.GetEnvironmentVariable("TB_PROBE") == "1";
@@ -129,7 +130,7 @@ public sealed class Trial : ModSystem
             }
         }
         Console.WriteLine($"BOUNDS left={x - 86} right={x + 86} floor={y} top={y - 90} round={round}");
-        if (TerrainProbe || Defend)
+        if (TerrainProbe || HumanGuard || Defend)
         {
             int side = TerrainProbe && Environment.GetEnvironmentVariable("TB_TERRAIN_MIRROR") == "1" ? -1 : 1;
             int wall = x - 11 * side;
