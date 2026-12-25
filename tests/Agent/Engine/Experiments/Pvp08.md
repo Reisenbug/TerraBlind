@@ -12,7 +12,7 @@ Use a disposable local save. The floor extends 85 tiles to either side of center
 
 ## Grapple probe
 
-`TB_HOOK_PROBE=1` skips AI decisions and drives Youmu toward a stationary target 136 tiles to the right using the PvP movement executor. It samples the game each tick and advances the decision sequence every 18 ticks. Only the first decision requests a grapple. Subsequent decisions request ordinary forward movement to exercise automatic chaining. The first two latches are unopposed. At the third latch the fixture spawns one opposing bullet. It exits within eight tiles of the target or after 480 ticks.
+`TB_HOOK_PROBE=1` skips AI decisions and drives Youmu toward a stationary target 136 tiles to the right using the PvP movement executor. Use `TB_HOOK_PROBE=-1` to mirror the trial to the left. It samples the game each tick and advances the decision sequence every 18 ticks. Only the first decision requests a grapple. Subsequent decisions request ordinary forward movement to exercise automatic chaining. The first two latches are unopposed. At the third latch the fixture spawns one opposing bullet. It exits within eight tiles of the target or after 480 ticks.
 
 Check `HOOK_INPUT`, `FRAME` and `HOOK` for acceleration, horizontal speed after release and the next launch. Match `HOOK_BULLET` to a PvP `HURT` and verify recovery while attached. A `FINISH` line alone only indicates that the probe ended.
 

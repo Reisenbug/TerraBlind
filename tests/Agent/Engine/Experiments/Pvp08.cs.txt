@@ -24,7 +24,11 @@ public sealed class Trial : ModSystem
     static readonly Action<Player, Action> AsBot = typeof(HostedBot).GetMethod("RunAsActor", Flags, null,
         new[] { typeof(Player), typeof(Action) }, null).CreateDelegate<Action<Player, Action>>();
     static readonly string Root = Environment.GetEnvironmentVariable("PVP08");
-    internal static readonly bool HookProbe = Environment.GetEnvironmentVariable("TB_HOOK_PROBE") == "1";
+    internal static readonly int PursuitDirection = Environment.GetEnvironmentVariable("TB_HOOK_PROBE") switch
+    {
+        "1" => 1, "-1" => -1, _ => 0
+    };
+    internal static bool HookProbe => PursuitDirection != 0;
     static readonly bool Probe = !HookProbe && Environment.GetEnvironmentVariable("TB_PROBE") == "1";
     internal static Player Human, Bot;
     internal static bool Recording;
@@ -121,8 +125,8 @@ public sealed class Trial : ModSystem
             }
         }
         Console.WriteLine($"BOUNDS left={x - 86} right={x + 86} floor={y} top={y - 90} round={round}");
-        Equip(Human, HookProbe ? x - 68 : Probe ? x : x - 12, Probe ? y - 5 : y);
-        Equip(Bot, HookProbe ? x + 68 : Probe ? x + 2 : x + 12, y);
+        Equip(Human, HookProbe ? x - 68 * PursuitDirection : Probe ? x : x - 12, Probe ? y - 5 : y);
+        Equip(Bot, HookProbe ? x + 68 * PursuitDirection : Probe ? x + 2 : x + 12, y);
     }
 
     static void Equip(Player p, int x, int y)
@@ -232,12 +236,12 @@ public sealed class Trial : ModSystem
         latched = Human.grapCount > 0;
         if (latched && latches >= 3 && !fired)
         {
-            int id = Projectile.NewProjectile(Bot.GetSource_Misc("Pvp08"), Human.Center + new Vector2(54, 0),
-                new Vector2(-10, 0), ProjectileID.Bullet, 24, 3, Bot.whoAmI);
+            int id = Projectile.NewProjectile(Bot.GetSource_Misc("Pvp08"), Human.Center + new Vector2(54 * PursuitDirection, 0),
+                new Vector2(-10 * PursuitDirection, 0), ProjectileID.Bullet, 24, 3, Bot.whoAmI);
             fired = true;
             Console.WriteLine($"HOOK_BULLET {Main.GameUpdateCount} slot={id} latch={latches}");
         }
-        if (++elapsed < 480 && Bot.Center.X - Human.Center.X > 8 * 16 && !Human.dead) return;
+        if (++elapsed < 480 && Math.Abs(Bot.Center.X - Human.Center.X) > 8 * 16 && !Human.dead) return;
         done = true;
         Recording = false;
         Console.WriteLine($"FINISH {Main.GameUpdateCount} hook_probe frames={elapsed} latches={latches} hp={Human.statLife} round={round}");
@@ -333,7 +337,8 @@ public sealed class ActorTrace : ModPlayer
             if (Trial.HookProbe)
             {
                 var size = inputFrames < 18 ? Port.Magnitude.Medium : Port.Magnitude.Small;
-                var intent = new Port.DodgeIntent(Port.DodgeDirection.Right, size, Port.Magnitude.None, false);
+                var direction = Trial.PursuitDirection > 0 ? Port.DodgeDirection.Right : Port.DodgeDirection.Left;
+                var intent = new Port.DodgeIntent(direction, size, Port.Magnitude.None, false);
                 var snapshot = sensor.CapturePlayer(Player, Trial.Bot, 1 + (ulong)inputFrames++ / 18, intent, 300);
                 var result = apply(Player, intent, snapshot, true);
                 Console.WriteLine($"HOOK_INPUT {Main.GameUpdateCount} seq={snapshot.Sequence} reason={result.Reason}");
