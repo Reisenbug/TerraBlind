@@ -326,6 +326,7 @@ public sealed class HostedBot : ModSystem
             string directory = NativeAgent.DirectoryFor(bot.SessionId);
             if (bot.Swarm) BotSettings.Attach(bot.Player, directory, swarm: true);
             else BotSettings.Attach(bot.Player, HostedWorldStore.CharacterFolder(bot.SessionId), directory);
+            Main.NewText(Lang.mp[19].Format(bot.Player.name), 255, 240, 20);
             return true;
         }
         return false;
