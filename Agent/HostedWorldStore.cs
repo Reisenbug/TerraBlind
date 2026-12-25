@@ -14,22 +14,14 @@ using Terraria.ModLoader.IO;
 
 namespace TerraBlind;
 
-public sealed class HostedWorldStore : ModSystem
+public sealed partial class HostedWorldStore : ModSystem
 {
     internal const string RemovedDrop = "TerraBlindBotRemoved";
     static string Characters => Path.Combine(Main.SavePath, "TerraBlindAgent", "characters");
     internal static string CharacterFolder(string id) => Path.Combine(Characters, Guid.ParseExact(id, "N").ToString("N"));
     static string CharacterFile(string id) => Path.Combine(CharacterFolder(id), "character.dat");
 
-    internal static void Store(string id, TagCompound data)
-    {
-        string path = CharacterFile(id);
-        Directory.CreateDirectory(CharacterFolder(id));
-        using (var stream = File.Create(path + ".tmp")) TagIO.ToStream(data, stream);
-        File.Move(path + ".tmp", path, true);
-    }
-
-    internal static TagCompound ReadCharacter(string id)
+    static TagCompound ReadLegacy(string id)
     {
         string path = CharacterFile(id);
         if (!File.Exists(path)) return null;
@@ -39,34 +31,6 @@ public sealed class HostedWorldStore : ModSystem
         return data;
     }
 
-    internal static List<(string Id, Player Preview)> Available()
-    {
-        var result = new List<(string Id, Player Preview)>();
-        if (!Directory.Exists(Characters)) return result;
-        foreach (var folder in Directory.EnumerateDirectories(Characters).OrderByDescending(Directory.GetLastWriteTimeUtc))
-        {
-            string id = Path.GetFileName(folder);
-            if (!Guid.TryParseExact(id, "N", out _) || HostedBot.GetPlayer(id) != null) continue;
-            try
-            {
-                var data = ReadCharacter(id);
-                if (data != null && !data.GetBool("deleted") && LoadPlayer(data) is { } preview)
-                {
-                    preview.dead = false;
-                    result.Add((id, preview));
-                }
-            }
-            catch (Exception error) { DiagLog.Write($"[bot] cannot list {id}: {error.Message}"); }
-        }
-        return result;
-    }
-
-    internal static void DeleteCharacter(string id)
-    {
-        if (HostedBot.GetPlayer(id) != null) throw new InvalidOperationException("Bot is active");
-        Store(id, new TagCompound { ["id"] = id, ["deleted"] = true });
-        File.Delete(Path.Combine(CharacterFolder(id), "companion.json"));
-    }
     static readonly HashSet<Item> drops = new(ReferenceEqualityComparer.Instance);
     static readonly Func<Player, TagCompound> SaveModPlayer = typeof(Player).Assembly.GetType("Terraria.ModLoader.IO.PlayerIO", throwOnError: true)
         .GetMethod("SaveData", BindingFlags.Static | BindingFlags.NonPublic, null, new[] { typeof(Player) }, null)
@@ -171,28 +135,38 @@ public sealed class HostedWorldStore : ModSystem
         drops.Add(item);
     }
 
-    internal static void SavePlayer(Player player, TagCompound tag)
+    internal static void SavePlayer(Player player, TagCompound tag, bool swarm, Item researchItem)
     {
-        var file = new PlayerFileData(player.name + ".plr", false)
-        {
-            Player = player, Metadata = FileMetadata.FromCurrentSettings(FileType.Player)
-        };
+        var file = swarm ? new PlayerFileData(player.name + ".plr", false)
+            { Player = player, Metadata = FileMetadata.FromCurrentSettings(FileType.Player) }
+            : FileForSave(tag.GetString("id"), player);
         var cursorMirror = player.inventory[58];
         var research = Main.CreativeMenu.GetItemByIndex(0);
         player.inventory[58] = new Item();
-        Main.CreativeMenu.SetItembyIndex(new Item(), 0);
+        Main.CreativeMenu.SetItembyIndex(researchItem, 0);
         try
         {
             PlayerLoader.PreSavePlayer(player);
-            try { tag["player"] = Player.SavePlayerFile_Vanilla(file); }
+            byte[] vanilla;
+            try { vanilla = Player.SavePlayerFile_Vanilla(file); }
             finally { PlayerLoader.PostSavePlayer(player); }
-            using var stream = new MemoryStream();
-            TagIO.ToStream(SaveModPlayer(player), stream);
-            tag["mod_player"] = stream.ToArray();
-            tag["cursor"] = ItemIO.Save(Main.mouseItem);
-            tag["guide"] = ItemIO.Save(Main.guideItem);
-            tag["reforge"] = ItemIO.Save(Main.reforgeItem);
-            tag["trash"] = ItemIO.Save(player.trashItem);
+            var mod = SaveModPlayer(player);
+            if (swarm)
+            {
+                tag["player"] = vanilla;
+                using var stream = new MemoryStream();
+                TagIO.ToStream(mod, stream);
+                tag["mod_player"] = stream.ToArray();
+                tag["cursor"] = ItemIO.Save(Main.mouseItem);
+                tag["guide"] = ItemIO.Save(Main.guideItem);
+                tag["reforge"] = ItemIO.Save(Main.reforgeItem);
+                tag["trash"] = ItemIO.Save(player.trashItem);
+            }
+            else
+            {
+                SaveCharacterFile(file, vanilla, mod);
+                files[tag.GetString("id")] = file;
+            }
         }
         finally
         {
@@ -218,16 +192,17 @@ public sealed class HostedWorldStore : ModSystem
         PlayerFileData file;
         try
         {
-            file = Player.LoadPlayerFromStream(new PlayerFileData("TerraBlind Bot.plr", false),
-                tag.GetByteArray("player"), tag.GetByteArray("mod_player"));
+            file = tag.GetBool("native") ? LoadCharacterFile(tag.GetString("id"))
+                : Player.LoadPlayerFromStream(new PlayerFileData("TerraBlind Bot.plr", false),
+                    tag.GetByteArray("player"), tag.GetByteArray("mod_player"));
         }
         finally
         {
             (local.hairColor, local.skinColor, local.eyeColor, local.shirtColor,
                 local.underShirtColor, local.pantsColor, local.shoeColor) = colors;
         }
-        var player = file.Player;
-        if (player.loadStatus != 0) return null;
+        var player = file?.Player;
+        if (player == null || player.loadStatus != 0) return null;
         var position = new Vector2(tag.GetFloat("x"), tag.GetFloat("y"));
         var tile = (position + new Vector2(player.width, player.height)).ToTileCoordinates();
         if (!WorldGen.InWorld(tile.X, tile.Y, 2) || position.X < 16 || position.Y < 16
@@ -236,13 +211,16 @@ public sealed class HostedWorldStore : ModSystem
         player.position = position;
         player.fallStart = player.fallStart2 = (int)(position.Y / 16);
         player.FindSpawn();
-        player.statLife = tag.GetInt("life");
-        player.statMana = tag.GetInt("mana");
+        if (!tag.GetBool("native"))
+        {
+            player.statLife = tag.GetInt("life");
+            player.statMana = tag.GetInt("mana");
+            player.trashItem = ItemIO.Load(tag.GetCompound("trash"));
+        }
         player.direction = tag.GetInt("direction") == -1 ? -1 : 1;
         player.selectedItem = Math.Clamp(tag.GetInt("selected"), 0, 9);
         player.team = tag.GetInt("team");
         player.hostile = tag.GetBool("hostile");
-        player.trashItem = ItemIO.Load(tag.GetCompound("trash"));
         return player;
     }
 }

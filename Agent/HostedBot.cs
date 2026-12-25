@@ -25,7 +25,7 @@ public sealed class HostedBot : ModSystem
         public readonly Player Player = player;
         public readonly string SessionId = sessionId;
         public bool Swarm;
-        public Item Cursor = new(), GuideItem = new(), ReforgeItem = new();
+        public Item Cursor = new(), GuideItem = new(), ReforgeItem = new(), ResearchItem = new();
         public bool InventoryOpen;
         public bool PreserveSwingTileObjects;
         public bool PilotItemInput;
@@ -286,12 +286,14 @@ public sealed class HostedBot : ModSystem
         var human = Main.LocalPlayer;
         var appearance = Main.ActivePlayerFileData?.Player ?? human;
         var names = Main.player.Where(p => p is { active: true }).Select(p => p.name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (!swarm) names.UnionWith(Main.PlayerList.Select(file => file.Name));
         string prefix = swarm ? "swarm_" : "bot_";
         int number = 1;
         while (names.Contains(prefix + number)) number++;
         var bot = new Player
         {
             name = prefix + number,
+            difficulty = human.difficulty == PlayerDifficultyID.Creative ? PlayerDifficultyID.Creative : PlayerDifficultyID.SoftCore,
             position = human.position, direction = human.direction,
             skinVariant = appearance.skinVariant,
             hair = appearance.hair, hairDye = appearance.hairDye,
@@ -332,9 +334,8 @@ public sealed class HostedBot : ModSystem
     static TagCompound SaveCharacter(Actor bot)
     {
         var data = new TagCompound { ["id"] = bot.SessionId, ["name"] = bot.Player.name };
-        RunAsActor(bot, () => HostedWorldStore.SavePlayer(bot.Player, data));
+        RunAsActor(bot, () => HostedWorldStore.SavePlayer(bot.Player, data, bot.Swarm, bot.ResearchItem));
         if (bot.Swarm) data["swarm"] = true;
-        else HostedWorldStore.Store(bot.SessionId, data);
         return data;
     }
 
@@ -346,7 +347,7 @@ public sealed class HostedBot : ModSystem
             if (bot.Player == InputLabWorld.Bot) continue;
             var data = SaveCharacter(bot);
             saved.Add(bot.Swarm ? data : new TagCompound { ["id"] = bot.SessionId, ["x"] = data["x"], ["y"] = data["y"],
-                ["team"] = data["team"], ["hostile"] = data["hostile"] });
+                ["team"] = data["team"], ["hostile"] = data["hostile"], ["direction"] = data["direction"], ["selected"] = data["selected"] });
         }
         return new TagCompound { ["bots"] = saved };
     }
@@ -363,8 +364,9 @@ public sealed class HostedBot : ModSystem
                 if (!Guid.TryParseExact(id, "N", out _)) { deferred.Add(entry); continue; }
                 var data = entry.GetBool("swarm") ? entry : HostedWorldStore.ReadCharacter(id) ?? entry;
                 if (data.GetBool("deleted")) continue;
-                if (!data.ContainsKey("player")) { deferred.Add(entry); continue; }
-                foreach (string key in new[] { "x", "y", "team", "hostile" }) data[key] = entry[key];
+                if (!data.ContainsKey("player") && !data.GetBool("native")) { deferred.Add(entry); continue; }
+                foreach (string key in new[] { "x", "y", "team", "hostile", "direction", "selected" })
+                    if (entry.ContainsKey(key)) data[key] = entry[key];
                 if (RestoreCharacter(data) == null) deferred.Add(entry);
             }
             catch (Exception error)
@@ -388,17 +390,22 @@ public sealed class HostedBot : ModSystem
         return RestoreCharacter(data);
     }
 
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_temporaryItemSlots")]
+    static extern ref Item[] TemporaryItems(Player player);
+
     static Player RestoreCharacter(TagCompound data)
     {
         var player = HostedWorldStore.LoadPlayer(data);
         if (player == null) return null;
+        var slots = TemporaryItems(player);
         return Register(new Actor(player, data.GetString("id"))
         {
             Swarm = data.GetBool("swarm"),
-            Cursor = ItemIO.Load(data.GetCompound("cursor")),
-            GuideItem = ItemIO.Load(data.GetCompound("guide")),
-            ReforgeItem = ItemIO.Load(data.GetCompound("reforge")),
-            InventoryOpen = data.GetCompound("cursor").Count != 0
+            Cursor = slots[0] ?? ItemIO.Load(data.GetCompound("cursor")),
+            ResearchItem = slots[1] ?? new Item(),
+            GuideItem = slots[2] ?? ItemIO.Load(data.GetCompound("guide")),
+            ReforgeItem = slots[3] ?? ItemIO.Load(data.GetCompound("reforge")),
+            InventoryOpen = slots[0] is { IsAir: false } || data.GetCompound("cursor").Count != 0
         }) ? player : null;
     }
 
@@ -406,7 +413,7 @@ public sealed class HostedBot : ModSystem
     {
         var bot = Find(player);
         if (bot == null) return false;
-        dropItems |= bot.Swarm;
+        dropItems = bot.Swarm;
         if (dropItems && !DropItems(bot)) return false;
         BattleJournal.End(player, "Interrupted");
         if (!dropItems) SaveCharacter(bot);
@@ -415,7 +422,6 @@ public sealed class HostedBot : ModSystem
         bots.Remove(bot);
         if (bots.Count == 0) Manual.On = true;
         actorsBySlot[player.whoAmI] = null;
-        if (dropItems && !bot.Swarm) HostedWorldStore.DeleteCharacter(bot.SessionId);
         return true;
     }
 
