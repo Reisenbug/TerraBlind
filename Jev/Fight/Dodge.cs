@@ -32,6 +32,8 @@ namespace TerraBlind
 		    public readonly BossDash Dash = new();
 		    public readonly Port.ProjectileAim _attack = new();
 		    public readonly BossSkills Skills = new();
+		    public ChargePattern Charges = new();
+		    public NPC ObservedBoss;
 		    public Port.CombatSnapshot _snapshot;
 		    public string _movementReason = "";
 		    public string Last = "idle";
@@ -212,6 +214,18 @@ namespace TerraBlind
 		static bool ObserveBoss(Player p, NPC boss, string movementOwner = null)
 		{
 			_sensor.Observe(p);
+			var state = BotState;
+			if (state.ObservedBoss != boss)
+			{
+				state.ObservedBoss = boss;
+				state.Charges = new();
+			}
+			if (boss.boss && boss.target == p.whoAmI)
+			{
+				state.Charges.Observe(boss.whoAmI, Main.GameUpdateCount, boss.ai[0], p.Center - boss.Center, boss.velocity);
+				if (state.Charges.InTicks == 12)
+					DiagLog.Write($"[charge] target={boss.whoAmI} eta=12 speed={state.Charges.Speed:F1}");
+			}
 
 			var done = _pending;
 			if (done != null)
@@ -454,7 +468,7 @@ namespace TerraBlind
 				int responseTicks = DecisionTicks(LatencyMs);
 				int lookahead = Math.Max(responseTicks, Port.DecisionFacts.DodgeForecastTicks);
 				int contact = -1;
-				if (!p.immune)
+				if (!p.immune || p.immuneTime < lookahead)
 				{
 					foreach (var npc in Main.ActiveNPCs)
 					{
@@ -473,6 +487,8 @@ namespace TerraBlind
 						if (eta >= 0 && (contact < 0 || eta < contact)) contact = eta;
 					}
 				}
+				int launch = ChargeWindow(p);
+				if (launch > 0 && (contact < 0 || launch < contact)) contact = launch;
 				bool newContact = contact >= 0 && (!state._bossContactInWindow
 					|| Main.GameUpdateCount + (ulong)contact < state._nextDodgeCheck);
 				state._bossContactInWindow = contact >= 0;
@@ -483,8 +499,9 @@ namespace TerraBlind
 				{
 					state._checkedDodgeSequence = _appliedSequence;
 					int delay = contact >= 0 ? Math.Min(responseTicks, contact / 2) : responseTicks;
+					if (launch > 0) delay = Math.Min(delay, 3);
 					state._nextDodgeCheck = Main.GameUpdateCount + (ulong)Math.Max(1, delay);
-					bool resume = newReply || contact < 0;
+					bool resume = contact < 0 || newReply && launch == 0;
 					var liveAction = !resume && state._dodgeFallback is { } held ? held : action;
 					var fallback = ChooseDodge(p, liveAction, contact >= 0 ? lookahead : responseTicks, false);
 					if (landed) DiagLog.Write($"[dodge] landing recheck #{_appliedSequence} {ActionName(liveAction)} -> {ActionName(fallback ?? liveAction)}");
@@ -684,6 +701,7 @@ namespace TerraBlind
 		{
 			if (!_inFight) return;
 			_inFight = false;
+			BotState.ObservedBoss = null;
 			BotState.ChildHealth.Clear();
 			float secs = (Main.GameUpdateCount - _fightStart) / 60f;
 			const string key = "Mods.TerraBlind.BattleSummary.";
@@ -796,9 +814,18 @@ namespace TerraBlind
 			AxisLock.Release(Owner);
 		}
 
+		static int ChargeWindow(Player p)
+		{
+			var state = BotState;
+			return state.ObservedBoss is { active: true } boss && boss.target == p.whoAmI &&
+				state.Charges.InTicks <= Port.DecisionFacts.DodgeForecastTicks / 2 ? state.Charges.InTicks : 0;
+		}
+
 		static string Facts(Player p, NPC boss, (Port.CombatEntity Entity, int Health)[] contactThreats, string movementOwner)
 		{
 			string notes = FieldBooks(boss);
+			if (ChargeWindow(p) is > 0 and var launch)
+				notes += $"\nRepeated charge pattern observed. Possible launch in {launch} ticks toward your position at launch, speed {BotState.Charges.Speed:F1} px/tick. Build lateral speed now. Check where immunity ends.";
 			if (_lastBlocked.Length > 0)
 				notes += "\nLast rejected input: " + _lastBlocked + " Recheck the current options from the live position.";
 			if (movementOwner != null)
@@ -857,6 +884,9 @@ namespace TerraBlind
 					options[name] = action;
 					string description = Port.DecisionFacts.Describe(option, _snapshot, contactThreats,
 						trajectory: forecast.Known ? trajectory : null);
+					if (forecast.Known && ChargeWindow(p) > 0)
+						description += forecast.ContactTick is int hitAt
+							? $" If it charges, contact in {hitAt} ticks." : " Clears the estimated charge path.";
 					if (p.slowFall && Vec(action.Direction).Y > 0 && p.velocity.Y != 0 && action.Vertical == Size.Small)
 						description += " Featherfall: hold Down to restore gravity, brake ascent or descend faster. Release before landing.";
 					if (forecast.Known)
@@ -923,7 +953,7 @@ namespace TerraBlind
 			if (snapshot == null) return null;
 
 			var threats = new List<Port.CombatEntity>(snapshot.Projectiles);
-			if (!player.immune)
+			if (!player.immune || player.immuneTime < horizon)
 			{
 				foreach (var boss in snapshot.Bosses) if (boss.Damage > 0) threats.Add(boss);
 				foreach (var part in snapshot.Parts) if (part.Damage > 0) threats.Add(part);
@@ -1068,6 +1098,11 @@ namespace TerraBlind
 				input.Down = vertical > 0;
 				(string Liquid, int Ticks)? entry = null;
 				int? contactTick = null;
+				int launch = ChargeWindow(player);
+				var boss = BotState.ObservedBoss;
+				var from = launch > 0 ? boss.Center + boss.velocity * (launch - 1) : Vector2.Zero;
+				var chargeVelocity = Vector2.Zero;
+				int immune = player.immune ? player.immuneTime : 0;
 				int dashStart = action.Dash ? BotState.Dash.StartTick(player, direction) : 0;
 				int limit = followLanding ? Math.Max(horizon, DecisionTicks((int)IntentTtlMs)) : horizon;
 				for (int tick = 1; tick <= limit; tick++)
@@ -1128,7 +1163,16 @@ namespace TerraBlind
 						input.Down &= dropPlatform;
 					}
 					if (trajectory != null && tick <= horizon) trajectory[tick - 1] = position + player.Size * .5f;
-					if (threats != null && tick <= horizon && !contactTick.HasValue)
+					if (launch > 0 && tick >= launch && tick <= horizon && !contactTick.HasValue)
+					{
+						if (tick == launch)
+							chargeVelocity = BotState.Charges.VelocityAtLock(from, new Vector2(previous.Px, previous.Py) + player.Size * .5f);
+						var gap = from + chargeVelocity * (tick - launch + 1) - (position + player.Size * .5f);
+						var extent = (boss.Size + player.Size) * .5f;
+						if (tick >= immune && Math.Abs(gap.X) < extent.X && Math.Abs(gap.Y) < extent.Y)
+							contactTick = tick;
+					}
+					if (threats != null && tick >= immune && tick <= horizon && !contactTick.HasValue)
 					{
 						var center = position + player.Size * .5f;
 						foreach (var threat in threats)
