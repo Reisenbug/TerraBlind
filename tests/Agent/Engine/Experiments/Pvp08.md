@@ -22,6 +22,8 @@ Human duels and the terrain probe grant Myon mining and placement only within th
 
 Check `HOOK_INPUT`, `FRAME` and `HOOK` for acceleration, horizontal speed after release and the next launch. Match `HOOK_BULLET` to a PvP `HURT` and verify recovery while attached. A `FINISH` line alone only indicates that the probe ended.
 
+`TB_TERRAIN_DEFEND=1` swaps the human and bot in the firing-slit fixture. Press H to attack as Youmu. The defender uses the fixture's ordinary gun input until it takes damage, the attacker passes it or the sightline opens. `BREACH` marks the handoff to live PvP decisions. Adding `TB_PROBE=1` runs a short automatic firing check.
+
 ## Trace
 
 Split stdout from `ARENA` through `FINISH` to include equipment and preparations for each `round`. Use `ARENA` for player IDs and `START` for the first combat frame. Match records by game tick. Input and projectile spawns at tick T can change the state in FRAME T+1.
