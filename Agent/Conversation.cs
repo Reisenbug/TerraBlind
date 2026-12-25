@@ -85,6 +85,7 @@ internal sealed class BotSettings
     }
     public List<Turn> Recent { get; set; } = new();
     public List<PvpHistory.Exchange> DuelExperience { get; set; } = new();
+    public PvpHistory.Advice DuelAdvice { get; set; }
     internal List<PvpHistory.Exchange> BoundDuelExperience => actor == null ? null : DuelExperience;
     internal void SaveDuelExperience()
     {
@@ -268,11 +269,66 @@ internal sealed class BotSettings
         Recent.Clear();
         Crafts.Clear();
         DuelExperience.Clear();
+        DuelAdvice = null;
         TeamExperience = null;
         Generation++;
         NativeAgent.ForgetConversation(actor);
         AgentPanel.RestoreChat(actor.whoAmI, Array.Empty<(bool, string)>());
         Persist();
+    }
+}
+
+public partial class NativeAgent
+{
+    Task duelReview = Task.CompletedTask;
+
+    internal static void ReviewDuel(Player bot, PvpHistory.Review review)
+    {
+        if (_instance == null || !Config.I.AgentEnabled || HostedBot.GetPlayer(bot.whoAmI) != bot) return;
+        var session = _instance.GetOrCreateSession(bot);
+        if (!session.duelReview.IsCompleted) return;
+        var settings = BotSettings.For(bot);
+        var generation = settings.Generation;
+        bool codex = settings.UseCodex;
+        var api = codex ? default : AgentApiSettings.Read(bot);
+        if (!codex && api.Issue != AgentApiIssue.None) return;
+        var path = Config.I.AgentCodexPath;
+        var model = Config.I.AgentCodexModel?.Trim();
+        var cwd = Path.Combine(Main.SavePath, "TerraBlindAgent");
+        var lifetime = session.chatLifetime.Token;
+        session.duelReview = Task.Run(async () =>
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
+            deadline.CancelAfter(TimeSpan.FromSeconds(40));
+            try
+            {
+                string answer = null;
+                var input = JsonSerializer.Serialize(review);
+                DiagLog.Write($"[pvp-review] start samples={review.Samples.Length} previous_matches={review.Matches}");
+                Task<string> Deny(string name, JsonObject args, CancellationToken token) => Task.FromResult("unavailable");
+                if (codex)
+                {
+                    using var worker = new CodexAgent();
+                    await worker.RunAsync(input, path, cwd, model, PvpHistory.ReviewPrompt, new JsonArray(),
+                        Deny, text => answer = text, deadline.Token);
+                }
+                else
+                    await new AgentConversation(session._http).RunAsync(input, api.Url, api.Key, api.Model,
+                        PvpHistory.ReviewPrompt, new JsonArray(), Deny, text => answer = text, deadline.Token);
+                var advice = review.Parse(answer);
+                if (advice == null) { DiagLog.Write("[pvp-review] no valid proposal"); return; }
+                MainQueue.Enqueue(() =>
+                {
+                    if (lifetime.IsCancellationRequested || _instance?.Session(bot) != session
+                        || BotSettings.For(bot) != settings || settings.Generation != generation) return;
+                    settings.DuelAdvice = advice;
+                    settings.SaveDuelExperience();
+                    DiagLog.Write($"[pvp-review] proposed {JsonSerializer.Serialize(advice)}");
+                });
+            }
+            catch (OperationCanceledException) { DiagLog.Write("[pvp-review] cancelled"); }
+            catch (Exception e) { DiagLog.Write($"[pvp-review] unavailable={e.GetType().Name}"); }
+        });
     }
 }
 

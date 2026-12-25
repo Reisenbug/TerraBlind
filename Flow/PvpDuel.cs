@@ -211,6 +211,7 @@ public static partial class PvpDuel
         coverLease = 0; activeCover = offeredCover = BotState.offeredBreach = queuedCover = null;
         if (Active)
         {
+            if (outcome == "duration_complete") history.FinishLife("timeout");
             history.EndRound();
             Movement.Release(Main.LocalPlayer); ClearControls(Main.LocalPlayer);
             Outcome = outcome;
@@ -540,6 +541,7 @@ public static partial class PvpDuel
         ItemUseCoordinator.Stop();
         string result = cell.Mining ? tile.HasUnactuatedTile ? "breach_failed" : "block_removed"
             : present ? "cover_present" : "cover_missing";
+        if (result is "block_removed" or "cover_present") history.TerrainChanged(cell.Mining);
         DiagLog.Write($"[pvp-cover] session={Session} action={coverLease} state={result} " +
             $"x={cell.X} y={cell.Y} direct_line={PvpTerrain.DirectShotClear(self.Center, target.Center)}");
         activeCover = null;
@@ -616,7 +618,7 @@ public static partial class PvpDuel
             queuedCover = null;
             if (!waitingForRespawn)
             {
-                history.FinishLife();
+                history.FinishLife(self.dead && Main.player[Target].dead ? "draw" : self.dead ? "loss" : "win");
                 BotState.Skills.Reset();
                 Movement.Release(self); ClearControls(self);
                 lifetime.Cancel(); lifetime.Dispose(); lifetime = new CancellationTokenSource();
@@ -679,6 +681,7 @@ public static partial class PvpDuel
                 else
                 {
                     bool fresh = requestRevision == Directive.Revision;
+                    if (fresh) history.AcceptDecision();
                     if (fresh && (result.Cover || result.Breach || result.Placement != null))
                     {
                         CoverCell cell;
@@ -890,6 +893,7 @@ public static partial class PvpDuel
                     ["foundation"] = cover.Foundation, ["under_fire"] = Main.GameUpdateCount < history.PressureUntil,
                     ["fact"] = "Intersects the line between player centers. Actual shots can pass above or through. A three-tile retreat is open." };
             var lessons = history.Lessons(options);
+            history.ObserveOptions(options, modes, scene);
             if (lessons.Count != 0)
             {
                 scene["duel_experience"] = lessons;

@@ -547,6 +547,9 @@ static class PvpTests
             history.BeginRound(me, rival, 1, false);
             rival.position = new(1630, 1588);
             me.position = new(1180, 1476);
+            history.ObserveOptions(new() { ["advance"] = new(DodgeIntent.Idle, 12,
+                me.Center + new Microsoft.Xna.Framework.Vector2(192, 0)) }, new(), new());
+            history.AcceptDecision();
             PvpHistory.ObserveShot("spawn", new Terraria.Projectile { owner = 5, whoAmI = 4, identity = 10, type = 14, damage = 26 });
             Game.GameUpdateCount += 15;
             var hook = new Terraria.Projectile { owner = 5, aiStyle = 7, velocity = new(11.945f, 1.144f) };
@@ -568,6 +571,14 @@ static class PvpTests
             history.Record(me, rival, false);
             me.position.X -= 240;
             Check(history.Lessons(new()).Count == 0, "known firing slit averaged with an unconfirmed wall");
+            var review = history.EndReview("loss");
+            string proposal = """{"basis":1,"hypothesis":"Test closing the gap.","try":"Try a level hook toward the rival.","action":"hook_toward_level"}""";
+            var advice = review.Parse(proposal);
+            Check(advice?.Basis.Weapon == 800 && review.Parse("bad") == null && review.Parse("{}") == null
+                && review.Parse(proposal.Replace(":1", ":30")) == null
+                && review.Parse(proposal.Replace("hook_toward_level", "fire")) == null,
+                "review accepted invalid evidence or an unavailable shot");
+            BotSettings.For(me).DuelAdvice = advice;
             history.EndRound();
             Check(BotSettings.For(me).DuelExperience.Any(e => e.Demo && e.ThroughSlit == 24),
                 "opponent demonstration lost confirmed slit hit");
@@ -588,9 +599,14 @@ static class PvpTests
                 && risk["similar_moves"].AsArray().Single().ToString() == "retreat", "mirrored hook or damage attribution failed");
             using var handler = new DecisionHandler();
             using var http = new HttpClient(handler);
-            await PvpTactics.Choose(http, "fake-key", new JsonObject { ["duel_experience"] = lessons,
+            var scene = new JsonObject { ["duel_experience"] = lessons,
                 ["movement_options"] = new JsonObject { ["retreat"] = "left", ["hold"] = "right" },
-                ["weapon_modes"] = new JsonObject { ["ranged"] = "gun" } }, default);
+                ["weapon_modes"] = new JsonObject { ["ranged"] = "gun" } };
+            history.ObserveOptions(options, new(), scene);
+            await PvpTactics.Choose(http, "fake-key", scene, default);
+            var trial = handler.Request["state"]["agent_trial"];
+            Check(trial?["Try"]?.ToString() == advice.Try && trial["matching_moves"].AsArray().Single().ToString() == "retreat",
+                "Agent proposal did not reach Decision with the mirrored hook");
             Check(JsonNode.DeepEquals(handler.Request["state"]["duel_experience"], lessons), "missing duel evidence on wire");
             var criteria = handler.Request["questions"]["plan"]["criteria"].AsObject();
             Check(criteria.Any(p => p.Value.ToString().Contains("advantage -24") && p.Value.ToString().Contains("movement retreat"))
@@ -598,17 +614,39 @@ static class PvpTests
                 "measured trade was missing or attached to the wrong move");
             Terraria.Collision.Clear = true;
             Check(history.Lessons(options).Count == 0, "cover experience leaked into open sightline");
+            var excluded = new JsonObject();
+            history.ObserveOptions(options, new(), excluded);
+            Check(excluded["agent_trial"] == null, "blocked proposal on open ground");
             Terraria.Collision.Clear = false;
             me.HeldItem.type++;
             Check(history.Lessons(options).Count == 0, "other weapon inherited exchange");
+            history.ObserveOptions(options, new(), excluded);
             me.HeldItem.type--;
+            history.ObserveOptions(new(), new(), excluded);
+            rival.position.X -= 500;
+            history.ObserveOptions(options, new(), excluded);
+            rival.position.X += 500;
+            Check(excluded["agent_trial"] == null, "proposal without matching weapon, range or hook");
+            history.ObserveOptions(options, new(), new());
+            history.AcceptDecision();
+            history.ObserveOptions(new(), new(), new());
+            Game.GameUpdateCount++;
+            hook.velocity = new(-11.95f, 1);
+            PvpHistory.ObserveShot("spawn", hook);
+            PvpHistory.ObserveHit(me, 6, -1, 0, -1, 17);
+            Game.GameUpdateCount += 60;
+            history.Record(me, rival, false);
+            var feedback = history.EndReview("loss");
+            Check(feedback?.Previous?.Try == advice.Try && feedback.Matches == 1 && feedback.Dealt == 0 && feedback.Taken == 17,
+                $"trial feedback failed to report the actual loss: {feedback}");
             PvpHistory.ObserveShot("spawn", hook);
             BotSettings.For(me).ClearMemory();
             Game.GameUpdateCount += 60;
             history.EndRound();
             BotSettings.Attach(me, folder.FullName);
-            Check(BotSettings.For(me).DuelExperience.Count == 0, "cleared memory repopulated by outstanding attempt");
-            Console.WriteLine("PASS: PvP observed hook trade, slit demonstration, mirrored choice, persistence and clearing");
+            Check(BotSettings.For(me).DuelExperience.Count == 0 && BotSettings.For(me).DuelAdvice == null,
+                "cleared memory repopulated by outstanding attempt");
+            Console.WriteLine("PASS: PvP hook trade, slit demonstration, Agent review, mirrored trial, loss feedback and clearing");
         }
         finally
         {

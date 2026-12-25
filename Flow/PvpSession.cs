@@ -239,6 +239,7 @@ public static partial class PvpDuel
         ["session"] = Session, ["tick"] = Main.GameUpdateCount, ["active"] = Active, ["outcome"] = Outcome,
         ["directive"] = Directive?.ToJson(), ["remaining_active_frames"] = UntilStopped ? (int?)null : frames,
         ["loadout"] = Active ? LoadoutReport() : null,
+        ["agent_trial"] = latestScene?["agent_trial"]?.DeepClone(),
         ["until_stopped"] = UntilStopped, ["jev_decisions"] = Decisions,
         ["self"] = Body(Main.LocalPlayer),
         ["perception"] = Active ? Perception(Main.LocalPlayer, Main.player[sessionTarget], detailed) : null,
