@@ -64,8 +64,10 @@ class Program
         Check(!GameMovement.Blocked(1, 0, solid, world, Vector2.Zero, snapshot.MovementReserveScale), "PvP retained the large Boss reserve");
         Check(GameMovement.Blocked(1, 0, solid with { Right = 10 }, world, Vector2.Zero, snapshot.MovementReserveScale), "PvP ignored a close wall");
         self.miscEquips[3].type = ItemID.SlimySaddle;
+        self.velocity.Y = -GameMovement.MountEntrySpeed;
         snapshot = sensor.CapturePlayer(self, target, 4, intent, 0);
         Check(snapshot.HasMount && snapshot.AvailableActions.Any(option => option.Intent.VerticalSize == Magnitude.Large), "Equipped mount was not offered");
+        self.velocity.Y = -2;
         Game.tileSolid[TileID.Dirt] = true;
         var edge = new Player { velocity = new Vector2(2, 0), runAcceleration = .2f, runSlowdown = .2f };
         edge.position = new Vector2(1619 - edge.width / 2f, 2400 - edge.height);
@@ -111,11 +113,18 @@ class Program
         dropDriver.Apply(edge, arenaDrop, snapshot with { Sequence = 6 });
         Check(!edge.controlDown, "The same decision dropped through a second platform");
         Mount.mounts = new Mount.MountData[MountID.Count];
-        Mount.mounts[MountID.Slime] = new Mount.MountData { heightBoost = 20 };
+        Mount.mounts[MountID.Slime] = new Mount.MountData { heightBoost = 20, buff = BuffID.SlimeMount };
         Game.worldSurface = 160;
-        self.velocity.Y = 5;
         var dive = new DodgeIntent(DodgeDirection.Down, Magnitude.None, Magnitude.Large, false);
         bool DiveOffered() => sensor.CapturePlayer(self, target, 7, intent, 0).AvailableActions.Any(o => o.Intent == dive);
+        self.velocity.Y = -1;
+        self.slowFall = true;
+        Check(!DiveOffered() && !GameMovement.CanMountDive(self), "Saddle dive offered during ascent");
+        var brake = new GameMovement().Apply(self, dive, snapshot with { Sequence = 7 });
+        Check(brake.Applied.VerticalSize == Magnitude.Small && self.controlDown && !self.mount.Active,
+            "A stale dive command should brake ascent without mounting");
+        self.slowFall = false;
+        self.velocity.Y = 5;
         Check(DiveOffered(), "A clear aerial saddle dive was suppressed inside the arena");
         var enemy = Game.npc[0];
         enemy.active = enemy.noTileCollide = true;
@@ -234,6 +243,26 @@ class Program
             "An escape from incoming contact must be able to briefly move away from the arena");
         policy.ArenaTop = null;
         Console.WriteLine("ARENA_RECOVERY_PASS stomp=true steer=true");
+        Game.dedServ = true;
+        Game.dust = Enumerable.Range(0, Game.maxDust + 1).Select(_ => new Dust()).ToArray();
+        self.buffImmune[BuffID.SlimeMount] = true;
+        self.velocity.Y = 3.34f;
+        self.miscEquips[3].type = ItemID.SlimySaddle;
+        var rider = new GameMovement();
+        rider.Apply(self, dive, snapshot with { Sequence = 247 });
+        Check(self.mount.Active, "Downward movement did not mount the saddle");
+        Check(rider.ContinueMount(self, DodgeIntent.Idle, 248) == dive, "One idle reply cancelled the dive");
+        self.position.Y += 12;
+        Check(rider.ContinueMount(self, DodgeIntent.Idle, 248) == dive, "Repeated frames counted as new decisions");
+        Check(rider.ContinueMount(self, dive, 249) == null, "An explicit dive was overridden");
+        Check(rider.ContinueMount(self, DodgeIntent.Idle, 250) == dive, "Resuming the dive did not reset release");
+        Check(rider.ContinueMount(self, DodgeIntent.Idle, 251) == null, "Two idle replies failed to release");
+        Check(rider.ContinueMount(self, intent, 252) == null, "Mount overrode a reversal");
+        Check(rider.ContinueMount(self, back with { Dash = true }, 253) == null, "Mount overrode a dash");
+        Check(rider.ContinueMount(self, DodgeIntent.Idle, 254) == dive, "A brief pause did not coast");
+        self.position.Y += 42;
+        Check(rider.ContinueMount(self, DodgeIntent.Idle, 254) == null, "A delayed reply prolonged the dive");
+        Console.WriteLine("MOUNT_RELEASE_PASS brake=true coasting=true reversal=true dash=true");
         Console.WriteLine("PVP_PORT_CHECKS_COMPLETE real_engine_objects=true gameplay_loop=false");
     }
 

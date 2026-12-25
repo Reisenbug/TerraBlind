@@ -109,6 +109,7 @@ public sealed class GameMovement : IMovementDriver
             bool upMount = y < 0 && verticalSize == Magnitude.Large;
             bool verticalHook = y < 0 && (verticalSize == Magnitude.Medium || upMount && NeedsRiseHook(player));
             bool downMount = y > 0 && verticalSize == Magnitude.Large;
+            if (downMount && player.velocity.Y <= 0f) continue;
             if (y > 0 && confined)
             {
                 if (downMount)
@@ -176,9 +177,26 @@ public sealed class GameMovement : IMovementDriver
     private int _autoMountType = MountID.None;
     private bool _autoMountForDown;
     private bool _mountRiseSeen;
-    private bool _mountFallSeen;
     private ulong _mountStartTick;
+    private (int Sequence, float Feet)? _mountRelease;
     private ulong _upMountSequence;
+
+    internal DodgeIntent? ContinueMount(Player player, DodgeIntent next, int sequence)
+    {
+        if (!_autoMountActive || !player.mount.Active || player.mount.Type != _autoMountType) return null;
+        var (horizontal, vertical) = Components(next.Direction);
+        int sign = _autoMountForDown ? 1 : -1;
+        if (next.Dash || next.HorizontalSize == Magnitude.Medium || next.VerticalSize >= Magnitude.Medium
+            || vertical == -sign || player.velocity.Y * sign <= 0)
+        {
+            _mountRelease = null;
+            return null;
+        }
+        var release = _mountRelease ??= (sequence, player.Bottom.Y);
+        if (sequence != release.Sequence || (player.Bottom.Y - release.Feet) * sign >= player.height - Mount.GetHeightBoost(_autoMountType))
+            return null;
+        return new DodgeIntent(Compose(horizontal, sign), next.HorizontalSize, Magnitude.Large, false);
+    }
 
     internal static void PreventHoneyPlatformDrop(Player player)
     {
@@ -312,6 +330,12 @@ public sealed class GameMovement : IMovementDriver
         }
         bool upMount = mountType != MountID.None && vertical < 0 && verticalSize == Magnitude.Large;
         bool downMount = mountType != MountID.None && vertical > 0 && verticalSize == Magnitude.Large;
+        if (downMount && player.velocity.Y <= 0f)
+        {
+            downMount = false;
+            verticalSize = Magnitude.Small;
+            reason = "braking before descent";
+        }
         if (downMount && horizontalSize == Magnitude.Medium)
         {
             horizontalSize = Magnitude.Small;
@@ -322,7 +346,6 @@ public sealed class GameMovement : IMovementDriver
             DismountAuto(player);
         if (_autoMountActive && ((!upMount && !downMount) || upMount && _autoMountForDown ||
             downMount && !_autoMountForDown ||
-            _autoMountForDown && _mountFallSeen && player.velocity.Y <= 0f ||
             !_autoMountForDown && (_mountRiseSeen && player.velocity.Y >= 0f ||
             !_mountRiseSeen && Main.GameUpdateCount - _mountStartTick > 6)))
         {
@@ -478,8 +501,6 @@ public sealed class GameMovement : IMovementDriver
         }
         if (_autoMountActive && !_autoMountForDown && player.velocity.Y < -0.1f)
             _mountRiseSeen = true;
-        if (_autoMountActive && _autoMountForDown && player.velocity.Y > 0.1f)
-            _mountFallSeen = true;
         var applied = new DodgeIntent(Compose(horizontal, vertical), horizontalSize, verticalSize, false);
         return new ActionResult(intent, applied, reason);
     }
@@ -522,12 +543,12 @@ public sealed class GameMovement : IMovementDriver
     {
         int type = EquippedVerticalMount(player);
         if (type == MountID.None || player.gravDir != 1 || player.wet || player.grapCount > 0
-            || player.velocity.Y == 0 || (player.mount.Active ? player.mount.Type != type : !player.mount.CanMount(type, player))) return false;
+            || player.velocity.Y <= 0 || (player.mount.Active ? player.mount.Type != type : !player.mount.CanMount(type, player))) return false;
         int boost = player.mount.Active ? 0 : Mount.GetHeightBoost(type);
         Vector2 position = player.position - new Vector2(0, boost);
         int height = player.height + boost;
         float dy = 2 * (player.velocity.Y + AirGravity(position.Y));
-        if (player.velocity.Y > 0 && SlimeBounce(player, position, height, 0))
+        if (SlimeBounce(player, position, height, 0))
             dy = 2 * (-10f + AirGravity(position.Y));
         Vector2 step = new(player.velocity.X, dy + Math.Sign(dy));
         var policy = AgentTools.Control;
@@ -789,7 +810,7 @@ public sealed class GameMovement : IMovementDriver
         _autoMountType = mountType;
         _autoMountForDown = down;
         _mountRiseSeen = false;
-        _mountFallSeen = false;
+        _mountRelease = null;
         _mountStartTick = Main.GameUpdateCount;
         global::TerraBlind.DiagLog.Write(
             $"vertical mount: type={mountType}; tick={Main.GameUpdateCount}; direction={(down ? "down" : "up")}; " +
@@ -806,7 +827,6 @@ public sealed class GameMovement : IMovementDriver
         _autoMountType = MountID.None;
         _autoMountForDown = false;
         _mountRiseSeen = false;
-        _mountFallSeen = false;
     }
 
     private bool ApplyJump(Player player, bool rise, bool hop, ulong sequence)

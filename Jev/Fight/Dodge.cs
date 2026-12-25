@@ -532,6 +532,18 @@ namespace TerraBlind
 				}
 			}
 			if (modelMove && state._dodgeFallback is { } replacement) action = replacement;
+			else if (modelMove && p.mount.Active && _movement.ContinueMount(p, ToIntent(action), _appliedSequence) is { } keep)
+			{
+				var live = _sensor.Capture(p, (ulong)_appliedSequence, keep, 0);
+				int horizon = Port.DecisionFacts.DodgeForecastTicks;
+				if (live != null && live.AvailableActions.Any(o => o.Intent == keep)
+					&& SimulateDodge(p, FromIntent(keep), horizon, ContactThreats(p, live, horizon), null, true, out _)
+						is { Known: true, Entry: null, ContactTick: null })
+				{
+					action = FromIntent(keep);
+					if (AuditDodge) DiagLog.Write($"[dodge] continuing mount #{_appliedSequence} {ActionName(action)}");
+				}
+			}
 			var execution = _snapshot with { Sequence = (ulong)_appliedSequence };
 			bool recoverAttachment = HostedBot.IsHosted(p) && !HostedBot.IsPiloted(p);
 			var result = _movement.Apply(p, ToIntent(action), execution, recoverAttachment);
@@ -1013,12 +1025,8 @@ namespace TerraBlind
 
 		static readonly bool AuditDodge = Environment.GetEnvironmentVariable("TB_DODGE_AUDIT") == "1";
 
-		static DodgeAction? ChooseDodge(Player player, DodgeAction action, int horizon, bool waiting)
+		static List<Port.CombatEntity> ContactThreats(Player player, Port.CombatSnapshot snapshot, int horizon)
 		{
-			if (horizon == 0 || player.honeyWet) return null;
-			var snapshot = _sensor.Capture(player, (ulong)_appliedSequence, ToIntent(action), 0);
-			if (snapshot == null) return null;
-
 			var threats = new List<Port.CombatEntity>(snapshot.Projectiles);
 			if (!player.immune || player.immuneTime < horizon)
 			{
@@ -1026,8 +1034,17 @@ namespace TerraBlind
 				foreach (var part in snapshot.Parts) if (part.Damage > 0) threats.Add(part);
 				foreach (var (entity, _) in Port.GameSensor.NearbyContactThreats(player, snapshot)) threats.Add(entity);
 			}
+			return threats;
+		}
+
+		static DodgeAction? ChooseDodge(Player player, DodgeAction action, int horizon, bool waiting)
+		{
+			if (horizon == 0 || player.honeyWet) return null;
+			var snapshot = _sensor.Capture(player, (ulong)_appliedSequence, ToIntent(action), 0);
+			if (snapshot == null) return null;
 			bool outside = Port.GameMovement.ArenaOffset(player, player.position) != Vector2.Zero;
 			if (outside) horizon = Math.Max(horizon, Port.DecisionFacts.DodgeForecastTicks);
+			var threats = ContactThreats(player, snapshot, horizon);
 			var path = outside ? new Vector2[horizon] : null;
 			float ReturnDistance() => outside ? Port.GameMovement.ArenaOffset(player, path[^1] - player.Size * .5f).Length() : 0;
 			var selected = SimulateDodge(player, action, horizon, threats, path, true, out float clearance);
@@ -1226,7 +1243,8 @@ namespace TerraBlind
 			if (player.mount.Active && (mount == MountID.None || player.mount.Type != mount)) return default;
 			if (wantsMount && (mount == MountID.None || player.wet || BotState.Skills.Travel.Ticks > 0
 				|| vertical < 0 && action.HookTarget.HasValue && Port.GameMovement.NeedsRiseHook(player)
-				|| vertical > 0 && AgentTools.Control.HasSpatial(ControlBehavior.Dodge) && !Port.GameMovement.CanMountDive(player))) return default;
+				|| vertical > 0 && (player.velocity.Y <= 0f || AgentTools.Control.HasSpatial(ControlBehavior.Dodge)
+					&& !Port.GameMovement.CanMountDive(player)))) return default;
 			int height = PhysicsSimulator.PlayerH + (ride ? Mount.GetHeightBoost(mount) : 0);
 			var size = new Vector2(player.width, height);
 			bool startJump = vertical < 0 && player.velocity.Y == 0f && player.releaseJump;
