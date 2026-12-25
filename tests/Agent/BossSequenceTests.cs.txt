@@ -1,0 +1,82 @@
+// Standalone console test with Jev/Fight/BossSequence.cs. Optional arguments are DUEL traces.
+using System;
+using System.Globalization;
+using System.IO;
+using TerraBlind;
+
+CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+var model = new BossSequence();
+ulong tick = 0;
+void Run(float state, int ticks)
+{
+    for (int i = 0; i < ticks; i++) model.Observe(++tick, state);
+}
+void Expect(float? expected, int ticks = 0)
+{
+    bool known = model.Predict(out float next, out int eta, out int support);
+    if (known != expected.HasValue || known && (next != expected || support < 2) || eta != ticks)
+        throw new Exception($"tick {tick}, expected {expected} in {ticks}, got {next} in {eta} support {support}");
+}
+
+Run(11, 10); Run(32, 3); Run(11, 1);
+Expect(null);
+Run(11, 11); Run(32, 3); Run(11, 1);
+Expect(32, 11);
+model.Observe(tick, 91);
+Expect(32, 11);
+Run(11, 11);
+Expect(null);
+tick++;
+Run(11, 1);
+Expect(null);
+Run(11, 9); Run(32, 3); Run(11, 35); Run(32, 3); Run(11, 1);
+Expect(null);
+Run(float.NaN, 1);
+Expect(null);
+Run(12, 8); Run(18, 4); Run(12, 8); Run(21, 4); Run(12, 1);
+Expect(null);
+Run(float.NaN, 1);
+
+for (int i = 0; i < 24; i++)
+{
+    for (int j = 0; j < 3; j++) { Run(9, 12); Run(17, 8); }
+    Run(9, 4);
+    int special = i % 2 == 0 ? 101 : 102;
+    if (i >= 5) Expect(special, 10);
+    Run(9, 9);
+    Run(special, 22);
+}
+Console.WriteLine("Boss sequence checks passed");
+
+foreach (string path in args)
+{
+    model = new BossSequence();
+    int attempts = 0, correct = 0, changes = 0, due = -1;
+    float previous = float.NaN, forecast = float.NaN;
+    foreach (string line in File.ReadLines(path))
+    {
+        if (!line.StartsWith("DUEL ", StringComparison.Ordinal)) continue;
+        var row = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        int frame = int.Parse(row[1]);
+        float state = float.Parse(row[9]);
+        if (state != previous)
+        {
+            if (float.IsFinite(previous)) changes++;
+            if (due >= 0)
+            {
+                if (frame == due && state == forecast) correct++;
+                else Console.WriteLine($"predicted {forecast} at {due}, observed {state} at {frame}");
+                due = -1;
+            }
+            previous = state;
+        }
+        model.Observe((ulong)frame, state);
+        if (model.Predict(out float next, out int eta, out _) && eta == 12)
+        {
+            forecast = next;
+            due = frame + eta;
+            attempts++;
+        }
+    }
+    Console.WriteLine($"{Path.GetFileName(path)} lead=12 exact={correct} predictions={attempts} changes={changes} pending={due >= 0}");
+}
