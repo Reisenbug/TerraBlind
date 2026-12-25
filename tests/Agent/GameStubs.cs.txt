@@ -515,6 +515,7 @@ namespace Terraria.ID
         public const int SandstoneBrick = 151, RollingCactus = 484, BouncyBoulder = 664, LifeCrystalBoulder = 665;
         public static class Sets
         {
+            public static bool[] Platforms = new bool[1000];
             public static bool[] Falling = new bool[1000], Suffocate = new bool[1000], CrackedBricks = new bool[1000];
             public static bool[] IsATreeTrunk = new bool[1000];
             public static bool[] TouchDamageHot = new bool[1000];

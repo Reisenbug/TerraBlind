@@ -121,6 +121,13 @@ static class PvpTests
         var breach = await PvpTactics.Choose(http, "fake-key", scene, default);
         Check(breach.Breach && !breach.Fire && !breach.Cover, "mining plan decoded as attack or placement");
         scene.Remove("breach_option");
+        scene["placement_options"] = new JsonObject { ["place_0"] = new JsonObject { ["move"] = "retreat",
+            ["kind"] = "platform", ["material"] = "Wood Platform", ["dx"] = -2, ["y"] = 50, ["dy"] = 1 } };
+        handler.Choice = "retreat";
+        var placing = await PvpTactics.Choose(http, "fake-key", scene, default);
+        Check(placing.Placement == "place_0" && placing.Move == "retreat" && !placing.Fire,
+            "placement plan lost its movement or became an attack");
+        scene.Remove("placement_options");
         handler.Choice = "retreat"; handler.Mode = "ranged";
         scene["technique_question"] = new JsonObject { ["type"] = "choice", ["criteria"] = new JsonObject
             { ["move0"] = "learned input", ["hold"] = "no input" } };
@@ -697,6 +704,7 @@ static class PvpTests
                 "through-wall capability not exposed to Jev");
             Console.WriteLine("PASS: PvP guarded placement preserves attack animation and uses a through-wall weapon from cover");
             PvpDuel.Stop();
+            Game.tile[16, row] = Game.tile[16, row - 1] = default;
             Check(PvpDuel.Start(1, 30, 0, 120, "", out _, (scene, _) =>
             {
                 last = scene;
@@ -711,14 +719,19 @@ static class PvpTests
             PvpDuel.Tick(self);
             Check(!PvpDuel.ExternalAction, "placement used a depleted stack");
             self.inventory[1].stack = 10;
-            PvpDuel.Tick(self); PvpDuel.Tick(self);
+            PvpDuel.Tick(self);
+            self.position.X -= 32;
+            PvpDuel.Tick(self);
             PvpDuel.ApplyPlacementMovement(self);
+            Check(ItemUseCoordinator.LastRequest.TargetWx == (int)(self.Center.X / 16) + 2,
+                "placement ignored movement while waiting for a decision");
+            self.position.X += 32;
             Check(PvpDuel.ExternalAction && self.controlJump && self.controlRight && ItemUseCoordinator.LastRequest.Slot == 1,
                 "placement suppressed the chosen jump or movement");
             Console.WriteLine("PASS: PvP placement rechecks inventory and preserves simultaneous movement");
             PvpDuel.Stop();
             self.inventory[2] = new Terraria.Item { type = 4, stack = 1, pick = 50 };
-            Game.tile[16, row] = default;
+            Game.tile[16, row - 1] = new Terraria.Tile { HasUnactuatedTile = true, TileType = 1 };
             Game.tile[18, row] = new Terraria.Tile { HasUnactuatedTile = true, TileType = 1 };
             bool mine = false;
             Check(PvpDuel.Start(1, 30, 0, 120, "", out _, (scene, _) =>

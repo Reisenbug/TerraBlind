@@ -153,7 +153,7 @@ public static class PvpTactics
             {
                 plans[id]["placement"] = plan.Placement;
                 var tile = placements[plan.Placement];
-                planCriteria[id] = $"Use movement {plan.Move} while placing one {tile["material"]} ({tile["kind"]}) at relative tiles dx={tile["dx"]}, dy={tile["dy"]}. No attack during placement.";
+                planCriteria[id] = $"Move {plan.Move} and place one {tile["material"]} ({tile["kind"]}) at horizontal offset {tile["dx"]} tiles on row {tile["y"]} (currently dy={tile["dy"]}). No attack during placement.";
                 continue;
             }
             if (plan.Breach)

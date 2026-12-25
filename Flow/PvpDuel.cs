@@ -431,9 +431,10 @@ public static partial class PvpDuel
         {
             var item = self.inventory[slot];
             int type = item.createTile;
-            if (item.IsAir || type < 0 || !Main.tileSolid[type] || TileID.Sets.Falling[type]) continue;
-            bool platform = Main.tileSolidTop[type];
-            if ((!platform && Main.tileFrameImportant[type]) || !materials.Add(platform)) continue;
+            if (item.IsAir || type < 0 || type >= Main.tileSolid.Length || TileID.Sets.Falling[type]) continue;
+            bool platform = TileID.Sets.Platforms[type];
+            if (!platform && (!Main.tileSolid[type] || Main.tileSolidTop[type] || Main.tileFrameImportant[type])) continue;
+            if (!materials.Add(platform)) continue;
             foreach (var (move, option) in options)
             {
                 if (option.HookTarget != null || option.Intent.Dash || option.Intent.Direction == Port.DodgeDirection.Stay) continue;
@@ -451,7 +452,7 @@ public static partial class PvpDuel
                     placements[id] = cell;
                     choices[id] = new JsonObject { ["move"] = move, ["material"] = item.Name,
                         ["kind"] = platform ? "platform" : "solid", ["dx"] = x - cx, ["dy"] = y - cy,
-                        ["x"] = x, ["y"] = y, ["stock"] = item.stack };
+                        ["y"] = y, ["stock"] = item.stack };
                     break;
                 }
             }
@@ -507,7 +508,10 @@ public static partial class PvpDuel
         if (BotState.Skills.WeaponPending || self.itemAnimation > 0 || self.itemTime > 0) return false;
         if (cell.Move != null)
         {
-            if (ItemUseCoordinator.IsActive || Main.mouseItem?.IsAir == false || !CanExtend(self, target, cell)) return false;
+            if (ItemUseCoordinator.IsActive || Main.mouseItem?.IsAir == false) return false;
+            int shift = (int)(self.Center.X / 16) - (int)(requestSelf.X / 16);
+            cell = cell with { X = cell.X + shift };
+            if (!CanExtend(self, target, cell)) return false;
             StartTerrainAction(cell, 12);
             return true;
         }
