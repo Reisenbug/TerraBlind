@@ -244,7 +244,7 @@ public static partial class PvpDuel
     static void ReactToContact(Player self, Player target, Dictionary<string, int> weapons)
     {
         if (!FreeDuel || !fireIntent || queuedCover != null || BotState.Skills.WeaponPending ||
-            self.controlHook || self.itemAnimation > 0 || self.itemTime > 0 ||
+            self.controlHook || self.itemAnimation > 1 || self.itemTime > 1 ||
             !weapons.TryGetValue(mode, out int slot) || self.inventory[slot].type != plannedType ||
             self.inventory[slot].prefix != plannedPrefix) return;
 

@@ -1,8 +1,8 @@
 # PvP 玩家示范 / Human duel capture
 
-仅用于一次性本地副本。场地上方和两端开放，便于钩爪和绕行。双方可以改变地形。玩家先整理物品或搭掩体，关背包后按 F6 开战，任一方死亡停止本局采集。复活保护结束后，自动重置场地与双方装备和血量，等待再次按 F6。Mac 功能键可能需要配合 Fn。每次重新启动使用新副本。
+仅用于一次性本地副本。保留中心左右各 85 格的地板，在两端外侧各加 90 格高的木墙，上方开放。关背包后按 F6 开战，任一方死亡停止本局采集。复活保护结束后，自动重置场地与双方装备和血量，等待再次按 F6。Mac 功能键可能需要配合 Fn。每次重新启动使用新副本。
 
-Use a disposable local save. The arena is open above and on both sides for hooks and flanking. Both players can modify terrain. Arrange the hotbar or build cover, close the inventory and press F6 to start (Fn+F6 on some Macs). Capture ends on the first death. Once respawn protection ends, the arena, equipment and health reset for both players. Press F6 again when ready. Start each new client with a fresh copy.
+Use a disposable local save. The floor extends 85 tiles to either side of center. Wooden walls rise 90 tiles just beyond both ends. The ceiling is open. Close the inventory and press F6 to start (Fn+F6 on some Macs). Capture ends on the first death. Once respawn protection ends, the arena, equipment and health reset for both players. Press F6 again when ready. Start each new client with a fresh copy.
 
 ## Local setup
 

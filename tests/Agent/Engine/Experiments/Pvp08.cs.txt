@@ -102,6 +102,18 @@ public sealed class Trial : ModSystem
             if (Math.Abs(dx) % 32 >= 10) WorldGen.PlaceTile(x + dx, y - 14, TileID.Platforms, true, true);
             if (Probe && Math.Abs(dx) <= 2) WorldGen.PlaceTile(x + dx, y - 5, TileID.Platforms, true, true);
         }
+        foreach (int side in new[] { x - 86, x + 86 })
+        {
+            for (int row = y - 90; row <= y + 1; row++)
+            {
+                Main.tile[side, row].ClearEverything();
+                WorldGen.PlaceTile(side, row, TileID.WoodBlock, true, true);
+                var wall = Main.tile[side, row];
+                if (!wall.HasUnactuatedTile || wall.TileType != TileID.WoodBlock)
+                    throw new InvalidOperationException($"Missing side wall at {side},{row}");
+            }
+        }
+        Console.WriteLine($"BOUNDS left={x - 86} right={x + 86} floor={y} top={y - 90} round={round}");
         Equip(Human, Probe ? x : x - 12, Probe ? y - 5 : y);
         Equip(Bot, Probe ? x + 2 : x + 12, y);
     }

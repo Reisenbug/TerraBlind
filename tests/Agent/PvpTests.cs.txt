@@ -195,7 +195,7 @@ static class PvpTests
             self.velocity = new Microsoft.Xna.Framework.Vector2(7, 0);
             self.itemAnimation = 1;
             PvpDuel.Tick(self);
-            Check(self.selectedItem == 0, "contact cancelled an active weapon animation");
+            Check(self.selectedItem == 0 && !self.controlUseItem, "automatic fire did not yield the last animation tick for a contact swap");
             self.itemAnimation = 0;
             PvpDuel.Tick(self);
             Check(self.selectedItem == 1 && self.controlUseItem && !self.controlJump, "missed upward swing on approach");
