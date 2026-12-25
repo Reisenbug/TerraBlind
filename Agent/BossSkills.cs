@@ -211,6 +211,53 @@ internal sealed class BossSkills
     static bool ViolatesConfinement(Player p, Choice c) =>
         AgentTools.Control.HasSpatial(ControlBehavior.Dodge) && Project(p, c).Restricted;
 
+    static (string Report, bool Unsafe) ExitRisk(Player p, Move move, Vector2 delta)
+    {
+        int arrival = AimedTravel(move).Ticks;
+        if (arrival <= 0 || arrival > JevariaCombat.DecisionFacts.DodgeForecastTicks)
+            return (" Exit timing unknown. Check nearby threats.", false);
+        int exposed = Math.Max(arrival, p.immune ? p.immuneTime : 0);
+        if (move.Ballistics?["observed_immunity"] is JsonArray windows)
+        foreach (var window in windows)
+        {
+            // The first post-input observation is tick 1. Live press time is tick 0.
+            int start = Math.Max(0, window["start"].GetValue<int>() - 1);
+            int end = start + window["ticks"].GetValue<int>();
+            if (start > exposed || end <= exposed) continue;
+            if (window["still_active_at_last_sample"] != null)
+                return ($" Exit +{arrival}t. Immunity end unobserved.", false);
+            exposed = end;
+        }
+        int horizon = Math.Min(3, JevariaCombat.DecisionFacts.DodgeForecastTicks - exposed);
+        if (horizon < 0) return ($" Exit +{arrival}t. Protection may outlast forecast.", false);
+
+        var landing = p.Center + delta;
+        int first = horizon + 1;
+        string threat = null;
+        void Check(Entity entity, Vector2 velocity, int remaining)
+        {
+            if (remaining < 0) return;
+            int eta = JevariaCombat.DecisionFacts.FramesUntilContact(entity.Center + velocity * exposed - landing,
+                velocity, (p.Size + entity.Size) * .5f, Math.Min(remaining, horizon));
+            if (eta < 0 || eta >= first) return;
+            first = eta;
+            threat = entity is NPC npc ? $"NPC {npc.whoAmI} {npc.FullName}" : $"projectile {entity.whoAmI} {((Projectile)entity).Name}";
+        }
+        foreach (var npc in Main.ActiveNPCs)
+            if (!npc.friendly && npc.damage > 0) Check(npc, npc.velocity, horizon);
+        foreach (var shot in Main.ActiveProjectiles)
+        {
+            if (!shot.hostile || shot.damage <= 0) continue;
+            int updates = shot.extraUpdates + 1;
+            Check(shot, shot.velocity * updates, (shot.timeLeft - 1) / updates - exposed);
+        }
+        string timing = $" Estimated exit +{arrival}t, exposed +{exposed}t.";
+        if (threat == null) return (timing + $" No linear exit contact through +{exposed + horizon}t.", false);
+        bool blocked = first <= 1 && exposed <= arrival + 3;
+        return (timing + $" Linear exit contact +{exposed + first}t with {threat}." +
+            (blocked ? " Will skip if still dangerous at press." : ""), blocked);
+    }
+
     internal JsonObject Options(Player p, NPC boss, Dictionary<string, Choice> choices, ref string facts,
         bool daily = false, Vector2? destination = null, Player opponent = null)
     {
@@ -297,6 +344,7 @@ internal sealed class BossSkills
                         box.Location = (p.position + delta).ToPoint();
                         var room = JevariaCombat.GameSensor.ScanSolids(box);
                         info += $" Exit clearance left/right/above/below tiles {room.Left/16:F1}/{room.Right/16:F1}/{room.Up/16:F1}/{room.Down/16:F1}.";
+                        if (m.Travel) info += ExitRisk(p, m, delta).Report;
                     }
                     if (stop != null) info += $" Projected {stop} after {delta.Length()/16:F1} of {Shift(c).Length()/16:F1} tiles. Targets before it may still be hit.";
                     if (lavaAt.HasValue) info += $" Lava after {lavaAt:F1} tiles, ends in lava={endsInLava}, immune={p.lavaImmune}, protection remaining={p.lavaTime} ticks.";
@@ -405,6 +453,16 @@ internal sealed class BossSkills
                 target = opponent?.Center ?? (boss >= 0 ? Main.npc[boss].Center : p.Center + new Vector2(queued.Move.AimX * queued.Mirror, queued.Move.AimY));
                 Cursor.AimPx(target.X, target.Y);
                 return true;
+            }
+            if (queued.Move.Travel && Shift(queued) != Vector2.Zero)
+            {
+                var risk = ExitRisk(p, queued.Move, Project(p, queued).Delta);
+                DiagLog.Write($"[boss_skill] exit actor={p.whoAmI} tick={now} move={queued.Move.Program} cancelled={risk.Unsafe}{risk.Report}");
+                if (risk.Unsafe)
+                {
+                    queued = null;
+                    return false;
+                }
             }
             active = queued;
             remaining = active.Move.Hold;
