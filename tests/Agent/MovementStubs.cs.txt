@@ -37,6 +37,7 @@ public class GameSensor
 
 public class GameMovement
 {
+    internal bool PvpPursuit { get; set; }
     internal bool GrappleActive => false;
     internal static JsonObject GrappleState(Player player, bool findAnchors) => new() { ["equipped_type"] = player.miscEquips[4].type };
     public const int HorizontalReserveCells = 35, UpperReserveCells = 18, LowerReserveCells = 4;

@@ -162,6 +162,10 @@ public sealed class GameMovement : IMovementDriver
     private float _arenaDropY;
     private bool _arenaDropReleased;
     internal bool GrappleActive => _autoHookActive;
+    internal bool PvpPursuit { get; set; }
+    private int _boostDirection;
+    private int _pullHp;
+    private ulong _coastUntil;
     internal bool Diving => _autoMountActive && _autoMountForDown;
     private bool _autoHookActive;
     private bool _jumpHeld;
@@ -366,6 +370,10 @@ public sealed class GameMovement : IMovementDriver
             (verticalSize == Magnitude.Medium && (_autoHookActive || player.velocity.Y > -MountEntrySpeed)
             || upMount && (_autoHookActive || NeedsRiseHook(player)));
         bool wantHook = !downMount && (horizontalHook || verticalHook);
+        float lead = PvpPursuit ? horizontal * (Main.player[snapshot.Boss.Id].Center.X - player.Center.X) : 0;
+        bool pursuing = lead > player.width && !player.mount.Active && !upMount && !downMount && !honey;
+        if (!pursuing || horizontal != _boostDirection) _coastUntil = 0;
+        bool chain = pursuing && vertical == 0 && Main.GameUpdateCount < _coastUntil && !wantHook;
         bool grappleEnded = TrackGrapple(player);
         bool hookJump = _autoHookActive && _hookLatchedTick > 0 &&
             player.grapCount > 0 && Main.GameUpdateCount > _hookLatchedTick;
@@ -373,11 +381,24 @@ public sealed class GameMovement : IMovementDriver
         if (_autoHookActive && player.grapCount > 0 && _hookLatchedTick == 0)
         {
             _hookLatchedTick = Main.GameUpdateCount;
+            _pullHp = player.statLife;
+            if (_boostDirection != 0)
+                _hookDeadline = _hookLatchedTick + (ulong)Math.Ceiling(Vector2.Distance(player.Center, _hookTarget) / Math.Max(1, player.maxRunSpeed));
             _jumpHeld = false;
             reason = "grapple latched";
             LogGrapple("latched");
         }
         if (hookFinished) FinishAutoHook();
+        if (hookJump && pursuing && _boostDirection == horizontal && TrackedHook(player) is Projectile attached)
+        {
+            if (KeepPulling(player, attached, horizontal, lead, out bool incoming))
+            {
+                hookJump = false;
+                reason = incoming ? "grapple brace" : "grapple accelerating";
+            }
+            else if (player.velocity.X * horizontal > player.maxRunSpeed)
+                _coastUntil = Main.GameUpdateCount + (ulong)Math.Ceiling(HookRange(player) / Math.Abs(player.velocity.X));
+        }
         if (player.grapCount > 0 && !_autoHookActive)
         {
             if (!recoverAttachment || intent.Direction == DodgeDirection.Stay)
@@ -387,14 +408,19 @@ public sealed class GameMovement : IMovementDriver
             return new ActionResult(intent, DodgeIntent.Idle, "jump off existing grapple");
         }
 
-        if (wantHook && !_autoHookActive && !hookFinished && !grappleEnded && player.grapCount == 0 &&
+        if ((wantHook || chain) && !_autoHookActive && !hookFinished && !grappleEnded && player.grapCount == 0 &&
             Main.GameUpdateCount >= _hookCooldownUntil && _hookSequence != snapshot.Sequence)
         {
-            if (snapshot.HasHook && TrySelectedHookPoint(player, plannedHook,
-                horizontalHook ? horizontal : 0, verticalHook ? vertical : 0,
-                horizontalHook && !verticalHook, out Vector2 hook)
+            bool boost = pursuing && (horizontalHook || chain) && !verticalHook;
+            Vector2 hook;
+            if (snapshot.HasHook && (boost
+                ? TryBoostPoint(player, horizontal, lead, out hook)
+                : TrySelectedHookPoint(player, plannedHook, horizontalHook ? horizontal : 0,
+                    verticalHook ? vertical : 0, horizontalHook && !verticalHook, out hook))
                 && CanCommitGrapple(player, hook))
             {
+                _boostDirection = boost ? horizontal : 0;
+                _coastUntil = 0;
                 _hookSequence = snapshot.Sequence;
                 _autoHookActive = true;
                 _hookIssuedTick = Main.GameUpdateCount;
@@ -715,12 +741,75 @@ public sealed class GameMovement : IMovementDriver
 
     public void Release(Player player)
     {
+        _coastUntil = 0;
+        _boostDirection = 0;
         _jumpHeld = false;
         _jumpTicks = 0;
         DismountAuto(player);
         if (!_autoHookActive) return;
         LogGrapple("controller_released");
         FinishAutoHook();
+    }
+
+    private bool KeepPulling(Player player, Projectile hook, int direction, float lead, out bool incoming)
+    {
+        incoming = false;
+        bool hit = player.statLife < _pullHp;
+        _pullHp = player.statLife;
+        Vector2 remaining = hook.Center - player.Center;
+        float forward = direction * player.velocity.X;
+        float room = Math.Min(remaining.X * direction, lead);
+        if (room <= player.width + 2 * Math.Max(0, forward) || Main.GameUpdateCount >= _hookDeadline) return false;
+        if (forward <= 0) return hit || Main.GameUpdateCount - _hookLatchedTick <= 1;
+        int horizon = (int)((room - player.width) / forward) - 1;
+        foreach (var shot in Main.ActiveProjectiles)
+        {
+            if (shot.damage <= 0 || shot.owner == player.whoAmI ||
+                !(shot.hostile || shot.friendly && shot.owner >= 0 && shot.owner < Main.maxPlayers
+                    && Main.player[shot.owner].hostile && (player.team == 0 || Main.player[shot.owner].team != player.team))) continue;
+            int contact = DecisionFacts.FramesUntilContact(shot.Center - player.Center,
+                shot.velocity * (shot.extraUpdates + 1) - player.velocity, (shot.Size + player.Size) * .5f, horizon);
+            if (contact < 0) continue;
+            incoming = true;
+            return true;
+        }
+        return forward < player.maxRunSpeed || Main.GameUpdateCount - _hookLatchedTick < 2;
+    }
+
+    private static readonly float[] ChaseSlopes = { 0, -.1f, .1f, -.2f, .2f, -.35f, .35f, -.5f, .5f };
+
+    private static bool TryBoostPoint(Player player, int direction, float lead, out Vector2 target)
+    {
+        target = default;
+        var item = player.QuickGrapple_GetItemToUse();
+        if (item == null || item.shootSpeed <= 0) return false;
+        float range = HookRange(player);
+        float speed = Math.Max(0, player.velocity.X * direction);
+        float best = 0;
+        foreach (float slope in ChaseSlopes)
+        {
+            Vector2 step = Vector2.Normalize(new Vector2(direction, slope)) * 4;
+            Vector2 point = player.Center;
+            for (float distance = 4; distance <= range; distance += 4)
+            {
+                point += step;
+                int x = (int)(point.X / 16), y = (int)(point.Y / 16);
+                if (!WorldGen.InWorld(x, y, 2)) break;
+                var tile = Main.tile[x, y];
+                if (!tile.HasUnactuatedTile || !Main.tileSolid[tile.TileType] && tile.TileType != TileID.MinecartTrack) continue;
+                float travel = distance / item.shootSpeed;
+                float runway = Math.Min(lead, (point.X - player.Center.X) * direction) - speed * travel;
+                float score = runway - Math.Abs(point.Y - player.Center.Y);
+                if (runway > player.width * 2 && score > best && !VanillaContactRegion.Hazard(x, y)
+                    && WithinAgentRegion(player, direction, 0, point, Magnitude.None))
+                {
+                    target = point;
+                    best = score;
+                }
+                break;
+            }
+        }
+        return best > 0;
     }
 
     private bool CanCommitGrapple(Player player, Vector2 anchor)

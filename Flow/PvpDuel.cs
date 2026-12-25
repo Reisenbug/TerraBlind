@@ -731,6 +731,7 @@ public static partial class PvpDuel
         { ClearControls(self); return; }
         if (appliedSnapshot != null)
         {
+            Movement.PvpPursuit = FreeDuel && queuedCover == null && !BotState.Skills.WeaponPending;
             var result = Movement.Apply(self, intent, appliedSnapshot with
             { CanDoubleJump = self.AnyExtraJumpUsable(), CanFly = self.wingTime > 0 }, recoverAttachment: true);
             if (result.Reason != movementReason)
