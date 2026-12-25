@@ -402,8 +402,10 @@ static class PvpTests
 
     static void CheckScreenedOpponent()
     {
-        var self = new Terraria.Player { position = new(200, 400) };
-        var target = new Terraria.Player { position = new(400, 400) };
+        var self = new Terraria.Player { whoAmI = 5, position = new(200, 400) };
+        var target = new Terraria.Player { whoAmI = 6, position = new(400, 400) };
+        var history = new PvpHistory();
+        var saved = Game.projectile[3];
         int y = (int)(target.Center.Y / 16);
         var wall = Game.tile[24, y];
         var platform = Game.tile[25, y];
@@ -415,6 +417,19 @@ static class PvpTests
             Check(PvpTerrain.TargetScreen(self, target) == null, "a platform alone was treated as a wall");
             Game.tile[24, y] = new Terraria.Tile { HasUnactuatedTile = true, TileType = 1 };
             Check(PvpTerrain.TargetScreen(self, target) is { X: 24, SlopedPlatform: true }, "missed sloped firing slit");
+            history.BeginRound(self, target, 1, false);
+            var bullet = Game.projectile[3] = new Terraria.Projectile { active = true, whoAmI = 3, owner = 6,
+                type = 14, identity = 42, tileCollide = true, damage = 25, Center = target.Center };
+            PvpHistory.ObserveShot("spawn", bullet);
+            bullet.Center = new(380, target.Center.Y);
+            history.Record(self, target, false);
+            PvpHistory.ObserveHit(self, 6, 3, 14, 41, 25);
+            Check(history.IncomingSlit(self, target) == null, "wrong projectile confirmed a one-way wall");
+            PvpHistory.ObserveHit(self, 6, 3, 14, 42, 25);
+            Check(history.IncomingSlit(self, target) is { X: 24, Direction: -1 }, "missed confirmed incoming fire through slope");
+            Check(history.IncomingSlit(target, self) == null, "danger side did not change after swapping");
+            Game.tile[24, y] = default;
+            Check(history.IncomingSlit(self, target) == null, "demolished wall retained incoming fire evidence");
             var rules = new PvpDirective("");
             Check(!rules.AllowsTerrain(false, 24, y), "mining enabled by default");
             rules.Update(new JsonObject { ["constraints"] = new JsonObject { ["allow_mining"] = true } }, true);
@@ -423,6 +438,8 @@ static class PvpTests
         }
         finally
         {
+            history.EndRound();
+            Game.projectile[3] = saved;
             Game.tile[24, y] = wall; Game.tile[25, y] = platform; Game.tileSolidTop[19] = top;
         }
     }
