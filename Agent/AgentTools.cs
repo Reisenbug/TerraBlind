@@ -2608,6 +2608,19 @@ public static partial class AgentTools
     readonly record struct TrailPoint(ulong Tick, float X, float Y, float Vy);
     static readonly Queue<TrailPoint> teammateTrail = new();
     static Player trailPlayer;
+    internal static Player BoundLeader
+    {
+        get
+        {
+            int owner = AgentNetwork.OwnerPlayer;
+            return CharacterControl.AsAI && (uint)owner < Main.maxPlayers
+                && owner != Main.myPlayer && Main.player[owner] is { active: true } leader ? leader : null;
+        }
+    }
+    static bool CanFollowTeammate => Main.netMode == NetmodeID.SinglePlayer
+        ? HostedBot.IsActor && trailPlayer != Main.LocalPlayer
+        : BoundLeader is { } owner && owner == trailPlayer;
+
     static (Player Leader, int X, int Y, int Type, ulong Tick) leaderPick;
     internal static void RecordLeaderPick(Player leader, int x, int y, bool damaged)
     {
@@ -2734,6 +2747,7 @@ public static partial class AgentTools
 
     internal static JsonObject TeammateDemonstrationState()
     {
+        if (Main.netMode == NetmodeID.MultiplayerClient) return null;
         var samples = new JsonArray();
         void Add(DemonstrationFrame frame) => samples.Add(new JsonArray(
             frame.Tick, frame.X, frame.Y, frame.Vx, frame.Vy, frame.AimX, frame.AimY,
@@ -2755,7 +2769,7 @@ public static partial class AgentTools
         };
     }
 
-    internal static bool FollowingHuman => BotState.Follow != null && HostedBot.IsActor;
+    internal static bool FollowingHuman => BotState.Follow != null && CanFollowTeammate;
 
     static Chest HumanOpenChest() => HostedBot.IsActor && trailPlayer is { active: true, dead: false } leader
         && (uint)leader.chest < Main.chest.Length ? Main.chest[leader.chest] : null;
@@ -2840,7 +2854,7 @@ public static partial class AgentTools
     internal static JsonObject TeammateState()
     {
         var bot = Main.LocalPlayer;
-        if (!HostedBot.IsActor || trailPlayer is not { active: true } leader || leader == bot) return null;
+        if (!CanFollowTeammate || trailPlayer is not { active: true } leader || leader == bot) return null;
         var delta = leader.Center - bot.Center;
         var hits = new JsonArray();
         for (int i = teammateHits.Count - 1; i >= 0; i--)
@@ -3513,6 +3527,8 @@ public static partial class AgentTools
         string requestedTool = name == "action_start" ? Text(args, "tool")
             : name == "action_control" && Text(args, "command") == "resume"
                 ? Actions.Summary().FirstOrDefault(a => a["handle"]?.ToString() == Text(args, "handle"))?["tool"]?.ToString() : name;
+        if (name == "follow_teammate" && Main.netMode == NetmodeID.MultiplayerClient && Text(args, "mode") is not ("" or "follow"))
+            return "{\"error\":\"multiplayer_follow_only\"}";
         if (name == "follow_teammate" && Text(args, "mode") is "assist_mining" or "follow" && Actions.PersistentlyFollowing)
             return Actions.SetMiningHelp(Text(args, "mode") == "assist_mining").ToJsonString();
         if (external && name is not ("nav_to" or "combat_reposition" or "hell_run") && Actions.PersistentlyFollowing
@@ -4174,7 +4190,7 @@ public static partial class AgentTools
                     if (args["terrain_radius"] != null)
                     {
                         scene["terrain"] = TerrainInspection.Read(Int(args, "terrain_radius"), Main.LocalPlayer, Int(args, "terrain_reach_x", 0));
-                        if (HostedBot.IsActor) scene["teammate"] = TeammateState();
+                        if (CanFollowTeammate) scene["teammate"] = TeammateState();
                     }
                     if (Bool(args, "forecast"))
                     {
@@ -4767,9 +4783,9 @@ public static partial class AgentTools
             case "follow_teammate":
                 if (Actions.RunningScript)
                     return "{\"error\":\"background_action_already_owned\"}";
-                if (!await NativeAgent.OnMain(() => HostedBot.IsActor && trailPlayer != Main.LocalPlayer
-                    && Main.netMode == NetmodeID.SinglePlayer, token))
-                    return "{\"error\":\"follow_requires_local_hosted_bot\"}";
+                if (!await NativeAgent.OnMain(() => CanFollowTeammate, token))
+                    return Main.netMode == NetmodeID.MultiplayerClient
+                        ? "{\"error\":\"bound_teammate_unavailable\"}" : "{\"error\":\"follow_requires_local_hosted_bot\"}";
                 var meeting = Text(args, "mode");
                 if (meeting is "teleport" or "teleport_and_follow")
                 {
@@ -6736,6 +6752,7 @@ public static partial class AgentTools
 
     internal static (int X, int Y)? FollowTarget()
     {
+        if (Main.netMode == NetmodeID.MultiplayerClient && !CanFollowTeammate) return null;
         if (trailPlayer is not { active: true, dead: false } leader || leader == Main.LocalPlayer) return null;
         int x = (int)((leader.position.X + leader.width * .5f) / 16f);
         int y = (int)((leader.Bottom.Y - 1f) / 16f);

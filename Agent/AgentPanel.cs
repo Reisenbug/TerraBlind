@@ -81,7 +81,7 @@ public sealed partial class AgentPanel : ModSystem
     static bool Multiplayer => Main.netMode == NetmodeID.MultiplayerClient;
     static string T(string en, string zh) => Language.ActiveCulture.Name == "zh-Hans" ? zh : en;
     static bool Visible => !Main.gameMenu && !Main.mapFullscreen && !Main.ingameOptionsWindow
-        && (Multiplayer ? !Config.I.AiClient : Config.I.AgentEnabled || JevHud.Enabled);
+        && (Multiplayer ? !CharacterControl.AsAI : Config.I.AgentEnabled || JevHud.Enabled);
 
     public override void Load()
     {
@@ -1457,7 +1457,7 @@ public sealed partial class AgentPanel : ModSystem
             teleport.SetText(L("Roster.Teleport"));
             sendButton.SetText(L("Roster.Send"));
             Open = true; Append(window); Append(roster); Recalculate();
-            if (!choseSize && (Multiplayer || CurrentHosted != null)) ToggleCompact();
+            if (!choseSize && !Multiplayer && CurrentHosted != null) ToggleCompact();
             shownVersion = -1; refreshActivityAt = 0;
             if (Multiplayer) Refresh();
         }

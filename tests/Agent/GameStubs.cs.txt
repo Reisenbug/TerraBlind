@@ -711,6 +711,10 @@ namespace TerraBlind
         public static void Say(string text, bool bot = false, bool attention = false) => Messages.Add(text);
         public static void Display(string text) => Terraria.Main.NewText(text);
     }
+    public static class CharacterControl
+    {
+        public static bool AsAI => Terraria.Main.netMode == Terraria.ID.NetmodeID.MultiplayerClient && Config.I.AiClient;
+    }
     public static class AgentPanel
     {
         public static void RestoreChat(int slot, IEnumerable<(bool, string)> entries) { }

@@ -1049,7 +1049,7 @@ public sealed class ScriptLibrary
               const objective=()=>event.goal?.objective??tool('get_state',{fields:['codex_goal']}).codex_goal?.native?.objective;
               let agentReview=null;
               const handled=()=>({handled:true,agent_review:agentReview});
-              if(!p.fishing&&['nav_to','idle','fight'].includes(currentTool)&&!c.boss_present
+              if(options.allow_detours!==false&&!p.fishing&&['nav_to','idle','fight'].includes(currentTool)&&!c.boss_present
                   &&!c.projectiles?.length&&!c.targets?.some(n=>n.attackable&&n.contact_damage>0&&n.distance_tiles<=5)
                   &&!p.dead&&!p.suffocating&&(c.fall_forecast?.damage??0)<=0&&(event.opportunity_ready||lootPending||Date.now()-lastLootScan>=1000)){
                 lootPending=false;

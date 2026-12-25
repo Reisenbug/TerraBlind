@@ -29,7 +29,7 @@ namespace TerraBlind
 			ModContent.GetInstance<TerraBlind>().Logger.Info("[ai-net] " + text);
 		}
 		public static bool CanAutomate => !Main.dedServ && !InputLabWorld.Active
-			&& (Main.netMode == NetmodeID.SinglePlayer ? NativeAgent.CanControlHostedActor : Config.I.AiClient);
+			&& (Main.netMode == NetmodeID.SinglePlayer ? NativeAgent.CanControlHostedActor : CharacterControl.AsAI);
 
 		static ModPacket Packet(Message type)
 		{
@@ -93,7 +93,7 @@ namespace TerraBlind
 				if (_fromPanel) AgentPanel.RequestTimeout();
 				else AgentChat.Display("AI 请求已发出，但10秒内未收到服务器回复。请检查双方日志中的 [ai-net]。");
 			}
-			if (!Config.I.AiClient)
+			if (!CharacterControl.AsAI)
 			{
 				if (_registered)
 				{
@@ -150,7 +150,7 @@ namespace TerraBlind
 
 		public static bool RelayAgentReply(string text, bool attention = false)
 		{
-			if (Main.netMode != NetmodeID.MultiplayerClient || !Config.I.AiClient || _owner < 0) return false;
+			if (Main.netMode != NetmodeID.MultiplayerClient || !CharacterControl.AsAI || _owner < 0) return false;
 			for (int offset = 0; offset < text.Length; offset += 900)
 				Report(text.Substring(offset, System.Math.Min(900, text.Length - offset)), attention && offset == 0);
 			return true;
@@ -199,7 +199,7 @@ namespace TerraBlind
 					return;
 				}
 				if (bot == sender || !Owners.TryGetValue(bot, out int current) || !Main.player[bot].active)
-				{ Reply(sender, "目标 AI 不在线。先 /ai list。"); return; }
+				{ Reply(sender, "目标 AI 不在线。"); return; }
 				if (command == "bind" && current == -1)
 				{
 					Owners[bot] = sender;
@@ -218,14 +218,14 @@ namespace TerraBlind
 				return;
 			}
 			if (Main.netMode != NetmodeID.MultiplayerClient) return;
-			if (type == Message.RosterChanged && !Config.I.AiClient)
+			if (type == Message.RosterChanged && !CharacterControl.AsAI)
 				Main.QueueMainThreadAction(AgentPanel.ScheduleRosterRefresh);
 			if (type is Message.Reply or Message.AttentionReply)
 			{
 				string text = reader.ReadString();
 				Main.QueueMainThreadAction(() => ReceiveReply(text, type == Message.AttentionReply));
 			}
-			if (type == Message.Execute && Config.I.AiClient)
+			if (type == Message.Execute && CharacterControl.AsAI)
 			{
 				_owner = reader.ReadInt32();
 				string command = reader.ReadString();
@@ -256,6 +256,7 @@ namespace TerraBlind
 			{
 				case "status": return Status();
 				case "task":
+					Manual.On = false;
 					NativeAgent.Submit(command.Length > 5 ? command.Substring(5) : "");
 					return "指令已交给内置 agent。";
 				case "rules":

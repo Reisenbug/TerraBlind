@@ -2205,6 +2205,8 @@ public partial class NativeAgent : ModSystem
             if (Config.I.AgentEnabled)
                 foreach (var player in HostedBot.Players) Companion.Tick(player);
         }
+        else if (!Main.gameMenu && Main.netMode == NetmodeID.MultiplayerClient)
+            AgentTools.ObserveTeammateTrail(AgentTools.BoundLeader);
         UpdateSessions(worldAdvanced: true);
     }
 
@@ -2236,7 +2238,7 @@ public partial class NativeAgent : ModSystem
     void RecordActionFrame(bool goalRunning)
     {
         var player = Main.LocalPlayer;
-        if (HostedBot.IsActor) AgentTools.ObserveFollowArrival(player);
+        if (AgentTools.FollowingHuman) AgentTools.ObserveFollowArrival(player);
         float dx = player.position.X - auditedPosition.X, dy = player.position.Y - auditedPosition.Y;
         bool moved = auditedPositionKnown && !auditedPlayerWasDead && dx * dx + dy * dy > .0025f;
         if (moved && goalRunning && !player.dead && dx * dx + dy * dy > 128f * 128f
@@ -3208,6 +3210,7 @@ public partial class NativeAgent : ModSystem
         string SafetyPolicy(JsonArray skills) => "skill('safety_reactions',0," + new JsonObject
         {
             ["allow_recall"] = allowRecall,
+            ["allow_detours"] = AgentTools.BoundLeader == null || goalOptions != null,
             ["defer_follow_ride"] = skills.Any(s => s["effect"]?.ToString() == "rail_boost")
         }.ToJsonString() + ");";
         string safetyPolicy = SafetyPolicy(movementSkills);
@@ -3284,6 +3287,16 @@ public partial class NativeAgent : ModSystem
                 safetyPolicy += TravelPolicy(movementSkills, goal);
         }
         var entrySchemas = AgentScript.EntryTools(_schemas, chat: goalOptions == null);
+        if (AgentTools.BoundLeader != null)
+        {
+            system += "\nYou are a multiplayer AI client. For a request to follow the player who sent this message, use follow_teammate with mode follow. It tracks the bound player continuously. Teleport, mining assistance and teammate inventory are unavailable online. For relative movement, anchor the target to your initial position. Verify the final coordinates before claiming arrival. An act ending only confirms that the inputs finished.";
+            var follow = entrySchemas.FirstOrDefault(t => t["function"]?["name"]?.ToString() == "follow_teammate")?["function"];
+            if (follow != null)
+            {
+                follow["description"] = "持续跟随联机绑定玩家。返回后台 handle，可用 action_query 查询。";
+                follow["parameters"]["properties"]["mode"]["enum"] = new JsonArray("follow");
+            }
+        }
         if (hostedChat)
         {
             entrySchemas.Add(JournalSchema());
