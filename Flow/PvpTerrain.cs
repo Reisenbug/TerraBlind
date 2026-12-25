@@ -96,6 +96,34 @@ public static class PvpTerrain
 
     internal readonly record struct Screen(int X, int Y, bool SlopedPlatform);
 
+    internal readonly record struct FiringSlit(int X, int Y, int Direction)
+    {
+        public bool Intact()
+        {
+            if (!InWorld(X, Y) || !InWorld(X - Direction, Y)) return false;
+            var wall = Main.tile[X, Y];
+            var slope = Main.tile[X - Direction, Y];
+            return wall.HasUnactuatedTile && Main.tileSolid[wall.TileType] && !Main.tileSolidTop[wall.TileType]
+                && !wall.IsHalfBlock && (int)wall.Slope == 0 && slope.HasUnactuatedTile
+                && Main.tileSolidTop[slope.TileType] && (int)slope.Slope != 0;
+        }
+    }
+
+    internal static FiringSlit? CrossedSlit(Vector2 from, Vector2 to)
+    {
+        float dx = to.X - from.X;
+        if (Math.Abs(dx) < .01f || Math.Abs(dx) > 16 * 8) return null;
+        int direction = Math.Sign(dx);
+        for (int x = (int)(from.X / 16); x != (int)(to.X / 16) + direction; x += direction)
+        {
+            float t = (x * 16 + 8 - from.X) / dx;
+            if (t < 0 || t > 1) continue;
+            var slit = new FiringSlit(x, (int)((from.Y + t * (to.Y - from.Y)) / 16), direction);
+            if (slit.Intact()) return slit;
+        }
+        return null;
+    }
+
     internal static Vector2? NearestFiringAngle(Player self, Player target)
     {
         Vector2? best = null;
@@ -114,6 +142,21 @@ public static class PvpTerrain
             nearest = distance;
         }
         return best;
+    }
+
+    internal static Vector2 ApproachPoint(Player self, Vector2 angle)
+    {
+        float left = Math.Min(self.Center.X, angle.X) - self.width * .5f;
+        int width = (int)Math.Ceiling(Math.Abs(angle.X - self.Center.X)) + self.width;
+        if (width > 96 * 16) return angle;
+        for (int row = 0; row <= 12; row++)
+        for (int direction = -1; direction <= 1; direction += 2)
+        {
+            float y = angle.Y + row * direction * 16;
+            if (!Collision.SolidCollision(new Vector2(left, y - self.height * .5f), width, self.height))
+                return new Vector2(angle.X, y);
+        }
+        return angle;
     }
 
     internal static Screen? TargetScreen(Player self, Player target)

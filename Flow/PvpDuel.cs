@@ -769,10 +769,17 @@ public static partial class PvpDuel
             };
             var state = BotState;
             state.Techniques.Clear();
-            if (!modes.Any(m => m.Value["can_attack_now"].GetValue<bool>())
-                && (screen.HasValue || obstructedFrames > 0) && PvpTerrain.NearestFiringAngle(self, target) is Vector2 angle)
+            bool canHit = modes.Any(m => m.Value["can_attack_now"].GetValue<bool>());
+            var slit = history.IncomingSlit(self, target);
+            if (slit.HasValue || screen is { SlopedPlatform: true })
+                scene["one_way_wall"] = new JsonObject { ["x"] = slit?.X ?? screen.Value.X, ["y"] = slit?.Y ?? screen.Value.Y,
+                    ["evidence"] = slit.HasValue ? "incoming_projectile_crossed_and_hit" : "suspected_sloped_platform",
+                    ["incoming_direction"] = (slit?.Direction ?? Math.Sign(self.Center.X - target.Center.X)) > 0 ? "right" : "left",
+                    ["can_return_fire_now"] = canHit };
+            if (!canHit && (slit.HasValue || screen.HasValue || obstructedFrames > 0)
+                && PvpTerrain.NearestFiringAngle(self, target) is Vector2 angle)
             {
-                var offset = angle - self.Center;
+                var offset = PvpTerrain.ApproachPoint(self, angle) - self.Center;
                 var progress = new JsonObject();
                 foreach (var (id, option) in options)
                 {
@@ -781,7 +788,8 @@ public static partial class PvpDuel
                 }
                 scene["firing_angle"] = new JsonObject { ["dx_tiles"] = offset.X / 16, ["dy_tiles"] = offset.Y / 16,
                     ["blocked_frames"] = obstructedFrames, ["progress_tiles"] = progress,
-                    ["fact"] = "Nearest sampled clear line to the opponent. Path and footing not verified. Positive progress closes distance to that line." };
+                    ["fact"] = "Approach to a sampled firing position. Positive progress closes distance to the approach. Footing and reachability not guaranteed." };
+                DiagLog.Write($"[pvp-angle] tick={Main.GameUpdateCount} one_way={scene["one_way_wall"]?["evidence"]} approach={offset / 16f} angle={angle}");
             }
             string facts = "";
             var question = state.Skills.Options(self, null, state.Techniques, ref facts, opponent: target);

@@ -15,7 +15,17 @@ public sealed class PvpHistory
     readonly HashSet<(int Slot, int Identity, int Owner)> knownShots = new();
     // Projectile and hurt callbacks can run outside the hosted player's input context.
     static readonly HashSet<PvpHistory> rounds = new();
-    readonly Dictionary<int, (int Owner, int Identity, int Type, Trade Trade, bool Hit)> launches = new();
+    readonly record struct Launch(int Owner, int Identity, int Type, Trade Trade, Vector2 Previous,
+        bool Hit = false, PvpTerrain.FiringSlit? Slit = null);
+    readonly Dictionary<int, Launch> launches = new();
+    PvpTerrain.FiringSlit? hitThrough;
+    internal PvpTerrain.FiringSlit? IncomingSlit(Player self, Player target)
+    {
+        if (hitThrough is not { } slit || !slit.Intact()) return null;
+        float x = slit.X * 16 + 8;
+        return (self.Center.X - x) * slit.Direction > 0 && (target.Center.X - x) * slit.Direction < 0
+            ? slit : null;
+    }
     readonly Dictionary<(int Weapon, int Opponent, int Band), Trade> trades = new();
     const int Band = 8;
     Player actor, opponent;
@@ -67,7 +77,7 @@ public sealed class PvpHistory
             if (phase == "spawn")
             {
                 var trade = h.CurrentTrade();
-                h.launches[shot.whoAmI] = (shot.owner, shot.identity, shot.type, trade, false);
+                h.launches[shot.whoAmI] = new(shot.owner, shot.identity, shot.type, trade, shot.Center);
                 if (own) trade.Fired++; else trade.Incoming++;
             }
             if (own) h.TraceShot(h.round, phase, shot);
@@ -89,6 +99,11 @@ public sealed class PvpHistory
                 if (!shot.Hit)
                 {
                     if (own) trade.Landed++; else trade.Received++;
+                    if (!own && damage > 0 && shot.Slit is { } slit && slit.Intact())
+                    {
+                        h.hitThrough = slit;
+                        DiagLog.Write($"[pvp-slit] session={h.round} x={slit.X} y={slit.Y} direction={slit.Direction} hit={damage}");
+                    }
                     h.launches[slot] = shot with { Hit = true };
                 }
             }
@@ -165,6 +180,7 @@ public sealed class PvpHistory
     public void Reset()
     {
         PressureUntil = 0;
+        hitThrough = null;
         launches.Clear();
         samples.Clear(); knownShots.Clear(); StationaryFrames = 0;
         HasObservedShot = false;
@@ -215,6 +231,11 @@ public sealed class PvpHistory
             if (!shot.active) continue;
             var id = (shot.whoAmI, shot.identity, shot.owner); active.Add(id);
             if (shot.owner == self.whoAmI && shot.damage > 0 && !knownShots.Contains(id)) created++;
+            if (shot.owner == target.whoAmI && shot.tileCollide && launches.TryGetValue(shot.whoAmI, out var launch)
+                && launch.Owner == shot.owner && launch.Identity == shot.identity && launch.Type == shot.type
+                && !launch.Hit && launch.Slit == null)
+                launches[shot.whoAmI] = launch with { Previous = shot.Center,
+                    Slit = PvpTerrain.CrossedSlit(launch.Previous, shot.Center) };
         }
         knownShots.Clear(); knownShots.UnionWith(active);
         HasObservedShot |= created > 0;

@@ -156,7 +156,7 @@ public static class PvpTactics
                 continue;
             }
             string progress = scene["firing_angle"]?["progress_tiles"]?[plan.Move] is JsonNode delta
-                ? $"Estimated progress toward a clear firing angle: {delta.GetValue<float>():+0.#;-0.#;0} tiles. " : "";
+                ? $"Estimated progress to firing approach: {delta.GetValue<float>():+0.#;-0.#;0} tiles. " : "";
             planCriteria[id] = progress + $"Use movement {plan.Move} (see state.movement_options)" + (plan.Fire
                 ? $" and attack with weapon {plan.WeaponMode}, aim {plan.Aim}; see its aim facts in state.weapon_modes."
                 : "; reposition without firing. Approaching does not require melee.");
@@ -170,7 +170,8 @@ public static class PvpTactics
             {
                 ["type"] = "choice", ["criteria"] = planCriteria,
                 ["instructions"] = "Select a short-term Terraria PvP plan. Follow strategy and directive.instructions; player constraints take precedence. Use directive.instructions.loadout as the Agent's equipment-specific tactics when current weapon, terrain and movement facts support them. " +
-                    (state["firing_angle"] == null ? "" : "No weapon has a shot. Regain a firing angle. Favor sustained positive progress toward the opening while avoiding imminent hits. Movement alone is not progress. Compare bypassing the obstacle with any offered terrain action. ") +
+                    (state["one_way_wall"] == null ? "" : "Check one_way_wall evidence. The opponent may shoot through a wall that stops your shots. Its exposed face is dangerous, not safe cover. ") +
+                    (state["firing_angle"] == null ? "" : $"No shot. Regain a firing angle. Approach offset in tiles: right {state["firing_angle"]["dx_tiles"]}, down {state["firing_angle"]["dy_tiles"]}. Favor sustained positive progress around obstacles while dodging. Avoid repeating blocked moves. Compare bypassing with any offered terrain action. ") +
                     (state["range_trades"] == null ? "" : "In range_trades, positive net_hp_s favors you. Compare predicted distances in movement_options. Favor progress toward profitable spacing while firing and dodging. Weigh confidence, weapon changes, incoming damage and escape room. If losing with little evidence, test a safer new distance. ") +
                     "Keep firing while moving. Vary direction and elevation to evade. Look for a grapple burst to close under an opponent committed to a ranged attack if your swing has the advantage. Break away if they can strike up at you. Opponents have no contact damage. Check verified walk probes for openings. A blocked sightline may still allow incoming hits. If taking damage behind cover, change angle or elevation. Consider through_tiles shots and offered cover against direct fire. Compare flight time, incoming projectiles and health. Aim is recalculated at execution."
             } }
