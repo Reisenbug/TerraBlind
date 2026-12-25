@@ -273,7 +273,8 @@ public sealed class Trial : ModSystem
 
     static void StartDuel() => AsBot(Bot, () =>
     {
-        if (!PvpDuel.Start(Human.whoAmI, 120, 0, 300, "", out string reason, untilStopped: true))
+        string instructions = TerrainProbe ? Environment.GetEnvironmentVariable("TB_TERRAIN_INSTRUCTIONS") ?? "" : "";
+        if (!PvpDuel.Start(Human.whoAmI, 120, 0, 300, instructions, out string reason, untilStopped: true))
             throw new InvalidOperationException(reason);
         if (!Probe || TerrainProbe || Defend) AllowArenaTerrain();
     });
