@@ -51,7 +51,7 @@ internal sealed class ChargePattern
             verifyBy = 0;
             misses = 0;
         }
-        if (verifyBy != 0 && now >= verifyBy)
+        if (verifyBy != 0 && (now >= verifyBy || age == 0 && !candidate))
         {
             if (chain > 0)
             {
