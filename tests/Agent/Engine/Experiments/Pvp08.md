@@ -10,6 +10,12 @@ Use a disposable local save. The floor extends 85 tiles to either side of center
 2. Copy both mods, the Youmu player files, the 11-video world files, config.json and input profiles.json into a new isolated tModLoader save directory. Enable only TerraBlind and Pvp08. Create an empty `trial-only` subdirectory there.
 3. Set `PVP08` to the exact absolute path passed to `-tmlsavedirectory`. Capture stdout. The bot uses the local macOS TerraBlind TypeSafe configuration and live decisions. `TB_PROBE=1` tests close combat with the bot two tiles to the right and five below the player, starts automatically and exits after at most 480 combat frames. Leave it unset for a human demonstration.
 
+## Terrain probe
+
+真人对练及地形探针仅授权 Myon 在每局重置的 171 × 40 格内挖掘和放置。地板、两侧边墙和场外区域受保护。设置 `TB_TERRAIN_PROBE=1` 自动复现第五局末的木墙、屋顶和三格斜平台。Youmu 从实测站位用夺命枪射击，Myon 从左方约 40 格开始实战决策。1200 帧或任一方死亡时退出。
+
+Human duels and the terrain probe grant Myon mining and placement only within the 171 × 40 tiles cleared each round. The floor, side walls and outside tiles are protected. Set `TB_TERRAIN_PROBE=1` to recreate the final round-five firing position, wooden wall, roof and sloped platforms. Youmu aims The Undertaker toward Myon within the elevation range recorded during the final burst. Myon starts about 40 tiles to the left and uses live decisions. This tests the geometry with new movement and shots. It stops on death or after 1,200 ticks. Check `ARENA_TERRAIN`, `BASE`, `TILE`, `FRAME`, `SHOT` and `HURT` for permissions, cover changes and damage in both directions.
+
 ## Grapple probe
 
 `TB_HOOK_PROBE=1` skips AI decisions and drives Youmu toward a stationary target 136 tiles to the right using the PvP movement executor. Use `TB_HOOK_PROBE=-1` to mirror the trial to the left. It samples the game each tick and advances the decision sequence every 18 ticks. Only the first decision requests a grapple. Subsequent decisions request ordinary forward movement to exercise automatic chaining. The first two latches are unopposed. At the third latch the fixture spawns one opposing bullet. It exits within eight tiles of the target or after 480 ticks.

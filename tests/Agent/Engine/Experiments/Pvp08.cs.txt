@@ -29,7 +29,8 @@ public sealed class Trial : ModSystem
         "1" => 1, "-1" => -1, _ => 0
     };
     internal static bool HookProbe => PursuitDirection != 0;
-    static readonly bool Probe = !HookProbe && Environment.GetEnvironmentVariable("TB_PROBE") == "1";
+    internal static readonly bool TerrainProbe = !HookProbe && Environment.GetEnvironmentVariable("TB_TERRAIN_PROBE") == "1";
+    static readonly bool Probe = TerrainProbe || !HookProbe && Environment.GetEnvironmentVariable("TB_PROBE") == "1";
     internal static Player Human, Bot;
     internal static bool Recording;
     internal static bool Enabled => Root == Main.SavePath && Directory.Exists(Path.Combine(Root, "trial-only"));
@@ -111,7 +112,7 @@ public sealed class Trial : ModSystem
             for (int dy = 0; dy <= 1; dy++) WorldGen.PlaceTile(x + dx, y + dy, TileID.WoodBlock, true, true);
             if (Math.Abs(dx) % 32 < 23) WorldGen.PlaceTile(x + dx, y - 7, TileID.Platforms, true, true);
             if (Math.Abs(dx) % 32 >= 10) WorldGen.PlaceTile(x + dx, y - 14, TileID.Platforms, true, true);
-            if (Probe && Math.Abs(dx) <= 2) WorldGen.PlaceTile(x + dx, y - 5, TileID.Platforms, true, true);
+            if (Probe && !TerrainProbe && Math.Abs(dx) <= 2) WorldGen.PlaceTile(x + dx, y - 5, TileID.Platforms, true, true);
         }
         foreach (int side in new[] { x - 86, x + 86 })
         {
@@ -125,8 +126,46 @@ public sealed class Trial : ModSystem
             }
         }
         Console.WriteLine($"BOUNDS left={x - 86} right={x + 86} floor={y} top={y - 90} round={round}");
+        if (TerrainProbe)
+        {
+            int wall = x - 11;
+            for (int row = y - 6; row < y; row++)
+                WorldGen.PlaceTile(wall, row, TileID.WoodBlock, true, true);
+            WorldGen.PlaceTile(wall - 1, y - 6, TileID.WoodBlock, true, true);
+            for (int dx = 1; dx <= 3; dx++)
+                WorldGen.PlaceTile(wall + dx, y - 5, TileID.WoodBlock, true, true);
+            for (int row = y - 1; row >= y - 4; row--)
+            {
+                WorldGen.PlaceTile(wall + 1, row, TileID.Platforms, true, true);
+                var tile = Main.tile[wall + 1, row];
+                if (row < y - 1) tile.Slope = SlopeType.SlopeDownRight;
+            }
+            Equip(Human, wall + 2, y);
+            Human.position = new Vector2((wall + 1) * 16 + 10.01f, (y - 4) * 16 + .01f);
+            Equip(Bot, wall + 2 - 40, y);
+            Console.WriteLine($"TERRAIN_PROBE wall={wall} floor={y} human={Human.position} bot={Bot.position}");
+            return;
+        }
         Equip(Human, HookProbe ? x - 68 * PursuitDirection : Probe ? x : x - 12, Probe ? y - 5 : y);
         Equip(Bot, HookProbe ? x + 68 * PursuitDirection : Probe ? x + 2 : x + 12, y);
+    }
+
+    static void AllowArenaTerrain()
+    {
+        int x = Main.spawnTileX, y = Main.spawnTileY - 36;
+        static JsonObject Rect(int left, int top, int width, int height) => new()
+            { ["x"] = left, ["y"] = top, ["w"] = width, ["h"] = height };
+        var constraints = new JsonObject
+        {
+            ["allow_mining"] = true, ["allow_placing"] = true,
+            ["protected_rects"] = new JsonArray(
+                Rect(0, 0, x - 85, Main.maxTilesY), Rect(x + 86, 0, Main.maxTilesX - x - 86, Main.maxTilesY),
+                Rect(0, 0, Main.maxTilesX, y - 40), Rect(0, y, Main.maxTilesX, Main.maxTilesY - y))
+        };
+        var update = PvpDuel.UpdateDirective(new JsonObject
+            { ["session"] = PvpDuel.Session, ["constraints"] = constraints }, fromPlayer: true);
+        if (update["ok"] == null) throw new InvalidOperationException(update.ToJsonString());
+        Console.WriteLine($"ARENA_TERRAIN {constraints}");
     }
 
     static void Equip(Player p, int x, int y)
@@ -200,6 +239,7 @@ public sealed class Trial : ModSystem
                 {
                     if (!PvpDuel.Start(Human.whoAmI, 120, 0, 300, "", out string reason, untilStopped: true))
                         throw new InvalidOperationException(reason);
+                    if (!Probe || TerrainProbe) AllowArenaTerrain();
                 });
                 Recording = true;
                 Console.WriteLine($"START {Main.GameUpdateCount} round={round}");
@@ -209,7 +249,7 @@ public sealed class Trial : ModSystem
             ObserveTerrain(Human);
             ObserveTerrain(Bot);
             elapsed++;
-            if (Human.dead || Bot.dead || (Probe && elapsed >= 480))
+            if (Human.dead || Bot.dead || (Probe && elapsed >= (TerrainProbe ? 1200 : 480)))
                 Finish(Human.dead ? "human_dead" : Bot.dead ? "bot_dead" : "probe");
         }
         catch (Exception e)
@@ -342,6 +382,16 @@ public sealed class ActorTrace : ModPlayer
                 var snapshot = sensor.CapturePlayer(Player, Trial.Bot, 1 + (ulong)inputFrames++ / 18, intent, 300);
                 var result = apply(Player, intent, snapshot, true);
                 Console.WriteLine($"HOOK_INPUT {Main.GameUpdateCount} seq={snapshot.Sequence} reason={result.Reason}");
+            }
+            if (Trial.TerrainProbe)
+            {
+                var delta = Trial.Bot.Center - Player.Center;
+                float rise = Math.Clamp(delta.Y / Math.Max(1, Math.Abs(delta.X)), -.255f, .003f);
+                var cursor = Player.Center + new Vector2(delta.X > 0 ? 546 : -546, 546 * rise) - Main.screenPosition;
+                Main.mouseX = (int)cursor.X;
+                Main.mouseY = (int)cursor.Y;
+                Player.selectedItem = 0;
+                Player.controlUseItem = Player.itemAnimation == 0 && Player.itemTime == 0;
             }
             Console.WriteLine($"INPUT {Main.GameUpdateCount} {Trial.Controls(Player)} {Player.selectedItem} {Main.MouseWorld.X:F2} {Main.MouseWorld.Y:F2} {Player.tileTargetX} {Player.tileTargetY}");
         }
