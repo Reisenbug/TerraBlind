@@ -460,7 +460,7 @@ public static partial class PvpDuel
         activeCover = cell;
         coverDeadline = Main.GameUpdateCount + (ulong)duration;
         ItemUseCoordinator.Start(new ItemUseRequest { TargetWx = cell.X, TargetWy = cell.Y, Slot = cell.Slot,
-            DurationTicks = duration, Strict = true });
+            DurationTicks = duration, Strict = cell.Mining });
         DiagLog.Write($"[pvp-cover] session={Session} action={coverLease} state=started x={cell.X} y={cell.Y} tile={cell.Tile} mining={cell.Mining}");
     }
 

@@ -654,7 +654,7 @@ static class PvpTests
             Check(!PvpDuel.ExternalAction && !self.controlUseItem, "cover interrupted an active attack animation");
             self.itemAnimation = 0;
             PvpDuel.Tick(self);
-            Check(PvpDuel.ExternalAction && ItemUseCoordinator.LastRequest.TargetWx == 16,
+            Check(PvpDuel.ExternalAction && ItemUseCoordinator.LastRequest.TargetWx == 16 && !ItemUseCoordinator.LastRequest.Strict,
                 "cover was not placed after the animation finished");
             Game.tile[16, row] = new Terraria.Tile { HasUnactuatedTile = true, TileType = 1 };
             placeCover = false;
