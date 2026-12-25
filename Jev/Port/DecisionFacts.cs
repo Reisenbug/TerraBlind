@@ -127,27 +127,50 @@ public static class DecisionFacts
         return $"Opponent distance in {DodgeForecastTicks} ticks if their velocity holds: {current:0.#} -> ~{after:0.#} tiles.";
     }
 
-    private static string RouteDescription(DodgeDirection direction, CombatSnapshot snapshot,
-        Magnitude horizontalSize, bool burst, bool pvp, (CombatEntity Entity, int Health)[] contactThreats, Vector2[] trajectory, bool dash)
+    private static Vector2 Travel(DodgeDirection direction, CombatSnapshot snapshot, Magnitude horizontalSize,
+        bool burst, out float horizontalRoom, out float verticalRoom)
     {
         (int x, int y) = Components(direction);
-        float horizontalRoom = x < 0
+        horizontalRoom = x < 0
             ? Room(snapshot.SolidDistances.Left, snapshot.WorldDistances.Left)
             : Room(snapshot.SolidDistances.Right, snapshot.WorldDistances.Right);
-        float verticalRoom = y < 0
+        verticalRoom = y < 0
             ? Room(snapshot.SolidDistances.Up, snapshot.WorldDistances.Up)
             : Room(snapshot.SolidDistances.Down, snapshot.WorldDistances.Down);
         float mobility = snapshot.HoneyWet ? .25f : 1f;
         float horizontal = x * Math.Min((horizontalSize == Magnitude.Medium ? 20f : 12f) * mobility, horizontalRoom);
         float travelEstimate = burst ? (y < 0 ? 18f : 22f) : (y < 0 ? 10f : 18f);
         float vertical = y * Math.Min(travelEstimate * mobility, verticalRoom);
-        Vector2 displacement = new(horizontal * 16f, vertical * 16f);
-        if (trajectory != null)
+        return new(horizontal * 16f, vertical * 16f);
+    }
+
+    internal static IReadOnlyList<DodgeOption> SpacingOptions(CombatSnapshot snapshot, float goalTiles)
+    {
+        var all = snapshot.AvailableActions;
+        bool Threatened(CombatEntity player) => snapshot.Projectiles.Any(shot =>
+            shot.Damage > 0 && FramesUntilContact(shot, player, DodgeForecastTicks) >= 0);
+        if (Threatened(snapshot.Player)) return all;
+        Vector2 offset = snapshot.Boss.Center + snapshot.Boss.Velocity * DodgeForecastTicks - snapshot.Player.Center;
+        float gap = Math.Abs(offset.Length() - goalTiles * 16);
+        var progress = new List<DodgeOption>();
+        foreach (var option in all)
         {
-            displacement = trajectory[^1] - snapshot.Player.Center;
-            horizontal = displacement.X / 16f;
-            vertical = displacement.Y / 16f;
+            var intent = option.Intent;
+            var step = option.HookTarget is Vector2 anchor ? anchor - snapshot.Player.Center
+                : Travel(intent.Direction, snapshot, intent.HorizontalSize, intent.VerticalSize == Magnitude.Large, out _, out _);
+            if (Math.Abs((offset - step).Length() - goalTiles * 16) >= gap) continue;
+            if (!Threatened(snapshot.Player with { Velocity = step / DodgeForecastTicks })) progress.Add(option);
         }
+        return progress.Count >= 2 ? progress : all;
+    }
+
+    private static string RouteDescription(DodgeDirection direction, CombatSnapshot snapshot,
+        Magnitude horizontalSize, bool burst, bool pvp, (CombatEntity Entity, int Health)[] contactThreats, Vector2[] trajectory, bool dash)
+    {
+        (int x, int y) = Components(direction);
+        var displacement = Travel(direction, snapshot, horizontalSize, burst, out float horizontalRoom, out float verticalRoom);
+        if (trajectory != null) displacement = trajectory[^1] - snapshot.Player.Center;
+        float horizontal = displacement.X / 16f, vertical = displacement.Y / 16f;
         Vector2 playerAfter = snapshot.Player.Center + displacement;
         string bossClearance = pvp ? "" : string.Join("; ", snapshot.Bosses.Concat(snapshot.Parts)
             .Where(boss => Vector2.Distance(boss.Center, snapshot.Player.Center) < 70f * 16f)

@@ -613,7 +613,17 @@ public static partial class PvpDuel
             var criteria = new JsonObject();
             var left = PvpTerrain.WalkProbe(self, -1);
             var right = PvpTerrain.WalkProbe(self, 1);
-            foreach (var option in requestSnapshot.AvailableActions)
+            var trades = history.RangeReport();
+            var moves = requestSnapshot.AvailableActions;
+            if (trades?["trend"]?.ToString() is "close" or "open" && Directive.Revision == 0
+                && string.IsNullOrWhiteSpace(strategy) && PvpTerrain.DirectShotClear(self.Center, target.Center))
+            {
+                float goal = trades["best_tiles"].GetValue<float>();
+                if (Math.Abs(goal - trades["current_tiles"].GetValue<float>()) > trades["band_tiles"].GetValue<float>())
+                    moves = Port.DecisionFacts.SpacingOptions(requestSnapshot, goal);
+                trades["movement_choices"] = moves.Count;
+            }
+            foreach (var option in moves)
             {
                 string id = "m" + options.Count;
                 options[id] = option;
@@ -669,7 +679,7 @@ public static partial class PvpDuel
             var scene = new JsonObject
             {
                 ["strategy"] = strategy, ["movement_options"] = criteria, ["weapon_modes"] = modes, ["current_mode"] = mode,
-                ["range_trades"] = history.RangeReport(),
+                ["range_trades"] = trades,
                 ["directive"] = Directive.ToJson(), ["session"] = Session,
                 ["candidate_rotation"] = sequence,
                 ["perception"] = Perception(self, target, false, requestSnapshot), ["captured_tick"] = Main.GameUpdateCount,

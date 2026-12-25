@@ -24,6 +24,7 @@ public sealed class PvpHistory
     int elapsed;
     sealed class Trade
     {
+        public int Confirmed;
         public float Frames, Net, Hits, Fired, Landed, Incoming, Received;
         public void Decay()
         {
@@ -93,6 +94,7 @@ public sealed class PvpHistory
             }
             else trade = h.CurrentTrade();
             trade.Net += own ? damage : -damage;
+            trade.Confirmed++;
             trade.Hits++;
             DiagLog.Write($"[pvp-hit] session={h.round} actor={h.actor.whoAmI} attacker={attacker} victim={victim.whoAmI} projectile={type}:{identity} damage={damage}");
         }
@@ -104,16 +106,18 @@ public sealed class PvpHistory
         int weapon = actor.HeldItem.type, other = opponent.HeldItem.type;
         int here = (int)(Distance / Band);
         // Pool adjacent observations and shrink short, lucky exchanges toward zero.
-        (float Rate, float Hits, float Frames) Estimate(int band)
+        (float Rate, float Hits, float Frames, int Confirmed) Estimate(int band)
         {
             float net = 0, hits = 0, frames = 0;
+            int confirmed = 0;
             for (int i = band - 1; i <= band + 1; i++)
                 if (trades.TryGetValue((weapon, other, i), out var t))
                 {
                     float weight = i == band ? 1 : .5f;
                     net += t.Net * weight; hits += t.Hits * weight; frames += t.Frames * weight;
+                    confirmed += t.Confirmed;
                 }
-            return (60 * net / (frames + 180), hits, frames);
+            return (60 * net / (frames + 180), hits, frames, confirmed);
         }
         var current = Estimate(here);
         var best = current;
@@ -122,14 +126,14 @@ public sealed class PvpHistory
         {
             if (key.Weapon != weapon || key.Opponent != other || t.Frames < 12) continue;
             var candidate = Estimate(key.Band);
-            if (candidate.Hits >= 1.5f && candidate.Rate > best.Rate)
+            if (candidate.Confirmed >= 2 && candidate.Frames >= 30 && candidate.Rate > best.Rate)
             {
                 best = candidate;
                 goal = key.Band;
             }
         }
         if (best.Hits < 1 && current.Hits < 1) return null;
-        bool change = best.Rate > current.Rate + 1 && best.Frames >= 30;
+        bool change = best.Rate > Math.Max(0, current.Rate) + 1;
         string trend = change ? (goal < here ? "close" : "open")
             : current.Rate > 0 && current.Hits >= 1.5f ? "hold" : "uncertain";
         var local = CurrentTrade();

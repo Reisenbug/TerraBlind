@@ -58,6 +58,14 @@ static class PvpTests
             history.EndRound();
             history.BeginRound(me, new Terraria.Player { whoAmI = 6 }, 3, true);
             Check(history.RangeReport() == null, "replacement opponent inherited old observations");
+            history.EndRound();
+            history.BeginRound(me, rival, 4, false);
+            Stay(75);
+            for (int i = 0; i < 4; i++) PvpHistory.ObserveHit(me, 6, -1, 0, -1, 20);
+            Stay(12);
+            for (int i = 0; i < 2; i++) PvpHistory.ObserveHit(me, 6, -1, 0, -1, 15);
+            Stay(75);
+            Check(history.RangeReport()?["trend"]?.ToString() == "uncertain", "least losing range was promoted to a goal");
         }
         finally { history.EndRound(); Game.GameUpdateCount = tick; }
         Console.WriteLine("PASS: PvP launch distance, rematches, changed weapons, reversed trades and replacement opponents");
@@ -412,6 +420,13 @@ static class PvpTests
         var open = new BoundaryDistances(1920, 1920, 1920, 1920);
         var actions = snapshot with { Projectiles = new[] { crossing }, SolidDistances = open, WorldDistances = open };
         var right = new DodgeOption(new DodgeIntent(DodgeDirection.Right, Magnitude.Small, Magnitude.None, false), null);
+        var left = right with { Intent = right.Intent with { Direction = DodgeDirection.Left } };
+        var diagonal = right with { Intent = right.Intent with { Direction = DodgeDirection.UpRight } };
+        var duel = actions with { Boss = player with { Center = new(1600, 0) },
+            Projectiles = Array.Empty<CombatEntity>(), AvailableActions = new[] { left, right, diagonal } };
+        Check(DecisionFacts.SpacingOptions(duel, 30).SequenceEqual(new[] { right, diagonal })
+            && DecisionFacts.SpacingOptions(duel with { Projectiles = actions.Projectiles }, 30).Count == 3,
+            "spacing must prefer safe progress but retain evasive moves under imminent fire");
         var up = new DodgeOption(new DodgeIntent(DodgeDirection.Up, Magnitude.None, Magnitude.Small, false), null);
         Check(DecisionFacts.Describe(new DodgeOption(DodgeIntent.Idle, null), actions).Contains("projectile in 18 ticks")
             && DecisionFacts.Describe(right, actions).Contains($"~{crossing.Damage} damage before immunity")
