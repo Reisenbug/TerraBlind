@@ -4,6 +4,7 @@ using System.IO;
 using System.Reflection;
 using System.Text.Json.Nodes;
 using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Input;
 using Terraria;
 using Terraria.DataStructures;
 using Terraria.GameInput;
@@ -26,8 +27,8 @@ public sealed class Trial : ModSystem
     internal static Player Human, Bot;
     internal static bool Recording;
     internal static bool Enabled => Root == Main.SavePath && Directory.Exists(Path.Combine(Root, "trial-only"));
-    int settled, tick, elapsed;
-    bool opened, done;
+    int settled, tick, elapsed, round;
+    bool opened, done, waitingForRespawn, startHeld;
     readonly Dictionary<(int, int), (int Type, int Slope, bool Half)> terrain = new();
 
     public override void Load()
@@ -69,13 +70,6 @@ public sealed class Trial : ModSystem
         Main.StopRain();
         Main.playerInventory = Main.hideUI = false;
         Main.musicVolume = 0;
-        int x = Main.spawnTileX, y = Main.spawnTileY - 36;
-        for (int dx = -85; dx <= 85; dx++)
-        {
-            for (int dy = 0; dy <= 1; dy++) WorldGen.PlaceTile(x + dx, y + dy, TileID.WoodBlock, true, true);
-            if (Math.Abs(dx) % 32 < 23) WorldGen.PlaceTile(x + dx, y - 7, TileID.Platforms, true, true);
-            if (Math.Abs(dx) % 32 >= 10) WorldGen.PlaceTile(x + dx, y - 14, TileID.Platforms, true, true);
-        }
         Human = Main.LocalPlayer;
         Bot = (Player)typeof(NativeAgent).GetMethod("CreateHostedBot", Flags).Invoke(null, null);
         var settings = typeof(HostedBot).Assembly.GetType("TerraBlind.BotSettings");
@@ -87,13 +81,34 @@ public sealed class Trial : ModSystem
         Bot.name = "Myon";
         Bot.hairColor = Color.LightSkyBlue;
         Bot.shirtColor = Color.DarkBlue;
-        Equip(Human, x - 12, y);
-        Equip(Bot, x + 12, y);
-        Console.WriteLine($"ARENA {x} {y} probe={Probe} human={Human.whoAmI} bot={Bot.whoAmI}");
+        PrepareRound();
+    }
+
+    void PrepareRound()
+    {
+        round++;
+        elapsed = 0;
+        terrain.Clear();
+        int x = Main.spawnTileX, y = Main.spawnTileY - 36;
+        Console.WriteLine($"ARENA {x} {y} probe={Probe} human={Human.whoAmI} bot={Bot.whoAmI} round={round}");
+        foreach (var shot in Main.ActiveProjectiles)
+            if (shot.owner == Human.whoAmI || shot.owner == Bot.whoAmI) shot.Kill();
+        for (int dx = -85; dx <= 85; dx++)
+            for (int dy = -40; dy <= 1; dy++) Main.tile[x + dx, y + dy].ClearEverything();
+        for (int dx = -85; dx <= 85; dx++)
+        {
+            for (int dy = 0; dy <= 1; dy++) WorldGen.PlaceTile(x + dx, y + dy, TileID.WoodBlock, true, true);
+            if (Math.Abs(dx) % 32 < 23) WorldGen.PlaceTile(x + dx, y - 7, TileID.Platforms, true, true);
+            if (Math.Abs(dx) % 32 >= 10) WorldGen.PlaceTile(x + dx, y - 14, TileID.Platforms, true, true);
+            if (Probe && Math.Abs(dx) <= 2) WorldGen.PlaceTile(x + dx, y - 5, TileID.Platforms, true, true);
+        }
+        Equip(Human, Probe ? x : x - 12, Probe ? y - 5 : y);
+        Equip(Bot, Probe ? x + 2 : x + 12, y);
     }
 
     static void Equip(Player p, int x, int y)
     {
+        p.RemoveAllGrapplingHooks();
         foreach (var slots in new[] { p.inventory, p.armor, p.miscEquips })
             for (int i = 0; i < slots.Length; i++) slots[i] = new Item();
         p.inventory[0] = new Item(ItemID.TheUndertaker);
@@ -129,18 +144,29 @@ public sealed class Trial : ModSystem
         try
         {
             if (++tick == 45) Scene();
+            if (waitingForRespawn)
+            {
+                if (Human.dead || Bot.dead || Human.immune || Bot.immune) return;
+                waitingForRespawn = false;
+                PrepareRound();
+                tick = 45;
+            }
             if (tick < 90) return;
             if (tick == 90)
             {
-                Console.WriteLine($"READY {Human.name} {Human.Bottom} {Bot.name} {Bot.Bottom} {Lighting.Mode} {Main.FrameSkipMode} {Main.screenWidth}x{Main.screenHeight}");
+                startHeld = true;
+                Console.WriteLine($"READY {Human.name} {Human.Bottom} {Bot.name} {Bot.Bottom} {Lighting.Mode} {Main.FrameSkipMode} {Main.screenWidth}x{Main.screenHeight} round={round}");
                 if (!Probe) Main.NewText(Terraria.Localization.Language.ActiveCulture.Name == "zh-Hans"
-                    ? "跳跃开始对决，死亡后停止记录。" : "Jump to start the duel. Capture stops on death.");
+                    ? $"第 {round} 局准备就绪，关闭背包后按 F6 开战。" : $"Round {round} ready. Close inventory and press F6 to start.");
             }
             if (!Recording)
             {
                 ObserveTerrain(Human);
                 ObserveTerrain(Bot);
-                if (!Probe && (!Main.hasFocus || Main.drawingPlayerChat || Main.playerInventory || !Human.controlJump)) return;
+                bool held = Main.keyState.IsKeyDown(Keys.F6);
+                bool pressed = held && !startHeld;
+                startHeld = held;
+                if (!Probe && (!Main.hasFocus || Main.drawingPlayerChat || Main.playerInventory || !pressed)) return;
                 Human.hostile = true;
                 AsBot(Bot, () =>
                 {
@@ -148,7 +174,7 @@ public sealed class Trial : ModSystem
                         throw new InvalidOperationException(reason);
                 });
                 Recording = true;
-                Console.WriteLine($"START {Main.GameUpdateCount}");
+                Console.WriteLine($"START {Main.GameUpdateCount} round={round}");
             }
             Frame(Human, Bot);
             Frame(Bot, Human);
@@ -188,20 +214,26 @@ public sealed class Trial : ModSystem
 
     void Finish(string reason)
     {
-        done = true;
+        done = Probe;
         Recording = false;
         AsBot(Bot, () =>
         {
-            Console.WriteLine($"FINISH {Main.GameUpdateCount} {reason} frames={elapsed} decisions={PvpDuel.Decisions} outcome={PvpDuel.Outcome}");
+            Console.WriteLine($"FINISH {Main.GameUpdateCount} {reason} frames={elapsed} decisions={PvpDuel.Decisions} outcome={PvpDuel.Outcome} round={round}");
             PvpDuel.Stop("trial_end");
         });
         Human.hostile = Bot.hostile = false;
         if (Probe) Main.instance.Exit();
+        else
+        {
+            waitingForRespawn = true;
+            Main.NewText(Terraria.Localization.Language.ActiveCulture.Name == "zh-Hans"
+                ? $"第 {round} 局结束，复活后重置场地和装备。" : $"Round {round} over. Arena and gear reset after respawn.");
+        }
     }
 
     public override void OnWorldUnload()
     {
-        if (Recording) Console.WriteLine($"FINISH {Main.GameUpdateCount} unload frames={elapsed}");
+        if (Recording) Console.WriteLine($"FINISH {Main.GameUpdateCount} unload frames={elapsed} round={round}");
         Recording = false;
         Human = Bot = null;
         done = true;
