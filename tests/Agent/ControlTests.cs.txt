@@ -57,6 +57,23 @@ static class ControlTests
             var evidence = moves.Single(m => m.Secondary).DamageEvidence();
             Check(evidence.Contains("\"attributed_only\":313") && evidence.Contains("\"possible_extra_if_related\":181")
                 && evidence.Contains("cross then strike"), "decision receives separate damage sources and learned effect");
+            Check(!evidence.Contains("observed_immunity"), "legacy trials provide no immunity evidence");
+            var samples = new JsonArray();
+            for (int tick = 1; tick <= 21; tick++)
+                samples.Add(new JsonObject { ["frame"] = (long)tick, ["immune"] = tick is 1 or 3 or 4 or >= 7 and <= 18 or 21,
+                    ["hp"] = tick < 3 ? 100 : 90 });
+            var windows = ScriptLibrary.ImmunityWindows(samples, true, 100);
+            Check(windows.Count == 4 && windows[0]["preexisting"] != null && windows[1]["hp_loss"] != null
+                && windows[3]["still_active_at_last_sample"] != null, "distinguish existing, hurt and truncated immunity");
+            var trace = JsonNode.Parse(System.IO.File.ReadAllText(path));
+            trace["observed_immunity"] = windows;
+            System.IO.File.WriteAllText(path, trace.ToJsonString());
+            Check(library.BindCombat("move", 1, id, 240, "cross then strike")["registered"] != null, "bind immunity trial");
+            var rebound = fresh.CombatMoves().Single(m => m.Secondary);
+            var immunity = rebound.Ballistics["observed_immunity"].AsArray();
+            Check(immunity.Count == 2 && immunity[0]["start"].GetValue<int>() == 6 && immunity[0]["ticks"].GetValue<int>() == 12
+                && immunity[1]["still_active_at_last_sample"] != null && rebound.DamageEvidence().Contains("observed_immunity"),
+                "decision receives press-relative observed windows without preexisting or damage-associated immunity");
             library.Save("move", "return true;", 1);
             Check(library.CombatMoves().Length == 0, "stale combat binding");
         }

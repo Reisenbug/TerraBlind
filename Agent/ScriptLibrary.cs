@@ -2581,6 +2581,11 @@ public sealed class ScriptLibrary
                 ["hit_tick_damage_pairs"] = JsonSerializer.SerializeToNode(Hits ?? Array.Empty<int>()),
                 ["reported_effect"] = Effect
             };
+            if (Ballistics?["observed_immunity"] is JsonArray { Count: > 0 } windows)
+            {
+                evidence["observed_immunity"] = windows.DeepClone();
+                evidence["immunity_note"] = "Sampled from press without HP loss. Cause and repeatability unverified.";
+            }
             if (UnattributedTargetStrikes is { Length: > 0 } other)
             {
                 evidence["unattributed_tick_npc_damage"] = JsonSerializer.SerializeToNode(other);
@@ -2638,6 +2643,32 @@ public sealed class ScriptLibrary
         return profile;
     }
 
+    internal static JsonArray ImmunityWindows(JsonArray frames, bool immuneBefore, int hpBefore)
+    {
+        var windows = new JsonArray();
+        JsonObject current = null;
+        foreach (var frame in frames)
+        {
+            int hp = frame["hp"].GetValue<int>();
+            if (frame["immune"].GetValue<bool>())
+            {
+                if (current == null)
+                {
+                    current = new JsonObject { ["start"] = frame["frame"].DeepClone(), ["ticks"] = 0 };
+                    if (immuneBefore) current["preexisting"] = true;
+                    windows.Add(current);
+                }
+                current["ticks"] = current["ticks"].GetValue<int>() + 1;
+                if (hp < hpBefore) current["hp_loss"] = true;
+            }
+            else current = null;
+            immuneBefore = false;
+            hpBefore = hp;
+        }
+        if (current != null) current["still_active_at_last_sample"] = true;
+        return windows;
+    }
+
     static JsonObject Ballistics(JsonNode trace, int start)
     {
         var shots = new JsonArray();
@@ -2665,7 +2696,21 @@ public sealed class ScriptLibrary
                 if (shot[field] != null) row[field] = shot[field].DeepClone();
             shots.Add(row);
         }
-        return new JsonObject { ["stats"] = trace["weapon_stats"]?.DeepClone(), ["observed_projectiles"] = shots, ["contacts"] = contacts };
+        var observed = new JsonObject { ["stats"] = trace["weapon_stats"]?.DeepClone(), ["observed_projectiles"] = shots, ["contacts"] = contacts };
+        if (trace["observed_immunity"] is JsonArray windows)
+        {
+            var clean = new JsonArray();
+            foreach (var window in windows)
+            {
+                int offset = window["start"].GetValue<int>() - start;
+                if (offset < 0 || window["preexisting"] != null || window["hp_loss"] != null) continue;
+                var relative = window.DeepClone();
+                relative["start"] = offset;
+                clean.Add(relative);
+            }
+            if (clean.Count > 0) observed["observed_immunity"] = clean;
+        }
+        return observed;
     }
 
     internal JsonObject BindCombat(string name, int revision, string observation, int cooldown, string effect, bool travel = false)

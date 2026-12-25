@@ -20,6 +20,7 @@ public sealed class ActionObservation : ModSystem
         public readonly string Id = Guid.NewGuid().ToString("N");
         public readonly long Tick = Main.GameUpdateCount;
         public readonly int Hp = Main.LocalPlayer.statLife;
+        public readonly bool Immune = Main.LocalPlayer.immune;
         public readonly JsonArray Inputs = new(), Frames = new(), Hits = new();
         public readonly HashSet<NPC> Targets = new();
         public readonly JsonArray OtherStrikes = new();
@@ -189,6 +190,7 @@ public sealed class ActionObservation : ModSystem
         }
         active.Frames.Add(new JsonObject { ["frame"] = frame, ["x"] = player.position.X, ["y"] = player.position.Y,
             ["vx"] = player.velocity.X, ["vy"] = player.velocity.Y, ["hp"] = player.statLife,
+            ["immune"] = player.immune, ["immune_time"] = player.immuneTime,
             ["channel"] = player.channel, ["use"] = player.controlUseItem, ["shots"] = shots });
         active.Samples++;
     }
@@ -209,6 +211,7 @@ public sealed class ActionObservation : ModSystem
             ["apex"] = new JsonObject { ["frame"] = trial.ApexFrame, ["dx"] = trial.Apex.X, ["dy"] = trial.Apex.Y },
             ["sampled_frames"] = trial.Samples, ["sample_limit"] = 1800,
             ["hp_before"] = trial.Hp, ["hp_after"] = player.statLife,
+            ["observed_immunity"] = ScriptLibrary.ImmunityWindows(trial.Frames, trial.Immune, trial.Hp),
             ["inputs"] = trial.Inputs, ["projectiles"] = new JsonArray(trial.Shots.Values.Select(value => value.DeepClone()).ToArray()),
             ["hits"] = trial.Hits, ["damage"] = trial.Hits.Sum(hit => hit["damage"].GetValue<int>()) };
         string directory = Path.Combine(Main.SavePath, "TerraBlindAgent", "experiments");
