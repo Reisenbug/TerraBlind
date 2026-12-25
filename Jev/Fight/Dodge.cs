@@ -219,6 +219,7 @@ namespace TerraBlind
 		{
 			_sensor.Observe(p);
 			var state = BotState;
+			state.Skills.ObserveTravel(p);
 			if (state.ObservedBoss != boss)
 			{
 				state.ObservedBoss = boss;
@@ -1164,7 +1165,9 @@ namespace TerraBlind
 				var from = launch > 0 ? BotState.Charges.Origin(boss.Center, boss.velocity, launch - 1) : Vector2.Zero;
 				var chargeVelocity = Vector2.Zero;
 				int immune = player.immune ? player.immuneTime : 0;
-				int dashStart = action.Dash ? BotState.Dash.StartTick(player, direction) : 0;
+				var travel = BotState.Skills.Travel;
+				int dashStart = action.Dash && travel.Ticks == 0 ? BotState.Dash.StartTick(player, direction) : 0;
+				bool dashing = player.dashDelay < 0 && travel.Ticks == 0;
 				int limit = followLanding ? Math.Max(horizon, DecisionTicks((int)IntentTtlMs)) : horizon;
 				for (int tick = 1; tick <= limit; tick++)
 				{
@@ -1193,7 +1196,7 @@ namespace TerraBlind
 						state.JumpFramesLeft = state.JumpHStart = extraHold;
 					}
 					var stepPhysics = physics;
-					if (wings != null && wings.wingTime > 0f && state.JumpFramesLeft == 0 && state.Vy != 0f && tick >= extraStart)
+					if (tick > travel.Ticks && wings != null && wings.wingTime > 0f && state.JumpFramesLeft == 0 && state.Vy != 0f && tick >= extraStart)
 					{
 						wings.position = new Vector2(state.Px, state.Py);
 						wings.velocity = new Vector2(state.Vx, state.Vy);
@@ -1209,7 +1212,28 @@ namespace TerraBlind
 							stepPhysics.MaxFall = player.maxFallSpeed;
 						}
 					}
-					if (tick == dashStart) state.Vx = direction * BotState.Dash.Speed(player);
+					if (tick <= travel.Ticks)
+					{
+						state.Vx = travel.Velocity.X;
+						state.Vy = travel.Velocity.Y;
+						state.JumpFramesLeft = 0;
+						stepPhysics.TrackLiquid = false;
+						stepPhysics.Gravity = stepPhysics.RunSlowdown = stepPhysics.AccRun = 0;
+						stepPhysics.MaxFall = float.MaxValue;
+					}
+					else if (tick == dashStart)
+					{
+						dashing = true;
+						state.Vx = direction * BotState.Dash.Speed(player);
+						stepPhysics.RunSlowdown = stepPhysics.AccRun = 0;
+					}
+					else if (dashing)
+					{
+						float cruise = Math.Max(physics.MaxRun, physics.AccRunSpeed);
+						float speed = Math.Abs(state.Vx);
+						if (speed > cruise) state.Vx *= speed > 12f ? .992f : .96f;
+						else dashing = false;
+					}
 					if (tick <= dashStart)
 					{
 						bool press = tick == dashStart || tick == dashStart - 2;
@@ -1220,6 +1244,7 @@ namespace TerraBlind
 					if (!WorldGen.InWorld((int)((state.Px + state.Vx) / 16f), (int)((state.Py + state.Vy) / 16f), EdgeCells))
 						return default;
 					state = PhysicsSimulator.Step(state, input, stepPhysics);
+					if (tick == travel.Ticks) state.Vx = state.Vy = 0;
 					var position = new Vector2(state.Px, state.Py);
 					if (action.Dash && !policy.BoundsAllowed(ControlBehavior.Dodge, position.X / 16f, position.Y / 16f,
 						player.width / 16f, player.height / 16f)) return default;

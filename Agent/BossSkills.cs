@@ -30,6 +30,10 @@ internal sealed class BossSkills
     Choice queued, active, tapping;
     ulong expires, lastFrame, tapStart;
     int remaining;
+    string travelShot;
+    ulong travelEnd;
+    float travelSpeed;
+    internal (Vector2 Velocity, int Ticks) Travel { get; private set; }
 
     static bool Equipped(Player p, Move move) => move.Source switch
     {
@@ -45,22 +49,44 @@ internal sealed class BossSkills
     static Vector2 Shift(Choice c) => c.Through is Vector2 direction
         ? direction * new Vector2(c.Move.Dx, c.Move.Dy).Length() : new(c.Move.Dx * c.Mirror, c.Move.Dy);
 
-    static float AimedTravelSpeed(Move move)
+    static (float Speed, string Shot, int Ticks) AimedTravel(Move move)
     {
         var aim = new Vector2(move.AimX, move.AimY);
         var shift = new Vector2(move.Dx, move.Dy);
         float distance = shift.Length();
         if (move.Source != "weapon" || !move.Travel || distance < 16 || aim == Vector2.Zero ||
             Vector2.Dot(aim, shift) < .98f * aim.Length() * distance ||
-            move.Ballistics?["observed_projectiles"] is not JsonArray samples) return 0;
+            move.Ballistics?["observed_projectiles"] is not JsonArray samples) return default;
         foreach (var shot in samples)
         {
             int ticks = shot["observed_ticks"]?.GetValue<int>() ?? 0;
             if (ticks > 1 && shot["observed_owner_distance_tiles"]?.GetValue<double>() * 16 < distance / 2 &&
                 shot["observed_displacement_tiles"]?.GetValue<double>() * 16 >= distance / 2)
-                return distance / ticks;
+                return (distance / ticks, shot["projectile"]?.ToString(), ticks);
         }
-        return 0;
+        return default;
+    }
+
+    internal void ObserveTravel(Player p)
+    {
+        bool finishing = Travel.Ticks == 1 && Main.GameUpdateCount == travelEnd + 1 &&
+            Vector2.DistanceSquared(p.velocity, Travel.Velocity) < 1f;
+        Travel = default;
+        if (travelShot == null) return;
+        if (Main.GameUpdateCount > travelEnd)
+        {
+            if (finishing) Travel = (Vector2.Zero, 1);
+            travelShot = null;
+            return;
+        }
+        foreach (var shot in Main.ActiveProjectiles)
+        {
+            if (shot.owner != p.whoAmI || shot.velocity == Vector2.Zero ||
+                (shot.ModProjectile?.FullName ?? "Terraria/" + shot.type) != travelShot) continue;
+            Travel = (Vector2.Normalize(shot.velocity) * travelSpeed, (int)(travelEnd - Main.GameUpdateCount) + 1);
+            return;
+        }
+        travelShot = null;
     }
 
     static Choice Track(Player p, NPC target, Choice choice)
@@ -235,7 +261,7 @@ internal sealed class BossSkills
                 continue;
             }
             if (active != null || tapping != null || queued != null) continue;
-            float speed = !daily && opponent == null && boss != null ? AimedTravelSpeed(m) : 0;
+            float speed = !daily && opponent == null && boss != null ? AimedTravel(m).Speed : 0;
             var original = new Choice(m, 1, opponent?.whoAmI ?? boss?.whoAmI ?? -1, version, daily, opponent != null);
             var tracked = speed > 0 ? Track(p, boss, original with { Speed = speed }) : null;
             foreach (var c in new[] { tracked, original, m.AimX == 0 ? null : original with { Mirror = -1 } })
@@ -299,7 +325,12 @@ internal sealed class BossSkills
 
     internal string LastInput { get; private set; }
 
-    internal void Reset() => queued = active = tapping = null;
+    internal void Reset()
+    {
+        queued = active = tapping = null;
+        travelShot = null;
+        Travel = default;
+    }
 
     internal static bool Valid(Player p, Choice c, int boss) => c.Version == ScriptLibrary.CombatVersion &&
         c.Target == boss && Equipped(p, c.Move);
@@ -313,6 +344,13 @@ internal sealed class BossSkills
         LastInput = $"{move.Program}/{Group(move).Item2} tick={Main.GameUpdateCount}";
         cooldowns.GetOrCreateValue(p)[Group(move)] = Main.GameUpdateCount + (ulong)move.Cooldown;
         string context = queued.Pvp ? "pvp" : queued.Target < 0 ? "travel" : queued.Daily ? "combat" : "boss";
+        if (!queued.Pvp && !queued.Daily && queued.Target >= 0 && move.Travel)
+        {
+            var travel = AimedTravel(move);
+            travelShot = travel.Shot;
+            travelSpeed = travel.Speed;
+            travelEnd = Main.GameUpdateCount + (ulong)travel.Ticks;
+        }
         DiagLog.Write($"[learned_skill] actor={p.whoAmI} context={context} decision={move.Program}@{move.Revision} input={Group(move).Item2} mirror={queued.Mirror} tick={Main.GameUpdateCount}");
         queued = null;
     }
