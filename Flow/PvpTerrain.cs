@@ -117,13 +117,24 @@ public static class PvpTerrain
         return self.Center + new Vector2(direction * 48, 0);
     }
 
-    internal static bool CanCoverCell(Player self, Player target, int x, int y)
+    static bool OpenCell(Player self, Player target, int x, int y)
     {
         if (!InWorld(x - 1, y - 1) || !InWorld(x + 1, y + 1) || Main.tile[x, y].HasTile
             || Main.tile[x, y].LiquidAmount != 0) return false;
         var cell = new Rectangle(x * 16, y * 16, 16, 16);
-        if (cell.Intersects(self.Hitbox) || cell.Intersects(target.Hitbox)) return false;
-        if (!Support(x - 1, y) && !Support(x + 1, y) && !Support(x, y - 1) && !Support(x, y + 1)) return false;
+        return !cell.Intersects(self.Hitbox) && !cell.Intersects(target.Hitbox);
+    }
+
+    internal static bool CanCoverCell(Player self, Player target, int x, int y, bool foundation = false)
+    {
+        if (!OpenCell(self, target, x, y)) return false;
+        if (foundation)
+        {
+            if (!Support(x, y + 1) || !OpenCell(self, target, x, y - 1)) return false;
+            y--;
+        }
+        else if (!Support(x - 1, y) && !Support(x + 1, y) && !Support(x, y - 1) && !Support(x, y + 1)) return false;
+        var cell = new Rectangle(x * 16, y * 16, 16, 16);
         var delta = target.Center - self.Center;
         float length = delta.Length();
         for (float distance = 4; distance < Math.Min(length, 80); distance += 4)
@@ -134,7 +145,8 @@ public static class PvpTerrain
         return false;
     }
 
-    internal static (int X, int Y)? FindCoverCell(Player self, Player target, Func<int, int, bool> allowed)
+    internal static (int X, int Y)? FindCoverCell(Player self, Player target, Func<int, int, bool> allowed,
+        bool foundation = false)
     {
         if (!DirectShotClear(self.Center, target.Center)
             || !WalkProbe(self, Math.Sign(self.Center.X - target.Center.X)).HasValue) return null;
@@ -143,8 +155,9 @@ public static class PvpTerrain
         for (float distance = 24; distance < Math.Min(length, 80); distance += 8)
         {
             Vector2 point = self.Center + delta * (distance / length);
-            int x = (int)(point.X / 16), y = (int)(point.Y / 16);
-            if (CanCoverCell(self, target, x, y) && allowed(x, y)) return (x, y);
+            int x = (int)(point.X / 16), y = (int)(point.Y / 16) + (foundation ? 1 : 0);
+            if (CanCoverCell(self, target, x, y, foundation) && allowed(x, y)
+                && (!foundation || allowed(x, y - 1))) return (x, y);
         }
         return null;
     }

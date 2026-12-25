@@ -108,7 +108,7 @@ public static partial class PvpDuel
     static ref ulong sequence => ref BotState.sequence;
     static ref float range => ref BotState.range;
     static ref bool waitingForRespawn => ref BotState.waitingForRespawn;
-    readonly record struct CoverCell(int X, int Y, int Slot, int Item, int Tile);
+    readonly record struct CoverCell(int X, int Y, int Slot, int Item, int Tile, bool Foundation = false);
     static ref CoverCell? offeredCover => ref BotState.offeredCover;
     static ref CoverCell? queuedCover => ref BotState.queuedCover;
     static ref CoverCell? activeCover => ref BotState.activeCover;
@@ -240,7 +240,7 @@ public static partial class PvpDuel
     static bool CanSwing(Player self, Player target, Item item) =>
         (InSwing(self, target, item) || InSwing(self, target, item, 2)) && Clear(self.Center, target.Center);
 
-    static bool FreeDuel => string.IsNullOrWhiteSpace(strategy) && Directive.Revision == 0;
+    static bool FreeDuel => string.IsNullOrWhiteSpace(strategy) && !Directive.HasInstructions;
 
     static void ReactToContact(Player self, Player target, Dictionary<string, int> weapons)
     {
@@ -365,6 +365,15 @@ public static partial class PvpDuel
 
     static bool ContactMode(string value) => value.StartsWith("melee", StringComparison.Ordinal);
 
+    static bool CoverUseful(Player self, Player target, Dictionary<string, int> weapons)
+    {
+        int enemyShot = target.HeldItem.shoot;
+        if (enemyShot <= 0 || !ContentSamples.ProjectilesByType.TryGetValue(enemyShot, out var incoming)
+            || !incoming.tileCollide || incoming.aiStyle is not (0 or 1)) return false;
+        return weapons.Values.Any(slot => ReadShot(self, self.inventory[slot])?.ThroughTiles == true)
+            || FreeDuel && Main.GameUpdateCount < history.PressureUntil && self.statLife < target.statLife;
+    }
+
     static CoverCell? FindCover(Player self, Player target, Dictionary<string, int> weapons)
     {
         if (Main.GameUpdateCount < coverRetryTick || self.grapCount > 0 || Movement.GrappleActive
@@ -378,14 +387,13 @@ public static partial class PvpDuel
                 && !Main.tileSolidTop[type] && !TileID.Sets.Falling[type])
             { slot = i; break; }
         }
-        if (slot < 0 || !weapons.Values.Any(weapon => ReadShot(self, self.inventory[weapon])?.ThroughTiles == true)) return null;
-        int enemyShot = target.HeldItem.shoot;
-        if (enemyShot <= 0 || !ContentSamples.ProjectilesByType.TryGetValue(enemyShot, out var incoming)
-            || !incoming.tileCollide || incoming.aiStyle is not (0 or 1))
-            return null;
-        var cell = PvpTerrain.FindCoverCell(self, target, (x, y) => CanPlaceCover(self, x, y));
+        if (slot < 0 || !CoverUseful(self, target, weapons)) return null;
+        bool Allowed(int x, int y) => CanPlaceCover(self, x, y);
+        var cell = PvpTerrain.FindCoverCell(self, target, Allowed);
+        bool foundation = !cell.HasValue && self.inventory[slot].stack >= 2;
+        if (foundation) cell = PvpTerrain.FindCoverCell(self, target, Allowed, true);
         return cell.HasValue ? new CoverCell(cell.Value.X, cell.Value.Y, slot, self.inventory[slot].type,
-            self.inventory[slot].createTile) : null;
+            self.inventory[slot].createTile, foundation) : null;
     }
 
     static bool CanPlaceCover(Player self, int x, int y) => Directive.AllowsTerrain(true, x, y)
@@ -397,10 +405,12 @@ public static partial class PvpDuel
         if (Movement.GrappleActive || self.grapCount > 0
             || self.itemAnimation > 0 || self.itemTime > 0 || ItemUseCoordinator.IsActive
             || Main.mouseItem?.IsAir == false || self.inventory[cell.Slot].IsAir || self.inventory[cell.Slot].type != cell.Item
-            || !CanPlaceCover(self, cell.X, cell.Y) || !PvpTerrain.CanCoverCell(self, target, cell.X, cell.Y)
+            || cell.Foundation && (self.inventory[cell.Slot].stack < 2 || !CanPlaceCover(self, cell.X, cell.Y - 1))
+            || !CanPlaceCover(self, cell.X, cell.Y) || !PvpTerrain.CanCoverCell(self, target, cell.X, cell.Y, cell.Foundation)
             || !PvpTerrain.WalkProbe(self, Math.Sign(self.Center.X - target.Center.X)).HasValue
             || !PvpTerrain.DirectShotClear(self.Center, target.Center)
-            || !Weapons(self).Values.Any(slot => ReadShot(self, self.inventory[slot])?.ThroughTiles == true)) return false;
+            || !CoverUseful(self, target, Weapons(self))) return false;
+        coverRevision = Directive.Revision;
         coverLease = BeginAction("pvp_cover");
         activeCover = cell;
         coverDeadline = Main.GameUpdateCount + (ulong)Math.Clamp(self.inventory[cell.Slot].useTime + 12, 20, 60);
@@ -430,6 +440,11 @@ public static partial class PvpDuel
         EndAction(action);
         appliedSnapshot = snapshot;
         fireIntent = resumeFire;
+        if (placed && cell.Foundation && coverRevision == Directive.Revision)
+        {
+            queuedCover = cell with { Y = cell.Y - 1, Foundation = false };
+            coverQueueDeadline = Main.GameUpdateCount + (ulong)Math.Clamp(Math.Max(self.itemAnimation, self.itemTime) + 3, 4, 60);
+        }
     }
 
     static bool Attack(Player self, Player target)
@@ -615,8 +630,8 @@ public static partial class PvpDuel
             var right = PvpTerrain.WalkProbe(self, 1);
             var trades = history.RangeReport();
             var moves = requestSnapshot.AvailableActions;
-            if (trades?["trend"]?.ToString() is "close" or "open" && Directive.Revision == 0
-                && string.IsNullOrWhiteSpace(strategy) && PvpTerrain.DirectShotClear(self.Center, target.Center))
+            if (trades?["trend"]?.ToString() is "close" or "open" && FreeDuel
+                && PvpTerrain.DirectShotClear(self.Center, target.Center))
             {
                 float goal = trades["best_tiles"].GetValue<float>();
                 if (Math.Abs(goal - trades["current_tiles"].GetValue<float>()) > trades["band_tiles"].GetValue<float>())
@@ -712,7 +727,8 @@ public static partial class PvpDuel
             if (offeredCover is CoverCell cover)
                 scene["cover_option"] = new JsonObject { ["x"] = cover.X, ["y"] = cover.Y,
                     ["item"] = self.inventory[cover.Slot].Name,
-                    ["fact"] = "Blocks the current direct line; a three-tile walk away remains clear. A compatible through-wall weapon is available." };
+                    ["foundation"] = cover.Foundation, ["under_fire"] = Main.GameUpdateCount < history.PressureUntil,
+                    ["fact"] = "Blocks the current direct line both ways. A three-tile retreat is open. Check through_tiles before firing from cover." };
             lastHp = self.statLife; lastTargetHp = target.statLife;
             lastPosition = requestSelf = self.Center; requestTarget = target.Center;
             requestRevision = Directive.Revision;

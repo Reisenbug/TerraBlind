@@ -142,7 +142,9 @@ public static class PvpTactics
                 ["place_cover"] = plan.Cover };
             if (plan.Cover)
             {
-                planCriteria[id] = "Place the one checked solid cover tile in state.cover_option, then resume combat.";
+                planCriteria[id] = cover["foundation"]?.GetValue<bool>() == true
+                    ? "Build a base and a block above it to interrupt incoming fire, then reposition."
+                    : "Place the checked cover tile in state.cover_option, then resume combat.";
                 continue;
             }
             planCriteria[id] = $"Use movement {plan.Move} (see state.movement_options)" + (plan.Fire

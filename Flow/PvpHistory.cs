@@ -94,6 +94,8 @@ public sealed class PvpHistory
             }
             else trade = h.CurrentTrade();
             trade.Net += own ? damage : -damage;
+            if (type > 0 && damage > 0)
+                h.PressureUntil = own ? 0 : Main.GameUpdateCount + 120;
             trade.Confirmed++;
             trade.Hits++;
             DiagLog.Write($"[pvp-hit] session={h.round} actor={h.actor.whoAmI} attacker={attacker} victim={victim.whoAmI} projectile={type}:{identity} damage={damage}");
@@ -158,9 +160,11 @@ public sealed class PvpHistory
     PvpTactics.ShotSolution? predicted;
     ulong aimTick;
     internal bool HasObservedShot { get; private set; }
+    internal ulong PressureUntil { get; private set; }
     public int StationaryFrames { get; private set; }
     public void Reset()
     {
+        PressureUntil = 0;
         launches.Clear();
         samples.Clear(); knownShots.Clear(); StationaryFrames = 0;
         HasObservedShot = false;
