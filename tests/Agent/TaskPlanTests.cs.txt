@@ -140,6 +140,13 @@ static class TaskPlanTests
             && NativeAgent.ResolveReaction("request", "continue_follow", "continue_follow") == "continue_follow"
             && NativeAgent.ResolveReaction("request", "stop", "continue_follow") == "stop",
             "ongoing follow must not consume a question or override explicit requests");
+        Check(NativeAgent.ResolveReaction("project", "travel_to_jungle_then_agent", "other", "ordered") == "agent"
+            && NativeAgent.ResolveReaction("hands_on", "follow_player", "continue_follow", "ordered") == "agent"
+            && NativeAgent.ResolveReaction("request", "agent", "give_to_sender", "ordered") == "agent"
+            && NativeAgent.ResolveReaction(null, "explore_local_descent_then_agent", null, "ordered") == "agent"
+            && NativeAgent.ResolveReaction("request", "teleport_to_player", "other", null) == "agent"
+            && NativeAgent.ResolveReaction("request", "travel_to_jungle", "other", "direct") == "travel_to_jungle",
+            "ordered requests must reach the planner before any fast action or continuity override");
         Check(NativeAgent.ChatLookup("find_biome") && NativeAgent.ChatLookup("recipe")
             && !NativeAgent.ChatLookup("follow_teammate") && !NativeAgent.ChatLookup("script_program")
             && !NativeAgent.ChatLookup("give_to_sender"), "chat may look up facts without taking control");

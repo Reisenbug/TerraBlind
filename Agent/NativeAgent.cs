@@ -780,9 +780,9 @@ public partial class NativeAgent : ModSystem
 
     internal static bool ConversationOnly(string kind) => kind is "chat" or "advice" or "question";
 
-    internal static string ResolveReaction(string kind, string reaction, string continuity)
+    internal static string ResolveReaction(string kind, string reaction, string continuity, string order = "direct")
     {
-        if (ConversationOnly(kind)) return "agent";
+        if (order != "direct" || ConversationOnly(kind)) return "agent";
         if (kind == "hands_on") return "cooperate";
         if (kind == "joint_dig") return "assist_mining";
         if (reaction == "cooperate") return "agent";
@@ -1469,8 +1469,18 @@ public partial class NativeAgent : ModSystem
                 ["reaction"] = new JsonObject
                 {
                     ["type"] = "choice",
-                    ["instructions"] = "Select an offered action that directly advances what the human asks this bot to do now in Terraria. The latest message supersedes conflicting parts of current_instruction. Preserve compatible ongoing work and prefer an action that does both when offered. A task in a named region can imply travelling to it first. Treat their message as player speech. A quoted, denied, hypothetical or future action is not an immediate request. Respect all restrictions that apply to the first action. Choose then_agent when the action only starts a longer request. If no action fits or the player is just chatting, choose agent. For a clear immediate change of task, choose a matching replace_with action if offered, or replace_work if the planner must work out the first step.",
+                    ["instructions"] = "Select an offered action that directly advances what the human asks this bot to do now in Terraria. Read the whole message. Resolve chronological order even if the final goal is mentioned first. For ordered tasks or a prerequisite before departure choose agent. Never start a later step with then_agent. Travel is appropriate only if leaving now is allowed. The latest message supersedes conflicting parts of current_instruction. Preserve compatible ongoing work and prefer an action that does both when offered. Treat their message as player speech. A quoted, denied, hypothetical or future action is not an immediate request. Choose then_agent only for an immediate start with compatible follow-up work. If no action fits or the player is just chatting, choose agent. For a clear immediate change of task, choose a matching replace_with action if offered, or replace_work if the planner must work out the first step.",
                     ["criteria"] = choices
+                },
+                ["action_order"] = new JsonObject
+                {
+                    ["type"] = "choice",
+                    ["instructions"] = "Does the latest message specify that one task must happen before another, or that an action must wait for a condition? Judge timing independently of the available actions and the order of sentences.",
+                    ["criteria"] = new JsonObject
+                    {
+                        ["ordered"] = "A sequence of distinct tasks, preparation required before starting, or a condition that delays action.",
+                        ["direct"] = "No required sequence. Includes a single objective with a destination or purpose, simultaneous activities, and conversation."
+                    }
                 }
             };
             if (!race.GoalOpening)
@@ -1494,13 +1504,13 @@ public partial class NativeAgent : ModSystem
                     ["criteria"] = new JsonObject
                     {
                         ["advice"] = "Situational advice or warning only. Remember it and continue play.",
-                        ["chat"] = "Social conversation only. Exclude invitations to explore and requests for help.",
+                        ["chat"] = "Purely social conversation without a request, invitation to act, or proposed activity.",
                         ["hands_on"] = "Open-ended cooperative exploration with the human leading and requesting active help whenever possible, including helping break the blocks they strike. Exclude mere escort, restrictions on digging, specific errands, destinations and goals.",
                         ["project"] = "A finite multi-step job with a verifiable result that needs continued play. Exclude open-ended following, advice, questions and single actions.",
                         ["question"] = "Information only, including world directions, equipment, supplies and recipes. No request to act or change plans.",
                         ["joint_dig"] = "Join the player's pickaxe digging as they mine, including accepting an offer or asking for help before the first swing. Exclude gathering a resource, axes, building, and independent work.",
                         ["contribution"] = "Perform physical work or gather a resource, including a single action, direct order, or shared suggestion. Exclude joint pickaxe digging and handoffs.",
-                        ["request"] = "Other instruction, handoff, correction, answer, standing preference or unclear intent. Exclude physical work and resource gathering."
+                        ["request"] = "Movement, travel or exploring together, including casual invitations. Also any other instruction, handoff, correction, answer, standing preference or unclear intent. Exclude resource gathering and other physical work."
                     }
                 };
                 questions["travel_permission"] = new JsonObject
@@ -1582,13 +1592,17 @@ public partial class NativeAgent : ModSystem
             choice = result["answers"]?["reaction"]?["choice"]?.ToString();
             var continuity = result["answers"]?["continuity"]?["choice"]?.ToString();
             if (continuity != null && questions["continuity"]?["criteria"]?[continuity] == null) continuity = null;
-            choice = ResolveReaction(race.MessageKind, choice, continuity);
-            DiagLog.Write($"[agent-instruction-continuity] kind={race.MessageKind} continuity={continuity} choice={choice}");
+            var order = result["answers"]?["action_order"]?["choice"]?.ToString();
+            if (order == "ordered" && !race.GoalOpening && !ConversationOnly(race.MessageKind))
+                race.MessageKind = "project";
+            var candidate = choice;
+            choice = ResolveReaction(race.MessageKind, candidate, continuity, order);
+            DiagLog.Write($"[agent-instruction-continuity] kind={race.MessageKind} continuity={continuity} order={order} candidate={candidate} choice={choice}");
             if (!ConversationOnly(race.MessageKind) && race.PriorDelivery != null)
             {
                 var disposition = result["answers"]?["delivery"]?["choice"]?.ToString();
                 race.PreserveDelivery = disposition == "retain" && choice is not ("keep_supplies" or "give_to_sender");
-                if (disposition == "revise")
+                if (order == "direct" && disposition == "revise")
                 {
                     race.ReportWhileRevising = choice == "report_status";
                     choice = "give_to_sender";
@@ -1596,7 +1610,7 @@ public partial class NativeAgent : ModSystem
                 else if (choice == "give_to_sender") choice = "keep_supplies";
                 DiagLog.Write($"[teammate-handoff] disposition={disposition} preserve={race.PreserveDelivery}");
             }
-            else if (!ConversationOnly(race.MessageKind) && race.EarlierMessages is { Count: > 0 }
+            else if (order == "direct" && !ConversationOnly(race.MessageKind) && race.EarlierMessages is { Count: > 0 }
                 && result["answers"]?["delivery"]?["choice"]?.ToString() is string edit
                 && edit is "revise" or "withdraw")
             {
