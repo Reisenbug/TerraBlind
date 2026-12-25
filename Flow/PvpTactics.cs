@@ -129,7 +129,7 @@ public static class PvpTactics
         if (backend.UsesOpenAi && candidates.Count == 1) return candidates[0];
         var chosen = new List<Decision>();
         void Add(Decision decision) { if (decision != null && !chosen.Contains(decision) && chosen.Count < 64) chosen.Add(decision); }
-        foreach (var action in candidates.Where(candidate => candidate.Cover || candidate.Breach)) Add(action);
+        foreach (var terrain in candidates.Where(candidate => candidate.Cover || candidate.Breach)) Add(terrain);
         foreach (string move in criteria.Select(pair => pair.Key)) Add(candidates.First(candidate => candidate.Move == move));
         foreach (string weapon in weapons.Select(pair => pair.Key)) Add(candidates.FirstOrDefault(candidate => candidate.WeaponMode == weapon));
         foreach (string aim in candidates.Select(candidate => candidate.Aim).Distinct()) Add(candidates.First(candidate => candidate.Aim == aim));
