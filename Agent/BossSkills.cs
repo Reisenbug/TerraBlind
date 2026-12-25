@@ -189,6 +189,12 @@ internal sealed class BossSkills
     static (Vector2 Delta, string Stop, float? LavaAt, bool EndsInLava, bool Restricted) Project(Player p, Choice c)
     {
         Vector2 delta = Shift(c);
+        if (!c.Pvp && AimedTravel(c.Move).Ticks > 0)
+        {
+            // The weapon reads the world cursor after the player's movement on the press tick.
+            var aim = Aim(c) - p.velocity;
+            if (aim != Vector2.Zero) delta = p.velocity + Vector2.Normalize(aim) * delta.Length();
+        }
         int count = (int)Math.Ceiling(delta.Length() / 8f);
         Vector2 previous = Vector2.Zero;
         float? lavaAt = null;
@@ -237,7 +243,8 @@ internal sealed class BossSkills
         void Check(Entity entity, Vector2 velocity, int remaining)
         {
             if (remaining < 0) return;
-            int eta = JevariaCombat.DecisionFacts.FramesUntilContact(entity.Center + velocity * exposed - landing,
+            var center = entity is NPC enemy ? Dodge.EstimatedCenter(enemy, exposed) : entity.Center + velocity * exposed;
+            int eta = JevariaCombat.DecisionFacts.FramesUntilContact(center - landing,
                 velocity, (p.Size + entity.Size) * .5f, Math.Min(remaining, horizon));
             if (eta < 0 || eta >= first) return;
             first = eta;
@@ -252,9 +259,9 @@ internal sealed class BossSkills
             Check(shot, shot.velocity * updates, (shot.timeLeft - 1) / updates - exposed);
         }
         string timing = $" Estimated exit +{arrival}t, exposed +{exposed}t.";
-        if (threat == null) return (timing + $" No linear exit contact through +{exposed + horizon}t.", false);
+        if (threat == null) return (timing + $" No predicted exit contact through +{exposed + horizon}t.", false);
         bool blocked = first <= 1 && exposed <= arrival + 3;
-        return (timing + $" Linear exit contact +{exposed + first}t with {threat}." +
+        return (timing + $" Predicted exit contact +{exposed + first}t with {threat}." +
             (blocked ? " Will skip if still dangerous at press." : ""), blocked);
     }
 
@@ -344,7 +351,6 @@ internal sealed class BossSkills
                         box.Location = (p.position + delta).ToPoint();
                         var room = JevariaCombat.GameSensor.ScanSolids(box);
                         info += $" Exit clearance left/right/above/below tiles {room.Left/16:F1}/{room.Right/16:F1}/{room.Up/16:F1}/{room.Down/16:F1}.";
-                        if (m.Travel) info += ExitRisk(p, m, delta).Report;
                     }
                     if (stop != null) info += $" Projected {stop} after {delta.Length()/16:F1} of {Shift(c).Length()/16:F1} tiles. Targets before it may still be hit.";
                     if (lavaAt.HasValue) info += $" Lava after {lavaAt:F1} tiles, ends in lava={endsInLava}, immune={p.lavaImmune}, protection remaining={p.lavaTime} ticks.";
@@ -353,6 +359,7 @@ internal sealed class BossSkills
                         info += $" PvP target={opponent.name}. NPC hits do not prove PvP effects.";
                 }
                 else info += " " + m.Effect;
+                if (m.Travel) info += ExitRisk(p, m, delta).Report;
                 if (!daily) DiagLog.Write($"[boss_skill] offer {id} {m.Program}/{Group(m).Item2} mirror={c.Mirror} track={c.Through.HasValue} distance={delta.Length()/16:F1} stop={stop ?? "none"} lava={lavaAt:F1}");
                 choices[id] = c;
                 criteria ??= new JsonObject { ["normal"] = destination.HasValue ? "Continue the current route." : "Continue ordinary aiming and attacks." };

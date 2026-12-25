@@ -126,6 +126,24 @@ class Program
         self.velocity.Y = -2;
         control.ArenaBottom = null;
         lowerPlatform.ClearEverything();
+        var rise = new DodgeIntent(DodgeDirection.Up, Magnitude.None, Magnitude.Large, false);
+        var riser = new GameMovement();
+        bool RiseOffered() => sensor.CapturePlayer(self, target, 8, intent, 0).AvailableActions.Any(o => o.Intent == rise);
+        Check(!RiseOffered(), "Slow aerial drift cannot start a saddle rise without a jump, wings or hook");
+        var lost = riser.Apply(self, rise, snapshot with { Sequence = 8 });
+        Check(lost.Reason == "grapple target lost" && lost.Applied == DodgeIntent.Idle && !self.controlHook,
+            "A failed grapple was reported as a completed grapple or a mounted ascent");
+        self.jump = 3;
+        Check(RiseOffered(), "An ongoing jump should prepare a mount without a grapple");
+        var prepare = riser.Apply(self, rise, snapshot with { Sequence = 9 });
+        Check(prepare.Reason == "vertical mount waiting for upward speed" && prepare.Applied.VerticalSize == Magnitude.Small
+            && self.controlJump && !self.controlHook, "Preparing a saddle rise must apply jump alone");
+        self.jump = 0;
+        self.velocity.Y = -GameMovement.MountEntrySpeed;
+        Check(RiseOffered(), "Sufficient upward momentum should permit mounting without a grapple");
+        self.velocity.Y = -2;
+        riser.Release(self);
+        Console.WriteLine("MOUNT_RISE_PASS unavailable=true preparation=true ready=true");
         Console.WriteLine("ARENA_PLATFORM_DROP_PASS native_tile_collision=true one_platform_per_decision=true");
         for (int y = 124; y <= 130; y++)
         {

@@ -60,18 +60,14 @@ internal static class BossArena
         if (!policy.HasSpatial(ControlBehavior.Dodge)) return false;
         if (Inside(player))
         {
+            StopReturn();
+            attemptedReturn = false;
             if (!player.wet && player.velocity.Y == 0 && player.gravDir == 1f)
             {
                 var cell = StateSpacePlanner.StandCell(player.position.X, player.position.Y);
-                if (CellKind.Stands(cell.cx, cell.cy))
-                {
-                    StopReturn();
-                    attemptedReturn = false;
-                    lastStand = cell;
-                    return false;
-                }
+                if (CellKind.Stands(cell.cx, cell.cy)) lastStand = cell;
             }
-            return OwnsRoute;
+            return false;
         }
         if (OwnsRoute) return true;
         StopReturn();

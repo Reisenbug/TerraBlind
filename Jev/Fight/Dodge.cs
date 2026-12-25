@@ -530,7 +530,7 @@ namespace TerraBlind
 					int delay = contact >= 0 ? Math.Min(responseTicks, contact / 2) : responseTicks;
 					if (launch > 0) delay = Math.Min(delay, 3);
 					state._nextDodgeCheck = Main.GameUpdateCount + (ulong)Math.Max(1, delay);
-					bool resume = contact < 0 && (newReply || leftDanger || landed);
+					bool resume = newReply || leftDanger || landed;
 					var liveAction = !resume && state._dodgeFallback is { } held ? held : action;
 					var fallback = ChooseDodge(p, liveAction, contact >= 0 ? lookahead : responseTicks, false);
 					if (landed) DiagLog.Write($"[dodge] landing recheck #{_appliedSequence} {ActionName(liveAction)} -> {ActionName(fallback ?? liveAction)}");
@@ -544,19 +544,25 @@ namespace TerraBlind
 			var execution = _snapshot with { Sequence = (ulong)_appliedSequence };
 			bool recoverAttachment = HostedBot.IsHosted(p) && !HostedBot.IsPiloted(p);
 			var result = _movement.Apply(p, ToIntent(action), execution, recoverAttachment);
-			if (modelMove && result.Reason is "grapple target lost" or "grapple completed" or "grapple cooling down")
+			if (modelMove && result.Reason is "grapple target lost" or "grapple completed" or "grapple cooling down"
+				or "vertical mount unavailable" or "vertical mount completed" or "jump unavailable in air" or "upper boundary")
 			{
-				state._dodgeFallback = FromIntent(result.Applied);
+				if (Vec(action.Direction).Y < 0)
+				{
+					if (action == Action) state._expiredJumpSequence = _appliedSequence;
+					state._recheckOnLanding = true;
+				}
+				var actual = FromIntent(result.Applied);
+				var retry = ChooseDodge(p, actual, Port.DecisionFacts.DodgeForecastTicks, false);
+				state._dodgeFallback = actual;
 				state._nextDodgeCheck = Main.GameUpdateCount + 1;
-			}
-			if (modelMove && action.Vertical == Size.Small && Vec(action.Direction).Y < 0
-				&& result.Reason is "jump unavailable in air" or "upper boundary")
-			{
-				if (action == Action) state._expiredJumpSequence = _appliedSequence;
-				state._dodgeFallback = FromIntent(result.Applied, action.HookTarget);
-				state._recheckOnLanding = true;
-				state._nextDodgeCheck = Main.GameUpdateCount + 1;
-				DiagLog.Write($"[dodge] expired jump #{_appliedSequence} {result.Reason} vy={p.velocity.Y:R}");
+				DiagLog.Write($"[dodge] execution recheck #{_appliedSequence} {ActionName(action)} -> {ActionName(actual)} retry={ActionName(retry ?? actual)} reason={result.Reason}");
+				if (retry is { } move && move != action && move != actual)
+				{
+					result = _movement.Apply(p, ToIntent(move), execution, recoverAttachment);
+					state._dodgeFallback = FromIntent(result.Applied, move.HookTarget) == (move with { Dash = false })
+						? move : FromIntent(result.Applied);
+				}
 			}
 			if (!RandomBrain && action.Direction != Dir.Stay && result.Applied.Direction == Port.DodgeDirection.Stay
 				&& result.Reason is "left blocked" or "right blocked" or "upper boundary" or "lower boundary" or "agent spatial constraint"
@@ -851,6 +857,11 @@ namespace TerraBlind
 			AxisLock.Release(Owner);
 		}
 
+		internal static Vector2 EstimatedCenter(NPC npc, int ticks) =>
+			npc.boss && BotState.ObservedBoss == npc
+				? BotState.Charges.Origin(npc.Center, npc.velocity, ticks)
+				: npc.Center + npc.velocity * ticks;
+
 		static int ChargeWindow(Player p)
 		{
 			var state = BotState;
@@ -1042,18 +1053,16 @@ namespace TerraBlind
 					selected = SimulateDodge(player, action, horizon, threats, null, true, out clearance);
 				}
 			}
-			if (!selected.Known) return null;
-			if (selected.Entry == null && !selected.ContactTick.HasValue)
+			if (selected.Known && selected.Entry == null && !selected.ContactTick.HasValue)
 				return waiting ? null : RecoverReach(player, snapshot, action, threats);
 			if (selected.ContactTick.HasValue && horizon < Port.DecisionFacts.DodgeForecastTicks)
 			{
 				horizon = Port.DecisionFacts.DodgeForecastTicks;
 				selected = SimulateDodge(player, action, horizon, threats, null, true, out clearance);
-				if (!selected.Known) return null;
 			}
 			var (x, y) = Vec(action.Direction);
-			int bestContactTick = selected.ContactTick ?? horizon + 1;
-			bool bestEntersLiquid = selected.Entry != null;
+			int bestContactTick = selected.Known ? selected.ContactTick ?? horizon + 1 : 0;
+			bool bestEntersLiquid = !selected.Known || selected.Entry != null;
 			int bestChange = 0;
 			DodgeAction? fallback = null;
 			foreach (var option in BossMoves(player, snapshot))
@@ -1065,6 +1074,7 @@ namespace TerraBlind
 				var forecast = SimulateDodge(player, alternative, horizon, threats, null, true, out float gap);
 				if (!forecast.Known || forecast.Entry != null) continue;
 				int contactTick = forecast.ContactTick ?? horizon + 1;
+				if (!selected.Known && contactTick <= horizon) continue;
 				if (contactTick <= horizon && bestContactTick > horizon) continue;
 				if (!bestEntersLiquid && (contactTick > horizon) == (bestContactTick > horizon))
 				{
@@ -1080,6 +1090,9 @@ namespace TerraBlind
 			}
 			if (fallback is { } escape && selected.ContactTick is int previousContact && bestContactTick > previousContact && bestContactTick <= horizon)
 				DiagLog.Write($"[dodge] bought time {ActionName(action)} -> {ActionName(escape)} contact={previousContact}->{bestContactTick} ticks");
+			if (!selected.Known && !BotState._bossContactInWindow && action.HookTarget.HasValue
+				&& snapshot.AvailableActions.Any(option => option.Intent == ToIntent(action) && option.HookTarget.HasValue))
+				return null;
 			return fallback;
 		}
 
@@ -1199,10 +1212,11 @@ namespace TerraBlind
 			clearance = float.MaxValue;
 			var (direction, vertical) = Vec(action.Direction);
 			int mount = Port.GameMovement.EquippedVerticalMount(player);
-			bool ride = action.Vertical == Size.Large && vertical != 0;
+			bool wantsMount = action.Vertical == Size.Large && vertical != 0;
+			bool ride = wantsMount && (vertical > 0 || player.mount.Active);
 			if (player.mount.Active && (mount == MountID.None || player.mount.Type != mount)) return default;
-			if (ride && (mount == MountID.None || player.wet || BotState.Skills.Travel.Ticks > 0
-				|| vertical < 0 && !player.mount.Active && (player.velocity.Y > -4f || !player.mount.CanMount(mount, player))
+			if (wantsMount && (mount == MountID.None || player.wet || BotState.Skills.Travel.Ticks > 0
+				|| vertical < 0 && action.HookTarget.HasValue && Port.GameMovement.NeedsRiseHook(player)
 				|| vertical > 0 && AgentTools.Control.HasSpatial(ControlBehavior.Dodge) && !Port.GameMovement.CanMountDive(player))) return default;
 			int height = PhysicsSimulator.PlayerH + (ride ? Mount.GetHeightBoost(mount) : 0);
 			var size = new Vector2(player.width, height);
@@ -1261,6 +1275,24 @@ namespace TerraBlind
 				for (int tick = 1; tick <= limit; tick++)
 				{
 					if (tick > horizon && (initiallyWet || state.Grounded || state.Vy <= 0f)) break;
+					if (wantsMount && !ride && state.Vy <= -Port.GameMovement.MountEntrySpeed
+						&& !Port.GameMovement.ShouldBrakeRise(player, new Vector2(state.Px, state.Py), state.Vy))
+					{
+						var preview = flightPreviews.GetOrCreateValue(player).Reset(player);
+						preview.position = new Vector2(state.Px, state.Py);
+						preview.velocity = new Vector2(state.Vx, state.Vy);
+						if (preview.mount.CanMount(mount, preview))
+						{
+							int boost = Mount.GetHeightBoost(mount);
+							state.Py -= boost;
+							size.Y = height += boost;
+							ride = true;
+							feather = dashing = false;
+							wings = null;
+							extraStart = dashStart = 0;
+						}
+						else wantsMount = false;
+					}
 					var previous = state;
 					if (feather)
 					{

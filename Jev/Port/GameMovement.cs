@@ -42,7 +42,7 @@ public sealed class GameMovement : IMovementDriver
         return state;
     }
 
-    private const float MountEntrySpeed = 4f;
+    internal const float MountEntrySpeed = 4f;
     public static int EquippedVerticalMount(Player player) => player.miscEquips[3].type switch
     {
         ItemID.SlimySaddle => MountID.Slime,
@@ -106,8 +106,8 @@ public sealed class GameMovement : IMovementDriver
             if (Blocked(x, y, solid, world, player.velocity, reserveScale, horizontalSize == Magnitude.Small,
                 verticalSize == Magnitude.Small)) continue;
             bool horizontalHook = horizontalSize == Magnitude.Medium;
-            bool verticalHook = y < 0 && verticalSize >= Magnitude.Medium;
             bool upMount = y < 0 && verticalSize == Magnitude.Large;
+            bool verticalHook = y < 0 && (verticalSize == Magnitude.Medium || upMount && NeedsRiseHook(player));
             bool downMount = y > 0 && verticalSize == Magnitude.Large;
             if (y > 0 && confined)
             {
@@ -136,8 +136,7 @@ public sealed class GameMovement : IMovementDriver
                         hookTarget = target;
                     hookTargets[direction] = hookTarget;
                 }
-                if (hookTarget is null && !upMount) continue;
-                if (hookTarget is null && horizontalHook) continue;
+                if (hookTarget is null) continue;
             }
             if (!WithinAgentRegion(player, x, y, hookTarget, verticalSize)) continue;
             options.Add(new DodgeOption(new DodgeIntent(Compose(x, y), horizontalSize,
@@ -150,6 +149,11 @@ public sealed class GameMovement : IMovementDriver
     private static bool CanRiseWithJump(Player player) =>
         player.velocity.Y * player.gravDir <= 0f
         || player.AnyExtraJumpUsable() || player.wingTime > 0f;
+
+    internal static bool NeedsRiseHook(Player player) =>
+        !player.mount.Active && player.velocity.Y > -MountEntrySpeed && player.velocity.Y != 0f
+        && player.jump <= 0 && !player.AnyExtraJumpUsable()
+        && !(player.wingsLogic > 0 && player.wingTime > 0f);
 
     private ulong _hookSequence;
     private ulong _jumpSequence;
@@ -334,8 +338,9 @@ public sealed class GameMovement : IMovementDriver
             horizontalHook = false;
             reason = "hook deferred while mounted";
         }
-        bool verticalHook = vertical < 0 && verticalSize >= Magnitude.Medium &&
-            !_autoMountActive && (_autoHookActive || player.velocity.Y > -MountEntrySpeed);
+        bool verticalHook = vertical < 0 && !_autoMountActive &&
+            (verticalSize == Magnitude.Medium && (_autoHookActive || player.velocity.Y > -MountEntrySpeed)
+            || upMount && (_autoHookActive || NeedsRiseHook(player)));
         bool wantHook = !downMount && (horizontalHook || verticalHook);
         bool grappleEnded = TrackGrapple(player);
         bool hookJump = _autoHookActive && _hookLatchedTick > 0 &&
@@ -361,12 +366,12 @@ public sealed class GameMovement : IMovementDriver
         if (wantHook && !_autoHookActive && !hookFinished && !grappleEnded && player.grapCount == 0 &&
             Main.GameUpdateCount >= _hookCooldownUntil && _hookSequence != snapshot.Sequence)
         {
-            _hookSequence = snapshot.Sequence;
             if (snapshot.HasHook && TrySelectedHookPoint(player, plannedHook,
                 horizontalHook ? horizontal : 0, verticalHook ? vertical : 0,
                 horizontalHook && !verticalHook, out Vector2 hook)
                 && CanCommitGrapple(player, hook))
             {
+                _hookSequence = snapshot.Sequence;
                 _autoHookActive = true;
                 _hookIssuedTick = Main.GameUpdateCount;
                 _hookLatchedTick = 0;
@@ -378,12 +383,7 @@ public sealed class GameMovement : IMovementDriver
                 reason = "grapple";
                 LogGrapple("issued");
             }
-            else
-            {
-                if (horizontalHook) horizontalSize = Magnitude.Small;
-                if (verticalSize >= Magnitude.Medium && !upMount) verticalSize = Magnitude.Small;
-                reason = "grapple target lost";
-            }
+            else player.controlHook = false;
         }
         else if (_autoHookActive && player.grapCount == 0)
         {
@@ -402,7 +402,12 @@ public sealed class GameMovement : IMovementDriver
             (horizontalSize == Magnitude.Medium || verticalSize >= Magnitude.Medium))
         {
             if (horizontalHook) horizontalSize = Magnitude.Small;
-            if (verticalSize >= Magnitude.Medium && !upMount) verticalSize = Magnitude.Small;
+            if (verticalHook)
+            {
+                if (NeedsRiseHook(player)) vertical = 0;
+                verticalSize = vertical == 0 ? Magnitude.None : Magnitude.Small;
+                upMount = false;
+            }
             reason = _hookSequence == snapshot.Sequence ? "grapple completed" :
                 Main.GameUpdateCount < _hookCooldownUntil ? "grapple cooling down" :
                 "grapple target lost";
@@ -419,6 +424,7 @@ public sealed class GameMovement : IMovementDriver
         }
         if (ShouldBrakeRise(player, player.position, player.velocity.Y) && !wantHook)
         {
+            upMount = false;
             vertical = 1;
             verticalSize = Magnitude.Small;
             reason = "braking ascent at arena boundary";
@@ -453,8 +459,13 @@ public sealed class GameMovement : IMovementDriver
                 reason = "vertical mount unavailable";
             }
         }
-        else if (upMount && !_autoMountActive && !_autoHookActive && reason.Length == 0)
-            reason = "vertical mount waiting for upward speed";
+        else if (upMount && !_autoMountActive && !_autoHookActive)
+        {
+            verticalSize = Magnitude.Small;
+            if (reason.Length == 0)
+                reason = _upMountSequence == snapshot.Sequence ? "vertical mount completed" :
+                    "vertical mount waiting for upward speed";
+        }
         if (downMount && !_autoMountActive && !_autoHookActive && player.grapCount == 0)
         {
             if (MountAuto(player, mountType, true)) reason = "vertical mount descent";
