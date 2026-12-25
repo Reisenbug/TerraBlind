@@ -33,6 +33,10 @@ namespace TerraBlind
 		    public readonly Port.ProjectileAim _attack = new();
 		    public readonly BossSkills Skills = new();
 		    public ChargePattern Charges = new();
+		    public BossSequence Sequence = new();
+		    public string ExpectedAttack;
+		    public float ExpectedState;
+		    public int AttackEta, AttackSupport;
 		    public NPC ObservedBoss;
 		    public Port.CombatSnapshot _snapshot;
 		    public string _movementReason = "";
@@ -219,11 +223,23 @@ namespace TerraBlind
 			{
 				state.ObservedBoss = boss;
 				state.Charges = new();
+				state.Sequence = new();
+			}
+			state.ExpectedAttack = null;
+			if (boss.boss)
+			{
+				state.Sequence.Observe(Main.GameUpdateCount, boss.ai[0]);
+				if (state.Sequence.Predict(out state.ExpectedState, out state.AttackEta, out state.AttackSupport))
+				{
+					state.ExpectedAttack = BossEvents.For(boss).Attack(state.ExpectedState);
+					if (state.ExpectedAttack != null && state.AttackEta == 12)
+						DiagLog.Write($"[boss_sequence] state={state.ExpectedState} eta=12 support={state.AttackSupport} {state.ExpectedAttack}");
+				}
 			}
 			if (boss.boss && boss.target == p.whoAmI)
 			{
 				state.Charges.Observe(boss.whoAmI, Main.GameUpdateCount, boss.ai[0], p.Center - boss.Center, boss.velocity);
-				if (state.Charges.InTicks == 12)
+				if (ChargeWindow(p) == 12)
 					DiagLog.Write($"[charge] target={boss.whoAmI} eta=12 speed={state.Charges.Speed:F1}");
 			}
 
@@ -818,12 +834,20 @@ namespace TerraBlind
 		{
 			var state = BotState;
 			return state.ObservedBoss is { active: true } boss && boss.target == p.whoAmI &&
+				(state.ExpectedAttack == null || state.ExpectedState == state.Charges.LaunchState) &&
 				state.Charges.InTicks <= Port.DecisionFacts.DodgeForecastTicks / 2 ? state.Charges.InTicks : 0;
 		}
 
 		static string Facts(Player p, NPC boss, (Port.CombatEntity Entity, int Health)[] contactThreats, string movementOwner)
 		{
 			string notes = FieldBooks(boss);
+			if (boss.boss)
+			{
+				notes += BossEvents.For(boss).LiveCue(p);
+				var state = BotState;
+				if (state.ExpectedAttack != null && state.AttackEta <= Port.DecisionFacts.DodgeForecastTicks)
+					notes += $"\nPossible attack state in {state.AttackEta} ticks ({state.AttackSupport} matching sequences). Previous effect: {state.ExpectedAttack}.";
+			}
 			if (ChargeWindow(p) is > 0 and var launch)
 				notes += $"\nRepeated charge pattern observed. Possible launch in {launch} ticks toward your position at launch, speed {BotState.Charges.Speed:F1} px/tick. Build lateral speed now. Check where immunity ends.";
 			if (_lastBlocked.Length > 0)
@@ -831,7 +855,7 @@ namespace TerraBlind
 			if (movementOwner != null)
 				notes += $"\n{movementOwner} currently owns movement. Prepare a dodge for when movement control returns.";
 			if (AgentTools.BossTactics is string tactics)
-				notes += $"\nAgent's locally tested tactics (world tile coordinates, y increases downward): {tactics}"
+				notes += $"\nCurrent tactical guidance (world tile coordinates, y increases downward): {tactics}"
 					+ $"\nCurrent feet (world tiles): x={p.Center.X / 16:0.0}, y={p.Bottom.Y / 16:0.0}.";
 			float? waterBelow = Port.GameSensor.WaterBelow(p);
 			bool submerged = p.wet && Collision.DrownCollision(p.position, p.width, p.height, p.gravDir);

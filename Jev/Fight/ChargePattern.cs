@@ -13,6 +13,7 @@ internal sealed class ChargePattern
 
     internal int InTicks { get; private set; }
     internal float Speed => speed;
+    internal float LaunchState { get; private set; }
 
     internal void Observe(int target, ulong now, float state, Vector2 offset, Vector2 velocity)
     {
@@ -44,6 +45,7 @@ internal sealed class ChargePattern
             if (learnedPhase != previousPhase || Math.Abs(previousLength - windup) > 1 ||
                 Math.Abs(launch.Length() - speed) > speed * .1f) samples = chain = chains = 0;
             learnedPhase = previousPhase;
+            LaunchState = state;
             windup = previousLength;
             speed = launch.Length();
             samples++;

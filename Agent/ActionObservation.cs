@@ -259,6 +259,7 @@ public sealed class ActionObservationHits : GlobalNPC
     {
         ActionObservation.ForgetTarget(npc);
         JevariaCombat.GameSensor.TrackParent(npc, source);
+        BossEvents.Track(npc, source);
     }
     public override void OnHitByProjectile(NPC npc, Projectile projectile, NPC.HitInfo hit, int damageDone)
         => ActionObservation.Hit(npc, projectile.owner, projectile, null, damageDone);

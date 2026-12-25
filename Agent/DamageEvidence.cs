@@ -11,6 +11,7 @@ public sealed class AgentProjectileEvidence : GlobalProjectile
     internal const int AccelerationHorizon = 48;
     public override bool InstancePerEntity => true;
     public NPC SourceNpc { get; private set; }
+    internal BossEvents.Origin BossOrigin { get; private set; }
     internal bool PreserveTileObjects { get; private set; }
     uint lastMotionTick;
     int consecutiveSamples;
@@ -20,6 +21,7 @@ public sealed class AgentProjectileEvidence : GlobalProjectile
     int age;
     public override void OnSpawn(Projectile projectile, IEntitySource source)
     {
+        BossOrigin = BossEvents.Track(projectile, source);
         consecutiveSamples = 0;
         flight = null;
         if (source is EntitySource_ItemUse itemUse && itemUse.Player == Main.LocalPlayer &&
