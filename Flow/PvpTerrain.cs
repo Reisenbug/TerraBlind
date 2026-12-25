@@ -94,6 +94,28 @@ public static class PvpTerrain
         return true;
     }
 
+    internal readonly record struct Screen(int X, int Y, bool SlopedPlatform);
+
+    internal static Screen? TargetScreen(Player self, Player target)
+    {
+        Vector2 delta = self.Center - target.Center;
+        float distance = delta.Length();
+        if (Math.Abs(delta.X) < target.width) return null;
+        bool slope = false;
+        for (float step = 0; step < Math.Min(distance, 6 * 16); step += 4)
+        {
+            var point = target.Center + delta * (step / distance);
+            int x = (int)(point.X / 16), y = (int)(point.Y / 16);
+            if (!InWorld(x, y)) return null;
+            var tile = Main.tile[x, y];
+            if (!tile.HasUnactuatedTile) continue;
+            if (Main.tileSolidTop[tile.TileType]) slope |= (int)tile.Slope != 0;
+            else if (Main.tileSolid[tile.TileType] && y * 16 < target.Bottom.Y)
+                return new Screen(x, y, slope);
+        }
+        return null;
+    }
+
     static Vector2 ClipMotion(Vector2 position, Vector2 motion, int width, int height, bool fallThrough)
     {
         bool up = Collision.up, down = Collision.down;
@@ -146,9 +168,9 @@ public static class PvpTerrain
     }
 
     internal static (int X, int Y)? FindCoverCell(Player self, Player target, Func<int, int, bool> allowed,
-        bool foundation = false)
+        bool foundation = false, bool incomingThroughScreen = false)
     {
-        if (!DirectShotClear(self.Center, target.Center)
+        if (!incomingThroughScreen && !DirectShotClear(self.Center, target.Center)
             || !WalkProbe(self, Math.Sign(self.Center.X - target.Center.X)).HasValue) return null;
         Vector2 delta = target.Center - self.Center;
         float length = delta.Length();
