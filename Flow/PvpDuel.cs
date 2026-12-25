@@ -111,7 +111,7 @@ public static partial class PvpDuel
     static ref ulong sequence => ref BotState.sequence;
     static ref float range => ref BotState.range;
     static ref bool waitingForRespawn => ref BotState.waitingForRespawn;
-    readonly record struct CoverCell(int X, int Y, int Slot, int Item, int Tile, bool Foundation = false, bool Mining = false, bool Finish = false, string Move = null);
+    readonly record struct CoverCell(int X, int Y, int Slot, int Item, int Tile, bool Foundation = false, bool Mining = false, bool Finish = false, string Move = null, int Top = 0);
     static ref CoverCell? offeredCover => ref BotState.offeredCover;
     static ref CoverCell? queuedCover => ref BotState.queuedCover;
     static ref CoverCell? activeCover => ref BotState.activeCover;
@@ -387,15 +387,7 @@ public static partial class PvpDuel
     {
         if (Main.GameUpdateCount < coverRetryTick || self.grapCount > 0 || Movement.GrappleActive
             || Main.mouseItem?.IsAir == false) return null;
-        int slot = -1;
-        for (int i = 0; i < 10; i++)
-        {
-            var block = self.inventory[i];
-            int type = block.createTile;
-            if (!block.IsAir && type >= 0 && Main.tileSolid[type]
-                && !Main.tileSolidTop[type] && !TileID.Sets.Falling[type])
-            { slot = i; break; }
-        }
+        int slot = Array.FindIndex(self.inventory, 0, 10, ShieldMaterial);
         if (slot < 0 || !CoverUseful(self, target, weapons)) return null;
         bool Allowed(int x, int y) => CanPlaceCover(self, x, y);
         bool incoming = UnderScreenFire(self, target);
@@ -410,54 +402,51 @@ public static partial class PvpDuel
         && AgentTools.ControlAllows(ControlBehavior.Placement, ControlChannels.ItemUse, delegated: true)
         && !AgentTools.Control.ForbiddenAt(ControlBehavior.Placement, x, y) && Reach.CanPlace(self, x, y);
 
-    static bool CanExtend(Player self, Player target, CoverCell cell)
+    static bool ShieldMaterial(Item item)
+    {
+        int type = item.createTile;
+        return !item.IsAir && type >= 0 && type < Main.tileSolid.Length && Main.tileSolid[type]
+            && !Main.tileSolidTop[type] && !TileID.Sets.Platforms[type] && !Main.tileFrameImportant[type] && !TileID.Sets.Falling[type];
+    }
+
+    static bool CanShield(Player self, Player target, CoverCell cell)
     {
         var item = self.inventory[cell.Slot];
-        return !item.IsAir && item.type == cell.Item && item.createTile == cell.Tile
-            && CanPlaceCover(self, cell.X, cell.Y) && PvpTerrain.CanExtend(self, target, cell.X, cell.Y)
-            && ItemUseCoordinator.PlatformPlacementBlocker(item, cell.X, cell.Y) == null;
+        if (!ShieldMaterial(item) || item.type != cell.Item || item.createTile != cell.Tile
+            || item.stack < cell.Y - cell.Top + 1 || !PvpTerrain.CanExtend(self, target, cell.X, cell.Y)
+            || ItemUseCoordinator.PlatformPlacementBlocker(item, cell.X, cell.Y) != null) return false;
+        for (int y = cell.Y; y >= cell.Top; y--)
+            if (!CanPlaceCover(self, cell.X, y) || !PvpTerrain.OpenCell(self, target, cell.X, y)) return false;
+        return true;
     }
 
     static void OfferPlacements(Player self, Player target, JsonObject scene)
     {
         var placements = BotState.placements;
         placements.Clear();
-        if (BotState.Skills.WeaponPending || Main.mouseItem?.IsAir == false || ItemUseCoordinator.IsActive) return;
-        var choices = new JsonObject();
-        int cx = (int)(self.Center.X / 16), cy = (int)(self.Center.Y / 16);
+        if (BotState.Skills.WeaponPending || Main.mouseItem?.IsAir == false || ItemUseCoordinator.IsActive
+            || Main.GameUpdateCount < coverRetryTick || self.grapCount > 0 || Movement.GrappleActive) return;
+        int slot = Array.FindIndex(self.inventory, 0, 10, ShieldMaterial);
+        if (slot < 0 || PvpTerrain.IncomingLine(self, target) is not { } line) return;
+        var item = self.inventory[slot];
         int foot = (int)((self.Bottom.Y - 1) / 16);
-        var materials = new HashSet<bool>();
-        for (int slot = 0; slot < 10; slot++)
+        for (int y = line.Y; y <= Math.Max(foot, line.Y); y++)
         {
-            var item = self.inventory[slot];
-            int type = item.createTile;
-            if (item.IsAir || type < 0 || type >= Main.tileSolid.Length || TileID.Sets.Falling[type]) continue;
-            bool platform = TileID.Sets.Platforms[type];
-            if (!platform && (!Main.tileSolid[type] || Main.tileSolidTop[type] || Main.tileFrameImportant[type])) continue;
-            if (!materials.Add(platform)) continue;
+            var cell = new CoverCell(line.X, y, slot, item.type, item.createTile, Top: line.Y);
+            if (!CanShield(self, target, cell)) continue;
+            var choices = new JsonObject();
             foreach (var (move, option) in options)
             {
-                if (option.HookTarget != null || option.Intent.Dash || option.Intent.Direction == Port.DodgeDirection.Stay) continue;
-                var step = Port.DecisionFacts.EstimatedStep(requestSnapshot, option);
-                int side = Math.Sign(step.X);
-                if (side == 0) side = Math.Sign(target.Center.X - self.Center.X);
-                int x = cx + 2 * side;
-                int first = platform ? foot + 1 : cy - 2;
-                int last = platform ? cy - 2 : foot + 1;
-                for (int y = first; y != last; y += platform ? -1 : 1)
-                {
-                    var cell = new CoverCell(x, y, slot, item.type, type, Move: move);
-                    if (!CanExtend(self, target, cell)) continue;
-                    string id = "place_" + placements.Count;
-                    placements[id] = cell;
-                    choices[id] = new JsonObject { ["move"] = move, ["material"] = item.Name,
-                        ["kind"] = platform ? "platform" : "solid", ["dx"] = x - cx, ["dy"] = y - cy,
-                        ["y"] = y, ["stock"] = item.stack };
-                    break;
-                }
+                if (option.HookTarget != null || option.Intent.Dash
+                    || y != line.Y && option.Intent.Direction != Port.DodgeDirection.Stay) continue;
+                string id = "place_" + placements.Count;
+                placements[id] = cell with { Move = move };
+                choices[id] = new JsonObject { ["move"] = move, ["material"] = item.Name,
+                    ["x"] = line.X, ["top"] = line.Y, ["blocks"] = y - line.Y + 1, ["incoming_frames"] = line.Frames };
             }
+            if (placements.Count > 0) scene["placement_options"] = choices;
+            return;
         }
-        if (placements.Count > 0) scene["placement_options"] = choices;
     }
 
     static bool TryPlaceCover(Player self, Player target, CoverCell cell)
@@ -509,9 +498,13 @@ public static partial class PvpDuel
         if (cell.Move != null)
         {
             if (ItemUseCoordinator.IsActive || Main.mouseItem?.IsAir == false) return false;
-            int shift = (int)(self.Center.X / 16) - (int)(requestSelf.X / 16);
-            cell = cell with { X = cell.X + shift };
-            if (!CanExtend(self, target, cell)) return false;
+            if (!cell.Finish)
+            {
+                if (PvpTerrain.IncomingLine(self, target) is not { } line || line.Y != cell.Top
+                    || Math.Sign(line.X * 16 + 8 - self.Center.X) != Math.Sign(cell.X * 16 + 8 - requestSelf.X)) return false;
+                cell = cell with { X = line.X };
+            }
+            if (!CanShield(self, target, cell)) return false;
             StartTerrainAction(cell, 12);
             return true;
         }
@@ -556,7 +549,7 @@ public static partial class PvpDuel
         if (cell.Mining) return;
         appliedSnapshot = snapshot;
         fireIntent = resumeFire;
-        if (present && cell.Foundation && coverRevision == Directive.Revision)
+        if (present && (cell.Foundation || cell.Move != null && cell.Y > cell.Top) && coverRevision == Directive.Revision)
         {
             queuedCover = cell with { Y = cell.Y - 1, Foundation = false, Finish = true };
             coverQueueDeadline = Main.GameUpdateCount + (ulong)Math.Clamp(Math.Max(self.itemAnimation, self.itemTime) + 3, 4, 60);

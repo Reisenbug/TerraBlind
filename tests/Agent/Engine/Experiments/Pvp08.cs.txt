@@ -441,6 +441,13 @@ public sealed class ActorTrace : ModPlayer
 
 public sealed class ShotTrace : GlobalProjectile
 {
+    public override bool OnTileCollide(Projectile p, Vector2 oldVelocity)
+    {
+        if (Trial.Recording && p.owner == Trial.Human.whoAmI && p.damage > 0)
+            Console.WriteLine($"TILE_IMPACT {Main.GameUpdateCount} {p.identity} {p.type} {p.Center.X:F2} {p.Center.Y:F2} {oldVelocity}");
+        return true;
+    }
+
     public override void OnSpawn(Projectile p, IEntitySource source)
     {
         if (Trial.Recording && (p.owner == Trial.Human.whoAmI || p.owner == Trial.Bot.whoAmI))

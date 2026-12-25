@@ -122,7 +122,7 @@ static class PvpTests
         Check(breach.Breach && !breach.Fire && !breach.Cover, "mining plan decoded as attack or placement");
         scene.Remove("breach_option");
         scene["placement_options"] = new JsonObject { ["place_0"] = new JsonObject { ["move"] = "retreat",
-            ["kind"] = "platform", ["material"] = "Wood Platform", ["dx"] = -2, ["y"] = 50, ["dy"] = 1 } };
+            ["blocks"] = 2, ["material"] = "Wood", ["x"] = 12, ["top"] = 50, ["incoming_frames"] = 22 } };
         handler.Choice = "retreat";
         var placing = await PvpTactics.Choose(http, "fake-key", scene, default);
         Check(placing.Placement == "place_0" && placing.Move == "retreat" && !placing.Fire,
@@ -669,6 +669,7 @@ static class PvpTests
         };
         JsonObject last = null;
         bool placeCover = true;
+        var savedShot = Game.projectile[3];
         try
         {
             self.position.Y -= 14;
@@ -705,6 +706,8 @@ static class PvpTests
             Console.WriteLine("PASS: PvP guarded placement preserves attack animation and uses a through-wall weapon from cover");
             PvpDuel.Stop();
             Game.tile[16, row] = Game.tile[16, row - 1] = default;
+            var incoming = Game.projectile[3] = new Terraria.Projectile { active = true, whoAmI = 3, owner = target.whoAmI,
+                damage = 25, velocity = new(-10, 0), Center = new(target.Center.X, floor * 16 - 8), tileCollide = false };
             Check(PvpDuel.Start(1, 30, 0, 120, "", out _, (scene, _) =>
             {
                 last = scene;
@@ -713,6 +716,20 @@ static class PvpTests
             }), "mobile placement duel failed to start");
             PvpDuel.UpdateDirective(new JsonObject { ["session"] = PvpDuel.Session,
                 ["constraints"] = new JsonObject { ["allow_placing"] = true } }, fromPlayer: true);
+            PvpDuel.Tick(self);
+            Check(last["placement_options"] == null, "offered cover against a piercing shot");
+            incoming.tileCollide = true;
+            Game.tileSolidTop[1] = true;
+            PvpDuel.Tick(self);
+            Check(last["placement_options"] == null && last["cover_option"] == null, "treated platforms as bullet cover");
+            Game.tileSolidTop[1] = false;
+            incoming.Center.Y = self.position.Y - 20;
+            PvpDuel.Tick(self);
+            Check(last["placement_options"] == null, "offered cover against a miss");
+            incoming.Center.Y = self.position.Y + 3;
+            PvpDuel.Tick(self);
+            Check(last["placement_options"]?["place_0"]?["blocks"]?.GetValue<int>() == 3, "cover stops below the incoming head shot");
+            incoming.Center.Y = floor * 16 - 8;
             PvpDuel.Tick(self);
             Check(last["placement_options"] != null, "missing move-and-place options");
             self.inventory[1].stack = 0;
@@ -728,8 +745,9 @@ static class PvpTests
             self.position.X += 32;
             Check(PvpDuel.ExternalAction && self.controlJump && self.controlRight && ItemUseCoordinator.LastRequest.Slot == 1,
                 "placement suppressed the chosen jump or movement");
-            Console.WriteLine("PASS: PvP placement rechecks inventory and preserves simultaneous movement");
+            Console.WriteLine("PASS: PvP bullet cover checks shot path, wall height, solid material, inventory and simultaneous movement");
             PvpDuel.Stop();
+            incoming.active = false;
             self.inventory[2] = new Terraria.Item { type = 4, stack = 1, pick = 50 };
             Game.tile[16, row - 1] = new Terraria.Tile { HasUnactuatedTile = true, TileType = 1 };
             Game.tile[18, row] = new Terraria.Tile { HasUnactuatedTile = true, TileType = 1 };
@@ -761,6 +779,8 @@ static class PvpTests
         finally
         {
             PvpDuel.Stop();
+            Game.projectile[3] = savedShot;
+            Game.tileSolidTop[1] = false;
             Terraria.Collision.SolidTest = solid;
             Game.netMode = Terraria.ID.NetmodeID.SinglePlayer; Config.I.AiClient = false;
             self.inventory[2] = new Terraria.Item();

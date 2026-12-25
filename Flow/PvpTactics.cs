@@ -153,7 +153,7 @@ public static class PvpTactics
             {
                 plans[id]["placement"] = plan.Placement;
                 var tile = placements[plan.Placement];
-                planCriteria[id] = $"Move {plan.Move} and place one {tile["material"]} ({tile["kind"]}) at horizontal offset {tile["dx"]} tiles on row {tile["y"]} (currently dy={tile["dy"]}). No attack during placement.";
+                planCriteria[id] = $"Movement {plan.Move}. Block incoming fire with {tile["blocks"]} solid {tile["material"]} block(s) up to row {tile["top"]}. Shot reaches the cover line in {tile["incoming_frames"]} frames. May only stop subsequent rounds and may block your own fire.";
                 continue;
             }
             if (plan.Breach)
@@ -183,6 +183,7 @@ public static class PvpTactics
             {
                 ["type"] = "choice", ["criteria"] = planCriteria,
                 ["instructions"] = "Select a short-term Terraria PvP plan. Follow strategy and directive.instructions; player constraints take precedence. Use directive.instructions.loadout as the Agent's equipment-specific tactics when current weapon, terrain and movement facts support them. " +
+                    (placements == null ? "" : "A tile-colliding shot is heading into your hitbox. Compare placement_options with evasion. Solid cover can stop repeated fire while you cannot return fire. ") +
                     (state["one_way_wall"] == null ? "" : "Check one_way_wall evidence. The opponent may shoot through a wall that stops your shots. Its exposed face is dangerous, not safe cover. ") +
                     (state["firing_angle"] == null ? "" : $"No shot. Regain a firing angle. Approach offset in tiles: right {state["firing_angle"]["dx_tiles"]}, down {state["firing_angle"]["dy_tiles"]}. Favor sustained positive progress around obstacles while dodging. Avoid repeating blocked moves. Compare bypassing with any offered terrain action. ") +
                     (state["range_trades"] == null ? "" : "In range_trades, positive net_hp_s favors you. Compare predicted distances in movement_options. Favor progress toward profitable spacing while firing and dodging. Weigh confidence, weapon changes, incoming damage and escape room. If losing with little evidence, test a safer new distance. ") +

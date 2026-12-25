@@ -202,7 +202,28 @@ public static class PvpTerrain
         return self.Center + new Vector2(direction * 48, 0);
     }
 
-    static bool OpenCell(Player self, Player target, int x, int y)
+    internal static (int X, int Y, int Frames)? IncomingLine(Player self, Player target)
+    {
+        (int X, int Y, int Frames)? nearest = null;
+        foreach (var shot in Main.projectile)
+        {
+            if (!shot.active || shot.owner != target.whoAmI || !shot.tileCollide || shot.damage <= 0
+                || shot.aiStyle is not (0 or 1) || Math.Abs(shot.velocity.X) < .01f) continue;
+            var velocity = shot.velocity * (1 + shot.extraUpdates);
+            float t = (self.Center.X - shot.Center.X) / velocity.X;
+            if (t <= 0 || t > 60 || t * (1 + shot.extraUpdates) > shot.timeLeft
+                || Math.Abs(shot.Center.Y + t * velocity.Y - self.Center.Y) >= (self.height + shot.height) * .5f) continue;
+            int x = (int)(self.Center.X / 16) - 2 * Math.Sign(velocity.X);
+            float crossing = (x * 16 + 8 - shot.Center.X) / velocity.X;
+            if (crossing <= 0 || nearest.HasValue && crossing >= nearest.Value.Frames) continue;
+            var point = shot.Center + velocity * crossing;
+            if (DirectShotClear(shot.Center, point))
+                nearest = (x, (int)(point.Y / 16), (int)Math.Ceiling(crossing));
+        }
+        return nearest;
+    }
+
+    internal static bool OpenCell(Player self, Player target, int x, int y)
     {
         if (!InWorld(x - 1, y - 1) || !InWorld(x + 1, y + 1) || Main.tile[x, y].HasTile
             || Main.tile[x, y].LiquidAmount != 0) return false;
