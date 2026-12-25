@@ -160,20 +160,26 @@ public static class PvpTerrain
     }
 
     internal static Screen? TargetScreen(Player self, Player target)
+        => Math.Abs(self.Center.X - target.Center.X) < target.width ? null
+            : FirstBarrier(target, self, 6 * 16, target.Bottom.Y);
+
+    internal static Screen? BreachFace(Player self, Player target)
+        => FirstBarrier(self, target, float.PositiveInfinity, Math.Max(self.Bottom.Y, target.Bottom.Y));
+
+    static Screen? FirstBarrier(Player from, Player to, float limit, float bottom)
     {
-        Vector2 delta = self.Center - target.Center;
+        Vector2 delta = to.Center - from.Center;
         float distance = delta.Length();
-        if (Math.Abs(delta.X) < target.width) return null;
         bool slope = false;
-        for (float step = 0; step < Math.Min(distance, 6 * 16); step += 4)
+        for (float step = 0; step < Math.Min(distance, limit); step += 4)
         {
-            var point = target.Center + delta * (step / distance);
+            var point = from.Center + delta * (step / distance);
             int x = (int)(point.X / 16), y = (int)(point.Y / 16);
             if (!InWorld(x, y)) return null;
             var tile = Main.tile[x, y];
             if (!tile.HasUnactuatedTile) continue;
             if (Main.tileSolidTop[tile.TileType]) slope |= (int)tile.Slope != 0;
-            else if (Main.tileSolid[tile.TileType] && y * 16 < target.Bottom.Y)
+            else if (Main.tileSolid[tile.TileType] && y * 16 < bottom)
                 return new Screen(x, y, slope);
         }
         return null;

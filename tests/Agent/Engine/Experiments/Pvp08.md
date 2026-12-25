@@ -12,6 +12,10 @@ Use a disposable local save. The floor extends 85 tiles to either side of center
 
 ## Terrain probe
 
+用 `TB_TERRAIN_PROBE=box` 让 Youmu 留在封闭木屋内，Myon 从墙外约 20 格处开始。加 `TB_TERRAIN_MIRROR=1` 可左右对调。检查 `FRAME` 里的切镐、`TILE` 里的开口和随后 `HURT` 里的命中。此自动测试可以在后台运行，录像时禁用。
+
+With `TB_TERRAIN_PROBE=box`, Youmu stays inside a sealed wooden enclosure and Myon starts about 20 tiles away. Use `TB_TERRAIN_MIRROR=1` to swap sides. Check `FRAME` for the pickaxe, `TILE` for the opening and `HURT` for a subsequent hit. This automated probe can run in the background and is disabled during filming.
+
 真人对练及地形探针仅授权 Myon 在每局重置的 171 × 40 格内挖掘和放置。地板、两侧边墙和场外区域受保护。设置 `TB_TERRAIN_PROBE=1` 自动复现第五局末的木墙、屋顶和三格斜平台。Youmu 从实测站位用夺命枪射击，Myon 从左方约 40 格开始实战决策。1200 帧或任一方死亡时退出。
 
 Human duels and the terrain probe grant Myon mining and placement only within the 171 × 40 tiles cleared each round. The floor, side walls and outside tiles are protected. Set `TB_TERRAIN_PROBE=1` to recreate the final round-five firing position, wooden wall, roof and sloped platforms. Youmu aims The Undertaker toward Myon within the elevation range recorded during the final burst. Myon starts about 40 tiles to the left and uses live decisions. This tests the geometry with new movement and shots. It stops on death or after 1,200 ticks. Check `ARENA_TERRAIN`, `BASE`, `TILE`, `FRAME`, `SHOT` and `HURT` for permissions, cover changes and damage in both directions.
@@ -30,7 +34,7 @@ Split stdout from `ARENA` through `FINISH` to include equipment and preparations
 
 - `FRAME` records tick, player, top-left X/Y, width, height, velocity X/Y, facing, controls, zero-based slot, item type, animation, item time, HP, grapple count, jump timer, immunity timer, CanHitLine, slot 3 and slot 4 stack sizes. Positions are in pixels.
 - `INPUT` records tick, human controls, slot, world cursor X/Y and targeted tile X/Y. L/R/U/D are directions, J jump, G grapple, A use item, T interact.
-- `GEAR` records player, one-based slot, type, prefix and display name at setup. Slot 1 holds The Undertaker, 2 a Bone Pickaxe, 3 wood platforms, 4 wood, 5 is empty and 6 holds a Legendary Muramasa. `EQUIP` records the equipped Ruby Hook.
+- `GEAR` records player, one-based slot, type, prefix and display name at setup. Slot 1 holds The Undertaker (Kappa Water Rifle with `PVP08_RIFLE=1`), 2 a Bone Pickaxe, 3 wood platforms, 4 wood, 5 is empty and 6 holds a Legendary Volcano. `EQUIP` records the equipped Ruby Hook.
 - `BASE` records the first observed occupied tiles near either actor. `TILE` records tick, tile X/Y, old and new type. Empty is -1. Both append the current slope and half-block flag. These observations include pre-fight building and do not identify the builder.
 - `PATH` records damaging projectile positions at each AI update, including multiple updates per tick. Pair the owner and identity with the latest corresponding `SHOT`.
 - `SHOT`, `HOOK` and `MELEE` record spawns, grapple states and melee rectangles. Use `HURT` for damage events. CanHitLine alone does not establish whether a projectile hit.

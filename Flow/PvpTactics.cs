@@ -177,8 +177,10 @@ public static class PvpTactics
                     : "Place the checked cover tile in state.cover_option, then resume combat.";
                 continue;
             }
-            string progress = scene["firing_angle"]?["progress_tiles"]?[plan.Move] is JsonNode delta
-                ? $"Estimated progress to firing approach: {delta.GetValue<float>():+0.#;-0.#;0} tiles. " : "";
+            string progress = scene["retains_line"]?[plan.Move] is JsonNode open
+                ? open.GetValue<bool>() ? "Estimated move keeps the firing lane open. " : "Estimated move loses the firing lane. "
+                : (scene["firing_angle"] ?? scene["breach_approach"])?["progress_tiles"]?[plan.Move] is JsonNode delta
+                ? $"Estimated progress toward {(scene["breach_approach"] == null ? "firing angle" : "pick range")}: {delta.GetValue<float>():+0.#;-0.#;0} tiles. " : "";
             planCriteria[id] = outcomes.GetValueOrDefault(plan.Move) + progress + $"Use movement {plan.Move} (see state.movement_options)" + (plan.Fire
                 ? $" and attack with weapon {plan.WeaponMode}, aim {plan.Aim}; see its aim facts in state.weapon_modes."
                 : "; reposition without firing. Approaching does not require melee.");
@@ -197,6 +199,10 @@ public static class PvpTactics
                     (state["one_way_wall"] == null ? "" : "Check one_way_wall evidence. The opponent may shoot through a wall that stops your shots. Its exposed face is dangerous, not safe cover. ") +
                     (state["duel_experience"] == null ? "" : "Negative HP advantage means this move lost trades here. Try another feasible approach before repeating a loss, especially after multiple failures. Local results outweigh range_trades. In duel_experience, forward means toward the other fighter. Outcomes belong to the named side. Small samples are tentative. Adapt opponent successes only when feasible. Past slit damage does not prove a current firing lane. ") +
                     (state["firing_angle"] == null ? "" : $"No shot. Regain a firing angle when safe. Approach offset in tiles: right {state["firing_angle"]["dx_tiles"]}, down {state["firing_angle"]["dy_tiles"]}. Avoid repeating blocked moves. Compare bypassing with any offered terrain action. ") +
+                    (state["breach_approach"] == null ? "" : state["breach_option"] != null
+                        ? "No shot or sampled bypass. Prefer mine_block to open a firing lane unless immediately threatened. "
+                        : "No shot or sampled bypass. Close on the obstruction using positive progress toward pick range. Slow down near it to mine. ") +
+                    (state["retains_line"] == null ? "" : "Prefer firing while keeping the lane open unless you need to evade. retains_line estimates direct sight from each movement endpoint to the current opponent position. ") +
                     (state["range_trades"] == null ? "" : "In range_trades, positive net_hp_s favors you. Compare predicted distances in movement_options. Favor progress toward profitable spacing while firing and dodging. Weigh confidence, weapon changes, incoming damage and escape room. If losing with little evidence, test a safer new distance. ") +
                     "Keep firing while moving. Vary direction and elevation to evade. Look for a grapple burst to close under an opponent committed to a ranged attack if your swing has the advantage. Break away if they can strike up at you. Opponents have no contact damage. Check verified walk probes for openings. A blocked sightline may still allow incoming hits. If taking damage behind cover, change angle or elevation. Consider through_tiles shots and offered cover against direct fire. Compare flight time, incoming projectiles and health. Aim is recalculated at execution."
             } }

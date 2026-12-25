@@ -466,21 +466,21 @@ public static partial class PvpDuel
         return true;
     }
 
-    static bool CanBreach(Player self, CoverCell cell)
+    static bool CanBreach(Player self, CoverCell cell, bool requireReach = true)
     {
         var item = self.inventory[cell.Slot];
         return !item.IsAir && item.type == cell.Item && item.pick > 0
             && Directive.AllowsTerrain(false, cell.X, cell.Y)
             && AgentTools.ControlAllows(ControlBehavior.Mining, ControlChannels.ItemUse, delegated: true)
             && !AgentTools.Control.ForbiddenAt(ControlBehavior.Mining, cell.X, cell.Y)
-            && Reach.CanMine(self, cell.X, cell.Y, item) && LavaSafety.CanMine(cell.X, cell.Y);
+            && (!requireReach || Reach.CanMine(self, cell.X, cell.Y, item)) && LavaSafety.CanMine(cell.X, cell.Y);
     }
 
-    static CoverCell? FindBreach(Player self, PvpTerrain.Screen screen)
+    static CoverCell? FindBreach(Player self, Player target, bool requireReach = true)
     {
         if (Main.GameUpdateCount < BotState.breachRetryTick || ItemUseCoordinator.IsActive
-            || Main.mouseItem?.IsAir == false || self.grapCount > 0
-            || Movement.GrappleActive || screen.Y * 16 >= self.Bottom.Y) return null;
+            || Main.mouseItem?.IsAir == false || requireReach && (self.grapCount > 0 || Movement.GrappleActive)
+            || PvpTerrain.BreachFace(self, target) is not { } screen) return null;
         var tile = Main.tile[screen.X, screen.Y];
         if (Main.tileFrameImportant[tile.TileType] || TileID.Sets.Falling[tile.TileType]
             || DigTable.CostFrames(screen.X, screen.Y) > 60) return null;
@@ -489,7 +489,7 @@ public static partial class PvpDuel
             var pick = self.inventory[slot];
             if (pick.IsAir || pick.pick <= 0) continue;
             var cell = new CoverCell(screen.X, screen.Y, slot, pick.type, tile.TileType, Mining: true);
-            if (CanBreach(self, cell)) return cell;
+            if (CanBreach(self, cell, requireReach)) return cell;
         }
         return null;
     }
@@ -515,7 +515,7 @@ public static partial class PvpDuel
             return true;
         }
         if (!cell.Mining) return TryPlaceCover(self, target, cell);
-        if (PvpTerrain.TargetScreen(self, target) is not { } screen || FindBreach(self, screen) != cell) return false;
+        if (FindBreach(self, target) != cell) return false;
         StartTerrainAction(cell, DigTable.CostFrames(cell.X, cell.Y) + 20);
         return true;
     }
@@ -846,26 +846,49 @@ public static partial class PvpDuel
             var state = BotState;
             state.Techniques.Clear();
             bool canHit = modes.Any(m => m.Value["can_attack_now"].GetValue<bool>());
+            if (canHit && Clear(self.Center, target.Center))
+            {
+                var lanes = new JsonObject();
+                foreach (var (id, option) in options)
+                {
+                    var step = Port.DecisionFacts.EstimatedStep(requestSnapshot, option);
+                    lanes[id] = Clear(self.Center + step, target.Center);
+                }
+                if (lanes.Any(pair => !pair.Value.GetValue<bool>()) && lanes.Any(pair => pair.Value.GetValue<bool>()))
+                    scene["retains_line"] = lanes;
+            }
             var slit = history.IncomingSlit(self, target);
             if (slit.HasValue || screen is { SlopedPlatform: true })
                 scene["one_way_wall"] = new JsonObject { ["x"] = slit?.X ?? screen.Value.X, ["y"] = slit?.Y ?? screen.Value.Y,
                     ["evidence"] = slit.HasValue ? "incoming_projectile_crossed_and_hit" : "suspected_sloped_platform",
                     ["incoming_direction"] = (slit?.Direction ?? Math.Sign(self.Center.X - target.Center.X)) > 0 ? "right" : "left",
                     ["can_return_fire_now"] = canHit };
-            if (!canHit && (slit.HasValue || screen.HasValue || obstructedFrames > 0)
-                && PvpTerrain.NearestFiringAngle(self, target) is Vector2 angle)
+            state.offeredBreach = state.Skills.WeaponPending ? null : FindBreach(self, target);
+            if (!canHit && (slit.HasValue || screen.HasValue || obstructedFrames > 0 || state.offeredBreach.HasValue))
             {
-                var offset = PvpTerrain.ApproachPoint(self, angle) - self.Center;
+                if (PvpTerrain.NearestFiringAngle(self, target) is Vector2 angle)
+                {
+                    var offset = PvpTerrain.ApproachPoint(self, angle) - self.Center;
+                    scene["firing_angle"] = Approach(offset, "Approach to a sampled firing position. Footing and reachability not guaranteed.");
+                    DiagLog.Write($"[pvp-angle] tick={Main.GameUpdateCount} one_way={scene["one_way_wall"]?["evidence"]} approach={offset / 16f} angle={angle}");
+                }
+                else if (!state.Skills.WeaponPending && (state.offeredBreach ?? FindBreach(self, target, requireReach: false)) is CoverCell face)
+                {
+                    var offset = new Vector2(face.X * 16 + 8, face.Y * 16 + 8) - self.Center;
+                    scene["breach_approach"] = Approach(offset, "No sampled firing angle. Offset to the first mineable obstruction. Only breach_option permits mining now.");
+                    DiagLog.Write($"[pvp-breach] tick={Main.GameUpdateCount} face={face.X},{face.Y} offset={offset / 16f} ready={state.offeredBreach.HasValue}");
+                }
+            }
+            JsonObject Approach(Vector2 offset, string fact)
+            {
                 var progress = new JsonObject();
                 foreach (var (id, option) in options)
                 {
                     var step = Port.DecisionFacts.EstimatedStep(requestSnapshot, option);
                     progress[id] = MathF.Round((offset.Length() - (offset - step).Length()) / 16, 1);
                 }
-                scene["firing_angle"] = new JsonObject { ["dx_tiles"] = offset.X / 16, ["dy_tiles"] = offset.Y / 16,
-                    ["blocked_frames"] = obstructedFrames, ["progress_tiles"] = progress,
-                    ["fact"] = "Approach to a sampled firing position. Positive progress closes distance to the approach. Footing and reachability not guaranteed." };
-                DiagLog.Write($"[pvp-angle] tick={Main.GameUpdateCount} one_way={scene["one_way_wall"]?["evidence"]} approach={offset / 16f} angle={angle}");
+                return new JsonObject { ["dx_tiles"] = offset.X / 16, ["dy_tiles"] = offset.Y / 16,
+                    ["blocked_frames"] = obstructedFrames, ["progress_tiles"] = progress, ["fact"] = fact };
             }
             string facts = "";
             var secondary = new JsonObject();
@@ -886,7 +909,6 @@ public static partial class PvpDuel
                     ["sloped_platform"] = shield.SlopedPlatform, ["recent_incoming_hit"] = Main.GameUpdateCount < history.PressureUntil,
                     ["blocked_frames"] = obstructedFrames,
                     ["fact"] = "A solid tile lies between the players near the opponent. A blocked outgoing shot does not imply safety from incoming shots." };
-            state.offeredBreach = !state.Skills.WeaponPending && screen is { } barrier ? FindBreach(self, barrier) : null;
             if (state.offeredBreach is CoverCell breach)
                 scene["breach_option"] = new JsonObject { ["x"] = breach.X, ["y"] = breach.Y, ["tile"] = breach.Tile,
                     ["pick"] = self.inventory[breach.Slot].Name, ["estimated_frames"] = DigTable.CostFrames(breach.X, breach.Y) };

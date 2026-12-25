@@ -4,6 +4,7 @@ using System.IO;
 using System.Reflection;
 using System.Text.Json.Nodes;
 using Microsoft.Xna.Framework;
+using MonoMod.Cil;
 using Microsoft.Xna.Framework.Input;
 using Terraria;
 using Terraria.DataStructures;
@@ -34,7 +35,8 @@ public sealed class Trial : ModSystem
         "1" => 1, "-1" => -1, _ => 0
     };
     internal static bool HookProbe => PursuitDirection != 0;
-    internal static readonly bool TerrainProbe = !HookProbe && Environment.GetEnvironmentVariable("TB_TERRAIN_PROBE") == "1";
+    internal static readonly bool BoxProbe = !HookProbe && Film == null && Environment.GetEnvironmentVariable("TB_TERRAIN_PROBE") == "box";
+    internal static readonly bool TerrainProbe = BoxProbe || !HookProbe && Environment.GetEnvironmentVariable("TB_TERRAIN_PROBE") == "1";
     static readonly bool MirrorRematch = TerrainProbe && Environment.GetEnvironmentVariable("TB_TERRAIN_REMATCH") == "1";
     static readonly bool HumanGuard = Film == null && !HookProbe && Environment.GetEnvironmentVariable("TB_TERRAIN_PROBE") == "manual";
     static readonly bool Defend = !HookProbe && !TerrainProbe && Environment.GetEnvironmentVariable("TB_TERRAIN_DEFEND") == "1";
@@ -60,9 +62,18 @@ public sealed class Trial : ModSystem
     public override void Load()
     {
         if (!Enabled) return;
+        if (BoxProbe) IL_Main.DoUpdate += RunBoxProbeInBackground;
         On_Main.Update += Update;
         if (Film != null) On_Main.Draw += Draw;
         On_Player.ItemCheck_MeleeHitPVP += Sword;
+    }
+
+    static void RunBoxProbeInBackground(ILContext il)
+    {
+        var cursor = new ILCursor(il);
+        if (!cursor.TryGotoNext(MoveType.After, instruction => instruction.MatchStsfld<Main>("hasFocus")))
+            throw new InvalidOperationException("focus_boundary_missing");
+        cursor.EmitDelegate<Action>(() => Main.hasFocus = true);
     }
 
     void Update(On_Main.orig_Update orig, Main m, GameTime time)
@@ -219,6 +230,20 @@ public sealed class Trial : ModSystem
             int side = TerrainProbe && Environment.GetEnvironmentVariable("TB_TERRAIN_MIRROR") == "1" ? -1 : 1;
             if (MirrorRematch && round == 2) side = -side;
             int wall = x - 11 * side;
+            if (BoxProbe)
+            {
+                for (int row = y - 1; row >= y - 5; row--)
+                {
+                    WorldGen.PlaceTile(wall, row, TileID.WoodBlock, true, true);
+                    WorldGen.PlaceTile(wall + side * 3, row, TileID.WoodBlock, true, true);
+                }
+                for (int col = 1; col <= 2; col++)
+                    WorldGen.PlaceTile(wall + side * col, y - 5, TileID.WoodBlock, true, true);
+                Equip(Human, wall + 2 * side + (side < 0 ? 1 : 0), y);
+                Equip(Bot, wall - 20 * side, y);
+                Console.WriteLine($"BOX_PROBE wall={wall} side={side} floor={y} human={Human.position} bot={Bot.position}");
+                return;
+            }
             for (int row = y - 6; row < y; row++)
                 WorldGen.PlaceTile(wall, row, TileID.WoodBlock, true, true);
             WorldGen.PlaceTile(wall - side, y - 6, TileID.WoodBlock, true, true);
@@ -269,9 +294,9 @@ public sealed class Trial : ModSystem
         p.inventory[1] = new Item(ItemID.BonePickaxe);
         p.inventory[2] = new Item(ItemID.WoodPlatform, 999);
         p.inventory[3] = new Item(ItemID.Wood, 999);
-        p.inventory[5] = new Item(ItemID.Muramasa);
+        p.inventory[5] = new Item(ItemID.FieryGreatsword);
         if (!p.inventory[5].Prefix(PrefixID.Legendary) || p.inventory[5].prefix != PrefixID.Legendary)
-            throw new InvalidOperationException("Muramasa prefix failed");
+            throw new InvalidOperationException("Volcano prefix failed");
         for (int i = 0; i < 6; i++)
             Console.WriteLine($"GEAR {p.whoAmI} {i + 1} {p.inventory[i].type} {p.inventory[i].prefix} {p.inventory[i].AffixName()}");
         p.inventory[54] = new Item(Rifle ? ModContent.Find<ModItem>("Gensokyo/HydroCharge").Type : ItemID.MusketBall, 999);
@@ -552,7 +577,7 @@ public sealed class ActorTrace : ModPlayer
                 var result = apply(Player, intent, snapshot, true);
                 Console.WriteLine($"HOOK_INPUT {Main.GameUpdateCount} seq={snapshot.Sequence} reason={result.Reason}");
             }
-            if (Trial.TerrainProbe) FireFromCover(Trial.Bot);
+            if (Trial.TerrainProbe && !Trial.BoxProbe) FireFromCover(Trial.Bot);
             if (Trial.RifleProbe)
             {
                 int t = ++inputFrames;

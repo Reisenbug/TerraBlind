@@ -999,6 +999,17 @@ static class PvpTests
             self.inventory[2] = new Terraria.Item { type = 4, stack = 1, pick = 50 };
             Game.tile[16, row - 1] = new Terraria.Tile { HasUnactuatedTile = true, TileType = 1 };
             Game.tile[18, row] = new Terraria.Tile { HasUnactuatedTile = true, TileType = 1 };
+            Game.tile[16, row] = Game.tile[18, row];
+            Check(PvpTerrain.BreachFace(self, target)?.X == 16 && PvpTerrain.BreachFace(target, self)?.X == 18,
+                "breach did not select the near layer of a double wall from both sides");
+            Game.tile[16, row] = default;
+            var originalPosition = target.position;
+            target.position = new(self.position.X, self.position.Y - 96);
+            Game.tile[13, row - 3] = Game.tile[18, row];
+            Check(PvpTerrain.BreachFace(self, target)?.Y == row - 3 && PvpTerrain.BreachFace(target, self)?.Y == row - 3,
+                "vertical breach missed the ceiling or roof");
+            Game.tile[13, row - 3] = default;
+            target.position = originalPosition;
             bool mine = false;
             Check(PvpDuel.Start(1, 30, 0, 120, "", out _, (scene, _) =>
             {
@@ -1007,7 +1018,7 @@ static class PvpTests
                     ? new PvpTactics.Decision("", "", Fire: false) { Breach = true } : new("m0", "", Fire: false));
             }), "terrain decision duel failed to start");
             PvpDuel.Tick(self);
-            Check(last["breach_option"] == null, "unpermitted breach offered");
+            Check(last["breach_option"] == null && last["breach_approach"] == null, "unpermitted breach offered");
             PvpDuel.UpdateDirective(new JsonObject { ["session"] = PvpDuel.Session,
                 ["constraints"] = new JsonObject { ["allow_mining"] = true } }, fromPlayer: true);
             for (int tick = 0; tick < 35; tick++) PvpDuel.Tick(self);
