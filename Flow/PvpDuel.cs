@@ -109,7 +109,7 @@ public static partial class PvpDuel
     static ref ulong sequence => ref BotState.sequence;
     static ref float range => ref BotState.range;
     static ref bool waitingForRespawn => ref BotState.waitingForRespawn;
-    readonly record struct CoverCell(int X, int Y, int Slot, int Item, int Tile, bool Foundation = false, bool Mining = false);
+    readonly record struct CoverCell(int X, int Y, int Slot, int Item, int Tile, bool Foundation = false, bool Mining = false, bool Finish = false);
     static ref CoverCell? offeredCover => ref BotState.offeredCover;
     static ref CoverCell? queuedCover => ref BotState.queuedCover;
     static ref CoverCell? activeCover => ref BotState.activeCover;
@@ -414,8 +414,9 @@ public static partial class PvpDuel
             || self.itemAnimation > 0 || self.itemTime > 0 || ItemUseCoordinator.IsActive
             || Main.mouseItem?.IsAir == false || self.inventory[cell.Slot].IsAir || self.inventory[cell.Slot].type != cell.Item
             || cell.Foundation && (self.inventory[cell.Slot].stack < 2 || !CanPlaceCover(self, cell.X, cell.Y - 1))
-            || !CanPlaceCover(self, cell.X, cell.Y) || !PvpTerrain.CanCoverCell(self, target, cell.X, cell.Y, cell.Foundation)
-            || !PvpTerrain.WalkProbe(self, Math.Sign(self.Center.X - target.Center.X)).HasValue
+            || !CanPlaceCover(self, cell.X, cell.Y)
+            || !PvpTerrain.CanCoverCell(self, target, cell.X, cell.Y, cell.Foundation, cell.Finish ? cell.Tile : -1)
+            || !cell.Finish && !PvpTerrain.WalkProbe(self, Math.Sign(self.Center.X - target.Center.X)).HasValue
             || !PvpTerrain.DirectShotClear(self.Center, target.Center) && !UnderScreenFire(self, target)
             || !CoverUseful(self, target, Weapons(self))) return false;
         StartTerrainAction(cell, Math.Clamp(self.inventory[cell.Slot].useTime + 12, 20, 60));
@@ -490,7 +491,7 @@ public static partial class PvpDuel
         fireIntent = resumeFire;
         if (present && cell.Foundation && coverRevision == Directive.Revision)
         {
-            queuedCover = cell with { Y = cell.Y - 1, Foundation = false };
+            queuedCover = cell with { Y = cell.Y - 1, Foundation = false, Finish = true };
             coverQueueDeadline = Main.GameUpdateCount + (ulong)Math.Clamp(Math.Max(self.itemAnimation, self.itemTime) + 3, 4, 60);
         }
     }

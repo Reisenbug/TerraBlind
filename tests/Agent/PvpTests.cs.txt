@@ -405,6 +405,10 @@ static class PvpTests
             var snap = new GameSensor().CapturePlayer(self, target, 1, DodgeIntent.Idle, 0);
             Check(DecisionFacts.ApproachOptions(snap).Single().Intent.Direction == DodgeDirection.UpRight,
                 "screened target did not cause a high approach");
+            self.position.Y -= 96;
+            var high = new GameSensor().CapturePlayer(self, target, 1, DodgeIntent.Idle, 0);
+            Check(DecisionFacts.ApproachOptions(high).Any(o => o.Intent.Direction == DodgeDirection.Right),
+                "kept climbing above a screened target");
             var rules = new PvpDirective("");
             Check(!rules.AllowsTerrain(false, 24, y), "mining enabled by default");
             rules.Update(new JsonObject { ["constraints"] = new JsonObject { ["allow_mining"] = true } }, true);
@@ -637,6 +641,12 @@ static class PvpTests
         bool placeCover = true;
         try
         {
+            self.position.Y -= 14;
+            Game.tile[16, row + 1] = new Terraria.Tile { HasUnactuatedTile = true, TileType = 1 };
+            Check(PvpTerrain.CanCoverCell(self, target, 16, row, baseTile: 1), "knockback canceled reachable upper cover");
+            Game.tile[16, row + 1] = default;
+            Check(!PvpTerrain.CanCoverCell(self, target, 16, row, baseTile: 1), "finished cover without a foundation");
+            self.position.Y += 14;
             Check(PvpDuel.Start(1, 30, 0, 120, "use cover", out _, (scene, _) =>
             {
                 last = scene;

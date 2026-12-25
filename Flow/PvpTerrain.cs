@@ -147,21 +147,29 @@ public static class PvpTerrain
         return !cell.Intersects(self.Hitbox) && !cell.Intersects(target.Hitbox);
     }
 
-    internal static bool CanCoverCell(Player self, Player target, int x, int y, bool foundation = false)
+    internal static bool CanCoverCell(Player self, Player target, int x, int y, bool foundation = false, int baseTile = -1)
     {
         if (!OpenCell(self, target, x, y)) return false;
-        if (foundation)
+        var origin = self.Center;
+        if (baseTile >= 0)
+        {
+            if (!Support(x, y + 1) || Main.tile[x, y + 1].TileType != baseTile) return false;
+            float grounded = (y + 2) * 16 - self.height * .5f;
+            if (Math.Abs(origin.Y - grounded) > 16 || !ValidStance(self, origin.X, grounded)) return false;
+            origin.Y = grounded;
+        }
+        else if (foundation)
         {
             if (!Support(x, y + 1) || !OpenCell(self, target, x, y - 1)) return false;
             y--;
         }
         else if (!Support(x - 1, y) && !Support(x + 1, y) && !Support(x, y - 1) && !Support(x, y + 1)) return false;
         var cell = new Rectangle(x * 16, y * 16, 16, 16);
-        var delta = target.Center - self.Center;
+        var delta = target.Center - origin;
         float length = delta.Length();
         for (float distance = 4; distance < Math.Min(length, 80); distance += 4)
         {
-            var point = self.Center + delta * (distance / length);
+            var point = origin + delta * (distance / length);
             if (point.X >= cell.Left && point.X < cell.Right && point.Y >= cell.Top && point.Y < cell.Bottom) return true;
         }
         return false;

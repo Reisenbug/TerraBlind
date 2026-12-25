@@ -148,7 +148,7 @@ public static class DecisionFacts
     {
         var offset = snapshot.Boss.Center - snapshot.Player.Center;
         int side = Math.Sign(offset.X);
-        bool climb = offset.Y > -4 * 16 && Math.Abs(offset.X) > 6 * 16;
+        bool climb = offset.Y < 4 * 16 && Math.Abs(offset.X) > 6 * 16;
         var forward = new List<DodgeOption>();
         var elevated = new List<DodgeOption>();
         foreach (var option in snapshot.AvailableActions)
