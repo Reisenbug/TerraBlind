@@ -30,7 +30,7 @@ internal readonly struct DecisionBackend
 
     internal static DecisionBackend Select() => For(NativeAgent.TaskActor);
 
-    internal static DecisionBackend For(Terraria.Player player) => BotSettings.For(player).Decision switch
+    internal static DecisionBackend For(Terraria.Player player) => !Config.I.AgentDecisionEnabled ? default : BotSettings.For(player).Decision switch
     {
         1 => default,
         2 => new DecisionBackend(JevCombat.Key()),
@@ -40,7 +40,7 @@ internal readonly struct DecisionBackend
 
     internal static async Task WarmConnection(HttpClient client, CancellationToken token)
     {
-        if (string.IsNullOrWhiteSpace(configured.Value?.Key)) return;
+        if (!Config.I.AgentDecisionEnabled || string.IsNullOrWhiteSpace(configured.Value?.Key)) return;
         var timer = Stopwatch.StartNew();
         try
         {
@@ -145,6 +145,7 @@ public static class ScriptDecision
 
     internal static async Task<JsonObject> Judge(HttpClient http, DecisionBackend backend, JsonObject args, CancellationToken token)
     {
+        if (!Config.I.AgentDecisionEnabled) return new JsonObject { ["error"] = "decision_disabled" };
         if (string.IsNullOrWhiteSpace(backend.Key)) return new JsonObject { ["error"] = "jev_key_missing", ["provider"] = backend.Provider };
         var questions = args["questions"]?.DeepClone() as JsonObject;
         if (questions == null || questions.Count is < 1 or > 8)
@@ -394,6 +395,8 @@ public sealed class ScriptDecisionChannels
 
     public JsonObject Poll(JsonObject args, Func<JsonObject, CancellationToken, Task<JsonObject>> judge)
     {
+        if (!Config.I.AgentDecisionEnabled)
+            return new JsonObject { ["status"] = "failed", ["result"] = new JsonObject { ["error"] = "decision_disabled" }, ["in_flight"] = false };
         string name = args["channel"]?.GetValue<string>();
         string context = args["context"]?.GetValue<string>();
         if (string.IsNullOrWhiteSpace(name) || name.Length > 80 || string.IsNullOrWhiteSpace(context) || context.Length > 512)

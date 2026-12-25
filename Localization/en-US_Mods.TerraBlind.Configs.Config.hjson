@@ -1,3 +1,13 @@
+AgentCodexFast: {
+	Label: Codex Fast Mode
+	Tooltip: Signed-in Codex sessions only. Switch off for standard speed starting next turn. Fast mode may use more of your allowance.
+}
+
+AgentDecisionEnabled: {
+	Label: Enable Decision
+	Tooltip: Allow quick AI decisions for all bots, including chat, loot, equipment and combat. Turning this off keeps the main Agent and each bot's saved settings.
+}
+
 Headers.Speech: Voice and speech bubbles
 
 VoiceMicrophone: {

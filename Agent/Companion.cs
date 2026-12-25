@@ -217,6 +217,7 @@ public partial class NativeAgent
         string previous = respawnIntent;
         respawnIntent = null;
         assessedDelivery = gift;
+        if (!Config.I.AgentDecisionEnabled) return;
         var backend = DecisionBackend.For(bot);
         var lastRequest = settings.Requests.LastOrDefault();
         var request = new JsonObject

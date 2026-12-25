@@ -110,6 +110,8 @@ PersonaDescription: You're a curious, resourceful teammate. Match the player's l
 BackendHelp: Click to cycle through mod settings, Codex, the default API and API profiles. Add profiles in Mod Configuration.
 Off: Off
 DecisionHelp: Quick decisions while playing. Click to change service or turn off.
+DecisionDisabled: Off in mod settings
+DecisionDisabledHelp: Enable Decision in TerraBlind mod settings to use this bot's saved preference.
 Persona: Personality · Clear and save to reset
 DefaultPersona: Default personality
 Save: Save

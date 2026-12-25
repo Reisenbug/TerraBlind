@@ -1,3 +1,13 @@
+AgentCodexFast: {
+	Label: Codex 快速模式
+	Tooltip: 仅用于已登录的 Codex。关闭后从下一轮起使用标准速度。快速模式可能消耗更多额度。
+}
+
+AgentDecisionEnabled: {
+	Label: 启用 Decision 快速决策
+	Tooltip: 控制所有 Bot 的聊天分配、拾取、装备和战斗等快速决策。关闭后主 Agent 仍可用，各 Bot 的设置会保留。
+}
+
 Headers.Speech: 语音与对话气泡
 
 VoiceMicrophone: {

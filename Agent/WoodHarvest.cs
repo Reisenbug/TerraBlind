@@ -84,6 +84,7 @@ public sealed class WoodHarvestDecision
 
     public async Task<string> Choose(JsonObject scene, CancellationToken token)
     {
+        if (!Config.I.AgentDecisionEnabled) return "stop";
         var criteria = new JsonObject { ["stop"] = "没有候选符合玩家限制，或现有信息不足以安全继续，交还给上层 Agent。" };
         foreach (var tree in scene["trees"].AsArray().OfType<JsonObject>())
             criteria[tree["id"].ToString()] = tree.DeepClone();

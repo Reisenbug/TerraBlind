@@ -324,6 +324,7 @@ public sealed class CodexAgent : IDisposable
 
     enum Auth { SignedOut, SignedIn, Provider }
     Auth _auth;
+    static string ServiceTier => Config.I.AgentCodexFast ? "fast" : "default";
 
     static async Task<Auth> ReadAccount(CodexConnection rpc, CancellationToken token)
     {
@@ -531,7 +532,7 @@ public sealed class CodexAgent : IDisposable
             };
             if (dynamicTools.Count == 0)
                 args["developerInstructions"] = "Use only the supplied game observations. Do not invoke tools, access files, or issue commands.";
-            if (_auth == Auth.SignedIn) args["serviceTier"] = "fast";
+            if (_auth == Auth.SignedIn) args["serviceTier"] = ServiceTier;
             if (!string.IsNullOrWhiteSpace(model)) args["model"] = model;
             if (MeasureGoal)
                 DiagLog.Write("[agent-measure-setup] " + new JsonObject
@@ -652,7 +653,11 @@ public sealed class CodexAgent : IDisposable
                 ["threadId"] = _thread,
                 ["input"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = input })
             };
-            if (_auth == Auth.SignedIn) turnArgs["effort"] = goalOptions == null ? "low" : "medium";
+            if (_auth == Auth.SignedIn)
+            {
+                turnArgs["effort"] = goalOptions == null ? "low" : "medium";
+                turnArgs["serviceTier"] = ServiceTier;
+            }
             var started = await _rpc.Request("turn/start", turnArgs, token);
             turn = started["turn"]?["id"]?.GetValue<string>() ?? throw new IOException("Codex 没有返回执行编号。");
             _activeTurn = turn;

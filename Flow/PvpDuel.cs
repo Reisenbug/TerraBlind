@@ -161,6 +161,7 @@ public static partial class PvpDuel
         if (reason == "" && (!self.active || self.dead)) reason = "self_dead";
         if (reason == "" && (!AgentPermissions.Attack || !AgentPermissions.Dodge)) reason = "combat_permission_denied";
         var backend = DecisionBackend.Select();
+        if (reason == "" && !Config.I.AgentDecisionEnabled) reason = "decision_disabled";
         if (reason == "" && string.IsNullOrWhiteSpace(backend.Key)) reason = "missing_jev_key";
         preferredSlot = Math.Clamp(weaponSlot, 0, 9);
         var weapons = Weapons(self);
@@ -622,6 +623,7 @@ public static partial class PvpDuel
     public static void Update(Player self)
     {
         if (!Active) return;
+        if (!Config.I.AgentDecisionEnabled) { Stop("decision_disabled"); return; }
         string reason = PlayerCombat.TargetReason(self, Target);
         if (reason == "target_dead") reason = "";
         if (reason == "" && !self.active) reason = "self_inactive";

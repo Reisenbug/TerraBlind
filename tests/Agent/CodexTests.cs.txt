@@ -57,6 +57,17 @@ static class CodexTests
             Check(!a.SaveIdentity("bad/name", "changed") && first.name == "半灵" && a.Persona == "Scout", "invalid name changed profile");
             Check(second.name != "半灵", "name leaked to another bot");
             a.Backend = 1;
+            b.Decision = 2;
+            try
+            {
+                Check(!string.IsNullOrEmpty(DecisionBackend.For(second).Key), "explicit Decision provider missing");
+                config.AgentDecisionEnabled = false;
+                Check(string.IsNullOrEmpty(DecisionBackend.For(first).Key)
+                    && string.IsNullOrEmpty(DecisionBackend.For(second).Key), "Decision master switch bypassed");
+            }
+            finally { config.AgentDecisionEnabled = true; }
+            Check(b.Decision == 2 && !string.IsNullOrEmpty(DecisionBackend.For(second).Key), "lost saved Decision provider");
+            b.Decision = 0;
             a.Decision = 1;
             a.RememberCraft(1, 0);
             a.RememberCraft(1, 3);
@@ -192,7 +203,37 @@ static class CodexTests
                 (_, _, _) => Task.FromResult("{}"), _ => { }, default);
             Check(provider.ThreadArgs["model"] == null && provider.ThreadArgs["serviceTier"] == null
                 && provider.ThreadArgs["config"]["features.fast_mode"] == null && provider.Efforts.Single() == null
+                && provider.Tiers.Single() == null
                 && provider.ToolResponses.Count > 0, "custom provider lost CLI defaults or failed to use a game tool");
+        }
+        var speed = new Server();
+        try
+        {
+            Config.I.AgentDecisionEnabled = false;
+            var selected = new DecisionBackend("already-selected");
+            var disabled = await ScriptDecision.Judge(null, selected, new JsonObject(), default);
+            Check(disabled["error"]?.ToString() == "decision_disabled"
+                && await new WoodHarvestDecision(null, selected).Choose(new JsonObject(), default) == "stop",
+                "an already selected backend kept sending requests after disabling Decision");
+        }
+        finally { Config.I.AgentDecisionEnabled = true; }
+        using (var adjustable = new CodexAgent((_, _) => speed.Connect()))
+        {
+            Task Send() => adjustable.RunAsync("work", "mock", "/tmp", "", "game", Tools,
+                (_, _, _) => Task.FromResult("{}"), _ => { }, default);
+            try
+            {
+                Config.I.AgentCodexFast = false;
+                await Send();
+                Check(speed.ThreadArgs["serviceTier"]?.ToString() == "default", "inherited CLI Fast mode while disabled");
+                Config.I.AgentCodexFast = true;
+                await Send();
+                Config.I.AgentCodexFast = false;
+                await Send();
+                Check(speed.Threads == 1 && speed.Tiers.SequenceEqual(new[] { "default", "fast", "default" }),
+                    "changing Fast mode lost the thread or reused a stale tier");
+            }
+            finally { Config.I.AgentCodexFast = true; }
         }
         using (var unavailable = new CodexAgent((_, _) => throw new System.ComponentModel.Win32Exception()))
             Check((await unavailable.CheckLogin("mock", "/tmp", false, default)).Contains("installation and path"),
@@ -1696,6 +1737,7 @@ static class CodexTests
         public readonly List<JsonObject> ToolResponses = new();
         public readonly List<string> Inputs = new();
         public readonly List<string> Efforts = new();
+        public readonly List<string> Tiers = new();
         public readonly List<JsonObject> Steers = new();
         public void Drop() => _input.End();
         public CodexConnection Connect() => new(_input, new Writer(Receive), () => { Stopped = true; _input.End(); });
@@ -1767,6 +1809,7 @@ static class CodexTests
             else if (method == "turn/start")
             {
                 Efforts.Add(message["params"]["effort"]?.ToString());
+                Tiers.Add(message["params"]["serviceTier"]?.ToString());
                 string input = message["params"]["input"][0]["text"].ToString();
                 Inputs.Add(input);
                 _turn++;

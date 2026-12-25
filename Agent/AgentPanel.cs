@@ -827,7 +827,7 @@ public sealed partial class AgentPanel : ModSystem
                 settingsPage.Append(name);
                 var button = Button(settingsPage, FitLine(value, w - 122, .8f), 108, y, w - 108, () =>
                 {
-                    if (CurrentHosted != settingsPlayer) return;
+                    if (change == null || CurrentHosted != settingsPlayer) return;
                     CancelApiCheck();
                     notice = "";
                     change();
@@ -872,8 +872,11 @@ public sealed partial class AgentPanel : ModSystem
                 };
                 Row(102, L("Backend"), source + options.BackendLabel,
                     L("BackendHelp"), () => options.Backend = options.Backend >= (Config.I.AgentApiProfiles?.Count ?? 0) ? -2 : options.Backend + 1);
-                Row(135, "Decision", options.Decision switch { 1 => L("Off"), 2 => "TypeSafe", 3 => "OpenAI", _ => L("Inherited") },
-                    L("DecisionHelp"), () => options.Decision = (options.Decision + 1) % 4);
+                if (Config.I.AgentDecisionEnabled)
+                    Row(135, "Decision", options.Decision switch { 1 => L("Off"), 2 => "TypeSafe", 3 => "OpenAI", _ => L("Inherited") },
+                        L("DecisionHelp"), () => options.Decision = (options.Decision + 1) % 4);
+                else
+                    Row(135, "Decision", L("DecisionDisabled"), L("DecisionDisabledHelp"), null);
                 var label = new PanelText(.78f) { TextColor = Accent };
                 Place(label, 2, 174, w - 4, 20);
                 label.SetText(L("Persona"));
@@ -973,7 +976,7 @@ public sealed partial class AgentPanel : ModSystem
             string content = settingsPlayer == null ? L(Multiplayer ? "Remote" : "NeedBot")
                 : personality;
             SetPageText(content);
-            bool missing = options.Decision is 2 or 3 && string.IsNullOrWhiteSpace(DecisionBackend.For(settingsPlayer).Key);
+            bool missing = Config.I.AgentDecisionEnabled && options.Decision is 2 or 3 && string.IsNullOrWhiteSpace(DecisionBackend.For(settingsPlayer).Key);
             settingsNotice.SetText(notice.Length != 0 ? notice : L(missing ? "MissingDecision" : "Diagnostics"));
             settingsNotice.ShowOverflow(new Vector2(Main.mouseX, Main.mouseY));
         }
@@ -1858,7 +1861,7 @@ public sealed partial class AgentPanel : ModSystem
                 && inventory["worker"]?.ToString().StartsWith("inventory:", StringComparison.Ordinal) == true
                 && Stopwatch.GetElapsedTime(at) < InventoryReceiptDisplay)
                 (inventorySummary, inventoryDetail) = InventoryDecision(inventory);
-            if (activeActor && inventorySummary.Length == 0)
+            if (activeActor && Config.I.AgentDecisionEnabled && inventorySummary.Length == 0)
                 inventorySummary = NativeAgent.InventoryDecisionIssue switch
                 {
                     "decision_not_configured" => T("Set up Decision for automatic management", "自动管理需配置 Decision"),

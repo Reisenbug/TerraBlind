@@ -110,6 +110,8 @@ PersonaDescription: 你是个好奇、点子多的队友。用玩家的语言和
 BackendHelp: 点击切换模组配置、Codex、默认 API 和其他 API 方案。可在模组配置中添加方案。
 Off: 关闭
 DecisionHelp: 用于临场快速决策。点击切换服务或关闭。
+DecisionDisabled: 模组配置已关闭
+DecisionDisabledHelp: 在 TerraBlind 模组配置中启用 Decision 后，此 Bot 将恢复原来的设置。
 Persona: 性格 · 清空并保存即可恢复默认
 DefaultPersona: 默认性格
 Save: 保存

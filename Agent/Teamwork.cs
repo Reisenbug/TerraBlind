@@ -134,7 +134,7 @@ public partial class NativeAgent
         if (string.IsNullOrEmpty(backend.Key))
         {
             nextTeamDecision = now + 600;
-            TeamFallback(bot);
+            if (Config.I.AgentDecisionEnabled) TeamFallback(bot);
             return;
         }
         nextTeamDecision = now + 180;

@@ -55,6 +55,12 @@ namespace TerraBlind
 		[DefaultValue(true)]
 		public bool AgentUseCodex = true;
 
+		[DefaultValue(true)]
+		public bool AgentCodexFast = true;
+
+		[DefaultValue(true)]
+		public bool AgentDecisionEnabled = true;
+
 		[DefaultValue(false)]
 		public bool AgentFreezeWhileThinking;
 

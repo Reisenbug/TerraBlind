@@ -1656,6 +1656,7 @@ public partial class NativeAgent : ModSystem
                     return;
                 }
                 races.Remove(race);
+                if (!Config.I.AgentDecisionEnabled) choice = "agent";
                 if (!race.GoalOpening) ObserveRequest(text, race.MessageKind);
                 if (race.MessageKind != "question" && (race.Permission is "walk" or "allow")) walkOnly = race.Permission == "walk";
                 if (race.MessageKind == "advice") teammateAdvice = text;
