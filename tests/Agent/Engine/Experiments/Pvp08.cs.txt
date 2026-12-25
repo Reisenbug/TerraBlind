@@ -24,6 +24,11 @@ public sealed class Trial : ModSystem
     static readonly Action<Player, Action> AsBot = typeof(HostedBot).GetMethod("RunAsActor", Flags, null,
         new[] { typeof(Player), typeof(Action) }, null).CreateDelegate<Action<Player, Action>>();
     static readonly string Root = Environment.GetEnvironmentVariable("PVP08");
+    static readonly string Film = Environment.GetEnvironmentVariable("PVP08_FILM");
+    System.Diagnostics.Process encoder;
+    byte[] pixels;
+    int frames, tail;
+    bool advanced;
     internal static readonly int PursuitDirection = Environment.GetEnvironmentVariable("TB_HOOK_PROBE") switch
     {
         "1" => 1, "-1" => -1, _ => 0
@@ -47,12 +52,15 @@ public sealed class Trial : ModSystem
     {
         if (!Enabled) return;
         On_Main.Update += Update;
+        if (Film != null) On_Main.Draw += Draw;
         On_Player.ItemCheck_MeleeHitPVP += Sword;
     }
 
     void Update(On_Main.orig_Update orig, Main m, GameTime time)
     {
+        if (advanced) return;
         orig(m, time);
+        advanced = Film != null && (Recording || tail > 0);
         if (opened || Main.menuMode != 0 || ++settled < 120) return;
         opened = true;
         var keys = PlayerInput.CurrentProfile.InputModes[InputMode.Keyboard].KeyStatus;
@@ -68,6 +76,67 @@ public sealed class Trial : ModSystem
         WorldGen.playWorld();
     }
 
+    void Draw(On_Main.orig_Draw orig, Main m, GameTime time)
+    {
+        orig(m, time);
+        bool capture = advanced;
+        advanced = false;
+        if (Main.gameMenu || Human == null || tick < 90) return;
+        if (!capture)
+        {
+            if (!Probe && !waitingForRespawn && !Main.playerInventory && !Main.drawingPlayerChat)
+            {
+                Main.spriteBatch.Begin();
+                Utils.DrawBorderString(Main.spriteBatch, $"Round {round}     H   Fight & record",
+                    new Vector2(Main.screenWidth / 2, 115), Color.White, 1.25f, .5f);
+                Main.spriteBatch.End();
+            }
+            return;
+        }
+        if (!Main.hasFocus && !Probe) return;
+        var device = m.GraphicsDevice;
+        var pp = device.PresentationParameters;
+        try
+        {
+            if (!pp.IsFullScreen || pp.BackBufferWidth != 1920 || pp.BackBufferHeight != 1080)
+                throw new InvalidOperationException("Expected fullscreen 1920x1080");
+            if (encoder == null)
+            {
+                var info = new System.Diagnostics.ProcessStartInfo("/opt/homebrew/bin/ffmpeg",
+                    "-nostdin -n -hide_banner -loglevel error -f rawvideo -pixel_format rgba -video_size 1920x1080 -framerate 60 -i pipe:0 -an " +
+                    "-vf scale=out_color_matrix=bt709:flags=fast_bilinear -c:v libx264 -preset ultrafast -crf 13 -threads 5 -g 45 " +
+                    "-pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709 -movflags +frag_keyframe+empty_moov+default_base_moof " +
+                    $"\"{Path.Combine(Film, $"08-{round:D2}.mp4")}\"")
+                    { UseShellExecute = false, RedirectStandardInput = true };
+                encoder = System.Diagnostics.Process.Start(info);
+                frames = 0;
+                Console.WriteLine($"FILM start round={round} tick={Main.GameUpdateCount} 1920x1080");
+            }
+            pixels ??= new byte[1920 * 1080 * 4];
+            device.GetBackBufferData(pixels);
+            encoder.StandardInput.BaseStream.Write(pixels);
+            if (++frames % 60 == 0) Console.WriteLine($"FILM frame={frames} tick={Main.GameUpdateCount} cam={Main.screenPosition}");
+            if (tail > 0 && --tail == 0) CloseFilm();
+        }
+        catch (Exception e)
+        {
+            Console.WriteLine("FILM_FAIL " + e);
+            CloseFilm();
+            done = true;
+            Recording = false;
+        }
+    }
+
+    void CloseFilm()
+    {
+        using var process = encoder;
+        if (process == null) return;
+        encoder = null;
+        process.StandardInput.Close();
+        process.WaitForExit();
+        Console.WriteLine($"FILM end round={round} frames={frames} exit={process.ExitCode}");
+    }
+
     void Scene()
     {
         Main.autoSave = Main.autoPause = Config.I.AgentFreezeWhileThinking = Config.I.AiClient = false;
@@ -80,6 +149,12 @@ public sealed class Trial : ModSystem
         }
         Lighting.Mode = Terraria.Graphics.Light.LightMode.Retro;
         Main.FrameSkipMode = Terraria.Enums.FrameSkipMode.On;
+        if (Film != null)
+        {
+            Main.SetDisplayMode(1920, 1080, true);
+            Main.BackgroundEnabled = true;
+            Main.mapStyle = 0;
+        }
         Main.dayTime = true;
         Main.time = 24000;
         Main.StopRain();
@@ -213,7 +288,7 @@ public sealed class Trial : ModSystem
             if (++tick == 45) Scene();
             if (waitingForRespawn)
             {
-                if (Human.dead || Bot.dead || Human.immune || Bot.immune) return;
+                if (tail > 0 || Human.dead || Bot.dead || Human.immune || Bot.immune) return;
                 waitingForRespawn = false;
                 PrepareRound();
                 tick = 45;
@@ -224,7 +299,7 @@ public sealed class Trial : ModSystem
                 startHeld = true;
                 Console.WriteLine($"READY {Human.name} {Human.Bottom} {Bot.name} {Bot.Bottom} {Lighting.Mode} {Main.FrameSkipMode} {Main.screenWidth}x{Main.screenHeight} round={round}");
                 Console.WriteLine($"DUEL start={Keys.H} humanNoKnockback={Human.noKnockback} botNoKnockback={Bot.noKnockback}");
-                if (!Probe && !HookProbe) Main.NewText(Terraria.Localization.Language.ActiveCulture.Name == "zh-Hans"
+                if (Film == null && !Probe && !HookProbe) Main.NewText(Terraria.Localization.Language.ActiveCulture.Name == "zh-Hans"
                     ? $"第 {round} 局准备就绪，关闭背包后按 H 开战。" : $"Round {round} ready. Close inventory and press H to start.");
             }
             if (HookProbe)
@@ -335,10 +410,15 @@ public sealed class Trial : ModSystem
             PvpDuel.Stop("trial_end");
         });
         Human.hostile = Bot.hostile = false;
-        if (Probe) Main.instance.Exit();
+        if (Probe)
+        {
+            CloseFilm();
+            Main.instance.Exit();
+        }
         else
         {
             waitingForRespawn = true;
+            if (Film != null) { tail = 100; return; }
             Main.NewText(Terraria.Localization.Language.ActiveCulture.Name == "zh-Hans"
                 ? $"第 {round} 局结束，复活后重置场地和装备。" : $"Round {round} over. Arena and gear reset after respawn.");
         }
@@ -346,6 +426,7 @@ public sealed class Trial : ModSystem
 
     public override void OnWorldUnload()
     {
+        CloseFilm();
         if (Recording) Console.WriteLine($"FINISH {Main.GameUpdateCount} unload frames={elapsed} round={round}");
         Recording = false;
         Human = Bot = null;
