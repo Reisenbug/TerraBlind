@@ -20,7 +20,8 @@ internal sealed class BossSkills
     internal static (JsonArray Gear, JsonObject Trial, string SavePath) Loadout() =>
         (Equipment(Main.LocalPlayer), ModInputSystem.LastTrial(Main.LocalPlayer), Main.SavePath);
 
-    internal record Choice(Move Move, int Mirror, int Target, int Version, bool Daily, bool Pvp = false);
+    internal record Choice(Move Move, int Mirror, int Target, int Version, bool Daily, bool Pvp = false,
+        Vector2? Through = null, float Speed = 0);
     internal bool WeaponPending => queued?.Move.Source == "weapon" || active != null;
     internal bool MovingAttack => (active ?? queued) is { Move.Source: "weapon" } c && Shift(c) != Vector2.Zero;
     static Task<(Move[] Moves, JsonObject Notes)> loading;
@@ -39,7 +40,39 @@ internal sealed class BossSkills
     };
 
     static (string, string) Group(Move m) => (m.Weapon, m.Key ?? (m.Secondary ? "secondary" : "primary"));
-    static Vector2 Shift(Choice c) => new(c.Move.Dx * c.Mirror, c.Move.Dy);
+    static Vector2 Aim(Choice c) => c.Through is Vector2 direction
+        ? direction * new Vector2(c.Move.AimX, c.Move.AimY).Length() : new(c.Move.AimX * c.Mirror, c.Move.AimY);
+    static Vector2 Shift(Choice c) => c.Through is Vector2 direction
+        ? direction * new Vector2(c.Move.Dx, c.Move.Dy).Length() : new(c.Move.Dx * c.Mirror, c.Move.Dy);
+
+    static float AimedTravelSpeed(Move move)
+    {
+        var aim = new Vector2(move.AimX, move.AimY);
+        var shift = new Vector2(move.Dx, move.Dy);
+        float distance = shift.Length();
+        if (move.Source != "weapon" || !move.Travel || distance < 16 || aim == Vector2.Zero ||
+            Vector2.Dot(aim, shift) < .98f * aim.Length() * distance ||
+            move.Ballistics?["observed_projectiles"] is not JsonArray samples) return 0;
+        foreach (var shot in samples)
+        {
+            int ticks = shot["observed_ticks"]?.GetValue<int>() ?? 0;
+            if (ticks > 1 && shot["observed_owner_distance_tiles"]?.GetValue<double>() * 16 < distance / 2 &&
+                shot["observed_displacement_tiles"]?.GetValue<double>() * 16 >= distance / 2)
+                return distance / ticks;
+        }
+        return 0;
+    }
+
+    static Choice Track(Player p, NPC target, Choice choice)
+    {
+        float reach = new Vector2(choice.Move.Dx, choice.Move.Dy).Length();
+        if (!target.CanBeChasedBy() || !JevariaCombat.Intercept.TrySolve(p.Center, target.Center,
+            target.velocity, choice.Speed, out var point, reach / choice.Speed) || point == p.Center) return null;
+        var aimed = choice with { Through = Vector2.Normalize(point - p.Center) };
+        var path = Project(p, aimed);
+        return path.Restricted || path.Delta.Length() + target.Size.Length() / 2 < Vector2.Distance(p.Center, point)
+            ? null : aimed;
+    }
 
     static readonly ConditionalWeakTable<Player, BossSkills> daily = new();
     static readonly HttpClient http = new() { Timeout = TimeSpan.FromSeconds(5) };
@@ -202,14 +235,17 @@ internal sealed class BossSkills
                 continue;
             }
             if (active != null || tapping != null || queued != null) continue;
-            for (int mirror = 1; mirror >= (m.AimX == 0 ? 1 : -1) && choices.Count < 63; mirror -= 2)
+            float speed = !daily && opponent == null && boss != null ? AimedTravelSpeed(m) : 0;
+            var original = new Choice(m, 1, opponent?.whoAmI ?? boss?.whoAmI ?? -1, version, daily, opponent != null);
+            var tracked = speed > 0 ? Track(p, boss, original with { Speed = speed }) : null;
+            foreach (var c in new[] { tracked, original, m.AimX == 0 ? null : original with { Mirror = -1 } })
             {
-                var c = new Choice(m, mirror, opponent?.whoAmI ?? boss?.whoAmI ?? -1, version, daily, opponent != null);
+                if (c == null || choices.Count >= 63) continue;
                 var (delta, stop, lavaAt, endsInLava, restricted) = Project(p, c);
                 if (restricted)
                 {
-                    facts += $"\n{m.Program}/{Group(m).Item2} mirror={mirror} would violate explicit dodge confinement.";
-                    if (!daily) DiagLog.Write($"[boss_skill] excluded {m.Program}/{Group(m).Item2} mirror={mirror} reason=confine");
+                    facts += $"\n{m.Program}/{Group(m).Item2} mirror={c.Mirror} would violate explicit dodge confinement.";
+                    if (!daily) DiagLog.Write($"[boss_skill] excluded {m.Program}/{Group(m).Item2} mirror={c.Mirror} reason=confine");
                     continue;
                 }
                 string id = "move" + choices.Count;
@@ -226,7 +262,9 @@ internal sealed class BossSkills
                             crossed.Add($"{npc.whoAmI} {npc.FullName} (HP {npc.life})");
                     }
                     var offset = end - (destination ?? opponent?.Center ?? boss.Center);
-                    info += $" Aim px ({m.AimX*mirror:F0},{m.AimY:F0}). Projected displacement tiles ({delta.X/16:F1},{delta.Y/16:F1}), end relative to target tiles ({offset.X/16:F1},{offset.Y/16:F1}), positive right/down. Damageable enemies on path now: [{string.Join(", ", crossed)}], target={boss?.whoAmI} {boss?.FullName}.";
+                    if (c.Through.HasValue) info += " Aim through predicted boss contact, updated at press. Direction inferred from trial.";
+                    else if (speed > 0) info += " Fixed-direction reposition only. Do not count a hit if the target is off this line.";
+                    info += $" Aim px ({Aim(c).X:F0},{Aim(c).Y:F0}). Projected displacement tiles ({delta.X/16:F1},{delta.Y/16:F1}), end relative to target tiles ({offset.X/16:F1},{offset.Y/16:F1}), positive right/down. Damageable enemies on path now: [{string.Join(", ", crossed)}], target={boss?.whoAmI} {boss?.FullName}.";
                     if (Shift(c) != Vector2.Zero)
                     {
                         var box = p.Hitbox;
@@ -241,7 +279,7 @@ internal sealed class BossSkills
                         info += $" PvP target={opponent.name}. NPC hits do not prove PvP effects.";
                 }
                 else info += " " + m.Effect;
-                if (!daily) DiagLog.Write($"[boss_skill] offer {id} {m.Program}/{Group(m).Item2} mirror={mirror} distance={delta.Length()/16:F1} stop={stop ?? "none"} lava={lavaAt:F1}");
+                if (!daily) DiagLog.Write($"[boss_skill] offer {id} {m.Program}/{Group(m).Item2} mirror={c.Mirror} track={c.Through.HasValue} distance={delta.Length()/16:F1} stop={stop ?? "none"} lava={lavaAt:F1}");
                 choices[id] = c;
                 criteria ??= new JsonObject { ["normal"] = destination.HasValue ? "Continue the current route." : "Continue ordinary aiming and attacks." };
                 criteria[id] = info;
@@ -285,7 +323,12 @@ internal sealed class BossSkills
         if (queued != null)
         {
             string reason = now > expires ? "expired" : !Valid(p, queued, boss) ? "target, gear or skill changed" :
-                ViolatesConfinement(p, queued) ? "confine" : null;
+                !queued.Through.HasValue && ViolatesConfinement(p, queued) ? "confine" : null;
+            if (reason == null && queued.Through.HasValue)
+            {
+                if (Track(p, Main.npc[boss], queued) is { } updated) queued = updated;
+                else reason = "intercept no longer available";
+            }
             if (reason != null)
             {
                 if (!queued.Daily) DiagLog.Write($"[{(queued.Pvp ? "pvp" : "boss")}_skill] cancelled {queued.Move.Program}/{Group(queued.Move).Item2} reason={reason}");
@@ -331,7 +374,7 @@ internal sealed class BossSkills
         }
         var move = active.Move;
         target = opponent != null && Shift(active) == Vector2.Zero ? opponent.Center :
-            target + new Vector2(move.AimX * active.Mirror, move.AimY);
+            target + Aim(active);
         Cursor.AimPx(target.X, target.Y);
         lastFrame = now;
         if (remaining-- == 0) { active = null; return true; }
