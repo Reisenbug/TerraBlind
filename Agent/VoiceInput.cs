@@ -23,6 +23,7 @@ public sealed partial class AgentPanel
     Player preferred;
     long started, showUntil;
     string voiceStatus;
+    string voiceKey;
     HttpClient voiceClient;
     CancellationTokenSource voiceTimeout;
     Task<string> transcript;
@@ -31,6 +32,14 @@ public sealed partial class AgentPanel
 
     static string VoiceText(string key) => Language.GetTextValue("Mods.TerraBlind.AgentPanel.Voice." + key);
     string AudienceName => audience.Length == 1 ? audience[0].Name : VoiceText("Group");
+
+    static string TranscriptionKey()
+    {
+        if (!string.IsNullOrWhiteSpace(DecisionBackend.OpenAiKey)) return DecisionBackend.OpenAiKey;
+        var api = AgentApiSettings.Read();
+        return Uri.TryCreate(api.Url, UriKind.Absolute, out var uri) && uri.Scheme == "https" &&
+            uri.Host == "api.openai.com" ? api.Key : null;
+    }
 
     VoiceTarget[] VoiceAudience()
     {
@@ -66,7 +75,8 @@ public sealed partial class AgentPanel
             {
                 audience = VoiceAudience();
                 if (audience.Length == 0) { CancelVoice("Select"); return; }
-                if (string.IsNullOrWhiteSpace(DecisionBackend.OpenAiKey)) { CancelVoice("Key"); return; }
+                voiceKey = TranscriptionKey();
+                if (string.IsNullOrWhiteSpace(voiceKey)) { CancelVoice("Key"); return; }
                 preferred = Multiplayer ? audience.FirstOrDefault(t => t.Slot == state.VoiceSlot)?.Player
                     ?? audience[0].Player : ChatRecipient;
                 started = Environment.TickCount64;
@@ -83,7 +93,7 @@ public sealed partial class AgentPanel
             voiceClient ??= new HttpClient();
             voiceTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             var names = string.Join(", ", audience.Take(16).Select(t => t.Name));
-            transcript = VoiceTranscription.Send(voiceClient, DecisionBackend.OpenAiKey, pcm, names, voiceTimeout.Token);
+            transcript = VoiceTranscription.Send(voiceClient, voiceKey, pcm, names, voiceTimeout.Token);
         }
         catch (Exception e)
         {
@@ -151,6 +161,7 @@ public sealed partial class AgentPanel
         voiceTimeout?.Dispose();
         voiceTimeout = null;
         transcript = null;
+        voiceKey = null;
         recipients = null;
         sent = 0;
         audience = null;

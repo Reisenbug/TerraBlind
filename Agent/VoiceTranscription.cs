@@ -91,7 +91,7 @@ internal static class VoiceTranscription
         var form = new MultipartFormDataContent();
         request.Content = form;
         form.Add(new StringContent("gpt-transcribe"), "model");
-        form.Add(new StringContent("Terraria. " + names), "prompt");
+        form.Add(new StringContent("Terraria gameplay. Commands and conversation about digging, crafting and fighting. Teammates: " + names), "prompt");
         var audio = new ByteArrayContent(Wave(pcm));
         audio.Headers.ContentType = new MediaTypeHeaderValue("audio/wav");
         form.Add(audio, "file", "voice.wav");
