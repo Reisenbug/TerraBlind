@@ -1750,8 +1750,7 @@ public sealed partial class AgentPanel : ModSystem
                 activity = T("Breaking blocks", "正在挖开方块");
             else if (activeActor && RecedingNav.DisplayGoal is { } destination)
             {
-                activity = BossArena.Returning ? T("Returning to the arena", "正在返回战斗区")
-                    : !RecedingNav.FieldReady ? T("Finding a route", "正在算路")
+                activity = !RecedingNav.FieldReady ? T("Finding a route", "正在算路")
                     : ThinkingPause.IsStationary ? T("Working through the route", "正在处理眼前的路")
                     : T("Traveling to", "正在前往");
                 details = $" ({destination.X}, {destination.Y})";

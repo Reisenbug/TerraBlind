@@ -27,6 +27,7 @@ class Program
         Game.tile = (Tilemap)Activator.CreateInstance(typeof(Tilemap), BindingFlags.Instance | BindingFlags.NonPublic,
             null, new object[] { (ushort)300, (ushort)300 }, null);
         Game.projectile = Enumerable.Range(0, 1000).Select(_ => new Projectile()).ToArray();
+        Game.npc = Enumerable.Range(0, Game.maxNPCs + 1).Select(_ => new NPC()).ToArray();
         var self = new Player { active = true, whoAmI = 0, name = "AI", position = new Vector2(2000, 2000), velocity = new Vector2(0, -2) };
         var target = new Player { active = true, hostile = true, whoAmI = 1, name = "opponent", position = new Vector2(2200, 2000) };
         Game.player[0] = self; Game.player[1] = target; Game.myPlayer = 0;
@@ -116,6 +117,19 @@ class Program
         var dive = new DodgeIntent(DodgeDirection.Down, Magnitude.None, Magnitude.Large, false);
         bool DiveOffered() => sensor.CapturePlayer(self, target, 7, intent, 0).AvailableActions.Any(o => o.Intent == dive);
         Check(DiveOffered(), "A clear aerial saddle dive was suppressed inside the arena");
+        var enemy = Game.npc[0];
+        enemy.active = enemy.noTileCollide = true;
+        enemy.width = enemy.height = 40;
+        enemy.position = self.Bottom + new Vector2(18, 0);
+        Check(GameMovement.SlimeBounce(self, self.position, self.height, 0), "Missed a stomp at the edge of the saddle");
+        enemy.immune[self.whoAmI] = 2;
+        Check(!GameMovement.SlimeBounce(self, self.position, self.height, 0), "An immune enemy caused a false bounce");
+        enemy.immune[self.whoAmI] = 0;
+        control.ArenaTop = (self.position.Y - 28) / 16;
+        Check(!DiveOffered(), "A stomp would launch the player above the arena");
+        enemy.active = false;
+        Check(DiveOffered(), "An empty descent was rejected near the ceiling");
+        control.ArenaTop = null;
         control.ArenaBottom = self.Bottom.Y / 16f + .5f;
         Check(!DiveOffered(), "Saddle dive exceeded the arena floor");
         control.ArenaBottom = 155;
@@ -207,7 +221,19 @@ class Program
         var room = sensor.CapturePlayer(self, target, 4, DodgeIntent.Idle, 0);
         Check(room.AvailableActions.Any(o => o.Intent == intent) && new GameMovement().Apply(self, intent, room).Applied == intent,
             "a legal jump was lost between planning and execution");
+        policy.ArenaTop = (self.position.Y + 64) / 16;
+        Check(GameMovement.ArenaOffset(self, self.position) == new Vector2(0, 64), "Wrong direction above the arena");
+        self.velocity.Y = 2;
+        self.slowFall = true;
+        var back = new DodgeIntent(DodgeDirection.DownRight, Magnitude.Small, Magnitude.Small, false);
+        var reentry = new GameMovement().Apply(self, back, snapshot);
+        Check(self.controlDown && self.controlRight && reentry.Applied == back, "Returning must permit lateral dodging with featherfall suppressed");
+        self.velocity.Y = -2;
+        var evade = new GameMovement().Apply(self, intent, snapshot);
+        Check(self.controlRight && self.controlJump && !self.controlDown && evade.Applied == intent,
+            "An escape from incoming contact must be able to briefly move away from the arena");
         policy.ArenaTop = null;
+        Console.WriteLine("ARENA_RECOVERY_PASS stomp=true steer=true");
         Console.WriteLine("PVP_PORT_CHECKS_COMPLETE real_engine_objects=true gameplay_loop=false");
     }
 
@@ -287,6 +313,10 @@ namespace TerraBlind
         public float? ArenaRight;
         public float? ArenaBottom;
         public float? ArenaTop;
+        public System.Collections.Generic.IEnumerable<(int X, int Y, int Width, int Height)> Confinements(ControlBehavior behavior)
+        {
+            if (HasSpatial(behavior)) yield return (0, (int)(ArenaTop ?? 0), (int)(ArenaRight ?? 300), (int)(ArenaBottom ?? 300) - (int)(ArenaTop ?? 0));
+        }
         public bool HasSpatial(ControlBehavior behavior) => ArenaRight.HasValue || ArenaBottom.HasValue || ArenaTop.HasValue;
         public bool ForbiddenAt(ControlBehavior behavior, int x, int y) => false;
         public bool BoundsAllowed(ControlBehavior behavior, float x, float y, float width, float height,

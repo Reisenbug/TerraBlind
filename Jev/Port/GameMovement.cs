@@ -161,6 +161,7 @@ public sealed class GameMovement : IMovementDriver
     private float _arenaDropY;
     private bool _arenaDropReleased;
     internal bool GrappleActive => _autoHookActive;
+    internal bool Diving => _autoMountActive && _autoMountForDown;
     private bool _autoHookActive;
     private bool _jumpHeld;
     private int _jumpTicks;
@@ -502,6 +503,21 @@ public sealed class GameMovement : IMovementDriver
         return Player.defaultGravity * (Main.remixWorld ? Math.Clamp(altitude, .1f, 1f) : Math.Clamp(altitude * 6, .25f, 1f));
     }
 
+    internal static bool SlimeBounce(Player player, Vector2 position, int height, int elapsed)
+    {
+        if (player.wetSlime > 0) return false;
+        var feet = new Rectangle((int)position.X - 12, (int)position.Y + height - 7, player.width + 24, 14);
+        foreach (var npc in Main.ActiveNPCs)
+        {
+            if (npc.friendly || npc.dontTakeDamage || npc.immune[player.whoAmI] > elapsed) continue;
+            var at = npc.position + npc.velocity * elapsed;
+            if (!feet.Intersects(new Rectangle((int)at.X, (int)at.Y, npc.width, npc.height))) continue;
+            if (npc.noTileCollide || Collision.CanHit(position, player.width, height, at, npc.width, npc.height))
+                return true;
+        }
+        return false;
+    }
+
     internal static bool CanMountDive(Player player)
     {
         int type = EquippedVerticalMount(player);
@@ -511,10 +527,12 @@ public sealed class GameMovement : IMovementDriver
         Vector2 position = player.position - new Vector2(0, boost);
         int height = player.height + boost;
         float dy = 2 * (player.velocity.Y + AirGravity(position.Y));
+        if (player.velocity.Y > 0 && SlimeBounce(player, position, height, 0))
+            dy = 2 * (-10f + AirGravity(position.Y));
         Vector2 step = new(player.velocity.X, dy + Math.Sign(dy));
         var policy = AgentTools.Control;
         if (!policy.BoundsAllowed(ControlBehavior.Dodge, (position.X + step.X) / 16, (position.Y + step.Y) / 16,
-            player.width / 16f, height / 16f)) return false;
+            player.width / 16f, height / 16f, returningFrom: (position.X / 16, position.Y / 16))) return false;
         bool up = Collision.up, down = Collision.down;
         try
         {
@@ -541,6 +559,8 @@ public sealed class GameMovement : IMovementDriver
     {
         if (vy >= 0 || !player.slowFall || !AgentTools.Control.HasSpatial(ControlBehavior.Dodge)
             || !CanDive(player, position, new Vector2(0, vy))) return false;
+        if (!AgentTools.Control.BoundsAllowed(ControlBehavior.Dodge, position.X / 16f, position.Y / 16f,
+            player.width / 16f, player.height / 16f)) return false;
         float rise = vy * vy / (2 * AirGravity(position.Y) / 3f) - vy;
         return !AgentTools.Control.BoundsAllowed(ControlBehavior.Dodge, position.X / 16f, (position.Y - rise) / 16f,
             player.width / 16f, player.height / 16f);
@@ -575,6 +595,19 @@ public sealed class GameMovement : IMovementDriver
         finally { Collision.up = up; Collision.down = down; }
     }
 
+    internal static Vector2 ArenaOffset(Player player, Vector2 position)
+    {
+        var policy = AgentTools.Control;
+        if (!policy.HasSpatial(ControlBehavior.Dodge)) return Vector2.Zero;
+        var target = position;
+        foreach (var (x, y, width, height) in policy.Confinements(ControlBehavior.Dodge))
+        {
+            target.X = MathHelper.Clamp(target.X, x * 16f, (x + width) * 16f - player.width);
+            target.Y = MathHelper.Clamp(target.Y, y * 16f, (y + height) * 16f - player.height);
+        }
+        return target - position;
+    }
+
     static bool WithinAgentRegion(Player player, int horizontal, int vertical, Vector2? hook, Magnitude verticalSize)
     {
         var policy = AgentTools.Control;
@@ -597,6 +630,13 @@ public sealed class GameMovement : IMovementDriver
         bool Allowed(float x, float y) => policy.BoundsAllowed(ControlBehavior.Dodge, x / 16, y / 16, player.width / 16f, player.height / 16f,
             returningFrom: origin);
         if (hook is Vector2 target) return Allowed(target.X - player.width / 2f, target.Y - player.height / 2f);
+        if (!Allowed(player.position.X, player.position.Y))
+        {
+            var back = ArenaOffset(player, player.position);
+            if (back != Vector2.Zero &&
+                Allowed(player.position.X + (back.X == 0 ? horizontal * horizontalReach : back.X),
+                    player.position.Y + (back.Y == 0 ? vertical * verticalReach : back.Y))) return true;
+        }
         return Allowed(player.position.X + horizontal * horizontalReach, player.position.Y + vertical * verticalReach);
     }
 

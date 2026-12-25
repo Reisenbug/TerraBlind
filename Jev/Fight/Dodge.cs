@@ -320,28 +320,19 @@ namespace TerraBlind
 		{
 			OwnsMovement = false;
 			AppliedDecisionDirection = null;
-			if (!Enabled || !AgentPermissions.Dodge) { BossArena.StopReturn(); Release(); return; }
+			if (!Enabled || !AgentPermissions.Dodge) { Release(); return; }
 			var p = Main.LocalPlayer;
 			if (p != null && p.active && p.dead) FightEnd("Death");
-			if (p == null || !p.active || p.dead) { BossArena.StopReturn(); Release(); return; }
+			if (p == null || !p.active || p.dead) { Release(); return; }
 			BotState.Dash.Observe(p);
 			if (FightCoordinator.HoldingFallProtection(p)) { Gate("fall protection"); return; }
-			if (Manual.On) { BossArena.StopReturn(); Gate("人工"); Release(); return; }
+			if (Manual.On) { Gate("人工"); Release(); return; }
 			if (Main.gameMenu || Main.playerInventory && !NativeAgent.Processing) { Gate("paused"); _movement.Release(p); return; }
 			bool manualInput = p.controlLeft || p.controlRight || p.controlUp || p.controlDown
 				|| p.controlJump || p.controlHook || p.controlMount;
 			if (scriptAttack) manualInput = false;
 
 			var boss = Boss(p, out int dist);
-			if (boss == null || !allowMovement || manualInput) BossArena.StopReturn();
-			if (BossArena.Tick(p, boss != null && allowMovement && !manualInput))
-			{
-				BotState.Skills.Reset();
-				AxisLock.Release(Owner);
-				_movement.Release(p);
-				Gate("returning to arena");
-				return;
-			}
 			if (boss == null) { FightEnd("BossGone"); Gate("no boss"); Release(); return; }
 			if (!_inFight) FightStart();
 			if (!ObserveBoss(p, boss)) { Release(); return; }
@@ -839,7 +830,7 @@ namespace TerraBlind
 			return 40;
 		}
 
-		public static void Stop() { _pending = null; BossArena.StopReturn(); Release(); Last = "stopped"; }
+		public static void Stop() { _pending = null; Release(); Last = "stopped"; }
 
 		static void Release()
 		{
@@ -873,6 +864,9 @@ namespace TerraBlind
 		static string Facts(Player p, NPC boss, (Port.CombatEntity Entity, int Health)[] contactThreats, string movementOwner)
 		{
 			string notes = FieldBooks(boss);
+			var inward = Port.GameMovement.ArenaOffset(p, p.position) / 16f;
+			if (inward != Vector2.Zero)
+				notes += $"\nOutside arena. Keep fighting and dodging. Prefer moving back when safe (dx={inward.X:F1}, dy={inward.Y:F1} tiles, positive y down).";
 			if (_snapshot.ShotSpeed > 0 && Port.ProjectileAim.CurrentFlight(p, _snapshot) is { Placed: true } flight)
 			{
 				string reach = float.IsFinite(flight.Reach) ? $"Observed placement limit {flight.Reach / 16:F1} tiles." : "Placement limit unknown.";
@@ -917,6 +911,9 @@ namespace TerraBlind
 		{
 			foreach (var option in snapshot.AvailableActions)
 			{
+				if (_movement.Diving && p.velocity.Y > -Port.GameMovement.MountEntrySpeed &&
+					option.Intent.VerticalSize == Port.Magnitude.Large && Vec((Dir)option.Intent.Direction).Y < 0)
+					continue;
 				yield return option;
 				if (snapshot.CanDash && BossDash.Ready(p) && option.Intent.HorizontalSize == Port.Magnitude.Small
 					&& option.Intent.VerticalSize is Port.Magnitude.None or Port.Magnitude.Small)
@@ -1029,7 +1026,11 @@ namespace TerraBlind
 				foreach (var part in snapshot.Parts) if (part.Damage > 0) threats.Add(part);
 				foreach (var (entity, _) in Port.GameSensor.NearbyContactThreats(player, snapshot)) threats.Add(entity);
 			}
-			var selected = SimulateDodge(player, action, horizon, threats, null, true, out float clearance);
+			bool outside = Port.GameMovement.ArenaOffset(player, player.position) != Vector2.Zero;
+			if (outside) horizon = Math.Max(horizon, Port.DecisionFacts.DodgeForecastTicks);
+			var path = outside ? new Vector2[horizon] : null;
+			float ReturnDistance() => outside ? Port.GameMovement.ArenaOffset(player, path[^1] - player.Size * .5f).Length() : 0;
+			var selected = SimulateDodge(player, action, horizon, threats, path, true, out float clearance);
 			if (AuditDodge && !player.immune && (selected.ContactTick.HasValue || !selected.Known))
 			{
 				var line = new StringBuilder($"[dodge_audit] pos={player.Center / 16} vel={player.velocity} release={player.releaseJump} jump={player.jump} current={ActionName(action)}");
@@ -1045,15 +1046,15 @@ namespace TerraBlind
 			}
 			if (waiting)
 			{
-				if (Vec(action.Direction).X != 0 && selected.Known && selected.Entry == null && !selected.ContactTick.HasValue
+				if (!outside && Vec(action.Direction).X != 0 && selected.Known && selected.Entry == null && !selected.ContactTick.HasValue
 					&& snapshot.AvailableActions.Any(option => FromIntent(option.Intent, option.HookTarget) == action)) return action;
 				if (action != DodgeAction.Idle)
 				{
 					action = DodgeAction.Idle;
-					selected = SimulateDodge(player, action, horizon, threats, null, true, out clearance);
+					selected = SimulateDodge(player, action, horizon, threats, path, true, out clearance);
 				}
 			}
-			if (selected.Known && selected.Entry == null && !selected.ContactTick.HasValue)
+			if (!outside && selected.Known && selected.Entry == null && !selected.ContactTick.HasValue)
 				return waiting ? null : RecoverReach(player, snapshot, action, threats);
 			if (selected.ContactTick.HasValue && horizon < Port.DecisionFacts.DodgeForecastTicks)
 			{
@@ -1063,6 +1064,7 @@ namespace TerraBlind
 			var (x, y) = Vec(action.Direction);
 			int bestContactTick = selected.Known ? selected.ContactTick ?? horizon + 1 : 0;
 			bool bestEntersLiquid = !selected.Known || selected.Entry != null;
+			float bestDistance = ReturnDistance();
 			int bestChange = 0;
 			DodgeAction? fallback = null;
 			foreach (var option in BossMoves(player, snapshot))
@@ -1071,18 +1073,25 @@ namespace TerraBlind
 				var (ax, ay) = Vec(alternative.Direction);
 				int change = Math.Abs(ax - x) + Math.Abs(ay - y);
 				if (alternative == action) continue;
-				var forecast = SimulateDodge(player, alternative, horizon, threats, null, true, out float gap);
+				var forecast = SimulateDodge(player, alternative, horizon, threats, path, true, out float gap);
 				if (!forecast.Known || forecast.Entry != null) continue;
 				int contactTick = forecast.ContactTick ?? horizon + 1;
 				if (!selected.Known && contactTick <= horizon) continue;
 				if (contactTick <= horizon && bestContactTick > horizon) continue;
-				if (!bestEntersLiquid && (contactTick > horizon) == (bestContactTick > horizon))
+				float distance = ReturnDistance();
+				if (outside && !bestEntersLiquid && contactTick > horizon && bestContactTick > horizon &&
+					Math.Abs(distance - bestDistance) > 1f)
+				{
+					if (distance > bestDistance) continue;
+				}
+				else if (!bestEntersLiquid && (contactTick > horizon) == (bestContactTick > horizon))
 				{
 					// Do not reverse just to postpone a deeper collision by a tick.
 					if (gap < clearance - 2f || Math.Abs(gap - clearance) <= 2f &&
 						(contactTick < bestContactTick || contactTick == bestContactTick && change >= bestChange)) continue;
 				}
 				fallback = alternative;
+				bestDistance = distance;
 				clearance = gap;
 				bestContactTick = contactTick;
 				bestEntersLiquid = false;
@@ -1090,7 +1099,7 @@ namespace TerraBlind
 			}
 			if (fallback is { } escape && selected.ContactTick is int previousContact && bestContactTick > previousContact && bestContactTick <= horizon)
 				DiagLog.Write($"[dodge] bought time {ActionName(action)} -> {ActionName(escape)} contact={previousContact}->{bestContactTick} ticks");
-			if (!selected.Known && !BotState._bossContactInWindow && action.HookTarget.HasValue
+			if (!outside && !selected.Known && !BotState._bossContactInWindow && action.HookTarget.HasValue
 				&& snapshot.AvailableActions.Any(option => option.Intent == ToIntent(action) && option.HookTarget.HasValue))
 				return null;
 			return fallback;
@@ -1213,7 +1222,7 @@ namespace TerraBlind
 			var (direction, vertical) = Vec(action.Direction);
 			int mount = Port.GameMovement.EquippedVerticalMount(player);
 			bool wantsMount = action.Vertical == Size.Large && vertical != 0;
-			bool ride = wantsMount && (vertical > 0 || player.mount.Active);
+			bool ride = wantsMount && (vertical > 0 || player.mount.Active && !_movement.Diving);
 			if (player.mount.Active && (mount == MountID.None || player.mount.Type != mount)) return default;
 			if (wantsMount && (mount == MountID.None || player.wet || BotState.Skills.Travel.Ticks > 0
 				|| vertical < 0 && action.HookTarget.HasValue && Port.GameMovement.NeedsRiseHook(player)
@@ -1258,6 +1267,7 @@ namespace TerraBlind
 					? flightPreviews.GetOrCreateValue(player).Reset(player) : null;
 				var policy = AgentTools.Control;
 				bool confinedDrop = vertical > 0 && policy.HasSpatial(ControlBehavior.Dodge);
+				bool inside = BossArena.Inside(player);
 				bool feather = !ride && player.slowFall && !initiallyWet;
 				bool dropPlatform = confinedDrop && (!feather || state.Grounded);
 				input.Down = vertical > 0;
@@ -1364,12 +1374,22 @@ namespace TerraBlind
 					// StepUp reads tiles ahead of the body before the game clamps world-edge movement.
 					if (!WorldGen.InWorld((int)((state.Px + state.Vx) / 16f), (int)((state.Py + state.Vy) / 16f), EdgeCells))
 						return default;
-					if (ride) StepSlime(ref state, player, mount, height, direction, vertical);
+					if (ride)
+					{
+						if (state.Vy > 0 && Port.GameMovement.SlimeBounce(player, new Vector2(state.Px, state.Py), height, tick - 1))
+							state.Vy = -10f;
+						StepSlime(ref state, player, mount, height, direction, vertical);
+					}
 					else state = PhysicsSimulator.Step(state, input, stepPhysics);
 					if (tick == travel.Ticks) state.Vx = state.Vy = 0;
 					var position = new Vector2(state.Px, state.Py);
-					if ((action.Dash || ride || confinedDrop) && !policy.BoundsAllowed(ControlBehavior.Dodge, position.X / 16f, position.Y / 16f,
-						player.width / 16f, height / 16f)) return default;
+					if (action.Dash || ride || confinedDrop)
+					{
+						bool allowed = policy.BoundsAllowed(ControlBehavior.Dodge, position.X / 16f, position.Y / 16f,
+							player.width / 16f, height / 16f);
+						if (inside && !allowed) return default;
+						inside |= allowed;
+					}
 					if (confinedDrop)
 					{
 						dropPlatform &= !Port.GameMovement.ArenaDropCleared(player.position.Y, position.Y);
