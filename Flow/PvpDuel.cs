@@ -492,9 +492,13 @@ public static partial class PvpDuel
         return null;
     }
 
+    static bool ReadyForTerrain(Player self, CoverCell cell) => self.itemTime == 0
+        && (self.itemAnimation == 0 || cell is { Move: not null, Finish: true }
+            && self.selectedItem == cell.Slot && self.HeldItem.type == cell.Item);
+
     static bool TryTerrainAction(Player self, Player target, CoverCell cell)
     {
-        if (BotState.Skills.WeaponPending || self.itemAnimation > 0 || self.itemTime > 0) return false;
+        if (BotState.Skills.WeaponPending || !ReadyForTerrain(self, cell)) return false;
         if (cell.Move != null)
         {
             if (ItemUseCoordinator.IsActive || Main.mouseItem?.IsAir == false) return false;
@@ -643,7 +647,7 @@ public static partial class PvpDuel
         if (queuedCover is CoverCell queued)
         {
             if (coverRevision != Directive.Revision || Main.GameUpdateCount >= coverQueueDeadline) queuedCover = null;
-            else if (self.itemAnimation == 0 && self.itemTime == 0
+            else if (ReadyForTerrain(self, queued)
                 && (queued.Move == null || !queued.Finish || Reach.CanPlace(self, queued.X, queued.Y)))
             {
                 queuedCover = null;

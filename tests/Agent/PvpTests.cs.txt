@@ -761,15 +761,19 @@ static class PvpTests
             Game.tile[wallX, floor - 1] = new Terraria.Tile { HasUnactuatedTile = true, TileType = 1 };
             self.velocity.X = -4;
             self.itemAnimation = 10;
+            self.itemTime = 6;
+            self.selectedItem = 1;
             self.controlRight = false;
             PvpDuel.Tick(self);
             PvpDuel.ApplyInputs(self);
             Check(self.controlRight && !self.controlUseItem, "failed to resist knockback between blocks");
-            self.velocity.X = self.itemAnimation = 0;
+            self.velocity.X = self.itemTime = 0;
+            self.itemAnimation = 4;
             PvpDuel.Tick(self);
             Check(PvpDuel.ExternalAction && ItemUseCoordinator.LastRequest.TargetWx == wallX
                 && ItemUseCoordinator.LastRequest.TargetWy == floor - 2, "lost the previous cover column");
             PvpDuel.Stop();
+            self.selectedItem = self.itemAnimation = 0;
             Game.tile[wallX, floor - 1] = default;
             incoming.active = false;
             self.inventory[2] = new Terraria.Item { type = 4, stack = 1, pick = 50 };
