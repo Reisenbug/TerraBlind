@@ -206,6 +206,7 @@ public static partial class PvpDuel
         coverLease = 0; activeCover = offeredCover = queuedCover = null;
         if (Active)
         {
+            history.EndRound();
             Movement.Release(Main.LocalPlayer); ClearControls(Main.LocalPlayer);
             Outcome = outcome;
             Event("stopped", outcome);
@@ -501,6 +502,7 @@ public static partial class PvpDuel
         }
         if (waitingForRespawn)
         {
+            history.Reset();
             waitingForRespawn = false; Outcome = "running";
             Event("respawn", Outcome);
             Movement = NewMovement(); choiceAge = 999;
@@ -667,6 +669,7 @@ public static partial class PvpDuel
             var scene = new JsonObject
             {
                 ["strategy"] = strategy, ["movement_options"] = criteria, ["weapon_modes"] = modes, ["current_mode"] = mode,
+                ["range_trades"] = history.RangeReport(),
                 ["directive"] = Directive.ToJson(), ["session"] = Session,
                 ["candidate_rotation"] = sequence,
                 ["perception"] = Perception(self, target, false, requestSnapshot), ["captured_tick"] = Main.GameUpdateCount,

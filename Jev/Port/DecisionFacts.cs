@@ -90,8 +90,8 @@ public static class DecisionFacts
         (CombatEntity Entity, int Health)[] contactThreats, bool pvp = false, Vector2[] trajectory = null)
     {
         if (option.Intent.Direction == DodgeDirection.Stay)
-            return (pvp ? "Hold position if it offers a useful firing angle or melee reach; otherwise reposition."
-                : DirectionDescription(DodgeDirection.Stay)) + " " + DescribeContact(snapshot, Vector2.Zero, contactThreats, trajectory);
+            return (pvp ? $"Hold position. {OpponentDistance(snapshot, snapshot.Player.Center)}"
+                : DirectionDescription(DodgeDirection.Stay)) + " " + DescribeContact(snapshot, Vector2.Zero, contactThreats, trajectory, pvp);
         bool pillion = snapshot.MountType == MountID.QueenSlime;
         return RouteDescription(option.Intent.Direction, snapshot, option.Intent.HorizontalSize,
             option.Intent.VerticalSize == Magnitude.Large, pvp, contactThreats, trajectory, option.Intent.Dash) + " " + ActionDescription(option,
@@ -119,6 +119,14 @@ public static class DecisionFacts
             $"Move {vertical} and {horizontal}.";
     }
 
+    private static string OpponentDistance(CombatSnapshot snapshot, Vector2 playerAfter)
+    {
+        var opponent = snapshot.Boss;
+        float current = Vector2.Distance(opponent.Center, snapshot.Player.Center) / 16f;
+        float after = Vector2.Distance(opponent.Center + opponent.Velocity * DodgeForecastTicks, playerAfter) / 16f;
+        return $"Opponent distance in {DodgeForecastTicks} ticks if their velocity holds: {current:0.#} -> ~{after:0.#} tiles.";
+    }
+
     private static string RouteDescription(DodgeDirection direction, CombatSnapshot snapshot,
         Magnitude horizontalSize, bool burst, bool pvp, (CombatEntity Entity, int Health)[] contactThreats, Vector2[] trajectory, bool dash)
     {
@@ -141,13 +149,12 @@ public static class DecisionFacts
             vertical = displacement.Y / 16f;
         }
         Vector2 playerAfter = snapshot.Player.Center + displacement;
-        string bossClearance = string.Join("; ", snapshot.Bosses.Concat(snapshot.Parts)
+        string bossClearance = pvp ? "" : string.Join("; ", snapshot.Bosses.Concat(snapshot.Parts)
             .Where(boss => Vector2.Distance(boss.Center, snapshot.Player.Center) < 70f * 16f)
             .Select(boss =>
             {
                 float current = Vector2.Distance(boss.Center, snapshot.Player.Center);
                 float after = Vector2.Distance(boss.Center + boss.Velocity * DodgeForecastTicks, playerAfter);
-                if (pvp) return $"{boss.Name}: approximate distance {current:0} -> {after:0} pixels; an estimate, not a guaranteed position";
                 return $"{boss.Name}: {(after - current > 5f * 16f ? "opens space" :
                     after - current < -5f * 16f ? "closes space" : "little separation change")}";
             }));
@@ -155,14 +162,14 @@ public static class DecisionFacts
             $"{horizontal:0.#} cells right, {vertical:0.#} cells down. " +
             (dash ? "Accessory dash, estimated speed and timing. " : burst ? "Mount for faster vertical travel while holding W or S. " :
                 y == 0 ? "Ordinary horizontal travel. " : "Ordinary vertical travel. ") +
-            $"{(pvp ? "Opponent distance" : "Boss clearance trend if current motion continues")}: {(bossClearance.Length == 0 ? "no nearby boss" : bossClearance)}. " +
-            DescribeContact(snapshot, displacement, contactThreats, trajectory) + " " +
+            (pvp ? OpponentDistance(snapshot, playerAfter) : $"Boss clearance trend if current motion continues: {(bossClearance.Length == 0 ? "no nearby boss" : bossClearance)}.") + " " +
+            DescribeContact(snapshot, displacement, contactThreats, trajectory, pvp) + " " +
             $"Room to obstacle: horizontal {(x == 0 ? 0f : horizontalRoom):0}, " +
             $"vertical {(y == 0 ? 0f : verticalRoom):0} cells.";
     }
 
     private static string DescribeContact(CombatSnapshot snapshot, Vector2 displacement,
-        (CombatEntity Entity, int Health)[] contactThreats, Vector2[] trajectory)
+        (CombatEntity Entity, int Health)[] contactThreats, Vector2[] trajectory, bool pvp)
     {
         var projectedPlayer = snapshot.Player with { Velocity = displacement / DodgeForecastTicks };
         int earliest = DodgeForecastTicks + 1;
@@ -176,7 +183,8 @@ public static class DecisionFacts
             first = $"{kind} in {ticks} ticks (~{entity.Damage} damage before immunity)";
         }
         foreach (var entity in snapshot.Projectiles) Check(entity, "projectile");
-        foreach (var entity in snapshot.Bosses) Check(entity, "enemy body");
+        if (!pvp)
+            foreach (var entity in snapshot.Bosses) Check(entity, "enemy body");
         foreach (var entity in snapshot.Parts) Check(entity, "enemy body");
         if (contactThreats != null)
             foreach (var (entity, _) in contactThreats) Check(entity, entity.Name + " contact");
