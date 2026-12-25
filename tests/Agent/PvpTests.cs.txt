@@ -677,7 +677,7 @@ static class PvpTests
                     ? new PvpTactics.Decision("m0", "", "body", false, Cover: true) : new("m0", "ranged"));
             }), "cover fight failed to start");
             PvpDuel.Tick(self);
-            Check(last["cover_option"] == null, "terrain mutations offered without the player's permission");
+            Check(last["cover_option"] == null && last["placement_options"] == null, "terrain mutations offered without the player's permission");
             PvpDuel.UpdateDirective(new JsonObject { ["session"] = PvpDuel.Session,
                 ["constraints"] = new JsonObject { ["allow_placing"] = true } }, fromPlayer: true);
             PvpDuel.Tick(self);
@@ -696,6 +696,26 @@ static class PvpTests
             Check(last["weapon_modes"]["ranged"]["aims"]["velocity"]["through_tiles"].GetValue<bool>(),
                 "through-wall capability not exposed to Jev");
             Console.WriteLine("PASS: PvP guarded placement preserves attack animation and uses a through-wall weapon from cover");
+            PvpDuel.Stop();
+            Check(PvpDuel.Start(1, 30, 0, 120, "", out _, (scene, _) =>
+            {
+                last = scene;
+                var choice = scene["placement_options"]?.AsObject().FirstOrDefault(p => p.Value["move"].ToString() == "m2").Key;
+                return Task.FromResult(new PvpTactics.Decision("m2", "", Fire: false) { Placement = choice });
+            }), "mobile placement duel failed to start");
+            PvpDuel.UpdateDirective(new JsonObject { ["session"] = PvpDuel.Session,
+                ["constraints"] = new JsonObject { ["allow_placing"] = true } }, fromPlayer: true);
+            PvpDuel.Tick(self);
+            Check(last["placement_options"] != null, "missing move-and-place options");
+            self.inventory[1].stack = 0;
+            PvpDuel.Tick(self);
+            Check(!PvpDuel.ExternalAction, "placement used a depleted stack");
+            self.inventory[1].stack = 10;
+            PvpDuel.Tick(self); PvpDuel.Tick(self);
+            PvpDuel.ApplyPlacementMovement(self);
+            Check(PvpDuel.ExternalAction && self.controlJump && self.controlRight && ItemUseCoordinator.LastRequest.Slot == 1,
+                "placement suppressed the chosen jump or movement");
+            Console.WriteLine("PASS: PvP placement rechecks inventory and preserves simultaneous movement");
             PvpDuel.Stop();
             self.inventory[2] = new Terraria.Item { type = 4, stack = 1, pick = 50 };
             Game.tile[16, row] = default;
