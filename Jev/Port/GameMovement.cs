@@ -859,7 +859,8 @@ public sealed class GameMovement : IMovementDriver
         target = default;
         float range = HookRange(player);
         if (range <= 0f) return false;
-        foreach (float tilt in nearHorizontal ? new[] { 0f, -0.35f, 0.35f } : new[] { 0f })
+        float groundTilt = player.height * .5f / Math.Max(96f, range * .5f);
+        foreach (float tilt in nearHorizontal ? new[] { 0f, -0.35f, 0.35f, groundTilt } : new[] { 0f })
         {
             Vector2 step = Vector2.Normalize(new Vector2(horizontal, nearHorizontal ? tilt : vertical)) * 4f;
             Vector2 point = player.Center;

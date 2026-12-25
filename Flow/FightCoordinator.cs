@@ -577,7 +577,7 @@ namespace TerraBlind
             if (evading != _evading)
                 DiagLog.Write($"[agent_evade] active={evading} tick={Main.GameUpdateCount} x={p.position.X} y={p.position.Y} hp={p.statLife}");
             _evading = evading;
-            if (bossOwnsUse)
+            if (bossOwnsUse || PvpDuel.Active && !PvpDuel.ExternalAction)
             {
                 _animationSlot = -1;
                 _animationTarget = null;

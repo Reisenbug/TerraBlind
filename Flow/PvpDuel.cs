@@ -222,6 +222,63 @@ public static partial class PvpDuel
     static float MeleeReach(Player self, Player target, Item item)
         => Math.Max(32, Math.Max(item.width, item.height) * item.scale + self.width / 2f) + target.width / 2f;
 
+    internal static bool InSwing(Player self, Player target, Item item, int lead = 0)
+    {
+        Vector2 delta = target.Center - self.Center + (target.velocity - self.velocity) * lead;
+        if (item.useStyle != 1) return delta.Length() <= MeleeReach(self, target, item);
+        var frame = self.GetItemDrawFrame(item.type);
+        float scale = self.GetAdjustedItemScale(item);
+        float width = frame.Width * scale, height = frame.Height * scale;
+        float x = Math.Abs(delta.X) - target.width * .5f;
+        float y = delta.Y * self.gravDir;
+        // The overhead part of a swing reaches higher but not as far forward as the follow-through.
+        return (x <= width * .8f + self.width * .5f && y >= -height * 1.4f - target.height * .5f && y <= target.height * .5f)
+            || (x <= width + self.width * .5f && y >= -height * .5f - target.height * .5f && y <= height * .5f + target.height * .5f);
+    }
+
+    static bool CanSwing(Player self, Player target, Item item) =>
+        (InSwing(self, target, item) || InSwing(self, target, item, 2)) && Clear(self.Center, target.Center);
+
+    static bool FreeDuel => string.IsNullOrWhiteSpace(strategy) && Directive.Revision == 0;
+
+    static void ReactToContact(Player self, Player target, Dictionary<string, int> weapons)
+    {
+        if (!FreeDuel || !fireIntent || queuedCover != null || BotState.Skills.WeaponPending ||
+            self.controlHook || self.itemAnimation > 0 || self.itemTime > 0 ||
+            !weapons.TryGetValue(mode, out int slot) || self.inventory[slot].type != plannedType ||
+            self.inventory[slot].prefix != plannedPrefix) return;
+
+        string next = mode;
+        if (ContactMode(mode))
+        {
+            if (CanSwing(self, target, self.inventory[slot]) || !weapons.ContainsKey("ranged")) return;
+            next = "ranged";
+        }
+        else
+        {
+            float best = Pressure(self.inventory[slot]);
+            foreach (var pair in weapons)
+            {
+                var blade = self.inventory[pair.Value];
+                if (!ContactMode(pair.Key) || blade.useStyle != 1 || !CanSwing(self, target, blade)) continue;
+                float pressure = Pressure(blade);
+                if (pressure <= best) continue;
+                next = pair.Key;
+                best = pressure;
+            }
+        }
+        if (next == mode) return;
+        var item = self.inventory[weapons[next]];
+        mode = next;
+        plannedType = item.type;
+        plannedPrefix = item.prefix;
+        aimKind = ContactMode(mode) ? "body" : "coverage";
+        DiagLog.Write($"[pvp] contact_swap={mode} delta={target.Center - self.Center} item={item.type}");
+
+        float Pressure(Item weapon) => self.GetWeaponDamage(weapon) /
+            (float)Math.Max(1, weapon.useTime + weapon.reuseDelay);
+    }
+
     readonly record struct ShotWeapon(int Projectile, PvpTactics.ShotFlight Flight, int Width, int Height, bool ThroughTiles, int Ammo);
 
     static ShotWeapon? ReadShot(Player self, Item item)
@@ -383,7 +440,7 @@ public static partial class PvpDuel
         bool clear;
         if (ContactMode(mode))
         {
-            clear = Vector2.Distance(self.Center, target.Center) <= MeleeReach(self, target, item) && Clear(self.Center, target.Center);
+            clear = CanSwing(self, target, item);
         }
         else
         {
@@ -575,8 +632,8 @@ public static partial class PvpDuel
                 var aimChoices = new JsonObject();
                 bool contact = ContactMode(pair.Key);
                 if (contact)
-                    aimChoices["body"] = new JsonObject { ["clear"] = Vector2.Distance(self.Center, target.Center) <= MeleeReach(self, target, item) && Clear(self.Center, target.Center),
-                        ["flight_frames"] = 0, ["assumption"] = "Current contact reach only; pursuing does not require selecting this weapon." };
+                    aimChoices["body"] = new JsonObject { ["clear"] = CanSwing(self, target, item),
+                        ["flight_frames"] = 0, ["assumption"] = "Approximate swing envelope now or within two ticks. Overhead swings reach higher than downward swings." };
                 else
                 {
                     var aimKinds = new List<string> { "body", "velocity" };
@@ -616,6 +673,8 @@ public static partial class PvpDuel
                 ["movement_state"] = movementState,
                 ["dx"] = target.Center.X - self.Center.X, ["dy"] = target.Center.Y - self.Center.Y,
                 ["target_vx"] = target.velocity.X, ["target_vy"] = target.velocity.Y,
+                ["target_weapon"] = target.HeldItem.Name, ["target_animation"] = target.itemAnimation,
+                ["target_grappled"] = target.grapCount > 0, ["self_grappled"] = self.grapCount > 0,
                 ["self_hp"] = self.statLife, ["target_hp"] = target.statLife,
                 ["hp_change"] = self.statLife - lastHp, ["target_hp_change"] = target.statLife - lastTargetHp,
                 ["previous_move"] = intent.ToString(), ["movement_result"] = movementReason,
@@ -660,7 +719,7 @@ public static partial class PvpDuel
         if (appliedSnapshot != null)
         {
             var result = Movement.Apply(self, intent, appliedSnapshot with
-            { CanDoubleJump = self.AnyExtraJumpUsable(), CanFly = self.wingTime > 0 });
+            { CanDoubleJump = self.AnyExtraJumpUsable(), CanFly = self.wingTime > 0 }, recoverAttachment: true);
             if (result.Reason != movementReason)
             {
                 movementReason = result.Reason;
@@ -672,6 +731,21 @@ public static partial class PvpDuel
         var weapons = Weapons(self);
         if (weapons.Count == 0) { self.controlUseItem = false; lastAimClear = false; return; }
         if (!weapons.ContainsKey(mode)) foreach (string available in weapons.Keys) { mode = available; break; }
+        ReactToContact(self, Main.player[Target], weapons);
+        if (FreeDuel && fireIntent && ContactMode(mode) && !self.controlHook && self.grapCount == 0
+            && !BotState.Skills.WeaponPending && queuedCover == null)
+        {
+            var target = Main.player[Target];
+            var blade = self.inventory[weapons[mode]];
+            if (blade.useStyle == 1 && CanSwing(self, target, blade))
+            {
+                float dx = target.Center.X - self.Center.X + (target.velocity.X - self.velocity.X) * 4;
+                self.controlLeft = dx < -self.width * .5f;
+                self.controlRight = dx > self.width * .5f;
+                if (target.Center.Y <= self.Center.Y)
+                    self.controlUp = self.controlJump = self.controlDown = false;
+            }
+        }
         int slot = weapons[mode];
         if (self.selectedItem != slot && self.itemAnimation == 0 && self.itemTime == 0)
         {

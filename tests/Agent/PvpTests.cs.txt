@@ -12,6 +12,14 @@ using Game = Terraria.Main;
 
 static class PvpTests
 {
+    public static Microsoft.Xna.Framework.Rectangle GetItemDrawFrame(this Terraria.Player player, int type)
+    {
+        var item = player.inventory.First(i => i.type == type);
+        return new(0, 0, item.width, item.height);
+    }
+
+    public static float GetAdjustedItemScale(this Terraria.Player player, Terraria.Item item) => item.scale;
+
     static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }
 
     public static async Task Run()
@@ -169,6 +177,33 @@ static class PvpTests
             for (int tick = 0; tick < 25; tick++) PvpDuel.Tick(self);
             Check(observed["weapon_modes"]["melee"]["can_attack_now"].GetValue<bool>(), "in-range melee was not offered as attackable");
             PvpDuel.Stop(); self.ExtraJump = false;
+            other.position = self.position + new Vector2(400, 0);
+            self.inventory[0].useTime = 20;
+            self.inventory[1].useTime = 15;
+            self.inventory[1].damage = 27;
+            self.inventory[1].width = self.inventory[1].height = 70;
+            self.selectedItem = 0;
+            Check(PvpDuel.Start(1, 30, 0, 120, "", out _, (_, _) =>
+                Task.FromResult(new PvpTactics.Decision("m1", "ranged"))), "free duel failed to start");
+            PvpDuel.Tick(self);
+            self.grapCount = 1;
+            self.controlJump = self.releaseJump = false;
+            PvpDuel.Tick(self);
+            Check(self.controlJump && self.releaseJump, "late grapple blocked a new movement intent");
+            self.grapCount = 0;
+            other.position = self.position + new Vector2(74, -83);
+            self.velocity = new Microsoft.Xna.Framework.Vector2(7, 0);
+            self.itemAnimation = 1;
+            PvpDuel.Tick(self);
+            Check(self.selectedItem == 0, "contact cancelled an active weapon animation");
+            self.itemAnimation = 0;
+            PvpDuel.Tick(self);
+            Check(self.selectedItem == 1 && self.controlUseItem && !self.controlJump, "missed upward swing on approach");
+            self.velocity = Microsoft.Xna.Framework.Vector2.Zero;
+            other.position = self.position + new Vector2(20, 83);
+            PvpDuel.Tick(self);
+            Check(self.selectedItem == 0 && self.controlUseItem, "invented downward contact outside swing");
+            PvpDuel.Stop();
             other.position = self.position + new Vector2(400, 0);
             Check(Start((state, _) => { observed = state; return Task.FromResult(new PvpTactics.Decision("m1",
                 state["weapon_modes"]["melee"]["can_attack_now"].GetValue<bool>() ? "melee" : "ranged")); }), "adaptive weapon duel failed");
