@@ -144,6 +144,13 @@ public static class DecisionFacts
         return new(horizontal * 16f, vertical * 16f);
     }
 
+    internal static Vector2 EstimatedStep(CombatSnapshot snapshot, DodgeOption option)
+    {
+        var intent = option.Intent;
+        return option.HookTarget is Vector2 anchor ? anchor - snapshot.Player.Center
+            : Travel(intent.Direction, snapshot, intent.HorizontalSize, intent.VerticalSize == Magnitude.Large, out _, out _);
+    }
+
     internal static IReadOnlyList<DodgeOption> SpacingOptions(CombatSnapshot snapshot, float goalTiles)
     {
         var all = snapshot.AvailableActions;
@@ -155,9 +162,7 @@ public static class DecisionFacts
         var progress = new List<DodgeOption>();
         foreach (var option in all)
         {
-            var intent = option.Intent;
-            var step = option.HookTarget is Vector2 anchor ? anchor - snapshot.Player.Center
-                : Travel(intent.Direction, snapshot, intent.HorizontalSize, intent.VerticalSize == Magnitude.Large, out _, out _);
+            var step = EstimatedStep(snapshot, option);
             if (Math.Abs((offset - step).Length() - goalTiles * 16) >= gap) continue;
             if (!Threatened(snapshot.Player with { Velocity = step / DodgeForecastTicks })) progress.Add(option);
         }

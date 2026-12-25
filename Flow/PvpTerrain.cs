@@ -96,6 +96,26 @@ public static class PvpTerrain
 
     internal readonly record struct Screen(int X, int Y, bool SlopedPlatform);
 
+    internal static Vector2? NearestFiringAngle(Player self, Player target)
+    {
+        Vector2? best = null;
+        float nearest = float.PositiveInfinity;
+        var half = new Vector2(self.width * .5f, self.height * .5f);
+        for (int dx = -1; dx <= 1; dx++)
+        for (int dy = -1; dy <= 1; dy++)
+        {
+            if (dx == 0 && dy == 0) continue;
+            var point = target.Center + new Vector2(dx, dy) * (8 * 16);
+            float distance = Vector2.Distance(self.Center, point);
+            if (distance >= nearest || !WorldGen.InWorld((int)(point.X / 16), (int)(point.Y / 16), 2)
+                || Collision.SolidCollision(point - half, self.width, self.height)
+                || !DirectShotClear(point, target.Center)) continue;
+            best = point;
+            nearest = distance;
+        }
+        return best;
+    }
+
     internal static Screen? TargetScreen(Player self, Player target)
     {
         Vector2 delta = self.Center - target.Center;

@@ -769,6 +769,20 @@ public static partial class PvpDuel
             };
             var state = BotState;
             state.Techniques.Clear();
+            if (!modes.Any(m => m.Value["can_attack_now"].GetValue<bool>())
+                && (screen.HasValue || obstructedFrames > 0) && PvpTerrain.NearestFiringAngle(self, target) is Vector2 angle)
+            {
+                var offset = angle - self.Center;
+                var progress = new JsonObject();
+                foreach (var (id, option) in options)
+                {
+                    var step = Port.DecisionFacts.EstimatedStep(requestSnapshot, option);
+                    progress[id] = MathF.Round((offset.Length() - (offset - step).Length()) / 16, 1);
+                }
+                scene["firing_angle"] = new JsonObject { ["dx_tiles"] = offset.X / 16, ["dy_tiles"] = offset.Y / 16,
+                    ["blocked_frames"] = obstructedFrames, ["progress_tiles"] = progress,
+                    ["fact"] = "Nearest sampled clear line to the opponent. Path and footing not verified. Positive progress closes distance to that line." };
+            }
             string facts = "";
             var question = state.Skills.Options(self, null, state.Techniques, ref facts, opponent: target);
             if (facts.Length > 0) scene["skill_evidence"] = facts;
