@@ -14,6 +14,7 @@ public static class PvpTactics
     public sealed record Decision(string Move, string WeaponMode, string Aim = "velocity", bool Fire = true, bool Cover = false, string Technique = null)
     {
         internal bool Breach { get; init; }
+        internal string Placement { get; init; }
     }
     public readonly record struct ShotSolution(Vector2 Point, float FlightFrames)
     {
@@ -126,11 +127,16 @@ public static class PvpTactics
         var cover = scene["cover_option"] as JsonObject;
         if (cover != null) candidates.Add(new("", "", Fire: false, Cover: true));
         if (scene["breach_option"] != null) candidates.Add(new("", "", Fire: false) { Breach = true });
+        var placements = scene["placement_options"] as JsonObject;
+        if (placements != null)
+            foreach (var (id, placement) in placements)
+                candidates.Add(new(placement["move"].GetValue<string>(), "", Fire: false) { Placement = id });
         if (backend.UsesOpenAi && candidates.Count == 1) return candidates[0];
         var chosen = new List<Decision>();
         void Add(Decision decision) { if (decision != null && !chosen.Contains(decision) && chosen.Count < 64) chosen.Add(decision); }
         foreach (var terrain in candidates.Where(candidate => candidate.Cover || candidate.Breach)) Add(terrain);
         foreach (string move in criteria.Select(pair => pair.Key)) Add(candidates.First(candidate => candidate.Move == move));
+        foreach (var placement in candidates.Where(candidate => candidate.Placement != null)) Add(placement);
         foreach (string weapon in weapons.Select(pair => pair.Key)) Add(candidates.FirstOrDefault(candidate => candidate.WeaponMode == weapon));
         foreach (string aim in candidates.Select(candidate => candidate.Aim).Distinct()) Add(candidates.First(candidate => candidate.Aim == aim));
         Add(candidates.FirstOrDefault(candidate => !candidate.Fire));
@@ -143,6 +149,13 @@ public static class PvpTactics
             var plan = chosen[i]; string id = "p" + i;
             plans[id] = new JsonObject { ["move"] = plan.Move, ["weapon"] = plan.WeaponMode, ["aim"] = plan.Aim, ["fire"] = plan.Fire,
                 ["place_cover"] = plan.Cover, ["mine_block"] = plan.Breach };
+            if (plan.Placement != null)
+            {
+                plans[id]["placement"] = plan.Placement;
+                var tile = placements[plan.Placement];
+                planCriteria[id] = $"Use movement {plan.Move} while placing one {tile["material"]} ({tile["kind"]}) at relative tiles dx={tile["dx"]}, dy={tile["dy"]}. No attack during placement.";
+                continue;
+            }
             if (plan.Breach)
             {
                 planCriteria[id] = "Use the pick on the single obstructing tile in state.breach_option. This costs attack time and may expose both players.";
@@ -187,9 +200,9 @@ public static class PvpTactics
         string selected = result?["answers"]?["plan"]?["choice"]?.GetValue<string>();
         if (selected == null || !plans.ContainsKey(selected)) throw new InvalidOperationException("Jev 未返回有效联合方案。");
         var decision = chosen[int.Parse(selected.AsSpan(1))];
-        string action = decision.Breach ? "mine" : decision.Cover ? "place" : decision.Move;
+        string action = decision.Breach ? "mine" : decision.Cover ? "place" : decision.Placement ?? decision.Move;
         DiagLog.Write($"[pvp-plan] selected={selected} action={action} tick={scene["captured_tick"]} candidates={chosen.Count}/{candidates.Count} confidence={result?["answers"]?["plan"]?["confidence"]}");
-        if (decision.Cover || decision.Breach || technique == null) return decision;
+        if (decision.Cover || decision.Breach || decision.Placement != null || technique == null) return decision;
         var input = result?["answers"]?["technique"]?["choice"]?.GetValue<string>();
         return decision with { Technique = input != null && technique["criteria"]?[input] != null ? input : "hold" };
     }

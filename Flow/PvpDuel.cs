@@ -58,6 +58,7 @@ public static partial class PvpDuel
         public bool waitingForRespawn;
         public CoverCell? offeredCover;
         public CoverCell? offeredBreach;
+        public readonly Dictionary<string, CoverCell> placements = new();
         public CoverCell? queuedCover;
         public CoverCell? activeCover;
         public long coverLease;
@@ -110,7 +111,7 @@ public static partial class PvpDuel
     static ref ulong sequence => ref BotState.sequence;
     static ref float range => ref BotState.range;
     static ref bool waitingForRespawn => ref BotState.waitingForRespawn;
-    readonly record struct CoverCell(int X, int Y, int Slot, int Item, int Tile, bool Foundation = false, bool Mining = false, bool Finish = false);
+    readonly record struct CoverCell(int X, int Y, int Slot, int Item, int Tile, bool Foundation = false, bool Mining = false, bool Finish = false, string Move = null);
     static ref CoverCell? offeredCover => ref BotState.offeredCover;
     static ref CoverCell? queuedCover => ref BotState.queuedCover;
     static ref CoverCell? activeCover => ref BotState.activeCover;
@@ -409,6 +410,55 @@ public static partial class PvpDuel
         && AgentTools.ControlAllows(ControlBehavior.Placement, ControlChannels.ItemUse, delegated: true)
         && !AgentTools.Control.ForbiddenAt(ControlBehavior.Placement, x, y) && Reach.CanPlace(self, x, y);
 
+    static bool CanExtend(Player self, Player target, CoverCell cell)
+    {
+        var item = self.inventory[cell.Slot];
+        return !item.IsAir && item.type == cell.Item && item.createTile == cell.Tile
+            && CanPlaceCover(self, cell.X, cell.Y) && PvpTerrain.CanExtend(self, target, cell.X, cell.Y)
+            && ItemUseCoordinator.PlatformPlacementBlocker(item, cell.X, cell.Y) == null;
+    }
+
+    static void OfferPlacements(Player self, Player target, JsonObject scene)
+    {
+        var placements = BotState.placements;
+        placements.Clear();
+        if (BotState.Skills.WeaponPending || Main.mouseItem?.IsAir == false || ItemUseCoordinator.IsActive) return;
+        var choices = new JsonObject();
+        int cx = (int)(self.Center.X / 16), cy = (int)(self.Center.Y / 16);
+        int foot = (int)((self.Bottom.Y - 1) / 16);
+        var materials = new HashSet<bool>();
+        for (int slot = 0; slot < 10; slot++)
+        {
+            var item = self.inventory[slot];
+            int type = item.createTile;
+            if (item.IsAir || type < 0 || !Main.tileSolid[type] || TileID.Sets.Falling[type]) continue;
+            bool platform = Main.tileSolidTop[type];
+            if ((!platform && Main.tileFrameImportant[type]) || !materials.Add(platform)) continue;
+            foreach (var (move, option) in options)
+            {
+                if (option.HookTarget != null || option.Intent.Dash || option.Intent.Direction == Port.DodgeDirection.Stay) continue;
+                var step = Port.DecisionFacts.EstimatedStep(requestSnapshot, option);
+                int side = Math.Sign(step.X);
+                if (side == 0) side = Math.Sign(target.Center.X - self.Center.X);
+                int x = cx + 2 * side;
+                int first = platform ? foot + 1 : cy - 2;
+                int last = platform ? cy - 2 : foot + 1;
+                for (int y = first; y != last; y += platform ? -1 : 1)
+                {
+                    var cell = new CoverCell(x, y, slot, item.type, type, Move: move);
+                    if (!CanExtend(self, target, cell)) continue;
+                    string id = "place_" + placements.Count;
+                    placements[id] = cell;
+                    choices[id] = new JsonObject { ["move"] = move, ["material"] = item.Name,
+                        ["kind"] = platform ? "platform" : "solid", ["dx"] = x - cx, ["dy"] = y - cy,
+                        ["x"] = x, ["y"] = y, ["stock"] = item.stack };
+                    break;
+                }
+            }
+        }
+        if (placements.Count > 0) scene["placement_options"] = choices;
+    }
+
     static bool TryPlaceCover(Player self, Player target, CoverCell cell)
     {
         if (Movement.GrappleActive || self.grapCount > 0
@@ -455,6 +505,12 @@ public static partial class PvpDuel
     static bool TryTerrainAction(Player self, Player target, CoverCell cell)
     {
         if (BotState.Skills.WeaponPending || self.itemAnimation > 0 || self.itemTime > 0) return false;
+        if (cell.Move != null)
+        {
+            if (ItemUseCoordinator.IsActive || Main.mouseItem?.IsAir == false || !CanExtend(self, target, cell)) return false;
+            StartTerrainAction(cell, 12);
+            return true;
+        }
         if (!cell.Mining) return TryPlaceCover(self, target, cell);
         if (PvpTerrain.TargetScreen(self, target) is not { } screen || FindBreach(self, screen) != cell) return false;
         StartTerrainAction(cell, DigTable.CostFrames(cell.X, cell.Y) + 20);
@@ -469,7 +525,7 @@ public static partial class PvpDuel
         coverDeadline = Main.GameUpdateCount + (ulong)duration;
         ItemUseCoordinator.Start(new ItemUseRequest { TargetWx = cell.X, TargetWy = cell.Y, Slot = cell.Slot,
             DurationTicks = duration, Strict = cell.Mining });
-        DiagLog.Write($"[pvp-cover] session={Session} action={coverLease} state=started x={cell.X} y={cell.Y} tile={cell.Tile} mining={cell.Mining}");
+        DiagLog.Write($"[pvp-cover] session={Session} action={coverLease} state=started x={cell.X} y={cell.Y} tile={cell.Tile} mining={cell.Mining} move={cell.Move}");
     }
 
     static void CheckCover(Player self, Player target)
@@ -619,9 +675,19 @@ public static partial class PvpDuel
                 else
                 {
                     bool fresh = requestRevision == Directive.Revision;
-                    if (fresh && (result.Cover || result.Breach))
+                    if (fresh && (result.Cover || result.Breach || result.Placement != null))
                     {
-                        var cell = (result.Breach ? BotState.offeredBreach : offeredCover)
+                        CoverCell cell;
+                        if (result.Placement is string id)
+                        {
+                            if (!BotState.placements.TryGetValue(id, out cell) || cell.Move != result.Move)
+                                throw new InvalidOperationException("invalid_placement");
+                            intent = options[cell.Move].Intent;
+                            appliedSnapshot = requestSnapshot;
+                            fireIntent = false;
+                            choiceAge = 0;
+                        }
+                        else cell = (result.Breach ? BotState.offeredBreach : offeredCover)
                             ?? throw new InvalidOperationException("invalid_terrain_choice");
                         Decisions++;
                         if (TryTerrainAction(self, target, cell)) return;
@@ -818,6 +884,7 @@ public static partial class PvpDuel
                     ["item"] = self.inventory[cover.Slot].Name,
                     ["foundation"] = cover.Foundation, ["under_fire"] = Main.GameUpdateCount < history.PressureUntil,
                     ["fact"] = "Intersects the line between player centers. Actual shots can pass above or through. A three-tile retreat is open." };
+            OfferPlacements(self, target, scene);
             lastHp = self.statLife; lastTargetHp = target.statLife;
             lastPosition = requestSelf = self.Center; requestTarget = target.Center;
             requestRevision = Directive.Revision;
@@ -825,6 +892,15 @@ public static partial class PvpDuel
             if (DiagLog.Trace) DiagLog.Trc("[pvp] scene " + scene.ToJsonString());
             requestClock.Restart(); pending = choose(scene, lifetime.Token);
         }
+    }
+
+    internal static void ApplyPlacementMovement(Player self)
+    {
+        if (activeCover is not { Move: not null } || appliedSnapshot == null || coverRevision != Directive.Revision
+            || self.dead || Main.player[Target].dead || !AgentPermissions.Dodge) return;
+        Movement.PvpPursuit = false;
+        Movement.Apply(self, intent, appliedSnapshot with
+            { CanDoubleJump = self.AnyExtraJumpUsable(), CanFly = self.wingTime > 0 }, recoverAttachment: true);
     }
 
     public static void ApplyInputs(Player self)

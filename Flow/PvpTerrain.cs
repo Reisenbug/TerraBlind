@@ -210,6 +210,10 @@ public static class PvpTerrain
         return !cell.Intersects(self.Hitbox) && !cell.Intersects(target.Hitbox);
     }
 
+    internal static bool CanExtend(Player self, Player target, int x, int y) =>
+        OpenCell(self, target, x, y) && (Support(x - 1, y) || Support(x + 1, y)
+            || Support(x, y - 1) || Support(x, y + 1));
+
     internal static bool CanCoverCell(Player self, Player target, int x, int y, bool foundation = false, int baseTile = -1)
     {
         if (!OpenCell(self, target, x, y)) return false;

@@ -766,6 +766,7 @@ namespace TerraBlind
 			if (PvpDuel.Active)
 			{
 				if (!PvpDuel.ExternalAction) { PvpDuel.ApplyInputs(Player); return; }
+				PvpDuel.ApplyPlacementMovement(Player);
 			}
 			else
 			{
