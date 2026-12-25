@@ -1,7 +1,12 @@
 Roster: {
 	Head: 打开 Bot 面板并展开操作
 	Collapse: 收起操作
-	AddHelp: 新建或载入 Bot
+	AddHelp: 添加队友
+	Characters: 选择本地人物
+	NewCharacter: 新建人物
+	AsAI: 作为 AI
+	SaveProgress: 装备和进度将写回此人物存档。
+	JoinAsAI: 作为 AI 加入
 	Normal: 普通
 	Portable: 普通 Bot 可带到其他世界。
 	WorldOnly: 仅保存在本世界，重进后仍在。

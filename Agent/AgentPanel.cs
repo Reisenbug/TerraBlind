@@ -38,6 +38,7 @@ public sealed partial class AgentPanel : ModSystem
     static bool unread;
     static ulong refreshAt;
     static string notice = "";
+    bool inventoryWasOpen;
 
     UserInterface ui;
     PanelState state;
@@ -107,6 +108,7 @@ public sealed partial class AgentPanel : ModSystem
 
     public override void OnWorldUnload()
     {
+        inventoryWasOpen = false;
         blockedFrames = 0;
         reportedMovement = false;
         state?.CancelApiCheck();
@@ -126,7 +128,9 @@ public sealed partial class AgentPanel : ModSystem
             viewport = currentViewport;
             ui?.Recalculate();
         }
-        if (Multiplayer && state.Open && refreshAt != 0 && Main.GameUpdateCount >= refreshAt
+        if (Multiplayer && Main.playerInventory && !inventoryWasOpen) ScheduleRosterRefresh();
+        inventoryWasOpen = Main.playerInventory;
+        if (Multiplayer && (state.Open || Main.playerInventory) && refreshAt != 0 && Main.GameUpdateCount >= refreshAt
             && AgentNetwork.Request(-1, "list", fromPanel: true))
             refreshAt = 0;
         var mouse = (Main.mouseX, Main.mouseY, Main.mouseLeft);
@@ -212,12 +216,19 @@ public sealed partial class AgentPanel : ModSystem
             ScheduleRosterRefresh();
             return true;
         }
+        if (request.Length > 0 && (text == "目标 AI 不在线。" || text == "你没有绑定此 AI。"))
+        {
+            notice = T("Unavailable. Select an unbound character.", "角色已离线或被绑定，请重新选择。");
+            ScheduleRosterRefresh();
+            return true;
+        }
         if (!text.StartsWith("AI[", StringComparison.Ordinal)) return false;
         int end = text.IndexOf("] ", StringComparison.Ordinal);
         if (end < 3 || !int.TryParse(text.AsSpan(3, end - 3), out int id)) return false;
         string content = text[(end + 2)..];
         if (attention)
         {
+            notice = "";
             if (Multiplayer && (uint)id < Main.maxPlayers && Main.player[id] is { active: true } remote)
                 SpeechComplete(remote, content);
             else
@@ -284,6 +295,13 @@ public sealed partial class AgentPanel : ModSystem
             }
             if (found.Count == 0) return false;
         }
+        foreach (var old in bots)
+            if (!found.Any(bot => bot.Id == old.Id && bot.Name == old.Name && bot.Owner == old.Owner))
+            {
+                statuses.Remove(old.Id);
+                messages.RemoveAll(m => m.Bot == old.Id);
+                messageVersion++;
+            }
         bots.Clear(); bots.AddRange(found.OrderBy(bot => bot.Id));
         return true;
     }
@@ -1244,8 +1262,8 @@ public sealed partial class AgentPanel : ModSystem
                 int active = HostedBot.Players.Count(HostedBot.IsSwarm);
                 int height = swarm ? (active > 0 ? 96 : 60) : saved.Count == 0 ? 25 : Math.Min(saved.Count, 2) * 78 - 4;
                 int options = 64 + height;
-                Dialog(L("Roster.AddHelp"), options + 114);
-                Button(removalConfirm, swarm ? L("Roster.Create") + $" × {count}" : T("Create Bot", "新建 Bot"),
+                Dialog(swarm ? L("Roster.AddHelp") : L("Roster.Characters"), options + 114);
+                Button(removalConfirm, swarm ? L("Roster.Create") + $" × {count}" : L("Roster.NewCharacter"),
                     0, options + 54, 150, () => Join(null, swarm, swarm ? count : 1, stats, gear), ActiveSlot);
                 Button(removalConfirm, T("Back", "返回"), 158, options + 54, 150, CloseRemoval);
                 Button(removalConfirm, L("Roster.Normal"), 0, 25, 150, () => Page(false), swarm ? null : ActiveSlot);
@@ -1341,23 +1359,13 @@ public sealed partial class AgentPanel : ModSystem
             }
             Stat(66, TextureAssets.Heart, player.statLifeMax);
             Stat(126, TextureAssets.Mana, player.statManaMax);
-            Button(row, T("Load", "载入"), 187, 29, 58, () => Join(id), ActiveSlot);
-            var delete = new UIImageButton(Main.Assets.Request<Texture2D>("Images/UI/ButtonDelete", ReLogic.Content.AssetRequestMode.ImmediateLoad));
-            delete.SetVisibility(1f, .8f);
-            Place(delete, 251, 32, 22, 22);
-            delete.OnUpdate += item => { if (item.IsMouseHovering) Hint(T("Delete Bot", "删除 Bot")); };
-            delete.OnLeftClick += (_, _) =>
+            Button(row, L("Roster.AsAI"), 187, 29, 86, () =>
             {
-                Dialog(T($"Delete {player.name} and all gear?", $"删除 {player.name} 和全部装备？"));
-                Button(removalConfirm, T("Delete forever", "永久删除"), 0, 34, 150, () =>
-                {
-                    try { HostedWorldStore.DeleteCharacter(id); ShowCharacters(); }
-                    catch (Exception e) { CharacterError(e); }
-                }, new Color(110, 44, 52));
+                Dialog(L("Roster.SaveProgress"));
+                Button(removalConfirm, L("Roster.JoinAsAI"), 0, 34, 150, () => Join(id), ActiveSlot);
                 Button(removalConfirm, T("Cancel", "取消"), 158, 34, 150, ShowCharacters);
                 removalConfirm.Recalculate();
-            };
-            row.Append(delete);
+            }, ActiveSlot);
             return row;
         }
 

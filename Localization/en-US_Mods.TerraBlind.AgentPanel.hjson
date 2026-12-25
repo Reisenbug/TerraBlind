@@ -1,7 +1,12 @@
 Roster: {
 	Head: Open bot and show actions
 	Collapse: Hide actions
-	AddHelp: Create or load a bot
+	AddHelp: Add a teammate
+	Characters: Choose a local character
+	NewCharacter: New character
+	AsAI: As AI
+	SaveProgress: Progress saves to this character.
+	JoinAsAI: Join as AI
 	Normal: Normal
 	Portable: Normal bots can join other worlds.
 	WorldOnly: Saved with this world only.

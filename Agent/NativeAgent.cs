@@ -1990,7 +1990,7 @@ public partial class NativeAgent : ModSystem
 
     static void SubmitForActor(Player player, string text, bool replace)
     {
-        if (!AgentNetwork.CanAutomate) { AgentChat.Say("Use /ai <player> task <instruction> to contact the AI player.", bot: true); return; }
+        if (!AgentNetwork.CanAutomate) { AgentChat.Say(InstructionText("Open your inventory and select an AI teammate.", "打开背包，选择 AI 队友。"), bot: true); return; }
         if (!Config.I.AgentEnabled) { AgentChat.Say("The built-in agent is disabled.", bot: true); return; }
         var self = Current;
         if (self == null) return;
@@ -2048,13 +2048,14 @@ public partial class NativeAgent : ModSystem
             Progress("Combat instruction queued. Use /tb stop to stop.", "combat instruction queued");
             return;
         }
+        bool teammate = HostedBot.IsActor || AgentTools.BoundLeader != null;
         if (!replace && self.HasLiveInstruction
-            && (AgentTools.TaskPolicyKeepsAlive || HostedBot.IsActor && !text.TrimStart().StartsWith("/", StringComparison.Ordinal)))
+            && (AgentTools.TaskPolicyKeepsAlive || teammate && !text.TrimStart().StartsWith("/", StringComparison.Ordinal)))
         {
             self.QueuePlayerFollowup(text);
             return;
         }
-        if (!replace && HostedBot.IsActor && self._cancel is { IsCancellationRequested: false }
+        if (!replace && teammate && self._cancel is { IsCancellationRequested: false }
             && AgentTools.Actions.PrimaryHandle is string handle && self.hostedIntent != null)
         {
             self._pending = self._instructionHandoff = self.hostedIntent + "\nCurrent action handle: " + handle
