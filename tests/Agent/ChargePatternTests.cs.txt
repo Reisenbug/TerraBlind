@@ -42,12 +42,20 @@ Step(17);
 Check(pattern.InTicks == 22, "duplicate tick must not change the countdown");
 Check(pattern.VelocityAtLock(Vector2.Zero, -aim) == -aim * 2, "aim uses position at lock");
 
-for (int miss = 1; miss <= 2; miss++)
+foreach (int hold in new[] { 32, 7 })
 {
-    for (int i = 0; i < 32; i++) Step(17);
-    Step(71);
+    target++;
+    Cycle();
+    Cycle();
     Step(17);
-    Check(pattern.InTicks == (miss == 1 ? 23 : 0), $"confidence after {miss} missed launches");
+    Check(pattern.InTicks == 23, "windup learned before misses");
+    for (int miss = 1; miss <= 2; miss++)
+    {
+        for (int i = 1; i < hold; i++) Step(17);
+        Step(71);
+        Step(17);
+        Check(pattern.InTicks == (miss == 1 ? 23 : 0), $"confidence after {miss} missed launches (hold={hold})");
+    }
 }
 foreach (bool gap in new[] { false, true })
 {
