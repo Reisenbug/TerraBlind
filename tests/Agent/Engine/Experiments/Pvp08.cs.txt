@@ -43,6 +43,9 @@ public sealed class Trial : ModSystem
     static readonly bool ChatStart = Film != null && !Probe && !HookProbe && !Defend
         && Environment.GetEnvironmentVariable("PVP08_CHAT") == "1";
     bool awaitingDuel;
+    const BindingFlags PanelFields = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+    object panel, draft;
+    string challenge;
     internal static Player Human, Bot;
     internal static bool Recording;
     internal static bool Enabled => Root == Main.SavePath && Directory.Exists(Path.Combine(Root, "trial-only"));
@@ -91,7 +94,7 @@ public sealed class Trial : ModSystem
             if (!Probe && !waitingForRespawn && !Main.playerInventory && !Main.drawingPlayerChat)
             {
                 Main.spriteBatch.Begin();
-                Utils.DrawBorderString(Main.spriteBatch, ChatStart ? $"Round {round}     H   Record before chat" : $"Round {round}     H   Fight & record",
+                Utils.DrawBorderString(Main.spriteBatch, ChatStart ? $"Round {round}     H   Challenge Myon" : $"Round {round}     H   Fight & record",
                     new Vector2(Main.screenWidth / 2, 115), Color.White, 1.25f, .5f);
                 Main.spriteBatch.End();
             }
@@ -321,7 +324,15 @@ public sealed class Trial : ModSystem
                 startHeld = held;
                 if (!Probe && (!Main.hasFocus || Main.drawingPlayerChat || Main.playerInventory || !pressed)) return;
                 Human.hostile = true;
-                if (ChatStart) awaitingDuel = true;
+                if (ChatStart)
+                {
+                    awaitingDuel = true;
+                    challenge = round == 1 ? "Myon, duel me!" : "Duel me again, Myon!";
+                    panel = typeof(AgentPanel).GetField("state", PanelFields).GetValue(ModContent.GetInstance<AgentPanel>());
+                    if (!(bool)panel.GetType().GetProperty("Open", PanelFields).GetValue(panel))
+                        panel.GetType().GetMethod("Toggle", PanelFields).Invoke(panel, null);
+                    draft = panel.GetType().GetField("draft", PanelFields).GetValue(panel);
+                }
                 else if (HoldingCover) Bot.hostile = true;
                 else StartDuel();
                 Recording = true;
@@ -329,11 +340,25 @@ public sealed class Trial : ModSystem
             }
             Frame(Human, Bot);
             Frame(Bot, Human);
+            if (awaitingDuel && draft != null && elapsed >= 12)
+            {
+                int index = (elapsed - 12) / 4;
+                if (index < challenge.Length && elapsed % 4 == 0)
+                    draft.GetType().GetMethod("SetText", PanelFields | BindingFlags.DeclaredOnly)
+                        .Invoke(draft, new object[] { challenge[..(index + 1)] });
+                if (index == challenge.Length + 6)
+                {
+                    panel.GetType().GetMethod("Send", PanelFields).Invoke(panel, null);
+                    Console.WriteLine($"CHAT_SEND {Main.GameUpdateCount} round={round} {challenge}");
+                    draft = null;
+                }
+            }
             if (awaitingDuel && Bot.hostile)
                 AsBot(Bot, () =>
                 {
                     if (!PvpDuel.Active) return;
                     awaitingDuel = false;
+                    panel.GetType().GetMethod("Close", PanelFields).Invoke(panel, null);
                     AllowArenaTerrain();
                     Console.WriteLine($"CHAT_DUEL {Main.GameUpdateCount} round={round} session={PvpDuel.Session}");
                 });
