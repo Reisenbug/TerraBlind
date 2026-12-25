@@ -237,9 +237,10 @@ namespace TerraBlind
 						DiagLog.Write($"[boss_sequence] state={state.ExpectedState} eta=12 support={state.AttackSupport} {state.ExpectedAttack}");
 				}
 			}
-			if (boss.boss && boss.target == p.whoAmI)
+			if (boss.boss && (uint)boss.target < Main.maxPlayers &&
+				Main.player[boss.target] is { active: true, dead: false } chargeTarget)
 			{
-				state.Charges.Observe(boss.whoAmI, Main.GameUpdateCount, boss.ai[0], p.Center - boss.Center, boss.velocity);
+				state.Charges.Observe(boss.whoAmI, Main.GameUpdateCount, boss.ai[0], chargeTarget.Center - boss.Center, boss.velocity);
 				if (ChargeWindow(p) == 12)
 					DiagLog.Write($"[charge] target={boss.whoAmI} eta=12 speed={state.Charges.Speed:F1}");
 			}
