@@ -11,7 +11,10 @@ namespace TerraBlind;
 
 public static class PvpTactics
 {
-    public sealed record Decision(string Move, string WeaponMode, string Aim = "velocity", bool Fire = true, bool Cover = false, string Technique = null);
+    public sealed record Decision(string Move, string WeaponMode, string Aim = "velocity", bool Fire = true, bool Cover = false, string Technique = null)
+    {
+        internal bool Breach { get; init; }
+    }
     public readonly record struct ShotSolution(Vector2 Point, float FlightFrames)
     {
         public Vector2 Impact { get; init; }
@@ -121,12 +124,12 @@ public static class PvpTactics
             candidates.Add(new(move.Key, "", "body", false));
         }
         var cover = scene["cover_option"] as JsonObject;
-        if (cover != null && criteria.Count > 0)
-            candidates.Add(new(criteria.First().Key, "", "body", false, Cover: true));
+        if (cover != null) candidates.Add(new("", "", Fire: false, Cover: true));
+        if (scene["breach_option"] != null) candidates.Add(new("", "", Fire: false) { Breach = true });
         if (backend.UsesOpenAi && candidates.Count == 1) return candidates[0];
         var chosen = new List<Decision>();
         void Add(Decision decision) { if (decision != null && !chosen.Contains(decision) && chosen.Count < 64) chosen.Add(decision); }
-        Add(candidates.FirstOrDefault(candidate => candidate.Cover));
+        foreach (var action in candidates.Where(candidate => candidate.Cover || candidate.Breach)) Add(action);
         foreach (string move in criteria.Select(pair => pair.Key)) Add(candidates.First(candidate => candidate.Move == move));
         foreach (string weapon in weapons.Select(pair => pair.Key)) Add(candidates.FirstOrDefault(candidate => candidate.WeaponMode == weapon));
         foreach (string aim in candidates.Select(candidate => candidate.Aim).Distinct()) Add(candidates.First(candidate => candidate.Aim == aim));
@@ -139,11 +142,16 @@ public static class PvpTactics
         {
             var plan = chosen[i]; string id = "p" + i;
             plans[id] = new JsonObject { ["move"] = plan.Move, ["weapon"] = plan.WeaponMode, ["aim"] = plan.Aim, ["fire"] = plan.Fire,
-                ["place_cover"] = plan.Cover };
+                ["place_cover"] = plan.Cover, ["mine_block"] = plan.Breach };
+            if (plan.Breach)
+            {
+                planCriteria[id] = "Use the pick on the single obstructing tile in state.breach_option. This costs attack time and may expose both players.";
+                continue;
+            }
             if (plan.Cover)
             {
                 planCriteria[id] = cover["foundation"]?.GetValue<bool>() == true
-                    ? "Build a base and a block above it to interrupt incoming fire, then reposition."
+                    ? "Place two blocks at state.cover_option, base first. This may block your own shots or leave part of your body exposed."
                     : "Place the checked cover tile in state.cover_option, then resume combat.";
                 continue;
             }
@@ -174,9 +182,10 @@ public static class PvpTactics
         var result = JsonNode.Parse(normalized);
         string selected = result?["answers"]?["plan"]?["choice"]?.GetValue<string>();
         if (selected == null || !plans.ContainsKey(selected)) throw new InvalidOperationException("Jev 未返回有效联合方案。");
-        DiagLog.Write($"[pvp-plan] selected={selected} candidates={chosen.Count}/{candidates.Count} confidence={result?["answers"]?["plan"]?["confidence"]}");
         var decision = chosen[int.Parse(selected.AsSpan(1))];
-        if (technique == null) return decision;
+        string action = decision.Breach ? "mine" : decision.Cover ? "place" : decision.Move;
+        DiagLog.Write($"[pvp-plan] selected={selected} action={action} tick={scene["captured_tick"]} candidates={chosen.Count}/{candidates.Count} confidence={result?["answers"]?["plan"]?["confidence"]}");
+        if (decision.Cover || decision.Breach || technique == null) return decision;
         var input = result?["answers"]?["technique"]?["choice"]?.GetValue<string>();
         return decision with { Technique = input != null && technique["criteria"]?[input] != null ? input : "hold" };
     }

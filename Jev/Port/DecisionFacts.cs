@@ -144,25 +144,6 @@ public static class DecisionFacts
         return new(horizontal * 16f, vertical * 16f);
     }
 
-    internal static IReadOnlyList<DodgeOption> ApproachOptions(CombatSnapshot snapshot)
-    {
-        var offset = snapshot.Boss.Center - snapshot.Player.Center;
-        int side = Math.Sign(offset.X);
-        bool climb = offset.Y < 4 * 16 && Math.Abs(offset.X) > 6 * 16;
-        var forward = new List<DodgeOption>();
-        var elevated = new List<DodgeOption>();
-        foreach (var option in snapshot.AvailableActions)
-        {
-            var (x, y) = Components(option.Intent.Direction);
-            if (x != side || y > 0) continue;
-            forward.Add(option);
-            if (climb && y < 0 || !climb && y == 0) elevated.Add(option);
-        }
-        if (elevated.Count > 0) return elevated;
-        if (forward.Count > 0) return forward;
-        return snapshot.AvailableActions;
-    }
-
     internal static IReadOnlyList<DodgeOption> SpacingOptions(CombatSnapshot snapshot, float goalTiles)
     {
         var all = snapshot.AvailableActions;

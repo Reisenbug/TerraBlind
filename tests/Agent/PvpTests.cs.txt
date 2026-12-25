@@ -109,6 +109,19 @@ static class PvpTests
         Check(selected.Move == "retreat" && selected.WeaponMode == "ranged" && handler.Request["state"]["strategy"].ToString() == "保持距离", "strategy or weapon judgment missing");
         Check(handler.Request["state"]["plans"].AsObject().All(pair => pair.Value["move"].ToString() is "hold" or "retreat"),
             "blocked choices were offered to Jev");
+        scene["cover_option"] = new JsonObject();
+        scene["breach_option"] = new JsonObject();
+        var retreat = await PvpTactics.Choose(http, "fake-key", scene, default);
+        var plans = handler.Request["state"]["plans"].AsObject();
+        Check(retreat.Move == "retreat" && !retreat.Cover && !retreat.Breach
+            && plans.Any(p => p.Value["place_cover"].GetValue<bool>())
+            && plans.Any(p => p.Value["mine_block"].GetValue<bool>()), "terrain actions displaced ordinary combat");
+        scene.Remove("cover_option");
+        handler.Choice = handler.Mode = "";
+        var breach = await PvpTactics.Choose(http, "fake-key", scene, default);
+        Check(breach.Breach && !breach.Fire && !breach.Cover, "mining plan decoded as attack or placement");
+        scene.Remove("breach_option");
+        handler.Choice = "retreat"; handler.Mode = "ranged";
         scene["technique_question"] = new JsonObject { ["type"] = "choice", ["criteria"] = new JsonObject
             { ["move0"] = "learned input", ["hold"] = "no input" } };
         handler.Technique = "move0";
@@ -402,18 +415,11 @@ static class PvpTests
             Check(PvpTerrain.TargetScreen(self, target) == null, "a platform alone was treated as a wall");
             Game.tile[24, y] = new Terraria.Tile { HasUnactuatedTile = true, TileType = 1 };
             Check(PvpTerrain.TargetScreen(self, target) is { X: 24, SlopedPlatform: true }, "missed sloped firing slit");
-            var snap = new GameSensor().CapturePlayer(self, target, 1, DodgeIntent.Idle, 0);
-            Check(DecisionFacts.ApproachOptions(snap).Single().Intent.Direction == DodgeDirection.UpRight,
-                "screened target did not cause a high approach");
-            self.position.Y -= 96;
-            var high = new GameSensor().CapturePlayer(self, target, 1, DodgeIntent.Idle, 0);
-            Check(DecisionFacts.ApproachOptions(high).Any(o => o.Intent.Direction == DodgeDirection.Right),
-                "kept climbing above a screened target");
             var rules = new PvpDirective("");
             Check(!rules.AllowsTerrain(false, 24, y), "mining enabled by default");
             rules.Update(new JsonObject { ["constraints"] = new JsonObject { ["allow_mining"] = true } }, true);
             Check(!rules.HasInstructions && rules.AllowsTerrain(false, 24, y), "terrain grant disabled free movement");
-            Console.WriteLine("PASS: PvP firing slit detection, uphill approach and terrain permissions");
+            Console.WriteLine("PASS: PvP firing slit detection and terrain permissions");
         }
         finally
         {
@@ -673,13 +679,42 @@ static class PvpTests
             Check(last["weapon_modes"]["ranged"]["aims"]["velocity"]["through_tiles"].GetValue<bool>(),
                 "through-wall capability not exposed to Jev");
             Console.WriteLine("PASS: PvP guarded placement preserves attack animation and uses a through-wall weapon from cover");
+            PvpDuel.Stop();
+            self.inventory[2] = new Terraria.Item { type = 4, stack = 1, pick = 50 };
+            Game.tile[16, row] = default;
+            Game.tile[18, row] = new Terraria.Tile { HasUnactuatedTile = true, TileType = 1 };
+            bool mine = false;
+            Check(PvpDuel.Start(1, 30, 0, 120, "", out _, (scene, _) =>
+            {
+                last = scene;
+                return Task.FromResult(mine && scene["breach_option"] != null
+                    ? new PvpTactics.Decision("", "", Fire: false) { Breach = true } : new("m0", "", Fire: false));
+            }), "terrain decision duel failed to start");
+            PvpDuel.Tick(self);
+            Check(last["breach_option"] == null, "unpermitted breach offered");
+            PvpDuel.UpdateDirective(new JsonObject { ["session"] = PvpDuel.Session,
+                ["constraints"] = new JsonObject { ["allow_mining"] = true } }, fromPlayer: true);
+            for (int tick = 0; tick < 35; tick++) PvpDuel.Tick(self);
+            Check(last["breach_option"]?["x"]?.GetValue<int>() == 18 && !PvpDuel.ExternalAction
+                && last["movement_options"].AsObject().Count == 3, "declining a breach lost movement choices or forced mining");
+            mine = true;
+            PvpDuel.Tick(self);
+            target.position.X = 160;
+            PvpDuel.Tick(self);
+            Check(!PvpDuel.ExternalAction && last["breach_option"] == null, "mined a stale obstacle after target crossed over");
+            target.position.X = 360;
+            PvpDuel.Tick(self); PvpDuel.Tick(self);
+            Check(PvpDuel.ExternalAction && ItemUseCoordinator.LastRequest.TargetWx == 18
+                && ItemUseCoordinator.LastRequest.Strict, "explicit breach did not start the checked pick action");
+            Console.WriteLine("PASS: PvP terrain choices preserve movement, reject stale walls and require an explicit mining decision");
         }
         finally
         {
             PvpDuel.Stop();
             Terraria.Collision.SolidTest = solid;
             Game.netMode = Terraria.ID.NetmodeID.SinglePlayer; Config.I.AiClient = false;
-            Game.tile[16, row] = Game.tile[16, row - 1] = default;
+            self.inventory[2] = new Terraria.Item();
+            Game.tile[18, row] = Game.tile[16, row] = Game.tile[16, row - 1] = default;
             for (int x = 4; x < 26; x++) Game.tile[x, floor] = default;
             Terraria.ID.ContentSamples.ProjectilesByType.Remove(Terraria.ID.ProjectileID.DeathSickle);
             Terraria.ID.ContentSamples.ProjectilesByType.Remove(Terraria.ID.ProjectileID.Bullet);

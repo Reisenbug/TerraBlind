@@ -57,6 +57,7 @@ public static partial class PvpDuel
         public float range;
         public bool waitingForRespawn;
         public CoverCell? offeredCover;
+        public CoverCell? offeredBreach;
         public CoverCell? queuedCover;
         public CoverCell? activeCover;
         public long coverLease;
@@ -206,7 +207,7 @@ public static partial class PvpDuel
         BotState.LastInput = null;
         BotState.LastProjectile = null;
         if (coverLease != 0) ItemUseCoordinator.Stop();
-        coverLease = 0; activeCover = offeredCover = queuedCover = null;
+        coverLease = 0; activeCover = offeredCover = BotState.offeredBreach = queuedCover = null;
         if (Active)
         {
             history.EndRound();
@@ -433,25 +434,31 @@ public static partial class PvpDuel
             && Reach.CanMine(self, cell.X, cell.Y, item) && LavaSafety.CanMine(cell.X, cell.Y);
     }
 
-    static bool TryBreach(Player self, PvpTerrain.Screen screen)
+    static CoverCell? FindBreach(Player self, PvpTerrain.Screen screen)
     {
-        if (Main.GameUpdateCount < BotState.breachRetryTick || self.itemTime > 0 || self.itemAnimation > 0
-            || ItemUseCoordinator.IsActive || Main.mouseItem?.IsAir == false || self.grapCount > 0
-            || Movement.GrappleActive || screen.Y * 16 >= self.Bottom.Y) return false;
+        if (Main.GameUpdateCount < BotState.breachRetryTick || ItemUseCoordinator.IsActive
+            || Main.mouseItem?.IsAir == false || self.grapCount > 0
+            || Movement.GrappleActive || screen.Y * 16 >= self.Bottom.Y) return null;
         var tile = Main.tile[screen.X, screen.Y];
-        if (Main.tileFrameImportant[tile.TileType] || TileID.Sets.Falling[tile.TileType]) return false;
+        if (Main.tileFrameImportant[tile.TileType] || TileID.Sets.Falling[tile.TileType]
+            || DigTable.CostFrames(screen.X, screen.Y) > 60) return null;
         for (int slot = 0; slot < 10; slot++)
         {
             var pick = self.inventory[slot];
             if (pick.IsAir || pick.pick <= 0) continue;
             var cell = new CoverCell(screen.X, screen.Y, slot, pick.type, tile.TileType, Mining: true);
-            if (!CanBreach(self, cell)) return false;
-            int cost = DigTable.CostFrames(screen.X, screen.Y);
-            if (cost > 60) return false;
-            StartTerrainAction(cell, cost + 20);
-            return true;
+            if (CanBreach(self, cell)) return cell;
         }
-        return false;
+        return null;
+    }
+
+    static bool TryTerrainAction(Player self, Player target, CoverCell cell)
+    {
+        if (BotState.Skills.WeaponPending || self.itemAnimation > 0 || self.itemTime > 0) return false;
+        if (!cell.Mining) return TryPlaceCover(self, target, cell);
+        if (PvpTerrain.TargetScreen(self, target) is not { } screen || FindBreach(self, screen) != cell) return false;
+        StartTerrainAction(cell, DigTable.CostFrames(cell.X, cell.Y) + 20);
+        return true;
     }
 
     static void StartTerrainAction(CoverCell cell, int duration)
@@ -585,8 +592,8 @@ public static partial class PvpDuel
             else if (self.itemAnimation == 0 && self.itemTime == 0)
             {
                 queuedCover = null;
-                if (TryPlaceCover(self, target, queued)) return;
-                coverRetryTick = Main.GameUpdateCount + 30;
+                if (TryTerrainAction(self, target, queued)) return;
+                DiagLog.Write($"[pvp-cover] session={Session} state=expired x={queued.X} y={queued.Y} mining={queued.Mining}");
             }
         }
         if (self.statLife < observedHp) Event("self_damaged", "HP decreased; inspect current threats and recent outcomes.");
@@ -597,17 +604,6 @@ public static partial class PvpDuel
             Event("movement_stalled", "Movement was requested but position barely changed for 60 sampled frames.");
         if (Vector2.Distance(self.Center, target.Center) > range) { Stop("out_of_range"); return; }
         var weapons = Weapons(self);
-        var screen = FreeDuel && !lastAimClear && !BotState.Skills.WeaponPending && queuedCover == null
-            && (obstructedFrames >= 30 || Main.GameUpdateCount < history.PressureUntil)
-            ? PvpTerrain.TargetScreen(self, target) : null;
-        if (screen.HasValue && weapons.Values.Any(slot => ReadShot(self, self.inventory[slot])?.ThroughTiles == true))
-            screen = null;
-        if (screen is { } obstacle)
-        {
-            if (TryBreach(self, obstacle)) return;
-            if (Math.Abs(self.Center.X - target.Center.X) > 10 * 16 && UnderScreenFire(self, target)
-                && FindCover(self, target, weapons) is CoverCell block && TryPlaceCover(self, target, block)) return;
-        }
         if (weapons.Count == 0)
         {
             Event("no_usable_weapon", "Check restrictions, ammunition and mana.");
@@ -622,29 +618,27 @@ public static partial class PvpDuel
                     DiagLog.Write($"[pvp] decision_refused_skipped ms={requestClock.ElapsedMilliseconds}");
                 else
                 {
-                    if (!options.TryGetValue(result.Move, out var selected))
-                        throw new InvalidOperationException("invalid_choice");
                     bool fresh = requestRevision == Directive.Revision;
-                    if (fresh)
+                    if (fresh && (result.Cover || result.Breach))
                     {
-                        if (result.Cover && offeredCover is CoverCell cover)
+                        var cell = (result.Breach ? BotState.offeredBreach : offeredCover)
+                            ?? throw new InvalidOperationException("invalid_terrain_choice");
+                        Decisions++;
+                        if (TryTerrainAction(self, target, cell)) return;
+                        if (self.itemAnimation > 0 || self.itemTime > 0)
                         {
-                            if (TryPlaceCover(self, target, cover))
-                            {
-                                Decisions++;
-                                return;
-                            }
-                            if (self.itemAnimation > 0 || self.itemTime > 0)
-                            {
-                                queuedCover = cover;
-                                coverRevision = Directive.Revision;
-                                coverQueueDeadline = Main.GameUpdateCount + (ulong)Math.Clamp(Math.Max(self.itemAnimation, self.itemTime) + 3, 4, 60);
-                                pending = null;
-                                Decisions++;
-                                return;
-                            }
-                            coverRetryTick = Main.GameUpdateCount + 30;
+                            queuedCover = cell;
+                            coverRevision = Directive.Revision;
+                            coverQueueDeadline = Main.GameUpdateCount + (ulong)Math.Clamp(Math.Max(self.itemAnimation, self.itemTime) + 3, 4, 60);
+                            pending = null;
+                            return;
                         }
+                        DiagLog.Write($"[pvp-cover] session={Session} state=expired x={cell.X} y={cell.Y} mining={cell.Mining}");
+                    }
+                    else if (fresh)
+                    {
+                        if (!options.TryGetValue(result.Move, out var selected))
+                            throw new InvalidOperationException("invalid_choice");
                         if (moveSequence != 0)
                             DiagLog.Write($"[pvp-move] session={Session} sequence={moveSequence} state=observed " +
                                 $"from={moveFrom} to={self.Center} reason={movementReason} shot_clear={lastAimClear}");
@@ -690,13 +684,14 @@ public static partial class PvpDuel
             var right = PvpTerrain.WalkProbe(self, 1);
             var trades = history.RangeReport();
             var moves = requestSnapshot.AvailableActions;
-            if (screen.HasValue) moves = Port.DecisionFacts.ApproachOptions(requestSnapshot);
-            else if (trades?["trend"]?.ToString() is "close" or "open" && FreeDuel
+            var screen = PvpTerrain.TargetScreen(self, target);
+            IReadOnlyList<Port.DodgeOption> spacing = moves;
+            if (!screen.HasValue && trades?["trend"]?.ToString() is "close" or "open" && FreeDuel
                 && PvpTerrain.DirectShotClear(self.Center, target.Center))
             {
                 float goal = trades["best_tiles"].GetValue<float>();
                 if (Math.Abs(goal - trades["current_tiles"].GetValue<float>()) > trades["band_tiles"].GetValue<float>())
-                    moves = Port.DecisionFacts.SpacingOptions(requestSnapshot, goal);
+                    spacing = Port.DecisionFacts.SpacingOptions(requestSnapshot, goal);
                 trades["movement_choices"] = moves.Count;
             }
             foreach (var option in moves)
@@ -704,6 +699,8 @@ public static partial class PvpDuel
                 string id = "m" + options.Count;
                 options[id] = option;
                 string description = Port.DecisionFacts.Describe(option, requestSnapshot, true);
+                if (spacing.Count < moves.Count && spacing.Contains(option))
+                    description += " Predicted to move toward the favorable trading distance.";
                 Vector2? step = option.Intent is { HorizontalSize: Port.Magnitude.Small, VerticalSize: Port.Magnitude.None }
                     ? option.Intent.Direction == Port.DodgeDirection.Left ? left : right : null;
                 if (step.HasValue)
@@ -787,13 +784,18 @@ public static partial class PvpDuel
             if (screen is { } shield)
                 scene["target_screen"] = new JsonObject { ["x"] = shield.X, ["y"] = shield.Y,
                     ["sloped_platform"] = shield.SlopedPlatform, ["recent_incoming_hit"] = Main.GameUpdateCount < history.PressureUntil,
-                    ["approach"] = "Use cover to gain height, grapple across the firing lane, get to the far side or within pick reach. A slope beside a wall may allow one-way fire." };
-            offeredCover = FindCover(self, target, weapons);
+                    ["blocked_frames"] = obstructedFrames,
+                    ["fact"] = "A solid tile lies between the players near the opponent. A blocked outgoing shot does not imply safety from incoming shots." };
+            state.offeredBreach = !state.Skills.WeaponPending && screen is { } barrier ? FindBreach(self, barrier) : null;
+            if (state.offeredBreach is CoverCell breach)
+                scene["breach_option"] = new JsonObject { ["x"] = breach.X, ["y"] = breach.Y, ["tile"] = breach.Tile,
+                    ["pick"] = self.inventory[breach.Slot].Name, ["estimated_frames"] = DigTable.CostFrames(breach.X, breach.Y) };
+            offeredCover = state.Skills.WeaponPending ? null : FindCover(self, target, weapons);
             if (offeredCover is CoverCell cover)
                 scene["cover_option"] = new JsonObject { ["x"] = cover.X, ["y"] = cover.Y,
                     ["item"] = self.inventory[cover.Slot].Name,
                     ["foundation"] = cover.Foundation, ["under_fire"] = Main.GameUpdateCount < history.PressureUntil,
-                    ["fact"] = "Blocks the current direct line both ways. A three-tile retreat is open. Check through_tiles before firing from cover." };
+                    ["fact"] = "Intersects the line between player centers. Actual shots can pass above or through. A three-tile retreat is open." };
             lastHp = self.statLife; lastTargetHp = target.statLife;
             lastPosition = requestSelf = self.Center; requestTarget = target.Center;
             requestRevision = Directive.Revision;
