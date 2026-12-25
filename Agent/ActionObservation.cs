@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text.Json.Nodes;
 using Microsoft.Xna.Framework;
 using Terraria;
+using Terraria.DataStructures;
 using Terraria.ModLoader;
 
 namespace TerraBlind;
@@ -25,7 +26,9 @@ public sealed class ActionObservation : ModSystem
         public readonly HashSet<NPC> Targets = new();
         public readonly JsonArray OtherStrikes = new();
         public readonly Dictionary<int, JsonObject> Shots = new();
-        public readonly HashSet<Projectile> Existing = Main.projectile.Where(p => p != null && p.active && p.owner == Main.myPlayer).ToHashSet();
+        public readonly JsonArray OtherOwnedHits = new();
+        public readonly Dictionary<Projectile, (int Id, string Source)> Sources = new();
+        public int NextShot;
         public JsonObject WeaponStats;
         public JsonObject LastInput;
         public int Samples;
@@ -62,6 +65,18 @@ public sealed class ActionObservation : ModSystem
     }
 
     internal static string WeaponKey(Item item) => item.ModItem?.FullName ?? "Terraria/" + item.type;
+
+    internal static void Spawn(Projectile shot, IEntitySource source)
+    {
+        if (!trials.TryGetValue(shot.owner, out var trial)) return;
+        var origin = source switch
+        {
+            EntitySource_ItemUse use when use.Player == trial.Actor && WeaponKey(use.Item) == trial.WeaponStats?["weapon"]?.ToString() => "weapon",
+            EntitySource_Parent { Entity: Projectile parent } => trial.Sources.TryGetValue(parent, out var prior) && prior.Source == "weapon" ? "weapon" : "other_parent",
+            _ => "unknown"
+        };
+        trial.Sources[shot] = (++trial.NextShot, origin);
+    }
 
     public static void RecordInput(Player player)
     {
@@ -107,7 +122,7 @@ public sealed class ActionObservation : ModSystem
         foreach (var trial in trials.Values) trial.Targets.Remove(npc);
     }
 
-    internal static void Hit(NPC npc, int owner, int projectile, int damage)
+    internal static void Hit(NPC npc, int owner, Projectile projectile, Item item, int damage)
     {
         foreach (var trial in trials.Values)
         {
@@ -120,11 +135,17 @@ public sealed class ActionObservation : ModSystem
                 }
         }
         if (!trials.TryGetValue(owner, out var active) || Main.player[owner] != active.Actor) return;
-        active.Targets.Add(npc);
+        (int Id, string Source) source = projectile == null
+            ? (-1, WeaponKey(item) == active.WeaponStats?["weapon"]?.ToString() ? "weapon" : "other_item")
+            : active.Sources.GetValueOrDefault(projectile, (0, "preexisting"));
+        if (source.Source == "weapon") active.Targets.Add(npc);
         var origin = active.Actor.MountedCenter;
         var nearest = Vector2.Clamp(origin, npc.position, npc.position + npc.Size);
-        active.Hits.Add(new JsonObject { ["frame"] = (long)Main.GameUpdateCount - active.Tick,
-            ["npc"] = npc.whoAmI, ["npc_type"] = npc.type, ["projectile_identity"] = projectile,
+        var hits = source.Source == "weapon" ? active.Hits : active.OtherOwnedHits;
+        hits.Add(new JsonObject { ["frame"] = (long)Main.GameUpdateCount - active.Tick,
+            ["npc"] = npc.whoAmI, ["npc_type"] = npc.type, ["projectile_identity"] = projectile?.identity ?? -1,
+            ["shot_id"] = source.Id, ["source"] = source.Source,
+            ["projectile"] = projectile == null ? null : projectile.ModProjectile?.FullName ?? "Terraria/" + projectile.type,
             ["target_edge_tiles"] = Math.Round(Vector2.Distance(origin, nearest) / 16, 2),
             ["clear_line_at_hit"] = Collision.CanHitLine(origin, 1, 1, nearest, 1, 1),
             ["target_buffs_at_hit"] = new JsonArray(npc.buffType.Where(t => t > 0)
@@ -153,22 +174,24 @@ public sealed class ActionObservation : ModSystem
         foreach (var shot in Main.projectile)
         {
             if (shot == null || !shot.active || shot.owner != player.whoAmI) continue;
+            if (!active.Sources.TryGetValue(shot, out var source))
+                active.Sources[shot] = source = (++active.NextShot, "preexisting");
             var point = new JsonObject { ["frame"] = frame, ["x"] = shot.Center.X, ["y"] = shot.Center.Y,
                 ["vx"] = shot.velocity.X, ["vy"] = shot.velocity.Y,
                 ["ai"] = new JsonArray(shot.ai.Select(value => JsonValue.Create(value)).ToArray()) };
-            shots.Add(new JsonObject { ["identity"] = shot.identity, ["state"] = point.DeepClone() });
-            if (!active.Shots.TryGetValue(shot.identity, out var history))
+            shots.Add(new JsonObject { ["identity"] = shot.identity, ["shot_id"] = source.Id, ["state"] = point.DeepClone() });
+            if (!active.Shots.TryGetValue(source.Id, out var history))
             {
                 history = new JsonObject { ["identity"] = shot.identity, ["type"] = shot.type,
                     ["projectile"] = shot.ModProjectile?.FullName ?? "Terraria/" + shot.type,
-                    ["preexisting"] = active.Existing.Contains(shot),
+                    ["shot_id"] = source.Id, ["source"] = source.Source, ["preexisting"] = source.Source == "preexisting",
                     ["initial_tile_collision"] = shot.tileCollide, ["initial_penetrate"] = shot.penetrate,
                     ["extra_updates"] = shot.extraUpdates, ["initial_time_left"] = shot.timeLeft,
                     ["initial_velocity"] = new JsonArray(shot.velocity.X, shot.velocity.Y),
                     ["max_displacement_px"] = 0f,
                     ["first_frame"] = frame, ["transitions"] = new JsonArray(), ["path"] = new JsonArray(),
                     ["max_distance_pixels"] = 0f };
-                active.Shots.Add(shot.identity, history);
+                active.Shots.Add(source.Id, history);
             }
             history["last_frame"] = frame;
             history["last_velocity"] = new JsonArray(shot.velocity.X, shot.velocity.Y);
@@ -208,6 +231,7 @@ public sealed class ActionObservation : ModSystem
             ["weapon_stats"] = trial.WeaponStats,
             ["equipment"] = BossSkills.Equipment(player),
             ["unattributed_target_strikes"] = trial.OtherStrikes,
+            ["other_owned_hits"] = trial.OtherOwnedHits,
             ["apex"] = new JsonObject { ["frame"] = trial.ApexFrame, ["dx"] = trial.Apex.X, ["dy"] = trial.Apex.Y },
             ["sampled_frames"] = trial.Samples, ["sample_limit"] = 1800,
             ["hp_before"] = trial.Hp, ["hp_after"] = player.statLife,
@@ -224,6 +248,11 @@ public sealed class ActionObservation : ModSystem
     }
 }
 
+public sealed class ActionObservationShots : GlobalProjectile
+{
+    public override void OnSpawn(Projectile projectile, IEntitySource source) => ActionObservation.Spawn(projectile, source);
+}
+
 public sealed class ActionObservationHits : GlobalNPC
 {
     public override void OnSpawn(NPC npc, Terraria.DataStructures.IEntitySource source)
@@ -232,7 +261,7 @@ public sealed class ActionObservationHits : GlobalNPC
         JevariaCombat.GameSensor.TrackParent(npc, source);
     }
     public override void OnHitByProjectile(NPC npc, Projectile projectile, NPC.HitInfo hit, int damageDone)
-        => ActionObservation.Hit(npc, projectile.owner, projectile.identity, damageDone);
+        => ActionObservation.Hit(npc, projectile.owner, projectile, null, damageDone);
     public override void OnHitByItem(NPC npc, Player player, Item item, NPC.HitInfo hit, int damageDone)
-        => ActionObservation.Hit(npc, player.whoAmI, -1, damageDone);
+        => ActionObservation.Hit(npc, player.whoAmI, null, item, damageDone);
 }

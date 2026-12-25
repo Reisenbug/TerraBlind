@@ -67,9 +67,22 @@ static class ControlTests
                 && windows[3]["still_active_at_last_sample"] != null, "distinguish existing, hurt and truncated immunity");
             var trace = JsonNode.Parse(System.IO.File.ReadAllText(path));
             trace["observed_immunity"] = windows;
+            trace["projectiles"] = JsonNode.Parse("""
+                [{"identity":1,"shot_id":1,"source":"weapon","projectile":"Example/Dash","first_frame":2,"last_frame":4,"path":[{"x":1,"y":1}]},
+                 {"identity":1,"shot_id":2,"source":"other_parent","projectile":"Example/Passive","first_frame":6,"last_frame":7,"path":[{"x":2,"y":1}]},
+                 {"identity":1,"shot_id":3,"source":"unknown","first_frame":8,"last_frame":9,"path":[{"x":3,"y":1}]}]
+                """);
+            trace["hits"][0]["projectile_identity"] = 1;
+            trace["hits"][1]["projectile_identity"] = 1;
+            trace["hits"][0]["shot_id"] = 1;
+            trace["hits"][1]["shot_id"] = 4;
+            trace["other_owned_hits"] = JsonNode.Parse("""[{"shot_id":2,"frame":7,"damage":83}]""");
             System.IO.File.WriteAllText(path, trace.ToJsonString());
             Check(library.BindCombat("move", 1, id, 240, "cross then strike")["registered"] != null, "bind immunity trial");
             var rebound = fresh.CombatMoves().Single(m => m.Secondary);
+            var shot = rebound.Ballistics["observed_projectiles"].AsArray().Single();
+            Check(rebound.Damage == 313 && shot["projectile"].ToString() == "Example/Dash"
+                && shot["hit_damage"].AsArray().Single().GetValue<int>() == 1, "exclude unrelated shots and recycled projectile identities");
             var immunity = rebound.Ballistics["observed_immunity"].AsArray();
             Check(immunity.Count == 2 && immunity[0]["start"].GetValue<int>() == 6 && immunity[0]["ticks"].GetValue<int>() == 12
                 && immunity[1]["still_active_at_last_sample"] != null && rebound.DamageEvidence().Contains("observed_immunity"),

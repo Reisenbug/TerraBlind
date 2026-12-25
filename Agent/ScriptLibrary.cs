@@ -2669,6 +2669,9 @@ public sealed class ScriptLibrary
         return windows;
     }
 
+    static bool TrialShot(JsonNode shot, int start) => shot["preexisting"]?.GetValue<bool>() != true
+        && (shot["source"] == null || shot["source"].ToString() == "weapon") && shot["first_frame"].GetValue<int>() >= start;
+
     static JsonObject Ballistics(JsonNode trace, int start)
     {
         var shots = new JsonArray();
@@ -2682,16 +2685,17 @@ public sealed class ScriptLibrary
         if (trace["projectiles"] is JsonArray list)
         foreach (var shot in list)
         {
-            if (shot["preexisting"]?.GetValue<bool>() == true || shot["first_frame"].GetValue<int>() < start
-                || shot["path"] is not JsonArray { Count: > 0 } path) continue;
+            if (!TrialShot(shot, start) || shot["path"] is not JsonArray { Count: > 0 } path) continue;
             double Distance(JsonNode point) => Math.Sqrt(Math.Pow(point["x"].GetValue<double>() - path[0]["x"].GetValue<double>(), 2)
                 + Math.Pow(point["y"].GetValue<double>() - path[0]["y"].GetValue<double>(), 2));
             var row = new JsonObject { ["projectile"] = shot["projectile"]?.ToString() ?? "trial_type/" + shot["type"],
                 ["observed_displacement_tiles"] = Math.Round((shot["max_displacement_px"]?.GetValue<double>() ?? path.Max(Distance)) / 16, 2),
                 ["observed_owner_distance_tiles"] = Math.Round((shot["max_distance_pixels"]?.GetValue<double>() ?? 0) / 16, 2),
                 ["observed_ticks"] = shot["last_frame"].GetValue<int>() - shot["first_frame"].GetValue<int>() + 1,
-                ["hit_damage"] = new JsonArray(trace["hits"].AsArray().Where(h => h["projectile_identity"] != null &&
-                    h["projectile_identity"].ToString() == shot["identity"].ToString()).Select(h => h["damage"].DeepClone()).ToArray()) };
+                ["hit_damage"] = new JsonArray(trace["hits"].AsArray().Where(h => shot["shot_id"] != null
+                    ? JsonNode.DeepEquals(h["shot_id"], shot["shot_id"])
+                    : h["projectile_identity"] != null && h["projectile_identity"].ToString() == shot["identity"].ToString())
+                    .Select(h => h["damage"].DeepClone()).ToArray()) };
             foreach (string field in new[] { "initial_velocity", "last_velocity", "initial_tile_collision", "tile_collision_changed", "initial_penetrate", "extra_updates", "initial_time_left" })
                 if (shot[field] != null) row[field] = shot[field].DeepClone();
             shots.Add(row);
@@ -2739,7 +2743,7 @@ public sealed class ScriptLibrary
             return new JsonObject { ["error"] = "incomplete_observation" };
         float Delta(string axis) => frames[^1][axis].GetValue<float>() - first[axis].GetValue<float>();
         int damage = trace["hits"].AsArray().Where(h => h["frame"].GetValue<int>() >= start).Sum(h => h["damage"].GetValue<int>());
-        if (damage == 0 && !trace["projectiles"].AsArray().Any(p => p["first_frame"].GetValue<int>() >= start)
+        if (damage == 0 && !trace["projectiles"].AsArray().Any(p => TrialShot(p, start))
             && Math.Abs(Delta("x")) + Math.Abs(Delta("y")) < 1)
             return new JsonObject { ["error"] = "no_observed_effect" };
         var move = new WeaponMove(name, revision, press["weapon"].ToString(), secondary, end - start, cooldown,
