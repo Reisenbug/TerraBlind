@@ -131,22 +131,23 @@ public sealed class Trial : ModSystem
         Console.WriteLine($"BOUNDS left={x - 86} right={x + 86} floor={y} top={y - 90} round={round}");
         if (TerrainProbe || Defend)
         {
-            int wall = x - 11;
+            int side = TerrainProbe && Environment.GetEnvironmentVariable("TB_TERRAIN_MIRROR") == "1" ? -1 : 1;
+            int wall = x - 11 * side;
             for (int row = y - 6; row < y; row++)
                 WorldGen.PlaceTile(wall, row, TileID.WoodBlock, true, true);
-            WorldGen.PlaceTile(wall - 1, y - 6, TileID.WoodBlock, true, true);
+            WorldGen.PlaceTile(wall - side, y - 6, TileID.WoodBlock, true, true);
             for (int dx = 1; dx <= 3; dx++)
-                WorldGen.PlaceTile(wall + dx, y - 5, TileID.WoodBlock, true, true);
+                WorldGen.PlaceTile(wall + dx * side, y - 5, TileID.WoodBlock, true, true);
             for (int row = y - 1; row >= y - 4; row--)
             {
-                WorldGen.PlaceTile(wall + 1, row, TileID.Platforms, true, true);
-                var tile = Main.tile[wall + 1, row];
-                if (row < y - 1) tile.Slope = SlopeType.SlopeDownLeft;
+                WorldGen.PlaceTile(wall + side, row, TileID.Platforms, true, true);
+                var tile = Main.tile[wall + side, row];
+                if (row < y - 1) tile.Slope = side > 0 ? SlopeType.SlopeDownLeft : SlopeType.SlopeDownRight;
             }
             var defender = Defend ? Bot : Human;
-            Equip(defender, wall + 2, y);
-            defender.position = new Vector2((wall + 1) * 16 + 10.01f, (y - 4) * 16 + .01f);
-            Equip(Defend ? Human : Bot, wall + 2 - 40, y);
+            Equip(defender, wall + 2 * side, y);
+            defender.position = new Vector2(wall * 16 + 8 + side * 28.01f - defender.width * .5f, (y - 4) * 16 + .01f);
+            Equip(Defend ? Human : Bot, wall + (2 - 40) * side, y);
             Console.WriteLine($"TERRAIN_PROBE wall={wall} floor={y} human={Human.position} bot={Bot.position} defender={defender.name}");
             return;
         }
