@@ -21,6 +21,7 @@ internal readonly struct DecisionBackend
     };
     static readonly Lazy<DecisionBackend?> configured = new(() => LoadOpenAi(false));
     static readonly Lazy<DecisionBackend?> openAi = new(() => LoadOpenAi(true));
+    internal static string OpenAiKey => openAi.Value?.Key;
     internal bool UsesOpenAi { get; }
     internal string Key { get; }
     internal string Provider => UsesOpenAi ? "openai" : "typesafe";
