@@ -36,7 +36,7 @@ public sealed class Trial : ModSystem
     internal static bool HookProbe => PursuitDirection != 0;
     internal static readonly bool TerrainProbe = !HookProbe && Environment.GetEnvironmentVariable("TB_TERRAIN_PROBE") == "1";
     static readonly bool MirrorRematch = TerrainProbe && Environment.GetEnvironmentVariable("TB_TERRAIN_REMATCH") == "1";
-    static readonly bool HumanGuard = !HookProbe && Environment.GetEnvironmentVariable("TB_TERRAIN_PROBE") == "manual";
+    static readonly bool HumanGuard = Film == null && !HookProbe && Environment.GetEnvironmentVariable("TB_TERRAIN_PROBE") == "manual";
     static readonly bool Defend = !HookProbe && !TerrainProbe && Environment.GetEnvironmentVariable("TB_TERRAIN_DEFEND") == "1";
     internal static bool HoldingCover;
     static readonly bool Probe = TerrainProbe || !HookProbe && Environment.GetEnvironmentVariable("TB_PROBE") == "1";
