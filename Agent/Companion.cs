@@ -353,6 +353,14 @@ public partial class NativeAgent
         return replying ? Task.CompletedTask : AnswerChat(bot);
     }
 
+    static partial void FillBattleJournal(Player actor, int index, JsonObject result)
+    {
+        int count = BattleJournal.Count(actor);
+        result["encounters"] = new JsonArray(Enumerable.Range(0, count)
+            .Select(i => (JsonNode)BattleJournal.Title(actor, i)).ToArray());
+        if ((uint)index < (uint)count) result["evidence"] = BattleJournal.Context(actor, index);
+    }
+
     async Task AnswerChat(Player bot)
     {
         replying = true;
@@ -370,6 +378,7 @@ public partial class NativeAgent
         var answer = await Speak(bot, settings, input, "You are a Terraria teammate. Persona: " + settings.EffectivePersona
             + "\nAnswer all messages in order, briefly in the speaker's language, while continuing play. Acknowledge advice naturally. "
             + "Skip tools for small talk. Verify questions about this world, gear, supplies or recipes with the corresponding read-only tools. "
+            + JournalAdvice + " "
             + "For directions use find_biome and report relative to the human when known. Never guess from world generation rules. "
             + "Say what you could not verify. Do not claim to perform actions. Return JSON with one string field say.", token, false);
         MainQueue.Enqueue(() =>
@@ -419,11 +428,15 @@ public partial class NativeAgent
                 using var actor = new HostedAgentContext(bot);
                 var tools = new JsonArray();
                 if (!proactive)
+                {
+                    tools.Add(JournalSchema());
                     foreach (var schema in _schemas)
                         if (ChatLookup(schema["function"]?["name"]?.ToString())) tools.Add(schema.DeepClone());
+                }
                 Task<string> Lookup(string name, JsonObject args, CancellationToken ct)
                 {
                     if (proactive || !ChatLookup(name)) return Task.FromResult("{\"error\":\"read_only\"}");
+                    if (name == JournalTool) return ReadJournal(args, ct);
                     ValidateTool(name, args);
                     return AgentTools.Execute(name, args, ct);
                 }
