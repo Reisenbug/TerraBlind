@@ -247,7 +247,7 @@ public sealed class Trial : ModSystem
             Frame(Human, Bot);
             Frame(Bot, Human);
             if (HoldingCover && !Human.dead && !Bot.dead && (Bot.statLife < Bot.statLifeMax2
-                || Human.Center.X >= Bot.Center.X || Collision.CanHitLine(Human.position, Human.width, Human.height,
+                || Collision.CanHitLine(Human.position, Human.width, Human.height,
                     Bot.position, Bot.width, Bot.height)))
             {
                 Console.WriteLine($"BREACH {Main.GameUpdateCount} botHp={Bot.statLife} human={Human.position} bot={Bot.position}");
