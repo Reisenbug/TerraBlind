@@ -727,6 +727,10 @@ static class PvpTests
             PvpDuel.Tick(self);
             Check(last["placement_options"] == null, "offered cover against a miss");
             incoming.Center.Y = self.position.Y + 3;
+            Game.tile[14, floor - 3] = new Terraria.Tile { HasUnactuatedTile = true, TileType = 1 };
+            PvpDuel.Tick(self);
+            Check(last["placement_options"] == null, "thickened cover that already stops the shot");
+            Game.tile[14, floor - 3] = default;
             PvpDuel.Tick(self);
             Check(last["placement_options"]?["place_0"]?["blocks"]?.GetValue<int>() == 3, "cover stops below the incoming head shot");
             incoming.Center.Y = floor * 16 - 8;
@@ -781,6 +785,7 @@ static class PvpTests
             PvpDuel.Stop();
             Game.projectile[3] = savedShot;
             Game.tileSolidTop[1] = false;
+            Game.tile[14, floor - 3] = default;
             Terraria.Collision.SolidTest = solid;
             Game.netMode = Terraria.ID.NetmodeID.SinglePlayer; Config.I.AiClient = false;
             self.inventory[2] = new Terraria.Item();

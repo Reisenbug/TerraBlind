@@ -217,7 +217,7 @@ public static class PvpTerrain
             float crossing = (x * 16 + 8 - shot.Center.X) / velocity.X;
             if (crossing <= 0 || nearest.HasValue && crossing >= nearest.Value.Frames) continue;
             var point = shot.Center + velocity * crossing;
-            if (DirectShotClear(shot.Center, point))
+            if (DirectShotClear(shot.Center, shot.Center + velocity * t))
                 nearest = (x, (int)(point.Y / 16), (int)Math.Ceiling(crossing));
         }
         return nearest;
