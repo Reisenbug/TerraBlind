@@ -701,6 +701,7 @@ public sealed partial class AgentPanel : ModSystem
             if (settingsPage == null) return;
             journalOpen = false;
             skillIndex = null;
+            EndBattleEdit();
             CloseRemoval();
             CancelApiCheck();
             persona?.Unfocus();
@@ -925,6 +926,7 @@ public sealed partial class AgentPanel : ModSystem
             var options = BotSettings.For(settingsPlayer);
             if (journalOpen)
             {
+                updateBattlePage?.Invoke();
                 if (skillIndex is { IsCompleted: true } result)
                 {
                     skillIndex = null;
@@ -964,28 +966,42 @@ public sealed partial class AgentPanel : ModSystem
             }
         }
 
-        void ShowJournal(bool memory)
+        void JournalTabs(string active)
         {
+            EndBattleEdit();
             journalOpen = true;
             skillIndex = null;
             settingsPage.RemoveAllChildren();
             settingsContent = null;
-            int w = PanelWidth - 25, cell = (w - 90) / 2;
-            Button(settingsPage, L("Skills"), 0, 0, cell, () => ShowJournal(false), memory ? null : ActiveSlot);
-            Button(settingsPage, L("Memory"), cell + 6, 0, cell, () => ShowJournal(true), memory ? ActiveSlot : null);
-            Button(settingsPage, L("Back"), w - 78, 0, 78, CloseSettings);
+            int w = PanelWidth - 25, cell = (w - 82) / 3;
+            Button(settingsPage, L("Skills"), 0, 0, cell, () => ShowJournal(false), active == "Skills" ? ActiveSlot : null);
+            Button(settingsPage, L("Memory"), cell + 6, 0, cell, () => ShowJournal(true), active == "Memory" ? ActiveSlot : null);
+            Button(settingsPage, B("Bestiary"), 2 * (cell + 6), 0, cell, () => ShowBestiary(), active == "Bestiary" ? ActiveSlot : null);
+            Button(settingsPage, L("Back"), w - 64, 0, 64, CloseSettings);
+        }
+
+        void JournalText(int top, int height)
+        {
+            int w = PanelWidth - 25;
+            Place(settingsText, 2, top, w - 28, height);
+            var scroll = new UIScrollbar();
+            Place(scroll, w - 18, top, 15, height);
+            settingsText.SetScrollbar(scroll);
+            settingsPage.Append(settingsText);
+            settingsPage.Append(scroll);
+        }
+
+        void ShowJournal(bool memory)
+        {
+            JournalTabs(memory ? "Memory" : "Skills");
+            int w = PanelWidth - 25;
             var hint = new PanelText(.76f) { TextColor = Accent };
             Place(hint, 2, 39, w - 4, 22);
             hint.SetText(L(memory ? "MemoryHelp" : "SkillHelp"));
             hint.OnLeftMouseDown += StartMove;
             settingsPage.Append(hint);
             int height = PanelHeight - (memory ? 133 : 96);
-            Place(settingsText, 2, 68, w - 28, height);
-            var scroll = new UIScrollbar();
-            Place(scroll, w - 18, 68, 15, height);
-            settingsText.SetScrollbar(scroll);
-            settingsPage.Append(settingsText);
-            settingsPage.Append(scroll);
+            JournalText(68, height);
             if (memory)
             {
                 var options = BotSettings.For(settingsPlayer);
@@ -1451,6 +1467,7 @@ public sealed partial class AgentPanel : ModSystem
             dragOffset = resizeOffset = toggleOffset = null;
             draft?.Unfocus();
             persona?.Unfocus();
+            battleEdit?.Unfocus();
             EndRename();
         }
 
@@ -1636,7 +1653,7 @@ public sealed partial class AgentPanel : ModSystem
             if (manage) remove.SetText(L(HostedBot.IsSwarm(hosted) ? "Roster.Dismiss" : "Roster.Leave"));
             UpdateActivity(hosted, bot, time.TotalGameTime.TotalMilliseconds);
             if (compactButton.IsMouseHovering) Hint(L(compact ? "ExpandPanel" : "CompactPanel"));
-            if (journalButton.IsMouseHovering) Hint(L("JournalHelp"));
+            if (journalButton.IsMouseHovering) Hint(B("JournalHelp"));
             if (settingsButton.IsMouseHovering) Hint(L("SettingsHelp"));
             if (headline.IsMouseHovering && headline.Text == headline.FullText && botName == null)
                 Hint(L(Multiplayer ? "NextPlayer" : hosted == null ? "Move" : "EditName"));
