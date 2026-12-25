@@ -63,7 +63,7 @@ public partial class AgentChat
         }
     }
 
-    static async Task<int[]> RouteGroup(Player[] bots, Player preferred, string message, CancellationToken token)
+    internal static async Task<int[]> RouteGroup(Player[] bots, Player preferred, string message, CancellationToken token)
     {
         string start = message.TrimStart().TrimStart('@');
         var named = bots.Where(p => p.name.Length > 0 && start.StartsWith(p.name, StringComparison.OrdinalIgnoreCase)

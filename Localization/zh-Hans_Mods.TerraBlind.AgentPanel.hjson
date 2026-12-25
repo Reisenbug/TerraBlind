@@ -9,7 +9,9 @@ Voice: {
 	Silent: 没听到说话声，请检查麦克风权限。
 	Failed: 转写失败，未发送。
 	Changed: 队友已变更，未发送。
-	Busy: 正在等待服务器回复，语音未发送。
+	Sending: 正在发送…
+	NoMatch: 没找到对应的队友，未发送。
+	Busy: 服务器繁忙，语音未能全部送达。
 }
 
 Roster: {

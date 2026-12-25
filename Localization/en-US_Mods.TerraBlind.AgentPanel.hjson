@@ -9,7 +9,9 @@ Voice: {
 	Silent: No speech detected. Check microphone access.
 	Failed: Transcription failed. Nothing sent.
 	Changed: Teammates changed. Nothing sent.
-	Busy: Waiting for the server. Nothing sent.
+	Sending: Sending…
+	NoMatch: No matching teammate. Nothing sent.
+	Busy: The server is busy. Delivery incomplete.
 }
 
 Roster: {

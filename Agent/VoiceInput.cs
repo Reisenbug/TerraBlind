@@ -26,6 +26,8 @@ public sealed partial class AgentPanel
     HttpClient voiceClient;
     CancellationTokenSource voiceTimeout;
     Task<string> transcript;
+    Task<int[]> recipients;
+    int sent;
 
     static string VoiceText(string key) => Language.GetTextValue("Mods.TerraBlind.AgentPanel.Voice." + key);
     string AudienceName => audience.Length == 1 ? audience[0].Name : VoiceText("Group");
@@ -36,7 +38,7 @@ public sealed partial class AgentPanel
         {
             var bound = bots.Where(b => b.Owner == Main.myPlayer && Main.player[b.Id].active
                 && Main.player[b.Id].name == b.Name).ToArray();
-            if (state.Open || bound.Length > 1) bound = bound.Where(b => b.Id == state.VoiceSlot).ToArray();
+            if (state.Open) bound = bound.Where(b => b.Id == state.VoiceSlot).ToArray();
             return bound.Select(b => new VoiceTarget(Main.player[b.Id], b.Name, b.Id)).ToArray();
         }
         return HostedBot.Players.Where(p => p.active && (!state.Open || p == state.SelectedBot))
@@ -45,7 +47,7 @@ public sealed partial class AgentPanel
 
     void UpdateVoice()
     {
-        if (talk == null || (capture == null && transcript == null && !talk.JustPressed)) return;
+        if (talk == null || Main.gameMenu || (capture == null && transcript == null && !talk.JustPressed)) return;
         if (!Visible || Main.hideUI || !Main.hasFocus || HostedBot.Piloting || Main.drawingPlayerChat ||
             Main.editSign || Main.editChest || PlayerInput.WritingText || Main.CurrentInputTextTakerOverride != null ||
             Main.keyState.IsKeyDown(Keys.Escape) || !Multiplayer && !Config.I.AgentEnabled)
@@ -65,7 +67,8 @@ public sealed partial class AgentPanel
                 audience = VoiceAudience();
                 if (audience.Length == 0) { CancelVoice("Select"); return; }
                 if (string.IsNullOrWhiteSpace(DecisionBackend.OpenAiKey)) { CancelVoice("Key"); return; }
-                preferred = Multiplayer ? null : ChatRecipient;
+                preferred = Multiplayer ? audience.FirstOrDefault(t => t.Slot == state.VoiceSlot)?.Player
+                    ?? audience[0].Player : ChatRecipient;
                 started = Environment.TickCount64;
                 capture = new VoiceCapture();
                 if (!capture.Open()) CancelVoice("Mic");
@@ -110,9 +113,23 @@ public sealed partial class AgentPanel
         }
         if (Multiplayer)
         {
-            if (!AgentNetwork.Request(audience[0].Slot, "task " + text, fromPanel: true))
-            { CancelVoice("Busy"); return; }
-            PlayerSpeech(text);
+            if (audience.Length == 1)
+                recipients ??= Task.FromResult(new[] { audience[0].Slot });
+            else if (recipients == null)
+            {
+                voiceTimeout.CancelAfter(TimeSpan.FromSeconds(4));
+                recipients = AgentChat.RouteGroup(audience.Select(t => t.Player).ToArray(), preferred, text, voiceTimeout.Token);
+            }
+            if (!recipients.IsCompleted) return;
+            if (!recipients.IsCompletedSuccessfully || recipients.Result.Length == 0) { CancelVoice("NoMatch"); return; }
+            int slot = recipients.Result[sent];
+            if (!AgentNetwork.Request(slot, "task " + text, fromPanel: true))
+            {
+                if (voiceTimeout.IsCancellationRequested) CancelVoice("Busy");
+                return;
+            }
+            if (sent++ == 0) PlayerSpeech(text);
+            if (sent < recipients.Result.Length) return;
         }
         else if (audience.Length == 1)
             AgentChat.SubmitLocal(text, audience[0].Player);
@@ -134,6 +151,8 @@ public sealed partial class AgentPanel
         voiceTimeout?.Dispose();
         voiceTimeout = null;
         transcript = null;
+        recipients = null;
+        sent = 0;
         audience = null;
         preferred = null;
         voiceStatus = error == null ? null : VoiceText(error);
@@ -144,7 +163,7 @@ public sealed partial class AgentPanel
     {
         bool recording = capture != null;
         string text = recording ? $"{VoiceText("Recording")}   {AudienceName}   {(Environment.TickCount64 - started) / 1000}s"
-            : transcript != null ? $"{VoiceText("Transcribing")}   {AudienceName}"
+            : transcript != null ? $"{VoiceText(recipients == null ? "Transcribing" : "Sending")}   {AudienceName}"
             : Environment.TickCount64 < showUntil ? voiceStatus : null;
         if (text == null) return;
         var screen = PlayerInput.OriginalScreenSize / Main.UIScale;
