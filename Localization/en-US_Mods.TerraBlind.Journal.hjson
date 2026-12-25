@@ -1,0 +1,29 @@
+Mode0: Classic
+Mode1: Expert
+Mode2: Master
+Mode3: Journey
+Unknown: Unknown
+None: No observations yet
+Hit:
+	'''
+	Source · {0}
+	Boss target · {1}
+	Bot velocity · {2} px/tick
+	'''
+Live: In combat
+Death: Bot died
+Kill: Boss defeated
+BossGone: Lost sight of boss
+Interrupted: Observation ended
+Switches: Boss target changes · {0}
+Prediction: Timing predictions · {0}/{1} matched
+Damage: Hits by source
+Record: Fights {0} · Wins {1} · Deaths {2}
+Speed: Inferred charge speed · {0:0.0} px/tick
+Before: "{0} ticks earlier · {1} · {2}"
+Observed: Observed events
+Taught: Player advice · unverified
+Evidence: Recent predictions · 12 ticks ahead, ±1 tick
+Correct: Matched
+Miss: Missed
+Charge: Charge

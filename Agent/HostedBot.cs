@@ -408,6 +408,7 @@ public sealed class HostedBot : ModSystem
         if (bot == null) return false;
         dropItems |= bot.Swarm;
         if (dropItems && !DropItems(bot)) return false;
+        BattleJournal.End(player, "Interrupted");
         if (!dropItems) SaveCharacter(bot);
         if (viewer == bot) { viewer = null; piloting = false; }
         player.active = false;
@@ -449,7 +450,11 @@ public sealed class HostedBot : ModSystem
 
     static void Clear()
     {
-        foreach (var bot in bots) bot.Player.active = false;
+        foreach (var bot in bots)
+        {
+            BattleJournal.End(bot.Player, "Interrupted");
+            bot.Player.active = false;
+        }
         bots.Clear();
         Array.Clear(actorsBySlot);
         viewer = drawnPilot = null;

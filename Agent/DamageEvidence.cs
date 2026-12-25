@@ -95,10 +95,17 @@ public class AgentDamageEvidence : ModPlayer
             DiagLog.Write($"[dodge] extra jump actor={Player.whoAmI} jump={jump.FullName}");
     }
 
-    public override void OnHurt(Player.HurtInfo info) => Record("hurt", info.Damage, info.DamageSource);
+    public override void OnHurt(Player.HurtInfo info)
+    {
+        BattleJournal.Hurt(Player, info);
+        Record("hurt", info.Damage, info.DamageSource);
+    }
 
     public override void Kill(double damage, int hitDirection, bool pvp, PlayerDeathReason damageSource)
-        => Record("death", damage, damageSource);
+    {
+        BattleJournal.End(Player, "Death");
+        Record("death", damage, damageSource);
+    }
 
     void Record(string kind, double damage, PlayerDeathReason source)
     {

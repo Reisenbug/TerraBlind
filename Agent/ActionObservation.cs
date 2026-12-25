@@ -255,6 +255,7 @@ public sealed class ActionObservationShots : GlobalProjectile
 
 public sealed class ActionObservationHits : GlobalNPC
 {
+    public override void OnKill(NPC npc) => BattleJournal.Killed(npc);
     public override void OnSpawn(NPC npc, Terraria.DataStructures.IEntitySource source)
     {
         ActionObservation.ForgetTarget(npc);

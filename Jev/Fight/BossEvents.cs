@@ -79,6 +79,19 @@ internal sealed class BossEvents
     void Prune() => cues.RemoveAll(c => !c.Shot.active || From(c.Shot) != c.Source);
 
     internal string Attack(float state) => attacks.TryGetValue(state, out var origin) ? origin.Description : null;
+    internal string AttackName(float state) => attacks.TryGetValue(state, out var origin) ? origin.Attack : null;
+
+    internal void Collect(List<string> effects)
+    {
+        foreach (var origin in attacks.Values)
+        {
+            string chain = origin.Attack + (origin.Hazard == null ? "" : " → " + origin.Hazard)
+                + (origin.Spawn == null ? "" : " → " + origin.Spawn);
+            if (effects.Contains(chain)) continue;
+            effects.RemoveAll(old => chain.StartsWith(old + " → ", StringComparison.Ordinal));
+            if (effects.Count < 24 && !effects.Exists(old => old.StartsWith(chain + " → ", StringComparison.Ordinal))) effects.Add(chain);
+        }
+    }
 
     internal string LiveCue(Player player)
     {

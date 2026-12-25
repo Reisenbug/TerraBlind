@@ -243,6 +243,15 @@ namespace TerraBlind
 					DiagLog.Write($"[charge] target={boss.whoAmI} eta=12 speed={state.Charges.Speed:F1}");
 			}
 
+			int charge = ChargeWindow(p);
+			BattleJournal.Observe(p, boss, state.ExpectedAttack, state.ExpectedState, state.AttackEta, charge, state.Charges);
+			if (BattleOverlay.On(0))
+			{
+				var path = BattleOverlay.Path(p);
+				if (path != null && (movementOwner != null || !ForecastDodge(p, _appliedAction, path.Length, null, path).Known)) path = null;
+				BattleOverlay.Observe(p, boss, charge, state.Charges.Speed,
+					state.ExpectedAttack == null ? null : BossEvents.For(boss).AttackName(state.ExpectedState), state.AttackEta, path);
+			}
 			var done = _pending;
 			if (done != null)
 			{
@@ -716,6 +725,7 @@ namespace TerraBlind
 		static void FightEnd(string resultKey)
 		{
 			if (!_inFight) return;
+			BattleJournal.End(Main.LocalPlayer, resultKey);
 			_inFight = false;
 			BotState.ObservedBoss = null;
 			BotState.ChildHealth.Clear();
@@ -843,7 +853,7 @@ namespace TerraBlind
 			string notes = FieldBooks(boss);
 			if (boss.boss)
 			{
-				notes += BossEvents.For(boss).LiveCue(p);
+				notes += BossEvents.For(boss).LiveCue(p) + BattleJournal.Guidance(p, boss);
 				var state = BotState;
 				if (state.ExpectedAttack != null && state.AttackEta <= Port.DecisionFacts.DodgeForecastTicks)
 					notes += $"\nPossible attack state in {state.AttackEta} ticks ({state.AttackSupport} matching sequences). Previous effect: {state.ExpectedAttack}.";

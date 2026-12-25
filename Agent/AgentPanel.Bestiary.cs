@@ -106,7 +106,6 @@ public sealed partial class AgentPanel
             Button(settingsPage, B("Overlays"), cell + 6, bottom, cell, () => ShowLayers(Return));
             Button(settingsPage, B("Forget"), w - cell, bottom, cell, () => Edit(true), new Color(91, 52, 67));
             settingsPage.Recalculate();
-            if (detail) settingsText.ViewPosition = settingsText.GetTotalHeight();
             ulong nextUpdate = 0;
             updateBattlePage = () =>
             {
