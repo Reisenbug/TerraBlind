@@ -41,10 +41,12 @@ static class PvpTests
             PvpHistory.ObserveShot("spawn", bullet);
             Stay(12);
             PvpHistory.ObserveHit(me, 6, 3, 14, 41, 25);
+            Check(history.PressureUntil > Game.GameUpdateCount, "confirmed incoming gunfire did not register");
             PvpHistory.ObserveHit(me, 6, 3, 14, 40, 999);
             for (int i = 0; i < 3; i++) PvpHistory.ObserveHit(rival, 5, -1, 0, -1, 20);
             history.EndRound();
             history.BeginRound(me, rival, 2, true);
+            Check(history.PressureUntil == 0, "fire pressure leaked into a rematch");
             Stay(75);
             var report = history.RangeReport();
             Check(report?["trend"]?.ToString() == "close" && report["net_hp_s"].GetValue<float>() is < 0 and > -6,
@@ -381,7 +383,38 @@ static class PvpTests
         Console.WriteLine("PASS: production duel revalidates displacement, dispatches without a 24-frame delay, retains valid movement, switches weapons and cancels stale instructions; movement adapter stubbed");
         Console.WriteLine("PASS: external action leases preserve tool input and activity budget, resume once and reject old-session cleanup");
         CheckCoverFight();
+        CheckScreenedOpponent();
         await CheckLoadoutAdvice();
+    }
+
+    static void CheckScreenedOpponent()
+    {
+        var self = new Terraria.Player { position = new(200, 400) };
+        var target = new Terraria.Player { position = new(400, 400) };
+        int y = (int)(target.Center.Y / 16);
+        var wall = Game.tile[24, y];
+        var platform = Game.tile[25, y];
+        bool top = Game.tileSolidTop[19];
+        try
+        {
+            Game.tileSolidTop[19] = true;
+            Game.tile[25, y] = new Terraria.Tile { HasUnactuatedTile = true, TileType = 19, Slope = 1 };
+            Check(PvpTerrain.TargetScreen(self, target) == null, "a platform alone was treated as a wall");
+            Game.tile[24, y] = new Terraria.Tile { HasUnactuatedTile = true, TileType = 1 };
+            Check(PvpTerrain.TargetScreen(self, target) is { X: 24, SlopedPlatform: true }, "missed sloped firing slit");
+            var snap = new GameSensor().CapturePlayer(self, target, 1, DodgeIntent.Idle, 0);
+            Check(DecisionFacts.ApproachOptions(snap).Single().Intent.Direction == DodgeDirection.UpRight,
+                "screened target did not cause a high approach");
+            var rules = new PvpDirective("");
+            Check(!rules.AllowsTerrain(false, 24, y), "mining enabled by default");
+            rules.Update(new JsonObject { ["constraints"] = new JsonObject { ["allow_mining"] = true } }, true);
+            Check(!rules.HasInstructions && rules.AllowsTerrain(false, 24, y), "terrain grant disabled free movement");
+            Console.WriteLine("PASS: PvP firing slit detection, uphill approach and terrain permissions");
+        }
+        finally
+        {
+            Game.tile[24, y] = wall; Game.tile[25, y] = platform; Game.tileSolidTop[19] = top;
+        }
     }
 
     static void CheckCombatContactForecast()
