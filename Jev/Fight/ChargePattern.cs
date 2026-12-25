@@ -9,6 +9,8 @@ internal sealed class ChargePattern
     ulong last, since, verifyBy;
     float phase, previousPhase, learnedPhase, speed;
     Vector2 launch;
+    readonly Vector2[] recent = new Vector2[3];
+    Vector2 acceleration;
     bool candidate;
 
     internal int InTicks { get; private set; }
@@ -39,6 +41,9 @@ internal sealed class ChargePattern
                 Vector2.Dot(offset, velocity) > .98f * offset.Length() * velocity.Length();
         }
         int age = (int)(now - since);
+        int slot = (int)(now % (ulong)recent.Length);
+        acceleration = age >= recent.Length ? (velocity - recent[slot]) / recent.Length : Vector2.Zero;
+        recent[slot] = velocity;
         if (candidate && Vector2.DistanceSquared(launch, velocity) > .01f) candidate = false;
         if (candidate && age == 3)
         {
@@ -67,6 +72,14 @@ internal sealed class ChargePattern
         bool expected = samples >= 2 && phase == learnedPhase && age < windup;
         if (expected) verifyBy = since + (ulong)windup + 5;
         InTicks = expected && !(chains >= 2 && chain == chainLength) ? windup - age : 0;
+    }
+
+    internal Vector2 Origin(Vector2 center, Vector2 velocity, int ticks)
+    {
+        // Steering often changes before lock. Use half the recent acceleration, bounded by observed launch speed.
+        var correction = acceleration * ((ticks + 1) * .25f);
+        if (correction.LengthSquared() > speed * speed) correction = Vector2.Zero;
+        return center + (velocity + correction) * ticks;
     }
 
     internal Vector2 VelocityAtLock(Vector2 bossAtLock, Vector2 playerAtLock)

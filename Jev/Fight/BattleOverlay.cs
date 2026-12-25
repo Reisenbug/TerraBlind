@@ -31,6 +31,7 @@ public sealed class BattleOverlay : ModSystem
         public ulong Tick;
         public int Charge, Next;
         public float Speed;
+        public Vector2 Origin;
         public string Attack;
         public readonly Vector2[] Buffer = new Vector2[Horizon];
         public Vector2[] Path;
@@ -82,7 +83,7 @@ public sealed class BattleOverlay : ModSystem
 
     internal static Vector2[] Path(Player p) => On(0) && (On(2) || On(5)) ? For(p).Buffer : null;
 
-    internal static void Observe(Player p, NPC boss, int eta, float speed, string nextAttack, int nextEta, Vector2[] path)
+    internal static void Observe(Player p, NPC boss, int eta, ChargePattern pattern, string nextAttack, int nextEta, Vector2[] path)
     {
         if (!On(0)) return;
         var f = For(p);
@@ -90,7 +91,8 @@ public sealed class BattleOverlay : ModSystem
         f.Player = p;
         f.Boss = boss;
         f.Charge = eta;
-        f.Speed = speed;
+        f.Speed = pattern.Speed;
+        if (eta > 0) f.Origin = pattern.Origin(boss.Center, boss.velocity, eta - 1);
         f.Attack = nextAttack;
         f.Next = nextEta;
         f.Path = path;
@@ -149,9 +151,9 @@ public sealed class BattleOverlay : ModSystem
             if (On(2) && f.Charge is > 0 and <= Horizon && f.Speed > 0)
             {
                 int delay = f.Charge - 1;
-                var origin = boss.Center + boss.velocity * delay;
-                var lockPoint = f.Path != null && target == player && delay > 0
-                    ? f.Path[delay - 1] : target.Center + target.velocity * delay;
+                var origin = f.Origin;
+                var lockPoint = f.Path != null && target == player
+                    ? f.Path[delay] : target.Center + target.velocity * delay;
                 var end = origin + (lockPoint - origin).SafeNormalize(Vector2.Zero) * f.Speed * (Horizon - delay);
                 float urgency = 1f - delay / (float)Horizon;
                 Line(origin, end, 12, Amber * (.25f * urgency));

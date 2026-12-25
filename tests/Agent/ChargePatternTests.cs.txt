@@ -41,6 +41,14 @@ pattern.Observe(target, tick, 99, aim, Vector2.Zero);
 Step(17);
 Check(pattern.InTicks == 22, "duplicate tick must not change the countdown");
 Check(pattern.VelocityAtLock(Vector2.Zero, -aim) == -aim * 2, "aim uses position at lock");
+Step(17, Vector2.UnitX * 2);
+Step(17, Vector2.UnitX * 3);
+Check(pattern.Origin(Vector2.Zero, Vector2.UnitX * 3, 3) == Vector2.UnitX * 12,
+    "steering before lock must affect the projected origin");
+Check(pattern.Origin(aim, Vector2.UnitX * 3, 0) == aim, "launch now uses current position");
+Step(71, -Vector2.UnitX);
+Check(pattern.Origin(aim, -Vector2.UnitX, 3) == aim - Vector2.UnitX * 3,
+    "a new phase must not inherit steering");
 
 foreach (int hold in new[] { 32, 7 })
 {
