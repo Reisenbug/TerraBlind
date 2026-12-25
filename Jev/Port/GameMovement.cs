@@ -773,7 +773,8 @@ public sealed class GameMovement : IMovementDriver
             incoming = true;
             return true;
         }
-        return forward < player.maxRunSpeed || Main.GameUpdateCount - _hookLatchedTick < 2;
+        // Successful horizontal releases in the player trace left a median seven ticks of travel.
+        return forward >= player.maxRunSpeed && room > 7 * forward;
     }
 
     private static readonly float[] ChaseSlopes = { 0, -.1f, .1f, -.2f, .2f, -.35f, .35f, -.5f, .5f };

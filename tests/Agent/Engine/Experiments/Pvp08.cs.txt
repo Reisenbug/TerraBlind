@@ -332,7 +332,8 @@ public sealed class ActorTrace : ModPlayer
         {
             if (Trial.HookProbe)
             {
-                var intent = new Port.DodgeIntent(Port.DodgeDirection.Right, Port.Magnitude.Medium, Port.Magnitude.None, false);
+                var size = inputFrames < 18 ? Port.Magnitude.Medium : Port.Magnitude.Small;
+                var intent = new Port.DodgeIntent(Port.DodgeDirection.Right, size, Port.Magnitude.None, false);
                 var snapshot = sensor.CapturePlayer(Player, Trial.Bot, 1 + (ulong)inputFrames++ / 18, intent, 300);
                 var result = apply(Player, intent, snapshot, true);
                 Console.WriteLine($"HOOK_INPUT {Main.GameUpdateCount} seq={snapshot.Sequence} reason={result.Reason}");
