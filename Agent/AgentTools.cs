@@ -5375,7 +5375,13 @@ public static partial class AgentTools
                 break;
             case "chop_wood":
                 int wantedWood = Int(args, "count");
-                if (wantedWood < 1 || wantedWood > 9999) return "{\"error\":\"count 必须在 1 到 9999 之间。\"}";
+                int wantedTrees = Int(args, "trees");
+                if (args.ContainsKey("trees"))
+                {
+                    if (wantedTrees is < 1 or > 16) return "{\"error\":\"trees must be between 1 and 16\"}";
+                    wantedWood = 0;
+                }
+                else if (wantedWood < 1 || wantedWood > 9999) return "{\"error\":\"count 必须在 1 到 9999 之间。\"}";
                 var harvestBackend = await NativeAgent.OnMain(DecisionBackend.Select, token);
                 if (string.IsNullOrWhiteSpace(harvestBackend.Key))
                     return new JsonObject { ["error"] = "jev_key_missing", ["provider"] = harvestBackend.Provider }.ToJsonString();
@@ -5389,7 +5395,7 @@ public static partial class AgentTools
                         string choice = await decision.Choose(scene, ct);
                         await NativeAgent.OnMain(() => { DiagLog.Write($"[harvest] jev choice={choice} ms={clock.ElapsedMilliseconds} scene={scene}"); return true; }, ct);
                         return choice;
-                    }, token);
+                    }, token, wantedTrees);
                 }
                 finally
                 {

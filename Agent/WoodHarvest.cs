@@ -20,7 +20,7 @@ public interface IWoodHarvestWorld
 public static class WoodHarvest
 {
     public static async Task<JsonObject> Run(int wanted, string constraints, IWoodHarvestWorld world,
-        Func<JsonObject, CancellationToken, Task<string>> choose, CancellationToken token)
+        Func<JsonObject, CancellationToken, Task<string>> choose, CancellationToken token, int treesWanted = 0)
     {
         var timer = Stopwatch.StartNew();
         var attempts = new Dictionary<string, int>();
@@ -34,13 +34,14 @@ public static class WoodHarvest
             token.ThrowIfCancellationRequested();
             var scene = await world.Observe(token);
             gained = Math.Max(0, scene["wood"].GetValue<int>() - baseline);
-            if (gained >= wanted) { outcome = "enough"; break; }
+            if (treesWanted > 0 ? felled >= treesWanted : gained >= wanted) break;
             if (scene["error"] != null) { outcome = scene["error"].ToString(); break; }
             var trees = scene["trees"].AsArray().OfType<JsonObject>()
                 .Where(t => attempts.GetValueOrDefault(t["id"].ToString()) < 2).ToArray();
             if (trees.Length == 0) { outcome = "no_available_trees"; break; }
             scene["trees"] = new JsonArray(trees.Select(t => t.DeepClone()).ToArray());
             scene["wanted_additional_wood"] = wanted;
+            if (treesWanted > 0) scene["trees_remaining"] = treesWanted - felled;
             scene["gained"] = gained;
             scene["constraints"] = constraints;
             scene["last_failure"] = failure?.DeepClone();
@@ -67,7 +68,7 @@ public static class WoodHarvest
         }
         var final = await world.Observe(token);
         gained = Math.Max(0, final["wood"].GetValue<int>() - baseline);
-        if (gained >= wanted) outcome = "enough";
+        if (treesWanted > 0 ? felled >= treesWanted : gained >= wanted) outcome = "enough";
         return new JsonObject { ["outcome"] = outcome, ["wanted"] = wanted, ["gained"] = gained,
             ["trees_felled"] = felled, ["jev_calls"] = decisions, ["elapsed_ms"] = timer.ElapsedMilliseconds,
             ["last_failure"] = failure?.DeepClone() };

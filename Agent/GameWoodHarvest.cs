@@ -104,6 +104,15 @@ public sealed class GameWoodHarvest : IWoodHarvestWorld
         if (received != null) return received;
         await AgentTools.Navigate(new JsonObject { ["x"] = X(tree), ["y"] = Y(tree),
             ["mode"] = "stand" }, token, 20, Received);
+        if (Main.netMode == NetmodeID.MultiplayerClient)
+        {
+            for (int tick = 0; tick < 60; tick += 5)
+            {
+                received = await NativeAgent.OnMain(Received, token);
+                if (received != null) return received;
+                for (int i = 0; i < 5; i++) await NativeAgent.NextUpdate(token, worldFrame: true);
+            }
+        }
         return await NativeAgent.OnMain(Received, token)
             ?? await GameGather.PickupNear(ItemID.Wood, X(tree), Y(tree), token);
     }

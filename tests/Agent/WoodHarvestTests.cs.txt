@@ -43,6 +43,10 @@ static class WoodHarvestTests
         world = new World();
         result = await WoodHarvest.Run(15, "保护所有候选树", world, (_, _) => Task.FromResult("stop"), default);
         Check(world.Approaches == 0 && result["outcome"].ToString() == "needs_agent_decision", "policy stop still acted");
+        world = new World { Drops = 0 };
+        result = await WoodHarvest.Run(0, "", world, decision.Choose, default, treesWanted: 1);
+        Check(result["trees_felled"].GetValue<int>() == 1 && result["gained"].GetValue<int>() == 0
+            && result["outcome"].ToString() == "enough", "a missing pickup caused an extra tree to be felled");
         Console.WriteLine("PASS: missing drops never satisfy wood goal and policy stop performs no action");
 
         using var cancel = new CancellationTokenSource();
