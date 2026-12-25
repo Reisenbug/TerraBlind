@@ -10,6 +10,12 @@ Use a disposable local save. The floor extends 85 tiles to either side of center
 2. Copy both mods, the Youmu player files, the 11-video world files, config.json and input profiles.json into a new isolated tModLoader save directory. Enable only TerraBlind and Pvp08. Create an empty `trial-only` subdirectory there.
 3. Set `PVP08` to the exact absolute path passed to `-tmlsavedirectory`. Capture stdout. The bot uses the local macOS TerraBlind TypeSafe configuration and live decisions. `TB_PROBE=1` tests close combat with the bot two tiles to the right and five below the player, starts automatically and exits after at most 480 combat frames. Leave it unset for a human demonstration.
 
+## Grapple probe
+
+`TB_HOOK_PROBE=1` skips AI decisions and drives Youmu toward a stationary target 136 tiles to the right using the PvP movement executor. It samples the game each tick and advances the decision sequence every 18 ticks. The first two latches are unopposed. At the third latch the fixture spawns one opposing bullet. It exits within eight tiles of the target or after 480 ticks.
+
+Check `HOOK_INPUT`, `FRAME` and `HOOK` for acceleration, horizontal speed after release and the next launch. Match `HOOK_BULLET` to a PvP `HURT` and verify recovery while attached. A `FINISH` line alone only indicates that the probe ended.
+
 ## Trace
 
 Split stdout from `ARENA` through `FINISH` to include equipment and preparations for each `round`. Use `ARENA` for player IDs and `START` for the first combat frame. Match records by game tick. Input and projectile spawns at tick T can change the state in FRAME T+1.
