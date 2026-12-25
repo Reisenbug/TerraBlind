@@ -862,6 +862,11 @@ namespace TerraBlind
 		static string Facts(Player p, NPC boss, (Port.CombatEntity Entity, int Health)[] contactThreats, string movementOwner)
 		{
 			string notes = FieldBooks(boss);
+			if (_snapshot.ShotSpeed > 0 && Port.ProjectileAim.CurrentFlight(p, _snapshot) is { Placed: true } flight)
+			{
+				string reach = float.IsFinite(flight.Reach) ? $"Observed placement limit {flight.Reach / 16:F1} tiles." : "Placement limit unknown.";
+				notes += $"\nOrdinary attack appears at the aim point without travel. {reach} Close excess distance when safe, especially when the boss targets a teammate.";
+			}
 			if (boss.boss)
 			{
 				notes += BossEvents.For(boss).LiveCue(p) + BattleJournal.Guidance(p, boss);
@@ -967,17 +972,26 @@ namespace TerraBlind
 		{
 			var boss = snapshot.Boss;
 			int opportunities = 0, samples = 0;
+			float reach = snapshot.ShotSpeed > 0 ? Port.ProjectileAim.CurrentFlight(player, snapshot).Reach : float.PositiveInfinity;
+			string range = "";
 			for (int tick = path.Length / 3; tick <= path.Length; tick += path.Length / 3)
 			{
 				if (tick < player.itemTime) continue;
 				samples++;
 				Vector2 origin = path[tick - 1] + (player.MountedCenter - player.Center);
 				Vector2 center = boss.Center + boss.Velocity * tick;
-				Vector2 aim = Vector2.Clamp(origin, center - boss.Size * .5f, center + boss.Size * .5f);
-				if (snapshot.ShotSpeed > 0 && !Port.ProjectileAim.Lead(player, snapshot, origin, center, out aim)) continue;
+				Vector2 edge = Vector2.Clamp(origin, center - boss.Size * .5f, center + boss.Size * .5f);
+				if (float.IsFinite(reach))
+				{
+					float beyond = Vector2.Distance(origin, edge) - reach;
+					if (tick == path.Length && beyond > 0) range = $" Ends {beyond/16:F1} tiles beyond observed reach.";
+				}
+				Vector2 aim = edge;
+				if (snapshot.ShotSpeed > 0 && !Port.ProjectileAim.Lead(player, snapshot, origin, center, out aim)
+					&& !Port.ProjectileAim.Lead(player, snapshot, origin, edge, out aim)) continue;
 				if (FightCoordinator.CanHitTargetFrom(player, weapon, origin, aim)) opportunities++;
 			}
-			return samples == 0 ? "" : $" Attack line at {opportunities}/{samples} sampled times (~{hit} per ordinary hit, linear aim).";
+			return samples == 0 ? "" : $" Attack line at {opportunities}/{samples} sampled times (~{hit} per ordinary hit).{range}";
 		}
 
 		internal static (string Liquid, int Ticks)? ForecastLiquidEntry(Player player, DodgeAction action)
@@ -1028,7 +1042,9 @@ namespace TerraBlind
 					selected = SimulateDodge(player, action, horizon, threats, null, true, out clearance);
 				}
 			}
-			if (!selected.Known || selected.Entry == null && !selected.ContactTick.HasValue) return null;
+			if (!selected.Known) return null;
+			if (selected.Entry == null && !selected.ContactTick.HasValue)
+				return waiting ? null : RecoverReach(player, snapshot, action, threats);
 			if (selected.ContactTick.HasValue && horizon < Port.DecisionFacts.DodgeForecastTicks)
 			{
 				horizon = Port.DecisionFacts.DodgeForecastTicks;
@@ -1065,6 +1081,40 @@ namespace TerraBlind
 			if (fallback is { } escape && selected.ContactTick is int previousContact && bestContactTick > previousContact && bestContactTick <= horizon)
 				DiagLog.Write($"[dodge] bought time {ActionName(action)} -> {ActionName(escape)} contact={previousContact}->{bestContactTick} ticks");
 			return fallback;
+		}
+
+		static DodgeAction? RecoverReach(Player player, Port.CombatSnapshot snapshot, DodgeAction action, List<Port.CombatEntity> threats)
+		{
+			var boss = snapshot.Boss;
+			var npc = Main.npc[boss.Id];
+			if (!Combat.Enabled || !AgentPermissions.CanAttack(delegated: true) || !npc.CanBeChasedBy()
+				|| npc.target == player.whoAmI || (uint)npc.target >= Main.maxPlayers || AgentTools.BossTactics != null
+				|| BotState.Skills.Travel.Ticks > 0 || snapshot.ShotSpeed <= 0) return null;
+			float reach = Port.ProjectileAim.CurrentFlight(player, snapshot).Reach;
+			float gap = Vector2.Distance(player.Center, boss.Center) - boss.Size.Length() * .5f;
+			if (gap <= reach) return null;
+
+			var path = new Vector2[Port.DecisionFacts.DodgeForecastTicks];
+			float DistanceAfter(DodgeAction move)
+			{
+				var projected = SimulateDodge(player, move, path.Length, threats, path, true, out _);
+				if (!projected.Known || projected.Entry != null || projected.ContactTick.HasValue) return float.PositiveInfinity;
+				return Vector2.Distance(path[^1], boss.Center) - boss.Size.Length() * .5f;
+			}
+			float current = DistanceAfter(action);
+			if (!float.IsFinite(current) || current < gap) return null;
+			DodgeAction? closer = null;
+			float best = gap;
+			foreach (var option in snapshot.AvailableActions)
+			{
+				var move = FromIntent(option.Intent, option.HookTarget);
+				if (move == action || move.Dash) continue;
+				float end = DistanceAfter(move);
+				if (end >= best) continue;
+				closer = move;
+				best = end;
+			}
+			return closer;
 		}
 
 		static int DecisionTicks(int latencyMs) => Math.Clamp((int)Math.Ceiling(latencyMs * .06), 0, (int)(IntentTtlMs * 60 / 1000));

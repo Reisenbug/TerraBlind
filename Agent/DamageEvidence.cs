@@ -17,7 +17,7 @@ public sealed class AgentProjectileEvidence : GlobalProjectile
     int consecutiveSamples;
     Vector2 lastVelocity, velocityChange, measuredAcceleration;
     JevariaCombat.ProjectileAim.Flight flight;
-    Vector2 origin, direction;
+    Vector2 origin, direction, shotOffset, aimedOffset;
     int age;
     public override void OnSpawn(Projectile projectile, IEntitySource source)
     {
@@ -35,6 +35,8 @@ public sealed class AgentProjectileEvidence : GlobalProjectile
             {
                 origin = projectile.Center;
                 direction = Vector2.Normalize(projectile.velocity);
+                shotOffset = origin - use.Player.MountedCenter;
+                aimedOffset = Main.MouseWorld - use.Player.MountedCenter;
                 age = 0;
             }
         }
@@ -48,9 +50,16 @@ public sealed class AgentProjectileEvidence : GlobalProjectile
 
     public override void PostAI(Projectile projectile)
     {
-        if (flight != null && projectile.numUpdates == -1 &&
-            !flight.Record(++age, projectile.Center + projectile.velocity - origin, direction))
-            flight = null;
+        if (flight != null && projectile.numUpdates == -1)
+        {
+            if (++age == 2 && projectile.Center == origin)
+            {
+                flight.ObservePlacement(shotOffset, aimedOffset);
+                flight = null;
+            }
+            else if (!flight.Record(age, projectile.Center + projectile.velocity - origin, direction))
+                flight = null;
+        }
         if (!projectile.hostile || projectile.damage <= 0 || projectile.extraUpdates != 0) return;
         uint tick = Main.GameUpdateCount;
         var velocity = projectile.velocity;
