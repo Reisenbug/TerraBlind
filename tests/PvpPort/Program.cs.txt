@@ -330,6 +330,13 @@ class Program
         var block = Game.tile[123, y]; block.HasTile = true; block.TileType = TileID.Dirt;
         Check(!TerraBlind.PvpTerrain.DirectShotClear(self.Center, target.Center), "verified cover cell did not close the direct shot");
         Check(TerraBlind.PvpTerrain.WalkProbe(self, -1).HasValue, "covered stance had no verified retreat");
+        foreach (var (attacker, defender) in new[] { (self, target), (target, self) })
+        {
+            var angle = TerraBlind.PvpTerrain.NearestFiringAngle(attacker, defender);
+            Check(angle is Vector2 point && TerraBlind.PvpTerrain.DirectShotClear(point, defender.Center)
+                && !Collision.SolidCollision(point - attacker.Size * .5f, attacker.width, attacker.height),
+                "blocked or occupied firing angle proposed after swapping sides");
+        }
     }
 }
 
