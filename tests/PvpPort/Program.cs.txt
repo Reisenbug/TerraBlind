@@ -353,6 +353,15 @@ namespace TerraBlind
                 && (ArenaBottom is not float bottom || y + height <= bottom) && (ArenaTop is not float top || y >= top);
     }
     public static class AgentTools { public static TestControl Control { get; } = new(); }
+    internal static class NavigationGrapple
+    {
+        internal static Point? HookContact(Vector2 center) => throw new NotSupportedException("Run the engine grapple probe.");
+    }
+    internal static class DecisionFacts
+    {
+        internal static int FramesUntilContact(Vector2 offset, Vector2 velocity, Vector2 halfSize, int horizon)
+            => throw new NotSupportedException("Run the engine grapple probe.");
+    }
     public static class ActExecutor
     {
         public static int OriginCx(Player player) => (int)(player.Center.X / 16);
