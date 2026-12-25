@@ -552,7 +552,8 @@ public static partial class PvpDuel
         if (present && (cell.Foundation || cell.Move != null && cell.Y > cell.Top) && coverRevision == Directive.Revision)
         {
             queuedCover = cell with { Y = cell.Y - 1, Foundation = false, Finish = true };
-            coverQueueDeadline = Main.GameUpdateCount + (ulong)Math.Clamp(Math.Max(self.itemAnimation, self.itemTime) + 3, 4, 60);
+            int recovery = cell.Move == null ? 3 : self.inventory[cell.Slot].useAnimation;
+            coverQueueDeadline = Main.GameUpdateCount + (ulong)Math.Clamp(Math.Max(self.itemAnimation, self.itemTime) + recovery, 4, 60);
         }
     }
 
@@ -642,7 +643,8 @@ public static partial class PvpDuel
         if (queuedCover is CoverCell queued)
         {
             if (coverRevision != Directive.Revision || Main.GameUpdateCount >= coverQueueDeadline) queuedCover = null;
-            else if (self.itemAnimation == 0 && self.itemTime == 0)
+            else if (self.itemAnimation == 0 && self.itemTime == 0
+                && (queued.Move == null || !queued.Finish || Reach.CanPlace(self, queued.X, queued.Y)))
             {
                 queuedCover = null;
                 if (TryTerrainAction(self, target, queued)) return;
@@ -910,7 +912,15 @@ public static partial class PvpDuel
         if (appliedSnapshot != null)
         {
             Movement.PvpPursuit = FreeDuel && queuedCover == null && !BotState.Skills.WeaponPending;
-            var result = Movement.Apply(self, intent, appliedSnapshot with
+            var movement = intent;
+            if (queuedCover is { Move: not null, Finish: true } wall)
+            {
+                float dx = wall.X * 16 + 8 - self.Center.X;
+                if (Math.Abs(dx) > 32 || dx * self.velocity.X < 0)
+                    movement = new(dx > 0 ? Port.DodgeDirection.Right : Port.DodgeDirection.Left,
+                        Port.Magnitude.Small, Port.Magnitude.None, false);
+            }
+            var result = Movement.Apply(self, movement, appliedSnapshot with
             { CanDoubleJump = self.AnyExtraJumpUsable(), CanFly = self.wingTime > 0 }, recoverAttachment: true);
             if (result.Reason != movementReason)
             {

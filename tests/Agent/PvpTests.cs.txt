@@ -751,6 +751,26 @@ static class PvpTests
                 "placement suppressed the chosen jump or movement");
             Console.WriteLine("PASS: PvP bullet cover checks shot path, wall height, solid material, inventory and simultaneous movement");
             PvpDuel.Stop();
+            incoming.Center.Y = self.position.Y + 3;
+            Check(PvpDuel.Start(1, 30, 0, 120, "", out _, (scene, _) =>
+                Task.FromResult(new PvpTactics.Decision("m0", "", Fire: false) { Placement = "place_0" })), "cover recovery start");
+            PvpDuel.UpdateDirective(new JsonObject { ["session"] = PvpDuel.Session,
+                ["constraints"] = new JsonObject { ["allow_placing"] = true } }, fromPlayer: true);
+            PvpDuel.Tick(self); PvpDuel.Tick(self);
+            int wallX = ItemUseCoordinator.LastRequest.TargetWx;
+            Game.tile[wallX, floor - 1] = new Terraria.Tile { HasUnactuatedTile = true, TileType = 1 };
+            self.velocity.X = -4;
+            self.itemAnimation = 10;
+            self.controlRight = false;
+            PvpDuel.Tick(self);
+            PvpDuel.ApplyInputs(self);
+            Check(self.controlRight && !self.controlUseItem, "failed to resist knockback between blocks");
+            self.velocity.X = self.itemAnimation = 0;
+            PvpDuel.Tick(self);
+            Check(PvpDuel.ExternalAction && ItemUseCoordinator.LastRequest.TargetWx == wallX
+                && ItemUseCoordinator.LastRequest.TargetWy == floor - 2, "lost the previous cover column");
+            PvpDuel.Stop();
+            Game.tile[wallX, floor - 1] = default;
             incoming.active = false;
             self.inventory[2] = new Terraria.Item { type = 4, stack = 1, pick = 50 };
             Game.tile[16, row - 1] = new Terraria.Tile { HasUnactuatedTile = true, TileType = 1 };
