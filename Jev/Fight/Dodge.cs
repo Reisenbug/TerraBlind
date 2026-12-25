@@ -1315,7 +1315,7 @@ namespace TerraBlind
 							state.Py -= boost;
 							size.Y = height += boost;
 							ride = true;
-							feather = dashing = false;
+							feather = false;
 							wings = null;
 							extraStart = dashStart = 0;
 						}
