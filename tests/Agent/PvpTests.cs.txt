@@ -75,6 +75,7 @@ static class PvpTests
 
     public static async Task Run()
     {
+        await CheckExchangeMemory();
         CheckRangeTrades();
         CheckCombatContactForecast();
         var origin = new Vector2(0, 0);
@@ -521,6 +522,106 @@ static class PvpTests
     }
 
     static bool JevariaCombatExtraJump() => TerraBlind.JevariaCombat.GameMovement.ExtraJumpObserved;
+
+    static async Task CheckExchangeMemory()
+    {
+        var folder = System.IO.Directory.CreateTempSubdirectory("tb-duel-");
+        var tick = Game.GameUpdateCount;
+        var clear = Terraria.Collision.Clear;
+        var history = new PvpHistory();
+        var me = new Terraria.Player { whoAmI = 5 };
+        var rival = new Terraria.Player { whoAmI = 6 };
+        var oldBullet = Game.projectile[3];
+        var wall = Game.tile[100, 100];
+        var slope = Game.tile[101, 100];
+        bool top = Game.tileSolidTop[19];
+        try
+        {
+            BotSettings.Attach(me, folder.FullName);
+            me.HeldItem.type = rival.HeldItem.type = 800;
+            me.miscEquips[4].type = rival.miscEquips[4].type = 1240;
+            Terraria.Collision.Clear = false;
+            Game.tile[100, 100] = new() { HasUnactuatedTile = true, TileType = 1 };
+            Game.tile[101, 100] = new() { HasUnactuatedTile = true, TileType = 19, Slope = 1 };
+            Game.tileSolidTop[19] = true;
+            history.BeginRound(me, rival, 1, false);
+            rival.position = new(1630, 1588);
+            me.position = new(1180, 1476);
+            PvpHistory.ObserveShot("spawn", new Terraria.Projectile { owner = 5, whoAmI = 4, identity = 10, type = 14, damage = 26 });
+            Game.GameUpdateCount += 15;
+            var hook = new Terraria.Projectile { owner = 5, aiStyle = 7, velocity = new(11.945f, 1.144f) };
+            PvpHistory.ObserveShot("spawn", hook);
+            PvpHistory.ObserveHit(rival, 5, 4, 14, 10, 29);
+            Game.GameUpdateCount += 36;
+            me.position.X += 240;
+            PvpHistory.ObserveShot("spawn", hook);
+            var bullet = Game.projectile[3] = new() { active = true, owner = 6, whoAmI = 3, identity = 9,
+                type = 14, damage = 26, Center = new(1630, 1608) };
+            PvpHistory.ObserveShot("spawn", bullet);
+            bullet.Center = new(1590, 1608);
+            Game.GameUpdateCount += 12;
+            history.Record(me, rival, false);
+            Game.GameUpdateCount++;
+            PvpHistory.ObserveHit(me, 6, 3, 14, 8, 999);
+            PvpHistory.ObserveHit(me, 6, 3, 14, 9, 24);
+            Game.GameUpdateCount += 11;
+            history.Record(me, rival, false);
+            me.position.X -= 240;
+            Check(history.Lessons(new()).Count == 0, "known firing slit averaged with an unconfirmed wall");
+            history.EndRound();
+            Check(BotSettings.For(me).DuelExperience.Any(e => e.Demo && e.ThroughSlit == 24),
+                "opponent demonstration lost confirmed slit hit");
+            BotSettings.Attach(me, folder.FullName);
+            history.BeginRound(me, rival, 2, true);
+            me.position = new(2050, 1000);
+            rival.position = new(1650, 1112);
+            var options = new System.Collections.Generic.Dictionary<string, DodgeOption>
+            {
+                ["retreat"] = new(DodgeIntent.Idle, 12, me.Center - new Microsoft.Xna.Framework.Vector2(192, 0)),
+                ["hold"] = new(DodgeIntent.Idle, 12, me.Center + new Microsoft.Xna.Framework.Vector2(192, 0))
+            };
+            var lessons = history.Lessons(options);
+            var risk = lessons.Single(e => e["similar_moves"] != null);
+            Check(risk["mean_dealt"].GetValue<double>() == 0 && lessons.Any(e => e["mean_dealt"].GetValue<double>() == 29),
+                "late bullet credited to a later hook");
+            Check(risk["mean_taken"].GetValue<double>() == 24 && risk["samples"].GetValue<int>() == 1
+                && risk["similar_moves"].AsArray().Single().ToString() == "retreat", "mirrored hook or damage attribution failed");
+            using var handler = new DecisionHandler();
+            using var http = new HttpClient(handler);
+            await PvpTactics.Choose(http, "fake-key", new JsonObject { ["duel_experience"] = lessons,
+                ["movement_options"] = new JsonObject { ["retreat"] = "left", ["hold"] = "right" },
+                ["weapon_modes"] = new JsonObject { ["ranged"] = "gun" } }, default);
+            Check(JsonNode.DeepEquals(handler.Request["state"]["duel_experience"], lessons), "missing duel evidence on wire");
+            var criteria = handler.Request["questions"]["plan"]["criteria"].AsObject();
+            Check(criteria.Any(p => p.Value.ToString().Contains("advantage -24") && p.Value.ToString().Contains("movement retreat"))
+                && !criteria.Any(p => p.Value.ToString().Contains("advantage -24") && p.Value.ToString().Contains("movement hold")),
+                "measured trade was missing or attached to the wrong move");
+            Terraria.Collision.Clear = true;
+            Check(history.Lessons(options).Count == 0, "cover experience leaked into open sightline");
+            Terraria.Collision.Clear = false;
+            me.HeldItem.type++;
+            Check(history.Lessons(options).Count == 0, "other weapon inherited exchange");
+            me.HeldItem.type--;
+            PvpHistory.ObserveShot("spawn", hook);
+            BotSettings.For(me).ClearMemory();
+            Game.GameUpdateCount += 60;
+            history.EndRound();
+            BotSettings.Attach(me, folder.FullName);
+            Check(BotSettings.For(me).DuelExperience.Count == 0, "cleared memory repopulated by outstanding attempt");
+            Console.WriteLine("PASS: PvP observed hook trade, slit demonstration, mirrored choice, persistence and clearing");
+        }
+        finally
+        {
+            history.EndRound();
+            Game.GameUpdateCount = tick;
+            Terraria.Collision.Clear = clear;
+            Game.projectile[3] = oldBullet;
+            Game.tile[100, 100] = wall;
+            Game.tile[101, 100] = slope;
+            Game.tileSolidTop[19] = top;
+            folder.Delete(true);
+        }
+    }
 
     sealed class DecisionHandler : HttpMessageHandler
     {

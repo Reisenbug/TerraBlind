@@ -9,13 +9,142 @@ namespace TerraBlind;
 
 public sealed class PvpHistory
 {
+    public sealed record Exchange(bool Demo, int Weapon, int Other, int Hook, int Defense, int OtherDefense,
+        bool Blocked, int SlitGap, int Range, int Height, string Action)
+    {
+        public int Forward { get; set; }
+        public int Rise { get; set; }
+        public int Dealt { get; set; }
+        public int Taken { get; set; }
+        public int ThroughSlit { get; set; }
+        public int Frames { get; set; }
+    }
+
+    sealed class Attempt
+    {
+        public Exchange Start;
+        public Vector2 Origin;
+        public int Side, Generation;
+        public ulong Tick;
+    }
+
+    readonly Attempt[] attempts = new Attempt[2];
+    readonly List<Exchange> transient = new();
+    List<Exchange> experience;
+    BotSettings profile;
+    bool changed;
+
+    static int Height(Vector2 delta) => Math.Abs(delta.Y) < 48 ? 0 : Math.Sign(delta.Y);
+    static bool Blocked(Player a, Player b) =>
+        !Collision.CanHitLine(new(a.position.X, a.position.Y), a.width, a.height,
+            new(b.position.X, b.position.Y), b.width, b.height);
+    int SlitGap() => IncomingSlit(actor, opponent) is { } slit
+        ? (int)(Vector2.Distance(opponent.Center, new Vector2(slit.X * 16 + 8, slit.Y * 16 + 8)) / 16) : -1;
+
+    static string HookAction(Vector2 vector, int side)
+    {
+        string horizontal = Math.Abs(vector.X) * 3 < Math.Abs(vector.Y) ? "vertical"
+            : vector.X * side > 0 ? "toward" : "away";
+        string vertical = Math.Abs(vector.Y) * 3 < Math.Abs(vector.X) ? "level" : vector.Y < 0 ? "up" : "down";
+        return $"hook_{horizontal}_{vertical}";
+    }
+
+    void BeginAttempt(bool demo, Vector2? hook, string action = "fire")
+    {
+        int i = demo ? 1 : 0;
+        var a = demo ? opponent : actor;
+        var b = demo ? actor : opponent;
+        var delta = b.Center - a.Center;
+        int side = Math.Sign(delta.X);
+        if (hook.HasValue) action = HookAction(hook.Value, side);
+        if (attempts[i] is { } prior && Main.GameUpdateCount - prior.Tick < 60
+            && (hook == null || prior.Start.Action == action)) return;
+        FinishAttempt(i);
+        attempts[i] = new Attempt
+        {
+            Origin = a.Center, Side = side, Tick = Main.GameUpdateCount, Generation = profile.Generation,
+            Start = new(demo, a.HeldItem.type, b.HeldItem.type, hook.HasValue ? a.miscEquips[4].type : 0,
+                a.statDefense, b.statDefense, Blocked(a, b), SlitGap(), (int)(delta.Length() / 16), Height(delta),
+                action)
+        };
+    }
+
+    void FinishAttempt(int i)
+    {
+        if (attempts[i] is not { } attempt) return;
+        attempts[i] = null;
+        int frames = (int)(Main.GameUpdateCount - attempt.Tick);
+        if (attempt.Generation != profile.Generation) return;
+        var travel = ((i == 0 ? actor : opponent).Center - attempt.Origin) / 16f;
+        var result = attempt.Start;
+        result.Forward = (int)MathF.Round(travel.X * attempt.Side);
+        result.Rise = (int)MathF.Round(-travel.Y);
+        result.Frames = frames;
+        experience.Add(result);
+        if (experience.Count > 128) experience.RemoveRange(0, experience.Count - 128);
+        changed = true;
+        DiagLog.Write($"[pvp-exchange] session={round} tick={attempt.Tick} {result}");
+    }
+
+    internal void FinishLife()
+    {
+        FinishAttempt(0);
+        FinishAttempt(1);
+        if (changed) profile.SaveDuelExperience();
+        changed = false;
+    }
+
+    internal JsonArray Lessons(Dictionary<string, JevariaCombat.DodgeOption> options)
+    {
+        if (experience.Count == 0) return new();
+        var delta = opponent.Center - actor.Center;
+        int range = (int)(delta.Length() / 16), height = Height(delta), gap = SlitGap();
+        bool blocked = Blocked(actor, opponent);
+        bool SameGear(Player player, int item, int defense) => player.HeldItem.type == item
+            && Math.Abs((int)player.statDefense - defense) <= 5;
+        var matches = experience.Where(e => e != null && (e.Frames >= 60 || e.Dealt + e.Taken > 0)
+            && e.Blocked == blocked && Math.Abs(e.Range - range) <= 6
+            && (gap < 0 ? e.SlitGap < 0 : e.SlitGap >= 0 && Math.Abs(e.SlitGap - gap) <= 4)
+            && SameGear(e.Demo ? opponent : actor, e.Weapon, e.Defense)
+            && SameGear(e.Demo ? actor : opponent, e.Other, e.OtherDefense) && e.Height == (e.Demo ? -height : height)
+            && (e.Hook == 0 || e.Hook == (e.Demo ? opponent : actor).miscEquips[4].type));
+        var lessons = new JsonArray();
+        foreach (var group in matches.Reverse().GroupBy(e => (e.Demo, e.Action))
+            .OrderByDescending(g => g.Any(e => e.ThroughSlit > 0)).ThenByDescending(g => g.Count()).Take(4))
+        {
+            var recent = group.Take(6).ToArray();
+            var first = recent[0];
+            var lesson = new JsonObject
+            {
+                ["by"] = first.Demo ? "opponent" : "self", ["start"] = first.Action, ["samples"] = recent.Length,
+                ["mean_frames"] = Math.Round(recent.Average(e => e.Frames)),
+                ["mean_forward_tiles"] = Math.Round(recent.Average(e => e.Forward), 1),
+                ["mean_rise_tiles"] = Math.Round(recent.Average(e => e.Rise), 1),
+                ["mean_dealt"] = Math.Round(recent.Average(e => e.Dealt), 1),
+                ["mean_taken"] = Math.Round(recent.Average(e => e.Taken), 1),
+                ["confirmed_slit_damage"] = recent.Sum(e => e.ThroughSlit)
+            };
+            if (first.Hook != 0 && (!first.Demo || first.Weapon == actor.HeldItem.type
+                && first.Hook == actor.miscEquips[4].type && height == 0))
+            {
+                var moves = new JsonArray();
+                foreach (var (id, option) in options)
+                    if (option.HookTarget is Vector2 point && HookAction(point - actor.Center, Math.Sign(delta.X)) == first.Action)
+                        moves.Add(id);
+                lesson["similar_moves"] = moves;
+            }
+            lessons.Add(lesson);
+        }
+        return lessons;
+    }
+
     public readonly record struct Sample(ulong Tick, Vector2 Self, Vector2 Target, Vector2 Velocity,
         int SelfHp, int TargetHp, bool Firing, bool Clear, int Projectiles);
     readonly Queue<Sample> samples = new();
     readonly HashSet<(int Slot, int Identity, int Owner)> knownShots = new();
     // Projectile and hurt callbacks can run outside the hosted player's input context.
     static readonly HashSet<PvpHistory> rounds = new();
-    readonly record struct Launch(int Owner, int Identity, int Type, Trade Trade, Vector2 Previous,
+    readonly record struct Launch(int Owner, int Identity, int Type, Trade Trade, Exchange Source, Vector2 Previous,
         bool Hit = false, PvpTerrain.FiringSlit? Slit = null);
     readonly Dictionary<int, Launch> launches = new();
     PvpTerrain.FiringSlit? hitThrough;
@@ -46,6 +175,9 @@ public sealed class PvpHistory
     internal void BeginRound(Player self, Player target, long session, bool sameEquipment)
     {
         Reset();
+        profile = BotSettings.For(self);
+        if (actor != self) transient.Clear();
+        experience = profile.BoundDuelExperience ?? transient;
         if (actor != self || opponent != target || opponentName != target.name || !sameEquipment) trades.Clear();
         actor = self; opponent = target; opponentName = target.name; round = session;
         rounds.Add(this);
@@ -53,6 +185,7 @@ public sealed class PvpHistory
 
     internal void EndRound()
     {
+        FinishLife();
         rounds.Remove(this);
         launches.Clear();
     }
@@ -69,15 +202,19 @@ public sealed class PvpHistory
 
     internal static void ObserveShot(string phase, Projectile shot)
     {
-        if (shot.damage <= 0) return;
+        bool hook = shot.aiStyle == 7;
+        if (shot.damage <= 0 && !hook) return;
         foreach (var h in rounds)
         {
             bool own = shot.owner == h.actor.whoAmI;
             if (!own && shot.owner != h.opponent.whoAmI) continue;
             if (phase == "spawn")
             {
+                h.BeginAttempt(!own, hook ? shot.velocity : null);
+                if (shot.damage <= 0) continue;
                 var trade = h.CurrentTrade();
-                h.launches[shot.whoAmI] = new(shot.owner, shot.identity, shot.type, trade, shot.Center);
+                h.launches[shot.whoAmI] = new(shot.owner, shot.identity, shot.type, trade,
+                    h.attempts[own ? 0 : 1].Start, shot.Center);
                 if (own) trade.Fired++; else trade.Incoming++;
             }
             if (own) h.TraceShot(h.round, phase, shot);
@@ -91,11 +228,15 @@ public sealed class PvpHistory
             bool own = victim == h.opponent && attacker == h.actor.whoAmI;
             if (!own && !(victim == h.actor && attacker == h.opponent.whoAmI)) continue;
             Trade trade;
+            var source = h.attempts[own ? 0 : 1]?.Start;
+            bool crossed = false;
             if (type > 0)
             {
                 if (!h.launches.TryGetValue(slot, out var shot) || shot.Owner != attacker
                     || shot.Identity != identity || shot.Type != type) continue;
                 trade = shot.Trade;
+                source = shot.Source;
+                crossed = shot.Slit is { } path && path.Intact();
                 if (!shot.Hit)
                 {
                     if (own) trade.Landed++; else trade.Received++;
@@ -108,6 +249,14 @@ public sealed class PvpHistory
                 }
             }
             else trade = h.CurrentTrade();
+            if (source != null)
+            {
+                source.Dealt += damage;
+                if (crossed) source.ThroughSlit += damage;
+                if (source.Frames > 0)
+                    DiagLog.Write($"[pvp-late-hit] session={h.round} projectile={type}:{identity} damage={damage} credited={source.Action}");
+            }
+            if (h.attempts[own ? 1 : 0] is { } defenderAttempt) defenderAttempt.Start.Taken += damage;
             trade.Net += own ? damage : -damage;
             if (type > 0 && damage > 0)
                 h.PressureUntil = own ? 0 : Main.GameUpdateCount + 120;
@@ -179,6 +328,7 @@ public sealed class PvpHistory
     public int StationaryFrames { get; private set; }
     public void Reset()
     {
+        Array.Clear(attempts);
         PressureUntil = 0;
         hitThrough = null;
         launches.Clear();
@@ -219,6 +369,13 @@ public sealed class PvpHistory
         if (samples.Count > 0 && samples.Last().Tick == tick) return;
         if (actor == self && opponent == target)
         {
+            for (int i = 0; i < attempts.Length; i++)
+            {
+                if (attempts[i] is { } attempt && tick - attempt.Tick >= 60) FinishAttempt(i);
+                var player = i == 0 ? self : target;
+                if (attempts[i] == null && player.itemAnimation > 0 && player.HeldItem is { damage: > 0, useStyle: 1, shoot: 0 })
+                    BeginAttempt(i == 1, null, "swing");
+            }
             CurrentTrade().Frames++;
             if (++elapsed % 60 == 0)
                 foreach (var trade in trades.Values) trade.Decay();
@@ -231,7 +388,7 @@ public sealed class PvpHistory
             if (!shot.active) continue;
             var id = (shot.whoAmI, shot.identity, shot.owner); active.Add(id);
             if (shot.owner == self.whoAmI && shot.damage > 0 && !knownShots.Contains(id)) created++;
-            if (shot.owner == target.whoAmI && shot.tileCollide && launches.TryGetValue(shot.whoAmI, out var launch)
+            if ((shot.owner == target.whoAmI || shot.owner == self.whoAmI) && shot.tileCollide && launches.TryGetValue(shot.whoAmI, out var launch)
                 && launch.Owner == shot.owner && launch.Identity == shot.identity && launch.Type == shot.type
                 && !launch.Hit && launch.Slit == null)
                 launches[shot.whoAmI] = launch with { Previous = shot.Center,

@@ -144,6 +144,15 @@ public static class PvpTactics
         for (int i = 0; i < candidates.Count && chosen.Count < 64; i++) Add(candidates[(i + offset) % candidates.Count]);
         var plans = new JsonObject();
         var planCriteria = new JsonObject();
+        var outcomes = new Dictionary<string, string>();
+        if (scene["duel_experience"] is JsonArray lessons)
+            foreach (var entry in lessons)
+            {
+                if (entry["by"].ToString() != "self" || entry["similar_moves"] is not JsonArray moves) continue;
+                double net = entry["mean_dealt"].GetValue<double>() - entry["mean_taken"].GetValue<double>();
+                foreach (var move in moves)
+                    outcomes[move.ToString()] = $"Similar attempts: {entry["samples"]}, average HP advantage {net:+0.#;-0.#;0}. ";
+            }
         for (int i = 0; i < chosen.Count; i++)
         {
             var plan = chosen[i]; string id = "p" + i;
@@ -170,7 +179,7 @@ public static class PvpTactics
             }
             string progress = scene["firing_angle"]?["progress_tiles"]?[plan.Move] is JsonNode delta
                 ? $"Estimated progress to firing approach: {delta.GetValue<float>():+0.#;-0.#;0} tiles. " : "";
-            planCriteria[id] = progress + $"Use movement {plan.Move} (see state.movement_options)" + (plan.Fire
+            planCriteria[id] = outcomes.GetValueOrDefault(plan.Move) + progress + $"Use movement {plan.Move} (see state.movement_options)" + (plan.Fire
                 ? $" and attack with weapon {plan.WeaponMode}, aim {plan.Aim}; see its aim facts in state.weapon_modes."
                 : "; reposition without firing. Approaching does not require melee.");
         }
@@ -185,6 +194,7 @@ public static class PvpTactics
                 ["instructions"] = "Select a short-term Terraria PvP plan. Follow strategy and directive.instructions; player constraints take precedence. Use directive.instructions.loadout as the Agent's equipment-specific tactics when current weapon, terrain and movement facts support them. " +
                     (placements == null ? "" : "An incoming shot crosses your hitbox. If you cannot shoot back and risk repeated hits, favor a placement plan to block the firing lane before advancing. Prefer evasion if it gets you clear sooner. ") +
                     (state["one_way_wall"] == null ? "" : "Check one_way_wall evidence. The opponent may shoot through a wall that stops your shots. Its exposed face is dangerous, not safe cover. ") +
+                    (state["duel_experience"] == null ? "" : "Negative HP advantage means this move lost trades here. Try another feasible approach before repeating a loss, especially after multiple failures. Local results outweigh range_trades. In duel_experience, forward means toward the other fighter. Outcomes belong to the named side. Small samples are tentative. Adapt opponent successes only when feasible. Past slit damage does not prove a current firing lane. ") +
                     (state["firing_angle"] == null ? "" : $"No shot. Regain a firing angle when safe. Approach offset in tiles: right {state["firing_angle"]["dx_tiles"]}, down {state["firing_angle"]["dy_tiles"]}. Avoid repeating blocked moves. Compare bypassing with any offered terrain action. ") +
                     (state["range_trades"] == null ? "" : "In range_trades, positive net_hp_s favors you. Compare predicted distances in movement_options. Favor progress toward profitable spacing while firing and dodging. Weigh confidence, weapon changes, incoming damage and escape room. If losing with little evidence, test a safer new distance. ") +
                     "Keep firing while moving. Vary direction and elevation to evade. Look for a grapple burst to close under an opponent committed to a ranged attack if your swing has the advantage. Break away if they can strike up at you. Opponents have no contact damage. Check verified walk probes for openings. A blocked sightline may still allow incoming hits. If taking damage behind cover, change angle or elevation. Consider through_tiles shots and offered cover against direct fire. Compare flight time, incoming projectiles and health. Aim is recalculated at execution."

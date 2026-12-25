@@ -616,6 +616,7 @@ public static partial class PvpDuel
             queuedCover = null;
             if (!waitingForRespawn)
             {
+                history.FinishLife();
                 BotState.Skills.Reset();
                 Movement.Release(self); ClearControls(self);
                 lifetime.Cancel(); lifetime.Dispose(); lifetime = new CancellationTokenSource();
@@ -888,6 +889,12 @@ public static partial class PvpDuel
                     ["item"] = self.inventory[cover.Slot].Name,
                     ["foundation"] = cover.Foundation, ["under_fire"] = Main.GameUpdateCount < history.PressureUntil,
                     ["fact"] = "Intersects the line between player centers. Actual shots can pass above or through. A three-tile retreat is open." };
+            var lessons = history.Lessons(options);
+            if (lessons.Count != 0)
+            {
+                scene["duel_experience"] = lessons;
+                DiagLog.Write($"[pvp-lessons] session={Session} {lessons.ToJsonString()}");
+            }
             lastHp = self.statLife; lastTargetHp = target.statLife;
             lastPosition = requestSelf = self.Center; requestTarget = target.Center;
             requestRevision = Directive.Revision;

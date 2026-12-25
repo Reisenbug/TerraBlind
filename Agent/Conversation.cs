@@ -84,6 +84,12 @@ internal sealed class BotSettings
         Persist();
     }
     public List<Turn> Recent { get; set; } = new();
+    public List<PvpHistory.Exchange> DuelExperience { get; set; } = new();
+    internal List<PvpHistory.Exchange> BoundDuelExperience => actor == null ? null : DuelExperience;
+    internal void SaveDuelExperience()
+    {
+        if (actor != null) Persist();
+    }
     public JsonObject TeamExperience { get; set; }
     internal JsonObject CurrentExperience => TeamExperience?["world"]?.ToString() == NativeAgent.WorldKey ? TeamExperience : null;
 
@@ -172,6 +178,7 @@ internal sealed class BotSettings
         settings.previousMode = settings.Mode;
         settings.Recent ??= new();
         settings.Crafts ??= new();
+        settings.DuelExperience ??= new();
         _ = settings.ProfileIndex;
         byPlayer.Remove(player);
         byPlayer.Add(player, settings);
@@ -260,6 +267,7 @@ internal sealed class BotSettings
         if (actor == null) return;
         Recent.Clear();
         Crafts.Clear();
+        DuelExperience.Clear();
         TeamExperience = null;
         Generation++;
         NativeAgent.ForgetConversation(actor);
