@@ -1,4 +1,6 @@
 Voice: {
+	DefaultDevice: 系统默认
+	Off: 关闭
 	Group: 群聊
 	Recording: 正在听
 	Transcribing: 正在转写…

@@ -1,4 +1,6 @@
 Voice: {
+	DefaultDevice: System default
+	Off: Off
 	Group: Group chat
 	Recording: Listening
 	Transcribing: Transcribing…

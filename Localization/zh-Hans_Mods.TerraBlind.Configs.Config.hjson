@@ -1,4 +1,9 @@
-Headers.Speech: 对话气泡
+Headers.Speech: 语音与对话气泡
+
+VoiceMicrophone: {
+	Label: 麦克风
+	Tooltip: 点击查看输入设备。选择「关闭」可停用按键说话。语音片段和 Bot 名称会发送给 OpenAI 转写。
+}
 
 BotBubbles: {
 	Label: 显示 Bot 的对话气泡

@@ -57,7 +57,7 @@ public sealed partial class AgentPanel
     void UpdateVoice()
     {
         if (talk == null || Main.gameMenu || (capture == null && transcript == null && !talk.JustPressed)) return;
-        if (!Visible || Main.hideUI || !Main.hasFocus || HostedBot.Piloting || Main.drawingPlayerChat ||
+        if (Config.I.VoiceMicrophone == VoiceCapture.Disabled || !Visible || Main.hideUI || !Main.hasFocus || HostedBot.Piloting || Main.drawingPlayerChat ||
             Main.editSign || Main.editChest || PlayerInput.WritingText || Main.CurrentInputTextTakerOverride != null ||
             Main.keyState.IsKeyDown(Keys.Escape) || !Multiplayer && !Config.I.AgentEnabled)
         {
@@ -81,7 +81,7 @@ public sealed partial class AgentPanel
                     ?? audience[0].Player : ChatRecipient;
                 started = Environment.TickCount64;
                 capture = new VoiceCapture();
-                if (!capture.Open()) CancelVoice("Mic");
+                if (!capture.Open(Config.I.VoiceMicrophone)) CancelVoice("Mic");
                 return;
             }
             if (Environment.TickCount64 - started >= 30000) { CancelVoice("Limit"); return; }

@@ -63,6 +63,10 @@ namespace TerraBlind
 		public string AgentPersona = DefaultAgentPersona;
 
 		[Header("Speech")]
+		[DefaultValue("")]
+		[CustomModConfigItem(typeof(MicrophonePicker))]
+		public string VoiceMicrophone = "";
+
 		[DefaultValue(true)]
 		public bool BotBubbles = true;
 

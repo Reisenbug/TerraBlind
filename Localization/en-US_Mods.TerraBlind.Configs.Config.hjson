@@ -1,4 +1,9 @@
-Headers.Speech: Speech bubbles
+Headers.Speech: Voice and speech bubbles
+
+VoiceMicrophone: {
+	Label: Microphone
+	Tooltip: Click to list input devices. Select Off to disable push-to-talk. Voice clips and bot names are sent to OpenAI for transcription.
+}
 
 BotBubbles: {
 	Label: Show bot speech bubbles
