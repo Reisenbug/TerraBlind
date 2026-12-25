@@ -414,7 +414,7 @@ public sealed class GameMovement : IMovementDriver
             bool boost = pursuing && (horizontalHook || chain) && !verticalHook;
             Vector2 hook;
             if (snapshot.HasHook && (boost
-                ? TryBoostPoint(player, horizontal, lead, out hook)
+                ? TryBoostPoint(player, horizontal, lead, solid, out hook)
                 : TrySelectedHookPoint(player, plannedHook, horizontalHook ? horizontal : 0,
                     verticalHook ? vertical : 0, horizontalHook && !verticalHook, out hook))
                 && CanCommitGrapple(player, hook))
@@ -777,9 +777,9 @@ public sealed class GameMovement : IMovementDriver
         return forward >= player.maxRunSpeed && room > 7 * forward;
     }
 
-    private static readonly float[] ChaseSlopes = { 0, -.1f, .1f, -.2f, .2f, -.35f, .35f, -.5f, .5f };
+    private static readonly float[] ChaseSlopes = { 0, -.05f, .05f, -.1f, .1f, -.2f, .2f, -.35f, .35f, -.5f, .5f };
 
-    private static bool TryBoostPoint(Player player, int direction, float lead, out Vector2 target)
+    private static bool TryBoostPoint(Player player, int direction, float lead, BoundaryDistances solid, out Vector2 target)
     {
         target = default;
         var item = player.QuickGrapple_GetItemToUse();
@@ -789,20 +789,17 @@ public sealed class GameMovement : IMovementDriver
         float best = 0;
         foreach (float slope in ChaseSlopes)
         {
-            Vector2 step = Vector2.Normalize(new Vector2(direction, slope)) * 4;
-            Vector2 point = player.Center;
-            for (float distance = 4; distance <= range; distance += 4)
+            Vector2 step = Vector2.Normalize(new Vector2(direction, slope)) * item.shootSpeed;
+            for (int frame = 1; frame * item.shootSpeed <= range; frame++)
             {
-                point += step;
-                int x = (int)(point.X / 16), y = (int)(point.Y / 16);
-                if (!WorldGen.InWorld(x, y, 2)) break;
-                var tile = Main.tile[x, y];
-                if (!tile.HasUnactuatedTile || !Main.tileSolid[tile.TileType] && tile.TileType != TileID.MinecartTrack) continue;
-                float travel = distance / item.shootSpeed;
-                float runway = Math.Min(lead, (point.X - player.Center.X) * direction) - speed * travel;
-                float score = runway - Math.Abs(point.Y - player.Center.Y);
-                if (runway > player.width * 2 && score > best && !VanillaContactRegion.Hazard(x, y)
-                    && WithinAgentRegion(player, direction, 0, point, Magnitude.None))
+                Vector2 point = player.Center + step * frame;
+                if (NavigationGrapple.HookContact(point) is not Point tile) continue;
+                Vector2 anchor = new(tile.X * 16 + 8, tile.Y * 16 + 8);
+                float fall = Math.Clamp((player.velocity.Y + .5f * player.gravity * frame) * frame, -solid.Up, solid.Down);
+                float runway = Math.Min(lead, (anchor.X - player.Center.X) * direction) - speed * frame;
+                float score = runway - Math.Abs(anchor.Y - player.Center.Y - fall);
+                if (runway > player.width * 2 && score > best && !VanillaContactRegion.Hazard(tile.X, tile.Y)
+                    && WithinAgentRegion(player, direction, 0, anchor, Magnitude.None))
                 {
                     target = point;
                     best = score;

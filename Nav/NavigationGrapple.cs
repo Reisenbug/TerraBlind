@@ -722,7 +722,7 @@ internal static partial class NavigationGrapple
         return best;
     }
 
-    static Point? HookContact(Vector2 center)
+    internal static Point? HookContact(Vector2 center)
     {
         const float half = 5f;
         int left = (int)((center.X - half) / 16), right = (int)Math.Ceiling((center.X + half) / 16);
