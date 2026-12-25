@@ -138,7 +138,7 @@ public sealed class Trial : ModSystem
             {
                 WorldGen.PlaceTile(wall + 1, row, TileID.Platforms, true, true);
                 var tile = Main.tile[wall + 1, row];
-                if (row < y - 1) tile.Slope = SlopeType.SlopeDownRight;
+                if (row < y - 1) tile.Slope = SlopeType.SlopeDownLeft;
             }
             Equip(Human, wall + 2, y);
             Human.position = new Vector2((wall + 1) * 16 + 10.01f, (y - 4) * 16 + .01f);
