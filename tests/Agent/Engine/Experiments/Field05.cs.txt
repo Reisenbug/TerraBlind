@@ -1,0 +1,208 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Input;
+using Terraria;
+using Terraria.GameInput;
+using Terraria.ID;
+using Terraria.IO;
+using Terraria.ModLoader;
+using TerraBlind;
+
+namespace Field05;
+
+public sealed class Field05 : Mod { }
+
+public sealed class Events : ModPlayer
+{
+    public override void OnHitNPC(NPC target, NPC.HitInfo hit, int damageDone) =>
+        FieldCapture.Mark($"hit {Player.whoAmI} {target.type} {damageDone} {target.life} {target.Center.X:F0} {target.Center.Y:F0}");
+
+    public override void OnHurt(Player.HurtInfo info) =>
+        FieldCapture.Mark($"hurt {Player.whoAmI} {info.Damage} {Player.statLife}");
+}
+
+public sealed class FieldCapture : ModSystem
+{
+    const BindingFlags Internal = BindingFlags.NonPublic | BindingFlags.Static;
+    static StreamWriter trace;
+    static double Clock => (double)Stopwatch.GetTimestamp() / Stopwatch.Frequency;
+    static string Root => Main.SavePath;
+    static bool Probe => Environment.GetEnvironmentVariable("FIELD05_PROBE") == "1";
+    bool enabled, opened, setup, stopping, held, finished;
+    int menuTicks, ticks, draws;
+    double baseline, start, stopped;
+    Process capture;
+    string prefix;
+    Player bot;
+
+    internal static void Mark(string value) => trace?.WriteLine($"{Clock:F6} {value}");
+
+    public override void Load()
+    {
+        enabled = !Main.dedServ && Environment.GetEnvironmentVariable("FIELD05") == Root
+            && File.Exists(Path.Combine(Root, "WindowCapture")) && Directory.Exists(Path.Combine(Root, "trial-only"));
+        if (!enabled) return;
+        On_Main.Update += Update;
+        On_Main.Draw += Draw;
+    }
+
+    void Update(On_Main.orig_Update orig, Main game, GameTime time)
+    {
+        orig(game, time);
+        if (finished) return;
+        if (!opened && Main.menuMode == 0 && ++menuTicks > 120)
+        {
+            opened = true;
+            if (Terraria.Social.SocialAPI.Cloud != null) Terraria.Social.SocialAPI.Cloud.EnabledByDefault = false;
+            Main.LoadPlayers();
+            WorldGen.clearWorld();
+            WorldFile.GetAllMetadata(Path.Combine(Root, "Worlds", "111-video.wld"), false).SetAsActive();
+            var file = Player.LoadPlayer(Path.Combine(Root, "Players", "Youmu.plr"), false);
+            if (file.Player.name != "Youmu" || file.Player.statLifeMax != 100)
+            {
+                Fail("Expected Youmu with 100 base HP");
+                return;
+            }
+            file.SetAsActive();
+            WorldGen.playWorld();
+        }
+        if (capture == null) return;
+        if (capture.HasExited)
+        {
+            Console.WriteLine($"FIELD_CAPTURE_EXIT code={capture.ExitCode} expected={stopping}");
+            if (!stopping || capture.ExitCode != 0) Main.NewText("05 recording interrupted / 录像异常停止", Color.OrangeRed);
+            else if (!Main.gameMenu) Main.NewText("05 saved / 录像已保存", Color.LightGreen);
+            Close();
+            if (Probe) game.Exit();
+        }
+        else if (Probe && stopping && Clock - stopped > 10) Fail("Capture did not finish");
+    }
+
+    static void Starter(Player player)
+    {
+        Console.WriteLine($"FIELD_ORIGINAL {player.name} hp={player.statLifeMax} mana={player.statManaMax} position={player.Center/16f}");
+        foreach (var item in player.inventory.Concat(player.armor.Take(10)).Concat(player.miscEquips)) item.TurnToAir();
+        player.inventory[0].SetDefaults(ItemID.CopperShortsword);
+        player.inventory[1].SetDefaults(ItemID.CopperPickaxe);
+        player.inventory[2].SetDefaults(ItemID.CopperAxe);
+        player.selectedItem = 0;
+        player.statLife = player.statLifeMax = 100;
+        player.statMana = player.statManaMax = 20;
+    }
+
+    void Setup()
+    {
+        if (Main.ActiveWorldFileData.Name != "111-video" || Main.LocalPlayer.name != "Youmu")
+            throw new InvalidOperationException("Wrong world or character");
+        Main.musicVolume = 0;
+        if (Probe) Main.soundVolume = Main.ambientVolume = 0;
+        Main.autoPause = Config.I.AgentFreezeWhileThinking = false;
+        Lighting.Mode = Terraria.Graphics.Light.LightMode.Retro;
+        Main.FrameSkipMode = Terraria.Enums.FrameSkipMode.On;
+        PathVisSystem.Enabled = PathVisSystem.ShowPlanner = false;
+        Config.I.BotBubbles = true;
+        Main.hideUI = Main.playerInventory = false;
+        var bounds = Main.instance.Window.ClientBounds;
+        Console.WriteLine($"FIELD_DISPLAY window={bounds.Width}x{bounds.Height} game={Main.screenWidth}x{Main.screenHeight} ui={Main.UIScale} fullscreen={Main.instance.GraphicsDevice.PresentationParameters.IsFullScreen}");
+        bot = HostedBot.Player;
+        var expected = Main.PlayerList.Single(file => Path.GetFileName(file.Path) == "bot_1.plr");
+        var id = typeof(HostedCharacter).GetField("Id", BindingFlags.Instance | BindingFlags.NonPublic)
+            .GetValue(expected.Player.GetModPlayer<HostedCharacter>()) as string;
+        if (bot == null || id == null || (string)typeof(HostedBot).GetMethod("Identity", Internal)
+            .Invoke(null, new object[] {bot}) != id) throw new InvalidOperationException("Expected the bot_1 save");
+        string marker = Path.Combine(Root, "starter-applied");
+        if (!File.Exists(marker))
+        {
+            Starter(Main.LocalPlayer);
+            Starter(bot);
+            bot.Bottom = Main.LocalPlayer.Bottom;
+            bot.velocity = Vector2.Zero;
+            bot.fallStart = (int)(bot.position.Y / 16);
+            File.WriteAllText(marker, "111-video");
+        }
+        Console.WriteLine($"FIELD_READY world={Main.ActiveWorldFileData.Name} human={Main.LocalPlayer.name} bot={bot.name} music={Main.musicVolume} sound={Main.soundVolume} ambient={Main.ambientVolume} lighting={Lighting.Mode} skip={Main.FrameSkipMode} profile={PlayerInput.CurrentProfile.Name}");
+        setup = true;
+        baseline = Clock;
+        draws = 0;
+    }
+
+    public override void PostUpdateEverything()
+    {
+        if (!enabled || !opened || finished || Main.gameMenu || !Main.LocalPlayer.active) return;
+        try
+        {
+            if (++ticks == 45) Setup();
+            if (!setup) return;
+            if (capture == null && Clock - baseline >= (Probe ? 7 : 1))
+            {
+                Console.WriteLine($"FIELD_BASELINE fps={draws/(Clock-baseline):F1} size={Main.screenWidth}x{Main.screenHeight} hp={Main.LocalPlayer.statLifeMax}/{bot.statLifeMax} botgear={string.Join(",",bot.inventory.Take(4).Select(i=>i.type))}");
+                prefix = Path.Combine(Environment.GetEnvironmentVariable("FIELD05_OUTPUT"), $"05-{DateTime.Now:yyyyMMdd-HHmmss}");
+                trace = new StreamWriter(prefix + ".log", false, System.Text.Encoding.UTF8, 65536);
+                var info = new ProcessStartInfo(Path.Combine(Root, "WindowCapture")) { UseShellExecute = false };
+                info.ArgumentList.Add(Environment.ProcessId.ToString());
+                info.ArgumentList.Add(prefix);
+                info.Environment.Remove("DYLD_LIBRARY_PATH");
+                capture = Process.Start(info);
+                draws = 0;
+                start = Clock;
+                Console.WriteLine($"FIELD_START {start:F6} {prefix}");
+            }
+            if (capture == null || stopping) return;
+            if (ticks % 60 == 0) trace.Flush();
+            bool down = Main.hasFocus && Keyboard.GetState().IsKeyDown(Keys.F8);
+            if (down && !held || Probe && Clock - start >= 16 || ticks % 30 == 0 && File.Exists(prefix + ".stop")) Stop();
+            held = down;
+        }
+        catch (Exception e) { Fail(e.ToString()); }
+    }
+
+    void Draw(On_Main.orig_Draw orig, Main game, GameTime time)
+    {
+        orig(game, time);
+        if (!setup || stopping || finished || Main.gameMenu) return;
+        draws++;
+        if (trace == null) return;
+        var p = Main.LocalPlayer;
+        Mark($"view {Main.GameUpdateCount} {Main.screenPosition.X:F1} {Main.screenPosition.Y:F1} {Main.GameViewMatrix.Zoom.X:F3} {p.Center.X:F1} {p.Center.Y:F1} {bot.Center.X:F1} {bot.Center.Y:F1} {p.statLife} {bot.statLife} {p.selectedItem} {bot.selectedItem} {Main.screenWidth} {Main.screenHeight} {Main.mouseX} {Main.mouseY}");
+    }
+
+    void Stop()
+    {
+        if (capture == null || stopping) return;
+        stopping = true;
+        stopped = Clock;
+        Console.WriteLine($"FIELD_STOP fps={draws/(stopped-start):F1} seconds={stopped-start:F3}");
+        File.WriteAllText(prefix + ".stop", "");
+        trace?.Dispose();
+        trace = null;
+    }
+
+    void Close()
+    {
+        trace?.Dispose();
+        trace = null;
+        capture?.Dispose();
+        capture = null;
+        finished = true;
+    }
+
+    void Fail(string error)
+    {
+        Console.WriteLine("FIELD_ERROR " + error);
+        Stop();
+        Close();
+        if (Probe) Main.instance.Exit();
+        else Main.NewText("05 recorder failed / 录制器启动失败", Color.OrangeRed);
+    }
+
+    public override void OnWorldUnload() => Stop();
+    public override void Unload()
+    {
+        Stop();
+        Close();
+    }
+}
