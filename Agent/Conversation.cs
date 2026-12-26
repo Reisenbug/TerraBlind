@@ -59,6 +59,46 @@ internal sealed class BotSettings
     public int Decision { get; set; }
     public bool SharePlayerBuffs { get; set; }
     public bool ShareBotBuffs { get; set; }
+    public bool NeverRecall { get; set; }
+    public bool? RejoinAfterDeath { get; set; }
+    bool? tripNoRecall, tripRejoin;
+    internal bool NoRecall => tripNoRecall ?? NeverRecall;
+    internal bool? Rejoin => tripRejoin ?? RejoinAfterDeath;
+
+    internal void EndTrip()
+    {
+        tripNoRecall = tripRejoin = null;
+        SyncRecall();
+    }
+
+    void SyncRecall()
+    {
+        if (actor == null) return;
+        using var context = new HostedAgentContext(actor);
+        AgentTools.ApplyPlayerSafety(NoRecall ? "forbid" : "allow", "unchanged");
+    }
+
+    internal bool UpdateTravel(string recall, string reunion)
+    {
+        if (actor == null) return false;
+        var before = (NeverRecall, RejoinAfterDeath);
+        switch (recall)
+        {
+            case "forbid": tripNoRecall = true; break;
+            case "allow_once": tripNoRecall = false; break;
+            case "never": case "allow": NeverRecall = recall == "never"; tripNoRecall = null; break;
+        }
+        switch (reunion)
+        {
+            case "trip_join": case "trip_walk": tripRejoin = reunion == "trip_join"; break;
+            case "always": case "never": case "reset":
+                RejoinAfterDeath = reunion == "reset" ? null : reunion == "always";
+                tripRejoin = null;
+                break;
+        }
+        if (recall is "forbid" or "allow_once" or "never" or "allow") SyncRecall();
+        return before == (NeverRecall, RejoinAfterDeath) || Persist();
+    }
     public string Persona { get; set; } = "";
     public string CustomName { get; set; }
     public int Backend { get; set; } = -2;
@@ -183,6 +223,7 @@ internal sealed class BotSettings
         _ = settings.ProfileIndex;
         byPlayer.Remove(player);
         byPlayer.Add(player, settings);
+        settings.SyncRecall();
         AgentPanel.RestoreChat(player.whoAmI, settings.Recent.Select(t => (t.Sent, t.DisplayText)));
     }
 
@@ -271,6 +312,9 @@ internal sealed class BotSettings
         DuelExperience.Clear();
         DuelAdvice = null;
         TeamExperience = null;
+        NeverRecall = false;
+        RejoinAfterDeath = null;
+        EndTrip();
         Generation++;
         NativeAgent.ForgetConversation(actor);
         AgentPanel.RestoreChat(actor.whoAmI, Array.Empty<(bool, string)>());

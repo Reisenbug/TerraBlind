@@ -41,7 +41,18 @@ public partial class NativeAgent : ModSystem
     readonly ConcurrentDictionary<Player, NativeAgent> hostedSessions = new();
     readonly CancellationTokenSource chatLifetime = new();
     internal sealed record Offer(int Slot, int Type, int Prefix, int Stack, string Label, Item Source, bool EqualShare = false);
-    sealed record Delivery(Player Recipient, Offer Gift, int Quantity, string Follow);
+    internal sealed record Delivery(Player Recipient, Offer Gift, int Quantity, string Follow)
+    {
+        internal ulong RetryAt { get; private set; }
+
+        internal Item TryToss(Player bot, int slot)
+        {
+            if (Main.GameUpdateCount < RetryAt || !WithinReach(bot, Recipient)) return null;
+            var drop = HandOver(bot, Recipient, slot, Quantity);
+            if (drop == null) RetryAt = Main.GameUpdateCount + 15UL;
+            return drop;
+        }
+    }
     const string HandoffTiming = "An order to deliver as soon as the bot catches up counts as a current request. Delivery requires proximity and line of sight. Exclude other conditions, postponements, hypothetical or cancelled transfers.";
     Delivery delivery;
     GiftFlight tossed;
@@ -75,7 +86,8 @@ public partial class NativeAgent : ModSystem
         public Offer[] Offers;
         public Offer Selected;
         public int Quantity;
-        public string Permission, MessageKind, TaskEffect, Coordination, Recall;
+        public string Permission, MessageKind, TaskEffect, Coordination, Recall, Reunion;
+        public bool ReceiveGift;
         public long? DecisionMs;
         public bool Urgent;
         public Action Ready;
@@ -101,7 +113,22 @@ public partial class NativeAgent : ModSystem
     readonly Dictionary<string, Queue<SavedInstruction>> pausedHostedTasks = new();
     string hostedIntent;
     bool walkOnly;
+    bool reunionPending;
+    internal bool TryOrderedReunion(bool? policy, bool dead, bool blocked, bool ready, Func<bool> join)
+    {
+        if (blocked || policy != true)
+        {
+            reunionPending = false;
+            return false;
+        }
+        if (dead) reunionPending = true;
+        if (dead || !reunionPending || !ready || !join()) return false;
+        reunionPending = false;
+        return true;
+    }
     bool guardingWait;
+    partial void ExpectGift(Player bot, Player human, bool resume);
+    partial void CancelExpectedGift();
     internal static bool GuardingWait => HostedBot.IsActor && Current?.guardingWait == true
         && Config.I.AgentEnabled && !Manual.On && !PvpDuel.Active
         && !(HostedBot.Piloting && HostedBot.ViewedPlayer == TaskActor);
@@ -627,6 +654,9 @@ public partial class NativeAgent : ModSystem
         }
         if (player != null && text.StartsWith(ReplaceCommand, StringComparison.Ordinal))
         {
+            BotSettings.For(player).EndTrip();
+            using var context = new HostedAgentContext(player);
+            AgentTools.Guiding = AgentTools.Plan.RequireJointArrival = false;
             self.DispatchInstruction(player, text[ReplaceCommand.Length..].Trim(), replace: true);
             return;
         }
@@ -634,10 +664,10 @@ public partial class NativeAgent : ModSystem
         if (player != null && !resume && !text.TrimStart().StartsWith("/", StringComparison.Ordinal))
         {
             using var context = new HostedAgentContext(player);
-            if (AgentTools.ForbidsRecall(text)) AgentTools.ApplyPlayerSafety("forbid", "unchanged");
+            if (AgentTools.ForbidsRecall(text)) BotSettings.For(player).UpdateTravel("forbid", null);
             if (!session.HasLiveInstruction && !HasPausedHostedWork(player))
             {
-                AgentTools.Plan.RequireJointArrival = false;
+                AgentTools.Guiding = AgentTools.Plan.RequireJointArrival = false;
                 AgentTools.ApplyPlayerSafety("unchanged", "reset");
             }
         }
@@ -799,7 +829,7 @@ public partial class NativeAgent : ModSystem
     {
         if (coordination == "wait" && reaction is ("pause" or "agent") && kind != "question")
             return "pause";
-        if (order != "direct" || kind == "lead" || continuity == "guide" || ConversationOnly(kind)) return "agent";
+        if (order != "direct" || kind == "lead" || continuity == "guide" || coordination == "guide" || ConversationOnly(kind)) return "agent";
         if (permission != "allow" && reaction?.Contains("teleport", StringComparison.Ordinal) == true)
             return continuity == "approach_player" ? continuity : "agent";
         if (permission != "allow" && continuity == "teleport_while_following") continuity = null;
@@ -917,10 +947,13 @@ public partial class NativeAgent : ModSystem
         var host = _instance;
         if (host == null || player == null) return;
         Companion.Stop(player);
+        BotSettings.For(player).EndTrip();
+        using var context = new HostedAgentContext(player);
+        AgentTools.Guiding = AgentTools.Plan.RequireJointArrival = false;
         host.CancelInstructionRace(player);
         if (HostedBot.Identity(player) is { } id) host.pausedHostedTasks.Remove(id);
         if (host.Session(player) is { } session)
-            HostedBot.RunAsActor(player, () => { session.respawnIntent = null; session.Cancel(); session.hostedIntent = null; });
+            HostedBot.RunAsActor(player, () => { session.reunionPending = false; session.respawnIntent = null; session.Cancel(); session.hostedIntent = null; });
     }
 
     IEnumerable<InstructionAction> AvailableInstructionActions(Player player, string text, bool planning = false, CancellationToken? planner = null)
@@ -1245,10 +1278,14 @@ public partial class NativeAgent : ModSystem
         }
     }
 
-    async Task VerifyHandoff(InstructionRace race, string message, JsonObject result, (string Item, string Quantity) authorized, DecisionBackend backend, CancellationToken token)
+    async Task VerifyHandoff(InstructionRace race, string message, JsonObject result, string disposition,
+        (string Item, string Quantity) authorized, DecisionBackend backend, CancellationToken token)
     {
+        if (race.PriorDelivery != null && disposition != "revise") return;
         string Answer(string key) => result["answers"]?[key]?["choice"]?.ToString();
-        var matches = int.TryParse(Answer("report_position"), out int position)
+        bool byPosition = int.TryParse(Answer("report_position"), out int position);
+        if (byPosition && (race.LootReport == null || position < 1 || position > race.LootReport.Length)) return;
+        var matches = byPosition
             ? race.Offers.Where(o => o.Type == race.LootReport[position - 1].Type).ToArray()
             : race.Offers.Where(o => Answer("item") == "slot_" + o.Slot).ToArray();
         if (matches.Length == 0) return;
@@ -1276,8 +1313,8 @@ public partial class NativeAgent : ModSystem
         var prior = race.PriorDelivery;
         bool quantityEdit = prior != null && ReferenceEquals(prior.Gift.Source, selected.Source)
             && prior.Gift.Type == selected.Type && prior.Gift.Prefix == selected.Prefix && prior.Quantity != count;
-        if (position == 0 && authorized.Item == "slot_" + selected.Slot && authorized.Quantity == quantity
-            && (prior == null || quantityEdit && Answer("delivery") == "revise"))
+        if (!byPosition && authorized.Item == "slot_" + selected.Slot && authorized.Quantity == quantity
+            && (prior == null || quantityEdit))
         {
             race.Selected = selected with { EqualShare = split };
             race.Quantity = count;
@@ -1351,19 +1388,29 @@ public partial class NativeAgent : ModSystem
 
     void AdvanceDelivery(Player bot)
     {
-        if (tossed != null) return;
+        if (tossed != null || AgentTools.Actions.FollowYielding) return;
         var (human, gift, count, follow) = delivery;
         int slot = DeliverySlot(bot, gift, count);
         bool valid = slot >= 0 && HostedBot.CanAssistHuman(bot, human) && AgentTools.Actions.PrimaryHandle == follow
             && AgentTools.Actions.PersistentlyFollowing;
-        if (valid && !WithinReach(bot, human)) return;
-        delivery = null;
         int before = gift.Source.stack;
-        var drop = valid ? HandOver(bot, human, slot, count) : null;
+        bool notified = delivery.RetryAt != 0;
+        var drop = valid ? delivery.TryToss(bot, slot) : null;
+        if (valid && drop == null)
+        {
+            if (!notified && delivery.RetryAt != 0)
+                AgentPanel.Record(bot.whoAmI, false, DecisionReceipt(InstructionText(
+                    $"Still holding {gift.Label} × {count}. I'll retry when our hands and inventory are free.",
+                    $"还留着 {gift.Label} × {count}，等手上空下来、背包有位置再给你。")));
+            return;
+        }
+        delivery = null;
         bool sent = drop != null;
         DiagLog.Write($"[teammate-handoff] actor={bot.whoAmI} recipient={human.whoAmI} type={gift.Type} count={count} before={before} after={gift.Source.stack} sent={sent} slot={gift.Slot}->{slot}");
         if (sent) tossed = new GiftFlight(drop, human);
-        else AgentPanel.Record(bot.whoAmI, false, DecisionReceipt(InstructionText("I couldn't toss it. Check our distance and bags.", "没能扔给你，请检查距离和背包。")));
+        else AgentPanel.Record(bot.whoAmI, false, DecisionReceipt(InstructionText(
+            $"I cancelled the handoff of {gift.Label}. The stack or follow session changed.",
+            $"物品或跟随状态有变，已取消交付 {gift.Label}。")));
     }
 
     internal sealed class GiftFlight
@@ -1388,17 +1435,22 @@ public partial class NativeAgent : ModSystem
 
         internal static GiftFlight Find(Item item) => flights.TryGetValue(item, out var flight) ? flight : null;
 
+        internal void Release()
+        {
+            if (Find(drop) == this) flights.Remove(drop);
+        }
+
         internal void PickedUp(Player player, int amount)
         {
-            if (player == Recipient) Received += amount;
+            if (player == Recipient && amount > 0 && Find(drop) == this) Received += Math.Min(amount, Count - Received);
             DiagLog.Write($"[gift-pickup] world={Index} actor={player.whoAmI} amount={amount} received={Received}/{Count}");
         }
 
         internal bool Finished()
         {
-            if (Received < Count && Recipient.active && !Recipient.dead && Main.GameUpdateCount - start < 300
+            if (Find(drop) == this && Received < Count && Recipient.active && !Recipient.dead && Main.GameUpdateCount - start < 300
                 && Index >= 0 && Main.item[Index] == drop && drop.active && !drop.IsAir) return false;
-            flights.Remove(drop);
+            Release();
             return true;
         }
     }
@@ -1426,6 +1478,87 @@ public partial class NativeAgent : ModSystem
         return drop;
     }
 
+    internal static JsonObject CompanionQuestions(string message) => new()
+    {
+        ["state"] = new JsonObject { ["message"] = message },
+        ["questions"] = new JsonObject
+        {
+            ["respawn"] = new JsonObject
+            {
+                ["type"] = "choice",
+                ["instructions"] = "Does the human explicitly instruct this bot to teleport to the human after the BOT dies or respawns? Consider only the message, exclude questions and quotes. Distinguish I (human) vs you (bot).",
+                ["criteria"] = new JsonObject
+                {
+                    ["join"] = "After the bot's death, teleport to the human. Includes conditional orders.",
+                    ["walk"] = "Explicit instruction not to teleport on bot respawn.",
+                    ["reset"] = "Cancel respawn policy, allow automatic decision.",
+                    ["unchanged"] = "Other, including immediate teleport, home recall, human death or no mention of bot death."
+                }
+            },
+            ["handoff"] = new JsonObject
+            {
+                ["type"] = "choice",
+                ["instructions"] = "Judge only the current message. Has the human asked this bot to receive something from the human right here, now?",
+                ["criteria"] = new JsonObject
+                {
+                    ["receive"] = "The player is offering or about to give the bot items now. Includes asking the bot to wait while handing it gear.",
+                    ["other"] = "No current handoff to the bot, future/conditional plan, question, request for the bot to give items to the player, or instruction to keep going."
+                }
+            },
+            ["recall_scope"] = new JsonObject
+            {
+                ["type"] = "choice",
+                ["instructions"] = "What is the duration of the instruction about home recall (回城)? Ignore any timing for other actions.",
+                ["criteria"] = new JsonObject
+                {
+                    ["save"] = "Explicitly always, every time, never, whenever, from now on, 以后, 每次, 记住 or an explicit permanent preference.",
+                    ["trip"] = "Now or this trip, no explicit permanent scope, or absent. A conditional if you die alone is not permanent."
+                }
+            },
+            ["respawn_scope"] = new JsonObject
+            {
+                ["type"] = "choice",
+                ["instructions"] = "What is the duration of the instruction about teleporting on bot respawn? Ignore any timing for other actions.",
+                ["criteria"] = new JsonObject
+                {
+                    ["save"] = "Explicitly always, every time, never, whenever, from now on, 以后, 每次, 记住 or an explicit permanent preference.",
+                    ["trip"] = "Now or this trip, no explicit permanent scope, or absent. A conditional if you die alone is not permanent."
+                }
+            },
+            ["event"] = new JsonObject
+            {
+                ["type"] = "choice",
+                ["instructions"] = "Read message alone. Whose death or respawn does the instruction refer to? 'you' means the bot, 'I' means the human. Only classify explicit orders, not quotes or questions.",
+                ["criteria"] = new JsonObject
+                {
+                    ["bot"] = "The bot dying or the bot respawning. 'If you die', 'you respawn', or implicit subject of a respawn order in Chinese.",
+                    ["human"] = "Human dies or respawns. If I die, 我死了.",
+                    ["none"] = "No instruction involving a death or respawn."
+                }
+            }
+        }
+    };
+
+    async Task<JsonObject> ReadCompanionOrder(string text, DecisionBackend backend, CancellationToken token)
+    {
+        try { return (await ScriptDecision.Judge(_http, backend, CompanionQuestions(text), token))["answers"] as JsonObject; }
+        catch (Exception e) when (e is HttpRequestException or OperationCanceledException or ArgumentException
+            or System.Text.Json.JsonException or IOException or InvalidOperationException)
+        {
+            DiagLog.Write($"[companion-order] failure={e.GetType().Name}");
+            return null;
+        }
+    }
+
+    internal static string RespawnOrder(string subject, string directive, bool save) =>
+        subject != "bot" ? null : directive switch
+        {
+            "join" => save ? "always" : "trip_join",
+            "walk" => save ? "never" : "trip_walk",
+            "reset" => "reset",
+            _ => null
+        };
+
     async Task DecideHostedInstruction(Player player, string text, DecisionBackend backend, JsonObject facts,
         JsonObject choices, InstructionRace race)
     {
@@ -1436,6 +1569,7 @@ public partial class NativeAgent : ModSystem
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(request.Token);
             deadline.CancelAfter(TimeSpan.FromSeconds(5));
+            var companionOrder = race.GoalOpening ? null : ReadCompanionOrder(text, backend, deadline.Token);
             if (race.Parallel)
             {
                 var library = new ScriptLibrary(Path.Combine(Main.SavePath, "TerraBlindAgent", "programs"));
@@ -1515,9 +1649,10 @@ public partial class NativeAgent : ModSystem
                     ["instructions"] = "Read only message. What does the player want the bot to do about its own movement? Distinguish holding back from being told to move on. Ignore prior instructions.",
                     ["criteria"] = new JsonObject
                     {
-                        ["wait"] = "Stay put NOW. Stop moving or acting independently now, including for a handoff. 原地等、别跑、停下来等玩家给物品。Exclude tasks before or after the wait.",
+                        ["wait"] = "Stop moving here NOW or stop acting independently while the human hands over an item. 原地等、别跑、停下来等玩家给物品。Not a ban on recall or teleport.",
                         ["together"] = "The player proposes a shared journey or exploration with the human setting the pace, including after preparation. Both must arrive. Exclude one-off teleportation and the bot guiding.",
-                        ["separate"] = "Explicitly split up, work independently, or have the bot lead the way.",
+                        ["separate"] = "Explicit split up or independent work. Not ordinary movement, continuing or following.",
+                        ["guide"] = "The bot leads the human, showing the way while the human follows.",
                         ["disable_defense"] = "Explicit request to refrain from defending oneself. Waiting or not running away alone never qualifies.",
                         ["unchanged"] = "Other. No explicit request to wait, split or journey together. Includes teleport, movement, continuing an action, questions, chat and combat."
                     }
@@ -1637,27 +1772,42 @@ public partial class NativeAgent : ModSystem
             }, deadline.Token);
             race.Coordination = result["answers"]?["coordination"]?["choice"]?.ToString();
             race.Recall = result["answers"]?["recall"]?["choice"]?.ToString();
+            var preferences = companionOrder == null ? null : await companionOrder;
+            string Order(string key) => preferences?[key]?["choice"]?.ToString();
+            if (race.Recall == "forbid" && Order("recall_scope") == "save") race.Recall = "never";
+            if (race.Recall == "allow" && Order("recall_scope") != "save") race.Recall = "allow_once";
+            race.Reunion = RespawnOrder(Order("event"), Order("respawn"), Order("respawn_scope") == "save");
+            if (AgentTools.ForbidsRecall(text)) race.Recall = Order("recall_scope") == "save" ? "never" : "forbid";
+            else if (race.Reunion is "never" or "trip_walk" && race.Recall is "forbid" or "never") race.Recall = "unchanged";
+            race.ReceiveGift = Order("handoff") == "receive";
             race.Permission = result["answers"]?["travel_permission"]?["choice"]?.ToString();
             race.MessageKind = result["answers"]?["message_kind"]?["choice"]?.ToString();
             race.TaskEffect = result["answers"]?["task_effect"]?["choice"]?.ToString();
             choice = result["answers"]?["reaction"]?["choice"]?.ToString();
             var continuity = result["answers"]?["continuity"]?["choice"]?.ToString();
             if (continuity != null && questions["continuity"]?["criteria"]?[continuity] == null) continuity = null;
+            if (race.Coordination != "separate" && (race.MessageKind == "lead" || continuity == "guide"))
+                race.Coordination = "guide";
+            if (race.Reunion != null || race.Permission == "walk" && race.Recall is "never" or "forbid")
+                race.Permission = "unchanged";
+            if (race.Coordination == "wait" && race.Recall is "never" or "forbid" && choice == "agent" && !race.ReceiveGift)
+                race.Coordination = "unchanged";
             var order = result["answers"]?["action_order"]?["choice"]?.ToString();
             if (choice == "stop" && race.TaskEffect == "stop")
                 race.MessageKind = "request";
             else if (order == "ordered" && !race.GoalOpening && !ConversationOnly(race.MessageKind))
                 race.MessageKind = "project";
-            var candidate = choice;
+            var candidate = race.Coordination == "guide" && choice != "stop" ? "agent" : choice;
             choice = candidate == "stop" && race.TaskEffect == "stop" ? candidate
                 : ResolveReaction(race.MessageKind, candidate, continuity, order, race.Permission, race.Coordination);
+            if (race.ReceiveGift && choice != "stop" && race.MessageKind != "question") choice = "pause";
             if (choice == "pause") race.MessageKind = "request";
             DiagLog.Write($"[agent-instruction-continuity] kind={race.MessageKind} continuity={continuity} order={order} candidate={candidate} choice={choice} coordination={race.Coordination} recall={race.Recall}");
-            if (choice != "pause" && !ConversationOnly(race.MessageKind) && race.PriorDelivery != null)
+            var disposition = result["answers"]?["delivery"]?["choice"]?.ToString();
+            if (choice != "pause" && race.PriorDelivery != null)
             {
-                var disposition = result["answers"]?["delivery"]?["choice"]?.ToString();
                 race.PreserveDelivery = disposition == "retain" && choice is not ("keep_supplies" or "give_to_sender");
-                if (order == "direct" && disposition == "revise")
+                if (!ConversationOnly(race.MessageKind) && order == "direct" && disposition == "revise")
                 {
                     race.ReportWhileRevising = choice == "report_status";
                     choice = "give_to_sender";
@@ -1680,7 +1830,7 @@ public partial class NativeAgent : ModSystem
                 var deliveryCheck = CheckDelivery(race, backend, deadline.Token);
                 var items = await ScriptDecision.Judge(_http, backend,
                     new JsonObject { ["state"] = facts.DeepClone(), ["questions"] = details }, deadline.Token);
-                await VerifyHandoff(race, race.DeliveryMessages ?? text, items, await deliveryCheck, backend, deadline.Token);
+                await VerifyHandoff(race, race.DeliveryMessages ?? text, items, disposition, await deliveryCheck, backend, deadline.Token);
             }
             if (choice == "explore_local_descent_then_agent")
                 race.NextApproach = result["answers"]?["after_descent"]?["choice"]?.ToString();
@@ -1723,14 +1873,26 @@ public partial class NativeAgent : ModSystem
                 else if (!race.GoalOpening)
                 {
                     using var context = new HostedAgentContext(player);
-                    AgentTools.ApplyPlayerSafety(race.Recall,
+                    var settings = BotSettings.For(player);
+                    if (race.TaskEffect == "replace") settings.EndTrip();
+                    if (race.Reunion is "always" or "trip_join") walkOnly = false;
+                    if (!settings.UpdateTravel(race.Recall, race.Reunion))
+                        AgentPanel.Record(player.whoAmI, false, InstructionText("Couldn't save travel preferences.", "出行偏好保存失败。"));
+                    else if (race.Recall is "never" or "allow" || race.Reunion is "always" or "never" or "reset")
+                        AgentPanel.Record(player.whoAmI, false, DecisionReceipt(
+                            InstructionText("Travel preferences saved in Journal.", "出行偏好已保存到日记。"), elapsed));
+                    AgentTools.ApplyPlayerSafety("unchanged",
                         race.Coordination == "disable_defense" ? "disable" : choice == "pause" ? "keep" : "unchanged");
-                    if (race.Coordination is "together" or "separate")
-                        AgentTools.Plan.RequireJointArrival = race.Coordination == "together";
+                    if (race.Coordination is "together" or "separate" or "guide" || race.TaskEffect == "replace")
+                    {
+                        AgentTools.Guiding = race.Coordination == "guide";
+                        AgentTools.Plan.RequireJointArrival = race.Coordination is "together" or "guide";
+                    }
                 }
                 if (choice == "pause" && race.Coordination != "disable_defense")
                 {
-                    if (!PauseHostedWork(player))
+                    bool pausedHere = PauseHostedWork(player);
+                    if (!pausedHere)
                     {
                         host.CancelInstructionRace(player);
                         if (HasLiveInstruction) HostedBot.RunAsActor(player, () => Cancel());
@@ -1738,12 +1900,18 @@ public partial class NativeAgent : ModSystem
                     using var context = new HostedAgentContext(player);
                     AgentTools.Control.BeginTask();
                     guardingWait = true;
+                    if (race.ReceiveGift) ExpectGift(player, Main.LocalPlayer, pausedHere);
+                    else CancelExpectedGift();
                     AgentPanel.Record(player.whoAmI, false, DecisionReceipt(
                         InstructionText("Waiting here. Self-defense stays on.", "原地等你，保留自卫。"), elapsed));
                     return;
                 }
                 if (!race.GoalOpening) ObserveRequest(text, race.MessageKind);
-                if (!ConversationOnly(race.MessageKind) && choice != "report_status") guardingWait = false;
+                if (!ConversationOnly(race.MessageKind) && choice != "report_status")
+                {
+                    CancelExpectedGift();
+                    guardingWait = false;
+                }
                 if (race.MessageKind != "question" && (race.Permission is "walk" or "allow")) walkOnly = race.Permission == "walk";
                 if (race.MessageKind == "advice") teammateAdvice = text;
                 if (race.MessageKind == "project" && choice != null && !choice.EndsWith("_then_agent", StringComparison.Ordinal)
@@ -1752,7 +1920,7 @@ public partial class NativeAgent : ModSystem
                 if (!TaskEffectAllows(choice, race.TaskEffect)) choice = "agent";
                 if (!race.Parallel && ConversationOnly(race.MessageKind))
                 {
-                    delivery ??= race.PriorDelivery;
+                    if (race.PreserveDelivery) delivery ??= race.PriorDelivery;
                     HostedBot.RunAsActor(player, () => { _ = ReplyDuringPlay(player, text); });
                     if (races.Count == 0) host.instructionDecisions.Remove(player);
                     return;
@@ -1814,7 +1982,7 @@ public partial class NativeAgent : ModSystem
                 var gift = race.Selected;
                 delivery = new(race.Recipient, gift, race.Quantity, AgentTools.Actions.PrimaryHandle);
                 AdvanceDelivery(player);
-                if (delivery != null)
+                if (delivery is { RetryAt: 0 })
                 {
                     DiagLog.Write($"[teammate-handoff] pending actor={player.whoAmI} count={race.Quantity} gap={Microsoft.Xna.Framework.Vector2.Distance(player.Center, race.Recipient.Center)}");
                     AgentPanel.Record(player.whoAmI, false, DecisionReceipt(InstructionText($"I'll give you {gift.Label} × {race.Quantity} when I catch up.", $"等我跟上就给你 {gift.Label} × {race.Quantity}。"), race.DecisionMs));
@@ -2223,6 +2391,7 @@ public partial class NativeAgent : ModSystem
 
     void Cancel(bool releaseInputs = true)
     {
+        CancelExpectedGift();
         guardingWait = false;
         delivery = null;
         followStartChest = null;
@@ -3368,7 +3537,7 @@ public partial class NativeAgent : ModSystem
             system += "\nYou are speaking in a small in-game chat. Use plain text without Markdown or emoji. For casual conversation, reply briefly in character like a teammate, not a walkthrough. "
                 + "When a teammate clearly requests a share of a stack and leaves the amount to you, choose a useful portion, keep enough for your commitments and verify pickup. Ask if the item or permission is ambiguous. "
                 + "For a direct request to follow the human teammate, start follow_teammate promptly if a follow action is not already running. "
-                + "On shared trips let the human set the pace. Use persistent follow, regroup after detours, and verify shared arrival using together:true on biome or position conditions. Reaching a destination alone cannot finish a shared journey. Split up only when asked. "
+                + "If asked to lead, guide the human with nav_to mode travel in manageable legs, wait at forks and regroup if separated. Do not follow them or scout alone. Otherwise on shared trips let the human lead, use persistent follow and regroup after detours. For either leader verify shared arrival with together:true on biome or position conditions. Never treat solo arrival as shared success. A respawn instruction is for after death, not an immediate teleport. Split up only when asked. "
                 + "If asked to wait or receive an item, hold near the human. Do not disable defense, dodging or healing unless explicitly requested. A no-recall order does not prohibit other self-defense. "
                 + "For joint gathering, actively contribute. Choose a suitable target and use the matching harvesting tool, respecting the player's restrictions. Keep ongoing follow available for resumption after the errand. Verify your own work from action results, not nearby drops or inventory alone. "
                 + "Use follow_teammate({mode:'assist_mining'}) only to share the human's pickaxe strikes on the same tiles. It cannot harvest independently or use an axe. Use 'follow' for escort alone or to stop helping. Players can overlap and do not block pickaxes. action_busy means another action owns input, never evidence of a terrain problem. Check nested script value.error and recover before reporting. Do not invent reasons or claim work from a script that only read state. "
@@ -3429,6 +3598,8 @@ public partial class NativeAgent : ModSystem
                     if (walkOnly) note["walking_only"] = true;
                     if (!AgentTools.AllowTaskRecall) note["recall_forbidden"] = true;
                     if (AgentTools.Plan.RequireJointArrival) note["joint_arrival_required"] = true;
+                    if (AgentTools.Guiding) note["bot_leads_human"] = true;
+                    if (settings.Rejoin is bool join) note["teleport_after_bot_respawn"] = join;
                     return note.ToJsonString(AgentTools.ModelJson);
                 }
                 string state = await Context();
@@ -3711,7 +3882,15 @@ public partial class NativeAgent : ModSystem
                 await OnMain(() =>
                 {
                     if (goalOptions != null) DiagLog.Write("[agent] goal result " + final?.ToJsonString());
-                    if (final?["verified"]?.GetValue<bool>() == true) Progress(InstructionText("Task complete. Verified in game.", "任务已完成，已核对游戏结果。"), "complete");
+                    if (final?["verified"]?.GetValue<bool>() == true)
+                    {
+                        if (AgentTools.Guiding || AgentTools.Plan.RequireJointArrival)
+                        {
+                            settings.EndTrip();
+                            AgentTools.Guiding = AgentTools.Plan.RequireJointArrival = false;
+                        }
+                        Progress(InstructionText("Task complete. Verified in game.", "任务已完成，已核对游戏结果。"), "complete");
+                    }
                     else if (exploring)
                     {
                         SavePausedExploration();

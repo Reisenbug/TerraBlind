@@ -50,6 +50,7 @@ public partial class NativeAgent
             int mode = BotSettings.For(player).Mode;
             session.respawnIntent = null;
             if (previousMode == mode) return;
+            session.CancelExpectedGift();
             session.guardingWait = false;
             if (AutomaticFollow(session)) Release(player, session);
             session.stalledLeader = null;
@@ -109,9 +110,28 @@ public partial class NativeAgent
             var human = Main.LocalPlayer;
             if (!Manual.On && !PvpDuel.Active && !HostedBot.IsPiloted(player) && human.active)
                 session.ObserveDeaths(player, human, settings);
+            bool blocked = Manual.On || PvpDuel.Active || HostedBot.IsPiloted(player) || session.walkOnly;
+            if ((player.dead || session.reunionPending) && session.TryOrderedReunion(settings.Rejoin, player.dead, blocked,
+                !human.dead && human.active && !host.instructionDecisions.ContainsKey(player), () =>
+                {
+                    if (!HostedBot.CanJoinHuman(player, human)) return false;
+                    bool joined = false;
+                    HostedBot.RunAsActor(player, () =>
+                    {
+                        joined = HostedBot.JoinHuman(human);
+                        if (!joined) return;
+                        AgentTools.InvalidateScene();
+                        AgentTools.RefreshFollow();
+                    });
+                    return joined;
+                }))
+            {
+                session.respawnIntent = null;
+                AgentPanel.Record(player.whoAmI, false, InstructionText("Rejoined you after respawn.", "已按约定在复活后传送会合。"));
+            }
             if (session.respawnOwner != session._cancel || Manual.On || PvpDuel.Active || HasPausedHostedWork(player))
                 session.respawnIntent = null;
-            if ((player.dead || human.dead) && !Manual.On && !PvpDuel.Active && !HasPausedHostedWork(player)
+            if ((player.dead || human.dead) && settings.Rejoin == null && !Manual.On && !PvpDuel.Active && !HasPausedHostedWork(player)
                 && (following || AgentTools.Actions.PersistentlyFollowing))
             {
                 session.respawnIntent = session.hostedIntent;
@@ -201,6 +221,8 @@ public partial class NativeAgent
 
     void ConsiderReunion(Player bot, Player human, BotSettings settings)
     {
+        if (reunionPending) return;
+        if (settings.Rejoin != null) respawnIntent = null;
         var gift = delivery;
         if (gift == null) assessedDelivery = null;
         if (respawnIntent == null && ReferenceEquals(gift, assessedDelivery)) return;

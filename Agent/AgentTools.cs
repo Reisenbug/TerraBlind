@@ -22,6 +22,7 @@ public static partial class AgentTools
         public (int Type, int Prefix)? cursorWorldItem;
         public RailBoost railBoost;
         public FollowMeasurements Follow;
+        public bool Guiding;
         public volatile TaskPolicyInstance taskPolicy;
         public readonly object combatPreparationGate = new();
         public CombatPreparation combatPreparation;
@@ -6769,6 +6770,7 @@ public static partial class AgentTools
     }
 
     const int FollowLookaheadTiles = 24;
+    internal static bool Guiding { get => BotState.Guiding; set => BotState.Guiding = value; }
 
     internal static (int X, int Y)? FollowRouteTarget(Player bot)
     {
@@ -7038,7 +7040,8 @@ public static partial class AgentTools
         bool followTeammate = Bool(args, "follow_teammate");
         bool travel = useTaskArrival && !followTeammate && Text(args, "mode") is "" or "travel"
             && !Bool(args, "exact") && !Bool(args, "stand") && !Bool(args, "reach");
-        JsonObject Regroup(int x, int y) => travel && Plan.RequireJointArrival && SeparatesFromLeader(Main.LocalPlayer, x, y)
+        Player guidePartner = null;
+        JsonObject Regroup(int x, int y) => travel && !Guiding && Plan.RequireJointArrival && SeparatesFromLeader(Main.LocalPlayer, x, y)
             ? new JsonObject { ["error"] = "regroup_required", ["x"] = x, ["y"] = y,
                 ["recovery"] = "Keep the destination as a shared goal. Use follow_teammate with mode follow and let the player lead." }
             : null;
@@ -7050,6 +7053,12 @@ public static partial class AgentTools
         {
             int x = Int(args, "x"), y = Int(args, "y");
             if (followTeammate && FollowTarget() == null) return new JsonObject { ["error"] = "teammate_trail_unavailable" };
+            if (travel && Guiding)
+            {
+                guidePartner = trailPlayer ?? BoundLeader;
+                if (guidePartner == null || guidePartner == Main.LocalPlayer)
+                    return new JsonObject { ["error"] = "teammate_trail_unavailable" };
+            }
             var denied = Control.CheckAt(ControlBehavior.Navigation, x, y);
             if (denied != null) return denied;
             if (!Bool(args, "allow_underground_desert") && NeedsDesertPermission(x, y))
@@ -7187,9 +7196,43 @@ public static partial class AgentTools
         var progressClock = Stopwatch.StartNew();
         var progressFrozenAtStart = NativeAgent.FrozenTime();
         double ProgressSeconds() => (progressClock.Elapsed - (NativeAgent.FrozenTime() - progressFrozenAtStart)).TotalSeconds;
+        bool waiting = false;
+        var guideWait = guidePartner == null ? null : new JsonObject { ["outcome"] = "waiting_for_player" };
+        JsonObject CheckGuide()
+        {
+            if (DiedSinceRouteStart()) return InterruptedByDeath();
+            if (!Guiding || !guidePartner.active || trailPlayer != null && trailPlayer != guidePartner)
+                return new JsonObject { ["error"] = "guide_ended" };
+            var bot = Main.LocalPlayer.Bottom;
+            var human = guidePartner.Bottom;
+            var goal = new Microsoft.Xna.Framework.Vector2(gx * 16f + 8, gy * 16f + 16);
+            int limit = (waiting ? FollowLookaheadTiles / 2 : FollowLookaheadTiles) * 16;
+            waiting = guidePartner.dead || (human - bot).LengthSquared() > limit * limit
+                && (human - goal).LengthSquared() >= (bot - goal).LengthSquared();
+            return waiting ? guideWait : null;
+        }
         JsonObject result;
         while (true)
         {
+            if (guidePartner != null)
+            {
+                var state = await NativeAgent.OnMain(CheckGuide, token);
+                if (state == guideWait)
+                {
+                    clock.Stop();
+                    progress.Pause(ProgressSeconds());
+                    DiagLog.Write($"[guide-wait] target=({gx},{gy})");
+                    var idle = new JsonObject { ["tool"] = "idle", ["phase"] = "waiting_for_player" };
+                    do
+                    {
+                        await ReactAtBoundary(token, context: idle);
+                        state = await NativeAgent.OnNextUpdate(() => interruption?.Invoke() ?? CheckGuide(), token);
+                    } while (state == guideWait);
+                    clock.Start();
+                    if (state == null) DiagLog.Write($"[guide-resume] target=({gx},{gy})");
+                }
+                if (state != null) return state;
+            }
             uint evasionBeforeRoute = await NativeAgent.OnMain(() => FightCoordinator.EvasionRevision, token);
             bool reserve = await NativeAgent.OnMain(() =>
             {
@@ -7289,6 +7332,7 @@ public static partial class AgentTools
                     progress.Pause(ProgressSeconds());
                     return null;
                 }
+                if (guidePartner != null && CheckGuide() is { } guideState) return guideState;
                 if (!planning && !CanReach(player))
                 {
                     var cell = StateSpacePlanner.StandCell(player.position.X, player.position.Y);
@@ -7319,6 +7363,7 @@ public static partial class AgentTools
                 return progress.Observe(ProgressSeconds(), player.position.X, player.position.Y, distance, terrain, planning, routeCost);
                 }, token);
             }, onCompleted: receipt => Bool(receipt, "done") ? TryPassingCrystal(arrived: true) : Task.CompletedTask);
+            if (guideWait != null && result == guideWait) continue;
             if (Bool(result, "done") && Bool(request, "reach") && Text(result, "outcome") != "timeout")
             {
                 bool displaced = await NativeAgent.OnMain(() => !DiedSinceRouteStart() && !CanReach(Main.LocalPlayer)

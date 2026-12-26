@@ -634,6 +634,49 @@ static class ActionTests
             Check(!AgentTools.SeparatesFromLeader(bot, 720, 271), "joint travel blocked closing the gap");
             bot.position.X += 64 * 16;
             Reach.InteractTest = (_, _, _) => true;
+            AgentTools.Guiding = true;
+            int guideStarts = 0, guideStops = 0;
+            HttpServerSystem.Handler = (path, request) =>
+            {
+                if (path == "/nav_recede")
+                {
+                    Check(JsonNode.Parse(request)["gx"].GetValue<int>() == 880, "guide lost the original destination");
+                    guideStarts++;
+                }
+                if (path == "/nav_recede_stop") guideStops++;
+                if (path == "/nav_recede_done" && guideStarts == 1) bot.position.X = 776 * 16;
+                return (200, guideStarts == 2 ? "{\"done\":true}" : "{\"done\":false}");
+            };
+            var destination = new JsonObject { ["x"] = 880, ["y"] = 271, ["mode"] = "travel" };
+            var guided = AgentTools.Navigate(destination, default, seconds: 1, useTaskArrival: true);
+            var waitBy = DateTime.UtcNow.AddSeconds(2);
+            while (guideStops == 0 && !guided.IsCompleted && DateTime.UtcNow < waitBy)
+            {
+                native.PostUpdateEverything(); await Task.Delay(2);
+            }
+            Check(guideStops == 1 && guideStarts == 1, "guide failed to stop for a trailing player");
+            leader.position.X = 760 * 16;
+            for (int i = 0; i < 12; i++) { native.PostUpdateEverything(); await Task.Delay(2); }
+            Check(guideStarts == 1 && !guided.IsCompleted, "guide resumed before the player caught up");
+            leader.dead = true;
+            AgentTools.ObserveTeammateTrail(leader);
+            leader.position.X = 767 * 16;
+            for (int i = 0; i < 12; i++) { native.PostUpdateEverything(); await Task.Delay(2); }
+            Check(guideStarts == 1 && !guided.IsCompleted, "guide left a dead player behind");
+            leader.dead = false;
+            AgentTools.ObserveTeammateTrail(leader);
+            await Pump(guided);
+            Check(guideStarts == 2 && guided.Result["done"]?.GetValue<bool>() == true, "guide did not resume after catch-up");
+            leader.position.X = 750 * 16;
+            using var stopGuide = new CancellationTokenSource();
+            var waiting = AgentTools.Navigate(destination, stopGuide.Token, useTaskArrival: true);
+            for (int i = 0; i < 14; i++) { native.PostUpdateEverything(); await Task.Delay(2); }
+            stopGuide.Cancel();
+            try { await Pump(waiting); } catch (OperationCanceledException) when (stopGuide.IsCancellationRequested) { }
+            Check(waiting.IsCanceled && guideStarts == 2, "cancelling a waiting guide restarted movement");
+            AgentTools.Guiding = false;
+            bot.position.X = 752 * 16;
+            Console.WriteLine("PASS: guide waits through player death, resumes the same destination and honours cancellation");
             Terraria.Collision.LineTest = (_, _) => false;
             (int, int, int?) target = default;
             RecedingNav.OnPositionRouteStarted = (x, y, radius) => target = (x, y, radius);
@@ -660,6 +703,7 @@ static class ActionTests
         }
         finally
         {
+            AgentTools.Guiding = false;
             AgentTools.Plan.RequireJointArrival = false;
             AgentTools.ResetTeammateTrail();
             Terraria.Main.LocalPlayer.position = oldPosition;

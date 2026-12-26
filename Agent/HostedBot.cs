@@ -119,6 +119,7 @@ public sealed class HostedBot : ModSystem
         if (Main.dedServ) return;
         On_Player.Update += UpdateBot;
         On_Player.PickupItem += ConfirmGift;
+        On_Player.DropSelectedItem_int_refItem += ObserveHumanThrow;
         On_Player.PickTile += ObserveJointMining;
         On_Player.Hurt_HurtInfo_bool += ResolveHostedPvpHit;
         On_WorldGen.saveToonWhilePlaying += SaveHumanPlayer;
@@ -143,6 +144,7 @@ public sealed class HostedBot : ModSystem
         {
             On_Player.Update -= UpdateBot;
             On_Player.PickupItem -= ConfirmGift;
+            On_Player.DropSelectedItem_int_refItem -= ObserveHumanThrow;
             On_Player.PickTile -= ObserveJointMining;
             On_Player.Hurt_HurtInfo_bool -= ResolveHostedPvpHit;
             On_WorldGen.saveToonWhilePlaying -= SaveHumanPlayer;
@@ -203,6 +205,15 @@ public sealed class HostedBot : ModSystem
         finally { player.hitTile = ownHits; }
     }
 
+    static void ObserveHumanThrow(On_Player.orig_DropSelectedItem_int_refItem orig, Player player, int slot, ref Item item)
+    {
+        var held = item;
+        var cursor = Main.mouseItem;
+        orig(player, slot, ref item);
+        if (bots.Count == 0 || Main.netMode != NetmodeID.SinglePlayer || player != Main.LocalPlayer || IsActor) return;
+        NativeAgent.ObserveHumanThrow(player, held, cursor);
+    }
+
     static Item ConfirmGift(On_Player.orig_PickupItem orig, Player player, int playerIndex, int index, Item item)
     {
         var flight = NativeAgent.GiftFlight.Find(item);
@@ -215,6 +226,7 @@ public sealed class HostedBot : ModSystem
     public override void PostUpdateItems()
     {
         if (bots.Count == 0) return;
+        foreach (var bot in bots) NativeAgent.CheckExpectedGift(bot.Player);
         for (int i = 0; i < Main.maxItems; i++)
         {
             var item = Main.item[i];
@@ -864,4 +876,7 @@ public sealed class HostedBot : ModSystem
 public sealed class HostedCombatItem : GlobalItem
 {
     public override void UseAnimation(Item item, Player player) => HostedBot.RecordSwing(player);
+
+    public override bool CanStackInWorld(Item destination, Item source) =>
+        NativeAgent.GiftFlight.Find(destination) == null && NativeAgent.GiftFlight.Find(source) == null;
 }

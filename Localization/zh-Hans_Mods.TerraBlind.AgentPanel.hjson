@@ -58,7 +58,14 @@ SkillHelp: 共享技能 · 实际可用性取决于装备
 MemoryHelp: 已保存对话 · 最新消息在前
 OtherWorld: 其他世界
 UnknownWorld: 来源未知
-ForgetQuestion: 清除这名 Bot 的对话？技能保留。
+ForgetQuestion: 清除对话和出行偏好？技能保留。
+RemoveNoRecall: × 长期禁止回城
+RemoveTripRecall: × 本次禁止回城
+RemoveRejoin: × 复活后传送
+RemoveWalk: × 复活后步行
+RemoveTripRejoin: × 本次复活传送
+RemoveTripWalk: × 本次复活步行
+TravelSaveFailed: 保存出行偏好失败。
 NoSkills: 尚无已保存技能。
 NoDescription: 没有保存说明。
 LoadingSkills: 正在加载技能…

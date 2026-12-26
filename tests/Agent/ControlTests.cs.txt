@@ -396,12 +396,44 @@ static class ControlTests
         Check(drop is { active:true, stack:6 } && stack.stack == 31 && to.inventory[0].IsAir, "gift bypassed world pickup");
         var flight = new NativeAgent.GiftFlight(drop, to);
         Check(!flight.Finished(), "throw counted as pickup");
+        flight.Release();
+        flight.PickedUp(to, 6);
+        Check(flight.Received == 0 && NativeAgent.GiftFlight.Find(drop) == null, "credited a cancelled gift");
+        var accepted = new NativeAgent.GiftFlight(drop, to);
+        Check(flight.Finished() && NativeAgent.GiftFlight.Find(drop) == accepted, "stale flight released new gift");
+        accepted.PickedUp(to, 2);
+        Check(accepted.Received == 2 && !accepted.Finished(), "partial pickup finished gift");
+        accepted.PickedUp(to, 4);
+        Check(accepted.Finished() && accepted.Received == 6 && NativeAgent.GiftFlight.Find(drop) == null,
+            "full pickup did not release gift");
+        flight = new NativeAgent.GiftFlight(drop, to);
         flight.PickedUp(from, 6);
         Check(flight.Received == 0, "wrong recipient credited");
         Terraria.Main.item[flight.Index] = new Terraria.Item();
         Check(flight.Finished() && flight.Received == 0, "lost item credited");
         to.ItemSpaceHandler = _ => false;
         Check(NativeAgent.HandOver(from, to, 15, 1) == null && stack.stack == 31, "lost items in full bag");
+        var tick = Terraria.Main.GameUpdateCount;
+        var pending = new NativeAgent.Delivery(to, gift, 3, "follow");
+        try
+        {
+            Check(pending.TryToss(from, 15) == null && pending.RetryAt > tick && stack.stack == 31,
+                "full bag did not defer handoff");
+            to.ItemSpaceHandler = _ => true;
+            Check(pending.TryToss(from, 15) == null && stack.stack == 31, "retried on the same frame");
+            Terraria.Main.GameUpdateCount += 15;
+            from.selectedItem = 15;
+            from.itemTime = 1;
+            Check(pending.TryToss(from, 15) == null && pending.RetryAt > Terraria.Main.GameUpdateCount && stack.stack == 31,
+                "busy hands did not defer handoff");
+            Terraria.Main.GameUpdateCount += 15;
+            from.itemTime = 0;
+            var retried = pending.TryToss(from, 15);
+            Check(retried is { active: true, stack: 3 } && stack.stack == 28,
+                "did not toss the approved quantity after both blockers cleared");
+            Terraria.Main.item[Array.IndexOf(Terraria.Main.item, retried)] = new Terraria.Item();
+        }
+        finally { Terraria.Main.GameUpdateCount = tick; }
     }
 
     static void LeaderRuns()

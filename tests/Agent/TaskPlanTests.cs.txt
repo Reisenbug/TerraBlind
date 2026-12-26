@@ -108,6 +108,50 @@ static class TaskPlanTests
         Console.WriteLine("PASS: a draft can publish its primary and verification before adding recovery");
     }
 
+    static void VerifyTravelPreferences()
+    {
+        var folder = System.IO.Directory.CreateTempSubdirectory("tb-travel-");
+        try
+        {
+            var bot = new Player();
+            BotSettings.Attach(bot, folder.FullName);
+            var settings = BotSettings.For(bot);
+            Check(settings.UpdateTravel("forbid", "trip_join") && settings.NoRecall && settings.Rejoin == true,
+                "trip order not applied");
+            settings.EndTrip();
+            Check(!settings.NoRecall && settings.Rejoin == null, "trip order persisted after stop");
+            Check(settings.UpdateTravel("never", "always"), "persistent travel preference write failed");
+            settings.UpdateTravel("allow_once", "trip_walk");
+            Check(!settings.NoRecall && settings.Rejoin == false, "temporary override ignored");
+            var loaded = new Player();
+            BotSettings.Attach(loaded, folder.FullName);
+            var saved = BotSettings.For(loaded);
+            Check(saved.NoRecall && saved.Rejoin == true, "persistent preference lost across character reload");
+            using (new HostedAgentContext(loaded))
+                Check(!AgentTools.AllowTaskRecall, "saved preference did not reach recall control");
+            using (new HostedAgentContext(bot))
+                Check(AgentTools.AllowTaskRecall, "another bot's order leaked into this one");
+            saved.UpdateTravel("allow", "reset");
+            BotSettings.Attach(loaded, folder.FullName);
+            Check(!BotSettings.For(loaded).NoRecall && BotSettings.For(loaded).Rejoin == null, "cleared rules came back");
+            Check(NativeAgent.RespawnOrder("human", "join", true) == null
+                && NativeAgent.RespawnOrder("none", "walk", false) == null
+                && NativeAgent.RespawnOrder("bot", "join", false) == "trip_join"
+                && NativeAgent.RespawnOrder("bot", "join", true) == "always", "wrong death subject or scope");
+            var session = new NativeAgent();
+            int joins = 0;
+            bool Tick(bool dead, bool ready = true, bool blocked = false, bool safe = true) =>
+                session.TryOrderedReunion(true, dead, blocked, ready, () => { joins++; return safe; });
+            Check(!Tick(false) && !Tick(true) && !Tick(false, false) && joins == 0, "premature respawn teleport");
+            Check(!Tick(false, safe: false) && Tick(false) && !Tick(false) && joins == 2, "unsafe arrival consumed or duplicated reunion");
+            Check(!Tick(true) && !Tick(false, blocked: true) && !Tick(false) && joins == 2, "blocked reunion fired late");
+            Check(NativeAgent.ResolveReaction("request", "follow_player", "continue_follow", coordination: "guide") == "agent",
+                "lead request restarted following");
+            Console.WriteLine("PASS: travel rules reload by bot, trip override, clearing, guide and single safe reunion");
+        }
+        finally { folder.Delete(true); }
+    }
+
     static void VerifyChatContinuation()
     {
         Check(NativeAgent.ResolveReaction("chat", "agent", "other", "direct", "unchanged", "wait") == "pause"
@@ -211,6 +255,7 @@ static class TaskPlanTests
     public static void Run()
     {
         VerifyChatContinuation();
+        VerifyTravelPreferences();
         VerifyDag();
         VerifyPreparation();
         VerifyDraftConditions();

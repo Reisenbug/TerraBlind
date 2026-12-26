@@ -58,7 +58,14 @@ SkillHelp: Shared skills · Availability depends on gear
 MemoryHelp: Saved chat · Newest first
 OtherWorld: Other world
 UnknownWorld: Unknown world
-ForgetQuestion: Clear this bot’s chat? Skills stay.
+ForgetQuestion: Clear chat and travel rules? Skills stay.
+RemoveNoRecall: × Never recall
+RemoveTripRecall: × No recall this trip
+RemoveRejoin: × Respawn teleport
+RemoveWalk: × Walk on respawn
+RemoveTripRejoin: × Rejoin this trip
+RemoveTripWalk: × Walk this trip
+TravelSaveFailed: Could not save travel rules.
 NoSkills: No saved skills yet.
 NoDescription: No description saved.
 LoadingSkills: Loading skills…

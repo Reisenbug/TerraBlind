@@ -43,6 +43,7 @@ public sealed partial class AgentPanel : ModSystem
     UserInterface ui;
     PanelState state;
     internal static Player ChatRecipient => ModContent.GetInstance<AgentPanel>()?.state?.SelectedBot ?? NativeAgent.DefaultHostedTarget;
+    internal static Player OpenRecipient => ModContent.GetInstance<AgentPanel>()?.state is { Open: true } panel ? panel.SelectedBot : null;
     Vector2 viewport;
     int blockedFrames;
     bool reportedMovement;
@@ -1052,18 +1053,36 @@ public sealed partial class AgentPanel : ModSystem
             hint.SetText(L(memory ? "MemoryHelp" : "SkillHelp"));
             hint.OnLeftMouseDown += StartMove;
             settingsPage.Append(hint);
-            int height = PanelHeight - (memory ? 133 : 96);
-            JournalText(68, height);
+            var options = BotSettings.For(settingsPlayer);
+            bool travel = memory && (options.NeverRecall || options.RejoinAfterDeath.HasValue || options.NoRecall || options.Rejoin.HasValue);
+            int height = PanelHeight - (memory ? 133 : 96) - (travel ? 34 : 0);
+            JournalText(travel ? 102 : 68, height);
             if (memory)
             {
-                var options = BotSettings.For(settingsPlayer);
+                if (travel)
+                {
+                    void RemoveRule(string recall, string rejoin)
+                    {
+                        if (CurrentHosted != settingsPlayer) return;
+                        if (!options.UpdateTravel(recall, rejoin)) { hint.SetText(L("TravelSaveFailed")); return; }
+                        ShowJournal(true);
+                    }
+                    int half = (w - 6) / 2;
+                    if (options.NeverRecall || options.NoRecall)
+                        Button(settingsPage, L(options.NeverRecall ? "RemoveNoRecall" : "RemoveTripRecall"), 0, 66, half,
+                            () => RemoveRule("allow", null));
+                    if (options.Rejoin is bool teleport)
+                        Button(settingsPage, L(options.RejoinAfterDeath.HasValue ? teleport ? "RemoveRejoin" : "RemoveWalk"
+                            : teleport ? "RemoveTripRejoin" : "RemoveTripWalk"), half + 6, 66, half,
+                            () => RemoveRule(null, "reset"));
+                }
                 string world = NativeAgent.WorldKey;
                 var entries = options.Recent.AsEnumerable().Reverse().Select(t =>
                     (t.Sent ? T("You", "你") : settingsPlayer.name) +
                     (t.World == world ? "" : " · " + L(t.World == null ? "UnknownWorld" : "OtherWorld")) + "\n" + t.DisplayText);
                 SetPageText(options.Recent.Count == 0 ? L("Empty") : string.Join("\n\n", entries));
                 if (options.Recent.Count > 0)
-                    Button(settingsPage, L("Forget"), 0, height + 76, w, () =>
+                    Button(settingsPage, L("Forget"), 0, PanelHeight - 57, w, () =>
                     {
                         settingsPage.RemoveAllChildren();
                         Dialog(L("ForgetQuestion"), 104);
