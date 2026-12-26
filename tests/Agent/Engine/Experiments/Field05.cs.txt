@@ -27,6 +27,7 @@ public sealed class Events : ModPlayer
 
 public sealed class FieldCapture : ModSystem
 {
+    const string MyonPersona = "You are Myon, Youmu's other half, a little phantom with a gardener's eye and a swordsman's pride. You and Youmu are old friends. Speak in the player's language. You're quick to notice danger, quietly protective and a little too proud of your swordsmanship. Tease Youmu gently when a plan goes sideways. Care shows in what you do and what you notice. Speak in short, natural lines about the moment. Skip routine reports, catchphrases, roleplay narration and repeated names. Never invent what you saw or did.";
     const BindingFlags Internal = BindingFlags.NonPublic | BindingFlags.Static;
     static StreamWriter trace;
     static double Clock => (double)Stopwatch.GetTimestamp() / Stopwatch.Frequency;
@@ -59,6 +60,12 @@ public sealed class FieldCapture : ModSystem
             opened = true;
             if (Terraria.Social.SocialAPI.Cloud != null) Terraria.Social.SocialAPI.Cloud.EnabledByDefault = false;
             Main.LoadPlayers();
+            var id = BotId();
+            var folder = Path.Combine(Root, "TerraBlindAgent", "characters", Guid.ParseExact(id, "N").ToString("N"));
+            Directory.CreateDirectory(folder);
+            var profile = Path.Combine(folder, "companion.json");
+            if (!File.Exists(profile))
+                File.WriteAllText(profile, System.Text.Json.JsonSerializer.Serialize(new { Persona = MyonPersona }));
             WorldGen.clearWorld();
             WorldFile.GetAllMetadata(Path.Combine(Root, "Worlds", "111-video.wld"), false).SetAsActive();
             var file = Player.LoadPlayer(Path.Combine(Root, "Players", "Youmu.plr"), false);
@@ -94,6 +101,13 @@ public sealed class FieldCapture : ModSystem
         player.statMana = player.statManaMax = 20;
     }
 
+    static string BotId()
+    {
+        var expected = Main.PlayerList.Single(file => Path.GetFileName(file.Path) == "bot_1.plr");
+        return typeof(HostedCharacter).GetField("Id", BindingFlags.Instance | BindingFlags.NonPublic)
+            .GetValue(expected.Player.GetModPlayer<HostedCharacter>()) as string;
+    }
+
     void Setup()
     {
         if (Main.ActiveWorldFileData.Name != "111-video" || Main.LocalPlayer.name != "Youmu")
@@ -109,9 +123,7 @@ public sealed class FieldCapture : ModSystem
         var bounds = Main.instance.Window.ClientBounds;
         Console.WriteLine($"FIELD_DISPLAY window={bounds.Width}x{bounds.Height} game={Main.screenWidth}x{Main.screenHeight} ui={Main.UIScale} fullscreen={Main.instance.GraphicsDevice.PresentationParameters.IsFullScreen}");
         bot = HostedBot.Player;
-        var expected = Main.PlayerList.Single(file => Path.GetFileName(file.Path) == "bot_1.plr");
-        var id = typeof(HostedCharacter).GetField("Id", BindingFlags.Instance | BindingFlags.NonPublic)
-            .GetValue(expected.Player.GetModPlayer<HostedCharacter>()) as string;
+        var id = BotId();
         if (bot == null || id == null || (string)typeof(HostedBot).GetMethod("Identity", Internal)
             .Invoke(null, new object[] {bot}) != id) throw new InvalidOperationException("Expected the bot_1 save");
         string marker = Path.Combine(Root, "starter-applied");

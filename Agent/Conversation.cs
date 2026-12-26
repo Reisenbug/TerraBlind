@@ -147,6 +147,8 @@ internal sealed class BotSettings
 
     internal bool UseCodex => Backend == -1 || Backend == -2 && Config.I.AgentUseCodex;
     internal string EffectivePersona => string.IsNullOrWhiteSpace(Persona) ? Config.I.AgentPersona : Persona;
+    internal string ForCurrentTurn(string instructions) => instructions + "\n回复语言风格：" + EffectivePersona
+        + "\n这是你当前扮演的队友。以当前设定为准，保留之前的事实和约定。让性格影响你注意什么、建议怎么做和说话的口吻。依据现场事实，尊重玩家的决定。";
     internal IEnumerable<Turn> Requests => Recent.Where(t => t.Sent && !t.ObservedOnly);
     internal string[] Overheard => Recent.Where(t => t.ObservedOnly && t.World == NativeAgent.WorldKey)
         .TakeLast(4).Select(t => t.Text).ToArray();

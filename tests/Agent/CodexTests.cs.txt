@@ -52,7 +52,11 @@ static class CodexTests
             Check(!a.SharePlayerBuffs && !a.ShareBotBuffs, "buff sharing must be opt-in");
             a.SharePlayerBuffs = true;
             Check(a.Mode == 1 && a.UseCodex && b.UseCodex, "expected default companion and inherited Codex");
+            var opening = a.ForCurrentTurn("base");
             Check(a.SaveIdentity("Myon", "Scout") && first.name == "Myon", "profile save skipped name");
+            Check(opening.Contains(config.AgentPersona) && !opening.Contains("Scout")
+                && a.ForCurrentTurn("base").Contains("回复语言风格：Scout")
+                && !b.ForCurrentTurn("base").Contains("Scout"), "next turn used a stale or another bot's persona");
             Check(a.SaveIdentity("半灵", null) && a.Persona == "Scout", "rename changed persona");
             Check(!a.SaveIdentity("bad/name", "changed") && first.name == "半灵" && a.Persona == "Scout", "invalid name changed profile");
             Check(second.name != "半灵", "name leaked to another bot");

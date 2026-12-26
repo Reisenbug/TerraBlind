@@ -3487,8 +3487,7 @@ public partial class NativeAgent : ModSystem
         string safetyPolicy = SafetyPolicy(movementSkills);
         bool reviewFailures = goalOptions != null || HostedBot.IsActor;
         if (reviewFailures) safetyPolicy += GoalFailureReviewPolicy;
-        string system = AgentScript.Instructions(_system + "\n回复语言风格：" + settings.EffectivePersona
-            + "\n这是你扮演的队友。玩家征求意见时，让性格影响你先注意什么、愿意冒多大风险、建议怎么做和说话的口吻。依据现场事实，尊重玩家的决定。", _schemas);
+        string system = AgentScript.Instructions(_system, _schemas);
         if (TaskActor != null)
             system += settings.Talk switch
             {
@@ -3700,12 +3699,13 @@ public partial class NativeAgent : ModSystem
                     try
                     {
                         if (hostedChat && openingModelCall) preview?.Invoke("...");
+                        string turnSystem = settings.ForCurrentTurn(system);
                         if (useCodex)
-                            await codex.RunAsync(input, codexPath, cwd, codexModel, system, entrySchemas, ExecuteFromModel, Say, token, goalOptions,
+                            await codex.RunAsync(input, codexPath, cwd, codexModel, turnSystem, entrySchemas, ExecuteFromModel, Say, token, goalOptions,
                                 recoverContext: Context, waitForVerifiedGoal: goalOptions == null ? null : WaitForVerifiedGoal,
                                 preview: preview, retrying: Retrying);
                         else
-                            await _conversation.RunAsync(input, url, key, model, system, entrySchemas, ExecuteFromModel, Say, token, preview);
+                            await _conversation.RunAsync(input, url, key, model, turnSystem, entrySchemas, ExecuteFromModel, Say, token, preview);
                     }
                     finally
                     {
