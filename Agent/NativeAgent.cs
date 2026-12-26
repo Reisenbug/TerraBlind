@@ -780,9 +780,12 @@ public partial class NativeAgent : ModSystem
 
     internal static bool ConversationOnly(string kind) => kind is "chat" or "advice" or "question";
 
-    internal static string ResolveReaction(string kind, string reaction, string continuity, string order = "direct")
+    internal static string ResolveReaction(string kind, string reaction, string continuity, string order = "direct", string permission = null)
     {
-        if (order != "direct" || ConversationOnly(kind)) return "agent";
+        if (order != "direct" || kind == "lead" || continuity == "guide" || ConversationOnly(kind)) return "agent";
+        if (permission != "allow" && reaction?.Contains("teleport", StringComparison.Ordinal) == true)
+            return continuity == "approach_player" ? continuity : "agent";
+        if (permission != "allow" && continuity == "teleport_while_following") continuity = null;
         if (kind == "hands_on") return "cooperate";
         if (kind == "joint_dig") return "assist_mining";
         if (reaction == "cooperate") return "agent";
@@ -1500,12 +1503,13 @@ public partial class NativeAgent : ModSystem
                 questions["message_kind"] = new JsonObject
                 {
                     ["type"] = "choice",
-                    ["instructions"] = "Classify the latest human message by requested behavior. Invitations to play together now are actionable even when phrased casually. A warning about a threat is advice unless the sender asks for an action. Requests for information about the world, equipment or materials require the agent's tools.",
+                    ["instructions"] = "If asked to lead the way, choose lead even when the human also proposes gathering resources. Classify the latest human message by requested behavior. Invitations to play together now are actionable even when phrased casually. A warning about a threat is advice unless the sender asks for an action. Requests for information about the world, equipment or materials require the agent's tools.",
                     ["criteria"] = new JsonObject
                     {
                         ["advice"] = "Situational advice or warning only. Remember it and continue play.",
                         ["chat"] = "Purely social conversation without a request, invitation to act, or proposed activity.",
-                        ["hands_on"] = "Open-ended cooperative exploration with the human leading and requesting active help whenever possible, including helping break the blocks they strike. Exclude mere escort, restrictions on digging, specific errands, destinations and goals.",
+                        ["lead"] = "The human asks the bot to take the lead, guide them or find the way. This includes a question followed by a request to guide. The human will follow the bot.",
+                        ["hands_on"] = "Open-ended cooperative exploration with the human leading and requesting active help whenever possible, including helping break the blocks they strike. Exclude the bot leading, mere escort, restrictions on digging, specific errands, destinations and goals.",
                         ["project"] = "A finite multi-step job with a verifiable result that needs continued play. Exclude open-ended following, advice, questions and single actions.",
                         ["question"] = "Information only, including world directions, equipment, supplies and recipes. No request to act or change plans.",
                         ["joint_dig"] = "Join the player's pickaxe digging as they mine, including accepting an offer or asking for help before the first swing. Exclude gathering a resource, axes, building, and independent work.",
@@ -1529,10 +1533,12 @@ public partial class NativeAgent : ModSystem
                 var compatible = new JsonObject { ["other"] = "No matching immediate request, unclear roles, or additional requirements that prevent this action." };
                 foreach (string key in new[] { "resume", "teleport_while_following", "continue_follow", "follow_player", "approach_player", "update_collection", "give_to_sender", "keep_supplies", "assist_mining", "follow_only" })
                     if (choices[key] is { } option) compatible[key] = option.DeepClone();
+                if (compatible.Count > 1)
+                    compatible["guide"] = "The bot should lead the way or guide the player. This takes precedence over following. Includes leading a joint search for more resources.";
                 if (compatible.Count > 1) questions["continuity"] = new JsonObject
                 {
                     ["type"] = "choice",
-                    ["instructions"] = "What cooperative action does the sender request now? Choose other for information, chat, advice, competitive challenges or combat. An ongoing action is not itself a request. Resolve references to previous work using paused_instruction. When paused, a request to continue the same activity means resume even if the player does not repeat the task. Resolve who leads and who follows. If the human leads and asks the bot to stay with them, following applies even if already nearby. Exclude negations, hypotheticals and future plans. Do not infer a request from an invitation alone.",
+                    ["instructions"] = "Who is asked to lead? Choose guide when the player asks the bot to lead, even if they also suggest a shared goal. Follow only when the human leads. What cooperative action does the sender request now? Choose other for information, chat, advice, competitive challenges or combat. An ongoing action is not itself a request. Resolve references to previous work using paused_instruction. When paused, a request to continue the same activity means resume even if the player does not repeat the task. Resolve who leads and who follows. If the human leads and asks the bot to stay with them, following applies even if already nearby. Exclude negations, hypotheticals and future plans. Do not infer a request from an invitation alone.",
                     ["criteria"] = compatible
                 };
             }
@@ -1596,7 +1602,7 @@ public partial class NativeAgent : ModSystem
             if (order == "ordered" && !race.GoalOpening && !ConversationOnly(race.MessageKind))
                 race.MessageKind = "project";
             var candidate = choice;
-            choice = ResolveReaction(race.MessageKind, candidate, continuity, order);
+            choice = ResolveReaction(race.MessageKind, candidate, continuity, order, race.Permission);
             DiagLog.Write($"[agent-instruction-continuity] kind={race.MessageKind} continuity={continuity} order={order} candidate={candidate} choice={choice}");
             if (!ConversationOnly(race.MessageKind) && race.PriorDelivery != null)
             {
@@ -3743,6 +3749,7 @@ public partial class NativeAgent : ModSystem
 
     public override void OnWorldLoad()
     {
+        DecisionBackend.ResetUsage();
         if (!Main.dedServ) AgentTools.RefreshHousingProtection();
         if (Main.dedServ || !Config.I.AgentEnabled || _scriptWarmup != null) return;
         _scriptWarmup = new CancellationTokenSource();

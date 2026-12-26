@@ -5,7 +5,12 @@ AgentCodexFast: {
 
 AgentDecisionEnabled: {
 	Label: Enable Decision
-	Tooltip: Allow quick AI decisions for all bots, including chat, loot, equipment and combat. Turning this off keeps the main Agent and each bot's saved settings.
+	Tooltip: TerraBlind relies heavily on Decision for chat routing, loot, equipment and combat. Frequent calls may be billed separately from Codex. Turning this off limits reactions for all bots but keeps the main Agent and saved settings.
+}
+
+OpenAiDecisionKey: {
+	Label: OpenAI Decisions API key
+	Tooltip: Use a key with Decisions access. Overrides automatic provider selection for bots using defaults. Leave blank for environment or file settings and TypeSafe fallback. Stored in plain text in ModConfigs.
 }
 
 Headers.Speech: Voice and speech bubbles

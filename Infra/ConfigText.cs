@@ -24,7 +24,8 @@ public sealed class ConfigText : ConfigElement<string>
     public override void OnBind()
     {
         base.OnBind();
-        secret = MemberInfo.Name is nameof(Config.AgentApiKey) or nameof(Config.TypeSafeKey) or nameof(AgentApiProfile.ApiKey);
+        secret = MemberInfo.Name is nameof(Config.AgentApiKey) or nameof(Config.TypeSafeKey)
+            or nameof(Config.OpenAiDecisionKey) or nameof(AgentApiProfile.ApiKey);
     }
 
     public override void LeftClick(UIMouseEvent evt)

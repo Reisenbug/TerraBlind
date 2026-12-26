@@ -5,7 +5,12 @@ AgentCodexFast: {
 
 AgentDecisionEnabled: {
 	Label: 启用 Decision 快速决策
-	Tooltip: 控制所有 Bot 的聊天分配、拾取、装备和战斗等快速决策。关闭后主 Agent 仍可用，各 Bot 的设置会保留。
+	Tooltip: TerraBlind 高度依赖 Decision 分配聊天、判断拾取、选择装备和战斗。高频调用可能在 Codex 之外单独计费。关闭会限制所有 Bot 的临场反应，主 Agent 仍可用，各 Bot 的设置会保留。
+}
+
+OpenAiDecisionKey: {
+	Label: OpenAI Decisions API 密钥
+	Tooltip: 填入有 Decisions 权限的密钥，优先于自动选择，仅影响默认或指定 OpenAI 的 Bot。留空沿用环境变量、密钥文件或 TypeSafe。密钥会以明文保存在 ModConfigs。
 }
 
 Headers.Speech: 语音与对话气泡

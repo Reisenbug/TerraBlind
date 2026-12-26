@@ -101,7 +101,7 @@ public sealed class WoodHarvestDecision
         using var request = backend.Request(payload.ToJsonString());
         try
         {
-            using var response = await _http.SendAsync(request, token);
+            using var response = await backend.SendAsync(_http, request, token);
             if (!response.IsSuccessStatusCode) throw new InvalidOperationException($"Wood harvest {backend.Provider} HTTP {(int)response.StatusCode}");
             var body = JsonNode.Parse(backend.NormalizeResponse(await response.Content.ReadAsStringAsync(token)));
             string choice = body?["answers"]?["tree"]?["choice"]?.GetValue<string>();

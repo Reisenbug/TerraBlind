@@ -60,12 +60,15 @@ static class CodexTests
             b.Decision = 2;
             try
             {
-                Check(!string.IsNullOrEmpty(DecisionBackend.For(second).Key), "explicit Decision provider missing");
+                config.OpenAiDecisionKey = " test-only ";
+                Check(DecisionBackend.For(first).UsesOpenAi && DecisionBackend.For(first).Key == "test-only"
+                    && !DecisionBackend.For(second).UsesOpenAi && !string.IsNullOrEmpty(DecisionBackend.For(second).Key),
+                    "live Decision key did not respect the bot provider");
                 config.AgentDecisionEnabled = false;
                 Check(string.IsNullOrEmpty(DecisionBackend.For(first).Key)
                     && string.IsNullOrEmpty(DecisionBackend.For(second).Key), "Decision master switch bypassed");
             }
-            finally { config.AgentDecisionEnabled = true; }
+            finally { config.AgentDecisionEnabled = true; config.OpenAiDecisionKey = ""; }
             Check(b.Decision == 2 && !string.IsNullOrEmpty(DecisionBackend.For(second).Key), "lost saved Decision provider");
             b.Decision = 0;
             a.Decision = 1;

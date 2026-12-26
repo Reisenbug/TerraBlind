@@ -91,7 +91,13 @@ Standby: Stand by
 Companion: Follow
 Explore: Explore
 ModeHelp: When idle, wait or follow. Start exploration from the main panel.
-MissingDecision: No Decision key. Continuing without quick decisions.
+MissingDecision: No key
+Defaults: Defaults
+SetupNeeded: Set up API
+SetupHelp: In TerraBlind mod settings, choose Codex (sign in locally) or a tool-calling API for chat and planning. Add an OpenAI Decisions or TypeSafe key separately. These labels show configuration only.
+AllBots: All bots
+DecisionScope: Decision requests from all bots on this client since world entry. Includes failed attempts. Check your provider for billed usage.
+ThreadTokens: Codex thread tokens (in / out)
 Chat: Chatter
 EditName: Click to rename
 NextPlayer: Click to select the next player
@@ -109,7 +115,7 @@ DefaultApi: Default API
 PersonaDescription: You're a curious, resourceful teammate. Match the player's language and tone. Speak in short, casual lines. Notice what they're doing, share useful finds, and offer a hand. A little humor is welcome. Skip routine progress reports and avoid repeating yourself. Only claim what you've actually seen or done.
 BackendHelp: Click to cycle through mod settings, Codex, the default API and API profiles. Add profiles in Mod Configuration.
 Off: Off
-DecisionHelp: Quick decisions while playing. Click to change service or turn off.
+DecisionHelp: TerraBlind relies heavily on Decision for quick responses, loot, equipment and combat. Without a key these reactions are limited. Frequent API calls can cost extra, even with Codex.
 DecisionDisabled: Off in mod settings
 DecisionDisabledHelp: Enable Decision in TerraBlind mod settings to use this bot's saved preference.
 Persona: Personality · Clear and save to reset
@@ -121,8 +127,8 @@ Confirm: Confirm clear
 Cleared: Memory cleared.
 Opacity: Opacity
 Test: Check connection
-CheckCodex: Check Codex startup and login requirements.
-CheckApi: Send one test request to this bot’s API. Usage may be billed.
+CheckCodex: Check Codex startup and login only. Decision is separate.
+CheckApi: Test the main API only. One request may be billed. Decision is separate.
 Copy: Copy diagnostics
 CopyHelp: Copy game and mod versions, AI service type and enabled mods. No keys or chat messages.
 Remote: Configure this bot on the remote AI client.

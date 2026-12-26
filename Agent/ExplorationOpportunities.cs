@@ -295,8 +295,9 @@ internal static class ExplorationOpportunities
         var review = BotState.detour;
         if (review == null || review.YieldReason != null || now < review.NextReview
             || review.Target.Status != "executing" || review.Target.Candidate.InReach) review = null;
-        var batch = entries.Values.Where(e => e.Present && (e.Status == "discovered"
-                || e.Status == "later" && now >= e.RetryAt && (e.CanApproach || e.Reason == "decision_unavailable")))
+        var batch = entries.Values.Where(e => e.Present && e.CanApproach
+                && e.Candidate is not { Kind: "drop", InReach: true }
+                && (e.Status == "discovered" || e.Status == "later" && now >= e.RetryAt))
             .OrderBy(e => e.Status == "discovered" ? 0 : 1).ThenBy(e => e.Changed)
             .ThenBy(e => e.Candidate.RouteCost ?? int.MaxValue).Take((review == null ? 8 : 7) / (following ? 2 : 1)).ToArray();
         if (batch.Length == 0 && review == null) return;

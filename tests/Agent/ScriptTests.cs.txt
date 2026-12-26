@@ -90,6 +90,7 @@ static class ScriptTests
               "route":{"type":"choice","instructions":"Choose a route","criteria":{
                 "approach":{"x":18,"safe":false},"retreat":"Move away"}}}}
             """).AsObject();
+        DecisionBackend.ResetUsage();
         var answer = await ScriptDecision.Judge(http, backend, args, default);
         Check(handler.Endpoint == "https://api.openai.com/v1/decisions" && handler.Key == "test-openai-key"
             && handler.Sent["model"].ToString() == "gpt-6-luna"
@@ -103,6 +104,9 @@ static class ScriptTests
             && answer["answers"]["useful"]["noul"].GetValue<double>() == .72, "OpenAI answers broke the script contract");
         handler.Status = System.Net.HttpStatusCode.TooManyRequests;
         var failed = await ScriptDecision.Judge(http, backend, args, default);
+        Check(DecisionBackend.Usage == (2, 0), "Decision attempts must include HTTP errors");
+        DecisionBackend.ResetUsage();
+        Check(DecisionBackend.Usage == (0, 0), "Decision requests carried over to the next world");
         Check(failed["error"].ToString() == "jev_http_error" && failed["provider"].ToString() == "openai"
             && failed["status"].GetValue<int>() == 429 && failed["answers"] == null, "OpenAI HTTP error produced an action");
         handler.Status = System.Net.HttpStatusCode.OK;

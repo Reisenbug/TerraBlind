@@ -61,6 +61,14 @@ namespace TerraBlind
 		[DefaultValue(true)]
 		public bool AgentDecisionEnabled = true;
 
+		[DefaultValue("")]
+		[CustomModConfigItem(typeof(ConfigText))]
+		public string OpenAiDecisionKey = "";
+
+		[DefaultValue("")]
+		[CustomModConfigItem(typeof(ConfigText))]
+		public string TypeSafeKey;
+
 		[DefaultValue(false)]
 		public bool AgentFreezeWhileThinking;
 
@@ -157,11 +165,6 @@ namespace TerraBlind
 		// 游戏内改背板。【单独开一页】:打法是一整段话,挤在列表那一行里没法读也没法改
 		[SeparatePage]
 		public List<BossOverride> BossPlaybook = new();
-
-		// 留空就去环境变量和 ~/.typesafe_key 找。【填了就会存进 ModConfigs/TerraBlind.json】
-		[DefaultValue("")]
-		[CustomModConfigItem(typeof(ConfigText))]
-		public string TypeSafeKey;
 
 		[Header("Debug")]
 		[DefaultValue(false)]

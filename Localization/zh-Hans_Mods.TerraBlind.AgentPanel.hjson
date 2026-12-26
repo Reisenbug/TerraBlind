@@ -91,7 +91,13 @@ Standby: 待命
 Companion: 陪伴
 Explore: 自由探索
 ModeHelp: 空闲时待命或跟随。自由探索请在主页启动。
-MissingDecision: 未配置所选 Decision 的密钥，暂时跳过快速决策。
+MissingDecision: 缺少密钥
+Defaults: 默认
+SetupNeeded: 待配置 API
+SetupHelp: 在 TerraBlind 模组配置中选择已在本机登录的 Codex，或支持工具调用的 API，用于对话和规划。另填 OpenAI Decisions 或 TypeSafe 密钥。这里只显示配置，未验证连接。
+AllBots: 全部角色请求
+DecisionScope: 本次进入世界以来，本客户端所有 Bot 发起的 Decision 请求，含失败尝试。费用以服务商账单为准。
+ThreadTokens: Codex 当前会话累计 Token（输入 / 输出）
 Chat: 主动搭话
 EditName: 点击改名
 NextPlayer: 点击切换至下一名玩家
@@ -109,7 +115,7 @@ DefaultApi: 默认 API
 PersonaDescription: 你是个好奇、点子多的队友。用玩家的语言和语气，像朋友一样简短聊天。留意他在忙什么，发现好东西就分享，有机会就搭把手。可以偶尔开个玩笑。别反复报进度，只说自己确实看见或做过的事。
 BackendHelp: 点击切换模组配置、Codex、默认 API 和其他 API 方案。可在模组配置中添加方案。
 Off: 关闭
-DecisionHelp: 用于临场快速决策。点击切换服务或关闭。
+DecisionHelp: TerraBlind 高度依赖 Decision 来快速响应指令、判断拾取、选装和战斗。缺少密钥时这些反应会受限。即使主模型使用 Codex，频繁调用 Decision 也可能单独产生费用。
 DecisionDisabled: 模组配置已关闭
 DecisionDisabledHelp: 在 TerraBlind 模组配置中启用 Decision 后，此 Bot 将恢复原来的设置。
 Persona: 性格 · 清空并保存即可恢复默认
@@ -121,8 +127,8 @@ Confirm: 确认清除
 Cleared: 记忆已清除。
 Opacity: 不透明度
 Test: 检查连接
-CheckCodex: 检查 Codex 能否启动和登录要求。
-CheckApi: 向这名 Bot 的 API 发送一次测试请求，可能产生费用。
+CheckCodex: 仅检查 Codex 启动和登录条件，未测试 Decision。
+CheckApi: 仅向主模型 API 发送一次测试请求，可能产生费用。未测试 Decision。
 Copy: 复制诊断信息
 CopyHelp: 复制游戏和模组版本、AI 服务类型及已启用的模组，不含密钥或聊天内容。
 Remote: 请在远端 AI 客户端配置此 Bot。

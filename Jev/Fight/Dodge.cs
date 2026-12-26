@@ -1495,7 +1495,7 @@ namespace TerraBlind
 				try
 				{
 					using var req = backend.Request(body);
-					using var res = await _http.SendAsync(req);
+					using var res = await backend.SendAsync(_http, req);
 					string txt = await res.Content.ReadAsStringAsync();
 					if (res.IsSuccessStatusCode) _pending = new Reply { Request = request, Packed = sw.ElapsedMilliseconds + "\u001f" + backend.NormalizeResponse(txt, optionalQuestion: "technique") };
 					else

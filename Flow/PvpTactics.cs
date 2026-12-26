@@ -211,7 +211,7 @@ public static class PvpTactics
         if (state.Remove("technique_question", out var technique))
             body["questions"]["technique"] = technique;
         using var request = backend.Request(body.ToJsonString());
-        using var response = await http.SendAsync(request, token);
+        using var response = await backend.SendAsync(http, request, token);
         if (!response.IsSuccessStatusCode) throw new InvalidOperationException($"{backend.Provider} HTTP {(int)response.StatusCode}");
         var normalized = backend.NormalizeResponse(await response.Content.ReadAsStringAsync(token), skipRefusalFor: "plan", optionalQuestion: "technique");
         if (normalized == null) return null;

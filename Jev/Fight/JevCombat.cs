@@ -165,7 +165,7 @@ namespace TerraBlind
 				try
 				{
 					using var req = backend.Request(Body(state));
-					using var res = await _http.SendAsync(req);
+					using var res = await backend.SendAsync(_http, req);
 					string txt = await res.Content.ReadAsStringAsync();
 					if (!res.IsSuccessStatusCode)
 					{

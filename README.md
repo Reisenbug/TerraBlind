@@ -4,6 +4,10 @@
 
 **想找个 Bot 一起玩？** [玩家指南](docs/PLAYING.md#中文) · **Want a bot teammate?** [Player guide](docs/PLAYING.md#english)
 
+> **当前开发版高度依赖 Decision 模型。** 主模型（Codex 或支持工具调用的 API）负责对话、规划和执行任务。另配 **OpenAI Decisions 或 TypeSafe**，Bot 才能在游戏中频繁判断谁来回应、要不要绕路拿资源、怎样选装和应战。只配主模型仍能聊天和派任务，但临场反应会受限。**登录 Codex 不会自动配置 Decision，后者可能单独计费。**
+>
+> **The current development build relies heavily on a Decision model.** Codex or a tool-calling API handles conversations and plans tasks. Configure **OpenAI Decisions or TypeSafe** separately for frequent choices about who responds, when to detour for loot, what to equip and how to fight. Without it you can still chat and assign tasks, but real-time reactions are limited. **Signing in to Codex does not configure Decision. Calls may be billed separately.**
+
 **让 AI 在真实游戏中理解目标、作出判断，并持续行动。**
 
 TerraBlind 是一个以 Terraria 为载体的实时游戏 Agent 项目，运行于 tModLoader。LLM 负责规划、调查和编写行为脚本，Jev 负责快速情境判断，游戏执行层负责感知、寻路、瞄准与逐帧操作。
@@ -16,9 +20,9 @@ TerraBlind uses Terraria as an environment for building a real-time game agent. 
 
 **[下载 TerraBlind 2.0 Alpha 1 (.tmod) · Download](https://github.com/Reisenbug/TerraBlind/releases/download/v2.0.0-alpha.1/TerraBlind.tmod)** · [发布说明 / Release notes](https://github.com/Reisenbug/TerraBlind/releases/tag/v2.0.0-alpha.1) · [安装](#开始使用) / [Setup](#getting-started)
 
-Alpha 1 构建于 **tModLoader 2026.9.3.1 / Terraria 1.4.4.9**。带 10 个木材进入世界，用 `/tb 帮我制作一个工作台` 试用内置 Agent，完成后在背包中查看工作台。
+上方下载链接是旧版 Alpha 1，构建于 **tModLoader 2026.9.3.1 / Terraria 1.4.4.9**。下方界面和设置说明适用于当前开发版。
 
-Alpha 1 was built with **tModLoader 2026.9.3.1 / Terraria 1.4.4.9**. Enter a world with 10 Wood, send `/tb Craft a workbench for me`, then check your inventory.
+The download above is the older Alpha 1 build for **tModLoader 2026.9.3.1 / Terraria 1.4.4.9**. The controls and setup below describe the current development build.
 
 ## Agent 任务 / Agent task
 
@@ -108,23 +112,24 @@ Boss 策略文本位于 [Jev/Fight/BossBook.cs](Jev/Fight/BossBook.cs)，可通�
 
 普通战斗与 PvP 也有移动、射界、武器和弹道处理。Agent 的 JavaScript 可通过 `jev_judge` 接入快速判断；候选移动可结合物理推演，并在执行前复核当前状态。
 
-快速判断默认使用 TypeSafe。要使用 [OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions)，把 OpenAI 项目 API Key 单独保存到用户主目录的 `~/.terrablind_openai_decisions_key`，文件中只写 Key，并把文件权限限制为当前用户可读写。也可以在启动环境设置 `TERRABLIND_OPENAI_DECISIONS_KEY`，或设置 `TERRABLIND_DECISION_PROVIDER=openai` 和 `OPENAI_API_KEY`。重启 tModLoader 后，脚本、Boss 和 PvP 的决策请求会走 `gpt-6-luna`。设置 `TERRABLIND_DECISION_PROVIDER=typesafe` 可明确选回 TypeSafe。
+模组配置里的 **OpenAI Decisions API 密钥** 优先于自动选择。留空时依次检查 `TERRABLIND_OPENAI_DECISIONS_KEY`、仅本人可读写的 `~/.terrablind_openai_decisions_key`，默认回退到 TypeSafe。也可以用 `TERRABLIND_DECISION_PROVIDER=openai` 配合 `OPENAI_API_KEY`，或用 `TERRABLIND_DECISION_PROVIDER=typesafe` 跳过自动检测。改环境变量或文件后重启游戏。每个 Bot 可单独指定服务或关闭 Decision。模组配置会明文保存填写的密钥，分享配置前请移除。
 
 ### 开始使用
 
-1. 下载 [Alpha 1 的 TerraBlind.tmod](https://github.com/Reisenbug/TerraBlind/releases/download/v2.0.0-alpha.1/TerraBlind.tmod)，放进 tModLoader 的 `Mods` 目录，在模组菜单启用。升级前备份存档。
-2. 在模组配置的“内置 Agent”中选择后端：本机 **Codex**，或支持工具调用的 **OpenAI 兼容 API**。
-3. 使用 Jev 时配置 **TypeSafe API Key**，并开启所需的战斗功能。
-4. 进入世界，在聊天框输入 `/tb` 指令。
+1. 备份存档，把当前构建的 `TerraBlind.tmod` 放进 tModLoader 的 `Mods` 目录并启用。
+2. 打开模组配置 → TerraBlind → 内置 Agent。选择已在本机登录的 **Codex**，或填写兼容 API 的密钥、地址和支持工具调用的模型名。
+3. 打开 **启用 Decision 快速决策**，填入有 Decisions 权限的 OpenAI 密钥或 TypeSafe 密钥。**Codex 快速模式** 只控制主模型的速度和额度消耗。
+4. 单人进世界，打开背包，点装备栏左侧 **+**。底部显示默认服务，悬停查看配置提示。创建或载入角色，点头像，发「跟我走」，走几步再停下看它有没有跟上。
+5. **设置 → 检查连接** 只测主模型。在设置底部或上下文用量上悬停，查看本次进世界以来本客户端所有 Bot 的 Decision 请求次数，包含失败尝试。多 Bot 和战斗可能显著增加调用。费用以服务商账单为准。
 
 ~~~text
-/tb 帮我制作一个工作台
-/tb 去丛林寻找生命水晶，顺路搜刮箱子
-/tb /goal 收集材料制作荆棘旋刃，然后召唤并击败蜂王
-/tb /goal status
-/tb /goal pause
-/tb /goal resume
-/tb stop
+帮我制作一个工作台
+去丛林寻找生命水晶，顺路搜刮箱子
+/goal 收集材料制作荆棘旋刃，然后召唤并击败蜂王
+/goal status
+/goal pause
+/goal resume
+stop
 ~~~
 
 这些是任务输入示例，复杂任务的完成情况取决于装备、世界与当前执行能力。Codex 后端支持 `/goal`，宿主按任务状态调度后续执行。
@@ -211,23 +216,24 @@ Boss instructions live in [Jev/Fight/BossBook.cs](Jev/Fight/BossBook.cs) and can
 
 Ordinary combat and PvP also include movement, line-of-fire, weapon and projectile handling. Agent scripts can call `jev_judge` for contextual decisions, combine candidates with movement forecasts, and revalidate before execution.
 
-TypeSafe is the default. To use [OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions), put only your OpenAI project API key in `~/.terrablind_openai_decisions_key` and restrict file permissions to your user. Alternatively, set `TERRABLIND_OPENAI_DECISIONS_KEY`, or set both `TERRABLIND_DECISION_PROVIDER=openai` and `OPENAI_API_KEY` in the launch environment. Restart tModLoader to send script, boss and PvP decisions to `gpt-6-luna`. Set `TERRABLIND_DECISION_PROVIDER=typesafe` to explicitly select TypeSafe.
+The **OpenAI Decisions API key** in Mod Config takes priority over automatic selection. Leave it blank to check `TERRABLIND_OPENAI_DECISIONS_KEY`, then the owner-only file `~/.terrablind_openai_decisions_key`, with TypeSafe as the default fallback. You can also set `TERRABLIND_DECISION_PROVIDER=openai` with `OPENAI_API_KEY`, or use `TERRABLIND_DECISION_PROVIDER=typesafe` to skip detection. Restart after editing files or environment variables. Each bot can override the provider or turn Decision off. Mod Config stores entered keys in plain text. Remove them before sharing settings.
 
 ### Getting started
 
-1. Download [TerraBlind.tmod for Alpha 1](https://github.com/Reisenbug/TerraBlind/releases/download/v2.0.0-alpha.1/TerraBlind.tmod), copy it to tModLoader's `Mods` directory, and enable it in the mod menu. Back up your saves before upgrading.
-2. Configure the built-in agent to use local **Codex** or an **OpenAI-compatible API** with tool calling.
-3. Set a **TypeSafe API Key** and enable the desired combat features for Jev.
-4. Enter a world and send `/tb` commands in chat.
+1. Back up your saves, copy the current build of `TerraBlind.tmod` to tModLoader's `Mods` directory and enable it.
+2. In Mod Configuration → TerraBlind → Built-in Agent, choose local **Codex** and sign in locally, or enter a compatible API key, base URL and tool-calling model name.
+3. Turn on **Enable Decision** and enter an OpenAI key with Decisions access or a TypeSafe key. **Codex Fast Mode** only affects the main model's speed and allowance.
+4. In single-player, open your inventory and click **+** beside the equipment slots. Hover over the defaults for setup help. Create or load a character, click their portrait and send “Follow me.” Walk a few steps and stop to check that they follow.
+5. **Settings → Check connection** tests only the main model. Hover over the settings footer or context usage to see Decision requests from all bots on this client since world entry, including failed attempts. Multiple bots and combat can drive up usage. Check your provider for actual charges.
 
 ~~~text
-/tb Craft a workbench for me
-/tb Explore the jungle for life crystals and loot nearby chests
-/tb /goal Gather materials, craft a Thorn Chakram, then summon and defeat Queen Bee
-/tb /goal status
-/tb /goal pause
-/tb /goal resume
-/tb stop
+Craft a workbench for me
+Explore the jungle for life crystals and loot nearby chests
+/goal Gather materials, craft a Thorn Chakram, then summon and defeat Queen Bee
+/goal status
+/goal pause
+/goal resume
+stop
 ~~~
 
 Results for complex tasks depend on the world, equipment and current execution capabilities. The Codex backend supports `/goal` for long-running objectives scheduled by the host.

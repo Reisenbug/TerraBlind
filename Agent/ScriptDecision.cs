@@ -30,17 +30,34 @@ internal readonly struct DecisionBackend
 
     internal static DecisionBackend Select() => For(NativeAgent.TaskActor);
 
-    internal static DecisionBackend For(Terraria.Player player) => !Config.I.AgentDecisionEnabled ? default : BotSettings.For(player).Decision switch
+    static int openAiRequests, typeSafeRequests;
+    internal static (int OpenAi, int TypeSafe) Usage => (Volatile.Read(ref openAiRequests), Volatile.Read(ref typeSafeRequests));
+    internal static void ResetUsage() => (openAiRequests, typeSafeRequests) = (0, 0);
+
+    internal Task<HttpResponseMessage> SendAsync(HttpClient client, HttpRequestMessage request, CancellationToken token = default)
     {
-        1 => default,
-        2 => new DecisionBackend(JevCombat.Key()),
-        3 => openAi.Value.GetValueOrDefault(),
-        _ => configured.Value ?? new DecisionBackend(JevCombat.Key())
-    };
+        token.ThrowIfCancellationRequested();
+        if (UsesOpenAi) Interlocked.Increment(ref openAiRequests);
+        else Interlocked.Increment(ref typeSafeRequests);
+        return client.SendAsync(request, token);
+    }
+
+    internal static DecisionBackend For(Terraria.Player player)
+    {
+        if (!Config.I.AgentDecisionEnabled) return default;
+        int choice = BotSettings.For(player).Decision;
+        if (choice == 1) return default;
+        if (choice == 2) return new DecisionBackend(JevCombat.Key());
+        string key = Config.I.OpenAiDecisionKey?.Trim();
+        if (!string.IsNullOrEmpty(key)) return new DecisionBackend(key, openAi: true);
+        if (choice == 3) return openAi.Value.GetValueOrDefault();
+        return configured.Value ?? new DecisionBackend(JevCombat.Key());
+    }
 
     internal static async Task WarmConnection(HttpClient client, CancellationToken token)
     {
-        if (!Config.I.AgentDecisionEnabled || string.IsNullOrWhiteSpace(configured.Value?.Key)) return;
+        if (!Config.I.AgentDecisionEnabled || string.IsNullOrWhiteSpace(Config.I.OpenAiDecisionKey)
+            && string.IsNullOrWhiteSpace(configured.Value?.Key)) return;
         var timer = Stopwatch.StartNew();
         try
         {
@@ -168,7 +185,7 @@ public static class ScriptDecision
         using var request = backend.Request(serialized, payload);
         try
         {
-            using var response = await http.SendAsync(request, token);
+            using var response = await backend.SendAsync(http, request, token);
             if (!response.IsSuccessStatusCode)
                 return new JsonObject { ["error"] = "jev_http_error", ["provider"] = backend.Provider,
                     ["status"] = (int)response.StatusCode, ["elapsed_ms"] = clock.ElapsedMilliseconds };

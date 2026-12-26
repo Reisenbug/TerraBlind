@@ -951,6 +951,22 @@ public sealed partial class AgentPanel : ModSystem
             settingsPage.Recalculate();
         }
 
+        static string DecisionLabel(Player player, out bool missing)
+        {
+            missing = false;
+            if (!Config.I.AgentDecisionEnabled || BotSettings.For(player).Decision == 1) return L("Off");
+            var service = DecisionBackend.For(player);
+            missing = string.IsNullOrWhiteSpace(service.Key);
+            if (missing) return L("MissingDecision");
+            return service.UsesOpenAi ? "OpenAI" : "TypeSafe";
+        }
+
+        static string DecisionDetails()
+        {
+            var (openAi, typeSafe) = DecisionBackend.Usage;
+            return L("DecisionScope") + $"\nOpenAI × {openAi} · TypeSafe × {typeSafe}";
+        }
+
         void UpdateSettings()
         {
             var options = BotSettings.For(settingsPlayer);
@@ -976,9 +992,15 @@ public sealed partial class AgentPanel : ModSystem
             string content = settingsPlayer == null ? L(Multiplayer ? "Remote" : "NeedBot")
                 : personality;
             SetPageText(content);
-            bool missing = Config.I.AgentDecisionEnabled && options.Decision is 2 or 3 && string.IsNullOrWhiteSpace(DecisionBackend.For(settingsPlayer).Key);
-            settingsNotice.SetText(notice.Length != 0 ? notice : L(missing ? "MissingDecision" : "Diagnostics"));
-            settingsNotice.ShowOverflow(new Vector2(Main.mouseX, Main.mouseY));
+            if (notice.Length != 0 || Multiplayer)
+            {
+                settingsNotice.SetText(notice.Length != 0 ? notice : L("Diagnostics"));
+                settingsNotice.ShowOverflow(new Vector2(Main.mouseX, Main.mouseY));
+                return;
+            }
+            var (openAi, typeSafe) = DecisionBackend.Usage;
+            settingsNotice.SetText($"Decision · {DecisionLabel(settingsPlayer, out _)} · {L("AllBots")} × {openAi + typeSafe}");
+            if (settingsNotice.IsMouseHovering) Hint(settingsNotice.FullText + "\n" + DecisionDetails() + "\n" + L("DecisionHelp"));
         }
 
         void SetPageText(string content)
@@ -1274,7 +1296,7 @@ public sealed partial class AgentPanel : ModSystem
                 int active = HostedBot.Players.Count(HostedBot.IsSwarm);
                 int height = swarm ? (active > 0 ? 96 : 60) : saved.Count == 0 ? 25 : Math.Min(saved.Count, 2) * 78 - 4;
                 int options = 64 + height;
-                Dialog(swarm ? L("Roster.AddHelp") : L("Roster.Characters"), options + 114);
+                Dialog(swarm ? L("Roster.AddHelp") : L("Roster.Characters"), options + 134);
                 Button(removalConfirm, swarm ? L("Roster.Create") + $" × {count}" : L("Roster.NewCharacter"),
                     0, options + 54, 150, () => Join(null, swarm, swarm ? count : 1, stats, gear), ActiveSlot);
                 Button(removalConfirm, T("Back", "返回"), 158, options + 54, 150, CloseRemoval);
@@ -1325,6 +1347,14 @@ public sealed partial class AgentPanel : ModSystem
                 Button(removalConfirm, Option("Stats", stats), 0, options, 150, () => { stats = !stats; Page(swarm); }, stats ? ActiveSlot : null);
                 Button(removalConfirm, Option("Gear", gear), 158, options, 150, () => { gear = !gear; Page(swarm); }, gear ? ActiveSlot : null);
                 Note(gear ? "Duplicate" : "NewOnly", options + 31, gear ? Color.Gold : Accent);
+                bool needsApi = Config.I.AgentEnabled && !Config.I.AgentUseCodex && AgentApiSettings.Read().Issue != AgentApiIssue.None;
+                string main = !Config.I.AgentEnabled ? L("Off") : Config.I.AgentUseCodex ? "Codex" : needsApi ? L("SetupNeeded") : "API";
+                string decision = DecisionLabel(null, out bool missing);
+                var setup = new PanelText(.74f) { TextColor = needsApi || missing ? Color.Gold : Accent };
+                Place(setup, 0, options + 88, 308, 20);
+                setup.SetText($"{L("Defaults")} · {main} · Decision · {decision}");
+                setup.OnUpdate += item => { if (item.IsMouseHovering) Hint(setup.FullText + "\n" + L("SetupHelp") + "\n" + L("DecisionHelp")); };
+                removalConfirm.Append(setup);
                 removalConfirm.Recalculate();
             }
             Page(false);
@@ -1739,7 +1769,13 @@ public sealed partial class AgentPanel : ModSystem
                 : context?.Compactions > 0 ? T($" · Compressed ×{context.Compactions}", $" · 已压缩 {context.Compactions} 次") : "";
             string contextDetails = T("Context ", "上下文 ") + usage + compression;
             contextText.SetText(compact ? context?.Compacting == true ? "…" : context?.ContextPercent ?? "—" : contextDetails);
-            if (contextText.Parent != null && contextText.IsMouseHovering) Hint(contextDetails);
+            if (contextText.Parent != null && contextText.IsMouseHovering)
+            {
+                if (context?.TokenUsage?["total"] is { } total && total["inputTokens"] != null && total["outputTokens"] != null)
+                    contextDetails += "\n" + L("ThreadTokens") + $" {total["inputTokens"]} / {total["outputTokens"]}";
+                if (!Multiplayer) contextDetails += "\n" + DecisionDetails();
+                Hint(contextDetails);
+            }
             string current = Multiplayer ? bot == null ? "" : statuses.GetValueOrDefault(bot.Id, "")
                 : hosted == null ? NativeAgent.Status : NativeAgent.HostedStatus(hosted);
             bool localActor = !Multiplayer;
