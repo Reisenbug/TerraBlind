@@ -18,7 +18,7 @@ public partial class NativeAgent
     (int X, int Y)? stalledLeader;
     Task<string> aside;
     string tripHandle, lastScene;
-    ulong nextAside, nextSample, sampledAt;
+    ulong nextAside, nextSample, sampledAt, nextCatchUp;
     BotSettings.Turn lastTurn;
     (bool Bot, bool Human) deaths;
     Task<string> deathReaction;
@@ -225,7 +225,9 @@ public partial class NativeAgent
         if (settings.Rejoin != null) respawnIntent = null;
         var gift = delivery;
         if (gift == null) assessedDelivery = null;
-        if (respawnIntent == null && ReferenceEquals(gift, assessedDelivery)) return;
+        bool stalled = respawnIntent == null && gift == null && AgentTools.FollowNeedsHelp;
+        if (respawnIntent == null && ReferenceEquals(gift, assessedDelivery)
+            && (!stalled || Main.GameUpdateCount < nextCatchUp)) return;
         if (_instance.instructionDecisions.ContainsKey(bot) || _cancel is not { IsCancellationRequested: false }) return;
         if (walkOnly || WithinReach(bot, human))
         {
@@ -241,13 +243,14 @@ public partial class NativeAgent
         respawnIntent = null;
         assessedDelivery = gift;
         if (!Config.I.AgentDecisionEnabled) return;
+        if (stalled) nextCatchUp = Main.GameUpdateCount + 300;
         var backend = DecisionBackend.For(bot);
         var lastRequest = settings.Requests.LastOrDefault();
         var request = new JsonObject
         {
             ["state"] = new JsonObject
             {
-                ["intent"] = hostedIntent, ["follow_before_death"] = previous,
+                ["intent"] = hostedIntent, ["follow_before_death"] = previous, ["follow_stalled"] = stalled,
                 ["delivery"] = gift == null ? null : DeliveryFacts(gift),
                 ["recent_player_messages"] = new JsonArray(settings.Requests.TakeLast(6)
                     .Select(t => (JsonNode)t.Text).ToArray()),
@@ -260,7 +263,7 @@ public partial class NativeAgent
                 ["travel"] = new JsonObject
                 {
                     ["type"] = "choice",
-                    ["instructions"] = "Rejoin your human teammate after respawn or to deliver a requested item. Prefer a free teleport when it saves travel or the human is moving away. Walk for a short gap, dangerous arrival, unclear permission, a requested route, walking only or any no-teleport instruction.",
+                    ["instructions"] = "Rejoin your human teammate after respawn, a stalled pursuit or to deliver a requested item. Prefer a free teleport when it saves travel or the human is moving away. Walk for a short gap, dangerous arrival, unclear permission, a requested route, walking only or any no-teleport instruction.",
                     ["criteria"] = new JsonObject { ["walk"] = "Keep walking.", ["join"] = "Teleport the bot to the human once and continue following." }
                 }
             }
@@ -268,6 +271,7 @@ public partial class NativeAgent
         _parallel.Offer("reunion", revision, ct => ScriptDecision.Judge(_http, backend, request, ct), answer =>
         {
             if (Main.LocalPlayer != bot || walkOnly || !AgentTools.Actions.PersistentlyFollowing
+                || stalled && (!AgentTools.FollowNeedsHelp || Manual.On || PvpDuel.Active || HasPausedHostedWork(bot))
                 || AgentTools.Actions.PrimaryHandle != handle || !ReferenceEquals(gift, delivery)
                 || _instance.instructionDecisions.ContainsKey(bot) || !ReferenceEquals(lastRequest, settings.Requests.LastOrDefault())
                 || !HostedBot.CanAssistHuman(bot, human) || WithinReach(bot, human)) return new JsonObject();
@@ -277,7 +281,10 @@ public partial class NativeAgent
             if (joined)
             {
                 AgentTools.InvalidateScene();
-                AgentPanel.Record(bot.whoAmI, false, DecisionReceipt(gift != null
+                AgentTools.RefreshFollow();
+                AgentPanel.Record(bot.whoAmI, false, DecisionReceipt(stalled
+                    ? InstructionText("Teleported to catch up.", "跟随受阻，已传送会合。")
+                    : gift != null
                     ? InstructionText("Teleported to you for delivery.", "为交付物品，已传送到你身边。")
                     : InstructionText("Reunited after respawn.", "复活后已传送会合。")));
             }

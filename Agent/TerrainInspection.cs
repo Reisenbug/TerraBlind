@@ -183,11 +183,12 @@ public static class TerrainInspection
             or WallID.CrimsonSandstone or WallID.CrimsonHardenedSand
             or WallID.HallowSandstone or WallID.HallowHardenedSand;
 
-    internal static JsonObject DestinationSandRisk(int x, int y)
+    internal static JsonObject DestinationSandRisk(int x, int y, bool following = false)
     {
         if (!WorldGen.InWorld(x, y, 1)) return null;
         bool desert = y >= Main.worldSurface && UndergroundDesertWall(x, y);
         int falling = 0, tallest = 0;
+        bool overhead = false;
         for (int col = Math.Max(1, x - 4); col <= Math.Min(Main.maxTilesX - 2, x + 4); col++)
         {
             int column = 0;
@@ -196,6 +197,7 @@ public static class TerrainInspection
                 var tile = Main.tile[col, row];
                 if (tile.HasUnactuatedTile && TileID.Sets.Falling[tile.TileType])
                 {
+                    if (col == x && row <= y || Math.Abs(col - x) == 1 && row <= y - 2) overhead = true;
                     falling++;
                     tallest = Math.Max(tallest, ++column);
                 }
@@ -203,6 +205,7 @@ public static class TerrainInspection
             }
         }
         bool dense = falling >= 12 && tallest >= 3;
+        if (following && !desert && !overhead && y < Main.worldSurface) return null;
         return desert || dense ? new JsonObject { ["underground_desert"] = desert,
             ["nearby_falling_tiles"] = falling, ["tallest_falling_column"] = tallest,
             ["dense_falling_terrain"] = dense } : null;

@@ -202,7 +202,20 @@ static class ActionTests
             && !AgentTools.ContinueFollow(new JsonObject { ["error"] = "navigation_interrupted_by_death" }, ref retried)
             && !AgentTools.ContinueFollow(new JsonObject { ["error"] = "navigation_incomplete", ["outcome"] = "unsafe" }, ref retried),
             "follow must preserve death and hazard outcomes");
+        var isolated = new JsonObject { ["error"] = "navigation_goal_isolated", ["outcome"] = "no_route" };
+        Check(AgentTools.ContinueFollow(isolated, ref retried) && !AgentTools.ContinueFollow(isolated, ref retried),
+            "isolated follow target must try a shorter trail segment once");
         Console.WriteLine("PASS: bounded follow recovery");
+
+        var progress = new AgentTools.FollowProgress();
+        Check(!progress.Sample(500, default, 40 * 16) && !progress.Sample(559, default, 40 * 16)
+            && progress.Sample(560, default, 40 * 16) && progress.ShortRoute && !progress.NeedsHelp
+            && !progress.Sample(590, default, 40 * 16) && progress.NeedsHelp,
+            "a stuck follower must refresh once, then ask for help while pursuing");
+        Check(!progress.Sample(591, new(33, 0), 40 * 16) && !progress.NeedsHelp && !progress.ShortRoute
+            && !progress.Sample(693, new(33, 0), 4 * 16) && !progress.NeedsHelp,
+            "movement or a nearby leader must clear stale reunion requests");
+        Console.WriteLine("PASS: stalled follow reacts at 60/90 ticks and clears stale requests");
 
         using (var root = new CancellationTokenSource())
         {
@@ -692,9 +705,37 @@ static class ActionTests
                 }
                 return (200, "{\"done\":false}");
             };
-            var following = AgentTools.Execute("nav_to", new JsonObject { ["persistent_follow"] = true }, cancel.Token);
-            try { await Pump(following); }
-            catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+            var surface = Terraria.Main.worldSurface;
+            var tiles = Terraria.Main.tile;
+            bool falling = Terraria.ID.TileID.Sets.Falling[1];
+            try
+            {
+                Terraria.Main.worldSurface = 316;
+                Terraria.Main.tile = new Terraria.Tile[1000, 1000];
+                Terraria.ID.TileID.Sets.Falling[1] = true;
+                var sand = new Terraria.Tile { HasUnactuatedTile = true, TileType = 1 };
+                int[] sandWidths = { 0, 0, 1, 2, 2, 3, 4, 4, 5 };
+                for (int row = 0; row < sandWidths.Length; row++)
+                    for (int x = 0; x < sandWidths[row]; x++) Terraria.Main.tile[746 + x, 265 + row] = sand;
+                var risk = TerrainInspection.DestinationSandRisk(750, 271);
+                Check(risk?["nearby_falling_tiles"]?.GetValue<int>() == 21 && risk["tallest_falling_column"].GetValue<int>() == 7,
+                    "sand beside a surface trail lost the mining guard");
+                Terraria.Main.tile[750, 266] = sand;
+                Check(TerrainInspection.DestinationSandRisk(750, 271, following: true) != null, "follow ignored overhead sand");
+                Terraria.Main.tile[750, 266] = default;
+                Terraria.Main.worldSurface = 250;
+                Check(TerrainInspection.DestinationSandRisk(750, 271, following: true) != null, "follow ignored underground sand");
+                Terraria.Main.worldSurface = surface > 271 ? surface : 316;
+                var following = AgentTools.Execute("nav_to", new JsonObject { ["persistent_follow"] = true }, cancel.Token);
+                try { await Pump(following); }
+                catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+            }
+            finally
+            {
+                Terraria.Main.worldSurface = surface;
+                Terraria.Main.tile = tiles;
+                Terraria.ID.TileID.Sets.Falling[1] = falling;
+            }
             Check(RecedingNav.LastMode == RecedingNav.Mode.Reach && target == (750, 271, 2),
                 "obstructed follow must retain airborne leader height instead of snapping to the pit floor");
             Check(followStops == 1 && RecedingNav.Starts == started + 2,

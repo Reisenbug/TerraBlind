@@ -6774,7 +6774,8 @@ public static partial class AgentTools
 
     internal static (int X, int Y)? FollowRouteTarget(Player bot)
     {
-        const int lookahead = FollowLookaheadTiles * 16;
+        bool shortRoute = BotState.Follow is { } follow && (follow.Progress.ShortRoute || follow.RetryShort);
+        int lookahead = (shortRoute ? 8 : FollowLookaheadTiles) * 16;
         var live = FollowTarget();
         if (live == null) return null;
         var feet = bot.Bottom;
@@ -6789,7 +6790,7 @@ public static partial class AgentTools
             if ((next - feet).LengthSquared() <= lookahead * lookahead) ahead = next;
         }
         if (ahead is not { } target || (leader - target).LengthSquared() >= gap
-            || (target - feet).LengthSquared() < 8 * 16 * 8 * 16) return live;
+            || (target - feet).LengthSquared() < (shortRoute ? 5 * 16 * 5 * 16 : 8 * 16 * 8 * 16)) return live;
         var position = target - new Microsoft.Xna.Framework.Vector2(bot.width * .5f, bot.height);
         if (!VanillaContactRegion.SafeBody(position, bot.width, bot.height)) return live;
         return ((int)(target.X / 16f), (int)((target.Y - 1f) / 16f));
@@ -6839,8 +6840,9 @@ public static partial class AgentTools
 
     sealed class FollowMeasurements
     {
+        public readonly FollowProgress Progress = new();
         public readonly JsonArray Recent = new();
-        public bool Active, Cart, Closing, RefreshRequested;
+        public bool Active, Cart, Closing, RefreshRequested, RetryShort;
         public int Boosts, Life;
         public int Opposing, Diverging;
         public float PeakGap;
@@ -6849,6 +6851,31 @@ public static partial class AgentTools
         public Microsoft.Xna.Framework.Vector2 Start, LeaderStart;
         public Player Leader;
     }
+
+    internal sealed class FollowProgress
+    {
+        ulong? since;
+        Microsoft.Xna.Framework.Vector2 origin;
+        internal bool ShortRoute { get; private set; }
+        internal bool NeedsHelp { get; private set; }
+
+        internal bool Sample(ulong tick, Microsoft.Xna.Framework.Vector2 position, float gapPixels)
+        {
+            if (gapPixels < 12 * 16 || since == null || (position - origin).LengthSquared() >= 32 * 32)
+            {
+                origin = position;
+                since = gapPixels < 12 * 16 ? null : tick;
+                ShortRoute = NeedsHelp = false;
+                return false;
+            }
+            NeedsHelp = tick - since.Value >= 90 && gapPixels >= FollowLookaheadTiles * 16;
+            if (ShortRoute || tick - since.Value < 60) return false;
+            ShortRoute = true;
+            return true;
+        }
+    }
+
+    internal static bool FollowNeedsHelp => BotState.Follow is { Active: true, Progress.NeedsHelp: true };
 
     internal static void ObserveFollowArrival(Player player)
     {
@@ -6863,6 +6890,12 @@ public static partial class AgentTools
         {
             leg.LastSample = Main.GameUpdateCount;
             var delta = leg.Leader.Center - player.Center;
+            bool busy = RecedingNav.HazardRecoveryActive || ExplorationOpportunities.TakingDetour || FightCoordinator.OwnsUseInput;
+            if (leg.Progress.Sample(Main.GameUpdateCount, player.Center, busy ? 0 : delta.Length()))
+            {
+                leg.RefreshRequested = true;
+                DiagLog.Write($"[follow-refresh] tick={Main.GameUpdateCount} gap={delta.Length()/16:F1} stalled=60");
+            }
             leg.PeakGap = Math.Max(leg.PeakGap, delta.Length());
             if (leg.Leader.velocity.X * player.velocity.X < 0)
             {
@@ -6951,8 +6984,10 @@ public static partial class AgentTools
             retried = false;
             return true;
         }
-        if (retried || Text(result, "error") != "navigation_incomplete" || Text(result, "outcome") == "unsafe"
-            || (Text(result, "status") != "stopped_short" && Text(result, "outcome") != "no_progress"))
+        if (retried || Text(result, "outcome") == "unsafe") return false;
+        if (Text(result, "error") != "navigation_goal_isolated"
+            && (Text(result, "error") != "navigation_incomplete" || (Text(result, "status") != "stopped_short"
+                && Text(result, "outcome") is not ("no_route" or "navigation_no_progress" or "no_progress"))))
             return false;
         retried = true;
         return true;
@@ -6968,6 +7003,7 @@ public static partial class AgentTools
             var (dead, waypoint, opportunity, pick) = await NativeAgent.OnMain(() =>
             {
                 leg.RefreshRequested = false;
+                leg.RetryShort = retried;
                 var target = FollowTarget();
                 var player = Main.LocalPlayer;
                 bool nearby = AtTeammate(player);
@@ -6978,7 +7014,7 @@ public static partial class AgentTools
                     DiagLog.Write($"[follow-crossing] offset={trailPlayer.Center - player.Center} velocity={trailPlayer.velocity}");
                 crossing = passing;
                 nearbyRevision = nearby || passing ? trailRevision : null;
-                var waypoint = !passing && (!nearby || TryFollowStride(player, out _, out _)) ? target : null;
+                var waypoint = !passing && (!nearby || TryFollowStride(player, out _, out _)) ? FollowRouteTarget(player) : null;
                 if (!player.dead && !leg.Active && (waypoint != null || passing))
                 {
                     leg.Active = true;
@@ -7067,7 +7103,7 @@ public static partial class AgentTools
             var player = Main.LocalPlayer;
             if (!Bool(args, "allow_dense_falling_terrain") && Text(args, "mode") != "stand"
                 && Math.Max(Math.Abs((long)x - ActExecutor.OriginCx(player)), Math.Abs((long)y - ActExecutor.OriginCy(player))) > 8
-                && TerrainInspection.DestinationSandRisk(x, y) is { } risk && Bool(risk, "dense_falling_terrain"))
+                && TerrainInspection.DestinationSandRisk(x, y, followTeammate) is { } risk && Bool(risk, "dense_falling_terrain"))
                 return new JsonObject { ["error"] = "dense_falling_terrain_destination", ["x"] = x, ["y"] = y,
                     ["destination_risk"] = risk,
                     ["recovery"] = "Compare equivalent sources outside the falling terrain. If this destination is necessary, inspect its approach and set allow_dense_falling_terrain for the selected leg." };
@@ -7161,7 +7197,7 @@ public static partial class AgentTools
             if (Control.CheckAt(ControlBehavior.Navigation, x, y) != null
                 || !Bool(args, "allow_underground_desert") && NeedsDesertPermission(x, y)
                 || !Bool(args, "allow_dense_falling_terrain") && Math.Max(Math.Abs(x - ActExecutor.OriginCx(player)), Math.Abs(y - ActExecutor.OriginCy(player))) > 8
-                    && TerrainInspection.DestinationSandRisk(x, y) is { } risk && Bool(risk, "dense_falling_terrain"))
+                    && TerrainInspection.DestinationSandRisk(x, y, following: true) is { } risk && Bool(risk, "dense_falling_terrain"))
                 return false;
             if (!starting && !RecedingNav.RetargetFollow(x, y)) return true;
             if (starting) DiagLog.Write($"[follow-start] previous=({gx},{gy}) leader=({x},{y})");

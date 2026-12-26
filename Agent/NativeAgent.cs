@@ -320,7 +320,9 @@ public partial class NativeAgent : ModSystem
           if(JSON.stringify(evidence).length>7400&&evidence.navigation) delete evidence.navigation.trace;
           reportedFailures.add(key);
           return {handled:true,agent_review:{key,
-            reason:nav&&revision!==undefined
+            reason:args?.persistent_follow
+              ? 'Restore movement first. Check for an active follow, then take a safe short step along the current teammate trail or rejoin if permitted, and resume follow. Do not edit scripts while the teammate waits. If blocked, promptly say what is blocking you.'
+              : nav&&revision!==undefined
               ? 'Keep the goal moving. If this is a reusable navigation gap, inspect recover_navigation with script_program, preserve unrelated behavior, save a bounded revision and use run_script to call task_policy get then reload with the current policy revision. Verify by retrying the original action. Never hardcode this location or expand permissions.'
               : 'Repair the failed action in the current goal using the observed game state.',evidence}};
         },{append:true});
