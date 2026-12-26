@@ -976,9 +976,14 @@ namespace TerraBlind
         internal static void InterruptForSurvival() => Interrupts++;
         public static int Starts;
         public static Mode LastMode;
+        internal static int? LastArrivalRadius;
+        internal static Action<int, int, int?> OnPositionRouteStarted;
         public static void Start(int x, int y, Mode mode = Mode.Reach, bool avoidPressurePlates = false, int? toolReachBoost = null,
-            bool dryField = false, Dictionary<(int, int), int> surveyField = null)
-        { Active = true; Starts++; LastMode = mode; }
+            int? arrivalRadius = null, bool dryField = false, Dictionary<(int, int), int> surveyField = null)
+        {
+            Active = true; Starts++; LastMode = mode; LastArrivalRadius = arrivalRadius;
+            if (arrivalRadius.HasValue) OnPositionRouteStarted?.Invoke(x, y, arrivalRadius);
+        }
         public static void Stop() => Active = false;
         internal static bool RetargetFollow(int x, int y) => Active;
     }

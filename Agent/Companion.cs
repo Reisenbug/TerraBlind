@@ -50,6 +50,7 @@ public partial class NativeAgent
             int mode = BotSettings.For(player).Mode;
             session.respawnIntent = null;
             if (previousMode == mode) return;
+            session.guardingWait = false;
             if (AutomaticFollow(session)) Release(player, session);
             session.stalledLeader = null;
         }
@@ -81,7 +82,7 @@ public partial class NativeAgent
 
         static bool Occupied(NativeAgent host, Player player, NativeAgent session) =>
             AgentTools.Actions.FollowYielding || host.instructionDecisions.ContainsKey(player)
-            || HasPausedHostedWork(player) || session.HasLiveInstruction || session._answer != null;
+            || session.guardingWait || HasPausedHostedWork(player) || session.HasLiveInstruction || session._answer != null;
 
         static bool Ready(Player player, NativeAgent session) =>
             session.status is "idle" or "complete" && !AgentTools.TaskPolicyKeepsAlive

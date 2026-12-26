@@ -87,8 +87,8 @@ public class AgentTaskEvidence : GlobalNPC
         return kind switch
         {
             "permanent_health" => Main.LocalPlayer.statLifeMax,
-            "position" => AtPosition(condition) ? 1 : 0,
-            "biome" => AtBiome(condition) ? 1 : 0,
+            "position" or "biome" => Arrived(condition, Main.LocalPlayer,
+                AgentTools.BoundLeader ?? AgentTools.DefenseLeader(Main.LocalPlayer)) ? 1 : 0,
             "tiles" => CountTiles(condition),
             "housing" => AgentTools.HousingCount(condition),
             "item" => Main.LocalPlayer.inventory.Where(item => item != null && !item.IsAir && item.type == type).Sum(item => item.stack),
@@ -121,9 +121,18 @@ public class AgentTaskEvidence : GlobalNPC
         return count;
     }
 
-    static bool AtBiome(JsonObject condition)
+    internal static bool Arrived(JsonObject condition, Player bot, Player leader)
     {
-        var p = Main.LocalPlayer;
+        bool Matches(Player player) => condition["kind"].ToString() == "position"
+            ? AtPosition(condition, player) : AtBiome(condition, player);
+        if (!Matches(bot)) return false;
+        if (condition["together"]?.GetValue<bool>() != true) return true;
+        return leader != null && leader != bot && Matches(leader)
+            && Microsoft.Xna.Framework.Vector2.Distance(bot.Center, leader.Center) <= 12 * 16;
+    }
+
+    static bool AtBiome(JsonObject condition, Player p)
+    {
         bool biome = condition["name"].ToString() switch
         {
             "jungle" => p.ZoneJungle,
@@ -150,13 +159,17 @@ public class AgentTaskEvidence : GlobalNPC
         return p.active && !p.dead && p.statLife > 0 && biome && depth;
     }
 
-    static bool AtPosition(JsonObject condition)
+    static bool AtPosition(JsonObject condition, Player player)
     {
-        var player = Main.LocalPlayer;
         int x = condition["x"].GetValue<int>(), y = condition["y"].GetValue<int>();
         if (x < 0 || y < 0 || x >= Main.maxTilesX || y >= Main.maxTilesY)
             throw new InvalidOperationException("position目标超出当前世界。");
-        float radius = condition["radius"].GetValue<int>() * 16f;
+        return PositionMatches(player, x, y, condition["radius"].GetValue<int>());
+    }
+
+    internal static bool PositionMatches(Player player, int x, int y, int radiusTiles)
+    {
+        float radius = radiusTiles * 16f;
         float dx = player.Center.X - (x + 0.5f) * 16f, dy = player.Center.Y - (y + 0.5f) * 16f;
         return player.active && !player.dead && player.statLife > 0 && dx * dx + dy * dy <= radius * radius;
     }

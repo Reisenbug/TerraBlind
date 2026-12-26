@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -8,6 +9,21 @@ namespace TerraBlind;
 
 public static partial class AgentTools
 {
+    internal static bool ForbidsRecall(string instruction) => instruction != null && Regex.IsMatch(instruction,
+        @"(?:别|不要|不能|禁止|不许|不得)\s*(?:自动)?回城|\b(?:no|never|don['’]t|do not|must not)\s+(?:auto[- ]?)?recall\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    internal static void ApplyPlayerSafety(string recall, string defense)
+    {
+        if (recall is "forbid" or "allow")
+        {
+            BotState.PlayerForbidsRecall = recall == "forbid";
+            AllowTaskRecall = !BotState.PlayerForbidsRecall;
+        }
+        if (defense is "keep" or "disable" or "reset")
+            BotState.PreserveSelfDefense = defense == "keep";
+    }
+
     public static bool ControlAllows(ControlBehavior behavior, ControlChannels channels, bool delegated = false)
         => ControlSession.Check(behavior, channels, delegated) == null;
 
@@ -75,8 +91,15 @@ public static partial class AgentTools
                 return await NativeAgent.OnMain(() =>
                 {
                     CheckLifetime();
-                    string rule = Control.Deny(behaviors, lifetime, handle, reason, region, outside: operation == "confine");
-                    return new JsonObject { ["status"] = "ready", ["id"] = rule, ["overrides"] = Control.Snapshot() };
+                    var denied = operation == "deny" && BotState.PreserveSelfDefense
+                        ? behaviors.Where(b => b is not (ControlBehavior.Dodge or ControlBehavior.Attack or ControlBehavior.Survival)).ToArray()
+                        : behaviors;
+                    if (denied.Length == 0 && behaviors.Length != 0)
+                        return new JsonObject { ["error"] = "waiting_requires_self_defense" };
+                    string rule = Control.Deny(denied, lifetime, handle, reason, region, outside: operation == "confine");
+                    var result = new JsonObject { ["status"] = "ready", ["id"] = rule, ["overrides"] = Control.Snapshot() };
+                    if (denied.Length != behaviors.Length) result["preserved_self_defense"] = true;
+                    return result;
                 }, token);
             }
         }

@@ -194,10 +194,6 @@ static class ActionTests
         }
         Console.WriteLine("PASS: navigation and fight handles honor root cancellation and release owned input");
 
-        var leader = (1800, 310);
-        var landing = AgentTools.FollowLanding((1800, 326, RecedingNav.Mode.Snap)) ?? leader;
-        Check(landing == (1800, 326) && AgentTools.FollowLanding((1800, 310, RecedingNav.Mode.Reach)) == null,
-            "validate snapped follow at the actual landing and keep reach targets live");
         bool retried = false;
         var shortLeg = new JsonObject { ["error"] = "navigation_incomplete", ["status"] = "stopped_short" };
         Check(AgentTools.ContinueFollow(shortLeg, ref retried) && !AgentTools.ContinueFollow(shortLeg, ref retried),
@@ -206,7 +202,7 @@ static class ActionTests
             && !AgentTools.ContinueFollow(new JsonObject { ["error"] = "navigation_interrupted_by_death" }, ref retried)
             && !AgentTools.ContinueFollow(new JsonObject { ["error"] = "navigation_incomplete", ["outcome"] = "unsafe" }, ref retried),
             "follow must preserve death and hazard outcomes");
-        Console.WriteLine("PASS: snapped follow landing and bounded follow recovery");
+        Console.WriteLine("PASS: bounded follow recovery");
 
         using (var root = new CancellationTokenSource())
         {
@@ -580,6 +576,9 @@ static class ActionTests
         var previousField = MazeWand.Field; var previousReach = Reach.InteractTest;
         var previousHandler = HttpServerSystem.Handler;
         bool ready = RecedingNav.FieldReady;
+        var oldPosition = Terraria.Main.LocalPlayer.position;
+        var oldLine = Terraria.Collision.LineTest;
+        var oldStart = RecedingNav.OnPositionRouteStarted;
         try
         {
             MazeWand.Field = new() { [(900, 100)] = 0 };
@@ -620,9 +619,53 @@ static class ActionTests
             Check(action.Result["error"]?.ToString() == "navigation_goal_isolated" && stops == 1
                 && action.Result["target"]?["x"]?.GetValue<int>() == 900,
                 "isolated navigation failed without stopping movement and preserving the target evidence");
+
+            var leader = new Terraria.Player { position = new(750 * 16, 272 * 16 - 40) };
+            var bot = Terraria.Main.LocalPlayer;
+            bot.position = new(752 * 16, 269 * 16 - 40);
+            AgentTools.ObserveTeammateTrail(leader);
+            AgentTools.Plan.RequireJointArrival = true;
+            var solo = AgentTools.Navigate(new JsonObject { ["x"] = 750, ["y"] = 362, ["mode"] = "travel" },
+                default, useTaskArrival: true);
+            await Pump(solo);
+            Check(solo.Result["error"]?.ToString() == "regroup_required" && !AgentTools.SeparatesFromLeader(bot, 749, 273),
+                "joint travel left the leader or blocked a nearby route");
+            bot.position.X -= 64 * 16;
+            Check(!AgentTools.SeparatesFromLeader(bot, 720, 271), "joint travel blocked closing the gap");
+            bot.position.X += 64 * 16;
+            Reach.InteractTest = (_, _, _) => true;
+            Terraria.Collision.LineTest = (_, _) => false;
+            (int, int, int?) target = default;
+            RecedingNav.OnPositionRouteStarted = (x, y, radius) => target = (x, y, radius);
+            int started = RecedingNav.Starts;
+            int followStops = 0;
+            HttpServerSystem.Handler = (path, _) =>
+            {
+                if (path == "/nav_recede_stop") followStops++;
+                if (path == "/nav_recede_done")
+                {
+                    if (followStops == 0) AgentTools.RefreshFollow();
+                    else cancel.Cancel();
+                }
+                return (200, "{\"done\":false}");
+            };
+            var following = AgentTools.Execute("nav_to", new JsonObject { ["persistent_follow"] = true }, cancel.Token);
+            try { await Pump(following); }
+            catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+            Check(RecedingNav.LastMode == RecedingNav.Mode.Reach && target == (750, 271, 2),
+                "obstructed follow must retain airborne leader height instead of snapping to the pit floor");
+            Check(followStops == 1 && RecedingNav.Starts == started + 2,
+                "a fresh follow request must release stale navigation and restart toward the leader");
+            Console.WriteLine("PASS: joint travel guard, live obstructed destination and explicit follow refresh");
         }
         finally
         {
+            AgentTools.Plan.RequireJointArrival = false;
+            AgentTools.ResetTeammateTrail();
+            Terraria.Main.LocalPlayer.position = oldPosition;
+            Terraria.Collision.LineTest = oldLine;
+            RecedingNav.OnPositionRouteStarted = oldStart;
+            RecedingNav.Stop();
             native.OnWorldUnload(); native.Unload(); MazeWand.Field = previousField;
             Reach.InteractTest = previousReach; HttpServerSystem.Handler = previousHandler;
             RecedingNav.FieldReady = ready;

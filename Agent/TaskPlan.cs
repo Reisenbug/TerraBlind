@@ -16,6 +16,7 @@ public sealed class AgentTaskPlan
     bool _dag;
     bool _requireActionPolicy;
     bool _passingChestsOnly;
+    bool _requireJointArrival;
     string _beforeHardmode;
     Func<int, string[]> _bossNames;
     public int Cursor => _cursor;
@@ -24,6 +25,30 @@ public sealed class AgentTaskPlan
     internal string CurrentNodeId => _cursor < _steps.Count ? _steps[_cursor]["id"]?.ToString() : null;
     internal string CurrentDescription => _cursor < _steps.Count ? _steps[_cursor]["description"]?.ToString() : null;
     internal string Objective => _goal;
+    internal bool RequireJointArrival
+    {
+        get => _requireJointArrival;
+        set
+        {
+            _requireJointArrival = value;
+            bool changed = false;
+            foreach (var step in _steps.Where(step => step["status"].ToString() != "completed"))
+            {
+                var conditions = step["conditions"].AsArray();
+                for (int i = 0; i < conditions.Count; i++)
+                {
+                    var condition = conditions[i].AsObject();
+                    if (condition["kind"].ToString() is not ("position" or "biome") || condition.ContainsKey("together") == value) continue;
+                    if (value) condition["together"] = true;
+                    else condition.Remove("together");
+                    step["best_actual"][i] = 0;
+                    step.Remove("evidence");
+                    changed = true;
+                }
+            }
+            if (changed) _lastEditRevision = ++_revision;
+        }
+    }
     public int Progress => _progress;
     internal int ExecutionRevision(string id) => (_steps.FirstOrDefault(step => step["id"]?.ToString() == id)?["revisions"] as JsonArray)?.Count ?? 0;
     internal int PassingHealthTarget(string owner, Func<JsonObject, int> measure)
@@ -186,7 +211,7 @@ public sealed class AgentTaskPlan
 
     internal void RestoreDag(JsonObject checkpoint, Func<JsonObject, int> measure)
     {
-        var restored = new AgentTaskPlan();
+        var restored = new AgentTaskPlan { RequireJointArrival = RequireJointArrival || checkpoint["joint_arrival_required"]?.GetValue<bool>() == true };
         restored.Create(checkpoint, measure);
         foreach (var saved in checkpoint["steps"].AsArray())
         {
@@ -201,6 +226,7 @@ public sealed class AgentTaskPlan
             step["status"] = "pending";
         _steps.Clear();
         _steps.AddRange(restored._steps);
+        _requireJointArrival = restored.RequireJointArrival;
         _goal = restored._goal;
         _dag = _requireActionPolicy = true;
         foreach (var step in _steps) step["preparation_only"] = PreparationOnly(step, true);
@@ -209,7 +235,7 @@ public sealed class AgentTaskPlan
         _lastEditRevision = ++_revision;
     }
 
-    static List<JsonObject> ParseSteps(JsonArray steps, bool dag, Func<JsonObject, int> measure, bool requireActionPolicy)
+    List<JsonObject> ParseSteps(JsonArray steps, bool dag, Func<JsonObject, int> measure, bool requireActionPolicy)
     {
         var parsed = new List<JsonObject>();
         var ids = new HashSet<string>();
@@ -252,6 +278,8 @@ public sealed class AgentTaskPlan
                     || kind is not ("permanent_health" or "position" or "biome" or "tiles" or "housing" or "chests_looted") && check["type"]?.GetValue<int>() is not > 0)
                     throw new InvalidOperationException("条件支持 permanent_health、position、biome、tiles、housing、item、equipped、npc_kills、npc_alive、chests_looted；count及物品/NPC的type必须为正数。");
                 var verified = new JsonObject { ["kind"] = kind, ["count"] = check["count"].DeepClone() };
+                if (kind is "position" or "biome" && (RequireJointArrival || check["together"]?.GetValue<bool>() == true))
+                    verified["together"] = true;
                 if (kind == "chests_looted" && check["initially_locked"] != null)
                     verified["initially_locked"] = check["initially_locked"].GetValue<bool>();
                 if (kind is "position" or "housing")
@@ -661,6 +689,7 @@ public sealed class AgentTaskPlan
         ["goal"] = _goal, ["status"] = _steps.Count == 0 ? "none" : Incomplete ? _steps[_cursor]["status"]?.DeepClone() : JsonValue.Create("completed"),
         ["cursor"] = _cursor, ["progress_revision"] = _progress, ["revision"] = _revision,
         ["mode"] = _dag ? "dag" : "sequential",
+        ["joint_arrival_required"] = RequireJointArrival,
         ["ready_steps"] = new JsonArray(_steps.Where(Ready).Select(s => s["id"].DeepClone()).ToArray()),
         ["current_step"] = Incomplete ? _steps[_cursor]["id"]?.DeepClone() : null,
         ["steps"] = new JsonArray(_steps.Select(step => step.DeepClone()).ToArray())

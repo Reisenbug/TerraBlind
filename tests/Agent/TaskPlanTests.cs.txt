@@ -110,6 +110,16 @@ static class TaskPlanTests
 
     static void VerifyChatContinuation()
     {
+        Check(NativeAgent.ResolveReaction("chat", "agent", "other", "direct", "unchanged", "wait") == "pause"
+            && NativeAgent.ResolveReaction("contribution", "agent", null, "direct", "unchanged", "wait") == "pause"
+            && NativeAgent.ResolveReaction("request", "pause", null, "direct", "unchanged", "unchanged") == "pause"
+            && NativeAgent.ResolveReaction("request", "continue_follow", "continue_follow", "direct", "unchanged", "wait") == "continue_follow"
+            && NativeAgent.ResolveReaction("request", "teleport_to_player", null, "direct", "allow", "wait") == "teleport_to_player"
+            && NativeAgent.ResolveReaction("request", "teleport_to_player", null, "ordered", "allow", "unchanged") == "agent"
+            && NativeAgent.ResolveReaction("request", "pause", null, "ordered", "unchanged", "unchanged") == "agent"
+            && NativeAgent.ResolveReaction("contribution", "agent", null, "ordered", "unchanged", "wait") == "pause"
+            && NativeAgent.ResolveReaction("question", "agent", null, "direct", "unchanged", "wait") == "agent",
+            "urgent teammate corrections must pause without stealing direct movement or bypassing prerequisites");
         var harvest = NativeAgent.TeamEvidence("run_script",
             """{"input_effects":true,"tool_counts":{"chop_wood":1},"value":{"trees_felled":1,"gained":8,"state":{"noise":0}}}""");
         Check(NativeAgent.HasTeamOutcome(harvest) && harvest["result"]["trees_felled"].GetValue<int>() == 1
@@ -210,6 +220,7 @@ static class TaskPlanTests
         VerifyChestEvidence();
         VerifyPosition();
         VerifyBiome();
+        VerifyJointArrival();
         VerifyTiles();
         var plan = new AgentTaskPlan();
         var missingPlan = plan.VerifyFinal(AgentTaskEvidence.Measure);
@@ -696,6 +707,51 @@ static class TaskPlanTests
         }
         finally { (p.active, p.dead, p.statLife, p.ZoneJungle, p.ZoneDirtLayerHeight, p.ZoneRockLayerHeight, p.position) = saved; }
         Console.WriteLine("PASS: biome completion uses live native flags, depth and life, with fresh final verification");
+    }
+
+    static void VerifyJointArrival()
+    {
+        var bot = new Player { active = true, statLife = 78, ZoneJungle = true, ZoneDirtLayerHeight = true, position = new(1000 * 16, 340 * 16) };
+        var leader = new Player { active = true, statLife = 100, ZoneJungle = true, ZoneDirtLayerHeight = true, position = new(1007 * 16, 280 * 16) };
+        int Measure(JsonObject condition) => AgentTaskEvidence.Arrived(condition, bot, leader) ? 1 : 0;
+        var request = Parse("""
+            {"goal":"travel together","mode":"dag","steps":[{"id":"visit","description":"follow the player",
+             "script":"return tool('follow_teammate',{mode:'follow'});",
+             "conditions":[{"kind":"biome","name":"jungle","depth":"below_surface","count":1}]}]}
+            """);
+        var plan = new AgentTaskPlan { RequireJointArrival = true };
+        plan.Reset();
+        plan.Create(request, Measure);
+        bool Passed() => plan.Advance("visit", Measure)["verified"].GetValue<bool>();
+        Check(!Passed(), "Bot alone 60 tiles below the player verified a joint arrival");
+        var saved = plan.Snapshot();
+        plan = new AgentTaskPlan();
+        plan.RestoreDag(saved, Measure);
+        Check(plan.RequireJointArrival && !Passed(), "resume dropped the joint arrival check");
+        leader.position = bot.position;
+        leader.ZoneDirtLayerHeight = false;
+        Check(!Passed(), "leader had not reached the requested depth");
+        leader.ZoneDirtLayerHeight = true;
+        leader.dead = true;
+        Check(!Passed(), "dead leader counted toward shared arrival");
+        leader.dead = false;
+        Check(Passed(), "two live teammates in the same biome and depth did not pass");
+        leader.position.X += 13 * 16;
+        Check(!plan.VerifyFinal(Measure)["verified"].GetValue<bool>(), "final verification accepted stale teammate proximity");
+        plan = new AgentTaskPlan();
+        plan.Create(request, Measure);
+        plan.RequireJointArrival = true;
+        Check(!Passed(), "joining in progress missed the teammate check");
+        plan.RequireJointArrival = false;
+        Check(Passed(), "splitting up still required a nearby teammate");
+        var position = Parse("""{"kind":"position","x":80,"y":60,"radius":3,"count":1,"together":true}""");
+        bot.position = new(80 * 16, 60 * 16);
+        leader.position = new(86 * 16, 60 * 16);
+        Check(!AgentTaskEvidence.Arrived(position, bot, leader) && !AgentTaskEvidence.Arrived(position, bot, null),
+            "missing or nearby leader outside target radius passed");
+        leader.position = bot.position;
+        Check(AgentTaskEvidence.Arrived(position, bot, leader), "joint position failed at destination");
+        Console.WriteLine("PASS: joint arrivals verify both live destinations and proximity, including resume and split");
     }
 
     static void VerifyPosition()

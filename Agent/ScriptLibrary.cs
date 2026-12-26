@@ -1030,7 +1030,7 @@ public sealed class ScriptLibrary
             "默认任务反应：近敌时用原生推演候选联合选择短程走位与武器，覆盖导航和等待模型期间。复核并拆除可达压力板与近身接触伤害物，验证后续接。安全时用原版配方补足已用尽的弹药。近期受击且血量下降时，Jev结合当前任务、冷却、敌人与地形判断是否用已有回城道具脱险。遵守权限；可修改此JS并用task_policy替换。",
             """
             let survivalRequest=null,movementRequest=null,movementIntent=null,idleDestination=null,loadoutRequest=null;
-            let recalledAfterDamage=null, recallCompletedAt=null, recallLanding=null;
+            let judgedDamage=null, recallCompletedAt=null, recallLanding=null;
             let lastRailAttempt=0;
             let lastLootScan=0,lootPending=false,ammo;
             const recentLoot=new Map();
@@ -1227,14 +1227,14 @@ public sealed class ScriptLibrary
                 agentReview=progress.review??agentReview;
               }
               const damageTick=c.recent_damage?.tick;
-              if(!allowRecall||c.boss_present||p.near_recall_destination||p.hp>p.max_hp*.30
+              if(!allowRecall||p.allow_recall===false||c.boss_present||p.near_recall_destination||p.hp>p.max_hp*.30
                   ||recallLanding&&Math.hypot(p.pos.x/16-recallLanding.x,p.pos.y/16-recallLanding.y)<=16
-                  ||damageTick==null||c.tick-damageTick>120||damageTick===recalledAfterDamage
+                  ||damageTick==null||c.tick-damageTick>120||damageTick===judgedDamage
                   ||recallCompletedAt!=null&&damageTick<=recallCompletedAt) return handled();
               const s=tool('get_state',{fields:['player','inventory_slots','healing_items','codex_goal']});
               const recall=s.inventory_slots.find(i=>[50,2350,3199].includes(i.type)&&i.stack>0);
               if(!recall||s.player.hp>s.player.max_hp*.30) return handled();
-              const r=tool('jev_judge',{channel:'survival',context:'task-survival:'+recallCompletedAt,interval_ms:500,max_age_ms:1000,
+              const r=tool('jev_judge',{channel:'survival',context:'task-survival:'+damageTick,interval_ms:1000,max_age_ms:1000,
                 state:{objective:s.codex_goal?.native?.objective,elapsed_seconds:s.codex_goal?.host_wall_elapsed_seconds,
                   combat:c,player:s.player,healing_items:s.healing_items,terrain:tool('inspect_terrain',{radius:8}),recall,
                   coordinates:'Player positions are world pixels; enemy x/y and terrain cells are world tiles (16 pixels). Terrain rows start at terrain.origin; x right, y down.'},questions:{response:{type:'choice',
@@ -1243,9 +1243,9 @@ public sealed class ScriptLibrary
               if(r.status!=='ready'||r.request_id===survivalRequest) return handled();
               survivalRequest=r.request_id;
               if(r.input_state?.combat?.recent_damage?.tick!==damageTick) return handled();
+              judgedDamage=damageTick;
               print({decision:'survival',request:r.request_id,choice:r.result.answers.response.choice,model_ms:r.result.elapsed_ms});
               if(r.result.answers.response.choice==='recall'){
-                recalledAfterDamage=c.recent_damage.tick;
                 const x=Math.floor(s.player.pos.x/16),y=Math.floor(s.player.pos.y/16);
                 const used=tool('use_item',{slot:recall.slot,x,y,duration_ticks:120});
                 const after=used.state?.pos;

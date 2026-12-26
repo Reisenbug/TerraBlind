@@ -588,6 +588,23 @@ static class ScriptTests
                     "optional control scope was rejected or received a different lifetime: " + result);
                 AgentTools.NewTask();
             }
+            foreach (string choice in new[] { "keep", "disable" })
+            {
+                AgentTools.ApplyPlayerSafety("unchanged", choice);
+                AgentTools.NewTask("Wait for me.");
+                var pending = AgentTools.Execute("control", new JsonObject { ["operation"] = "deny",
+                    ["behaviors"] = new JsonArray("navigation", "dodge", "attack", "survival"),
+                    ["reason"] = "Wait for instructions" }, default);
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                while (!pending.IsCompleted)
+                { Check(clock.Elapsed.TotalSeconds < 5, "wait policy stalled"); agent.PostUpdateEverything(); await Task.Delay(1); }
+                var result = JsonNode.Parse(await pending);
+                Check(result["error"] == null && AgentTools.Control.Check(ControlBehavior.Navigation, ControlChannels.Movement) != null,
+                    "wait failed to suspend navigation: " + result);
+                foreach (var behavior in new[] { ControlBehavior.Dodge, ControlBehavior.Attack, ControlBehavior.Survival })
+                    Check((AgentTools.Control.Check(behavior, ControlChannels.All) == null) == (choice == "keep"),
+                        "self-defense authorization not respected: " + result);
+            }
         }
         finally
         {
@@ -1026,7 +1043,7 @@ static class ScriptTests
     static async Task SurvivalDecisionPolicy()
     {
         foreach (bool taskPolicy in new[] { false, true })
-        foreach (string scenario in new[] { "recall", "same_landing", "continue", "pending", "healthy", "healed", "near_spawn", "no_item", "boss", "recall_forbidden" })
+        foreach (string scenario in new[] { "recall", "same_landing", "continue", "pending", "healthy", "healed", "near_spawn", "no_item", "boss", "recall_forbidden", "player_forbids_recall" })
         {
             if (taskPolicy && scenario == "recall_forbidden") continue;
             int uses = 0, judgments = 0;
@@ -1036,6 +1053,7 @@ static class ScriptTests
             if (scenario == "healthy") combat["player"]["hp"] = 100;
             if (scenario == "healed") player["hp"] = 100;
             if (scenario == "near_spawn") combat["player"]["near_recall_destination"] = true;
+            if (scenario == "player_forbids_recall") combat["player"]["allow_recall"] = false;
             var state = new JsonObject { ["player"] = player, ["codex_goal"] = null, ["healing_items"] = new JsonArray(),
                 ["agent"] = new JsonObject { ["auto_attack"] = true, ["combat_weapon_type"] = 24 },
                 ["inventory_slots"] = scenario == "no_item" ? new JsonArray()
@@ -1086,7 +1104,7 @@ static class ScriptTests
                 }, _ => Task.CompletedTask, default,
                 programs: new ScriptLibrary(Path.Combine(Path.GetTempPath(), "terrablind-direct-task-skills-" + Guid.NewGuid())).Callable());
             Check(result["ok"].GetValue<bool>() && uses == (scenario == "recall" ? 2 : scenario == "same_landing" ? 1 : 0)
-                && judgments == (scenario == "recall" ? 3 : scenario is "continue" or "pending" ? 2 : scenario == "same_landing" ? 1 : 0),
+                && judgments == (scenario == "recall" ? 3 : scenario == "pending" ? 2 : scenario is "continue" or "same_landing" ? 1 : 0),
                 "survival decision blocked, repeated a recall, or called the model without need: " + scenario
                     + " task_policy=" + taskPolicy + " " + result);
         }
@@ -1112,6 +1130,8 @@ static class ScriptTests
                 ("高效率，不要死，不要回城。", Terraria.ID.ItemID.RecallPotion, false),
                 ("Return alive. No recall.", Terraria.ID.ItemID.MagicMirror, false),
                 ("不要回城，使用药水。", 288, true),
+                ("Teleport to me and don’t recall.", Terraria.ID.ItemID.RecallPotion, false),
+                ("先别回城，直接传送到我这里。", Terraria.ID.ItemID.MagicMirror, false),
                 ("回城休整", Terraria.ID.ItemID.RecallPotion, true)
             })
             {
@@ -1131,6 +1151,13 @@ static class ScriptTests
                     && (result["error"]?.ToString() == "recall_forbidden_by_task") == !allowed,
                     "task recall restriction changed the wrong item input: " + result);
             }
+            AgentTools.ApplyPlayerSafety("forbid", "unchanged");
+            AgentTools.NewTask("Hold still while I give you a weapon.");
+            Check(!AgentTools.AllowTaskRecall, "new task dropped player recall restriction");
+            using (new HostedAgentContext(new Terraria.Player()))
+                Check(AgentTools.AllowTaskRecall, "recall restriction leaked into a different player");
+            AgentTools.ApplyPlayerSafety("allow", "unchanged");
+            Check(AgentTools.AllowTaskRecall, "explicit permission did not restore recall");
         }
         finally
         {

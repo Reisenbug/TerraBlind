@@ -457,7 +457,7 @@ namespace TerraBlind
             => Start(goalWx, goalWy, mode, false);
 
         internal static void Start(int goalWx, int goalWy, Mode mode, bool avoidPressurePlates, int? toolReachBoost = null,
-            bool dryField = false, Dictionary<(int, int), int> surveyField = null)
+            int? arrivalRadius = null, bool dryField = false, Dictionary<(int, int), int> surveyField = null)
         {
             if (!AgentTools.ControlAllows(ControlBehavior.Navigation, ControlChannels.All, delegated: true))
             { LastStop = "agent_navigation_forbidden"; Stop(); return; }
@@ -472,7 +472,7 @@ namespace TerraBlind
             if (mode == Mode.Snap)
                 goalWy = StateSpacePlanner.SnapGoalToStandable(goalWx, goalWy);   // clicked air → fall to ground (same as navwand)
             if (Active && _goalWx == goalWx && _goalWy == goalWy && _mode == mode && AvoidPressurePlates == avoidPressurePlates
-                && _toolReachBoost == toolReachBoost && _dryField == dryField) return;
+                && _toolReachBoost == toolReachBoost && _arrivalRadius == arrivalRadius && _dryField == dryField) return;
             AvoidPressurePlates = avoidPressurePlates;
             PressurePlateStop = null;
             ResetHazards();
@@ -493,6 +493,7 @@ namespace TerraBlind
             _mode = mode;
             _dryField = dryField;
             _toolReachBoost = toolReachBoost;
+            _arrivalRadius = arrivalRadius;
             // 按【在不在地狱】开,不按模式开:Stand 那一段照样会掉熔岩,而掉了就是重开。
             StateSpacePlanner.PreciseMode = goalWy >= Main.UnderworldLayer
                 || ActExecutor.OriginCy(Main.LocalPlayer) >= Main.UnderworldLayer;
@@ -564,9 +565,10 @@ namespace TerraBlind
             return true;
         }
 
-        static bool CanReachGoal(Player player) => _toolReachBoost is int boost
-            ? Reach.CanMine(player, _goalWx, _goalWy, boost)
-            : Reach.CanInteract(player, _goalWx, _goalWy);
+        static bool CanReachGoal(Player player)
+            => (!_arrivalRadius.HasValue || AgentTaskEvidence.PositionMatches(player, _goalWx, _goalWy, _arrivalRadius.Value))
+                && (_toolReachBoost is int boost ? Reach.CanMine(player, _goalWx, _goalWy, boost)
+                    : Reach.CanInteract(player, _goalWx, _goalWy));
 
         static bool AlreadyAtDestination(Player player)
         {

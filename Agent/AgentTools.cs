@@ -85,7 +85,9 @@ public static partial class AgentTools
         public JsonObject LastContactEscape;
         public JsonObject LastAutomaticHeal;
         public bool ContactEscapeActive;
-        public bool AllowTaskRecall = true;
+        public volatile bool AllowTaskRecall = true;
+        public bool PlayerForbidsRecall;
+        public bool PreserveSelfDefense;
         public (bool Attack, bool Dodge, float Reserve)? bossBefore;
         public bool? requestedBossControl;
         public (long Invocation, bool? Requested, bool Attack, bool Dodge, bool AutoDodge, bool AutoAttack)? scriptBossOverride;
@@ -106,7 +108,7 @@ public static partial class AgentTools
     static ref (int Type, int Prefix)? cursorWorldItem => ref BotState.cursorWorldItem;
     internal static bool CursorWorldInput => cursorWorldItem is { } expected && Main.playerInventory
         && !Main.mouseItem.IsAir && Main.mouseItem.type == expected.Type && Main.mouseItem.prefix == expected.Prefix;
-    internal static bool AutonomyActive => NativeAgent.Processing || Actions.HasPrimaryControl || ControlSession.Active
+    internal static bool AutonomyActive => NativeAgent.Processing || NativeAgent.GuardingWait || Actions.HasPrimaryControl || ControlSession.Active
         || Volatile.Read(ref actionScripts) > 0;
     internal static readonly System.Text.Json.JsonSerializerOptions ModelJson = new(System.Text.Json.JsonSerializerOptions.Default)
     { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
@@ -2232,9 +2234,7 @@ public static partial class AgentTools
     public static void NewTask(string instruction, bool allowPassingChestLoot)
     {
         bossTactics = null;
-        AllowTaskRecall = instruction == null || !System.Text.RegularExpressions.Regex.IsMatch(instruction,
-            @"(?:不要|不能|禁止|不许|不得)\s*回城|\b(?:no|never|don't|do not|must not)\s+recall\b",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        AllowTaskRecall = !BotState.PlayerForbidsRecall && !ForbidsRecall(instruction);
         ClearTaskPolicy(true); AgentModelOutput.Clear(); Tracking.Clear(); PreparationMaterials.Clear(); Discoveries.Clear(); continuedActions.Clear();
         recoveredActions.Clear(); deferredNodes.Clear(); pendingNode = null; recoveryReplacement = null;
         preparedFollowup = null;
@@ -5247,6 +5247,9 @@ public static partial class AgentTools
                 long combatScript = scriptInvocation.Value;
                 result = await NativeAgent.OnMain(() =>
                 {
+                    if (BotState.PreserveSelfDefense && (args["auto_dodge"]?.GetValue<bool>() == false
+                        || args["auto_attack"]?.GetValue<bool>() == false || args["boss_control"]?.GetValue<bool>() == false))
+                        return new JsonObject { ["error"] = "waiting_requires_self_defense" };
                     double? reserve = args["movement_reserve_scale"]?.GetValue<double>();
                     if (reserve is double scale && (!double.IsFinite(scale) || scale < .05 || scale > 1))
                         return new JsonObject { ["error"] = "movement_reserve_scale_needs_0_05_to_1" };
@@ -6765,9 +6768,11 @@ public static partial class AgentTools
         return WorldGen.InWorld(x, y) ? (x, y) : null;
     }
 
+    const int FollowLookaheadTiles = 24;
+
     internal static (int X, int Y)? FollowRouteTarget(Player bot)
     {
-        const int lookahead = 24 * 16;
+        const int lookahead = FollowLookaheadTiles * 16;
         var live = FollowTarget();
         if (live == null) return null;
         var feet = bot.Bottom;
@@ -6833,7 +6838,7 @@ public static partial class AgentTools
     sealed class FollowMeasurements
     {
         public readonly JsonArray Recent = new();
-        public bool Active, Cart, Closing;
+        public bool Active, Cart, Closing, RefreshRequested;
         public int Boosts, Life;
         public int Opposing, Diverging;
         public float PeakGap;
@@ -6923,8 +6928,19 @@ public static partial class AgentTools
             && (leader.Center.Y - player.Center.Y) * leader.gravDir < 0;
     }
 
-    internal static (int X, int Y)? FollowLanding((int X, int Y, RecedingNav.Mode Mode)? route) =>
-        route is { Mode: RecedingNav.Mode.Snap } snap ? (snap.X, snap.Y) : null;
+    internal static void RefreshFollow()
+    {
+        if (BotState.Follow is { } leg) leg.RefreshRequested = true;
+    }
+
+    internal static bool SeparatesFromLeader(Player bot, int x, int y)
+    {
+        if (FollowTarget() is not { } leader) return false;
+        double dx = (double)x - leader.X, dy = (double)y - leader.Y;
+        double distance = dx * dx + dy * dy;
+        return distance > FollowLookaheadTiles * FollowLookaheadTiles
+            && distance >= (bot.Bottom - trailPlayer.Bottom).LengthSquared() / (16 * 16);
+    }
 
     internal static bool ContinueFollow(JsonObject result, ref bool retried)
     {
@@ -6949,6 +6965,7 @@ public static partial class AgentTools
         {
             var (dead, waypoint, opportunity, pick) = await NativeAgent.OnMain(() =>
             {
+                leg.RefreshRequested = false;
                 var target = FollowTarget();
                 var player = Main.LocalPlayer;
                 bool nearby = AtTeammate(player);
@@ -6994,7 +7011,8 @@ public static partial class AgentTools
             else if (waypoint is { } goal)
             {
                 var result = await Navigate(new JsonObject { ["x"] = goal.X, ["y"] = goal.Y,
-                    ["follow_teammate"] = true }, token);
+                    ["follow_teammate"] = true }, token, interruption: () => leg.RefreshRequested
+                        ? new JsonObject { ["error"] = "teammate_moved", ["reason"] = "follow_refresh_requested" } : null);
                 token.ThrowIfCancellationRequested();
                 bool resume = ContinueFollow(result, ref retried);
                 if (!Bool(result, "done"))
@@ -7018,6 +7036,12 @@ public static partial class AgentTools
     {
         string owner = ActionTasks.NodeContext.Value;
         bool followTeammate = Bool(args, "follow_teammate");
+        bool travel = useTaskArrival && !followTeammate && Text(args, "mode") is "" or "travel"
+            && !Bool(args, "exact") && !Bool(args, "stand") && !Bool(args, "reach");
+        JsonObject Regroup(int x, int y) => travel && Plan.RequireJointArrival && SeparatesFromLeader(Main.LocalPlayer, x, y)
+            ? new JsonObject { ["error"] = "regroup_required", ["x"] = x, ["y"] = y,
+                ["recovery"] = "Keep the destination as a shared goal. Use follow_teammate with mode follow and let the player lead." }
+            : null;
         if (AgentScript.CurrentReactions.Value?.OnRouteOnly == true)
             return new JsonObject { ["outcome"] = "detour_yielded" };
         if (followTeammate && (Text(args, "mode") is not ("" or "travel") || Bool(args, "exact") || Bool(args, "stand")))
@@ -7038,7 +7062,7 @@ public static partial class AgentTools
                 return new JsonObject { ["error"] = "dense_falling_terrain_destination", ["x"] = x, ["y"] = y,
                     ["destination_risk"] = risk,
                     ["recovery"] = "Compare equivalent sources outside the falling terrain. If this destination is necessary, inspect its approach and set allow_dense_falling_terrain for the selected leg." };
-            return null;
+            return Regroup(x, y);
         }, token);
         if (region != null) return region;
         if (!openTreasureRoute && Text(args, "mode") == "use" && await NativeAgent.OnMain(() =>
@@ -7091,42 +7115,30 @@ public static partial class AgentTools
         if (Rejected(request)) return request;
         int gx = Int(request, "gx"), gy = Int(request, "gy");
         int? boost = request["tool_reach_boost"]?.GetValue<int>();
-        bool CanReach(Player player) => boost is int range
-            ? Reach.CanMine(player, gx, gy, range) : Reach.CanInteract(player, gx, gy);
-        (int X, int Y)? followLanding = null;
+        int? arrivalRadius = null;
+        bool CanReach(Player player) => (!arrivalRadius.HasValue
+                || AgentTaskEvidence.PositionMatches(player, gx, gy, arrivalRadius.Value))
+            && (boost is int range ? Reach.CanMine(player, gx, gy, range) : Reach.CanInteract(player, gx, gy));
         Task<JsonObject> StartRoute(CancellationToken ct) => NativeAgent.OnMain(() =>
         {
             if (DiedSinceRouteStart()) return InterruptedByDeath();
             if (followTeammate && !RefreshFollowTarget(starting: true))
                 return new JsonObject { ["error"] = "teammate_trail_unavailable" };
-            if (boost.HasValue || dryField)
+            if (followTeammate || boost.HasValue || arrivalRadius.HasValue || dryField)
             {
                 if (!ControlAllows(ControlBehavior.Navigation, ControlChannels.All, delegated: true))
                     return new JsonObject { ["error"] = "agent_navigation_forbidden" };
+                if (followTeammate)
+                    arrivalRadius = Reach.CanInteract(Main.LocalPlayer, gx, gy) && !AtTeammate(Main.LocalPlayer) ? 2 : null;
                 RecedingNav.Start(gx, gy, dryField ? RecedingNav.Mode.Stand : RecedingNav.Mode.Reach,
-                    avoidPlates, boost, dryField: dryField, surveyField: surveyField);
-                RecedingNav.TrackHazards(acceptedTraps);
-                return new JsonObject { ["ok"] = true };
-            }
-            if (followTeammate)
-            {
-                bool obstructed = Reach.CanInteract(Main.LocalPlayer, gx, gy) && !AtTeammate(Main.LocalPlayer);
-                request["reach"] = !obstructed;
-                if (obstructed) DiagLog.Write($"[follow-approach] obstructed teammate at ({gx},{gy})");
-            }
-            followLanding = null;
-            var started = CallOnMain("/nav_recede", request, ct);
-            if (!Rejected(started))
-            {
+                    avoidPlates, boost, arrivalRadius, dryField: dryField, surveyField: surveyField);
                 RecedingNav.TrackHazards(acceptedTraps);
                 if (followTeammate && RecedingNav.Active)
-                {
-                    followLanding = FollowLanding(RecedingNav.DisplayGoal);
-                    if (followLanding.HasValue)
-                        DiagLog.Write($"[follow-landing] leader=({gx},{gy}) landing={followLanding}");
                     RecedingNav.TrackLeader(() => { if (!ct.IsCancellationRequested) RefreshFollowTarget(starting: false); });
-                }
+                return new JsonObject { ["ok"] = true };
             }
+            var started = CallOnMain("/nav_recede", request, ct);
+            if (!Rejected(started)) RecedingNav.TrackHazards(acceptedTraps);
             return started;
         }, ct);
         bool RefreshFollowTarget(bool starting)
@@ -7141,7 +7153,7 @@ public static partial class AgentTools
                 || !Bool(args, "allow_underground_desert") && NeedsDesertPermission(x, y)
                 || !Bool(args, "allow_dense_falling_terrain") && Math.Max(Math.Abs(x - ActExecutor.OriginCx(player)), Math.Abs(y - ActExecutor.OriginCy(player))) > 8
                     && TerrainInspection.DestinationSandRisk(x, y) is { } risk && Bool(risk, "dense_falling_terrain"))
-                return true;
+                return false;
             if (!starting && !RecedingNav.RetargetFollow(x, y)) return true;
             if (starting) DiagLog.Write($"[follow-start] previous=({gx},{gy}) leader=({x},{y})");
             request["gx"] = gx = x;
@@ -7254,7 +7266,7 @@ public static partial class AgentTools
                 return await NativeAgent.OnMain(() =>
             {
                 elapsed += (Stopwatch.GetElapsedTime(sampleStarted) - (NativeAgent.FrozenTime() - frozenAtSample)).TotalSeconds;
-                var interrupted = interruption?.Invoke();
+                var interrupted = interruption?.Invoke() ?? Regroup(gx, gy);
                 if (interrupted != null) return interrupted;
                 if (reactions?.DetourSafe?.Invoke() == false)
                     return new JsonObject { ["outcome"] = "detour_yielded" };
@@ -7399,8 +7411,7 @@ public static partial class AgentTools
                 "local_escape_search_budget" or "repeated_action_failure" or "local_cycle_no_stable_start" or "walled_in")
                 result["outcome"] = "no_progress";
             int footX = ActExecutor.OriginCx(p), footY = ActExecutor.OriginCy(p);
-            var (arrivalX, arrivalY) = followLanding ?? (gx, gy);
-            int distance = Math.Max(Math.Abs(footX - arrivalX), Math.Abs(footY - arrivalY));
+            int distance = Math.Max(Math.Abs(footX - gx), Math.Abs(footY - gy));
             bool reachMode = Bool(request, "reach");
             bool standMode = Bool(request, "stand");
             bool standingAtTarget = standMode && RecedingNav.IsStandingAt(p, gx, gy);
@@ -7417,7 +7428,7 @@ public static partial class AgentTools
                 ["mode"] = mode,
                 ["check"] = standMode ? "stand_position"
                     : reachMode ? boost.HasValue ? "tool_reach" : "interaction_reach" : "endpoint_distance",
-                ["target"] = new JsonObject { ["x"] = arrivalX, ["y"] = arrivalY },
+                ["target"] = new JsonObject { ["x"] = gx, ["y"] = gy },
                 ["feet"] = new JsonObject { ["x"] = footX, ["y"] = footY },
                 ["distance_tiles"] = distance,
                 ["at_target_tile"] = distance == 0
@@ -7616,6 +7627,7 @@ public static partial class AgentTools
         ["fishing"] = ControlSession.ProtectFishingSpot(p),
         ["potion_delay_ticks"] = p.potionDelay,
         ["near_recall_destination"] = NearRecallDestination(p),
+        ["allow_recall"] = AllowTaskRecall,
         ["life_regen_raw"] = p.lifeRegen, ["suffocating"] = p.suffocating,
         ["breath"] = p.breath, ["max_breath"] = p.breathMax,
         ["head_submerged"] = HeadUnderWater(p),

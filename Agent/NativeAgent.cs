@@ -75,7 +75,7 @@ public partial class NativeAgent : ModSystem
         public Offer[] Offers;
         public Offer Selected;
         public int Quantity;
-        public string Permission, MessageKind, TaskEffect;
+        public string Permission, MessageKind, TaskEffect, Coordination, Recall;
         public long? DecisionMs;
         public bool Urgent;
         public Action Ready;
@@ -101,6 +101,10 @@ public partial class NativeAgent : ModSystem
     readonly Dictionary<string, Queue<SavedInstruction>> pausedHostedTasks = new();
     string hostedIntent;
     bool walkOnly;
+    bool guardingWait;
+    internal static bool GuardingWait => HostedBot.IsActor && Current?.guardingWait == true
+        && Config.I.AgentEnabled && !Manual.On && !PvpDuel.Active
+        && !(HostedBot.Piloting && HostedBot.ViewedPlayer == TaskActor);
     string teammateAdvice;
     JsonObject teamScene;
     volatile JsonArray teamSkills;
@@ -627,6 +631,16 @@ public partial class NativeAgent : ModSystem
             return;
         }
         var session = self.GetOrCreateSession(player);
+        if (player != null && !resume && !text.TrimStart().StartsWith("/", StringComparison.Ordinal))
+        {
+            using var context = new HostedAgentContext(player);
+            if (AgentTools.ForbidsRecall(text)) AgentTools.ApplyPlayerSafety("forbid", "unchanged");
+            if (!session.HasLiveInstruction && !HasPausedHostedWork(player))
+            {
+                AgentTools.Plan.RequireJointArrival = false;
+                AgentTools.ApplyPlayerSafety("unchanged", "reset");
+            }
+        }
         var priorDelivery = session.delivery;
         session.delivery = null;
         if (!resume && player != null && Config.I.AgentEnabled && Main.netMode == NetmodeID.SinglePlayer
@@ -780,8 +794,11 @@ public partial class NativeAgent : ModSystem
 
     internal static bool ConversationOnly(string kind) => kind is "chat" or "advice" or "question";
 
-    internal static string ResolveReaction(string kind, string reaction, string continuity, string order = "direct", string permission = null)
+    internal static string ResolveReaction(string kind, string reaction, string continuity, string order = "direct", string permission = null,
+        string coordination = null)
     {
+        if (coordination == "wait" && reaction is ("pause" or "agent") && kind != "question")
+            return "pause";
         if (order != "direct" || kind == "lead" || continuity == "guide" || ConversationOnly(kind)) return "agent";
         if (permission != "allow" && reaction?.Contains("teleport", StringComparison.Ordinal) == true)
             return continuity == "approach_player" ? continuity : "agent";
@@ -917,12 +934,16 @@ public partial class NativeAgent : ModSystem
                 "Stopped.", () => { StopHostedInstruction(player); return new JsonObject { ["status"] = "stopped" }; },
                 CanPlanNext: true);
         if (active)
-            yield return new("pause", "The player asks this bot to pause or wait in place for now and keep its current instruction for later.",
+            yield return new("pause", "Wait here now, including when the human offers to give the bot something and asks it not to leave. Save current work for later.",
                 "Paused.", () => PauseHostedWork(player) ? new JsonObject { ["status"] = "paused" } : null);
         if (IsFollowing(player) && hostedIntent != null && _goalOptions == null)
         {
             yield return new("continue_follow", "Only ordinary movement or escort: keep pace or catch up without teleporting. Exclude joint exploration or gathering, new tasks, requests for a specific technique, and requests to stop on arrival.",
-                null, () => new JsonObject { ["handle"] = AgentTools.Actions.PrimaryHandle, ["status"] = "following" });
+                null, () =>
+                {
+                    AgentTools.RefreshFollow();
+                    return new JsonObject { ["handle"] = AgentTools.Actions.PrimaryHandle, ["status"] = "following" };
+                });
             yield return new("cooperate", "Join open-ended exploration with the human leading. Help with their actual mining targets, assess nearby opportunities and regroup. Not for separate errands or passive escort.",
                 InstructionText("Exploring together. I'll help dig and keep up.", "一起探索，你挖的时候我帮忙，走的时候我跟上。"),
                 () =>
@@ -1478,16 +1499,40 @@ public partial class NativeAgent : ModSystem
                 ["action_order"] = new JsonObject
                 {
                     ["type"] = "choice",
-                    ["instructions"] = "Does the latest message specify that one task must happen before another, or that an action must wait for a condition? Judge timing independently of the available actions and the order of sentences.",
+                    ["instructions"] = "Read message alone. Is there anything the bot must do or wait for BEFORE acting? Ignore restrictions on how to act and the surrounding game state.",
                     ["criteria"] = new JsonObject
                     {
-                        ["ordered"] = "A sequence of distinct tasks, preparation required before starting, or a condition that delays action.",
-                        ["direct"] = "No required sequence. Includes a single objective with a destination or purpose, simultaneous activities, and conversation."
+                        ["ordered"] = "Multiple tasks with one required first, or an action that must wait for a condition, event or preparation. Includes if, once, after, before and when.",
+                        ["direct"] = "No prerequisites or timing conditions. A single request with restrictions, including immediate teleport with recall forbidden, is direct."
                     }
                 }
             };
             if (!race.GoalOpening)
             {
+                questions["coordination"] = new JsonObject
+                {
+                    ["type"] = "choice",
+                    ["instructions"] = "Read only message. What does the player want the bot to do about its own movement? Distinguish holding back from being told to move on. Ignore prior instructions.",
+                    ["criteria"] = new JsonObject
+                    {
+                        ["wait"] = "Stay put NOW. Stop moving or acting independently now, including for a handoff. 原地等、别跑、停下来等玩家给物品。Exclude tasks before or after the wait.",
+                        ["together"] = "The player proposes a shared journey or exploration with the human setting the pace, including after preparation. Both must arrive. Exclude one-off teleportation and the bot guiding.",
+                        ["separate"] = "Explicitly split up, work independently, or have the bot lead the way.",
+                        ["disable_defense"] = "Explicit request to refrain from defending oneself. Waiting or not running away alone never qualifies.",
+                        ["unchanged"] = "Other. No explicit request to wait, split or journey together. Includes teleport, movement, continuing an action, questions, chat and combat."
+                    }
+                };
+                questions["recall"] = new JsonObject
+                {
+                    ["type"] = "choice",
+                    ["instructions"] = "In message, recall means using an item to go home. Does the human explicitly forbid or allow this? A ban still applies if the human also asks the bot to teleport to them.",
+                    ["criteria"] = new JsonObject
+                    {
+                        ["forbid"] = "The player explicitly forbids home recall, even together with another instruction.",
+                        ["allow"] = "Explicitly permit recall again or request a return home.",
+                        ["unchanged"] = "No clear change. Includes teleporting to the human alone."
+                    }
+                };
                 if (choices.ContainsKey("replace_work") || choices.ContainsKey("stop"))
                     questions["task_effect"] = new JsonObject
                     {
@@ -1520,12 +1565,12 @@ public partial class NativeAgent : ModSystem
                 questions["travel_permission"] = new JsonObject
                 {
                     ["type"] = "choice",
-                    ["instructions"] = "Does the latest message change permission to teleport to the human? Ordinary follow or delivery leaves permission unchanged.",
+                    ["instructions"] = "Does the latest message authorize teleporting the bot to the player right away? Exclude hypothetical, conditional, delayed, denied or quoted teleports.",
                     ["criteria"] = new JsonObject
                     {
                         ["walk"] = "Explicitly requires walking or forbids teleporting.",
-                        ["allow"] = "Explicitly asks for or permits teleporting to the human.",
-                        ["unchanged"] = "Neither."
+                        ["allow"] = "Explicitly requests or permits teleporting to the human immediately, without waiting for an event.",
+                        ["unchanged"] = "Neither, including later or conditional permission."
                     }
                 };
                 if (facts["sender_is_pvp_opponent"]?.GetValue<bool>() == true)
@@ -1543,7 +1588,6 @@ public partial class NativeAgent : ModSystem
                 };
             }
             if (race.LootReport != null) facts["last_bot_loot_report"] = ReportFacts(race);
-            if (race.Offers is { Length: > 0 }) AddHandoffQuestions(race, questions, race.DeliveryMessages ?? text);
             if (race.PriorDelivery != null)
                 questions["delivery"] = new JsonObject
                 {
@@ -1586,12 +1630,13 @@ public partial class NativeAgent : ModSystem
                     ["instructions"] = "Which horizontal direction does the player explicitly request now? Use only the new message. Ignore the directions of available skills.",
                     ["criteria"] = new JsonObject { ["left"] = "Towards the left", ["right"] = "Towards the right", ["other"] = "Neither, ambiguous or unspecified" }
                 };
-            var reaction = ScriptDecision.Judge(_http, backend, new JsonObject
+            if (questions.Count > 8) questions.Remove("continuity");
+            var result = await ScriptDecision.Judge(_http, backend, new JsonObject
             {
                 ["state"] = facts, ["questions"] = questions
             }, deadline.Token);
-            var deliveryCheck = CheckDelivery(race, backend, deadline.Token);
-            var result = await reaction;
+            race.Coordination = result["answers"]?["coordination"]?["choice"]?.ToString();
+            race.Recall = result["answers"]?["recall"]?["choice"]?.ToString();
             race.Permission = result["answers"]?["travel_permission"]?["choice"]?.ToString();
             race.MessageKind = result["answers"]?["message_kind"]?["choice"]?.ToString();
             race.TaskEffect = result["answers"]?["task_effect"]?["choice"]?.ToString();
@@ -1599,12 +1644,16 @@ public partial class NativeAgent : ModSystem
             var continuity = result["answers"]?["continuity"]?["choice"]?.ToString();
             if (continuity != null && questions["continuity"]?["criteria"]?[continuity] == null) continuity = null;
             var order = result["answers"]?["action_order"]?["choice"]?.ToString();
-            if (order == "ordered" && !race.GoalOpening && !ConversationOnly(race.MessageKind))
+            if (choice == "stop" && race.TaskEffect == "stop")
+                race.MessageKind = "request";
+            else if (order == "ordered" && !race.GoalOpening && !ConversationOnly(race.MessageKind))
                 race.MessageKind = "project";
             var candidate = choice;
-            choice = ResolveReaction(race.MessageKind, candidate, continuity, order, race.Permission);
-            DiagLog.Write($"[agent-instruction-continuity] kind={race.MessageKind} continuity={continuity} order={order} candidate={candidate} choice={choice}");
-            if (!ConversationOnly(race.MessageKind) && race.PriorDelivery != null)
+            choice = candidate == "stop" && race.TaskEffect == "stop" ? candidate
+                : ResolveReaction(race.MessageKind, candidate, continuity, order, race.Permission, race.Coordination);
+            if (choice == "pause") race.MessageKind = "request";
+            DiagLog.Write($"[agent-instruction-continuity] kind={race.MessageKind} continuity={continuity} order={order} candidate={candidate} choice={choice} coordination={race.Coordination} recall={race.Recall}");
+            if (choice != "pause" && !ConversationOnly(race.MessageKind) && race.PriorDelivery != null)
             {
                 var disposition = result["answers"]?["delivery"]?["choice"]?.ToString();
                 race.PreserveDelivery = disposition == "retain" && choice is not ("keep_supplies" or "give_to_sender");
@@ -1616,7 +1665,7 @@ public partial class NativeAgent : ModSystem
                 else if (choice == "give_to_sender") choice = "keep_supplies";
                 DiagLog.Write($"[teammate-handoff] disposition={disposition} preserve={race.PreserveDelivery}");
             }
-            else if (order == "direct" && !ConversationOnly(race.MessageKind) && race.EarlierMessages is { Count: > 0 }
+            else if (choice != "pause" && order == "direct" && !ConversationOnly(race.MessageKind) && race.EarlierMessages is { Count: > 0 }
                 && result["answers"]?["delivery"]?["choice"]?.ToString() is string edit
                 && edit is "revise" or "withdraw")
             {
@@ -1624,8 +1673,15 @@ public partial class NativeAgent : ModSystem
                 choice = edit == "revise" ? "give_to_sender" : "keep_supplies";
                 DiagLog.Write($"[teammate-handoff] unresolved={race.EarlierMessages.Count} edit={edit}");
             }
-            if (choice == "give_to_sender") await VerifyHandoff(race, race.DeliveryMessages ?? text, result, await deliveryCheck, backend, deadline.Token);
-            else if (!deliveryCheck.IsCompleted) deadline.Cancel();
+            if (choice == "give_to_sender" && race.Offers is { Length: > 0 })
+            {
+                var details = new JsonObject();
+                AddHandoffQuestions(race, details, race.DeliveryMessages ?? text);
+                var deliveryCheck = CheckDelivery(race, backend, deadline.Token);
+                var items = await ScriptDecision.Judge(_http, backend,
+                    new JsonObject { ["state"] = facts.DeepClone(), ["questions"] = details }, deadline.Token);
+                await VerifyHandoff(race, race.DeliveryMessages ?? text, items, await deliveryCheck, backend, deadline.Token);
+            }
             if (choice == "explore_local_descent_then_agent")
                 race.NextApproach = result["answers"]?["after_descent"]?["choice"]?.ToString();
             if (choice != null && race.Moves.TryGetValue(choice, out var selected))
@@ -1653,7 +1709,8 @@ public partial class NativeAgent : ModSystem
                 || !races.Contains(race)) return;
             long elapsed = clock.ElapsedMilliseconds;
             race.Urgent = !ConversationOnly(race.MessageKind) && (race.SupersedesSupplyRequest
-                || choice == "pause" || race.TaskEffect is "stop" or "replace" && TaskEffectAllows(choice, race.TaskEffect));
+                || choice is "pause" or "teleport_to_player" or "continue_follow"
+                || race.TaskEffect is "stop" or "replace" && TaskEffectAllows(choice, race.TaskEffect));
             race.Ready = () =>
             {
                 if (Main.gameMenu || !Config.I.AgentEnabled || HostedBot.GetPlayer(player.whoAmI) != player)
@@ -1663,7 +1720,30 @@ public partial class NativeAgent : ModSystem
                 }
                 races.Remove(race);
                 if (!Config.I.AgentDecisionEnabled) choice = "agent";
+                else if (!race.GoalOpening)
+                {
+                    using var context = new HostedAgentContext(player);
+                    AgentTools.ApplyPlayerSafety(race.Recall,
+                        race.Coordination == "disable_defense" ? "disable" : choice == "pause" ? "keep" : "unchanged");
+                    if (race.Coordination is "together" or "separate")
+                        AgentTools.Plan.RequireJointArrival = race.Coordination == "together";
+                }
+                if (choice == "pause" && race.Coordination != "disable_defense")
+                {
+                    if (!PauseHostedWork(player))
+                    {
+                        host.CancelInstructionRace(player);
+                        if (HasLiveInstruction) HostedBot.RunAsActor(player, () => Cancel());
+                    }
+                    using var context = new HostedAgentContext(player);
+                    AgentTools.Control.BeginTask();
+                    guardingWait = true;
+                    AgentPanel.Record(player.whoAmI, false, DecisionReceipt(
+                        InstructionText("Waiting here. Self-defense stays on.", "原地等你，保留自卫。"), elapsed));
+                    return;
+                }
                 if (!race.GoalOpening) ObserveRequest(text, race.MessageKind);
+                if (!ConversationOnly(race.MessageKind) && choice != "report_status") guardingWait = false;
                 if (race.MessageKind != "question" && (race.Permission is "walk" or "allow")) walkOnly = race.Permission == "walk";
                 if (race.MessageKind == "advice") teammateAdvice = text;
                 if (race.MessageKind == "project" && choice != null && !choice.EndsWith("_then_agent", StringComparison.Ordinal)
@@ -1907,6 +1987,7 @@ public partial class NativeAgent : ModSystem
         {
             if (buildArgs() is not { } args) return;
             if (replace) Cancel();
+            guardingWait = false;
             if (planner is not { IsCancellationRequested: false })
             {
                 _goalOptions = null;
@@ -2142,6 +2223,7 @@ public partial class NativeAgent : ModSystem
 
     void Cancel(bool releaseInputs = true)
     {
+        guardingWait = false;
         delivery = null;
         followStartChest = null;
         lastLootReport = null;
@@ -3228,10 +3310,8 @@ public partial class NativeAgent : ModSystem
             {
                 ["instruction"] = instruction, ["skills"] = skills, ["remember"] = true
             }.ToJsonString() + ");";
-        bool allowRecall = AgentTools.AllowTaskRecall;
         string SafetyPolicy(JsonArray skills) => "skill('safety_reactions',0," + new JsonObject
         {
-            ["allow_recall"] = allowRecall,
             ["allow_detours"] = AgentTools.BoundLeader == null || goalOptions != null,
             ["defer_follow_ride"] = skills.Any(s => s["effect"]?.ToString() == "rail_boost")
         }.ToJsonString() + ");";
@@ -3288,6 +3368,8 @@ public partial class NativeAgent : ModSystem
             system += "\nYou are speaking in a small in-game chat. Use plain text without Markdown or emoji. For casual conversation, reply briefly in character like a teammate, not a walkthrough. "
                 + "When a teammate clearly requests a share of a stack and leaves the amount to you, choose a useful portion, keep enough for your commitments and verify pickup. Ask if the item or permission is ambiguous. "
                 + "For a direct request to follow the human teammate, start follow_teammate promptly if a follow action is not already running. "
+                + "On shared trips let the human set the pace. Use persistent follow, regroup after detours, and verify shared arrival using together:true on biome or position conditions. Reaching a destination alone cannot finish a shared journey. Split up only when asked. "
+                + "If asked to wait or receive an item, hold near the human. Do not disable defense, dodging or healing unless explicitly requested. A no-recall order does not prohibit other self-defense. "
                 + "For joint gathering, actively contribute. Choose a suitable target and use the matching harvesting tool, respecting the player's restrictions. Keep ongoing follow available for resumption after the errand. Verify your own work from action results, not nearby drops or inventory alone. "
                 + "Use follow_teammate({mode:'assist_mining'}) only to share the human's pickaxe strikes on the same tiles. It cannot harvest independently or use an axe. Use 'follow' for escort alone or to stop helping. Players can overlap and do not block pickaxes. action_busy means another action owns input, never evidence of a terrain problem. Check nested script value.error and recover before reporting. Do not invent reasons or claim work from a script that only read state. "
                 + "When taught a technique or when you solve a recurring problem, save the reusable part with script_program and describe its purpose, parameters and prerequisites in usage. Test the saved version in the requested action, verify its effect from game state and revise it on failure. Keep situational choices in the caller. A movement skill using state reads and one movement-only act with multiple steps can be measured for later follow decisions. "
@@ -3345,6 +3427,8 @@ public partial class NativeAgent : ModSystem
                     var note = AgentContext.WorkNote(JsonNode.Parse(snapshot).AsObject());
                     if (teammateAdvice != null) note["teammate_advice"] = teammateAdvice;
                     if (walkOnly) note["walking_only"] = true;
+                    if (!AgentTools.AllowTaskRecall) note["recall_forbidden"] = true;
+                    if (AgentTools.Plan.RequireJointArrival) note["joint_arrival_required"] = true;
                     return note.ToJsonString(AgentTools.ModelJson);
                 }
                 string state = await Context();

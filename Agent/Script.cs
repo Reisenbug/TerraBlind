@@ -450,6 +450,8 @@ public static class AgentScript
             conditions["height"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1, ["maximum"] = 4096 };
             conditions["initially_locked"] = new JsonObject { ["type"] = "boolean",
                 ["description"] = "chests_looted专用：true只计数采集前上锁、解锁后箱内物品实际入包的新箱子。" };
+            conditions["together"] = new JsonObject { ["type"] = "boolean",
+                ["description"] = "position/biome：结伴到达时填 true。双方须存活、同时满足目标且相距不超过12格。仅跟随玩家，等玩家带路。单独侦察不填。" };
             conditions["name"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("jungle", "desert", "snow", "ocean", "dungeon", "corruption", "crimson", "hallow") };
             conditions["depth"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("any", "sky", "surface", "below_surface", "underground", "cavern", "underworld"), ["default"] = "any" };
             definition["description"] = definition["description"].ToString()
