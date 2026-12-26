@@ -827,9 +827,10 @@ public partial class NativeAgent : ModSystem
     internal static bool ConversationOnly(string kind) => kind is "chat" or "advice" or "question";
 
     internal static string ResolveReaction(string kind, string reaction, string continuity, string order = "direct", string permission = null,
-        string coordination = null)
+        string coordination = null, double waitConfidence = 0)
     {
-        if (coordination == "wait" && reaction is ("pause" or "agent") && kind != "question")
+        if (coordination == "wait" && kind != "question"
+            && (reaction == "pause" || reaction == "agent" && waitConfidence >= 0.5))
             return "pause";
         if (order != "direct" || kind == "lead" || continuity == "guide" || coordination == "guide" || ConversationOnly(kind)) return "agent";
         if (permission != "allow" && reaction?.Contains("teleport", StringComparison.Ordinal) == true)
@@ -1651,7 +1652,7 @@ public partial class NativeAgent : ModSystem
                     ["instructions"] = "Read only message. What does the player want the bot to do about its own movement? Distinguish holding back from being told to move on. Ignore prior instructions.",
                     ["criteria"] = new JsonObject
                     {
-                        ["wait"] = "Stop moving here NOW or stop acting independently while the human hands over an item. 原地等、别跑、停下来等玩家给物品。Not a ban on recall or teleport.",
+                        ["wait"] = "The human explicitly wants the bot to stay still NOW, including to receive an item. Exclude complaints about standing still, requests to move or follow, and bans on recall or teleport. 催促跟上、别傻站着都不是要求等待。",
                         ["together"] = "The player proposes a shared journey or exploration with the human setting the pace, including after preparation. Both must arrive. Exclude one-off teleportation and the bot guiding.",
                         ["separate"] = "Explicit split up or independent work. Not ordinary movement, continuing or following.",
                         ["guide"] = "The bot leads the human, showing the way while the human follows.",
@@ -1801,7 +1802,8 @@ public partial class NativeAgent : ModSystem
                 race.MessageKind = "project";
             var candidate = race.Coordination == "guide" && choice != "stop" ? "agent" : choice;
             choice = candidate == "stop" && race.TaskEffect == "stop" ? candidate
-                : ResolveReaction(race.MessageKind, candidate, continuity, order, race.Permission, race.Coordination);
+                : ResolveReaction(race.MessageKind, candidate, continuity, order, race.Permission, race.Coordination,
+                    result["answers"]?["coordination"]?["confidence"]?.GetValue<double>() ?? 0);
             if (race.ReceiveGift && choice != "stop" && race.MessageKind != "question") choice = "pause";
             if (choice == "pause") race.MessageKind = "request";
             DiagLog.Write($"[agent-instruction-continuity] kind={race.MessageKind} continuity={continuity} order={order} candidate={candidate} choice={choice} coordination={race.Coordination} recall={race.Recall}");

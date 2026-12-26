@@ -7,7 +7,6 @@ using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Input;
 using Terraria;
 using Terraria.GameInput;
-using Terraria.ID;
 using Terraria.IO;
 using Terraria.ModLoader;
 using TerraBlind;
@@ -38,6 +37,7 @@ public sealed class FieldCapture : ModSystem
     double baseline, start, stopped;
     Process capture;
     string prefix;
+    string worldPath;
     Player bot;
 
     internal static void Mark(string value) => trace?.WriteLine($"{Clock:F6} {value}");
@@ -67,7 +67,8 @@ public sealed class FieldCapture : ModSystem
             if (!File.Exists(profile))
                 File.WriteAllText(profile, System.Text.Json.JsonSerializer.Serialize(new { Persona = MyonPersona }));
             WorldGen.clearWorld();
-            WorldFile.GetAllMetadata(Path.Combine(Root, "Worlds", "111-video.wld"), false).SetAsActive();
+            worldPath = Directory.GetFiles(Path.Combine(Root, "Worlds"), "*.wld").Single();
+            WorldFile.GetAllMetadata(worldPath, false).SetAsActive();
             var file = Player.LoadPlayer(Path.Combine(Root, "Players", "Youmu.plr"), false);
             if (file.Player.name != "Youmu" || file.Player.statLifeMax != 100)
             {
@@ -89,18 +90,6 @@ public sealed class FieldCapture : ModSystem
         else if (Probe && stopping && Clock - stopped > 10) Fail("Capture did not finish");
     }
 
-    static void Starter(Player player)
-    {
-        Console.WriteLine($"FIELD_ORIGINAL {player.name} hp={player.statLifeMax} mana={player.statManaMax} position={player.Center/16f}");
-        foreach (var item in player.inventory.Concat(player.armor.Take(10)).Concat(player.miscEquips)) item.TurnToAir();
-        player.inventory[0].SetDefaults(ItemID.CopperShortsword);
-        player.inventory[1].SetDefaults(ItemID.CopperPickaxe);
-        player.inventory[2].SetDefaults(ItemID.CopperAxe);
-        player.selectedItem = 0;
-        player.statLife = player.statLifeMax = 100;
-        player.statMana = player.statManaMax = 20;
-    }
-
     static string BotId()
     {
         var expected = Main.PlayerList.Single(file => Path.GetFileName(file.Path) == "bot_1.plr");
@@ -110,7 +99,7 @@ public sealed class FieldCapture : ModSystem
 
     void Setup()
     {
-        if (Main.ActiveWorldFileData.Name != "111-video" || Main.LocalPlayer.name != "Youmu")
+        if (Main.ActiveWorldFileData.Path != worldPath || Main.LocalPlayer.name != "Youmu")
             throw new InvalidOperationException("Wrong world or character");
         Main.musicVolume = 0;
         if (Probe) Main.soundVolume = Main.ambientVolume = 0;
@@ -122,20 +111,13 @@ public sealed class FieldCapture : ModSystem
         Main.hideUI = Main.playerInventory = false;
         var bounds = Main.instance.Window.ClientBounds;
         Console.WriteLine($"FIELD_DISPLAY window={bounds.Width}x{bounds.Height} game={Main.screenWidth}x{Main.screenHeight} ui={Main.UIScale} fullscreen={Main.instance.GraphicsDevice.PresentationParameters.IsFullScreen}");
-        bot = HostedBot.Player;
         var id = BotId();
+        bot = HostedBot.Player ?? (Player)typeof(HostedBot).GetMethod("LoadCharacter", Internal)
+            .Invoke(null, new object[] {id});
         if (bot == null || id == null || (string)typeof(HostedBot).GetMethod("Identity", Internal)
             .Invoke(null, new object[] {bot}) != id) throw new InvalidOperationException("Expected the bot_1 save");
-        string marker = Path.Combine(Root, "starter-applied");
-        if (!File.Exists(marker))
-        {
-            Starter(Main.LocalPlayer);
-            Starter(bot);
-            bot.Bottom = Main.LocalPlayer.Bottom;
-            bot.velocity = Vector2.Zero;
-            bot.fallStart = (int)(bot.position.Y / 16);
-            File.WriteAllText(marker, "111-video");
-        }
+        foreach (var player in new[] { Main.LocalPlayer, bot })
+            Console.WriteLine($"FIELD_INVENTORY {player.name} hp={player.statLifeMax} mana={player.statManaMax} slots={player.inventory.Count(i => !i.IsAir)} hotbar={string.Join(",", player.inventory.Take(10).Select(i => i.type))}");
         Console.WriteLine($"FIELD_READY world={Main.ActiveWorldFileData.Name} human={Main.LocalPlayer.name} bot={bot.name} music={Main.musicVolume} sound={Main.soundVolume} ambient={Main.ambientVolume} lighting={Lighting.Mode} skip={Main.FrameSkipMode} profile={PlayerInput.CurrentProfile.Name}");
         setup = true;
         baseline = Clock;

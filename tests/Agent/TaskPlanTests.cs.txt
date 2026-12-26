@@ -154,14 +154,18 @@ static class TaskPlanTests
 
     static void VerifyChatContinuation()
     {
-        Check(NativeAgent.ResolveReaction("chat", "agent", "other", "direct", "unchanged", "wait") == "pause"
-            && NativeAgent.ResolveReaction("contribution", "agent", null, "direct", "unchanged", "wait") == "pause"
+        Check(NativeAgent.ResolveReaction("request", "agent", null, "direct", "walk", "wait", 0.26) == "agent"
+            && NativeAgent.ResolveReaction("request", "agent", null, "direct", "walk", "wait") == "agent"
+            && NativeAgent.ResolveReaction("request", "pause", null, "direct", "unchanged", "wait", 0.26) == "pause",
+            "a weak wait guess must not turn a movement correction into a pause");
+        Check(NativeAgent.ResolveReaction("chat", "agent", "other", "direct", "unchanged", "wait", 0.9) == "pause"
+            && NativeAgent.ResolveReaction("contribution", "agent", null, "direct", "unchanged", "wait", 0.9) == "pause"
             && NativeAgent.ResolveReaction("request", "pause", null, "direct", "unchanged", "unchanged") == "pause"
             && NativeAgent.ResolveReaction("request", "continue_follow", "continue_follow", "direct", "unchanged", "wait") == "continue_follow"
             && NativeAgent.ResolveReaction("request", "teleport_to_player", null, "direct", "allow", "wait") == "teleport_to_player"
             && NativeAgent.ResolveReaction("request", "teleport_to_player", null, "ordered", "allow", "unchanged") == "agent"
             && NativeAgent.ResolveReaction("request", "pause", null, "ordered", "unchanged", "unchanged") == "agent"
-            && NativeAgent.ResolveReaction("contribution", "agent", null, "ordered", "unchanged", "wait") == "pause"
+            && NativeAgent.ResolveReaction("contribution", "agent", null, "ordered", "unchanged", "wait", 0.9) == "pause"
             && NativeAgent.ResolveReaction("question", "agent", null, "direct", "unchanged", "wait") == "agent",
             "urgent teammate corrections must pause without stealing direct movement or bypassing prerequisites");
         var harvest = NativeAgent.TeamEvidence("run_script",

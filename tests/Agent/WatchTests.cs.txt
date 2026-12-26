@@ -150,6 +150,18 @@ static class WatchTests
             "history bloated default context or truncated current repair evidence");
         recovery.Reset();
         Console.WriteLine("PASS: recovery retains bounded failed strategies and nested source evidence across later queries");
+        var followArgs = new JsonObject { ["persistent_follow"] = true, ["assist_mining"] = false };
+        for (int i = 0; i < 3; i++)
+        {
+            recovery.Record("nav_to", followArgs, """{"error":"navigation_interrupted_by_death","outcome":"interrupted_by_death"}""");
+            Check(!recovery.Denied("nav_to", followArgs) && !recovery.Exhausted && !recovery.Offer(),
+                "death consumed a persistent follow attempt or repair round");
+        }
+        for (int i = 0; i < 3; i++)
+            recovery.Record("nav_to", followArgs, """{"error":"blocked"}""");
+        Check(recovery.Denied("nav_to", followArgs), "genuine repeated follow failures escaped the retry limit");
+        recovery.Reset();
+        Console.WriteLine("PASS: respawning preserves follow eligibility without bypassing blocked routes");
         var watch = new AgentWatch();
         var config = JsonNode.Parse("{\"events\":[\"nearby_chest\",\"action_finished\",\"low_health\"]}").AsObject();
         watch.Configure(config);

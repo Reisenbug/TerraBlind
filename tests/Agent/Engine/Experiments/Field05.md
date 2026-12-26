@@ -1,8 +1,8 @@
 # 05 实机开荒 / Field capture
 
-仅用独立副本。复制 `111-video.{wld,twld}`、`Youmu.{plr,tplr}` 和 `bot_1.{plr,tplr}`，保留世界中的 Bot 绑定。首次进场将两人放在同一位置，重置为 100 血、20 蓝和铜三件套。保留自然地形和刷怪。使用本人的显示、键位和鼠标配置，关闭音乐。短测同时关闭环境音和音效。
+仅用独立副本。准备一个世界，复制 100 血的 `Youmu.{plr,tplr}` 和 `bot_1.{plr,tplr}`。新世界自动载入 bot_1，保留两人存档中的背包、装备和属性。保留自然地形和刷怪。使用本人的显示、键位和鼠标配置，关闭音乐。短测同时关闭环境音和音效。
 
-Use a fresh isolated save with the files above and the existing bot binding. Initial setup resets both inventories, functional gear and vitals. Keep natural spawns, terrain, display settings and input profiles. Mute music and silence all sound during probes.
+Use an isolated save with exactly one world and copies of 100 HP Youmu and bot_1. A fresh world loads bot_1 automatically. Both characters keep their saved inventories, equipment and stats. Keep natural spawns, terrain, display settings and input profiles. Mute music and silence all sound during probes.
 
 - Build `Field05.cs.txt` as a separate local tModLoader mod named `Field05` with a reference to `TerraBlind`. Enable both in the copy.
 - On Apple Silicon, run `swiftc -target arm64-apple-macos14.0 -parse-as-library -O WindowCapture.swift -o "$FIELD05/WindowCapture"` from this directory. Screen capture permission and hardware HEVC encoding are required.

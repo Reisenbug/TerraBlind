@@ -36,7 +36,10 @@ public sealed class AgentRecovery
             || result["status"]?.ToString() is "failed" or "stopped_short"
             || result["outcome"]?.ToString() is "source_unavailable" or "no_progress" or "stalled" or "stuck" or "timeout";
         string key = tool + ":" + args.ToJsonString();
-        if (!failed)
+        bool followInterrupted = tool == "nav_to" && args["persistent_follow"]?.ToString() == "true"
+            && (result["outcome"]?.ToString() == "interrupted_by_death"
+                || result["error"]?.ToString() == "navigation_interrupted_by_death");
+        if (!failed || followInterrupted)
         {
             attempts.Remove(key);
             if (surveyOrigin is { } origin) attempts.Remove(SurveyKey(key, origin));
