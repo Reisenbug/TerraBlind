@@ -7,6 +7,35 @@ using Terraria.ID;
 
 namespace TerraBlind.JevariaCombat;
 
+internal readonly record struct SafeCircle(Vector2 Center, float Radius, ulong Tick, Vector2 Velocity = default, float RadiusDelta = 0)
+{
+    internal static SafeCircle Observe((Vector2 Center, float Radius) current, ulong tick, SafeCircle? previous)
+        => previous is { } last && tick == last.Tick + 1
+            ? new(current.Center, current.Radius, tick, current.Center - last.Center, current.Radius - last.Radius)
+            : new(current.Center, current.Radius, tick);
+
+    internal readonly record struct Exposure(int First, int Ticks, float Minimum, float End)
+    {
+        internal int CompareRisk(Exposure other) => Ticks != other.Ticks ? Ticks.CompareTo(other.Ticks)
+            : Ticks == 0 ? 0 : other.End.CompareTo(End);
+    }
+
+    internal Exposure Trace(ReadOnlySpan<Vector2> path)
+    {
+        int first = 0, ticks = 0;
+        float minimum = float.MaxValue, margin = 0;
+        for (int i = 0; i < path.Length; i++)
+        {
+            int tick = i + 1;
+            margin = Math.Max(0, Radius + RadiusDelta * tick) - Vector2.Distance(path[i], Center + Velocity * tick);
+            minimum = Math.Min(minimum, margin);
+            if (margin > 0) continue;
+            if (ticks++ == 0) first = tick;
+        }
+        return new(first, ticks, minimum, margin);
+    }
+}
+
 public static class DecisionFacts
 {
     internal const int DodgeForecastTicks = 36;
