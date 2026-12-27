@@ -768,7 +768,7 @@ public sealed class GameMovement : IMovementDriver
                 !(shot.hostile || shot.friendly && shot.owner >= 0 && shot.owner < Main.maxPlayers
                     && Main.player[shot.owner].hostile && (player.team == 0 || Main.player[shot.owner].team != player.team))) continue;
             int contact = DecisionFacts.FramesUntilContact(shot.Center - player.Center,
-                shot.velocity * (shot.extraUpdates + 1) - player.velocity, (shot.Size + player.Size) * .5f, horizon);
+                ProjectileMotion.Velocity(shot) - player.velocity, (shot.Size + player.Size) * .5f, horizon);
             if (contact < 0) continue;
             incoming = true;
             return true;

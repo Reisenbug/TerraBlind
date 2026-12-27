@@ -1,5 +1,9 @@
 Overlay: Overlay
 Target: Target
+Focused: Target · {0}
+Evading: Dodging
+IfUnchanged: On course to hit
+Collision: Hit predicted
 Charge: Charge
 Shots: Shots
 Hazards: Hazards

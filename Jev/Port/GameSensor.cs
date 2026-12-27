@@ -127,9 +127,9 @@ public sealed class GameSensor : ICombatSensor
                 && projectile.owner >= 0 && projectile.owner < Main.maxPlayers
                 && Main.player[projectile.owner].active && Main.player[projectile.owner].hostile
                 && (player.team == 0 || player.team != Main.player[projectile.owner].team);
-            if (!projectile.hostile && !enemy) continue;
+            if (!projectile.hostile && !enemy || ProjectileMotion.IsBeam(projectile)) continue;
             projectiles.Add(Entity(projectile.whoAmI, projectile.Name, projectile.Center,
-                projectile.velocity * (projectile.extraUpdates + 1), projectile.width,
+                ProjectileMotion.Velocity(projectile), projectile.width,
                 projectile.height, projectile.damage));
         }
 

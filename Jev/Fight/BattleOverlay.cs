@@ -9,6 +9,7 @@ using Terraria.GameInput;
 using Terraria.Localization;
 using Terraria.ModLoader;
 using Terraria.UI;
+using TerraBlind.JevariaCombat;
 using FilePath = System.IO.Path;
 
 namespace TerraBlind;
@@ -67,7 +68,11 @@ public sealed class BattleOverlay : ModSystem
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { DiagLog.Write($"[battle_overlay] {e.Message}"); }
     }
 
-    public override void OnWorldUnload() => forecasts.Clear();
+    public override void OnWorldUnload()
+    {
+        forecasts.Clear();
+        ProjectileMotion.Reset();
+    }
 
     public override void PostUpdateInput()
     {
@@ -82,7 +87,7 @@ public sealed class BattleOverlay : ModSystem
         return f;
     }
 
-    internal static Vector2[] Path(Player p) => On(0) && (On(2) || On(4) || On(5)) ? For(p).Buffer : null;
+    internal static Vector2[] Path(Player p) => On(0) && (On(2) || On(3) || On(4) || On(5)) ? For(p).Buffer : null;
 
     internal static void Observe(Player p, NPC boss, int eta, ChargePattern pattern, string nextAttack, int nextEta, Vector2[] path,
         JevariaCombat.SafeCircle? zone)
@@ -187,7 +192,12 @@ public sealed class BattleOverlay : ModSystem
         }
         if ((uint)boss.target < Main.maxPlayers && Main.player[boss.target] is { active: true, dead: false } target)
         {
-            if (On(1)) Line(boss.Center, target.Center, 1.5f, Color.LightSkyBlue * .8f, 7);
+            if (On(1))
+            {
+                string label = Language.GetTextValue("Mods.TerraBlind.BattleOverlay.Focused", target.name);
+                Utils.DrawBorderString(batch, label, new Vector2(screen.X / 2, screen.Y - 180),
+                    target == player ? Amber : Color.LightSkyBlue, .95f, .5f, .5f);
+            }
             if (On(2) && f.Charge is > 0 and <= Horizon && f.Speed > 0)
             {
                 int delay = f.Charge - 1;
@@ -201,34 +211,92 @@ public sealed class BattleOverlay : ModSystem
             }
         }
 
+        void Box(Vector2 position, Vector2 size, Color tint)
+        {
+            Vector2 a = Ui(position - size / 2), b = Ui(position + size / 2);
+            var rect = new Rectangle((int)Math.Min(a.X, b.X), (int)Math.Min(a.Y, b.Y),
+                (int)Math.Abs(b.X - a.X), (int)Math.Abs(b.Y - a.Y));
+            batch.Draw(pixel, rect, tint * .25f);
+            for (int i = 0; i < 4; i++)
+            {
+                var corner = new Vector2(i < 2 ? rect.Left : rect.Right, i % 2 == 0 ? rect.Top : rect.Bottom);
+                var dx = new Vector2((i < 2 ? 1 : -1) * Math.Min(rect.Width / 2, 8), 0);
+                var dy = new Vector2(0, (i % 2 == 0 ? 1 : -1) * Math.Min(rect.Height / 2, 8));
+                Stroke(corner, corner + dx, 5, Color.Black * .8f);
+                Stroke(corner, corner + dy, 5, Color.Black * .8f);
+                Stroke(corner, corner + dx, 3, tint);
+                Stroke(corner, corner + dy, 3, tint);
+            }
+        }
+        int arrival = Horizon + 1;
+        bool onPath = false;
+        string incoming = null;
+        Projectile source = null;
+        BeamSweep? sweep = null;
+        void Consider(int planned, int straight, string name, Projectile shot, BeamSweep? beam)
+        {
+            int tick = planned >= 0 ? planned : straight;
+            if (tick < 0 || (planned < 0 && onPath) || ((planned >= 0) == onPath && tick >= arrival)) return;
+            arrival = tick;
+            onPath = planned >= 0;
+            incoming = name;
+            source = shot;
+            sweep = beam;
+        }
         if (On(3) || On(4))
         {
+            var body = new CombatEntity(player.whoAmI, player.name, player.Center, player.velocity, player.Size, 0);
             foreach (var shot in Main.ActiveProjectiles)
             {
-                if (!shot.hostile) continue;
+                if (!shot.hostile || shot.damage <= 0 || ProjectileMotion.IsBeam(shot)) continue;
                 var center = Ui(shot.Center);
-                if (center.X < -64 || center.Y < -64 || center.X > screen.X + 64 || center.Y > screen.Y + 64) continue;
-                var velocity = shot.velocity * (shot.extraUpdates + 1);
-                if (On(4) && shot.damage > 0 && (velocity.LengthSquared() < 1 ||
+                var velocity = ProjectileMotion.Velocity(shot);
+                if (On(4) && (velocity.LengthSquared() < 1 ||
                     shot.GetGlobalProjectile<AgentProjectileEvidence>().BossOrigin?.HazardType == shot.type))
                 {
                     var size = Ui(shot.position + shot.Size) - Ui(shot.position);
                     batch.Draw(pixel, center, dot, Color.Tomato * .24f, 0, new Vector2(.5f), size, SpriteEffects.None, 0);
                 }
-                if (On(3) && velocity.LengthSquared() >= 1)
-                    Line(shot.Center, shot.Center + velocity * Math.Min(12, 112 / velocity.Length()), 1.5f,
-                        (shot.damage > 0 ? Color.Salmon : Amber) * .8f, 4);
+                if (!On(3)) continue;
+                int linear = DecisionFacts.FramesUntilContact(shot.Center - body.Center, velocity - body.Velocity,
+                    (shot.Size + body.Size) * .5f, Horizon);
+                var entity = new CombatEntity(shot.whoAmI, null, shot.Center, velocity, shot.Size, shot.damage);
+                int pathHit = f.Path == null ? linear : DecisionFacts.TraceContact(entity, body, f.Path, Horizon + 1);
+                if (linear >= 0 || pathHit >= 0) Consider(pathHit, linear, shot.Name, shot, null);
             }
+            if (On(3))
+                for (int i = 0; i < ProjectileMotion.Beams.Count; i++)
+                {
+                    var beam = ProjectileMotion.Beams[i];
+                    int linear = beam.Contact(body.Center, body.Velocity, body.Size, Horizon);
+                    int pathHit = f.Path == null ? linear : beam.Contact(body.Center, body.Velocity, body.Size, Horizon, f.Path);
+                    Consider(pathHit, linear, ProjectileMotion.BeamName(i), null, beam);
+                }
         }
-        if (On(5) && f.Path != null)
+        if (incoming != null)
         {
-            var previous = player.Center;
-            for (int i = 2; i < f.Path.Length; i += 3)
+            var predicted = player.Center + player.velocity * arrival;
+            var planned = arrival > 0 && f.Path != null ? f.Path[arrival - 1] : predicted;
+            var impact = onPath ? planned : predicted;
+            if (source != null) Box(source.Center, source.Size + new Vector2(8), Amber);
+            if (sweep is { } laser)
             {
-                Line(previous, f.Path[i], 2.5f, Mint * (1f - .55f * i / Horizon));
-                previous = f.Path[i];
+                var (a, b) = laser.Segment(arrival);
+                float width = Vector2.Distance(Ui(a), Ui(a + Vector2.UnitX * laser.Radius * 2));
+                Line(a, b, width, Color.Tomato * .32f);
             }
-            batch.Draw(pixel, new Rectangle((int)Ui(previous).X - 2, (int)Ui(previous).Y - 2, 5, 5), Mint);
+            Box(impact, player.Size, Color.Tomato);
+            if (On(5) && !onPath) Box(planned, player.Size, Mint);
+            string state = Text(!onPath ? "Evading" : f.Path == null ? "IfUnchanged" : "Collision");
+            string label = $"{incoming}   {arrival / 60f:0.00} s   {state}";
+            Utils.DrawBorderString(batch, label, new Vector2(screen.X / 2, screen.Y - 215),
+                onPath ? Color.Salmon : Mint, 1.05f, .5f, .5f);
+        }
+        if (On(5) && f.Path != null && incoming == null && Vector2.DistanceSquared(f.Path[^1], player.Center) > 48 * 48)
+        {
+            Box(f.Path[^1], player.Size, Mint * .8f);
+            var position = Ui(f.Path[^1]) - new Vector2(0, 33);
+            Utils.DrawBorderString(batch, $"+{Horizon / 60f:0.0} s", position, Mint, .85f, .5f, .5f);
         }
         if (On(6) && (f.Charge > 0 || f.Next is > 0 and <= Horizon && !string.IsNullOrEmpty(f.Attack)))
         {

@@ -218,6 +218,7 @@ namespace TerraBlind
 
 		static bool ObserveBoss(Player p, NPC boss, string movementOwner = null)
 		{
+			Port.ProjectileMotion.Observe();
 			_sensor.Observe(p);
 			var state = BotState;
 			state.Skills.ObserveTravel(p);
@@ -502,9 +503,14 @@ namespace TerraBlind
 					}
 					foreach (var shot in Main.ActiveProjectiles)
 					{
-						if (!shot.hostile || shot.damage <= 0) continue;
+						if (!shot.hostile || shot.damage <= 0 || Port.ProjectileMotion.IsBeam(shot)) continue;
 						int eta = Port.DecisionFacts.FramesUntilContact(shot.Center - p.Center,
-							shot.velocity * (shot.extraUpdates + 1) - p.velocity, (shot.Size + p.Size) * .5f, lookahead);
+							Port.ProjectileMotion.Velocity(shot) - p.velocity, (shot.Size + p.Size) * .5f, lookahead);
+						if (eta >= 0 && (contact < 0 || eta < contact)) contact = eta;
+					}
+					foreach (var beam in Port.ProjectileMotion.Beams)
+					{
+						int eta = beam.Contact(p.Center, p.velocity, p.Size, lookahead);
 						if (eta >= 0 && (contact < 0 || eta < contact)) contact = eta;
 					}
 				}
@@ -523,7 +529,7 @@ namespace TerraBlind
 					state._checkedDodgeSequence = _appliedSequence;
 					int delay = contact >= 0 ? Math.Min(responseTicks, contact / 2) : responseTicks;
 					if (state.SafeZone.HasValue) delay = Math.Min(delay, Port.DecisionFacts.DodgeForecastTicks / 2);
-					if (launch > 0) delay = Math.Min(delay, 3);
+					if (launch > 0 || Port.ProjectileMotion.Beams.Count > 0) delay = Math.Min(delay, 3);
 					state._nextDodgeCheck = Main.GameUpdateCount + (ulong)Math.Max(1, delay);
 					bool resume = newReply || leftDanger || landed;
 					var liveAction = !resume && state._dodgeFallback is { } held ? held : action;
@@ -972,7 +978,7 @@ namespace TerraBlind
 					if (action.Dash && !forecast.Known) continue;
 					options[name] = action;
 					string description = Port.DecisionFacts.Describe(option, _snapshot, contactThreats,
-						trajectory: forecast.Known ? trajectory : null);
+						trajectory: forecast.Known ? trajectory : null, beams: Port.ProjectileMotion.Beams);
 					if (forecast.Known && ChargeWindow(p) > 0)
 						description += forecast.ContactTick is int hitAt
 							? $" If it charges, contact in {hitAt} ticks." : " Clears the estimated charge path.";
@@ -1066,7 +1072,7 @@ namespace TerraBlind
 		static DodgeAction? ChooseDodge(Player player, DodgeAction action, int horizon, bool waiting)
 		{
 			var zone = BotState.SafeZone;
-			if (zone.HasValue) horizon = Math.Max(horizon, Port.DecisionFacts.DodgeForecastTicks);
+			if (zone.HasValue || Port.ProjectileMotion.Beams.Count > 0) horizon = Math.Max(horizon, Port.DecisionFacts.DodgeForecastTicks);
 			if (horizon == 0 || player.honeyWet) return null;
 			var snapshot = _sensor.Capture(player, (ulong)_appliedSequence, ToIntent(action), 0);
 			if (snapshot == null) return null;
@@ -1137,6 +1143,11 @@ namespace TerraBlind
 					Math.Abs(distance - bestDistance) > 1f)
 				{
 					if (distance > bestDistance) continue;
+				}
+				else if (!bestEntersLiquid && Port.ProjectileMotion.Beams.Count > 0 &&
+					contactTick <= horizon && bestContactTick <= horizon && contactTick != bestContactTick)
+				{
+					if (contactTick < bestContactTick) continue;
 				}
 				else if (!bestEntersLiquid && (contactTick > horizon) == (bestContactTick > horizon))
 				{
@@ -1467,6 +1478,8 @@ namespace TerraBlind
 					}
 					if (threats != null && tick >= immune && tick <= horizon)
 					{
+						foreach (var beam in Port.ProjectileMotion.Beams)
+							clearance = Math.Min(clearance, beam.Gap(center, size, tick));
 						foreach (var threat in threats)
 						{
 							if (launch > 0 && tick >= launch && threat.Id == boss.whoAmI && threat.Center == boss.Center) continue;

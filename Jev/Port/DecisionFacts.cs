@@ -7,6 +7,48 @@ using Terraria.ID;
 
 namespace TerraBlind.JevariaCombat;
 
+internal readonly record struct BeamSweep(Vector2 Origin, Vector2 Drift, Vector2 Direction, float Turn, float Length, float Radius)
+{
+    internal (Vector2 Start, Vector2 End) Segment(int tick)
+    {
+        var start = Origin + Drift * tick;
+        var (sin, cos) = MathF.SinCos(tick * Turn);
+        var aim = Direction * cos + new Vector2(-Direction.Y, Direction.X) * sin;
+        return (start, start + aim * Length);
+    }
+
+    internal float Gap(Vector2 center, Vector2 size, int tick)
+    {
+        var (a, b) = Segment(tick);
+        var unit = (b - a) / Length;
+        var normal = new Vector2(-unit.Y, unit.X);
+        var relative = center - a;
+        float extent(Vector2 axis) => .5f * (Math.Abs(axis.X) * size.X + Math.Abs(axis.Y) * size.Y);
+        float along = Vector2.Dot(relative, unit);
+        return Math.Max(MathF.Abs(Vector2.Dot(relative, normal)) - extent(normal),
+            Math.Max(-along, along - Length) - extent(unit)) - Radius;
+    }
+
+    internal int Contact(Vector2 center, Vector2 velocity, Vector2 size, int horizon, Vector2[] path = null)
+    {
+        for (int t = 0; t <= horizon; t++)
+            if (Gap(t > 0 && path != null && t <= path.Length ? path[t - 1] : center + t * velocity, size, t) <= 0)
+                return t;
+        return -1;
+    }
+}
+
+internal static class ShotMotion
+{
+    internal static Vector2 PerTick(Vector2 velocity, int updates, Vector2 step)
+    {
+        float speed2 = velocity.LengthSquared();
+        if (updates > 1 && speed2 > 0 && Vector2.DistanceSquared(step, velocity) < .16f * speed2)
+            return velocity;
+        return velocity * updates;
+    }
+}
+
 internal sealed class RingTrack(bool rendered = false)
 {
     SafeCircle? last;
@@ -182,14 +224,15 @@ public static class DecisionFacts
         => Describe(option, snapshot, null, pvp);
 
     internal static string Describe(DodgeOption option, CombatSnapshot snapshot,
-        (CombatEntity Entity, int Health)[] contactThreats, bool pvp = false, Vector2[] trajectory = null)
+        (CombatEntity Entity, int Health)[] contactThreats, bool pvp = false, Vector2[] trajectory = null,
+        IReadOnlyList<BeamSweep> beams = null)
     {
         if (option.Intent.Direction == DodgeDirection.Stay)
             return (pvp ? $"Hold position. {OpponentDistance(snapshot, snapshot.Player.Center)}"
-                : DirectionDescription(DodgeDirection.Stay)) + " " + DescribeContact(snapshot, Vector2.Zero, contactThreats, trajectory, pvp);
+                : DirectionDescription(DodgeDirection.Stay)) + " " + DescribeContact(snapshot, Vector2.Zero, contactThreats, trajectory, pvp, beams);
         bool pillion = snapshot.MountType == MountID.QueenSlime;
         return RouteDescription(option.Intent.Direction, snapshot, option.Intent.HorizontalSize,
-            option.Intent.VerticalSize == Magnitude.Large, pvp, contactThreats, trajectory, option.Intent.Dash) + " " + ActionDescription(option,
+            option.Intent.VerticalSize == Magnitude.Large, pvp, contactThreats, trajectory, option.Intent.Dash, beams) + " " + ActionDescription(option,
             pillion ? "Gelatinous Pillion" : "Slimy Saddle",
             pillion ? "It has faster horizontal steering and a short flight time" : "It has poor horizontal steering");
     }
@@ -265,7 +308,8 @@ public static class DecisionFacts
     }
 
     private static string RouteDescription(DodgeDirection direction, CombatSnapshot snapshot,
-        Magnitude horizontalSize, bool burst, bool pvp, (CombatEntity Entity, int Health)[] contactThreats, Vector2[] trajectory, bool dash)
+        Magnitude horizontalSize, bool burst, bool pvp, (CombatEntity Entity, int Health)[] contactThreats, Vector2[] trajectory, bool dash,
+        IReadOnlyList<BeamSweep> beams)
     {
         (int x, int y) = Components(direction);
         var displacement = Travel(direction, snapshot, horizontalSize, burst, out float horizontalRoom, out float verticalRoom);
@@ -286,13 +330,13 @@ public static class DecisionFacts
             (dash ? "Accessory dash, estimated speed and timing. " : burst ? "Mount for faster vertical travel while holding W or S. " :
                 y == 0 ? "Ordinary horizontal travel. " : "Ordinary vertical travel. ") +
             (pvp ? OpponentDistance(snapshot, playerAfter) : $"Boss clearance trend if current motion continues: {(bossClearance.Length == 0 ? "no nearby boss" : bossClearance)}.") + " " +
-            DescribeContact(snapshot, displacement, contactThreats, trajectory, pvp) + " " +
+            DescribeContact(snapshot, displacement, contactThreats, trajectory, pvp, beams) + " " +
             $"Room to obstacle: horizontal {(x == 0 ? 0f : horizontalRoom):0}, " +
             $"vertical {(y == 0 ? 0f : verticalRoom):0} cells.";
     }
 
     private static string DescribeContact(CombatSnapshot snapshot, Vector2 displacement,
-        (CombatEntity Entity, int Health)[] contactThreats, Vector2[] trajectory, bool pvp)
+        (CombatEntity Entity, int Health)[] contactThreats, Vector2[] trajectory, bool pvp, IReadOnlyList<BeamSweep> beams)
     {
         var projectedPlayer = snapshot.Player with { Velocity = displacement / DodgeForecastTicks };
         int earliest = DodgeForecastTicks + 1;
@@ -306,6 +350,14 @@ public static class DecisionFacts
             first = $"{kind} in {ticks} ticks (~{entity.Damage} damage before immunity)";
         }
         foreach (var entity in snapshot.Projectiles) Check(entity, "projectile");
+        if (beams != null)
+            foreach (var beam in beams)
+            {
+                int tick = beam.Contact(projectedPlayer.Center, projectedPlayer.Velocity, projectedPlayer.Size, earliest - 1, trajectory);
+                if (tick < 0) continue;
+                earliest = tick;
+                first = $"sweeping beam in {tick} ticks";
+            }
         if (!pvp)
             foreach (var entity in snapshot.Bosses) Check(entity, "enemy body");
         foreach (var entity in snapshot.Parts) Check(entity, "enemy body");
@@ -315,7 +367,7 @@ public static class DecisionFacts
             : $"{(trajectory == null ? "Linear estimate" : "Simulated movement")}: no predicted contact in {DodgeForecastTicks} ticks.";
     }
 
-    private static int TraceContact(CombatEntity entity, CombatEntity player, Vector2[] trajectory, int earliest)
+    internal static int TraceContact(CombatEntity entity, CombatEntity player, Vector2[] trajectory, int earliest)
     {
         var extent = (entity.Size + player.Size) * .5f;
         for (int tick = 0; tick < earliest && tick <= trajectory.Length; tick++)

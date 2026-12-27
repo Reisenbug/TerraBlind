@@ -1,5 +1,9 @@
 Overlay: 战斗标记
 Target: 仇恨目标
+Focused: 当前仇恨 · {0}
+Evading: 正在避开
+IfUnchanged: 保持速度将命中
+Collision: 预计命中
 Charge: 冲刺
 Shots: 弹幕
 Hazards: 危险区

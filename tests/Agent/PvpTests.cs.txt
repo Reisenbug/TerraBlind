@@ -490,6 +490,18 @@ static class PvpTests
     static void CheckCombatContactForecast()
     {
         var zero = Microsoft.Xna.Framework.Vector2.Zero;
+        var ray = new BeamSweep(zero, zero, new(1, 0), MathF.PI / 120, 1200, 10);
+        Check(ShotMotion.PerTick(new(16.02f, 0), 4, new(16.01f, 0)).X == 16.02f &&
+            ShotMotion.PerTick(new(16, 0), 4, new(64, 0)).X == 64 &&
+            ShotMotion.PerTick(new(16, 0), 4, new(-16, 0)).X == 64,
+            "sub-updates must account for actual displacement without slowing conventional projectiles");
+        Check(ray.Contact(new(500, 500), zero, new(20, 40), 36) is 29 or 30 &&
+            ray.Contact(new(-500, -500), zero, new(20, 40), 36) == -1 &&
+            ray.Contact(new(1000, 1000), zero, new(20, 40), 36) == -1,
+            "swept collision must account for angular motion, origin and finite beam length");
+        Check(ray.Gap(new(500, 29), new(20, 40), 0) < 0 && ray.Gap(new(500, 32), new(20, 40), 0) > 0 &&
+            ray.Contact(new(500, 500), zero, new(20, 40), 36, Enumerable.Repeat(new Microsoft.Xna.Framework.Vector2(200, 600), 36).ToArray()) < 0,
+            "beam clearance ignored actor size or the simulated escape path");
         var origin = new Microsoft.Xna.Framework.Vector2(122000, 23000);
         var points = Enumerable.Range(0, 24).Select(i => origin + 700 *
             new Microsoft.Xna.Framework.Vector2(MathF.Cos(i * MathF.Tau / 24), MathF.Sin(i * MathF.Tau / 24))).ToList();
