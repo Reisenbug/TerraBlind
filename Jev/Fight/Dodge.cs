@@ -221,9 +221,7 @@ namespace TerraBlind
 			_sensor.Observe(p);
 			var state = BotState;
 			state.Skills.ObserveTravel(p);
-			state.SafeZone = BossTactics.SafeZone(p, boss) is { } zone
-				? Port.SafeCircle.Observe(zone, Main.GameUpdateCount, state.ObservedBoss == boss ? state.SafeZone : null)
-				: null;
+			state.SafeZone = ArenaObserver.Find(p, boss);
 			if (state.ObservedBoss != boss)
 			{
 				state.ObservedBoss = boss;
@@ -256,7 +254,7 @@ namespace TerraBlind
 				var path = BattleOverlay.Path(p);
 				if (path != null && (movementOwner != null || !ForecastDodge(p, _appliedAction, path.Length, null, path).Known)) path = null;
 				BattleOverlay.Observe(p, boss, charge, state.Charges,
-					state.ExpectedAttack == null ? null : BossEvents.For(boss).AttackName(state.ExpectedState), state.AttackEta, path);
+					state.ExpectedAttack == null ? null : BossEvents.For(boss).AttackName(state.ExpectedState), state.AttackEta, path, state.SafeZone);
 			}
 			var done = _pending;
 			if (done != null)

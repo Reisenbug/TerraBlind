@@ -3,6 +3,7 @@ Target: Target
 Charge: Charge
 Shots: Shots
 Hazards: Hazards
+Margin: Ring edge · {0} tiles
 Movement: Movement
 Countdown: Countdown
 On: On

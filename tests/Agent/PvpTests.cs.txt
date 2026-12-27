@@ -490,14 +490,32 @@ static class PvpTests
     static void CheckCombatContactForecast()
     {
         var zero = Microsoft.Xna.Framework.Vector2.Zero;
+        var origin = new Microsoft.Xna.Framework.Vector2(122000, 23000);
+        var points = Enumerable.Range(0, 24).Select(i => origin + 700 *
+            new Microsoft.Xna.Framework.Vector2(MathF.Cos(i * MathF.Tau / 24), MathF.Sin(i * MathF.Tau / 24))).ToList();
+        Check(RingTrack.Fit(points) is { } ring && (ring.Center - origin).Length() < .1f && Math.Abs(ring.Radius - 700) < .1f,
+            "world-space ring fit lost precision");
+        Check(RingTrack.Fit(points.Take(16).ToList()) == null && RingTrack.Fit(points.Append(origin).ToList()) == null,
+            "an open arc or scattered projectiles were misread as a closed boundary");
+        var shots = new RingTrack();
+        for (ulong t = 0; t < 60; t++)
+            Check(shots.Update(origin, 200 + 5 * t, t) == null, "an expanding burst became an arena");
+        for (ulong t = 60; t < 120; t++)
+            Check(shots.Update(origin, 600, t).HasValue == (t >= 96), "ring persistence threshold failed");
+        Check(shots.Update(origin, 590, 120) is { RadiusDelta: -10 } &&
+            shots.Current(127) == null && shots.Update(origin, 590, 130) == null, "lost a shrinking arena or reused stale observations");
+        var screen = new RingTrack(rendered: true);
+        for (ulong t = 0; t <= 6; t += 2)
+            screen.Update(origin, 700 - t * 10, t);
+        Check(screen.Update(origin, 620, 8) is { RadiusDelta: -10 } && screen.Current(10) is { Radius: 600 } &&
+            screen.Current(33) == null && screen.Update(origin, float.NaN, 34) == null, "invalid or skipped rendered samples corrupted forecast");
         var zone = new SafeCircle(zero, 50, 10);
         var crossingCircle = zone.Trace([new(0, 49), new(30, 40), new(0, 54), zero]);
         Check(crossingCircle is { First: 2, Ticks: 2, Minimum: -4, End: 50 },
             "a brief circular boundary crossing was missed or measured from the player's corner");
-        var movingCircle = SafeCircle.Observe((new(2, 0), 49), 11, zone);
-        Check(movingCircle.Trace([new(-43, 0), new(-43, 0)]) is { First: 2, Ticks: 1, End: -2 }
-            && SafeCircle.Observe((new(2, 0), 49), 15, zone).Trace([new(-43, 0), new(-43, 0)]).Ticks == 0,
-            "circle movement and shrinking must use consecutive observations");
+        var movingCircle = zone with { Center = new(2, 0), Velocity = new(2, 0), Radius = 49, RadiusDelta = -1 };
+        Check(movingCircle.Trace([new(-43, 0), new(-43, 0)]) is { First: 2, Ticks: 1, End: -2 },
+            "circle movement and shrinking must use projected positions");
         Check(zone.Trace([new(49, 0), new(49, 0)]).CompareRisk(zone.Trace([zero, zero])) == 0
             && zone.Trace([new(55, 0), new(49, 0)]).CompareRisk(zone.Trace([new(55, 0), new(51, 0)])) < 0
             && zone.Trace([new(55, 0), new(51, 0)]).CompareRisk(zone.Trace([new(55, 0), new(61, 0)])) < 0,

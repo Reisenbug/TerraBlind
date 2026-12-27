@@ -7,13 +7,79 @@ using Terraria.ID;
 
 namespace TerraBlind.JevariaCombat;
 
+internal sealed class RingTrack(bool rendered = false)
+{
+    SafeCircle? last;
+    ulong start;
+    bool confirmed;
+    ulong MaxAge => rendered ? 24UL : 6UL;
+
+    internal SafeCircle? Current(ulong tick)
+    {
+        if (!confirmed || last is not { } sample || tick < sample.Tick || tick - sample.Tick > MaxAge) return null;
+        float dt = Math.Min(4UL, tick - sample.Tick);
+        return sample with { Center = sample.Center + dt * sample.Velocity, Radius = Math.Max(0, sample.Radius + dt * sample.RadiusDelta) };
+    }
+
+    internal SafeCircle? Update(Vector2 center, float radius, ulong tick)
+    {
+        if (!float.IsFinite(center.X) || !float.IsFinite(center.Y) || !float.IsFinite(radius) || radius < 96)
+        {
+            last = null;
+            return null;
+        }
+        if (last is { } same && tick == same.Tick) return confirmed ? same : null;
+        var next = new SafeCircle(center, radius, tick);
+        if (last is { } previous && tick > previous.Tick && tick - previous.Tick <= MaxAge)
+        {
+            float elapsed = tick - previous.Tick;
+            var velocity = (center - previous.Center) / elapsed;
+            float change = (radius - previous.Radius) / elapsed;
+            if (velocity.Length() <= 64 && Math.Abs(change) <= (rendered || confirmed ? 32 : 1))
+            {
+                last = next with { Velocity = velocity, RadiusDelta = change };
+                confirmed |= tick - start >= (rendered ? 3UL : 36UL);
+                return confirmed ? last : null;
+            }
+        }
+        start = tick;
+        confirmed = false;
+        last = next;
+        return null;
+    }
+
+    // Fit in local coordinates so world position does not dominate the normal equations.
+    internal static (Vector2 Center, float Radius)? Fit(List<Vector2> points)
+    {
+        if (points.Count < 12) return null;
+        var mean = Vector2.Zero;
+        foreach (var point in points) mean += point;
+        mean /= points.Count;
+        double xx = 0, yy = 0, xy = 0, xr = 0, yr = 0;
+        foreach (var point in points)
+        {
+            var offset = point - mean;
+            double x = offset.X, y = offset.Y, r = x * x + y * y;
+            xx += x * x; yy += y * y; xy += x * y; xr += x * r; yr += y * r;
+        }
+        double det = 2 * (xx * yy - xy * xy);
+        if (det <= 0) return null;
+        var center = mean + new Vector2((float)((yy * xr - xy * yr) / det), (float)((xx * yr - xy * xr) / det));
+        float radius = MathF.Sqrt((float)((xx + yy) / points.Count) + Vector2.DistanceSquared(mean, center));
+        if (!float.IsFinite(radius) || radius < 96) return null;
+        int sectors = 0;
+        foreach (var point in points)
+        {
+            var d = point - center;
+            if (Math.Abs(d.Length() - radius) > Math.Max(4, radius * .025f)) return null;
+            sectors |= 1 << ((int)MathF.Round(MathF.Atan2(d.Y, d.X) * 4 / MathF.PI) & 7);
+        }
+        return sectors == 255 ? (center, radius) : null;
+    }
+}
+
 internal readonly record struct SafeCircle(Vector2 Center, float Radius, ulong Tick, Vector2 Velocity = default, float RadiusDelta = 0)
 {
-    internal static SafeCircle Observe((Vector2 Center, float Radius) current, ulong tick, SafeCircle? previous)
-        => previous is { } last && tick == last.Tick + 1
-            ? new(current.Center, current.Radius, tick, current.Center - last.Center, current.Radius - last.Radius)
-            : new(current.Center, current.Radius, tick);
-
     internal readonly record struct Exposure(int First, int Ticks, float Minimum, float End)
     {
         internal int CompareRisk(Exposure other) => Ticks != other.Ticks ? Ticks.CompareTo(other.Ticks)

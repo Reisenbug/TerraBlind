@@ -3,6 +3,7 @@ Target: 仇恨目标
 Charge: 冲刺
 Shots: 弹幕
 Hazards: 危险区
+Margin: 距圈边 {0} 格
 Movement: 走位
 Countdown: 倒计时
 On: 开

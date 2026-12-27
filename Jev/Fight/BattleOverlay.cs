@@ -35,6 +35,7 @@ public sealed class BattleOverlay : ModSystem
         public string Attack;
         public readonly Vector2[] Buffer = new Vector2[Horizon];
         public Vector2[] Path;
+        public JevariaCombat.SafeCircle? Zone;
     }
 
     internal static bool On(int layer) => (mask & (1 << layer)) != 0;
@@ -81,9 +82,10 @@ public sealed class BattleOverlay : ModSystem
         return f;
     }
 
-    internal static Vector2[] Path(Player p) => On(0) && (On(2) || On(5)) ? For(p).Buffer : null;
+    internal static Vector2[] Path(Player p) => On(0) && (On(2) || On(4) || On(5)) ? For(p).Buffer : null;
 
-    internal static void Observe(Player p, NPC boss, int eta, ChargePattern pattern, string nextAttack, int nextEta, Vector2[] path)
+    internal static void Observe(Player p, NPC boss, int eta, ChargePattern pattern, string nextAttack, int nextEta, Vector2[] path,
+        JevariaCombat.SafeCircle? zone)
     {
         if (!On(0)) return;
         var f = For(p);
@@ -96,6 +98,7 @@ public sealed class BattleOverlay : ModSystem
         f.Attack = nextAttack;
         f.Next = nextEta;
         f.Path = path;
+        f.Zone = zone;
     }
 
     static Forecast Focus()
@@ -130,9 +133,10 @@ public sealed class BattleOverlay : ModSystem
         var matrix = Main.GameViewMatrix.TransformationMatrix;
         Vector2 Ui(Vector2 point) => Vector2.Transform(point - Main.screenPosition, matrix) / Main.UIScale;
         void Line(Vector2 a, Vector2 b, float width, Color color, float dash = 0)
+            => Stroke(Ui(a), Ui(b), width, color, dash);
+        void Stroke(Vector2 start, Vector2 end, float width, Color color, float dash = 0)
         {
-            var start = Ui(a);
-            var delta = Ui(b) - start;
+            var delta = end - start;
             float length = delta.Length();
             if (!float.IsFinite(length) || length < .5f) return;
             var unit = delta / length;
@@ -145,6 +149,42 @@ public sealed class BattleOverlay : ModSystem
 
         var boss = f.Boss;
         var player = f.Player;
+        if (On(4) && f.Zone is { } zone)
+        {
+            var offset = player.Center - zone.Center;
+            float margin = zone.Radius - offset.Length();
+            int first = f.Path == null ? 0 : zone.Trace(f.Path).First;
+            var color = margin <= 0 ? Color.Tomato : first > 0 ? Amber : Mint;
+            var label = Language.GetTextValue("Mods.TerraBlind.BattleOverlay.Margin", (int)MathF.Floor(margin / 16f));
+            var anchor = new Vector2(screen.X / 2 + 18, screen.Y - 148);
+            var mini = anchor - new Vector2(FontAssets.MouseText.Value.MeasureString(label).X * .48f + 24, 0);
+            Vector2 edge = Ui(zone.Center + Vector2.UnitX * zone.Radius);
+            Vector2 marker = mini + Vector2.UnitX * 14;
+            for (int i = 1; i <= 128; i++)
+            {
+                var unit = (MathF.Tau * i / 128).ToRotationVector2();
+                var next = Ui(zone.Center + unit * zone.Radius);
+                if (Math.Max(edge.X, next.X) >= 0 && Math.Min(edge.X, next.X) <= screen.X &&
+                    Math.Max(edge.Y, next.Y) >= 0 && Math.Min(edge.Y, next.Y) <= screen.Y)
+                    Stroke(edge, next, 2, color * .85f, 10);
+                edge = next;
+                if (i % 4 != 0) continue;
+                var tip = mini + unit * 14;
+                Stroke(marker, tip, 4, Color.Black * .7f);
+                Stroke(marker, tip, 2, color);
+                marker = tip;
+            }
+            var point = mini + offset * (14 / Math.Max(zone.Radius, offset.Length() * .75f));
+            batch.Draw(pixel, point, dot, Color.Black, 0, new Vector2(.5f), 7, SpriteEffects.None, 0);
+            batch.Draw(pixel, point, dot, color, 0, new Vector2(.5f), 5, SpriteEffects.None, 0);
+            Utils.DrawBorderString(batch, label, anchor, color, .96f, .5f, .5f);
+            if (first > 0)
+            {
+                var exit = Ui(f.Path[first - 1]);
+                Stroke(exit - new Vector2(5), exit + new Vector2(5), 3, Color.Tomato);
+                Stroke(exit - new Vector2(5, -5), exit + new Vector2(5, -5), 3, Color.Tomato);
+            }
+        }
         if ((uint)boss.target < Main.maxPlayers && Main.player[boss.target] is { active: true, dead: false } target)
         {
             if (On(1)) Line(boss.Center, target.Center, 1.5f, Color.LightSkyBlue * .8f, 7);

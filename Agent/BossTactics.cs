@@ -1,5 +1,3 @@
-using System.Reflection;
-using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ModLoader;
 
@@ -8,8 +6,7 @@ namespace TerraBlind;
 public sealed class BossTactics : ModSystem
 {
     static BossMeter rage, adrenaline;
-    static int weapon, debuff, zoneOwner;
-    static FieldInfo center, radius;
+    static int weapon, debuff;
 
     public override void PostSetupContent()
     {
@@ -27,32 +24,12 @@ public sealed class BossTactics : ModSystem
         adrenaline = Meter("Adrenaline");
         if (mod.TryFind<ModItem>("EyeofMagnus", out var eye) && mod.TryFind<ModBuff>("MarkedforDeath", out var mark))
             (weapon, debuff) = (eye.Type, mark.Type);
-        if (mod.TryFind<ModNPC>("Providence", out var npc))
-        {
-            center = npc.GetType().GetField("borderPosition", BindingFlags.Public | BindingFlags.Instance);
-            radius = npc.GetType().GetField("borderRadius", BindingFlags.Public | BindingFlags.Static);
-            if (center != null && radius != null) zoneOwner = npc.Type;
-        }
     }
 
     public override void Unload()
     {
         rage = adrenaline = null;
-        center = radius = null;
-        weapon = debuff = zoneOwner = 0;
-    }
-
-    internal static (Vector2 Center, float Radius)? SafeZone(Player p, NPC boss)
-    {
-        if (zoneOwner == 0) return null;
-        if (boss.type != zoneOwner)
-        {
-            int index = NPC.FindFirstNPC(zoneOwner);
-            if (index < 0) return null;
-            boss = Main.npc[index];
-        }
-        if (boss.target != p.whoAmI || radius.GetValue(null) is not float r || !float.IsFinite(r) || r <= 0) return null;
-        return (center.GetValue(boss.ModNPC) is Vector2 pos ? pos : boss.Center, r);
+        weapon = debuff = 0;
     }
 
     internal static bool PrepareAttack(Player p, NPC boss)
