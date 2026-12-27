@@ -30,6 +30,8 @@ public sealed class ModInputSystem : ModSystem
         public ulong LastDispatch = ulong.MaxValue;
         public JsonObject PressedState;
         public BossSkills.Choice CombatChoice;
+        public BossMeter Meter;
+        public NPC Target;
     }
 
     static readonly ConditionalWeakTable<Player, PlayerInputState> inputs = new();
@@ -127,14 +129,19 @@ public sealed class ModInputSystem : ModSystem
 
     internal static JsonObject LastTrial(Player player) => inputs.GetOrCreateValue(player).LastTrial;
 
-    internal static bool TryCombatKey(Player player, BossSkills.Choice choice)
+    internal static bool TryCombatKey(Player player, BossSkills.Choice choice) =>
+        TryCombatKey(player, choice.Move.Key, choice.Move.Hold, choice, null, null);
+
+    internal static bool TryMeterKey(Player player, string key, BossMeter meter, NPC target) =>
+        TryCombatKey(player, key, 1, null, meter, target);
+
+    static bool TryCombatKey(Player player, string key, int frames, BossSkills.Choice choice, BossMeter meter, NPC target)
     {
-        string key = choice.Move.Key;
-        int frames = choice.Move.Hold;
         var input = inputs.GetOrCreateValue(player);
         if (input.Pending != null || !AgentNetwork.CanAutomate || frames is < 1 or > 120 ||
             !key.Contains('/') || !PlayerInput.Triggers.Current.KeyStatus.ContainsKey(key)) return false;
-        input.Pending = new PressRequest(key, frames, Main.worldID, default, null, null, 0) { CombatChoice = choice };
+        input.Pending = new PressRequest(key, frames, Main.worldID, default, null, null, 1)
+            { CombatChoice = choice, Meter = meter, Target = target };
         return true;
     }
 
@@ -262,6 +269,8 @@ public sealed class ModInputSystem : ModSystem
         }
         bool aborted = request.Token.IsCancellationRequested || Manual.On || player.dead
             || request.World != Main.worldID || !AgentNetwork.CanAutomate
+            || request.Meter != null && request.Held == 0 && (physical || old[key]
+                || Main.GameUpdateCount > request.WaitDeadline || !request.Meter.Ready(player, request.Target))
             || request.CombatChoice is { } choice && (!AgentPermissions.CanDodge(delegated: choice.Daily)
                 || !choice.Daily && !Dodge.Fighting || choice.Target >= 0 && !Main.npc[choice.Target].active
                 || !BossSkills.Valid(player, choice, choice.Target));
@@ -299,9 +308,11 @@ public sealed class ModInputSystem : ModSystem
         {
             if (request.Held == 0) request.PressedTick = Main.GameUpdateCount;
             request.Held++;
+            request.Meter?.Pressed(player, request.Target);
             return;
         }
         input.Pending = null;
+        if (request.Meter != null) return;
         var receipt = new JsonObject { ["ok"] = !aborted, ["key"] = key, ["frames"] = request.Held,
             ["dispatch_started_tick"] = request.Held > 0 ? JsonValue.Create(request.PressedTick) : null,
             ["dispatch_ended_tick"] = Main.GameUpdateCount,
