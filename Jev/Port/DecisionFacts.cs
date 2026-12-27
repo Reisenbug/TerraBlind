@@ -7,6 +7,30 @@ using Terraria.ID;
 
 namespace TerraBlind.JevariaCombat;
 
+internal sealed class FeatherfallMotion
+{
+    ulong lastTick;
+    float lastVy, sample, downScale = 1;
+
+    internal void Observe(ulong tick, float vy, float gravity, bool heldDown)
+    {
+        float scale = heldDown && tick == lastTick + 1 ? (vy - lastVy) / gravity : 0;
+        if (scale is < .5f or > 3f) scale = 0;
+        if (scale > 0 && Math.Abs(scale - sample) < .02f) downScale = scale;
+        sample = scale;
+        lastTick = tick;
+        lastVy = vy;
+    }
+
+    internal (float Gravity, float MaxFall) Step(float gravity, float maxFall, float vy, bool up, bool down)
+    {
+        if (down) return (gravity * downScale, maxFall);
+        if (!up) return (gravity / 3f, maxFall / 3f);
+        float drift = gravity / 10f;
+        return (drift, vy + drift > maxFall / 5f ? maxFall / 10f : maxFall / 5f);
+    }
+}
+
 internal sealed class BattleOrders
 {
     int issued, applied;
@@ -268,13 +292,18 @@ public static class DecisionFacts
 
     internal static string Describe(DodgeOption option, CombatSnapshot snapshot,
         (CombatEntity Entity, int Health)[] contactThreats, bool pvp = false, Vector2[] trajectory = null,
-        IReadOnlyList<BeamSweep> beams = null)
+        IReadOnlyList<BeamSweep> beams = null, bool glide = false)
     {
+        string drift = glide ? "Featherfall: hold W without jumping or using wings. Slow descent or coast upward on momentum. " : "";
         if (option.Intent.Direction == DodgeDirection.Stay)
-            return (pvp ? $"Hold position. {OpponentDistance(snapshot, snapshot.Player.Center)}"
-                : DirectionDescription(DodgeDirection.Stay)) + " " + DescribeContact(snapshot, Vector2.Zero, contactThreats, trajectory, pvp, beams);
+        {
+            string motion = glide ? drift : pvp ? $"Hold position. {OpponentDistance(snapshot, snapshot.Player.Center)}" : DirectionDescription(DodgeDirection.Stay);
+            if (!pvp && trajectory is { Length: > 0 })
+                motion += $" Simulated displacement over {trajectory.Length} ticks: {(trajectory[^1].Y - snapshot.Player.Center.Y) / 16:0.#} cells down.";
+            return motion + " " + DescribeContact(snapshot, Vector2.Zero, contactThreats, trajectory, pvp, beams);
+        }
         bool pillion = snapshot.MountType == MountID.QueenSlime;
-        return RouteDescription(option.Intent.Direction, snapshot, option.Intent.HorizontalSize,
+        return drift + RouteDescription(option.Intent.Direction, snapshot, option.Intent.HorizontalSize,
             option.Intent.VerticalSize == Magnitude.Large, pvp, contactThreats, trajectory, option.Intent.Dash, beams) + " " + ActionDescription(option,
             pillion ? "Gelatinous Pillion" : "Slimy Saddle",
             pillion ? "It has faster horizontal steering and a short flight time" : "It has poor horizontal steering");

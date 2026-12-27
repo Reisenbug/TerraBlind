@@ -610,6 +610,28 @@ static class PvpTests
         var falling = Enumerable.Range(1, 36).Select(tick => new Microsoft.Xna.Framework.Vector2(0, tick)).ToArray();
         var below = new[] { (contactEnemy with { Center = new(0, 48), Velocity = zero }, 10) };
         string fallingDescription = DecisionFacts.Describe(up, withoutShots, below, trajectory: falling);
+        var coast = new DodgeOption(DodgeIntent.Idle, null);
+        var feather = new FeatherfallMotion();
+        float vy = 2.13f;
+        for (int frame = 0; frame < 23; frame++)
+        {
+            var step = feather.Step(.4f, 10.01f, vy, true, false);
+            vy = Math.Min(vy + step.Gravity, step.MaxFall);
+        }
+        Check(Math.Abs(vy - 1.881f) < .001f && feather.Step(.4f, 10f, vy, false, false).Gravity == .4f / 3f,
+            "W checks the fast-fall threshold before slowing again, release restores ordinary drift");
+        feather.Observe(604, -1.7f, .4f, false);
+        feather.Observe(605, -.9f, .4f, true);
+        Check(feather.Step(.4f, 10f, 0, false, true).Gravity == .4f, "one anomalous push must not change the S forecast");
+        feather.Observe(606, -.1f, .4f, true);
+        Check(Math.Abs(feather.Step(.4f, 10f, 0, false, true).Gravity - .8f) < .001f,
+            "S forecast should reflect repeated airborne acceleration");
+        string glide = DecisionFacts.Describe(coast, withoutShots, below, trajectory: falling, glide: true);
+        Check(glide.Contains("hold W without jumping") && glide.Contains("2.3 cells down") &&
+            glide.Contains("Nearby Bee contact in 21 ticks") && !glide.Contains("Stay only") &&
+            !DecisionFacts.Describe(coast, withoutShots, below, trajectory: falling).Contains("hold W") &&
+            DecisionFacts.Describe(right, withoutShots, below, trajectory: falling, glide: true).Contains("Move right"),
+            "Featherfall must distinguish W-only gliding from drifting and retain simulated contact and steering");
         Check(fallingDescription.Contains("2.3 cells down") && fallingDescription.Contains("Nearby Bee contact in 21 ticks"),
             "an up input with downward simulated motion must report the actual vertical path and contact");
         Console.WriteLine("PASS: Jev projectile contact requires simultaneous hitbox overlap and uses relative velocity");

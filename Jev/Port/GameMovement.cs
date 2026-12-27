@@ -261,7 +261,7 @@ public sealed class GameMovement : IMovementDriver
     public ActionResult Apply(Player player, DodgeIntent intent, CombatSnapshot snapshot) =>
         Apply(player, intent, snapshot, recoverAttachment: false);
 
-    internal ActionResult Apply(Player player, DodgeIntent intent, CombatSnapshot snapshot, bool recoverAttachment)
+    internal ActionResult Apply(Player player, DodgeIntent intent, CombatSnapshot snapshot, bool recoverAttachment, bool glide = false)
     {
         if (!intent.Valid) return new ActionResult(intent, DodgeIntent.Idle, "invalid intent");
 
@@ -472,14 +472,14 @@ public sealed class GameMovement : IMovementDriver
             horizontalSize = Magnitude.Small;
             reason = "braking at arena boundary";
         }
-        if (ShouldBrakeRise(player, player.position, player.velocity.Y) && !wantHook)
+        if (ShouldBrakeRise(player, player.position, player.velocity.Y, glide) && !wantHook)
         {
             upMount = false;
             vertical = 1;
             verticalSize = Magnitude.Small;
             reason = "braking ascent at arena boundary";
         }
-        player.controlUp = player.grapCount == 0 && vertical < 0;
+        player.controlUp = player.grapCount == 0 && (vertical < 0 || vertical == 0 && glide && CanGlide(player));
         player.controlDown = player.grapCount == 0 && vertical > 0;
         if (player.controlDown && AgentTools.Control.HasSpatial(ControlBehavior.Dodge)
             && !(downMount ? CanMountDive(player) : ApplyArenaDrop(player, horizontal, snapshot.Sequence)))
@@ -588,6 +588,9 @@ public sealed class GameMovement : IMovementDriver
         finally { Collision.up = up; Collision.down = down; }
     }
 
+    internal static bool CanGlide(Player player) => player.slowFall && player.gravDir == 1 && !player.wet &&
+        !player.mount.Active && player.grapCount == 0 && player.velocity.Y != 0;
+
     internal static bool CanDive(Player player, Vector2 position, Vector2 velocity)
     {
         if (!player.slowFall || player.gravDir != 1 || player.wet || player.mount.Active || player.grapCount > 0
@@ -602,13 +605,13 @@ public sealed class GameMovement : IMovementDriver
         finally { Collision.up = up; Collision.down = down; }
     }
 
-    internal static bool ShouldBrakeRise(Player player, Vector2 position, float vy)
+    internal static bool ShouldBrakeRise(Player player, Vector2 position, float vy, bool glide = false)
     {
         if (vy >= 0 || !player.slowFall || !AgentTools.Control.HasSpatial(ControlBehavior.Dodge)
             || !CanDive(player, position, new Vector2(0, vy))) return false;
         if (!AgentTools.Control.BoundsAllowed(ControlBehavior.Dodge, position.X / 16f, position.Y / 16f,
             player.width / 16f, player.height / 16f)) return false;
-        float rise = vy * vy / (2 * AirGravity(position.Y) / 3f) - vy;
+        float rise = vy * vy / (2 * AirGravity(position.Y) / (glide ? 10f : 3f)) - vy;
         return !AgentTools.Control.BoundsAllowed(ControlBehavior.Dodge, position.X / 16f, (position.Y - rise) / 16f,
             player.width / 16f, player.height / 16f);
     }

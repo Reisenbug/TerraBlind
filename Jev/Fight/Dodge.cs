@@ -18,6 +18,7 @@ namespace TerraBlind
 	public enum Size { Small, Medium, Large, None }
 	public readonly record struct DodgeAction(Dir Direction, Size Horizontal, Size Vertical, Vector2? HookTarget = null, bool Dash = false)
 	{
+		internal bool Glide { get; init; }
 		public static DodgeAction Idle => new(Dir.Stay, Size.None, Size.None);
 	}
 
@@ -39,6 +40,7 @@ namespace TerraBlind
 		    public int AttackEta, AttackSupport;
 		    public NPC ObservedBoss;
 		    public Port.BattleOrders Orders;
+		    public Port.FeatherfallMotion Featherfall = new();
 		    public Port.SafeCircle? SafeZone;
 		    public Port.CombatSnapshot _snapshot;
 		    public string _movementReason = "";
@@ -239,6 +241,9 @@ namespace TerraBlind
 			_sensor.Observe(p);
 			var state = BotState;
 			state.Skills.ObserveTravel(p);
+			state.Featherfall.Observe(Main.GameUpdateCount, p.velocity.Y, Port.GameMovement.AirGravity(p.position.Y),
+				_appliedAction.Vertical == Size.Small && Vec(_appliedAction.Direction).Y > 0 &&
+				Port.GameMovement.CanGlide(p) && p.velocity.Y < p.maxFallSpeed);
 			state.SafeZone = ArenaObserver.Find(p, boss);
 			if (state.ObservedBoss is not { active: true }) state.Orders = null;
 			state.Orders ??= new();
@@ -380,7 +385,7 @@ namespace TerraBlind
 			}
 			else if (!localEscape) _localEscapeRefreshTick = 0;
 			var action = localEscape ? _localEscapeAction : fresh ? Action : DodgeAction.Idle;
-			bool reposition = !manualInput && !localEscape && !BotState.Skills.MovingAttack && action.Direction == Dir.Stay
+			bool reposition = !manualInput && !localEscape && !BotState.Skills.MovingAttack && action == DodgeAction.Idle
 				&& Combat.Enabled && AgentPermissions.CanAttack(delegated: true)
 				&& AttackState == "no firing solution"
 				&& TryDryFiringStep(p, boss, out action);
@@ -478,6 +483,7 @@ namespace TerraBlind
 		};
 		static string ActionName(DodgeAction action)
 		{
+			if (action.Glide) return action.Direction == Dir.Stay ? "Glide" : action.Direction + "Glide";
 			if (action.Dash) return action.Direction + "Dash";
 			if (action.Direction == Dir.Stay) return "Stay";
 			var (x, y) = Vec(action.Direction);
@@ -577,7 +583,11 @@ namespace TerraBlind
 			}
 			var execution = _snapshot with { Sequence = (ulong)_appliedSequence };
 			bool recoverAttachment = HostedBot.IsHosted(p) && !HostedBot.IsPiloted(p);
-			var result = _movement.Apply(p, ToIntent(action), execution, recoverAttachment);
+			DodgeAction Applied(Port.ActionResult input, Vector2? hook = null) => FromIntent(input.Applied, hook) with
+			{
+				Glide = p.controlUp && !p.controlJump && input.Applied.VerticalSize == Port.Magnitude.None
+			};
+			var result = _movement.Apply(p, ToIntent(action), execution, recoverAttachment, action.Glide);
 			if (modelMove && result.Reason is "grapple target lost" or "grapple completed" or "grapple cooling down"
 				or "vertical mount unavailable" or "vertical mount completed" or "jump unavailable in air" or "upper boundary")
 			{
@@ -593,9 +603,9 @@ namespace TerraBlind
 				DiagLog.Write($"[dodge] execution recheck #{_appliedSequence} {ActionName(action)} -> {ActionName(actual)} retry={ActionName(retry ?? actual)} reason={result.Reason}");
 				if (retry is { } move && move != action && move != actual)
 				{
-					result = _movement.Apply(p, ToIntent(move), execution, recoverAttachment);
-					state._dodgeFallback = FromIntent(result.Applied, move.HookTarget) == (move with { Dash = false })
-						? move : FromIntent(result.Applied);
+					result = _movement.Apply(p, ToIntent(move), execution, recoverAttachment, move.Glide);
+					state._dodgeFallback = Applied(result, move.HookTarget) == (move with { Dash = false })
+						? move : Applied(result);
 				}
 			}
 			if (!RandomBrain && action.Direction != Dir.Stay && result.Applied.Direction == Port.DodgeDirection.Stay
@@ -606,8 +616,8 @@ namespace TerraBlind
 				_lastBlocked = $"{ActionName(action)} was stopped: {result.Reason}.";
 				if (SaferDodgeUntilReply(p, DodgeAction.Idle, LatencyMs) is { } escape)
 				{
-					var applied = _movement.Apply(p, ToIntent(escape), execution, recoverAttachment);
-					if (applied.Applied.Direction != Port.DodgeDirection.Stay)
+					var applied = _movement.Apply(p, ToIntent(escape), execution, recoverAttachment, escape.Glide);
+					if (applied.Applied.Direction != Port.DodgeDirection.Stay || escape.Glide && p.controlUp)
 					{
 						state._dodgeFallback = escape;
 						DiagLog.Write($"[dodge] blocked recheck #{_appliedSequence} {ActionName(action)} -> {ActionName(escape)} reason={result.Reason}");
@@ -616,7 +626,7 @@ namespace TerraBlind
 				}
 			}
 			result = state.Dash.Apply(p, result, execution.Sequence);
-			_appliedAction = FromIntent(result.Applied);
+			_appliedAction = Applied(result);
 			if (_movementReason != result.Reason || _lastApplied != ActionName(_appliedAction))
 			{
 				_movementReason = result.Reason;
@@ -784,6 +794,7 @@ namespace TerraBlind
 			_inFight = false;
 			BotState.ObservedBoss = null;
 			BotState.Orders = null;
+			BotState.Featherfall = new();
 			BotState.SafeZone = null;
 			BotState.ChildHealth.Clear();
 			float secs = (Main.GameUpdateCount - _fightStart) / 60f;
@@ -973,17 +984,21 @@ namespace TerraBlind
 				contactThreats);
 		}
 
-		static IEnumerable<Port.DodgeOption> BossMoves(Player p, Port.CombatSnapshot snapshot)
+		static IEnumerable<(Port.DodgeOption Option, DodgeAction Action)> BossMoves(Player p, Port.CombatSnapshot snapshot)
 		{
+			bool canGlide = Port.GameMovement.CanGlide(p);
 			foreach (var option in snapshot.AvailableActions)
 			{
 				if (_movement.Diving && p.velocity.Y > -Port.GameMovement.MountEntrySpeed &&
 					option.Intent.VerticalSize == Port.Magnitude.Large && Vec((Dir)option.Intent.Direction).Y < 0)
 					continue;
-				yield return option;
+				var action = FromIntent(option.Intent, option.HookTarget);
+				yield return (option, action);
+				if (canGlide && action.Vertical == Size.None && action.Horizontal is Size.None or Size.Small)
+					yield return (option, action with { Glide = true });
 				if (snapshot.CanDash && BossDash.Ready(p) && option.Intent.HorizontalSize == Port.Magnitude.Small
 					&& option.Intent.VerticalSize is Port.Magnitude.None or Port.Magnitude.Small)
-					yield return option with { Intent = option.Intent with { Dash = true } };
+					yield return (option with { Intent = option.Intent with { Dash = true } }, action with { Dash = true });
 			}
 		}
 
@@ -1000,15 +1015,16 @@ namespace TerraBlind
 			int hit = target == null || target.dontTakeDamage || weapon.damage <= 0 ? 0 :
 				CombatLoadout.EstimateDamage(p, weapon, target).PerHit;
 			if (_snapshot != null)
-				foreach (var option in BossMoves(p, _snapshot))
+				foreach (var (option, action) in BossMoves(p, _snapshot))
 				{
-					var action = FromIntent(option.Intent, option.HookTarget);
 					string name = ActionName(action);
 					var forecast = ForecastDodge(p, action, trajectory.Length, null, trajectory, followLanding: true);
 					if (action.Dash && !forecast.Known) continue;
 					options[name] = action;
 					string description = Port.DecisionFacts.Describe(option, _snapshot, contactThreats,
-						trajectory: forecast.Known ? trajectory : null, beams: Port.ProjectileMotion.Beams);
+						trajectory: forecast.Known ? trajectory : null, beams: Port.ProjectileMotion.Beams, glide: action.Glide);
+					if (!action.Glide && action.Vertical == Size.None && action.Horizontal != Size.Medium && Port.GameMovement.CanGlide(p))
+						description += " Release W and S for normal Featherfall drift.";
 					if (forecast.Known && ChargeWindow(p) > 0)
 						description += forecast.ContactTick is int hitAt
 							? $" If it charges, contact in {hitAt} ticks." : " Clears the estimated charge path.";
@@ -1037,7 +1053,7 @@ namespace TerraBlind
 							? " This input is projected to reverse the fall and regain altitude."
 							: " No projected recovery above the current height within this interval.";
 					if ((forecast.Known ? forecast.Entry : ForecastLiquidEntry(p, action)) is { } entry)
-						description += action.Direction == Dir.Stay
+						description += action == DodgeAction.Idle
 							? $" With no movement input, current momentum enters {entry.Liquid} after about {entry.Ticks} ticks."
 							: $" Continuing this input enters {entry.Liquid} after about {entry.Ticks} ticks.";
 					if (AttackState == "no firing solution" && action.Horizontal == Size.Small && action.Vertical == Size.None
@@ -1134,8 +1150,8 @@ namespace TerraBlind
 			}
 			if (waiting && !adjusting)
 			{
-				if (!outside && exposure.Ticks == 0 && Vec(action.Direction).X != 0 && selected.Known && selected.Entry == null && !selected.ContactTick.HasValue
-					&& snapshot.AvailableActions.Any(option => FromIntent(option.Intent, option.HookTarget) == action)) return action;
+				if (!outside && exposure.Ticks == 0 && (action.Glide || Vec(action.Direction).X != 0) && selected.Known && selected.Entry == null && !selected.ContactTick.HasValue
+					&& BossMoves(player, snapshot).Any(move => move.Action == action)) return action;
 				if (action != DodgeAction.Idle)
 				{
 					action = DodgeAction.Idle;
@@ -1158,9 +1174,8 @@ namespace TerraBlind
 			var bestExposure = exposure;
 			int bestChange = 0;
 			DodgeAction? fallback = null;
-			foreach (var option in BossMoves(player, snapshot))
+			foreach (var (_, alternative) in BossMoves(player, snapshot))
 			{
-				var alternative = FromIntent(option.Intent, option.HookTarget);
 				var (ax, ay) = Vec(alternative.Direction);
 				int change = Math.Abs(ax - x) + Math.Abs(ay - y);
 				if (alternative == action) continue;
@@ -1382,6 +1397,7 @@ namespace TerraBlind
 				bool confinedDrop = vertical > 0 && policy.HasSpatial(ControlBehavior.Dodge);
 				bool inside = BossArena.Inside(player);
 				bool feather = !ride && player.slowFall && !initiallyWet;
+				var fallMotion = BotState.Featherfall;
 				bool dropPlatform = confinedDrop && (!feather || state.Grounded);
 				input.Down = vertical > 0;
 				(string Liquid, int Ticks)? entry = null;
@@ -1420,7 +1436,7 @@ namespace TerraBlind
 					if (feather)
 					{
 						var at = new Vector2(state.Px, state.Py);
-						bool brake = Port.GameMovement.ShouldBrakeRise(player, at, state.Vy);
+						bool brake = Port.GameMovement.ShouldBrakeRise(player, at, state.Vy, action.Glide);
 						if (brake)
 						{
 							input.Jump = false;
@@ -1429,10 +1445,10 @@ namespace TerraBlind
 						}
 						input.Down = brake || vertical > 0 && (!confinedDrop || dropPlatform ||
 							Port.GameMovement.CanDive(player, at, new Vector2(state.Vx, state.Vy)));
-						bool rising = vertical < 0 && !brake;
+						bool holdUp = !brake && (vertical < 0 || action.Glide && !state.Grounded);
 						physics.TrackLiquid = false;
-						physics.Gravity = Port.GameMovement.AirGravity(state.Py) / (input.Down ? 1 : rising ? 10 : 3);
-						physics.MaxFall = player.maxFallSpeed / (input.Down ? 1 : rising ? 10 : 3);
+						(physics.Gravity, physics.MaxFall) = fallMotion.Step(
+							Port.GameMovement.AirGravity(state.Py), player.maxFallSpeed, state.Vy, holdUp, input.Down);
 					}
 					if (tick == extraStart && !state.Grounded)
 					{
