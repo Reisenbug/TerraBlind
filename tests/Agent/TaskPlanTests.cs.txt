@@ -10,6 +10,26 @@ static class TaskPlanTests
     static void Check(bool ok, string message) { if (!ok) throw new Exception(message); }
     static JsonObject Parse(string text) => JsonNode.Parse(text).AsObject();
 
+    static void VerifyDistanceOption()
+    {
+        var bot = new Player { HasAmmunition = false };
+        var weapon = bot.inventory[0] = new Item { type = 1, stack = 1, shoot = 1199, damage = 8 };
+        ContentSamples.ProjectilesByType.Add(weapon.shoot, new Projectile { aiStyle = ProjAIStyleID.ShortSword });
+        try
+        {
+            Check(!CombatLoadout.HasDistanceOption(bot), "a stabbing projectile counted as ranged support");
+            ContentSamples.ProjectilesByType[weapon.shoot].aiStyle = 1;
+            weapon.useAmmo = 1;
+            Check(!CombatLoadout.HasDistanceOption(bot), "an empty weapon counted as ranged support");
+            bot.HasAmmunition = true;
+            Check(CombatLoadout.HasDistanceOption(bot), "a loaded weapon still triggered gear review");
+            weapon.pick = 10;
+            Check(!CombatLoadout.HasDistanceOption(bot), "a tool counted as ranged support");
+        }
+        finally { ContentSamples.ProjectilesByType.Remove(weapon.shoot); }
+        Console.WriteLine("PASS: team gear check distinguishes stabbing, tools, empty and loaded weapons");
+    }
+
     static void VerifyPreparation()
     {
         foreach (string code in new[] { "return tool('script_program',{operation:'get',name:'use_life_crystals'});",
@@ -147,6 +167,13 @@ static class TaskPlanTests
             Check(!Tick(true) && !Tick(false, blocked: true) && !Tick(false) && joins == 2, "blocked reunion fired late");
             Check(NativeAgent.ResolveReaction("request", "follow_player", "continue_follow", coordination: "guide") == "agent",
                 "lead request restarted following");
+            Check(NativeAgent.HandBackLead("follow", "request", "direct", "agent", "unchanged")
+                && NativeAgent.HandBackLead("follow", "request", "direct", "replace_with_follow_player", "walk")
+                && !NativeAgent.HandBackLead("follow", "request", "ordered", "agent", "unchanged")
+                && !NativeAgent.HandBackLead("follow", "question", "direct", "agent", "unchanged")
+                && !NativeAgent.HandBackLead("follow", "request", "direct", "teleport_to_player", "allow")
+                && !NativeAgent.HandBackLead("guide", "request", "direct", "agent", "unchanged"),
+                "changing lead must be immediate and explicit");
             Console.WriteLine("PASS: travel rules reload by bot, trip override, clearing, guide and single safe reunion");
         }
         finally { folder.Delete(true); }
@@ -261,6 +288,7 @@ static class TaskPlanTests
         VerifyChatContinuation();
         VerifyTravelPreferences();
         VerifyDag();
+        VerifyDistanceOption();
         VerifyPreparation();
         VerifyDraftConditions();
         VerifyDagInsertion();

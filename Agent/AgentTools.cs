@@ -3533,9 +3533,9 @@ public static partial class AgentTools
         if (name == "follow_teammate" && Text(args, "mode") is "assist_mining" or "follow" && Actions.PersistentlyFollowing)
             return Actions.SetMiningHelp(Text(args, "mode") == "assist_mining").ToJsonString();
         if (external && name is not ("nav_to" or "combat_reposition" or "hell_run") && Actions.PersistentlyFollowing
-            && Actions.ConflictsWith(name) && AgentScript.CurrentReactions.Value?.Handling != true && string.IsNullOrEmpty(taskNode))
+            && Actions.ConflictsWith(name) && AgentScript.CurrentReactions.Value?.Handling != true)
         {
-            var result = await Actions.DuringFollow(() => ExecuteObserved(name, args, token), token);
+            var result = await Actions.DuringFollow(() => ExecuteObserved(name, args, token), token, name);
             if (result != null) return result;
         }
         if ((action || name is "action_start" or "follow_teammate" or "combat_start" or "combat_reposition"
@@ -6925,6 +6925,7 @@ public static partial class AgentTools
     static async Task<JsonObject> FollowTeammate(CancellationToken token)
     {
         var state = BotState;
+        state.Guiding = false;
         var measurements = new FollowMeasurements();
         state.Follow = measurements;
         try { return await FollowTeammate(measurements, token); }
@@ -7233,6 +7234,9 @@ public static partial class AgentTools
         var progressFrozenAtStart = NativeAgent.FrozenTime();
         double ProgressSeconds() => (progressClock.Elapsed - (NativeAgent.FrozenTime() - progressFrozenAtStart)).TotalSeconds;
         bool waiting = false;
+        const int waitRange = FollowLookaheadTiles * 16, resumeRange = waitRange / 2;
+        ulong waitSince = 0;
+        (int X, int Y)? regroup = null;
         var guideWait = guidePartner == null ? null : new JsonObject { ["outcome"] = "waiting_for_player" };
         JsonObject CheckGuide()
         {
@@ -7242,10 +7246,22 @@ public static partial class AgentTools
             var bot = Main.LocalPlayer.Bottom;
             var human = guidePartner.Bottom;
             var goal = new Microsoft.Xna.Framework.Vector2(gx * 16f + 8, gy * 16f + 16);
-            int limit = (waiting ? FollowLookaheadTiles / 2 : FollowLookaheadTiles) * 16;
-            waiting = guidePartner.dead || (human - bot).LengthSquared() > limit * limit
+            float gap = (human - bot).LengthSquared();
+            int limit = waiting ? resumeRange : waitRange;
+            if (!waiting || guidePartner.dead) waitSince = Main.GameUpdateCount;
+            waiting = guidePartner.dead || gap > limit * limit
                 && (human - goal).LengthSquared() >= (bot - goal).LengthSquared();
+            regroup = waiting && !guidePartner.dead
+                && Main.GameUpdateCount - waitSince >= 120 ? FollowRouteTarget(Main.LocalPlayer) : null;
             return waiting ? guideWait : null;
+        }
+        JsonObject CheckRegroup()
+        {
+            if (interruption?.Invoke() is { } interrupted) return interrupted;
+            if (!Guiding || !guidePartner.active || guidePartner != trailPlayer)
+                return new JsonObject { ["error"] = "guide_ended" };
+            return guidePartner.dead || (guidePartner.Bottom - Main.LocalPlayer.Bottom).LengthSquared()
+                <= resumeRange * resumeRange ? guideWait : null;
         }
         JsonObject result;
         while (true)
@@ -7263,7 +7279,19 @@ public static partial class AgentTools
                     {
                         await ReactAtBoundary(token, context: idle);
                         state = await NativeAgent.OnNextUpdate(() => interruption?.Invoke() ?? CheckGuide(), token);
-                    } while (state == guideWait);
+                    } while (state == guideWait && regroup == null);
+                    if (state == guideWait && regroup is { } waypoint)
+                    {
+                        DiagLog.Write($"[guide-regroup] waypoint={waypoint} destination=({gx},{gy})");
+                        var leg = await Navigate(new JsonObject { ["x"] = waypoint.X, ["y"] = waypoint.Y,
+                            ["follow_teammate"] = true, ["avoid_pressure_plates"] = avoidPlates }, token, seconds: 6,
+                            interruption: CheckRegroup);
+                        if (leg != guideWait && !Bool(leg, "done") && Text(leg, "error") != "teammate_moved")
+                            return leg;
+                        waitSince = await NativeAgent.OnMain(() => (ulong)Main.GameUpdateCount, token);
+                        clock.Start();
+                        continue;
+                    }
                     clock.Start();
                     if (state == null) DiagLog.Write($"[guide-resume] target=({gx},{gy})");
                 }

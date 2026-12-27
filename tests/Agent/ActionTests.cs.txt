@@ -233,6 +233,27 @@ static class ActionTests
             Check(!follow.HasPrimaryControl && !follow.FollowYielding, "cancelled follow restarted");
         }
 
+        using (var root = new CancellationTokenSource())
+        {
+            var follow = new ActionTasks(async (_, _, ct) => { await Task.Delay(Timeout.Infinite, ct); return "{}"; },
+                Observe, _ => Task.CompletedTask);
+            var prior = ActionTasks.NodeContext.Value;
+            try
+            {
+                ActionTasks.NodeContext.Value = "travel";
+                var travelHandle = follow.Start("nav_to", new JsonObject { ["persistent_follow"] = true }, root.Token)["handle"].ToString();
+                Task<string> Craft() => Task.FromResult(follow.FollowYielding && !follow.HasPrimaryControl ? "crafted" : "busy");
+                ActionTasks.NodeContext.Value = "other";
+                Check(await follow.DuringFollow(Craft, root.Token, "craft_into_inventory") == null, "another node stole follow input");
+                ActionTasks.NodeContext.Value = "travel";
+                Check(await follow.DuringFollow(Craft, root.Token, "nav_to") == null, "unrelated movement stole follow input");
+                Check(await follow.DuringFollow(Craft, root.Token, "craft_into_inventory") == "crafted"
+                    && follow.PrimaryHandle == travelHandle && follow.PersistentlyFollowing, "same-node craft did not resume follow");
+                Console.WriteLine("PASS: same-node craft temporarily borrows follow input and returns the handle");
+            }
+            finally { ActionTasks.NodeContext.Value = prior; root.Cancel(); }
+        }
+
         var laneStarts = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>();
         var laneStops = new System.Collections.Concurrent.ConcurrentQueue<string>();
         var lanes = new ActionTasks(async (name, _, token) =>
@@ -687,6 +708,36 @@ static class ActionTests
             stopGuide.Cancel();
             try { await Pump(waiting); } catch (OperationCanceledException) when (stopGuide.IsCancellationRequested) { }
             Check(waiting.IsCanceled && guideStarts == 2, "cancelling a waiting guide restarted movement");
+            var oldTick = Terraria.Main.GameUpdateCount;
+            leader.position.X = 700 * 16;
+            AgentTools.ObserveTeammateTrail(leader);
+            int regroupStarts = RecedingNav.Starts;
+            HttpServerSystem.Handler = (path, request) =>
+            {
+                if (path == "/nav_recede")
+                {
+                    Check(JsonNode.Parse(request)["gx"].GetValue<int>() == 880, "regroup changed the shared destination");
+                    guideStarts++;
+                }
+                return (200, "{\"done\":true}");
+            };
+            var separated = AgentTools.Navigate(destination, default, useTaskArrival: true);
+            for (int i = 0; i < 15; i++) { native.PostUpdateEverything(); await Task.Delay(2); }
+            Check(RecedingNav.Starts == regroupStarts && guideStarts == 2, "guide didn't give the human time to catch up");
+            Terraria.Main.GameUpdateCount += 121;
+            await Pump(WaitForRegroup());
+            async Task WaitForRegroup()
+            {
+                while (RecedingNav.Starts == regroupStarts && !separated.IsCompleted) await Task.Delay(2);
+            }
+            Check(RecedingNav.Starts > regroupStarts && guideStarts == 2, "separated guide never turned back");
+            bot.position.X = 706 * 16;
+            await Pump(separated);
+            Check(guideStarts == 3 && separated.Result["done"]?.GetValue<bool>() == true,
+                "regroup falsely completed or lost the original trip");
+            Terraria.Main.GameUpdateCount = oldTick;
+            leader.position.X = 750 * 16;
+            AgentTools.ObserveTeammateTrail(leader);
             AgentTools.Guiding = false;
             bot.position.X = 752 * 16;
             Console.WriteLine("PASS: guide waits through player death, resumes the same destination and honours cancellation");

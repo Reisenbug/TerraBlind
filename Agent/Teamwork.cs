@@ -8,6 +8,7 @@ namespace TerraBlind;
 public partial class NativeAgent
 {
     ulong nextTeamSample, nextTeamDecision, lastWorkTick, lastHumanUse;
+    ulong nextGearReview;
     string teamActivity, contribution, lastTeamChoice, talkTopic;
     int teamFingerprint, lastTeamDecision, lastReview;
     bool teamUnavailable;
@@ -91,6 +92,11 @@ public partial class NativeAgent
         }
         var settings = BotSettings.For(bot);
         var sender = settings.Requests.LastOrDefault();
+        bool gearCheck = !danger && human.velocity.LengthSquared() == 0 && now >= nextGearReview
+            && contribution == null && AgentTools.Actions.PersistentlyFollowing
+            && Microsoft.Xna.Framework.Vector2.DistanceSquared(bot.Center, human.Center) <= 12 * 16 * 12 * 16
+            && !CombatLoadout.HasDistanceOption(bot);
+        hash.Add(gearCheck);
         hash.Add(sender);
         hash.Add(lastWork);
         hash.Add(contribution);
@@ -112,6 +118,7 @@ public partial class NativeAgent
                 ["activity"] = activity, ["human_held"] = held.Name, ["pick"] = held.pick, ["axe"] = held.axe,
                 ["hammer"] = held.hammer, ["damage"] = held.damage, ["places_tile"] = held.createTile,
                 ["danger"] = danger, ["human_items"] = Supplies(human), ["human_gear"] = Gear(human),
+                ["review_missing_reusable_ranged_attack"] = gearCheck,
                 ["bot_items"] = Supplies(bot), ["bot_gear"] = Gear(bot), ["shared_request"] = contribution,
                 ["last_bot_result"] = lastWork?.DeepClone(),
                 ["nearby"] = new JsonArray(nearby.Select(o => (JsonNode)new JsonObject
@@ -152,7 +159,7 @@ public partial class NativeAgent
         };
         var options = new JsonObject
         {
-            ["stay"] = "Keep following. Prefer when already contributing, traveling, escorting or no useful change.",
+            ["stay"] = "Keep pace while traveling or escorting. During a safe pause choose this only if already contributing or no useful action is available.",
             ["protect"] = "Yield optional work to regroup or defend a threatened teammate.",
             ["offer"] = "Ask about division of labor, offer spare supplies or point out a useful opportunity. Avoid repetition.",
             ["help"] = "A concrete safe nearby contribution to agreed shared work is needed. Have the planner choose a target, tool or learned skill and return. No unsolicited destructive work.",
@@ -173,6 +180,17 @@ public partial class NativeAgent
             ["cooperate"] = new JsonObject { ["type"] = "choice", ["criteria"] = options,
                 ["instructions"] = "Choose one useful action now. While the human pauses, look for short useful contributions to agreed goals, including missing supplies or gear. Avoid duplicating pickups underway or work already done. Return to the leader when they move on. Respect restrictions and prior commitments. Conversation › human, ‹ bot. Compare both loadouts, real outcomes, safety, separation and detour cost. Never treat a follow switch as harvesting." }
         }};
+        if (gearCheck)
+            request["questions"]["prepare"] = new JsonObject
+            {
+                ["type"] = "choice",
+                ["instructions"] = "You have no ready reusable distance attack. Check your own supplies for an upgrade before the next fight. Treat tools and stabbing attacks as close range. Respect the player's role and material reservations.",
+                ["criteria"] = new JsonObject
+                {
+                    ["review"] = "Exploring or preparing together and my own materials could provide a useful weapon or ammunition now. Check recipes without waiting for the player to ask.",
+                    ["skip"] = "Only escorting, already well armed for nearby enemies, no plausible supplies, or the player restricted crafting or fighting."
+                }
+            };
         _parallel.Offer("team", revision, async ct =>
         {
             try { return await ScriptDecision.Judge(_http, backend, request, ct); }
@@ -193,6 +211,10 @@ public partial class NativeAgent
                 return receipt;
             }
             teamUnavailable = false;
+            if (choice is "stay" or "help" && gearCheck && result["answers"]?["prepare"]?["choice"]?.ToString() == "review"
+                && teamScene["review_missing_reusable_ranged_attack"]?.GetValue<bool>() == true
+                && human.velocity.LengthSquared() == 0 && contribution == null && !CombatLoadout.HasDistanceOption(bot))
+                choice = "prepare";
             if (choice != "stay" && (TeamDanger(bot) || TeamDanger(human))) choice = "protect";
             if (choice == "dig")
             {
@@ -209,16 +231,18 @@ public partial class NativeAgent
                 contribution = null;
                 teamFingerprint = 0;
             }
-            if (choice is "help" or "repair" or "skill")
+            if (choice is "help" or "repair" or "skill" or "prepare")
             {
-                int reviewKey = HashCode.Combine(contribution, activity, held.type, opportunities, lastWork?.ToJsonString());
-                if (lastReview == reviewKey || teamReview != null || _goalOptions != null) return receipt;
-                if (teamFingerprint != fingerprint || ExplorationOpportunities.TakingDetour || InventoryBusy() || modelPhase != null)
+                bool prepare = choice == "prepare";
+                int reviewKey = HashCode.Combine(choice, contribution, activity, held.type, opportunities, lastWork?.ToJsonString());
+                if ((!prepare && lastReview == reviewKey) || teamReview != null || _goalOptions != null) return receipt;
+                if ((!prepare && teamFingerprint != fingerprint) || ExplorationOpportunities.TakingDetour || InventoryBusy() || modelPhase != null)
                 {
                     lastTeamDecision = 0;
                     return receipt;
                 }
                 lastReview = reviewKey;
+                if (prepare) nextGearReview = Main.GameUpdateCount + 3600;
                 if (choice == "repair" && contribution != null)
                     settings.RememberTeamResult(contribution, "needs_review", lastWork);
                 string review = $"Internal teammate observation ({choice}), not a new player order. Check the original request and current situation. "
@@ -226,6 +250,10 @@ public partial class NativeAgent
                     + "Preserve the follow handle. If the player moved on or there is danger, regroup. Verify your actual contribution. "
                     + "On failure change strategy, never repeat blindly. Ask before spending shared items, modifying builds or giving equipment. "
                     + "Record reusable lessons using the skill library only after verification.\n" + state.ToJsonString(AgentTools.ModelJson);
+                if (prepare)
+                    review = "During this safe pause, check live recipes, ammunition and stations for a useful distance attack. "
+                        + "Use only your own unreserved common supplies. If feasible, craft and verify the weapon AND usable ammo, then resume following. "
+                        + "Skip if the human is moving on, materials are committed or current gear is adequate. Do not start a gathering trip.\n" + review;
                 if (HasLiveInstruction) teamReview = review;
                 else _pending = _instructionHandoff = review;
             }

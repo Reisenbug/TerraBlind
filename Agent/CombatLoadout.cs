@@ -67,6 +67,13 @@ public static class CombatLoadout
 
     public static bool Usable(Item item) => item != null && !item.IsAir && item.damage > 0 && item.ammo == 0
         && item.pick == 0 && item.axe == 0 && item.hammer == 0;
+
+    internal static bool HasDistanceOption(Player player) => player.inventory.Take(50).Any(item =>
+        Usable(item) && item.shoot > 0 && !item.consumable
+        && (!ContentSamples.ProjectilesByType.TryGetValue(item.shoot, out var shot)
+            || shot.aiStyle is not (ProjAIStyleID.ShortSword or ProjAIStyleID.Spear))
+        && CanUse(player, item));
+
     public static bool CanUse(Player player, Item item)
     {
         if (!Usable(item) || item.mana * player.manaCost > player.statMana) return false;

@@ -100,12 +100,14 @@ public sealed class ActionTasks
     Entry yieldingFollow;
     internal bool FollowYielding { get { lock (gate) return yieldingFollow != null; } }
 
-    internal async Task<string> DuringFollow(Func<Task<string>> work, CancellationToken token)
+    internal async Task<string> DuringFollow(Func<Task<string>> work, CancellationToken token, string tool = null)
     {
         Entry follow;
         lock (gate)
         {
             if (yieldingFollow != null || !PersistentlyFollowing || caller.Value == active.Id) return null;
+            if (!string.IsNullOrEmpty(NodeContext.Value) && (active.Node != NodeContext.Value
+                || tool is not ("craft_into_inventory" or "craft_recipe" or "craft_to_slot"))) return null;
             yieldingFollow = follow = active;
         }
         try
