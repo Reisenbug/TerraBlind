@@ -662,6 +662,18 @@ public partial class NativeAgent : ModSystem
             self.DispatchInstruction(player, text[ReplaceCommand.Length..].Trim(), replace: true);
             return;
         }
+        bool routed = false;
+        if (!resume && !string.IsNullOrWhiteSpace(text) && text.Length <= 400 &&
+            !text.TrimStart().StartsWith("/", StringComparison.Ordinal) && !text.StartsWith("goal ", StringComparison.Ordinal)
+            && text.Trim() is not ("stop" or "停止" or "status"))
+            TryBattleOrder(player, text, ref routed);
+        if (!routed) SubmitRoutine(self, player, text, resume);
+    }
+
+    static partial void TryBattleOrder(Player player, string text, ref bool routed);
+
+    static void SubmitRoutine(NativeAgent self, Player player, string text, bool resume)
+    {
         var session = self.GetOrCreateSession(player);
         if (player != null && !resume && !text.TrimStart().StartsWith("/", StringComparison.Ordinal))
         {

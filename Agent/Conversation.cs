@@ -108,6 +108,7 @@ internal sealed class BotSettings
     {
         public bool Group { get; init; }
         public bool ObservedOnly { get; set; }
+        public bool BattleOnly { get; set; }
         internal string DisplayText => !Group ? Text :
             (Terraria.Localization.Language.ActiveCulture.Name == "zh-Hans" ? "[群聊] " : "[Group] ") + Text;
     }
@@ -149,13 +150,14 @@ internal sealed class BotSettings
     internal string EffectivePersona => string.IsNullOrWhiteSpace(Persona) ? Config.I.AgentPersona : Persona;
     internal string ForCurrentTurn(string instructions) => instructions + "\n回复语言风格：" + EffectivePersona
         + "\n这是你当前扮演的队友。以当前设定为准，保留之前的事实和约定。让性格影响你注意什么、建议怎么做和说话的口吻。依据现场事实，尊重玩家的决定。";
-    internal IEnumerable<Turn> Requests => Recent.Where(t => t.Sent && !t.ObservedOnly);
+    IEnumerable<Turn> Conversation => Recent.Where(t => !t.ObservedOnly && !t.BattleOnly);
+    internal IEnumerable<Turn> Requests => Conversation.Where(t => t.Sent);
     internal string[] Overheard => Recent.Where(t => t.ObservedOnly && t.World == NativeAgent.WorldKey)
         .TakeLast(4).Select(t => t.Text).ToArray();
     internal IEnumerable<Turn> SharedTurns()
     {
         string world = NativeAgent.WorldKey;
-        var here = Recent.Where(t => t.World == world && !t.ObservedOnly).ToArray();
+        var here = Conversation.Where(t => t.World == world).ToArray();
         var selected = new SortedSet<int>();
         for (int i = here.Length - 1, requests = 0; i >= 0 && requests < 10; i--)
         {
@@ -294,11 +296,18 @@ internal sealed class BotSettings
         return !turn.ObservedOnly;
     }
 
+    internal void MarkBattleOnly(Turn turn)
+    {
+        if (turn == null || !Recent.Exists(t => ReferenceEquals(t, turn))) return;
+        turn.BattleOnly = true;
+        Persist();
+    }
+
     internal string Recall(string goal)
     {
         if (actor == null || recalled) return "";
         recalled = true;
-        var turns = Recent.Where(t => !t.ObservedOnly).TakeLast(8).ToList();
+        var turns = Conversation.TakeLast(8).ToList();
         string world = NativeAgent.WorldKey;
         if (turns.LastOrDefault() is { Sent: true } last && last.Text == goal && last.World == world) turns.RemoveAt(turns.Count - 1);
         var history = turns.Select(t => new { t.Sent, t.Text, source = t.World == null ? "unknown" : t.World == world ? "here" : "other_world" });

@@ -490,6 +490,23 @@ static class PvpTests
     static void CheckCombatContactForecast()
     {
         var zero = Microsoft.Xna.Framework.Vector2.Zero;
+        var orders = new BattleOrders();
+        int late = orders.Next();
+        Check(orders.Apply(orders.Next(), "lower", "下来一点", zero, 10) &&
+            !orders.Apply(late, "higher", "升高", zero, 10) &&
+            orders.Altitude(-20, 19) == 8 && orders.Altitude(4, 20) == 8 &&
+            orders.Guidance(new(0, 4), 20).Contains("DOWN") && orders.Guidance(new(0, 8), 21) == null &&
+            orders.Guidance(zero, 22) == null, "a nudge uses the original altitude once and ignores late replies");
+        orders.Apply(orders.Next(), "higher", "up", zero, 100);
+        Check(orders.Guidance(zero, 101).Contains("UP") && orders.Guidance(zero, 460) == null,
+            "a blocked adjustment expires");
+        orders.Apply(orders.Next(), "tactic", "stay close", zero, 500);
+        Check(orders.Guidance(zero, 3000).Contains("stay close") && new BattleOrders().Guidance(zero, 3000) == null,
+            "combat guidance belongs to just one actor and encounter");
+        orders.Apply(orders.Next(), "lure", "bring it over", zero, 3000);
+        Check(orders.CloseIn(true) && !orders.CloseIn(false), "luring must respond to aggro changes");
+        orders.Apply(orders.Next(), "clear", "cancel", zero, 3001);
+        Check(orders.Guidance(zero, 3002) == null && !orders.CloseIn(true), "cancel current positioning guidance");
         var ray = new BeamSweep(zero, zero, new(1, 0), MathF.PI / 120, 1200, 10);
         Check(ShotMotion.PerTick(new(16.02f, 0), 4, new(16.01f, 0)).X == 16.02f &&
             ShotMotion.PerTick(new(16, 0), 4, new(64, 0)).X == 64 &&

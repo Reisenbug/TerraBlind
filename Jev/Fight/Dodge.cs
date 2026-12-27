@@ -38,6 +38,7 @@ namespace TerraBlind
 		    public float ExpectedState;
 		    public int AttackEta, AttackSupport;
 		    public NPC ObservedBoss;
+		    public Port.BattleOrders Orders;
 		    public Port.SafeCircle? SafeZone;
 		    public Port.CombatSnapshot _snapshot;
 		    public string _movementReason = "";
@@ -127,6 +128,22 @@ namespace TerraBlind
 		public static ref string Last => ref BotState.Last;
 		internal static bool OwnsMovement { get => BotState.OwnsMovement; private set => BotState.OwnsMovement = value; }
 		internal static bool Fighting => Enabled && _inFight;
+		internal static Port.BattleOrders LiveOrders(Player actor, out NPC boss)
+		{
+			var state = actorStates.For(actor);
+			boss = state.ObservedBoss;
+			return state.Enabled && state._inFight && boss is { active: true } ? state.Orders : null;
+		}
+
+		static Player Teammate(Player p) => HostedBot.IsHosted(p) ? Main.player[0] : AgentTools.BoundLeader;
+
+		internal static string TeamPosition(Player bot, Player human, NPC boss)
+		{
+			var delta = (human.Center - bot.Center) / 16f;
+			string target = (uint)boss.target < Main.maxPlayers && Main.player[boss.target] is { active: true, dead: false } t
+				? t == bot ? "you" : t == human ? "teammate" : "other player" : "unknown";
+			return $"World tiles (+y down): you ({bot.Center.X/16:F1},{bot.Center.Y/16:F1}), teammate ({human.Center.X/16:F1},{human.Center.Y/16:F1}), teammate offset dx={delta.X:F1}, dy={delta.Y:F1}. Boss targeting {target}.";
+		}
 		internal static void YieldMovement()
 		{
 			OwnsMovement = false;
@@ -223,6 +240,8 @@ namespace TerraBlind
 			var state = BotState;
 			state.Skills.ObserveTravel(p);
 			state.SafeZone = ArenaObserver.Find(p, boss);
+			if (state.ObservedBoss is not { active: true }) state.Orders = null;
+			state.Orders ??= new();
 			if (state.ObservedBoss != boss)
 			{
 				state.ObservedBoss = boss;
@@ -764,6 +783,7 @@ namespace TerraBlind
 			BattleJournal.End(Main.LocalPlayer, resultKey);
 			_inFight = false;
 			BotState.ObservedBoss = null;
+			BotState.Orders = null;
 			BotState.SafeZone = null;
 			BotState.ChildHealth.Clear();
 			float secs = (Main.GameUpdateCount - _fightStart) / 60f;
@@ -861,7 +881,7 @@ namespace TerraBlind
 			return 40;
 		}
 
-		public static void Stop() { _pending = null; Release(); Last = "stopped"; }
+		public static void Stop() { BotState.Orders = null; _pending = null; Release(); Last = "stopped"; }
 
 		static void Release()
 		{
@@ -924,6 +944,16 @@ namespace TerraBlind
 			if (AgentTools.BossTactics is string tactics)
 				notes += $"\nCurrent tactical guidance (world tile coordinates, y increases downward): {tactics}"
 					+ $"\nCurrent feet (world tiles): x={p.Center.X / 16:0.0}, y={p.Bottom.Y / 16:0.0}.";
+			var human = Teammate(p);
+			if (human is {active: true, dead: false} && human != p)
+			{
+				notes += "\n" + TeamPosition(p, human, boss);
+				if (BotState.Orders?.Guidance(p.Center / 16f, Main.GameUpdateCount) is string call)
+				{
+					notes += $"\nLive teammate positioning request: {call} Prioritize safe progress now using projected displacement. Keep attacking. Dodge imminent hits first, then resume. You cannot force aggro.";
+					DiagLog.Write($"[battle_call] tick={Main.GameUpdateCount} bot={p.whoAmI} y={p.Center.Y/16:F1} target={boss.target}");
+				}
+			}
 			float? waterBelow = Port.GameSensor.WaterBelow(p);
 			bool submerged = p.wet && Collision.DrownCollision(p.position, p.width, p.height, p.gravDir);
 			if (waterBelow.HasValue || submerged)
@@ -1072,14 +1102,20 @@ namespace TerraBlind
 		static DodgeAction? ChooseDodge(Player player, DodgeAction action, int horizon, bool waiting)
 		{
 			var zone = BotState.SafeZone;
-			if (zone.HasValue || Port.ProjectileMotion.Beams.Count > 0) horizon = Math.Max(horizon, Port.DecisionFacts.DodgeForecastTicks);
+			var altitude = BotState.Orders?.Altitude(player.Center.Y / 16f, Main.GameUpdateCount) * 16f;
+			Vector2? rally = BotState.Orders?.CloseIn(BotState.ObservedBoss?.target == player.whoAmI) == true &&
+				Teammate(player) is { active: true, dead: false } human ? human.Center : null;
+			bool adjusting = altitude.HasValue || rally.HasValue;
+			if (zone.HasValue || adjusting || Port.ProjectileMotion.Beams.Count > 0) horizon = Math.Max(horizon, Port.DecisionFacts.DodgeForecastTicks);
 			if (horizon == 0 || player.honeyWet) return null;
 			var snapshot = _sensor.Capture(player, (ulong)_appliedSequence, ToIntent(action), 0);
 			if (snapshot == null) return null;
 			bool outside = Port.GameMovement.ArenaOffset(player, player.position) != Vector2.Zero;
 			if (outside) horizon = Math.Max(horizon, Port.DecisionFacts.DodgeForecastTicks);
 			var threats = ContactThreats(player, snapshot, horizon);
-			var path = outside || zone.HasValue ? new Vector2[horizon] : null;
+			var path = outside || zone.HasValue || adjusting ? new Vector2[horizon] : null;
+			float PositionError() => altitude is float y ? Math.Abs(y - path[^1].Y) :
+				rally is Vector2 point ? Math.Max(0, Vector2.Distance(path[^1], point) - 12 * 16) : 0;
 			float ReturnDistance() => outside ? Port.GameMovement.ArenaOffset(player, path[^1] - player.Size * .5f).Length() : 0;
 			var selected = SimulateDodge(player, action, horizon, threats, path, true, out float clearance);
 			var exposure = selected.Known ? zone?.Trace(path) ?? default : default;
@@ -1096,7 +1132,7 @@ namespace TerraBlind
 				}
 				DiagLog.Write(line.ToString());
 			}
-			if (waiting)
+			if (waiting && !adjusting)
 			{
 				if (!outside && exposure.Ticks == 0 && Vec(action.Direction).X != 0 && selected.Known && selected.Entry == null && !selected.ContactTick.HasValue
 					&& snapshot.AvailableActions.Any(option => FromIntent(option.Intent, option.HookTarget) == action)) return action;
@@ -1107,7 +1143,7 @@ namespace TerraBlind
 					exposure = selected.Known ? zone?.Trace(path) ?? default : default;
 				}
 			}
-			if (!outside && exposure.Ticks == 0 && selected.Known && selected.Entry == null && !selected.ContactTick.HasValue)
+			if (!outside && !adjusting && exposure.Ticks == 0 && selected.Known && selected.Entry == null && !selected.ContactTick.HasValue)
 				return waiting || zone.HasValue ? null : RecoverReach(player, snapshot, action, threats);
 			if (selected.ContactTick.HasValue && horizon < Port.DecisionFacts.DodgeForecastTicks)
 			{
@@ -1118,6 +1154,7 @@ namespace TerraBlind
 			int bestContactTick = selected.Known ? selected.ContactTick ?? horizon + 1 : 0;
 			bool bestEntersLiquid = !selected.Known || selected.Entry != null;
 			float bestDistance = ReturnDistance();
+			float bestPositionError = PositionError();
 			var bestExposure = exposure;
 			int bestChange = 0;
 			DodgeAction? fallback = null;
@@ -1133,6 +1170,7 @@ namespace TerraBlind
 				if (!selected.Known && contactTick <= horizon) continue;
 				if (contactTick <= horizon && bestContactTick > horizon) continue;
 				float distance = ReturnDistance();
+				float positionError = PositionError();
 				var candidate = zone?.Trace(path) ?? default;
 				int risk = candidate.CompareRisk(bestExposure);
 				if (risk != 0 && !bestEntersLiquid && contactTick > horizon && bestContactTick > horizon)
@@ -1143,6 +1181,11 @@ namespace TerraBlind
 					Math.Abs(distance - bestDistance) > 1f)
 				{
 					if (distance > bestDistance) continue;
+				}
+				else if (!outside && adjusting && !bestEntersLiquid && contactTick > horizon &&
+					bestContactTick > horizon && candidate.Ticks == 0)
+				{
+					if (positionError >= bestPositionError - 1f) continue;
 				}
 				else if (!bestEntersLiquid && Port.ProjectileMotion.Beams.Count > 0 &&
 					contactTick <= horizon && bestContactTick <= horizon && contactTick != bestContactTick)
@@ -1156,6 +1199,7 @@ namespace TerraBlind
 						(contactTick < bestContactTick || contactTick == bestContactTick && change >= bestChange)) continue;
 				}
 				fallback = alternative;
+				bestPositionError = positionError;
 				bestDistance = distance;
 				bestExposure = candidate;
 				clearance = gap;

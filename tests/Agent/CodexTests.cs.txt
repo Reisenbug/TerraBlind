@@ -111,8 +111,11 @@ static class CodexTests
             Check(!b.ResolveGroup(pending, true), "late routing overrode a newer private instruction");
             var group = b.Append(true, "Everyone follow.", true);
             Check(b.ResolveGroup(group, true) && b.Requests.Last() == group, "missed group assignment");
+            b.MarkBattleOnly(b.Append(true, "Pull the boss down.", false));
             BotSettings.Attach(second, folder.FullName);
             b = BotSettings.For(second);
+            Check(b.Recent.Last().BattleOnly && !b.Memory.Contains("Pull the boss") && b.Requests.Last().Group,
+                "a temporary battle order should stay in the chat transcript only");
             Check(b.Overheard.SequenceEqual(new[] { heard.Text, pending.Text }) && b.Requests.Last().Group
                 && !b.Recall("new").Contains("Scout, mine"), "group permissions lost on reload");
             b.ClearMemory();

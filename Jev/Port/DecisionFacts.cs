@@ -7,6 +7,49 @@ using Terraria.ID;
 
 namespace TerraBlind.JevariaCombat;
 
+internal sealed class BattleOrders
+{
+    int issued, applied;
+    string order, mode;
+    Vector2 origin;
+    ulong start;
+
+    internal int Next() => ++issued;
+
+    internal bool Apply(int serial, string choice, string message, Vector2 tiles, ulong tick)
+    {
+        if (serial <= applied) return false;
+        applied = serial;
+        order = choice == "clear" ? null : message;
+        mode = choice;
+        origin = tiles;
+        start = tick;
+        return true;
+    }
+
+    internal float? Altitude(float y, ulong tick)
+    {
+        if (order == null || mode is not ("lower" or "higher")) return null;
+        int direction = mode == "lower" ? 1 : -1;
+        float target = origin.Y + 8 * direction;
+        if (tick - start < 360 && direction * (target - y) > 0) return target;
+        order = null;
+        return null;
+    }
+
+    internal bool CloseIn(bool targeted) => mode == "near" || mode == "lure" && targeted;
+
+    internal string Guidance(Vector2 tiles, ulong tick)
+    {
+        var target = Altitude(tiles.Y, tick);
+        if (mode == "shift" && tick - start >= 360) order = null;
+        if (order == null) return null;
+        if (mode is "tactic" or "near" or "lure") return "For this fight, while applicable: " + order;
+        string goal = target is float y ? $" Move {Math.Abs(y - tiles.Y):F1} tiles {(y > tiles.Y ? "DOWN" : "UP")} from here." : "";
+        return $"One adjustment from original x={origin.X:F1}, y={origin.Y:F1}: {order}.{goal}";
+    }
+}
+
 internal readonly record struct BeamSweep(Vector2 Origin, Vector2 Drift, Vector2 Direction, float Turn, float Length, float Radius)
 {
     internal (Vector2 Start, Vector2 End) Segment(int tick)
