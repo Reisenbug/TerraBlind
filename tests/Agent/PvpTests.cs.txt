@@ -500,8 +500,9 @@ static class PvpTests
         orders.Apply(orders.Next(), "higher", "up", zero, 100);
         Check(orders.Guidance(zero, 101).Contains("UP") && orders.Guidance(zero, 460) == null,
             "a blocked adjustment expires");
-        orders.Apply(orders.Next(), "tactic", "stay close", zero, 500);
-        Check(orders.Guidance(zero, 3000).Contains("stay close") && new BattleOrders().Guidance(zero, 3000) == null,
+        orders.Apply(orders.Next(), "near", "stay close to me", zero, 500);
+        Check(orders.CloseIn(true) && orders.CloseIn(false) &&
+            orders.Guidance(zero, 3000).Contains("stay close") && new BattleOrders().Guidance(zero, 3000) == null,
             "combat guidance belongs to just one actor and encounter");
         orders.Apply(orders.Next(), "lure", "bring it over", zero, 3000);
         Check(orders.CloseIn(true) && !orders.CloseIn(false), "luring must respond to aggro changes");

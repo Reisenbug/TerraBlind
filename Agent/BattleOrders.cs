@@ -28,8 +28,7 @@ public partial class NativeAgent
         var serial = orders.Next();
         var input = new JsonObject
         {
-            ["state"] = new JsonObject { ["message"] = text, ["you"] = bot.name, ["teammate"] = human.name,
-                ["fight"] = Dodge.TeamPosition(bot, human, boss) },
+            ["state"] = new JsonObject { ["message"] = text, ["you"] = bot.name, ["teammate"] = human.name },
             ["questions"] = new JsonObject { ["order"] = new JsonObject
             {
                 ["type"] = "choice",
@@ -39,8 +38,8 @@ public partial class NativeAgent
                     ["lower"] = "Come down a little now, distance unspecified. The speaker may explain why.",
                     ["higher"] = "Go up a little now, distance unspecified.",
                     ["shift"] = "Other one-time repositioning, including an explicit distance or destination.",
-                    ["lure"] = "Bring the boss to the teammate, or stay close to them when you have aggro.",
-                    ["near"] = "Stay near the teammate regardless of aggro. No explicit distance.",
+                    ["near"] = "Keep close to the speaker throughout the fight. This is the default for staying together unless the speaker specifies a condition or a distance.",
+                    ["lure"] = "The speaker explicitly asks to bring the boss over or makes proximity conditional on being targeted by the boss.",
                     ["tactic"] = "Other tactics: take aggro, kite, maintain specified spacing or follow another conditional positioning rule.",
                     ["clear"] = "Cancel prior positioning instructions and keep fighting freely.",
                     ["other"] = "Anything else, including requests to stop fighting."

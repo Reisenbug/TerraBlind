@@ -106,6 +106,7 @@ public class AgentDamageEvidence : ModPlayer
 
     public override void OnHurt(Player.HurtInfo info)
     {
+        Dodge.RecordHit(Player, info.Damage);
         BattleJournal.Hurt(Player, info);
         Record("hurt", info.Damage, info.DamageSource);
     }

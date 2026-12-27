@@ -97,7 +97,7 @@ namespace TerraBlind
 		    public int _fightDotHp;
 		    public int _fightBossDmg;
 		    public int _prevHp = -1;
-		    public int _prevImmune;
+		    public int PendingHitDamage;
 		    public bool _flying;
 		    public float _prevWing;
 		    public bool _priorSaid;
@@ -227,7 +227,7 @@ namespace TerraBlind
 				if (npc == null || !npc.active || npc.friendly || !IsBossLike(npc)) continue;
 				int d = System.Math.Abs((int)(npc.Center.X / 16f) - pcx)
 					  + System.Math.Abs((int)(npc.Center.Y / 16f) - pcy);
-				if (d > CareCells && !(npc.boss && npc.target == p.whoAmI && npc == BotState.ObservedBoss)) continue;
+				if (d > CareCells && !(npc.boss && npc == BotState.ObservedBoss)) continue;
 				if (best != null && d >= dist) continue;
 				dist = d;
 				best = npc;
@@ -784,7 +784,8 @@ namespace TerraBlind
 			BotState._bossContactInWindow = false;
 			_fightStart = Main.GameUpdateCount;
 			_fightHits = _fightHitHp = _fightDotHp = _fightBossDmg = 0;
-			_prevHp = -1;
+			_prevHp = Main.LocalPlayer.statLife;
+			BotState.PendingHitDamage = 0;
 			DiagLog.Write("[dodge] 战斗开始");
 		}
 		static void FightEnd(string resultKey)
@@ -807,18 +808,26 @@ namespace TerraBlind
 
 		// 每次掉血记一行,带最近的 NPC 和弹幕
 		static ref int _prevHp => ref BotState._prevHp;
-		static ref int _prevImmune => ref BotState._prevImmune;
+		internal static void RecordHit(Player p, int damage)
+		{
+			bool hosted = HostedBot.IsHosted(p);
+			if (damage <= 0 || !hosted && p != Main.LocalPlayer) return;
+			var state = actorStates.For(hosted ? p : null);
+			if (!state._inFight) return;
+			state._fightHits++;
+			state._fightHitHp += damage;
+			state.PendingHitDamage += damage;
+		}
+
 		static void Hurt(Player p, NPC boss, int dist, Dir dir, Size hSize, Size vSize)
 		{
-			// 被打中会重新给无敌帧,持续掉血不会
-			bool hit = p.immuneTime > _prevImmune;
-			_prevImmune = p.immuneTime;
-			if (_prevHp < 0) { _prevHp = p.statLife; return; }
+			int direct = BotState.PendingHitDamage;
+			BotState.PendingHitDamage = 0;
+			bool hit = direct > 0;
 			int lost = _prevHp - p.statLife;
 			_prevHp = p.statLife;
 			if (lost <= 0) return;
-			if (hit) { _fightHits++; _fightHitHp += lost; }
-			else _fightDotHp += lost;
+			_fightDotHp += Math.Max(0, lost - direct);
 			int nd = 999, pd = 999;
 			string nn = "无", pn = "无";
 			foreach (var n in Main.npc)
